@@ -348,7 +348,7 @@ func (s *Server) handleLANAuth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) issueAuthCookie(w http.ResponseWriter, r *http.Request, cfg store.SystemSettings) {
-	isHTTPS := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	isHTTPS := isForwardedHTTPS(r)
 	http.SetCookie(w, &http.Cookie{
 		Name:     "mh_lan_auth",
 		Value:    s.computeAuthCookieToken(cfg),

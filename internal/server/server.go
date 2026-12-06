@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -145,7 +146,7 @@ func (s *Server) Handler() http.Handler {
 			}
 			pin := strings.TrimSpace(cfg.AccessPIN)
 			// 来自 Tailscale 云端反代网关或携带反代头的外部请求，强制要求必须配置非空口令，杜绝免密裸奔
-			if pin == "" && (isTailscalePeer(r) || r.Header.Get("X-Forwarded-Proto") != "") {
+			if pin == "" && (isTailscalePeer(r) || hasProxyForwardHeaders(r)) {
 				writeError(w, http.StatusServiceUnavailable, "远程反代访问要求必须在管理端设置访问保护口令")
 				return
 			}
@@ -178,11 +179,64 @@ func (s *Server) hasValidAuthCookie(r *http.Request, cfg store.SystemSettings) b
 	return subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(expected)) == 1
 }
 
-func (s *Server) clientIP(r *http.Request) string {
-	if (s.cfg.RequireAuth || isTailscalePeer(r)) && isTrustedProxyPeer(r) {
-		if xrip := strings.TrimSpace(r.Header.Get("X-Real-IP")); xrip != "" && net.ParseIP(xrip) != nil {
-			return xrip
+var cloudflareEdgeNets = mustParseCIDRs([]string{
+	// Cloudflare IPv4 边缘网段 (https://www.cloudflare.com/ips-v4)
+	"173.245.48.0/20",
+	"103.21.244.0/22",
+	"103.22.200.0/22",
+	"103.31.4.0/22",
+	"141.101.64.0/18",
+	"108.162.192.0/18",
+	"190.93.240.0/20",
+	"188.114.96.0/20",
+	"197.234.240.0/22",
+	"198.41.128.0/17",
+	"162.158.0.0/15",
+	"104.16.0.0/13",
+	"104.24.0.0/14",
+	"172.64.0.0/13",
+	"131.0.72.0/22",
+	// Cloudflare IPv6 边缘网段 (https://www.cloudflare.com/ips-v6)
+	"2400:cb00::/32",
+	"2606:4700::/32",
+	"2803:f800::/32",
+	"2405:b500::/32",
+	"2405:8100::/32",
+	"2a06:98c0::/29",
+	"2c0f:f248::/32",
+})
+
+func mustParseCIDRs(cidrs []string) []*net.IPNet {
+	out := make([]*net.IPNet, 0, len(cidrs))
+	for _, raw := range cidrs {
+		if _, network, err := net.ParseCIDR(raw); err == nil && network != nil {
+			out = append(out, network)
 		}
+	}
+	return out
+}
+
+func isCloudflareEdgeIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	for _, network := range cloudflareEdgeNets {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	peerIP := parseRemoteIP(r.RemoteAddr)
+	if s.canTrustProxyPeer(peerIP) {
+		if forwarded := extractForwardedClientIP(r); forwarded != nil {
+			return forwarded.String()
+		}
+	}
+	if peerIP != nil {
+		return peerIP.String()
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -191,12 +245,102 @@ func (s *Server) clientIP(r *http.Request) string {
 	return host
 }
 
-func parseRemoteIP(remoteAddr string) net.IP {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err != nil {
-		host = remoteAddr
+func (s *Server) canTrustProxyPeer(peerIP net.IP) bool {
+	if !isTrustedProxyIP(peerIP) {
+		return false
 	}
-	return net.ParseIP(host)
+	if s.cfg.RequireAuth || peerIP.IsLoopback() || isTailscaleIP(peerIP) {
+		return true
+	}
+	return matchesEnvTrustedProxy(peerIP)
+}
+
+func matchesEnvTrustedProxy(ip net.IP) bool {
+	raw := strings.TrimSpace(os.Getenv("MAILBOX_TRUSTED_PROXIES"))
+	if raw == "" || ip == nil {
+		return false
+	}
+	for _, token := range strings.Split(raw, ",") {
+		item := strings.TrimSpace(token)
+		if item == "" {
+			continue
+		}
+		if strings.Contains(item, "/") {
+			if _, network, err := net.ParseCIDR(item); err == nil && network != nil && network.Contains(ip) {
+				return true
+			}
+			continue
+		}
+		if target := net.ParseIP(item); target != nil && target.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractForwardedClientIP(r *http.Request) net.IP {
+	cfIP := parseHeaderIP(r.Header.Get("CF-Connecting-IP"))
+	xrip := parseHeaderIP(r.Header.Get("X-Real-IP"))
+	xffExt, xffFallback := parseRightmostXFF(r.Header.Values("X-Forwarded-For"))
+
+	var directExt net.IP
+	if xrip != nil && !isTrustedProxyIP(xrip) {
+		directExt = xrip
+	} else if xffExt != nil {
+		directExt = xffExt
+	}
+
+	if cfIP != nil {
+		// 仅当无其他非 CF 外部公网跳点（如 cloudflared 直连/内网二次反代），或上游确系 Cloudflare 边缘节点时采信 CF-Connecting-IP
+		if directExt == nil || directExt.Equal(cfIP) || isCloudflareEdgeIP(directExt) {
+			return cfIP
+		}
+		return directExt
+	}
+	if directExt != nil {
+		return directExt
+	}
+	if xrip != nil {
+		return xrip
+	}
+	return xffFallback
+}
+
+func parseRightmostXFF(values []string) (externalIP net.IP, fallbackIP net.IP) {
+	for i := len(values) - 1; i >= 0; i-- {
+		parts := strings.Split(values[i], ",")
+		for j := len(parts) - 1; j >= 0; j-- {
+			ip := parseHeaderIP(parts[j])
+			if ip == nil {
+				continue
+			}
+			if fallbackIP == nil {
+				fallbackIP = ip
+			}
+			if !isTrustedProxyIP(ip) {
+				return ip, fallbackIP
+			}
+		}
+	}
+	return nil, fallbackIP
+}
+
+func parseHeaderIP(raw string) net.IP {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	if ip := net.ParseIP(strings.Trim(s, "[]")); ip != nil {
+		return ip
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		return net.ParseIP(strings.Trim(host, "[]"))
+	}
+	return nil
+}
+
+func parseRemoteIP(remoteAddr string) net.IP {
+	return parseHeaderIP(remoteAddr)
 }
 
 func isTailscaleIP(ip net.IP) bool {
@@ -212,12 +356,41 @@ func isTailscalePeer(r *http.Request) bool {
 	return isTailscaleIP(parseRemoteIP(r.RemoteAddr))
 }
 
-func isTrustedProxyPeer(r *http.Request) bool {
-	ip := parseRemoteIP(r.RemoteAddr)
+func isTrustedProxyIP(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
 	return ip.IsLoopback() || ip.IsPrivate() || isTailscaleIP(ip)
+}
+
+func isTrustedProxyPeer(r *http.Request) bool {
+	return isTrustedProxyIP(parseRemoteIP(r.RemoteAddr))
+}
+
+func hasProxyForwardHeaders(r *http.Request) bool {
+	for _, h := range []string{
+		"CF-Connecting-IP",
+		"X-Real-IP",
+		"X-Forwarded-For",
+		"X-Forwarded-Proto",
+		"X-Forwarded-Host",
+		"Forwarded",
+	} {
+		if strings.TrimSpace(r.Header.Get(h)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func isForwardedHTTPS(r *http.Request) bool {
+	if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		return true
+	}
+	if cfVisitor := strings.ToLower(r.Header.Get("Cf-Visitor")); strings.Contains(cfVisitor, `"https"`) {
+		return true
+	}
+	return false
 }
 
 func extractHostname(hostport string) string {
@@ -357,12 +530,8 @@ func (s *Server) LockedAuthIPCount() int {
 }
 
 func isLoopbackRequest(r *http.Request) bool {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	ip := parseRemoteIP(r.RemoteAddr)
+	return ip != nil && ip.IsLoopback() && !hasProxyForwardHeaders(r)
 }
 
 func (s *Server) computeAuthCookieToken(cfg store.SystemSettings) string {
