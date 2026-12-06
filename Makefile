@@ -1,4 +1,4 @@
-.PHONY: all web web-lite build build-full build-lite build-both release-lite release-full release-all test run run-lite
+.PHONY: all web web-lite build build-full build-lite build-both release-lite release-full release-all test run run-lite bump version-check sync-formula
 
 BINARY      := bin/mailbox-hub
 BINARY_LITE := bin/mailbox-hub-lite
@@ -56,3 +56,14 @@ run: build-full
 
 run-lite: build-lite
 	./$(BINARY_LITE) serve --open
+
+# 一键同步全仓版本号: make bump V=patch | make bump V=minor | make bump V=v1.2.0
+bump:
+	@if [ -z "$(V)" ]; then echo "Usage: make bump V=<patch|minor|major|vX.Y.Z>"; exit 1; fi
+	./scripts/bump-version.sh "$(V)"
+
+version-check:
+	./scripts/bump-version.sh --check
+
+sync-formula:
+	./scripts/bump-version.sh --sync-formula $(V)

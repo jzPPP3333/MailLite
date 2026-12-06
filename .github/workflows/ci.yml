@@ -15,6 +15,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify version consistency across anchors
+        run: sh ./scripts/bump-version.sh --check
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
