@@ -10,7 +10,7 @@ COPY web/ ./
 RUN mkdir -p /src/internal/server/dist /src/internal/server/dist_lite && \
     if [ "$EDITION" = "lite" ]; then npm run build:lite; else npm run build; fi
 
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS go-builder
 ARG EDITION
 ARG VERSION=v1.1.0
 ARG TARGETOS

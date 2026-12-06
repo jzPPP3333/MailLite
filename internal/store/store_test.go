@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -633,5 +634,72 @@ func TestSenderCategoriesBatchPrefsAndTriagePlan(t *testing.T) {
 	}
 	if _, err := reopened.UpdateSenderPrefsBatch([]string{"abbott@gmail.com"}, "set_feeds"); err != nil {
 		t.Fatalf("迁移后写入 category_override 失败: %v", err)
+	}
+}
+
+func TestBulkMessageBoolColumnChunking(t *testing.T) {
+	dir := t.TempDir()
+	dbFile := filepath.Join(dir, "bulk_chunk.db")
+	vault := mustTestVault(t, dir)
+
+	st, err := Open(dbFile, vault)
+	if err != nil {
+		t.Fatalf("初始化库失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:    "bulk@example.com",
+		Provider: "custom",
+		IMAPHost: "imap.example.com",
+		IMAPPort: 993,
+		Password: "secret",
+	})
+	if err != nil {
+		t.Fatalf("创建测试账号失败: %v", err)
+	}
+
+	const totalMsgs = 1250
+	ids := make([]int64, 0, totalMsgs+5)
+	now := time.Now()
+	for i := 1; i <= totalMsgs; i++ {
+		id, inserted, err := st.SaveMessage(MessageInsert{
+			AccountID:   acc.ID,
+			UID:         uint32(i),
+			FromName:    "Service Bot",
+			FromAddress: "noreply@example.com",
+			ToAddress:   "bulk@example.com",
+			Subject:     fmt.Sprintf("Code #%d", i),
+			OTPCode:     "123456",
+			ReceivedAt:  now.Add(-time.Duration(i) * time.Second),
+			IsRead:      false,
+		})
+		if err != nil || !inserted {
+			t.Fatalf("插入第 %d 封邮件失败: inserted=%v, err=%v", i, inserted, err)
+		}
+		ids = append(ids, id)
+	}
+	// 混入重复 ID 与非法 0 值，验证去重与超千条 SQLite 参数分片更新
+	ids = append(ids, ids[0], ids[totalMsgs-1], 0, -5)
+
+	targets, err := st.SetMessagesRead(ids, true)
+	if err != nil {
+		t.Fatalf("超千封邮件分片标为已读失败: %v", err)
+	}
+	if len(targets) != totalMsgs {
+		t.Fatalf("返回 Flag 回写目标数异常: got=%d, want=%d", len(targets), totalMsgs)
+	}
+	counts, err := st.GetOverviewCounts()
+	if err != nil || counts.Unread != 0 {
+		t.Fatalf("批量标已读后未读计数异常: counts=%+v, err=%v", counts, err)
+	}
+
+	undoTargets, err := st.SetMessagesRead(ids, false)
+	if err != nil || len(undoTargets) != totalMsgs {
+		t.Fatalf("超千封邮件分片撤销未读失败: len=%d, err=%v", len(undoTargets), err)
+	}
+	countsAfterUndo, _ := st.GetOverviewCounts()
+	if countsAfterUndo.Unread != totalMsgs {
+		t.Fatalf("撤销后未读计数未恢复: got=%d, want=%d", countsAfterUndo.Unread, totalMsgs)
 	}
 }

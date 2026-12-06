@@ -160,7 +160,15 @@ MAILBOX_ACCESS_PIN="你的安全口令" docker compose up -d
 MAILBOX_ACCESS_PIN="你的安全口令" docker compose -f docker-compose.lite.yml up -d
 ```
 
-启动后访问 `http://服务器IP:18888`（或直接访问 `http://服务器IP:18888/tg` 进入双版本标配的 TeleMail 对话/频道界面）。若通过域名反代暴露至公网，强烈建议在「设置 → 安全与 API」中开启 **TOTP 动态两步验证 (2FA)**。
+启动后访问 `http://服务器IP:18888`（或直接访问 `http://服务器IP:18888/tg` 进入双版本标配的 TeleMail 对话/频道界面）。
+
+> 🌐 **Cloudflare Tunnel (`cloudflared`) / Nginx / Caddy 反代暴露指南**：
+> 1. **绑定本机回环 + 启用强鉴权**：通过 `cloudflared` 或同机反代暴露公网时，建议仅映射回环端口（Docker 改用 `-p 127.0.0.1:18888:18888`，二进制启动加 `--host 127.0.0.1 --require-auth` 并设置 `MAILBOX_ACCESS_PIN`），再将隧道指向 `http://127.0.0.1:18888`，并在「设置 → 安全与 API」开启 **TOTP 动态两步验证 (2FA)**：
+>    ```bash
+>    MAILBOX_ACCESS_PIN="你的强口令" maillite serve --host 127.0.0.1 --port 18888 --require-auth
+>    cloudflared tunnel --url http://127.0.0.1:18888
+>    ```
+> 2. **防误锁 `cloudflared` 内网 IP & 防隧道免密绕过**：MailLite 原生识别可信反代的 `CF-Connecting-IP`、`X-Forwarded-For`、`X-Real-IP` 与 `Cf-Visitor`（HTTPS Cookie 自动加 `Secure`），并内置 Cloudflare 官方边缘网段校验——公网扫描器输错 5 次 PIN 只会封禁**攻击者真实公网 IP** 10 分钟，绝不会把 `cloudflared` 或反代容器自身锁死；即使桌面端忘记加 `--require-auth`，一旦检测到隧道转发头也会强制拦截免密回环访问。
 
 ### 方式三：从源码构建（需 Node.js 20+ 与 Go 1.26+）
 
@@ -188,9 +196,13 @@ make release-all
 ### 1. 挂起等待最新验证码 / 确认链接：`GET /api/v1/otp/latest`
 
 ```bash
-# 最多挂起 25 秒，等待 dev@example.com 收到来自 github 且晚于 id=120 的新验证码，到达瞬间 0ms 返回
+# 场景 A（直连单邮箱）：最多挂起 25 秒，等待 dev@example.com 收到来自 github 且晚于 id=120 的新验证码，到达瞬间 0ms 返回
 curl -s -H "Authorization: Bearer mht_你的只读令牌" \
   "http://127.0.0.1:18888/api/v1/otp/latest?to=dev@example.com&sender=github&after_id=120&wait=25s"
+
+# 场景 B（Catch-All 泛域名路由 / +别名并发接码）：*@catchall.dev 统一转发至主邮箱 master@gmail.com，按子地址精准取码防串号
+curl -s -H "Authorization: Bearer mht_你的只读令牌" \
+  "http://127.0.0.1:18888/api/v1/otp/latest?to=reg%2B01@catchall.dev&sender=github&after_id=120&wait=25s"
 ```
 
 | 查询参数 | 说明 |
@@ -204,7 +216,7 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
 
 > 🔑 **鉴权方式**：支持请求头 `Authorization: Bearer mht_xxx`、`X-API-Token: mht_xxx` 或 URL 参数 `?token=mht_xxx`。
 
-返回 JSON 示例：
+返回 JSON 示例（以 Catch-All 泛域名转发为例，`account_email` 标识实际收信主邮箱，`to_address` 优先回显命中的目标子地址）：
 ```json
 {
   "ok": true,
@@ -216,8 +228,8 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
   "subject": "[GitHub] Please verify your device",
   "from_name": "GitHub",
   "from_address": "noreply@github.com",
-  "account_email": "dev@example.com",
-  "to_address": "dev@example.com",
+  "account_email": "master@gmail.com",
+  "to_address": "reg+01@catchall.dev",
   "received_at": "2026-12-05T13:20:08Z",
   "snippet": "Your verification code is 849201..."
 }
@@ -257,7 +269,7 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
 | --- | --- |
 | `MAILBOX_ACCESS_PIN` | 初始外部/云端访问口令（数据库尚未配置口令时自动生效；`--require-auth` 模式下必填） |
 | `MAILBOX_MASTER_KEY` | 自定义 AES-256-GCM 主加密密钥（未指定时：macOS 存入系统 Keychain，Linux / Windows / Docker 自动生成 `0600` `.master.key`） |
-| `MAILBOX_TRUSTED_PROXIES` | 自定义可信反向代理对端 IP 或 CIDR 白名单（逗号分隔，如 `172.16.0.0/12,10.0.0.0/8`），用于多级反代穿透提取真实客户端 IP |
+| `MAILBOX_TRUSTED_PROXIES` | 额外可信反向代理对端 IP 或 CIDR 白名单（逗号分隔，如 `192.168.1.2,10.0.0.0/8`）。`--require-auth` / Docker 模式下默认已自动信任本机回环、RFC1918 私网、IPv6 ULA、Tailscale 及 Cloudflare 官方边缘网段；桌面非 `--require-auth` 模式默认仅信任回环与 Tailscale（防局域网伪造转发头），跨机局域网反代时可通过此变量显式放行 |
 | `HTTPS_PROXY` / `ALL_PROXY` | 系统默认代理候选识别（也可在 Web 设置页内独立配置海外邮箱专用代理） |
 
 ---

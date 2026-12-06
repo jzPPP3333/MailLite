@@ -160,7 +160,15 @@ MAILBOX_ACCESS_PIN="your-strong-passcode" docker compose up -d
 MAILBOX_ACCESS_PIN="your-strong-passcode" docker compose -f docker-compose.lite.yml up -d
 ```
 
-Open `http://<server-ip>:18888` (or `http://<server-ip>:18888/tg` directly for TeleMail). When exposing behind a public reverse proxy, enable **TOTP 2FA** under `Settings → Security & API`.
+Open `http://<server-ip>:18888` (or `http://<server-ip>:18888/tg` directly for TeleMail).
+
+> 🌐 **Cloudflare Tunnel (`cloudflared`) / Nginx / Caddy Reverse-Proxy Notes**:
+> 1. **Bind to Loopback + Enforce Auth**: When publishing via `cloudflared` or a local reverse proxy, bind the HTTP port to loopback (`-p 127.0.0.1:18888:18888` in Docker, or `--host 127.0.0.1 --require-auth` with `MAILBOX_ACCESS_PIN` on bare metal), point the tunnel to `http://127.0.0.1:18888`, and enable **TOTP 2FA** under `Settings → Security & API`:
+>    ```bash
+>    MAILBOX_ACCESS_PIN="your-strong-passcode" maillite serve --host 127.0.0.1 --port 18888 --require-auth
+>    cloudflared tunnel --url http://127.0.0.1:18888
+>    ```
+> 2. **Zero False Tunnel Lockouts & Loopback Bypass Protection**: MailLite natively resolves `CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP`, and `Cf-Visitor` (auto-enabling `Secure` session cookies over HTTPS tunnels) with built-in Cloudflare edge CIDR validation—if a public scanner fails the PIN 5 times, only the **scanner's real public IP** is cooled down for 10 minutes instead of locking out your `cloudflared` / proxy container IP; even if `--require-auth` is omitted on desktop, requests carrying tunnel forwarding headers never receive passwordless loopback access.
 
 ### Option 3: Build from Source (Requires Node.js 20+ & Go 1.26+)
 
@@ -188,9 +196,13 @@ Built for Playwright, Puppeteer, Cypress, and Python E2E scripts. Authenticated 
 ### 1. Wait for Latest OTP / Verification Link: `GET /api/v1/otp/latest`
 
 ```bash
-# Block up to 25s for a new GitHub verification mail to dev@example.com with id > 120; returns in 0ms on arrival
+# Case A (Direct mailbox): block up to 25s for a new GitHub OTP to dev@example.com with id > 120; returns in 0ms on arrival
 curl -s -H "Authorization: Bearer mht_your_readonly_token" \
   "http://127.0.0.1:18888/api/v1/otp/latest?to=dev@example.com&sender=github&after_id=120&wait=25s"
+
+# Case B (Catch-All domain routing / +alias parallel signups): *@catchall.dev forwards to master@gmail.com with exact sub-address isolation
+curl -s -H "Authorization: Bearer mht_your_readonly_token" \
+  "http://127.0.0.1:18888/api/v1/otp/latest?to=reg%2B01@catchall.dev&sender=github&after_id=120&wait=25s"
 ```
 
 | Query Param | Description |
@@ -204,7 +216,7 @@ curl -s -H "Authorization: Bearer mht_your_readonly_token" \
 
 > 🔑 **Authentication**: Pass `Authorization: Bearer mht_xxx`, `X-API-Token: mht_xxx`, or `?token=mht_xxx`.
 
-Example JSON response:
+Example JSON response (Catch-All domain forwarding shown—`account_email` identifies the master IMAP inbox while `to_address` echoes the matched recipient sub-address):
 ```json
 {
   "ok": true,
@@ -216,8 +228,8 @@ Example JSON response:
   "subject": "[GitHub] Please verify your device",
   "from_name": "GitHub",
   "from_address": "noreply@github.com",
-  "account_email": "dev@example.com",
-  "to_address": "dev@example.com",
+  "account_email": "master@gmail.com",
+  "to_address": "reg+01@catchall.dev",
   "received_at": "2026-12-05T13:20:08Z",
   "snippet": "Your verification code is 849201..."
 }
@@ -257,7 +269,7 @@ Paste `email@example.com----app_password` lines to **batch-import dozens of acco
 | --- | --- |
 | `MAILBOX_ACCESS_PIN` | Initial access passcode (applied when no passcode is stored in SQLite yet; required in `--require-auth` / Docker mode) |
 | `MAILBOX_MASTER_KEY` | Custom AES-256-GCM master key (if unset: stored in macOS Keychain on Darwin, or persisted as `0600` `.master.key` on Linux/Windows/Docker) |
-| `MAILBOX_TRUSTED_PROXIES` | Comma-separated list of trusted reverse-proxy peer IPs or CIDRs (e.g. `172.16.0.0/12,10.0.0.0/8`) allowed to supply forwarded client IP headers |
+| `MAILBOX_TRUSTED_PROXIES` | Extra comma-separated trusted reverse-proxy peer IPs or CIDRs (e.g. `192.168.1.2,10.0.0.0/8`). In `--require-auth` / Docker mode, loopback, RFC1918 private networks, IPv6 ULA, Tailscale, and official Cloudflare edge CIDRs are trusted automatically; in desktop non-`--require-auth` mode, only loopback and Tailscale are trusted by default (preventing LAN header spoofing) unless whitelisted here |
 | `HTTPS_PROXY` / `ALL_PROXY` | Fallback system proxy candidates (can also be configured independently inside Web Settings) |
 
 ---
