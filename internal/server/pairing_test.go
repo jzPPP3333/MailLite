@@ -140,9 +140,6 @@ for path in CommandLine.arguments.dropFirst() {
 	claimRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(claimRec, claimReq)
 	expectedRedirect := "/tg"
-	if config.IsLite {
-		expectedRedirect = "/"
-	}
 	if claimRec.Code != http.StatusFound || claimRec.Header().Get("Location") != expectedRedirect {
 		t.Fatalf("expected 302 redirect to %s, got %d (%s)", expectedRedirect, claimRec.Code, claimRec.Header().Get("Location"))
 	}

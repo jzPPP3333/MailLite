@@ -55,6 +55,7 @@ type SenderThread struct {
 	UnreadCount         int       `json:"unread_count"`
 	OTPCount            int       `json:"otp_count"`
 	StarredCount        int       `json:"starred_count"`
+	AccountCount        int       `json:"account_count"`
 	LastMessageID       int64     `json:"last_message_id"`
 	LastAccountID       int64     `json:"last_account_id"`
 	LastAccountEmail    string    `json:"last_account_email"`
@@ -386,6 +387,7 @@ func (s *Store) ListSenderThreads(q ThreadQuery) ([]SenderThread, int, error) {
 				COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
 				COALESCE(SUM(CASE WHEN otp_code != '' THEN 1 ELSE 0 END), 0) AS otp_count,
 				COALESCE(SUM(CASE WHEN is_starred = 1 THEN 1 ELSE 0 END), 0) AS starred_count,
+				COUNT(DISTINCT account_id) AS account_count,
 				MAX(CASE WHEN direction != 'outbound' AND TRIM(from_name) != '' THEN from_name ELSE '' END) AS peer_name,
 				MAX(CASE WHEN direction != 'outbound' AND TRIM(from_address) != '' THEN from_address ELSE '' END) AS peer_addr
 			FROM base
@@ -425,6 +427,7 @@ func (s *Store) ListSenderThreads(q ThreadQuery) ([]SenderThread, int, error) {
 			agg.unread_count,
 			agg.otp_count,
 			agg.starred_count,
+			agg.account_count,
 			latest.id,
 			latest.account_id,
 			latest.account_email,
@@ -473,6 +476,7 @@ func (s *Store) ListSenderThreads(q ThreadQuery) ([]SenderThread, int, error) {
 			&t.UnreadCount,
 			&t.OTPCount,
 			&t.StarredCount,
+			&t.AccountCount,
 			&t.LastMessageID,
 			&t.LastAccountID,
 			&t.LastAccountEmail,

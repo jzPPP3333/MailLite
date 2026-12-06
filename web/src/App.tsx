@@ -190,7 +190,14 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
               setMessages((prev) => {
                 if (prev.some((m) => m.id === incoming.id)) return prev;
                 setTotalMessages((t) => t + 1);
-                return [incoming, ...prev];
+                const next = [incoming, ...prev];
+                next.sort((a, b) => {
+                  const ta = new Date(a.received_at).getTime() || 0;
+                  const tb = new Date(b.received_at).getTime() || 0;
+                  if (tb !== ta) return tb - ta;
+                  return b.id - a.id;
+                });
+                return next;
               });
             }
           }
@@ -294,14 +301,47 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     loadOverview();
   };
 
-  const handleSyncAll = async () => {
+  const handleSyncAll = useCallback(async () => {
     setSyncingAll(true);
     try {
       await api.syncAll();
+      await Promise.all([loadOverview(), loadMessages(true, 0)]);
     } finally {
-      setTimeout(() => setSyncingAll(false), 900);
+      setTimeout(() => setSyncingAll(false), 500);
     }
-  };
+  }, [loadOverview, loadMessages]);
+
+  const handleSyncSingleAccount = useCallback(
+    async (id: number) => {
+      await api.syncAccount(id);
+      await Promise.all([loadOverview(), loadMessages(true, 0)]);
+    },
+    [loadOverview, loadMessages]
+  );
+
+  // 从外部注册页点击“发送验证码”切回本窗口时，自动静默唤醒一次即时同步，告别手动刷新
+  useEffect(() => {
+    let lastAutoSync = Date.now();
+    const onWake = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastAutoSync < 4500) return;
+      lastAutoSync = now;
+      api
+        .syncAll()
+        .then(() => {
+          loadOverview();
+          loadMessages(false, 0).catch(() => null);
+        })
+        .catch(() => null);
+    };
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    return () => {
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+    };
+  }, [loadOverview, loadMessages]);
 
   const handleReorderAccounts = useCallback(
     async (orderedIds: number[]) => {
@@ -375,7 +415,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             setEditingAccount(acc);
             setAccountModalOpen(true);
           }}
-          onSyncAccount={(id) => api.syncAccount(id)}
+          onSyncAccount={handleSyncSingleAccount}
           onReorderAccounts={handleReorderAccounts}
           onOpenSettings={() => {
             setMobileMenuOpen(false);
@@ -409,7 +449,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
               setEditingAccount(acc);
               setAccountModalOpen(true);
             }}
-            onSyncAccount={(id) => api.syncAccount(id)}
+            onSyncAccount={handleSyncSingleAccount}
             onReorderAccounts={handleReorderAccounts}
             onOpenSettings={() => {
               setMobileMenuOpen(false);

@@ -227,3 +227,66 @@ func TestLegacyAccountsMigrationBackfillsSortOrder(t *testing.T) {
 		t.Fatalf("迁移后 sort_order 回填异常: %+v", accs)
 	}
 }
+
+func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
+	dir := t.TempDir()
+	dbFile := filepath.Join(dir, "otp_v3.db")
+	vault := mustTestVault(t, dir)
+
+	st, err := Open(dbFile, vault)
+	if err != nil {
+		t.Fatalf("初始化库失败: %v", err)
+	}
+	acc, err := st.CreateAccount(AccountInput{
+		Email:    "1815974036@qq.com",
+		Provider: "qq",
+		IMAPHost: "imap.qq.com",
+		IMAPPort: 993,
+		Password: "qqpassword123456",
+	})
+	if err != nil {
+		t.Fatalf("创建 QQ 账号失败: %v", err)
+	}
+	msgID, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         567,
+		Subject:     "[OpenMinds 公益站] 邮箱验证码",
+		FromName:    "OpenMinds 公益站",
+		FromAddress: "noreply@openminds.one",
+		ToAddress:   "1815974036@qq.com",
+		ReceivedAt:  time.Now(),
+		Snippet:     `body { margin: 0; padding: 24px; background: #f4f4f5; }`,
+		TextBody:    `body { margin: 0; padding: 24px; background: #f4f4f5; } 邮箱验证码 1815974036，您好： 您的验证码是： 271099 验证码将在 15 分钟后失效。`,
+		HTMLBody:    `<!DOCTYPE html><html><head><style>body { margin: 0; padding: 24px; background: #f4f4f5; }</style></head><body><div><h1>邮箱验证码</h1><p>1815974036，您好：</p><p>您的验证码是：</p><p>271099</p><p>验证码将在 15 分钟后失效。</p></div></body></html>`,
+		OTPCode:     "18159740",
+	})
+	if err != nil {
+		t.Fatalf("插入污染测试邮件失败: %v", err)
+	}
+	_ = st.Close()
+
+	// 模拟升级前状态：清除 migration_otp_v3 标记后重新打开触发自动修复
+	rawConn, err := sqlOpenForTest(dbFile)
+	if err != nil {
+		t.Fatalf("打开测试连接失败: %v", err)
+	}
+	_, _ = rawConn.Exec(`DELETE FROM settings WHERE key = 'migration_otp_v3'`)
+	_ = rawConn.Close()
+
+	reopened, err := Open(dbFile, vault)
+	if err != nil {
+		t.Fatalf("重新打开数据库失败: %v", err)
+	}
+	defer reopened.Close()
+
+	fixed, err := reopened.GetMessage(msgID)
+	if err != nil {
+		t.Fatalf("读取修复后邮件失败: %v", err)
+	}
+	if fixed.OTPCode != "271099" {
+		t.Fatalf("期望修复后验证码为 271099, 实际得到 %q", fixed.OTPCode)
+	}
+	if fixed.Snippet == "" || fixed.Snippet[:4] == "body" {
+		t.Fatalf("期望修复后摘要已剥离 CSS, 实际得到 %q", fixed.Snippet)
+	}
+}

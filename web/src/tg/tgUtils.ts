@@ -151,15 +151,28 @@ export function getDayKey(iso: string): string {
   return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 }
 
-// 剥离营销邮件常见的隐形填充字符（U+034F / 零宽字符 / MSO 条件注释残留）
+// 剥离营销邮件常见的隐形填充字符（U+034F / 零宽字符 / MSO 条件注释残留 / 前导裸 CSS 规则块）
 export function stripEmailNoise(raw?: string): string {
   if (!raw) return '';
-  return raw
+  let s = raw
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<!\[endif\]-->/gi, '')
     .replace(/[\u034f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '')
     .replace(/\u2007{2,}/g, ' ')
     .replace(/(?:\s*\u2007\s*)+/g, ' ');
+
+  if (
+    /^\s*(?:body\s*\{|-webkit-text-size-adjust|\.ExternalClass)/i.test(s) ||
+    /\{[^{}]{3,240}:[^{}]{1,240}\}\s*[#.a-zA-Z0-9_*]+\s*\{/.test(s)
+  ) {
+    s = s
+      .replace(
+        /(?:@media\s+[^{]+\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}|[a-zA-Z0-9_.\-#*,:\s>\[\]="'()]+\{[^{}]*\})/g,
+        ' '
+      )
+      .trim();
+  }
+  return s;
 }
 
 export function cleanPreviewText(raw?: string): string {

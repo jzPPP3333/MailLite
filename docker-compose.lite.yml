@@ -1,5 +1,6 @@
 services:
   maillite-pure:
+    image: ghcr.io/jzppp3333/maillite:lite
     build:
       context: .
       args:

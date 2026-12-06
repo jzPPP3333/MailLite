@@ -164,6 +164,9 @@ func (s *Server) handleAutomationLatestOTP(w http.ResponseWriter, r *http.Reques
 	}
 
 	if len(items) == 0 && waitDur > 0 {
+		if s.manager != nil {
+			s.manager.TriggerSyncAll()
+		}
 		ch, unsubscribe := s.hub.Subscribe()
 		defer unsubscribe()
 

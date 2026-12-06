@@ -8,6 +8,9 @@ on:
 permissions:
   contents: write
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   release-dual-editions:
     runs-on: ubuntu-latest
@@ -60,7 +63,7 @@ jobs:
         with:
           body: |
             ### 📦 双版本发行包选型说明
-            - **🌱 Lite 极简纯收件版 (`maillite-lite-*`)**：编译期已物理移除 SMTP 发信、在线翻译、iOS Bark 及 Telegram Bot 外联模块，二进制仅保留只读 IMAP 收信、垃圾箱巡检、本地验证码/链接提取、反追踪沙箱、手机扫码 PWA 与本地 `?wait=25s` 接码 API，适合追求极致纯粹与零外发的洁癖用户。
+            - **🌱 Lite 多邮箱只读聚合版 (`maillite-lite-*`)**：专为多邮箱聚合且只收信用户打造。内置经典三栏 (`/`) 与独创 **TeleMail (`/tg`) 类 TG 只读对话/频道双界面**，编译期物理移除 SMTP 发信、在线翻译、iOS Bark 及 Telegram Bot 外联模块，仅维持只读 IMAP 同步、垃圾箱巡检、本地提码/提链接、反追踪沙箱、手机扫码 PWA 与本地 `?wait=25s` 接码 API。
             - **🚀 Full 完整功能版 (`maillite-full-*`)**：包含全部 Lite 核心能力，并内置 TeleMail 双向 SMTP 回信发附件、原位排版双语翻译（含本地敏感信息占位遮罩）、iOS Bark 锁屏自动拷码推送与 Telegram Bot `/otp` 双向指令查码。
           files: |
             dist/maillite-lite-*.tar.gz

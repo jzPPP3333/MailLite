@@ -10,8 +10,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"mailbox-hub/internal/config"
 )
 
 type pairTicket struct {
@@ -50,9 +48,7 @@ func (s *Server) handleCreatePairing(w http.ResponseWriter, r *http.Request) {
 	}
 
 	target := strings.TrimSpace(req.Target)
-	if config.IsLite {
-		target = "/"
-	} else if target != "/" && target != "/tg" {
+	if target != "/" && target != "/tg" {
 		target = "/tg"
 	}
 
@@ -106,9 +102,7 @@ func (s *Server) handleClaimPairing(w http.ResponseWriter, r *http.Request) {
 
 	ticket := strings.TrimSpace(r.URL.Query().Get("t"))
 	target := strings.TrimSpace(r.URL.Query().Get("to"))
-	if config.IsLite {
-		target = "/"
-	} else if target != "/" && target != "/tg" {
+	if target != "/" && target != "/tg" {
 		target = "/tg"
 	}
 

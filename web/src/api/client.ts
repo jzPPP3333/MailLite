@@ -1,3 +1,5 @@
+import { IS_LITE_EDITION } from '../edition';
+
 export interface OverviewCounts {
   total: number;
   unread: number;
@@ -115,6 +117,7 @@ export interface SenderThread {
   unread_count: number;
   otp_count: number;
   starred_count: number;
+  account_count?: number;
   last_message_id: number;
   last_account_id: number;
   last_account_email: string;
@@ -299,15 +302,19 @@ export const api = {
   getMessage: (id: number, markRead = true) =>
     request<MessageDetail>(`/api/messages/${id}?mark_read=${markRead ? '1' : '0'}`),
 
-  translateMessage: (id: number, force = false) =>
-    request<{
-      translated_subject: string;
-      translated_body: string;
-      has_translated_html: boolean;
-      source_lang: string;
-    }>(`/api/messages/${id}/translate?force=${force ? '1' : '0'}`, {
-      method: 'POST',
-    }),
+  translateMessage: IS_LITE_EDITION
+    ? (async () => {
+        throw new Error('Lite edition');
+      })
+    : (id: number, force = false) =>
+        request<{
+          translated_subject: string;
+          translated_body: string;
+          has_translated_html: boolean;
+          source_lang: string;
+        }>(`/api/messages/${id}/translate?force=${force ? '1' : '0'}`, {
+          method: 'POST',
+        }),
 
   messageAction: (
     action:
@@ -362,11 +369,15 @@ export const api = {
       body: JSON.stringify({ sender_key: senderKey, action }),
     }),
 
-  sendTGMail: (payload: SendMailPayload) =>
-    request<MessageSummary>('/api/tg/send', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+  sendTGMail: IS_LITE_EDITION
+    ? (async () => {
+        throw new Error('Lite edition');
+      })
+    : (payload: SendMailPayload) =>
+        request<MessageSummary>('/api/tg/send', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
 
   listTGMessages: (params: {
     sender_key?: string;
@@ -516,15 +527,19 @@ export const api = {
       { method: 'POST' }
     ),
 
-  testTGBot: (payload: {
-    tg_bot_token?: string;
-    tg_chat_id?: string;
-    public_url?: string;
-  }) =>
-    request<{ ok: boolean }>('/api/notify/test-tg', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+  testTGBot: IS_LITE_EDITION
+    ? (async () => {
+        throw new Error('Lite edition');
+      })
+    : (payload: {
+        tg_bot_token?: string;
+        tg_chat_id?: string;
+        public_url?: string;
+      }) =>
+        request<{ ok: boolean }>('/api/notify/test-tg', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
 
   detectProxies: () =>
     request<{ candidates: ProxyCandidate[] }>('/api/proxy/detect'),
@@ -532,15 +547,19 @@ export const api = {
   testNotify: () =>
     request<{ ok: boolean }>('/api/notify/test', { method: 'POST' }),
 
-  testBark: (payload: {
-    bark_url?: string;
-    bark_auto_copy?: boolean;
-    public_url?: string;
-  }) =>
-    request<{ ok: boolean }>('/api/notify/test-bark', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+  testBark: IS_LITE_EDITION
+    ? (async () => {
+        throw new Error('Lite edition');
+      })
+    : (payload: {
+        bark_url?: string;
+        bark_auto_copy?: boolean;
+        public_url?: string;
+      }) =>
+        request<{ ok: boolean }>('/api/notify/test-bark', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
 
   getServiceStatus: () => request<ServiceStatus>('/api/service/status'),
 

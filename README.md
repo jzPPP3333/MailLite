@@ -1,64 +1,181 @@
 # MailLite · 轻量多邮箱实时对话看信与隐私接码终端
 
 <p align="left">
-  <img src="web/public/icon.svg" width="72" height="72" alt="MailLite Logo" />
+  <img src="web/public/icon.svg" width="76" height="76" alt="MailLite Logo" />
 </p>
 
 <p align="left">
-  <strong>零 AI 读信 · 零敏感外发 · 纯 Go 单文件（无 CGO） · TeleMail 聊天气泡看信 · 手机扫码 PWA 与脚本 0ms 接码</strong>
+  <a href="https://github.com/jzPPP3333/MailLite/releases/latest"><img src="https://img.shields.io/github/v/release/jzPPP3333/MailLite?style=flat-square&label=Release&color=2563eb" alt="GitHub Release" /></a>
+  <a href="https://github.com/jzPPP3333/MailLite/actions"><img src="https://img.shields.io/github/actions/workflow/status/jzPPP3333/MailLite/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
+  <a href="https://github.com/jzPPP3333/MailLite/pkgs/container/maillite"><img src="https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-0ea5e9?style=flat-square&logo=docker&logoColor=white" alt="GHCR Multi-Arch" /></a>
+  <img src="https://img.shields.io/badge/Go-1.26%2B%20(CGO__ENABLED%3D0)-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Pure Go" />
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/jzPPP3333/MailLite?style=flat-square&color=10b981" alt="License" /></a>
 </p>
 
-**MailLite** 是一款专为多邮箱重度用户、独立开发者与自动化测试打造的**纯本地隐私优先、极致轻量的多邮箱实时收件与验证码聚合器**。
+<p align="left">
+  <strong>零 AI 读信 · 零遥测外发 · 纯 Go 单文件（无 CGO） · TeleMail 聊天气泡看信 · 手机扫码 PWA 与脚本 0ms 接码</strong>
+</p>
 
-不同于动辄数百 MB 的 Electron 客户端、需要配置域名的临时接码站，或将私人邮件喂给云端大模型的 AI 邮箱助手，MailLite 编译后仅为一个 **约 13~14MB 的单文件可执行程序**（嵌入式 React 前端 + 纯 Go SQLite WAL/FTS5），常驻数十个邮箱内存仅占 **30~50 MB**。
+<p align="left">
+  <a href="#-双版本发行按需选择安全与功能边界">双版本选型</a> ·
+  <a href="#-核心特性">核心特性</a> ·
+  <a href="#-快速开始">快速开始</a> ·
+  <a href="#-自动化脚本零延迟接码-api">接码 API</a> ·
+  <a href="#-内置邮箱预设与智能分流">邮箱预设</a> ·
+  <a href="#-命令行参数与环境变量">配置参考</a>
+</p>
 
 ---
 
-## 📦 双版本同步发行：按需选择你的安全与功能边界
+**MailLite** 是一款面向多邮箱重度用户、独立开发者与自动化测试场景的**纯本地、隐私优先、超轻量多邮箱实时收件与验证码聚合终端**。
 
-每次发布均通过编译期物理裁剪同步提供两个独立版本（详见 [EDITIONS.md](EDITIONS.md)）：
+无需忍受动辄数百 MB 内存的 Electron 客户端、无需折腾域名自建临时接码站，也不必担心私人账单与验证码被上传给云端大模型——MailLite 编译后仅为一个 **约 13~14 MB 的零依赖单文件可执行程序**（内嵌 React 前端 + 纯 Go SQLite WAL/FTS5 引擎），同时常驻数十个邮箱内存占用仅 **30~50 MB**。
 
-| 发行版本 | 定位与适用场景 | 核心包含能力 | 编译期物理移除项 |
+### 🖥️ 界面预览
+
+| 💬 Full 双向 `TeleMail`（`/tg`）对话与回信 | 📥 经典三栏高效收件工作台（`/`） | 🌱 Lite 多邮箱只读 `TeleMail`（`/tg` 默认首屏） |
+| :---: | :---: | :---: |
+| ![TeleMail 对话流看信](docs/screenshots/telemail-chat.webp) | ![经典三栏收件台](docs/screenshots/classic-workbench.webp) | ![Lite 多邮箱聚合 TeleMail](docs/screenshots/lite-telemail-v2.webp) |
+
+---
+
+## 📦 双版本发行：按需选择安全与功能边界
+
+每次 Release 均通过**编译期物理裁剪**（Go Build Tag `-tags lite` + 前端 Tree-Shaking）同步构建两个独立单文件版本（架构细节与验证方式见 [EDITIONS.md](EDITIONS.md)）：
+
+| 发行版本 | 适用人群与界面形态 | 包含能力 | 编译期物理剥离模块 |
 | --- | --- | --- | --- |
-| **🌱 Lite 极简纯收件版**<br>`maillite-lite-*` | **安全洁癖 / 纯收信接码专用**<br>翠绿极简风单界面（Gzip JS 仅 `98.9 KB`），**零第三方外联代码** | 多邮箱 IMAP IDLE 秒级只读收信、垃圾箱防漏巡检、国内外代理分流、极简收件台、本地提码/提确认链接、反追踪沙箱、单页极简设置、手机扫码 PWA、`?wait=25s` 接码 API | 物理剥离 `TeleMail (/tg) 聊天室`、`SMTP 发信`、`在线翻译`、`Bark 推送`、`Telegram Bot` 代码与 UI |
-| **🚀 Full 完整功能版**<br>`maillite-full-*` | **主力日常 / 全场景看信回信与移动秒推**<br>海蓝双界面旗舰工作台 | 包含 Lite 版全部能力 + **独创 `TeleMail (/tg)` 聊天气泡看信与双向 SMTP 回信发附件** + **原位排版双语翻译（含本地敏感凭据遮罩）** + **iOS Bark 锁屏自动拷码** + **TG Bot `/otp` 双向查码** + **TOTP 2FA** | 无裁剪（在线翻译默认关闭静默预译，支持一键总开关禁用） |
+| **🌱 Lite 多邮箱聚合收件版**<br>`maillite-lite-*` | **多邮箱聚合只收信 / 安全洁癖专用**<br>清爽双视图工作台（`/` 三栏 + **`/tg` 类 TG 对话/频道台**），二进制仅连接你配置的 IMAP 邮局 | 多邮箱 `IMAP IDLE` 秒级收信、垃圾箱防漏巡检、国内外智能代理分流、**`TeleMail (/tg)` 气泡流与多邮箱筛选胶囊**、本地提码/提确认链接、反追踪沙箱、手机扫码 PWA、`?wait=25s` 接码 API | 彻底移除 `SMTP 发信`、`在线翻译`、`Bark 推送`、`Telegram Bot` 源码与外发路由 |
+| **🚀 Full 完整功能版**<br>`maillite-full-*` | **主力日常 / 全场景看信回信与移动秒推**<br>海蓝双视图旗舰工作台（`/` + `/tg`） | Lite 版全部能力 + **`TeleMail (/tg)` 底部输入框 SMTP 双向回信/发附件** + **原位排版双语翻译（含本地敏感凭据遮罩）** + **iOS Bark 锁屏自动拷码** + **TG Bot `/otp` 查码** + **TOTP 2FA** | 无裁剪（后台自动预翻译默认关闭，支持一键总开关彻底禁用在线翻译） |
+
+> 💡 **一行命令自验 Lite 版纯净度**：
+> ```bash
+> strings ./maillite-lite-* | grep -E "(translate\.google|api\.telegram\.org|api\.day\.app|net/smtp)" || echo "CLEAN: 零外发模块残留"
+> ```
 
 ---
 
-## ✨ 五大差异化亮点
+## ✨ 核心特性
 
-### 1. 💬 独创 `TeleMail`（`/tg`）即时通讯式看信与回信体验
-除了经典三栏高效收件台（`/`），内置完整的 **Telegram 对话流界面（`/tg`）**：
-- 自动按发件人聚合往来邮件为聊天气泡，置顶虚拟 **「🔑 验证码速递 Bot」**，列表页一键秒拷验证码；
-- 原生识别 **4~8 位中英文验证码** 与 **Magic Link 注册确认链接**（支持直开或一键复制进防关联浏览器）；
-- 支持会话置顶、静音、归档折叠，以及底部输入框直接通过 **SMTP 双向回信与发附件**。
+### 1. 💬 独创 `TeleMail`（`/tg`）即时通讯式看信（Lite 只读 / Full 双向，双版本核心特色）
+除了经典高效的三栏收件工作台（`/`），**Lite 版与 Full 版均原生标配完整的 Telegram 风格对话/频道界面（`/tg`）**：
+- **专为多邮箱聚合看信打造**：自动按发件人跨多邮箱将邮件聚合为聊天气泡（直观显示 `跨 N 邮箱` 标识、顶部横向多邮箱筛选胶囊一键秒切、气泡内一键复制收件邮箱），亦可切换为按收件号排列的「邮箱频道」视图，支持会话置顶、静音免打扰与归档夹折叠。
+- **置顶「验证码速递 Bot」**：离线规则引擎精准提取 **4~8 位中英文验证码** 与 **Magic Link 注册确认链接**，列表页一键复制验证码或直拷确认链接至防关联浏览器。
+- **按版本精准定界**：`Lite` 版采用**只读广播频道底栏**（零发信框、零外发风险），`Full` 版额外提供底部聊天输入框直接 **SMTP 回复 / 发送附件**。
 
-### 2. 🛡️ 零 AI 读信 · 零静默外发 · 军规级隐私防线
-针对社区高度关注的「邮件含验证码、账单、重置链接等核心隐私，AI 读信可能泄密」痛点，MailLite 从架构层彻底杜绝隐私泄露：
-- **零大模型 / 零遥测**：代码库完全不含任何 OpenAI / Claude 等第三方 AI SDK、埋点或外部统计脚本。验证码与激活链接提取 **100% 由本地确定性规则与正则引擎离线完成**。
-- **富文本反追踪沙箱**：邮件 HTML 运行在无脚本隔离 `iframe`（禁用 `allow-same-origin`）与严格 CSP（`img-src 'self' data:`）下，**默认自动剥离外部图片、远程字体与 `1x1` 追踪像素**，防止发件人探测你的真实 IP 与阅读时间；需看海报图时可单封点「显示图片」临时放行。
-- **翻译前本地脱敏遮罩**：后台自动预翻译默认关闭（且对验证码/安全重置邮件硬性熔断跳过）；手动点击「译为中文 / 双语对照」时，系统先在本地将验证码、带参私密链接与长令牌替换为 `[[MHS_0]]` 占位符，仅把普通语句发往翻译接口，返回后再于本地精准还原，并提供「彻底禁用在线翻译」总开关。
-- **全凭证落盘加密**：邮箱授权码、访问口令、Bark Key、Telegram Bot Token、TOTP 密钥及 API Token 全部经 **AES-256-GCM** 加密落盘（macOS 优先存入系统 Keychain，Linux / Docker / Windows 支持主密钥文件或 `MAILBOX_MASTER_KEY` 环境变量）。
+### 2. 🛡️ 可审计的本地隐私与安全架构
+针对「邮箱内含验证码、密码重置链接与私人账单，不敢交给 AI 或第三方云端」的核心痛点，从底层消除泄露面：
+- **零大模型 · 零遥测埋点**：代码库不含任何第三方 AI SDK 或统计脚本；验证码提取、链接识别与全文检索（SQLite FTS5）**100% 在本地离线完成**。
+- **HTML 反追踪隔离沙箱**：邮件正文渲染于无脚本隔离 `iframe`（禁用 `allow-same-origin`）与严格 CSP（`img-src 'self' data:`）内，**默认拦截外部图片、远程字体与 `1x1` 追踪像素**，防止发件人探测真实 IP 与阅读时间；需要查看海报时可单封手动放行。
+- **翻译前本地占位脱敏**：手动触发「译为中文 / 双语对照」时，先在本地将验证码、带参私密 URL 与长 Token 替换为 `[[MHS_0]]` 占位符，仅发送普通文本翻译并在本地还原；对安全验证邮件硬性跳过自动预译。
+- **AES-256-GCM 凭据保险箱 + 网关防护**：邮箱授权码、访问口令、TOTP 密钥及推送/API Token 全部经 **AES-256-GCM** 加密存储（macOS 优先写入系统 Keychain，Linux / Windows / Docker 持久化于 `0600` 主密钥或环境变量）；HTTP 层内置 **DNS Rebinding 主机头校验**、**CSRF 同源守卫**与**防时序攻击 + IP 失败锁定限流**。
 
-### 3. 🌐 智能国内外代理分流 & 垃圾箱防漏码巡检
-- **防超时 + 防异地风控分流**：`Gmail` 等海外邮箱自动走本地 HTTP / SOCKS5 代理（支持一键扫描本机 Clash / Surge / v2ray 端口并测速）；`QQ 邮箱 / 163 / 126 / 腾讯阿里飞书企邮` 强制直连（`DIRECT`），杜绝挂代理登录触发异地风控冻结授权码；内置网易 **RFC 2971 `IMAP ID`** 握手防 `Unsafe Login`。
-- **无损同步 + Spam 防漏巡检**：全程使用 `BODY.PEEK[]` 拉信，绝不破坏原邮箱未读状态；独立维持 `IMAP IDLE` 秒级长连接，并每 2 分钟低开销自动巡检 `[Gmail]/Spam`、`Junk`、`垃圾邮件` 文件夹，自动挽回误入垃圾箱的验证码邮件。
+### 3. 🌐 国内外邮箱智能代理分流 & 垃圾箱防漏巡检
+- **防连接超时 + 防异地风控冻结**：`Gmail / Outlook / iCloud / Fastmail` 等海外邮局自动走 HTTP / SOCKS5 代理（支持一键扫描本机 Clash / Surge / v2ray 端口并测速）；`QQ / 163 / 126 / 腾讯阿里飞书企邮` **强制直连（`DIRECT`）**，避免挂代理登录触发异地风控导致授权码失效；内置网易 **RFC 2971 `IMAP ID`** 握手防 `Unsafe Login` 报错。
+- **无损未读状态 + Spam 防漏码**：全程采用 `BODY.PEEK[]` 只读拉取，绝不改写原邮箱未读标记；独立维持 `IMAP IDLE` 秒级推送长连接，并每 2 分钟低开销巡检 `[Gmail]/Spam`、`Junk`、`垃圾邮件` 文件夹，自动捞回误入垃圾箱的验证码。
 
-### 4. 📱 手机端全场景丝滑体验（扫码免密配对 + PWA + Bark + TG Bot）
-- **纯标准库 SVG 二维码免密配对**：电脑端打开「设置 → 手机与推送 → 生成扫码登录」，手机相机一扫即领 30 天动态 `HMAC-SHA256` 会话（二维码仅含 120 秒一次性随机票据，不含明文口令，扫一次即焚；支持一键踢出全部已登录外部设备）。
-- **原生级移动 PWA**：适配高清 `apple-touch-icon`、`100dvh` 动态视口、灵动岛/底部横条安全区与**手机边缘右滑返回手势**（滑动返回会话列表而非直接划出 App）。
-- **双通道秒推**：原生支持 **iOS Bark**（下拉锁屏通知自动复制验证码到手机剪贴板）与 **Telegram Bot**（实时推送 + 随时发送 `/otp`、`/latest`、`/status` 双向查码）。
+### 4. 📱 原生级手机端体验（扫码免密配对 + PWA + 双通道秒推）
+- **一次性二维码安全配对**：电脑端进入「设置 → 手机与推送 → 生成扫码登录」，手机相机扫码即获 30 天动态 `HMAC-SHA256` 会话（纯标准库生成 SVG 二维码，仅含 120 秒即焚随机票据，不暴露明文口令；支持一键吊销全部外部设备会话）。
+- **移动端专属 PWA 优化**：完整适配高清主屏图标、`100dvh` 动态视口、灵动岛/底部安全区及**边缘右滑返回会话列表手势**。
+- **iOS Bark & Telegram Bot 联动（Full 版）**：支持 **Bark 锁屏下拉自动复制验证码**，以及 **Telegram Bot 实时推送 + `/otp`、`/latest`、`/status` 双向指令查码**。
 
-### 5. ⚡ 外部脚本零延迟挂起接码 API（`?wait=25s`）
-专为 Playwright / Puppeteer / Python 自动化脚本设计的独立只读 Bearer Token 接口，支持基于内存事件总线的 **0ms 长轮询即时唤醒**——新验证码到达瞬间立即返回，无需高频轮询：
+---
+
+## 🚀 快速开始
+
+### 方式一：下载预编译单文件（桌面端 / 轻量首选，零依赖即开即用）
+
+前往 [**GitHub Releases**](https://github.com/jzPPP3333/MailLite/releases/latest) 下载对应系统的 `maillite-full-*` 或 `maillite-lite-*` 压缩包，解压即可直接运行（无需安装 Node.js、Go 或外部数据库）：
 
 ```bash
-# 挂起最多 25 秒等待指定收件号在 id>120 之后到达的最新验证码，到达瞬间 0ms 返回
+# 以 macOS Apple Silicon (Full 版) 为例
+tar -xzf maillite-full-v1.0.0-darwin-arm64.tar.gz
+chmod +x maillite-full-darwin-arm64
+xattr -cr maillite-full-darwin-arm64   # macOS 首次运行如遇未签名拦截可执行此行放行
+
+# 启动服务并自动打开默认浏览器 (默认监听 127.0.0.1:18888)
+./maillite-full-darwin-arm64 serve --open
+```
+
+> **macOS 开机后台静默自启（LaunchAgent）**：
+> ```bash
+> ./maillite-full-darwin-arm64 service install     # 注册并启动后台常驻服务
+> ./maillite-full-darwin-arm64 service status      # 查看运行状态
+> ./maillite-full-darwin-arm64 service uninstall   # 卸载后台服务
+> ```
+
+### 方式二：Docker / Docker Compose 一键部署（NAS / 云服务器推荐，支持 `amd64` + `arm64`）
+
+可直接拉取 GHCR 多架构预构建镜像秒级启动（无需克隆源码或本地编译）：
+
+```bash
+# 一行启动 Full 完整功能版（若选 Lite 极简纯收件版，将 :latest 换为 :lite 即可）
+docker run -d --name maillite --restart unless-stopped \
+  -p 18888:18888 \
+  -e TZ=Asia/Shanghai \
+  -e MAILBOX_ACCESS_PIN="你的安全口令" \
+  -v ./maillite-data:/data \
+  ghcr.io/jzppp3333/maillite:latest
+```
+
+或使用仓库内置的 Docker Compose 编排文件：
+
+```bash
+git clone https://github.com/jzPPP3333/MailLite.git
+cd MailLite
+
+# 选项 A：拉取/启动 Full 完整功能版
+MAILBOX_ACCESS_PIN="你的安全口令" docker compose up -d
+
+# 选项 B：拉取/启动 Lite 极简纯收件版（编译期物理移除发信/翻译/外部推送模块）
+MAILBOX_ACCESS_PIN="你的安全口令" docker compose -f docker-compose.lite.yml up -d
+```
+
+启动后访问 `http://服务器IP:18888`（或直接访问 `http://服务器IP:18888/tg` 进入双版本标配的 TeleMail 对话/频道界面）。若通过域名反代暴露至公网，强烈建议在「设置 → 安全与 API」中开启 **TOTP 动态两步验证 (2FA)**。
+
+### 方式三：从源码构建（需 Node.js 20+ 与 Go 1.26+）
+
+```bash
+# 同时编译 Lite 版 (bin/mailbox-hub-lite) 与 Full 版 (bin/mailbox-hub)
+make build-both
+
+# 编译并运行 Full 完整功能版 / Lite 极简纯收件版
+make run
+make run-lite
+
+# 运行 Full + Lite 双模式竞态单元测试
+make test
+
+# 交叉编译全平台 (macOS / Linux / Windows) 共 10 个发行二进制至 dist/
+make release-all
+```
+
+---
+
+## ⚡ 自动化脚本零延迟接码 API
+
+专为 Playwright / Puppeteer / Python 自动化测试打造，采用独立只读 API Token 鉴权（在「设置 → 安全与 API」中一键生成 `mht_*` 令牌），支持基于内存事件总线的 **`0ms` 阻塞等待即时唤醒**——新邮件到达瞬间立即返回，告别睡眠轮询延迟：
+
+### 1. 挂起等待最新验证码 / 确认链接：`GET /api/v1/otp/latest`
+
+```bash
+# 最多挂起 25 秒，等待 dev@example.com 收到来自 github 且晚于 id=120 的新验证码，到达瞬间 0ms 返回
 curl -s -H "Authorization: Bearer mht_你的只读令牌" \
   "http://127.0.0.1:18888/api/v1/otp/latest?to=dev@example.com&sender=github&after_id=120&wait=25s"
 ```
 
-返回示例：
+| 查询参数 | 说明 |
+| --- | --- |
+| `to`（或 `email`） | 按目标收件邮箱地址过滤（可选，留空则在全部已接入邮箱中匹配） |
+| `sender`（或 `from`） | 按发件人邮箱或名称模糊匹配（如 `github`、`openai`，可选） |
+| `after_id` | 仅匹配消息 ID 大于该值的新邮件，防止脚本并发/重试时误读上一轮旧验证码 |
+| `within` | 时间窗口过滤（默认 `30m`，支持 `5m`、`300` 秒等；传 `0` 或 `all` 不限时间） |
+| `unread_only` | 传 `1` 时仅匹配未读邮件 |
+| `wait` | 阻塞等待时长（如 `25s` 或 `25`，上限 `60s`）；留空或 `0` 则立即返回当前结果 |
+
+> 🔑 **鉴权方式**：支持请求头 `Authorization: Bearer mht_xxx`、`X-API-Token: mht_xxx` 或 URL 参数 `?token=mht_xxx`。
+
+返回 JSON 示例：
 ```json
 {
   "ok": true,
@@ -72,77 +189,46 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
   "from_address": "noreply@github.com",
   "account_email": "dev@example.com",
   "to_address": "dev@example.com",
-  "received_at": "2026-12-05T13:20:08Z"
+  "received_at": "2026-12-05T13:20:08Z",
+  "snippet": "Your verification code is 849201..."
 }
 ```
 
----
+### 2. 批量拉取最近收件列表：`GET /api/v1/messages`
 
-## 🚀 快速开始
-
-### 方式一：Docker Compose 一键部署（NAS / 云服务器推荐）
-
-```bash
-git clone https://github.com/jzPPP3333/MailLite.git
-cd MailLite
-
-# 选项 A：启动 Full 完整功能版
-MAILBOX_ACCESS_PIN="你的安全口令" docker compose up -d --build
-
-# 选项 B：启动 Lite 极简纯收件版（物理移除发信/翻译/外部推送模块）
-MAILBOX_ACCESS_PIN="你的安全口令" docker compose -f docker-compose.lite.yml up -d --build
-```
-
-启动后访问 `http://服务器IP:18888`（或 `http://服务器IP:18888/tg` 直接进入 TeleMail 对话流）。公网反代暴露建议在「设置 → 安全与 API」中一键开启 **TOTP 动态两步验证 (2FA)**。
-
-### 方式二：本地单二进制运行（macOS / Linux / Windows）
-
-确保本机已安装 Node.js 20+ 与 Go 1.26+：
-
-```bash
-# 同时编译 Lite 极简版 (bin/mailbox-hub-lite) 与 Full 完整版 (bin/mailbox-hub)
-make build-both
-
-# 启动 Lite 极简纯收件版并打开浏览器
-make run-lite
-
-# 启动 Full 完整功能版并打开浏览器
-make run
-
-# 一次性编译 Lite + Full 全平台 10 个发行包（macOS / Linux / Windows）
-make release-all
-```
-
-常用命令：
-
-```bash
-# 本机桌面启动并打开默认浏览器
-./bin/mailbox-hub serve --open
-
-# 查看版本号
-./bin/mailbox-hub version
-
-# macOS 开机后台静默自启管理 (LaunchAgent)
-./bin/mailbox-hub service install
-./bin/mailbox-hub service status
-./bin/mailbox-hub service uninstall
-```
+支持参数 `to`、`sender`、`within`、`only_otp=1`、`unread_only=1`、`limit=10`，适合脚本批量巡检收件摘要。
 
 ---
 
-## 📬 内置主流邮箱预设与批量导入
+## 📬 内置邮箱预设与智能分流
 
-内置 **Gmail、iCloud、QQ 邮箱 / Foxmail、网易 163 / 126、阿里邮箱、腾讯企业邮、飞书邮箱、Fastmail、Zoho Mail** 一键分流预设，支持按行粘贴 `邮箱----应用专用密码/授权码` 批量导入数十个账号并自动测试连通性。
+支持按行粘贴 `邮箱地址----应用专用密码/授权码` **一键批量导入数十个账号**并并发检测连通性，内置主流服务商最佳分流策略与官方授权码直达指引：
+
+- **🌐 默认自动走代理（防连接超时）**：`Gmail`、`Outlook / Hotmail`、`iCloud Mail`、`Fastmail`、`Yahoo Mail`、`Yandex Mail`、`Zoho Mail`
+- **🏠 默认强制 `DIRECT` 直连（防异地登录风控）**：`QQ 邮箱 / Foxmail`、`网易 163 / 126 / yeah.net`（内置 RFC 2971 握手）、`腾讯企业邮箱`、`阿里企业邮箱`、`飞书企业邮箱`
+- **🔧 自定义标准邮局**：支持接入任意自建邮局或标准 `IMAP SSL/TLS` 域名邮箱，每个账号均可单独覆盖代理策略。
 
 ---
 
-## 🔒 环境变量一览
+## ⚙️ 命令行参数与环境变量
+
+### `serve` 运行参数
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--host` | `0.0.0.0` | HTTP 监听地址（默认仅放行 `127.0.0.1` 回环请求，外部设备需在设置中开启局域网开关或启用 `--require-auth`） |
+| `--port` | `18888` | HTTP 监听端口 |
+| `--data-dir` | `~/.mailbox-hub` | 加密 SQLite 数据库、主密钥与附件缓存目录 |
+| `--open` | `false` | 启动后自动在系统默认浏览器中打开面板 |
+| `--require-auth` | `false` | **公网 / 反代模式必加**：强制所有请求（含本机 Nginx / Caddy 回环反代）通过口令鉴权（Docker 镜像默认已开启） |
+
+### 环境变量
 
 | 环境变量 | 说明 |
 | --- | --- |
-| `MAILBOX_ACCESS_PIN` | 初始外部/云端访问口令（数据库尚未设置口令时自动回退生效） |
-| `MAILBOX_MASTER_KEY` | 自定义主加密密钥（未指定时：macOS 存 Keychain，Linux/Windows 自动生成 `0600` `.master.key`） |
-| `HTTPS_PROXY` / `ALL_PROXY` | 系统默认代理候选识别（也可在界面内单独配置 Gmail 专用代理） |
+| `MAILBOX_ACCESS_PIN` | 初始外部/云端访问口令（数据库尚未配置口令时自动生效；`--require-auth` 模式下必填） |
+| `MAILBOX_MASTER_KEY` | 自定义 AES-256-GCM 主加密密钥（未指定时：macOS 存入系统 Keychain，Linux / Windows / Docker 自动生成 `0600` `.master.key`） |
+| `HTTPS_PROXY` / `ALL_PROXY` | 系统默认代理候选识别（也可在 Web 设置页内独立配置海外邮箱专用代理） |
 
 ---
 

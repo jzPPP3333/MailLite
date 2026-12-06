@@ -3,11 +3,13 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/crypto"
@@ -16,7 +18,7 @@ import (
 	"mailbox-hub/internal/store"
 )
 
-func TestLiteEditionPhysicalStripping(t *testing.T) {
+func TestLiteEditionPhysicalStrippingAndReadonlyTelegram(t *testing.T) {
 	tmp := t.TempDir()
 	vault, err := crypto.NewVaultFromDir(tmp, true)
 	if err != nil {
@@ -61,11 +63,84 @@ func TestLiteEditionPhysicalStripping(t *testing.T) {
 		}
 	}
 
-	tgGetReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18888/api/tg/threads", nil)
+	// 3. 验证 Lite 版完整保留多邮箱聚合只读类 TG 界面路由（/api/tg/threads、/api/tg/messages、/api/tg/prefs）
+	disabled := false
+	accA, err := st.CreateAccount(store.AccountInput{
+		Email:    "alpha@gmail.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "aaaa bbbb cccc dddd",
+		Enabled:  &disabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accB, err := st.CreateAccount(store.AccountInput{
+		Email:    "beta@qq.com",
+		Provider: "qq",
+		IMAPHost: "imap.qq.com",
+		IMAPPort: 993,
+		Password: "qqauthpassword88",
+		Enabled:  &disabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, _ = st.SaveMessage(store.MessageInsert{
+		AccountID:   accA.ID,
+		UID:         10,
+		Subject:     "GitHub sign-in code",
+		FromName:    "GitHub",
+		FromAddress: "noreply@github.com",
+		ToAddress:   "alpha@gmail.com",
+		ReceivedAt:  time.Now(),
+		TextBody:    "Code: 123456",
+		OTPCode:     "123456",
+	})
+	_, _, _ = st.SaveMessage(store.MessageInsert{
+		AccountID:   accB.ID,
+		UID:         11,
+		Subject:     "GitHub device verification",
+		FromName:    "GitHub",
+		FromAddress: "noreply@github.com",
+		ToAddress:   "beta@qq.com",
+		ReceivedAt:  time.Now().Add(time.Second),
+		TextBody:    "Code: 654321",
+		OTPCode:     "654321",
+	})
+
+	tgGetReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18888/api/tg/threads?mode=sender", nil)
 	tgGetReq.RemoteAddr = "127.0.0.1:50002"
 	tgGetRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(tgGetRec, tgGetReq)
-	if tgGetRec.Code != http.StatusNotFound {
-		t.Fatalf("expected /api/tg/threads to be 404 in lite edition, got %d", tgGetRec.Code)
+	if tgGetRec.Code != http.StatusOK {
+		t.Fatalf("expected /api/tg/threads to be 200 in lite edition, got %d", tgGetRec.Code)
+	}
+
+	var tgResp struct {
+		Senders []store.SenderThread `json:"senders"`
+		OTPBot  store.OTPBotSummary  `json:"otp_bot"`
+	}
+	_ = json.Unmarshal(tgGetRec.Body.Bytes(), &tgResp)
+	if len(tgResp.Senders) != 1 || tgResp.Senders[0].AccountCount != 2 || tgResp.Senders[0].TotalCount != 2 || tgResp.OTPBot.TotalCount != 2 {
+		t.Fatalf("unexpected multi-mailbox sender thread aggregation in lite: %+v / bot=%+v", tgResp.Senders, tgResp.OTPBot)
+	}
+
+	msgReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18888/api/tg/messages?sender_key=noreply@github.com", nil)
+	msgReq.RemoteAddr = "127.0.0.1:50003"
+	msgRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(msgRec, msgReq)
+	if msgRec.Code != http.StatusOK {
+		t.Fatalf("expected /api/tg/messages to be 200 in lite edition, got %d", msgRec.Code)
+	}
+
+	prefReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18888/api/tg/prefs", bytes.NewBufferString(`{"sender_key":"noreply@github.com","action":"pin"}`))
+	prefReq.RemoteAddr = "127.0.0.1:50004"
+	prefRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(prefRec, prefReq)
+	if prefRec.Code != http.StatusOK {
+		t.Fatalf("expected /api/tg/prefs to be 200 in lite edition, got %d", prefRec.Code)
 	}
 }

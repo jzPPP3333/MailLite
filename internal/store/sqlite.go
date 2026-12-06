@@ -292,37 +292,59 @@ END;
 	return nil
 }
 
-// backfillOTPAndVerifyURLsOnce 在升级 OTP 规则与 Magic Link 提取器后对存量邮件做一次性幂等校准
+// backfillOTPAndVerifyURLsOnce 在升级 OTP 规则、HTML 样式剥离器与 Magic Link 提取器后对存量邮件做一次性幂等校准
 func (s *Store) backfillOTPAndVerifyURLsOnce() {
 	var done string
-	if err := s.readDB.QueryRow(`SELECT value FROM settings WHERE key = 'migration_otp_v2'`).Scan(&done); err == nil && done == "1" {
+	if err := s.readDB.QueryRow(`SELECT value FROM settings WHERE key = 'migration_otp_v3'`).Scan(&done); err == nil && done == "1" {
 		return
 	}
 
 	rows, err := s.readDB.Query(`
-		SELECT id, subject, text_body, html_body, otp_code, verify_url
-		FROM messages
-		WHERE is_deleted = 0 AND direction != 'outbound'
+		SELECT m.id, COALESCE(a.email, ''), m.to_address, m.subject, m.snippet, m.text_body, m.html_body, m.otp_code, m.verify_url
+		FROM messages m
+		LEFT JOIN accounts a ON a.id = m.account_id
+		WHERE m.is_deleted = 0 AND m.direction != 'outbound'
 	`)
 	if err != nil {
 		return
 	}
 	type patch struct {
 		id        int64
+		snippet   string
+		textBody  string
 		otpCode   string
 		verifyURL string
 	}
 	var patches []patch
 	for rows.Next() {
 		var id int64
-		var subj, textB, htmlB, oldOTP, oldVerify string
-		if scanErr := rows.Scan(&id, &subj, &textB, &htmlB, &oldOTP, &oldVerify); scanErr != nil {
+		var accEmail, toAddr, subj, oldSnippet, textB, htmlB, oldOTP, oldVerify string
+		if scanErr := rows.Scan(&id, &accEmail, &toAddr, &subj, &oldSnippet, &textB, &htmlB, &oldOTP, &oldVerify); scanErr != nil {
 			continue
 		}
-		newOTP := otp.Extract(subj, textB, htmlB)
-		newVerify := otp.ExtractVerifyURL(subj, textB, htmlB)
-		if newOTP != oldOTP || newVerify != oldVerify {
-			patches = append(patches, patch{id: id, otpCode: newOTP, verifyURL: newVerify})
+		nextText := textB
+		nextSnippet := oldSnippet
+		if strings.TrimSpace(htmlB) != "" {
+			if strings.TrimSpace(nextText) == "" || otp.IsCSSPollutedText(nextText) {
+				if cleaned := otp.HTMLToPlainText(htmlB); cleaned != "" {
+					nextText = cleaned
+				}
+			}
+			if strings.TrimSpace(nextSnippet) == "" || otp.IsCSSPollutedText(nextSnippet) || nextText != textB {
+				nextSnippet = otp.CleanSnippet(nextText, htmlB, 140)
+			}
+		}
+
+		newOTP := otp.ExtractWithHints(subj, nextText, htmlB, accEmail, toAddr)
+		newVerify := otp.ExtractVerifyURL(subj, nextText, htmlB)
+		if nextText != textB || nextSnippet != oldSnippet || newOTP != oldOTP || newVerify != oldVerify {
+			patches = append(patches, patch{
+				id:        id,
+				snippet:   nextSnippet,
+				textBody:  nextText,
+				otpCode:   newOTP,
+				verifyURL: newVerify,
+			})
 		}
 	}
 	_ = rows.Close()
@@ -334,11 +356,14 @@ func (s *Store) backfillOTPAndVerifyURLsOnce() {
 		return
 	}
 	for _, p := range patches {
-		_, _ = tx.Exec(`UPDATE messages SET otp_code = ?, verify_url = ? WHERE id = ?`, p.otpCode, p.verifyURL, p.id)
+		_, _ = tx.Exec(
+			`UPDATE messages SET snippet = ?, text_body = ?, otp_code = ?, verify_url = ? WHERE id = ?`,
+			p.snippet, p.textBody, p.otpCode, p.verifyURL, p.id,
+		)
 	}
 	_, _ = tx.Exec(`
 		INSERT INTO settings(key, value, updated_at)
-		VALUES('migration_otp_v2', '1', ?)
+		VALUES('migration_otp_v3', '1', ?)
 		ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at
 	`, time.Now().UTC())
 	_ = tx.Commit()

@@ -98,9 +98,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [copiedTotpSecret, setCopiedTotpSecret] = useState(false);
 
   const [pairingBaseUrl, setPairingBaseUrl] = useState('');
-  const [pairingTarget, setPairingTarget] = useState<'/tg' | '/'>(
-    IS_LITE_EDITION ? '/' : '/tg'
-  );
+  const [pairingTarget, setPairingTarget] = useState<'/tg' | '/'>('/tg');
   const [pairingLoading, setPairingLoading] = useState(false);
   const [pairingData, setPairingData] = useState<{
     claim_url: string;
@@ -303,6 +301,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleTestBark = async () => {
+    if (IS_LITE_EDITION) return;
     setTestingBark(true);
     setErrMsg('');
     setBarkToast('');
@@ -322,6 +321,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleTestTG = async () => {
+    if (IS_LITE_EDITION) return;
     setTestingTg(true);
     setErrMsg('');
     setTgToast('');
@@ -355,6 +355,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleStartTOTPSetup = async () => {
+    if (IS_LITE_EDITION) return;
     setTotpLoading(true);
     setErrMsg('');
     try {
@@ -369,6 +370,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleConfirmEnableTOTP = async () => {
+    if (IS_LITE_EDITION) return;
     if (!totpSetup || !totpVerifyCode.trim()) return;
     setTotpLoading(true);
     setErrMsg('');
@@ -385,6 +387,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleDisableTOTP = async () => {
+    if (IS_LITE_EDITION) return;
     setTotpLoading(true);
     setErrMsg('');
     try {
@@ -454,13 +457,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                {IS_LITE_EDITION ? 'MailLite 纯收件极简设置' : '系统设置与隐私中心'}
+                系统设置
               </h3>
-              {IS_LITE_EDITION && (
-                <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-semibold">
-                  LITE
-                </span>
-              )}
             </div>
             <button
               type="button"
@@ -638,65 +636,57 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
 
-                {/* 3. 零 AI 隐私保护与翻译控制 */}
-                <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                      {IS_LITE_EDITION
-                        ? '零外发纯收件物理隔离保障'
-                        : '零 AI 隐私保护与外文翻译'}
-                    </span>
-                  </div>
+                {/* 3. 零 AI 隐私保护与翻译控制（仅完整版提供翻译开关） */}
+                {!IS_LITE_EDITION && (
+                  <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                      <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
+                        零 AI 隐私保护与外文翻译
+                      </span>
+                    </div>
 
-                  {IS_LITE_EDITION ? (
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/50 rounded-xl px-3 py-2">
-                      当前运行版本为 <strong>Lite 极简纯收件版</strong>：编译期已物理移除 SMTP 发信、在线翻译与外部推送模块，全程仅以 <code className="font-mono">BODY.PEEK[]</code> 只读连接你配置的邮箱，并默认拦截 HTML 外部追踪图片。
-                    </p>
-                  ) : (
-                    <>
+                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                      <span className="text-slate-700 dark:text-slate-300">
+                        彻底禁用在线翻译（100% 纯本地运行，不向 Google Translate 发请求）
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(settings.disable_online_translate)}
+                        onChange={(e) =>
+                          setSettings({
+                            ...settings,
+                            disable_online_translate: e.target.checked,
+                          })
+                        }
+                        className="rounded border-slate-300 dark:border-slate-600 text-blue-600 shrink-0"
+                      />
+                    </label>
+
+                    {!settings.disable_online_translate && (
                       <label className="flex items-center justify-between gap-3 cursor-pointer">
                         <span className="text-slate-700 dark:text-slate-300">
-                          彻底禁用在线翻译（100% 纯本地运行，不向 Google Translate 发请求）
+                          后台静默预翻译普通外文邮件（验证码/重置密码邮件始终强制跳过）
                         </span>
                         <input
                           type="checkbox"
-                          checked={Boolean(settings.disable_online_translate)}
+                          checked={Boolean(settings.auto_pretranslate)}
                           onChange={(e) =>
                             setSettings({
                               ...settings,
-                              disable_online_translate: e.target.checked,
+                              auto_pretranslate: e.target.checked,
                             })
                           }
                           className="rounded border-slate-300 dark:border-slate-600 text-blue-600 shrink-0"
                         />
                       </label>
+                    )}
 
-                      {!settings.disable_online_translate && (
-                        <label className="flex items-center justify-between gap-3 cursor-pointer">
-                          <span className="text-slate-700 dark:text-slate-300">
-                            后台静默预翻译普通外文邮件（验证码/重置密码邮件始终强制跳过）
-                          </span>
-                          <input
-                            type="checkbox"
-                            checked={Boolean(settings.auto_pretranslate)}
-                            onChange={(e) =>
-                              setSettings({
-                                ...settings,
-                                auto_pretranslate: e.target.checked,
-                              })
-                            }
-                            className="rounded border-slate-300 dark:border-slate-600 text-blue-600 shrink-0"
-                          />
-                        </label>
-                      )}
-
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                        内置防护：本系统无任何大模型/AI SDK；手动翻译前自动在本地遮罩验证码与带参私密链接，并默认屏蔽 HTML 追踪像素。
-                      </p>
-                    </>
-                  )}
-                </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                      内置防护：本系统无任何大模型/AI SDK；手动翻译前自动在本地遮罩验证码与带参私密链接，并默认屏蔽 HTML 追踪像素。
+                    </p>
+                  </div>
+                )}
 
                 {/* 4. 保活心跳与桌面原生通知 */}
                 <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
@@ -864,7 +854,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <div className={IS_LITE_EDITION ? 'sm:col-span-3' : 'sm:col-span-2'}>
+                      <div className="sm:col-span-2">
                         <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                           手机可达的服务地址
                         </label>
@@ -891,23 +881,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         )}
                       </div>
 
-                      {!IS_LITE_EDITION && (
-                        <div>
-                          <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                            扫码后打开界面
-                          </label>
-                          <select
-                            value={pairingTarget}
-                            onChange={(e) =>
-                              setPairingTarget(e.target.value as '/tg' | '/')
-                            }
-                            className={`${inputCls} py-1.5`}
-                          >
-                            <option value="/tg">TeleMail 对话流</option>
-                            <option value="/">经典三栏收件台</option>
-                          </select>
-                        </div>
-                      )}
+                      <div>
+                        <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                          扫码后打开界面
+                        </label>
+                        <select
+                          value={pairingTarget}
+                          onChange={(e) =>
+                            setPairingTarget(e.target.value as '/tg' | '/')
+                          }
+                          className={`${inputCls} py-1.5`}
+                        >
+                          <option value="/tg">TeleMail 对话流</option>
+                          <option value="/">经典三栏收件台</option>
+                        </select>
+                      </div>
                     </div>
 
                     <div className="flex items-center justify-between gap-2">

@@ -13,7 +13,6 @@ import (
 
 	"mailbox-hub/internal/crypto"
 	"mailbox-hub/internal/notify"
-	"mailbox-hub/internal/otp"
 	"mailbox-hub/internal/store"
 )
 
@@ -129,6 +128,25 @@ func (m *Manager) TriggerSync(accountID int64) {
 	}
 }
 
+// SyncAccountNow 立即唤醒指定账号并在给定超时内等待本轮拉取完成
+func (m *Manager) SyncAccountNow(ctx context.Context, accountID int64, timeout time.Duration) {
+	m.mu.RLock()
+	wk := m.workers[accountID]
+	m.mu.RUnlock()
+
+	if wk == nil {
+		if acc, err := m.store.GetAccount(accountID); err == nil && acc.Enabled {
+			m.startWorker(accountID)
+			m.mu.RLock()
+			wk = m.workers[accountID]
+			m.mu.RUnlock()
+		}
+	}
+	if wk != nil {
+		wk.SyncNow(ctx, timeout)
+	}
+}
+
 // TriggerSyncAll 立即唤醒所有在线邮箱执行同步刷新
 func (m *Manager) TriggerSyncAll() {
 	m.mu.RLock()
@@ -136,6 +154,29 @@ func (m *Manager) TriggerSyncAll() {
 	for _, wk := range m.workers {
 		wk.TriggerSync()
 	}
+}
+
+// SyncAllNow 并发唤醒所有在线邮箱并在给定超时内等待本轮增量巡检完成
+func (m *Manager) SyncAllNow(ctx context.Context, timeout time.Duration) {
+	m.mu.RLock()
+	list := make([]*AccountWorker, 0, len(m.workers))
+	for _, wk := range m.workers {
+		list = append(list, wk)
+	}
+	m.mu.RUnlock()
+
+	if len(list) == 0 {
+		return
+	}
+	var wg sync.WaitGroup
+	for _, wk := range list {
+		wg.Add(1)
+		go func(w *AccountWorker) {
+			defer wg.Done()
+			w.SyncNow(ctx, timeout)
+		}(wk)
+	}
+	wg.Wait()
 }
 
 // QueueFlagUpdate 将本地已读/未读、星标或删除变更异步回写至远端 IMAP 服务器
@@ -364,8 +405,4 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 
 	_ = m.store.UpdateAttachmentLocalPath(att.ID, fullPath, int64(len(decoded)))
 	return fullPath, nil
-}
-
-func extractOTPFromParsed(p *ParsedMessage) string {
-	return otp.Extract(p.Subject, p.TextBody, p.HTMLBody)
 }

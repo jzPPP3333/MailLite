@@ -58,4 +58,23 @@ func TestParseBarkTargetAndPush(t *testing.T) {
 	if received.DeviceKey != "TestKey999" || received.Copy != "492817" || received.AutoCopy != "1" {
 		t.Fatalf("推送载荷不符合预期: %+v", received)
 	}
+
+	// 验证批量超过 3 封（按 UID 从旧到新排列）合并推送时，优先提取最后一封（最新）验证码而非第一封旧验证码
+	err = SendBarkNotifications(context.Background(), []store.MessageSummary{
+		{AccountEmail: "sub01@qq.com", Subject: "旧验证码邮件 1", OTPCode: "111111"},
+		{AccountEmail: "sub01@qq.com", Subject: "普通通知 2", OTPCode: ""},
+		{AccountEmail: "sub01@qq.com", Subject: "旧验证码邮件 3", OTPCode: "222222"},
+		{AccountEmail: "sub01@qq.com", Subject: "最新验证码邮件 4", OTPCode: "998877"},
+	}, BarkConfig{
+		Enabled:     true,
+		ServerOrKey: ts.URL + "/TestKey999",
+		OnlyOTP:     false,
+		AutoCopy:    true,
+	})
+	if err != nil {
+		t.Fatalf("批量合并推送失败: %v", err)
+	}
+	if received.Copy != "998877" || received.Body != "最新验证码邮件 4" {
+		t.Fatalf("批量推送未取最新一封验证码: copy=%q body=%q", received.Copy, received.Body)
+	}
 }

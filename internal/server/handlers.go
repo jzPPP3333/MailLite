@@ -72,15 +72,21 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	ch, unsubscribe := s.hub.Subscribe()
 	defer unsubscribe()
 
-	// 连接建立时立即发送一次全局统计快照
+	// 连接建立时同步已知最高邮件 ID 水位并发送一次全局统计快照
+	if maxID, mErr := s.store.MaxMessageID(); mErr == nil {
+		s.hub.SeedMaxMessageID(maxID)
+	}
 	if counts, err := s.store.GetOverviewCounts(); err == nil {
 		initBytes, _ := json.Marshal(notify.Event{Type: "overview_counts", Payload: counts})
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", initBytes)
 		flusher.Flush()
 	}
 
-	ticker := time.NewTicker(20 * time.Second)
-	defer ticker.Stop()
+	pingTicker := time.NewTicker(20 * time.Second)
+	defer pingTicker.Stop()
+	// 轻量级数据库新邮件水位自愈巡检（防止多实例共享同一 SQLite 抢占游标导致当前实例漏推 SSE）
+	dbSyncTicker := time.NewTicker(1500 * time.Millisecond)
+	defer dbSyncTicker.Stop()
 
 	for {
 		select {
@@ -92,9 +98,45 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			}
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", msg)
 			flusher.Flush()
-		case <-ticker.C:
+		case <-dbSyncTicker.C:
+			s.reconcileExternalNewMessages()
+		case <-pingTicker.C:
 			_, _ = fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
+		}
+	}
+}
+
+func (s *Server) reconcileExternalNewMessages() {
+	if s.store == nil || s.hub == nil {
+		return
+	}
+	curMax, err := s.store.MaxMessageID()
+	if err != nil {
+		return
+	}
+	seenMax := s.hub.LastBroadcastMessageID()
+	if curMax <= seenMax {
+		return
+	}
+	items, err := s.store.ListMessagesAfterID(seenMax, 50)
+	if err != nil || len(items) == 0 {
+		s.hub.SeedMaxMessageID(curMax)
+		return
+	}
+	touchedAccounts := make(map[int64]struct{})
+	for _, item := range items {
+		s.hub.Broadcast("new_message", item)
+		if item.AccountID > 0 {
+			touchedAccounts[item.AccountID] = struct{}{}
+		}
+	}
+	if counts, cErr := s.store.GetOverviewCounts(); cErr == nil {
+		s.hub.Broadcast("overview_counts", counts)
+	}
+	for accID := range touchedAccounts {
+		if acc, aErr := s.store.GetAccount(accID); aErr == nil {
+			s.hub.Broadcast("account_updated", acc)
 		}
 	}
 }
@@ -631,12 +673,14 @@ func (s *Server) handleSyncAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "无效的账号 ID")
 		return
 	}
-	s.manager.TriggerSync(id)
+	s.manager.SyncAccountNow(r.Context(), id, 1800*time.Millisecond)
+	s.reconcileExternalNewMessages()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func (s *Server) handleSyncAll(w http.ResponseWriter, _ *http.Request) {
-	s.manager.TriggerSyncAll()
+func (s *Server) handleSyncAll(w http.ResponseWriter, r *http.Request) {
+	s.manager.SyncAllNow(r.Context(), 1800*time.Millisecond)
+	s.reconcileExternalNewMessages()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

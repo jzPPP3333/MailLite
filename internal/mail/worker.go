@@ -39,11 +39,15 @@ type AccountWorker struct {
 	hub            *notify.Hub
 	attachmentsDir string
 
-	wakeupCh chan struct{}
-	mu       sync.Mutex
-	flagOps  []flagMutation
-	cancel   context.CancelFunc
-	doneCh   chan struct{}
+	wakeupCh      chan struct{}
+	mu            sync.Mutex
+	flagOps       []flagMutation
+	manualPending bool
+	lastHotAt     time.Time
+	syncSeq       uint64
+	syncWaiters   map[uint64]chan struct{}
+	cancel        context.CancelFunc
+	doneCh        chan struct{}
 }
 
 func newAccountWorker(accountID int64, st *store.Store, hub *notify.Hub, attachmentsDir string) *AccountWorker {
@@ -53,6 +57,7 @@ func newAccountWorker(accountID int64, st *store.Store, hub *notify.Hub, attachm
 		hub:            hub,
 		attachmentsDir: attachmentsDir,
 		wakeupCh:       make(chan struct{}, 1),
+		syncWaiters:    make(map[uint64]chan struct{}),
 		doneCh:         make(chan struct{}),
 	}
 }
@@ -71,10 +76,80 @@ func (w *AccountWorker) Stop() {
 }
 
 func (w *AccountWorker) TriggerSync() {
+	w.mu.Lock()
+	w.manualPending = true
+	w.lastHotAt = time.Now()
+	w.mu.Unlock()
 	select {
 	case w.wakeupCh <- struct{}{}:
 	default:
 	}
+}
+
+// SyncNow 唤醒当前邮箱立即执行增量巡检，并在给定超时内等待本轮拉取落库完成
+func (w *AccountWorker) SyncNow(ctx context.Context, timeout time.Duration) {
+	w.mu.Lock()
+	targetSeq := w.syncSeq + 1
+	ch, ok := w.syncWaiters[targetSeq]
+	if !ok {
+		ch = make(chan struct{})
+		w.syncWaiters[targetSeq] = ch
+	}
+	w.manualPending = true
+	w.lastHotAt = time.Now()
+	w.mu.Unlock()
+
+	select {
+	case w.wakeupCh <- struct{}{}:
+	default:
+	}
+
+	if timeout <= 0 {
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-w.doneCh:
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
+func (w *AccountWorker) markHotActivity() {
+	w.mu.Lock()
+	w.lastHotAt = time.Now()
+	w.mu.Unlock()
+}
+
+func (w *AccountWorker) consumeManualPending() (manual bool, hot bool) {
+	w.mu.Lock()
+	manual = w.manualPending
+	w.manualPending = false
+	hot = !w.lastHotAt.IsZero() && time.Since(w.lastHotAt) <= 2*time.Minute
+	w.mu.Unlock()
+	return manual, hot
+}
+
+func (w *AccountWorker) isHotWindow() bool {
+	w.mu.Lock()
+	hot := !w.lastHotAt.IsZero() && time.Since(w.lastHotAt) <= 2*time.Minute
+	w.mu.Unlock()
+	return hot
+}
+
+func (w *AccountWorker) notifySyncCompleted() {
+	w.mu.Lock()
+	w.syncSeq++
+	cur := w.syncSeq
+	for seq, ch := range w.syncWaiters {
+		if seq <= cur {
+			close(ch)
+			delete(w.syncWaiters, seq)
+		}
+	}
+	w.mu.Unlock()
 }
 
 func (w *AccountWorker) EnqueueFlagOp(mailbox string, uid uint32, flag imap.Flag, add bool) {
@@ -84,7 +159,10 @@ func (w *AccountWorker) EnqueueFlagOp(mailbox string, uid uint32, flag imap.Flag
 	w.mu.Lock()
 	w.flagOps = append(w.flagOps, flagMutation{mailbox: mailbox, uid: uid, flag: flag, add: add})
 	w.mu.Unlock()
-	w.TriggerSync()
+	select {
+	case w.wakeupCh <- struct{}{}:
+	default:
+	}
 }
 
 func (w *AccountWorker) drainFlagOps() []flagMutation {
@@ -116,6 +194,7 @@ func (w *AccountWorker) loop(ctx context.Context) {
 
 		sessionStart := time.Now()
 		err = w.runSession(ctx, acc)
+		w.notifySyncCompleted()
 		if ctx.Err() != nil {
 			return
 		}
@@ -244,8 +323,11 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			lastSpamCheck = time.Now()
 		}
 	}
+	w.notifySyncCompleted()
 
-	// 3. 常驻循环：处理 Flag 回写 -> 进入 IMAP IDLE 实时阻塞等待（带主动心跳防代理断流）
+	supportsIdle := client.Caps().Has(imap.CapIdle)
+
+	// 3. 常驻循环：处理 Flag 回写 -> 进入 IMAP IDLE 实时阻塞等待（无 IDLE 邮局采用高频快照轮询）
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -264,31 +346,35 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			keepalive = 55 * time.Second
 		}
 
-		if client.Caps().Has(imap.CapIdle) {
+		gotUnilateral := false
+		if supportsIdle {
 			if err := w.waitInIdle(ctx, client, rawConn, unilateralCh, keepalive); err != nil {
 				return err
 			}
 		} else {
-			// 极少数不支持 IDLE 的老旧自建服务器降级为短间隔轮询
+			// QQ 邮箱 (imap.qq.com) 等不支持 IDLE 的邮局采用 5s 短间隔轮询（手动刷新或刚收信的热敏窗口提速至 3s）
+			pollInterval := 5 * time.Second
+			if w.isHotWindow() {
+				pollInterval = 3 * time.Second
+			}
+			timer := time.NewTimer(pollInterval)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return nil
 			case <-w.wakeupCh:
 			case <-unilateralCh:
-			case <-time.After(30 * time.Second):
+				gotUnilateral = true
+			case <-timer.C:
 			}
+			timer.Stop()
 		}
 
 		if ctx.Err() != nil {
 			return nil
 		}
 
-		// 唤醒后先执行一次轻量 NOOP 确保连接存活并冲刷服务端挂起的单向通知
-		_ = rawConn.SetDeadline(time.Now().Add(12 * time.Second))
-		if err := client.Noop().Wait(); err != nil {
-			return fmt.Errorf("连接保活检测失败: %w", err)
-		}
-		_ = rawConn.SetDeadline(time.Time{})
+		manualWakeup, _ := w.consumeManualPending()
 
 		if err := w.flushFlagMutations(client, rawConn); err != nil {
 			return err
@@ -299,12 +385,47 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		if err != nil {
 			return err
 		}
-		if err := w.syncIncremental(ctx, client, rawConn, freshAcc, mbox.UIDValidity, false); err != nil {
-			return err
+
+		needSearch := true
+		if !supportsIdle || manualWakeup {
+			// 非 IDLE 邮局（如 QQ 邮箱 XMIMAP4Server）或用户手动点刷新时，重新 SELECT INBOX 强制刷新服务端会话视图快照
+			_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
+			refreshedBox, selErr := client.Select("INBOX", nil).Wait()
+			_ = rawConn.SetDeadline(time.Time{})
+			if selErr != nil {
+				return fmt.Errorf("刷新收件箱快照失败: %w", selErr)
+			}
+			mbox = refreshedBox
+
+			if freshAcc.UIDValidity != 0 && mbox.UIDValidity != 0 && freshAcc.UIDValidity != mbox.UIDValidity {
+				if err := w.syncMailbox(ctx, client, rawConn, freshAcc, mbox); err != nil {
+					return err
+				}
+				needSearch = false
+			} else if !supportsIdle && !manualWakeup && !gotUnilateral &&
+				freshAcc.LastSyncedUID > 0 && mbox.UIDNext > 1 && uint32(mbox.UIDNext-1) <= freshAcc.LastSyncedUID {
+				// 服务端分配的下一个 UID 未增长，无需额外发送 UID SEARCH，仅更新时间与保活状态
+				_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
+				needSearch = false
+			}
 		}
 
-		// 每隔 2 分钟利用同一连接顺路巡检一次垃圾箱（Spam/Junk），防止注册验证码被误判漏收
-		if spamMailbox != "" && time.Since(lastSpamCheck) >= 2*time.Minute {
+		if needSearch {
+			if err := w.syncIncremental(ctx, client, rawConn, freshAcc, mbox.UIDValidity, false); err != nil {
+				return err
+			}
+		}
+
+		// 手动点击同步时立即顺路扫描垃圾箱；常态下每 60 秒利用同一连接巡检一次垃圾箱（Spam/Junk）防漏码
+		spamInterval := 60 * time.Second
+		if w.isHotWindow() {
+			spamInterval = 30 * time.Second
+		}
+		if spamMailbox != "" && (manualWakeup || time.Since(lastSpamCheck) >= spamInterval) {
+			latestAcc, gErr := w.store.GetAccount(acc.ID)
+			if gErr == nil {
+				freshAcc = latestAcc
+			}
 			if reselected, sErr := w.syncSpamFolder(ctx, client, rawConn, freshAcc, spamMailbox); sErr != nil {
 				return sErr
 			} else if reselected != nil {
@@ -312,6 +433,8 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			}
 			lastSpamCheck = time.Now()
 		}
+
+		w.notifySyncCompleted()
 	}
 }
 
@@ -563,6 +686,8 @@ func (w *AccountWorker) fetchAndSaveUIDsInMailbox(
 					log.Printf("[worker:%s] 解析 UID=%d 失败: %v", acc.Email, msgBuf.UID, pErr)
 					continue
 				}
+				// 结合收件账号本身地址再次提取验证码，自动排除像 1815974036@qq.com 这样不带域名的纯数字 QQ 称呼
+				parsed.OTPCode = otp.ExtractWithHints(parsed.Subject, parsed.TextBody, parsed.HTMLBody, acc.Email, parsed.ToAddress)
 				summary, inserted := w.persistParsedMessage(acc, mailbox, msgBuf.UID, msgBuf.Flags, msgBuf.RFC822Size, parsed)
 				if uint32(msgBuf.UID) > maxUID {
 					maxUID = uint32(msgBuf.UID)
@@ -608,6 +733,7 @@ func (w *AccountWorker) fetchAndSaveUIDsInMailbox(
 	w.broadcastAccountUpdate()
 
 	if len(newlyArrived) > 0 {
+		w.markHotActivity()
 		for _, item := range newlyArrived {
 			w.hub.Broadcast("new_message", item)
 		}
@@ -749,7 +875,7 @@ func (w *AccountWorker) fetchAndSaveLargeMessage(
 		parsed.TextBody = htmlToPlainSnippet(parsed.HTMLBody, 0)
 	}
 	parsed.Snippet = buildSnippet(parsed.TextBody, parsed.HTMLBody)
-	parsed.OTPCode = extractOTPFromParsed(parsed)
+	parsed.OTPCode = otp.ExtractWithHints(parsed.Subject, parsed.TextBody, parsed.HTMLBody, acc.Email, parsed.ToAddress)
 	parsed.VerifyURL = otp.ExtractVerifyURL(parsed.Subject, parsed.TextBody, parsed.HTMLBody)
 	for _, a := range atts {
 		if !a.IsInline {
@@ -1054,7 +1180,8 @@ func isBenignDisconnect(err error) bool {
 	return strings.Contains(s, "eof") ||
 		strings.Contains(s, "connection reset") ||
 		strings.Contains(s, "broken pipe") ||
-		strings.Contains(s, "closed network connection")
+		strings.Contains(s, "closed network connection") ||
+		strings.Contains(s, "imapwire:")
 }
 
 func (w *AccountWorker) pretranslateNewMessages(items []store.MessageSummary, proxyURL string) {

@@ -13,6 +13,8 @@ import {
   KeyRound,
   Image as ImageIcon,
   ShieldCheck,
+  Link2,
+  ExternalLink,
 } from 'lucide-react';
 import {
   api,
@@ -50,6 +52,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
   const [mailDarkOverride, setMailDarkOverride] = useState<boolean | null>(null);
   const [allowRemoteImages, setAllowRemoteImages] = useState(false);
   const [copiedOTP, setCopiedOTP] = useState(false);
+  const [copiedVerify, setCopiedVerify] = useState(false);
 
   useEffect(() => {
     if (!message) return;
@@ -61,6 +64,8 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
     setMailDarkOverride(null);
     setAllowRemoteImages(false);
     setTransRev(0);
+    setCopiedOTP(false);
+    setCopiedVerify(false);
   }, [message?.id]);
 
   useEffect(() => {
@@ -81,6 +86,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
     targetMode: 'zh' | 'bilingual',
     force = false
   ) => {
+    if (IS_LITE_EDITION) return;
     const ready = message.has_html
       ? hasTranslatedHTML
       : Boolean(message.translated_body || translatedSubject);
@@ -276,7 +282,9 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
         )}
 
         {/* 验证码与附件快捷条 */}
-        {(message.otp_code || message.attachments.length > 0) && (
+        {(message.otp_code ||
+          message.verify_url ||
+          message.attachments.some((att) => !att.is_inline)) && (
           <div className="px-4 py-2 bg-slate-50 dark:bg-[#131c26] border-b border-slate-200 dark:border-[#232e3c] flex flex-wrap items-center justify-between gap-2 shrink-0">
             {message.otp_code && (
               <div className="flex items-center gap-2">
@@ -300,6 +308,42 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                     <>
                       <Copy className="w-3 h-3" />
                       <span>复制</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
+            {message.verify_url && (
+              <div className="flex items-center gap-1.5">
+                <a
+                  href={message.verify_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#3390ec] hover:bg-[#2881d8] text-white text-xs font-medium"
+                >
+                  <Link2 className="w-3 h-3" />
+                  <span>打开确认链接</span>
+                  <ExternalLink className="w-3 h-3 opacity-85" />
+                </a>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await copyText(message.verify_url!);
+                    setCopiedVerify(true);
+                    setTimeout(() => setCopiedVerify(false), 1800);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white dark:bg-[#1f2c3a] border border-slate-200 dark:border-[#2c3e50] text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
+                >
+                  {copiedVerify ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-500" />
+                      <span>已复制链接</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      <span>复制链接</span>
                     </>
                   )}
                 </button>

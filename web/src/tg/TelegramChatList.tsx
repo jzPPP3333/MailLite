@@ -29,6 +29,8 @@ import {
   MoreVertical,
   Copy,
   Check,
+  Inbox,
+  Mail,
 } from 'lucide-react';
 import {
   copyText,
@@ -182,11 +184,32 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     key: TGFolderFilter;
     label: string;
     badge: number;
+    icon: React.ReactNode;
   }> = [
-    { key: 'all', label: '全部', badge: counts.unread },
-    { key: 'unread', label: '未读', badge: counts.unread },
-    { key: 'otp', label: '🔑 验证码', badge: counts.otp },
-    { key: 'starred', label: '⭐ 星标', badge: counts.starred },
+    {
+      key: 'all',
+      label: '全部',
+      badge: counts.unread,
+      icon: <Inbox className="w-3.5 h-3.5" />,
+    },
+    {
+      key: 'unread',
+      label: '未读',
+      badge: counts.unread,
+      icon: <Mail className="w-3.5 h-3.5" />,
+    },
+    {
+      key: 'otp',
+      label: '验证码',
+      badge: counts.otp,
+      icon: <KeyRound className="w-3.5 h-3.5" />,
+    },
+    {
+      key: 'starred',
+      label: '星标',
+      badge: counts.starred,
+      icon: <Star className="w-3.5 h-3.5" />,
+    },
   ];
 
   const showPinnedOTPBot =
@@ -235,9 +258,6 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                 <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
                   TeleMail
                 </span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#3390ec]/12 text-[#2481cc] dark:bg-[#3390ec]/20 dark:text-[#6ab2f2] font-medium">
-                  {IS_LITE_EDITION ? '纯收件' : '对话版'}
-                </span>
               </div>
               <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-[#7f91a4]">
                 <span
@@ -246,9 +266,9 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                   }`}
                 />
                 <span className="truncate">
-                  {sseConnected
-                    ? `${accounts.length} 个邮箱在线`
-                    : '正在重连实时推送...'}
+                  {!sseConnected
+                    ? '正在重连...'
+                    : `${accounts.length} 个邮箱在线`}
                 </span>
               </div>
             </div>
@@ -310,7 +330,11 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
 
           <button
             onClick={onOpenSettings}
-            title="代理分流、TG Bot、API Token 与通知设置"
+            title={
+              IS_LITE_EDITION
+                ? '外观主题、代理分流与手机扫码设置'
+                : '代理分流、TG Bot、API Token 与通知设置'
+            }
             className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:text-white dark:hover:bg-[#232e3c] transition-colors cursor-pointer"
           >
             <Settings className="w-4 h-4" />
@@ -353,8 +377,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
 
       {/* 双视图切换栏（归档夹内隐藏频道切换以保持专注） */}
       {!viewingArchived && (
-        <div className="px-3 pb-2 flex items-center gap-2 shrink-0">
-          <div className="flex-1 grid grid-cols-2 p-0.5 rounded-xl bg-slate-100 dark:bg-[#0e1621] text-xs">
+        <div className="px-3 pb-2 space-y-2 shrink-0">
+          <div className="grid grid-cols-2 p-0.5 rounded-xl bg-slate-100 dark:bg-[#0e1621] text-xs">
             <button
               onClick={() => onChangeViewMode('sender')}
               className={`inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg font-medium transition-all cursor-pointer ${
@@ -364,7 +388,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
               }`}
             >
               <Users className="w-3.5 h-3.5" />
-              <span>发件人对话</span>
+              <span>发件人聚合</span>
             </button>
 
             <button
@@ -381,19 +405,77 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
           </div>
 
           {viewMode === 'sender' && accounts.length > 1 && (
-            <select
-              value={accountScopeId}
-              onChange={(e) => onChangeAccountScope(Number(e.target.value))}
-              title="按收件邮箱过滤联系人对话"
-              className="max-w-[125px] py-1.5 px-2 rounded-xl bg-slate-100 dark:bg-[#0e1621] text-[11px] font-medium text-slate-700 dark:text-[#b1c3d5] border border-transparent focus:border-[#3390ec] outline-none truncate cursor-pointer"
-            >
-              <option value={0}>全部邮箱 ({accounts.length})</option>
-              {accounts.map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  {acc.display_name || acc.email}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              <button
+                type="button"
+                onClick={() => onChangeAccountScope(0)}
+                className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                  accountScopeId === 0
+                    ? 'bg-[#3390ec] text-white shadow-2xs'
+                    : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-[#0e1621] dark:hover:bg-[#202b36] text-slate-600 dark:text-[#8fa2b7]'
+                }`}
+              >
+                <span>全部邮箱 ({accounts.length})</span>
+              </button>
+
+              {accounts.map((acc) => {
+                const isScoped = accountScopeId === acc.id;
+                const shortLabel =
+                  acc.display_name || acc.email.split('@')[0] || acc.email;
+                const dotCls =
+                  acc.status === 'error'
+                    ? 'bg-rose-500'
+                    : acc.provider === 'gmail'
+                    ? 'bg-rose-500'
+                    : acc.provider === 'qq'
+                    ? 'bg-sky-500'
+                    : acc.status === 'listening'
+                    ? 'bg-emerald-500'
+                    : 'bg-amber-500';
+                return (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    onClick={() =>
+                      onChangeAccountScope(isScoped ? 0 : acc.id)
+                    }
+                    title={`${acc.email}${
+                      acc.status === 'error' && acc.last_error
+                        ? ` · 连接异常: ${acc.last_error}`
+                        : isScoped
+                        ? ' · 再次点击恢复全部邮箱聚合'
+                        : ' · 点击仅看此邮箱收到的对话'
+                    }`}
+                    className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer max-w-[168px] ${
+                      isScoped
+                        ? 'bg-[#3390ec] text-white shadow-2xs'
+                        : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-[#0e1621] dark:hover:bg-[#202b36] text-slate-600 dark:text-[#b1c3d5]'
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        isScoped ? 'bg-white' : dotCls
+                      }`}
+                    />
+                    <span className="truncate">{shortLabel}</span>
+                    {acc.status === 'error' && !isScoped && (
+                      <AlertCircle className="w-3 h-3 text-rose-500 shrink-0" />
+                    )}
+                    {acc.unread_count > 0 && (
+                      <span
+                        className={`px-1 rounded-full text-[10px] font-semibold leading-3.5 shrink-0 ${
+                          isScoped
+                            ? 'bg-white/25 text-white'
+                            : 'bg-[#3390ec]/15 text-[#2481cc] dark:bg-[#243447] dark:text-[#6ab2f2]'
+                        }`}
+                      >
+                        {acc.unread_count > 99 ? '99+' : acc.unread_count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           )}
         </div>
       )}
@@ -412,6 +494,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                   : 'text-slate-500 dark:text-[#7f91a4] hover:text-slate-800 dark:hover:text-slate-200'
               }`}
             >
+              {f.icon}
               <span>{f.label}</span>
               {f.badge > 0 && !viewingArchived && (
                 <span
@@ -596,7 +679,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
           <div className="m-3 p-5 rounded-2xl bg-slate-50 dark:bg-[#202b36] border border-slate-200/70 dark:border-[#2b3948] text-center">
             <p className="text-xs text-slate-500 dark:text-[#8fa2b7] leading-relaxed mb-3">
               {IS_LITE_EDITION
-                ? '尚未添加任何邮箱账号。添加后即可像刷 Telegram 一样实时纯收信与秒级接码。'
+                ? '尚未添加任何邮箱账号。添加后即可像刷 Telegram 聊天一样实时收信与接码。'
                 : '尚未添加任何邮箱账号。添加后即可像刷 Telegram 聊天一样实时收信、接码与回信。'}
             </p>
             <button
@@ -775,33 +858,54 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                         </span>
                       </div>
 
-                      {item.unread_count > 0 ? (
-                        <span
-                          className={`shrink-0 min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center ${
-                            selected
-                              ? 'bg-white text-[#3390ec] dark:text-[#2b5278]'
-                              : item.is_muted
-                              ? 'bg-slate-300 dark:bg-[#3a4b5c] text-slate-700 dark:text-slate-200'
-                              : 'bg-[#3390ec] text-white'
-                          }`}
-                        >
-                          {item.unread_count > 99 ? '99+' : item.unread_count}
-                        </span>
-                      ) : (
-                        accounts.length > 1 && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        {accounts.length > 1 &&
+                          accountScopeId === 0 &&
+                          (item.account_count || 0) > 1 && (
+                            <span
+                              title={`此发件人横跨你的 ${item.account_count} 个收件邮箱 · 最近收件: ${item.last_account_email}`}
+                              className={`shrink-0 text-[10px] px-1.5 py-0.2 rounded font-medium ${
+                                selected
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-[#3390ec]/10 dark:bg-[#243447] text-[#2481cc] dark:text-[#7cc4ff]'
+                              }`}
+                            >
+                              跨 {item.account_count} 邮箱
+                            </span>
+                          )}
+
+                        {item.unread_count > 0 ? (
                           <span
-                            title={`最近关联邮箱: ${item.last_account_email}`}
-                            className={`shrink-0 text-[10px] px-1.5 py-0.2 rounded max-w-[92px] truncate ${
+                            className={`shrink-0 min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center ${
                               selected
-                                ? 'bg-white/15 text-white/85'
-                                : 'bg-slate-100 dark:bg-[#242f3d] text-slate-400 dark:text-[#6c7883]'
+                                ? 'bg-white text-[#3390ec] dark:text-[#2b5278]'
+                                : item.is_muted
+                                ? 'bg-slate-300 dark:bg-[#3a4b5c] text-slate-700 dark:text-slate-200'
+                                : 'bg-[#3390ec] text-white'
                             }`}
                           >
-                            {item.last_account_name ||
-                              item.last_account_email.split('@')[0]}
+                            {item.unread_count > 99 ? '99+' : item.unread_count}
                           </span>
-                        )
-                      )}
+                        ) : (
+                          accounts.length > 1 &&
+                          !(
+                            accountScopeId === 0 &&
+                            (item.account_count || 0) > 1
+                          ) && (
+                            <span
+                              title={`关联收件邮箱: ${item.last_account_email}`}
+                              className={`shrink-0 text-[10px] px-1.5 py-0.2 rounded max-w-[92px] truncate ${
+                                selected
+                                  ? 'bg-white/15 text-white/85'
+                                  : 'bg-slate-100 dark:bg-[#242f3d] text-slate-400 dark:text-[#6c7883]'
+                              }`}
+                            >
+                              {item.last_account_name ||
+                                item.last_account_email.split('@')[0]}
+                            </span>
+                          )
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>

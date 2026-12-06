@@ -20,14 +20,19 @@
     <script>
       (function () {
         try {
+          var qUi = (new URLSearchParams(location.search).get('ui') || '').toLowerCase();
+          var prefUi = localStorage.getItem('mh_preferred_ui');
+          var isRoot = location.pathname === '/' || location.pathname === '';
+          var isLiteBuild = false;
           var isTG =
             location.pathname.toLowerCase().indexOf('/tg') === 0 ||
-            new URLSearchParams(location.search).get('ui') === 'tg';
+            qUi === 'tg' ||
+            (isRoot && qUi !== 'classic' && (prefUi === 'tg' || (!prefUi && isLiteBuild)));
           if (isTG) {
             var mf = document.getElementById('mh-manifest');
             if (mf) mf.setAttribute('href', '/tg-manifest.webmanifest?v=2');
             var at = document.getElementById('mh-apple-title');
-            if (at) at.setAttribute('content', 'TeleMail');
+            if (at) at.setAttribute('content', isLiteBuild ? 'TeleMail Lite' : 'TeleMail');
             var fSvg = document.getElementById('mh-favicon-svg');
             if (fSvg) fSvg.setAttribute('href', '/tg-icon.svg?v=2');
             var fPng = document.getElementById('mh-favicon-png');
@@ -36,7 +41,11 @@
             if (aIcon) aIcon.setAttribute('href', '/tg-icon-180.png?v=2');
             document.title = 'TeleMail · Telegram 对话看信台';
           }
-          var mode = localStorage.getItem('mh_theme_mode') || 'system';
+          var qTheme = (new URLSearchParams(location.search).get('theme') || '').toLowerCase();
+          var mode =
+            qTheme === 'light' || qTheme === 'dark' || qTheme === 'system'
+              ? qTheme
+              : localStorage.getItem('mh_theme_mode') || 'system';
           var sysDark =
             window.matchMedia &&
             window.matchMedia('(prefers-color-scheme: dark)').matches;

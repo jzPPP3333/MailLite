@@ -77,20 +77,22 @@ func SendTelegramBotNotifications(ctx context.Context, msgs []store.MessageSumma
 	}
 	cli.Timeout = 12 * time.Second
 
-	// 每次最多逐条推送前 4 封，超出部分合并提示防止刷屏触发 429
+	// filtered 按 UID 升序（从旧到新）排列，超出 4 封时优先逐条推送最新的 4 封防止漏掉最新验证码
 	limit := len(filtered)
+	startIdx := 0
 	if limit > 4 {
+		startIdx = len(filtered) - 4
 		limit = 4
 	}
 	var firstErr error
-	for i := 0; i < limit; i++ {
+	for i := startIdx; i < len(filtered); i++ {
 		text, markup := formatTGIncomingMessage(filtered[i], cfg.PublicURL)
 		if err := postTGSendMessage(ctx, cli, token, chatID, text, markup); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-	if len(filtered) > limit {
-		moreText := fmt.Sprintf("📬 另有 <b>%d</b> 封同时到达的新邮件，请打开 TeleMail 面板查看。", len(filtered)-limit)
+	if startIdx > 0 {
+		moreText := fmt.Sprintf("📬 另有 <b>%d</b> 封较早同时到达的新邮件，请打开 TeleMail 面板查看。", startIdx)
 		_ = postTGSendMessage(ctx, cli, token, chatID, moreText, nil)
 	}
 	return firstErr

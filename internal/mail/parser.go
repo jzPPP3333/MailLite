@@ -60,15 +60,13 @@ type ParsedMessage struct {
 }
 
 var (
-	reStripScript    = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
-	reMetaRefresh    = regexp.MustCompile(`(?is)<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>`)
-	reEventAttrs     = regexp.MustCompile(`(?i)\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
-	reHTMLToText     = regexp.MustCompile(`(?s)<[^>]+>`)
-	reMultiSpaces    = regexp.MustCompile(`\s+`)
-	reCIDRef         = regexp.MustCompile(`(?i)(src\s*=\s*["'])cid:([^"'>\s]+)(["'])`)
-	reRemoteLinkCSS  = regexp.MustCompile(`(?is)<link\b[^>]*\bhref\s*=\s*["']?\s*https?://[^>]*>`)
-	reRemoteImgSrc   = regexp.MustCompile(`(?i)(\b(?:src|srcset)\s*=\s*["'])\s*https?://[^"']+(["'])`)
-	reRemoteCSSURL   = regexp.MustCompile(`(?i)url\(\s*["']?\s*https?://[^)"']+["']?\s*\)`)
+	reStripScript   = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
+	reMetaRefresh   = regexp.MustCompile(`(?is)<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>`)
+	reEventAttrs    = regexp.MustCompile(`(?i)\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
+	reCIDRef        = regexp.MustCompile(`(?i)(src\s*=\s*["'])cid:([^"'>\s]+)(["'])`)
+	reRemoteLinkCSS = regexp.MustCompile(`(?is)<link\b[^>]*\bhref\s*=\s*["']?\s*https?://[^>]*>`)
+	reRemoteImgSrc  = regexp.MustCompile(`(?i)(\b(?:src|srcset)\s*=\s*["'])\s*https?://[^"']+(["'])`)
+	reRemoteCSSURL  = regexp.MustCompile(`(?i)url\(\s*["']?\s*https?://[^)"']+["']?\s*\)`)
 )
 
 const blankPixelDataURI = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
@@ -193,7 +191,7 @@ func ParseRawMessage(raw []byte, attachmentsDir string, accountID int64, uid uin
 		out.TextBody = htmlToPlainSnippet(out.HTMLBody, 0)
 	}
 	out.Snippet = buildSnippet(out.TextBody, out.HTMLBody)
-	out.OTPCode = otp.Extract(out.Subject, out.TextBody, out.HTMLBody)
+	out.OTPCode = otp.ExtractWithHints(out.Subject, out.TextBody, out.HTMLBody, out.ToAddress)
 	out.VerifyURL = otp.ExtractVerifyURL(out.Subject, out.TextBody, out.HTMLBody)
 
 	if !out.HasAttachments {
@@ -529,25 +527,11 @@ func ensureUTF8(b []byte) string {
 }
 
 func buildSnippet(textBody, htmlBody string) string {
-	src := textBody
-	if src == "" {
-		src = htmlToPlainSnippet(htmlBody, 0)
-	}
-	src = reMultiSpaces.ReplaceAllString(src, " ")
-	src = strings.TrimSpace(src)
-	runes := []rune(src)
-	if len(runes) > 140 {
-		return string(runes[:140]) + "…"
-	}
-	return src
+	return otp.CleanSnippet(textBody, htmlBody, 140)
 }
 
 func htmlToPlainSnippet(h string, maxRunes int) string {
-	s := reStripScript.ReplaceAllString(h, " ")
-	s = reHTMLToText.ReplaceAllString(s, " ")
-	s = html.UnescapeString(s)
-	s = reMultiSpaces.ReplaceAllString(s, " ")
-	s = strings.TrimSpace(s)
+	s := otp.HTMLToPlainText(h)
 	if maxRunes > 0 {
 		runes := []rune(s)
 		if len(runes) > maxRunes {

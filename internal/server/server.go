@@ -54,6 +54,11 @@ func New(cfg *config.Config, st *store.Store, mgr *mail.Manager, hub *notify.Hub
 		authFails:   make(map[string]*failRecord),
 		pairTickets: make(map[string]pairTicket),
 	}
+	if st != nil && hub != nil {
+		if maxID, err := st.MaxMessageID(); err == nil {
+			hub.SeedMaxMessageID(maxID)
+		}
+	}
 	s.registerRoutes()
 	return s
 }
@@ -69,14 +74,13 @@ func isPublicPWAAsset(path string) bool {
 		"/icon.svg",
 		"/icon-180.png",
 		"/icon-192.png",
-		"/icon-512.png":
-		return true
-	case "/tg-manifest.webmanifest",
+		"/icon-512.png",
+		"/tg-manifest.webmanifest",
 		"/tg-icon.svg",
 		"/tg-icon-180.png",
 		"/tg-icon-192.png",
 		"/tg-icon-512.png":
-		return !config.IsLite
+		return true
 	default:
 		return false
 	}
@@ -517,6 +521,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/messages/{id}", s.handleGetMessage)
 	s.mux.HandleFunc("GET /api/messages/{id}/html", s.handleGetMessageHTML)
 	s.mux.HandleFunc("GET /api/messages/{id}/attachments/{attId}", s.handleDownloadAttachment)
+
+	// 类 TG 对话/频道聚合只读看信接口（Lite 与 Full 双版本内置核心特色）
+	s.mux.HandleFunc("GET /api/tg/threads", s.handleTGThreads)
+	s.mux.HandleFunc("GET /api/tg/messages", s.handleTGMessages)
+	s.mux.HandleFunc("POST /api/tg/prefs", s.handleUpdateTGPref)
 
 	s.registerFullEditionRoutes()
 

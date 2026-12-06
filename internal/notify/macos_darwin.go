@@ -18,11 +18,11 @@ func SendDesktopNotifications(msgs []store.MessageSummary, sound bool, autoCopyO
 		return
 	}
 
-	// 若开启自动复制验证码，提取最新一封带验证码的邮件写入系统剪贴板
+	// msgs 按 IMAP UID 升序（从旧到新）排列，倒序遍历提取最新一封带验证码的邮件写入系统剪贴板
 	if autoCopyOTP {
-		for _, m := range msgs {
-			if m.OTPCode != "" {
-				_ = copyToClipboard(m.OTPCode)
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].OTPCode != "" {
+				_ = copyToClipboard(msgs[i].OTPCode)
 				break
 			}
 		}
@@ -31,24 +31,26 @@ func SendDesktopNotifications(msgs []store.MessageSummary, sound bool, autoCopyO
 	if len(msgs) > 3 {
 		otpCount := 0
 		var latestOTP string
-		for _, m := range msgs {
-			if m.OTPCode != "" {
+		latestMsg := msgs[len(msgs)-1]
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].OTPCode != "" {
 				otpCount++
 				if latestOTP == "" {
-					latestOTP = m.OTPCode
+					latestOTP = msgs[i].OTPCode
+					latestMsg = msgs[i]
 				}
 			}
 		}
 		title := fmt.Sprintf("收到 %d 封新邮件", len(msgs))
-		subtitle := msgs[0].AccountEmail
+		subtitle := latestMsg.AccountEmail
 		if latestOTP != "" {
 			title = fmt.Sprintf("最新验证码 %s（共 %d 封新邮件）", latestOTP, len(msgs))
 		} else if otpCount > 0 {
 			subtitle = fmt.Sprintf("其中包含 %d 封验证码邮件", otpCount)
 		}
-		body := msgs[0].Subject
+		body := latestMsg.Subject
 		if body == "" {
-			body = msgs[0].Snippet
+			body = latestMsg.Snippet
 		}
 		_ = triggerOSAScriptNotification(title, subtitle, body, sound)
 		return

@@ -649,6 +649,63 @@ func (s *Store) GetOverviewCounts() (OverviewCounts, error) {
 	return c, err
 }
 
+// MaxMessageID 返回当前数据库中最大的邮件主键 ID（用于跨进程共享数据库时的实时增量观测）
+func (s *Store) MaxMessageID() (int64, error) {
+	var maxID int64
+	err := s.readDB.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM messages`).Scan(&maxID)
+	return maxID, err
+}
+
+// ListMessagesAfterID 按主键升序返回 id > afterID 的新入库邮件（供 SSE 水位补齐使用）
+func (s *Store) ListMessagesAfterID(afterID int64, limit int) ([]MessageSummary, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	rows, err := s.readDB.Query(`
+		SELECT
+			m.id, m.account_id, a.email, a.display_name, a.provider,
+			m.mailbox, m.uid, m.remote_uid, m.message_id, m.subject, m.from_name, m.from_address,
+			m.to_address, m.received_at, m.snippet, m.otp_code, m.verify_url, m.direction,
+			m.is_read, m.is_starred, m.has_attachments, m.raw_size
+		FROM messages m
+		JOIN accounts a ON a.id = m.account_id
+		WHERE m.id > ? AND m.is_deleted = 0
+		ORDER BY m.id ASC
+		LIMIT ?
+	`, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var list []MessageSummary
+	for rows.Next() {
+		var item MessageSummary
+		var uid, remoteUID int64
+		var isRead, isStarred, hasAtt int
+		if err := rows.Scan(
+			&item.ID, &item.AccountID, &item.AccountEmail, &item.AccountName, &item.AccountProvider,
+			&item.Mailbox, &uid, &remoteUID, &item.MessageID, &item.Subject, &item.FromName, &item.FromAddress,
+			&item.ToAddress, &item.ReceivedAt, &item.Snippet, &item.OTPCode, &item.VerifyURL, &item.Direction,
+			&isRead, &isStarred, &hasAtt, &item.RawSize,
+		); err != nil {
+			return nil, err
+		}
+		item.UID = resolveEffectiveUID(uid, remoteUID)
+		if item.Mailbox == "" {
+			item.Mailbox = "INBOX"
+		}
+		if item.Direction == "" {
+			item.Direction = "inbound"
+		}
+		item.IsRead = isRead != 0
+		item.IsStarred = isStarred != 0
+		item.HasAttachments = hasAtt != 0
+		list = append(list, item)
+	}
+	return list, rows.Err()
+}
+
 func boolToInt(b bool) int {
 	if b {
 		return 1

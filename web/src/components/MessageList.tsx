@@ -67,12 +67,12 @@ export const MessageList: React.FC<MessageListProps> = ({
   const [copiedId, setCopiedId] = useState<number | null>(null);
 
   const freshUnreadOTP = React.useMemo(() => {
-    const now = Date.now();
-    return messages.find((m) => {
-      if (!m.otp_code || m.is_read) return false;
-      const ts = new Date(m.received_at).getTime();
-      return !Number.isNaN(ts) && now - ts <= 15 * 60 * 1000;
-    });
+    // 仅检查时间轴上最新的一封验证码邮件；若最新验证码已读，绝不回退展示更早未读的旧验证码
+    const latestOTP = messages.find((m) => Boolean(m.otp_code));
+    if (!latestOTP || latestOTP.is_read) return undefined;
+    const ts = new Date(latestOTP.received_at).getTime();
+    if (Number.isNaN(ts) || Date.now() - ts > 15 * 60 * 1000) return undefined;
+    return latestOTP;
   }, [messages]);
 
   const handleCopyOTP = async (e: React.MouseEvent, msg: MessageSummary) => {
@@ -124,7 +124,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         </div>
 
         <div className="flex items-center gap-1">
-          {!IS_LITE_EDITION && onSwitchTelegram && (
+          {onSwitchTelegram && (
             <a
               href="/tg"
               onClick={onSwitchTelegram}
@@ -255,15 +255,14 @@ export const MessageList: React.FC<MessageListProps> = ({
                   onClick={() => onSelectMessage(msg)}
                   className={`px-4 py-3 transition-colors cursor-pointer relative ${
                     selected
-                      ? 'bg-blue-50/85 dark:bg-blue-950/45'
+                      ? IS_LITE_EDITION
+                        ? 'bg-emerald-50/90 dark:bg-emerald-950/35 ring-1 ring-inset ring-emerald-500/25'
+                        : 'bg-blue-50/90 dark:bg-blue-950/45 ring-1 ring-inset ring-blue-500/25'
                       : !msg.is_read
                       ? 'bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800/60'
                       : 'bg-slate-50/35 hover:bg-slate-50 dark:bg-slate-900/40 dark:hover:bg-slate-800/50'
                   }`}
                 >
-                  {selected && (
-                    <span className="absolute left-0 top-0 bottom-0 w-0.5 bg-blue-600 dark:bg-blue-500" />
-                  )}
 
                   {/* 第一行：所属收件小号标签 + 时间 */}
                   <div className="flex items-center justify-between gap-2 mb-1">
@@ -318,21 +317,19 @@ export const MessageList: React.FC<MessageListProps> = ({
                       {msg.has_attachments && (
                         <Paperclip className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
                       )}
-                      {!IS_LITE_EDITION && (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onToggleStar(msg);
-                          }}
-                          className="text-slate-300 dark:text-slate-600 hover:text-amber-400 transition-colors cursor-pointer"
-                        >
-                          <Star
-                            className={`w-3.5 h-3.5 ${
-                              msg.is_starred ? 'fill-amber-400 text-amber-400' : ''
-                            }`}
-                          />
-                        </button>
-                      )}
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleStar(msg);
+                        }}
+                        className="text-slate-300 dark:text-slate-600 hover:text-amber-400 transition-colors cursor-pointer"
+                      >
+                        <Star
+                          className={`w-3.5 h-3.5 ${
+                            msg.is_starred ? 'fill-amber-400 text-amber-400' : ''
+                          }`}
+                        />
+                      </button>
                     </div>
                   </div>
 

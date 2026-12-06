@@ -126,12 +126,14 @@ func SendBarkNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 		return err
 	}
 
-	// 单批超过 3 封时合并推送防止连响轰炸，但优先突出最新一枚验证码
+	// 单批超过 3 封时合并推送防止连响轰炸，filtered 按 UID 从旧到新排列，倒序优先突出最新一枚验证码
 	if len(filtered) > 3 {
 		var latestOTP string
-		for _, m := range filtered {
-			if m.OTPCode != "" {
-				latestOTP = m.OTPCode
+		latestMsg := filtered[len(filtered)-1]
+		for i := len(filtered) - 1; i >= 0; i-- {
+			if filtered[i].OTPCode != "" {
+				latestOTP = filtered[i].OTPCode
+				latestMsg = filtered[i]
 				break
 			}
 		}
@@ -142,8 +144,8 @@ func SendBarkNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 		payload := barkPushPayload{
 			DeviceKey: deviceKey,
 			Title:     title,
-			Subtitle:  fmt.Sprintf("收件号: %s", filtered[0].AccountEmail),
-			Body:      nonEmpty(filtered[0].Subject, filtered[0].Snippet, "点击查看聚合收件箱"),
+			Subtitle:  fmt.Sprintf("收件号: %s", latestMsg.AccountEmail),
+			Body:      nonEmpty(latestMsg.Subject, latestMsg.Snippet, "点击查看聚合收件箱"),
 			Group:     "MailLite",
 			Copy:      latestOTP,
 			IsArchive: "1",

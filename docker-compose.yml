@@ -1,5 +1,6 @@
 services:
   mailbox-hub:
+    image: ghcr.io/jzppp3333/maillite:latest
     build: .
     container_name: mailbox-hub
     restart: unless-stopped

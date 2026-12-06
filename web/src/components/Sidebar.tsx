@@ -17,7 +17,6 @@ import {
   Moon,
   X,
   GripVertical,
-  ShieldCheck,
 } from 'lucide-react';
 import {
   applyAccountOrder,
@@ -340,16 +339,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badge: counts.otp,
       icon: <KeyRound className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
     },
-    ...(!IS_LITE_EDITION
-      ? [
-          {
-            key: 'starred' as const,
-            label: '星标邮件',
-            badge: counts.starred,
-            icon: <Star className="w-4 h-4 text-amber-500" />,
-          },
-        ]
-      : []),
+    {
+      key: 'starred',
+      label: '星标邮件',
+      badge: counts.starred,
+      icon: <Star className="w-4 h-4 text-amber-500" />,
+    },
   ];
 
   const themeTooltip =
@@ -361,39 +356,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <aside className="w-64 h-full shrink-0 bg-slate-100/95 dark:bg-slate-950 text-slate-700 dark:text-slate-200 flex flex-col border-r border-slate-200/90 dark:border-slate-800/90 select-none safe-area-top safe-area-bottom">
       {/* 顶部标题栏 */}
       <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 min-w-0">
           <img
             src="/icon.svg?v=2"
             alt="MailLite"
             className="w-7 h-7 rounded-lg shadow-xs shrink-0"
           />
-          <div>
-            <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white leading-tight">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white leading-tight whitespace-nowrap">
               <span>MailLite</span>
-              {IS_LITE_EDITION ? (
-                <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-600 text-white font-semibold tracking-wide">
-                  纯收件版
-                </span>
-              ) : (
-                <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-blue-600/12 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300 font-semibold">
-                  完整版
-                </span>
-              )}
             </div>
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 whitespace-nowrap">
               <span
-                className={`w-1.5 h-1.5 rounded-full ${
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                   sseConnected
                     ? 'bg-emerald-500 dark:bg-emerald-400'
                     : 'bg-amber-500 dark:bg-amber-400 animate-pulse'
                 }`}
               />
-              <span>
+              <span className="truncate">
                 {!sseConnected
-                  ? '正在重连总线'
-                  : IS_LITE_EDITION
-                  ? '只读 IMAP · 零外发'
-                  : '实时推送在线'}
+                  ? '正在重连...'
+                  : `${accounts.length} 个邮箱在线`}
               </span>
             </div>
           </div>
@@ -414,7 +398,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <button
             onClick={onOpenSettings}
-            title="外观主题、代理分流与通知设置"
+            title={
+              IS_LITE_EDITION
+                ? '外观主题、代理分流与手机扫码直连设置'
+                : '外观主题、代理分流与通知设置'
+            }
             className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/75 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <Settings className="w-4 h-4" />
@@ -441,35 +429,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* 智能聚合视图 */}
       <div className="p-3 space-y-1">
-        {IS_LITE_EDITION ? (
-          <div className="mb-2 px-2.5 py-2 rounded-xl bg-emerald-500/10 dark:bg-emerald-500/15 border border-emerald-500/25 flex items-center gap-2 text-[11px] font-medium text-emerald-800 dark:text-emerald-300">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span className="truncate">纯收件极简沙箱 · 无发信与外联模块</span>
-          </div>
-        ) : (
-          <a
-            href="/tg"
-            onClick={(e) => {
-              onSwitchTelegram?.(e);
-              if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
-                onCloseMobile();
-              }
-            }}
-            title="进入 Telegram 对话式看信与回信系统 (/tg)"
-            className="mb-2 w-full flex items-center justify-between px-2.5 py-2 rounded-xl bg-gradient-to-r from-[#37aee2]/15 to-[#1e96c8]/15 hover:from-[#37aee2]/25 hover:to-[#1e96c8]/25 border border-[#3390ec]/25 text-xs font-semibold text-[#1e80c1] dark:text-[#6ab2f2] transition-all"
-          >
-            <span className="flex items-center gap-2">
-              <span className="w-5 h-5 rounded-full bg-gradient-to-br from-[#37aee2] to-[#1e96c8] text-white flex items-center justify-center shrink-0">
-                <Send className="w-3 h-3 -ml-0.5" />
-              </span>
-              <span>Telegram 对话看信</span>
+        <a
+          href="/tg"
+          onClick={(e) => {
+            onSwitchTelegram?.(e);
+            if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+              onCloseMobile();
+            }
+          }}
+          title="进入 Telegram 对话看信视图 (/tg)"
+          className="mb-2 w-full flex items-center justify-between px-2.5 py-2 rounded-xl border text-xs font-semibold transition-all bg-gradient-to-r from-[#37aee2]/15 to-[#1e96c8]/15 hover:from-[#37aee2]/25 hover:to-[#1e96c8]/25 border-[#3390ec]/25 text-[#1e80c1] dark:text-[#6ab2f2]"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <span className="w-5 h-5 rounded-full text-white flex items-center justify-center shrink-0 bg-gradient-to-br from-[#37aee2] to-[#1e96c8]">
+              <Send className="w-3 h-3 -ml-0.5" />
             </span>
-            <span className="text-[10px] opacity-75">/tg</span>
-          </a>
-        )}
+            <span className="truncate">Telegram 对话看信</span>
+          </span>
+          <span className="text-[10px] opacity-75 shrink-0">/tg</span>
+        </a>
 
         <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500">
-          {IS_LITE_EDITION ? '纯收件视图' : '智能聚合箱'}
+          智能聚合箱
         </div>
         {navItems.map((item) => {
           const active = selectedAccountId === 0 && selectedFilter === item.key;

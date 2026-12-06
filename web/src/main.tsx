@@ -4,26 +4,74 @@ import { App } from './App';
 import { IS_LITE_EDITION } from './edition';
 import './index.css';
 
-const LazyTelegramApp = !IS_LITE_EDITION
-  ? React.lazy(() =>
-      import('./tg/TelegramApp').then((m) => ({ default: m.TelegramApp }))
-    )
-  : null;
+const PREFERRED_UI_KEY = 'mh_preferred_ui';
+
+const LazyTelegramApp = React.lazy(() =>
+  import('./tg/TelegramApp').then((m) => ({ default: m.TelegramApp }))
+);
+
+function readPreferredUI(): 'tg' | 'classic' | null {
+  try {
+    const v = localStorage.getItem(PREFERRED_UI_KEY);
+    if (v === 'tg' || v === 'classic') return v;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function savePreferredUI(ui: 'tg' | 'classic'): void {
+  try {
+    localStorage.setItem(PREFERRED_UI_KEY, ui);
+  } catch {
+    // ignore
+  }
+}
 
 function detectIsTelegramRoute(): boolean {
-  if (IS_LITE_EDITION || typeof window === 'undefined') return false;
+  if (typeof window === 'undefined') return false;
   const p = window.location.pathname.toLowerCase();
   if (p === '/tg' || p.startsWith('/tg/')) return true;
+
   const q = new URLSearchParams(window.location.search);
-  return q.get('ui') === 'tg';
+  const uiParam = (q.get('ui') || '').toLowerCase();
+  if (uiParam === 'tg') return true;
+  if (uiParam === 'classic') return false;
+
+  // 访问根路径 '/' 时：优先恢复上次停留视图；首次访问未记录偏好时，Lite 版默认呈现特色类 TG 只读聚合界面
+  if (p === '/' || p === '') {
+    const pref = readPreferredUI();
+    if (pref === 'tg') return true;
+    if (pref === 'classic') return false;
+    return IS_LITE_EDITION;
+  }
+  return false;
 }
 
 const RootRouter: React.FC = () => {
   const [isTG, setIsTG] = useState<boolean>(() => detectIsTelegramRoute());
 
   useEffect(() => {
-    if (IS_LITE_EDITION) {
-      document.title = 'MailLite Pure · 极简纯收件台';
+    const p = window.location.pathname.toLowerCase();
+    const uiParam = (
+      new URLSearchParams(window.location.search).get('ui') || ''
+    ).toLowerCase();
+    if (p === '/tg' || p.startsWith('/tg/') || uiParam === 'tg') {
+      savePreferredUI('tg');
+    } else if (uiParam === 'classic') {
+      savePreferredUI('classic');
+    }
+
+    if (isTG) {
+      if (p === '/' || p === '') {
+        window.history.replaceState(
+          window.history.state,
+          '',
+          `/tg${window.location.search}`
+        );
+      }
+    } else {
+      document.title = 'MailLite · 多邮箱聚合收件台';
       const mf = document.getElementById('mh-manifest');
       if (mf) mf.setAttribute('href', '/manifest.webmanifest?v=2');
       const at = document.getElementById('mh-apple-title');
@@ -34,40 +82,31 @@ const RootRouter: React.FC = () => {
       if (fPng) fPng.setAttribute('href', '/icon-192.png?v=2');
       const aIcon = document.getElementById('mh-apple-icon');
       if (aIcon) aIcon.setAttribute('href', '/icon-180.png?v=2');
-      if (window.location.pathname.toLowerCase().startsWith('/tg')) {
-        window.history.replaceState({}, '', '/');
-      }
-      return;
     }
+
     const onPopState = () => {
       setIsTG(detectIsTelegramRoute());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [isTG]);
 
   const navigateTo = useCallback((targetPath: '/' | '/tg') => {
-    if (IS_LITE_EDITION) return;
+    savePreferredUI(targetPath === '/tg' ? 'tg' : 'classic');
     if (window.location.pathname !== targetPath) {
       window.history.pushState({}, '', targetPath);
     }
     setIsTG(targetPath === '/tg');
   }, []);
 
-  if (!IS_LITE_EDITION && isTG && LazyTelegramApp) {
+  if (isTG) {
     return (
       <Suspense fallback={null}>
         <LazyTelegramApp onNavigateClassic={() => navigateTo('/')} />
       </Suspense>
     );
   }
-  return (
-    <App
-      onNavigateTelegram={
-        IS_LITE_EDITION ? undefined : () => navigateTo('/tg')
-      }
-    />
-  );
+  return <App onNavigateTelegram={() => navigateTo('/tg')} />;
 };
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

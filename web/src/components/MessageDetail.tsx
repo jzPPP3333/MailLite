@@ -89,29 +89,15 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   if (!detail) {
     return (
       <main className="flex-1 bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 select-none h-full px-6 text-center">
-        {IS_LITE_EDITION ? (
-          <>
-            <div className="w-12 h-12 rounded-2xl bg-emerald-500/12 border border-emerald-500/25 flex items-center justify-center mb-3">
-              <ShieldCheck className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
-            </div>
-            <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-              MailLite 纯收件极简版 · 选择邮件查看详情
-            </p>
-            <p className="text-xs text-slate-400 dark:text-slate-500 mt-1.5 max-w-md leading-relaxed">
-              已物理移除发信、聊天室、在线翻译与外部推送模块 · 仅维持只读 IMAP 连接、本地提码与反追踪沙箱
-            </p>
-          </>
-        ) : (
-          <>
-            <MailOpen className="w-12 h-12 text-slate-300 dark:text-slate-700 mb-3 stroke-[1.2]" />
-            <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
-              选择一封邮件查看详情
-            </p>
-            <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">
-              支持富文本安全渲染、原位保留排版翻译中文、验证码提取与附件下载
-            </p>
-          </>
-        )}
+        <MailOpen className="w-12 h-12 text-slate-300 dark:text-slate-700 mb-3 stroke-[1.2]" />
+        <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
+          选择一封邮件查看详情
+        </p>
+        <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">
+          {IS_LITE_EDITION
+            ? '支持富文本排版渲染、验证码提取与附件下载'
+            : '支持富文本安全渲染、原位保留排版翻译中文、验证码提取与附件下载'}
+        </p>
       </main>
     );
   }
@@ -127,6 +113,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   };
 
   const handleToggleTranslate = async (force = false) => {
+    if (IS_LITE_EDITION) return;
     if (!force && showTranslated) {
       setShowTranslated(false);
       return;
@@ -202,21 +189,19 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             )}
           </button>
 
-          {!IS_LITE_EDITION && (
-            <button
-              onClick={() => onToggleStar(detail)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
-            >
-              <Star
-                className={`w-3.5 h-3.5 ${
-                  detail.is_starred ? 'fill-amber-400 text-amber-400' : ''
-                }`}
-              />
-              <span className="hidden sm:inline">
-                {detail.is_starred ? '已星标' : '加星标'}
-              </span>
-            </button>
-          )}
+          <button
+            onClick={() => onToggleStar(detail)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
+          >
+            <Star
+              className={`w-3.5 h-3.5 ${
+                detail.is_starred ? 'fill-amber-400 text-amber-400' : ''
+              }`}
+            />
+            <span className="hidden sm:inline">
+              {detail.is_starred ? '已星标' : '加星标'}
+            </span>
+          </button>
 
           <button
             onClick={() => onDelete(detail)}
@@ -225,13 +210,6 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             <Trash2 className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">删除</span>
           </button>
-
-          {IS_LITE_EDITION && (
-            <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 shrink-0">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>纯收件只读沙箱</span>
-            </span>
-          )}
 
           {/* 一键原位富文本翻译切换按钮（仅完整版挂载） */}
           {!IS_LITE_EDITION && (

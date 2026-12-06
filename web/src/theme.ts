@@ -9,6 +9,14 @@ const DARK_THEME_COLOR = '#0f172a';
 
 function getStoredMode(): ThemeMode {
   try {
+    if (typeof window !== 'undefined') {
+      const qTheme = (
+        new URLSearchParams(window.location.search).get('theme') || ''
+      ).toLowerCase();
+      if (qTheme === 'light' || qTheme === 'dark' || qTheme === 'system') {
+        return qTheme;
+      }
+    }
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw === 'light' || raw === 'dark' || raw === 'system') {
       return raw;

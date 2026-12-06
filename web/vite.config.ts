@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
@@ -7,38 +6,21 @@ import tailwindcss from '@tailwindcss/vite';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
-function litePureAssetsPlugin(isLite: boolean): Plugin {
-  const outDir = path.resolve(
-    rootDir,
-    isLite ? '../internal/server/dist_lite' : '../internal/server/dist'
-  );
-  const publicDir = path.resolve(rootDir, 'public');
-
+function mailliteEditionHtmlPlugin(isLite: boolean): Plugin {
   return {
-    name: 'maillite-edition-assets',
+    name: 'maillite-edition-html',
     transformIndexHtml(html) {
       if (!isLite) return html;
       return html
+        .replace('var isLiteBuild = false;', 'var isLiteBuild = true;')
         .replace(
           /<title>.*?<\/title>/,
-          '<title>MailLite Pure · 极简纯收件台</title>'
+          '<title>MailLite · 多邮箱聚合收件台</title>'
         )
         .replace(
-          /var isTG =[\s\S]*?if \(isTG\) \{[\s\S]*?\}\s*/,
-          ''
+          'TeleMail · Telegram 对话看信台',
+          'TeleMail · 多邮箱对话看信台'
         );
-    },
-    closeBundle() {
-      if (!isLite || !fs.existsSync(publicDir)) return;
-      fs.mkdirSync(outDir, { recursive: true });
-      for (const entry of fs.readdirSync(publicDir)) {
-        if (entry.startsWith('tg-')) continue;
-        const src = path.join(publicDir, entry);
-        const dst = path.join(outDir, entry);
-        if (fs.statSync(src).isFile()) {
-          fs.copyFileSync(src, dst);
-        }
-      }
     },
   };
 }
@@ -46,10 +28,13 @@ function litePureAssetsPlugin(isLite: boolean): Plugin {
 export default defineConfig(() => {
   const isLite = process.env.VITE_EDITION === 'lite';
   return {
-    publicDir: isLite ? false : 'public',
-    plugins: [react(), tailwindcss(), litePureAssetsPlugin(isLite)],
+    publicDir: 'public',
+    plugins: [react(), tailwindcss(), mailliteEditionHtmlPlugin(isLite)],
     build: {
-      outDir: isLite ? '../internal/server/dist_lite' : '../internal/server/dist',
+      outDir: path.resolve(
+        rootDir,
+        isLite ? '../internal/server/dist_lite' : '../internal/server/dist'
+      ),
       emptyOutDir: true,
     },
     server: {

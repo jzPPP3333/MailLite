@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   api,
   applyAccountOrder,
@@ -23,7 +23,13 @@ import {
   type TGFolderFilter,
   type TGViewMode,
 } from './TelegramChatList';
-import { TelegramComposeModal } from './TelegramComposeModal';
+const LazyTelegramComposeModal = !IS_LITE_EDITION
+  ? React.lazy(() =>
+      import('./TelegramComposeModal').then((m) => ({
+        default: m.TelegramComposeModal,
+      }))
+    )
+  : null;
 import { TelegramHTMLModal } from './TelegramHTMLModal';
 import { computeConversationKey } from './tgUtils';
 
@@ -82,8 +88,32 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [syncingAll, setSyncingAll] = useState(false);
 
-  const [activeChat, setActiveChat] = useState<ActiveChatTarget | null>(null);
-  const [mobileInRoom, setMobileInRoom] = useState(false);
+  const [activeChat, setActiveChat] = useState<ActiveChatTarget | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const q = new URLSearchParams(window.location.search);
+    if (q.get('chat') === 'otp') {
+      return { kind: 'otp_bot' };
+    }
+    const chId = Number(q.get('channel') || 0);
+    if (chId > 0) {
+      return { kind: 'channel', accountId: chId };
+    }
+    const senderParam = (q.get('sender') || '').trim().toLowerCase();
+    if (senderParam) {
+      return {
+        kind: 'sender',
+        senderKey: senderParam,
+        senderName: q.get('name') || senderParam,
+        senderAddress: senderParam.includes('@') ? senderParam : '',
+      };
+    }
+    return null;
+  });
+  const [mobileInRoom, setMobileInRoom] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const q = new URLSearchParams(window.location.search);
+    return Boolean(q.get('chat') || q.get('sender') || q.get('channel'));
+  });
 
   const [chatSearchInput, setChatSearchInput] = useState('');
   const [debouncedChatSearch, setDebouncedChatSearch] = useState('');
@@ -116,7 +146,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     fPng?.setAttribute('href', '/tg-icon-192.png?v=2');
     aIcon?.setAttribute('href', '/tg-icon-180.png?v=2');
     return () => {
-      document.title = 'MailLite · 轻量多邮箱实时收件台';
+      document.title = 'MailLite · 多邮箱聚合收件台';
       mf?.setAttribute('href', '/manifest.webmanifest?v=2');
       at?.setAttribute('content', 'MailLite');
       fSvg?.setAttribute('href', '/icon.svg?v=2');
@@ -532,7 +562,14 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
                   setMessagesDesc((prev) => {
                     if (prev.some((m) => m.id === bubble.id)) return prev;
                     setTotalChatMessages((t) => t + 1);
-                    return [bubble, ...prev];
+                    const next = [bubble, ...prev];
+                    next.sort((a, b) => {
+                      const ta = new Date(a.received_at).getTime() || 0;
+                      const tb = new Date(b.received_at).getTime() || 0;
+                      if (tb !== ta) return tb - ta;
+                      return b.id - a.id;
+                    });
+                    return next;
                   });
                   cur.loadThreads(true);
                 })
@@ -627,14 +664,59 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     }
   };
 
-  const handleSyncAll = async () => {
+  const handleSyncAll = useCallback(async () => {
     setSyncingAll(true);
     try {
       await api.syncAll();
+      await Promise.all([
+        loadOverview(),
+        loadThreads(true),
+        activeChat ? loadChatMessages(activeChat, true, 0) : Promise.resolve(),
+      ]);
     } finally {
-      setTimeout(() => setSyncingAll(false), 900);
+      setTimeout(() => setSyncingAll(false), 500);
     }
-  };
+  }, [loadOverview, loadThreads, activeChat, loadChatMessages]);
+
+  const handleSyncSingleAccount = useCallback(
+    async (id: number) => {
+      await api.syncAccount(id);
+      await Promise.all([
+        loadOverview(),
+        loadThreads(true),
+        activeChat ? loadChatMessages(activeChat, true, 0) : Promise.resolve(),
+      ]);
+    },
+    [loadOverview, loadThreads, activeChat, loadChatMessages]
+  );
+
+  // 切回 TeleMail 标签页/窗口时静默触发一次即时收件巡检
+  useEffect(() => {
+    let lastAutoSync = Date.now();
+    const onWake = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastAutoSync < 4500) return;
+      lastAutoSync = now;
+      api
+        .syncAll()
+        .then(() => {
+          loadOverview();
+          loadThreads(true);
+          const cur = runtimeRef.current;
+          if (cur.activeChat && !cur.debouncedChatSearch) {
+            loadChatMessages(cur.activeChat, true, 0).catch(() => null);
+          }
+        })
+        .catch(() => null);
+    };
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    return () => {
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+    };
+  }, [loadOverview, loadThreads, loadChatMessages]);
 
   const handleToggleStar = async (msg: ChatBubbleMessage) => {
     const nextStar = !msg.is_starred;
@@ -763,7 +845,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
           onMarkSenderRead={handleMarkSenderReadInList}
           onOpenCompose={() => setComposeOpen(true)}
           onSyncAll={handleSyncAll}
-          onSyncAccount={(id) => api.syncAccount(id)}
+          onSyncAccount={handleSyncSingleAccount}
           onOpenAddAccount={() => {
             setEditingAccount(null);
             setAccountModalOpen(true);
@@ -787,6 +869,12 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
           activeChat={activeChat}
           currentSenderThread={currentSenderThread}
           accounts={accounts}
+          accountScopeId={accountScopeId}
+          onChangeAccountScope={(id) => {
+            if (viewMode === 'sender') {
+              setAccountScopeId(id);
+            }
+          }}
           messagesDesc={messagesDesc}
           total={totalChatMessages}
           loading={loadingChat}
@@ -804,7 +892,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
           onMarkChatAllRead={handleMarkChatAllRead}
           onPrefAction={handlePrefAction}
           onSentMessage={handleSentMessage}
-          onSyncAccount={(id) => api.syncAccount(id)}
+          onSyncAccount={handleSyncSingleAccount}
           onEditAccount={(acc) => {
             setEditingAccount(acc);
             setAccountModalOpen(true);
@@ -820,18 +908,20 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
         onTranslationCached={handleUpdateCachedTranslation}
       />
 
-      {!IS_LITE_EDITION && (
-        <TelegramComposeModal
-          open={composeOpen}
-          accounts={accounts}
-          defaultAccountId={
-            activeChat?.kind === 'channel'
-              ? activeChat.accountId
-              : accountScopeId || undefined
-          }
-          onClose={() => setComposeOpen(false)}
-          onSent={handleSentMessage}
-        />
+      {!IS_LITE_EDITION && LazyTelegramComposeModal && composeOpen && (
+        <Suspense fallback={null}>
+          <LazyTelegramComposeModal
+            open={composeOpen}
+            accounts={accounts}
+            defaultAccountId={
+              activeChat?.kind === 'channel'
+                ? activeChat.accountId
+                : accountScopeId || undefined
+            }
+            onClose={() => setComposeOpen(false)}
+            onSent={handleSentMessage}
+          />
+        </Suspense>
       )}
 
       <AccountModal

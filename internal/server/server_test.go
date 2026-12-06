@@ -183,8 +183,7 @@ func TestServerBatchAccountsAndSafeHTMLAPI(t *testing.T) {
 		t.Fatalf("SaveMessage #2 失败: %v", err)
 	}
 
-	if !config.IsLite {
-		respThreads, err := http.Get(ts.URL + "/api/tg/threads?mode=sender")
+	respThreads, err := http.Get(ts.URL + "/api/tg/threads?mode=sender")
 	if err != nil || respThreads.StatusCode != http.StatusOK {
 		t.Fatalf("GET /api/tg/threads?mode=sender 失败: %v", err)
 	}
@@ -289,9 +288,8 @@ func TestServerBatchAccountsAndSafeHTMLAPI(t *testing.T) {
 	}
 	_ = json.NewDecoder(respAfterPin.Body).Decode(&afterPin)
 	_ = respAfterPin.Body.Close()
-		if len(afterPin.Senders) != 1 || !afterPin.Senders[0].IsPinned || afterPin.Senders[0].TotalCount != 3 || afterPin.Senders[0].LastDirection != "outbound" {
-			t.Fatalf("置顶还原及双向消息合并异常: %+v", afterPin.Senders)
-		}
+	if len(afterPin.Senders) != 1 || !afterPin.Senders[0].IsPinned || afterPin.Senders[0].TotalCount != 3 || afterPin.Senders[0].LastDirection != "outbound" {
+		t.Fatalf("置顶还原及双向消息合并异常: %+v", afterPin.Senders)
 	}
 
 	// 9. 验证外部脚本自动化只读接码 Token API 鉴权与取码
