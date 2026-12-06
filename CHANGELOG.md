@@ -6,6 +6,10 @@ All notable changes to **MailLite** are documented in this file in both Simplifi
 
 ## [Unreleased]
 
+---
+
+## [v1.2.0] - 2026-12-07
+
 ### 🇨🇳 更新说明（简体中文）
 
 #### ✨ 新增功能

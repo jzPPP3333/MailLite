@@ -44,19 +44,19 @@ func TestFormatCLIReleaseNotes_PlainFallback(t *testing.T) {
 func TestExtractReleaseNotesScript(t *testing.T) {
 	script := filepath.Join("..", "..", "scripts", "extract-release-notes.sh")
 
-	// v1.2.0 is not stamped yet -> should fall back to [Unreleased] and append <details>
-	outUnreleased, err := exec.Command("sh", script, "v1.2.0").CombinedOutput()
+	// v1.2.0 -> should extract exact [v1.2.0] bilingual section and append <details>
+	outV120, err := exec.Command("sh", script, "v1.2.0").CombinedOutput()
 	if err != nil {
-		t.Fatalf("extract-release-notes.sh v1.2.0 failed: %v\n%s", err, string(outUnreleased))
+		t.Fatalf("extract-release-notes.sh v1.2.0 failed: %v\n%s", err, string(outV120))
 	}
-	sUnreleased := string(outUnreleased)
-	if !strings.Contains(sUnreleased, "### 🇨🇳 更新说明（简体中文）") ||
-		!strings.Contains(sUnreleased, "### 🌐 What's New (English)") ||
-		!strings.Contains(sUnreleased, "<details>") {
-		t.Fatalf("unexpected Unreleased extraction output:\n%s", sUnreleased)
+	sV120 := string(outV120)
+	if !strings.Contains(sV120, "### 🇨🇳 更新说明（简体中文）") ||
+		!strings.Contains(sV120, "### 🌐 What's New (English)") ||
+		!strings.Contains(sV120, "<details>") {
+		t.Fatalf("unexpected v1.2.0 extraction output:\n%s", sV120)
 	}
-	if strings.Contains(sUnreleased, "## [v1.1.0]") {
-		t.Fatalf("Unreleased extraction leaked v1.1.0 section:\n%s", sUnreleased)
+	if strings.Contains(sV120, "## [v1.1.0]") {
+		t.Fatalf("v1.2.0 extraction leaked v1.1.0 section:\n%s", sV120)
 	}
 
 	// v1.1.0 -> should match exact [v1.1.0] section without leaking [Unreleased] or [v1.0.0]

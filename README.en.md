@@ -118,7 +118,7 @@ Download `maillite-full-*` or `maillite-lite-*` from [**GitHub Releases**](https
 
 ```bash
 # Example: macOS Apple Silicon (Full Edition)
-tar -xzf maillite-full-v1.1.0-darwin-arm64.tar.gz
+tar -xzf maillite-full-v1.2.0-darwin-arm64.tar.gz
 chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64   # Optional on macOS to clear Gatekeeper quarantine
 

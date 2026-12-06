@@ -118,7 +118,7 @@ brew services start maillite   # 可选：注册后台常驻服务
 
 ```bash
 # 以 macOS Apple Silicon (Full 版) 为例
-tar -xzf maillite-full-v1.1.0-darwin-arm64.tar.gz
+tar -xzf maillite-full-v1.2.0-darwin-arm64.tar.gz
 chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64   # macOS 首次运行如遇未签名拦截可执行此行放行
 
