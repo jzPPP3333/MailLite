@@ -224,7 +224,7 @@ func (s *Server) handleAutomationLatestOTP(w http.ResponseWriter, r *http.Reques
 		"from_name":     m.FromName,
 		"from_address":  m.FromAddress,
 		"account_email": m.AccountEmail,
-		"to_address":    m.AccountEmail,
+		"to_address":    resolveAutomationToAddress(m.ToAddress, m.AccountEmail, toEmail),
 		"received_at":   m.ReceivedAt,
 		"snippet":       m.Snippet,
 	})
@@ -254,9 +254,29 @@ func (s *Server) handleAutomationListMessages(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	for i := range items {
+		items[i].ToAddress = resolveAutomationToAddress(items[i].ToAddress, items[i].AccountEmail, toEmail)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":    true,
 		"count": len(items),
 		"items": items,
 	})
+}
+
+func resolveAutomationToAddress(toAddr, accountEmail, queryTo string) string {
+	trimmed := strings.TrimSpace(toAddr)
+	if trimmed == "" {
+		return accountEmail
+	}
+	target := strings.ToLower(strings.TrimSpace(queryTo))
+	if target != "" && strings.Contains(trimmed, ",") {
+		for _, part := range strings.Split(trimmed, ",") {
+			candidate := strings.Trim(strings.TrimSpace(part), "<> ")
+			if strings.EqualFold(candidate, target) {
+				return candidate
+			}
+		}
+	}
+	return trimmed
 }

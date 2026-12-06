@@ -952,8 +952,15 @@ func (s *Store) QueryAutomationMessagesAfter(toEmail, senderKw string, since tim
 		args = append(args, afterID)
 	}
 	if to := strings.ToLower(strings.TrimSpace(toEmail)); to != "" {
-		where = append(where, "(LOWER(a.email) = ? OR LOWER(m.to_address) LIKE ?)")
-		args = append(args, to, "%"+to+"%")
+		if at := strings.IndexByte(to, '@'); at > 0 && at < len(to)-1 && !strings.ContainsAny(to, " %*,;<>") {
+			// 完整邮箱地址按独立收件项边界精确匹配（INSTR 无通配符歧义，杜绝 1@d.com 误命中 21@d.com 串码）
+			where = append(where, "(LOWER(a.email) = ? OR INSTR(',' || REPLACE(REPLACE(REPLACE(REPLACE(LOWER(m.to_address), '<', ','), '>', ','), ';', ','), ' ', '') || ',', ',' || ? || ',') > 0)")
+			args = append(args, to, to)
+		} else {
+			like := "%" + to + "%"
+			where = append(where, "(LOWER(a.email) LIKE ? OR LOWER(m.to_address) LIKE ?)")
+			args = append(args, like, like)
+		}
 	}
 	if sk := strings.ToLower(strings.TrimSpace(senderKw)); sk != "" {
 		like := "%" + sk + "%"

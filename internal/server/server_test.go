@@ -602,3 +602,134 @@ func jsonNumber(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)
 }
+
+func TestCatchAllSubAddressOTPAndEcho(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:        "0.0.0.0",
+		Port:        18892,
+		DataDir:     dir,
+		DisableKey:  true,
+		RequireAuth: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "mailbox.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	_ = st.SaveSettings(store.SystemSettings{
+		AllowLAN:  true,
+		AccessPIN: "654321",
+		APIToken:  "mht_catchall_token_889900",
+	})
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+
+	srv := New(cfg, st, mgr, hub)
+
+	// Catch-All 域名转发子地址优先回显、空值回退主账号与递增子地址（1@ vs 21@）防串码验证
+	disabled := false
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:    "master@gmail.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "abcd efgh ijkl mnop",
+		Enabled:  &disabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	// 先入库 1@catchall.dev，再入库时间更新的 21@catchall.dev（验证查 1@catchall.dev 绝不会串到更新的 21@catchall.dev）
+	_, _, _ = st.SaveMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		UID:         201,
+		Subject:     "Verify 1",
+		FromAddress: "noreply@service.io",
+		ToAddress:   "1@catchall.dev",
+		ReceivedAt:  now.Add(-2 * time.Second),
+		TextBody:    "Your code is 101010",
+		OTPCode:     "101010",
+	})
+	_, _, _ = st.SaveMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		UID:         202,
+		Subject:     "Verify 21",
+		FromAddress: "noreply@service.io",
+		ToAddress:   "21@catchall.dev",
+		ReceivedAt:  now.Add(-1 * time.Second),
+		TextBody:    "Your code is 212121",
+		OTPCode:     "212121",
+	})
+	_, _, _ = st.SaveMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		UID:         203,
+		Subject:     "Multi recipient alias",
+		FromAddress: "noreply@service.io",
+		ToAddress:   "team@catchall.dev, reg+08@catchall.dev",
+		ReceivedAt:  now,
+		TextBody:    "Your code is 303030",
+		OTPCode:     "303030",
+	})
+	_, _, _ = st.SaveMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		UID:         204,
+		Subject:     "BCC message without To header",
+		FromAddress: "bcc@service.io",
+		ToAddress:   "",
+		ReceivedAt:  now.Add(time.Second),
+		TextBody:    "Your code is 404040",
+		OTPCode:     "404040",
+	})
+
+	queryOTP := func(rawQuery string) map[string]any {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/otp/latest?"+rawQuery, nil)
+		req.Header.Set("Authorization", "Bearer mht_catchall_token_889900")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/otp/latest?%s failed with %d: %s", rawQuery, rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out
+	}
+
+	res1 := queryOTP("to=1@catchall.dev")
+	if res1["otp_code"] != "101010" || res1["to_address"] != "1@catchall.dev" || res1["account_email"] != "master@gmail.com" {
+		t.Fatalf("unexpected Catch-All sub-address OTP result for 1@catchall.dev: %+v", res1)
+	}
+
+	resAlias := queryOTP("to=reg%2B08@catchall.dev")
+	if resAlias["otp_code"] != "303030" || resAlias["to_address"] != "reg+08@catchall.dev" || resAlias["account_email"] != "master@gmail.com" {
+		t.Fatalf("unexpected multi-recipient Catch-All OTP result: %+v", resAlias)
+	}
+
+	resBCC := queryOTP("to=master@gmail.com&sender=bcc@service.io")
+	if resBCC["otp_code"] != "404040" || resBCC["to_address"] != "master@gmail.com" {
+		t.Fatalf("expected empty ToAddress to fall back to master account_email, got: %+v", resBCC)
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/messages?to=1@catchall.dev", nil)
+	listReq.Header.Set("Authorization", "Bearer mht_catchall_token_889900")
+	listRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(listRec, listReq)
+	var listRes struct {
+		Count int                    `json:"count"`
+		Items []store.MessageSummary `json:"items"`
+	}
+	_ = json.Unmarshal(listRec.Body.Bytes(), &listRes)
+	if listRes.Count != 1 || listRes.Items[0].ToAddress != "1@catchall.dev" || listRes.Items[0].OTPCode != "101010" {
+		t.Fatalf("expected exact 1 item for /api/v1/messages?to=1@catchall.dev, got: %+v", listRes)
+	}
+}

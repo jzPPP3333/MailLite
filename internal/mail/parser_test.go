@@ -101,3 +101,28 @@ func TestParseGBKMultipartMessageAndCIDRewrite(t *testing.T) {
 		t.Fatalf("BuildSafeHTMLWithTheme(plain, true) 应输出原生深色背景而不加反色滤镜")
 	}
 }
+
+func TestParseCatchAllFallbackRecipientHeaders(t *testing.T) {
+	raw := strings.Join([]string{
+		"From: GitHub <noreply@github.com>",
+		"To: undisclosed-recipients:;",
+		"X-Original-To: dev-sub09@catchall.example",
+		"Delivered-To: master@gmail.com",
+		"Subject: Your verification code",
+		"MIME-Version: 1.0",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"Your verification code is 582910.",
+	}, "\r\n")
+
+	parsed, err := ParseRawMessage([]byte(raw), t.TempDir(), 1, 100, time.Now())
+	if err != nil {
+		t.Fatalf("ParseRawMessage failed: %v", err)
+	}
+	if parsed.ToAddress != "dev-sub09@catchall.example" {
+		t.Fatalf("expected X-Original-To fallback sub-address dev-sub09@catchall.example, got %q", parsed.ToAddress)
+	}
+	if parsed.OTPCode != "582910" {
+		t.Fatalf("expected OTP 582910, got %q", parsed.OTPCode)
+	}
+}

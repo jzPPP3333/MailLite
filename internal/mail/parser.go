@@ -103,10 +103,13 @@ func ParseRawMessage(raw []byte, attachmentsDir string, accountID int64, uid uin
 		addrs := make([]string, 0, len(toList))
 		for _, addr := range toList {
 			if addr.Address != "" {
-				addrs = append(addrs, addr.Address)
+				addrs = append(addrs, strings.TrimSpace(addr.Address))
 			}
 		}
 		out.ToAddress = strings.Join(addrs, ", ")
+	}
+	if out.ToAddress == "" {
+		out.ToAddress = extractFallbackRecipient(mr.Header)
 	}
 
 	var plainParts []string
@@ -574,4 +577,40 @@ func saveAttachmentFile(dir string, accountID int64, uid uint32, idx int, filena
 		return ""
 	}
 	return full
+}
+
+var reFallbackHeaderEmail = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+
+// extractFallbackRecipient 在标准 To 头缺失或含非标字符解析失败时，按优先级回退提取实际收件子地址（兼容 Catch-All / 密送转发头）
+func extractFallbackRecipient(h gomail.Header) string {
+	for _, key := range []string{"To", "X-Original-To", "Envelope-To", "X-Forwarded-To", "Delivered-To"} {
+		if list, err := h.AddressList(key); err == nil && len(list) > 0 {
+			addrs := make([]string, 0, len(list))
+			for _, addr := range list {
+				if a := strings.TrimSpace(addr.Address); a != "" {
+					addrs = append(addrs, a)
+				}
+			}
+			if len(addrs) > 0 {
+				return strings.Join(addrs, ", ")
+			}
+		}
+		if raw := strings.TrimSpace(h.Get(key)); raw != "" {
+			decoded := decodeFallbackHeader(raw)
+			matches := reFallbackHeaderEmail.FindAllString(decoded, -1)
+			if len(matches) > 0 {
+				seen := make(map[string]struct{}, len(matches))
+				uniq := make([]string, 0, len(matches))
+				for _, m := range matches {
+					lower := strings.ToLower(m)
+					if _, exists := seen[lower]; !exists {
+						seen[lower] = struct{}{}
+						uniq = append(uniq, m)
+					}
+				}
+				return strings.Join(uniq, ", ")
+			}
+		}
+	}
+	return ""
 }

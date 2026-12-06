@@ -86,6 +86,12 @@ func TestExtractOTP(t *testing.T) {
 			text:    "生成了两步验证备用验证码\n已创建用于登录您的 Google 账号的新的备用验证码。\n© 2026 Google LLC, 1600 Amphitheatre Parkway, Mountain View, CA 94043, USA",
 			want:    "",
 		},
+		{
+			name:    "英文句末紧跟英文句号不误杀且小数金额不误提",
+			subject: "Verify your email",
+			text:    "Order amount $1280.50. Your verification code is 582910. Please enter it within 10 minutes.",
+			want:    "582910",
+		},
 	}
 
 	for _, tc := range cases {
