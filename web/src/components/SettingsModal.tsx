@@ -25,6 +25,10 @@ import {
   LogOut,
   Languages,
   Sparkles,
+  Code2,
+  FileText,
+  MailOpen,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
   api,
@@ -36,6 +40,7 @@ import {
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { LangSwitchButton, localizeProxyLabel, useI18n } from '../i18n';
+import { useMailDisplayPrefs } from '../mailPrefs';
 import type { ThemeMode } from '../theme';
 import { UpdateModal } from './UpdateModal';
 
@@ -55,6 +60,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
 }) => {
   const { lang, isEn, setLang, tr } = useI18n();
+  const {
+    defaultBodyMode,
+    allowRemoteImages,
+    setDefaultBodyMode,
+    setAllowRemoteImages,
+  } = useMailDisplayPrefs();
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
 
   const [settings, setSettings] = useState<SystemSettings>({
@@ -619,6 +630,99 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
+                {/* 1.5 默认邮件排版与外链图片策略分段开关 */}
+                <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
+                      {tr('默认打开排版', 'Default Mail View')}
+                    </label>
+                    <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                      {(
+                        [
+                          {
+                            key: 'original',
+                            label: tr('原信排版', 'Original'),
+                            icon: <MailOpen className="w-3.5 h-3.5" />,
+                          },
+                          {
+                            key: 'rich',
+                            label: tr('富文本', 'Rich'),
+                            icon: <Code2 className="w-3.5 h-3.5" />,
+                          },
+                          {
+                            key: 'plain',
+                            label: tr('纯文本', 'Plain'),
+                            icon: <FileText className="w-3.5 h-3.5" />,
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const active = defaultBodyMode === opt.key;
+                        return (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            onClick={() => setDefaultBodyMode(opt.key)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-2xs'
+                                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            {opt.icon}
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
+                      {tr('邮件外链图片', 'Remote Images')}
+                    </label>
+                    <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                      {(
+                        [
+                          {
+                            val: true,
+                            label: tr('默认展示图片', 'Show Images'),
+                            icon: <ImageIcon className="w-3.5 h-3.5" />,
+                          },
+                          {
+                            val: false,
+                            label: tr('默认屏蔽图片', 'Block Images'),
+                            icon: <ShieldCheck className="w-3.5 h-3.5" />,
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const active = allowRemoteImages === opt.val;
+                        return (
+                          <button
+                            key={String(opt.val)}
+                            type="button"
+                            onClick={() => setAllowRemoteImages(opt.val)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-2xs'
+                                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            {opt.icon}
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {tr(
+                      '即时生效：切换后全站对话流与详情页立即同步，单封邮件仍可在阅读时单独切换。',
+                      'Takes effect immediately across chat bubbles, cards, and detail view; individual emails can still be toggled inline.'
+                    )}
+                  </p>
+                </div>
+
                 {/* 2. 海外邮箱本地代理分流 */}
                 <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
@@ -775,8 +879,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                       {tr(
-                        '内置防护：本系统无任何大模型/AI SDK；手动翻译前自动在本地遮罩验证码与带参私密链接，并默认屏蔽 HTML 追踪像素。',
-                        'Built-in privacy: No LLM/AI SDKs included. OTP codes and private query links are masked locally before translation, and tracking pixels are blocked by default.'
+                        '内置防护：本系统无任何大模型/AI SDK；手动翻译前自动在本地遮罩验证码与带参私密链接。',
+                        'Built-in privacy: No LLM/AI SDKs included. OTP codes and private query links are masked locally before translation.'
                       )}
                     </p>
                   </div>

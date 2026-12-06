@@ -107,6 +107,7 @@ export interface MessageDetail extends MessageSummary {
   has_remote_images?: boolean;
   translated_subject: string;
   translated_body: string;
+  translated_html?: string;
   has_translated_html: boolean;
   attachments: Attachment[];
 }
@@ -243,10 +244,13 @@ export interface ChatBubbleMessage extends MessageSummary {
   sender_key: string;
   text_body: string;
   text_truncated: boolean;
+  html_body?: string;
+  html_truncated?: boolean;
   has_html: boolean;
   has_remote_images?: boolean;
   translated_subject: string;
   translated_body: string;
+  translated_html?: string;
   has_translated_html: boolean;
   attachments: Attachment[];
 }
@@ -393,6 +397,7 @@ export const api = {
         request<{
           translated_subject: string;
           translated_body: string;
+          translated_html?: string;
           has_translated_html: boolean;
           source_lang: string;
         }>(`/api/messages/${id}/translate?force=${force ? '1' : '0'}`, {

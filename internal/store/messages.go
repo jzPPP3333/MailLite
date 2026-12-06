@@ -11,11 +11,69 @@ import (
 	"unicode/utf8"
 )
 
-var reRemoteImageRef = regexp.MustCompile(`(?is)(?:<img\b[^>]*\b(?:src|srcset)\s*=\s*["']?\s*https?://|url\(\s*["']?\s*https?://|<link\b[^>]*\bhref\s*=\s*["']?\s*https?://)`)
+var (
+	reRemoteImageRef = regexp.MustCompile(`(?is)(?:<(?:img|source|video|image)\b[^>]*\b(?:src|srcset|poster|xlink:href|href)\s*=\s*["']?\s*(?:https?:)?//|(?:url|(?:-webkit-)?image-set)\s*\(\s*["']?\s*(?:https?:)?//|<link\b[^>]*\bhref\s*=\s*["']?\s*(?:https?:)?//)`)
+	reInlineCIDQuoted = regexp.MustCompile(`(?i)(\bsrc\s*=\s*["'])cid:([^"'>\s]+)(["'])`)
+	reInlineCIDBare   = regexp.MustCompile(`(?i)(\bsrc\s*=\s*)cid:([^"'>\s]+)`)
+	reInlineCIDCSS    = regexp.MustCompile(`(?i)(url\(\s*["']?)cid:([^)"'\s]+)(["']?\s*\))`)
+)
 
 // DetectRemoteImages 检测邮件 HTML 是否引用外部 HTTP/HTTPS 图片、追踪像素或样式资源
 func DetectRemoteImages(htmlBody string) bool {
 	return strings.TrimSpace(htmlBody) != "" && reRemoteImageRef.MatchString(htmlBody)
+}
+
+// RewriteCIDReferences 将邮件 HTML 中的 cid: 内联资源引用重写为受控附件内联访问路径
+func RewriteCIDReferences(messageID int64, htmlBody string, attachments []Attachment) string {
+	if messageID <= 0 || strings.TrimSpace(htmlBody) == "" || len(attachments) == 0 {
+		return htmlBody
+	}
+	if !strings.Contains(strings.ToLower(htmlBody), "cid:") {
+		return htmlBody
+	}
+	cidMap := make(map[string]int64, len(attachments))
+	for _, att := range attachments {
+		if att.ContentID != "" && att.ID > 0 {
+			cidMap[strings.ToLower(strings.Trim(att.ContentID, "<> \t\r\n"))] = att.ID
+		}
+	}
+	if len(cidMap) == 0 {
+		return htmlBody
+	}
+	out := reInlineCIDQuoted.ReplaceAllStringFunc(htmlBody, func(m string) string {
+		sub := reInlineCIDQuoted.FindStringSubmatch(m)
+		if len(sub) != 4 {
+			return m
+		}
+		cidKey := strings.ToLower(strings.Trim(sub[2], "<> \t\r\n"))
+		if attID, ok := cidMap[cidKey]; ok {
+			return fmt.Sprintf(`%s/api/messages/%d/attachments/%d?inline=1%s`, sub[1], messageID, attID, sub[3])
+		}
+		return m
+	})
+	out = reInlineCIDBare.ReplaceAllStringFunc(out, func(m string) string {
+		sub := reInlineCIDBare.FindStringSubmatch(m)
+		if len(sub) != 3 {
+			return m
+		}
+		cidKey := strings.ToLower(strings.Trim(sub[2], "<> \t\r\n"))
+		if attID, ok := cidMap[cidKey]; ok {
+			return fmt.Sprintf(`%s"/api/messages/%d/attachments/%d?inline=1"`, sub[1], messageID, attID)
+		}
+		return m
+	})
+	out = reInlineCIDCSS.ReplaceAllStringFunc(out, func(m string) string {
+		sub := reInlineCIDCSS.FindStringSubmatch(m)
+		if len(sub) != 4 {
+			return m
+		}
+		cidKey := strings.ToLower(strings.Trim(sub[2], "<> \t\r\n"))
+		if attID, ok := cidMap[cidKey]; ok {
+			return fmt.Sprintf(`%s/api/messages/%d/attachments/%d?inline=1%s`, sub[1], messageID, attID, sub[3])
+		}
+		return m
+	})
+	return out
 }
 
 func computeStorageUID(mailbox string, remoteUID uint32) int64 {
@@ -90,7 +148,7 @@ type MessageDetail struct {
 	HasRemoteImages   bool         `json:"has_remote_images"`
 	TranslatedSubject string       `json:"translated_subject"`
 	TranslatedBody    string       `json:"translated_body"`
-	TranslatedHTML    string       `json:"-"`
+	TranslatedHTML    string       `json:"translated_html,omitempty"`
 	HasTranslatedHTML bool         `json:"has_translated_html"`
 	Attachments       []Attachment `json:"attachments"`
 }
@@ -481,7 +539,12 @@ func (s *Store) GetMessage(id int64) (*MessageDetail, error) {
 		a.Cached = a.LocalPath != ""
 		d.Attachments = append(d.Attachments, a)
 	}
-	return &d, attRows.Err()
+	if err := attRows.Err(); err != nil {
+		return nil, err
+	}
+	d.HTMLBody = RewriteCIDReferences(d.ID, d.HTMLBody, d.Attachments)
+	d.TranslatedHTML = RewriteCIDReferences(d.ID, d.TranslatedHTML, d.Attachments)
+	return &d, nil
 }
 
 // GetAttachment 查询单个附件详情及所属账号、文件夹和邮件 UID（用于按需回源下载）

@@ -96,8 +96,26 @@ const RootRouter: React.FC = () => {
     const onPopState = () => {
       setIsTG(detectIsTelegramRoute());
     };
+    // 兼容 Safari / Safari Web App (Add to Dock)：当阅读器不可用并透传 ⌘⇧R 时，按用户直觉执行刷新
+    const onCaptureKeyDown = (ev: KeyboardEvent) => {
+      if (
+        ev.metaKey &&
+        ev.shiftKey &&
+        !ev.ctrlKey &&
+        !ev.altKey &&
+        !ev.isComposing &&
+        ev.key.toLowerCase() === 'r'
+      ) {
+        ev.preventDefault();
+        window.location.reload();
+      }
+    };
     window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    window.addEventListener('keydown', onCaptureKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('keydown', onCaptureKeyDown, { capture: true });
+    };
   }, [isTG, tr]);
 
   const navigateTo = useCallback((targetPath: '/' | '/tg') => {

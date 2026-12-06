@@ -60,13 +60,15 @@ type ParsedMessage struct {
 }
 
 var (
-	reStripScript   = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
-	reMetaRefresh   = regexp.MustCompile(`(?is)<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>`)
-	reEventAttrs    = regexp.MustCompile(`(?i)\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
-	reCIDRef        = regexp.MustCompile(`(?i)(src\s*=\s*["'])cid:([^"'>\s]+)(["'])`)
-	reRemoteLinkCSS = regexp.MustCompile(`(?is)<link\b[^>]*\bhref\s*=\s*["']?\s*https?://[^>]*>`)
-	reRemoteImgSrc  = regexp.MustCompile(`(?i)(\b(?:src|srcset)\s*=\s*["'])\s*https?://[^"']+(["'])`)
-	reRemoteCSSURL  = regexp.MustCompile(`(?i)url\(\s*["']?\s*https?://[^)"']+["']?\s*\)`)
+	reStripScript     = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
+	reStripUnsafeTags = regexp.MustCompile(`(?is)(?:<base\b[^>]*>|</?form\b[^>]*>|<iframe\b[^>]*>.*?</iframe>|<iframe\b[^>]*>|<object\b[^>]*>.*?</object>|<object\b[^>]*>|<embed\b[^>]*>)`)
+	reMetaRefresh     = regexp.MustCompile(`(?is)<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>`)
+	reEventAttrs      = regexp.MustCompile(`(?i)[\s/]on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
+	reUnsafeHref      = regexp.MustCompile(`(?i)(\b(?:href|src|action|formaction)\s*=\s*["']?)\s*(?:javascript|vbscript|data:text/html)[^"'>\s]*`)
+	reRemoteLinkCSS   = regexp.MustCompile(`(?is)<link\b[^>]*\bhref\s*=\s*["']?\s*(?:https?:)?//[^>]*>`)
+	reRemoteImgSrc    = regexp.MustCompile(`(?i)(\b(?:src|srcset|poster)\s*=\s*["'])\s*(?:https?:)?//[^"']+(["'])`)
+	reRemoteImgBare   = regexp.MustCompile(`(?i)(\b(?:src|poster)\s*=\s*)(?:https?:)?//[^\s>]+`)
+	reRemoteCSSURL    = regexp.MustCompile(`(?is)(?:url|(?:-webkit-)?image-set)\s*\(\s*["']?\s*(?:https?:)?//[^)]*\)`)
 )
 
 const blankPixelDataURI = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
@@ -317,14 +319,14 @@ func ParsePartPath(partID string) ([]int, error) {
 	return out, nil
 }
 
-// BuildSafeHTML 为沙箱 iframe 清洗邮件 HTML、重写 cid 内联图片地址并注入基础可读排版样式（默认浅色且拦截外链追踪图）
+// BuildSafeHTML 为沙箱 iframe 清洗邮件 HTML、重写 cid 内联图片地址并注入基础可读排版样式（默认浅色并加载外链图片）
 func BuildSafeHTML(detail *store.MessageDetail) string {
-	return BuildSafeHTMLWithOptions(detail, false, false)
+	return BuildSafeHTMLWithOptions(detail, false, true)
 }
 
-// BuildSafeHTMLWithTheme 根据日间/夜间主题生成安全隔离的邮件 HTML 文档（默认允许外链参数按需控制）
+// BuildSafeHTMLWithTheme 根据日间/夜间主题生成安全隔离的邮件 HTML 文档（默认允许外链图片，可通过 BuildSafeHTMLWithOptions 按需屏蔽）
 func BuildSafeHTMLWithTheme(detail *store.MessageDetail, darkMode bool) string {
-	return BuildSafeHTMLWithOptions(detail, darkMode, false)
+	return BuildSafeHTMLWithOptions(detail, darkMode, true)
 }
 
 // BuildSafeHTMLWithOptions 根据日夜主题与远程图片放行标志生成隔离渲染文档
@@ -336,33 +338,17 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 		rawHTML = `<pre style="white-space:pre-wrap;word-break:break-word;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Segoe UI',sans-serif;font-size:14px;line-height:1.65;margin:0;">` + escaped + `</pre>`
 	} else {
 		rawHTML = reStripScript.ReplaceAllString(rawHTML, "")
+		rawHTML = reStripUnsafeTags.ReplaceAllString(rawHTML, "")
 		rawHTML = reMetaRefresh.ReplaceAllString(rawHTML, "")
-		rawHTML = reEventAttrs.ReplaceAllString(rawHTML, "")
-
-		cidMap := make(map[string]int64)
-		for _, att := range detail.Attachments {
-			if att.ContentID != "" {
-				cidMap[strings.ToLower(strings.Trim(att.ContentID, "<> "))] = att.ID
-			}
-		}
-		if len(cidMap) > 0 {
-			rawHTML = reCIDRef.ReplaceAllStringFunc(rawHTML, func(m string) string {
-				sub := reCIDRef.FindStringSubmatch(m)
-				if len(sub) != 4 {
-					return m
-				}
-				cidKey := strings.ToLower(strings.TrimSpace(sub[2]))
-				if attID, ok := cidMap[cidKey]; ok {
-					return fmt.Sprintf(`%s/api/messages/%d/attachments/%d?inline=1%s`, sub[1], detail.ID, attID, sub[3])
-				}
-				return m
-			})
-		}
+		rawHTML = reEventAttrs.ReplaceAllString(rawHTML, " ")
+		rawHTML = reUnsafeHref.ReplaceAllString(rawHTML, "${1}#")
+		rawHTML = store.RewriteCIDReferences(detail.ID, rawHTML, detail.Attachments)
 
 		if !allowRemoteImages {
 			rawHTML = reRemoteLinkCSS.ReplaceAllString(rawHTML, "")
 			rawHTML = reRemoteCSSURL.ReplaceAllString(rawHTML, "none")
 			rawHTML = reRemoteImgSrc.ReplaceAllString(rawHTML, "${1}"+blankPixelDataURI+"${2}")
+			rawHTML = reRemoteImgBare.ReplaceAllString(rawHTML, `${1}"`+blankPixelDataURI+`"`)
 		}
 	}
 
@@ -373,6 +359,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
 <base target="_blank">
 <style>
   html, body {
@@ -404,6 +391,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
 <base target="_blank">
 <style>
   html, body {
@@ -450,6 +438,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
+<meta name="referrer" content="no-referrer">
 <base target="_blank">
 <style>
   html, body {

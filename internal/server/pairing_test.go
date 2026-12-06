@@ -184,7 +184,7 @@ for path in CommandLine.arguments.dropFirst() {
 		t.Fatalf("expected 401 after session epoch revoke, got %d", ovRec2.Code)
 	}
 
-	// 2. 验证 HTML 外链追踪像素默认拦截与按需放行，以及垃圾箱 UID 命名空间隔离 + ?wait=3s 实时唤醒
+	// 2. 验证 HTML 外链图片默认放行与 ?remote_img=0 按需屏蔽，以及垃圾箱 UID 命名空间隔离 + ?wait=3s 实时唤醒
 	acc, err := st.CreateAccount(store.AccountInput{
 		Email:    "box@gmail.com",
 		Provider: "gmail",
@@ -214,20 +214,23 @@ for path in CommandLine.arguments.dropFirst() {
 	htmlReq.RemoteAddr = "127.0.0.1:54323"
 	htmlRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(htmlRec, htmlReq)
-	if strings.Contains(htmlRec.Body.String(), "tracker.evil.example") {
-		t.Fatalf("remote tracking pixel was not stripped by default")
+	if !strings.Contains(htmlRec.Body.String(), "tracker.evil.example") {
+		t.Fatalf("expected remote image to be loaded by default")
 	}
-	if strings.Contains(htmlRec.Header().Get("Content-Security-Policy"), "https:") {
-		t.Fatalf("default CSP should block remote https images, got: %s", htmlRec.Header().Get("Content-Security-Policy"))
+	if !strings.Contains(htmlRec.Header().Get("Content-Security-Policy"), "https:") {
+		t.Fatalf("default CSP should allow remote https images, got: %s", htmlRec.Header().Get("Content-Security-Policy"))
 	}
 
-	// 按需附加 ?remote_img=1 时应正常恢复该封邮件图片并放宽 img-src
-	htmlAllowReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18888/api/messages/"+itoa64(idInbox)+"/html?remote_img=1", nil)
-	htmlAllowReq.RemoteAddr = "127.0.0.1:54323"
-	htmlAllowRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(htmlAllowRec, htmlAllowReq)
-	if !strings.Contains(htmlAllowRec.Body.String(), "tracker.evil.example") {
-		t.Fatalf("expected remote image when ?remote_img=1 is explicitly requested")
+	// 按需附加 ?remote_img=0 时应拦截外链图片并收紧 img-src
+	htmlBlockReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18888/api/messages/"+itoa64(idInbox)+"/html?remote_img=0", nil)
+	htmlBlockReq.RemoteAddr = "127.0.0.1:54323"
+	htmlBlockRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(htmlBlockRec, htmlBlockReq)
+	if strings.Contains(htmlBlockRec.Body.String(), "tracker.evil.example") {
+		t.Fatalf("expected remote image to be stripped when ?remote_img=0 is requested")
+	}
+	if strings.Contains(htmlBlockRec.Header().Get("Content-Security-Policy"), "https:") {
+		t.Fatalf("blocked CSP should disallow remote https images, got: %s", htmlBlockRec.Header().Get("Content-Security-Policy"))
 	}
 
 	// 验证外部局域网开启口令时，手机系统无 Cookie 抓取 /icon-180.png 不会被拦成 HTML 登录页
