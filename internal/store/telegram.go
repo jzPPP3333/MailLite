@@ -11,13 +11,8 @@ import (
 
 const maxBubbleTextRunes = 8000
 
-// SenderKeyExpr SQL 层双向对话对象归一化表达式：发出的邮件归入收件人会话，收到的邮件归入发件人会话
-const SenderKeyExpr = `CASE
-	WHEN m.direction = 'outbound' AND TRIM(m.to_address) != '' THEN LOWER(TRIM(m.to_address))
-	WHEN TRIM(m.from_address) != '' THEN LOWER(TRIM(m.from_address))
-	WHEN TRIM(m.from_name) != '' THEN 'name:' || LOWER(TRIM(m.from_name))
-	ELSE 'unknown'
-END`
+// SenderKeyExpr SQL 层双向对话对象索引列：写入与迁移阶段已按收发方向归一化至 m.sender_key
+const SenderKeyExpr = `m.sender_key`
 
 // ComputeSenderKey 计算收件场景的发件人会话标识
 func ComputeSenderKey(fromAddress, fromName string) string {
