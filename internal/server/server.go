@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"mailbox-hub/internal/config"
@@ -42,6 +43,9 @@ type Server struct {
 
 	pairMu      sync.Mutex
 	pairTickets map[string]pairTicket
+
+	updating  atomic.Bool
+	restartFn func()
 }
 
 // New 创建并注册全部 HTTP 路由
@@ -67,6 +71,11 @@ func New(cfg *config.Config, st *store.Store, mgr *mail.Manager, hub *notify.Hub
 // SetTGBotPoller 注入 Telegram Bot 指令轮询守护器，支持配置变更热重载
 func (s *Server) SetTGBotPoller(p *notify.TGBotPoller) {
 	s.tgPoller = p
+}
+
+// SetRestartTrigger 注入自更新完成后的优雅热重启触发回调
+func (s *Server) SetRestartTrigger(fn func()) {
+	s.restartFn = fn
 }
 
 func isPublicPWAAsset(path string) bool {
@@ -710,6 +719,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/notify/test", s.handleTestNotification)
 	s.mux.HandleFunc("GET /api/service/status", s.handleServiceStatus)
 	s.mux.HandleFunc("POST /api/service/toggle", s.handleServiceToggle)
+	s.mux.HandleFunc("GET /api/system/version", s.handleSystemVersion)
 
 	s.mux.HandleFunc("GET /api/accounts", s.handleListAccounts)
 	s.mux.HandleFunc("POST /api/accounts", s.handleCreateAccount)

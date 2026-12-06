@@ -1,0 +1,217 @@
+package updater
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"mailbox-hub/internal/config"
+)
+
+// InstallMethod 标识当前实例的安装与托管渠道
+type InstallMethod string
+
+const (
+	InstallDocker         InstallMethod = "docker"
+	InstallHomebrew       InstallMethod = "homebrew"
+	InstallReadonlyBinary InstallMethod = "readonly_binary"
+	InstallStandalone     InstallMethod = "standalone"
+)
+
+// RuntimeInfo 描述本地运行时的版本、发行版与自更新能力（100% 纯本地探测，零网络请求，Lite 与 Full 共享）
+type RuntimeInfo struct {
+	CurrentVersion string        `json:"current_version"`
+	Edition        string        `json:"edition"`
+	OS             string        `json:"os"`
+	Arch           string        `json:"arch"`
+	InstallMethod  InstallMethod `json:"install_method"`
+	ExecutablePath string        `json:"executable_path,omitempty"`
+	CanSelfUpdate  bool          `json:"can_self_update"`
+	UpgradeCommand string        `json:"upgrade_command"`
+}
+
+// DetectRuntimeEnv 纯离线检测当前运行环境与推荐升级方式
+func DetectRuntimeEnv() RuntimeInfo {
+	exePath, _ := os.Executable()
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil && resolved != "" {
+		exePath = resolved
+	}
+	// Windows 上次自更新遗留的 .old 备份文件在下次启动探测时静默清理
+	if exePath != "" {
+		_ = os.Remove(exePath + ".old")
+	}
+
+	method := detectInstallMethod(exePath)
+	canSelf := !config.IsLite && method == InstallStandalone
+
+	return RuntimeInfo{
+		CurrentVersion: NormalizeTag(config.Version),
+		Edition:        config.Edition,
+		OS:             runtime.GOOS,
+		Arch:           runtime.GOARCH,
+		InstallMethod:  method,
+		CanSelfUpdate:  canSelf,
+		UpgradeCommand: BuildUpgradeCommand(method, config.Edition, runtime.GOOS),
+	}
+}
+
+func detectInstallMethod(exePath string) InstallMethod {
+	if isRunningInContainer() {
+		return InstallDocker
+	}
+	slashPath := filepath.ToSlash(exePath)
+	lowerPath := strings.ToLower(slashPath)
+	if strings.Contains(lowerPath, "/cellar/") ||
+		strings.Contains(lowerPath, "/caskroom/") ||
+		strings.Contains(lowerPath, "/linuxbrew/") {
+		return InstallHomebrew
+	}
+	if exePath == "" {
+		return InstallReadonlyBinary
+	}
+	dir := filepath.Dir(exePath)
+	if !isDirWritable(dir) {
+		return InstallReadonlyBinary
+	}
+	return InstallStandalone
+}
+
+func isRunningInContainer() bool {
+	if _, err := os.Stat("/.dockerenv"); err == nil {
+		return true
+	}
+	if _, err := os.Stat("/run/.containerenv"); err == nil {
+		return true
+	}
+	return false
+}
+
+// BuildUpgradeCommand 根据安装渠道、版本边界（full/lite）与操作系统生成对应的一键升级命令
+func BuildUpgradeCommand(method InstallMethod, edition, goos string) string {
+	isLite := strings.EqualFold(edition, "lite")
+	switch method {
+	case InstallDocker:
+		if isLite {
+			return "docker compose -f docker-compose.lite.yml pull && docker compose -f docker-compose.lite.yml up -d"
+		}
+		return "docker compose pull && docker compose up -d"
+	case InstallHomebrew:
+		if isLite {
+			return "brew update && brew upgrade maillite-lite"
+		}
+		return "brew update && brew upgrade maillite"
+	default:
+		if goos == "windows" {
+			if isLite {
+				return "irm https://github.com/jzPPP3333/MailLite/releases/latest"
+			}
+			return "irm https://github.com/jzPPP3333/MailLite/releases/latest"
+		}
+		if isLite {
+			return "curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh -s -- --lite"
+		}
+		return "curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh"
+	}
+}
+
+// ExpectedAssetName 返回当前平台与版本形态对应的官方 Release 压缩包文件名
+func ExpectedAssetName(edition, tag, goos, goarch string) string {
+	normTag := NormalizeTag(tag)
+	ed := "full"
+	if strings.EqualFold(edition, "lite") {
+		ed = "lite"
+	}
+	ext := "tar.gz"
+	if goos == "windows" {
+		ext = "zip"
+	}
+	return "maillite-" + ed + "-" + normTag + "-" + goos + "-" + goarch + "." + ext
+}
+
+// ExpectedBinaryNameInArchive 返回官方压缩包内部的可执行文件名称
+func ExpectedBinaryNameInArchive(edition, goos, goarch string) string {
+	ed := "full"
+	if strings.EqualFold(edition, "lite") {
+		ed = "lite"
+	}
+	name := "maillite-" + ed + "-" + goos + "-" + goarch
+	if goos == "windows" {
+		name += ".exe"
+	}
+	return name
+}
+
+// NormalizeTag 统一补齐前导 v
+func NormalizeTag(v string) string {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return "v0.0.0"
+	}
+	if !strings.HasPrefix(s, "v") && !strings.HasPrefix(s, "V") {
+		return "v" + s
+	}
+	return "v" + s[1:]
+}
+
+// CompareSemVer 比较两个语义化版本号（a < b 返回 -1，a == b 返回 0，a > b 返回 1）
+// 正式版高于同主次补丁号的预发布版（例如 v1.2.0 > v1.2.0-rc.1）
+func CompareSemVer(a, b string) int {
+	ma, mia, pa, preA := parseSemVer(a)
+	mb, mib, pb, preB := parseSemVer(b)
+	if ma != mb {
+		if ma < mb {
+			return -1
+		}
+		return 1
+	}
+	if mia != mib {
+		if mia < mib {
+			return -1
+		}
+		return 1
+	}
+	if pa != pb {
+		if pa < pb {
+			return -1
+		}
+		return 1
+	}
+	if preA == preB {
+		return 0
+	}
+	if preA == "" && preB != "" {
+		return 1
+	}
+	if preA != "" && preB == "" {
+		return -1
+	}
+	if preA < preB {
+		return -1
+	}
+	return 1
+}
+
+func parseSemVer(raw string) (major, minor, patch int, prerelease string) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "v"), "V")
+	if idx := strings.IndexByte(s, '+'); idx >= 0 {
+		s = s[:idx]
+	}
+	if idx := strings.IndexByte(s, '-'); idx >= 0 {
+		prerelease = s[idx+1:]
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) > 0 {
+		major, _ = strconv.Atoi(parts[0])
+	}
+	if len(parts) > 1 {
+		minor, _ = strconv.Atoi(parts[1])
+	}
+	if len(parts) > 2 {
+		patch, _ = strconv.Atoi(parts[2])
+	}
+	return
+}
