@@ -1,4 +1,12 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { RotateCcw, X } from 'lucide-react';
 import {
   api,
   applyAccountOrder,
@@ -11,19 +19,34 @@ import {
   type OverviewCounts,
   type ProviderPreset,
   type SenderThread,
+  type TGCategoryCounts,
+  type TGPrefAction,
+  type TGSenderCategoryFilter,
 } from '../api/client';
 import { AccountModal } from '../components/AccountModal';
 import { SettingsModal } from '../components/SettingsModal';
 import { IS_LITE_EDITION } from '../edition';
 import { trStatic, useI18n } from '../i18n';
 import { useTheme } from '../theme';
-import { TelegramBubbleStream } from './TelegramBubbleStream';
+import {
+  TelegramBubbleStream,
+  type UnreadBannerSnapshot,
+} from './TelegramBubbleStream';
 import {
   TelegramChatList,
   type ActiveChatTarget,
   type TGFolderFilter,
   type TGViewMode,
 } from './TelegramChatList';
+import { TelegramCommandPalette } from './TelegramCommandPalette';
+import { TelegramContactInspector } from './TelegramContactInspector';
+import { TelegramHTMLModal } from './TelegramHTMLModal';
+import {
+  TelegramTriageModal,
+  type TriageExecutionResult,
+} from './TelegramTriageModal';
+import { computeConversationKey } from './tgUtils';
+
 const LazyTelegramComposeModal = !IS_LITE_EDITION
   ? React.lazy(() =>
       import('./TelegramComposeModal').then((m) => ({
@@ -31,10 +54,14 @@ const LazyTelegramComposeModal = !IS_LITE_EDITION
       }))
     )
   : null;
-import { TelegramHTMLModal } from './TelegramHTMLModal';
-import { computeConversationKey } from './tgUtils';
 
 const CHAT_PAGE_SIZE = 40;
+
+interface UndoToastState {
+  message: string;
+  markedReadOTPIDs: number[];
+  archivedSenderKeys: string[];
+}
 
 interface TelegramAppProps {
   onNavigateClassic: () => void;
@@ -43,7 +70,8 @@ interface TelegramAppProps {
 export const TelegramApp: React.FC<TelegramAppProps> = ({
   onNavigateClassic,
 }) => {
-  const { themeMode, resolvedTheme, setThemeMode, toggleQuickTheme } = useTheme();
+  const { themeMode, resolvedTheme, setThemeMode, toggleQuickTheme } =
+    useTheme();
   const { tr } = useI18n();
 
   const [counts, setCounts] = useState<OverviewCounts>({
@@ -64,15 +92,43 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
       return 'sender';
     }
   });
+
+  const [category, setCategory] = useState<TGSenderCategoryFilter>('all');
+  const [categoryCounts, setCategoryCounts] = useState<TGCategoryCounts>({
+    all: 0,
+    people: 0,
+    feeds: 0,
+  });
   const [folder, setFolder] = useState<TGFolderFilter>('all');
   const [viewingArchived, setViewingArchived] = useState(false);
   const [accountScopeId, setAccountScopeId] = useState<number>(0);
+
+  const [chatDisplayMode, setChatDisplayModeState] = useState<
+    'bubble' | 'card'
+  >(() => {
+    try {
+      return localStorage.getItem('mh_tg_display_mode') === 'card'
+        ? 'card'
+        : 'bubble';
+    } catch {
+      return 'bubble';
+    }
+  });
+
+  const [inspectorOpen, setInspectorOpenState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mh_tg_inspector_open') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [senders, setSenders] = useState<SenderThread[]>([]);
+  const [pinnedSenders, setPinnedSenders] = useState<SenderThread[]>([]);
   const [channels, setChannels] = useState<ChannelThread[]>([]);
   const [otpBot, setOtpBot] = useState<OTPBotSummary>({
     total_count: 0,
@@ -87,6 +143,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     thread_count: 0,
     unread_count: 0,
   });
+  const [triageBadgeCount, setTriageBadgeCount] = useState(0);
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [syncingAll, setSyncingAll] = useState(false);
 
@@ -122,19 +179,47 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
 
   const [messagesDesc, setMessagesDesc] = useState<ChatBubbleMessage[]>([]);
   const [totalChatMessages, setTotalChatMessages] = useState(0);
+  const [unreadBanner, setUnreadBanner] =
+    useState<UnreadBannerSnapshot | null>(null);
   const [loadingChat, setLoadingChat] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
 
   const [htmlModalMessage, setHtmlModalMessage] =
     useState<ChatBubbleMessage | null>(null);
   const [composeOpen, setComposeOpen] = useState(false);
+  const [composeDefaultTo, setComposeDefaultTo] = useState('');
+  const [composeDefaultAccountId, setComposeDefaultAccountId] = useState<
+    number | undefined
+  >(undefined);
+
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [triageOpen, setTriageOpen] = useState(false);
+  const [undoToast, setUndoToast] = useState<UndoToastState | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
 
-  // 动态同步页面标题、图标与 TeleMail PWA Manifest，卸载切回主站时还原为 MailLite
+  const setChatDisplayMode = useCallback((next: 'bubble' | 'card') => {
+    setChatDisplayModeState(next);
+    try {
+      localStorage.setItem('mh_tg_display_mode', next);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setInspectorOpen = useCallback((next: boolean) => {
+    setInspectorOpenState(next);
+    try {
+      localStorage.setItem('mh_tg_inspector_open', next ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     document.title = tr(
       'TeleMail · Telegram 对话看信台',
@@ -199,6 +284,15 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     }
   }, []);
 
+  const refreshTriageBadge = useCallback(async () => {
+    try {
+      const plan = await api.getTGTriage(accountScopeId);
+      setTriageBadgeCount(plan.total_cleanable || 0);
+    } catch {
+      // ignore
+    }
+  }, [accountScopeId]);
+
   const loadThreads = useCallback(
     async (silent = false) => {
       if (!silent) setLoadingThreads(true);
@@ -206,6 +300,8 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
         const res = await api.listTGThreads({
           mode: viewMode,
           account_id: viewMode === 'sender' ? accountScopeId : 0,
+          category:
+            viewMode === 'sender' && !viewingArchived ? category : 'all',
           filter: folder,
           archived: viewMode === 'sender' && viewingArchived,
           search: debouncedSearch,
@@ -216,10 +312,40 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
         if (res.archived) {
           setArchivedSummary(res.archived);
         }
+        if (res.category_counts) {
+          setCategoryCounts(res.category_counts);
+        }
         if (res.mode === 'channel') {
           setChannels(res.channels || []);
         } else {
-          setSenders(res.senders || []);
+          const list = res.senders || [];
+          setSenders(list);
+          if (
+            !viewingArchived &&
+            category === 'all' &&
+            folder === 'all' &&
+            !debouncedSearch
+          ) {
+            setPinnedSenders(list.filter((s) => s.is_pinned));
+          } else if (!viewingArchived) {
+            // 在子分类筛选下仍同步更新已知置顶项的未读计数与置顶状态
+            api
+              .listTGThreads({
+                mode: 'sender',
+                account_id: accountScopeId,
+                category: 'all',
+                filter: 'all',
+                archived: false,
+                limit: 60,
+                offset: 0,
+              })
+              .then((allRes) => {
+                setPinnedSenders(
+                  (allRes.senders || []).filter((s) => s.is_pinned)
+                );
+              })
+              .catch(() => null);
+          }
         }
       } catch {
         // ignore
@@ -227,8 +353,22 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
         if (!silent) setLoadingThreads(false);
       }
     },
-    [viewMode, accountScopeId, folder, viewingArchived, debouncedSearch]
+    [
+      viewMode,
+      accountScopeId,
+      category,
+      folder,
+      viewingArchived,
+      debouncedSearch,
+    ]
   );
+
+  const getChatIdentity = (target: ActiveChatTarget | null) => {
+    if (!target) return '';
+    if (target.kind === 'otp_bot') return 'otp_bot';
+    if (target.kind === 'channel') return `channel:${target.accountId}`;
+    return `sender:${target.senderKey}`;
+  };
 
   const loadChatMessages = useCallback(
     async (
@@ -239,6 +379,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
       if (!target) {
         setMessagesDesc([]);
         setTotalChatMessages(0);
+        setUnreadBanner(null);
         return;
       }
 
@@ -282,21 +423,35 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
         const res = await api.listTGMessages(params);
         setTotalChatMessages(res.total);
 
-        const unreadIds = res.items.filter((m) => !m.is_read).map((m) => m.id);
+        const unreadItems = res.items.filter((m) => !m.is_read);
+        const unreadIds = unreadItems.map((m) => m.id);
         let normalizedItems = res.items;
-        if (resetOffset && unreadIds.length > 0) {
-          normalizedItems = res.items.map((m) =>
-            unreadIds.includes(m.id) ? { ...m, is_read: true } : m
-          );
-          api
-            .messageAction('mark_read', unreadIds)
-            .then(() => {
-              loadThreads(true);
-            })
-            .catch(() => null);
-        }
 
         if (resetOffset) {
+          const targetIdentity = getChatIdentity(target);
+          if (unreadIds.length > 0) {
+            // res.items 为时间倒序，末尾那条未读消息即正序流中的第一条未读起点
+            const earliestUnreadId = unreadIds[unreadIds.length - 1];
+            setUnreadBanner({
+              chatKey: targetIdentity,
+              firstUnreadId: earliestUnreadId,
+              count: unreadIds.length,
+            });
+            normalizedItems = res.items.map((m) =>
+              unreadIds.includes(m.id) ? { ...m, is_read: true } : m
+            );
+            api
+              .messageAction('mark_read', unreadIds)
+              .then(() => {
+                loadThreads(true);
+                refreshTriageBadge();
+              })
+              .catch(() => null);
+          } else {
+            setUnreadBanner((prev) =>
+              prev && prev.chatKey === targetIdentity ? prev : null
+            );
+          }
           setMessagesDesc(normalizedItems);
         } else {
           setMessagesDesc((prev) => {
@@ -310,17 +465,28 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
         setLoadingOlder(false);
       }
     },
-    [debouncedChatSearch, viewMode, accountScopeId, folder, loadThreads]
+    [
+      debouncedChatSearch,
+      viewMode,
+      accountScopeId,
+      folder,
+      loadThreads,
+      refreshTriageBadge,
+    ]
   );
 
   useEffect(() => {
-    api.getPresets().then(setPresets).catch(() => null);
+    api
+      .getPresets()
+      .then(setPresets)
+      .catch(() => null);
     loadOverview();
   }, [loadOverview]);
 
   useEffect(() => {
     loadThreads(false);
-  }, [loadThreads]);
+    refreshTriageBadge();
+  }, [loadThreads, refreshTriageBadge]);
 
   useEffect(() => {
     loadChatMessages(activeChat, true, 0);
@@ -329,13 +495,18 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
   const handleSelectChat = useCallback((target: ActiveChatTarget) => {
     setChatSearchInput('');
     setDebouncedChatSearch('');
+    setUnreadBanner(null);
     setActiveChat(target);
     if (
       typeof window !== 'undefined' &&
       window.innerWidth < 768 &&
       window.history.state?.mhSubView !== 'tg_room'
     ) {
-      window.history.pushState({ mhSubView: 'tg_room' }, '', window.location.href);
+      window.history.pushState(
+        { mhSubView: 'tg_room' },
+        '',
+        window.location.href
+      );
     }
     setMobileInRoom(true);
   }, []);
@@ -346,7 +517,11 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
       window.innerWidth < 768 &&
       window.history.state?.mhSubView !== 'tg_html'
     ) {
-      window.history.pushState({ mhSubView: 'tg_html' }, '', window.location.href);
+      window.history.pushState(
+        { mhSubView: 'tg_html' },
+        '',
+        window.location.href
+      );
     }
     setHtmlModalMessage(msg);
   }, []);
@@ -381,14 +556,20 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // 全局 Telegram 桌面端键盘快捷键：Cmd/Ctrl+K 搜索、Alt+上下切会话、Esc 逐级返回
+  // 全局桌面端键盘快捷键：⌘K 聚光灯搜索面板、Alt+I 联系人透视侧栏、Alt+↑/↓ 切换对话、Esc 逐级退出
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
         ev.preventDefault();
-        setMobileInRoom(false);
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+
+      if (ev.altKey && ev.key.toLowerCase() === 'i') {
+        ev.preventDefault();
+        if (activeChat) {
+          setInspectorOpen(!inspectorOpen);
+        }
         return;
       }
 
@@ -429,6 +610,14 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
       }
 
       if (ev.key === 'Escape') {
+        if (paletteOpen) {
+          setPaletteOpen(false);
+          return;
+        }
+        if (triageOpen) {
+          setTriageOpen(false);
+          return;
+        }
         if (htmlModalMessage) {
           setHtmlModalMessage(null);
           return;
@@ -442,6 +631,10 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
         }
         if (chatSearchInput) {
           setChatSearchInput('');
+          return;
+        }
+        if (inspectorOpen && window.innerWidth < 1024) {
+          setInspectorOpen(false);
           return;
         }
         if (activeChat) {
@@ -458,11 +651,15 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     senders,
     channels,
     activeChat,
+    paletteOpen,
+    triageOpen,
     htmlModalMessage,
     composeOpen,
     accountModalOpen,
     settingsOpen,
     chatSearchInput,
+    inspectorOpen,
+    setInspectorOpen,
     handleSelectChat,
   ]);
 
@@ -472,6 +669,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     debouncedChatSearch,
     loadThreads,
     loadChatMessages,
+    refreshTriageBadge,
   });
   runtimeRef.current = {
     activeChat,
@@ -479,6 +677,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     debouncedChatSearch,
     loadThreads,
     loadChatMessages,
+    refreshTriageBadge,
   };
 
   useEffect(() => {
@@ -540,6 +739,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
                 historyRefreshTimer = null;
               }
               cur.loadThreads(true);
+              cur.refreshTriageBadge();
               if (
                 cur.activeChat?.kind === 'channel' &&
                 cur.activeChat.accountId === accId &&
@@ -551,12 +751,14 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
               historyRefreshTimer = setTimeout(() => {
                 historyRefreshTimer = null;
                 runtimeRef.current.loadThreads(true);
+                runtimeRef.current.refreshTriageBadge();
               }, 1200);
             }
           } else if (pkt.type === 'new_message' && pkt.payload) {
             const incoming: MessageSummary = pkt.payload;
             const cur = runtimeRef.current;
             cur.loadThreads(true);
+            cur.refreshTriageBadge();
 
             const target = cur.activeChat;
             if (!target) return;
@@ -628,24 +830,106 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
 
   const currentSenderThread = useMemo(() => {
     if (activeChat?.kind !== 'sender') return null;
-    return senders.find((s) => s.sender_key === activeChat.senderKey) || null;
-  }, [activeChat, senders]);
+    return (
+      senders.find((s) => s.sender_key === activeChat.senderKey) ||
+      pinnedSenders.find((s) => s.sender_key === activeChat.senderKey) ||
+      null
+    );
+  }, [activeChat, senders, pinnedSenders]);
 
-  const handlePrefAction = async (
-    senderKey: string,
-    action: 'pin' | 'unpin' | 'mute' | 'unmute' | 'archive' | 'unarchive'
-  ) => {
+  const showUndoToast = useCallback((nextToast: UndoToastState) => {
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setUndoToast(nextToast);
+    undoTimerRef.current = setTimeout(() => {
+      setUndoToast(null);
+    }, 8500);
+  }, []);
+
+  const handlePrefAction = async (senderKey: string, action: TGPrefAction) => {
     await api.updateTGPref(senderKey, action);
+    if (action === 'archive') {
+      if (
+        activeChat?.kind === 'sender' &&
+        activeChat.senderKey === senderKey &&
+        !viewingArchived
+      ) {
+        setActiveChat(null);
+        setMobileInRoom(false);
+      }
+      showUndoToast({
+        message: tr('已将该会话折叠至归档夹', 'Conversation archived'),
+        markedReadOTPIDs: [],
+        archivedSenderKeys: [senderKey],
+      });
+    }
+    loadThreads(true);
+    refreshTriageBadge();
+  };
+
+  const handleTriageApplied = (res: TriageExecutionResult) => {
     if (
-      action === 'archive' &&
       activeChat?.kind === 'sender' &&
-      activeChat.senderKey === senderKey &&
+      res.archivedSenderKeys.includes(activeChat.senderKey) &&
       !viewingArchived
     ) {
       setActiveChat(null);
       setMobileInRoom(false);
     }
+    loadOverview();
     loadThreads(true);
+    refreshTriageBadge();
+    if (activeChat) {
+      loadChatMessages(activeChat, true, 0);
+    }
+
+    const parts: string[] = [];
+    if (res.markedReadOTPIDs.length > 0) {
+      parts.push(
+        tr(
+          `${res.markedReadOTPIDs.length} 封验证码标已读`,
+          `${res.markedReadOTPIDs.length} OTPs read`
+        )
+      );
+    }
+    if (res.archivedSenderKeys.length > 0) {
+      parts.push(
+        tr(
+          `折叠 ${res.archivedSenderKeys.length} 个通知会话`,
+          `${res.archivedSenderKeys.length} feeds archived`
+        )
+      );
+    }
+    if (parts.length > 0) {
+      showUndoToast({
+        message: `${tr('已完成分拣：', 'Triage applied: ')}${parts.join(' · ')}`,
+        markedReadOTPIDs: res.markedReadOTPIDs,
+        archivedSenderKeys: res.archivedSenderKeys,
+      });
+    }
+  };
+
+  const handleUndoTriage = async () => {
+    if (!undoToast) return;
+    const snap = undoToast;
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setUndoToast(null);
+
+    try {
+      if (snap.markedReadOTPIDs.length > 0) {
+        await api.messageAction('mark_unread', snap.markedReadOTPIDs);
+      }
+      if (snap.archivedSenderKeys.length > 0) {
+        await api.updateTGPrefsBatch(snap.archivedSenderKeys, 'unarchive');
+      }
+      loadOverview();
+      loadThreads(true);
+      refreshTriageBadge();
+      if (activeChat) {
+        loadChatMessages(activeChat, true, 0);
+      }
+    } catch {
+      // ignore
+    }
   };
 
   const handleMarkSenderReadInList = async (senderKey: string) => {
@@ -655,6 +939,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     }
     loadOverview();
     loadThreads(true);
+    refreshTriageBadge();
   };
 
   const handleSearchEnterFirst = () => {
@@ -674,6 +959,17 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
       });
       searchInputRef.current?.blur();
     }
+  };
+
+  const handleOpenComposeModal = (toEmail = '', accId?: number) => {
+    setComposeDefaultTo(toEmail);
+    setComposeDefaultAccountId(
+      accId ||
+        (activeChat?.kind === 'channel'
+          ? activeChat.accountId
+          : accountScopeId || undefined)
+    );
+    setComposeOpen(true);
   };
 
   const handleSentMessage = async (sent: MessageSummary) => {
@@ -708,12 +1004,19 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
       await Promise.all([
         loadOverview(),
         loadThreads(true),
+        refreshTriageBadge(),
         activeChat ? loadChatMessages(activeChat, true, 0) : Promise.resolve(),
       ]);
     } finally {
       setTimeout(() => setSyncingAll(false), 500);
     }
-  }, [loadOverview, loadThreads, activeChat, loadChatMessages]);
+  }, [
+    loadOverview,
+    loadThreads,
+    refreshTriageBadge,
+    activeChat,
+    loadChatMessages,
+  ]);
 
   const handleSyncSingleAccount = useCallback(
     async (id: number) => {
@@ -721,10 +1024,17 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
       await Promise.all([
         loadOverview(),
         loadThreads(true),
+        refreshTriageBadge(),
         activeChat ? loadChatMessages(activeChat, true, 0) : Promise.resolve(),
       ]);
     },
-    [loadOverview, loadThreads, activeChat, loadChatMessages]
+    [
+      loadOverview,
+      loadThreads,
+      refreshTriageBadge,
+      activeChat,
+      loadChatMessages,
+    ]
   );
 
   const handleFullSyncSingleAccount = useCallback(
@@ -740,7 +1050,6 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     return accounts.find((a) => a.id === editingAccount.id) || editingAccount;
   }, [editingAccount, accounts]);
 
-  // 切回 TeleMail 标签页/窗口时静默触发一次即时收件巡检
   useEffect(() => {
     let lastAutoSync = Date.now();
     const onWake = () => {
@@ -753,6 +1062,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
         .then(() => {
           loadOverview();
           loadThreads(true);
+          refreshTriageBadge();
           const cur = runtimeRef.current;
           if (cur.activeChat && !cur.debouncedChatSearch) {
             loadChatMessages(cur.activeChat, true, 0).catch(() => null);
@@ -766,7 +1076,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
       document.removeEventListener('visibilitychange', onWake);
       window.removeEventListener('focus', onWake);
     };
-  }, [loadOverview, loadThreads, loadChatMessages]);
+  }, [loadOverview, loadThreads, refreshTriageBadge, loadChatMessages]);
 
   const handleToggleStar = async (msg: ChatBubbleMessage) => {
     const nextStar = !msg.is_starred;
@@ -775,6 +1085,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     );
     await api.messageAction(nextStar ? 'star' : 'unstar', [msg.id]);
     loadThreads(true);
+    refreshTriageBadge();
   };
 
   const handleToggleRead = async (msg: ChatBubbleMessage) => {
@@ -783,7 +1094,9 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
       prev.map((m) => (m.id === msg.id ? { ...m, is_read: nextRead } : m))
     );
     await api.messageAction(nextRead ? 'mark_read' : 'mark_unread', [msg.id]);
+    loadOverview();
     loadThreads(true);
+    refreshTriageBadge();
   };
 
   const handleDeleteMessage = async (msg: ChatBubbleMessage) => {
@@ -793,7 +1106,9 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     if (htmlModalMessage?.id === msg.id) {
       setHtmlModalMessage(null);
     }
+    loadOverview();
     loadThreads(true);
+    refreshTriageBadge();
   };
 
   const handleMarkChatAllRead = async () => {
@@ -811,8 +1126,10 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
       );
     }
     setMessagesDesc((prev) => prev.map((m) => ({ ...m, is_read: true })));
+    setUnreadBanner(null);
     loadOverview();
     loadThreads(true);
+    refreshTriageBadge();
   };
 
   const handleUpdateCachedTranslation = useCallback(
@@ -852,7 +1169,8 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
   };
 
   return (
-    <div className="h-dvh w-screen flex overflow-hidden bg-white dark:bg-[#0e1621] text-slate-900 dark:text-slate-100">
+    <div className="h-dvh w-screen flex overflow-hidden bg-white dark:bg-[#0e1621] text-slate-900 dark:text-slate-100 relative">
+      {/* 左侧会话列表栏 */}
       <div
         className={`${
           mobileInRoom && activeChat ? 'hidden md:flex' : 'flex'
@@ -860,6 +1178,8 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
       >
         <TelegramChatList
           viewMode={viewMode}
+          category={category}
+          categoryCounts={categoryCounts}
           folder={folder}
           viewingArchived={viewingArchived}
           archived={archivedSummary}
@@ -867,8 +1187,10 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
           accounts={accounts}
           counts={counts}
           senders={senders}
+          pinnedSenders={pinnedSenders}
           channels={channels}
           otpBot={otpBot}
+          triageBadgeCount={triageBadgeCount}
           activeChat={activeChat}
           searchQuery={searchInput}
           searchInputRef={searchInputRef}
@@ -881,6 +1203,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
             setViewMode(m);
             setMobileInRoom(false);
           }}
+          onChangeCategory={setCategory}
           onChangeFolder={setFolder}
           onToggleArchivedView={(open) => {
             setViewingArchived(open);
@@ -890,10 +1213,12 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
           onChangeAccountScope={setAccountScopeId}
           onSearchChange={setSearchInput}
           onSearchEnterFirst={handleSearchEnterFirst}
+          onOpenPalette={() => setPaletteOpen(true)}
+          onOpenTriage={() => setTriageOpen(true)}
           onSelectChat={handleSelectChat}
           onPrefAction={handlePrefAction}
           onMarkSenderRead={handleMarkSenderReadInList}
-          onOpenCompose={() => setComposeOpen(true)}
+          onOpenCompose={() => handleOpenComposeModal('', undefined)}
           onSyncAll={handleSyncAll}
           onSyncAccount={handleSyncSingleAccount}
           onFullSyncAccount={handleFullSyncSingleAccount}
@@ -911,6 +1236,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
         />
       </div>
 
+      {/* 中间对话流 + 右侧可折叠联系人透视抽屉 */}
       <div
         className={`${
           mobileInRoom && activeChat ? 'flex' : 'hidden md:flex'
@@ -930,6 +1256,12 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
           total={totalChatMessages}
           loading={loadingChat}
           loadingOlder={loadingOlder}
+          unreadBanner={unreadBanner}
+          chatDisplayMode={chatDisplayMode}
+          onChangeChatDisplayMode={setChatDisplayMode}
+          inspectorOpen={Boolean(activeChat && inspectorOpen)}
+          onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
+          resolvedTheme={resolvedTheme}
           chatSearch={chatSearchInput}
           onChatSearchChange={setChatSearchInput}
           onBackMobile={handleBackMobileRoom}
@@ -937,6 +1269,9 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
             loadChatMessages(activeChat, false, messagesDesc.length)
           }
           onOpenHTMLModal={handleOpenHTMLModal}
+          onOpenComposeWithDraft={
+            !IS_LITE_EDITION ? handleOpenComposeModal : undefined
+          }
           onToggleStar={handleToggleStar}
           onToggleRead={handleToggleRead}
           onDeleteMessage={handleDeleteMessage}
@@ -950,8 +1285,86 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
           }}
           onUpdateCachedTranslation={handleUpdateCachedTranslation}
         />
+
+        <TelegramContactInspector
+          open={Boolean(activeChat && inspectorOpen)}
+          activeChat={activeChat}
+          currentSenderThread={currentSenderThread}
+          accounts={accounts}
+          accountScopeId={accountScopeId}
+          messagesDesc={messagesDesc}
+          total={totalChatMessages}
+          onClose={() => setInspectorOpen(false)}
+          onChangeAccountScope={(id) => {
+            if (viewMode === 'sender') {
+              setAccountScopeId(id);
+            }
+          }}
+          onPrefAction={handlePrefAction}
+          onMarkChatAllRead={handleMarkChatAllRead}
+          onOpenComposeTo={
+            !IS_LITE_EDITION ? handleOpenComposeModal : undefined
+          }
+          onSyncAccount={handleSyncSingleAccount}
+          onEditAccount={(acc) => {
+            setEditingAccount(acc);
+            setAccountModalOpen(true);
+          }}
+        />
       </div>
 
+      {/* 底部可撤销毛玻璃 Toast（分拣与归档一键回滚） */}
+      {undoToast && (
+        <div className="fixed left-1/2 bottom-5 z-50 px-4 py-2.5 rounded-full bg-slate-900/92 dark:bg-[#243447]/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-2xl flex items-center gap-3 tg-toast-up max-w-[92vw]">
+          <span className="truncate">{undoToast.message}</span>
+          <button
+            type="button"
+            onClick={handleUndoTriage}
+            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#3390ec] hover:bg-[#2881d8] text-white font-semibold cursor-pointer transition-colors"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>{tr('撤销', 'Undo')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setUndoToast(null)}
+            className="p-0.5 rounded-full text-white/60 hover:text-white cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* ⌘K 聚光灯全局搜索与快捷指令面板 */}
+      <TelegramCommandPalette
+        open={paletteOpen}
+        senders={senders}
+        channels={channels}
+        accounts={accounts}
+        otpBot={otpBot}
+        accountScopeId={accountScopeId}
+        resolvedTheme={resolvedTheme}
+        chatDisplayMode={chatDisplayMode}
+        onClose={() => setPaletteOpen(false)}
+        onSelectChat={handleSelectChat}
+        onOpenTriage={() => setTriageOpen(true)}
+        onSyncAll={handleSyncAll}
+        onToggleChatDisplayMode={() =>
+          setChatDisplayMode(chatDisplayMode === 'bubble' ? 'card' : 'bubble')
+        }
+        onToggleTheme={toggleQuickTheme}
+        onSwitchClassic={onNavigateClassic}
+      />
+
+      {/* 一分钟快速分拣弹层 */}
+      <TelegramTriageModal
+        open={triageOpen}
+        accountScopeId={accountScopeId}
+        onClose={() => setTriageOpen(false)}
+        onApplied={handleTriageApplied}
+      />
+
+      {/* 原信富文本安全隔离弹窗 */}
       <TelegramHTMLModal
         message={htmlModalMessage}
         resolvedTheme={resolvedTheme}
@@ -964,11 +1377,8 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
           <LazyTelegramComposeModal
             open={composeOpen}
             accounts={accounts}
-            defaultAccountId={
-              activeChat?.kind === 'channel'
-                ? activeChat.accountId
-                : accountScopeId || undefined
-            }
+            defaultAccountId={composeDefaultAccountId}
+            defaultTo={composeDefaultTo}
             onClose={() => setComposeOpen(false)}
             onSent={handleSentMessage}
           />
@@ -983,6 +1393,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
         onSaved={() => {
           loadOverview();
           loadThreads(true);
+          refreshTriageBadge();
           if (activeChat) {
             loadChatMessages(activeChat, true, 0);
           }

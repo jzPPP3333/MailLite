@@ -732,6 +732,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/tg/threads", s.handleTGThreads)
 	s.mux.HandleFunc("GET /api/tg/messages", s.handleTGMessages)
 	s.mux.HandleFunc("POST /api/tg/prefs", s.handleUpdateTGPref)
+	s.mux.HandleFunc("GET /api/tg/triage", s.handleTGTriage)
 
 	s.registerFullEditionRoutes()
 

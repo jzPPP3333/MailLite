@@ -1,9 +1,14 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
-  Archive,
-  ArchiveRestore,
   ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Bell,
   BellOff,
   Check,
@@ -11,25 +16,28 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileText,
+  Filter,
   KeyRound,
   Languages,
+  LayoutList,
   Link2,
   Loader2,
   Mail,
   MailOpen,
+  Maximize2,
   MessageSquare,
+  MoreHorizontal,
+  PanelRight,
   Paperclip,
-  Pin,
-  PinOff,
   RefreshCw,
+  Reply,
   Search,
   Send,
   SlidersHorizontal,
   Star,
   Trash2,
-  ArrowUp,
-  Filter,
   X,
 } from 'lucide-react';
 import {
@@ -40,20 +48,31 @@ import {
   type MessageSummary,
   type OutgoingAttachmentInput,
   type SenderThread,
+  type TGPrefAction,
 } from '../api/client';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
+import type { ResolvedTheme } from '../theme';
 import {
   formatTGBubbleTime,
   formatTGBytes,
   formatTGDatePill,
+  getAttachmentKindBadge,
   getAvatarGradient,
   getAvatarInitials,
   getDayKey,
+  inferLocalSenderCategory,
   normalizeBubbleText,
+  normalizeSubjectTopic,
   renderLinkedText,
 } from './tgUtils';
+
+export interface UnreadBannerSnapshot {
+  chatKey: string;
+  firstUnreadId: number;
+  count: number;
+}
 
 interface TelegramBubbleStreamProps {
   activeChat: ActiveChatTarget | null;
@@ -65,19 +84,23 @@ interface TelegramBubbleStreamProps {
   total: number;
   loading: boolean;
   loadingOlder: boolean;
+  unreadBanner?: UnreadBannerSnapshot | null;
+  chatDisplayMode: 'bubble' | 'card';
+  onChangeChatDisplayMode: (mode: 'bubble' | 'card') => void;
+  inspectorOpen: boolean;
+  onToggleInspector: () => void;
+  resolvedTheme: ResolvedTheme;
   chatSearch: string;
   onChatSearchChange: (q: string) => void;
   onBackMobile: () => void;
   onLoadOlder: () => void;
   onOpenHTMLModal: (msg: ChatBubbleMessage) => void;
+  onOpenComposeWithDraft?: (toEmail: string, defaultAccountId?: number) => void;
   onToggleStar: (msg: ChatBubbleMessage) => void;
   onToggleRead: (msg: ChatBubbleMessage) => void;
   onDeleteMessage: (msg: ChatBubbleMessage) => void;
   onMarkChatAllRead: () => void;
-  onPrefAction: (
-    senderKey: string,
-    action: 'pin' | 'unpin' | 'mute' | 'unmute' | 'archive' | 'unarchive'
-  ) => void;
+  onPrefAction: (senderKey: string, action: TGPrefAction) => void;
   onSentMessage: (sent: MessageSummary) => void;
   onSyncAccount: (id: number) => void;
   onEditAccount: (acc: Account) => void;
@@ -89,7 +112,7 @@ interface TelegramBubbleStreamProps {
   ) => void;
 }
 
-const COLLAPSE_CHAR_LIMIT = 340;
+const COLLAPSE_CHAR_LIMIT = 360;
 const COLLAPSE_LINE_LIMIT = 9;
 
 export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
@@ -102,11 +125,18 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
   total,
   loading,
   loadingOlder,
+  unreadBanner,
+  chatDisplayMode,
+  onChangeChatDisplayMode,
+  inspectorOpen,
+  onToggleInspector,
+  resolvedTheme,
   chatSearch,
   onChatSearchChange,
   onBackMobile,
   onLoadOlder,
   onOpenHTMLModal,
+  onOpenComposeWithDraft,
   onToggleStar,
   onToggleRead,
   onDeleteMessage,
@@ -124,6 +154,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
   );
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
   const prevChatKeyRef = useRef<string>('');
   const prevLatestIdRef = useRef<number>(0);
   const prependAnchorRef = useRef<{
@@ -131,10 +162,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
     prevScrollTop: number;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const edgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
 
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [newBelowCount, setNewBelowCount] = useState(0);
   const [searchBarOpen, setSearchBarOpen] = useState(false);
+  const [mobileMenuMsgId, setMobileMenuMsgId] = useState<number | null>(null);
+  const [inlineHTMLIds, setInlineHTMLIds] = useState<Record<number, boolean>>(
+    {}
+  );
 
   const [copiedId, setCopiedId] = useState<string | number | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
@@ -152,11 +188,13 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
     Record<number, string>
   >({});
 
-  // 底部 SMTP 聊天回信框状态
+  // 底部圆角船坞式 SMTP 回复框状态
   const [replyFromAccountId, setReplyFromAccountId] = useState<number>(0);
   const [replyToEmail, setReplyToEmail] = useState<string>('');
+  const [quotedMsg, setQuotedMsg] = useState<ChatBubbleMessage | null>(null);
   const [replySubject, setReplySubject] = useState<string>('');
   const [showSubjectInput, setShowSubjectInput] = useState(false);
+  const [showRecipientEdit, setShowRecipientEdit] = useState(false);
   const [replyText, setReplyText] = useState('');
   const [replyFiles, setReplyFiles] = useState<File[]>([]);
   const [sendingReply, setSendingReply] = useState(false);
@@ -172,10 +210,13 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
   useEffect(() => {
     setSearchBarOpen(false);
     setNewBelowCount(0);
+    setMobileMenuMsgId(null);
+    setQuotedMsg(null);
     setReplyText('');
     setReplyFiles([]);
     setReplySubject('');
     setShowSubjectInput(false);
+    setShowRecipientEdit(false);
     setSendErr('');
   }, [chatIdentity]);
 
@@ -184,26 +225,37 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
     if (IS_LITE_EDITION || !activeChat) return;
     if (activeChat.kind === 'channel') {
       setReplyFromAccountId(activeChat.accountId);
-      const lastInbound = [...orderedMessages]
-        .reverse()
-        .find((m) => m.direction !== 'outbound' && m.from_address);
-      setReplyToEmail(lastInbound?.from_address || '');
+      const targetMsg =
+        quotedMsg ||
+        [...orderedMessages]
+          .reverse()
+          .find((m) => m.direction !== 'outbound' && m.from_address);
+      setReplyToEmail(targetMsg?.from_address || '');
     } else if (activeChat.kind === 'sender') {
       const targetAddr =
+        quotedMsg?.from_address ||
         activeChat.senderAddress ||
         (activeChat.senderKey.includes('@') ? activeChat.senderKey : '');
       setReplyToEmail(targetAddr);
 
-      const lastMsg = orderedMessages[orderedMessages.length - 1];
+      const refMsg = quotedMsg || orderedMessages[orderedMessages.length - 1];
       const preferredId =
-        lastMsg?.account_id ||
+        refMsg?.account_id ||
         currentSenderThread?.last_account_id ||
         accounts.find((a) => a.enabled)?.id ||
         accounts[0]?.id ||
         0;
       setReplyFromAccountId(preferredId);
     }
-  }, [activeChat, orderedMessages, currentSenderThread, accounts]);
+  }, [activeChat, orderedMessages, currentSenderThread, accounts, quotedMsg]);
+
+  // 自适应调整回复框高度（1 ~ 5 行）
+  useEffect(() => {
+    const el = replyInputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(116, Math.max(36, el.scrollHeight))}px`;
+  }, [replyText]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -234,8 +286,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
     }
 
     if (latestId > prevLatestIdRef.current) {
-      const distFromBottom =
-        el.scrollHeight - el.scrollTop - el.clientHeight;
+      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
       prevLatestIdRef.current = latestId;
       if (distFromBottom < 260) {
         el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
@@ -292,6 +343,16 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
     return null;
   }, [orderedMessages]);
 
+  const defaultReplyTarget = useMemo(() => {
+    if (quotedMsg) return quotedMsg;
+    for (let i = orderedMessages.length - 1; i >= 0; i--) {
+      if (orderedMessages[i].direction !== 'outbound') {
+        return orderedMessages[i];
+      }
+    }
+    return orderedMessages[orderedMessages.length - 1] || null;
+  }, [quotedMsg, orderedMessages]);
+
   const unreadInLoaded = useMemo(
     () => orderedMessages.filter((m) => !m.is_read).length,
     [orderedMessages]
@@ -307,6 +368,20 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
     setTimeout(() => {
       setCopiedId((prev) => (prev === key ? null : prev));
     }, 1800);
+  };
+
+  const handleQuoteReply = (msg: ChatBubbleMessage) => {
+    if (IS_LITE_EDITION) return;
+    setQuotedMsg(msg);
+    if (msg.from_address && msg.direction !== 'outbound') {
+      setReplyToEmail(msg.from_address);
+    }
+    if (msg.account_id) {
+      setReplyFromAccountId(msg.account_id);
+    }
+    setTimeout(() => {
+      replyInputRef.current?.focus();
+    }, 20);
   };
 
   const handleToggleBubbleTranslate = async (msg: ChatBubbleMessage) => {
@@ -343,6 +418,44 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
     }
   };
 
+  const handleExpandText = async (
+    msg: ChatBubbleMessage,
+    currentlyExpanded: boolean
+  ) => {
+    const nextExpanded = !currentlyExpanded;
+    setExpandedIds((prev) => ({
+      ...prev,
+      [msg.id]: nextExpanded,
+    }));
+    if (
+      nextExpanded &&
+      msg.text_truncated &&
+      fullTextById[msg.id] === undefined &&
+      !loadingFullTextIds[msg.id]
+    ) {
+      setLoadingFullTextIds((prev) => ({
+        ...prev,
+        [msg.id]: true,
+      }));
+      try {
+        const detail = await api.getMessage(msg.id, false);
+        if (detail.text_body) {
+          setFullTextById((prev) => ({
+            ...prev,
+            [msg.id]: detail.text_body,
+          }));
+        }
+      } catch {
+        // 保持已有文本展示
+      } finally {
+        setLoadingFullTextIds((prev) => ({
+          ...prev,
+          [msg.id]: false,
+        }));
+      }
+    }
+  };
+
   const handleSendReply = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (IS_LITE_EDITION || sendingReply) return;
@@ -353,6 +466,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
       return;
     }
     if (!replyToEmail.trim() || !replyToEmail.includes('@')) {
+      setShowRecipientEdit(true);
       setSendErr(
         tr(
           '请填写有效的收件人邮箱地址',
@@ -374,21 +488,21 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
           atts.push(await fileToOutgoingAttachment(f));
         }
       }
-      const lastInbound = [...orderedMessages]
-        .reverse()
-        .find((m) => m.direction !== 'outbound');
+      const targetMsg = defaultReplyTarget;
 
       const sent = await api.sendTGMail({
         account_id: replyFromAccountId,
         to: replyToEmail.trim(),
         subject: replySubject.trim(),
         text_body: replyText,
-        reply_to_msg_id: lastInbound?.id || 0,
+        reply_to_msg_id:
+          targetMsg && targetMsg.direction !== 'outbound' ? targetMsg.id : 0,
         attachments: atts,
       });
 
       setReplyText('');
       setReplyFiles([]);
+      setQuotedMsg(null);
       setReplySubject('');
       setShowSubjectInput(false);
       onSentMessage(sent);
@@ -402,8 +516,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
 
   if (!activeChat) {
     return (
-      <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center justify-center p-6 select-none gap-2">
-        <div className="px-5 py-3 rounded-2xl bg-black/25 dark:bg-[#17212b]/85 backdrop-blur-md text-white text-xs sm:text-sm font-medium shadow-sm flex items-center gap-2">
+      <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center justify-center p-6 select-none gap-2.5">
+        <div className="px-5 py-3 rounded-2xl bg-black/25 dark:bg-[#17212b]/88 backdrop-blur-md text-white text-xs sm:text-sm font-medium shadow-sm flex items-center gap-2">
           <MessageSquare className="w-4 h-4 opacity-85" />
           <span>
             {tr(
@@ -412,10 +526,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
             )}
           </span>
         </div>
-        <div className="text-[11px] text-slate-700/75 dark:text-[#8fa2b7]/80 font-medium">
+        <div className="text-[11px] text-slate-700/80 dark:text-[#8fa2b7]/85 font-medium">
           {tr(
-            '快捷键: ⌘K 搜索会话 · Alt+↑/↓ 切换对话 · Esc 退出会话',
-            'Shortcuts: ⌘K Search · Alt+↑/↓ Switch chat · Esc Close chat'
+            '⌘K 聚光灯全文搜索 · Alt+↑/↓ 切换对话 · Alt+I 联系人透视侧栏',
+            '⌘K Spotlight Search · Alt+↑/↓ Switch Chat · Alt+I Contact Inspector'
           )}
         </div>
       </main>
@@ -427,6 +541,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
   let avatarSeed = '';
   let isOTPBot = false;
   let channelAccount: Account | undefined;
+  let isFeedSender = false;
 
   if (activeChat.kind === 'otp_bot') {
     isOTPBot = true;
@@ -446,15 +561,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
       tr('邮箱频道', 'Mailbox Channel');
     const statusLabel =
       channelAccount?.status === 'listening'
-        ? tr('IMAP IDLE 实时监听中', 'IMAP IDLE live')
+        ? tr('IDLE 实时监听', 'IDLE live')
         : channelAccount?.status === 'syncing'
-        ? tr('正在同步新邮件...', 'Syncing new mail...')
+        ? tr('正在同步...', 'Syncing...')
         : channelAccount?.status === 'error'
         ? tr(
-            `连接异常: ${channelAccount.last_error}`,
-            `Connection error: ${channelAccount.last_error}`
+            `异常: ${channelAccount.last_error}`,
+            `Error: ${channelAccount.last_error}`
           )
-        : tr('频道就绪', 'Channel ready');
+        : tr('就绪', 'Ready');
     headerSubtitle = tr(
       `${channelAccount?.email || ''} · ${statusLabel} · 共 ${total} 封`,
       `${channelAccount?.email || ''} · ${statusLabel} · ${total} ${
@@ -464,6 +579,18 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
     avatarSeed = channelAccount?.email || String(activeChat.accountId);
   } else {
     headerTitle = activeChat.senderName || activeChat.senderAddress;
+    const cat =
+      currentSenderThread?.category ||
+      inferLocalSenderCategory(
+        activeChat.senderAddress,
+        activeChat.senderKey,
+        currentSenderThread?.category_override,
+        currentSenderThread?.otp_count || 0,
+        Boolean(currentSenderThread?.last_verify_url),
+        currentSenderThread?.outbound_count || 0
+      );
+    isFeedSender = cat === 'feeds';
+
     const scopedAcc =
       accountScopeId > 0
         ? accounts.find((a) => a.id === accountScopeId)
@@ -481,12 +608,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
           )
         : '';
     const totalSummary = IS_LITE_EDITION
-      ? tr(
-          `共 ${total} 封邮件`,
-          `${total} ${total === 1 ? 'email' : 'emails'}`
-        )
+      ? tr(`共 ${total} 封`, `${total} ${total === 1 ? 'email' : 'emails'}`)
       : tr(
-          `共 ${total} 封往来消息`,
+          `共 ${total} 封往来`,
           `${total} ${total === 1 ? 'message' : 'messages'}`
         );
     headerSubtitle = activeChat.senderAddress
@@ -497,13 +621,35 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
 
   const grad = getAvatarGradient(avatarSeed);
   const initials = getAvatarInitials(headerTitle, avatarSeed);
+  const activeUnreadBanner =
+    unreadBanner && unreadBanner.chatKey === chatIdentity ? unreadBanner : null;
 
   return (
-    <main className="flex-1 min-w-0 h-full flex flex-col relative tg-chat-wallpaper safe-area-top">
+    <main
+      onTouchStart={(e) => {
+        const t = e.touches[0];
+        if (t.clientX <= 32) {
+          edgeSwipeRef.current = { x: t.clientX, y: t.clientY };
+        } else {
+          edgeSwipeRef.current = null;
+        }
+      }}
+      onTouchEnd={(e) => {
+        const start = edgeSwipeRef.current;
+        edgeSwipeRef.current = null;
+        if (!start) return;
+        const end = e.changedTouches[0];
+        if (end.clientX - start.x > 68 && Math.abs(end.clientY - start.y) < 42) {
+          onBackMobile();
+        }
+      }}
+      className="flex-1 min-w-0 h-full flex flex-col relative tg-chat-wallpaper safe-area-top"
+    >
       {/* Telegram 聊天室顶栏 */}
-      <header className="h-14 px-3 sm:px-5 bg-white/95 dark:bg-[#17212b]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-[#0e1621] flex items-center justify-between gap-2 shrink-0 z-10">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <header className="h-13 px-3 sm:px-4 bg-white/95 dark:bg-[#17212b]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-[#0e1621] flex items-center justify-between gap-2 shrink-0 z-10">
+        <div className="flex items-center gap-2 min-w-0">
           <button
+            type="button"
             onClick={onBackMobile}
             title={tr('返回会话列表', 'Back to chats')}
             className="md:hidden p-1.5 -ml-1 rounded-full text-slate-600 dark:text-[#8fa2b7] hover:bg-slate-100 dark:hover:bg-[#232e3c] cursor-pointer"
@@ -511,66 +657,87 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
             <ArrowLeft className="w-5 h-5" />
           </button>
 
-          {isOTPBot ? (
-            <div className="w-9 h-9 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white shadow-2xs shrink-0">
-              <KeyRound className="w-4 h-4" />
-            </div>
-          ) : (
-            <div
-              className={`w-9 h-9 rounded-full bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-xs shadow-2xs shrink-0`}
-            >
-              {initials}
-            </div>
-          )}
+          {/* 点击顶栏身份块即可打开/收起右侧联系人透视抽屉 */}
+          <button
+            type="button"
+            onClick={onToggleInspector}
+            title={tr(
+              '点击查看会话详情、历史验证码与往来附件 (Alt+I)',
+              'Toggle contact inspector, OTPs & files (Alt+I)'
+            )}
+            className="flex items-center gap-2.5 py-1 px-1.5 -ml-1 rounded-xl hover:bg-slate-100/90 dark:hover:bg-[#232e3c] transition-colors cursor-pointer min-w-0 text-left"
+          >
+            {isOTPBot ? (
+              <div className="w-9 h-9 rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white shadow-2xs shrink-0">
+                <KeyRound className="w-4 h-4" />
+              </div>
+            ) : (
+              <div
+                className={`w-9 h-9 ${
+                  isFeedSender ? 'rounded-2xl' : 'rounded-full'
+                } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-xs shadow-2xs shrink-0`}
+              >
+                {initials}
+              </div>
+            )}
 
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-sm font-semibold text-slate-900 dark:text-white truncate leading-tight">
-                {headerTitle}
-              </span>
-              {currentSenderThread?.is_muted && (
-                <BellOff className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-              )}
-              {activeChat.kind === 'sender' &&
-                accountScopeId > 0 &&
-                onChangeAccountScope && (
-                  <button
-                    type="button"
-                    onClick={() => onChangeAccountScope(0)}
-                    title={tr(
-                      '点击取消单邮箱过滤，查看全部收件箱的聚合对话',
-                      'Clear single-mailbox filter and show all mailboxes'
-                    )}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#3390ec]/12 hover:bg-[#3390ec]/20 text-[#2481cc] dark:bg-[#3390ec]/25 dark:text-[#7cc4ff] text-[10px] font-medium shrink-0 cursor-pointer"
-                  >
-                    <Filter className="w-2.5 h-2.5" />
-                    <span className="max-w-[110px] truncate">
-                      {accounts.find((a) => a.id === accountScopeId)
-                        ?.display_name ||
-                        accounts
-                          .find((a) => a.id === accountScopeId)
-                          ?.email.split('@')[0] ||
-                        tr('单邮箱过滤', 'Filtered')}
-                    </span>
-                    <X className="w-2.5 h-2.5" />
-                  </button>
+            <div className="min-w-0">
+              <div
+                data-allhub-header-email={channelAccount?.email || undefined}
+                className="flex items-center gap-1.5 min-w-0"
+              >
+                <span className="text-sm font-semibold text-slate-900 dark:text-white truncate leading-tight">
+                  {headerTitle}
+                </span>
+                {currentSenderThread?.is_muted && (
+                  <BellOff className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                 )}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-[#7f91a4] truncate mt-0.5 tabular-nums">
+                {headerSubtitle}
+              </div>
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-[#7f91a4] truncate mt-0.5">
-              {headerSubtitle}
-            </div>
-          </div>
+          </button>
+
+          {activeChat.kind === 'sender' &&
+            accountScopeId > 0 &&
+            onChangeAccountScope && (
+              <button
+                type="button"
+                onClick={() => onChangeAccountScope(0)}
+                title={tr(
+                  '取消单邮箱过滤，显示全部收件箱消息',
+                  'Clear mailbox filter'
+                )}
+                className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#3390ec]/12 hover:bg-[#3390ec]/20 text-[#2481cc] dark:bg-[#3390ec]/25 dark:text-[#7cc4ff] text-[10px] font-medium shrink-0 cursor-pointer"
+              >
+                <Filter className="w-2.5 h-2.5" />
+                <span className="max-w-[96px] truncate">
+                  {accounts.find((a) => a.id === accountScopeId)
+                    ?.display_name ||
+                    accounts
+                      .find((a) => a.id === accountScopeId)
+                      ?.email.split('@')[0] ||
+                    tr('已过滤', 'Filtered')}
+                </span>
+                <X className="w-2.5 h-2.5" />
+              </button>
+            )}
         </div>
 
-        {/* 顶栏右侧动作组 */}
-        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+        {/* 顶栏右侧动作组：最新验证码胶囊 + 气泡/卡片双态切换 + 搜索/已读/透视栏 */}
+        <div className="flex items-center gap-1 shrink-0">
           {latestOTPMessage && (
             <button
+              type="button"
               onClick={() =>
                 handleCopyTextWithKey(latestOTPMessage.otp_code, 'header')
               }
-              title={tr('一键复制本会话最新验证码', 'Copy latest OTP in this chat')}
-              className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-mono font-semibold transition-colors cursor-pointer ${
+              title={tr(
+                '一键复制本会话最新验证码',
+                'Copy latest OTP in this chat'
+              )}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-mono font-semibold transition-colors cursor-pointer tabular-nums ${
                 copiedId === 'header'
                   ? 'bg-emerald-600 text-white'
                   : 'bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:bg-emerald-500/20 dark:text-emerald-300'
@@ -579,12 +746,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
               {copiedId === 'header' ? (
                 <>
                   <Check className="w-3.5 h-3.5" />
-                  <span>
-                    {tr(
-                      `已复制 ${latestOTPMessage.otp_code}`,
-                      `Copied ${latestOTPMessage.otp_code}`
-                    )}
-                  </span>
+                  <span>{latestOTPMessage.otp_code}</span>
                 </>
               ) : (
                 <>
@@ -595,85 +757,39 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
             </button>
           )}
 
-          {activeChat.kind === 'sender' && (
-            <>
-              <button
-                onClick={() =>
-                  onPrefAction(
-                    activeChat.senderKey,
-                    currentSenderThread?.is_pinned ? 'unpin' : 'pin'
-                  )
-                }
-                title={
-                  currentSenderThread?.is_pinned
-                    ? tr('取消置顶', 'Unpin chat')
-                    : tr('置顶此对话', 'Pin chat')
-                }
-                className={`p-2 rounded-full transition-colors cursor-pointer ${
-                  currentSenderThread?.is_pinned
-                    ? 'text-[#3390ec] bg-[#3390ec]/12'
-                    : 'text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c]'
-                }`}
-              >
-                {currentSenderThread?.is_pinned ? (
-                  <PinOff className="w-4 h-4" />
-                ) : (
-                  <Pin className="w-4 h-4" />
-                )}
-              </button>
+          {/* 聊天气泡 ⇄ 邮件卡片 双模式切换器（借鉴 ChatInbox 消息/会话切换） */}
+          <div className="inline-flex p-0.5 rounded-full bg-slate-100 dark:bg-[#0e1621] text-[11px]">
+            <button
+              type="button"
+              onClick={() => onChangeChatDisplayMode('bubble')}
+              title={tr('轻快聊天气泡视图', 'Compact chat bubbles view')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-full font-medium transition-colors cursor-pointer ${
+                chatDisplayMode === 'bubble'
+                  ? 'bg-white dark:bg-[#2b5278] text-[#2481cc] dark:text-white shadow-2xs'
+                  : 'text-slate-500 dark:text-[#7f91a4] hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <MessageSquare className="w-3 h-3" />
+              <span className="hidden sm:inline">{tr('气泡', 'Chat')}</span>
+            </button>
 
-              <button
-                onClick={() =>
-                  onPrefAction(
-                    activeChat.senderKey,
-                    currentSenderThread?.is_muted ? 'unmute' : 'mute'
-                  )
-                }
-                title={
-                  currentSenderThread?.is_muted
-                    ? tr('取消静音通知', 'Unmute notifications')
-                    : tr(
-                        '静音此发件人新信通知',
-                        'Mute notifications for this sender'
-                      )
-                }
-                className={`p-2 rounded-full transition-colors cursor-pointer ${
-                  currentSenderThread?.is_muted
-                    ? 'text-amber-500 bg-amber-500/12'
-                    : 'text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c]'
-                }`}
-              >
-                {currentSenderThread?.is_muted ? (
-                  <Bell className="w-4 h-4" />
-                ) : (
-                  <BellOff className="w-4 h-4" />
-                )}
-              </button>
-
-              <button
-                onClick={() =>
-                  onPrefAction(
-                    activeChat.senderKey,
-                    currentSenderThread?.is_archived ? 'unarchive' : 'archive'
-                  )
-                }
-                title={
-                  currentSenderThread?.is_archived
-                    ? tr('移出归档夹', 'Unarchive chat')
-                    : tr('归档折叠此发件人', 'Archive this sender')
-                }
-                className="p-2 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c] transition-colors cursor-pointer"
-              >
-                {currentSenderThread?.is_archived ? (
-                  <ArchiveRestore className="w-4 h-4 text-[#3390ec]" />
-                ) : (
-                  <Archive className="w-4 h-4" />
-                )}
-              </button>
-            </>
-          )}
+            <button
+              type="button"
+              onClick={() => onChangeChatDisplayMode('card')}
+              title={tr('舒展完整邮件卡片视图', 'Full email cards view')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-full font-medium transition-colors cursor-pointer ${
+                chatDisplayMode === 'card'
+                  ? 'bg-white dark:bg-[#2b5278] text-[#2481cc] dark:text-white shadow-2xs'
+                  : 'text-slate-500 dark:text-[#7f91a4] hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <LayoutList className="w-3 h-3" />
+              <span className="hidden sm:inline">{tr('卡片', 'Cards')}</span>
+            </button>
+          </div>
 
           <button
+            type="button"
             onClick={() => {
               if (searchBarOpen && chatSearch) {
                 onChatSearchChange('');
@@ -691,12 +807,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
           </button>
 
           <button
+            type="button"
             onClick={onMarkChatAllRead}
-            title={tr(
-              '将本对话全部邮件标为已读',
-              'Mark all messages in this chat as read'
-            )}
-            className="p-2 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c] transition-colors cursor-pointer"
+            title={tr('将本对话全部邮件标为已读', 'Mark all as read')}
+            className="hidden sm:inline-flex p-2 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c] transition-colors cursor-pointer"
           >
             <CheckCheck className="w-4 h-4" />
           </button>
@@ -704,8 +818,12 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
           {channelAccount && (
             <>
               <button
+                type="button"
                 onClick={() => onSyncAccount(channelAccount!.id)}
-                title={tr('立即同步此邮箱频道', 'Sync this mailbox channel now')}
+                title={tr(
+                  '立即同步此邮箱频道',
+                  'Sync this mailbox channel now'
+                )}
                 className="p-2 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c] transition-colors cursor-pointer"
               >
                 <RefreshCw
@@ -717,14 +835,32 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                 />
               </button>
               <button
+                type="button"
                 onClick={() => onEditAccount(channelAccount!)}
-                title={tr('修改该邮箱频道连接配置', 'Configure mailbox connection')}
-                className="p-2 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c] transition-colors cursor-pointer"
+                title={tr('修改该邮箱频道连接配置', 'Configure mailbox')}
+                className="hidden sm:inline-flex p-2 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c] transition-colors cursor-pointer"
               >
                 <SlidersHorizontal className="w-4 h-4" />
               </button>
             </>
           )}
+
+          <button
+            type="button"
+            onClick={onToggleInspector}
+            title={tr(
+              '展开/收起联系人信息与附件侧栏 (Alt+I)',
+              'Toggle contact & attachments inspector (Alt+I)'
+            )}
+            aria-label={tr('切换联系人信息侧栏', 'Toggle contact inspector')}
+            className={`p-2 rounded-full transition-colors cursor-pointer ${
+              inspectorOpen
+                ? 'bg-[#3390ec]/15 text-[#2481cc] dark:text-[#6ab2f2]'
+                : 'text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c]'
+            }`}
+          >
+            <PanelRight className="w-4 h-4" />
+          </button>
         </div>
       </header>
 
@@ -737,14 +873,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
             value={chatSearch}
             onChange={(e) => onChatSearchChange(e.target.value)}
             placeholder={tr(
-              '在当前对话内搜索关键字或验证码...',
-              'Search keywords or OTPs in this chat...'
+              '在当前对话内过滤关键字或验证码...',
+              'Filter keywords or OTPs in this chat...'
             )}
             autoFocus
             className="flex-1 text-xs bg-transparent text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#6c7883] outline-none"
           />
           {chatSearch && (
             <button
+              type="button"
               onClick={() => onChatSearchChange('')}
               className="text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
             >
@@ -752,6 +889,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
             </button>
           )}
           <button
+            type="button"
             onClick={() => {
               onChatSearchChange('');
               setSearchBarOpen(false);
@@ -764,19 +902,23 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
         </div>
       )}
 
-      {/* 聊天气泡正序滚动主视口 */}
+      {/* 对话正序滚动主视口 */}
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="flex-1 overflow-y-auto px-3 sm:px-6 lg:px-10 py-4 space-y-2.5"
+        onClick={() => {
+          if (mobileMenuMsgId !== null) setMobileMenuMsgId(null);
+        }}
+        className="flex-1 overflow-y-auto px-3 sm:px-6 lg:px-8 py-4"
       >
-        <div className="max-w-3xl mx-auto space-y-3">
+        <div className="max-w-3xl mx-auto space-y-2.5">
           {orderedMessages.length < total && (
             <div className="flex justify-center pb-1">
               <button
+                type="button"
                 disabled={loadingOlder}
                 onClick={handleClickLoadOlder}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-black/25 hover:bg-black/35 dark:bg-[#182533]/90 dark:hover:bg-[#203142] backdrop-blur-md text-white text-xs font-medium shadow-xs transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-black/25 hover:bg-black/35 dark:bg-[#182533]/90 dark:hover:bg-[#203142] backdrop-blur-md text-white text-xs font-medium shadow-xs transition-colors cursor-pointer tabular-nums"
               >
                 {loadingOlder ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -788,7 +930,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                     ? tr('正在拉取更早邮件...', 'Loading older messages...')
                     : tr(
                         `加载更早历史消息（已显示 ${orderedMessages.length} / ${total}）`,
-                        `Load older messages (showing ${orderedMessages.length} of ${total})`
+                        `Load older messages (${orderedMessages.length} of ${total})`
                       )}
                 </span>
               </button>
@@ -796,10 +938,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
           )}
 
           {loading && orderedMessages.length === 0 ? (
-            <div className="py-16 flex justify-center">
-              <div className="px-4 py-2 rounded-full bg-black/25 dark:bg-[#182533]/90 text-white text-xs backdrop-blur-md">
-                {tr('正在读取对话消息流...', 'Loading messages...')}
-              </div>
+            <div className="py-12 space-y-3 max-w-md mx-auto">
+              {[1, 2, 3].map((k) => (
+                <div
+                  key={k}
+                  className={`h-20 rounded-2xl bg-white/75 dark:bg-[#182533]/80 animate-pulse ${
+                    k === 2 ? 'ml-auto w-3/4' : 'w-4/5'
+                  }`}
+                />
+              ))}
             </div>
           ) : orderedMessages.length === 0 ? (
             <div className="py-16 flex justify-center">
@@ -813,15 +960,31 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
               const showDateDivider =
                 !prevMsg ||
                 getDayKey(prevMsg.received_at) !== getDayKey(msg.received_at);
+              const showUnreadDivider =
+                activeUnreadBanner &&
+                activeUnreadBanner.firstUnreadId === msg.id;
 
               const isOutbound = msg.direction === 'outbound';
               const showSenderHeader =
                 !isOutbound &&
-                (activeChat.kind === 'channel' || activeChat.kind === 'otp_bot');
+                (activeChat.kind === 'channel' ||
+                  activeChat.kind === 'otp_bot');
 
               const isTranslatedOpen = Boolean(translatedOpenIds[msg.id]);
               const isTranslating = Boolean(translatingIds[msg.id]);
               const transErr = translateErrById[msg.id];
+
+              // 智能判断连续消息是否属于同一邮件话题（折叠重复 Re: 主题头）
+              const curTopic = normalizeSubjectTopic(msg.subject);
+              const prevTopic = prevMsg
+                ? normalizeSubjectTopic(prevMsg.subject)
+                : '';
+              const isRepeatedSubject =
+                chatDisplayMode === 'bubble' &&
+                activeChat.kind === 'sender' &&
+                Boolean(curTopic) &&
+                curTopic === prevTopic &&
+                !isTranslatedOpen;
 
               const resolvedPlainText =
                 fullTextById[msg.id] !== undefined
@@ -846,475 +1009,655 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                       .slice(0, COLLAPSE_LINE_LIMIT)
                       .join('\n')
                       .slice(0, COLLAPSE_CHAR_LIMIT)
-                      .trimEnd() + '…'
+                      .trimEnd()
                   : rawBody;
 
               const isCopiedOTP = copiedId === msg.id;
               const isCopiedVerify = copiedId === `verify:${msg.id}`;
+              const hasRichExtras = Boolean(
+                msg.otp_code || msg.verify_url || msg.attachments.length > 0
+              );
+              const showMobileActions = mobileMenuMsgId === msg.id;
+              const inlineHTMLOpen = Boolean(inlineHTMLIds[msg.id]);
+
+              // 悬浮/内联共享单封邮件操作组
+              const actionButtons = (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-white/96 dark:bg-[#1f2c3a]/96 backdrop-blur-md shadow-md border border-slate-200/80 dark:border-[#2e3f52]"
+                >
+                  {!IS_LITE_EDITION && !isOutbound && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleQuoteReply(msg);
+                        setMobileMenuMsgId(null);
+                      }}
+                      title={tr('引用回复此邮件', 'Reply to this email')}
+                      className="p-1.5 rounded-full text-slate-500 hover:text-[#2481cc] hover:bg-slate-100 dark:text-[#9ab1c7] dark:hover:text-white dark:hover:bg-[#2b3c4e] transition-colors cursor-pointer"
+                    >
+                      <Reply className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+
+                  {!IS_LITE_EDITION && !isOutbound && (
+                    <button
+                      type="button"
+                      disabled={isTranslating}
+                      onClick={() => handleToggleBubbleTranslate(msg)}
+                      title={
+                        isTranslatedOpen
+                          ? tr('切回原文', 'Show original')
+                          : tr('原位译为中文', 'Translate inline')
+                      }
+                      className={`p-1.5 rounded-full transition-colors cursor-pointer ${
+                        isTranslatedOpen
+                          ? 'bg-[#3390ec] text-white'
+                          : 'text-slate-500 hover:text-[#2481cc] hover:bg-slate-100 dark:text-[#9ab1c7] dark:hover:text-white dark:hover:bg-[#2b3c4e]'
+                      }`}
+                    >
+                      {isTranslating ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Languages className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenHTMLModal(msg);
+                      setMobileMenuMsgId(null);
+                    }}
+                    title={
+                      msg.has_html
+                        ? tr('打开原信富文本排版', 'Open original HTML view')
+                        : tr('查看邮件详情', 'View email details')
+                    }
+                    className="p-1.5 rounded-full text-slate-500 hover:text-[#2481cc] hover:bg-slate-100 dark:text-[#9ab1c7] dark:hover:text-white dark:hover:bg-[#2b3c4e] transition-colors cursor-pointer"
+                  >
+                    {msg.has_html ? (
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    ) : (
+                      <FileText className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onToggleStar(msg)}
+                    title={
+                      msg.is_starred
+                        ? tr('取消星标', 'Unstar')
+                        : tr('加星标', 'Star')
+                    }
+                    className="p-1.5 rounded-full text-slate-500 hover:text-amber-500 hover:bg-slate-100 dark:text-[#9ab1c7] dark:hover:bg-[#2b3c4e] transition-colors cursor-pointer"
+                  >
+                    <Star
+                      className={`w-3.5 h-3.5 ${
+                        msg.is_starred ? 'fill-amber-400 text-amber-400' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {!isOutbound && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleRead(msg)}
+                      title={
+                        msg.is_read
+                          ? tr('标为未读', 'Mark as unread')
+                          : tr('标为已读', 'Mark as read')
+                      }
+                      className="p-1.5 rounded-full text-slate-500 hover:text-[#2481cc] hover:bg-slate-100 dark:text-[#9ab1c7] dark:hover:text-white dark:hover:bg-[#2b3c4e] transition-colors cursor-pointer"
+                    >
+                      {msg.is_read ? (
+                        <Mail className="w-3.5 h-3.5" />
+                      ) : (
+                        <MailOpen className="w-3.5 h-3.5 text-[#3390ec]" />
+                      )}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeleteMessage(msg);
+                      setMobileMenuMsgId(null);
+                    }}
+                    title={tr('删除此消息', 'Delete message')}
+                    className="p-1.5 rounded-full text-slate-500 hover:text-rose-500 hover:bg-rose-50 dark:text-[#9ab1c7] dark:hover:text-rose-300 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+
+              // 共享收件箱来源胶囊（带 AllHub 稳定锚点）
+              const accountBadgeNode =
+                !isOutbound && activeChat.kind !== 'channel' ? (
+                  <div className="inline-flex items-center gap-1 shrink-0">
+                    {msg.mailbox && msg.mailbox.toUpperCase() !== 'INBOX' && (
+                      <span
+                        title={tr(
+                          `垃圾箱巡检发现 (${msg.mailbox})`,
+                          `Found in spam/junk folder (${msg.mailbox})`
+                        )}
+                        className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium"
+                      >
+                        {tr('垃圾箱', 'Spam')}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      data-allhub-bubble-account={msg.account_email}
+                      onClick={() =>
+                        handleCopyTextWithKey(msg.account_email, `acc:${msg.id}`)
+                      }
+                      title={tr(
+                        `收件邮箱: ${msg.account_email}（点击复制）`,
+                        `Recipient mailbox: ${msg.account_email} (Click to copy)`
+                      )}
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium max-w-[175px] truncate transition-colors cursor-pointer ${
+                        copiedId === `acc:${msg.id}`
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-[#243447] dark:hover:bg-[#2d4057] text-slate-600 dark:text-[#9ab1c7]'
+                      }`}
+                    >
+                      {copiedId === `acc:${msg.id}` ? (
+                        <>
+                          <Check className="w-2.5 h-2.5 shrink-0" />
+                          <span className="truncate">{msg.account_email}</span>
+                        </>
+                      ) : (
+                        <>
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              msg.account_provider === 'gmail'
+                                ? 'bg-rose-500'
+                                : msg.account_provider === 'qq'
+                                ? 'bg-sky-500'
+                                : 'bg-amber-500'
+                            }`}
+                          />
+                          <span className="truncate">
+                            {msg.account_name || msg.account_email.split('@')[0]}
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                ) : null;
+
+              // 共享 OTP 卡片 + 确认链接按钮 + 附件芯片块
+              const structuredExtras = (
+                <>
+                  {msg.otp_code && (
+                    <div className="mt-2 rounded-xl overflow-hidden border border-emerald-200/90 dark:border-emerald-800/60 bg-emerald-50/90 dark:bg-emerald-950/45">
+                      <div className="px-3 py-1.5 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span className="text-[11px] text-emerald-800 dark:text-emerald-300 font-medium">
+                            {tr('验证码', 'OTP')}
+                          </span>
+                        </div>
+                        <span className="font-mono text-base font-bold tracking-widest text-emerald-950 dark:text-emerald-100 select-all tabular-nums">
+                          {msg.otp_code}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyTextWithKey(msg.otp_code, msg.id)
+                        }
+                        className={`w-full py-1.5 text-xs font-semibold flex items-center justify-center gap-1.5 border-t transition-colors cursor-pointer tabular-nums ${
+                          isCopiedOTP
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 border-emerald-200/80 dark:border-emerald-800/60'
+                        }`}
+                      >
+                        {isCopiedOTP ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>
+                              {tr(
+                                `已复制 ${msg.otp_code}`,
+                                `Copied ${msg.otp_code}`
+                              )}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>
+                              {tr(
+                                `复制验证码 ${msg.otp_code}`,
+                                `Copy OTP ${msg.otp_code}`
+                              )}
+                            </span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+
+                  {msg.verify_url && (
+                    <div className="mt-2 grid grid-cols-5 gap-1.5">
+                      <a
+                        href={msg.verify_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="col-span-3 py-1.5 px-2.5 rounded-xl bg-[#3390ec]/12 hover:bg-[#3390ec]/20 dark:bg-[#3390ec]/25 dark:hover:bg-[#3390ec]/35 text-[#1f78d1] dark:text-[#7cc4ff] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <Link2 className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">
+                          {tr('打开确认链接', 'Verify Link')}
+                        </span>
+                        <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
+                      </a>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyTextWithKey(
+                            msg.verify_url!,
+                            `verify:${msg.id}`
+                          )
+                        }
+                        className={`col-span-2 py-1.5 px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                          isCopiedVerify
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-[#233344] dark:hover:bg-[#2b3f54] text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {isCopiedVerify ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>{tr('已复制', 'Copied')}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>{tr('复制链接', 'Copy Link')}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+
+                  {msg.attachments.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {msg.attachments.map((att) => {
+                        const badge = getAttachmentKindBadge(
+                          att.filename,
+                          att.content_type
+                        );
+                        return (
+                          <a
+                            key={att.id}
+                            href={`/api/messages/${msg.id}/attachments/${att.id}`}
+                            download={att.filename}
+                            className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-black/4 hover:bg-black/8 dark:bg-black/22 dark:hover:bg-black/32 border border-black/5 dark:border-white/8 transition-colors max-w-full"
+                          >
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${badge.cls}`}
+                            >
+                              {badge.ext}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate max-w-[180px]">
+                                {att.filename}
+                              </div>
+                              <div className="text-[10.5px] text-slate-500 dark:text-[#9ab1c7] tabular-nums">
+                                {formatTGBytes(att.size)}
+                              </div>
+                            </div>
+                            <Download className="w-3.5 h-3.5 text-[#3390ec] dark:text-[#6ab2f2] shrink-0" />
+                          </a>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              );
 
               return (
                 <React.Fragment key={msg.id}>
                   {showDateDivider && (
                     <div className="flex justify-center my-2 select-none">
-                      <span className="px-3 py-0.5 rounded-full bg-black/25 dark:bg-[#182533]/85 backdrop-blur-xs text-white text-[11px] font-medium shadow-2xs">
+                      <span className="px-3 py-0.5 rounded-full bg-black/25 dark:bg-[#182533]/88 backdrop-blur-xs text-white text-[11px] font-medium shadow-2xs">
                         {formatTGDatePill(msg.received_at)}
                       </span>
                     </div>
                   )}
 
-                  {/* 左收右发双向 Telegram 聊天气泡 */}
-                  <div
-                    className={`flex items-end gap-2 group ${
-                      isOutbound ? 'justify-end' : 'justify-start'
-                    }`}
-                  >
-                    <div
-                      className={`relative w-full max-w-[650px] px-3.5 py-2.5 shadow-xs border transition-colors ${
-                        isOutbound
-                          ? 'rounded-2xl rounded-br-sm bg-[#eeffde] dark:bg-[#2b5278] border-emerald-200/70 dark:border-[#396896]'
-                          : !msg.is_read
-                          ? 'rounded-2xl rounded-bl-sm bg-white dark:bg-[#182533] border-[#3390ec]/55 dark:border-[#3390ec]/60 ring-1 ring-[#3390ec]/15'
-                          : 'rounded-2xl rounded-bl-sm bg-white dark:bg-[#182533] border-black/5 dark:border-white/5'
-                      }`}
-                    >
-                      {/* 气泡首行：发言人 / 发收账号徽章 */}
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <div className="min-w-0 flex items-center gap-1.5">
-                          {isOutbound ? (
-                            <span className="text-[11px] font-semibold text-emerald-700 dark:text-[#9bd4ff] truncate">
-                              {tr('我', 'Me')} ({msg.account_email}) →{' '}
-                              {msg.to_address}
-                            </span>
-                          ) : showSenderHeader ? (
-                            <span className="text-xs font-semibold text-[#2481cc] dark:text-[#6ab2f2] truncate">
-                              {msg.from_name ||
-                                msg.from_address ||
-                                tr('未知发件人', 'Unknown sender')}
-                              {msg.from_name && msg.from_address && (
-                                <span className="font-normal text-[11px] text-slate-400 dark:text-[#6c7883] ml-1">
-                                  &lt;{msg.from_address}&gt;
-                                </span>
-                              )}
-                            </span>
-                          ) : (
-                            <span className="text-[11px] font-medium text-[#2481cc] dark:text-[#6ab2f2] truncate">
-                              {msg.from_name || msg.from_address}
-                            </span>
-                          )}
-                        </div>
+                  {/* 快照式新消息蓝色分割条 */}
+                  {showUnreadDivider && (
+                    <div className="flex items-center gap-3 my-2.5 select-none">
+                      <div className="h-px flex-1 bg-[#3390ec]/45 dark:bg-[#6ab2f2]/40" />
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#3390ec] text-white text-[11px] font-semibold shadow-2xs tabular-nums">
+                        {tr(
+                          `${activeUnreadBanner.count} 封新消息`,
+                          `${activeUnreadBanner.count} new ${
+                            activeUnreadBanner.count === 1
+                              ? 'message'
+                              : 'messages'
+                          }`
+                        )}
+                      </span>
+                      <div className="h-px flex-1 bg-[#3390ec]/45 dark:bg-[#6ab2f2]/40" />
+                    </div>
+                  )}
 
-                        {!isOutbound && (
-                          <div className="flex items-center gap-1 shrink-0">
-                            {msg.mailbox &&
-                              msg.mailbox.toUpperCase() !== 'INBOX' && (
-                                <span
-                                  title={tr(
-                                    `垃圾箱巡检发现 (${msg.mailbox})`,
-                                    `Found in spam/junk folder (${msg.mailbox})`
-                                  )}
-                                  className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium"
-                                >
-                                  {tr('垃圾箱', 'Spam')}
-                                </span>
-                              )}
-                            {activeChat.kind !== 'channel' && (
-                              <div className="inline-flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleCopyTextWithKey(
-                                      msg.account_email,
-                                      `acc:${msg.id}`
-                                    )
-                                  }
-                                  title={tr(
-                                    `收件邮箱: ${msg.account_email}（点击一键复制邮箱地址）`,
-                                    `Recipient mailbox: ${msg.account_email} (Click to copy)`
-                                  )}
-                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium max-w-[185px] truncate transition-colors cursor-pointer ${
-                                    copiedId === `acc:${msg.id}`
-                                      ? 'bg-emerald-600 text-white'
-                                      : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-[#243447] dark:hover:bg-[#2d4057] text-slate-600 dark:text-[#9ab1c7]'
-                                  }`}
-                                >
-                                  {copiedId === `acc:${msg.id}` ? (
-                                    <>
-                                      <Check className="w-2.5 h-2.5 shrink-0" />
-                                      <span className="truncate">
-                                        {tr(
-                                          `已复制 ${msg.account_email}`,
-                                          `Copied ${msg.account_email}`
-                                        )}
-                                      </span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <span
-                                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                          msg.account_provider === 'gmail'
-                                            ? 'bg-rose-500'
-                                            : msg.account_provider === 'qq'
-                                            ? 'bg-sky-500'
-                                            : 'bg-amber-500'
-                                        }`}
-                                      />
-                                      <span className="truncate">
-                                        {msg.account_name || msg.account_email}
-                                      </span>
-                                    </>
-                                  )}
-                                </button>
-
-                                {activeChat.kind === 'sender' &&
-                                  accounts.length > 1 &&
-                                  onChangeAccountScope && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        onChangeAccountScope(
-                                          accountScopeId === msg.account_id
-                                            ? 0
-                                            : msg.account_id
-                                        )
-                                      }
-                                      title={
-                                        accountScopeId === msg.account_id
-                                          ? tr(
-                                              '恢复显示全部邮箱收到的消息',
-                                              'Show messages from all mailboxes'
-                                            )
-                                          : tr(
-                                              `仅筛选 ${msg.account_email} 在此对话中的邮件`,
-                                              `Only show messages for ${msg.account_email} in this chat`
-                                            )
-                                      }
-                                      className={`p-1 rounded-md transition-colors cursor-pointer ${
-                                        accountScopeId === msg.account_id
-                                          ? 'bg-[#3390ec] text-white'
-                                          : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-[#243447] dark:hover:bg-[#2d4057] text-slate-500 dark:text-[#8fa2b7]'
-                                      }`}
-                                    >
-                                      <Filter className="w-2.5 h-2.5" />
-                                    </button>
-                                  )}
-                              </div>
+                  {chatDisplayMode === 'card' ? (
+                    /* ───────── 模式 B：舒展「邮件卡片」视图（适合阅读表格/正式长信/内嵌信纸） ───────── */
+                    <article className="group/msg relative w-full rounded-2xl bg-white dark:bg-[#182533] border border-slate-200/80 dark:border-white/8 shadow-xs p-4 transition-colors">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className={`w-9 h-9 rounded-full bg-gradient-to-br ${getAvatarGradient(
+                              isOutbound
+                                ? msg.account_email
+                                : msg.from_address || msg.sender_key
+                            )} text-white font-bold text-xs flex items-center justify-center shrink-0`}
+                          >
+                            {getAvatarInitials(
+                              isOutbound
+                                ? tr('我', 'Me')
+                                : msg.from_name || msg.from_address,
+                              msg.from_address
                             )}
                           </div>
-                        )}
-                      </div>
-
-                      {/* 邮件主题 */}
-                      <div className="text-[13.5px] font-semibold text-slate-900 dark:text-white leading-snug break-words">
-                        {isTranslatedOpen && msg.translated_subject
-                          ? msg.translated_subject
-                          : msg.subject || tr('（无主题）', '(No subject)')}
-                      </div>
-                      {isTranslatedOpen &&
-                        msg.translated_subject &&
-                        msg.subject &&
-                        msg.translated_subject !== msg.subject && (
-                          <div className="text-[11px] text-slate-400 dark:text-[#9ab1c7] mt-0.5 break-words">
-                            {tr('原题:', 'Original:')} {msg.subject}
-                          </div>
-                        )}
-
-                      {/* 纯文本正文 */}
-                      {displayedText && (
-                        <div className="mt-1.5 text-[13px] text-slate-700 dark:text-[#e6eff7] leading-relaxed whitespace-pre-wrap break-words">
-                          {renderLinkedText(displayedText)}
-                        </div>
-                      )}
-
-                      {isLongText && (
-                        <div className="mt-1 flex items-center gap-3">
-                          <button
-                            onClick={async () => {
-                              const nextExpanded = !expanded;
-                              setExpandedIds((prev) => ({
-                                ...prev,
-                                [msg.id]: nextExpanded,
-                              }));
-                              if (
-                                nextExpanded &&
-                                msg.text_truncated &&
-                                fullTextById[msg.id] === undefined &&
-                                !loadingFullTextIds[msg.id]
-                              ) {
-                                setLoadingFullTextIds((prev) => ({
-                                  ...prev,
-                                  [msg.id]: true,
-                                }));
-                                try {
-                                  const detail = await api.getMessage(
-                                    msg.id,
-                                    false
-                                  );
-                                  if (detail.text_body) {
-                                    setFullTextById((prev) => ({
-                                      ...prev,
-                                      [msg.id]: detail.text_body,
-                                    }));
-                                  }
-                                } catch {
-                                  // 保持已有文本展示
-                                } finally {
-                                  setLoadingFullTextIds((prev) => ({
-                                    ...prev,
-                                    [msg.id]: false,
-                                  }));
-                                }
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-slate-900 dark:text-white break-words leading-snug">
+                              {isTranslatedOpen && msg.translated_subject
+                                ? msg.translated_subject
+                                : msg.subject || tr('（无主题）', '(No subject)')}
+                            </div>
+                            <div
+                              data-allhub-outbound-account={
+                                isOutbound ? msg.account_email : undefined
                               }
-                            }}
-                            className="text-xs font-medium text-[#2481cc] dark:text-[#7cc4ff] hover:underline cursor-pointer"
-                          >
-                            {loadingFullTextIds[msg.id]
-                              ? tr('正在加载全文…', 'Loading full text…')
-                              : expanded
-                              ? tr('收起正文 ▴', 'Collapse ▴')
-                              : tr('展开全部正文 ▾', 'Show full text ▾')}
-                          </button>
-                          {msg.has_html && (
-                            <button
-                              onClick={() => onOpenHTMLModal(msg)}
-                              className="text-xs font-medium text-[#2481cc] dark:text-[#7cc4ff] hover:underline cursor-pointer"
+                              className="text-[11px] text-slate-500 dark:text-[#8fa2b7] truncate mt-0.5"
                             >
-                              {tr('打开完整富文本排版 ↗', 'Open full HTML view ↗')}
-                            </button>
-                          )}
+                              {isOutbound
+                                ? `${tr('我', 'Me')} (${msg.account_email}) → ${
+                                    msg.to_address
+                                  }`
+                                : `${msg.from_name || msg.from_address}${
+                                    msg.from_name && msg.from_address
+                                      ? ` <${msg.from_address}>`
+                                      : ''
+                                  }`}
+                            </div>
+                          </div>
                         </div>
-                      )}
+
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <div className="flex items-center gap-1.5">
+                            {accountBadgeNode}
+                            <span className="text-[11px] text-slate-400 dark:text-[#8fa2b7] tabular-nums">
+                              {formatTGBubbleTime(msg.received_at)}
+                            </span>
+                          </div>
+                          <div className="opacity-95">{actionButtons}</div>
+                        </div>
+                      </div>
 
                       {transErr && (
-                        <div className="mt-1.5 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-[11px] text-rose-600 dark:text-rose-300">
+                        <div className="mt-2 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-[11px] text-rose-600 dark:text-rose-300">
                           {transErr}
                         </div>
                       )}
 
-                      {/* Telegram Bot 风格验证码卡片 */}
-                      {msg.otp_code && (
-                        <div className="mt-2.5 rounded-xl overflow-hidden border border-emerald-200/90 dark:border-emerald-800/60 bg-emerald-50/85 dark:bg-emerald-950/40">
-                          <div className="px-3 py-2 flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <KeyRound className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                              <span className="text-xs text-emerald-800 dark:text-emerald-300 font-medium">
-                                {tr('验证码', 'Verification Code')}
-                              </span>
-                            </div>
-                            <span className="font-mono text-base font-bold tracking-widest text-emerald-950 dark:text-emerald-100 select-all">
-                              {msg.otp_code}
-                            </span>
-                          </div>
-                          <button
-                            onClick={() =>
-                              handleCopyTextWithKey(msg.otp_code, msg.id)
-                            }
-                            className={`w-full py-1.5 text-xs font-semibold flex items-center justify-center gap-1.5 border-t transition-colors cursor-pointer ${
-                              isCopiedOTP
-                                ? 'bg-emerald-600 text-white border-emerald-600'
-                                : 'bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 border-emerald-200/80 dark:border-emerald-800/60'
+                      {inlineHTMLOpen && msg.has_html ? (
+                        <div className="mt-3 rounded-xl overflow-hidden border border-slate-200 dark:border-[#243447]">
+                          <iframe
+                            title={`inline-card-${msg.id}`}
+                            src={`/api/messages/${msg.id}/html${
+                              resolvedTheme === 'dark' ? '?theme=dark' : ''
                             }`}
-                          >
-                            {isCopiedOTP ? (
-                              <>
-                                <Check className="w-3.5 h-3.5" />
-                                <span>
-                                  {tr(
-                                    `已复制验证码 ${msg.otp_code}`,
-                                    `Copied OTP ${msg.otp_code}`
-                                  )}
-                                </span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3.5 h-3.5" />
-                                <span>
-                                  {tr(
-                                    `点击复制验证码 ${msg.otp_code}`,
-                                    `Click to copy OTP ${msg.otp_code}`
-                                  )}
-                                </span>
-                              </>
-                            )}
-                          </button>
+                            sandbox="allow-popups allow-popups-to-escape-sandbox"
+                            className="w-full h-80 bg-white dark:bg-[#0f172a]"
+                          />
                         </div>
+                      ) : (
+                        rawBody && (
+                          <div className="mt-3 text-[13.5px] text-slate-700 dark:text-[#e6eff7] leading-relaxed whitespace-pre-wrap break-words">
+                            {renderLinkedText(rawBody)}
+                          </div>
+                        )
                       )}
 
-                      {/* Magic Link 确认/激活链接双按钮卡片（支持直开或复制给指纹浏览器） */}
-                      {msg.verify_url && (
-                        <div className="mt-2 grid grid-cols-5 gap-1.5">
-                          <a
-                            href={msg.verify_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="col-span-3 py-1.5 px-3 rounded-xl bg-[#3390ec]/12 hover:bg-[#3390ec]/20 dark:bg-[#3390ec]/25 dark:hover:bg-[#3390ec]/35 text-[#1f78d1] dark:text-[#7cc4ff] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
-                          >
-                            <Link2 className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">
-                              {tr('打开确认/验证链接', 'Open verification link')}
-                            </span>
-                            <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
-                          </a>
-
+                      {msg.has_html && (
+                        <div className="mt-2.5 flex items-center gap-2">
                           <button
                             type="button"
                             onClick={() =>
-                              handleCopyTextWithKey(
-                                msg.verify_url!,
-                                `verify:${msg.id}`
-                              )
+                              setInlineHTMLIds((prev) => ({
+                                ...prev,
+                                [msg.id]: !inlineHTMLOpen,
+                              }))
                             }
-                            title={tr(
-                              '复制确认链接（方便粘贴至防关联或无痕浏览器打开）',
-                              'Copy verification link (for pasting into incognito or anti-detect browsers)'
-                            )}
-                            className={`col-span-2 py-1.5 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
-                              isCopiedVerify
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-[#233344] dark:hover:bg-[#2b3f54] text-slate-700 dark:text-slate-200'
-                            }`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200/80 dark:bg-[#243447] dark:hover:bg-[#2d4057] text-xs font-medium text-[#2481cc] dark:text-[#7cc4ff] cursor-pointer transition-colors"
                           >
-                            {isCopiedVerify ? (
-                              <>
-                                <Check className="w-3.5 h-3.5" />
-                                <span>{tr('已复制链接', 'Link copied')}</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3.5 h-3.5" />
-                                <span>
-                                  {tr('复制验证链接', 'Copy verify link')}
-                                </span>
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      )}
-
-                      {/* 附件列表 */}
-                      {msg.attachments.length > 0 && (
-                        <div className="mt-2 space-y-1.5">
-                          {msg.attachments.map((att) => (
-                            <a
-                              key={att.id}
-                              href={`/api/messages/${msg.id}/attachments/${att.id}`}
-                              download={att.filename}
-                              className="flex items-center gap-2.5 p-2 rounded-xl bg-black/5 hover:bg-black/8 dark:bg-black/20 dark:hover:bg-black/30 transition-colors"
-                            >
-                              <div className="w-9 h-9 rounded-full bg-[#3390ec] text-white flex items-center justify-center shrink-0">
-                                <Download className="w-4 h-4" />
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
-                                  {att.filename}
-                                </div>
-                                <div className="text-[11px] text-slate-500 dark:text-[#9ab1c7]">
-                                  {formatTGBytes(att.size)} ·{' '}
-                                  {tr('点击下载附件', 'Click to download')}
-                                </div>
-                              </div>
-                            </a>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* 气泡底栏 */}
-                      <div className="mt-2 pt-1.5 border-t border-black/5 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1">
-                          {!IS_LITE_EDITION && !isOutbound && (
-                            <button
-                              disabled={isTranslating}
-                              onClick={() => handleToggleBubbleTranslate(msg)}
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                                isTranslatedOpen
-                                  ? 'bg-[#3390ec] text-white'
-                                  : 'text-slate-500 hover:bg-black/5 dark:text-[#9ab1c7] dark:hover:bg-white/10'
-                              }`}
-                            >
-                              {isTranslating ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <Languages className="w-3 h-3" />
-                              )}
-                              <span>
-                                {isTranslatedOpen
-                                  ? tr('原文', 'Original')
-                                  : tr('译', 'Translate')}
-                              </span>
-                            </button>
-                          )}
-
-                          <button
-                            onClick={() => onOpenHTMLModal(msg)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-slate-500 hover:bg-black/5 dark:text-[#9ab1c7] dark:hover:bg-white/10 transition-colors cursor-pointer"
-                          >
-                            {msg.has_html ? (
-                              <ExternalLink className="w-3 h-3" />
-                            ) : (
-                              <FileText className="w-3 h-3" />
-                            )}
+                            <Eye className="w-3.5 h-3.5" />
                             <span>
-                              {msg.has_html
-                                ? tr('原信排版', 'Original HTML')
-                                : tr('详情', 'Details')}
+                              {inlineHTMLOpen
+                                ? tr('切回纯文本摘要', 'Plain text view')
+                                : tr(
+                                    '卡片内展开富文本信纸',
+                                    'Preview rich HTML inline'
+                                  )}
                             </span>
                           </button>
 
                           <button
-                            onClick={() => onToggleStar(msg)}
-                            title={
-                              msg.is_starred
-                                ? tr('取消星标', 'Unstar')
-                                : tr('加星标', 'Star')
-                            }
-                            className="p-1 rounded-md text-slate-400 hover:text-amber-400 hover:bg-black/5 dark:text-[#9ab1c7] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                            type="button"
+                            onClick={() => onOpenHTMLModal(msg)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-[#2481cc] dark:text-[#8fa2b7] dark:hover:text-[#7cc4ff] cursor-pointer"
                           >
-                            <Star
-                              className={`w-3.5 h-3.5 ${
-                                msg.is_starred
-                                  ? 'fill-amber-400 text-amber-400'
-                                  : ''
-                              }`}
-                            />
-                          </button>
-
-                          {!isOutbound && (
-                            <button
-                              onClick={() => onToggleRead(msg)}
-                              title={
-                                msg.is_read
-                                  ? tr('标为未读', 'Mark as unread')
-                                  : tr('标为已读', 'Mark as read')
-                              }
-                              className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-black/5 dark:text-[#9ab1c7] dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"
-                            >
-                              {msg.is_read ? (
-                                <Mail className="w-3.5 h-3.5" />
-                              ) : (
-                                <MailOpen className="w-3.5 h-3.5 text-[#3390ec]" />
-                              )}
-                            </button>
-                          )}
-
-                          <button
-                            onClick={() => onDeleteMessage(msg)}
-                            title={tr('删除此消息', 'Delete message')}
-                            className="p-1 rounded-md text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:text-[#9ab1c7] dark:hover:text-rose-300 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{tr('全屏窗口查看', 'Open modal')}</span>
+                            <ExternalLink className="w-3 h-3" />
                           </button>
                         </div>
+                      )}
 
-                        <div className="flex items-center gap-1 text-[11px] text-slate-400 dark:text-[#9ab1c7] select-none ml-auto">
-                          <span>{formatTGBubbleTime(msg.received_at)}</span>
-                          {msg.is_read || isOutbound ? (
-                            <span
-                              title={
-                                isOutbound
-                                  ? tr('已通过 SMTP 发出', 'Sent via SMTP')
-                                  : tr('已读', 'Read')
-                              }
-                              className="inline-flex items-center"
+                      {structuredExtras}
+                    </article>
+                  ) : (
+                    /* ───────── 模式 A：轻盈自适应「聊天气泡」视图（默认） ───────── */
+                    <div
+                      className={`group/msg relative flex items-end gap-2 ${
+                        isOutbound ? 'justify-end' : 'justify-start'
+                      }`}
+                    >
+                      {/* 频道或 Bot 聚合流左侧小头像 */}
+                      {showSenderHeader && (
+                        <div
+                          className={`w-7 h-7 rounded-full bg-gradient-to-br ${getAvatarGradient(
+                            msg.from_address || msg.sender_key
+                          )} text-white font-bold text-[10px] flex items-center justify-center shrink-0 mb-0.5 shadow-2xs`}
+                        >
+                          {getAvatarInitials(msg.from_name, msg.from_address)}
+                        </div>
+                      )}
+
+                      <div
+                        className={`relative w-fit ${
+                          hasRichExtras
+                            ? 'min-w-[264px] sm:min-w-[330px]'
+                            : 'min-w-[144px]'
+                        } max-w-[90%] sm:max-w-[75%] px-3.5 py-2 shadow-xs border transition-colors ${
+                          isOutbound
+                            ? 'rounded-2xl rounded-br-sm bg-[#eeffde] dark:bg-[#2b5278] border-emerald-200/70 dark:border-[#396896]'
+                            : 'rounded-2xl rounded-bl-sm bg-white dark:bg-[#182533] border-black/5 dark:border-white/6'
+                        }`}
+                      >
+                        {/* 桌面端悬停浮动操作胶囊（不占气泡固定纵向空间） */}
+                        <div
+                          className={`${
+                            showMobileActions
+                              ? 'flex'
+                              : 'hidden md:group-hover/msg:flex'
+                          } absolute -top-4 ${
+                            isOutbound ? 'left-2' : 'right-2'
+                          } z-20`}
+                        >
+                          {actionButtons}
+                        </div>
+
+                        {/* 仅在需要区分多收件号、发件身份或频道发言人时渲染紧凑顶行 */}
+                        {(isOutbound ||
+                          showSenderHeader ||
+                          (accounts.length > 1 &&
+                            activeChat.kind !== 'channel') ||
+                          (msg.mailbox &&
+                            msg.mailbox.toUpperCase() !== 'INBOX')) && (
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <div className="min-w-0 flex items-center gap-1.5">
+                              {isOutbound ? (
+                                <span
+                                  data-allhub-outbound-account={
+                                    msg.account_email
+                                  }
+                                  className="text-[11px] font-semibold text-emerald-700 dark:text-[#9bd4ff] truncate"
+                                >
+                                  {tr('我', 'Me')}
+                                  {accounts.length > 1
+                                    ? ` (${
+                                        msg.account_name ||
+                                        msg.account_email.split('@')[0]
+                                      })`
+                                    : ''}{' '}
+                                  → {msg.to_address}
+                                </span>
+                              ) : showSenderHeader ? (
+                                <span className="text-xs font-semibold text-[#2481cc] dark:text-[#6ab2f2] truncate">
+                                  {msg.from_name ||
+                                    msg.from_address ||
+                                    tr('未知发件人', 'Unknown sender')}
+                                </span>
+                              ) : null}
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0 ml-auto">
+                              {accountBadgeNode}
+                              {/* 移动端轻触呼出菜单锚点 */}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setMobileMenuMsgId((prev) =>
+                                    prev === msg.id ? null : msg.id
+                                  );
+                                }}
+                                className="md:hidden p-0.5 rounded text-slate-400 dark:text-[#8fa2b7]"
+                              >
+                                <MoreHorizontal className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* 邮件主题：同一对话连续同主题回复自动折叠重复 Re: 标题 */}
+                        {!isRepeatedSubject && (
+                          <div className="flex items-start justify-between gap-2 mb-1 pb-1 border-b border-black/5 dark:border-white/8">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <Mail className="w-3 h-3 text-[#3390ec] dark:text-[#6ab2f2] shrink-0" />
+                              <span className="text-[13px] font-semibold text-slate-900 dark:text-white leading-snug break-words">
+                                {isTranslatedOpen && msg.translated_subject
+                                  ? msg.translated_subject
+                                  : msg.subject ||
+                                    tr('（无主题）', '(No subject)')}
+                              </span>
+                            </div>
+
+                            {accounts.length <= 1 &&
+                              !isOutbound &&
+                              !showSenderHeader && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setMobileMenuMsgId((prev) =>
+                                      prev === msg.id ? null : msg.id
+                                    );
+                                  }}
+                                  className="md:hidden p-0.5 rounded text-slate-400 dark:text-[#8fa2b7] shrink-0"
+                                >
+                                  <MoreHorizontal className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                          </div>
+                        )}
+
+                        {/* 纯文本正文（超长时应用底部柔和渐变遮罩） */}
+                        {displayedText && (
+                          <div
+                            className={`text-[13.5px] text-slate-800 dark:text-[#e9f1f8] leading-relaxed whitespace-pre-wrap break-words ${
+                              isLongText && !expanded ? 'tg-fade-mask pb-2' : ''
+                            }`}
+                          >
+                            {renderLinkedText(displayedText)}
+                          </div>
+                        )}
+
+                        {isLongText && (
+                          <div className="mt-1 flex items-center justify-center">
+                            <button
+                              type="button"
+                              onClick={() => handleExpandText(msg, expanded)}
+                              className="px-3 py-0.5 rounded-full bg-slate-100/90 hover:bg-slate-200/80 dark:bg-[#243447] dark:hover:bg-[#2e4259] text-[11px] font-semibold text-[#2481cc] dark:text-[#7cc4ff] shadow-2xs transition-colors cursor-pointer"
                             >
+                              {loadingFullTextIds[msg.id]
+                                ? tr('加载全文…', 'Loading…')
+                                : expanded
+                                ? tr('收起正文 ▴', 'Collapse ▴')
+                                : tr('展开全文 ▾', 'Read more ▾')}
+                            </button>
+                          </div>
+                        )}
+
+                        {transErr && (
+                          <div className="mt-1.5 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-[11px] text-rose-600 dark:text-rose-300">
+                            {transErr}
+                          </div>
+                        )}
+
+                        {structuredExtras}
+
+                        {/* 紧凑轻盈的右下角状态与原信链接尾注（替代原先沉重的 5 按钮分割线栏） */}
+                        <div className="mt-1 flex items-center justify-between gap-3 select-none">
+                          <div className="flex items-center gap-2 min-w-0">
+                            {msg.has_html && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenHTMLModal(msg)}
+                                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#2481cc]/90 hover:text-[#2481cc] dark:text-[#7cc4ff]/90 dark:hover:text-[#7cc4ff] hover:underline cursor-pointer"
+                              >
+                                <span>{tr('原信排版', 'HTML')}</span>
+                                <ExternalLink className="w-2.5 h-2.5" />
+                              </button>
+                            )}
+                            {isTranslatedOpen && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleBubbleTranslate(msg)}
+                                className="text-[10.5px] font-medium text-[#3390ec] dark:text-[#6ab2f2] hover:underline cursor-pointer"
+                              >
+                                {tr('已译 · 看原文', 'Translated · Original')}
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1 text-[11px] text-slate-400 dark:text-[#8fa2b7] ml-auto tabular-nums">
+                            {msg.is_starred && (
+                              <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                            )}
+                            <span>{formatTGBubbleTime(msg.received_at)}</span>
+                            {msg.is_read || isOutbound ? (
                               <CheckCheck
                                 className={`w-3.5 h-3.5 ${
                                   isOutbound
@@ -1322,19 +1665,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                                     : 'text-[#3390ec] dark:text-[#6ab2f2]'
                                 }`}
                               />
-                            </span>
-                          ) : (
-                            <span
-                              title={tr('未读新消息', 'Unread message')}
-                              className="inline-flex items-center gap-0.5 text-[#3390ec] font-semibold"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                            </span>
-                          )}
+                            ) : (
+                              <Check className="w-3.5 h-3.5 text-[#3390ec]" />
+                            )}
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
+                  )}
                 </React.Fragment>
               );
             })
@@ -1345,24 +1683,25 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
       {/* 右下角悬浮「回到底部 ↓」按钮 */}
       {(showScrollBottom || newBelowCount > 0) && (
         <button
+          type="button"
           onClick={() => scrollToBottom(true)}
           title={tr('回到底部最新消息', 'Jump to latest message')}
-          className="absolute right-5 bottom-20 z-20 w-10 h-10 rounded-full bg-white dark:bg-[#243447] text-slate-700 dark:text-white shadow-lg border border-slate-200/80 dark:border-[#32465e] flex items-center justify-center hover:scale-105 transition-transform cursor-pointer"
+          className="absolute right-5 bottom-22 z-20 w-10 h-10 rounded-full bg-white dark:bg-[#243447] text-slate-700 dark:text-white shadow-lg border border-slate-200/80 dark:border-[#32465e] flex items-center justify-center hover:scale-105 transition-transform cursor-pointer"
         >
           <ArrowDown className="w-4 h-4" />
           {newBelowCount > 0 && (
-            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#3390ec] text-white text-[10px] font-bold flex items-center justify-center">
+            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#3390ec] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
               {newBelowCount}
             </span>
           )}
         </button>
       )}
 
-      {/* 底部：纯收件/验证码 Bot 快捷栏 vs 完整版联系人/频道真·Telegram SMTP 回信输入栏 */}
+      {/* 底部：Lite 版 / OTP Bot 只读快捷栏 vs Full 版圆角船坞式引用回复框 (.dock) */}
       {isOTPBot || IS_LITE_EDITION ? (
         <footer className="min-h-13 px-3 sm:px-6 py-2 safe-area-bottom bg-white/95 dark:bg-[#17212b]/95 backdrop-blur-md border-t border-slate-200/80 dark:border-[#0e1621] shrink-0">
           <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0 text-xs text-slate-500 dark:text-[#8fa2b7]">
+            <div className="flex items-center gap-2 min-w-0 text-xs text-slate-500 dark:text-[#8fa2b7] tabular-nums">
               {isOTPBot && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 text-[11px] font-semibold shrink-0">
                   <KeyRound className="w-3 h-3" />
@@ -1371,24 +1710,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
               )}
               <span className="truncate text-[11px] text-slate-500 dark:text-[#7f91a4]">
                 {isOTPBot
-                  ? orderedMessages.length < total
-                    ? tr(
-                        `已显示 ${orderedMessages.length} / ${total} 条验证码`,
-                        `Showing ${orderedMessages.length} of ${total} OTPs`
-                      )
-                    : tr(
-                        `共 ${total} 条验证码`,
-                        `${total} ${total === 1 ? 'OTP' : 'OTPs'} total`
-                      )
-                  : orderedMessages.length < total
-                  ? tr(
-                      `已显示 ${orderedMessages.length} / ${total} 封邮件`,
-                      `Showing ${orderedMessages.length} of ${total} emails`
-                    )
-                  : tr(
-                      `共 ${total} 封邮件`,
-                      `${total} ${total === 1 ? 'email' : 'emails'} total`
-                    )}
+                  ? tr(`共 ${total} 条验证码`, `${total} OTPs total`)
+                  : tr(`共 ${total} 封邮件`, `${total} emails total`)}
               </span>
             </div>
 
@@ -1402,7 +1725,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                       'footer_otp'
                     )
                   }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors cursor-pointer tabular-nums"
                 >
                   {copiedId === 'footer_otp' ? (
                     <>
@@ -1484,23 +1807,6 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                 </button>
               )}
 
-              {activeChat.kind === 'channel' && channelAccount && (
-                <button
-                  type="button"
-                  onClick={() => onSyncAccount(channelAccount!.id)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200/80 dark:bg-[#242f3d] dark:hover:bg-[#2c3a4b] text-slate-700 dark:text-[#b1c3d5] text-xs font-medium transition-colors cursor-pointer"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${
-                      channelAccount.status === 'syncing'
-                        ? 'animate-spin text-[#3390ec]'
-                        : ''
-                    }`}
-                  />
-                  <span>{tr('同步频道', 'Sync channel')}</span>
-                </button>
-              )}
-
               {unreadInLoaded > 0 && (
                 <button
                   type="button"
@@ -1515,65 +1821,108 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
           </div>
         </footer>
       ) : (
+        /* Full 版圆角悬浮船坞式回复框（借鉴 ChatInbox Floating Dock） */
         <form
           onSubmit={handleSendReply}
-          className="px-3 sm:px-6 pt-2.5 pb-2.5 safe-area-bottom bg-white/95 dark:bg-[#17212b]/95 backdrop-blur-md border-t border-slate-200/80 dark:border-[#0e1621] shrink-0"
+          className="px-2.5 sm:px-6 pb-2.5 pt-1 safe-area-bottom shrink-0 z-10"
         >
-          <div className="max-w-3xl mx-auto space-y-1.5">
-            {/* 发件号、收件人与主题微调条 */}
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-[#8fa2b7]">
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                <span>{tr('发件号:', 'From:')}</span>
-                <select
-                  value={replyFromAccountId}
-                  onChange={(e) =>
-                    setReplyFromAccountId(Number(e.target.value))
-                  }
-                  className="max-w-[180px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#242f3d] text-slate-800 dark:text-slate-100 outline-none truncate"
-                >
-                  {accounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.email}
-                    </option>
-                  ))}
-                </select>
-
-                <span>→</span>
-                <input
-                  type="email"
-                  value={replyToEmail}
-                  onChange={(e) => setReplyToEmail(e.target.value)}
-                  placeholder={tr('收件人邮箱...', 'Recipient email...')}
-                  className="w-44 sm:w-52 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#242f3d] text-slate-800 dark:text-slate-100 outline-none focus:ring-1 focus:ring-[#3390ec]"
-                />
+          <div className="max-w-3xl mx-auto rounded-2xl bg-white/96 dark:bg-[#17212b]/96 backdrop-blur-md border border-slate-200/90 dark:border-[#243447] shadow-md overflow-hidden">
+            {/* 船坞顶部：柔和同色系回复上下文胶囊条 + 发件身份切换 */}
+            <div className="m-1.5 mb-0 px-2.5 py-1.5 rounded-xl bg-[#3390ec]/8 dark:bg-[#243447]/75 border border-[#3390ec]/18 dark:border-[#396896]/35 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <Reply className="w-3.5 h-3.5 text-[#3390ec] dark:text-[#6ab2f2] shrink-0" />
+                <span className="font-semibold text-[#2481cc] dark:text-[#7cc4ff] shrink-0">
+                  {headerTitle}
+                </span>
+                {defaultReplyTarget?.subject && (
+                  <span className="text-slate-500 dark:text-[#9ab1c7] truncate">
+                    · {defaultReplyTarget.subject}
+                  </span>
+                )}
+                {quotedMsg && (
+                  <button
+                    type="button"
+                    onClick={() => setQuotedMsg(null)}
+                    title={tr('取消指定引用，恢复默认回复最新邮件', 'Clear quote')}
+                    className="p-0.5 rounded-full hover:bg-black/8 dark:hover:bg-white/10 text-slate-400 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowSubjectInput((v) => !v)}
-                className="text-[#2481cc] dark:text-[#6ab2f2] hover:underline cursor-pointer"
-              >
-                {showSubjectInput
-                  ? tr('收起主题', 'Hide subject')
-                  : tr('自定义主题', 'Custom subject')}
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+                {accounts.length > 0 && (
+                  <select
+                    value={replyFromAccountId}
+                    onChange={(e) =>
+                      setReplyFromAccountId(Number(e.target.value))
+                    }
+                    title={tr('选择发件邮箱身份', 'Choose sender mailbox')}
+                    className="max-w-[156px] px-2 py-0.5 rounded-full bg-white/85 dark:bg-[#17212b]/85 border border-slate-200/80 dark:border-[#2e3f52] text-[10.5px] font-medium text-slate-700 dark:text-slate-200 outline-none truncate cursor-pointer"
+                  >
+                    {accounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.display_name || a.email}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {(activeChat.kind === 'channel' ||
+                  !replyToEmail ||
+                  showRecipientEdit) && (
+                  <input
+                    type="email"
+                    value={replyToEmail}
+                    onChange={(e) => setReplyToEmail(e.target.value)}
+                    placeholder={tr('收件人邮箱...', 'To email...')}
+                    className="w-36 sm:w-44 px-2 py-0.5 rounded-full bg-white/85 dark:bg-[#17212b]/85 border border-slate-200/80 dark:border-[#2e3f52] text-[10.5px] text-slate-800 dark:text-slate-100 outline-none focus:border-[#3390ec]"
+                  />
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowSubjectInput((v) => !v)}
+                  className="px-1.5 py-0.5 rounded-full text-[10.5px] font-medium text-[#2481cc] dark:text-[#6ab2f2] hover:bg-[#3390ec]/10 cursor-pointer"
+                >
+                  {showSubjectInput
+                    ? tr('收起主题', 'Hide Subj')
+                    : tr('改主题', 'Subject')}
+                </button>
+
+                {onOpenComposeWithDraft && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenComposeWithDraft(replyToEmail, replyFromAccountId)
+                    }
+                    title={tr('在独立大窗口中撰写', 'Open in compose window')}
+                    className="p-1 rounded-full text-slate-500 hover:text-[#2481cc] dark:text-[#8fa2b7] dark:hover:text-white cursor-pointer"
+                  >
+                    <Maximize2 className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
             </div>
 
             {showSubjectInput && (
-              <input
-                type="text"
-                value={replySubject}
-                onChange={(e) => setReplySubject(e.target.value)}
-                placeholder={tr(
-                  '可选：填写邮件主题（留空默认 Re: 上一封主题）',
-                  'Optional: Email subject (defaults to Re: previous subject)'
-                )}
-                className="w-full px-3 py-1.5 rounded-xl text-xs bg-slate-100 dark:bg-[#242f3d] text-slate-900 dark:text-white outline-none focus:ring-1 focus:ring-[#3390ec]"
-              />
+              <div className="px-3 pt-1.5">
+                <input
+                  type="text"
+                  value={replySubject}
+                  onChange={(e) => setReplySubject(e.target.value)}
+                  placeholder={tr(
+                    '可选：填写新邮件主题（留空默认 Re: 上一封主题）',
+                    'Optional: Custom subject (defaults to Re: previous)'
+                  )}
+                  className="w-full px-2.5 py-1 rounded-lg text-xs bg-slate-100 dark:bg-[#242f3d] text-slate-900 dark:text-white outline-none focus:ring-1 focus:ring-[#3390ec]"
+                />
+              </div>
             )}
 
             {replyFiles.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-0.5">
+              <div className="px-3 pt-1.5 flex flex-wrap gap-1.5">
                 {replyFiles.map((f, idx) => (
                   <span
                     key={idx}
@@ -1599,13 +1948,13 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
             )}
 
             {sendErr && (
-              <div className="text-[11px] text-rose-600 dark:text-rose-400">
+              <div className="px-3 pt-1 text-[11px] text-rose-600 dark:text-rose-400">
                 {sendErr}
               </div>
             )}
 
-            {/* 主聊天输入行 */}
-            <div className="flex items-end gap-2">
+            {/* 船坞主输入行 */}
+            <div className="px-2 py-1.5 flex items-end gap-1.5">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -1623,12 +1972,13 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 title={tr('添加附件发送', 'Attach files')}
-                className="p-2.5 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#242f3d] transition-colors shrink-0 cursor-pointer"
+                className="w-9 h-9 rounded-full text-slate-500 hover:text-[#2481cc] hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:text-white dark:hover:bg-[#242f3d] flex items-center justify-center transition-colors shrink-0 cursor-pointer"
               >
                 <Paperclip className="w-4 h-4" />
               </button>
 
               <textarea
+                ref={replyInputRef}
                 rows={1}
                 value={replyText}
                 onChange={(e) => setReplyText(e.target.value)}
@@ -1639,10 +1989,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                   }
                 }}
                 placeholder={tr(
-                  '输入回信内容...（⌘+Enter 快捷发送）',
-                  'Write a reply... (⌘+Enter to send)'
+                  `回复 ${headerTitle}...（⌘+Enter 发送）`,
+                  `Reply to ${headerTitle}... (⌘+Enter to send)`
                 )}
-                className="flex-1 max-h-28 py-2 px-3.5 rounded-2xl bg-[#f1f3f5] dark:bg-[#242f3d] text-xs sm:text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#6c7883] outline-none focus:ring-1 focus:ring-[#3390ec] resize-none leading-relaxed"
+                className="flex-1 max-h-28 py-2 px-1.5 bg-transparent text-xs sm:text-[13.5px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#6c7883] outline-none resize-none leading-relaxed"
               />
 
               <button
@@ -1652,7 +2002,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                   (!replyText.trim() && replyFiles.length === 0)
                 }
                 title={tr('通过 SMTP 发送回信', 'Send reply via SMTP')}
-                className="w-9 h-9 rounded-full bg-[#3390ec] hover:bg-[#2881d8] disabled:opacity-45 text-white flex items-center justify-center shadow-xs shrink-0 transition-all cursor-pointer"
+                className="w-9 h-9 rounded-full bg-[#3390ec] hover:bg-[#2881d8] disabled:bg-slate-200 dark:disabled:bg-[#242f3d] disabled:text-slate-400 dark:disabled:text-[#6c7883] text-white flex items-center justify-center shadow-xs shrink-0 transition-all cursor-pointer"
               >
                 {sendingReply ? (
                   <Loader2 className="w-4 h-4 animate-spin" />

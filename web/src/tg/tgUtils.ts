@@ -1,5 +1,5 @@
 import React from 'react';
-import { formatBytes } from '../api/client';
+import { formatBytes, type TGSenderCategory } from '../api/client';
 import { getCurrentLocale, trStatic } from '../i18n';
 
 // Telegram 官方风格的 7 组标志性渐变头像色盘
@@ -12,6 +12,8 @@ const TG_AVATAR_GRADIENTS = [
   'from-[#5bcbe3] to-[#359ad4]', // 天空蓝
   'from-[#ff8aac] to-[#d95574]', // 玫瑰粉
 ];
+
+export type TGTimeBucket = 'today' | 'yesterday' | 'this_week' | 'earlier';
 
 export function computeSenderKey(fromAddress?: string, fromName?: string): string {
   return computeConversationKey('inbound', fromAddress, fromName, '');
@@ -65,6 +67,212 @@ export function getAvatarInitials(label: string, fallbackEmail = ''): string {
     }
   }
   return clean.slice(0, 2).toUpperCase();
+}
+
+// 剥离多层 Re: / Fwd: / 回复: / 转发: 前缀，识别连续消息是否属于同一邮件话题
+export function normalizeSubjectTopic(subject?: string): string {
+  if (!subject) return '';
+  let s = stripEmailNoise(subject).replace(/\s+/g, ' ').trim();
+  const prefixRe = /^(?:(?:re|fw|fwd|答复|回复|转发)\s*(?:\[\d+\])?\s*[:：]\s*)+/i;
+  while (prefixRe.test(s)) {
+    s = s.replace(prefixRe, '').trim();
+  }
+  return s.toLowerCase();
+}
+
+// 本地零外联推断联系人属于「人物 (people)」还是「通知与订阅 (feeds)」，与后端 SQL/Go 规则一致
+const FEED_LOCAL_KEYWORDS = [
+  'noreply',
+  'no-reply',
+  'no_reply',
+  'donotreply',
+  'do-not-reply',
+  'notification',
+  'notifications',
+  'notify',
+  'alert',
+  'alerts',
+  'billing',
+  'invoice',
+  'receipt',
+  'receipts',
+  'newsletter',
+  'digest',
+  'updates',
+  'update',
+  'security',
+  'verify',
+  'verification',
+  'account',
+  'accounts',
+  'mailer-daemon',
+  'postmaster',
+  'automated',
+  'system',
+  'daemon',
+  'bounce',
+  'robot',
+];
+
+const FEED_TOKEN_EXACT = new Set([
+  'info',
+  'service',
+  'support',
+  'team',
+  'hello',
+  'auto',
+  'news',
+  'auth',
+  'bot',
+  'admin',
+  'marketing',
+  'promo',
+]);
+
+export function inferLocalSenderCategory(
+  senderAddress?: string,
+  senderKey?: string,
+  categoryOverride?: '' | TGSenderCategory,
+  otpCount = 0,
+  hasVerify = false,
+  outboundCount = 0
+): TGSenderCategory {
+  if (categoryOverride === 'people' || categoryOverride === 'feeds') {
+    return categoryOverride;
+  }
+  const raw = (senderAddress || senderKey || '').trim().toLowerCase();
+  const atIdx = raw.indexOf('@');
+  const localPart = atIdx > 0 ? raw.slice(0, atIdx) : raw;
+  const domain = atIdx > 0 ? raw.slice(atIdx + 1) : '';
+
+  const isHardNoReply =
+    localPart.includes('noreply') ||
+    localPart.includes('no-reply') ||
+    localPart.includes('donotreply') ||
+    localPart.includes('mailer-daemon');
+
+  if (outboundCount > 0 && !isHardNoReply) {
+    return 'people';
+  }
+
+  if (otpCount > 0 || hasVerify || isHardNoReply) {
+    return 'feeds';
+  }
+
+  const tokens = localPart.split(/[.\-_+\s]+/).filter(Boolean);
+  if (tokens.some((t) => FEED_TOKEN_EXACT.has(t.replace(/\d+$/, '')))) {
+    return 'feeds';
+  }
+
+  for (const kw of FEED_LOCAL_KEYWORDS) {
+    if (localPart.includes(kw)) {
+      return 'feeds';
+    }
+  }
+
+  if (
+    domain.startsWith('notifications.') ||
+    domain.startsWith('mail.') ||
+    domain.startsWith('em.') ||
+    domain.endsWith('amazonses.com') ||
+    domain.endsWith('sendgrid.net') ||
+    domain.endsWith('mailgun.org')
+  ) {
+    return 'feeds';
+  }
+
+  return 'people';
+}
+
+// 左侧会话列表时间分组桶（今天 / 昨天 / 本周 / 更早）
+export function getThreadTimeBucket(iso?: string): TGTimeBucket {
+  if (!iso) return 'earlier';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return 'earlier';
+
+  const now = new Date();
+  if (
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  ) {
+    return 'today';
+  }
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate()
+  ) {
+    return 'yesterday';
+  }
+
+  const diffDays = Math.floor((now.getTime() - date.getTime()) / 86400000);
+  if (diffDays >= 0 && diffDays < 7) {
+    return 'this_week';
+  }
+  return 'earlier';
+}
+
+export function formatTimeBucketLabel(
+  bucket: TGTimeBucket,
+  tr: (zh: string, en: string) => string
+): string {
+  switch (bucket) {
+    case 'today':
+      return tr('今天', 'Today');
+    case 'yesterday':
+      return tr('昨天', 'Yesterday');
+    case 'this_week':
+      return tr('本周', 'This Week');
+    default:
+      return tr('更早', 'Earlier');
+  }
+}
+
+// 附件文件后缀徽标着色与短标签（供气泡与右侧联系人透视栏文件网格使用）
+export function getAttachmentKindBadge(
+  filename: string,
+  contentType = ''
+): { ext: string; cls: string } {
+  const lower = (filename || '').toLowerCase();
+  const ct = (contentType || '').toLowerCase();
+  const dot = lower.lastIndexOf('.');
+  const rawExt = dot >= 0 ? lower.slice(dot + 1).slice(0, 4).toUpperCase() : '';
+
+  if (rawExt === 'PDF' || ct.includes('pdf')) {
+    return {
+      ext: 'PDF',
+      cls: 'bg-rose-500/15 text-rose-600 dark:bg-rose-500/25 dark:text-rose-300',
+    };
+  }
+  if (
+    ['PNG', 'JPG', 'JPEG', 'WEBP', 'GIF', 'SVG'].includes(rawExt) ||
+    ct.startsWith('image/')
+  ) {
+    return {
+      ext: rawExt || 'IMG',
+      cls: 'bg-sky-500/15 text-sky-600 dark:bg-sky-500/25 dark:text-sky-300',
+    };
+  }
+  if (['XLS', 'XLSX', 'CSV'].includes(rawExt) || ct.includes('spreadsheet')) {
+    return {
+      ext: rawExt || 'XLS',
+      cls: 'bg-emerald-500/15 text-emerald-600 dark:bg-emerald-500/25 dark:text-emerald-300',
+    };
+  }
+  if (['ZIP', 'TAR', 'GZ', '7Z', 'RAR'].includes(rawExt)) {
+    return {
+      ext: rawExt || 'ZIP',
+      cls: 'bg-amber-500/15 text-amber-700 dark:bg-amber-500/25 dark:text-amber-300',
+    };
+  }
+  return {
+    ext: rawExt || 'FILE',
+    cls: 'bg-[#3390ec]/15 text-[#2481cc] dark:bg-[#3390ec]/25 dark:text-[#7cc4ff]',
+  };
 }
 
 // Telegram 左侧会话列表紧凑时间格式（今天显示刚刚/HH:mm，昨天，本周显示周几，更早显示日期）

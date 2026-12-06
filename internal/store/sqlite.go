@@ -294,6 +294,7 @@ END;
 			pinned_at DATETIME,
 			is_muted INTEGER NOT NULL DEFAULT 0,
 			is_archived INTEGER NOT NULL DEFAULT 0,
+			category_override TEXT NOT NULL DEFAULT '',
 			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 		);
 		CREATE TABLE IF NOT EXISTS account_folder_cursors (
@@ -306,6 +307,9 @@ END;
 		);
 	`); err != nil {
 		return fmt.Errorf("创建辅助表失败: %w", err)
+	}
+	if err := s.ensureColumn("sender_prefs", "category_override", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
 	}
 	return nil
 }

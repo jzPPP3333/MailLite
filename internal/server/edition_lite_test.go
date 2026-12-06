@@ -120,12 +120,61 @@ func TestLiteEditionPhysicalStrippingAndReadonlyTelegram(t *testing.T) {
 	}
 
 	var tgResp struct {
-		Senders []store.SenderThread `json:"senders"`
-		OTPBot  store.OTPBotSummary  `json:"otp_bot"`
+		Senders        []store.SenderThread `json:"senders"`
+		OTPBot         store.OTPBotSummary  `json:"otp_bot"`
+		CategoryCounts store.CategoryCounts `json:"category_counts"`
 	}
 	_ = json.Unmarshal(tgGetRec.Body.Bytes(), &tgResp)
 	if len(tgResp.Senders) != 1 || tgResp.Senders[0].AccountCount != 2 || tgResp.Senders[0].TotalCount != 2 || tgResp.OTPBot.TotalCount != 2 {
 		t.Fatalf("unexpected multi-mailbox sender thread aggregation in lite: %+v / bot=%+v", tgResp.Senders, tgResp.OTPBot)
+	}
+	if tgResp.Senders[0].Category != "feeds" || tgResp.CategoryCounts.Feeds != 1 || tgResp.CategoryCounts.People != 0 {
+		t.Fatalf("unexpected category classification in lite: sender=%+v counts=%+v", tgResp.Senders[0], tgResp.CategoryCounts)
+	}
+
+	// 插入一封真人来信，验证 category=people 过滤及 GET /api/tg/triage 在 Lite 模式下可用
+	_, _, _ = st.SaveMessage(store.MessageInsert{
+		AccountID:   accA.ID,
+		UID:         12,
+		Subject:     "Lunch tomorrow?",
+		FromName:    "Bob",
+		FromAddress: "bob@gmail.com",
+		ToAddress:   "alpha@gmail.com",
+		ReceivedAt:  time.Now().Add(2 * time.Second),
+		TextBody:    "Let's meet at noon.",
+	})
+
+	peopleReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18888/api/tg/threads?mode=sender&category=people", nil)
+	peopleReq.RemoteAddr = "127.0.0.1:50005"
+	peopleRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(peopleRec, peopleReq)
+	if peopleRec.Code != http.StatusOK {
+		t.Fatalf("expected /api/tg/threads?category=people to be 200 in lite, got %d", peopleRec.Code)
+	}
+	var peopleResp struct {
+		Senders        []store.SenderThread `json:"senders"`
+		Total          int                  `json:"total"`
+		CategoryCounts store.CategoryCounts `json:"category_counts"`
+	}
+	_ = json.Unmarshal(peopleRec.Body.Bytes(), &peopleResp)
+	if peopleResp.Total != 1 || len(peopleResp.Senders) != 1 || peopleResp.Senders[0].SenderKey != "bob@gmail.com" {
+		t.Fatalf("unexpected people tab result in lite: %+v", peopleResp)
+	}
+	if peopleResp.CategoryCounts != (store.CategoryCounts{All: 2, People: 1, Feeds: 1}) {
+		t.Fatalf("category_counts drifted under category filter in lite: %+v", peopleResp.CategoryCounts)
+	}
+
+	triageReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18888/api/tg/triage", nil)
+	triageReq.RemoteAddr = "127.0.0.1:50006"
+	triageRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(triageRec, triageReq)
+	if triageRec.Code != http.StatusOK {
+		t.Fatalf("expected /api/tg/triage to be 200 in lite edition, got %d", triageRec.Code)
+	}
+	var triagePlan store.TGTriagePlan
+	_ = json.Unmarshal(triageRec.Body.Bytes(), &triagePlan)
+	if triagePlan.UnreadOTPCount != 2 || len(triagePlan.FeedSenders) != 1 || triagePlan.TotalCleanable != 3 {
+		t.Fatalf("unexpected /api/tg/triage plan in lite: %+v", triagePlan)
 	}
 
 	msgReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18888/api/tg/messages?sender_key=noreply@github.com", nil)
@@ -136,11 +185,19 @@ func TestLiteEditionPhysicalStrippingAndReadonlyTelegram(t *testing.T) {
 		t.Fatalf("expected /api/tg/messages to be 200 in lite edition, got %d", msgRec.Code)
 	}
 
-	prefReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18888/api/tg/prefs", bytes.NewBufferString(`{"sender_key":"noreply@github.com","action":"pin"}`))
+	prefReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18888/api/tg/prefs", bytes.NewBufferString(`{"sender_keys":["noreply@github.com","bob@gmail.com"],"action":"pin"}`))
 	prefReq.RemoteAddr = "127.0.0.1:50004"
 	prefRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(prefRec, prefReq)
 	if prefRec.Code != http.StatusOK {
 		t.Fatalf("expected /api/tg/prefs to be 200 in lite edition, got %d", prefRec.Code)
+	}
+	var prefResp struct {
+		OK       bool `json:"ok"`
+		Affected int  `json:"affected"`
+	}
+	_ = json.Unmarshal(prefRec.Body.Bytes(), &prefResp)
+	if !prefResp.OK || prefResp.Affected != 2 {
+		t.Fatalf("expected affected=2 from batch /api/tg/prefs, got %+v", prefResp)
 	}
 }

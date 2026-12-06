@@ -110,10 +110,33 @@ export interface MessageDetail extends MessageSummary {
   attachments: Attachment[];
 }
 
+export type TGSenderCategory = 'people' | 'feeds';
+export type TGSenderCategoryFilter = 'all' | 'people' | 'feeds';
+
+export interface TGCategoryCounts {
+  all: number;
+  people: number;
+  feeds: number;
+}
+
+export type TGPrefAction =
+  | 'pin'
+  | 'unpin'
+  | 'mute'
+  | 'unmute'
+  | 'archive'
+  | 'unarchive'
+  | 'set_people'
+  | 'set_feeds'
+  | 'clear_category';
+
 export interface SenderThread {
   sender_key: string;
   sender_name: string;
   sender_address: string;
+  category?: TGSenderCategory;
+  category_override?: '' | TGSenderCategory;
+  outbound_count?: number;
   is_pinned: boolean;
   is_muted: boolean;
   is_archived: boolean;
@@ -200,6 +223,26 @@ export interface TGThreadsResponse {
   total: number;
   otp_bot: OTPBotSummary;
   archived: ArchivedSummary;
+  category_counts?: TGCategoryCounts;
+}
+
+export interface TriageSenderCandidate {
+  sender_key: string;
+  sender_name: string;
+  sender_address: string;
+  total_count: number;
+  unread_count: number;
+  otp_count: number;
+  last_subject: string;
+  last_received_at: string;
+}
+
+export interface TGTriagePlan {
+  unread_otp_ids: number[];
+  unread_otp_count: number;
+  stale_unread_otp_count: number;
+  feed_senders: TriageSenderCandidate[];
+  total_cleanable: number;
 }
 
 export interface OutgoingAttachmentInput {
@@ -347,6 +390,7 @@ export const api = {
   listTGThreads: (params: {
     mode?: 'sender' | 'channel';
     account_id?: number;
+    category?: TGSenderCategoryFilter;
     filter?: string;
     archived?: boolean;
     search?: string;
@@ -356,6 +400,9 @@ export const api = {
     const q = new URLSearchParams();
     if (params.mode) q.set('mode', params.mode);
     if (params.account_id) q.set('account_id', String(params.account_id));
+    if (params.category && params.category !== 'all') {
+      q.set('category', params.category);
+    }
     if (params.filter) q.set('filter', params.filter);
     if (params.archived) q.set('archived', '1');
     if (params.search) q.set('search', params.search);
@@ -364,14 +411,24 @@ export const api = {
     return request<TGThreadsResponse>(`/api/tg/threads?${q.toString()}`);
   },
 
-  updateTGPref: (
-    senderKey: string,
-    action: 'pin' | 'unpin' | 'mute' | 'unmute' | 'archive' | 'unarchive'
-  ) =>
-    request<{ ok: boolean }>('/api/tg/prefs', {
+  updateTGPref: (senderKey: string, action: TGPrefAction) =>
+    request<{ ok: boolean; affected?: number }>('/api/tg/prefs', {
       method: 'POST',
       body: JSON.stringify({ sender_key: senderKey, action }),
     }),
+
+  updateTGPrefsBatch: (senderKeys: string[], action: TGPrefAction) =>
+    request<{ ok: boolean; affected?: number }>('/api/tg/prefs', {
+      method: 'POST',
+      body: JSON.stringify({ sender_keys: senderKeys, action }),
+    }),
+
+  getTGTriage: (accountId = 0) => {
+    const q = new URLSearchParams();
+    if (accountId > 0) q.set('account_id', String(accountId));
+    const suffix = q.toString() ? `?${q.toString()}` : '';
+    return request<TGTriagePlan>(`/api/tg/triage${suffix}`);
+  },
 
   sendTGMail: IS_LITE_EDITION
     ? (async () => {

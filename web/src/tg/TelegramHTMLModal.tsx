@@ -161,7 +161,10 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                 ? translatedSubject
                 : message.subject || tr('（无主题）', '(No subject)')}
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+            <div
+              data-allhub-modal-account={message.account_email}
+              className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5"
+            >
               {message.from_name || message.from_address}
               {message.from_name && message.from_address
                 ? ` <${message.from_address}>`

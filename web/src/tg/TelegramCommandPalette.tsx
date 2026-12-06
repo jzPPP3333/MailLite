@@ -1,0 +1,655 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Copy,
+  KeyRound,
+  LayoutList,
+  LayoutPanelLeft,
+  ListChecks,
+  Loader2,
+  Mail,
+  MessageSquare,
+  Moon,
+  Radio,
+  RefreshCw,
+  Rss,
+  Search,
+  Sun,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  api,
+  copyText,
+  type Account,
+  type ChannelThread,
+  type MessageSummary,
+  type OTPBotSummary,
+  type SenderThread,
+} from '../api/client';
+import { useI18n } from '../i18n';
+import type { ResolvedTheme } from '../theme';
+import type { ActiveChatTarget } from './TelegramChatList';
+import {
+  cleanPreviewText,
+  computeConversationKey,
+  formatTGChatListTime,
+  getAvatarGradient,
+  getAvatarInitials,
+  inferLocalSenderCategory,
+} from './tgUtils';
+
+interface TelegramCommandPaletteProps {
+  open: boolean;
+  senders: SenderThread[];
+  channels: ChannelThread[];
+  accounts: Account[];
+  otpBot: OTPBotSummary;
+  accountScopeId: number;
+  resolvedTheme: ResolvedTheme;
+  chatDisplayMode: 'bubble' | 'card';
+  onClose: () => void;
+  onSelectChat: (target: ActiveChatTarget) => void;
+  onOpenTriage: () => void;
+  onSyncAll: () => void;
+  onToggleChatDisplayMode: () => void;
+  onToggleTheme: () => void;
+  onSwitchClassic: () => void;
+}
+
+interface PaletteEntry {
+  id: string;
+  section: 'otp' | 'threads' | 'messages' | 'actions';
+  title: string;
+  subtitle: string;
+  badge?: string;
+  icon: React.ReactNode;
+  run: () => void | Promise<void>;
+}
+
+export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
+  open,
+  senders,
+  channels,
+  accounts,
+  otpBot,
+  accountScopeId,
+  resolvedTheme,
+  chatDisplayMode,
+  onClose,
+  onSelectChat,
+  onOpenTriage,
+  onSyncAll,
+  onToggleChatDisplayMode,
+  onToggleTheme,
+  onSwitchClassic,
+}) => {
+  const { tr } = useI18n();
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [searchingFTS, setSearchingFTS] = useState(false);
+  const [remoteSenders, setRemoteSenders] = useState<SenderThread[]>([]);
+  const [remoteMessages, setRemoteMessages] = useState<MessageSummary[]>([]);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery('');
+    setActiveIndex(0);
+    setRemoteSenders([]);
+    setRemoteMessages([]);
+    setCopiedCode(null);
+    const t = setTimeout(() => {
+      inputRef.current?.focus();
+    }, 20);
+    return () => clearTimeout(t);
+  }, [open]);
+
+  // 输入关键词时联动 SQLite FTS5 搜索全库联系人与邮件正文
+  useEffect(() => {
+    if (!open) return;
+    const kw = query.trim();
+    if (!kw) {
+      setRemoteSenders([]);
+      setRemoteMessages([]);
+      setSearchingFTS(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearchingFTS(true);
+    const timer = setTimeout(async () => {
+      try {
+        const [thRes, msgRes] = await Promise.all([
+          api.listTGThreads({
+            mode: 'sender',
+            account_id: accountScopeId,
+            search: kw,
+            limit: 12,
+          }),
+          api.listMessages({
+            account_id: accountScopeId,
+            search: kw,
+            limit: 12,
+          }),
+        ]);
+        if (!cancelled) {
+          setRemoteSenders(thRes.senders || []);
+          setRemoteMessages(msgRes.items || []);
+        }
+      } catch {
+        // ignore
+      } finally {
+        if (!cancelled) setSearchingFTS(false);
+      }
+    }, 160);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, query, accountScopeId]);
+
+  const entries = useMemo<PaletteEntry[]>(() => {
+    const kw = query.trim().toLowerCase();
+    const list: PaletteEntry[] = [];
+
+    // 1. 验证码快捷项
+    if (
+      otpBot.last_otp_code &&
+      (!kw ||
+        otpBot.last_otp_code.toLowerCase().includes(kw) ||
+        'otp'.includes(kw) ||
+        '验证码'.includes(kw) ||
+        otpBot.last_sender_name.toLowerCase().includes(kw))
+    ) {
+      const code = otpBot.last_otp_code;
+      list.push({
+        id: `otp-copy-${code}`,
+        section: 'otp',
+        title:
+          copiedCode === code
+            ? tr(`已复制最新验证码 ${code}`, `Copied latest OTP ${code}`)
+            : tr(`一键复制验证码 ${code}`, `Copy latest OTP ${code}`),
+        subtitle: `${
+          otpBot.last_sender_name ? `${otpBot.last_sender_name} · ` : ''
+        }${cleanPreviewText(otpBot.last_subject)}`,
+        badge: tr('回车复制', 'Enter to copy'),
+        icon: (
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 text-white flex items-center justify-center shrink-0">
+            {copiedCode === code ? (
+              <Check className="w-4 h-4" />
+            ) : (
+              <Copy className="w-4 h-4" />
+            )}
+          </div>
+        ),
+        run: async () => {
+          await copyText(code);
+          setCopiedCode(code);
+          setTimeout(() => {
+            onClose();
+          }, 320);
+        },
+      });
+
+      list.push({
+        id: 'otp-open-bot',
+        section: 'otp',
+        title: tr('打开「验证码速递 Bot」', 'Open OTP Express Bot'),
+        subtitle: tr(
+          `查看全部 ${otpBot.total_count} 条提取验证码记录`,
+          `Browse all ${otpBot.total_count} extracted OTP messages`
+        ),
+        badge: otpBot.unread_count > 0 ? String(otpBot.unread_count) : undefined,
+        icon: (
+          <div className="w-8 h-8 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <KeyRound className="w-4 h-4" />
+          </div>
+        ),
+        run: () => {
+          onSelectChat({ kind: 'otp_bot' });
+          onClose();
+        },
+      });
+    }
+
+    // 2. 联系人对话与邮箱频道
+    const sourceSenders = kw ? remoteSenders : senders.slice(0, 8);
+    for (const s of sourceSenders) {
+      const cat =
+        s.category ||
+        inferLocalSenderCategory(
+          s.sender_address,
+          s.sender_key,
+          s.category_override,
+          s.otp_count,
+          Boolean(s.last_verify_url),
+          s.outbound_count || 0
+        );
+      const grad = getAvatarGradient(s.sender_key);
+      const ini = getAvatarInitials(s.sender_name, s.sender_address);
+      list.push({
+        id: `sender:${s.sender_key}`,
+        section: 'threads',
+        title: s.sender_name,
+        subtitle:
+          cleanPreviewText(s.last_subject) ||
+          s.sender_address ||
+          cleanPreviewText(s.last_snippet),
+        badge: formatTGChatListTime(s.last_received_at),
+        icon: (
+          <div
+            className={`w-8 h-8 ${
+              cat === 'feeds' ? 'rounded-xl' : 'rounded-full'
+            } bg-gradient-to-br ${grad} text-white font-bold text-xs flex items-center justify-center shrink-0`}
+          >
+            {ini}
+          </div>
+        ),
+        run: () => {
+          onSelectChat({
+            kind: 'sender',
+            senderKey: s.sender_key,
+            senderName: s.sender_name,
+            senderAddress: s.sender_address,
+          });
+          onClose();
+        },
+      });
+    }
+
+    // 匹配邮箱频道
+    const matchedChannels = (channels.length > 0 ? channels : accounts.map((a) => ({
+      account_id: a.id,
+      email: a.email,
+      display_name: a.display_name,
+      unread_count: a.unread_count,
+    }))).filter((ch) => {
+      if (!kw) return false;
+      return (
+        ch.email.toLowerCase().includes(kw) ||
+        (ch.display_name || '').toLowerCase().includes(kw)
+      );
+    });
+
+    for (const ch of matchedChannels.slice(0, 4)) {
+      list.push({
+        id: `channel:${ch.account_id}`,
+        section: 'threads',
+        title: ch.display_name || ch.email,
+        subtitle: `${tr('邮箱频道', 'Mailbox Channel')} · ${ch.email}`,
+        badge: ch.unread_count > 0 ? String(ch.unread_count) : undefined,
+        icon: (
+          <div className="w-8 h-8 rounded-full bg-[#3390ec]/15 text-[#2481cc] dark:text-[#6ab2f2] flex items-center justify-center shrink-0">
+            <Radio className="w-4 h-4" />
+          </div>
+        ),
+        run: () => {
+          onSelectChat({ kind: 'channel', accountId: ch.account_id });
+          onClose();
+        },
+      });
+    }
+
+    // 3. FTS5 全文搜索命中的具体邮件（直达对应对话或复制邮件内验证码）
+    if (kw && remoteMessages.length > 0) {
+      for (const m of remoteMessages.slice(0, 8)) {
+        const convKey = computeConversationKey(
+          m.direction,
+          m.from_address,
+          m.from_name,
+          m.to_address
+        );
+        const peerName =
+          m.direction === 'outbound'
+            ? m.to_address
+            : m.from_name || m.from_address;
+        const peerAddr =
+          m.direction === 'outbound' ? m.to_address : m.from_address;
+        list.push({
+          id: `msg:${m.id}`,
+          section: 'messages',
+          title:
+            cleanPreviewText(m.subject) || tr('（无主题邮件）', '(No subject)'),
+          subtitle: `${peerName}${
+            m.otp_code ? ` · [${m.otp_code}]` : ''
+          } · ${cleanPreviewText(m.snippet)}`,
+          badge: formatTGChatListTime(m.received_at),
+          icon: (
+            <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-[#243447] text-[#2481cc] dark:text-[#6ab2f2] flex items-center justify-center shrink-0">
+              <Mail className="w-4 h-4" />
+            </div>
+          ),
+          run: () => {
+            onSelectChat({
+              kind: 'sender',
+              senderKey: convKey,
+              senderName: peerName,
+              senderAddress: peerAddr,
+            });
+            onClose();
+          },
+        });
+      }
+    }
+
+    // 4. 快捷操作命令
+    const commands: Array<{
+      id: string;
+      keywords: string;
+      title: string;
+      subtitle: string;
+      icon: React.ReactNode;
+      run: () => void;
+    }> = [
+      {
+        id: 'cmd-triage',
+        keywords: 'triage 分拣 清理 归档 已读 clean',
+        title: tr('打开「一分钟今日分拣」', 'Open Quick Triage'),
+        subtitle: tr(
+          '批量标已读未读验证码、一键折叠机器通知（支持撤销）',
+          'Batch mark OTPs read & archive feed notifications with Undo'
+        ),
+        icon: <ListChecks className="w-4 h-4 text-[#3390ec]" />,
+        run: () => {
+          onClose();
+          onOpenTriage();
+        },
+      },
+      {
+        id: 'cmd-display-mode',
+        keywords: 'card bubble 卡片 气泡 模式 view',
+        title:
+          chatDisplayMode === 'bubble'
+            ? tr('切换为「邮件卡片」阅读模式', 'Switch to Email Cards mode')
+            : tr('切换为「聊天气泡」对话模式', 'Switch to Chat Bubbles mode'),
+        subtitle: tr(
+          '在轻快聊天气泡与舒展完整邮件卡片间随时切换',
+          'Toggle between compact chat bubbles and full email cards'
+        ),
+        icon:
+          chatDisplayMode === 'bubble' ? (
+            <LayoutList className="w-4 h-4 text-[#3390ec]" />
+          ) : (
+            <MessageSquare className="w-4 h-4 text-[#3390ec]" />
+          ),
+        run: () => {
+          onToggleChatDisplayMode();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-sync-all',
+        keywords: 'sync refresh 同步 刷新 收信',
+        title: tr('立即同步全部邮箱', 'Sync All Mailboxes Now'),
+        subtitle: tr(
+          '主动触发所有在线邮箱巡检拉取最新邮件',
+          'Trigger immediate IMAP check across all connected accounts'
+        ),
+        icon: <RefreshCw className="w-4 h-4 text-emerald-500" />,
+        run: () => {
+          onSyncAll();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-theme',
+        keywords: 'theme dark light 夜间 日间 主题 深色 浅色',
+        title:
+          resolvedTheme === 'dark'
+            ? tr('切换为日间浅色模式', 'Switch to Light Mode')
+            : tr('切换为夜间深色模式', 'Switch to Dark Mode'),
+        subtitle: tr(
+          '反转 Telegram 明暗外观配色',
+          'Toggle Telegram light/dark appearance'
+        ),
+        icon:
+          resolvedTheme === 'dark' ? (
+            <Sun className="w-4 h-4 text-amber-400" />
+          ) : (
+            <Moon className="w-4 h-4 text-[#3390ec]" />
+          ),
+        run: () => {
+          onToggleTheme();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-classic',
+        keywords: 'classic 三栏 传统 视图 workbench',
+        title: tr('切换到经典三栏收件工作台', 'Switch to Classic 3-Pane View'),
+        subtitle: tr(
+          '前往传统三栏高效邮件列表与详情视图 (/)',
+          'Open classic 3-column inbox workbench (/)'
+        ),
+        icon: <LayoutPanelLeft className="w-4 h-4 text-slate-500 dark:text-[#8fa2b7]" />,
+        run: () => {
+          onClose();
+          onSwitchClassic();
+        },
+      },
+    ];
+
+    for (const cmd of commands) {
+      if (
+        !kw ||
+        cmd.title.toLowerCase().includes(kw) ||
+        cmd.keywords.toLowerCase().includes(kw)
+      ) {
+        list.push({
+          id: cmd.id,
+          section: 'actions',
+          title: cmd.title,
+          subtitle: cmd.subtitle,
+          icon: (
+            <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-[#242f3d] flex items-center justify-center shrink-0">
+              {cmd.icon}
+            </div>
+          ),
+          run: cmd.run,
+        });
+      }
+    }
+
+    return list;
+  }, [
+    query,
+    otpBot,
+    copiedCode,
+    remoteSenders,
+    senders,
+    channels,
+    accounts,
+    remoteMessages,
+    chatDisplayMode,
+    resolvedTheme,
+    tr,
+    onClose,
+    onSelectChat,
+    onOpenTriage,
+    onToggleChatDisplayMode,
+    onSyncAll,
+    onToggleTheme,
+    onSwitchClassic,
+  ]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  if (!open) return null;
+
+  const safeIndex =
+    entries.length === 0 ? -1 : Math.min(activeIndex, entries.length - 1);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onClose();
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (entries.length > 0) {
+        setActiveIndex((prev) => (prev + 1) % entries.length);
+      }
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (entries.length > 0) {
+        setActiveIndex((prev) => (prev - 1 + entries.length) % entries.length);
+      }
+      return;
+    }
+    if (e.key === 'Enter' && safeIndex >= 0 && entries[safeIndex]) {
+      e.preventDefault();
+      entries[safeIndex].run();
+    }
+  };
+
+  const sectionTitle = (sec: PaletteEntry['section']) => {
+    switch (sec) {
+      case 'otp':
+        return tr('最新验证码速递', 'Latest OTPs');
+      case 'threads':
+        return query.trim()
+          ? tr('匹配的联系人与频道', 'Matching Conversations')
+          : tr('最近活跃会话', 'Recent Conversations');
+      case 'messages':
+        return tr('邮件全文匹配 (FTS5)', 'Full-Text Email Matches');
+      case 'actions':
+        return tr('快捷操作', 'Quick Actions');
+    }
+  };
+
+  return (
+    <div
+      onClick={onClose}
+      onKeyDown={handleKeyDown}
+      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-start justify-center pt-[10vh] px-3 sm:px-6"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-xl rounded-2xl bg-white/98 dark:bg-[#17212b]/98 backdrop-blur-xl border border-slate-200/90 dark:border-[#243447] shadow-2xl overflow-hidden flex flex-col max-h-[76vh] tg-pop-in"
+      >
+        {/* 聚光灯搜索输入栏 */}
+        <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-[#0e1621] flex items-center gap-3">
+          {searchingFTS ? (
+            <Loader2 className="w-4 h-4 text-[#3390ec] animate-spin shrink-0" />
+          ) : (
+            <Search className="w-4 h-4 text-[#3390ec] dark:text-[#6ab2f2] shrink-0" />
+          )}
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={tr(
+              '搜索联系人、邮件全文、验证码或输入快捷动作...',
+              'Search contacts, full-text emails, OTP codes, or actions...'
+            )}
+            className="flex-1 bg-transparent text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#6c7883] outline-none"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="p-1 rounded-full text-slate-400 hover:text-slate-600 dark:text-[#6c7883] dark:hover:text-slate-200 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#242f3d] text-[10px] font-mono text-slate-500 dark:text-[#8fa2b7]">
+            ESC
+          </kbd>
+        </div>
+
+        {/* 搜索结果与快捷指令滚动区 */}
+        <div className="flex-1 overflow-y-auto p-2 space-y-1">
+          {entries.length === 0 ? (
+            <div className="py-12 text-center text-xs text-slate-400 dark:text-[#6c7883]">
+              {tr(
+                '未找到匹配的联系人、验证码或邮件内容',
+                'No matching contacts, OTPs, or emails found'
+              )}
+            </div>
+          ) : (
+            entries.map((entry, idx) => {
+              const prevSec = idx > 0 ? entries[idx - 1].section : null;
+              const showHeader = prevSec !== entry.section;
+              const active = idx === safeIndex;
+
+              return (
+                <React.Fragment key={entry.id}>
+                  {showHeader && (
+                    <div className="px-2.5 pt-2 pb-1 text-[10.5px] font-semibold text-slate-400 dark:text-[#7f91a4] flex items-center gap-1.5 select-none">
+                      {entry.section === 'threads' && (
+                        <Users className="w-3 h-3" />
+                      )}
+                      {entry.section === 'actions' && (
+                        <Rss className="w-3 h-3" />
+                      )}
+                      <span>{sectionTitle(entry.section)}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onClick={() => entry.run()}
+                    className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-3 text-left transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#3390ec] dark:bg-[#2b5278] text-white'
+                        : 'hover:bg-slate-100/80 dark:hover:bg-[#202b36] text-slate-900 dark:text-slate-100'
+                    }`}
+                  >
+                    {entry.icon}
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold truncate">
+                        {entry.title}
+                      </div>
+                      <div
+                        className={`text-[11px] truncate mt-0.5 ${
+                          active
+                            ? 'text-white/85'
+                            : 'text-slate-500 dark:text-[#7f91a4]'
+                        }`}
+                      >
+                        {entry.subtitle}
+                      </div>
+                    </div>
+                    {entry.badge && (
+                      <span
+                        className={`shrink-0 text-[10.5px] px-2 py-0.5 rounded-full tabular-nums ${
+                          active
+                            ? 'bg-white/20 text-white font-medium'
+                            : 'bg-slate-100 dark:bg-[#242f3d] text-slate-500 dark:text-[#8fa2b7]'
+                        }`}
+                      >
+                        {entry.badge}
+                      </span>
+                    )}
+                  </button>
+                </React.Fragment>
+              );
+            })
+          )}
+        </div>
+
+        {/* 底部键盘操作提示栏 */}
+        <div className="px-4 py-2 bg-slate-50/90 dark:bg-[#131c26] border-t border-slate-200/80 dark:border-[#0e1621] flex items-center justify-between text-[11px] text-slate-400 dark:text-[#6c7883] select-none">
+          <span>
+            {tr(
+              '↑↓ 选择项目 · Enter 立即跳转或执行',
+              '↑↓ Navigate · Enter Open or execute'
+            )}
+          </span>
+          <span className="font-mono">⌘K</span>
+        </div>
+      </div>
+    </div>
+  );
+};
