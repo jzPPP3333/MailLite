@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   RefreshCw,
@@ -12,6 +12,8 @@ import {
   Terminal,
   Loader2,
   AlertTriangle,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   api,
@@ -30,7 +32,10 @@ interface UpdateModalProps {
   onClose: () => void;
 }
 
-function safeHttpsUrl(raw?: string, fallback = 'https://github.com/jzPPP3333/MailLite/releases'): string {
+function safeHttpsUrl(
+  raw?: string,
+  fallback = 'https://github.com/jzPPP3333/MailLite/releases'
+): string {
   const s = (raw || '').trim();
   if (/^https:\/\//i.test(s)) {
     return s;
@@ -38,16 +43,165 @@ function safeHttpsUrl(raw?: string, fallback = 'https://github.com/jzPPP3333/Mai
   return fallback;
 }
 
+function selectLocalizedNotes(raw: string, isEn: boolean): string {
+  let text = (raw || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return '';
+
+  // 剥离 Release 底部折叠的双版本包选型说明，专注呈现更新条目
+  const detailsIdx = text.indexOf('<details>');
+  if (detailsIdx >= 0) {
+    text = text.slice(0, detailsIdx).trim();
+  }
+
+  const zhMarker = '### 🇨🇳';
+  const enMarker = '### 🌐';
+  const zhIdx = text.indexOf(zhMarker);
+  const enIdx = text.indexOf(enMarker);
+
+  if (zhIdx >= 0 && enIdx >= 0) {
+    if (isEn) {
+      const slice =
+        enIdx > zhIdx ? text.slice(enIdx) : text.slice(enIdx, zhIdx);
+      return slice.replace(/^### 🌐[^\n]*\n?/, '').trim();
+    }
+    const slice = zhIdx < enIdx ? text.slice(zhIdx, enIdx) : text.slice(zhIdx);
+    return slice.replace(/^### 🇨🇳[^\n]*\n?/, '').trim();
+  }
+
+  return text;
+}
+
+function renderCodeAndLinks(text: string, keyPrefix: string): React.ReactNode[] {
+  const tokens = text.split(/(`[^`]+`|\[[^\]]+\]\(https:\/\/[^)\s]+\))/g);
+  return tokens.map((tok, i) => {
+    if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
+      return (
+        <code
+          key={`${keyPrefix}-c-${i}`}
+          className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-blue-700 dark:text-blue-300 font-mono text-[10.5px]"
+        >
+          {tok.slice(1, -1)}
+        </code>
+      );
+    }
+    const linkMatch = tok.match(/^\[([^\]]+)\]\((https:\/\/[^)\s]+)\)$/);
+    if (linkMatch) {
+      return (
+        <a
+          key={`${keyPrefix}-a-${i}`}
+          href={safeHttpsUrl(linkMatch[2])}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
+        >
+          {linkMatch[1]}
+        </a>
+      );
+    }
+    return <React.Fragment key={`${keyPrefix}-t-${i}`}>{tok}</React.Fragment>;
+  });
+}
+
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const tokens = text.split(/(\*\*[^*]+\*\*)/g);
+  return tokens.map((tok, i) => {
+    if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
+      return (
+        <strong
+          key={`b-${i}`}
+          className="font-semibold text-slate-900 dark:text-slate-100"
+        >
+          {renderCodeAndLinks(tok.slice(2, -2), `b-${i}`)}
+        </strong>
+      );
+    }
+    return (
+      <React.Fragment key={`r-${i}`}>
+        {renderCodeAndLinks(tok, `r-${i}`)}
+      </React.Fragment>
+    );
+  });
+}
+
+const StructuredReleaseNotes: React.FC<{ raw: string; isEn: boolean }> = ({
+  raw,
+  isEn,
+}) => {
+  const localized = useMemo(
+    () => selectLocalizedNotes(raw, isEn),
+    [raw, isEn]
+  );
+  if (!localized) return null;
+
+  const lines = localized.split('\n');
+  const blocks: React.ReactNode[] = [];
+
+  lines.forEach((rawLine, idx) => {
+    const line = rawLine.trim();
+    if (!line || line === '---') return;
+
+    const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
+    if (headingMatch) {
+      const title = headingMatch[1].trim();
+      const isBug =
+        title.includes('🐛') || /fix|修复|加固|security/i.test(title);
+      blocks.push(
+        <div
+          key={`h-${idx}`}
+          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+            blocks.length > 0 ? 'mt-2.5' : ''
+          } ${
+            isBug
+              ? 'bg-amber-500/12 text-amber-800 dark:text-amber-300'
+              : 'bg-blue-500/12 text-blue-800 dark:text-blue-300'
+          }`}
+        >
+          {title}
+        </div>
+      );
+      return;
+    }
+
+    const bulletMatch = line.match(/^[-*]\s+(.+)$/);
+    if (bulletMatch) {
+      blocks.push(
+        <div
+          key={`b-${idx}`}
+          className="flex items-start gap-2 pl-1 text-[11.5px] text-slate-600 dark:text-slate-300 leading-relaxed"
+        >
+          <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-blue-500/75 shrink-0" />
+          <div className="min-w-0 flex-1">
+            {renderInlineMarkdown(bulletMatch[1])}
+          </div>
+        </div>
+      );
+      return;
+    }
+
+    blocks.push(
+      <p
+        key={`p-${idx}`}
+        className="text-[11.5px] text-slate-600 dark:text-slate-300 leading-relaxed"
+      >
+        {renderInlineMarkdown(line)}
+      </p>
+    );
+  });
+
+  return <div className="space-y-1.5">{blocks}</div>;
+};
+
 export const UpdateModal: React.FC<UpdateModalProps> = ({
   open,
   initialVersionInfo,
   onClose,
 }) => {
-  const { tr } = useI18n();
+  const { isEn, tr } = useI18n();
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [upgradedDone, setUpgradedDone] = useState(false);
+  const [showCurrentNotes, setShowCurrentNotes] = useState(false);
   const [checkResult, setCheckResult] = useState<ReleaseCheckInfo | null>(null);
   const [localInfo, setLocalInfo] = useState<SystemVersionInfo | null>(
     initialVersionInfo || null
@@ -112,6 +266,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     setUpgradedDone(false);
     setRestarting(false);
     setApplying(false);
+    setShowCurrentNotes(false);
     setErrorMsg('');
     if (initialVersionInfo) {
       setLocalInfo(initialVersionInfo);
@@ -169,7 +324,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               );
             }
           } catch {
-            // 重启瞬间连接短暂断开属正常现象，继续轮询等待新进程就绪
             if (attempts >= 25) {
               clearAllTimers();
               setRestarting(false);
@@ -199,6 +353,11 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   if (!open) return null;
 
   const info = checkResult || localInfo;
+  const hasCleanedNotes = Boolean(
+    checkResult?.release_notes &&
+      selectLocalizedNotes(checkResult.release_notes, isEn)
+  );
+
   const methodLabel = (m?: InstallMethod) => {
     switch (m) {
       case 'docker':
@@ -388,34 +547,65 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           )}
 
           {checkResult && !checkResult.has_update && !restarting && !upgradedDone && (
-            <div className="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/50 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <div>
-                  <div className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                    {tr(
-                      '当前已是最新版本',
-                      'You are running the latest version'
-                    )}
+            <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/50 overflow-hidden">
+              <div className="p-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
+                      {tr(
+                        '当前已是最新版本',
+                        'You are running the latest version'
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {tr('线上最新正式版:', 'Latest GitHub release:')}{' '}
+                      <span className="font-mono font-medium">
+                        {checkResult.latest_version}
+                      </span>
+                    </div>
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    {tr('线上最新正式版:', 'Latest GitHub release:')}{' '}
-                    <span className="font-mono font-medium">
-                      {checkResult.latest_version}
-                    </span>
-                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {hasCleanedNotes && (
+                    <button
+                      type="button"
+                      onClick={() => setShowCurrentNotes((v) => !v)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-emerald-100/60 dark:hover:bg-emerald-900/30 cursor-pointer"
+                    >
+                      <span>
+                        {showCurrentNotes
+                          ? tr('收起说明', 'Hide Notes')
+                          : tr('本版更新内容', 'Release Notes')}
+                      </span>
+                      {showCurrentNotes ? (
+                        <ChevronUp className="w-3 h-3" />
+                      ) : (
+                        <ChevronDown className="w-3 h-3" />
+                      )}
+                    </button>
+                  )}
+                  <a
+                    href={safeHttpsUrl(checkResult.release_url)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40"
+                  >
+                    <span>Releases</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
                 </div>
               </div>
 
-              <a
-                href={safeHttpsUrl(checkResult.release_url)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40 shrink-0"
-              >
-                <span>Releases</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
+              {showCurrentNotes && hasCleanedNotes && (
+                <div className="px-4 pb-4 pt-2 border-t border-emerald-200/60 dark:border-emerald-800/40 max-h-52 overflow-y-auto bg-white/70 dark:bg-slate-900/60">
+                  <StructuredReleaseNotes
+                    raw={checkResult.release_notes}
+                    isEn={isEn}
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -428,7 +618,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                       {checkResult.latest_version}
                     </span>
                     <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                      {tr('发现新版本可升级', 'New Release Available')}
+                      {tr(
+                        '发现新版本 · 更新说明',
+                        "New Release · What's Changed"
+                      )}
                     </span>
                   </div>
                   {checkResult.asset_size ? (
@@ -438,9 +631,12 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   ) : null}
                 </div>
 
-                {checkResult.release_notes && (
-                  <div className="max-h-44 overflow-y-auto p-3 rounded-lg bg-white/90 dark:bg-slate-900/80 border border-slate-200/70 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
-                    {checkResult.release_notes.trim()}
+                {hasCleanedNotes && (
+                  <div className="max-h-56 overflow-y-auto p-3.5 rounded-xl bg-white/95 dark:bg-slate-900/85 border border-slate-200/80 dark:border-slate-800">
+                    <StructuredReleaseNotes
+                      raw={checkResult.release_notes}
+                      isEn={isEn}
+                    />
                   </div>
                 )}
 
@@ -525,7 +721,9 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 {checkResult?.release_url && (
                   <div className="pt-1 flex items-center justify-end">
                     <a
-                      href={safeHttpsUrl(checkResult.asset_url || checkResult.release_url)}
+                      href={safeHttpsUrl(
+                        checkResult.asset_url || checkResult.release_url
+                      )}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400 hover:underline"

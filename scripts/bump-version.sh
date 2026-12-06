@@ -250,6 +250,9 @@ if [ "$DRY_RUN" -eq 1 ]; then
   for f in $FILES; do
     echo "  - $f -> ${NEW_TAG} (npm: ${NEW_VER})"
   done
+  if [ -f "CHANGELOG.md" ] && ! grep -Fq "## [${NEW_TAG}]" "CHANGELOG.md"; then
+    echo "  - CHANGELOG.md -> stamp ## [${NEW_TAG}] - $(date +%Y-%m-%d)"
+  fi
   echo "  - Formula/maillite*.rb skipped intentionally until Release ${NEW_TAG} publishes SHA256SUMS.txt"
   exit 0
 fi
@@ -323,6 +326,25 @@ rewrite_file "install.sh" '
   }
   { print }
 '
+
+# Automatically stamp [Unreleased] in CHANGELOG.md with the new release tag & date if not already present
+if [ -f "CHANGELOG.md" ] && ! grep -Fq "## [${NEW_TAG}]" "CHANGELOG.md"; then
+  REL_DATE="$(date +%Y-%m-%d)"
+  cl_content="$(awk -v tag="$NEW_TAG" -v dt="$REL_DATE" '
+    /^## \[Unreleased\]/ && !stamped {
+      print "## [Unreleased]"
+      print ""
+      print "---"
+      print ""
+      print "## [" tag "] - " dt
+      stamped = 1
+      next
+    }
+    { print }
+  ' "CHANGELOG.md")"
+  printf '%s\n' "$cl_content" > "CHANGELOG.md"
+  echo "  [STAMP]  CHANGELOG.md                       ## [${NEW_TAG}] - ${REL_DATE}"
+fi
 
 CURRENT_TAG="$(read_current_tag)"
 CURRENT_VER="${CURRENT_TAG#v}"
