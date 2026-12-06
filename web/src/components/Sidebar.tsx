@@ -636,7 +636,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {acc.email}
                         </div>
                       )}
-                      {acc.syncing_full && (
+                      {acc.syncing_full ? (
                         <div className="pl-3 mt-1 space-y-1">
                           <div className="truncate text-[10px] font-medium text-blue-600 dark:text-blue-400">
                             {tr(
@@ -667,7 +667,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             />
                           </div>
                         </div>
-                      )}
+                      ) : acc.sync_queued ? (
+                        <div className="pl-3 mt-0.5 truncate text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                          {tr('排队等待全量回填 · 实时收信中', 'Queued for backfill · Live')}
+                        </div>
+                      ) : null}
                       {acc.status === 'error' && acc.last_error && (
                         <div
                           title={acc.last_error}
@@ -683,7 +687,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="flex items-center gap-1 ml-1 shrink-0">
                     {!anyDragging && (
                       <div className="hidden group-hover:flex items-center gap-0.5">
-                        {onFullSyncAccount && !acc.syncing_full && acc.enabled && (
+                        {onFullSyncAccount && !acc.syncing_full && !acc.sync_queued && acc.enabled && (
                           <button
                             onClick={(e) => {
                               e.stopPropagation();

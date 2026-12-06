@@ -30,6 +30,7 @@ export interface Account {
   has_password: boolean;
   full_sync_done?: boolean;
   syncing_full?: boolean;
+  sync_queued?: boolean;
   sync_synced?: number;
   sync_total?: number;
 }

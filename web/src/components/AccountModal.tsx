@@ -803,6 +803,11 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                               editingAccount.sync_total || '?'
                             } (resumable in background)`
                           )
+                        : editingAccount.sync_queued
+                        ? tr(
+                            '已加入全量回填队列（当前保持实时收信，前序邮箱完成后自动接力）',
+                            'Queued for full backfill (live listening active, starts automatically next)'
+                          )
                         : fullSyncStartedHint
                         ? tr(
                             '已在后台启动全量历史回填（由近及远静默入库，不干扰新收验证码）',
@@ -815,7 +820,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                     </div>
                   </div>
 
-                  {!editingAccount.syncing_full && (
+                  {!editingAccount.syncing_full && !editingAccount.sync_queued && (
                     <button
                       type="button"
                       disabled={triggeringFull || !enabled}
