@@ -238,6 +238,68 @@ function sanitizeCssUrlToken(
   return 'none';
 }
 
+// 按括号深度平衡扫描 CSS 函数调用（正确处理引号与转义字符，防止嵌套括号绕过非贪婪正则）
+function replaceBalancedCssFunction(
+  css: string,
+  fnStartPattern: RegExp,
+  replacer: (fnHeader: string, inner: string) => string
+): string {
+  const re = new RegExp(
+    fnStartPattern.source,
+    fnStartPattern.flags.includes('g')
+      ? fnStartPattern.flags
+      : `${fnStartPattern.flags}g`
+  );
+  let result = '';
+  let cursor = 0;
+
+  while (cursor < css.length) {
+    re.lastIndex = cursor;
+    const match = re.exec(css);
+    if (!match) {
+      result += css.slice(cursor);
+      break;
+    }
+
+    const startIdx = match.index;
+    const header = match[0];
+    const openParenEnd = startIdx + header.length;
+
+    let depth = 1;
+    let i = openParenEnd;
+    let quote: string | null = null;
+    while (i < css.length && depth > 0) {
+      const ch = css[i];
+      if (quote) {
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) {
+          quote = null;
+        }
+      } else {
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '(') {
+          depth++;
+        } else if (ch === ')') {
+          depth--;
+        }
+      }
+      i++;
+    }
+
+    result += css.slice(cursor, startIdx);
+    const innerEnd = depth === 0 ? i - 1 : css.length;
+    const inner = css.slice(openParenEnd, innerEnd);
+    result += replacer(header, inner);
+    cursor = i;
+  }
+
+  return result;
+}
+
 function sanitizeCssValueUrls(
   css: string,
   messageId: number,
@@ -251,22 +313,27 @@ function sanitizeCssValueUrls(
     .replace(/position\s*:\s*(?:fixed|sticky)\b/gi, 'position: static');
 
   if (!allowRemoteImages) {
-    out = out.replace(/(?:-\w+-)?image-set\s*\([\s\S]*?\)/gi, 'none');
+    out = replaceBalancedCssFunction(
+      out,
+      /(?:-\w+-)?image-set\s*\(/gi,
+      () => 'none'
+    );
   } else {
     // 将 image-set("https://..." 1x) 内的裸引号地址统一转为 url(...) 以便纳入白名单校验
-    out = out.replace(
-      /((?:-\w+-)?image-set\s*\()([\s\S]*?)(\))/gi,
-      (_m, open: string, inner: string, close: string) => {
+    out = replaceBalancedCssFunction(
+      out,
+      /(?:-\w+-)?image-set\s*\(/gi,
+      (open, inner) => {
         const normalizedInner = inner.replace(
           /(['"])((?:https?:\/\/|\/\/|\/api\/messages\/|data:image\/)[^'"]*)\1/gi,
           (_qm, _q, addr: string) => `url("${addr}")`
         );
-        return `${open}${normalizedInner}${close}`;
+        return `${open}${normalizedInner})`;
       }
     );
   }
 
-  out = out.replace(/url\s*\(([\s\S]*?)\)/gi, (_full, rawUrl: string) =>
+  out = replaceBalancedCssFunction(out, /\burl\s*\(/gi, (_open, rawUrl) =>
     sanitizeCssUrlToken(rawUrl, messageId, allowRemoteImages)
   );
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -101,12 +101,20 @@ export const TelegramContactInspector: React.FC<
 }) => {
   const { tr } = useI18n();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const triggerCopy = async (text: string, key: string) => {
     if (!text) return;
     await copyText(text);
     setCopiedKey(key);
-    setTimeout(() => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
       setCopiedKey((prev) => (prev === key ? null : prev));
     }, 1600);
   };
@@ -194,7 +202,14 @@ export const TelegramContactInspector: React.FC<
     emailAddr = channelAccount?.email || '';
     avatarSeed = emailAddr || String(activeChat.accountId);
   } else {
-    title = activeChat.senderName || activeChat.senderAddress;
+    title =
+      currentSenderThread?.sender_name ||
+      activeChat.senderName ||
+      messagesDesc.find(
+        (m) => m.direction !== 'outbound' && m.from_name?.trim()
+      )?.from_name ||
+      activeChat.senderAddress ||
+      activeChat.senderKey;
     emailAddr =
       activeChat.senderAddress ||
       (activeChat.senderKey.includes('@') ? activeChat.senderKey : '');
@@ -232,11 +247,11 @@ export const TelegramContactInspector: React.FC<
   const panelBody = (
     <aside
       aria-label={tr('会话详情透视栏', 'Conversation inspector')}
-      className="w-[300px] sm:w-[310px] h-full bg-white dark:bg-[#17212b] border-l border-slate-200/80 dark:border-[#0e1621] flex flex-col shrink-0 select-none overflow-hidden safe-area-top"
+      className="w-[300px] sm:w-[310px] h-full bg-white dark:bg-tg-panel border-l border-slate-200/80 dark:border-tg-canvas flex flex-col shrink-0 select-none overflow-hidden safe-area-top"
     >
       {/* 抽屉顶栏 */}
-      <div className="h-14 px-3.5 border-b border-slate-200/80 dark:border-[#0e1621] flex items-center justify-between shrink-0">
-        <span className="text-xs font-semibold text-slate-700 dark:text-[#d0dce8]">
+      <div className="h-14 px-3.5 border-b border-slate-200/80 dark:border-tg-canvas flex items-center justify-between shrink-0">
+        <span className="text-xs font-semibold text-slate-700 dark:text-tg-text">
           {isOTPBot
             ? tr('Bot 聚合详情', 'Bot Info')
             : isChannel
@@ -247,7 +262,7 @@ export const TelegramContactInspector: React.FC<
           type="button"
           onClick={onClose}
           title={tr('收起侧栏 (Alt+I)', 'Close inspector (Alt+I)')}
-          className="p-1.5 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c] transition-colors cursor-pointer"
+          className="p-1.5 rounded-full text-slate-500 hover:bg-slate-100 dark:text-tg-muted dark:hover:bg-tg-hover transition-colors cursor-pointer"
         >
           <X className="w-4 h-4" />
         </button>
@@ -281,7 +296,7 @@ export const TelegramContactInspector: React.FC<
               type="button"
               onClick={() => triggerCopy(emailAddr, 'peer_email')}
               title={tr('点击复制邮箱地址', 'Click to copy email address')}
-              className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] text-slate-500 hover:text-[#2481cc] hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:text-[#6ab2f2] dark:hover:bg-[#232e3c] transition-colors cursor-pointer max-w-full"
+              className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] text-slate-500 hover:text-tg-accent-ink hover:bg-slate-100 dark:text-tg-muted dark:hover:text-tg-accent-soft dark:hover:bg-tg-hover transition-colors cursor-pointer max-w-full"
             >
               <span className="truncate">{emailAddr}</span>
               {copiedKey === 'peer_email' ? (
@@ -292,7 +307,7 @@ export const TelegramContactInspector: React.FC<
             </button>
           )}
 
-          <div className="mt-1.5 text-[11px] text-slate-400 dark:text-[#6c7883] tabular-nums">
+          <div className="mt-1.5 text-[11px] text-slate-400 dark:text-tg-faint tabular-nums">
             {tr(`共 ${total} 封邮件记录`, `${total} total messages`)}
             {mailboxBreakdown.length > 1 &&
               ` · ${tr(
@@ -304,7 +319,7 @@ export const TelegramContactInspector: React.FC<
           {/* 人物 / 通知订阅 分类切换胶囊（仅发件人会话展示） */}
           {activeChat.kind === 'sender' && (
             <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
-              <div className="inline-flex p-0.5 rounded-full bg-slate-100 dark:bg-[#0e1621] text-[11px]">
+              <div className="inline-flex p-0.5 rounded-full bg-slate-100 dark:bg-tg-canvas text-[11px]">
                 <button
                   type="button"
                   onClick={() =>
@@ -312,8 +327,8 @@ export const TelegramContactInspector: React.FC<
                   }
                   className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer ${
                     resolvedCat === 'people'
-                      ? 'bg-[#3390ec] dark:bg-[#2b5278] text-white shadow-2xs'
-                      : 'text-slate-500 dark:text-[#7f91a4] hover:text-slate-800 dark:hover:text-slate-200'
+                      ? 'bg-tg-accent dark:bg-tg-selected text-white shadow-2xs'
+                      : 'text-slate-500 dark:text-tg-subtle hover:text-slate-800 dark:hover:text-slate-200'
                   }`}
                 >
                   <Users className="w-3 h-3" />
@@ -326,8 +341,8 @@ export const TelegramContactInspector: React.FC<
                   }
                   className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer ${
                     resolvedCat === 'feeds'
-                      ? 'bg-[#3390ec] dark:bg-[#2b5278] text-white shadow-2xs'
-                      : 'text-slate-500 dark:text-[#7f91a4] hover:text-slate-800 dark:hover:text-slate-200'
+                      ? 'bg-tg-accent dark:bg-tg-selected text-white shadow-2xs'
+                      : 'text-slate-500 dark:text-tg-subtle hover:text-slate-800 dark:hover:text-slate-200'
                   }`}
                 >
                   <Rss className="w-3 h-3" />
@@ -342,7 +357,7 @@ export const TelegramContactInspector: React.FC<
                     onPrefAction(activeChat.senderKey, 'clear_category')
                   }
                   title={tr('恢复自动分类规则', 'Reset to automatic category')}
-                  className="p-1 rounded-full text-slate-400 hover:text-[#3390ec] hover:bg-slate-100 dark:text-[#6c7883] dark:hover:text-[#6ab2f2] dark:hover:bg-[#232e3c] cursor-pointer"
+                  className="p-1 rounded-full text-slate-400 hover:text-tg-accent hover:bg-slate-100 dark:text-tg-faint dark:hover:text-tg-accent-soft dark:hover:bg-tg-hover cursor-pointer"
                 >
                   <RotateCcw className="w-3 h-3" />
                 </button>
@@ -367,8 +382,8 @@ export const TelegramContactInspector: React.FC<
                     }
                     className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium transition-colors cursor-pointer ${
                       active
-                        ? 'bg-[#3390ec]/15 text-[#2481cc] dark:bg-[#2b5278] dark:text-white'
-                        : 'bg-slate-100/80 hover:bg-slate-200/70 dark:bg-[#131d28] dark:hover:bg-[#202b36] text-slate-500 dark:text-[#7f91a4]'
+                        ? 'bg-tg-accent/15 text-tg-accent-ink dark:bg-tg-selected dark:text-white'
+                        : 'bg-slate-100/80 hover:bg-slate-200/70 dark:bg-tg-canvas-deep dark:hover:bg-tg-surface text-slate-500 dark:text-tg-subtle'
                     }`}
                   >
                     {formatSceneShortLabel(sc, tr)}
@@ -382,7 +397,7 @@ export const TelegramContactInspector: React.FC<
                     onPrefAction(activeChat.senderKey, 'clear_scene')
                   }
                   title={tr('恢复自动场景识别', 'Reset scene override')}
-                  className="p-0.5 rounded-full text-slate-400 hover:text-[#3390ec] dark:text-[#6c7883] dark:hover:text-[#6ab2f2] cursor-pointer"
+                  className="p-0.5 rounded-full text-slate-400 hover:text-tg-accent dark:text-tg-faint dark:hover:text-tg-accent-soft cursor-pointer"
                 >
                   <RotateCcw className="w-2.5 h-2.5" />
                 </button>
@@ -394,9 +409,9 @@ export const TelegramContactInspector: React.FC<
         {/* 所属自定义会话文件夹（一键勾选归入或新建） */}
         {activeChat.kind === 'sender' &&
           (onToggleFolderMembership || onOpenCreateFolderForSender) && (
-            <div className="p-2.5 rounded-2xl bg-slate-50/90 dark:bg-[#202b36]/80 border border-slate-200/60 dark:border-[#293847] space-y-2">
+            <div className="p-2.5 rounded-2xl bg-slate-50/90 dark:bg-tg-surface/80 border border-slate-200/60 dark:border-tg-border space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-slate-600 dark:text-[#9ab1c7]">
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-tg-muted">
                   {tr('所属会话文件夹', 'Chat Folders')}
                 </span>
                 {onOpenCreateFolderForSender && (
@@ -405,7 +420,7 @@ export const TelegramContactInspector: React.FC<
                     onClick={() =>
                       onOpenCreateFolderForSender(activeChat.senderKey)
                     }
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2481cc] hover:text-[#1b6cb0] dark:text-[#6ab2f2] cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-tg-accent-ink hover:text-tg-accent-hover dark:text-tg-accent-soft cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                     <span>{tr('新建', 'New')}</span>
@@ -419,7 +434,7 @@ export const TelegramContactInspector: React.FC<
                   onClick={() =>
                     onOpenCreateFolderForSender?.(activeChat.senderKey)
                   }
-                  className="w-full py-1.5 px-2.5 rounded-xl border border-dashed border-slate-300 dark:border-[#35485c] text-[11px] text-slate-500 hover:text-[#2481cc] hover:border-[#3390ec] dark:text-[#8fa2b7] dark:hover:text-[#6ab2f2] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  className="w-full py-1.5 px-2.5 rounded-xl border border-dashed border-slate-300 dark:border-tg-border-strong text-[11px] text-slate-500 hover:text-tg-accent-ink hover:border-tg-accent dark:text-tg-muted dark:hover:text-tg-accent-soft flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <FolderPlus className="w-3.5 h-3.5" />
                   <span>
@@ -469,7 +484,7 @@ export const TelegramContactInspector: React.FC<
                         className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
                           active
                             ? st.activePill
-                            : 'bg-white hover:bg-slate-100 dark:bg-[#17212b] dark:hover:bg-[#263445] text-slate-600 dark:text-[#9ab1c7] border border-slate-200/70 dark:border-[#2c3d4f]'
+                            : 'bg-white hover:bg-slate-100 dark:bg-tg-panel dark:hover:bg-tg-hover text-slate-600 dark:text-tg-muted border border-slate-200/70 dark:border-tg-border-strong'
                         }`}
                       >
                         {renderTGFolderIcon(
@@ -502,7 +517,7 @@ export const TelegramContactInspector: React.FC<
                     currentSenderThread?.last_account_id
                   )
                 }
-                className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-slate-50 hover:bg-sky-50 dark:bg-[#202b36] dark:hover:bg-[#283747] text-[#2481cc] dark:text-[#6ab2f2] text-[11px] font-medium transition-colors cursor-pointer"
+                className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-slate-50 hover:bg-sky-50 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt text-tg-accent-ink dark:text-tg-accent-soft text-[11px] font-medium transition-colors cursor-pointer"
               >
                 <SquarePen className="w-4 h-4" />
                 <span>{tr('写邮件', 'Compose')}</span>
@@ -519,8 +534,8 @@ export const TelegramContactInspector: React.FC<
               }
               className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl text-[11px] font-medium transition-colors cursor-pointer ${
                 currentSenderThread?.is_pinned
-                  ? 'bg-[#3390ec]/12 text-[#2481cc] dark:bg-[#2b5278]/70 dark:text-white'
-                  : 'bg-slate-50 hover:bg-slate-100 dark:bg-[#202b36] dark:hover:bg-[#283747] text-slate-600 dark:text-[#9ab1c7]'
+                  ? 'bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-selected/70 dark:text-white'
+                  : 'bg-slate-50 hover:bg-slate-100 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt text-slate-600 dark:text-tg-muted'
               }`}
             >
               {currentSenderThread?.is_pinned ? (
@@ -546,7 +561,7 @@ export const TelegramContactInspector: React.FC<
               className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl text-[11px] font-medium transition-colors cursor-pointer ${
                 currentSenderThread?.is_muted
                   ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                  : 'bg-slate-50 hover:bg-slate-100 dark:bg-[#202b36] dark:hover:bg-[#283747] text-slate-600 dark:text-[#9ab1c7]'
+                  : 'bg-slate-50 hover:bg-slate-100 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt text-slate-600 dark:text-tg-muted'
               }`}
             >
               {currentSenderThread?.is_muted ? (
@@ -569,10 +584,10 @@ export const TelegramContactInspector: React.FC<
                   currentSenderThread?.is_archived ? 'unarchive' : 'archive'
                 )
               }
-              className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-[#202b36] dark:hover:bg-[#283747] text-slate-600 dark:text-[#9ab1c7] text-[11px] font-medium transition-colors cursor-pointer"
+              className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt text-slate-600 dark:text-tg-muted text-[11px] font-medium transition-colors cursor-pointer"
             >
               {currentSenderThread?.is_archived ? (
-                <ArchiveRestore className="w-4 h-4 text-[#3390ec]" />
+                <ArchiveRestore className="w-4 h-4 text-tg-accent" />
               ) : (
                 <Archive className="w-4 h-4" />
               )}
@@ -590,7 +605,7 @@ export const TelegramContactInspector: React.FC<
             <button
               type="button"
               onClick={() => onSyncAccount(channelAccount.id)}
-              className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-[#202b36] dark:hover:bg-[#283747] text-[#2481cc] dark:text-[#6ab2f2] text-[11px] font-medium transition-colors cursor-pointer"
+              className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt text-tg-accent-ink dark:text-tg-accent-soft text-[11px] font-medium transition-colors cursor-pointer"
             >
               <RefreshCw
                 className={`w-4 h-4 ${
@@ -602,7 +617,7 @@ export const TelegramContactInspector: React.FC<
             <button
               type="button"
               onClick={() => onEditAccount(channelAccount)}
-              className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-[#202b36] dark:hover:bg-[#283747] text-slate-600 dark:text-[#9ab1c7] text-[11px] font-medium transition-colors cursor-pointer"
+              className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt text-slate-600 dark:text-tg-muted text-[11px] font-medium transition-colors cursor-pointer"
             >
               <SlidersHorizontal className="w-4 h-4" />
               <span>{tr('连接配置', 'Config')}</span>
@@ -611,7 +626,7 @@ export const TelegramContactInspector: React.FC<
               type="button"
               disabled={unreadLoaded === 0}
               onClick={onMarkChatAllRead}
-              className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-slate-50 hover:bg-slate-100 disabled:opacity-45 dark:bg-[#202b36] dark:hover:bg-[#283747] text-slate-600 dark:text-[#9ab1c7] text-[11px] font-medium transition-colors cursor-pointer"
+              className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-slate-50 hover:bg-slate-100 disabled:opacity-45 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt text-slate-600 dark:text-tg-muted text-[11px] font-medium transition-colors cursor-pointer"
             >
               <CheckCheck className="w-4 h-4" />
               <span>{tr('全部已读', 'Mark Read')}</span>
@@ -622,14 +637,14 @@ export const TelegramContactInspector: React.FC<
         {/* 本会话验证码与确认链接速查盒 */}
         {extractedCredentials.length > 0 && (
           <div>
-            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-[#7f91a4] mb-1.5 px-0.5">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-tg-subtle mb-1.5 px-0.5">
               <span>{tr('验证码与验证链接', 'OTPs & Verify Links')}</span>
               <span className="tabular-nums">{extractedCredentials.length}</span>
             </div>
-            <div className="rounded-xl bg-slate-50 dark:bg-[#202b36] border border-slate-200/70 dark:border-[#2b3948] divide-y divide-slate-200/70 dark:divide-[#2b3948] overflow-hidden">
+            <div className="rounded-xl bg-slate-50 dark:bg-tg-surface border border-slate-200/70 dark:border-tg-border divide-y divide-slate-200/70 dark:divide-tg-border overflow-hidden">
               {extractedCredentials.map((item) => (
                 <div key={item.id} className="p-2.5 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400 dark:text-[#7f91a4] tabular-nums">
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400 dark:text-tg-subtle tabular-nums">
                     <span className="truncate">
                       {formatTGDatePill(item.received_at)}{' '}
                       {formatTGBubbleTime(item.received_at)}
@@ -671,7 +686,7 @@ export const TelegramContactInspector: React.FC<
                         href={item.verify_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="flex-1 px-2 py-1 rounded-lg bg-[#3390ec]/12 hover:bg-[#3390ec]/20 text-[#2481cc] dark:bg-[#3390ec]/25 dark:text-[#7cc4ff] text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-colors"
+                        className="flex-1 px-2 py-1 rounded-lg bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-bright text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-colors"
                       >
                         <Link2 className="w-3 h-3 shrink-0" />
                         <span className="truncate">
@@ -685,7 +700,7 @@ export const TelegramContactInspector: React.FC<
                           triggerCopy(item.verify_url!, `vurl:${item.id}`)
                         }
                         title={tr('复制确认链接', 'Copy verification link')}
-                        className="p-1.5 rounded-lg bg-slate-200/70 hover:bg-slate-200 dark:bg-[#2b3948] dark:hover:bg-[#344658] text-slate-600 dark:text-slate-200 cursor-pointer"
+                        className="p-1.5 rounded-lg bg-slate-200/70 hover:bg-slate-200 dark:bg-tg-elevated dark:hover:bg-tg-hover text-slate-600 dark:text-slate-200 cursor-pointer"
                       >
                         {copiedKey === `vurl:${item.id}` ? (
                           <Check className="w-3 h-3 text-emerald-500" />
@@ -704,19 +719,19 @@ export const TelegramContactInspector: React.FC<
         {/* 跨邮箱往来分布 */}
         {!isChannel && mailboxBreakdown.length > 0 && (
           <div>
-            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-[#7f91a4] mb-1.5 px-0.5">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-tg-subtle mb-1.5 px-0.5">
               <span>{tr('关联收件邮箱', 'Connected Mailboxes')}</span>
               {accountScopeId > 0 && (
                 <button
                   type="button"
                   onClick={() => onChangeAccountScope(0)}
-                  className="text-[11px] font-medium text-[#2481cc] dark:text-[#6ab2f2] hover:underline cursor-pointer"
+                  className="text-[11px] font-medium text-tg-accent-ink dark:text-tg-accent-soft hover:underline cursor-pointer"
                 >
                   {tr('显示全部', 'Show all')}
                 </button>
               )}
             </div>
-            <div className="rounded-xl bg-slate-50 dark:bg-[#202b36] border border-slate-200/70 dark:border-[#2b3948] divide-y divide-slate-200/70 dark:divide-[#2b3948] overflow-hidden">
+            <div className="rounded-xl bg-slate-50 dark:bg-tg-surface border border-slate-200/70 dark:border-tg-border divide-y divide-slate-200/70 dark:divide-tg-border overflow-hidden">
               {mailboxBreakdown.map((mb) => {
                 const isScoped = accountScopeId === mb.accountId;
                 return (
@@ -730,24 +745,24 @@ export const TelegramContactInspector: React.FC<
                       accounts.length > 1 ? 'cursor-pointer' : ''
                     } ${
                       isScoped
-                        ? 'bg-[#3390ec]/12 dark:bg-[#2b5278]/50'
-                        : 'hover:bg-slate-100/80 dark:hover:bg-[#263442]'
+                        ? 'bg-tg-accent/12 dark:bg-tg-selected/50'
+                        : 'hover:bg-slate-100/80 dark:hover:bg-tg-hover'
                     }`}
                   >
                     <div
                       data-allhub-inspector-account={mb.email}
                       className="min-w-0 flex items-center gap-1.5 flex-wrap"
                     >
-                      <Mail className="w-3.5 h-3.5 text-[#3390ec] dark:text-[#6ab2f2] shrink-0" />
+                      <Mail className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0" />
                       <span className="font-medium text-slate-800 dark:text-slate-100 truncate max-w-[155px]">
                         {mb.name || mb.email}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
                       {isScoped && (
-                        <Filter className="w-3 h-3 text-[#3390ec] dark:text-[#6ab2f2]" />
+                        <Filter className="w-3 h-3 text-tg-accent dark:text-tg-accent-soft" />
                       )}
-                      <span className="text-[11px] text-slate-500 dark:text-[#8fa2b7]">
+                      <span className="text-[11px] text-slate-500 dark:text-tg-muted">
                         {mb.count} {tr('封', 'msgs')}
                       </span>
                     </div>
@@ -760,7 +775,7 @@ export const TelegramContactInspector: React.FC<
 
         {/* 往来附件网格 */}
         <div>
-          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-[#7f91a4] mb-1.5 px-0.5">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-tg-subtle mb-1.5 px-0.5">
             <span className="inline-flex items-center gap-1">
               <Paperclip className="w-3 h-3" />
               <span>{tr('会话附件文件', 'Attachments')}</span>
@@ -769,7 +784,7 @@ export const TelegramContactInspector: React.FC<
           </div>
 
           {collectedAttachments.length === 0 ? (
-            <div className="rounded-xl bg-slate-50 dark:bg-[#202b36] border border-slate-200/70 dark:border-[#2b3948] px-3 py-4 text-center text-[11px] text-slate-400 dark:text-[#6c7883]">
+            <div className="rounded-xl bg-slate-50 dark:bg-tg-surface border border-slate-200/70 dark:border-tg-border px-3 py-4 text-center text-[11px] text-slate-400 dark:text-tg-faint">
               {tr('已加载消息中暂无附件', 'No attachments in loaded messages')}
             </div>
           ) : (
@@ -785,7 +800,7 @@ export const TelegramContactInspector: React.FC<
                     href={`/api/messages/${msgId}/attachments/${att.id}`}
                     download={att.filename}
                     title={`${att.filename} (${formatTGBytes(att.size)})`}
-                    className="group p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-[#202b36] dark:hover:bg-[#283747] border border-slate-200/70 dark:border-[#2b3948] flex flex-col justify-between gap-2 transition-colors"
+                    className="group p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt border border-slate-200/70 dark:border-tg-border flex flex-col justify-between gap-2 transition-colors"
                   >
                     <div className="flex items-center justify-between gap-1">
                       <span
@@ -793,13 +808,13 @@ export const TelegramContactInspector: React.FC<
                       >
                         {badge.ext}
                       </span>
-                      <Download className="w-3.5 h-3.5 text-slate-400 group-hover:text-[#3390ec] dark:text-[#7f91a4] dark:group-hover:text-[#6ab2f2] transition-colors" />
+                      <Download className="w-3.5 h-3.5 text-slate-400 group-hover:text-tg-accent dark:text-tg-subtle dark:group-hover:text-tg-accent-soft transition-colors" />
                     </div>
                     <div className="min-w-0">
                       <div className="text-[11px] font-medium text-slate-800 dark:text-slate-100 truncate">
                         {att.filename}
                       </div>
-                      <div className="text-[10px] text-slate-400 dark:text-[#7f91a4] tabular-nums">
+                      <div className="text-[10px] text-slate-400 dark:text-tg-subtle tabular-nums">
                         {formatTGBytes(att.size)}
                       </div>
                     </div>
@@ -821,7 +836,7 @@ export const TelegramContactInspector: React.FC<
       {/* 移动端与窄屏平板右侧覆盖抽屉 */}
       <div
         onClick={onClose}
-        className="lg:hidden fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-2xs flex justify-end"
+        className="lg:hidden fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-xs flex justify-end"
       >
         <div
           onClick={(e) => e.stopPropagation()}

@@ -1,0 +1,993 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  CheckCheck,
+  Code2,
+  Copy,
+  Globe,
+  Image as ImageIcon,
+  Inbox,
+  KeyRound,
+  Languages,
+  Loader2,
+  Mail,
+  MailOpen,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  Settings,
+  ShieldCheck,
+  Sparkles,
+  Star,
+  Sun,
+  X,
+} from 'lucide-react';
+import {
+  api,
+  copyText,
+  type Account,
+  type MessageSummary,
+  type OverviewCounts,
+} from '../api/client';
+import { IS_LITE_EDITION } from '../edition';
+import { useI18n } from '../i18n';
+import { useMailDisplayPrefs } from '../mailPrefs';
+import type { ResolvedTheme } from '../theme';
+import { formatLocalizedRelativeTime } from '../utils/time';
+import { getProviderDotColor } from './ProviderBadge';
+
+type SmartFilter = 'all' | 'unread' | 'otp' | 'starred';
+
+interface CommandPaletteProps {
+  open: boolean;
+  counts: OverviewCounts;
+  accounts: Account[];
+  recentMessages: MessageSummary[];
+  selectedFilter: SmartFilter;
+  selectedAccountId: number;
+  sidebarCollapsed: boolean;
+  resolvedTheme: ResolvedTheme;
+  onClose: () => void;
+  onSelectMessage: (msg: MessageSummary) => void;
+  onSelectFilter: (filter: SmartFilter, accountId?: number) => void;
+  onSyncAll: () => void;
+  onMarkAllRead: () => void;
+  onToggleSidebar: () => void;
+  onOpenAddAccount: () => void;
+  onOpenSettings: () => void;
+  onToggleTheme: () => void;
+  onSwitchTelegram?: () => void;
+}
+
+interface PaletteEntry {
+  id: string;
+  section: 'otp' | 'messages' | 'views' | 'actions';
+  title: string;
+  subtitle: string;
+  badge?: string;
+  icon: React.ReactNode;
+  run: () => void | Promise<void>;
+}
+
+function cleanText(raw?: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/[\u00ad\u034f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export const CommandPalette: React.FC<CommandPaletteProps> = ({
+  open,
+  counts,
+  accounts,
+  recentMessages,
+  selectedFilter,
+  selectedAccountId,
+  sidebarCollapsed,
+  resolvedTheme,
+  onClose,
+  onSelectMessage,
+  onSelectFilter,
+  onSyncAll,
+  onMarkAllRead,
+  onToggleSidebar,
+  onOpenAddAccount,
+  onOpenSettings,
+  onToggleTheme,
+  onSwitchTelegram,
+}) => {
+  const { isEn, toggleLang, tr } = useI18n();
+  const {
+    defaultBodyMode,
+    allowRemoteImages,
+    setDefaultBodyMode,
+    setAllowRemoteImages,
+  } = useMailDisplayPrefs();
+
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [searchingFTS, setSearchingFTS] = useState(false);
+  const [searchAllAccounts, setSearchAllAccounts] = useState(false);
+  const [remoteMessages, setRemoteMessages] = useState<MessageSummary[]>([]);
+  const [latestOTPMessage, setLatestOTPMessage] =
+    useState<MessageSummary | null>(null);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+
+  const activeAccount = useMemo(
+    () => accounts.find((a) => a.id === selectedAccountId) || null,
+    [accounts, selectedAccountId]
+  );
+
+  // 打开面板时重置输入、聚焦搜索框，并实时获取最新验证码供回车一键复制
+  useEffect(() => {
+    if (!open) {
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      return;
+    }
+
+    setQuery('');
+    setActiveIndex(0);
+    setRemoteMessages([]);
+    setCopiedCode(null);
+    setSearchAllAccounts(false);
+
+    const localOTP = recentMessages.find((m) => Boolean(m.otp_code)) || null;
+    setLatestOTPMessage(localOTP);
+
+    const focusTimer = setTimeout(() => {
+      inputRef.current?.focus();
+    }, 20);
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const scoped = await api.listMessages({
+          account_id: selectedAccountId,
+          filter: 'otp',
+          limit: 1,
+        });
+        if (cancelled) return;
+        if (scoped.items && scoped.items.length > 0) {
+          setLatestOTPMessage(scoped.items[0]);
+          return;
+        }
+        if (selectedAccountId > 0) {
+          const globalRes = await api.listMessages({
+            filter: 'otp',
+            limit: 1,
+          });
+          if (!cancelled && globalRes.items && globalRes.items.length > 0) {
+            setLatestOTPMessage(globalRes.items[0]);
+          }
+        }
+      } catch {
+        // 忽略瞬时网络错误，保留本地候选验证码
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      clearTimeout(focusTimer);
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
+    // 仅在面板打开状态或账号范围变化时拉取最新验证码
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, selectedAccountId]);
+
+  // 输入关键词时联动 SQLite FTS5 实时检索全库邮件正文、主题、发件人与验证码
+  useEffect(() => {
+    if (!open) return;
+    const kw = query.trim();
+    if (!kw) {
+      setRemoteMessages([]);
+      setSearchingFTS(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearchingFTS(true);
+    const effectiveAccountId = searchAllAccounts ? 0 : selectedAccountId;
+
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.listMessages({
+          account_id: effectiveAccountId,
+          search: kw,
+          limit: 12,
+        });
+        if (!cancelled) {
+          setRemoteMessages(res.items || []);
+        }
+      } catch {
+        if (!cancelled) setRemoteMessages([]);
+      } finally {
+        if (!cancelled) setSearchingFTS(false);
+      }
+    }, 160);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, query, selectedAccountId, searchAllAccounts]);
+
+  const accentBg = IS_LITE_EDITION
+    ? 'bg-emerald-600 dark:bg-emerald-600 text-white'
+    : 'bg-blue-600 dark:bg-blue-600 text-white';
+
+  const accentIconText = IS_LITE_EDITION
+    ? 'text-emerald-600 dark:text-emerald-400'
+    : 'text-blue-600 dark:text-blue-400';
+
+  const entries = useMemo<PaletteEntry[]>(() => {
+    const kw = query.trim().toLowerCase();
+    const list: PaletteEntry[] = [];
+
+    // 1. 验证码快捷项
+    const otpMsg = latestOTPMessage;
+    if (
+      otpMsg?.otp_code &&
+      (!kw ||
+        otpMsg.otp_code.toLowerCase().includes(kw) ||
+        'otp'.includes(kw) ||
+        'code'.includes(kw) ||
+        '验证码'.includes(kw) ||
+        (otpMsg.from_name || '').toLowerCase().includes(kw) ||
+        (otpMsg.from_address || '').toLowerCase().includes(kw) ||
+        (otpMsg.subject || '').toLowerCase().includes(kw))
+    ) {
+      const code = otpMsg.otp_code;
+      const senderLabel = otpMsg.from_name || otpMsg.from_address || '';
+      list.push({
+        id: `otp-copy-${otpMsg.id}-${code}`,
+        section: 'otp',
+        title:
+          copiedCode === code
+            ? tr(`已复制最新验证码 ${code}`, `Copied latest OTP ${code}`)
+            : tr(`一键复制验证码 ${code}`, `Copy latest OTP ${code}`),
+        subtitle: `${senderLabel ? `${senderLabel} · ` : ''}${cleanText(
+          otpMsg.subject
+        )}`,
+        badge: tr('回车复制', 'Enter to copy'),
+        icon: (
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 text-white flex items-center justify-center shrink-0">
+            {copiedCode === code ? (
+              <Check className="w-4 h-4" />
+            ) : (
+              <Copy className="w-4 h-4" />
+            )}
+          </div>
+        ),
+        run: async () => {
+          await copyText(code);
+          setCopiedCode(code);
+          if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+          closeTimerRef.current = setTimeout(() => {
+            closeTimerRef.current = null;
+            onClose();
+          }, 320);
+        },
+      });
+
+      list.push({
+        id: `otp-open-msg-${otpMsg.id}`,
+        section: 'otp',
+        title: tr('查看这封验证码邮件原文', 'Open Latest OTP Email'),
+        subtitle: `${senderLabel}${
+          otpMsg.account_email ? ` · ${otpMsg.account_email}` : ''
+        }`,
+        badge: formatLocalizedRelativeTime(otpMsg.received_at, isEn, {
+          compactMinutes: true,
+        }),
+        icon: (
+          <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <KeyRound className="w-4 h-4" />
+          </div>
+        ),
+        run: () => {
+          onSelectMessage(otpMsg);
+          onClose();
+        },
+      });
+    }
+
+    // 2. 邮件全文匹配 (有关键词走 FTS5，空关键词展示最近邮件)
+    const msgSource = kw ? remoteMessages : recentMessages.slice(0, 6);
+    for (const m of msgSource.slice(0, 10)) {
+      const sender =
+        m.from_name || m.from_address || tr('未知发件人', 'Unknown Sender');
+      list.push({
+        id: `msg:${m.id}`,
+        section: 'messages',
+        title: cleanText(m.subject) || tr('（无主题邮件）', '(No subject)'),
+        subtitle: `${sender}${m.otp_code ? ` · [${m.otp_code}]` : ''}${
+          m.snippet ? ` · ${cleanText(m.snippet)}` : ''
+        }`,
+        badge: formatLocalizedRelativeTime(m.received_at, isEn, {
+          compactMinutes: true,
+        }),
+        icon: (
+          <div
+            className={`w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 ${accentIconText} flex items-center justify-center shrink-0 relative`}
+          >
+            {m.is_read ? (
+              <MailOpen className="w-4 h-4 opacity-75" />
+            ) : (
+              <Mail className="w-4 h-4" />
+            )}
+            {!m.is_read && (
+              <span className="w-2 h-2 rounded-full bg-blue-500 dark:bg-blue-400 absolute -top-0.5 -right-0.5 ring-2 ring-white dark:ring-slate-900" />
+            )}
+          </div>
+        ),
+        run: () => {
+          onSelectMessage(m);
+          onClose();
+        },
+      });
+    }
+
+    // 单账号模式下搜不到邮件时，提供一键扩展到全账号搜索
+    if (
+      kw &&
+      !searchingFTS &&
+      selectedAccountId > 0 &&
+      !searchAllAccounts &&
+      remoteMessages.length === 0
+    ) {
+      list.push({
+        id: 'search-expand-all-accounts',
+        section: 'messages',
+        title: tr(
+          `在全部邮箱中搜索「${query.trim()}」`,
+          `Search "${query.trim()}" across all mailboxes`
+        ),
+        subtitle: tr(
+          '当前限定在单个账号范围，点击或回车立即全局检索',
+          'Currently scoped to a single account — press Enter to search everywhere'
+        ),
+        icon: (
+          <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+            <Globe className="w-4 h-4" />
+          </div>
+        ),
+        run: () => {
+          setSearchAllAccounts(true);
+        },
+      });
+    }
+
+    // 3. 智能聚合箱与邮箱账号切换
+    const smartViews: Array<{
+      key: SmartFilter;
+      keywords: string;
+      title: string;
+      subtitle: string;
+      count: number;
+      icon: React.ReactNode;
+    }> = [
+      {
+        key: 'all',
+        keywords: 'all inbox 全部 收件箱 聚合 邮箱',
+        title: tr('全部收件', 'All Mail'),
+        subtitle: tr('查看全部已绑定邮箱的聚合时间流', 'Unified inbox across all mailboxes'),
+        count: counts.total,
+        icon: <Inbox className="w-4 h-4 text-blue-500" />,
+      },
+      {
+        key: 'unread',
+        keywords: 'unread 未读 新邮件',
+        title: tr('未读邮件', 'Unread'),
+        subtitle: tr('仅聚焦尚未阅读的待处理邮件', 'Focus on unread messages only'),
+        count: counts.unread,
+        icon: <MailOpen className="w-4 h-4 text-indigo-500" />,
+      },
+      {
+        key: 'otp',
+        keywords: 'otp code 验证码 专箱 安全',
+        title: tr('验证码专箱', 'OTP Codes'),
+        subtitle: tr('集中浏览全部自动提取的验证码邮件', 'All emails with extracted verification codes'),
+        count: counts.otp,
+        icon: <KeyRound className="w-4 h-4 text-emerald-500" />,
+      },
+      {
+        key: 'starred',
+        keywords: 'star starred 星标 收藏 重要',
+        title: tr('星标邮件', 'Starred'),
+        subtitle: tr('查看所有已加星标的重要邮件', 'Browse all starred messages'),
+        count: counts.starred,
+        icon: <Star className="w-4 h-4 text-amber-500" />,
+      },
+    ];
+
+    for (const v of smartViews) {
+      if (
+        !kw ||
+        v.title.toLowerCase().includes(kw) ||
+        v.keywords.toLowerCase().includes(kw)
+      ) {
+        const isCurrent = selectedAccountId === 0 && selectedFilter === v.key;
+        list.push({
+          id: `view:${v.key}`,
+          section: 'views',
+          title: v.title,
+          subtitle: v.subtitle,
+          badge: isCurrent
+            ? tr(`当前 · ${v.count}`, `Active · ${v.count}`)
+            : String(v.count),
+          icon: (
+            <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+              {v.icon}
+            </div>
+          ),
+          run: () => {
+            onSelectFilter(v.key, 0);
+            onClose();
+          },
+        });
+      }
+    }
+
+    const matchedAccounts = accounts.filter((acc) => {
+      if (!kw) return true;
+      return (
+        acc.email.toLowerCase().includes(kw) ||
+        (acc.display_name || '').toLowerCase().includes(kw) ||
+        (acc.provider || '').toLowerCase().includes(kw) ||
+        'account'.includes(kw) ||
+        '账号'.includes(kw) ||
+        '邮箱'.includes(kw)
+      );
+    });
+
+    for (const acc of matchedAccounts.slice(0, kw ? 12 : 6)) {
+      const dotColor = getProviderDotColor(acc.provider);
+      const isCurrent = selectedAccountId === acc.id;
+      list.push({
+        id: `account:${acc.id}`,
+        section: 'views',
+        title: acc.display_name || acc.email,
+        subtitle: `${tr('切换至邮箱', 'Filter mailbox')} · ${acc.email}`,
+        badge: isCurrent
+          ? tr('当前', 'Active')
+          : acc.unread_count > 0
+          ? tr(`${acc.unread_count} 未读`, `${acc.unread_count} unread`)
+          : undefined,
+        icon: (
+          <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+            <span className={`w-2.5 h-2.5 rounded-full ${dotColor}`} />
+          </div>
+        ),
+        run: () => {
+          onSelectFilter('all', acc.id);
+          onClose();
+        },
+      });
+    }
+
+    // 4. 快捷操作命令
+    const commands: Array<{
+      id: string;
+      keywords: string;
+      title: string;
+      subtitle: string;
+      icon: React.ReactNode;
+      run: () => void;
+    }> = [
+      {
+        id: 'cmd-sync-all',
+        keywords: 'sync refresh 同步 刷新 收信 拉取',
+        title: tr('立即同步全部邮箱', 'Sync All Mailboxes Now'),
+        subtitle: tr(
+          '主动触发所有在线邮箱巡检拉取最新邮件',
+          'Trigger immediate IMAP check across all connected accounts'
+        ),
+        icon: <RefreshCw className="w-4 h-4 text-emerald-500" />,
+        run: () => {
+          onSyncAll();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-mark-all-read',
+        keywords: 'read mark 已读 全部已读 清除未读',
+        title: tr('当前视图全部标为已读', 'Mark Current View as Read'),
+        subtitle: activeAccount
+          ? tr(
+              `将 ${activeAccount.display_name || activeAccount.email} 内未读邮件标为已读`,
+              `Mark all unread messages in ${activeAccount.display_name || activeAccount.email} as read`
+            )
+          : tr(
+              '将全部收件箱未读邮件一键标为已读',
+              'Mark all unread messages across all mailboxes as read'
+            ),
+        icon: <CheckCheck className="w-4 h-4 text-blue-500" />,
+        run: () => {
+          onMarkAllRead();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-body-mode',
+        keywords:
+          'html rich plain original 富文本 原信排版 纯文本 默认排版 排版 阅读',
+        title: tr(
+          `切换默认打开排版（当前：${
+            defaultBodyMode === 'original'
+              ? '原信排版'
+              : defaultBodyMode === 'rich'
+              ? '富文本'
+              : '纯文本'
+          }）`,
+          `Cycle Default Mail View (Current: ${
+            defaultBodyMode === 'original'
+              ? 'Original Layout'
+              : defaultBodyMode === 'rich'
+              ? 'Rich HTML'
+              : 'Plain Text'
+          })`
+        ),
+        subtitle: tr(
+          '在「原信排版 → 富文本 → 纯文本」三种默认打开方式间一键切换',
+          'Cycle default view between Original Layout, Rich HTML, and Plain Text'
+        ),
+        icon: <Code2 className="w-4 h-4 text-blue-500" />,
+        run: () => {
+          const next =
+            defaultBodyMode === 'rich'
+              ? 'original'
+              : defaultBodyMode === 'original'
+              ? 'plain'
+              : 'rich';
+          setDefaultBodyMode(next);
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-remote-images',
+        keywords: 'image remote block show 外链 图片 屏蔽 展示 显示 隐私',
+        title: allowRemoteImages
+          ? tr(
+              '切换为「默认屏蔽外链图片」',
+              'Switch to Block Remote Images by Default'
+            )
+          : tr(
+              '切换为「默认展示外链图片」',
+              'Switch to Show Remote Images by Default'
+            ),
+        subtitle: tr(
+          '控制打开邮件时默认加载外部图标配图，或默认拦截外链图片',
+          'Control whether external images in emails are loaded or blocked by default'
+        ),
+        icon: allowRemoteImages ? (
+          <ShieldCheck className="w-4 h-4 text-amber-500" />
+        ) : (
+          <ImageIcon className="w-4 h-4 text-blue-500" />
+        ),
+        run: () => {
+          setAllowRemoteImages(!allowRemoteImages);
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-toggle-sidebar',
+        keywords: 'sidebar panel 侧栏 侧边栏 折叠 展开 收起',
+        title: sidebarCollapsed
+          ? tr('展开左侧邮箱导航栏', 'Expand Left Sidebar')
+          : tr('收起左侧邮箱导航栏', 'Collapse Left Sidebar'),
+        subtitle: tr(
+          '释放更多桌面端阅读与邮件列表宽度',
+          'Toggle left navigation rail for a wider reading canvas'
+        ),
+        icon: sidebarCollapsed ? (
+          <PanelLeftOpen className="w-4 h-4 text-slate-500 dark:text-slate-300" />
+        ) : (
+          <PanelLeftClose className="w-4 h-4 text-slate-500 dark:text-slate-300" />
+        ),
+        run: () => {
+          onToggleSidebar();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-add-account',
+        keywords: 'add account new 添加 新增 绑定 邮箱 账号 imap',
+        title: tr('添加新邮箱账号', 'Add Mailbox Account'),
+        subtitle: tr(
+          '连接 Gmail、QQ、163、Outlook 或自定义 IMAP 邮箱',
+          'Connect Gmail, Outlook, iCloud, QQ, 163 or custom IMAP'
+        ),
+        icon: <Plus className="w-4 h-4 text-emerald-500" />,
+        run: () => {
+          onClose();
+          onOpenAddAccount();
+        },
+      },
+      {
+        id: 'cmd-settings',
+        keywords: 'settings config proxy qr theme 设置 配置 代理 扫码 通知 更新',
+        title: tr('打开系统设置', 'Open Settings'),
+        subtitle: IS_LITE_EDITION
+          ? tr(
+              '配置外观主题、代理分流与手机扫码直连',
+              'Theme, proxy routing & mobile QR pairing'
+            )
+          : tr(
+              '配置外观主题、代理分流、通知推送与版本更新',
+              'Theme, proxy routing, notifications & updates'
+            ),
+        icon: <Settings className="w-4 h-4 text-slate-500 dark:text-slate-300" />,
+        run: () => {
+          onClose();
+          onOpenSettings();
+        },
+      },
+      {
+        id: 'cmd-theme',
+        keywords: 'theme dark light 夜间 日间 主题 深色 浅色 外观',
+        title:
+          resolvedTheme === 'dark'
+            ? tr('切换为日间浅色模式', 'Switch to Light Mode')
+            : tr('切换为夜间深色模式', 'Switch to Dark Mode'),
+        subtitle: tr('即时切换界面明暗外观配色', 'Toggle light/dark appearance'),
+        icon:
+          resolvedTheme === 'dark' ? (
+            <Sun className="w-4 h-4 text-amber-400" />
+          ) : (
+            <Moon className="w-4 h-4 text-blue-500" />
+          ),
+        run: () => {
+          onToggleTheme();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-language',
+        keywords: 'lang language english chinese 语言 中文 英文 切换',
+        title: isEn
+          ? '切换界面语言为简体中文'
+          : 'Switch Interface Language to English',
+        subtitle: tr(
+          '在简体中文与英文界面之间即时切换',
+          'Toggle UI copy between English and Simplified Chinese'
+        ),
+        icon: <Languages className="w-4 h-4 text-indigo-500" />,
+        run: () => {
+          toggleLang();
+          onClose();
+        },
+      },
+    ];
+
+    if (onSwitchTelegram) {
+      commands.push({
+        id: 'cmd-switch-tg',
+        keywords: 'tg telegram telemail 对话 气泡 聊天 视图',
+        title: tr('切换到 TeleMail 对话看信视图 (/tg)', 'Switch to TeleMail Chat View (/tg)'),
+        subtitle: tr(
+          '前往类 Telegram 聊天气泡与发件人分组看信界面',
+          'Open Telegram-style conversational inbox (/tg)'
+        ),
+        icon: <Send className="w-4 h-4 text-tg-accent-ink dark:text-tg-accent-soft" />,
+        run: () => {
+          onClose();
+          onSwitchTelegram();
+        },
+      });
+    }
+
+    for (const cmd of commands) {
+      if (
+        !kw ||
+        cmd.title.toLowerCase().includes(kw) ||
+        cmd.subtitle.toLowerCase().includes(kw) ||
+        cmd.keywords.toLowerCase().includes(kw)
+      ) {
+        list.push({
+          id: cmd.id,
+          section: 'actions',
+          title: cmd.title,
+          subtitle: cmd.subtitle,
+          icon: (
+            <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+              {cmd.icon}
+            </div>
+          ),
+          run: cmd.run,
+        });
+      }
+    }
+
+    return list;
+  }, [
+    query,
+    latestOTPMessage,
+    copiedCode,
+    remoteMessages,
+    recentMessages,
+    searchingFTS,
+    selectedAccountId,
+    searchAllAccounts,
+    counts,
+    accounts,
+    selectedFilter,
+    activeAccount,
+    sidebarCollapsed,
+    resolvedTheme,
+    defaultBodyMode,
+    allowRemoteImages,
+    isEn,
+    accentIconText,
+    tr,
+    toggleLang,
+    setDefaultBodyMode,
+    setAllowRemoteImages,
+    onClose,
+    onSelectMessage,
+    onSelectFilter,
+    onSyncAll,
+    onMarkAllRead,
+    onToggleSidebar,
+    onOpenAddAccount,
+    onOpenSettings,
+    onToggleTheme,
+    onSwitchTelegram,
+  ]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query, searchAllAccounts]);
+
+  const safeIndex =
+    entries.length === 0 ? -1 : Math.min(activeIndex, entries.length - 1);
+
+  // 键盘上下移动时自动将高亮项滚动至可见区域
+  useEffect(() => {
+    if (!open || safeIndex < 0) return;
+    const container = listRef.current;
+    if (!container) return;
+    const el = container.querySelector<HTMLElement>(
+      `[data-palette-idx="${safeIndex}"]`
+    );
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [open, safeIndex]);
+
+  // 面板打开时在 window 级接管上下选择、回车执行与 Esc 关闭，防止点击空白处失焦导致按键无效
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (entries.length > 0) {
+          setActiveIndex((prev) => (prev + 1) % entries.length);
+        }
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (entries.length > 0) {
+          setActiveIndex((prev) => (prev - 1 + entries.length) % entries.length);
+        }
+        return;
+      }
+      if (e.key === 'Enter' && safeIndex >= 0 && entries[safeIndex]) {
+        if (e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        entries[safeIndex].run();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, entries, safeIndex, onClose]);
+
+  if (!open) return null;
+
+  const sectionTitle = (sec: PaletteEntry['section']) => {
+    switch (sec) {
+      case 'otp':
+        return tr('最新验证码速递', 'Latest OTPs');
+      case 'messages':
+        return query.trim()
+          ? tr('邮件全文匹配 (FTS5)', 'Full-Text Email Matches')
+          : tr('最近收件', 'Recent Emails');
+      case 'views':
+        return tr('视图与邮箱直达', 'Views & Mailboxes');
+      case 'actions':
+        return tr('快捷操作', 'Quick Actions');
+    }
+  };
+
+  return (
+    <div
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={tr('聚光灯全文搜索与快捷指令面板', 'Spotlight Command Palette')}
+      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-start justify-center pt-[10vh] px-3 sm:px-6"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-xl rounded-2xl bg-white/98 dark:bg-slate-900/98 backdrop-blur-xl border border-slate-200/90 dark:border-slate-700/80 shadow-2xl overflow-hidden flex flex-col max-h-[76vh] tg-pop-in"
+      >
+        {/* 聚光灯搜索输入栏 */}
+        <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-slate-800 flex items-center gap-2.5">
+          {searchingFTS ? (
+            <Loader2 className={`w-4 h-4 ${accentIconText} animate-spin shrink-0`} />
+          ) : (
+            <Search className={`w-4 h-4 ${accentIconText} shrink-0`} />
+          )}
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={tr(
+              '搜索邮件全文、验证码、邮箱账号或输入快捷指令...',
+              'Search emails, OTP codes, mailboxes, or quick actions...'
+            )}
+            className="flex-1 min-w-0 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none"
+          />
+
+          {/* 单账号模式下允许一键切换仅当前账号 / 全部账号范围 */}
+          {activeAccount && (
+            <button
+              type="button"
+              onClick={() => setSearchAllAccounts((v) => !v)}
+              title={
+                searchAllAccounts
+                  ? tr('当前搜索全部邮箱，点击切回当前账号范围', 'Searching all mailboxes; click to scope to current account')
+                  : tr('当前仅搜此账号，点击切换为搜索全部邮箱', 'Scoped to current account; click to search all mailboxes')
+              }
+              className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium border transition-colors shrink-0 cursor-pointer ${
+                searchAllAccounts
+                  ? 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  : IS_LITE_EDITION
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-blue-50 dark:bg-blue-950/50 border-blue-200 dark:border-blue-800/70 text-blue-700 dark:text-blue-300'
+              }`}
+            >
+              <span className="max-w-[100px] truncate">
+                {searchAllAccounts
+                  ? tr('全部邮箱', 'All Mailboxes')
+                  : activeAccount.display_name || activeAccount.email}
+              </span>
+            </button>
+          )}
+
+          {query && (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('');
+                inputRef.current?.focus();
+              }}
+              title={tr('清空搜索', 'Clear search')}
+              aria-label={tr('清空搜索', 'Clear search')}
+              className="p-1 rounded-full text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-200 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+            ESC
+          </kbd>
+        </div>
+
+        {/* 搜索结果与快捷指令滚动区 */}
+        <div ref={listRef} className="flex-1 overflow-y-auto p-2 space-y-1">
+          {entries.length === 0 ? (
+            <div className="py-12 text-center text-xs text-slate-400 dark:text-slate-500">
+              {tr(
+                '未找到匹配的邮件、验证码、邮箱或快捷指令',
+                'No matching emails, OTPs, mailboxes, or actions found'
+              )}
+            </div>
+          ) : (
+            entries.map((entry, idx) => {
+              const prevSec = idx > 0 ? entries[idx - 1].section : null;
+              const showHeader = prevSec !== entry.section;
+              const active = idx === safeIndex;
+
+              return (
+                <React.Fragment key={entry.id}>
+                  {showHeader && (
+                    <div className="px-2.5 pt-2 pb-1 text-[10.5px] font-semibold text-slate-400 dark:text-slate-500 flex items-center gap-1.5 select-none">
+                      {entry.section === 'otp' && (
+                        <KeyRound className="w-3 h-3" />
+                      )}
+                      {entry.section === 'messages' && (
+                        <Mail className="w-3 h-3" />
+                      )}
+                      {entry.section === 'views' && (
+                        <Inbox className="w-3 h-3" />
+                      )}
+                      {entry.section === 'actions' && (
+                        <Sparkles className="w-3 h-3" />
+                      )}
+                      <span>{sectionTitle(entry.section)}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    data-palette-idx={idx}
+                    onMouseMove={() => {
+                      if (activeIndex !== idx) setActiveIndex(idx);
+                    }}
+                    onClick={() => entry.run()}
+                    className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-3 text-left transition-colors cursor-pointer ${
+                      active
+                        ? accentBg
+                        : 'hover:bg-slate-100/80 dark:hover:bg-slate-800/70 text-slate-900 dark:text-slate-100'
+                    }`}
+                  >
+                    {entry.icon}
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold truncate">
+                        {entry.title}
+                      </div>
+                      <div
+                        className={`text-[11px] truncate mt-0.5 ${
+                          active
+                            ? 'text-white/85'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {entry.subtitle}
+                      </div>
+                    </div>
+                    {entry.badge && (
+                      <span
+                        className={`shrink-0 text-[10.5px] px-2 py-0.5 rounded-full tabular-nums ${
+                          active
+                            ? 'bg-white/20 text-white font-medium'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {entry.badge}
+                      </span>
+                    )}
+                  </button>
+                </React.Fragment>
+              );
+            })
+          )}
+        </div>
+
+        {/* 底部键盘操作提示栏 */}
+        <div className="px-4 py-2 bg-slate-50/90 dark:bg-slate-950/60 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500 select-none">
+          <span>
+            {tr(
+              '↑↓ 选择项目 · Enter 立即跳转或执行',
+              '↑↓ Navigate · Enter Open or execute'
+            )}
+          </span>
+          <span className="font-mono">⌘K / Ctrl+K</span>
+        </div>
+      </div>
+    </div>
+  );
+};

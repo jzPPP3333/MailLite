@@ -3,6 +3,7 @@ package otp
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestExtractOTP(t *testing.T) {
@@ -92,6 +93,54 @@ func TestExtractOTP(t *testing.T) {
 			text:    "Order amount $1280.50. Your verification code is 582910. Please enter it within 10 minutes.",
 			want:    "582910",
 		},
+		{
+			name:    "UTF-8末字节0xA5汉字不误杀：请输入123456",
+			subject: "登录验证码通知",
+			text:    "您的登录验证码，请输入123456完成验证，5分钟内有效。",
+			want:    "123456",
+		},
+		{
+			name:    "UTF-8末字节0xA5汉字不误杀：今日验证码849201",
+			subject: "安全验证提醒",
+			text:    "今日验证码849201，请妥善保管。",
+			want:    "849201",
+		},
+		{
+			name:    "UTF-8末字节0xA5汉字不误杀：今日849201紧邻日字",
+			subject: "登录验证码",
+			text:    "验证码提醒：今日849201用于登录确认，请勿泄露。",
+			want:    "849201",
+		},
+		{
+			name:    "UTF-8末字节0xA5汉字不误杀：严禁泄露518042与严字紧邻",
+			subject: "安全验证码",
+			text:    "您的安全验证码，严禁泄露518042，请立即使用。",
+			want:    "518042",
+		},
+		{
+			name:    "UTF-8末字节0xA5汉字紧邻数字：严518042",
+			subject: "安全验证码",
+			text:    "安全验证码通知：严518042请勿转发他人。",
+			want:    "518042",
+		},
+		{
+			name:    "半角人民币符号金额¥123456必须被拒绝",
+			subject: "交易验证码提醒",
+			text:    "本次消费提醒（无需验证码）：消费金额¥123456，如非本人操作请联系客服。",
+			want:    "",
+		},
+		{
+			name:    "全角人民币符号价格￥123456必须被拒绝",
+			subject: "交易验证码提醒",
+			text:    "订单验证码核对提示：商品价格￥123456，请核实账单明细。",
+			want:    "",
+		},
+		{
+			name:    "同时出现价格￥与请输入验证码时拒绝金额并准确提取验证码",
+			subject: "支付验证码",
+			text:    "本次支付验证码提醒：商品价格￥998877，消费¥665544。为确认本人操作，请输入123456完成验证。",
+			want:    "123456",
+		},
 	}
 
 	for _, tc := range cases {
@@ -169,5 +218,49 @@ func TestExtractVerifyURL(t *testing.T) {
 				t.Fatalf("ExtractVerifyURL() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestIsTokenIsolatedUTF8AndSliceAround(t *testing.T) {
+	isoCases := []struct {
+		text  string
+		token string
+		want  bool
+	}{
+		{"请输入123456", "123456", true},
+		{"今日849201", "849201", true},
+		{"严518042", "518042", true},
+		{"金额¥123456", "123456", false},
+		{"价格￥123456", "123456", false},
+		{"total $123456", "123456", false},
+		{"code is 582910.", "582910", true},
+		{"version 1280.50", "1280", false},
+	}
+	for _, tc := range isoCases {
+		start := strings.Index(tc.text, tc.token)
+		if start < 0 {
+			t.Fatalf("token %q not found in %q", tc.token, tc.text)
+		}
+		got := isTokenIsolated(tc.text, start, start+len(tc.token))
+		if got != tc.want {
+			t.Fatalf("isTokenIsolated(%q, %q) = %v, want %v", tc.text, tc.token, got, tc.want)
+		}
+	}
+
+	// 验证 sliceAroundUTF8 在任意字节预算下都不会在多字节中文或四字节表情符号中间截断
+	sample := "尊敬的中文用户您好，您的安全验证码是123456，请在十分钟内输入🎉完成登录验证。"
+	start := strings.Index(sample, "123456")
+	end := start + len("123456")
+	for budget := 1; budget <= 40; budget++ {
+		before, after := sliceAroundUTF8(sample, start, end, budget, budget)
+		if !utf8.ValidString(before) {
+			t.Fatalf("budget=%d: invalid UTF-8 in before slice: %x", budget, before)
+		}
+		if !utf8.ValidString(after) {
+			t.Fatalf("budget=%d: invalid UTF-8 in after slice: %x", budget, after)
+		}
+		if len(before) > budget || len(after) > budget {
+			t.Fatalf("budget=%d: slice exceeded byte budget: len(before)=%d len(after)=%d", budget, len(before), len(after))
+		}
 	}
 }

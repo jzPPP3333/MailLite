@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -57,7 +58,7 @@ var (
 
 	reKeywordsGate = regexp.MustCompile(`(?i)(验证码|校验码|动态码|确认码|安全码|认证码|验证代码|登录代码|一次性密码|激活码|verification\s*code|security\s*code|confirmation\s*code|login\s*code|access\s*code|auth\s*code|authentication\s*code|one-time\s*(?:code|password)|single-use\s*code|passcode|\botp\b|your\s+code\s+is)`)
 
-	reAnchorLoc        = regexp.MustCompile(`(?i)(验证码|校验码|动态码|确认码|安全码|认证码|验证代码|登录代码|一次性密码|激活码|verification\s*code|security\s*code|confirmation\s*code|verification|security|confirmation|passcode|\botp\b|code)`)
+	reAnchorLoc        = regexp.MustCompile(`(?i)(验证码|校验码|动态码|确认码|安全码|认证码|验证代码|登录代码|一次性密码|激活码|verification\s*code|security\s*code|confirmation\s*code|verification|security|confirmation|passcode|\botp\b|\bcode\b)`)
 	reExplicitFollow   = regexp.MustCompile(`^\s*(?:[为是;；:：]+|is\b|=)`)
 	reSpacedDigitsCand = regexp.MustCompile(`(?:\d[ \t]+){3,7}\d`)
 	reDigitsCand       = regexp.MustCompile(`\b(\d{4,8})\b`)
@@ -182,8 +183,27 @@ func Extract(subject, textBody, htmlBody string) string {
 	return ExtractWithHints(subject, textBody, htmlBody)
 }
 
+const (
+	maxOTPTextScanBytes = 64 * 1024
+	maxOTPHTMLScanBytes = 192 * 1024
+)
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	hi := maxBytes
+	for hi > 0 && !utf8.RuneStart(s[hi]) {
+		hi--
+	}
+	return s[:hi]
+}
+
 // ExtractWithHints 支持额外传入收件人/关联邮箱地址（如 1815974036@qq.com），自动将邮箱前缀数字加入防误判排除集
 func ExtractWithHints(subject, textBody, htmlBody string, recipientHints ...string) string {
+	subject = truncateUTF8Bytes(subject, 4*1024)
+	textBody = truncateUTF8Bytes(textBody, maxOTPTextScanBytes)
+	htmlBody = truncateUTF8Bytes(htmlBody, maxOTPHTMLScanBytes)
 	excluded := collectExcludedTokens(subject, textBody, htmlBody, recipientHints...)
 
 	cleanSubj := sanitizeText(subject)
@@ -276,6 +296,9 @@ func normalizeCandidateCode(raw string) string {
 
 // ExtractVerifyURL 智能提取邮件中的激活、邮箱绑定、魔法登录或安全确认链接（严格过滤退订、隐私政策与静态资源）
 func ExtractVerifyURL(subject, textBody, htmlBody string) string {
+	subject = truncateUTF8Bytes(subject, 4*1024)
+	textBody = truncateUTF8Bytes(textBody, maxOTPTextScanBytes)
+	htmlBody = truncateUTF8Bytes(htmlBody, maxOTPHTMLScanBytes)
 	bestURL := ""
 	bestScore := 0
 
@@ -327,11 +350,7 @@ func ExtractVerifyURL(subject, textBody, htmlBody string) string {
 			if !isCandidateHTTPURL(rawHref) {
 				continue
 			}
-			ctxStart := loc[0] - 80
-			if ctxStart < 0 {
-				ctxStart = 0
-			}
-			beforeCtx := unescaped[ctxStart:loc[0]]
+			beforeCtx, _ := sliceAroundUTF8(unescaped, loc[0], loc[1], 80, 0)
 			if reBadAnchorLabel.MatchString(beforeCtx) {
 				continue
 			}
@@ -438,10 +457,7 @@ func scoreWindowCandidates(text string, inSubject bool, excluded map[string]bool
 	}
 	anchorList := make([]anchorMeta, 0, len(anchors))
 	for _, a := range anchors {
-		tail := text[a[1]:]
-		if len(tail) > 16 {
-			tail = tail[:16]
-		}
+		_, tail := sliceAroundUTF8(text, a[0], a[1], 0, 16)
 		anchorList = append(anchorList, anchorMeta{
 			start:    a[0],
 			end:      a[1],
@@ -592,29 +608,72 @@ func hasBothAlphaAndDigit(s string) bool {
 	return hasA && hasD
 }
 
-func isASCIILetterOrDigit(b byte) bool {
-	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+func isASCIILetterOrDigit(r rune) bool {
+	return (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
 }
 
-// isTokenIsolated 确保候选验证码前后没有紧挨其它数字/字母或货币/路径符号（彻底阻止把 10 位 QQ 号或 11 位手机号截断前 8 位）
+// isTokenIsolated 确保候选验证码前后没有紧挨其它数字/字母或货币/路径符号（按完整 UTF-8 字符解码，避免单字节 0xA5 误杀“入/日/严”等汉字）
 func isTokenIsolated(text string, start, end int) bool {
 	if start > 0 {
-		prev := text[start-1]
-		if isASCIILetterOrDigit(prev) || prev == '#' || prev == '$' || prev == '¥' || prev == '.' || prev == '/' || prev == '-' || prev == '_' || prev == '@' {
+		prev, _ := utf8.DecodeLastRuneInString(text[:start])
+		if isASCIILetterOrDigit(prev) || prev == '#' || prev == '$' || prev == '¥' || prev == '￥' || prev == '.' || prev == '/' || prev == '-' || prev == '_' || prev == '@' {
 			return false
 		}
 	}
 	if end < len(text) {
-		next := text[end]
+		next, size := utf8.DecodeRuneInString(text[end:])
 		if isASCIILetterOrDigit(next) || next == '%' || next == '/' || next == '-' || next == '_' || next == '@' {
 			return false
 		}
 		// 仅当句点后紧接字母或数字（如小数 1280.00、版本号 v2.1045 或文件名）时视为非独立 Token，放行英文句末句号 "code is 582910."
-		if next == '.' && end+1 < len(text) && isASCIILetterOrDigit(text[end+1]) {
-			return false
+		if next == '.' && end+size < len(text) {
+			afterDot, _ := utf8.DecodeRuneInString(text[end+size:])
+			if isASCIILetterOrDigit(afterDot) {
+				return false
+			}
 		}
 	}
 	return true
+}
+
+// sliceAroundUTF8 安全截取 [start, end) 左右指定字节预算内的上下文，自动对齐 UTF-8 字符边界防止产生非法多字节截断
+func sliceAroundUTF8(s string, start, end, beforeBytes, afterBytes int) (before, after string) {
+	if start < 0 {
+		start = 0
+	}
+	if start > len(s) {
+		start = len(s)
+	}
+	if end < start {
+		end = start
+	}
+	if end > len(s) {
+		end = len(s)
+	}
+
+	if beforeBytes > 0 && start > 0 {
+		lo := start - beforeBytes
+		if lo < 0 {
+			lo = 0
+		}
+		for lo < start && !utf8.RuneStart(s[lo]) {
+			lo++
+		}
+		before = s[lo:start]
+	}
+
+	if afterBytes > 0 && end < len(s) {
+		hi := end + afterBytes
+		if hi >= len(s) {
+			hi = len(s)
+		} else {
+			for hi > end && !utf8.RuneStart(s[hi]) {
+				hi--
+			}
+		}
+		after = s[end:hi]
+	}
+	return before, after
 }
 
 func isContextualNonOTP(text string, start, end int, normVal string, excluded map[string]bool) bool {
@@ -623,20 +682,10 @@ func isContextualNonOTP(text string, start, end int, normVal string, excluded ma
 		return true
 	}
 
-	afterEnd := end + 36
-	if afterEnd > len(text) {
-		afterEnd = len(text)
-	}
-	afterSlice := text[end:afterEnd]
+	beforeSlice, afterSlice := sliceAroundUTF8(text, start, end, 36, 36)
 	if reGreetingSuffix.MatchString(afterSlice) || reUnitSuffix.MatchString(afterSlice) {
 		return true
 	}
-
-	beforeStart := start - 36
-	if beforeStart < 0 {
-		beforeStart = 0
-	}
-	beforeSlice := text[beforeStart:start]
 	if reGreetingPrefix.MatchString(beforeSlice) || reNonCodePrefix.MatchString(beforeSlice) {
 		return true
 	}

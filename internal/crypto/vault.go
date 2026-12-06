@@ -16,7 +16,15 @@ import (
 	"strings"
 )
 
-const encryptedValuePrefix = "enc:v1:"
+const (
+	encryptedValuePrefix  = "enc:v1:"
+	legacyKeychainAccount = "master-key-v1"
+)
+
+var (
+	osKeychainLoad = loadFromOSKeychain
+	osKeychainSave = saveToOSKeychain
+)
 
 // Vault 提供基于 AES-256-GCM 的邮箱凭证加解密与子密钥派生能力
 type Vault struct {
@@ -71,7 +79,39 @@ func (v *Vault) DecryptOptional(stored string) (string, error) {
 	return v.Decrypt(strings.TrimPrefix(s, encryptedValuePrefix))
 }
 
-// NewVaultFromDir 按 环境变量 MAILBOX_MASTER_KEY -> macOS Keychain -> 数据目录 0600 密钥文件 顺序加载主密钥
+func canonicalDataDirPath(dir string) string {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		trimmed = "."
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		abs = filepath.Clean(trimmed)
+	}
+	if resolved, rErr := filepath.EvalSymlinks(abs); rErr == nil && resolved != "" {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(abs)
+}
+
+func deriveKeychainAccount(dataDir string) (scopedAccount string, isDefaultDir bool) {
+	canon := canonicalDataDirPath(dataDir)
+	sum := sha256.Sum256([]byte("mailbox-hub-datadir:" + canon))
+	scopedAccount = "master-key-v1-" + hex.EncodeToString(sum[:8])
+
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		defCanon := canonicalDataDirPath(filepath.Join(home, ".mailbox-hub"))
+		isDefaultDir = canon == defCanon
+	}
+	return scopedAccount, isDefaultDir
+}
+
+func fileExistsRegular(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+// NewVaultFromDir 按 环境变量 MAILBOX_MASTER_KEY -> 当前 dataDir/.master.key -> 按 dataDir 派生的专属系统 Keychain（默认目录或旧库兼容回退）顺序加载主密钥
 func NewVaultFromDir(dataDir string, skipKeychain bool) (*Vault, error) {
 	if envKey := strings.TrimSpace(os.Getenv("MAILBOX_MASTER_KEY")); envKey != "" {
 		if decoded, err := hex.DecodeString(envKey); err == nil && len(decoded) == 32 {
@@ -82,23 +122,35 @@ func NewVaultFromDir(dataDir string, skipKeychain bool) (*Vault, error) {
 	}
 
 	keyFile := filepath.Join(dataDir, ".master.key")
+	scopedAccount, isDefaultDir := deriveKeychainAccount(dataDir)
 
-	if !skipKeychain {
-		if key, err := loadFromOSKeychain(); err == nil {
-			return NewVault(key)
-		}
-	}
-
+	// 1. 优先读取当前数据目录的 .master.key，确保同机多 --data-dir 实例严格使用各自密钥互不串号
 	if raw, err := os.ReadFile(keyFile); err == nil {
 		decoded, decErr := hex.DecodeString(strings.TrimSpace(string(raw)))
 		if decErr == nil && len(decoded) == 32 {
 			if !skipKeychain {
-				_ = saveToOSKeychain(decoded)
+				_ = osKeychainSave(scopedAccount, decoded)
 			}
 			return NewVault(decoded)
 		}
 	}
 
+	// 2. 若本地 .master.key 不存在，优先按当前 dataDir 规范路径派生的专属 Keychain 条目查找；对默认目录或已存在旧数据库的实例兼容回退旧全局条目
+	if !skipKeychain {
+		if key, err := osKeychainLoad(scopedAccount); err == nil && len(key) == 32 {
+			_ = os.WriteFile(keyFile, []byte(hex.EncodeToString(key)+"\n"), 0o600)
+			return NewVault(key)
+		}
+		if isDefaultDir || fileExistsRegular(filepath.Join(dataDir, "mailbox.db")) {
+			if legacyKey, err := osKeychainLoad(legacyKeychainAccount); err == nil && len(legacyKey) == 32 {
+				_ = osKeychainSave(scopedAccount, legacyKey)
+				_ = os.WriteFile(keyFile, []byte(hex.EncodeToString(legacyKey)+"\n"), 0o600)
+				return NewVault(legacyKey)
+			}
+		}
+	}
+
+	// 3. 首次初始化目录：生成全新 32 字节随机主密钥
 	key := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, key); err != nil {
 		return nil, fmt.Errorf("生成随机主密钥失败: %w", err)
@@ -106,12 +158,12 @@ func NewVaultFromDir(dataDir string, skipKeychain bool) (*Vault, error) {
 
 	savedKeychain := false
 	if !skipKeychain {
-		if err := saveToOSKeychain(key); err == nil {
+		if err := osKeychainSave(scopedAccount, key); err == nil {
 			savedKeychain = true
 		}
 	}
 
-	// 同时写入 0600 本地兜底密钥文件或当 Keychain 不可用时持久化，防止后台守护进程无 GUI 会话时读取失败
+	// 写入系统 Keychain 并同步保存 0600 .master.key 供后台无 GUI 守护进程兜底
 	if err := os.WriteFile(keyFile, []byte(hex.EncodeToString(key)+"\n"), 0o600); err != nil && !savedKeychain {
 		return nil, fmt.Errorf("保存主密钥失败: %w", err)
 	}
@@ -150,13 +202,12 @@ func (v *Vault) Decrypt(encoded string) (string, error) {
 	return string(plain), nil
 }
 
-// NormalizeSecret 清洗用户粘贴的授权码（例如自动剔除 Gmail 16 位应用专用密码中的分组空格）
+// NormalizeSecret 清洗用户粘贴的授权码（例如自动剔除 Gmail / Yahoo 16 位应用专用密码中的分组空格）
 func NormalizeSecret(provider, secret string) string {
 	trimmed := strings.TrimSpace(secret)
 	p := strings.ToLower(strings.TrimSpace(provider))
-	if p == "gmail" || p == "qq" || p == "163" || p == "126" {
+	if p == "gmail" || p == "yahoo" || p == "qq" || p == "163" || p == "126" {
 		noSpace := strings.ReplaceAll(trimmed, " ", "")
-		// Gmail 应用专用密码固定是 "xxxx xxxx xxxx xxxx" 共 16 位字母，QQ 授权码也是 16 位无空格字母
 		if len(noSpace) == 16 && strings.Contains(trimmed, " ") {
 			return noSpace
 		}

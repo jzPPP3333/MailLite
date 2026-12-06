@@ -1,0 +1,691 @@
+package store
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+)
+
+func sortSenderThreads(list []SenderThread, sortBy string) {
+	mode := strings.ToLower(strings.TrimSpace(sortBy))
+	switch mode {
+	case "unread_first":
+		sort.SliceStable(list, func(i, j int) bool {
+			a, b := list[i], list[j]
+			rank := func(t SenderThread) int {
+				if t.UnreadCount > 0 {
+					return 0
+				}
+				if t.StarredCount > 0 {
+					return 1
+				}
+				return 2
+			}
+			ra, rb := rank(a), rank(b)
+			if ra != rb {
+				return ra < rb
+			}
+			if a.IsPinned != b.IsPinned {
+				return a.IsPinned
+			}
+			if !a.LastReceivedAt.Equal(b.LastReceivedAt) {
+				return a.LastReceivedAt.After(b.LastReceivedAt)
+			}
+			return a.LastMessageID > b.LastMessageID
+		})
+	case "volume":
+		sort.SliceStable(list, func(i, j int) bool {
+			a, b := list[i], list[j]
+			if a.TotalCount != b.TotalCount {
+				return a.TotalCount > b.TotalCount
+			}
+			if a.UnreadCount != b.UnreadCount {
+				return a.UnreadCount > b.UnreadCount
+			}
+			if !a.LastReceivedAt.Equal(b.LastReceivedAt) {
+				return a.LastReceivedAt.After(b.LastReceivedAt)
+			}
+			return a.LastMessageID > b.LastMessageID
+		})
+	default:
+		// 默认 "time" 已由 SQL ORDER BY (is_pinned DESC, pinned_at DESC, received_at DESC, id DESC) 保序
+	}
+}
+
+func (s *Store) fillLatestOTPBotFields(accountID int64, out *OTPBotSummary) {
+	if out == nil || out.TotalCount <= 0 {
+		return
+	}
+	var accFilter string
+	var args []any
+	if accountID > 0 {
+		accFilter = " AND m.account_id = ?"
+		args = append(args, accountID)
+	}
+	var recvAt time.Time
+	var fromName, fromAddr string
+	err := s.readDB.QueryRow(fmt.Sprintf(`
+		SELECT m.id, m.from_name, m.from_address, a.email, m.subject, m.otp_code, m.verify_url, m.received_at
+		FROM messages m
+		JOIN accounts a ON a.id = m.account_id
+		WHERE m.is_deleted = 0 AND m.otp_code != ''%s
+		ORDER BY m.received_at DESC, m.id DESC
+		LIMIT 1
+	`, accFilter), args...).Scan(
+		&out.LastMessageID, &fromName, &fromAddr, &out.LastAccount, &out.LastSubject, &out.LastOTPCode, &out.LastVerifyURL, &recvAt,
+	)
+	if err == nil {
+		out.LastSenderName = strings.TrimSpace(fromName)
+		if out.LastSenderName == "" {
+			out.LastSenderName = strings.TrimSpace(fromAddr)
+		}
+		out.LastReceivedAt = &recvAt
+	}
+}
+
+// GetArchivedSummary 统计当前归档夹内的会话总数与未读邮件数
+func (s *Store) GetArchivedSummary(accountID int64) (ArchivedSummary, error) {
+	_, arch, _, err := s.computeTGSidebarMeta(accountID, nil)
+	return arch, err
+}
+
+// GetOTPBotSummary 返回置顶「验证码速递 Bot」的实时统计与最新验证码摘要
+func (s *Store) GetOTPBotSummary(accountID int64) (OTPBotSummary, error) {
+	var out OTPBotSummary
+	var accFilter string
+	var args []any
+	if accountID > 0 {
+		accFilter = " AND m.account_id = ?"
+		args = append(args, accountID)
+	}
+
+	err := s.readDB.QueryRow(fmt.Sprintf(`
+		SELECT COUNT(*), COALESCE(SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END), 0)
+		FROM messages m
+		WHERE m.is_deleted = 0 AND m.otp_code != ''%s
+	`, accFilter), args...).Scan(&out.TotalCount, &out.UnreadCount)
+	if err != nil || out.TotalCount == 0 {
+		return out, err
+	}
+
+	s.fillLatestOTPBotFields(accountID, &out)
+	return out, nil
+}
+
+// QueryTGThreadsView 供 GET /api/tg/threads 使用：单次加载文件夹快照并复用单遍 messages 聚合消除多重全表扫描
+func (s *Store) QueryTGThreadsView(mode string, q ThreadQuery) (*TGThreadsBundle, error) {
+	normMode := strings.ToLower(strings.TrimSpace(mode))
+	if normMode != "channel" {
+		normMode = "sender"
+	}
+
+	folderSnaps, folderExists, fErr := s.loadOrderedFolderRuleSnapshots()
+	if normMode == "channel" {
+		otpBot, arch, folders, _ := s.computeTGSidebarMeta(q.AccountID, folderSnaps)
+		channels, err := s.ListChannelThreads(q.Filter, q.Search)
+		if err != nil {
+			return nil, err
+		}
+		return &TGThreadsBundle{
+			Mode:           "channel",
+			Channels:       channels,
+			Total:          len(channels),
+			OTPBot:         otpBot,
+			Archived:       arch,
+			CategoryCounts: CategoryCounts{},
+			CustomFolders:  folders,
+		}, nil
+	}
+
+	if fErr != nil && q.FolderID > 0 {
+		return nil, fErr
+	}
+
+	// 无全文搜索词时（最核心高频路径）：1 次 messages 聚合扫描同时算出全部会话列表、分类计数、自定义文件夹统计、归档摘要与 OTP Bot 计数
+	if strings.TrimSpace(q.Search) == "" {
+		return s.scanSenderThreads(q, folderSnaps, folderExists, true)
+	}
+
+	// 携带全文搜索词时：复用同一份文件夹快照，分别统计不受搜索词影响的侧栏角标与受搜索词过滤的会话列表
+	otpBot, arch, folders, _ := s.computeTGSidebarMeta(q.AccountID, folderSnaps)
+	bundle, err := s.scanSenderThreads(q, folderSnaps, folderExists, false)
+	if err != nil {
+		return nil, err
+	}
+	bundle.OTPBot = otpBot
+	bundle.Archived = arch
+	bundle.CustomFolders = folders
+	return bundle, nil
+}
+
+// ListSenderThreads 按联系人聚合并支持置顶优先、静音标识与归档夹过滤
+func (s *Store) ListSenderThreads(q ThreadQuery) ([]SenderThread, int, error) {
+	threads, total, _, err := s.ListSenderThreadsWithCounts(q)
+	return threads, total, err
+}
+
+// ListSenderThreadsWithCounts 按联系人聚合会话，同时返回不受 Category 过滤影响的跨分类准确计数
+func (s *Store) ListSenderThreadsWithCounts(q ThreadQuery) ([]SenderThread, int, CategoryCounts, error) {
+	folderSnaps, folderExists, fErr := s.loadOrderedFolderRuleSnapshots()
+	if fErr != nil && q.FolderID > 0 {
+		return nil, 0, CategoryCounts{}, fErr
+	}
+	bundle, err := s.scanSenderThreads(q, folderSnaps, folderExists, false)
+	if err != nil {
+		return nil, 0, CategoryCounts{}, err
+	}
+	return bundle.Senders, bundle.Total, bundle.CategoryCounts, nil
+}
+
+func normalizeSenderPeerFields(t *SenderThread, peerName, peerAddr, latestFromName, latestFromAddr, latestToAddr string) string {
+	if t.LastDirection == "" {
+		t.LastDirection = "inbound"
+	}
+	if t.LastDirection == "outbound" {
+		t.SenderAddress = strings.TrimSpace(peerAddr)
+		if t.SenderAddress == "" {
+			t.SenderAddress = strings.TrimSpace(latestToAddr)
+		}
+		t.SenderName = strings.TrimSpace(peerName)
+		if t.SenderName == "" {
+			t.SenderName = t.SenderAddress
+		}
+	} else {
+		t.SenderName = strings.TrimSpace(latestFromName)
+		t.SenderAddress = strings.TrimSpace(latestFromAddr)
+		if t.SenderName == "" {
+			t.SenderName = strings.TrimSpace(peerName)
+		}
+		if t.SenderName == "" {
+			t.SenderName = t.SenderAddress
+		}
+	}
+	if t.SenderName == "" {
+		t.SenderName = "未知联系人"
+	}
+	if t.SenderAddress != "" {
+		return t.SenderAddress
+	}
+	return peerAddr
+}
+
+func (s *Store) scanSenderThreads(
+	q ThreadQuery,
+	baseSnaps []folderRuleSnapshot,
+	folderExists map[int64]bool,
+	collectSidebar bool,
+) (*TGThreadsBundle, error) {
+	if q.Limit <= 0 || q.Limit > 300 {
+		q.Limit = 150
+	}
+	if q.Offset < 0 {
+		q.Offset = 0
+	}
+	targetFolderMissing := q.FolderID > 0 && !folderExists[q.FolderID]
+	if !collectSidebar && targetFolderMissing {
+		return &TGThreadsBundle{
+			Mode:          "sender",
+			Senders:       []SenderThread{},
+			CustomFolders: []TGCustomFolder{},
+		}, nil
+	}
+
+	snaps := make([]folderRuleSnapshot, len(baseSnaps))
+	for i := range baseSnaps {
+		snaps[i] = baseSnaps[i]
+		snaps[i].folder.ThreadCount = 0
+		snaps[i].folder.UnreadCount = 0
+	}
+
+	where := []string{"m.is_deleted = 0"}
+	var args []any
+	if q.AccountID > 0 {
+		where = append(where, "m.account_id = ?")
+		args = append(args, q.AccountID)
+	}
+
+	filterSQL := ""
+	hasSearch := strings.TrimSpace(q.Search) != ""
+	if !collectSidebar {
+		appendSearchCondition(&where, &args, q.Search)
+		var filterConds []string
+		switch q.Filter {
+		case "unread":
+			filterConds = append(filterConds, "agg.unread_count > 0")
+		case "otp":
+			filterConds = append(filterConds, "agg.otp_count > 0")
+		case "starred":
+			filterConds = append(filterConds, "agg.starred_count > 0")
+		}
+		// 无搜索词时严格区分主列表（未归档）与归档夹；有搜索词时允许全局搜出归档联系人
+		if !hasSearch {
+			if q.Archived {
+				filterConds = append(filterConds, "COALESCE(sp.is_archived, 0) = 1")
+			} else {
+				filterConds = append(filterConds, "COALESCE(sp.is_archived, 0) = 0")
+			}
+		}
+		if len(filterConds) > 0 {
+			filterSQL = " AND " + strings.Join(filterConds, " AND ")
+		}
+	}
+
+	listSQL := fmt.Sprintf(`
+		WITH base AS (
+			SELECT
+				m.id, m.account_id, a.email AS account_email, a.display_name AS account_name,
+				a.provider AS account_provider, %s AS sender_key, m.direction, m.from_name,
+				m.from_address, m.to_address, m.subject, m.snippet, m.otp_code, m.verify_url,
+				m.received_at, m.is_read, m.is_starred, m.has_attachments
+			FROM messages m
+			JOIN accounts a ON a.id = m.account_id
+			WHERE %s
+		),
+		agg AS (
+			SELECT
+				sender_key,
+				COUNT(*) AS total_count,
+				COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
+				COALESCE(SUM(CASE WHEN otp_code != '' THEN 1 ELSE 0 END), 0) AS otp_count,
+				COALESCE(SUM(CASE WHEN otp_code != '' AND is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_otp_count,
+				COALESCE(SUM(CASE WHEN verify_url != '' THEN 1 ELSE 0 END), 0) AS verify_count,
+				COALESCE(SUM(CASE WHEN direction = 'outbound' THEN 1 ELSE 0 END), 0) AS outbound_count,
+				COALESCE(SUM(CASE WHEN is_starred = 1 THEN 1 ELSE 0 END), 0) AS starred_count,
+				COUNT(DISTINCT account_id) AS account_count,
+				GROUP_CONCAT(DISTINCT account_id) AS account_ids_csv,
+				MAX(CASE WHEN direction != 'outbound' AND TRIM(from_name) != '' THEN from_name ELSE '' END) AS peer_name,
+				MAX(CASE WHEN direction != 'outbound' AND TRIM(from_address) != '' THEN from_address ELSE '' END) AS peer_addr
+			FROM base
+			GROUP BY sender_key
+		),
+		latest AS (
+			SELECT base.*, ROW_NUMBER() OVER (PARTITION BY sender_key ORDER BY received_at DESC, id DESC) AS rn
+			FROM base
+		)
+		SELECT
+			agg.sender_key, agg.peer_name, agg.peer_addr,
+			COALESCE(sp.is_pinned, 0), COALESCE(sp.is_muted, 0), COALESCE(sp.is_archived, 0),
+			COALESCE(sp.category_override, ''), COALESCE(sp.scene_override, ''),
+			agg.total_count, agg.unread_count, agg.otp_count, agg.unread_otp_count,
+			agg.verify_count, agg.outbound_count, agg.starred_count, agg.account_count,
+			COALESCE(agg.account_ids_csv, ''),
+			latest.id, latest.account_id, latest.account_email, latest.account_name,
+			latest.account_provider, latest.direction, latest.from_name, latest.from_address,
+			latest.to_address, latest.subject, latest.snippet, latest.otp_code, latest.verify_url,
+			latest.received_at, latest.is_read, latest.is_starred, latest.has_attachments
+		FROM agg
+		JOIN latest ON latest.sender_key = agg.sender_key AND latest.rn = 1
+		LEFT JOIN sender_prefs sp ON sp.sender_key = agg.sender_key
+		WHERE 1=1%s
+		ORDER BY COALESCE(sp.is_pinned, 0) DESC, sp.pinned_at DESC, latest.received_at DESC, latest.id DESC
+	`, SenderKeyExpr, strings.Join(where, " AND "), filterSQL)
+
+	rows, err := s.readDB.Query(listSQL, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var otpBot OTPBotSummary
+	var arch ArchivedSummary
+	var counts CategoryCounts
+	catFilter := strings.ToLower(strings.TrimSpace(q.Category))
+	filtered := make([]SenderThread, 0)
+
+	for rows.Next() {
+		var t SenderThread
+		var peerName, peerAddr, rawOverride, rawSceneOverride, accCSV, latestFromName, latestFromAddr, latestToAddr string
+		var pinned, muted, archived, unreadOTPCount, verifyCount, isRead, isStarred, hasAtt int
+		if err := rows.Scan(
+			&t.SenderKey, &peerName, &peerAddr, &pinned, &muted, &archived, &rawOverride, &rawSceneOverride,
+			&t.TotalCount, &t.UnreadCount, &t.OTPCount, &unreadOTPCount, &verifyCount, &t.OutboundCount,
+			&t.StarredCount, &t.AccountCount, &accCSV,
+			&t.LastMessageID, &t.LastAccountID, &t.LastAccountEmail, &t.LastAccountName, &t.LastAccountProvider,
+			&t.LastDirection, &latestFromName, &latestFromAddr, &latestToAddr, &t.LastSubject, &t.LastSnippet,
+			&t.LastOTPCode, &t.LastVerifyURL, &t.LastReceivedAt, &isRead, &isStarred, &hasAtt,
+		); err != nil {
+			return nil, err
+		}
+
+		isArchived := archived != 0
+		if collectSidebar {
+			otpBot.TotalCount += t.OTPCount
+			otpBot.UnreadCount += unreadOTPCount
+			if isArchived {
+				arch.ThreadCount++
+				arch.UnreadCount += t.UnreadCount
+			}
+		}
+
+		skNorm := strings.ToLower(strings.TrimSpace(t.SenderKey))
+		accIDs := parseAccountIDsCSV(accCSV)
+		addrForInfer := normalizeSenderPeerFields(&t, peerName, peerAddr, latestFromName, latestFromAddr, latestToAddr)
+
+		folderIDs := make([]int64, 0)
+		inTargetFolder := q.FolderID <= 0
+		for i := range snaps {
+			if snaps[i].matches(skNorm, addrForInfer, accIDs) {
+				fid := snaps[i].folder.ID
+				folderIDs = append(folderIDs, fid)
+				if fid == q.FolderID {
+					inTargetFolder = true
+				}
+				if collectSidebar && !isArchived {
+					snaps[i].folder.ThreadCount++
+					snaps[i].folder.UnreadCount += t.UnreadCount
+				}
+			}
+		}
+
+		if targetFolderMissing || !inTargetFolder {
+			continue
+		}
+		if !hasSearch && q.Archived != isArchived {
+			continue
+		}
+		switch q.Filter {
+		case "unread":
+			if t.UnreadCount <= 0 {
+				continue
+			}
+		case "otp":
+			if t.OTPCount <= 0 {
+				continue
+			}
+		case "starred":
+			if t.StarredCount <= 0 {
+				continue
+			}
+		}
+
+		t.FolderIDs = folderIDs
+		normOverride := strings.ToLower(strings.TrimSpace(rawOverride))
+		if normOverride == "people" || normOverride == "feeds" {
+			t.CategoryOverride = normOverride
+		}
+		normSceneOv := strings.ToLower(strings.TrimSpace(rawSceneOverride))
+		if IsValidScene(normSceneOv) {
+			t.SceneOverride = normSceneOv
+		}
+
+		t.Category = InferSenderCategory(t.SenderKey, addrForInfer, t.CategoryOverride, t.OTPCount, verifyCount, t.OutboundCount)
+		t.Scene = InferSenderScene(t.SenderKey, t.SenderName, addrForInfer, t.LastSubject, t.Category, t.SceneOverride, t.OTPCount, verifyCount)
+		t.IsPinned = pinned != 0
+		t.IsMuted = muted != 0
+		t.IsArchived = isArchived
+		t.LastIsRead = isRead != 0
+		t.LastIsStarred = isStarred != 0
+		t.LastHasAttachments = hasAtt != 0
+
+		counts.All++
+		if t.Category == "feeds" {
+			counts.Feeds++
+		} else {
+			counts.People++
+		}
+
+		if catFilter == "people" || catFilter == "feeds" {
+			if t.Category != catFilter {
+				continue
+			}
+		}
+		filtered = append(filtered, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if collectSidebar {
+		s.fillLatestOTPBotFields(q.AccountID, &otpBot)
+	}
+	sortSenderThreads(filtered, q.SortBy)
+
+	total := len(filtered)
+	paged := []SenderThread{}
+	if total > 0 && q.Offset < total {
+		end := q.Offset + q.Limit
+		if end > total {
+			end = total
+		}
+		paged = filtered[q.Offset:end]
+	}
+
+	return &TGThreadsBundle{
+		Mode:           "sender",
+		Senders:        paged,
+		Total:          total,
+		OTPBot:         otpBot,
+		Archived:       arch,
+		CategoryCounts: counts,
+		CustomFolders:  exportCustomFoldersFromSnapshots(snaps),
+	}, nil
+}
+
+// GetTGTriagePlan 生成 TeleMail 一分钟快速分拣计划（未读验证码 + 未置顶未星标未归档通知订阅源）
+func (s *Store) GetTGTriagePlan(accountID int64) (TGTriagePlan, error) {
+	plan := TGTriagePlan{
+		UnreadOTPIDs: []int64{},
+		FeedSenders:  []TriageSenderCandidate{},
+	}
+
+	otpSQL := `
+		SELECT m.id, m.received_at
+		FROM messages m
+		WHERE m.is_deleted = 0 AND m.is_read = 0 AND m.otp_code != ''
+	`
+	var args []any
+	if accountID > 0 {
+		otpSQL += " AND m.account_id = ?"
+		args = append(args, accountID)
+	}
+	otpSQL += " ORDER BY m.received_at DESC, m.id DESC"
+
+	rows, err := s.readDB.Query(otpSQL, args...)
+	if err != nil {
+		return plan, err
+	}
+	staleCutoff := time.Now().Add(-24 * time.Hour)
+	for rows.Next() {
+		var id int64
+		var recvAt time.Time
+		if scanErr := rows.Scan(&id, &recvAt); scanErr != nil {
+			_ = rows.Close()
+			return plan, scanErr
+		}
+		plan.UnreadOTPIDs = append(plan.UnreadOTPIDs, id)
+		if recvAt.Before(staleCutoff) {
+			plan.StaleUnreadOTPCount++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return plan, err
+	}
+	_ = rows.Close()
+	plan.UnreadOTPCount = len(plan.UnreadOTPIDs)
+
+	feedThreads, _, _, err := s.ListSenderThreadsWithCounts(ThreadQuery{
+		AccountID: accountID,
+		Category:  "feeds",
+		Archived:  false,
+		Limit:     300,
+	})
+	if err != nil {
+		return plan, err
+	}
+	for _, t := range feedThreads {
+		if t.IsPinned || t.IsArchived || t.StarredCount > 0 {
+			continue
+		}
+		plan.FeedSenders = append(plan.FeedSenders, TriageSenderCandidate{
+			SenderKey:      t.SenderKey,
+			SenderName:     t.SenderName,
+			SenderAddress:  t.SenderAddress,
+			TotalCount:     t.TotalCount,
+			UnreadCount:    t.UnreadCount,
+			OTPCount:       t.OTPCount,
+			LastSubject:    t.LastSubject,
+			LastReceivedAt: t.LastReceivedAt,
+		})
+		if len(plan.FeedSenders) >= 50 {
+			break
+		}
+	}
+	plan.TotalCleanable = plan.UnreadOTPCount + len(plan.FeedSenders)
+	return plan, nil
+}
+
+// ListChannelThreads 按收件邮箱账号聚合频道列表
+func (s *Store) ListChannelThreads(filter, search string) ([]ChannelThread, error) {
+	accounts, err := s.ListAccounts()
+	if err != nil {
+		return nil, err
+	}
+	if len(accounts) == 0 {
+		return []ChannelThread{}, nil
+	}
+
+	where := []string{"m.is_deleted = 0"}
+	var args []any
+	appendSearchCondition(&where, &args, search)
+	whereSQL := strings.Join(where, " AND ")
+
+	msgQuery := fmt.Sprintf(`
+		WITH base AS (
+			SELECT
+				m.id, m.account_id, m.direction, m.from_name, m.from_address,
+				m.subject, m.snippet, m.otp_code, m.verify_url, m.received_at,
+				m.is_read, m.is_starred, m.has_attachments
+			FROM messages m
+			JOIN accounts a ON a.id = m.account_id
+			WHERE %s
+		),
+		agg AS (
+			SELECT
+				account_id,
+				COUNT(*) AS total_count,
+				COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
+				COALESCE(SUM(CASE WHEN otp_code != '' THEN 1 ELSE 0 END), 0) AS otp_count,
+				COALESCE(SUM(CASE WHEN is_starred = 1 THEN 1 ELSE 0 END), 0) AS starred_count
+			FROM base
+			GROUP BY account_id
+		),
+		latest AS (
+			SELECT base.*, ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY received_at DESC, id DESC) AS rn
+			FROM base
+		)
+		SELECT
+			agg.account_id, agg.total_count, agg.unread_count, agg.otp_count, agg.starred_count,
+			latest.id, latest.direction, latest.from_name, latest.from_address, latest.subject,
+			latest.snippet, latest.otp_code, latest.verify_url, latest.received_at,
+			latest.is_read, latest.is_starred, latest.has_attachments
+		FROM agg
+		JOIN latest ON latest.account_id = agg.account_id AND latest.rn = 1
+	`, whereSQL)
+
+	rows, err := s.readDB.Query(msgQuery, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	type accStats struct {
+		total, unread, otp, starred      int
+		lastID                           int64
+		direction, fromName, fromAddr    string
+		subject, snippet, otpCode, vLink string
+		receivedAt                       time.Time
+		isRead, isStarred, hasAtt        bool
+	}
+	statsByAcc := make(map[int64]accStats)
+	for rows.Next() {
+		var accID int64
+		var st accStats
+		var isRead, isStarred, hasAtt int
+		if scanErr := rows.Scan(
+			&accID, &st.total, &st.unread, &st.otp, &st.starred,
+			&st.lastID, &st.direction, &st.fromName, &st.fromAddr, &st.subject, &st.snippet, &st.otpCode, &st.vLink,
+			&st.receivedAt, &isRead, &isStarred, &hasAtt,
+		); scanErr != nil {
+			return nil, scanErr
+		}
+		st.isRead = isRead != 0
+		st.isStarred = isStarred != 0
+		st.hasAtt = hasAtt != 0
+		statsByAcc[accID] = st
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	kwLower := strings.ToLower(strings.TrimSpace(search))
+	out := make([]ChannelThread, 0, len(accounts))
+	for _, acc := range accounts {
+		st, hasMatchedMsgs := statsByAcc[acc.ID]
+		if kwLower != "" && !hasMatchedMsgs {
+			if !strings.Contains(strings.ToLower(acc.Email), kwLower) &&
+				!strings.Contains(strings.ToLower(acc.DisplayName), kwLower) {
+				continue
+			}
+		}
+
+		ch := ChannelThread{
+			AccountID:   acc.ID,
+			Email:       acc.Email,
+			DisplayName: acc.DisplayName,
+			Provider:    acc.Provider,
+			Status:      acc.Status,
+			LastError:   acc.LastError,
+			Enabled:     acc.Enabled,
+		}
+		if hasMatchedMsgs {
+			ch.TotalCount = st.total
+			ch.UnreadCount = st.unread
+			ch.OTPCount = st.otp
+			ch.StarredCount = st.starred
+			ch.LastMessageID = st.lastID
+			ch.LastDirection = st.direction
+			ch.LastFromName = strings.TrimSpace(st.fromName)
+			ch.LastFromAddress = strings.TrimSpace(st.fromAddr)
+			ch.LastSubject = st.subject
+			ch.LastSnippet = st.snippet
+			ch.LastOTPCode = st.otpCode
+			ch.LastVerifyURL = st.vLink
+			t := st.receivedAt
+			ch.LastReceivedAt = &t
+			ch.LastIsRead = st.isRead
+			ch.LastIsStarred = st.isStarred
+			ch.LastHasAttachments = st.hasAtt
+		}
+
+		switch filter {
+		case "unread":
+			if ch.UnreadCount == 0 {
+				continue
+			}
+		case "otp":
+			if ch.OTPCount == 0 {
+				continue
+			}
+		case "starred":
+			if ch.StarredCount == 0 {
+				continue
+			}
+		}
+		out = append(out, ch)
+	}
+
+	sort.SliceStable(out, func(i, j int) bool {
+		ti := out[i].LastReceivedAt
+		tj := out[j].LastReceivedAt
+		if ti == nil {
+			return false
+		}
+		if tj == nil {
+			return true
+		}
+		return ti.After(*tj)
+	})
+	return out, nil
+}

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   MailOpen,
   Mail,
@@ -27,6 +27,7 @@ import {
   type MessageDetail as MessageDetailType,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { buildMailSandboxUrl } from '../hooks/useMailTranslation';
 import { useI18n } from '../i18n';
 import {
   useMailDisplayPrefs,
@@ -39,6 +40,7 @@ interface MessageDetailProps {
   loading: boolean;
   resolvedTheme: ResolvedTheme;
   onBackMobile: () => void;
+  onOpenPalette?: () => void;
   onToggleRead: (detail: MessageDetailType) => void;
   onToggleStar: (detail: MessageDetailType) => void;
   onDelete: (detail: MessageDetailType) => void;
@@ -49,6 +51,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   loading,
   resolvedTheme,
   onBackMobile,
+  onOpenPalette,
   onToggleRead,
   onToggleStar,
   onDelete,
@@ -80,6 +83,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   const [hasTranslatedHTML, setHasTranslatedHTML] = useState(false);
   const [transRev, setTransRev] = useState(0);
   const [translateErr, setTranslateErr] = useState('');
+  const translateReqSeqRef = useRef(0);
 
   useEffect(() => {
     setBodyMode(defaultBodyMode);
@@ -91,6 +95,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   }, [defaultAllowRemoteImages]);
 
   useEffect(() => {
+    translateReqSeqRef.current++;
     setShowTranslated(false);
     setTranslating(false);
     setTranslateErr('');
@@ -129,6 +134,23 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 'Safe HTML rendering, layout-preserving translation, OTP extraction & attachments'
               )}
         </p>
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-400 dark:text-slate-500">
+          {onOpenPalette ? (
+            <button
+              type="button"
+              onClick={onOpenPalette}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+            >
+              <kbd className="font-mono text-[10px] px-1 py-[1px] rounded bg-slate-100 dark:bg-slate-800">
+                ⌘K
+              </kbd>
+              <span>{tr('聚光灯全文搜索与快捷指令', 'Spotlight Search & Commands')}</span>
+            </button>
+          ) : null}
+          <span className="hidden sm:inline">
+            {tr('Alt+↑/↓ 切换邮件 · Esc 退出', 'Alt+↑/↓ Switch mail · Esc Clear')}
+          </span>
+        </div>
       </main>
     );
   }
@@ -158,37 +180,34 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       return;
     }
 
+    const reqSeq = ++translateReqSeqRef.current;
     setTranslating(true);
     setTranslateErr('');
     try {
       const res = await api.translateMessage(detail.id, force);
+      if (reqSeq !== translateReqSeqRef.current) return;
       setTranslatedSubject(res.translated_subject || '');
       setTranslatedBody(res.translated_body || '');
       setHasTranslatedHTML(Boolean(res.has_translated_html));
       setTransRev((r) => r + 1);
       setShowTranslated(true);
     } catch (e: any) {
+      if (reqSeq !== translateReqSeqRef.current) return;
       setTranslateErr(e.message || tr('翻译失败', 'Translation failed'));
     } finally {
-      setTranslating(false);
+      if (reqSeq === translateReqSeqRef.current) {
+        setTranslating(false);
+      }
     }
   };
 
-  const iframeParams = new URLSearchParams();
-  if (showTranslated) {
-    iframeParams.set('translated', transMode === 'bilingual' ? 'bilingual' : '1');
-    iframeParams.set('r', String(transRev));
-  }
-  if (effectiveMailDark) {
-    iframeParams.set('theme', 'dark');
-  }
-  if (!allowRemoteImages) {
-    iframeParams.set('remote_img', '0');
-  }
-  const iframeQuery = iframeParams.toString();
-  const iframeSrc = `/api/messages/${detail.id}/html${
-    iframeQuery ? `?${iframeQuery}` : ''
-  }`;
+  const iframeSrc = buildMailSandboxUrl({
+    messageId: detail.id,
+    translatedMode: showTranslated ? transMode : 'off',
+    transRev,
+    dark: effectiveMailDark,
+    allowRemoteImages,
+  });
 
   return (
     <main className="flex-1 bg-slate-50 dark:bg-slate-950 flex flex-col min-w-0 h-full safe-area-top safe-area-bottom">
@@ -637,7 +656,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             sandbox="allow-popups allow-popups-to-escape-sandbox"
             className={`w-full flex-1 rounded-xl border shadow-2xs ${
               effectiveMailDark
-                ? 'bg-[#0f172a] border-slate-800'
+                ? 'bg-slate-900 border-slate-800'
                 : 'bg-white border-slate-200 dark:border-slate-700'
             }`}
           />

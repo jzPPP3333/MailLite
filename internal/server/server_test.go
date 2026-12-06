@@ -1066,3 +1066,241 @@ func TestSilentBackfillDoesNotLeakViaSSEReconcile(t *testing.T) {
 		}
 	}
 }
+
+func TestServerHardeningAuthLimitsAndMasking(t *testing.T) {
+	// 1. 验证 maskBatchLine 短域名邮箱与多分隔符下绝不泄露任何密码字符
+	maskCases := []struct {
+		raw       string
+		wantEmail string
+		forbidden []string
+	}{
+		{"a@b.co secret123", "a@b.co", []string{"secret", "123"}},
+		{"a@b.co\tsecret123", "a@b.co", []string{"secret", "123"}},
+		{"a@b.co,secret123", "a@b.co", []string{"secret", "123"}},
+		{"a@b.co;secret123", "a@b.co", []string{"secret", "123"}},
+		{"a@b.co----secret123", "a@b.co", []string{"secret", "123"}},
+		{"a@b.co:secret123", "a@b.co", []string{"secret", "123"}},
+		{"a@b.co|secret123", "a@b.co", []string{"secret", "123"}},
+		{"u@my-site.io superpass99", "u@my-site.io", []string{"super", "pass", "99"}},
+		{"supersecretpasswordwithoutat", "", []string{"super", "secret", "pass"}},
+		{"@secret123", "", []string{"secret", "123"}},
+	}
+	for _, tc := range maskCases {
+		got := maskBatchLine(tc.raw)
+		if tc.wantEmail != "" && !strings.HasPrefix(got, tc.wantEmail) {
+			t.Fatalf("maskBatchLine(%q) = %q, expected prefix %q", tc.raw, got, tc.wantEmail)
+		}
+		if tc.wantEmail == "" && got != "***" {
+			t.Fatalf("maskBatchLine(%q) = %q, want \"***\"", tc.raw, got)
+		}
+		for _, bad := range tc.forbidden {
+			if strings.Contains(got, bad) {
+				t.Fatalf("maskBatchLine(%q) leaked credential fragment %q in %q", tc.raw, bad, got)
+			}
+		}
+	}
+
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:       "127.0.0.1",
+		Port:       18893,
+		DataDir:    dir,
+		DisableKey: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "mailbox.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	hub := notify.NewHub()
+	// 故意传入 nil manager，同步验证各 handler 判空一致不发生 nil panic
+	srv := New(cfg, st, nil, hub)
+
+	disabled := false
+	existingAcc, err := st.CreateAccount(store.AccountInput{
+		Email:    "exist@gmail.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "abcd efgh ijkl mnop",
+		Enabled:  &disabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. AllowLAN 开启但未设 PIN 时，非回环局域网访问高危写/探测接口必须全部返回 403
+	if err := st.SaveSettings(store.SystemSettings{
+		AllowLAN:         true,
+		AccessPIN:        "",
+		IdleKeepaliveSec: 55,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	remoteHighRisk := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/accounts", `{"email":"lan@gmail.com","password":"abcd efgh ijkl mnop","enabled":false}`},
+		{http.MethodPost, "/api/accounts/batch", `{"lines":"lan2@gmail.com abcd"}`},
+		{http.MethodPost, "/api/accounts/test", `{"email":"lan@gmail.com","password":"abcd"}`},
+		{http.MethodPut, "/api/accounts/" + jsonNumber(existingAcc.ID), `{"display_name":"hijacked"}`},
+		{http.MethodDelete, "/api/accounts/" + jsonNumber(existingAcc.ID), ""},
+	}
+	if !config.IsLite {
+		remoteHighRisk = append(remoteHighRisk,
+			struct {
+				method string
+				path   string
+				body   string
+			}{http.MethodPost, "/api/notify/test-bark", `{"bark_url":"https://api.day.app/TestKey"}`},
+			struct {
+				method string
+				path   string
+				body   string
+			}{http.MethodPost, "/api/notify/test-tg", `{"tg_bot_token":"123456:ABC","tg_chat_id":"999"}`},
+			struct {
+				method string
+				path   string
+				body   string
+			}{http.MethodPost, "/api/tg/send", `{"account_id":1,"to":"a@b.com","subject":"hi","body":"hello"}`},
+		)
+	}
+	for _, tc := range remoteHighRisk {
+		req := httptest.NewRequest(tc.method, "http://192.168.1.10:18893"+tc.path, bytes.NewBufferString(tc.body))
+		req.RemoteAddr = "192.168.1.99:54321"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("AllowLAN no-PIN remote %s %s expected 403, got %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "PIN") {
+			t.Fatalf("AllowLAN no-PIN remote %s %s expected PIN hint in error body, got %s", tc.method, tc.path, rec.Body.String())
+		}
+	}
+
+	// 3. 设置 PIN 并通过认证后，局域网持有有效 Cookie 的管理请求正常放行
+	if err := st.SaveSettings(store.SystemSettings{
+		AllowLAN:         true,
+		AccessPIN:        "135790",
+		IdleKeepaliveSec: 55,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	authReq := httptest.NewRequest(http.MethodPost, "http://192.168.1.10:18893/api/lan-auth", bytes.NewBufferString(`{"pin":"135790"}`))
+	authReq.RemoteAddr = "192.168.1.99:54322"
+	authRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(authRec, authReq)
+	if authRec.Code != http.StatusOK || len(authRec.Result().Cookies()) == 0 {
+		t.Fatalf("LAN auth with PIN failed: %d %s", authRec.Code, authRec.Body.String())
+	}
+	authCookie := authRec.Result().Cookies()[0]
+
+	updLANReq := httptest.NewRequest(http.MethodPut, "http://192.168.1.10:18893/api/accounts/"+jsonNumber(existingAcc.ID), bytes.NewBufferString(`{"display_name":"已鉴权更新"}`))
+	updLANReq.RemoteAddr = "192.168.1.99:54323"
+	updLANReq.AddCookie(authCookie)
+	updLANRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(updLANRec, updLANReq)
+	if updLANRec.Code != http.StatusOK {
+		t.Fatalf("authenticated LAN PUT /api/accounts/{id} expected 200, got %d: %s", updLANRec.Code, updLANRec.Body.String())
+	}
+
+	// 4. 验证超长 JSON Body (超过 1MB) 被 MaxBytesReader 拦截返回 413
+	oversized := `{"lines":"` + strings.Repeat("a", defaultMaxJSONBodyBytes+1024) + `"}`
+	for _, ep := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPut, "/api/settings"},
+		{http.MethodPost, "/api/accounts"},
+		{http.MethodPost, "/api/accounts/batch"},
+		{http.MethodPost, "/api/tg/prefs"},
+		{http.MethodPost, "/api/tg/folders"},
+	} {
+		req := httptest.NewRequest(ep.method, "http://127.0.0.1:18893"+ep.path, bytes.NewBufferString(oversized))
+		req.RemoteAddr = "127.0.0.1:50010"
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversized body on %s %s expected 413, got %d: %s", ep.method, ep.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 5. 验证批量导入超过 200 行返回 400 且零写入，短域名失败行不回显密码
+	var tooMany strings.Builder
+	for i := 0; i <= maxBatchImportLines; i++ {
+		tooMany.WriteString("user" + strconv.Itoa(i) + "@gmail.com pass123456\n")
+	}
+	batchLimitBody, _ := json.Marshal(map[string]any{"lines": tooMany.String()})
+	batchLimitReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18893/api/accounts/batch", bytes.NewReader(batchLimitBody))
+	batchLimitReq.RemoteAddr = "127.0.0.1:50011"
+	batchLimitRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(batchLimitRec, batchLimitReq)
+	if batchLimitRec.Code != http.StatusBadRequest {
+		t.Fatalf("batch import >%d lines expected 400, got %d: %s", maxBatchImportLines, batchLimitRec.Code, batchLimitRec.Body.String())
+	}
+
+	// 验证失败行（分号分隔）响应里绝不包含密码明文
+	badLineBody, _ := json.Marshal(map[string]any{"lines": "a@b.co;MySecretPass999"})
+	badLineReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18893/api/accounts/batch", bytes.NewReader(badLineBody))
+	badLineReq.RemoteAddr = "127.0.0.1:50012"
+	badLineRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(badLineRec, badLineReq)
+	if badLineRec.Code != http.StatusOK {
+		t.Fatalf("batch import bad line expected 200 report, got %d", badLineRec.Code)
+	}
+	if strings.Contains(badLineRec.Body.String(), "MySecret") || strings.Contains(badLineRec.Body.String(), "Pass999") {
+		t.Fatalf("batch import failure response leaked secret: %s", badLineRec.Body.String())
+	}
+
+	// 6. 验证 nil manager 下的其他接口调用安全不 panic
+	nilMgrReqs := []struct {
+		method   string
+		path     string
+		body     string
+		wantCode int
+	}{
+		{http.MethodPost, "/api/accounts/test", `{"email":"x@gmail.com","password":"abc"}`, http.StatusServiceUnavailable},
+		{http.MethodPost, "/api/accounts/sync-all", "", http.StatusOK},
+		{http.MethodPost, "/api/messages/actions", `{"action":"mark_all_read"}`, http.StatusOK},
+	}
+	for _, tc := range nilMgrReqs {
+		req := httptest.NewRequest(tc.method, "http://127.0.0.1:18893"+tc.path, bytes.NewBufferString(tc.body))
+		req.RemoteAddr = "127.0.0.1:50013"
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != tc.wantCode {
+			t.Fatalf("nil manager %s %s expected %d, got %d: %s", tc.method, tc.path, tc.wantCode, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 7. 验证 GetSettings() 出错时，handleLANAuth 与 handleUpdateSettings 立即返回 500，严禁跳过 PIN 校验放行
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	errAuthReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18893/api/lan-auth", bytes.NewBufferString(`{"pin":"wrong"}`))
+	errAuthReq.RemoteAddr = "127.0.0.1:50014"
+	errAuthRec := httptest.NewRecorder()
+	srv.handleLANAuth(errAuthRec, errAuthReq)
+	if errAuthRec.Code != http.StatusInternalServerError {
+		t.Fatalf("handleLANAuth when GetSettings fails must return 500, got %d: %s", errAuthRec.Code, errAuthRec.Body.String())
+	}
+
+	errUpdReq := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:18893/api/settings", bytes.NewBufferString(`{"allow_lan":true}`))
+	errUpdReq.RemoteAddr = "127.0.0.1:50015"
+	errUpdRec := httptest.NewRecorder()
+	srv.handleUpdateSettings(errUpdRec, errUpdReq)
+	if errUpdRec.Code != http.StatusInternalServerError {
+		t.Fatalf("handleUpdateSettings when GetSettings fails must return 500, got %d: %s", errUpdRec.Code, errUpdRec.Body.String())
+	}
+}

@@ -120,6 +120,7 @@ check_consistency() {
     fi
   }
 
+  cfg_ver="$(sed -n 's/^var Version = "\(v[^"]*\)"/\1/p' internal/config/config.go | head -n 1)"
   mk_ver="$(sed -n 's/^VERSION[[:space:]]*?=[[:space:]]*\([^[:space:]]*\)/\1/p' Makefile | head -n 1)"
   dk_ver="$(sed -n 's/^ARG VERSION=\([^[:space:]]*\)/\1/p' Dockerfile | head -n 1)"
   pkg_ver="$(sed -n '1,10s/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' web/package.json | head -n 1)"
@@ -130,6 +131,7 @@ check_consistency() {
   rm_en_ver="$(sed -n 's/.*maillite-full-\(v[0-9][^[:space:]]*\)-darwin-arm64\.tar\.gz.*/\1/p' README.en.md | head -n 1)"
   inst_ver="$(sed -n 's/.*--version \(v[0-9][0-9A-Za-z.-]*\).*/\1/p; s/.*(e\.g\. \(v[0-9][0-9A-Za-z.-]*\)).*/\1/p' install.sh | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
 
+  check_item "internal/config/config.go" "$cfg_ver" "$CURRENT_TAG"
   check_item "Makefile" "$mk_ver" "$CURRENT_TAG"
   check_item "Dockerfile" "$dk_ver" "$CURRENT_TAG"
   check_item "web/package.json" "$pkg_ver" "$CURRENT_VER"
@@ -236,6 +238,7 @@ if [ "$CURRENT_TAG" = "$NEW_TAG" ]; then
 fi
 
 FILES="cmd/mailbox-hub/main.go
+internal/config/config.go
 Makefile
 Dockerfile
 web/package.json
@@ -257,16 +260,27 @@ if [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
-# Rewrite helper: reads file into memory via awk and writes back atomically without temp files
+# Rewrite helper: writes transformed content to a same-directory temp file (preserving mode) then atomically renames it into place
 rewrite_file() {
   file="$1"
   script="$2"
-  content="$(awk -v tag="$NEW_TAG" -v ver="$NEW_VER" "$script" "$file")"
-  printf '%s\n' "$content" > "$file"
+  tmp_file="$(mktemp "${file}.tmp.XXXXXX")"
+  cp -p "$file" "$tmp_file"
+  if awk -v tag="$NEW_TAG" -v ver="$NEW_VER" "$script" "$file" > "$tmp_file"; then
+    mv "$tmp_file" "$file"
+  else
+    rm -f "$tmp_file"
+    exit 1
+  fi
 }
 
 rewrite_file "cmd/mailbox-hub/main.go" '
   /^var version = "v[^"]*"$/ { $0 = "var version = \"" tag "\"" }
+  { print }
+'
+
+rewrite_file "internal/config/config.go" '
+  /^var Version = "v[^"]*"$/ { $0 = "var Version = \"" tag "\"" }
   { print }
 '
 
@@ -330,7 +344,9 @@ rewrite_file "install.sh" '
 # Automatically stamp [Unreleased] in CHANGELOG.md with the new release tag & date if not already present
 if [ -f "CHANGELOG.md" ] && ! grep -Fq "## [${NEW_TAG}]" "CHANGELOG.md"; then
   REL_DATE="$(date +%Y-%m-%d)"
-  cl_content="$(awk -v tag="$NEW_TAG" -v dt="$REL_DATE" '
+  cl_tmp="$(mktemp "CHANGELOG.md.tmp.XXXXXX")"
+  cp -p "CHANGELOG.md" "$cl_tmp"
+  if awk -v tag="$NEW_TAG" -v dt="$REL_DATE" '
     /^## \[Unreleased\]/ && !stamped {
       print "## [Unreleased]"
       print ""
@@ -341,8 +357,12 @@ if [ -f "CHANGELOG.md" ] && ! grep -Fq "## [${NEW_TAG}]" "CHANGELOG.md"; then
       next
     }
     { print }
-  ' "CHANGELOG.md")"
-  printf '%s\n' "$cl_content" > "CHANGELOG.md"
+  ' "CHANGELOG.md" > "$cl_tmp"; then
+    mv "$cl_tmp" "CHANGELOG.md"
+  else
+    rm -f "$cl_tmp"
+    exit 1
+  fi
   echo "  [STAMP]  CHANGELOG.md                       ## [${NEW_TAG}] - ${REL_DATE}"
 fi
 

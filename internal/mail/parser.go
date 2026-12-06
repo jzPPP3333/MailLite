@@ -2,12 +2,14 @@ package mail
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"html"
 	"io"
 	"mime"
 	"mime/quotedprintable"
+	netmail "net/mail"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,7 +22,11 @@ import (
 	"github.com/emersion/go-message"
 	"github.com/emersion/go-message/charset"
 	gomail "github.com/emersion/go-message/mail"
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/korean"
 	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
 	"golang.org/x/text/encoding/unicode"
 
 	"mailbox-hub/internal/otp"
@@ -28,17 +34,63 @@ import (
 )
 
 func init() {
-	// 补充国内邮件服务端常见的非标准字符集名称映射
+	// 补充国内外各主流邮局（QQ/163/Yahoo/Yandex/港台日韩/西欧）常见的非标准字符集名称映射
 	charset.RegisterEncoding("gb2312", simplifiedchinese.GB18030)
 	charset.RegisterEncoding("gbk", simplifiedchinese.GB18030)
 	charset.RegisterEncoding("cp936", simplifiedchinese.GB18030)
+	charset.RegisterEncoding("ms936", simplifiedchinese.GB18030)
+	charset.RegisterEncoding("gb18030", simplifiedchinese.GB18030)
 	charset.RegisterEncoding("utf8", unicode.UTF8)
+	charset.RegisterEncoding("big5", traditionalchinese.Big5)
+	charset.RegisterEncoding("cp950", traditionalchinese.Big5)
+	charset.RegisterEncoding("big5-hkscs", traditionalchinese.Big5)
+	charset.RegisterEncoding("shift_jis", japanese.ShiftJIS)
+	charset.RegisterEncoding("shift-jis", japanese.ShiftJIS)
+	charset.RegisterEncoding("sjis", japanese.ShiftJIS)
+	charset.RegisterEncoding("x-sjis", japanese.ShiftJIS)
+	charset.RegisterEncoding("cp932", japanese.ShiftJIS)
+	charset.RegisterEncoding("ms932", japanese.ShiftJIS)
+	charset.RegisterEncoding("windows-31j", japanese.ShiftJIS)
+	charset.RegisterEncoding("euc-jp", japanese.EUCJP)
+	charset.RegisterEncoding("iso-2022-jp", japanese.ISO2022JP)
+	charset.RegisterEncoding("euc-kr", korean.EUCKR)
+	charset.RegisterEncoding("cp949", korean.EUCKR)
+	charset.RegisterEncoding("ks_c_5601-1987", korean.EUCKR)
+	charset.RegisterEncoding("windows-1251", charmap.Windows1251)
+	charset.RegisterEncoding("cp1251", charmap.Windows1251)
+	charset.RegisterEncoding("win-1251", charmap.Windows1251)
+	charset.RegisterEncoding("koi8-r", charmap.KOI8R)
+	charset.RegisterEncoding("koi8r", charmap.KOI8R)
+	charset.RegisterEncoding("koi8-u", charmap.KOI8U)
+	charset.RegisterEncoding("windows-1252", charmap.Windows1252)
+	charset.RegisterEncoding("cp1252", charmap.Windows1252)
+	charset.RegisterEncoding("iso8859-1", charmap.ISO8859_1)
+	charset.RegisterEncoding("iso-8859-1", charmap.ISO8859_1)
+	charset.RegisterEncoding("latin1", charmap.ISO8859_1)
+
+	message.CharsetReader = tolerantCharsetReader
 }
 
-// NewWordDecoder 返回支持 GBK/GB18030/UTF-8 等全字符集的 RFC 2047 邮件头解码器
+func cleanCharsetName(cs string) string {
+	cleaned := strings.TrimSpace(cs)
+	if idx := strings.IndexAny(cleaned, "; \t\r\n"); idx >= 0 {
+		cleaned = cleaned[:idx]
+	}
+	return strings.ToLower(strings.Trim(cleaned, "\"'`"))
+}
+
+func tolerantCharsetReader(cs string, input io.Reader) (io.Reader, error) {
+	norm := cleanCharsetName(cs)
+	if norm == "" || norm == "utf-8" || norm == "utf8" || norm == "us-ascii" || norm == "ascii" {
+		return input, nil
+	}
+	return charset.Reader(norm, input)
+}
+
+// NewWordDecoder 返回支持全字符集与非标参数清洗的 RFC 2047 邮件头解码器
 func NewWordDecoder() *mime.WordDecoder {
 	return &mime.WordDecoder{
-		CharsetReader: charset.Reader,
+		CharsetReader: tolerantCharsetReader,
 	}
 }
 
@@ -73,35 +125,113 @@ var (
 
 const blankPixelDataURI = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
 
-// ParseRawMessage 解析完整 RFC822 邮件字节流并将附件写入本地缓存目录
-func ParseRawMessage(raw []byte, attachmentsDir string, accountID int64, uid uint32, fallbackDate time.Time) (*ParsedMessage, error) {
-	mr, err := gomail.CreateReader(bytes.NewReader(raw))
-	if err != nil && (!message.IsUnknownCharset(err) || mr == nil) {
-		return nil, fmt.Errorf("解析邮件头失败: %w", err)
-	}
-
+// ParseMessageHeader 解析 RFC822 原始邮件头字节流（供超大邮件 BODY.PEEK[HEADER] 提取元信息，避免依赖易出错的 IMAP ENVELOPE）
+func ParseMessageHeader(rawHeader []byte, fallbackDate time.Time, extraRecipientHints ...string) *ParsedMessage {
 	out := &ParsedMessage{
 		ReceivedAt: fallbackDate,
 	}
-
-	if msgID, err := mr.Header.MessageID(); err == nil {
-		out.MessageID = msgID
+	if len(bytes.TrimSpace(rawHeader)) == 0 {
+		return out
 	}
-	if subj, err := mr.Header.Subject(); err == nil {
+	buf := rawHeader
+	if !bytes.HasSuffix(buf, []byte("\r\n\r\n")) && !bytes.HasSuffix(buf, []byte("\n\n")) {
+		buf = append(append([]byte(nil), buf...), '\r', '\n', '\r', '\n')
+	}
+	if mr, err := createTolerantMailReader(buf); err == nil && mr != nil {
+		populateMessageHeaderFields(out, mr.Header)
+		return out
+	}
+	populateLooseHeaderLines(out, rawHeader)
+	return out
+}
+
+// ParseRawMessage 解析完整 RFC822 邮件字节流并将附件写入本地缓存目录；
+// 可选传入 extraRecipientHints（例如收件账号地址），在解析阶段一次性提取验证码避免二次重复扫描
+func ParseRawMessage(raw []byte, attachmentsDir string, accountID int64, uid uint32, fallbackDate time.Time, extraRecipientHints ...string) (*ParsedMessage, error) {
+	return parseRawMessageDepth(raw, attachmentsDir, accountID, uid, fallbackDate, 0, extraRecipientHints...)
+}
+
+func parseRawMessageDepth(raw []byte, attachmentsDir string, accountID int64, uid uint32, fallbackDate time.Time, depth int, extraRecipientHints ...string) (*ParsedMessage, error) {
+	parsed, needEncodingRetry, err := parseRawMessageOnce(raw, attachmentsDir, accountID, uid, fallbackDate, depth, extraRecipientHints...)
+	if needEncodingRetry {
+		normalized := normalizeRawTransferEncoding(raw)
+		if !bytes.Equal(normalized, raw) {
+			if retried, _, rErr := parseRawMessageOnce(normalized, attachmentsDir, accountID, uid, fallbackDate, depth, extraRecipientHints...); rErr == nil && retried != nil {
+				return retried, nil
+			}
+		}
+	}
+	if err == nil && parsed != nil {
+		if parsed.TextBody != "" || parsed.HTMLBody != "" || len(parsed.Attachments) > 0 || len(bytes.TrimSpace(raw)) == 0 {
+			return parsed, nil
+		}
+		fallback := parseFallbackRawMessage(raw, fallbackDate, extraRecipientHints...)
+		if fallback.TextBody != "" || fallback.HTMLBody != "" {
+			parsed.TextBody = fallback.TextBody
+			parsed.HTMLBody = fallback.HTMLBody
+			parsed.Snippet = fallback.Snippet
+			if parsed.OTPCode == "" {
+				parsed.OTPCode = fallback.OTPCode
+			}
+			if parsed.VerifyURL == "" {
+				parsed.VerifyURL = fallback.VerifyURL
+			}
+		}
+		return parsed, nil
+	}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		return parseFallbackRawMessage(raw, fallbackDate, extraRecipientHints...), nil
+	}
+	return nil, err
+}
+
+func createTolerantMailReader(raw []byte) (*gomail.Reader, error) {
+	ent, err := message.Read(bytes.NewReader(raw))
+	if err != nil && (!isTolerableEntityError(err) || ent == nil) {
+		return nil, err
+	}
+	if ent == nil {
+		return nil, fmt.Errorf("空的邮件实体")
+	}
+	return gomail.NewReader(ent), nil
+}
+
+func isTolerableEntityError(err error) bool {
+	return message.IsUnknownCharset(err) || message.IsUnknownEncoding(err)
+}
+
+func populateMessageHeaderFields(out *ParsedMessage, hdr gomail.Header) {
+	if msgID, err := hdr.MessageID(); err == nil {
+		out.MessageID = msgID
+	} else if rawID := strings.Trim(hdr.Get("Message-ID"), "<> \t\r\n"); rawID != "" {
+		out.MessageID = rawID
+	}
+	if subj, err := hdr.Subject(); err == nil {
 		out.Subject = decodeIfRFC2047(subj)
 	} else {
-		out.Subject = decodeFallbackHeader(mr.Header.Get("Subject"))
+		out.Subject = decodeFallbackHeader(hdr.Get("Subject"))
 	}
-	if dt, err := mr.Header.Date(); err == nil && !dt.IsZero() {
+	if dt, err := hdr.Date(); err == nil && !dt.IsZero() {
 		out.ReceivedAt = dt
+	} else if rawDate := strings.TrimSpace(hdr.Get("Date")); rawDate != "" {
+		if parsedDt, dErr := netmail.ParseDate(rawDate); dErr == nil && !parsedDt.IsZero() {
+			out.ReceivedAt = parsedDt
+		}
 	}
-	if fromList, err := mr.Header.AddressList("From"); err == nil && len(fromList) > 0 {
+	if fromList, err := hdr.AddressList("From"); err == nil && len(fromList) > 0 {
 		out.FromName = decodeIfRFC2047(fromList[0].Name)
 		out.FromAddress = strings.TrimSpace(fromList[0].Address)
 	} else {
-		out.FromAddress = decodeFallbackHeader(mr.Header.Get("From"))
+		rawFrom := decodeFallbackHeader(hdr.Get("From"))
+		if m := reFallbackHeaderEmail.FindString(rawFrom); m != "" {
+			out.FromAddress = m
+			namePart := strings.Trim(strings.Replace(rawFrom, m, "", 1), " <>\"'\t\r\n")
+			out.FromName = namePart
+		} else {
+			out.FromAddress = rawFrom
+		}
 	}
-	if toList, err := mr.Header.AddressList("To"); err == nil && len(toList) > 0 {
+	if toList, err := hdr.AddressList("To"); err == nil && len(toList) > 0 {
 		addrs := make([]string, 0, len(toList))
 		for _, addr := range toList {
 			if addr.Address != "" {
@@ -111,12 +241,68 @@ func ParseRawMessage(raw []byte, attachmentsDir string, accountID int64, uid uin
 		out.ToAddress = strings.Join(addrs, ", ")
 	}
 	if out.ToAddress == "" {
-		out.ToAddress = extractFallbackRecipient(mr.Header)
+		out.ToAddress = extractFallbackRecipient(hdr)
 	}
+}
+
+func extractInlineExplicitFilename(h *gomail.InlineHeader) string {
+	if _, dispParams, err := h.ContentDisposition(); err == nil {
+		if fn := strings.TrimSpace(dispParams["filename"]); fn != "" {
+			return decodeIfRFC2047(fn)
+		}
+	}
+	if _, ctParams, err := h.ContentType(); err == nil {
+		if fn := strings.TrimSpace(ctParams["name"]); fn != "" {
+			return decodeIfRFC2047(fn)
+		}
+	}
+	return ""
+}
+
+func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid uint32, fallbackDate time.Time, depth int, extraRecipientHints ...string) (*ParsedMessage, bool, error) {
+	ent, err := message.Read(bytes.NewReader(raw))
+	if err != nil {
+		if message.IsUnknownEncoding(err) {
+			return nil, true, err
+		}
+		if !message.IsUnknownCharset(err) || ent == nil {
+			return nil, false, fmt.Errorf("解析邮件头失败: %w", err)
+		}
+	}
+	mr := gomail.NewReader(ent)
+
+	out := &ParsedMessage{
+		ReceivedAt: fallbackDate,
+	}
+	populateMessageHeaderFields(out, mr.Header)
 
 	var plainParts []string
 	var htmlParts []string
+	var embeddedPlainParts []string
+	var embeddedHTMLParts []string
+	var embeddedOTP string
+	var embeddedVerifyURL string
 	attIdx := 0
+
+	appendNestedMessage := func(nestedBytes []byte) {
+		if depth >= 2 || len(bytes.TrimSpace(nestedBytes)) == 0 {
+			return
+		}
+		if nested, nErr := parseRawMessageDepth(nestedBytes, "", accountID, uid, out.ReceivedAt, depth+1, extraRecipientHints...); nErr == nil && nested != nil {
+			if nested.TextBody != "" {
+				embeddedPlainParts = append(embeddedPlainParts, nested.TextBody)
+			}
+			if nested.HTMLBody != "" {
+				embeddedHTMLParts = append(embeddedHTMLParts, nested.HTMLBody)
+			}
+			if embeddedOTP == "" && nested.OTPCode != "" {
+				embeddedOTP = nested.OTPCode
+			}
+			if embeddedVerifyURL == "" && nested.VerifyURL != "" {
+				embeddedVerifyURL = nested.VerifyURL
+			}
+		}
+	}
 
 	for {
 		p, partErr := mr.NextPart()
@@ -124,8 +310,11 @@ func ParseRawMessage(raw []byte, attachmentsDir string, accountID int64, uid uin
 			break
 		}
 		if partErr != nil {
-			if message.IsUnknownCharset(partErr) && p != nil {
-				// 继续读取
+			if message.IsUnknownEncoding(partErr) {
+				return out, true, nil
+			}
+			if isTolerableEntityError(partErr) && p != nil {
+				// 继续读取未知字符集分片原始字节并按分片 charset 提示转码
 			} else {
 				break
 			}
@@ -133,28 +322,70 @@ func ParseRawMessage(raw []byte, attachmentsDir string, accountID int64, uid uin
 
 		switch h := p.Header.(type) {
 		case *gomail.InlineHeader:
-			ct, _, _ := h.ContentType()
-			ct = strings.ToLower(ct)
+			ct, ctParams, _ := h.ContentType()
+			ct = strings.ToLower(strings.TrimSpace(ct))
+			partCharset := ctParams["charset"]
 			cid := strings.Trim(h.Get("Content-ID"), "<> \t\r\n")
+			explicitFilename := extractInlineExplicitFilename(h)
 
-			bodyBytes, readErr := io.ReadAll(io.LimitReader(p.Body, 15*1024*1024))
-			if readErr != nil {
+			bodyBytes, readErr := io.ReadAll(io.LimitReader(p.Body, 25*1024*1024))
+			if readErr != nil && len(bodyBytes) == 0 {
+				// 若因短 Base64 缺少 '=' padding 触发读取失败，交给编码归一化重试挽救
+				if strings.Contains(strings.ToLower(h.Get("Content-Transfer-Encoding")), "base64") {
+					return out, true, nil
+				}
 				continue
 			}
 
-			if strings.HasPrefix(ct, "text/plain") && cid == "" {
-				plainParts = append(plainParts, ensureUTF8(bodyBytes))
-			} else if strings.HasPrefix(ct, "text/html") && cid == "" {
-				htmlParts = append(htmlParts, ensureUTF8(bodyBytes))
-			} else if cid != "" || strings.HasPrefix(ct, "image/") {
+			if strings.HasPrefix(ct, "message/rfc822") || strings.HasPrefix(ct, "message/global") {
+				appendNestedMessage(bodyBytes)
+				if len(bodyBytes) > 0 {
+					attIdx++
+					fn := explicitFilename
+					if fn == "" {
+						fn = fmt.Sprintf("forwarded_%d.eml", attIdx)
+					}
+					localPath := saveAttachmentFile(attachmentsDir, accountID, uid, attIdx, fn, bodyBytes)
+					out.HasAttachments = true
+					out.Attachments = append(out.Attachments, store.Attachment{
+						Filename:    sanitizeFilename(fn),
+						ContentType: "message/rfc822",
+						ContentID:   cid,
+						IsInline:    false,
+						Size:        int64(len(bodyBytes)),
+						LocalPath:   localPath,
+					})
+				}
+				continue
+			}
+
+			if strings.HasPrefix(ct, "text/plain") && cid == "" && explicitFilename == "" {
+				plainParts = append(plainParts, decodeBytesWithCharsetHint(bodyBytes, partCharset))
+			} else if strings.HasPrefix(ct, "text/html") && cid == "" && explicitFilename == "" {
+				htmlParts = append(htmlParts, decodeBytesWithCharsetHint(bodyBytes, partCharset))
+			} else if ct == "" && cid == "" && explicitFilename == "" && len(bodyBytes) > 0 {
+				plainParts = append(plainParts, decodeBytesWithCharsetHint(bodyBytes, partCharset))
+			} else if len(bodyBytes) > 0 {
+				// 保留 Apple Mail / iCloud / Gmail / 飞书等默认以 Content-Disposition: inline 发送的 PDF/文档/压缩包与内联图片
 				attIdx++
-				filename := guessInlineFilename(h, ct, attIdx)
+				filename := explicitFilename
+				if filename == "" {
+					filename = guessInlineFilename(h, ct, attIdx)
+				}
+				effCT := ct
+				if effCT == "" {
+					effCT = "application/octet-stream"
+				}
+				isInline := cid != ""
+				if !isInline {
+					out.HasAttachments = true
+				}
 				localPath := saveAttachmentFile(attachmentsDir, accountID, uid, attIdx, filename, bodyBytes)
 				out.Attachments = append(out.Attachments, store.Attachment{
-					Filename:    filename,
-					ContentType: ct,
+					Filename:    sanitizeFilename(filename),
+					ContentType: effCT,
 					ContentID:   cid,
-					IsInline:    true,
+					IsInline:    isInline,
 					Size:        int64(len(bodyBytes)),
 					LocalPath:   localPath,
 				})
@@ -163,30 +394,45 @@ func ParseRawMessage(raw []byte, attachmentsDir string, accountID int64, uid uin
 		case *gomail.AttachmentHeader:
 			attIdx++
 			ct, _, _ := h.ContentType()
+			ct = strings.ToLower(strings.TrimSpace(ct))
 			if ct == "" {
 				ct = "application/octet-stream"
 			}
 			filename, fnErr := h.Filename()
 			if fnErr != nil || strings.TrimSpace(filename) == "" {
-				filename = fmt.Sprintf("attachment_%d.bin", attIdx)
+				if strings.HasPrefix(ct, "message/rfc822") || strings.HasPrefix(ct, "message/global") {
+					filename = fmt.Sprintf("forwarded_%d.eml", attIdx)
+				} else {
+					filename = fmt.Sprintf("attachment_%d.bin", attIdx)
+				}
+			} else {
+				filename = decodeIfRFC2047(filename)
 			}
 			cid := strings.Trim(h.Get("Content-ID"), "<> \t\r\n")
 
 			bodyBytes, readErr := io.ReadAll(io.LimitReader(p.Body, 25*1024*1024))
-			if readErr != nil {
+			if readErr != nil && len(bodyBytes) == 0 {
 				continue
+			}
+			if strings.HasPrefix(ct, "message/rfc822") || strings.HasPrefix(ct, "message/global") {
+				appendNestedMessage(bodyBytes)
 			}
 			localPath := saveAttachmentFile(attachmentsDir, accountID, uid, attIdx, filename, bodyBytes)
 			out.HasAttachments = true
 			out.Attachments = append(out.Attachments, store.Attachment{
 				Filename:    sanitizeFilename(filename),
-				ContentType: strings.ToLower(ct),
+				ContentType: ct,
 				ContentID:   cid,
 				IsInline:    false,
 				Size:        int64(len(bodyBytes)),
 				LocalPath:   localPath,
 			})
 		}
+	}
+
+	if len(plainParts) == 0 && len(htmlParts) == 0 {
+		plainParts = embeddedPlainParts
+		htmlParts = embeddedHTMLParts
 	}
 
 	out.TextBody = strings.TrimSpace(strings.Join(plainParts, "\n\n"))
@@ -196,8 +442,17 @@ func ParseRawMessage(raw []byte, attachmentsDir string, accountID int64, uid uin
 		out.TextBody = htmlToPlainSnippet(out.HTMLBody, 0)
 	}
 	out.Snippet = buildSnippet(out.TextBody, out.HTMLBody)
-	out.OTPCode = otp.ExtractWithHints(out.Subject, out.TextBody, out.HTMLBody, out.ToAddress)
+	otpHints := make([]string, 0, len(extraRecipientHints)+1)
+	otpHints = append(otpHints, extraRecipientHints...)
+	otpHints = append(otpHints, out.ToAddress)
+	out.OTPCode = otp.ExtractWithHints(out.Subject, out.TextBody, out.HTMLBody, otpHints...)
+	if out.OTPCode == "" && embeddedOTP != "" {
+		out.OTPCode = embeddedOTP
+	}
 	out.VerifyURL = otp.ExtractVerifyURL(out.Subject, out.TextBody, out.HTMLBody)
+	if out.VerifyURL == "" && embeddedVerifyURL != "" {
+		out.VerifyURL = embeddedVerifyURL
+	}
 
 	if !out.HasAttachments {
 		for _, a := range out.Attachments {
@@ -207,7 +462,7 @@ func ParseRawMessage(raw []byte, attachmentsDir string, accountID int64, uid uin
 			}
 		}
 	}
-	return out, nil
+	return out, false, nil
 }
 
 // TextPartSpec 描述大邮件中需要单独拉取的文本分片路径与编码
@@ -232,14 +487,14 @@ func InspectBodyStructure(bs imap.BodyStructure) ([]TextPartSpec, []store.Attach
 		if !ok {
 			return true
 		}
-		media := strings.ToLower(sp.MediaType())
+		media := strings.ToLower(strings.TrimSpace(sp.MediaType()))
 		partKey := formatPartPath(path)
 		cid := strings.Trim(sp.ID, "<> ")
-		filename := sp.Filename()
+		filename := decodeIfRFC2047(sp.Filename())
 		disp := sp.Disposition()
-		isAttachment := (disp != nil && strings.EqualFold(disp.Value, "attachment")) || filename != ""
+		explicitAtt := disp != nil && strings.EqualFold(disp.Value, "attachment")
 
-		if (media == "text/plain" || media == "text/html") && !isAttachment && cid == "" {
+		if (media == "text/plain" || media == "text/html") && !explicitAtt && filename == "" && cid == "" {
 			cs := ""
 			if sp.Params != nil {
 				for k, v := range sp.Params {
@@ -259,9 +514,16 @@ func InspectBodyStructure(bs imap.BodyStructure) ([]TextPartSpec, []store.Attach
 			return true
 		}
 
-		if isAttachment || cid != "" {
+		isNonBodyPart := explicitAtt || filename != "" || cid != "" ||
+			(!strings.HasPrefix(media, "text/") && media != "")
+		if isNonBodyPart {
 			if filename == "" {
-				filename = fmt.Sprintf("part_%s.bin", strings.ReplaceAll(partKey, ".", "_"))
+				exts, _ := mime.ExtensionsByType(media)
+				ext := ".bin"
+				if len(exts) > 0 {
+					ext = exts[0]
+				}
+				filename = fmt.Sprintf("part_%s%s", strings.ReplaceAll(partKey, ".", "_"), ext)
 			}
 			atts = append(atts, store.Attachment{
 				PartID:      partKey,
@@ -269,7 +531,7 @@ func InspectBodyStructure(bs imap.BodyStructure) ([]TextPartSpec, []store.Attach
 				Filename:    sanitizeFilename(filename),
 				ContentType: media,
 				ContentID:   cid,
-				IsInline:    cid != "" && !isAttachment,
+				IsInline:    cid != "" && !explicitAtt,
 				Size:        int64(sp.Size),
 			})
 		}
@@ -279,27 +541,65 @@ func InspectBodyStructure(bs imap.BodyStructure) ([]TextPartSpec, []store.Attach
 	return textSpecs, atts
 }
 
-// DecodePartBytes 解码单独通过 BODY.PEEK[part] 拉取的原始分片字节（传输层编码 + 字符集）
+// DecodePartBytes 解码单独通过 BODY.PEEK[part] 拉取的原始分片字节（容错补齐缺失 '=' 的 Base64 并转换字符集）
 func DecodePartBytes(raw []byte, transferEncoding, charsetName string) ([]byte, error) {
-	var r io.Reader = bytes.NewReader(raw)
-	switch strings.ToLower(strings.TrimSpace(transferEncoding)) {
-	case "base64":
-		r = base64.NewDecoder(base64.StdEncoding, trimWhitespaceReader(raw))
-	case "quoted-printable":
-		r = quotedprintable.NewReader(r)
+	enc := strings.ToLower(strings.TrimSpace(transferEncoding))
+	if idx := strings.IndexAny(enc, ";( \t"); idx >= 0 {
+		enc = enc[:idx]
 	}
-	decoded, err := io.ReadAll(r)
+	enc = strings.Trim(enc, "\"'`")
+
+	var decoded []byte
+	var err error
+	switch enc {
+	case "base64", "base-64":
+		decoded, err = decodeLenientBase64(raw)
+	case "quoted-printable", "quoted_printable":
+		decoded, err = io.ReadAll(quotedprintable.NewReader(bytes.NewReader(raw)))
+	default:
+		decoded = raw
+	}
 	if err != nil && len(decoded) == 0 {
 		return nil, err
 	}
-	if charsetName != "" && !strings.EqualFold(charsetName, "utf-8") && !strings.EqualFold(charsetName, "us-ascii") {
-		if cr, csErr := charset.Reader(charsetName, bytes.NewReader(decoded)); csErr == nil {
+
+	normCS := cleanCharsetName(charsetName)
+	if normCS != "" && normCS != "utf-8" && normCS != "utf8" && normCS != "us-ascii" && normCS != "ascii" {
+		if cr, csErr := tolerantCharsetReader(normCS, bytes.NewReader(decoded)); csErr == nil {
 			if utf8Bytes, uErr := io.ReadAll(cr); uErr == nil {
 				return utf8Bytes, nil
 			}
 		}
 	}
 	return decoded, nil
+}
+
+func decodeLenientBase64(raw []byte) ([]byte, error) {
+	cleaned := make([]byte, 0, len(raw)+3)
+	for _, b := range raw {
+		if b != '\r' && b != '\n' && b != ' ' && b != '\t' {
+			cleaned = append(cleaned, b)
+		}
+	}
+	if len(cleaned) == 0 {
+		return nil, nil
+	}
+	// Strip existing '=' so we can normalize padding cleanly even if truncated or malformed
+	cleaned = bytes.TrimRight(cleaned, "=")
+	switch len(cleaned) % 4 {
+	case 1:
+		cleaned = cleaned[:len(cleaned)-1]
+	case 2:
+		cleaned = append(cleaned, '=', '=')
+	case 3:
+		cleaned = append(cleaned, '=')
+	}
+	out := make([]byte, base64.StdEncoding.DecodedLen(len(cleaned)))
+	n, err := base64.StdEncoding.Decode(out, cleaned)
+	if n > 0 {
+		return out[:n], nil
+	}
+	return nil, err
 }
 
 // ParsePartPath 将数据库存储的 "1.2" 解析回 []int{1, 2}
@@ -476,16 +776,6 @@ func formatPartPath(path []int) string {
 	return strings.Join(parts, ".")
 }
 
-func trimWhitespaceReader(raw []byte) io.Reader {
-	cleaned := make([]byte, 0, len(raw))
-	for _, b := range raw {
-		if b != '\r' && b != '\n' && b != ' ' && b != '\t' {
-			cleaned = append(cleaned, b)
-		}
-	}
-	return bytes.NewReader(cleaned)
-}
-
 func decodeFallbackHeader(v string) string {
 	if v == "" {
 		return ""
@@ -507,12 +797,56 @@ func decodeIfRFC2047(v string) string {
 	return s
 }
 
+func decodeBytesWithCharsetHint(b []byte, csHint string) string {
+	if len(b) == 0 {
+		return ""
+	}
+	if utf8.Valid(b) {
+		return string(b)
+	}
+	normCS := cleanCharsetName(csHint)
+	if normCS != "" {
+		if cr, err := tolerantCharsetReader(normCS, bytes.NewReader(b)); err == nil {
+			if out, rErr := io.ReadAll(cr); rErr == nil && utf8.Valid(out) {
+				return string(out)
+			}
+		}
+	}
+	return ensureUTF8(b)
+}
+
+func looksPlausibleGBK(b []byte) bool {
+	validPairs := 0
+	singleHigh := 0
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c < 0x80 {
+			continue
+		}
+		if c >= 0x81 && c <= 0xFE && i+1 < len(b) {
+			c2 := b[i+1]
+			if c2 >= 0x40 && c2 <= 0xFE && c2 != 0x7F {
+				validPairs++
+				i++
+				continue
+			}
+		}
+		singleHigh++
+	}
+	return validPairs > 0 && singleHigh == 0
+}
+
 func ensureUTF8(b []byte) string {
 	if utf8.Valid(b) {
 		return string(b)
 	}
-	decoded, err := simplifiedchinese.GB18030.NewDecoder().Bytes(b)
-	if err == nil && utf8.Valid(decoded) {
+	if looksPlausibleGBK(b) {
+		if decoded, err := simplifiedchinese.GB18030.NewDecoder().Bytes(b); err == nil && utf8.Valid(decoded) {
+			return string(decoded)
+		}
+	}
+	// 对西欧单字节高字节邮件（如含 © / € / é 等未标 charset 的通知），回退 Windows-1252 无损解码避免转成生僻汉字或丢字符
+	if decoded, err := charmap.Windows1252.NewDecoder().Bytes(b); err == nil && utf8.Valid(decoded) {
 		return string(decoded)
 	}
 	return strings.ToValidUTF8(string(b), "")
@@ -534,9 +868,8 @@ func htmlToPlainSnippet(h string, maxRunes int) string {
 }
 
 func guessInlineFilename(h *gomail.InlineHeader, ct string, idx int) string {
-	_, params, _ := h.ContentType()
-	if name := params["name"]; name != "" {
-		return sanitizeFilename(name)
+	if fn := extractInlineExplicitFilename(h); fn != "" {
+		return sanitizeFilename(fn)
 	}
 	exts, _ := mime.ExtensionsByType(ct)
 	ext := ".bin"
@@ -561,7 +894,9 @@ func saveAttachmentFile(dir string, accountID int64, uid uint32, idx int, filena
 		return ""
 	}
 	safeName := sanitizeFilename(filename)
-	full := filepath.Join(dir, fmt.Sprintf("%d_%d_%d_%s", accountID, uid, idx, safeName))
+	sum := sha256.Sum256(data)
+	// 引入内容前 4 字节指纹，彻底隔离 INBOX 与 Spam 文件夹或 UIDValidity 重置前后的同 UID 附件文件碰撞
+	full := filepath.Join(dir, fmt.Sprintf("%d_%d_%d_%x_%s", accountID, uid, idx, sum[:4], safeName))
 	if err := os.WriteFile(full, data, 0o600); err != nil {
 		return ""
 	}
@@ -602,4 +937,139 @@ func extractFallbackRecipient(h gomail.Header) string {
 		}
 	}
 	return ""
+}
+
+var (
+	reRawTransferEncoding = regexp.MustCompile(`(?im)^(Content-Transfer-Encoding\s*:\s*)([^\r\n]+)`)
+	reHeaderCharsetParam  = regexp.MustCompile(`(?i)charset\s*=\s*["']?([A-Za-z0-9_\-]+)`)
+)
+
+func normalizeRawTransferEncoding(raw []byte) []byte {
+	return reRawTransferEncoding.ReplaceAllFunc(raw, func(line []byte) []byte {
+		colon := bytes.IndexByte(line, ':')
+		if colon < 0 {
+			return line
+		}
+		val := strings.TrimSpace(string(line[colon+1:]))
+		if idx := strings.IndexAny(val, ";("); idx >= 0 {
+			val = val[:idx]
+		}
+		val = strings.ToLower(strings.Trim(val, " \t\"'`"))
+		canon := "8bit"
+		switch val {
+		case "base64", "base-64":
+			canon = "base64"
+		case "quoted-printable", "quoted_printable":
+			canon = "quoted-printable"
+		case "7bit", "7bits":
+			canon = "7bit"
+		case "binary":
+			canon = "binary"
+		}
+		return append([]byte("Content-Transfer-Encoding: "), []byte(canon)...)
+	})
+}
+
+func populateLooseHeaderLines(out *ParsedMessage, rawHeader []byte) (transferEnc string, charsetHint string) {
+	lines := strings.Split(strings.ReplaceAll(string(rawHeader), "\r\n", "\n"), "\n")
+	var unfolded []string
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			break
+		}
+		if (strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")) && len(unfolded) > 0 {
+			unfolded[len(unfolded)-1] += " " + strings.TrimSpace(line)
+			continue
+		}
+		unfolded = append(unfolded, line)
+	}
+	for _, line := range unfolded {
+		colon := strings.IndexByte(line, ':')
+		if colon <= 0 {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(line[:colon]))
+		v := strings.TrimSpace(line[colon+1:])
+		switch k {
+		case "subject":
+			if out.Subject == "" {
+				out.Subject = decodeFallbackHeader(v)
+			}
+		case "from":
+			if out.FromAddress == "" {
+				dec := decodeFallbackHeader(v)
+				if m := reFallbackHeaderEmail.FindString(dec); m != "" {
+					out.FromAddress = m
+					out.FromName = strings.Trim(strings.Replace(dec, m, "", 1), " <>\"'\t")
+				} else {
+					out.FromAddress = dec
+				}
+			}
+		case "to", "x-original-to", "envelope-to", "delivered-to":
+			if out.ToAddress == "" {
+				dec := decodeFallbackHeader(v)
+				if matches := reFallbackHeaderEmail.FindAllString(dec, -1); len(matches) > 0 {
+					out.ToAddress = strings.Join(matches, ", ")
+				}
+			}
+		case "message-id":
+			if out.MessageID == "" {
+				out.MessageID = strings.Trim(v, "<> \t")
+			}
+		case "date":
+			if dt, err := netmail.ParseDate(v); err == nil && !dt.IsZero() {
+				out.ReceivedAt = dt
+			}
+		case "content-transfer-encoding":
+			if transferEnc == "" {
+				transferEnc = v
+			}
+		case "content-type":
+			if charsetHint == "" {
+				if m := reHeaderCharsetParam.FindStringSubmatch(v); len(m) == 2 {
+					charsetHint = m[1]
+				}
+			}
+		}
+	}
+	return transferEnc, charsetHint
+}
+
+func parseFallbackRawMessage(raw []byte, fallbackDate time.Time, extraRecipientHints ...string) *ParsedMessage {
+	out := &ParsedMessage{
+		ReceivedAt: fallbackDate,
+	}
+	headerPart := raw
+	var bodyPart []byte
+	if idx := bytes.Index(raw, []byte("\r\n\r\n")); idx >= 0 {
+		headerPart = raw[:idx]
+		bodyPart = raw[idx+4:]
+	} else if idx := bytes.Index(raw, []byte("\n\n")); idx >= 0 {
+		headerPart = raw[:idx]
+		bodyPart = raw[idx+2:]
+	}
+	transferEnc, charsetHint := populateLooseHeaderLines(out, headerPart)
+
+	decodedBody := bodyPart
+	if len(bodyPart) > 0 && transferEnc != "" {
+		if dec, err := DecodePartBytes(bodyPart, transferEnc, charsetHint); err == nil && len(dec) > 0 {
+			decodedBody = dec
+		}
+	}
+
+	bodyStr := strings.TrimSpace(decodeBytesWithCharsetHint(decodedBody, charsetHint))
+	lowerBody := strings.ToLower(bodyStr)
+	if strings.Contains(lowerBody, "<html") || strings.Contains(lowerBody, "<body") || strings.Contains(lowerBody, "<div") || strings.Contains(lowerBody, "<table") {
+		out.HTMLBody = bodyStr
+		out.TextBody = htmlToPlainSnippet(bodyStr, 0)
+	} else {
+		out.TextBody = bodyStr
+	}
+	out.Snippet = buildSnippet(out.TextBody, out.HTMLBody)
+	otpHints := make([]string, 0, len(extraRecipientHints)+1)
+	otpHints = append(otpHints, extraRecipientHints...)
+	otpHints = append(otpHints, out.ToAddress)
+	out.OTPCode = otp.ExtractWithHints(out.Subject, out.TextBody, out.HTMLBody, otpHints...)
+	out.VerifyURL = otp.ExtractVerifyURL(out.Subject, out.TextBody, out.HTMLBody)
+	return out
 }

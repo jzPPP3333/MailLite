@@ -1,0 +1,299 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ChannelThread, ChatBubbleMessage, MessageSummary, SenderThread } from '../api/client';
+import type { ActiveChatTarget, TGViewMode } from './TelegramChatList';
+
+export function doesMessageMatchActiveRoom(
+  target: ActiveChatTarget | null,
+  accountScopeId: number,
+  incoming: MessageSummary,
+  incomingConvKey: string
+): boolean {
+  if (!target) return false;
+  if (target.kind === 'otp_bot') {
+    return Boolean(incoming.otp_code) && (accountScopeId === 0 || accountScopeId === incoming.account_id);
+  }
+  if (target.kind === 'channel') {
+    return target.accountId === incoming.account_id;
+  }
+  return (
+    target.senderKey === incomingConvKey &&
+    (accountScopeId === 0 || accountScopeId === incoming.account_id)
+  );
+}
+
+export interface UndoToastState {
+  message: string;
+  markedReadOTPIDs: number[];
+  archivedSenderKeys: string[];
+}
+
+export function useTelegramUndoToast(durationMs = 8500) {
+  const [undoToast, setUndoToast] = useState<UndoToastState | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    };
+  }, []);
+
+  const showUndoToast = useCallback(
+    (nextToast: UndoToastState) => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      setUndoToast(nextToast);
+      undoTimerRef.current = setTimeout(() => setUndoToast(null), durationMs);
+    },
+    [durationMs]
+  );
+
+  const dismissUndoToast = useCallback(() => {
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setUndoToast(null);
+  }, []);
+
+  return { undoToast, showUndoToast, dismissUndoToast };
+}
+
+export function getChatIdentity(target: ActiveChatTarget | null): string {
+  if (!target) return '';
+  if (target.kind === 'otp_bot') return 'otp_bot';
+  if (target.kind === 'channel') return `channel:${target.accountId}`;
+  return `sender:${target.senderKey}`;
+}
+
+export function usePersistedState<T>(
+  key: string,
+  parse: (raw: string | null) => T,
+  serialize: (val: T) => string = String
+): [T, (next: T) => void] {
+  const [state, setState] = useState<T>(() => {
+    try {
+      return parse(localStorage.getItem(key));
+    } catch {
+      return parse(null);
+    }
+  });
+
+  const update = useCallback(
+    (next: T) => {
+      setState(next);
+      try {
+        localStorage.setItem(key, serialize(next));
+      } catch {
+        // ignore
+      }
+    },
+    [key, serialize]
+  );
+
+  return [state, update];
+}
+
+export function useDebouncedTrimmed(value: string, delayMs = 200): [string, React.Dispatch<React.SetStateAction<string>>] {
+  const [debounced, setDebounced] = useState(() => value.trim());
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(value.trim()), delayMs);
+    return () => clearTimeout(t);
+  }, [value, delayMs]);
+  return [debounced, setDebounced];
+}
+
+export function parseInitialChatFromLocation(): {
+  activeChat: ActiveChatTarget | null;
+  mobileInRoom: boolean;
+} {
+  if (typeof window === 'undefined') {
+    return { activeChat: null, mobileInRoom: false };
+  }
+  const q = new URLSearchParams(window.location.search);
+  const mobileInRoom = Boolean(q.get('chat') || q.get('sender') || q.get('channel'));
+  if (q.get('chat') === 'otp') {
+    return { activeChat: { kind: 'otp_bot' }, mobileInRoom };
+  }
+  const chId = Number(q.get('channel') || 0);
+  if (chId > 0) {
+    return { activeChat: { kind: 'channel', accountId: chId }, mobileInRoom };
+  }
+  const senderParam = (q.get('sender') || '').trim().toLowerCase();
+  if (senderParam) {
+    return {
+      activeChat: {
+        kind: 'sender',
+        senderKey: senderParam,
+        senderName: q.get('name') || senderParam,
+        senderAddress: senderParam.includes('@') ? senderParam : '',
+      },
+      mobileInRoom,
+    };
+  }
+  return { activeChat: null, mobileInRoom: false };
+}
+
+interface UseTelegramShortcutsParams {
+  viewMode: TGViewMode;
+  senders: SenderThread[];
+  channels: ChannelThread[];
+  activeChat: ActiveChatTarget | null;
+  paletteOpen: boolean;
+  triageOpen: boolean;
+  htmlModalMessage: ChatBubbleMessage | null;
+  composeOpen: boolean;
+  accountModalOpen: boolean;
+  settingsOpen: boolean;
+  folderModalOpen: boolean;
+  chatSearchInput: string;
+  inspectorOpen: boolean;
+  setPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setTriageOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setHtmlModalMessage: React.Dispatch<React.SetStateAction<ChatBubbleMessage | null>>;
+  setComposeOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setChatSearchInput: React.Dispatch<React.SetStateAction<string>>;
+  setInspectorOpen: (next: boolean) => void;
+  setActiveChat: React.Dispatch<React.SetStateAction<ActiveChatTarget | null>>;
+  setMobileInRoom: React.Dispatch<React.SetStateAction<boolean>>;
+  onSelectChat: (target: ActiveChatTarget) => void;
+}
+
+export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
+  const {
+    viewMode, senders, channels, activeChat, paletteOpen, triageOpen,
+    htmlModalMessage, composeOpen, accountModalOpen, settingsOpen,
+    folderModalOpen, chatSearchInput, inspectorOpen, setPaletteOpen,
+    setTriageOpen, setHtmlModalMessage, setComposeOpen, setChatSearchInput,
+    setInspectorOpen, setActiveChat, setMobileInRoom, onSelectChat,
+  } = params;
+
+  const handleOpenHTMLModal = useCallback(
+    (msg: ChatBubbleMessage) => {
+      if (typeof window !== 'undefined' && window.innerWidth < 768 && window.history.state?.mhSubView !== 'tg_html') {
+        window.history.pushState({ mhSubView: 'tg_html' }, '', window.location.href);
+      }
+      setHtmlModalMessage(msg);
+    },
+    [setHtmlModalMessage]
+  );
+
+  const handleCloseHTMLModal = useCallback(() => {
+    if (typeof window !== 'undefined' && window.history.state?.mhSubView === 'tg_html') {
+      window.history.back();
+    } else {
+      setHtmlModalMessage(null);
+    }
+  }, [setHtmlModalMessage]);
+
+  const handleBackMobileRoom = useCallback(() => {
+    if (typeof window !== 'undefined' && window.history.state?.mhSubView === 'tg_room') {
+      window.history.back();
+    } else {
+      setMobileInRoom(false);
+    }
+  }, [setMobileInRoom]);
+
+  useEffect(() => {
+    const onPopState = (ev: PopStateEvent) => {
+      const sub = ev.state?.mhSubView;
+      if (sub !== 'tg_html') setHtmlModalMessage(null);
+      if (sub !== 'tg_room' && sub !== 'tg_html') setMobileInRoom(false);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [setHtmlModalMessage, setMobileInRoom]);
+
+  useEffect(() => {
+    const anyModalOpen =
+      settingsOpen || accountModalOpen || folderModalOpen || triageOpen || composeOpen || Boolean(htmlModalMessage);
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
+        if (anyModalOpen && !paletteOpen) return;
+        ev.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+
+      const target = ev.target as HTMLElement | null;
+      const isEditable = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+      );
+
+      if (ev.altKey && !anyModalOpen && !paletteOpen && !isEditable && ev.key.toLowerCase() === 'i') {
+        ev.preventDefault();
+        if (activeChat) setInspectorOpen(!inspectorOpen);
+        return;
+      }
+
+      if (
+        ev.altKey &&
+        !anyModalOpen &&
+        !paletteOpen &&
+        !isEditable &&
+        (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')
+      ) {
+        ev.preventDefault();
+        const delta = ev.key === 'ArrowDown' ? 1 : -1;
+        if (viewMode === 'sender' && senders.length > 0) {
+          const curIdx = activeChat?.kind === 'sender' ? senders.findIndex((s) => s.sender_key === activeChat.senderKey) : -1;
+          const next = senders[curIdx < 0 ? 0 : (curIdx + delta + senders.length) % senders.length];
+          onSelectChat({
+            kind: 'sender',
+            senderKey: next.sender_key,
+            senderName: next.sender_name,
+            senderAddress: next.sender_address,
+          });
+        } else if (viewMode === 'channel' && channels.length > 0) {
+          const curIdx = activeChat?.kind === 'channel' ? channels.findIndex((c) => c.account_id === activeChat.accountId) : -1;
+          const next = channels[curIdx < 0 ? 0 : (curIdx + delta + channels.length) % channels.length];
+          onSelectChat({ kind: 'channel', accountId: next.account_id });
+        }
+        return;
+      }
+
+      if (ev.key === 'Escape') {
+        if (paletteOpen) {
+          setPaletteOpen(false);
+          return;
+        }
+        if (triageOpen) {
+          setTriageOpen(false);
+          return;
+        }
+        if (htmlModalMessage) {
+          handleCloseHTMLModal();
+          return;
+        }
+        if (composeOpen) {
+          setComposeOpen(false);
+          return;
+        }
+        if (accountModalOpen || settingsOpen || folderModalOpen) return;
+        if (chatSearchInput) {
+          setChatSearchInput('');
+          return;
+        }
+        if (inspectorOpen && window.innerWidth < 1024) {
+          setInspectorOpen(false);
+          return;
+        }
+        if (activeChat) {
+          setActiveChat(null);
+          setMobileInRoom(false);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    viewMode, senders, channels, activeChat, paletteOpen, triageOpen,
+    htmlModalMessage, composeOpen, accountModalOpen, settingsOpen,
+    folderModalOpen, chatSearchInput, inspectorOpen, setPaletteOpen,
+    setTriageOpen, setComposeOpen, setChatSearchInput, setInspectorOpen,
+    setActiveChat, setMobileInRoom, onSelectChat, handleCloseHTMLModal,
+  ]);
+
+  return { handleOpenHTMLModal, handleCloseHTMLModal, handleBackMobileRoom };
+}

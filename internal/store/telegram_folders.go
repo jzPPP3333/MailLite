@@ -2,7 +2,6 @@ package store
 
 import (
 	"errors"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -53,189 +52,6 @@ var validFolderColors = map[string]bool{
 	"cyan":    true,
 }
 
-var sceneSecurityKeywords = []string{
-	"verify", "verification", "security", "2fa", "passcode", "login code",
-	"验证码", "安全中心", "安全提醒", "安全团队", "登录验证", "身份验证", "密保",
-}
-
-var sceneBillingKeywords = []string{
-	"billing", "invoice", "receipt", "payment", "stripe", "paypal", "paddle",
-	"subscription", "statement", "发票", "账单", "收据", "订单", "支付", "扣款", "续费", "报销", "财务",
-}
-
-var sceneDevKeywords = []string{
-	"github", "gitlab", "bitbucket", "cloudflare", "vercel", "netlify", "heroku",
-	"amazonaws", "aliyun", "qcloud", "tencentcloud", "腾讯云", "阿里云", "sentry",
-	"datadog", "grafana", "docker", "ci/cd", "pipeline", "deploy", "buildbot",
-	"webhook", "ssl", "告警", "监控", "部署", "流水线", "证书",
-}
-
-// IsValidScene 判断是否为合法的 5 大智能场景标识
-func IsValidScene(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "security", "people", "billing", "dev", "promo":
-		return true
-	default:
-		return false
-	}
-}
-
-// InferSenderScene 纯本地确定性推断会话所属 5 大智能场景（手动 sceneOverride 优先）
-func InferSenderScene(senderKey, peerName, peerAddr, lastSubject, category, sceneOverride string, otpCount, verifyCount int) string {
-	ov := strings.ToLower(strings.TrimSpace(sceneOverride))
-	if IsValidScene(ov) {
-		return ov
-	}
-
-	// 真人双向对话默认归入「真人往来 (people)」，避免因聊天主题提及合同/部署词被误归为通知组
-	if category == "people" {
-		return "people"
-	}
-
-	haystack := strings.ToLower(peerAddr + " " + peerName + " " + lastSubject + " " + senderKey)
-	if otpCount > 0 || verifyCount > 0 {
-		return "security"
-	}
-	for _, kw := range sceneSecurityKeywords {
-		if strings.Contains(haystack, kw) {
-			return "security"
-		}
-	}
-	for _, kw := range sceneBillingKeywords {
-		if strings.Contains(haystack, kw) {
-			return "billing"
-		}
-	}
-	for _, kw := range sceneDevKeywords {
-		if strings.Contains(haystack, kw) {
-			return "dev"
-		}
-	}
-	return "promo"
-}
-
-// NormalizeFolderPattern 规范化域名后缀或发件邮箱通配规则；对全匹配脏串（如 * / *@*）返回空字符串拦截
-func NormalizeFolderPattern(raw string) string {
-	p := strings.ToLower(strings.TrimSpace(raw))
-	p = strings.Trim(p, "\"'<> ")
-	if p == "" {
-		return ""
-	}
-	if strings.ContainsAny(p, " \t\r\n,;") {
-		return ""
-	}
-
-	// 拒绝仅包含通配符与分隔符的全匹配串（防止误吞全库会话）
-	strippedMeta := strings.NewReplacer("*", "", "@", "", ".", "").Replace(p)
-	if strippedMeta == "" {
-		return ""
-	}
-
-	if strings.HasPrefix(p, "@") {
-		p = "*" + p
-	} else if !strings.Contains(p, "@") {
-		if strings.HasPrefix(p, "*.") {
-			p = "*@" + p
-		} else if strings.HasPrefix(p, ".") {
-			p = "*@*" + p
-		} else if !strings.Contains(p, "*") && strings.Contains(p, ".") {
-			// 纯域名简写（如 stripe.com / edu.cn）统一规范为 *@domain
-			p = "*@" + p
-		}
-	}
-
-	// 合并连续星号避免冗余
-	for strings.Contains(p, "**") {
-		p = strings.ReplaceAll(p, "**", "*")
-	}
-	if utf8.RuneCountInString(p) > 120 {
-		runes := []rune(p)
-		p = string(runes[:120])
-	}
-	return p
-}
-
-// wildcardLinearMatch O(N) 双指针线性通配匹配，彻底杜绝正则回溯复杂度风险
-func wildcardLinearMatch(pattern, target string) bool {
-	pi, ti := 0, 0
-	starIdx, matchIdx := -1, 0
-	pLen, tLen := len(pattern), len(target)
-
-	for ti < tLen {
-		if pi < pLen && pattern[pi] == target[ti] {
-			pi++
-			ti++
-		} else if pi < pLen && pattern[pi] == '*' {
-			starIdx = pi
-			matchIdx = ti
-			pi++
-		} else if starIdx != -1 {
-			pi = starIdx + 1
-			matchIdx++
-			ti = matchIdx
-		} else {
-			return false
-		}
-	}
-	for pi < pLen && pattern[pi] == '*' {
-		pi++
-	}
-	return pi == pLen
-}
-
-// MatchFolderPattern 判断发件人邮箱/会话标识是否命中规范化后的自定义文件夹通配规则
-func MatchFolderPattern(rawPattern, senderEmailOrKey string) bool {
-	pat := NormalizeFolderPattern(rawPattern)
-	if pat == "" {
-		return false
-	}
-	target := strings.ToLower(strings.TrimSpace(senderEmailOrKey))
-	if target == "" {
-		return false
-	}
-	if strings.HasPrefix(target, "name:") {
-		if strings.Contains(pat, "@") {
-			return false
-		}
-		target = strings.TrimPrefix(target, "name:")
-	}
-
-	// 针对高频域名规则（*@*.edu.cn 或 *@stripe.com）做严格点号边界与子域名友好匹配
-	if strings.HasPrefix(pat, "*@") {
-		at := strings.LastIndexByte(target, '@')
-		if at <= 0 || at >= len(target)-1 {
-			return false
-		}
-		domain := target[at+1:]
-		domPat := pat[2:]
-		if strings.HasPrefix(domPat, "*.") && !strings.Contains(domPat[2:], "*") {
-			suffix := domPat[2:]
-			return domain == suffix || strings.HasSuffix(domain, "."+suffix)
-		}
-		if !strings.Contains(domPat, "*") {
-			return domain == domPat || strings.HasSuffix(domain, "."+domPat)
-		}
-	}
-
-	if !strings.Contains(pat, "*") {
-		return target == pat
-	}
-	return wildcardLinearMatch(pat, target)
-}
-
-// MatchAnyFolderPattern 判断发件人是否命中任意一条文件夹通配规则
-func MatchAnyFolderPattern(patterns []string, senderEmailOrKey string) bool {
-	if len(patterns) == 0 || strings.TrimSpace(senderEmailOrKey) == "" {
-		return false
-	}
-	for _, p := range patterns {
-		if MatchFolderPattern(p, senderEmailOrKey) {
-			return true
-		}
-	}
-	return false
-}
-
 func parseAccountIDsCSV(csv string) []int64 {
 	if strings.TrimSpace(csv) == "" {
 		return nil
@@ -250,11 +66,11 @@ func parseAccountIDsCSV(csv string) []int64 {
 	return out
 }
 
+// folderRuleSnapshot 统一承载自定义文件夹元数据、预去重规则列表与高速哈希索引
 type folderRuleSnapshot struct {
-	id       int64
+	folder   TGCustomFolder
 	senders  map[string]bool
 	accounts map[int64]bool
-	patterns []string
 }
 
 func (f *folderRuleSnapshot) matches(skNorm, peerAddr string, accIDs []int64) bool {
@@ -266,20 +82,35 @@ func (f *folderRuleSnapshot) matches(skNorm, peerAddr string, accIDs []int64) bo
 			return true
 		}
 	}
-	if len(f.patterns) > 0 {
-		if MatchAnyFolderPattern(f.patterns, skNorm) {
+	if len(f.folder.Patterns) > 0 {
+		if MatchAnyFolderPattern(f.folder.Patterns, skNorm) {
 			return true
 		}
-		if peerAddr != "" && !strings.EqualFold(peerAddr, skNorm) && MatchAnyFolderPattern(f.patterns, peerAddr) {
+		if peerAddr != "" && !strings.EqualFold(peerAddr, skNorm) && MatchAnyFolderPattern(f.folder.Patterns, peerAddr) {
 			return true
 		}
 	}
 	return false
 }
 
-// loadOrderedFolderRuleSnapshots 按用户自定义排序（sort_order ASC, id ASC）一次性加载全部文件夹匹配规则
+func exportCustomFoldersFromSnapshots(snaps []folderRuleSnapshot) []TGCustomFolder {
+	if len(snaps) == 0 {
+		return []TGCustomFolder{}
+	}
+	out := make([]TGCustomFolder, len(snaps))
+	for i := range snaps {
+		out[i] = snaps[i].folder
+	}
+	return out
+}
+
+// loadOrderedFolderRuleSnapshots 按用户自定义排序（sort_order ASC, id ASC）一次性加载全部文件夹元数据与匹配规则快照
 func (s *Store) loadOrderedFolderRuleSnapshots() ([]folderRuleSnapshot, map[int64]bool, error) {
-	rows, err := s.readDB.Query(`SELECT id FROM tg_folders ORDER BY sort_order ASC, id ASC`)
+	rows, err := s.readDB.Query(`
+		SELECT id, name, icon, color, sort_order
+		FROM tg_folders
+		ORDER BY sort_order ASC, id ASC
+	`)
 	if err != nil {
 		return nil, map[int64]bool{}, err
 	}
@@ -289,163 +120,26 @@ func (s *Store) loadOrderedFolderRuleSnapshots() ([]folderRuleSnapshot, map[int6
 	existsMap := make(map[int64]bool)
 	idxByID := make(map[int64]int)
 	for rows.Next() {
-		var id int64
-		if rows.Scan(&id) == nil && id > 0 {
-			existsMap[id] = true
-			idxByID[id] = len(snaps)
-			snaps = append(snaps, folderRuleSnapshot{
-				id:       id,
-				senders:  make(map[string]bool),
-				accounts: make(map[int64]bool),
-				patterns: nil,
-			})
-		}
-	}
-	if err := rows.Err(); err != nil || len(snaps) == 0 {
-		return snaps, existsMap, err
-	}
-
-	sRows, sErr := s.readDB.Query(`SELECT folder_id, sender_key FROM tg_folder_senders`)
-	if sErr == nil {
-		for sRows.Next() {
-			var fid int64
-			var sk string
-			if sRows.Scan(&fid, &sk) == nil {
-				if idx, ok := idxByID[fid]; ok {
-					clean := strings.ToLower(strings.TrimSpace(sk))
-					if clean != "" {
-						snaps[idx].senders[clean] = true
-					}
-				}
-			}
-		}
-		_ = sRows.Close()
-	}
-
-	aRows, aErr := s.readDB.Query(`SELECT folder_id, account_id FROM tg_folder_accounts`)
-	if aErr == nil {
-		for aRows.Next() {
-			var fid, aid int64
-			if aRows.Scan(&fid, &aid) == nil && aid > 0 {
-				if idx, ok := idxByID[fid]; ok {
-					snaps[idx].accounts[aid] = true
-				}
-			}
-		}
-		_ = aRows.Close()
-	}
-
-	pRows, pErr := s.readDB.Query(`SELECT folder_id, pattern FROM tg_folder_patterns ORDER BY pattern ASC`)
-	if pErr == nil {
-		for pRows.Next() {
-			var fid int64
-			var rawPat string
-			if pRows.Scan(&fid, &rawPat) == nil {
-				if idx, ok := idxByID[fid]; ok {
-					pat := NormalizeFolderPattern(rawPat)
-					if pat != "" {
-						snaps[idx].patterns = append(snaps[idx].patterns, pat)
-					}
-				}
-			}
-		}
-		_ = pRows.Close()
-	}
-
-	return snaps, existsMap, nil
-}
-
-func sortSenderThreads(list []SenderThread, pinnedAtByKey map[string]time.Time, sortBy string) {
-	mode := strings.ToLower(strings.TrimSpace(sortBy))
-	switch mode {
-	case "unread_first":
-		sort.SliceStable(list, func(i, j int) bool {
-			a, b := list[i], list[j]
-			rank := func(t SenderThread) int {
-				if t.UnreadCount > 0 {
-					return 0
-				}
-				if t.StarredCount > 0 {
-					return 1
-				}
-				return 2
-			}
-			ra, rb := rank(a), rank(b)
-			if ra != rb {
-				return ra < rb
-			}
-			if a.IsPinned != b.IsPinned {
-				return a.IsPinned
-			}
-			if !a.LastReceivedAt.Equal(b.LastReceivedAt) {
-				return a.LastReceivedAt.After(b.LastReceivedAt)
-			}
-			return a.LastMessageID > b.LastMessageID
-		})
-	case "volume":
-		sort.SliceStable(list, func(i, j int) bool {
-			a, b := list[i], list[j]
-			if a.TotalCount != b.TotalCount {
-				return a.TotalCount > b.TotalCount
-			}
-			if a.UnreadCount != b.UnreadCount {
-				return a.UnreadCount > b.UnreadCount
-			}
-			if !a.LastReceivedAt.Equal(b.LastReceivedAt) {
-				return a.LastReceivedAt.After(b.LastReceivedAt)
-			}
-			return a.LastMessageID > b.LastMessageID
-		})
-	default:
-		// 默认 "time" 已由 SQL ORDER BY (is_pinned DESC, pinned_at DESC, received_at DESC, id DESC) 保序
-		_ = pinnedAtByKey
-	}
-}
-
-// ListTGCustomFolders 查询全部自定义会话文件夹并实时计算各文件夹内的会话数与未读邮件数
-func (s *Store) ListTGCustomFolders() ([]TGCustomFolder, error) {
-	return s.ListTGCustomFoldersForAccount(0)
-}
-
-// ListTGCustomFoldersForAccount 按指定邮箱范围（accountID <= 0 表示全部邮箱）查询自定义会话文件夹及会话/未读计数
-func (s *Store) ListTGCustomFoldersForAccount(accountID int64) ([]TGCustomFolder, error) {
-	rows, err := s.readDB.Query(`
-		SELECT id, name, icon, color, sort_order
-		FROM tg_folders
-		ORDER BY sort_order ASC, id ASC
-	`)
-	if err != nil {
-		return []TGCustomFolder{}, err
-	}
-	defer rows.Close()
-
-	folders := make([]TGCustomFolder, 0)
-	idxByID := make(map[int64]int)
-	for rows.Next() {
 		var f TGCustomFolder
 		if scanErr := rows.Scan(&f.ID, &f.Name, &f.Icon, &f.Color, &f.SortOrder); scanErr != nil {
-			return nil, scanErr
+			return nil, existsMap, scanErr
+		}
+		if f.ID <= 0 {
+			continue
 		}
 		f.SenderKeys = []string{}
 		f.AccountIDs = []int64{}
 		f.Patterns = []string{}
-		idxByID[f.ID] = len(folders)
-		folders = append(folders, f)
+		existsMap[f.ID] = true
+		idxByID[f.ID] = len(snaps)
+		snaps = append(snaps, folderRuleSnapshot{
+			folder:   f,
+			senders:  make(map[string]bool),
+			accounts: make(map[int64]bool),
+		})
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(folders) == 0 {
-		return folders, nil
-	}
-
-	senderSetByFolder := make(map[int64]map[string]bool, len(folders))
-	accountSetByFolder := make(map[int64]map[int64]bool, len(folders))
-	patternSetByFolder := make(map[int64]map[string]bool, len(folders))
-	for _, f := range folders {
-		senderSetByFolder[f.ID] = make(map[string]bool)
-		accountSetByFolder[f.ID] = make(map[int64]bool)
-		patternSetByFolder[f.ID] = make(map[string]bool)
+	if err := rows.Err(); err != nil || len(snaps) == 0 {
+		return snaps, existsMap, err
 	}
 
 	sRows, sErr := s.readDB.Query(`SELECT folder_id, sender_key FROM tg_folder_senders ORDER BY sender_key ASC`)
@@ -456,9 +150,9 @@ func (s *Store) ListTGCustomFoldersForAccount(accountID int64) ([]TGCustomFolder
 			if sRows.Scan(&fid, &sk) == nil {
 				if idx, ok := idxByID[fid]; ok {
 					clean := strings.ToLower(strings.TrimSpace(sk))
-					if clean != "" && !senderSetByFolder[fid][clean] {
-						senderSetByFolder[fid][clean] = true
-						folders[idx].SenderKeys = append(folders[idx].SenderKeys, clean)
+					if clean != "" && !snaps[idx].senders[clean] {
+						snaps[idx].senders[clean] = true
+						snaps[idx].folder.SenderKeys = append(snaps[idx].folder.SenderKeys, clean)
 					}
 				}
 			}
@@ -471,15 +165,19 @@ func (s *Store) ListTGCustomFoldersForAccount(accountID int64) ([]TGCustomFolder
 		for aRows.Next() {
 			var fid, aid int64
 			if aRows.Scan(&fid, &aid) == nil && aid > 0 {
-				if idx, ok := idxByID[fid]; ok && !accountSetByFolder[fid][aid] {
-					accountSetByFolder[fid][aid] = true
-					folders[idx].AccountIDs = append(folders[idx].AccountIDs, aid)
+				if idx, ok := idxByID[fid]; ok && !snaps[idx].accounts[aid] {
+					snaps[idx].accounts[aid] = true
+					snaps[idx].folder.AccountIDs = append(snaps[idx].folder.AccountIDs, aid)
 				}
 			}
 		}
 		_ = aRows.Close()
 	}
 
+	patternSeen := make(map[int64]map[string]bool, len(snaps))
+	for i := range snaps {
+		patternSeen[snaps[i].folder.ID] = make(map[string]bool)
+	}
 	pRows, pErr := s.readDB.Query(`SELECT folder_id, pattern FROM tg_folder_patterns ORDER BY pattern ASC`)
 	if pErr == nil {
 		for pRows.Next() {
@@ -488,9 +186,9 @@ func (s *Store) ListTGCustomFoldersForAccount(accountID int64) ([]TGCustomFolder
 			if pRows.Scan(&fid, &rawPat) == nil {
 				if idx, ok := idxByID[fid]; ok {
 					clean := NormalizeFolderPattern(rawPat)
-					if clean != "" && !patternSetByFolder[fid][clean] {
-						patternSetByFolder[fid][clean] = true
-						folders[idx].Patterns = append(folders[idx].Patterns, clean)
+					if clean != "" && !patternSeen[fid][clean] {
+						patternSeen[fid][clean] = true
+						snaps[idx].folder.Patterns = append(snaps[idx].folder.Patterns, clean)
 					}
 				}
 			}
@@ -498,53 +196,89 @@ func (s *Store) ListTGCustomFoldersForAccount(accountID int64) ([]TGCustomFolder
 		_ = pRows.Close()
 	}
 
-	// 按 sender_key 聚合活跃（未删除、未归档）会话，严格对齐 ListSenderThreadsWithCounts 的单邮箱过滤与跨邮箱未读数口径
-	statRows, statErr := s.readDB.Query(`
+	return snaps, existsMap, nil
+}
+
+// ListTGCustomFolders 查询全部自定义会话文件夹并实时计算各文件夹内的会话数与未读邮件数
+func (s *Store) ListTGCustomFolders() ([]TGCustomFolder, error) {
+	return s.ListTGCustomFoldersForAccount(0)
+}
+
+// ListTGCustomFoldersForAccount 按指定邮箱范围（accountID <= 0 表示全部邮箱）查询自定义会话文件夹及会话/未读计数
+func (s *Store) ListTGCustomFoldersForAccount(accountID int64) ([]TGCustomFolder, error) {
+	snaps, _, err := s.loadOrderedFolderRuleSnapshots()
+	if err != nil {
+		return []TGCustomFolder{}, err
+	}
+	if len(snaps) == 0 {
+		return []TGCustomFolder{}, nil
+	}
+	_, _, folders, _ := s.computeTGSidebarMeta(accountID, snaps)
+	return folders, nil
+}
+
+// computeTGSidebarMeta 通过单次 sender_key 聚合扫描同时计算 OTP Bot 计数、归档夹摘要与自定义文件夹会话/未读统计
+func (s *Store) computeTGSidebarMeta(accountID int64, baseSnaps []folderRuleSnapshot) (OTPBotSummary, ArchivedSummary, []TGCustomFolder, error) {
+	snaps := make([]folderRuleSnapshot, len(baseSnaps))
+	for i := range baseSnaps {
+		snaps[i] = baseSnaps[i]
+		snaps[i].folder.ThreadCount = 0
+		snaps[i].folder.UnreadCount = 0
+	}
+
+	var otpBot OTPBotSummary
+	var arch ArchivedSummary
+
+	rows, err := s.readDB.Query(`
 		SELECT
 			m.sender_key,
-			GROUP_CONCAT(DISTINCT m.account_id) AS acc_ids_csv,
+			COALESCE(GROUP_CONCAT(DISTINCT m.account_id), '') AS acc_ids_csv,
 			MAX(CASE WHEN m.direction != 'outbound' AND TRIM(m.from_address) != '' THEN LOWER(TRIM(m.from_address)) ELSE '' END) AS peer_addr,
-			COALESCE(SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_cnt
+			COALESCE(sp.is_archived, 0) AS is_archived,
+			COALESCE(SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_cnt,
+			COALESCE(SUM(CASE WHEN m.otp_code != '' THEN 1 ELSE 0 END), 0) AS otp_cnt,
+			COALESCE(SUM(CASE WHEN m.otp_code != '' AND m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_otp_cnt
 		FROM messages m
 		LEFT JOIN sender_prefs sp ON sp.sender_key = m.sender_key
-		WHERE m.is_deleted = 0 AND COALESCE(sp.is_archived, 0) = 0
-		  AND (? <= 0 OR m.account_id = ?)
+		WHERE m.is_deleted = 0 AND (? <= 0 OR m.account_id = ?)
 		GROUP BY m.sender_key
 	`, accountID, accountID)
-	if statErr == nil {
-		for statRows.Next() {
-			var sk, accCSV, peerAddr string
-			var unread int
-			if statRows.Scan(&sk, &accCSV, &peerAddr, &unread) != nil {
-				continue
-			}
+	if err != nil {
+		return otpBot, arch, exportCustomFoldersFromSnapshots(snaps), err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var sk, accCSV, peerAddr string
+		var isArchived, unreadCnt, otpCnt, unreadOTPCnt int
+		if rows.Scan(&sk, &accCSV, &peerAddr, &isArchived, &unreadCnt, &otpCnt, &unreadOTPCnt) != nil {
+			continue
+		}
+		otpBot.TotalCount += otpCnt
+		otpBot.UnreadCount += unreadOTPCnt
+
+		if isArchived != 0 {
+			arch.ThreadCount++
+			arch.UnreadCount += unreadCnt
+			continue
+		}
+		if len(snaps) > 0 {
 			skNorm := strings.ToLower(strings.TrimSpace(sk))
 			accIDs := parseAccountIDsCSV(accCSV)
-			for i := range folders {
-				fid := folders[i].ID
-				matched := senderSetByFolder[fid][skNorm]
-				if !matched {
-					for _, aid := range accIDs {
-						if accountSetByFolder[fid][aid] {
-							matched = true
-							break
-						}
-					}
-				}
-				if !matched && len(folders[i].Patterns) > 0 {
-					matched = MatchAnyFolderPattern(folders[i].Patterns, skNorm) ||
-						(peerAddr != "" && MatchAnyFolderPattern(folders[i].Patterns, peerAddr))
-				}
-				if matched {
-					folders[i].ThreadCount++
-					folders[i].UnreadCount += unread
+			for i := range snaps {
+				if snaps[i].matches(skNorm, peerAddr, accIDs) {
+					snaps[i].folder.ThreadCount++
+					snaps[i].folder.UnreadCount += unreadCnt
 				}
 			}
 		}
-		_ = statRows.Close()
+	}
+	if err := rows.Err(); err != nil {
+		return otpBot, arch, exportCustomFoldersFromSnapshots(snaps), err
 	}
 
-	return folders, nil
+	s.fillLatestOTPBotFields(accountID, &otpBot)
+	return otpBot, arch, exportCustomFoldersFromSnapshots(snaps), nil
 }
 
 func normalizeFolderMeta(in TGCustomFolderInput) (name, icon, color string, err error) {
@@ -575,50 +309,63 @@ func (s *Store) CreateTGCustomFolder(in TGCustomFolderInput) (*TGCustomFolder, e
 	}
 
 	now := time.Now().UTC()
-	s.writeMu.Lock()
-	tx, err := s.writeDB.Begin()
+	var folderID int64
+	err = func() error {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+
+		tx, err := s.writeDB.Begin()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		var maxOrder int
+		if err := tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM tg_folders`).Scan(&maxOrder); err != nil {
+			return err
+		}
+
+		res, err := tx.Exec(`
+			INSERT INTO tg_folders(name, icon, color, sort_order, created_at, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?)
+		`, name, icon, color, maxOrder+1, now, now)
+		if err != nil {
+			return err
+		}
+		folderID, err = res.LastInsertId()
+		if err != nil {
+			return err
+		}
+
+		for _, rawSK := range in.SenderKeys {
+			sk := strings.ToLower(strings.TrimSpace(rawSK))
+			if sk != "" {
+				if _, err := tx.Exec(`INSERT OR IGNORE INTO tg_folder_senders(folder_id, sender_key, created_at) VALUES(?, ?, ?)`, folderID, sk, now); err != nil {
+					return err
+				}
+			}
+		}
+		for _, aid := range in.AccountIDs {
+			if aid > 0 {
+				if _, err := tx.Exec(`INSERT OR IGNORE INTO tg_folder_accounts(folder_id, account_id, created_at) VALUES(?, ?, ?)`, folderID, aid, now); err != nil {
+					return err
+				}
+			}
+		}
+		for _, rawPat := range in.Patterns {
+			pat := NormalizeFolderPattern(rawPat)
+			if pat != "" {
+				if _, err := tx.Exec(`INSERT OR IGNORE INTO tg_folder_patterns(folder_id, pattern, created_at) VALUES(?, ?, ?)`, folderID, pat, now); err != nil {
+					return err
+				}
+			}
+		}
+
+		return tx.Commit()
+	}()
 	if err != nil {
-		s.writeMu.Unlock()
 		return nil, err
 	}
-
-	var maxOrder int
-	_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM tg_folders`).Scan(&maxOrder)
-
-	res, err := tx.Exec(`
-		INSERT INTO tg_folders(name, icon, color, sort_order, created_at, updated_at)
-		VALUES(?, ?, ?, ?, ?, ?)
-	`, name, icon, color, maxOrder+1, now, now)
-	if err != nil {
-		_ = tx.Rollback()
-		s.writeMu.Unlock()
-		return nil, err
-	}
-	folderID, _ := res.LastInsertId()
-
-	for _, rawSK := range in.SenderKeys {
-		sk := strings.ToLower(strings.TrimSpace(rawSK))
-		if sk != "" {
-			_, _ = tx.Exec(`INSERT OR IGNORE INTO tg_folder_senders(folder_id, sender_key, created_at) VALUES(?, ?, ?)`, folderID, sk, now)
-		}
-	}
-	for _, aid := range in.AccountIDs {
-		if aid > 0 {
-			_, _ = tx.Exec(`INSERT OR IGNORE INTO tg_folder_accounts(folder_id, account_id, created_at) VALUES(?, ?, ?)`, folderID, aid, now)
-		}
-	}
-	for _, rawPat := range in.Patterns {
-		pat := NormalizeFolderPattern(rawPat)
-		if pat != "" {
-			_, _ = tx.Exec(`INSERT OR IGNORE INTO tg_folder_patterns(folder_id, pattern, created_at) VALUES(?, ?, ?)`, folderID, pat, now)
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		s.writeMu.Unlock()
-		return nil, err
-	}
-	s.writeMu.Unlock()
 
 	all, err := s.ListTGCustomFolders()
 	if err != nil {
@@ -643,60 +390,74 @@ func (s *Store) UpdateTGCustomFolder(id int64, in TGCustomFolderInput) (*TGCusto
 	}
 
 	now := time.Now().UTC()
-	s.writeMu.Lock()
-	tx, err := s.writeDB.Begin()
+	err = func() error {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+
+		tx, err := s.writeDB.Begin()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		res, err := tx.Exec(`
+			UPDATE tg_folders SET name = ?, icon = ?, color = ?, updated_at = ? WHERE id = ?
+		`, name, icon, color, now, id)
+		if err != nil {
+			return err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			return errors.New("目标文件夹不存在")
+		}
+
+		if in.SenderKeys != nil {
+			if _, err := tx.Exec(`DELETE FROM tg_folder_senders WHERE folder_id = ?`, id); err != nil {
+				return err
+			}
+			for _, rawSK := range in.SenderKeys {
+				sk := strings.ToLower(strings.TrimSpace(rawSK))
+				if sk != "" {
+					if _, err := tx.Exec(`INSERT OR IGNORE INTO tg_folder_senders(folder_id, sender_key, created_at) VALUES(?, ?, ?)`, id, sk, now); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if in.AccountIDs != nil {
+			if _, err := tx.Exec(`DELETE FROM tg_folder_accounts WHERE folder_id = ?`, id); err != nil {
+				return err
+			}
+			for _, aid := range in.AccountIDs {
+				if aid > 0 {
+					if _, err := tx.Exec(`INSERT OR IGNORE INTO tg_folder_accounts(folder_id, account_id, created_at) VALUES(?, ?, ?)`, id, aid, now); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if in.Patterns != nil {
+			if _, err := tx.Exec(`DELETE FROM tg_folder_patterns WHERE folder_id = ?`, id); err != nil {
+				return err
+			}
+			for _, rawPat := range in.Patterns {
+				pat := NormalizeFolderPattern(rawPat)
+				if pat != "" {
+					if _, err := tx.Exec(`INSERT OR IGNORE INTO tg_folder_patterns(folder_id, pattern, created_at) VALUES(?, ?, ?)`, id, pat, now); err != nil {
+						return err
+					}
+				}
+			}
+		}
+
+		return tx.Commit()
+	}()
 	if err != nil {
-		s.writeMu.Unlock()
 		return nil, err
 	}
-
-	res, err := tx.Exec(`
-		UPDATE tg_folders SET name = ?, icon = ?, color = ?, updated_at = ? WHERE id = ?
-	`, name, icon, color, now, id)
-	if err != nil {
-		_ = tx.Rollback()
-		s.writeMu.Unlock()
-		return nil, err
-	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		_ = tx.Rollback()
-		s.writeMu.Unlock()
-		return nil, errors.New("目标文件夹不存在")
-	}
-
-	if in.SenderKeys != nil {
-		_, _ = tx.Exec(`DELETE FROM tg_folder_senders WHERE folder_id = ?`, id)
-		for _, rawSK := range in.SenderKeys {
-			sk := strings.ToLower(strings.TrimSpace(rawSK))
-			if sk != "" {
-				_, _ = tx.Exec(`INSERT OR IGNORE INTO tg_folder_senders(folder_id, sender_key, created_at) VALUES(?, ?, ?)`, id, sk, now)
-			}
-		}
-	}
-	if in.AccountIDs != nil {
-		_, _ = tx.Exec(`DELETE FROM tg_folder_accounts WHERE folder_id = ?`, id)
-		for _, aid := range in.AccountIDs {
-			if aid > 0 {
-				_, _ = tx.Exec(`INSERT OR IGNORE INTO tg_folder_accounts(folder_id, account_id, created_at) VALUES(?, ?, ?)`, id, aid, now)
-			}
-		}
-	}
-	if in.Patterns != nil {
-		_, _ = tx.Exec(`DELETE FROM tg_folder_patterns WHERE folder_id = ?`, id)
-		for _, rawPat := range in.Patterns {
-			pat := NormalizeFolderPattern(rawPat)
-			if pat != "" {
-				_, _ = tx.Exec(`INSERT OR IGNORE INTO tg_folder_patterns(folder_id, pattern, created_at) VALUES(?, ?, ?)`, id, pat, now)
-			}
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		s.writeMu.Unlock()
-		return nil, err
-	}
-	s.writeMu.Unlock()
 
 	all, err := s.ListTGCustomFolders()
 	if err != nil {

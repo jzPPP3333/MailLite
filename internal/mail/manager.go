@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
 
 	"mailbox-hub/internal/crypto"
 	"mailbox-hub/internal/notify"
@@ -280,7 +281,7 @@ type TestConnectionResult struct {
 	Success       bool   `json:"success"`
 	MessageCount  uint32 `json:"message_count"`
 	LatencyMs     int64  `json:"latency_ms"`
-	EffectiveRuta string `json:"effective_route"`
+	EffectiveRoute string `json:"effective_route"`
 	SupportsIdle  bool   `json:"supports_idle"`
 	Error         string `json:"error,omitempty"`
 }
@@ -332,7 +333,7 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 	if err != nil {
 		return TestConnectionResult{
 			Success:       false,
-			EffectiveRuta: routeDesc,
+			EffectiveRoute: routeDesc,
 			Error:         HumanizeError(provider, host, proxyUsed, err),
 		}
 	}
@@ -342,20 +343,20 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 	}()
 
 	if NeedsNeteaseID(provider, host) {
-		_ = sendClientID(client, rawConn)
+		_ = sendClientID(ctx, client, rawConn)
 	}
 
 	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
 	if err := client.Login(email, secret).Wait(); err != nil {
 		return TestConnectionResult{
 			Success:       false,
-			EffectiveRuta: routeDesc,
+			EffectiveRoute: routeDesc,
 			Error:         HumanizeError(provider, host, proxyUsed, err),
 		}
 	}
 
 	if NeedsNeteaseID(provider, host) || client.Caps().Has(imap.CapID) {
-		_ = sendClientID(client, rawConn)
+		_ = sendClientID(ctx, client, rawConn)
 	}
 
 	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
@@ -363,7 +364,7 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 	if err != nil {
 		return TestConnectionResult{
 			Success:       false,
-			EffectiveRuta: routeDesc,
+			EffectiveRoute: routeDesc,
 			Error:         HumanizeError(provider, host, proxyUsed, err),
 		}
 	}
@@ -372,7 +373,7 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		Success:       true,
 		MessageCount:  mbox.NumMessages,
 		LatencyMs:     time.Since(start).Milliseconds(),
-		EffectiveRuta: routeDesc,
+		EffectiveRoute: routeDesc,
 		SupportsIdle:  client.Caps().Has(imap.CapIdle),
 	}
 }
@@ -414,14 +415,14 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 	}()
 
 	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) {
-		_ = sendClientID(client, rawConn)
+		_ = sendClientID(ctx, client, rawConn)
 	}
 	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
 	if err := client.Login(acc.Email, pwd).Wait(); err != nil {
 		return "", err
 	}
 	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || client.Caps().Has(imap.CapID) {
-		_ = sendClientID(client, rawConn)
+		_ = sendClientID(ctx, client, rawConn)
 	}
 	targetBox := strings.TrimSpace(att.Mailbox)
 	if targetBox == "" {
@@ -439,14 +440,49 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 		Peek: true,
 	}
 
-	_ = rawConn.SetDeadline(time.Now().Add(120 * time.Second))
-	bufs, err := client.Fetch(uSet, &imap.FetchOptions{
-		UID:         true,
-		BodySection: []*imap.FetchItemBodySection{sec},
-	}).Collect()
+	// 先通过无 literal 的标量 UID FETCH 定位最新 SeqNum，再用 SeqSet 拉取大附件分片并核对 UID，
+	// 规避 Zoho / Exchange / Yahoo 等邮局将 UID 置于 BODY[part] literal 之后被 go-imap/v2 丢弃的问题
+	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
+	uidBufs, uErr := client.Fetch(uSet, &imap.FetchOptions{UID: true}).Collect()
 	_ = rawConn.SetDeadline(time.Time{})
-	if err != nil || len(bufs) == 0 {
-		return "", fmt.Errorf("从 IMAP 拉取附件数据失败: %w", err)
+	if uErr != nil {
+		return "", fmt.Errorf("定位远端邮件 UID 失败: %w", uErr)
+	}
+
+	var bufs []*imapclient.FetchMessageBuffer
+	if len(uidBufs) > 0 && uidBufs[0].SeqNum > 0 {
+		var sSet imap.SeqSet
+		sSet.AddNum(uidBufs[0].SeqNum)
+		_ = rawConn.SetDeadline(time.Now().Add(120 * time.Second))
+		seqBufs, fErr := client.Fetch(sSet, &imap.FetchOptions{
+			UID:         true,
+			BodySection: []*imap.FetchItemBodySection{sec},
+		}).Collect()
+		_ = rawConn.SetDeadline(time.Time{})
+		if fErr != nil {
+			return "", fmt.Errorf("从 IMAP 拉取附件数据失败: %w", fErr)
+		}
+		for _, b := range seqBufs {
+			if b.UID == 0 || uint32(b.UID) == att.MessageUID {
+				bufs = append(bufs, b)
+				break
+			}
+		}
+	}
+	if len(bufs) == 0 {
+		_ = rawConn.SetDeadline(time.Now().Add(120 * time.Second))
+		fallbackBufs, fErr := client.Fetch(uSet, &imap.FetchOptions{
+			UID:         true,
+			BodySection: []*imap.FetchItemBodySection{sec},
+		}).Collect()
+		_ = rawConn.SetDeadline(time.Time{})
+		if fErr != nil {
+			return "", fmt.Errorf("从 IMAP 拉取附件数据失败: %w", fErr)
+		}
+		bufs = fallbackBufs
+	}
+	if len(bufs) == 0 {
+		return "", fmt.Errorf("远端未找到对应邮件或附件已被删除 (UID=%d)", att.MessageUID)
 	}
 
 	rawBytes := bufs[0].FindBodySection(sec)

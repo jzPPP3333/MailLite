@@ -1,6 +1,7 @@
 package updater
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -15,6 +16,12 @@ func TestCompareSemVerAndExpectedNames(t *testing.T) {
 		{"v1.2.0", "v1.1.9", 1},
 		{"v1.2.0-rc.1", "v1.2.0", -1},
 		{"v1.2.0", "v1.2.0-beta.2", 1},
+		{"v1.2.0-rc.2", "v1.2.0-rc.10", -1},
+		{"v1.2.0-rc.10", "v1.2.0-rc.2", 1},
+		{"v1.2.0-beta.2", "v1.2.0-beta.11", -1},
+		{"v1.2.0-alpha", "v1.2.0-alpha.1", -1},
+		{"v1.2.0-alpha.1", "v1.2.0-alpha.beta", -1},
+		{"v1.2.0-alpha.beta", "v1.2.0-beta", -1},
 	}
 	for _, tc := range cases {
 		if got := CompareSemVer(tc.a, tc.b); got != tc.want {
@@ -36,5 +43,17 @@ func TestCompareSemVerAndExpectedNames(t *testing.T) {
 	cmdDockerFull := BuildUpgradeCommand(InstallDocker, "full", "linux")
 	if cmdDockerFull != "docker compose pull && docker compose up -d" {
 		t.Fatalf("unexpected docker full upgrade command: %q", cmdDockerFull)
+	}
+
+	cmdWinLite := BuildUpgradeCommand(InstallStandalone, "lite", "windows")
+	cmdWinFull := BuildUpgradeCommand(InstallStandalone, "full", "windows")
+	if strings.Contains(strings.ToLower(cmdWinLite), "irm ") || strings.Contains(strings.ToLower(cmdWinFull), "irm ") {
+		t.Fatalf("Windows 升级指引不应包含无效 irm 命令: lite=%q, full=%q", cmdWinLite, cmdWinFull)
+	}
+	if cmdWinLite == cmdWinFull {
+		t.Fatalf("Windows Lite 与 Full 升级指引应明确区分: %q", cmdWinLite)
+	}
+	if !strings.Contains(cmdWinLite, "maillite-lite-") || !strings.Contains(cmdWinFull, "maillite-full-") {
+		t.Fatalf("Windows 升级指引应指明对应发行版压缩包: lite=%q, full=%q", cmdWinLite, cmdWinFull)
 	}
 }

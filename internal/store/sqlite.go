@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -101,7 +102,10 @@ func Open(dbPath string, vault *crypto.Vault) (*Store, error) {
 		_ = s.Close()
 		return nil, err
 	}
-	s.backfillOTPAndVerifyURLsOnce()
+	if err := s.backfillOTPAndVerifyURLsOnce(); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -345,81 +349,138 @@ END;
 	return nil
 }
 
-// backfillOTPAndVerifyURLsOnce 在升级 OTP 规则、HTML 样式剥离器与 Magic Link 提取器后对存量邮件做一次性幂等校准
-func (s *Store) backfillOTPAndVerifyURLsOnce() {
+const otpBackfillBatchSize = 200
+
+type otpBackfillPatch struct {
+	id        int64
+	snippet   string
+	textBody  string
+	otpCode   string
+	verifyURL string
+}
+
+// backfillOTPAndVerifyURLsOnce 在升级 OTP 规则、HTML 样式剥离器与 Magic Link 提取器后对存量邮件做分批幂等校准，防止大邮箱全表加载引发 OOM
+func (s *Store) backfillOTPAndVerifyURLsOnce() error {
 	var done string
-	if err := s.readDB.QueryRow(`SELECT value FROM settings WHERE key = 'migration_otp_v3'`).Scan(&done); err == nil && done == "1" {
-		return
+	err := s.readDB.QueryRow(`SELECT value FROM settings WHERE key = 'migration_otp_v3'`).Scan(&done)
+	if err == nil && done == "1" {
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("检查存量邮件回填标记失败: %w", err)
 	}
 
-	rows, err := s.readDB.Query(`
-		SELECT m.id, COALESCE(a.email, ''), m.to_address, m.subject, m.snippet, m.text_body, m.html_body, m.otp_code, m.verify_url
-		FROM messages m
-		LEFT JOIN accounts a ON a.id = m.account_id
-		WHERE m.is_deleted = 0 AND m.direction != 'outbound'
-	`)
-	if err != nil {
-		return
-	}
-	type patch struct {
-		id        int64
-		snippet   string
-		textBody  string
-		otpCode   string
-		verifyURL string
-	}
-	var patches []patch
-	for rows.Next() {
-		var id int64
-		var accEmail, toAddr, subj, oldSnippet, textB, htmlB, oldOTP, oldVerify string
-		if scanErr := rows.Scan(&id, &accEmail, &toAddr, &subj, &oldSnippet, &textB, &htmlB, &oldOTP, &oldVerify); scanErr != nil {
-			continue
+	var lastID int64
+	for {
+		rows, qErr := s.readDB.Query(`
+			SELECT m.id, COALESCE(a.email, ''), m.to_address, m.subject, m.snippet, m.text_body, m.html_body, m.otp_code, m.verify_url
+			FROM messages m
+			LEFT JOIN accounts a ON a.id = m.account_id
+			WHERE m.id > ? AND m.is_deleted = 0 AND m.direction != 'outbound'
+			ORDER BY m.id ASC
+			LIMIT ?
+		`, lastID, otpBackfillBatchSize)
+		if qErr != nil {
+			return fmt.Errorf("查询存量邮件回填批次失败: %w", qErr)
 		}
-		nextText := textB
-		nextSnippet := oldSnippet
-		if strings.TrimSpace(htmlB) != "" {
-			if strings.TrimSpace(nextText) == "" || otp.IsCSSPollutedText(nextText) {
-				if cleaned := otp.HTMLToPlainText(htmlB); cleaned != "" {
-					nextText = cleaned
+
+		var patches []otpBackfillPatch
+		rowCount := 0
+		for rows.Next() {
+			var id int64
+			var accEmail, toAddr, subj, oldSnippet, textB, htmlB, oldOTP, oldVerify string
+			if scanErr := rows.Scan(&id, &accEmail, &toAddr, &subj, &oldSnippet, &textB, &htmlB, &oldOTP, &oldVerify); scanErr != nil {
+				_ = rows.Close()
+				return fmt.Errorf("扫描待回填邮件行失败: %w", scanErr)
+			}
+			rowCount++
+			lastID = id
+
+			nextText := textB
+			nextSnippet := oldSnippet
+			if strings.TrimSpace(htmlB) != "" {
+				if strings.TrimSpace(nextText) == "" || otp.IsCSSPollutedText(nextText) {
+					if cleaned := otp.HTMLToPlainText(htmlB); cleaned != "" {
+						nextText = cleaned
+					}
+				}
+				if strings.TrimSpace(nextSnippet) == "" || otp.IsCSSPollutedText(nextSnippet) || nextText != textB {
+					nextSnippet = otp.CleanSnippet(nextText, htmlB, 140)
 				}
 			}
-			if strings.TrimSpace(nextSnippet) == "" || otp.IsCSSPollutedText(nextSnippet) || nextText != textB {
-				nextSnippet = otp.CleanSnippet(nextText, htmlB, 140)
+
+			newOTP := otp.ExtractWithHints(subj, nextText, htmlB, accEmail, toAddr)
+			newVerify := otp.ExtractVerifyURL(subj, nextText, htmlB)
+			if nextText != textB || nextSnippet != oldSnippet || newOTP != oldOTP || newVerify != oldVerify {
+				patches = append(patches, otpBackfillPatch{
+					id:        id,
+					snippet:   nextSnippet,
+					textBody:  nextText,
+					otpCode:   newOTP,
+					verifyURL: newVerify,
+				})
 			}
 		}
+		rowsErr := rows.Err()
+		_ = rows.Close()
+		if rowsErr != nil {
+			return fmt.Errorf("遍历存量邮件回填批次失败: %w", rowsErr)
+		}
 
-		newOTP := otp.ExtractWithHints(subj, nextText, htmlB, accEmail, toAddr)
-		newVerify := otp.ExtractVerifyURL(subj, nextText, htmlB)
-		if nextText != textB || nextSnippet != oldSnippet || newOTP != oldOTP || newVerify != oldVerify {
-			patches = append(patches, patch{
-				id:        id,
-				snippet:   nextSnippet,
-				textBody:  nextText,
-				otpCode:   newOTP,
-				verifyURL: newVerify,
-			})
+		if len(patches) > 0 {
+			if err := s.applyOTPBackfillBatch(patches); err != nil {
+				return err
+			}
+		}
+		if rowCount < otpBackfillBatchSize {
+			break
 		}
 	}
-	_ = rows.Close()
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+
 	tx, err := s.writeDB.Begin()
 	if err != nil {
-		return
+		return fmt.Errorf("开启回填完成标记事务失败: %w", err)
 	}
-	for _, p := range patches {
-		_, _ = tx.Exec(
-			`UPDATE messages SET snippet = ?, text_body = ?, otp_code = ?, verify_url = ? WHERE id = ?`,
-			p.snippet, p.textBody, p.otpCode, p.verifyURL, p.id,
-		)
-	}
-	_, _ = tx.Exec(`
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`
 		INSERT INTO settings(key, value, updated_at)
 		VALUES('migration_otp_v3', '1', ?)
 		ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at
-	`, time.Now().UTC())
-	_ = tx.Commit()
+	`, time.Now().UTC()); err != nil {
+		return fmt.Errorf("写入回填完成标记失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交回填完成标记事务失败: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) applyOTPBackfillBatch(patches []otpBackfillPatch) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启邮件回填批次事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, p := range patches {
+		if _, err := tx.Exec(
+			`UPDATE messages SET snippet = ?, text_body = ?, otp_code = ?, verify_url = ? WHERE id = ?`,
+			p.snippet, p.textBody, p.otpCode, p.verifyURL, p.id,
+		); err != nil {
+			return fmt.Errorf("更新回填邮件 #%d 失败: %w", p.id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交邮件回填批次事务失败: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) ensureColumn(table, col, def string) error {
@@ -481,39 +542,47 @@ func (s *Store) UpdateFolderCursor(accountID int64, mailbox string, uidValidity,
 	return err
 }
 
-// GetSettings 读取全局配置并透明解密敏感凭证，若尚未保存则返回默认值
+// GetSettings 读取全局配置并透明解密敏感凭证，若尚未保存则返回默认值；
+// 读库错误、JSON 损坏或密文解密失败均明确返回真实错误，绝不静默返回空默认配置覆盖安全策略
 func (s *Store) GetSettings() (SystemSettings, error) {
 	cfg := DefaultSettings()
 	var raw string
 	err := s.readDB.QueryRow(`SELECT value FROM settings WHERE key = 'system'`).Scan(&raw)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return cfg, nil
 	}
 	if err != nil {
-		return cfg, fmt.Errorf("读取配置失败: %w", err)
+		return DefaultSettings(), fmt.Errorf("读取配置失败: %w", err)
 	}
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		return DefaultSettings(), nil
+		return DefaultSettings(), fmt.Errorf("解析系统配置失败: %w", err)
 	}
-	if dec, dErr := s.vault.DecryptOptional(cfg.AccessPIN); dErr == nil {
-		cfg.AccessPIN = dec
+	decryptField := func(name, stored string) (string, error) {
+		dec, dErr := s.vault.DecryptOptional(stored)
+		if dErr != nil {
+			return "", fmt.Errorf("解密系统配置字段 %s 失败: %w", name, dErr)
+		}
+		return dec, nil
+	}
+	if cfg.AccessPIN, err = decryptField("access_pin", cfg.AccessPIN); err != nil {
+		return DefaultSettings(), err
 	}
 	if cfg.AccessPIN == "" {
 		if envPIN := strings.TrimSpace(os.Getenv("MAILBOX_ACCESS_PIN")); envPIN != "" {
 			cfg.AccessPIN = envPIN
 		}
 	}
-	if dec, dErr := s.vault.DecryptOptional(cfg.BarkURL); dErr == nil {
-		cfg.BarkURL = dec
+	if cfg.BarkURL, err = decryptField("bark_url", cfg.BarkURL); err != nil {
+		return DefaultSettings(), err
 	}
-	if dec, dErr := s.vault.DecryptOptional(cfg.TGBotToken); dErr == nil {
-		cfg.TGBotToken = dec
+	if cfg.TGBotToken, err = decryptField("tg_bot_token", cfg.TGBotToken); err != nil {
+		return DefaultSettings(), err
 	}
-	if dec, dErr := s.vault.DecryptOptional(cfg.APIToken); dErr == nil {
-		cfg.APIToken = dec
+	if cfg.APIToken, err = decryptField("api_token", cfg.APIToken); err != nil {
+		return DefaultSettings(), err
 	}
-	if dec, dErr := s.vault.DecryptOptional(cfg.TOTPSecret); dErr == nil {
-		cfg.TOTPSecret = dec
+	if cfg.TOTPSecret, err = decryptField("totp_secret", cfg.TOTPSecret); err != nil {
+		return DefaultSettings(), err
 	}
 	if cfg.IdleKeepaliveSec < 45 {
 		cfg.IdleKeepaliveSec = 55

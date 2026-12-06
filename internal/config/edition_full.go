@@ -3,8 +3,10 @@
 package config
 
 const (
-	// Edition 标识当前编译产物的发行版本（"full" 完整功能版）
+	// Edition 标识当前编译产物的发行版本（"full" -> Full 完整版）
 	Edition = "full"
-	// IsLite 标识是否为物理移除外发/翻译/推送模块的纯收件版本
+	// EditionLabel 标识当前发行版本的统一中文名称
+	EditionLabel = "Full 完整版"
+	// IsLite 标识是否为物理移除外发/翻译/推送模块的 Lite 纯收件版
 	IsLite = false
 )
