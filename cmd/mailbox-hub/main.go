@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -232,6 +233,9 @@ func runUpdateCmd(args []string) {
 			return
 		}
 		fmt.Printf("发现新版本 %s！发布页: %s\n", res.LatestVersion, res.ReleaseURL)
+		if summary := formatCLIReleaseNotes(res.ReleaseNotes); summary != "" {
+			fmt.Printf("\n%s\n\n", summary)
+		}
 		if !checkOnly && !rt.CanSelfUpdate {
 			fmt.Printf("当前安装方式为 %s，请执行以下命令完成升级:\n  %s\n", rt.InstallMethod, rt.UpgradeCommand)
 		}
@@ -249,7 +253,45 @@ func runUpdateCmd(args []string) {
 		fmt.Printf("当前 %s 已是最新版本。\n", res.CurrentVersion)
 		return
 	}
+	if summary := formatCLIReleaseNotes(res.ReleaseNotes); summary != "" {
+		fmt.Printf("\n%s\n\n", summary)
+	}
 	fmt.Printf("已完成 SHA-256 验签并升级至 %s！如后台常驻服务正在运行，请重启服务使其生效。\n", res.LatestVersion)
+}
+
+func formatCLIReleaseNotes(raw string) string {
+	s := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+	if s == "" {
+		return ""
+	}
+	if idx := strings.Index(s, "<details>"); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	// 终端输出默认优先截取简体中文段；若系统环境明确为英文 locale 则截取英文段
+	zhIdx := strings.Index(s, "### 🇨🇳")
+	enIdx := strings.Index(s, "### 🌐")
+	if zhIdx >= 0 && enIdx >= 0 {
+		preferEn := false
+		for _, envKey := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+			if v := strings.ToLower(strings.TrimSpace(os.Getenv(envKey))); v != "" {
+				if strings.HasPrefix(v, "en") {
+					preferEn = true
+				}
+				break
+			}
+		}
+		if preferEn {
+			if enIdx > zhIdx {
+				return strings.TrimSpace(s[enIdx:])
+			}
+			return strings.TrimSpace(s[enIdx:zhIdx])
+		}
+		if zhIdx < enIdx {
+			return strings.TrimSpace(s[zhIdx:enIdx])
+		}
+		return strings.TrimSpace(s[zhIdx:])
+	}
+	return s
 }
 
 func runServiceCmd(args []string) {
