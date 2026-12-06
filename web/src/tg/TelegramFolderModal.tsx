@@ -94,7 +94,7 @@ const COLOR_OPTIONS: Array<{
   dotClass: string;
   ringClass: string;
 }> = [
-  { key: 'blue', dotClass: 'bg-[#3390ec]', ringClass: 'ring-[#3390ec]' },
+  { key: 'blue', dotClass: 'bg-tg-accent', ringClass: 'ring-tg-accent' },
   {
     key: 'emerald',
     dotClass: 'bg-emerald-500',
@@ -430,12 +430,12 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg max-h-[90vh] rounded-2xl bg-white dark:bg-[#17212b] border border-slate-200/80 dark:border-[#243447] shadow-2xl flex flex-col overflow-hidden tg-pop-in"
+        className="w-full max-w-lg max-h-[90vh] rounded-2xl bg-white dark:bg-tg-panel border border-slate-200/80 dark:border-tg-elevated shadow-2xl flex flex-col overflow-hidden tg-pop-in"
       >
         {/* 弹窗顶栏 */}
-        <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-[#0e1621] flex items-center justify-between gap-2 shrink-0">
+        <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-tg-canvas flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-[#3390ec]/12 text-[#2481cc] dark:bg-[#2b5278] dark:text-white flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-xl bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-selected dark:text-white flex items-center justify-center shrink-0">
               {renderTGFolderIcon(icon, 'w-4 h-4')}
             </div>
             <div className="min-w-0">
@@ -444,7 +444,7 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
                   ? tr('编辑会话文件夹', 'Edit Chat Folder')
                   : tr('新建 Telegram 会话文件夹', 'New Chat Folder')}
               </h3>
-              <p className="text-[11px] text-slate-500 dark:text-[#7f91a4] truncate">
+              <p className="text-[11px] text-slate-500 dark:text-tg-subtle truncate">
                 {tr(
                   '支持绑定域名后缀通配（新来信自动归入）、指定联系人或整箱邮箱',
                   'Auto-route by domain wildcards, specific contacts, or whole mailboxes'
@@ -455,17 +455,17 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
 
           <div className="flex items-center gap-1 shrink-0">
             {editingFolder && onReorderFolders && allFolders.length > 1 && (
-              <div className="inline-flex items-center gap-0.5 mr-1 px-1 py-0.5 rounded-full bg-slate-100 dark:bg-[#202b36]">
+              <div className="inline-flex items-center gap-0.5 mr-1 px-1 py-0.5 rounded-full bg-slate-100 dark:bg-tg-surface">
                 <button
                   type="button"
                   disabled={editingIndex <= 0}
                   onClick={() => handleShiftFolderOrder(-1)}
                   title={tr('将此文件夹标签左移一位', 'Move folder left')}
-                  className="p-1 rounded-full text-slate-600 hover:bg-white disabled:opacity-35 dark:text-[#9ab1c7] dark:hover:bg-[#2b3c4e] cursor-pointer"
+                  className="p-1 rounded-full text-slate-600 hover:bg-white disabled:opacity-35 dark:text-tg-muted dark:hover:bg-tg-hover cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                 </button>
-                <span className="text-[10px] font-medium text-slate-500 dark:text-[#8fa2b7] px-1 tabular-nums">
+                <span className="text-[10px] font-medium text-slate-500 dark:text-tg-muted px-1 tabular-nums">
                   {editingIndex + 1}/{allFolders.length}
                 </span>
                 <button
@@ -475,7 +475,7 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
                   }
                   onClick={() => handleShiftFolderOrder(1)}
                   title={tr('将此文件夹标签右移一位', 'Move folder right')}
-                  className="p-1 rounded-full text-slate-600 hover:bg-white disabled:opacity-35 dark:text-[#9ab1c7] dark:hover:bg-[#2b3c4e] cursor-pointer"
+                  className="p-1 rounded-full text-slate-600 hover:bg-white disabled:opacity-35 dark:text-tg-muted dark:hover:bg-tg-hover cursor-pointer"
                 >
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
@@ -485,405 +485,402 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-[#7f91a4] dark:hover:text-white dark:hover:bg-[#232e3c] cursor-pointer"
+              className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-tg-subtle dark:hover:text-white dark:hover:bg-tg-hover cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        <form
-          onSubmit={handleSubmit}
-          className="flex-1 min-h-0 flex flex-col"
-        >
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col">
           <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-4">
-          {/* 新建时展示一键模板 */}
-          {!editingFolder && (
-            <div>
-              <div className="text-[11px] font-semibold text-slate-500 dark:text-[#8fa2b7] mb-1.5">
-                {tr('常用模板一键填入', 'Quick Presets')}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {presets.map((p) => (
-                  <button
-                    key={p.name}
-                    type="button"
-                    onClick={() => {
-                      setName(p.name);
-                      setIcon(p.icon);
-                      setColor(p.color);
-                      if (
-                        p.name === tr('高校通知', 'Campus & Edu') &&
-                        !patterns.includes('*@*.edu.cn')
-                      ) {
-                        setPatterns((prev) => [...prev, '*@*.edu.cn']);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs bg-slate-100 hover:bg-[#3390ec]/12 hover:text-[#2481cc] dark:bg-[#202b36] dark:hover:bg-[#2b5278]/60 text-slate-700 dark:text-[#d0dce8] transition-colors cursor-pointer"
-                  >
-                    {renderTGFolderIcon(p.icon, 'w-3 h-3')}
-                    <span>{p.name}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* 名称 + 颜色 + 图标 */}
-          <div className="space-y-3">
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-600 dark:text-[#8fa2b7] mb-1">
-                {tr('文件夹名称', 'Folder Name')}
-              </label>
-              <input
-                type="text"
-                maxLength={24}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder={tr(
-                  '例如：核心客户 / 财务发票 / 学术科研',
-                  'e.g. VIP Clients / Invoices / Edu'
-                )}
-                autoFocus
-                className="w-full h-9 px-3 rounded-xl bg-slate-100 dark:bg-[#0e1621] border border-transparent focus:border-[#3390ec] focus:bg-white dark:focus:bg-[#131d28] text-xs text-slate-900 dark:text-white outline-none transition-colors"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* 新建时展示一键模板 */}
+            {!editingFolder && (
               <div>
-                <div className="text-[11px] font-semibold text-slate-600 dark:text-[#8fa2b7] mb-1.5">
-                  {tr('文件夹图标', 'Folder Icon')}
+                <div className="text-[11px] font-semibold text-slate-500 dark:text-tg-muted mb-1.5">
+                  {tr('常用模板一键填入', 'Quick Presets')}
                 </div>
-                <div className="flex flex-wrap items-center gap-1">
-                  {ICON_OPTIONS.map((opt) => {
-                    const active = icon === opt.key;
+                <div className="flex flex-wrap gap-1.5">
+                  {presets.map((p) => (
+                    <button
+                      key={p.name}
+                      type="button"
+                      onClick={() => {
+                        setName(p.name);
+                        setIcon(p.icon);
+                        setColor(p.color);
+                        if (
+                          p.name === tr('高校通知', 'Campus & Edu') &&
+                          !patterns.includes('*@*.edu.cn')
+                        ) {
+                          setPatterns((prev) => [...prev, '*@*.edu.cn']);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs bg-slate-100 hover:bg-tg-accent/12 hover:text-tg-accent-ink dark:bg-tg-surface dark:hover:bg-tg-selected/60 text-slate-700 dark:text-tg-text transition-colors cursor-pointer"
+                    >
+                      {renderTGFolderIcon(p.icon, 'w-3 h-3')}
+                      <span>{p.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 名称 + 颜色 + 图标 */}
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-tg-muted mb-1">
+                  {tr('文件夹名称', 'Folder Name')}
+                </label>
+                <input
+                  type="text"
+                  maxLength={24}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder={tr(
+                    '例如：核心客户 / 财务发票 / 学术科研',
+                    'e.g. VIP Clients / Invoices / Edu'
+                  )}
+                  autoFocus
+                  className="w-full h-9 px-3 rounded-xl bg-slate-100 dark:bg-tg-canvas border border-transparent focus:border-tg-accent focus:bg-white dark:focus:bg-tg-canvas-deep text-xs text-slate-900 dark:text-white outline-none transition-colors"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-[11px] font-semibold text-slate-600 dark:text-tg-muted mb-1.5">
+                    {tr('文件夹图标', 'Folder Icon')}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {ICON_OPTIONS.map((opt) => {
+                      const active = icon === opt.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => setIcon(opt.key)}
+                          title={tr(opt.labelZh, opt.labelEn)}
+                          className={`w-8 h-8 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-tg-accent text-white shadow-2xs'
+                              : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt text-slate-600 dark:text-tg-muted'
+                          }`}
+                        >
+                          {renderTGFolderIcon(opt.key, 'w-3.5 h-3.5')}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-[11px] font-semibold text-slate-600 dark:text-tg-muted mb-1.5">
+                    {tr('主题色标', 'Accent Color')}
+                  </div>
+                  <div className="flex items-center gap-2 py-1">
+                    {COLOR_OPTIONS.map((c) => {
+                      const active = color === c.key;
+                      return (
+                        <button
+                          key={c.key}
+                          type="button"
+                          onClick={() => setColor(c.key)}
+                          className={`w-5 h-5 rounded-full ${c.dotClass} transition-transform cursor-pointer ${
+                            active
+                              ? `scale-110 ring-2 ${c.ringClass} ring-offset-2 ring-offset-white dark:ring-offset-tg-panel`
+                              : 'opacity-75 hover:opacity-100'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 域名后缀与通配自动入夹规则 */}
+            <div className="p-3 rounded-2xl bg-slate-50/90 dark:bg-tg-canvas-deep border border-slate-200/75 dark:border-tg-elevated space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-slate-700 dark:text-tg-text inline-flex items-center gap-1">
+                  <AtSign className="w-3.5 h-3.5 text-tg-accent" />
+                  <span>
+                    {tr(
+                      '发件域名后缀与通配规则（新来信自动归入）',
+                      'Domain & Wildcard Auto-Rules'
+                    )}
+                  </span>
+                </span>
+                {patterns.length > 0 && (
+                  <span className="text-[10.5px] font-medium text-tg-accent-ink dark:text-tg-accent-soft tabular-nums">
+                    {tr(
+                      `当前已命中 ${patternMatchedCount} 位联系人`,
+                      `Matches ${patternMatchedCount} contacts`
+                    )}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={patternInput}
+                  onChange={(e) => setPatternInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.key === 'Enter' || e.key === ',') {
+                      e.preventDefault();
+                      commitPatternTokens(patternInput);
+                    }
+                  }}
+                  placeholder={tr(
+                    '输入如 @stripe.com、*.edu.cn 或 noreply@* 后回车添加',
+                    'e.g. @stripe.com, *.edu.cn, or noreply@*'
+                  )}
+                  className="flex-1 h-8 px-2.5 rounded-xl bg-white dark:bg-tg-canvas border border-slate-200/80 dark:border-tg-elevated focus:border-tg-accent text-xs text-slate-800 dark:text-slate-100 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => commitPatternTokens(patternInput)}
+                  className="h-8 px-2.5 rounded-xl bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:bg-tg-selected dark:hover:bg-tg-selected/85 dark:text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{tr('添加', 'Add')}</span>
+                </button>
+              </div>
+
+              {/* 已生效通配规则胶囊列表 */}
+              {patterns.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {patterns.map((pat) => (
+                    <span
+                      key={pat}
+                      className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-0.5 rounded-full bg-tg-accent text-white text-[11px] font-mono font-medium"
+                    >
+                      <span>{pat}</span>
+                      <button
+                        type="button"
+                        onClick={() => removePattern(pat)}
+                        title={tr('移除此通配规则', 'Remove pattern')}
+                        className="p-0.5 rounded-full hover:bg-white/20 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {/* 智能提取的常用域名/通配一键推荐胶囊 */}
+              {suggestedPatterns.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  <span className="text-[10.5px] text-slate-400 dark:text-tg-faint mr-0.5">
+                    {tr('快捷填入:', 'Quick add:')}
+                  </span>
+                  {suggestedPatterns.map((sug) => (
+                    <button
+                      key={sug}
+                      type="button"
+                      onClick={() =>
+                        setPatterns((prev) =>
+                          prev.includes(sug) ? prev : [...prev, sug]
+                        )
+                      }
+                      className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-white hover:bg-tg-accent/12 dark:bg-tg-panel-alt dark:hover:bg-tg-selected/70 border border-slate-200/80 dark:border-tg-border-strong text-[10.5px] font-mono text-slate-600 hover:text-tg-accent-ink dark:text-tg-muted dark:hover:text-white transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-2.5 h-2.5" />
+                      <span>{sug}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 整箱绑定收件邮箱（多邮箱场景利器） */}
+            {accounts.length > 0 && (
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-tg-muted">
+                    {tr(
+                      '自动纳入整个收件邮箱（可选）',
+                      'Include Entire Mailboxes (Optional)'
+                    )}
+                  </span>
+                  {selectedAccounts.length > 0 && (
+                    <span className="text-[11px] text-tg-accent-ink dark:text-tg-accent-soft tabular-nums">
+                      {tr(
+                        `已选 ${selectedAccounts.length} 个邮箱`,
+                        `${selectedAccounts.length} selected`
+                      )}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {accounts.map((acc) => {
+                    const checked = selectedAccounts.includes(acc.id);
                     return (
                       <button
-                        key={opt.key}
+                        key={acc.id}
                         type="button"
-                        onClick={() => setIcon(opt.key)}
-                        title={tr(opt.labelZh, opt.labelEn)}
-                        className={`w-8 h-8 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-[#3390ec] text-white shadow-2xs'
-                            : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-[#202b36] dark:hover:bg-[#283747] text-slate-600 dark:text-[#9ab1c7]'
+                        onClick={() => toggleAccount(acc.id)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs border transition-colors cursor-pointer max-w-full ${
+                          checked
+                            ? 'bg-tg-accent/12 border-tg-accent/50 text-tg-accent-ink dark:bg-tg-selected/70 dark:border-tg-accent-soft/50 dark:text-white font-medium'
+                            : 'bg-slate-50 hover:bg-slate-100 border-slate-200/80 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt dark:border-tg-border-strong text-slate-600 dark:text-tg-muted'
                         }`}
                       >
-                        {renderTGFolderIcon(opt.key, 'w-3.5 h-3.5')}
+                        <span
+                          className={`w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 ${
+                            checked
+                              ? 'bg-tg-accent text-white'
+                              : 'border border-slate-300 dark:border-tg-border-strong'
+                          }`}
+                        >
+                          {checked && <Check className="w-2.5 h-2.5" />}
+                        </span>
+                        <span className="truncate max-w-[190px]">
+                          {acc.display_name || acc.email}
+                        </span>
                       </button>
                     );
                   })}
                 </div>
               </div>
-
-              <div>
-                <div className="text-[11px] font-semibold text-slate-600 dark:text-[#8fa2b7] mb-1.5">
-                  {tr('主题色标', 'Accent Color')}
-                </div>
-                <div className="flex items-center gap-2 py-1">
-                  {COLOR_OPTIONS.map((c) => {
-                    const active = color === c.key;
-                    return (
-                      <button
-                        key={c.key}
-                        type="button"
-                        onClick={() => setColor(c.key)}
-                        className={`w-5 h-5 rounded-full ${c.dotClass} transition-transform cursor-pointer ${
-                          active
-                            ? `scale-110 ring-2 ${c.ringClass} ring-offset-2 ring-offset-white dark:ring-offset-[#17212b]`
-                            : 'opacity-75 hover:opacity-100'
-                        }`}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* 域名后缀与通配自动入夹规则 */}
-          <div className="p-3 rounded-2xl bg-slate-50/90 dark:bg-[#131c26] border border-slate-200/75 dark:border-[#243447] space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-slate-700 dark:text-[#d0dce8] inline-flex items-center gap-1">
-                <AtSign className="w-3.5 h-3.5 text-[#3390ec]" />
-                <span>
-                  {tr(
-                    '发件域名后缀与通配规则（新来信自动归入）',
-                    'Domain & Wildcard Auto-Rules'
-                  )}
-                </span>
-              </span>
-              {patterns.length > 0 && (
-                <span className="text-[10.5px] font-medium text-[#2481cc] dark:text-[#6ab2f2] tabular-nums">
-                  {tr(
-                    `当前已命中 ${patternMatchedCount} 位联系人`,
-                    `Matches ${patternMatchedCount} contacts`
-                  )}
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={patternInput}
-                onChange={(e) => setPatternInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if (e.key === 'Enter' || e.key === ',') {
-                    e.preventDefault();
-                    commitPatternTokens(patternInput);
-                  }
-                }}
-                placeholder={tr(
-                  '输入如 @stripe.com、*.edu.cn 或 noreply@* 后回车添加',
-                  'e.g. @stripe.com, *.edu.cn, or noreply@*'
-                )}
-                className="flex-1 h-8 px-2.5 rounded-xl bg-white dark:bg-[#0e1621] border border-slate-200/80 dark:border-[#243447] focus:border-[#3390ec] text-xs text-slate-800 dark:text-slate-100 outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => commitPatternTokens(patternInput)}
-                className="h-8 px-2.5 rounded-xl bg-[#3390ec]/12 hover:bg-[#3390ec]/20 text-[#2481cc] dark:bg-[#2b5278] dark:hover:bg-[#34628e] dark:text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{tr('添加', 'Add')}</span>
-              </button>
-            </div>
-
-            {/* 已生效通配规则胶囊列表 */}
-            {patterns.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-0.5">
-                {patterns.map((pat) => (
-                  <span
-                    key={pat}
-                    className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-0.5 rounded-full bg-[#3390ec] text-white text-[11px] font-mono font-medium"
-                  >
-                    <span>{pat}</span>
-                    <button
-                      type="button"
-                      onClick={() => removePattern(pat)}
-                      title={tr('移除此通配规则', 'Remove pattern')}
-                      className="p-0.5 rounded-full hover:bg-white/20 cursor-pointer"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </span>
-                ))}
-              </div>
             )}
 
-            {/* 智能提取的常用域名/通配一键推荐胶囊 */}
-            {suggestedPatterns.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                <span className="text-[10.5px] text-slate-400 dark:text-[#6c7883] mr-0.5">
-                  {tr('快捷填入:', 'Quick add:')}
-                </span>
-                {suggestedPatterns.map((sug) => (
-                  <button
-                    key={sug}
-                    type="button"
-                    onClick={() =>
-                      setPatterns((prev) =>
-                        prev.includes(sug) ? prev : [...prev, sug]
-                      )
-                    }
-                    className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-white hover:bg-[#3390ec]/12 dark:bg-[#1e2a38] dark:hover:bg-[#2b5278]/70 border border-slate-200/80 dark:border-[#2c3d4f] text-[10.5px] font-mono text-slate-600 hover:text-[#2481cc] dark:text-[#9ab1c7] dark:hover:text-white transition-colors cursor-pointer"
-                  >
-                    <Plus className="w-2.5 h-2.5" />
-                    <span>{sug}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* 整箱绑定收件邮箱（多邮箱场景利器） */}
-          {accounts.length > 0 && (
+            {/* 指定联系人会话选择 */}
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[11px] font-semibold text-slate-600 dark:text-[#8fa2b7]">
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-tg-muted">
+                  {tr('包含指定联系人对话', 'Included Contacts')}
+                </span>
+                <span className="text-[11px] text-slate-400 dark:text-tg-subtle tabular-nums">
                   {tr(
-                    '自动纳入整个收件邮箱（可选）',
-                    'Include Entire Mailboxes (Optional)'
+                    `已选 ${selectedSenders.length} 位联系人`,
+                    `${selectedSenders.length} contacts`
                   )}
                 </span>
-                {selectedAccounts.length > 0 && (
-                  <span className="text-[11px] text-[#2481cc] dark:text-[#6ab2f2] tabular-nums">
-                    {tr(
-                      `已选 ${selectedAccounts.length} 个邮箱`,
-                      `${selectedAccounts.length} selected`
+              </div>
+
+              <div className="flex items-center gap-1.5 mb-2">
+                <div className="relative flex-1">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={senderSearch}
+                    onChange={(e) => setSenderSearch(e.target.value)}
+                    placeholder={tr(
+                      '筛选已有联系人姓名或邮箱...',
+                      'Filter existing contacts...'
                     )}
-                  </span>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {accounts.map((acc) => {
-                  const checked = selectedAccounts.includes(acc.id);
-                  return (
-                    <button
-                      key={acc.id}
-                      type="button"
-                      onClick={() => toggleAccount(acc.id)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs border transition-colors cursor-pointer max-w-full ${
-                        checked
-                          ? 'bg-[#3390ec]/12 border-[#3390ec]/50 text-[#2481cc] dark:bg-[#2b5278]/70 dark:border-[#53a8ff]/50 dark:text-white font-medium'
-                          : 'bg-slate-50 hover:bg-slate-100 border-slate-200/80 dark:bg-[#202b36] dark:hover:bg-[#283747] dark:border-[#2c3d4f] text-slate-600 dark:text-[#b1c3d5]'
-                      }`}
-                    >
-                      <span
-                        className={`w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 ${
-                          checked
-                            ? 'bg-[#3390ec] text-white'
-                            : 'border border-slate-300 dark:border-[#465a6e]'
-                        }`}
-                      >
-                        {checked && <Check className="w-2.5 h-2.5" />}
-                      </span>
-                      <span className="truncate max-w-[190px]">
-                        {acc.display_name || acc.email}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* 指定联系人会话选择 */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] font-semibold text-slate-600 dark:text-[#8fa2b7]">
-                {tr('包含指定联系人对话', 'Included Contacts')}
-              </span>
-              <span className="text-[11px] text-slate-400 dark:text-[#7f91a4] tabular-nums">
-                {tr(
-                  `已选 ${selectedSenders.length} 位联系人`,
-                  `${selectedSenders.length} contacts`
-                )}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5 mb-2">
-              <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={senderSearch}
-                  onChange={(e) => setSenderSearch(e.target.value)}
-                  placeholder={tr(
-                    '筛选已有联系人姓名或邮箱...',
-                    'Filter existing contacts...'
-                  )}
-                  className="w-full h-8 pl-8 pr-2.5 rounded-xl bg-slate-100 dark:bg-[#0e1621] text-xs text-slate-800 dark:text-slate-100 outline-none"
-                />
-              </div>
-
-              <div className="flex items-center gap-1 shrink-0">
-                <input
-                  type="text"
-                  value={manualEmail}
-                  onChange={(e) => setManualEmail(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleAddManualSender();
-                    }
-                  }}
-                  placeholder={tr('手动加邮箱', 'Add email')}
-                  className="w-28 sm:w-36 h-8 px-2.5 rounded-xl bg-slate-100 dark:bg-[#0e1621] text-xs text-slate-800 dark:text-slate-100 outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={handleAddManualSender}
-                  title={tr('添加该发件人邮箱', 'Add sender email')}
-                  className="h-8 px-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#202b36] dark:hover:bg-[#283747] text-slate-600 dark:text-[#b1c3d5] cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            <div className="max-h-44 overflow-y-auto rounded-xl border border-slate-200/80 dark:border-[#243447] divide-y divide-slate-100 dark:divide-[#1f2c3a] bg-slate-50/50 dark:bg-[#131c26]">
-              {senderDirectory.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-400 dark:text-[#6c7883]">
-                  {tr(
-                    '暂无匹配联系人（可在上方添加域名通配规则或右侧输入邮箱）',
-                    'No matching contacts (add a domain rule above or enter an email)'
-                  )}
+                    className="w-full h-8 pl-8 pr-2.5 rounded-xl bg-slate-100 dark:bg-tg-canvas text-xs text-slate-800 dark:text-slate-100 outline-none"
+                  />
                 </div>
-              ) : (
-                senderDirectory.map((item) => {
-                  const checked = selectedSenders.includes(item.key);
-                  const matchedByRule = matchAnyFolderPattern(
-                    patterns,
-                    item.key,
-                    item.address
-                  );
-                  const grad = getAvatarGradient(item.key);
-                  const ini = getAvatarInitials(item.name, item.address);
-                  return (
-                    <div
-                      key={item.key}
-                      onClick={() => toggleSender(item.key)}
-                      className="px-2.5 py-2 flex items-center justify-between gap-2.5 hover:bg-slate-100/80 dark:hover:bg-[#1e2a38] cursor-pointer transition-colors"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div
-                          className={`w-7 h-7 rounded-full bg-gradient-to-br ${grad} text-white font-bold text-[11px] flex items-center justify-center shrink-0`}
-                        >
-                          {ini}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
-                            {item.name}
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <input
+                    type="text"
+                    value={manualEmail}
+                    onChange={(e) => setManualEmail(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddManualSender();
+                      }
+                    }}
+                    placeholder={tr('手动加邮箱', 'Add email')}
+                    className="w-28 sm:w-36 h-8 px-2.5 rounded-xl bg-slate-100 dark:bg-tg-canvas text-xs text-slate-800 dark:text-slate-100 outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddManualSender}
+                    title={tr('添加该发件人邮箱', 'Add sender email')}
+                    className="h-8 px-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt text-slate-600 dark:text-tg-muted cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="max-h-44 overflow-y-auto rounded-xl border border-slate-200/80 dark:border-tg-elevated divide-y divide-slate-100 dark:divide-tg-panel-alt bg-slate-50/50 dark:bg-tg-canvas-deep">
+                {senderDirectory.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-slate-400 dark:text-tg-faint">
+                    {tr(
+                      '暂无匹配联系人（可在上方添加域名通配规则或右侧输入邮箱）',
+                      'No matching contacts (add a domain rule above or enter an email)'
+                    )}
+                  </div>
+                ) : (
+                  senderDirectory.map((item) => {
+                    const checked = selectedSenders.includes(item.key);
+                    const matchedByRule = matchAnyFolderPattern(
+                      patterns,
+                      item.key,
+                      item.address
+                    );
+                    const grad = getAvatarGradient(item.key);
+                    const ini = getAvatarInitials(item.name, item.address);
+                    return (
+                      <div
+                        key={item.key}
+                        onClick={() => toggleSender(item.key)}
+                        className="px-2.5 py-2 flex items-center justify-between gap-2.5 hover:bg-slate-100/80 dark:hover:bg-tg-panel-alt cursor-pointer transition-colors"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className={`w-7 h-7 rounded-full bg-gradient-to-br ${grad} text-white font-bold text-[11px] flex items-center justify-center shrink-0`}
+                          >
+                            {ini}
                           </div>
-                          {item.address && item.address !== item.name && (
-                            <div className="text-[10.5px] text-slate-400 dark:text-[#7f91a4] truncate">
-                              {item.address}
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
+                              {item.name}
                             </div>
+                            {item.address && item.address !== item.name && (
+                              <div className="text-[10.5px] text-slate-400 dark:text-tg-subtle truncate">
+                                {item.address}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {matchedByRule && (
+                            <span className="px-1.5 py-[1px] rounded-full bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 text-[10px] font-medium">
+                              {tr('域名已命中', 'Auto-matched')}
+                            </span>
                           )}
+                          {item.totalCount > 0 && (
+                            <span className="text-[10.5px] text-slate-400 dark:text-tg-faint tabular-nums">
+                              {tr(`${item.totalCount} 封`, `${item.totalCount}`)}
+                            </span>
+                          )}
+                          <span
+                            className={`w-4 h-4 rounded-md flex items-center justify-center transition-colors ${
+                              checked
+                                ? 'bg-tg-accent text-white'
+                                : 'border border-slate-300 dark:border-tg-border-strong'
+                            }`}
+                          >
+                            {checked && <Check className="w-3 h-3" />}
+                          </span>
                         </div>
                       </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        {matchedByRule && (
-                          <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 text-[10px] font-medium">
-                            {tr('域名已命中', 'Auto-matched')}
-                          </span>
-                        )}
-                        {item.totalCount > 0 && (
-                          <span className="text-[10.5px] text-slate-400 dark:text-[#6c7883] tabular-nums">
-                            {tr(`${item.totalCount} 封`, `${item.totalCount}`)}
-                          </span>
-                        )}
-                        <span
-                          className={`w-4 h-4 rounded-md flex items-center justify-center transition-colors ${
-                            checked
-                              ? 'bg-[#3390ec] text-white'
-                              : 'border border-slate-300 dark:border-[#465a6e]'
-                          }`}
-                        >
-                          {checked && <Check className="w-3 h-3" />}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
+                    );
+                  })
+                )}
+              </div>
             </div>
-          </div>
 
-          {errorMsg && (
-            <div className="px-3 py-2 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs">
-              {errorMsg}
-            </div>
-          )}
+            {errorMsg && (
+              <div className="px-3 py-2 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs">
+                {errorMsg}
+              </div>
+            )}
           </div>
 
           {/* 粘性常驻底栏操作区（永不随内容滚出视口） */}
-          <div className="px-4 py-3 border-t border-slate-200/80 dark:border-[#0e1621] bg-white dark:bg-[#17212b] flex items-center justify-between gap-2 shrink-0">
+          <div className="px-4 py-3 border-t border-slate-200/80 dark:border-tg-canvas bg-white dark:bg-tg-panel flex items-center justify-between gap-2 shrink-0">
             {editingFolder && onDelete ? (
               <button
                 type="button"
@@ -903,7 +900,7 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
                 </span>
               </button>
             ) : (
-              <span className="text-[11px] text-slate-400 dark:text-[#6c7883]">
+              <span className="text-[11px] text-slate-400 dark:text-tg-faint">
                 {tr(
                   '侧栏文件夹胶囊支持直接按住拖拽排序',
                   'Drag folder pills in sidebar to reorder anytime'
@@ -915,14 +912,14 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-3.5 py-1.5 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-[#9ab1c7] dark:hover:bg-[#232e3c] cursor-pointer"
+                className="px-3.5 py-1.5 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-tg-muted dark:hover:bg-tg-hover cursor-pointer"
               >
                 {tr('取消', 'Cancel')}
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="px-4 py-1.5 rounded-xl bg-[#3390ec] hover:bg-[#2881d8] disabled:opacity-55 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+                className="px-4 py-1.5 rounded-xl bg-tg-accent hover:bg-tg-accent-hover disabled:opacity-55 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
               >
                 {saving
                   ? tr('保存中...', 'Saving...')

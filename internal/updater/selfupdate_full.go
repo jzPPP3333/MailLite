@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/net/proxy"
+	"mailbox-hub/internal/httputil"
 )
 
 const (
@@ -396,6 +395,7 @@ func doSingleGET(ctx context.Context, targetURL, proxyURL string, maxBytes int64
 	if err != nil {
 		return nil, err
 	}
+	defer client.CloseIdleConnections()
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -427,55 +427,18 @@ func doSingleGET(ctx context.Context, targetURL, proxyURL string, maxBytes int64
 }
 
 func buildHTTPClient(proxyURL string, timeout time.Duration, allowCustomOrigin bool) (*http.Client, error) {
-	dialer := &net.Dialer{
-		Timeout:   10 * time.Second,
-		KeepAlive: 30 * time.Second,
+	cli, err := httputil.NewProxyClient(proxyURL, timeout, nil)
+	if err != nil {
+		return nil, err
 	}
-	transport := &http.Transport{
-		DialContext:           dialer.DialContext,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 15 * time.Second,
-	}
-
-	if trimmed := strings.TrimSpace(proxyURL); trimmed != "" {
-		u, err := url.Parse(trimmed)
-		if err != nil {
-			return nil, fmt.Errorf("无效代理地址 %q: %w", trimmed, err)
+	cli.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 6 {
+			return errors.New("重定向次数过多")
 		}
-		switch strings.ToLower(u.Scheme) {
-		case "socks5", "socks5h":
-			var auth *proxy.Auth
-			if u.User != nil {
-				pwd, _ := u.User.Password()
-				auth = &proxy.Auth{User: u.User.Username(), Password: pwd}
-			}
-			socksDialer, err := proxy.SOCKS5("tcp", u.Host, auth, dialer)
-			if err != nil {
-				return nil, err
-			}
-			if cd, ok := socksDialer.(proxy.ContextDialer); ok {
-				transport.DialContext = cd.DialContext
-			} else {
-				transport.DialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
-					return socksDialer.Dial(network, addr)
-				}
-			}
-		case "http", "https":
-			transport.Proxy = http.ProxyURL(u)
+		if !allowCustomOrigin {
+			return validateAllowedGitHubURL(req.URL.String())
 		}
+		return nil
 	}
-
-	return &http.Client{
-		Transport: transport,
-		Timeout:   timeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 6 {
-				return errors.New("重定向次数过多")
-			}
-			if !allowCustomOrigin {
-				return validateAllowedGitHubURL(req.URL.String())
-			}
-			return nil
-		},
-	}, nil
+	return cli, nil
 }

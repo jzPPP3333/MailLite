@@ -4,7 +4,6 @@ package updater
 
 import (
 	"os"
-	"os/exec"
 	"syscall"
 )
 
@@ -18,13 +17,6 @@ func ExecReplaceProcess(exePath string, args []string, env []string) error {
 	return syscall.Exec(exePath, args, env)
 }
 
-// SpawnDetachedHelper Windows 专用的延迟替换辅助，Unix 下无需使用
-func SpawnDetachedHelper(_ string, _ []string) error {
-	return nil
-}
-
 func ensureExecutableMode(path string) error {
 	return os.Chmod(path, 0o755)
 }
-
-var _ = exec.Command

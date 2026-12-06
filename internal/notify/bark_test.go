@@ -12,6 +12,12 @@ import (
 	"mailbox-hub/internal/store"
 )
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
 func TestParseBarkTargetAndPush(t *testing.T) {
 	ep1, k1, err := ParseBarkTarget("AbCdEf123456")
 	if err != nil || ep1 != "https://api.day.app/push" || k1 != "AbCdEf123456" {
@@ -29,15 +35,26 @@ func TestParseBarkTargetAndPush(t *testing.T) {
 	}
 
 	var received barkPushPayload
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/push" {
 			t.Errorf("请求路径应为 /push, got %s", r.URL.Path)
 		}
 		_ = json.NewDecoder(r.Body).Decode(&received)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"code":200,"message":"success"}`))
-	}))
-	defer ts.Close()
+	})
+
+	origFactory := newBarkHTTPClient
+	newBarkHTTPClient = func(_ string) (*http.Client, error) {
+		return &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				return rec.Result(), nil
+			}),
+		}, nil
+	}
+	t.Cleanup(func() { newBarkHTTPClient = origFactory })
 
 	err = SendBarkNotifications(context.Background(), []store.MessageSummary{
 		{
@@ -48,7 +65,7 @@ func TestParseBarkTargetAndPush(t *testing.T) {
 		},
 	}, BarkConfig{
 		Enabled:     true,
-		ServerOrKey: ts.URL + "/TestKey999",
+		ServerOrKey: "https://bark.example.test/TestKey999",
 		OnlyOTP:     true,
 		AutoCopy:    true,
 	})
@@ -67,7 +84,7 @@ func TestParseBarkTargetAndPush(t *testing.T) {
 		{AccountEmail: "sub01@qq.com", Subject: "最新验证码邮件 4", OTPCode: "998877"},
 	}, BarkConfig{
 		Enabled:     true,
-		ServerOrKey: ts.URL + "/TestKey999",
+		ServerOrKey: "https://bark.example.test/TestKey999",
 		OnlyOTP:     false,
 		AutoCopy:    true,
 	})

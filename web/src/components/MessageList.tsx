@@ -15,56 +15,11 @@ import {
   Moon,
   Menu,
 } from 'lucide-react';
-import { copyText, formatRelativeTime, type MessageSummary } from '../api/client';
+import { copyText, type MessageSummary } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
-
-function formatLocalizedRelativeTime(
-  iso: string,
-  isEn: boolean,
-  tr: (zh: string, en: string) => string
-): string {
-  if (!isEn) return formatRelativeTime(iso);
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  const now = new Date();
-  const diffSec = Math.floor((now.getTime() - date.getTime()) / 1000);
-
-  if (diffSec < 45) return tr('刚刚', 'Just now');
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-
-  if (sameDay) {
-    return date.toLocaleTimeString('en-US', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
-  }
-
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (
-    date.getFullYear() === yesterday.getFullYear() &&
-    date.getMonth() === yesterday.getMonth() &&
-    date.getDate() === yesterday.getDate()
-  ) {
-    return tr('昨天', 'Yesterday');
-  }
-
-  if (date.getFullYear() === now.getFullYear()) {
-    return date.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-    });
-  }
-  return date.toLocaleDateString('en-US');
-}
+import { formatLocalizedRelativeTime } from '../utils/time';
 
 interface MessageListProps {
   messages: MessageSummary[];
@@ -81,6 +36,7 @@ interface MessageListProps {
   onSwitchTelegram?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
   onExpandSidebar: () => void;
   onOpenMobileMenu: () => void;
+  onOpenPalette?: () => void;
   onSearchChange: (q: string) => void;
   onSelectMessage: (msg: MessageSummary) => void;
   onToggleStar: (msg: MessageSummary) => void;
@@ -104,6 +60,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   onSwitchTelegram,
   onExpandSidebar,
   onOpenMobileMenu,
+  onOpenPalette,
   onSearchChange,
   onSelectMessage,
   onToggleStar,
@@ -187,7 +144,7 @@ export const MessageList: React.FC<MessageListProps> = ({
               title={tr('切换 Telegram 对话看信 (/tg)', 'Switch to Telegram Chat View (/tg)')}
               className={`${
                 sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'
-              } p-1.5 rounded-lg text-[#2481cc] hover:bg-sky-50 dark:text-[#6ab2f2] dark:hover:bg-slate-800 transition-colors`}
+              } p-1.5 rounded-lg text-tg-accent-ink hover:bg-sky-50 dark:text-tg-accent-soft dark:hover:bg-slate-800 transition-colors`}
             >
               <Send className="w-4 h-4" />
             </a>
@@ -245,12 +202,12 @@ export const MessageList: React.FC<MessageListProps> = ({
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={tr(
-              '搜索主题、发件人、收件号或验证码...',
-              'Search subject, sender, recipient, or OTP...'
+              '搜索主题、发件人，或按 ⌘K 聚光灯...',
+              'Search subject, sender, or press ⌘K...'
             )}
-            className="w-full pl-9 pr-8 py-1.5 text-xs bg-slate-100/80 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 border border-transparent focus:bg-white dark:focus:bg-slate-800 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 rounded-lg outline-none transition-all"
+            className="w-full pl-9 pr-12 py-1.5 text-xs bg-slate-100/80 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 border border-transparent focus:bg-white dark:focus:bg-slate-800 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 rounded-lg outline-none transition-all"
           />
-          {searchQuery && (
+          {searchQuery ? (
             <button
               onClick={() => onSearchChange('')}
               title={tr('清空搜索', 'Clear search')}
@@ -259,6 +216,24 @@ export const MessageList: React.FC<MessageListProps> = ({
             >
               <X className="w-3.5 h-3.5" />
             </button>
+          ) : (
+            onOpenPalette && (
+              <button
+                type="button"
+                onClick={onOpenPalette}
+                title={tr(
+                  '打开聚光灯全文搜索与快捷指令面板 (⌘K / Ctrl+K)',
+                  'Open Spotlight Command & Search Palette (⌘K / Ctrl+K)'
+                )}
+                aria-label={tr(
+                  '打开聚光灯全文搜索与快捷指令面板',
+                  'Open Spotlight Command & Search Palette'
+                )}
+                className="absolute right-2 px-1.5 py-0.5 rounded-md bg-white/90 hover:bg-white dark:bg-slate-900/90 dark:hover:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 text-[10px] font-mono text-slate-500 dark:text-slate-400 shadow-2xs cursor-pointer transition-colors"
+              >
+                ⌘K
+              </button>
+            )
           )}
         </div>
 
@@ -364,7 +339,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                     </div>
 
                     <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0">
-                      {formatLocalizedRelativeTime(msg.received_at, isEn, tr)}
+                      {formatLocalizedRelativeTime(msg.received_at, isEn)}
                     </span>
                   </div>
 

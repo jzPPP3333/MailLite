@@ -26,7 +26,7 @@ type SendMailInput struct {
 	Attachments  []OutgoingAttachment `json:"attachments"`
 }
 
-// SendMail 在 Lite 极简纯收件版中物理禁用 SMTP 发信能力
+// SendMail 在 Lite 纯收件版中物理禁用 SMTP 发信能力
 func (m *Manager) SendMail(_ context.Context, _ SendMailInput) (*store.MessageSummary, error) {
-	return nil, errors.New("当前运行的是 Lite 极简纯收件版，已物理移除 SMTP 发信模块")
+	return nil, errors.New("当前运行的是 Lite 纯收件版，已物理移除 SMTP 发信模块")
 }

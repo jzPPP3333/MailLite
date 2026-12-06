@@ -1,0 +1,170 @@
+package store
+
+import (
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+)
+
+func TestQueryTGThreadsViewEquivalence(t *testing.T) {
+	dir := t.TempDir()
+	vault := mustTestVault(t, dir)
+	st, err := Open(filepath.Join(dir, "tg_view_eq.db"), vault)
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	accA, err := st.CreateAccount(AccountInput{
+		Email:    "alpha@gmail.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "abcd efgh ijkl mnop",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accB, err := st.CreateAccount(AccountInput{
+		Email:    "beta@qq.com",
+		Provider: "qq",
+		IMAPHost: "imap.qq.com",
+		IMAPPort: 993,
+		Password: "qqauthpassword88",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// 1. 活跃验证码通知会话（随后被一封我方普通出站邮件覆盖为会话最新消息，验证 OTPBot 仍能精准取到上一封最新 OTP）
+	_, _, _ = st.SaveMessage(MessageInsert{
+		AccountID:   accA.ID,
+		UID:         1,
+		FromName:    "GitHub",
+		FromAddress: "noreply@github.com",
+		ToAddress:   "alpha@gmail.com",
+		Subject:     "GitHub verification code",
+		Snippet:     "Code 314159",
+		TextBody:    "Your GitHub verification code is 314159",
+		OTPCode:     "314159",
+		ReceivedAt:  now.Add(-10 * time.Minute),
+		IsRead:      false,
+	})
+	_, _ = st.SaveOutboundMessage(MessageInsert{
+		AccountID:   accA.ID,
+		FromAddress: "alpha@gmail.com",
+		ToAddress:   "noreply@github.com",
+		Subject:     "Re: GitHub verification code",
+		TextBody:    "Archived note",
+		ReceivedAt:  now.Add(-9 * time.Minute),
+	})
+
+	// 2. 跨邮箱真人会话 + 星标
+	msgBob, _, _ := st.SaveMessage(MessageInsert{
+		AccountID:   accB.ID,
+		UID:         2,
+		FromName:    "Bob",
+		FromAddress: "bob@partner.org",
+		ToAddress:   "beta@qq.com",
+		Subject:     "Architecture review",
+		TextBody:    "Let's review the single-pass SQL refactor.",
+		ReceivedAt:  now.Add(-5 * time.Minute),
+		IsRead:      false,
+	})
+	_, _ = st.SetMessagesStarred([]int64{msgBob}, true)
+
+	// 3. 已归档且含未读 OTP 的会话
+	_, _, _ = st.SaveMessage(MessageInsert{
+		AccountID:   accA.ID,
+		UID:         3,
+		FromName:    "Old Promo",
+		FromAddress: "news@promo.example",
+		ToAddress:   "alpha@gmail.com",
+		Subject:     "Promo coupon 889900",
+		OTPCode:     "889900",
+		ReceivedAt:  now.Add(-20 * time.Minute),
+		IsRead:      false,
+	})
+	if _, err := st.UpdateSenderPrefsBatch([]string{"news@promo.example"}, "archive"); err != nil {
+		t.Fatal(err)
+	}
+
+	folder1, err := st.CreateTGCustomFolder(TGCustomFolderInput{
+		Name:       "重要伙伴",
+		Icon:       "star",
+		Color:      "amber",
+		SenderKeys: []string{"bob@partner.org"},
+		Patterns:   []string{"@github.com"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.CreateTGCustomFolder(TGCustomFolderInput{
+		Name:       "QQ 专箱",
+		Icon:       "folder",
+		Color:      "blue",
+		AccountIDs: []int64{accB.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	queries := []ThreadQuery{
+		{},
+		{AccountID: accA.ID},
+		{AccountID: accB.ID},
+		{FolderID: folder1.ID, SortBy: "volume"},
+		{FolderID: 999999}, // 不存在的文件夹 ID：会话为空，侧栏统计仍保持完整
+		{Archived: true},
+		{Filter: "unread", SortBy: "unread_first"},
+		{Filter: "otp"},
+		{Filter: "starred"},
+		{Category: "people"},
+		{Category: "feeds"},
+		{Search: "refactor"},
+		{Search: "Promo"}, // 搜索词可跨归档检出联系人，但侧栏 custom_folders / archived 保持原口径
+	}
+
+	for idx, q := range queries {
+		got, err := st.QueryTGThreadsView("sender", q)
+		if err != nil {
+			t.Fatalf("case #%d QueryTGThreadsView(sender) error: %v", idx, err)
+		}
+		wantSenders, wantTotal, wantCat, err := st.ListSenderThreadsWithCounts(q)
+		if err != nil {
+			t.Fatalf("case #%d ListSenderThreadsWithCounts error: %v", idx, err)
+		}
+		wantOTP, _ := st.GetOTPBotSummary(q.AccountID)
+		wantArch, _ := st.GetArchivedSummary(q.AccountID)
+		wantFolders, _ := st.ListTGCustomFoldersForAccount(q.AccountID)
+
+		if got.Total != wantTotal || !reflect.DeepEqual(got.Senders, wantSenders) {
+			t.Fatalf("case #%d senders mismatch:\ngot =(%d) %+v\nwant=(%d) %+v", idx, got.Total, got.Senders, wantTotal, wantSenders)
+		}
+		if got.CategoryCounts != wantCat {
+			t.Fatalf("case #%d category_counts mismatch: got=%+v want=%+v", idx, got.CategoryCounts, wantCat)
+		}
+		if !reflect.DeepEqual(got.OTPBot, wantOTP) {
+			t.Fatalf("case #%d otp_bot mismatch: got=%+v want=%+v", idx, got.OTPBot, wantOTP)
+		}
+		if got.Archived != wantArch {
+			t.Fatalf("case #%d archived mismatch: got=%+v want=%+v", idx, got.Archived, wantArch)
+		}
+		if !reflect.DeepEqual(got.CustomFolders, wantFolders) {
+			t.Fatalf("case #%d custom_folders mismatch:\ngot =%+v\nwant=%+v", idx, got.CustomFolders, wantFolders)
+		}
+	}
+
+	chBundle, err := st.QueryTGThreadsView("channel", ThreadQuery{AccountID: accA.ID, Filter: "unread"})
+	if err != nil {
+		t.Fatalf("QueryTGThreadsView(channel) error: %v", err)
+	}
+	wantCh, _ := st.ListChannelThreads("unread", "")
+	wantOTP, _ := st.GetOTPBotSummary(accA.ID)
+	if !reflect.DeepEqual(chBundle.Channels, wantCh) || !reflect.DeepEqual(chBundle.OTPBot, wantOTP) {
+		t.Fatalf("channel bundle mismatch: got=%+v", chBundle)
+	}
+}

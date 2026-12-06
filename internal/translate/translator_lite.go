@@ -22,5 +22,5 @@ func NeedsTranslation(_, _, _ string) bool    { return false }
 func MergeBilingualHTML(origHTML, _ string) string { return origHTML }
 
 func ToSimplifiedChinese(_ context.Context, _, _, _, _ string, _ ...string) (*Result, error) {
-	return nil, errors.New("当前运行的是 Lite 极简纯收件版，已物理移除在线翻译模块")
+	return nil, errors.New("当前运行的是 Lite 纯收件版，已物理移除在线翻译模块")
 }

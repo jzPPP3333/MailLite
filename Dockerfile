@@ -41,6 +41,7 @@ RUN apk add --no-cache ca-certificates tzdata && \
     addgroup -S mailbox && adduser -S -G mailbox mailbox && \
     mkdir -p /data && chown -R mailbox:mailbox /data
 COPY --from=go-builder /out/mailbox-hub /usr/local/bin/mailbox-hub
+RUN ln -s /usr/local/bin/mailbox-hub /usr/local/bin/maillite
 USER mailbox
 VOLUME ["/data"]
 EXPOSE 18888

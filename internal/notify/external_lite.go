@@ -9,7 +9,7 @@ import (
 	"mailbox-hub/internal/store"
 )
 
-var errLiteNoOutbound = errors.New("当前运行的是 Lite 极简纯收件版，已物理移除外部推送模块")
+var errLiteNoOutbound = errors.New("当前运行的是 Lite 纯收件版，已物理移除外部推送模块")
 
 // BarkConfig 保持结构体定义兼容（Lite 版不包含任何外部 HTTP 推送实现）
 type BarkConfig struct {

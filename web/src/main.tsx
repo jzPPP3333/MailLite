@@ -49,6 +49,38 @@ function detectIsTelegramRoute(): boolean {
   return false;
 }
 
+function syncRouteHeadBranding(
+  isTG: boolean,
+  tr: (zh: string, en: string) => string
+): void {
+  const mf = document.getElementById('mh-manifest');
+  const at = document.getElementById('mh-apple-title');
+  const fSvg = document.getElementById('mh-favicon-svg');
+  const fPng = document.getElementById('mh-favicon-png');
+  const aIcon = document.getElementById('mh-apple-icon');
+
+  if (isTG) {
+    document.title = IS_LITE_EDITION
+      ? tr('TeleMail · 多邮箱对话看信台', 'TeleMail · Chat-Style Multi-Mailbox Inbox')
+      : tr('TeleMail · Telegram 对话看信台', 'TeleMail · Chat-Style Multi-Mailbox Inbox');
+    if (mf) mf.setAttribute('href', '/tg-manifest.webmanifest?v=2');
+    if (at) at.setAttribute('content', IS_LITE_EDITION ? 'TeleMail Lite' : 'TeleMail');
+    if (fSvg) fSvg.setAttribute('href', '/tg-icon.svg?v=2');
+    if (fPng) fPng.setAttribute('href', '/tg-icon-192.png?v=2');
+    if (aIcon) aIcon.setAttribute('href', '/tg-icon-180.png?v=2');
+  } else {
+    document.title = tr(
+      'MailLite · 多邮箱聚合收件台',
+      'MailLite · Multi-Mailbox Real-Time Inbox'
+    );
+    if (mf) mf.setAttribute('href', '/manifest.webmanifest?v=2');
+    if (at) at.setAttribute('content', 'MailLite');
+    if (fSvg) fSvg.setAttribute('href', '/icon.svg?v=2');
+    if (fPng) fPng.setAttribute('href', '/icon-192.png?v=2');
+    if (aIcon) aIcon.setAttribute('href', '/icon-180.png?v=2');
+  }
+}
+
 const RootRouter: React.FC = () => {
   const [isTG, setIsTG] = useState<boolean>(() => detectIsTelegramRoute());
   const { tr } = useI18n();
@@ -64,33 +96,13 @@ const RootRouter: React.FC = () => {
       savePreferredUI('classic');
     }
 
-    if (isTG) {
-      document.title = tr(
-        'TeleMail · Telegram 对话看信台',
-        'TeleMail · Chat-Style Multi-Mailbox Inbox'
+    syncRouteHeadBranding(isTG, tr);
+    if (isTG && (p === '/' || p === '')) {
+      window.history.replaceState(
+        window.history.state,
+        '',
+        `/tg${window.location.search}`
       );
-      if (p === '/' || p === '') {
-        window.history.replaceState(
-          window.history.state,
-          '',
-          `/tg${window.location.search}`
-        );
-      }
-    } else {
-      document.title = tr(
-        'MailLite · 多邮箱聚合收件台',
-        'MailLite · Multi-Mailbox Real-Time Inbox'
-      );
-      const mf = document.getElementById('mh-manifest');
-      if (mf) mf.setAttribute('href', '/manifest.webmanifest?v=2');
-      const at = document.getElementById('mh-apple-title');
-      if (at) at.setAttribute('content', 'MailLite');
-      const fSvg = document.getElementById('mh-favicon-svg');
-      if (fSvg) fSvg.setAttribute('href', '/icon.svg?v=2');
-      const fPng = document.getElementById('mh-favicon-png');
-      if (fPng) fPng.setAttribute('href', '/icon-192.png?v=2');
-      const aIcon = document.getElementById('mh-apple-icon');
-      if (aIcon) aIcon.setAttribute('href', '/icon-180.png?v=2');
     }
 
     const onPopState = () => {

@@ -176,7 +176,9 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 	}
 	fetchLimit := normalizeInitialFetchLimit(in.InitialFetchLimit, existing.InitialFetchLimit)
 	fullSyncDoneInt := boolToInt(existing.FullSyncDone)
-	if fetchLimit == FullSyncFetchLimit && existing.InitialFetchLimit != FullSyncFetchLimit {
+	if fetchLimit != FullSyncFetchLimit {
+		fullSyncDoneInt = 0
+	} else if existing.InitialFetchLimit != FullSyncFetchLimit {
 		fullSyncDoneInt = 0
 	}
 	enabledBool := existing.Enabled

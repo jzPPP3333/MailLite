@@ -52,6 +52,16 @@ All notable changes to **MailLite** are documented in this file in both Simplifi
 
 ---
 
+## [v1.0.1] - 2026-12-06
+
+### 🇨🇳 更新说明（简体中文）
+- **✨ 新增功能**：为 Lite 纯收件版引入 `TeleMail (/tg)` 多邮箱聚合对话视图并优化验证码提取体验；新增英文文档 `README.en.md` 与中英文切换导航。
+
+### 🌐 What's New (English)
+- **✨ New Features**: Added `TeleMail (/tg)` multi-mailbox chat view and OTP enhancements to Lite Pure-Inbox Edition; added `README.en.md` with bilingual switcher.
+
+---
+
 ## [v1.0.0] - 2026-12-06
 
 ### 🇨🇳 更新说明（简体中文）

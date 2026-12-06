@@ -1,0 +1,483 @@
+package server
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"net/http"
+	"runtime"
+	"strings"
+	"time"
+
+	"mailbox-hub/internal/config"
+	"mailbox-hub/internal/crypto"
+	"mailbox-hub/internal/mail"
+	"mailbox-hub/internal/notify"
+	"mailbox-hub/internal/service"
+	"mailbox-hub/internal/store"
+)
+
+func maskAPIToken(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if len(s) > 10 {
+		return s[:6] + "****" + s[len(s)-4:]
+	}
+	return "****"
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	barkMasked := notify.MaskBarkTarget(cfg.BarkURL)
+	tgMasked := notify.MaskBotToken(cfg.TGBotToken)
+	apiMasked := maskAPIToken(cfg.APIToken)
+	// 脱敏敏感口令与推送/API/TOTP Key，留空不修改
+	cfg.BarkURL = ""
+	cfg.TGBotToken = ""
+	cfg.APIToken = ""
+	cfg.TOTPSecret = ""
+	dataDir := s.cfg.DataDir
+	if s.cfg.RequireAuth || !isLoopbackRequest(r) {
+		cfg.AccessPIN = ""
+		dataDir = ""
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"settings":            cfg,
+		"bark_url_masked":     barkMasked,
+		"tg_bot_token_masked": tgMasked,
+		"api_token_masked":    apiMasked,
+		"system_proxy":        mail.ReadSystemProxy(),
+		"data_dir":            dataDir,
+		"lan_urls":            discoverLANURLs(s.cfg.Port),
+		"is_loopback":         isLoopbackRequest(r) && !s.cfg.RequireAuth,
+		"require_auth":        s.cfg.RequireAuth,
+		"locked_auth_ips":     s.LockedAuthIPCount(),
+		"platform":            runtime.GOOS,
+		"edition":             config.Edition,
+	})
+}
+
+func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	oldCfg, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取系统配置失败")
+		return
+	}
+
+	var next store.SystemSettings
+	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &next, false, "无效的配置 JSON") {
+		return
+	}
+	next.AccessPIN = strings.TrimSpace(next.AccessPIN)
+	next.BarkURL = strings.TrimSpace(next.BarkURL)
+	next.PublicURL = strings.TrimSpace(next.PublicURL)
+	next.TGBotToken = strings.TrimSpace(next.TGBotToken)
+	next.TGChatID = strings.TrimSpace(next.TGChatID)
+
+	if config.IsLite {
+		next.BarkEnabled = false
+		next.BarkURL = ""
+		next.TGBotEnabled = false
+		next.TGBotToken = ""
+		next.AutoPretranslate = false
+		next.DisableOnlineTranslate = true
+	} else {
+		if next.BarkURL == "" {
+			next.BarkURL = oldCfg.BarkURL
+		} else if next.BarkURL == "CLEAR" {
+			next.BarkURL = ""
+		} else {
+			if _, _, bErr := notify.ParseBarkTarget(next.BarkURL); bErr != nil {
+				writeError(w, http.StatusBadRequest, bErr.Error())
+				return
+			}
+		}
+
+		if next.TGBotToken == "" {
+			next.TGBotToken = oldCfg.TGBotToken
+		} else if next.TGBotToken == "CLEAR" {
+			next.TGBotToken = ""
+		}
+	}
+	// APIToken、TOTP 与会话纪元仅通过各自独立的校验端点变更，此处保持原值
+	next.APIToken = oldCfg.APIToken
+	next.TOTPEnabled = oldCfg.TOTPEnabled
+	next.TOTPSecret = oldCfg.TOTPSecret
+	next.SessionEpoch = oldCfg.SessionEpoch
+	if next.SessionEpoch <= 0 {
+		next.SessionEpoch = 1
+	}
+
+	if s.cfg.RequireAuth {
+		if next.AccessPIN == "" {
+			next.AccessPIN = oldCfg.AccessPIN
+		} else if next.AccessPIN != oldCfg.AccessPIN {
+			next.SessionEpoch++
+			s.issueAuthCookie(w, r, next)
+		}
+	} else if !isLoopbackRequest(r) {
+		next.AllowLAN = oldCfg.AllowLAN
+		next.AccessPIN = oldCfg.AccessPIN
+		if strings.TrimSpace(oldCfg.AccessPIN) == "" {
+			next.GlobalProxy = oldCfg.GlobalProxy
+			next.BarkURL = oldCfg.BarkURL
+			next.BarkEnabled = oldCfg.BarkEnabled
+			next.TGBotToken = oldCfg.TGBotToken
+			next.TGChatID = oldCfg.TGChatID
+			next.TGBotEnabled = oldCfg.TGBotEnabled
+		}
+	} else if next.AccessPIN != oldCfg.AccessPIN {
+		next.SessionEpoch++
+	}
+	next.GlobalProxy = mail.NormalizeProxyURL(next.GlobalProxy)
+	if err := s.store.SaveSettings(next); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if isLoopbackRequest(r) || s.cfg.RequireAuth {
+		s.ClearAuthLocks()
+	}
+
+	if oldCfg.GlobalProxy != next.GlobalProxy && s.manager != nil {
+		go s.manager.ReloadAll()
+	}
+	if s.tgPoller != nil && (oldCfg.TGBotEnabled != next.TGBotEnabled ||
+		oldCfg.TGBotToken != next.TGBotToken ||
+		oldCfg.TGChatID != next.TGChatID ||
+		oldCfg.GlobalProxy != next.GlobalProxy) {
+		go s.tgPoller.Reload()
+	}
+
+	barkMasked := notify.MaskBarkTarget(next.BarkURL)
+	tgMasked := notify.MaskBotToken(next.TGBotToken)
+	apiMasked := maskAPIToken(next.APIToken)
+	respCfg := next
+	respCfg.BarkURL = ""
+	respCfg.TGBotToken = ""
+	respCfg.APIToken = ""
+	respCfg.TOTPSecret = ""
+	if s.cfg.RequireAuth || !isLoopbackRequest(r) {
+		respCfg.AccessPIN = ""
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"settings":            respCfg,
+		"bark_url_masked":     barkMasked,
+		"tg_bot_token_masked": tgMasked,
+		"api_token_masked":    apiMasked,
+		"locked_auth_ips":     s.LockedAuthIPCount(),
+		"lan_urls":            discoverLANURLs(s.cfg.Port),
+	})
+}
+
+func (s *Server) handleUnlockAuth(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) && !s.cfg.RequireAuth {
+		writeError(w, http.StatusForbidden, "仅允许在管理端解除登录冷却锁定")
+		return
+	}
+	cleared := s.ClearAuthLocks()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"cleared":         cleared,
+		"locked_auth_ips": 0,
+	})
+}
+
+func (s *Server) handleLANAuth(w http.ResponseWriter, r *http.Request) {
+	ip := s.clientIP(r)
+	if ok, wait := s.checkAuthRateLimit(ip); !ok {
+		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("验证连续错误过多，请 %d 分钟后再试（也可在管理端本机「设置」中一键解除冷却）", int(wait.Minutes())+1))
+		return
+	}
+
+	var body struct {
+		PIN      string `json:"pin"`
+		TOTPCode string `json:"totp_code"`
+	}
+	if !decodeJSONRequest(w, r, 8<<10, &body, false, "参数错误") {
+		return
+	}
+	cfg, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取安全配置失败")
+		return
+	}
+	pin := strings.TrimSpace(cfg.AccessPIN)
+	inputPIN := strings.TrimSpace(body.PIN)
+	if pin != "" && subtle.ConstantTimeCompare([]byte(inputPIN), []byte(pin)) != 1 {
+		locked, remaining, wait := s.recordAuthFailure(ip, "pin:"+inputPIN)
+		if locked {
+			writeError(w, http.StatusTooManyRequests, fmt.Sprintf("验证连续错误已达 5 次，请 %d 分钟后再试（也可在管理端本机「设置」中一键解除冷却）", int(wait.Minutes())))
+			return
+		}
+		writeError(w, http.StatusUnauthorized, fmt.Sprintf("访问口令不正确（还可尝试 %d 次，可点右侧「显示」核对输入）", remaining))
+		return
+	}
+	if cfg.TOTPEnabled && cfg.TOTPSecret != "" {
+		inputTOTP := strings.TrimSpace(body.TOTPCode)
+		if !crypto.VerifyTOTP(cfg.TOTPSecret, inputTOTP, time.Now()) {
+			locked, remaining, wait := s.recordAuthFailure(ip, "totp:"+inputTOTP)
+			if locked {
+				writeError(w, http.StatusTooManyRequests, fmt.Sprintf("动态验证码连续错误已达 5 次，请 %d 分钟后再试（也可在管理端本机「设置」中一键解除冷却）", int(wait.Minutes())))
+				return
+			}
+			writeError(w, http.StatusUnauthorized, fmt.Sprintf("6 位动态验证码不正确或已过期（还可尝试 %d 次）", remaining))
+			return
+		}
+	}
+	s.recordAuthSuccess(ip)
+	if pin != "" || cfg.TOTPEnabled {
+		s.issueAuthCookie(w, r, cfg)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) issueAuthCookie(w http.ResponseWriter, r *http.Request, cfg store.SystemSettings) {
+	isHTTPS := isForwardedHTTPS(r)
+	http.SetCookie(w, &http.Cookie{
+		Name:     "mh_lan_auth",
+		Value:    s.computeAuthCookieToken(cfg),
+		Path:     "/",
+		MaxAge:   30 * 86400,
+		HttpOnly: true,
+		Secure:   isHTTPS,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (s *Server) handleGenerateAPIToken(w http.ResponseWriter, r *http.Request) {
+	if !s.isAdminAuthorizedRequest(r) {
+		writeError(w, http.StatusForbidden, "局域网免密访问模式下禁止重置自动化 API 令牌")
+		return
+	}
+	var req struct {
+		Clear bool `json:"clear"`
+	}
+	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &req, true, "请求参数格式错误") {
+		return
+	}
+
+	cfg, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if req.Clear {
+		cfg.APIToken = ""
+		if err := s.store.SaveSettings(cfg); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":               true,
+			"token":            "",
+			"api_token_masked": "",
+		})
+		return
+	}
+
+	var raw [20]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		writeError(w, http.StatusInternalServerError, "生成随机令牌失败")
+		return
+	}
+	newToken := "mht_" + hex.EncodeToString(raw[:])
+	cfg.APIToken = newToken
+	if err := s.store.SaveSettings(cfg); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"token":            newToken,
+		"api_token_masked": maskAPIToken(newToken),
+	})
+}
+
+func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) && !s.cfg.RequireAuth {
+		writeError(w, http.StatusForbidden, "仅允许在管理端配置两步验证")
+		return
+	}
+	secret, err := crypto.GenerateTOTPSecret()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	label := strings.TrimSpace(r.Host)
+	if h, _, splitErr := net.SplitHostPort(label); splitErr == nil && h != "" {
+		label = h
+	}
+	if label == "" || label == "127.0.0.1" || label == "localhost" {
+		label = "Admin"
+	}
+	uri := crypto.BuildOTPAuthURI(secret, label)
+	qrSVG, _ := RenderQRSVG(uri)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"secret":      secret,
+		"otpauth_uri": uri,
+		"qr_svg":      qrSVG,
+	})
+}
+
+func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) && !s.cfg.RequireAuth {
+		writeError(w, http.StatusForbidden, "仅允许在管理端开启两步验证")
+		return
+	}
+	var req struct {
+		Secret string `json:"secret"`
+		Code   string `json:"code"`
+	}
+	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &req, false, "参数错误") {
+		return
+	}
+	secret := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(req.Secret), " ", ""))
+	if !crypto.VerifyTOTP(secret, req.Code, time.Now()) {
+		writeError(w, http.StatusBadRequest, "6 位动态验证码不匹配，请核对手机验证器上的最新数字")
+		return
+	}
+	cfg, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	cfg.TOTPSecret = secret
+	cfg.TOTPEnabled = true
+	cfg.SessionEpoch++
+	if err := s.store.SaveSettings(cfg); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if s.cfg.RequireAuth {
+		s.issueAuthCookie(w, r, cfg)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "totp_enabled": true})
+}
+
+func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) && !s.cfg.RequireAuth {
+		writeError(w, http.StatusForbidden, "仅允许在管理端关闭两步验证")
+		return
+	}
+	cfg, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	cfg.TOTPEnabled = false
+	cfg.TOTPSecret = ""
+	cfg.SessionEpoch++
+	if err := s.store.SaveSettings(cfg); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if s.cfg.RequireAuth && strings.TrimSpace(cfg.AccessPIN) != "" {
+		s.issueAuthCookie(w, r, cfg)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "totp_enabled": false})
+}
+
+func (s *Server) handleDetectProxies(w http.ResponseWriter, r *http.Request) {
+	candidates := mail.DetectLocalProxies(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"candidates": candidates,
+	})
+}
+
+func (s *Server) handleTestNotification(w http.ResponseWriter, _ *http.Request) {
+	cfg, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取系统配置失败")
+		return
+	}
+	notify.SendDesktopNotifications([]store.MessageSummary{
+		{
+			AccountEmail: "demo@gmail.com",
+			FromName:     "MailLite",
+			Subject:      "macOS 原生桌面通知与验证码提醒已就绪",
+			OTPCode:      "884820",
+		},
+	}, cfg.NotifySound, false)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleServiceStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, service.GetStatus())
+}
+
+func (s *Server) handleServiceToggle(w http.ResponseWriter, r *http.Request) {
+	if !s.isAdminAuthorizedRequest(r) {
+		writeError(w, http.StatusForbidden, "局域网免密访问模式下禁止修改本机后台常驻服务")
+		return
+	}
+	var body struct {
+		Enable bool `json:"enable"`
+	}
+	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &body, false, "请求参数错误") {
+		return
+	}
+	var err error
+	if body.Enable {
+		err = service.Install(s.cfg.Port, s.cfg.DataDir)
+	} else {
+		err = service.Uninstall()
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, service.GetStatus())
+}
+
+func discoverLANURLs(port int) []string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var urls []string
+	seen := make(map[string]bool)
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, aErr := iface.Addrs()
+		if aErr != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			var ip net.IP
+			switch v := addr.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			ip4 := ip.To4()
+			if ip4 == nil || ip4.IsLoopback() {
+				continue
+			}
+			// 过滤代理虚拟网卡 198.18.x.x / 172.18.0.1 网关网段，只保留真实局域网与 Tailscale (100.x)
+			if ip4[0] == 198 && ip4[1] == 18 {
+				continue
+			}
+			if strings.HasPrefix(iface.Name, "utun") && !(ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127) {
+				continue
+			}
+			u := fmt.Sprintf("http://%s:%d", ip4.String(), port)
+			if !seen[u] {
+				seen[u] = true
+				urls = append(urls, u)
+			}
+		}
+	}
+	return urls
+}

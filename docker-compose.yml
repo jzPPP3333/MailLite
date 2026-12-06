@@ -1,8 +1,8 @@
 services:
-  mailbox-hub:
+  maillite:
     image: ghcr.io/jzppp3333/maillite:latest
     build: .
-    container_name: mailbox-hub
+    container_name: maillite
     restart: unless-stopped
     ports:
       - "18888:18888"

@@ -2,8 +2,11 @@ package notify
 
 import (
 	"encoding/json"
+	"reflect"
 	"sync"
 	"sync/atomic"
+
+	"mailbox-hub/internal/store"
 )
 
 // Event 表示通过 SSE 实时推送至前端面板的事件包
@@ -128,27 +131,96 @@ func (h *Hub) CloseAll() {
 	h.mu.Unlock()
 }
 
-// Broadcast 将事件序列化后非阻塞分发给所有在线前端页面（对 new_message 自动按 ID 幂等去重）
+type messageIDProvider interface {
+	GetID() int64
+}
+
+func extractNewMessageID(payload any) (int64, bool) {
+	switch v := payload.(type) {
+	case nil:
+		return 0, true
+	case store.MessageSummary:
+		return v.ID, true
+	case *store.MessageSummary:
+		if v == nil {
+			return 0, true
+		}
+		return v.ID, true
+	case store.MessageDetail:
+		return v.ID, true
+	case *store.MessageDetail:
+		if v == nil {
+			return 0, true
+		}
+		return v.ID, true
+	case messageIDProvider:
+		return v.GetID(), true
+	case map[string]int64:
+		return v["id"], true
+	case map[string]any:
+		raw, ok := v["id"]
+		if !ok {
+			return 0, true
+		}
+		switch idVal := raw.(type) {
+		case int64:
+			return idVal, true
+		case int:
+			return int64(idVal), true
+		case uint32:
+			return int64(idVal), true
+		case float64:
+			return int64(idVal), true
+		}
+	}
+
+	rv := reflect.ValueOf(payload)
+	if rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return 0, true
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() == reflect.Struct {
+		f := rv.FieldByName("ID")
+		if f.IsValid() {
+			switch f.Kind() {
+			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+				return f.Int(), true
+			case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+				return int64(f.Uint()), true
+			}
+		}
+	}
+	return 0, false
+}
+
+// Broadcast 将事件序列化后非阻塞分发给所有在线前端页面（对 new_message 直接提取 ID 幂等去重）
 func (h *Hub) Broadcast(eventType string, payload any) {
+	if eventType == "new_message" {
+		if msgID, ok := extractNewMessageID(payload); ok {
+			if msgID > 0 && !h.markMessageBroadcasted(msgID) {
+				return
+			}
+		} else {
+			// 极端自定义 JSON 映射结构兜底兼容
+			if rawProbe, err := json.Marshal(payload); err == nil {
+				var meta struct {
+					ID int64 `json:"id"`
+				}
+				if json.Unmarshal(rawProbe, &meta) == nil && meta.ID > 0 && !h.markMessageBroadcasted(meta.ID) {
+					return
+				}
+			}
+		}
+	}
+
 	raw, err := json.Marshal(Event{
 		Type:    eventType,
 		Payload: payload,
 	})
 	if err != nil {
 		return
-	}
-
-	if eventType == "new_message" {
-		var meta struct {
-			Payload struct {
-				ID int64 `json:"id"`
-			} `json:"payload"`
-		}
-		if json.Unmarshal(raw, &meta) == nil && meta.Payload.ID > 0 {
-			if !h.markMessageBroadcasted(meta.Payload.ID) {
-				return
-			}
-		}
 	}
 
 	h.mu.RLock()

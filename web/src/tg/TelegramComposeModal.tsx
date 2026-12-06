@@ -60,14 +60,14 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   const [sending, setSending] = useState(false);
   const [errMsg, setErrMsg] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
 
+  // 仅在弹窗从关闭转为打开时初始化草稿，避免后台 SSE 刷新 accounts 导致输入被清空
   useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
     if (!open) return;
-    setTo(defaultTo);
-    setSubject('');
-    setBody('');
-    setFiles([]);
-    setErrMsg('');
+
     const enabledAccs = accounts.filter((a) => a.enabled);
     const preferred =
       (defaultAccountId &&
@@ -75,13 +75,26 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       enabledAccs[0]?.id ||
       accounts[0]?.id ||
       0;
-    setFromAccountId(preferred);
-  }, [open, defaultAccountId, defaultTo, accounts]);
+
+    if (justOpened) {
+      setTo(defaultTo);
+      setSubject('');
+      setBody('');
+      setFiles([]);
+      setErrMsg('');
+      setFromAccountId(preferred);
+    } else if (
+      preferred > 0 &&
+      (fromAccountId === 0 || !accounts.some((a) => a.id === fromAccountId))
+    ) {
+      setFromAccountId(preferred);
+    }
+  }, [open, defaultAccountId, defaultTo, accounts, fromAccountId]);
 
   if (!open) return null;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitMail = async () => {
+    if (sending) return;
     if (!fromAccountId) {
       setErrMsg(
         tr(
@@ -114,6 +127,11 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     }
   };
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitMail();
+  };
+
   return (
     <div
       onClick={onClose}
@@ -122,9 +140,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       <form
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
-        className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#17212b] border border-slate-200 dark:border-[#243447] shadow-2xl overflow-hidden flex flex-col"
+        className="w-full max-w-lg rounded-2xl bg-white dark:bg-tg-panel border border-slate-200 dark:border-tg-elevated shadow-2xl overflow-hidden flex flex-col"
       >
-        <div className="px-5 py-3.5 border-b border-slate-100 dark:border-[#232e3c] flex items-center justify-between">
+        <div className="px-5 py-3.5 border-b border-slate-100 dark:border-tg-border flex items-center justify-between">
           <span className="text-sm font-semibold text-slate-900 dark:text-white">
             {tr('发起新邮件对话（SMTP）', 'New Email Message (SMTP)')}
           </span>
@@ -132,7 +150,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             type="button"
             onClick={onClose}
             title={tr('关闭', 'Close')}
-            className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-[#232e3c] cursor-pointer"
+            className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-tg-hover cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -140,7 +158,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
 
         <div className="p-5 space-y-3 text-xs">
           <div>
-            <label className="block font-medium text-slate-600 dark:text-[#8fa2b7] mb-1">
+            <label className="block font-medium text-slate-600 dark:text-tg-muted mb-1">
               {tr(
                 '发件邮箱账号（自动遵循该号代理分流规则）',
                 'From Mailbox (follows account proxy routing)'
@@ -149,7 +167,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             <select
               value={fromAccountId}
               onChange={(e) => setFromAccountId(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#242f3d] border border-slate-200 dark:border-[#2f3e50] text-slate-900 dark:text-white outline-none focus:border-[#3390ec]"
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-tg-input border border-slate-200 dark:border-tg-border-strong text-slate-900 dark:text-white outline-none focus:border-tg-accent"
             >
               {accounts.map((acc) => (
                 <option key={acc.id} value={acc.id}>
@@ -162,7 +180,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           </div>
 
           <div>
-            <label className="block font-medium text-slate-600 dark:text-[#8fa2b7] mb-1">
+            <label className="block font-medium text-slate-600 dark:text-tg-muted mb-1">
               {tr('收件人邮箱', 'To')}
             </label>
             <input
@@ -171,12 +189,12 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               value={to}
               onChange={(e) => setTo(e.target.value)}
               placeholder={tr('例如 friend@example.com', 'e.g. friend@example.com')}
-              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#242f3d] border border-slate-200 dark:border-[#2f3e50] text-slate-900 dark:text-white outline-none focus:border-[#3390ec]"
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-tg-input border border-slate-200 dark:border-tg-border-strong text-slate-900 dark:text-white outline-none focus:border-tg-accent"
             />
           </div>
 
           <div>
-            <label className="block font-medium text-slate-600 dark:text-[#8fa2b7] mb-1">
+            <label className="block font-medium text-slate-600 dark:text-tg-muted mb-1">
               {tr(
                 '邮件主题（选填，留空自动摘取正文首句）',
                 'Subject (optional, defaults to first sentence)'
@@ -187,23 +205,29 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
               placeholder={tr('输入邮件主题...', 'Enter email subject...')}
-              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#242f3d] border border-slate-200 dark:border-[#2f3e50] text-slate-900 dark:text-white outline-none focus:border-[#3390ec]"
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-tg-input border border-slate-200 dark:border-tg-border-strong text-slate-900 dark:text-white outline-none focus:border-tg-accent"
             />
           </div>
 
           <div>
-            <label className="block font-medium text-slate-600 dark:text-[#8fa2b7] mb-1">
+            <label className="block font-medium text-slate-600 dark:text-tg-muted mb-1">
               {tr('消息内容', 'Message')}
             </label>
             <textarea
               rows={5}
               value={body}
               onChange={(e) => setBody(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && to.trim()) {
+                  e.preventDefault();
+                  void submitMail();
+                }
+              }}
               placeholder={tr(
-                '像发 Telegram 消息一样输入正文...',
-                'Write your message like a Telegram chat...'
+                '像发 Telegram 消息一样输入正文...（⌘+Enter 发送）',
+                'Write your message like a Telegram chat... (⌘+Enter to send)'
               )}
-              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#242f3d] border border-slate-200 dark:border-[#2f3e50] text-slate-900 dark:text-white outline-none focus:border-[#3390ec] resize-none leading-relaxed"
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-tg-input border border-slate-200 dark:border-tg-border-strong text-slate-900 dark:text-white outline-none focus:border-tg-accent resize-none leading-relaxed"
             />
           </div>
 
@@ -212,9 +236,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               {files.map((f, idx) => (
                 <span
                   key={idx}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#242f3d] text-slate-700 dark:text-slate-200"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-tg-input text-slate-700 dark:text-slate-200"
                 >
-                  <Paperclip className="w-3 h-3 text-[#3390ec]" />
+                  <Paperclip className="w-3 h-3 text-tg-accent" />
                   <span className="max-w-[160px] truncate">{f.name}</span>
                   <span className="text-[10px] text-slate-400">
                     ({formatTGBytes(f.size)})
@@ -240,7 +264,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           )}
         </div>
 
-        <div className="px-5 py-3 bg-slate-50 dark:bg-[#131c26] border-t border-slate-100 dark:border-[#232e3c] flex items-center justify-between">
+        <div className="px-5 py-3 bg-slate-50 dark:bg-tg-canvas-deep border-t border-slate-100 dark:border-tg-border flex items-center justify-between">
           <div>
             <input
               ref={fileInputRef}
@@ -258,7 +282,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-[#8fa2b7] hover:bg-slate-200/70 dark:hover:bg-[#232e3c] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-tg-muted hover:bg-slate-200/70 dark:hover:bg-tg-hover cursor-pointer"
             >
               <Paperclip className="w-3.5 h-3.5" />
               <span>{tr('添加附件', 'Attach Files')}</span>
@@ -268,7 +292,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           <button
             type="submit"
             disabled={sending}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#3390ec] hover:bg-[#2881d8] text-white text-xs font-semibold shadow-xs cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-tg-accent hover:bg-tg-accent-hover text-white text-xs font-semibold shadow-xs cursor-pointer disabled:opacity-60"
           >
             {sending ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />

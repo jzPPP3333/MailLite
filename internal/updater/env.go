@@ -105,9 +105,9 @@ func BuildUpgradeCommand(method InstallMethod, edition, goos string) string {
 	default:
 		if goos == "windows" {
 			if isLite {
-				return "irm https://github.com/jzPPP3333/MailLite/releases/latest"
+				return "https://github.com/jzPPP3333/MailLite/releases/latest (download maillite-lite-*-windows-*.zip)"
 			}
-			return "irm https://github.com/jzPPP3333/MailLite/releases/latest"
+			return "https://github.com/jzPPP3333/MailLite/releases/latest (download maillite-full-*-windows-*.zip)"
 		}
 		if isLite {
 			return "curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh -s -- --lite"
@@ -187,10 +187,78 @@ func CompareSemVer(a, b string) int {
 	if preA != "" && preB == "" {
 		return -1
 	}
-	if preA < preB {
+	return comparePrerelease(preA, preB)
+}
+
+func comparePrerelease(a, b string) int {
+	partsA := strings.Split(a, ".")
+	partsB := strings.Split(b, ".")
+	n := len(partsA)
+	if len(partsB) < n {
+		n = len(partsB)
+	}
+	for i := 0; i < n; i++ {
+		pa, pb := partsA[i], partsB[i]
+		if pa == pb {
+			continue
+		}
+		numA := isNumericIdent(pa)
+		numB := isNumericIdent(pb)
+		if numA && numB {
+			if cmp := compareNumericIdent(pa, pb); cmp != 0 {
+				return cmp
+			}
+			continue
+		}
+		if numA != numB {
+			// SemVer 2.0.0 §11.4.3：纯数字预发布段优先级低于含字母的非数字段
+			if numA {
+				return -1
+			}
+			return 1
+		}
+		if pa < pb {
+			return -1
+		}
+		return 1
+	}
+	if len(partsA) < len(partsB) {
 		return -1
 	}
-	return 1
+	if len(partsA) > len(partsB) {
+		return 1
+	}
+	return 0
+}
+
+func isNumericIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func compareNumericIdent(a, b string) int {
+	na := strings.TrimLeft(a, "0")
+	nb := strings.TrimLeft(b, "0")
+	if len(na) != len(nb) {
+		if len(na) < len(nb) {
+			return -1
+		}
+		return 1
+	}
+	if na < nb {
+		return -1
+	}
+	if na > nb {
+		return 1
+	}
+	return 0
 }
 
 func parseSemVer(raw string) (major, minor, patch int, prerelease string) {

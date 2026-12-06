@@ -27,6 +27,7 @@ import {
 import { IS_LITE_EDITION } from '../edition';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
+import { AccountStatusDot, ProviderBadge } from './ProviderBadge';
 
 interface SidebarProps {
   counts: OverviewCounts;
@@ -38,6 +39,7 @@ interface SidebarProps {
   resolvedTheme: ResolvedTheme;
   onToggleTheme: () => void;
   onSwitchTelegram?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
+  desktopCollapsed?: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onCollapseDesktop: () => void;
@@ -74,6 +76,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   resolvedTheme,
   onToggleTheme,
   onSwitchTelegram,
+  desktopCollapsed = false,
   mobileOpen,
   onCloseMobile,
   onCollapseDesktop,
@@ -464,10 +467,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }
           }}
           title={tr('进入 Telegram 对话看信视图 (/tg)', 'Switch to Telegram Chat View (/tg)')}
-          className="mb-2 w-full flex items-center justify-between px-2.5 py-2 rounded-xl border text-xs font-semibold transition-all bg-gradient-to-r from-[#37aee2]/15 to-[#1e96c8]/15 hover:from-[#37aee2]/25 hover:to-[#1e96c8]/25 border-[#3390ec]/25 text-[#1e80c1] dark:text-[#6ab2f2]"
+          className="mb-2 w-full flex items-center justify-between px-2.5 py-2 rounded-xl border text-xs font-semibold transition-all bg-gradient-to-r from-sky-400/15 to-tg-accent/15 hover:from-sky-400/25 hover:to-tg-accent/25 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft"
         >
           <span className="flex items-center gap-2 min-w-0">
-            <span className="w-5 h-5 rounded-full text-white flex items-center justify-center shrink-0 bg-gradient-to-br from-[#37aee2] to-[#1e96c8]">
+            <span className="w-5 h-5 rounded-full text-white flex items-center justify-center shrink-0 bg-gradient-to-br from-sky-400 to-tg-accent">
               <Send className="w-3 h-3 -ml-0.5" />
             </span>
             <span className="truncate">{tr('Telegram 对话看信', 'Telegram Chat View')}</span>
@@ -626,7 +629,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <ProviderBadge provider={acc.provider} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <StatusDot status={acc.status} error={acc.last_error} />
+                        <AccountStatusDot status={acc.status} error={acc.last_error} />
                         <span className="truncate text-xs font-medium">
                           {acc.display_name || acc.email}
                         </span>
@@ -764,6 +767,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     </aside>
   );
 
+  if (desktopCollapsed && !mobileOpen) {
+    return null;
+  }
+
   return (
     <>
       {/* 手机端抽屉遮罩 */}
@@ -781,77 +788,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {/* 桌面端常驻侧栏 */}
-      <div className="hidden md:flex h-full">{content}</div>
+      {/* 桌面端常驻侧栏（移动端抽屉打开时不重复挂载桌面副本） */}
+      {!desktopCollapsed && !mobileOpen && (
+        <div className="hidden md:flex h-full">{content}</div>
+      )}
     </>
   );
-};
-
-const ProviderBadge: React.FC<{ provider: string }> = ({ provider }) => {
-  const { tr } = useI18n();
-  switch (provider) {
-    case 'gmail':
-      return (
-        <span className="w-5 h-5 rounded bg-rose-500/15 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400 text-[10px] font-bold flex items-center justify-center shrink-0">
-          G
-        </span>
-      );
-    case 'qq':
-      return (
-        <span className="w-5 h-5 rounded bg-sky-500/15 text-sky-600 dark:bg-sky-500/20 dark:text-sky-400 text-[10px] font-bold flex items-center justify-center shrink-0">
-          Q
-        </span>
-      );
-    case '163':
-    case '126':
-      return (
-        <span className="w-5 h-5 rounded bg-amber-500/15 text-amber-700 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] font-bold flex items-center justify-center shrink-0">
-          {tr('網', 'N')}
-        </span>
-      );
-    default:
-      return (
-        <span className="w-5 h-5 rounded bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300 text-[10px] font-bold flex items-center justify-center shrink-0">
-          @
-        </span>
-      );
-  }
-};
-
-const StatusDot: React.FC<{ status: string; error?: string }> = ({
-  status,
-  error,
-}) => {
-  const { tr } = useI18n();
-  switch (status) {
-    case 'listening':
-      return (
-        <span
-          title={tr('IMAP IDLE 实时监听中', 'IMAP IDLE Live Listening')}
-          className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0"
-        />
-      );
-    case 'syncing':
-    case 'connecting':
-      return (
-        <span
-          title={tr('正在同步邮件...', 'Syncing messages...')}
-          className="w-1.5 h-1.5 rounded-full bg-blue-500 dark:bg-blue-400 animate-ping shrink-0"
-        />
-      );
-    case 'error':
-      return (
-        <span
-          title={error || tr('连接错误', 'Connection error')}
-          className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"
-        />
-      );
-    default:
-      return (
-        <span
-          title={tr('已停用或空闲', 'Disabled or idle')}
-          className="w-1.5 h-1.5 rounded-full bg-slate-400 dark:bg-slate-500 shrink-0"
-        />
-      );
-  }
 };

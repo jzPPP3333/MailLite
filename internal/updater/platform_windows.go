@@ -5,21 +5,9 @@ package updater
 import (
 	"os"
 	"os/exec"
-	"strings"
 )
 
 func isDirWritable(dir string) bool {
-	lower := strings.ToLower(dir)
-	if strings.Contains(lower, `\program files`) || strings.Contains(lower, `\windows\`) {
-		f, err := os.CreateTemp(dir, ".maillite-perm-*")
-		if err != nil {
-			return false
-		}
-		name := f.Name()
-		_ = f.Close()
-		_ = os.Remove(name)
-		return true
-	}
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
 		return false
@@ -48,10 +36,6 @@ func ExecReplaceProcess(exePath string, args []string, env []string) error {
 		return err
 	}
 	os.Exit(0)
-	return nil
-}
-
-func SpawnDetachedHelper(_ string, _ []string) error {
 	return nil
 }
 

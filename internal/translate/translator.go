@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -21,7 +20,8 @@ import (
 	"unicode/utf8"
 
 	nethtml "golang.org/x/net/html"
-	"golang.org/x/net/proxy"
+
+	"mailbox-hub/internal/httputil"
 )
 
 var (
@@ -186,7 +186,7 @@ func MergeBilingualHTML(origHTML, transHTML string) string {
 		if parent == nil {
 			continue
 		}
-		// 将原单文本节点替换为：原文 + <br> + 蓝色高可读中文译文 span
+		// 将原单文本节点替换为：原文 + <br> + 继承原文字色的中文译文 span
 		zhNodes[i].Data = zLead + oText
 		brNode := &nethtml.Node{Type: nethtml.ElementNode, Data: "br"}
 		spanNode := &nethtml.Node{
@@ -279,9 +279,12 @@ func ToSimplifiedChinese(ctx context.Context, subject, textBody, htmlBody, proxy
 		return nil, errors.New("邮件无可翻译的文本内容")
 	}
 
-	httpClient, err := buildHTTPClient(proxyURL)
+	httpClient, err := httputil.NewProxyClient(proxyURL, 18*time.Second, nil)
 	if err != nil {
 		return nil, err
+	}
+	if tr, ok := httpClient.Transport.(*http.Transport); ok && tr != nil {
+		defer tr.CloseIdleConnections()
 	}
 
 	redactor := newSecretRedactor(explicitSecrets...)
@@ -562,95 +565,68 @@ func translateWithFailover(ctx context.Context, cli *http.Client, text string) (
 	return translateViaGTXPost(ctx, cli, text)
 }
 
-func translateViaAndroidAT(ctx context.Context, cli *http.Client, text string) (string, string, error) {
+const (
+	endpointAndroidAT = "https://translate.google.com/translate_a/single?client=at&dt=t&dj=1&sl=auto&tl=zh-CN"
+	uaAndroidAT       = "GoogleTranslate/6.29.0.05.421483610 (Linux; U; Android 13; Pixel 7)"
+	endpointClients5  = "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=zh-CN"
+	uaClients5        = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+	endpointGTX       = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t"
+	uaGTX             = "Mozilla/5.0"
+)
+
+func doTranslateFormPost(ctx context.Context, cli *http.Client, endpoint, userAgent, label, text string) ([]byte, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 14*time.Second)
 	defer cancel()
 
 	form := url.Values{}
 	form.Set("q", text)
-	endpoint := "https://translate.google.com/translate_a/single?client=at&dt=t&dj=1&sl=auto&tl=zh-CN"
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded;charset=utf-8")
-	req.Header.Set("User-Agent", "GoogleTranslate/6.29.0.05.421483610 (Linux; U; Android 13; Pixel 7)")
+	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := cli.Do(req)
 	if err != nil {
-		return "", "", err
+		return nil, fmt.Errorf("连接翻译服务 (%s) 失败: %w", label, err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 	if err != nil {
-		return "", "", err
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, fmt.Errorf("翻译接口 (%s) 触发频率限制 (HTTP 429)", label)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("AT HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("翻译接口 (%s) 返回状态异常: HTTP %d", label, resp.StatusCode)
+	}
+	return body, nil
+}
+
+func translateViaAndroidAT(ctx context.Context, cli *http.Client, text string) (string, string, error) {
+	body, err := doTranslateFormPost(ctx, cli, endpointAndroidAT, uaAndroidAT, "AT", text)
+	if err != nil {
+		return "", "", err
 	}
 	return parseDJ1Response(body)
 }
 
 func translateViaClients5(ctx context.Context, cli *http.Client, text string) (string, string, error) {
-	reqCtx, cancel := context.WithTimeout(ctx, 14*time.Second)
-	defer cancel()
-
-	form := url.Values{}
-	form.Set("q", text)
-	endpoint := "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=zh-CN"
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	body, err := doTranslateFormPost(ctx, cli, endpointClients5, uaClients5, "Clients5", text)
 	if err != nil {
 		return "", "", err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded;charset=utf-8")
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
-
-	resp, err := cli.Do(req)
-	if err != nil {
-		return "", "", err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	if err != nil {
-		return "", "", err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("Clients5 HTTP %d", resp.StatusCode)
 	}
 	return parseClients5Response(body)
 }
 
 func translateViaGTXPost(ctx context.Context, cli *http.Client, text string) (string, string, error) {
-	reqCtx, cancel := context.WithTimeout(ctx, 14*time.Second)
-	defer cancel()
-
-	form := url.Values{}
-	form.Set("q", text)
-	endpoint := "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t"
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	body, err := doTranslateFormPost(ctx, cli, endpointGTX, uaGTX, "GTX", text)
 	if err != nil {
 		return "", "", err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded;charset=utf-8")
-	req.Header.Set("User-Agent", "Mozilla/5.0")
-
-	resp, err := cli.Do(req)
-	if err != nil {
-		return "", "", fmt.Errorf("连接翻译服务失败: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	if err != nil {
-		return "", "", err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("翻译接口返回状态异常: HTTP %d", resp.StatusCode)
 	}
 	return parseGTXResponse(body)
 }
@@ -767,49 +743,4 @@ func splitIntoChunks(text string, maxRunes int) []string {
 		chunks = append(chunks, cur.String())
 	}
 	return chunks
-}
-
-func buildHTTPClient(proxyURL string) (*http.Client, error) {
-	baseDialer := &net.Dialer{
-		Timeout:   8 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}
-	tr := &http.Transport{
-		DialContext:           baseDialer.DialContext,
-		TLSHandshakeTimeout:   8 * time.Second,
-		ResponseHeaderTimeout: 12 * time.Second,
-	}
-
-	p := strings.TrimSpace(proxyURL)
-	if p != "" {
-		if !strings.Contains(p, "://") {
-			p = "http://" + p
-		}
-		u, err := url.Parse(p)
-		if err != nil {
-			return nil, fmt.Errorf("无效的代理地址: %w", err)
-		}
-		switch strings.ToLower(u.Scheme) {
-		case "http", "https":
-			tr.Proxy = http.ProxyURL(u)
-		case "socks5", "socks5h":
-			var auth *proxy.Auth
-			if u.User != nil {
-				pwd, _ := u.User.Password()
-				auth = &proxy.Auth{User: u.User.Username(), Password: pwd}
-			}
-			sd, err := proxy.SOCKS5("tcp", u.Host, auth, baseDialer)
-			if err != nil {
-				return nil, err
-			}
-			if cd, ok := sd.(proxy.ContextDialer); ok {
-				tr.DialContext = cd.DialContext
-			}
-		}
-	}
-
-	return &http.Client{
-		Transport: tr,
-		Timeout:   18 * time.Second,
-	}, nil
 }

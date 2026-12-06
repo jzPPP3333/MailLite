@@ -1,10 +1,7 @@
 package server
 
 import (
-	"crypto/rand"
 	"crypto/subtle"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -13,54 +10,6 @@ import (
 
 	"mailbox-hub/internal/store"
 )
-
-func (s *Server) handleGenerateAPIToken(w http.ResponseWriter, r *http.Request) {
-	if !s.isAdminAuthorizedRequest(r) {
-		writeError(w, http.StatusForbidden, "局域网免密访问模式下禁止重置自动化 API 令牌")
-		return
-	}
-	var req struct {
-		Clear bool `json:"clear"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-
-	cfg, err := s.store.GetSettings()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	if req.Clear {
-		cfg.APIToken = ""
-		if err := s.store.SaveSettings(cfg); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":               true,
-			"token":            "",
-			"api_token_masked": "",
-		})
-		return
-	}
-
-	var raw [20]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		writeError(w, http.StatusInternalServerError, "生成随机令牌失败")
-		return
-	}
-	newToken := "mht_" + hex.EncodeToString(raw[:])
-	cfg.APIToken = newToken
-	if err := s.store.SaveSettings(cfg); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":               true,
-		"token":            newToken,
-		"api_token_masked": maskAPIToken(newToken),
-	})
-}
 
 func (s *Server) checkAutomationToken(w http.ResponseWriter, r *http.Request) bool {
 	ip := s.clientIP(r)

@@ -295,67 +295,73 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 
 // SaveOutboundMessage 将本地通过 SMTP 发出的邮件写入数据库（分配负数递增本地 UID 避免与远端 IMAP UID 冲突）
 func (s *Store) SaveOutboundMessage(in MessageInsert) (*MessageSummary, error) {
-	s.writeMu.Lock()
-	tx, err := s.writeDB.Begin()
-	if err != nil {
-		s.writeMu.Unlock()
-		return nil, err
-	}
+	var msgID int64
+	err := func() error {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
 
-	var minUID sql.NullInt64
-	_ = tx.QueryRow(`SELECT MIN(uid) FROM messages WHERE account_id = ?`, in.AccountID).Scan(&minUID)
-	localUID := int64(-1)
-	if minUID.Valid && minUID.Int64 <= 0 {
-		localUID = minUID.Int64 - 1
-	}
+		tx, err := s.writeDB.Begin()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
 
-	receivedAt := in.ReceivedAt.UTC()
-	if receivedAt.IsZero() {
-		receivedAt = time.Now().UTC()
-	}
-	outSenderKey := ComputeConversationKey("outbound", in.FromAddress, in.FromName, in.ToAddress)
+		var minUID sql.NullInt64
+		if err := tx.QueryRow(`SELECT MIN(uid) FROM messages WHERE account_id = ?`, in.AccountID).Scan(&minUID); err != nil {
+			return fmt.Errorf("查询最小本地 UID 失败: %w", err)
+		}
+		localUID := int64(-1)
+		if minUID.Valid && minUID.Int64 <= 0 {
+			localUID = minUID.Int64 - 1
+		}
 
-	res, err := tx.Exec(`
-		INSERT INTO messages (
-			account_id, uid, message_id, subject, from_name, from_address,
-			to_address, sender_key, received_at, snippet, text_body, html_body, otp_code,
-			verify_url, direction, is_read, is_starred, is_deleted, has_attachments, raw_size, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 'outbound', 1, 0, 0, ?, ?, ?)
-	`,
-		in.AccountID,
-		localUID,
-		in.MessageID,
-		in.Subject,
-		in.FromName,
-		in.FromAddress,
-		in.ToAddress,
-		outSenderKey,
-		receivedAt,
-		in.Snippet,
-		in.TextBody,
-		in.HTMLBody,
-		boolToInt(in.HasAttachments),
-		in.RawSize,
-		time.Now().UTC(),
-	)
-	if err != nil {
-		_ = tx.Rollback()
-		s.writeMu.Unlock()
-		return nil, fmt.Errorf("记录已发送邮件失败: %w", err)
-	}
-	msgID, _ := res.LastInsertId()
+		receivedAt := in.ReceivedAt.UTC()
+		if receivedAt.IsZero() {
+			receivedAt = time.Now().UTC()
+		}
+		outSenderKey := ComputeConversationKey("outbound", in.FromAddress, in.FromName, in.ToAddress)
 
-	for _, att := range in.Attachments {
-		_, _ = tx.Exec(`
-			INSERT INTO attachments (
-				message_id, part_id, encoding, filename, content_type,
-				content_id, is_inline, size, local_path
-			) VALUES (?, ?, ?, ?, ?, '', 0, ?, ?)
-		`, msgID, att.PartID, att.Encoding, att.Filename, att.ContentType, att.Size, att.LocalPath)
-	}
+		res, err := tx.Exec(`
+			INSERT INTO messages (
+				account_id, uid, message_id, subject, from_name, from_address,
+				to_address, sender_key, received_at, snippet, text_body, html_body, otp_code,
+				verify_url, direction, is_read, is_starred, is_deleted, has_attachments, raw_size, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 'outbound', 1, 0, 0, ?, ?, ?)
+		`,
+			in.AccountID,
+			localUID,
+			in.MessageID,
+			in.Subject,
+			in.FromName,
+			in.FromAddress,
+			in.ToAddress,
+			outSenderKey,
+			receivedAt,
+			in.Snippet,
+			in.TextBody,
+			in.HTMLBody,
+			boolToInt(in.HasAttachments),
+			in.RawSize,
+			time.Now().UTC(),
+		)
+		if err != nil {
+			return fmt.Errorf("记录已发送邮件失败: %w", err)
+		}
+		msgID, _ = res.LastInsertId()
 
-	err = tx.Commit()
-	s.writeMu.Unlock()
+		for _, att := range in.Attachments {
+			if _, err := tx.Exec(`
+				INSERT INTO attachments (
+					message_id, part_id, encoding, filename, content_type,
+					content_id, is_inline, size, local_path
+				) VALUES (?, ?, ?, ?, ?, '', 0, ?, ?)
+			`, msgID, att.PartID, att.Encoding, att.Filename, att.ContentType, att.Size, att.LocalPath); err != nil {
+				return fmt.Errorf("记录已发送邮件附件元数据失败: %w", err)
+			}
+		}
+
+		return tx.Commit()
+	}()
 	if err != nil {
 		return nil, err
 	}
@@ -365,6 +371,44 @@ func (s *Store) SaveOutboundMessage(in MessageInsert) (*MessageSummary, error) {
 		return nil, err
 	}
 	return &d.MessageSummary, nil
+}
+
+func messageSummaryColumns(msgAlias, accAlias string) string {
+	return fmt.Sprintf(
+		"%[1]s.id, %[1]s.account_id, %[2]s.email, %[2]s.display_name, %[2]s.provider, "+
+			"%[1]s.mailbox, %[1]s.uid, %[1]s.remote_uid, %[1]s.message_id, %[1]s.subject, %[1]s.from_name, %[1]s.from_address, "+
+			"%[1]s.to_address, %[1]s.received_at, %[1]s.snippet, %[1]s.otp_code, %[1]s.verify_url, %[1]s.direction, "+
+			"%[1]s.is_read, %[1]s.is_starred, %[1]s.has_attachments, %[1]s.raw_size",
+		msgAlias, accAlias,
+	)
+}
+
+func scanMessageSummary(sc rowScanner, extraDest ...any) (MessageSummary, error) {
+	var item MessageSummary
+	var uid, remoteUID int64
+	var isRead, isStarred, hasAtt int
+	dest := make([]any, 0, 22+len(extraDest))
+	dest = append(dest,
+		&item.ID, &item.AccountID, &item.AccountEmail, &item.AccountName, &item.AccountProvider,
+		&item.Mailbox, &uid, &remoteUID, &item.MessageID, &item.Subject, &item.FromName, &item.FromAddress,
+		&item.ToAddress, &item.ReceivedAt, &item.Snippet, &item.OTPCode, &item.VerifyURL, &item.Direction,
+		&isRead, &isStarred, &hasAtt, &item.RawSize,
+	)
+	dest = append(dest, extraDest...)
+	if err := sc.Scan(dest...); err != nil {
+		return MessageSummary{}, err
+	}
+	item.UID = resolveEffectiveUID(uid, remoteUID)
+	if item.Mailbox == "" {
+		item.Mailbox = "INBOX"
+	}
+	if item.Direction == "" {
+		item.Direction = "inbound"
+	}
+	item.IsRead = isRead != 0
+	item.IsStarred = isStarred != 0
+	item.HasAttachments = hasAtt != 0
+	return item, nil
 }
 
 // ListMessages 按条件与全文索引查询邮件摘要列表及匹配总数
@@ -422,17 +466,13 @@ func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
 	}
 
 	listSQL := fmt.Sprintf(`
-		SELECT
-			m.id, m.account_id, a.email, a.display_name, a.provider,
-			m.mailbox, m.uid, m.remote_uid, m.message_id, m.subject, m.from_name, m.from_address,
-			m.to_address, m.received_at, m.snippet, m.otp_code, m.verify_url, m.direction,
-			m.is_read, m.is_starred, m.has_attachments, m.raw_size
+		SELECT %s
 		FROM messages m
 		JOIN accounts a ON a.id = m.account_id
 		WHERE %s
 		ORDER BY m.received_at DESC, m.id DESC
 		LIMIT ? OFFSET ?
-	`, whereSQL)
+	`, messageSummaryColumns("m", "a"), whereSQL)
 
 	listArgs := append(append([]any{}, args...), q.Limit, q.Offset)
 	rows, err := s.readDB.Query(listSQL, listArgs...)
@@ -443,27 +483,10 @@ func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
 
 	list := make([]MessageSummary, 0)
 	for rows.Next() {
-		var item MessageSummary
-		var uid, remoteUID int64
-		var isRead, isStarred, hasAtt int
-		if err := rows.Scan(
-			&item.ID, &item.AccountID, &item.AccountEmail, &item.AccountName, &item.AccountProvider,
-			&item.Mailbox, &uid, &remoteUID, &item.MessageID, &item.Subject, &item.FromName, &item.FromAddress,
-			&item.ToAddress, &item.ReceivedAt, &item.Snippet, &item.OTPCode, &item.VerifyURL, &item.Direction,
-			&isRead, &isStarred, &hasAtt, &item.RawSize,
-		); err != nil {
+		item, err := scanMessageSummary(rows)
+		if err != nil {
 			return nil, 0, err
 		}
-		item.UID = resolveEffectiveUID(uid, remoteUID)
-		if item.Mailbox == "" {
-			item.Mailbox = "INBOX"
-		}
-		if item.Direction == "" {
-			item.Direction = "inbound"
-		}
-		item.IsRead = isRead != 0
-		item.IsStarred = isStarred != 0
-		item.HasAttachments = hasAtt != 0
 		list = append(list, item)
 	}
 	return list, total, rows.Err()
@@ -472,24 +495,17 @@ func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
 // GetMessage 获取单封邮件完整详情与附件清单
 func (s *Store) GetMessage(id int64) (*MessageDetail, error) {
 	var d MessageDetail
-	var uid, remoteUID int64
-	var isRead, isStarred, hasAtt int
-
-	err := s.readDB.QueryRow(`
+	query := fmt.Sprintf(`
 		SELECT
-			m.id, m.account_id, a.email, a.display_name, a.provider,
-			m.mailbox, m.uid, m.remote_uid, m.message_id, m.subject, m.from_name, m.from_address,
-			m.to_address, m.received_at, m.snippet, m.otp_code, m.verify_url, m.direction,
-			m.is_read, m.is_starred, m.has_attachments, m.raw_size,
+			%s,
 			m.text_body, m.html_body, m.translated_subject, m.translated_body, m.translated_html
 		FROM messages m
 		JOIN accounts a ON a.id = m.account_id
 		WHERE m.id = ? AND m.is_deleted = 0
-	`, id).Scan(
-		&d.ID, &d.AccountID, &d.AccountEmail, &d.AccountName, &d.AccountProvider,
-		&d.Mailbox, &uid, &remoteUID, &d.MessageID, &d.Subject, &d.FromName, &d.FromAddress,
-		&d.ToAddress, &d.ReceivedAt, &d.Snippet, &d.OTPCode, &d.VerifyURL, &d.Direction,
-		&isRead, &isStarred, &hasAtt, &d.RawSize,
+	`, messageSummaryColumns("m", "a"))
+
+	summary, err := scanMessageSummary(
+		s.readDB.QueryRow(query, id),
 		&d.TextBody, &d.HTMLBody, &d.TranslatedSubject, &d.TranslatedBody, &d.TranslatedHTML,
 	)
 	if err == sql.ErrNoRows {
@@ -498,16 +514,7 @@ func (s *Store) GetMessage(id int64) (*MessageDetail, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.UID = resolveEffectiveUID(uid, remoteUID)
-	if d.Mailbox == "" {
-		d.Mailbox = "INBOX"
-	}
-	if d.Direction == "" {
-		d.Direction = "inbound"
-	}
-	d.IsRead = isRead != 0
-	d.IsStarred = isStarred != 0
-	d.HasAttachments = hasAtt != 0
+	d.MessageSummary = summary
 	d.HasRemoteImages = DetectRemoteImages(d.HTMLBody)
 	d.HasTranslatedHTML = strings.TrimSpace(d.TranslatedHTML) != ""
 
@@ -769,6 +776,92 @@ func (s *Store) MaxMessageID() (int64, error) {
 	return maxID, err
 }
 
+// ResetAccountUIDsForValidityChange 在主收件箱 INBOX 的 IMAP UIDVALIDITY 变更时，
+// 将本地既有正数 UID 历史邮件原子迁入负数归档槽位并清零 remote_uid，保留用户历史邮件/星标并释放正数 UID 空间
+func (s *Store) ResetAccountUIDsForValidityChange(accountID int64, newValidity uint32) (int64, error) {
+	return s.ResetMailboxUIDsForValidityChange(accountID, "INBOX", newValidity)
+}
+
+// ResetMailboxUIDsForValidityChange 在指定文件夹（INBOX 或 Spam 等附属目录）的 UIDVALIDITY 变更时，
+// 原子归档该文件夹下的历史正数 UID 邮件至严格唯一的负数槽位并重置对应同步游标，避免新 UID 与旧记录碰撞丢信或误回写远端 Flag
+func (s *Store) ResetMailboxUIDsForValidityChange(accountID int64, mailbox string, newValidity uint32) (int64, error) {
+	if accountID <= 0 {
+		return 0, errors.New("无效的账号 ID")
+	}
+	mbox := strings.TrimSpace(mailbox)
+	if mbox == "" {
+		mbox = "INBOX"
+	}
+	isInbox := strings.EqualFold(mbox, "INBOX")
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var minUID sql.NullInt64
+	if err := tx.QueryRow(`SELECT MIN(uid) FROM messages WHERE account_id = ? AND uid <= 0`, accountID).Scan(&minUID); err != nil {
+		return 0, fmt.Errorf("查询账号最小归档 UID 失败: %w", err)
+	}
+	baseNeg := int64(0)
+	if minUID.Valid && minUID.Int64 < 0 {
+		baseNeg = minUID.Int64
+	}
+
+	var res sql.Result
+	if isInbox {
+		res, err = tx.Exec(`
+			UPDATE messages
+			SET uid = ? - id, remote_uid = 0
+			WHERE account_id = ? AND uid > 0 AND (LOWER(mailbox) = 'inbox' OR mailbox = '')
+		`, baseNeg, accountID)
+	} else {
+		res, err = tx.Exec(`
+			UPDATE messages
+			SET uid = ? - id, remote_uid = 0
+			WHERE account_id = ? AND uid > 0 AND LOWER(mailbox) = LOWER(?)
+		`, baseNeg, accountID, mbox)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("迁移旧 UIDValidity 历史邮件槽位失败: %w", err)
+	}
+	migrated, _ := res.RowsAffected()
+
+	now := time.Now().UTC()
+	if isInbox {
+		if _, err := tx.Exec(`
+			UPDATE accounts
+			SET uid_validity = ?,
+				last_synced_uid = 0,
+				full_sync_done = CASE WHEN initial_fetch_limit = ? THEN 0 ELSE full_sync_done END,
+				last_sync_at = ?
+			WHERE id = ?
+		`, newValidity, FullSyncFetchLimit, now, accountID); err != nil {
+			return 0, fmt.Errorf("更新账号新 UIDValidity 游标失败: %w", err)
+		}
+	} else {
+		if _, err := tx.Exec(`
+			INSERT INTO account_folder_cursors(account_id, mailbox, uid_validity, last_synced_uid, updated_at)
+			VALUES(?, ?, ?, 0, ?)
+			ON CONFLICT(account_id, mailbox) DO UPDATE SET
+				uid_validity = excluded.uid_validity,
+				last_synced_uid = 0,
+				updated_at = excluded.updated_at
+		`, accountID, mbox, newValidity, now); err != nil {
+			return 0, fmt.Errorf("更新文件夹新 UIDValidity 游标失败: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("提交 UIDValidity 迁移事务失败: %w", err)
+	}
+	return migrated, nil
+}
+
 // ListSyncedRemoteUIDs 返回指定账号在指定文件夹下本地已存（含已软删除）的全部有效远端正数 UID 集合，用于全量历史差集回填去重
 func (s *Store) ListSyncedRemoteUIDs(accountID int64, mailbox string) (map[uint32]struct{}, error) {
 	mbox := strings.TrimSpace(mailbox)
@@ -807,18 +900,16 @@ func (s *Store) ListMessagesAfterID(afterID int64, limit int) ([]MessageSummary,
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	rows, err := s.readDB.Query(`
-		SELECT
-			m.id, m.account_id, a.email, a.display_name, a.provider,
-			m.mailbox, m.uid, m.remote_uid, m.message_id, m.subject, m.from_name, m.from_address,
-			m.to_address, m.received_at, m.snippet, m.otp_code, m.verify_url, m.direction,
-			m.is_read, m.is_starred, m.has_attachments, m.raw_size
+	query := fmt.Sprintf(`
+		SELECT %s
 		FROM messages m
 		JOIN accounts a ON a.id = m.account_id
 		WHERE m.id > ? AND m.is_deleted = 0
 		ORDER BY m.id ASC
 		LIMIT ?
-	`, afterID, limit)
+	`, messageSummaryColumns("m", "a"))
+
+	rows, err := s.readDB.Query(query, afterID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -826,27 +917,10 @@ func (s *Store) ListMessagesAfterID(afterID int64, limit int) ([]MessageSummary,
 
 	var list []MessageSummary
 	for rows.Next() {
-		var item MessageSummary
-		var uid, remoteUID int64
-		var isRead, isStarred, hasAtt int
-		if err := rows.Scan(
-			&item.ID, &item.AccountID, &item.AccountEmail, &item.AccountName, &item.AccountProvider,
-			&item.Mailbox, &uid, &remoteUID, &item.MessageID, &item.Subject, &item.FromName, &item.FromAddress,
-			&item.ToAddress, &item.ReceivedAt, &item.Snippet, &item.OTPCode, &item.VerifyURL, &item.Direction,
-			&isRead, &isStarred, &hasAtt, &item.RawSize,
-		); err != nil {
+		item, err := scanMessageSummary(rows)
+		if err != nil {
 			return nil, err
 		}
-		item.UID = resolveEffectiveUID(uid, remoteUID)
-		if item.Mailbox == "" {
-			item.Mailbox = "INBOX"
-		}
-		if item.Direction == "" {
-			item.Direction = "inbound"
-		}
-		item.IsRead = isRead != 0
-		item.IsStarred = isStarred != 0
-		item.HasAttachments = hasAtt != 0
 		list = append(list, item)
 	}
 	return list, rows.Err()
