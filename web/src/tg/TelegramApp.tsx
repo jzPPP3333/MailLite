@@ -634,14 +634,22 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
 
   // 全局桌面端键盘快捷键：⌘K 聚光灯搜索面板、Alt+I 联系人透视侧栏、Alt+↑/↓ 切换对话、Esc 逐级退出
   useEffect(() => {
+    const anyModalOpen =
+      settingsOpen ||
+      accountModalOpen ||
+      folderModalOpen ||
+      triageOpen ||
+      composeOpen ||
+      Boolean(htmlModalMessage);
     const onKeyDown = (ev: KeyboardEvent) => {
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
+        if (anyModalOpen && !paletteOpen) return;
         ev.preventDefault();
         setPaletteOpen((v) => !v);
         return;
       }
 
-      if (ev.altKey && ev.key.toLowerCase() === 'i') {
+      if (ev.altKey && !anyModalOpen && !paletteOpen && ev.key.toLowerCase() === 'i') {
         ev.preventDefault();
         if (activeChat) {
           setInspectorOpen(!inspectorOpen);
@@ -649,7 +657,12 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
         return;
       }
 
-      if (ev.altKey && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')) {
+      if (
+        ev.altKey &&
+        !anyModalOpen &&
+        !paletteOpen &&
+        (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')
+      ) {
         ev.preventDefault();
         const delta = ev.key === 'ArrowDown' ? 1 : -1;
         if (viewMode === 'sender' && senders.length > 0) {
@@ -912,9 +925,10 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     return (
       senders.find((s) => s.sender_key === activeChat.senderKey) ||
       pinnedSenders.find((s) => s.sender_key === activeChat.senderKey) ||
+      allKnownSenders.find((s) => s.sender_key === activeChat.senderKey) ||
       null
     );
-  }, [activeChat, senders, pinnedSenders]);
+  }, [activeChat, senders, pinnedSenders, allKnownSenders]);
 
   const showUndoToast = useCallback((nextToast: UndoToastState) => {
     if (undoTimerRef.current) clearTimeout(undoTimerRef.current);

@@ -959,6 +959,7 @@ func (w *AccountWorker) syncFullHistory(
 
 	windowHigh := mbox.NumMessages
 	batchesSinceNewCheck := 0
+	hadSkippedFailure := false
 
 	for windowHigh >= 1 {
 		if ctx.Err() != nil {
@@ -1015,8 +1016,8 @@ func (w *AccountWorker) syncFullHistory(
 			for _, u := range processedUIDs {
 				localSet[u] = struct{}{}
 			}
-			for _, u := range batch {
-				localSet[uint32(u)] = struct{}{}
+			if len(processedUIDs) < len(batch) {
+				hadSkippedFailure = true
 			}
 			if batchMaxUID > acc.LastSyncedUID {
 				_ = w.store.UpdateAccountCursor(acc.ID, mbox.UIDValidity, batchMaxUID)
@@ -1081,7 +1082,9 @@ func (w *AccountWorker) syncFullHistory(
 		windowHigh = nextHigh
 	}
 
-	_ = w.store.SetAccountFullSyncDone(acc.ID, true)
+	if !hadSkippedFailure {
+		_ = w.store.SetAccountFullSyncDone(acc.ID, true)
+	}
 	w.setSyncProgress(false, 0, 0)
 	_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
 	w.broadcastAccountUpdate()
@@ -1089,7 +1092,7 @@ func (w *AccountWorker) syncFullHistory(
 		"account_id": acc.ID,
 		"synced":     len(localSet),
 		"total":      totalTarget,
-		"done":       true,
+		"done":       !hadSkippedFailure,
 	})
 	return mbox, nil
 }
@@ -1197,7 +1200,10 @@ func (w *AccountWorker) fetchAndSaveLargeMessage(
 			BodySection: sections,
 		}).Collect()
 		_ = rawConn.SetDeadline(time.Time{})
-		if err == nil && len(partBufs) > 0 {
+		if err != nil {
+			return nil, false, fmt.Errorf("拉取大邮件正文分片失败: %w", err)
+		}
+		if len(partBufs) > 0 {
 			pb := partBufs[0]
 			for _, sec := range sections {
 				rawPart := pb.FindBodySection(sec)

@@ -27,7 +27,7 @@ func (s *Server) handleTGThreads(w http.ResponseWriter, r *http.Request) {
 
 	otpBot, _ := s.store.GetOTPBotSummary(accID)
 	archivedSummary, _ := s.store.GetArchivedSummary(accID)
-	customFolders, _ := s.store.ListTGCustomFolders()
+	customFolders, _ := s.store.ListTGCustomFoldersForAccount(accID)
 	if customFolders == nil {
 		customFolders = []store.TGCustomFolder{}
 	}
@@ -137,8 +137,9 @@ func (s *Server) handleTGTriage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, plan)
 }
 
-func (s *Server) handleListTGFolders(w http.ResponseWriter, _ *http.Request) {
-	folders, err := s.store.ListTGCustomFolders()
+func (s *Server) handleListTGFolders(w http.ResponseWriter, r *http.Request) {
+	accID, _ := strconv.ParseInt(r.URL.Query().Get("account_id"), 10, 64)
+	folders, err := s.store.ListTGCustomFoldersForAccount(accID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

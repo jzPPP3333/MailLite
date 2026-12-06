@@ -629,6 +629,7 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
                 value={patternInput}
                 onChange={(e) => setPatternInput(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === 'Enter' || e.key === ',') {
                     e.preventDefault();
                     commitPatternTokens(patternInput);
@@ -784,6 +785,7 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
                   value={manualEmail}
                   onChange={(e) => setManualEmail(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.key === 'Enter') {
                       e.preventDefault();
                       handleAddManualSender();

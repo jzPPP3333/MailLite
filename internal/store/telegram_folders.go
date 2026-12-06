@@ -404,6 +404,11 @@ func sortSenderThreads(list []SenderThread, pinnedAtByKey map[string]time.Time, 
 
 // ListTGCustomFolders 查询全部自定义会话文件夹并实时计算各文件夹内的会话数与未读邮件数
 func (s *Store) ListTGCustomFolders() ([]TGCustomFolder, error) {
+	return s.ListTGCustomFoldersForAccount(0)
+}
+
+// ListTGCustomFoldersForAccount 按指定邮箱范围（accountID <= 0 表示全部邮箱）查询自定义会话文件夹及会话/未读计数
+func (s *Store) ListTGCustomFoldersForAccount(accountID int64) ([]TGCustomFolder, error) {
 	rows, err := s.readDB.Query(`
 		SELECT id, name, icon, color, sort_order
 		FROM tg_folders
@@ -493,48 +498,50 @@ func (s *Store) ListTGCustomFolders() ([]TGCustomFolder, error) {
 		_ = pRows.Close()
 	}
 
-	// 单次聚合所有活跃（未删除、未归档）消息以精确计算每个自定义文件夹的会话数与未读数
+	// 按 sender_key 聚合活跃（未删除、未归档）会话，严格对齐 ListSenderThreadsWithCounts 的单邮箱过滤与跨邮箱未读数口径
 	statRows, statErr := s.readDB.Query(`
 		SELECT
 			m.sender_key,
-			m.account_id,
+			GROUP_CONCAT(DISTINCT m.account_id) AS acc_ids_csv,
 			MAX(CASE WHEN m.direction != 'outbound' AND TRIM(m.from_address) != '' THEN LOWER(TRIM(m.from_address)) ELSE '' END) AS peer_addr,
 			COALESCE(SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_cnt
 		FROM messages m
 		LEFT JOIN sender_prefs sp ON sp.sender_key = m.sender_key
 		WHERE m.is_deleted = 0 AND COALESCE(sp.is_archived, 0) = 0
-		GROUP BY m.sender_key, m.account_id
-	`)
+		  AND (? <= 0 OR m.account_id = ?)
+		GROUP BY m.sender_key
+	`, accountID, accountID)
 	if statErr == nil {
-		matchedSendersByFolder := make(map[int64]map[string]bool, len(folders))
-		for _, f := range folders {
-			matchedSendersByFolder[f.ID] = make(map[string]bool)
-		}
 		for statRows.Next() {
-			var sk, peerAddr string
-			var aid int64
+			var sk, accCSV, peerAddr string
 			var unread int
-			if statRows.Scan(&sk, &aid, &peerAddr, &unread) != nil {
+			if statRows.Scan(&sk, &accCSV, &peerAddr, &unread) != nil {
 				continue
 			}
 			skNorm := strings.ToLower(strings.TrimSpace(sk))
+			accIDs := parseAccountIDsCSV(accCSV)
 			for i := range folders {
 				fid := folders[i].ID
-				matched := senderSetByFolder[fid][skNorm] || accountSetByFolder[fid][aid]
+				matched := senderSetByFolder[fid][skNorm]
+				if !matched {
+					for _, aid := range accIDs {
+						if accountSetByFolder[fid][aid] {
+							matched = true
+							break
+						}
+					}
+				}
 				if !matched && len(folders[i].Patterns) > 0 {
 					matched = MatchAnyFolderPattern(folders[i].Patterns, skNorm) ||
 						(peerAddr != "" && MatchAnyFolderPattern(folders[i].Patterns, peerAddr))
 				}
 				if matched {
-					matchedSendersByFolder[fid][skNorm] = true
+					folders[i].ThreadCount++
 					folders[i].UnreadCount += unread
 				}
 			}
 		}
 		_ = statRows.Close()
-		for i := range folders {
-			folders[i].ThreadCount = len(matchedSendersByFolder[folders[i].ID])
-		}
 	}
 
 	return folders, nil

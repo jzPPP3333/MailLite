@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   X,
   RefreshCw,
@@ -30,6 +30,14 @@ interface UpdateModalProps {
   onClose: () => void;
 }
 
+function safeHttpsUrl(raw?: string, fallback = 'https://github.com/jzPPP3333/MailLite/releases'): string {
+  const s = (raw || '').trim();
+  if (/^https:\/\//i.test(s)) {
+    return s;
+  }
+  return fallback;
+}
+
 export const UpdateModal: React.FC<UpdateModalProps> = ({
   open,
   initialVersionInfo,
@@ -47,6 +55,31 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [copiedCmd, setCopiedCmd] = useState(false);
 
+  const pollTimerRef = useRef<number | null>(null);
+  const reloadTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const clearAllTimers = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    if (reloadTimerRef.current !== null) {
+      window.clearTimeout(reloadTimerRef.current);
+      reloadTimerRef.current = null;
+    }
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearAllTimers();
+    };
+  }, [clearAllTimers]);
+
   const runCheck = useCallback(async () => {
     setChecking(true);
     setErrorMsg('');
@@ -60,32 +93,40 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           ? err.message
           : tr('连接 GitHub 检查更新失败', 'Failed to reach GitHub Releases')
       );
-      if (!localInfo) {
-        try {
-          const info = await api.getSystemVersion();
-          setLocalInfo(info);
-        } catch {
-          // ignore
-        }
+      try {
+        const info = await api.getSystemVersion();
+        setLocalInfo(info);
+      } catch {
+        // ignore
       }
     } finally {
       setChecking(false);
     }
-  }, [localInfo, tr]);
+  }, [tr]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      clearAllTimers();
+      return;
+    }
+    setUpgradedDone(false);
+    setRestarting(false);
+    setApplying(false);
+    setErrorMsg('');
     if (initialVersionInfo) {
       setLocalInfo(initialVersionInfo);
     }
     void runCheck();
-  }, [open]);
+  }, [open, clearAllTimers]);
 
   const handleCopyCommand = async (cmd: string) => {
     if (!cmd) return;
     await copyText(cmd);
     setCopiedCmd(true);
-    window.setTimeout(() => setCopiedCmd(false), 1800);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => setCopiedCmd(false), 1800);
   };
 
   const handleApplySelfUpdate = async () => {
@@ -103,26 +144,38 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         setRestarting(true);
         const targetVer = res.latest_version;
         let attempts = 0;
-        const timer = window.setInterval(async () => {
+        if (pollTimerRef.current !== null) {
+          window.clearInterval(pollTimerRef.current);
+        }
+        pollTimerRef.current = window.setInterval(async () => {
           attempts += 1;
           try {
             const h = await api.getHealth();
-            if (h.ok && (h.version === targetVer || attempts >= 4)) {
-              window.clearInterval(timer);
+            if (h.ok && h.version === targetVer) {
+              clearAllTimers();
               setRestarting(false);
               setUpgradedDone(true);
-              window.setTimeout(() => {
+              reloadTimerRef.current = window.setTimeout(() => {
                 window.location.reload();
               }, 900);
+            } else if (attempts >= 25) {
+              clearAllTimers();
+              setRestarting(false);
+              setErrorMsg(
+                tr(
+                  '新版本二进制已替换完成，请手动刷新页面或重启后台服务加载新版本。',
+                  'Binary updated! Please refresh the page or restart the background daemon to load the new version.'
+                )
+              );
             }
           } catch {
             // 重启瞬间连接短暂断开属正常现象，继续轮询等待新进程就绪
             if (attempts >= 25) {
-              window.clearInterval(timer);
+              clearAllTimers();
               setRestarting(false);
               setErrorMsg(
                 tr(
-                  '新版本二进制已替换完成，请手动刷新页面或检查后台服务状态。',
+                  '新版本二进制已替换完成，请手动刷新页面重新连接。',
                   'Binary updated! Please refresh the page manually to reconnect.'
                 )
               );
@@ -201,7 +254,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[86vh]"
       >
-        {/* 顶栏 */}
         <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div
@@ -237,9 +289,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           </button>
         </div>
 
-        {/* 主体内容 */}
         <div className="p-5 space-y-4 overflow-y-auto text-xs">
-          {/* 当前运行版本概览卡 */}
           {info && (
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70 flex items-center justify-between gap-3 flex-wrap">
               <div className="space-y-1">
@@ -279,7 +329,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             </div>
           )}
 
-          {/* 检查中状态 */}
           {checking && !checkResult && (
             <div className="py-8 flex flex-col items-center justify-center gap-2.5 text-slate-500 dark:text-slate-400">
               <Loader2 className="w-6 h-6 animate-spin text-blue-500" />
@@ -292,7 +341,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             </div>
           )}
 
-          {/* 升级成功或重启中提示 */}
           {(restarting || upgradedDone) && (
             <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex items-center gap-3 text-emerald-800 dark:text-emerald-200">
               {restarting ? (
@@ -322,7 +370,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             </div>
           )}
 
-          {/* 错误提示 */}
           {errorMsg && (
             <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 flex items-start gap-2.5 text-rose-700 dark:text-rose-300">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -340,7 +387,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             </div>
           )}
 
-          {/* 检查结果：已是最新 */}
           {checkResult && !checkResult.has_update && !restarting && !upgradedDone && (
             <div className="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/50 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -362,12 +408,9 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </div>
 
               <a
-                href={
-                  checkResult.release_url ||
-                  'https://github.com/jzPPP3333/MailLite/releases'
-                }
+                href={safeHttpsUrl(checkResult.release_url)}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40 shrink-0"
               >
                 <span>Releases</span>
@@ -376,7 +419,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             </div>
           )}
 
-          {/* 检查结果：发现新版本 */}
           {checkResult && checkResult.has_update && !restarting && !upgradedDone && (
             <div className="space-y-3.5">
               <div className="p-4 rounded-xl bg-blue-50/80 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800/60 space-y-3">
@@ -402,7 +444,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   </div>
                 )}
 
-                {/* 分支 A：Full 单文件可写环境 -> 一键 SHA-256 验签自更新并重启 */}
                 {checkResult.can_self_update && !IS_LITE_EDITION && (
                   <div className="space-y-2 pt-1">
                     <button
@@ -448,7 +489,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             </div>
           )}
 
-          {/* 命令行 / 容器 / Homebrew / Lite 专属升级指令面板 */}
           {info?.upgrade_command &&
             (Boolean(errorMsg) ||
               (checkResult?.has_update && !checkResult.can_self_update) ||
@@ -485,9 +525,9 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 {checkResult?.release_url && (
                   <div className="pt-1 flex items-center justify-end">
                     <a
-                      href={checkResult.asset_url || checkResult.release_url}
+                      href={safeHttpsUrl(checkResult.asset_url || checkResult.release_url)}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400 hover:underline"
                     >
                       <span>

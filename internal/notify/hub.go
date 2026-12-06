@@ -115,6 +115,19 @@ func (h *Hub) Subscribe() (<-chan []byte, func()) {
 	return ch, unsubscribe
 }
 
+// CloseAll 主动关闭全部在线 SSE 客户端订阅通道，供服务优雅退出或自更新热重启时秒级释放长连接
+func (h *Hub) CloseAll() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	for ch := range h.clients {
+		delete(h.clients, ch)
+		close(ch)
+	}
+	h.mu.Unlock()
+}
+
 // Broadcast 将事件序列化后非阻塞分发给所有在线前端页面（对 new_message 自动按 ID 幂等去重）
 func (h *Hub) Broadcast(eventType string, payload any) {
 	raw, err := json.Marshal(Event{
