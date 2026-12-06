@@ -63,7 +63,7 @@
 ### 1. 💬 独创 `TeleMail`（`/tg`）即时通讯式看信（Lite 只读 / Full 双向，双版本核心特色）
 除了经典高效的三栏收件工作台（`/`），**Lite 版与 Full 版均原生标配完整的 Telegram 风格对话/频道界面（`/tg`）**：
 - **专为多邮箱聚合看信打造**：自动按发件人跨多邮箱将邮件聚合为聊天气泡（直观显示 `跨 N 邮箱` 标识、顶部横向多邮箱筛选胶囊一键秒切、气泡内一键复制收件邮箱），亦可切换为按收件号排列的「邮箱频道」视图，支持**聊天气泡 ⇄ 邮件卡片**双视图切换、会话置顶、静音免打扰与归档夹折叠。
-- **People / Feeds 智能分类与一分钟快速分拣**：内置 `全部 / 联系人（People） / 通知动态（Feeds）` 智能会话分类胶囊（支持按发件人手动覆盖分类），配合**一分钟快速分拣弹层**一键将陈旧验证码批量标已读、将营销动态会话折叠归档，并提供底部毛玻璃 Toast 一键撤销回滚。
+- **People / Feeds 智能分类、自定义文件夹与一分钟分拣**：内置 `全部 / 人物（People） / 通知（Feeds）` 智能分类胶囊、**Telegram 风格自定义会话文件夹**（支持指定联系人、整个收件邮箱或 `@stripe.com` / `*.edu.cn` 域名通配规则）及多维度场景排序（时间 / 智能场景 / 未读优先 / 往来封数），配合**一分钟快速分拣弹层**一键清理陈旧验证码与折叠营销动态（带毛玻璃 Toast 一键撤销）。
 - **`⌘K` 全局命令面板与联系人透视抽屉**：支持 `⌘K / Ctrl+K` 聚光灯全文检索与快捷指令跳转，点击会话顶栏或按 `Alt+I` 即可展开右侧**联系人透视侧栏**，集中调阅该发件人的历史验证码与往来附件。
 - **置顶「验证码速递 Bot」**：离线规则引擎精准提取 **4~8 位中英文验证码**（兼容英文句末句号边界）与 **Magic Link 注册确认链接**，列表页一键复制验证码或直拷确认链接至防关联浏览器。
 - **按版本精准定界**：`Lite` 版采用**只读广播频道底栏**（零发信框、零外发风险），`Full` 版额外提供底部聊天输入框直接 **SMTP 回复 / 发送附件**。
@@ -126,11 +126,12 @@ xattr -cr maillite-full-darwin-arm64   # macOS 首次运行如遇未签名拦截
 ./maillite-full-darwin-arm64 serve --open
 ```
 
-> **macOS 开机后台静默自启（LaunchAgent）**：
+> **macOS 开机后台静默自启（LaunchAgent）与版本更新**：
 > ```bash
 > ./maillite-full-darwin-arm64 service install     # 注册并启动后台常驻服务
 > ./maillite-full-darwin-arm64 service status      # 查看运行状态
 > ./maillite-full-darwin-arm64 service uninstall   # 卸载后台服务
+> ./maillite-full-darwin-arm64 update --check      # 手动检查更新（不加 --check 则自动验签 SHA256SUMS.txt 升级；Web 面板亦内置检查与一键更新按钮）
 > ```
 
 ### 方式二：Docker / Docker Compose 一键部署（NAS / 云服务器推荐，支持 `amd64` + `arm64`）

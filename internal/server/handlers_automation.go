@@ -15,6 +15,10 @@ import (
 )
 
 func (s *Server) handleGenerateAPIToken(w http.ResponseWriter, r *http.Request) {
+	if !s.isAdminAuthorizedRequest(r) {
+		writeError(w, http.StatusForbidden, "局域网免密访问模式下禁止重置自动化 API 令牌")
+		return
+	}
 	var req struct {
 		Clear bool `json:"clear"`
 	}

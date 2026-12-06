@@ -257,6 +257,14 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	} else if !isLoopbackRequest(r) {
 		next.AllowLAN = oldCfg.AllowLAN
 		next.AccessPIN = oldCfg.AccessPIN
+		if strings.TrimSpace(oldCfg.AccessPIN) == "" {
+			next.GlobalProxy = oldCfg.GlobalProxy
+			next.BarkURL = oldCfg.BarkURL
+			next.BarkEnabled = oldCfg.BarkEnabled
+			next.TGBotToken = oldCfg.TGBotToken
+			next.TGChatID = oldCfg.TGChatID
+			next.TGBotEnabled = oldCfg.TGBotEnabled
+		}
 	} else if next.AccessPIN != oldCfg.AccessPIN {
 		next.SessionEpoch++
 	}
@@ -320,6 +328,7 @@ func (s *Server) handleLANAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	var body struct {
 		PIN      string `json:"pin"`
 		TOTPCode string `json:"totp_code"`
@@ -482,6 +491,10 @@ func (s *Server) handleServiceStatus(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleServiceToggle(w http.ResponseWriter, r *http.Request) {
+	if !s.isAdminAuthorizedRequest(r) {
+		writeError(w, http.StatusForbidden, "局域网免密访问模式下禁止修改本机后台常驻服务")
+		return
+	}
 	var body struct {
 		Enable bool `json:"enable"`
 	}

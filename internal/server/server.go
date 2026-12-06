@@ -258,10 +258,13 @@ func (s *Server) canTrustProxyPeer(peerIP net.IP) bool {
 	if !isTrustedProxyIP(peerIP) {
 		return false
 	}
-	if s.cfg.RequireAuth || peerIP.IsLoopback() || isTailscaleIP(peerIP) {
+	if peerIP.IsLoopback() {
 		return true
 	}
-	return matchesEnvTrustedProxy(peerIP)
+	if strings.TrimSpace(os.Getenv("MAILBOX_TRUSTED_PROXIES")) != "" {
+		return matchesEnvTrustedProxy(peerIP)
+	}
+	return s.cfg.RequireAuth
 }
 
 func matchesEnvTrustedProxy(ip net.IP) bool {
@@ -290,13 +293,16 @@ func matchesEnvTrustedProxy(ip net.IP) bool {
 func extractForwardedClientIP(r *http.Request) net.IP {
 	cfIP := parseHeaderIP(r.Header.Get("CF-Connecting-IP"))
 	xrip := parseHeaderIP(r.Header.Get("X-Real-IP"))
-	xffExt, xffFallback := parseRightmostXFF(r.Header.Values("X-Forwarded-For"))
+	xffValues := r.Header.Values("X-Forwarded-For")
+	xffExt, xffFallback := parseRightmostXFF(xffValues)
+	hasXFF := xffExt != nil || xffFallback != nil
 
+	// 优先采用由反代在最右侧追加的可信 X-Forwarded-For 外部跳点，防止在 cloudflared/Caddy/Traefik（默认不覆盖客户端 X-Real-IP）下伪造 X-Real-IP 绕过限流
 	var directExt net.IP
-	if xrip != nil && !isTrustedProxyIP(xrip) {
-		directExt = xrip
-	} else if xffExt != nil {
+	if xffExt != nil {
 		directExt = xffExt
+	} else if !hasXFF && xrip != nil && !isTrustedProxyIP(xrip) {
+		directExt = xrip
 	}
 
 	if cfIP != nil {
@@ -309,7 +315,7 @@ func extractForwardedClientIP(r *http.Request) net.IP {
 	if directExt != nil {
 		return directExt
 	}
-	if xrip != nil {
+	if !hasXFF && xrip != nil {
 		return xrip
 	}
 	return xffFallback
@@ -439,12 +445,20 @@ func isSameOriginMutation(r *http.Request) bool {
 	if err != nil || u.Host == "" {
 		return false
 	}
-	if strings.EqualFold(u.Host, r.Host) {
+	return strings.EqualFold(u.Host, r.Host)
+}
+
+// isAdminAuthorizedRequest 判断请求是否来自本机回环或已通过访问口令鉴权的管理会话（拦截 AllowLAN 免密访客修改系统级配置）
+func (s *Server) isAdminAuthorizedRequest(r *http.Request) bool {
+	if isLoopbackRequest(r) || s.cfg.RequireAuth {
 		return true
 	}
-	origHost := extractHostname(u.Host)
-	reqHost := extractHostname(r.Host)
-	return isLoopbackHostname(origHost) && isLoopbackHostname(reqHost)
+	if s.store != nil {
+		if cfg, err := s.store.GetSettings(); err == nil && strings.TrimSpace(cfg.AccessPIN) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) checkAuthRateLimit(ip string) (bool, time.Duration) {

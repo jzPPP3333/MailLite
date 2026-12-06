@@ -606,6 +606,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
       return;
     }
     if (e.key === 'Enter' && safeIndex >= 0 && entries[safeIndex]) {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       entries[safeIndex].run();
     }

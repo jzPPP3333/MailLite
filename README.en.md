@@ -63,7 +63,7 @@ Every release builds **two physically isolated single-binary editions** at compi
 ### 1. 💬 `TeleMail` (`/tg`) Messenger-Style Inbox (Read-Only in Lite / Two-Way in Full)
 Alongside the classic 3-pane workbench (`/`), **both Lite and Full editions ship with a full Telegram-inspired chat & channel interface (`/tg`)**:
 - **Purpose-Built for Multi-Mailbox Aggregation**: Automatically groups threads by sender across all connected accounts (with `N accounts` cross-mailbox badges, horizontal one-tap account filter pills, and instant recipient copying), or switches to a per-mailbox **Channel View**. Supports **Chat Bubble ⇄ Email Card** view toggling, pinning, muting, and an archived folder.
-- **Smart `People / Feeds` Categories & 1-Minute Quick Triage**: Separates real human/service conversations (`People`) from newsletters and automated updates (`Feeds`) with per-sender manual overrides, paired with a **1-Minute Quick Triage** modal to batch-mark stale OTPs read and fold noisy feeds—complete with one-click glassmorphic undo toasts.
+- **Smart `People / Feeds` Categories, Custom Folders & 1-Minute Quick Triage**: Separates real conversations (`People`) from automated updates (`Feeds`), supports **Telegram-style Custom Folders** (by contact, mailbox, or wildcard rules like `@stripe.com` / `*.edu`) and scene-aware sorting, paired with a **1-Minute Quick Triage** modal to batch-mark stale OTPs read and fold noisy feeds with instant undo.
 - **`⌘K` Command Palette & Contact Inspector Drawer**: Press `⌘K / Ctrl+K` for spotlight full-text search and instant keyboard navigation, or toggle the right-hand **Contact Inspector (`Alt+I`)** to browse a sender's historical OTPs and shared attachments in one place.
 - **Pinned "Verification Bot"**: A deterministic local regex/rule engine extracts **4–8 digit alphanumeric OTP codes** (including trailing-punctuation English sentences) and **one-time Magic Links** offline—copy codes in one click straight from the chat list or open verification links in anti-detect browsers.
 - **Strict Edition Boundaries**: `Lite` renders a **read-only broadcast channel bar** (zero compose inputs, zero accidental outbound mail), while `Full` adds an inline chat composer for **instant SMTP replies and file attachments**.
@@ -126,11 +126,12 @@ xattr -cr maillite-full-darwin-arm64   # Optional on macOS to clear Gatekeeper q
 ./maillite-full-darwin-arm64 serve --open
 ```
 
-> **macOS Background Auto-Start (`LaunchAgent`)**:
+> **macOS Background Auto-Start (`LaunchAgent`) & Verified Self-Update**:
 > ```bash
 > ./maillite-full-darwin-arm64 service install     # Register & start background daemon
 > ./maillite-full-darwin-arm64 service status      # Check LaunchAgent status
 > ./maillite-full-darwin-arm64 service uninstall   # Unload & move plist to Trash
+> ./maillite-full-darwin-arm64 update --check      # Check for updates (omit --check to verify SHA256SUMS.txt & self-update; also available in Web UI)
 > ```
 
 ### Option 2: Docker / GHCR Multi-Arch Image (Recommended for NAS & Servers · `amd64` + `arm64`)

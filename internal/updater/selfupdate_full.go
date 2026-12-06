@@ -111,13 +111,19 @@ func CheckLatestRelease(ctx context.Context, opts CheckOptions) (*ReleaseCheckRe
 
 	latestTag := NormalizeTag(rel.TagName)
 	expectedAsset := ExpectedAssetName(rt.Edition, latestTag, rt.OS, rt.Arch)
+	safeReleaseURL := strings.TrimSpace(rel.HTMLURL)
+	if safeReleaseURL != "" && !opts.AllowCustomOrigin {
+		if validateAllowedGitHubURL(safeReleaseURL) != nil {
+			safeReleaseURL = "https://github.com/jzPPP3333/MailLite/releases/latest"
+		}
+	}
 
 	res := &ReleaseCheckResult{
 		RuntimeInfo:   rt,
 		LatestVersion: latestTag,
 		ReleaseName:   strings.TrimSpace(rel.Name),
 		ReleaseNotes:  rel.Body,
-		ReleaseURL:    rel.HTMLURL,
+		ReleaseURL:    safeReleaseURL,
 		PublishedAt:   rel.PublishedAt,
 		HasUpdate:     CompareSemVer(rt.CurrentVersion, latestTag) < 0,
 		AssetName:     expectedAsset,
@@ -294,18 +300,22 @@ func extractVerifiedBinary(archiveBytes []byte, assetName, expectedBin string) (
 			return nil, fmt.Errorf("解压更新包 (.zip) 失败: %w", err)
 		}
 		for _, f := range zr.File {
-			if f.FileInfo().IsDir() {
+			if f.FileInfo().IsDir() || f.Mode()&os.ModeSymlink != 0 {
 				continue
 			}
-			if filepath.Base(f.Name) == expectedBin {
+			cleanEntry := filepath.Base(filepath.ToSlash(f.Name))
+			if cleanEntry == expectedBin {
 				rc, err := f.Open()
 				if err != nil {
 					return nil, err
 				}
 				defer rc.Close()
-				data, err := io.ReadAll(io.LimitReader(rc, maxArchiveBytes))
+				data, err := io.ReadAll(io.LimitReader(rc, maxArchiveBytes+1))
 				if err != nil {
 					return nil, err
+				}
+				if int64(len(data)) > maxArchiveBytes {
+					return nil, errors.New("解压后可执行文件体积超出安全上限")
 				}
 				if len(data) == 0 {
 					return nil, errors.New("更新包内可执行文件为空")
@@ -334,10 +344,13 @@ func extractVerifiedBinary(archiveBytes []byte, assetName, expectedBin string) (
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
-		if filepath.Base(hdr.Name) == expectedBin {
-			data, err := io.ReadAll(io.LimitReader(tr, maxArchiveBytes))
+		if filepath.Base(filepath.ToSlash(hdr.Name)) == expectedBin {
+			data, err := io.ReadAll(io.LimitReader(tr, maxArchiveBytes+1))
 			if err != nil {
 				return nil, err
+			}
+			if int64(len(data)) > maxArchiveBytes {
+				return nil, errors.New("解压后可执行文件体积超出安全上限")
 			}
 			if len(data) == 0 {
 				return nil, errors.New("更新包内可执行文件为空")

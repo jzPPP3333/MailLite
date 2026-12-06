@@ -32,6 +32,10 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
+	if !s.isAdminAuthorizedRequest(r) {
+		writeError(w, http.StatusForbidden, "局域网免密访问模式下禁止执行系统级自更新")
+		return
+	}
 	if !s.updating.CompareAndSwap(false, true) {
 		writeError(w, http.StatusConflict, "已有更新任务正在进行中，请稍候")
 		return

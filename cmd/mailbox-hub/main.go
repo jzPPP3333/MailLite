@@ -29,8 +29,17 @@ import (
 
 var version = "v1.1.0"
 
+var startupExePath string
+
 func main() {
 	config.Version = version
+	if rawExe, err := os.Executable(); err == nil {
+		if resolved, rErr := filepath.EvalSymlinks(rawExe); rErr == nil && resolved != "" {
+			startupExePath = resolved
+		} else {
+			startupExePath = rawExe
+		}
+	}
 
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
@@ -144,6 +153,7 @@ func runServeCmd(args []string) {
 			time.Sleep(350 * time.Millisecond)
 			log.Println("新版本校验安装完毕，正在平滑释放句柄并热重启至新版本...")
 		}
+		hub.CloseAll()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 		_ = httpServer.Shutdown(shutdownCtx)
@@ -161,11 +171,13 @@ func runServeCmd(args []string) {
 	}
 
 	if restartRequested.Load() {
-		exePath, eErr := os.Executable()
-		if eErr == nil {
-			if resolved, rErr := filepath.EvalSymlinks(exePath); rErr == nil && resolved != "" {
-				exePath = resolved
+		exePath := startupExePath
+		if exePath == "" {
+			if curExe, eErr := os.Executable(); eErr == nil {
+				exePath = curExe
 			}
+		}
+		if exePath != "" {
 			if execErr := updater.ExecReplaceProcess(exePath, os.Args, os.Environ()); execErr != nil {
 				log.Printf("原位热重启失败（将退出交由守护进程拉起）: %v", execErr)
 			}

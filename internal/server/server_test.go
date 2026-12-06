@@ -729,6 +729,35 @@ func TestCloudflaredRealIPAndAntiSpoof(t *testing.T) {
 	if directLocalRec.Code != http.StatusOK {
 		t.Fatalf("expected direct local browser request to remain passwordless (200), got %d", directLocalRec.Code)
 	}
+
+	// 5. 防 cloudflared/Caddy 下伪造随机 X-Real-IP 架空 CF-Connecting-IP / XFF 绕过限流
+	for i, wrong := range []string{"3001", "3002", "3003", "3004", "3005"} {
+		req := httptest.NewRequest(http.MethodPost, "https://mail.example.com/api/lan-auth", bytes.NewBufferString(`{"pin":"`+wrong+`"}`))
+		req.RemoteAddr = "172.18.0.3:47100"
+		req.Header.Set("CF-Connecting-IP", "203.0.113.155")
+		req.Header.Set("X-Forwarded-For", "203.0.113.155")
+		req.Header.Set("X-Real-IP", "198.51.100."+strconv.Itoa(i+50)) // 攻击者伪造随机 X-Real-IP
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		want := http.StatusUnauthorized
+		if i == 4 {
+			want = http.StatusTooManyRequests
+		}
+		if rec.Code != want {
+			t.Fatalf("cloudflared spoofing X-Real-IP attempt %d: want %d, got %d", i+1, want, rec.Code)
+		}
+	}
+
+	// 6. 防本机跨端口 CSRF：Origin 端口与 Host 端口不一致时拒绝写操作 (403)
+	crossPortReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18891/api/accounts/sync-all", nil)
+	crossPortReq.Host = "127.0.0.1:18891"
+	crossPortReq.RemoteAddr = "127.0.0.1:51240"
+	crossPortReq.Header.Set("Origin", "http://127.0.0.1:3000")
+	crossPortRec := httptest.NewRecorder()
+	desktopSrv.Handler().ServeHTTP(crossPortRec, crossPortReq)
+	if crossPortRec.Code != http.StatusForbidden {
+		t.Fatalf("expected cross-port loopback POST to be blocked by CSRF guard (403), got %d", crossPortRec.Code)
+	}
 }
 
 func TestCatchAllSubAddressOTPAndEcho(t *testing.T) {
