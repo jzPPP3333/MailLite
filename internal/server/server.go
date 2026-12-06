@@ -733,6 +733,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/tg/messages", s.handleTGMessages)
 	s.mux.HandleFunc("POST /api/tg/prefs", s.handleUpdateTGPref)
 	s.mux.HandleFunc("GET /api/tg/triage", s.handleTGTriage)
+	s.mux.HandleFunc("GET /api/tg/folders", s.handleListTGFolders)
+	s.mux.HandleFunc("POST /api/tg/folders", s.handleCreateTGFolder)
+	s.mux.HandleFunc("PUT /api/tg/folders/reorder", s.handleReorderTGFolders)
+	s.mux.HandleFunc("PUT /api/tg/folders/{id}", s.handleUpdateTGFolder)
+	s.mux.HandleFunc("DELETE /api/tg/folders/{id}", s.handleDeleteTGFolder)
+	s.mux.HandleFunc("POST /api/tg/folders/{id}/membership", s.handleTGFolderMembership)
 
 	s.registerFullEditionRoutes()
 

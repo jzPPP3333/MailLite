@@ -52,6 +52,9 @@ type SenderThread struct {
 	SenderAddress       string    `json:"sender_address"`
 	Category            string    `json:"category"`          // "people" | "feeds"
 	CategoryOverride    string    `json:"category_override"` // "" | "people" | "feeds"
+	Scene               string    `json:"scene"`             // "security" | "people" | "billing" | "dev" | "promo"
+	SceneOverride       string    `json:"scene_override"`    // "" | "security" | "people" | "billing" | "dev" | "promo"
+	FolderIDs           []int64   `json:"folder_ids"`
 	OutboundCount       int       `json:"outbound_count"`
 	IsPinned            bool      `json:"is_pinned"`
 	IsMuted             bool      `json:"is_muted"`
@@ -161,8 +164,10 @@ type ChatBubbleMessage struct {
 // ThreadQuery 发件人会话聚合查询参数
 type ThreadQuery struct {
 	AccountID int64
+	FolderID  int64  // > 0 时仅筛选属于该自定义文件夹的会话
 	Filter    string // all | unread | otp | starred
 	Category  string // "" | "all" | "people" | "feeds"
+	SortBy    string // "" | "time" | "unread_first" | "volume"
 	Archived  bool   // true 时专查归档夹会话；false 时只查主列表未归档会话（但若带全局搜索词则不隐藏归档）
 	Search    string
 	Limit     int
@@ -369,10 +374,18 @@ func (s *Store) UpdateSenderPrefsBatch(senderKeys []string, action string) (int,
 	}
 
 	act := strings.ToLower(strings.TrimSpace(action))
-	switch act {
-	case "pin", "unpin", "mute", "unmute", "archive", "unarchive", "set_people", "set_feeds", "clear_category":
-	default:
-		return 0, errors.New("不支持的会话偏好操作")
+	var sceneTarget string
+	if strings.HasPrefix(act, "set_scene:") {
+		sceneTarget = strings.TrimPrefix(act, "set_scene:")
+		if !IsValidScene(sceneTarget) {
+			return 0, errors.New("不支持的场景分类标识")
+		}
+	} else {
+		switch act {
+		case "pin", "unpin", "mute", "unmute", "archive", "unarchive", "set_people", "set_feeds", "clear_category", "clear_scene":
+		default:
+			return 0, errors.New("不支持的会话偏好操作")
+		}
 	}
 
 	now := time.Now().UTC()
@@ -426,22 +439,43 @@ func (s *Store) UpdateSenderPrefsBatch(senderKeys []string, action string) (int,
 			`, key, now)
 		case "set_people":
 			_, execErr = tx.Exec(`
-				INSERT INTO sender_prefs(sender_key, category_override, updated_at)
-				VALUES(?, 'people', ?)
-				ON CONFLICT(sender_key) DO UPDATE SET category_override = 'people', updated_at = excluded.updated_at
+				INSERT INTO sender_prefs(sender_key, category_override, scene_override, updated_at)
+				VALUES(?, 'people', 'people', ?)
+				ON CONFLICT(sender_key) DO UPDATE SET category_override = 'people', scene_override = 'people', updated_at = excluded.updated_at
 			`, key, now)
 		case "set_feeds":
 			_, execErr = tx.Exec(`
-				INSERT INTO sender_prefs(sender_key, category_override, updated_at)
-				VALUES(?, 'feeds', ?)
-				ON CONFLICT(sender_key) DO UPDATE SET category_override = 'feeds', updated_at = excluded.updated_at
+				INSERT INTO sender_prefs(sender_key, category_override, scene_override, updated_at)
+				VALUES(?, 'feeds', '', ?)
+				ON CONFLICT(sender_key) DO UPDATE SET
+					category_override = 'feeds',
+					scene_override = CASE WHEN sender_prefs.scene_override = 'people' THEN '' ELSE sender_prefs.scene_override END,
+					updated_at = excluded.updated_at
 			`, key, now)
 		case "clear_category":
 			_, execErr = tx.Exec(`
-				INSERT INTO sender_prefs(sender_key, category_override, updated_at)
-				VALUES(?, '', ?)
-				ON CONFLICT(sender_key) DO UPDATE SET category_override = '', updated_at = excluded.updated_at
+				INSERT INTO sender_prefs(sender_key, category_override, scene_override, updated_at)
+				VALUES(?, '', '', ?)
+				ON CONFLICT(sender_key) DO UPDATE SET category_override = '', scene_override = '', updated_at = excluded.updated_at
 			`, key, now)
+		case "clear_scene":
+			_, execErr = tx.Exec(`
+				INSERT INTO sender_prefs(sender_key, scene_override, updated_at)
+				VALUES(?, '', ?)
+				ON CONFLICT(sender_key) DO UPDATE SET scene_override = '', updated_at = excluded.updated_at
+			`, key, now)
+		default:
+			if sceneTarget != "" {
+				catSync := "feeds"
+				if sceneTarget == "people" {
+					catSync = "people"
+				}
+				_, execErr = tx.Exec(`
+					INSERT INTO sender_prefs(sender_key, category_override, scene_override, updated_at)
+					VALUES(?, ?, ?, ?)
+					ON CONFLICT(sender_key) DO UPDATE SET category_override = excluded.category_override, scene_override = excluded.scene_override, updated_at = excluded.updated_at
+				`, key, catSync, sceneTarget, now)
+			}
 		}
 		if execErr != nil {
 			_ = tx.Rollback()
@@ -595,6 +629,14 @@ func (s *Store) ListSenderThreadsWithCounts(q ThreadQuery) ([]SenderThread, int,
 		filterSQL = " AND " + strings.Join(filterConds, " AND ")
 	}
 
+	folderSnaps, folderExists, fErr := s.loadOrderedFolderRuleSnapshots()
+	if fErr != nil && q.FolderID > 0 {
+		return nil, 0, CategoryCounts{}, fErr
+	}
+	if q.FolderID > 0 && !folderExists[q.FolderID] {
+		return []SenderThread{}, 0, CategoryCounts{}, nil
+	}
+
 	listSQL := fmt.Sprintf(`
 		WITH base AS (
 			SELECT
@@ -630,6 +672,7 @@ func (s *Store) ListSenderThreadsWithCounts(q ThreadQuery) ([]SenderThread, int,
 				COALESCE(SUM(CASE WHEN direction = 'outbound' THEN 1 ELSE 0 END), 0) AS outbound_count,
 				COALESCE(SUM(CASE WHEN is_starred = 1 THEN 1 ELSE 0 END), 0) AS starred_count,
 				COUNT(DISTINCT account_id) AS account_count,
+				GROUP_CONCAT(DISTINCT account_id) AS account_ids_csv,
 				MAX(CASE WHEN direction != 'outbound' AND TRIM(from_name) != '' THEN from_name ELSE '' END) AS peer_name,
 				MAX(CASE WHEN direction != 'outbound' AND TRIM(from_address) != '' THEN from_address ELSE '' END) AS peer_addr
 			FROM base
@@ -649,6 +692,7 @@ func (s *Store) ListSenderThreadsWithCounts(q ThreadQuery) ([]SenderThread, int,
 			COALESCE(sp.is_muted, 0),
 			COALESCE(sp.is_archived, 0),
 			COALESCE(sp.category_override, ''),
+			COALESCE(sp.scene_override, ''),
 			agg.total_count,
 			agg.unread_count,
 			agg.otp_count,
@@ -656,6 +700,7 @@ func (s *Store) ListSenderThreadsWithCounts(q ThreadQuery) ([]SenderThread, int,
 			agg.outbound_count,
 			agg.starred_count,
 			agg.account_count,
+			COALESCE(agg.account_ids_csv, ''),
 			latest.id,
 			latest.account_id,
 			latest.account_email,
@@ -692,7 +737,7 @@ func (s *Store) ListSenderThreadsWithCounts(q ThreadQuery) ([]SenderThread, int,
 
 	for rows.Next() {
 		var t SenderThread
-		var peerName, peerAddr, rawOverride, latestFromName, latestFromAddr, latestToAddr string
+		var peerName, peerAddr, rawOverride, rawSceneOverride, accCSV, latestFromName, latestFromAddr, latestToAddr string
 		var pinned, muted, archived, verifyCount, isRead, isStarred, hasAtt int
 		if err := rows.Scan(
 			&t.SenderKey,
@@ -702,6 +747,7 @@ func (s *Store) ListSenderThreadsWithCounts(q ThreadQuery) ([]SenderThread, int,
 			&muted,
 			&archived,
 			&rawOverride,
+			&rawSceneOverride,
 			&t.TotalCount,
 			&t.UnreadCount,
 			&t.OTPCount,
@@ -709,6 +755,7 @@ func (s *Store) ListSenderThreadsWithCounts(q ThreadQuery) ([]SenderThread, int,
 			&t.OutboundCount,
 			&t.StarredCount,
 			&t.AccountCount,
+			&accCSV,
 			&t.LastMessageID,
 			&t.LastAccountID,
 			&t.LastAccountEmail,
@@ -729,6 +776,9 @@ func (s *Store) ListSenderThreadsWithCounts(q ThreadQuery) ([]SenderThread, int,
 		); err != nil {
 			return nil, 0, CategoryCounts{}, err
 		}
+
+		skNorm := strings.ToLower(strings.TrimSpace(t.SenderKey))
+		accIDs := parseAccountIDsCSV(accCSV)
 
 		if t.LastDirection == "" {
 			t.LastDirection = "inbound"
@@ -756,15 +806,38 @@ func (s *Store) ListSenderThreadsWithCounts(q ThreadQuery) ([]SenderThread, int,
 			t.SenderName = "未知联系人"
 		}
 
-		normOverride := strings.ToLower(strings.TrimSpace(rawOverride))
-		if normOverride == "people" || normOverride == "feeds" {
-			t.CategoryOverride = normOverride
-		}
 		addrForInfer := t.SenderAddress
 		if addrForInfer == "" {
 			addrForInfer = peerAddr
 		}
+
+		folderIDs := make([]int64, 0)
+		inTargetFolder := q.FolderID <= 0
+		for i := range folderSnaps {
+			if folderSnaps[i].matches(skNorm, addrForInfer, accIDs) {
+				fid := folderSnaps[i].id
+				folderIDs = append(folderIDs, fid)
+				if fid == q.FolderID {
+					inTargetFolder = true
+				}
+			}
+		}
+		if !inTargetFolder {
+			continue
+		}
+		t.FolderIDs = folderIDs
+
+		normOverride := strings.ToLower(strings.TrimSpace(rawOverride))
+		if normOverride == "people" || normOverride == "feeds" {
+			t.CategoryOverride = normOverride
+		}
+		normSceneOv := strings.ToLower(strings.TrimSpace(rawSceneOverride))
+		if IsValidScene(normSceneOv) {
+			t.SceneOverride = normSceneOv
+		}
+
 		t.Category = InferSenderCategory(t.SenderKey, addrForInfer, t.CategoryOverride, t.OTPCount, verifyCount, t.OutboundCount)
+		t.Scene = InferSenderScene(t.SenderKey, t.SenderName, addrForInfer, t.LastSubject, t.Category, t.SceneOverride, t.OTPCount, verifyCount)
 
 		t.IsPinned = pinned != 0
 		t.IsMuted = muted != 0
@@ -790,6 +863,8 @@ func (s *Store) ListSenderThreadsWithCounts(q ThreadQuery) ([]SenderThread, int,
 	if err := rows.Err(); err != nil {
 		return nil, 0, CategoryCounts{}, err
 	}
+
+	sortSenderThreads(filtered, nil, q.SortBy)
 
 	total := len(filtered)
 	if total == 0 || q.Offset >= total {

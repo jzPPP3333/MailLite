@@ -10,12 +10,14 @@ import {
   Download,
   ExternalLink,
   Filter,
+  FolderPlus,
   KeyRound,
   Link2,
   Mail,
   Paperclip,
   Pin,
   PinOff,
+  Plus,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
@@ -30,26 +32,34 @@ import {
   type Attachment,
   type ChatBubbleMessage,
   type SenderThread,
+  type TGCustomFolder,
   type TGPrefAction,
+  type TGSceneKey,
   type TGSenderCategory,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import type { ActiveChatTarget } from './TelegramChatList';
+import { renderTGFolderIcon } from './TelegramFolderModal';
 import {
+  TG_SCENE_ORDER,
+  formatSceneShortLabel,
   formatTGBubbleTime,
   formatTGBytes,
   formatTGDatePill,
   getAttachmentKindBadge,
   getAvatarGradient,
   getAvatarInitials,
+  getFolderColorStyles,
   inferLocalSenderCategory,
+  inferLocalSenderScene,
 } from './tgUtils';
 
 interface TelegramContactInspectorProps {
   open: boolean;
   activeChat: ActiveChatTarget | null;
   currentSenderThread?: SenderThread | null;
+  customFolders?: TGCustomFolder[];
   accounts: Account[];
   accountScopeId: number;
   messagesDesc: ChatBubbleMessage[];
@@ -57,6 +67,9 @@ interface TelegramContactInspectorProps {
   onClose: () => void;
   onChangeAccountScope: (accountId: number) => void;
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
+  onToggleFolderMembership?: (folderId: number, senderKey: string) => void;
+  onOpenCreateFolderForSender?: (senderKey: string) => void;
+  onEditFolder?: (folder: TGCustomFolder) => void;
   onMarkChatAllRead: () => void;
   onOpenComposeTo?: (toEmail: string, defaultAccountId?: number) => void;
   onSyncAccount: (id: number) => void;
@@ -69,6 +82,7 @@ export const TelegramContactInspector: React.FC<
   open,
   activeChat,
   currentSenderThread,
+  customFolders = [],
   accounts,
   accountScopeId,
   messagesDesc,
@@ -76,6 +90,9 @@ export const TelegramContactInspector: React.FC<
   onClose,
   onChangeAccountScope,
   onPrefAction,
+  onToggleFolderMembership,
+  onOpenCreateFolderForSender,
+  onEditFolder,
   onMarkChatAllRead,
   onOpenComposeTo,
   onSyncAccount,
@@ -160,11 +177,14 @@ export const TelegramContactInspector: React.FC<
   let avatarSeed = '';
   let resolvedCat: TGSenderCategory = 'people';
   let catOverride: '' | TGSenderCategory = '';
+  let resolvedScene: TGSceneKey = 'people';
+  let sceneOverride: '' | TGSceneKey = '';
 
   if (isOTPBot) {
     title = tr('验证码速递 Bot', 'OTP Express Bot');
     avatarSeed = 'otp_bot';
     resolvedCat = 'feeds';
+    resolvedScene = 'security';
   } else if (isChannel) {
     title =
       channelAccount?.display_name ||
@@ -179,6 +199,7 @@ export const TelegramContactInspector: React.FC<
       (activeChat.senderKey.includes('@') ? activeChat.senderKey : '');
     avatarSeed = activeChat.senderKey;
     catOverride = currentSenderThread?.category_override || '';
+    sceneOverride = currentSenderThread?.scene_override || '';
     resolvedCat =
       currentSenderThread?.category ||
       inferLocalSenderCategory(
@@ -188,6 +209,18 @@ export const TelegramContactInspector: React.FC<
         currentSenderThread?.otp_count || 0,
         Boolean(currentSenderThread?.last_verify_url),
         currentSenderThread?.outbound_count || 0
+      );
+    resolvedScene =
+      currentSenderThread?.scene ||
+      inferLocalSenderScene(
+        emailAddr,
+        activeChat.senderKey,
+        title,
+        currentSenderThread?.last_subject,
+        resolvedCat,
+        sceneOverride,
+        currentSenderThread?.otp_count || 0,
+        Boolean(currentSenderThread?.last_verify_url)
       );
   }
 
@@ -315,7 +348,142 @@ export const TelegramContactInspector: React.FC<
               )}
             </div>
           )}
+
+          {/* 5 大智能场景归类胶囊条（仅发件人会话展示） */}
+          {activeChat.kind === 'sender' && (
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-1">
+              {TG_SCENE_ORDER.map((sc) => {
+                const active = resolvedScene === sc;
+                return (
+                  <button
+                    key={sc}
+                    type="button"
+                    onClick={() =>
+                      onPrefAction(
+                        activeChat.senderKey,
+                        `set_scene:${sc}` as TGPrefAction
+                      )
+                    }
+                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#3390ec]/15 text-[#2481cc] dark:bg-[#2b5278] dark:text-white'
+                        : 'bg-slate-100/80 hover:bg-slate-200/70 dark:bg-[#131d28] dark:hover:bg-[#202b36] text-slate-500 dark:text-[#7f91a4]'
+                    }`}
+                  >
+                    {formatSceneShortLabel(sc, tr)}
+                  </button>
+                );
+              })}
+              {sceneOverride && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onPrefAction(activeChat.senderKey, 'clear_scene')
+                  }
+                  title={tr('恢复自动场景识别', 'Reset scene override')}
+                  className="p-0.5 rounded-full text-slate-400 hover:text-[#3390ec] dark:text-[#6c7883] dark:hover:text-[#6ab2f2] cursor-pointer"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" />
+                </button>
+              )}
+            </div>
+          )}
         </div>
+
+        {/* 所属自定义会话文件夹（一键勾选归入或新建） */}
+        {activeChat.kind === 'sender' &&
+          (onToggleFolderMembership || onOpenCreateFolderForSender) && (
+            <div className="p-2.5 rounded-2xl bg-slate-50/90 dark:bg-[#202b36]/80 border border-slate-200/60 dark:border-[#293847] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-[#9ab1c7]">
+                  {tr('所属会话文件夹', 'Chat Folders')}
+                </span>
+                {onOpenCreateFolderForSender && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenCreateFolderForSender(activeChat.senderKey)
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2481cc] hover:text-[#1b6cb0] dark:text-[#6ab2f2] cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{tr('新建', 'New')}</span>
+                  </button>
+                )}
+              </div>
+
+              {customFolders.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenCreateFolderForSender?.(activeChat.senderKey)
+                  }
+                  className="w-full py-1.5 px-2.5 rounded-xl border border-dashed border-slate-300 dark:border-[#35485c] text-[11px] text-slate-500 hover:text-[#2481cc] hover:border-[#3390ec] dark:text-[#8fa2b7] dark:hover:text-[#6ab2f2] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>
+                    {tr(
+                      '创建文件夹并归入此联系人',
+                      'Create folder with this contact'
+                    )}
+                  </span>
+                </button>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {customFolders.map((f) => {
+                    const skNorm = activeChat.senderKey.trim().toLowerCase();
+                    const explicitMember = (f.sender_keys || []).includes(
+                      skNorm
+                    );
+                    const viaAutoRule =
+                      !explicitMember &&
+                      (currentSenderThread?.folder_ids || []).includes(f.id);
+                    const active = explicitMember || viaAutoRule;
+                    const st = getFolderColorStyles(f.color);
+
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => {
+                          if (viaAutoRule) {
+                            onEditFolder?.(f);
+                          } else {
+                            onToggleFolderMembership?.(
+                              f.id,
+                              activeChat.senderKey
+                            );
+                          }
+                        }}
+                        title={
+                          viaAutoRule
+                            ? tr(
+                                '已通过域名通配或整箱邮箱规则自动归入（点击编辑规则）',
+                                'Included via domain or mailbox rule (click to edit)'
+                              )
+                            : explicitMember
+                            ? tr('点击从此文件夹移出', 'Click to remove from folder')
+                            : tr('点击加入此文件夹', 'Click to add to folder')
+                        }
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                          active
+                            ? st.activePill
+                            : 'bg-white hover:bg-slate-100 dark:bg-[#17212b] dark:hover:bg-[#263445] text-slate-600 dark:text-[#9ab1c7] border border-slate-200/70 dark:border-[#2c3d4f]'
+                        }`}
+                      >
+                        {renderTGFolderIcon(
+                          f.icon,
+                          `w-3 h-3 ${active ? 'text-white' : st.idleIcon}`
+                        )}
+                        <span className="max-w-[110px] truncate">{f.name}</span>
+                        {active && <Check className="w-2.5 h-2.5 opacity-90" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
         {/* 快捷操作瓦片宫格 */}
         {activeChat.kind === 'sender' && (
