@@ -168,6 +168,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	from_name TEXT NOT NULL DEFAULT '',
 	from_address TEXT NOT NULL DEFAULT '',
 	to_address TEXT NOT NULL DEFAULT '',
+	sender_key TEXT NOT NULL DEFAULT '',
 	received_at DATETIME NOT NULL,
 	snippet TEXT NOT NULL DEFAULT '',
 	text_body TEXT NOT NULL DEFAULT '',
@@ -257,6 +258,9 @@ END;
 	if err := s.ensureColumn("messages", "mailbox", "TEXT NOT NULL DEFAULT 'INBOX'"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("messages", "sender_key", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	if err := s.ensureColumn("messages", "remote_uid", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
@@ -266,8 +270,18 @@ END;
 	if _, err := s.writeDB.Exec(`
 		UPDATE accounts SET sort_order = id WHERE sort_order = 0;
 		CREATE INDEX IF NOT EXISTS idx_accounts_sort ON accounts(sort_order ASC, id ASC);
+		UPDATE messages
+		SET sender_key = CASE
+			WHEN direction = 'outbound' AND TRIM(to_address) != '' THEN LOWER(TRIM(to_address))
+			WHEN TRIM(from_address) != '' THEN LOWER(TRIM(from_address))
+			WHEN TRIM(from_name) != '' THEN 'name:' || LOWER(TRIM(from_name))
+			ELSE 'unknown'
+		END
+		WHERE sender_key = '';
+		CREATE INDEX IF NOT EXISTS idx_messages_sender_key ON messages(is_deleted, sender_key, received_at DESC, id DESC);
+		CREATE INDEX IF NOT EXISTS idx_messages_account_sender ON messages(account_id, is_deleted, sender_key, received_at DESC, id DESC);
 	`); err != nil {
-		return fmt.Errorf("初始化账号排序索引失败: %w", err)
+		return fmt.Errorf("初始化账号排序与会话索引失败: %w", err)
 	}
 	if _, err := s.writeDB.Exec(`
 		CREATE TABLE IF NOT EXISTS sender_prefs (

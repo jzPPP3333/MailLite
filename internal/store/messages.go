@@ -170,13 +170,14 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 	if direction == "" {
 		direction = "inbound"
 	}
+	senderKey := ComputeConversationKey(direction, in.FromAddress, in.FromName, in.ToAddress)
 
 	res, err := tx.Exec(`
 		INSERT INTO messages (
 			account_id, mailbox, uid, remote_uid, message_id, subject, from_name, from_address,
-			to_address, received_at, snippet, text_body, html_body, otp_code,
+			to_address, sender_key, received_at, snippet, text_body, html_body, otp_code,
 			verify_url, direction, is_read, is_starred, is_deleted, has_attachments, raw_size, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
 	`,
 		in.AccountID,
 		mbox,
@@ -187,6 +188,7 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 		in.FromName,
 		in.FromAddress,
 		in.ToAddress,
+		senderKey,
 		receivedAt,
 		in.Snippet,
 		in.TextBody,
@@ -253,13 +255,14 @@ func (s *Store) SaveOutboundMessage(in MessageInsert) (*MessageSummary, error) {
 	if receivedAt.IsZero() {
 		receivedAt = time.Now().UTC()
 	}
+	senderKey := ComputeConversationKey("outbound", in.FromAddress, in.FromName, in.ToAddress)
 
 	res, err := tx.Exec(`
 		INSERT INTO messages (
 			account_id, uid, message_id, subject, from_name, from_address,
-			to_address, received_at, snippet, text_body, html_body, otp_code,
+			to_address, sender_key, received_at, snippet, text_body, html_body, otp_code,
 			verify_url, direction, is_read, is_starred, is_deleted, has_attachments, raw_size, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 'outbound', 1, 0, 0, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 'outbound', 1, 0, 0, ?, ?, ?)
 	`,
 		in.AccountID,
 		localUID,
@@ -268,6 +271,7 @@ func (s *Store) SaveOutboundMessage(in MessageInsert) (*MessageSummary, error) {
 		in.FromName,
 		in.FromAddress,
 		in.ToAddress,
+		senderKey,
 		receivedAt,
 		in.Snippet,
 		in.TextBody,
