@@ -13,6 +13,7 @@ import { MessageList } from './components/MessageList';
 import { MessageDetail } from './components/MessageDetail';
 import { AccountModal } from './components/AccountModal';
 import { SettingsModal } from './components/SettingsModal';
+import { useI18n } from './i18n';
 import { useTheme } from './theme';
 
 const PAGE_SIZE = 60;
@@ -22,6 +23,7 @@ interface AppProps {
 }
 
 export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
+  const { tr } = useI18n();
   const { themeMode, resolvedTheme, setThemeMode, toggleQuickTheme } = useTheme();
   const [counts, setCounts] = useState<OverviewCounts>({
     total: 0,
@@ -359,19 +361,19 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const currentListTitle = useMemo(() => {
     if (selectedAccountId > 0) {
       const acc = accounts.find((a) => a.id === selectedAccountId);
-      return acc ? acc.display_name || acc.email : '账号收件箱';
+      return acc ? acc.display_name || acc.email : tr('账号收件箱', 'Mailbox');
     }
     switch (selectedFilter) {
       case 'unread':
-        return '未读邮件';
+        return tr('未读邮件', 'Unread');
       case 'otp':
-        return '验证码专箱';
+        return tr('验证码专箱', 'OTP Codes');
       case 'starred':
-        return '星标邮件';
+        return tr('星标邮件', 'Starred');
       default:
-        return '全部收件';
+        return tr('全部收件', 'All Mail');
     }
-  }, [selectedAccountId, selectedFilter, accounts]);
+  }, [selectedAccountId, selectedFilter, accounts, tr]);
 
   const handleSwitchTGLink = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (

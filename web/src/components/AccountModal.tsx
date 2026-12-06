@@ -22,6 +22,7 @@ import {
   type ProviderPreset,
   type TestConnectionResult,
 } from '../api/client';
+import { localizePreset, useI18n } from '../i18n';
 
 interface AccountModalProps {
   open: boolean;
@@ -38,6 +39,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   onClose,
   onSaved,
 }) => {
+  const { isEn, tr } = useI18n();
   const [tab, setTab] = useState<'single' | 'batch'>('single');
   const [step, setStep] = useState<'pick' | 'form'>('pick');
   const [categoryFilter, setCategoryFilter] = useState<
@@ -111,25 +113,34 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     }
   }, [open, editingAccount]);
 
+  const localizedPresets = useMemo(
+    () => presets.map((p) => localizePreset(p, isEn)),
+    [presets, isEn]
+  );
+
   const filteredPresets = useMemo(() => {
     const q = providerSearch.trim().toLowerCase();
-    return presets.filter((p) => {
+    return localizedPresets.filter((p, idx) => {
       if (categoryFilter !== 'all' && p.category !== categoryFilter) {
         return false;
       }
       if (!q) return true;
+      const raw = presets[idx];
       return (
         p.label.toLowerCase().includes(q) ||
         p.provider.toLowerCase().includes(q) ||
         (p.domain_desc || '').toLowerCase().includes(q) ||
-        p.imap_host.toLowerCase().includes(q)
+        p.imap_host.toLowerCase().includes(q) ||
+        (raw &&
+          (raw.label.toLowerCase().includes(q) ||
+            (raw.domain_desc || '').toLowerCase().includes(q)))
       );
     });
-  }, [presets, categoryFilter, providerSearch]);
+  }, [localizedPresets, presets, categoryFilter, providerSearch]);
 
   const currentPreset = useMemo(
-    () => presets.find((x) => x.provider === provider),
-    [presets, provider]
+    () => localizedPresets.find((x) => x.provider === provider),
+    [localizedPresets, provider]
   );
 
   if (!open) return null;
@@ -199,7 +210,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       });
       setTestResult(res);
     } catch (err: any) {
-      setErrorMsg(err.message || '测试请求失败');
+      setErrorMsg(err.message || tr('测试请求失败', 'Connection test failed'));
     } finally {
       setTesting(false);
     }
@@ -230,7 +241,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       onSaved();
       onClose();
     } catch (err: any) {
-      setErrorMsg(err.message || '保存失败');
+      setErrorMsg(err.message || tr('保存失败', 'Failed to save'));
     } finally {
       setSaving(false);
     }
@@ -251,7 +262,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         setTimeout(() => onClose(), 800);
       }
     } catch (err: any) {
-      setErrorMsg(err.message || '批量导入失败');
+      setErrorMsg(err.message || tr('批量导入失败', 'Batch import failed'));
     } finally {
       setSaving(false);
     }
@@ -260,7 +271,12 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const handleDelete = async () => {
     if (!editingAccount) return;
     if (
-      !window.confirm(`确认移除邮箱 ${editingAccount.email} 及其本地缓存邮件吗？`)
+      !window.confirm(
+        tr(
+          `确认移除邮箱 ${editingAccount.email} 及其本地缓存邮件吗？`,
+          `Remove mailbox ${editingAccount.email} and its locally cached messages?`
+        )
+      )
     ) {
       return;
     }
@@ -270,13 +286,13 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       onSaved();
       onClose();
     } catch (err: any) {
-      setErrorMsg(err.message || '删除失败');
+      setErrorMsg(err.message || tr('删除失败', 'Failed to delete'));
     } finally {
       setSaving(false);
     }
   };
 
-  const quickAuthPresets = presets.filter((p) =>
+  const quickAuthPresets = localizedPresets.filter((p) =>
     ['gmail', 'qq', '163', 'icloud'].includes(p.provider)
   );
 
@@ -291,17 +307,25 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           <div className="flex items-center gap-2.5">
             <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               {editingAccount
-                ? `编辑邮箱 · ${editingAccount.email}`
-                : '添加邮箱账户'}
+                ? tr(
+                    `编辑邮箱 · ${editingAccount.email}`,
+                    `Edit Mailbox · ${editingAccount.email}`
+                  )
+                : tr('添加邮箱账户', 'Add Mailbox')}
             </h3>
             {!editingAccount && (
               <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-100 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30">
-                {presets.length} 家内置预设 · 附带授权码一键直达
+                {tr(
+                  `${presets.length} 家内置预设 · 附带授权码一键直达`,
+                  `${presets.length} Presets · Direct App Password Guides`
+                )}
               </span>
             )}
           </div>
           <button
             onClick={onClose}
+            title={tr('关闭', 'Close')}
+            aria-label={tr('关闭', 'Close')}
             className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -321,7 +345,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 }`}
               >
                 <UserPlus className="w-3.5 h-3.5" />
-                <span>选择服务商接入</span>
+                <span>{tr('选择服务商接入', 'Choose Provider')}</span>
               </button>
               <button
                 onClick={() => setTab('batch')}
@@ -332,7 +356,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 }`}
               >
                 <Layers className="w-3.5 h-3.5" />
-                <span>多行批量极速导入</span>
+                <span>{tr('多行批量极速导入', 'Batch Import')}</span>
               </button>
             </div>
 
@@ -340,13 +364,15 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const custom = presets.find((p) => p.provider === 'custom');
+                  const custom = localizedPresets.find(
+                    (p) => p.provider === 'custom'
+                  );
                   if (custom) selectProviderCard(custom);
                 }}
                 className="mb-1.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
               >
                 <Server className="w-3 h-3" />
-                <span>手动 IMAP</span>
+                <span>{tr('手动 IMAP', 'Manual IMAP')}</span>
               </button>
             )}
           </div>
@@ -359,18 +385,34 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             <div className="flex flex-col sm:flex-row gap-2.5 sm:items-center justify-between">
               <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl shrink-0">
                 {[
-                  { key: 'all', label: `全部服务商 (${presets.length})` },
+                  {
+                    key: 'all',
+                    label: tr(
+                      `全部服务商 (${presets.length})`,
+                      `All (${presets.length})`
+                    ),
+                  },
                   {
                     key: 'personal',
-                    label: `个人与常规 (${
-                      presets.filter((p) => p.category === 'personal').length
-                    })`,
+                    label: tr(
+                      `个人与常规 (${
+                        presets.filter((p) => p.category === 'personal').length
+                      })`,
+                      `Personal (${
+                        presets.filter((p) => p.category === 'personal').length
+                      })`
+                    ),
                   },
                   {
                     key: 'enterprise',
-                    label: `企业与自定义 (${
-                      presets.filter((p) => p.category === 'enterprise').length
-                    })`,
+                    label: tr(
+                      `企业与自定义 (${
+                        presets.filter((p) => p.category === 'enterprise').length
+                      })`,
+                      `Enterprise & Custom (${
+                        presets.filter((p) => p.category === 'enterprise').length
+                      })`
+                    ),
                   },
                 ].map((cat) => (
                   <button
@@ -394,7 +436,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   type="text"
                   value={providerSearch}
                   onChange={(e) => setProviderSearch(e.target.value)}
-                  placeholder="搜索服务商、域名或主机名..."
+                  placeholder={tr(
+                    '搜索服务商、域名或主机名...',
+                    'Search provider, domain, or host...'
+                  )}
                   className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl bg-slate-100/80 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 border border-transparent focus:bg-white dark:focus:bg-slate-800 focus:border-blue-500 outline-none"
                 />
               </div>
@@ -416,20 +461,22 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                           {p.label}
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {p.domain_desc || p.imap_host || '手动输入服务器'}
+                          {p.domain_desc ||
+                            p.imap_host ||
+                            tr('手动输入服务器', 'Manual server setup')}
                         </div>
                       </div>
                     </div>
 
                     <span className="shrink-0 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 group-hover:bg-blue-100 group-hover:text-blue-700 dark:group-hover:bg-blue-500/20 dark:group-hover:text-blue-300">
-                      {p.badge || '授权码'}
+                      {p.badge || tr('授权码', 'App Password')}
                     </span>
                   </div>
 
                   {p.auth_url && (
                     <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px]">
                       <span className="text-slate-400 dark:text-slate-500">
-                        官方后台快捷入口
+                        {tr('官方后台快捷入口', 'Official Security Console')}
                       </span>
                       <a
                         href={p.auth_url}
@@ -439,7 +486,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                         className="inline-flex items-center gap-1 font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 hover:underline"
                       >
                         <KeyRound className="w-3 h-3" />
-                        <span>获取授权码</span>
+                        <span>{tr('获取授权码', 'Get App Password')}</span>
                         <ExternalLink className="w-3 h-3" />
                       </a>
                     </div>
@@ -462,13 +509,13 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>重新选择服务商</span>
+                  <span>{tr('重新选择服务商', 'Change Provider')}</span>
                 </button>
 
                 <div className="flex items-center gap-2">
                   <ProviderIcon provider={provider} small />
                   <span className="font-semibold text-slate-800 dark:text-slate-200">
-                    {currentPreset?.label || '自定义 IMAP'}
+                    {currentPreset?.label || tr('自定义 IMAP', 'Custom IMAP')}
                   </span>
                 </div>
               </div>
@@ -491,7 +538,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                     >
                       <KeyRound className="w-3.5 h-3.5" />
                       <span>
-                        {currentPreset.auth_button_label || '直达获取授权码'}
+                        {currentPreset.auth_button_label ||
+                          tr('直达获取授权码', 'Get App Password')}
                       </span>
                       <ExternalLink className="w-3.5 h-3.5" />
                     </a>
@@ -503,7 +551,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 dark:border-slate-700 text-xs font-medium transition-colors"
                       >
-                        <span>{currentPreset.secondary_label || '安全设置'}</span>
+                        <span>
+                          {currentPreset.secondary_label ||
+                            tr('安全设置', 'Security Settings')}
+                        </span>
                         <ExternalLink className="w-3 h-3 text-slate-400" />
                       </a>
                     )}
@@ -515,7 +566,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2 sm:col-span-1">
                 <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  邮箱地址 *
+                  {tr('邮箱地址 *', 'Email Address *')}
                 </label>
                 <input
                   type="email"
@@ -537,13 +588,13 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
               <div className="col-span-2 sm:col-span-1">
                 <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  左侧栏备注别名（选填）
+                  {tr('左侧栏备注别名（选填）', 'Display Alias (Optional)')}
                 </label>
                 <input
                   type="text"
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="如：美区主号 / 小号 02"
+                  placeholder={tr('如：美区主号 / 小号 02', 'e.g. Primary US / Work 02')}
                   className={inputCls}
                 />
               </div>
@@ -553,11 +604,17 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               <div className="flex items-center justify-between mb-1">
                 <label className="font-medium text-slate-700 dark:text-slate-300">
                   {provider === 'gmail'
-                    ? '16 位应用专用密码 *'
-                    : 'IMAP 客户端授权码 / 专用密码 *'}
+                    ? tr('16 位应用专用密码 *', '16-char App Password *')
+                    : tr(
+                        'IMAP 客户端授权码 / 专用密码 *',
+                        'IMAP App Password / Auth Code *'
+                      )}
                   {editingAccount && (
                     <span className="text-slate-400 dark:text-slate-500 font-normal ml-1">
-                      （留空则保持原已加密密码不变）
+                      {tr(
+                        '（留空则保持原已加密密码不变）',
+                        '(Leave blank to keep existing encrypted password)'
+                      )}
                     </span>
                   )}
                 </label>
@@ -569,7 +626,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
                   >
-                    <span>去生成授权码</span>
+                    <span>{tr('去生成授权码', 'Generate App Password')}</span>
                     <ExternalLink className="w-3 h-3" />
                   </a>
                 )}
@@ -584,17 +641,30 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder={
                     editingAccount
-                      ? '••••••••••••（如需更换请重新输入）'
+                      ? tr(
+                          '••••••••••••（如需更换请重新输入）',
+                          '•••••••••••• (Enter new password to replace)'
+                        )
                       : provider === 'gmail'
-                      ? 'abcd efgh ijkl mnop（支持带空格直接粘贴）'
-                      : '粘贴刚刚生成的授权码或专用密码'
+                      ? tr(
+                          'abcd efgh ijkl mnop（支持带空格直接粘贴）',
+                          'abcd efgh ijkl mnop (spaces stripped automatically)'
+                        )
+                      : tr(
+                          '粘贴刚刚生成的授权码或专用密码',
+                          'Paste your generated app password or auth code'
+                        )
                   }
                   className={`${inputCls} pr-9 font-mono`}
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
-                  title={showPassword ? '隐藏密码' : '显示明文检查是否贴错'}
+                  title={
+                    showPassword
+                      ? tr('隐藏密码', 'Hide password')
+                      : tr('显示明文检查是否贴错', 'Show password')
+                  }
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                 >
                   {showPassword ? (
@@ -609,7 +679,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             <div className="grid grid-cols-3 gap-3">
               <div className="col-span-2">
                 <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  IMAP 服务器
+                  {tr('IMAP 服务器', 'IMAP Server')}
                 </label>
                 <input
                   type="text"
@@ -622,7 +692,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               </div>
               <div>
                 <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  SSL 端口
+                  {tr('SSL 端口', 'SSL Port')}
                 </label>
                 <input
                   type="number"
@@ -637,7 +707,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  网络路由策略
+                  {tr('网络路由策略', 'Network Routing')}
                 </label>
                 <select
                   value={proxyMode}
@@ -645,28 +715,38 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   className={inputCls}
                 >
                   <option value="auto_proxy">
-                    自动走全局代理（海外邮箱推荐）
+                    {tr(
+                      '自动走全局代理（海外邮箱推荐）',
+                      'Auto Proxy (Recommended for Gmail/Global)'
+                    )}
                   </option>
                   <option value="direct">
-                    强制直连（QQ / 163 防风控推荐）
+                    {tr(
+                      '强制直连（QQ / 163 防风控推荐）',
+                      'Direct Connection (Best for Domestic Mail)'
+                    )}
                   </option>
-                  <option value="custom">为此账号单独指定代理</option>
+                  <option value="custom">
+                    {tr('为此账号单独指定代理', 'Custom Proxy for This Account')}
+                  </option>
                 </select>
               </div>
 
               <div>
                 <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  首次同步拉取数量
+                  {tr('首次同步拉取数量', 'Initial Sync Limit')}
                 </label>
                 <select
                   value={initialFetchLimit}
                   onChange={(e) => setInitialFetchLimit(Number(e.target.value))}
                   className={inputCls}
                 >
-                  <option value={20}>最新 20 封</option>
-                  <option value={50}>最新 50 封（默认）</option>
-                  <option value={100}>最新 100 封</option>
-                  <option value={200}>最新 200 封</option>
+                  <option value={20}>{tr('最新 20 封', 'Latest 20 emails')}</option>
+                  <option value={50}>
+                    {tr('最新 50 封（默认）', 'Latest 50 emails (Default)')}
+                  </option>
+                  <option value={100}>{tr('最新 100 封', 'Latest 100 emails')}</option>
+                  <option value={200}>{tr('最新 200 封', 'Latest 200 emails')}</option>
                 </select>
               </div>
             </div>
@@ -674,13 +754,16 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             {proxyMode === 'custom' && (
               <div>
                 <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  自定义代理地址
+                  {tr('自定义代理地址', 'Custom Proxy URL')}
                 </label>
                 <input
                   type="text"
                   value={customProxy}
                   onChange={(e) => setCustomProxy(e.target.value)}
-                  placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:10808"
+                  placeholder={tr(
+                    'http://127.0.0.1:7890 或 socks5://127.0.0.1:10808',
+                    'http://127.0.0.1:7890 or socks5://127.0.0.1:10808'
+                  )}
                   className={`${inputCls} font-mono`}
                 />
               </div>
@@ -695,7 +778,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
                 />
                 <span className="text-slate-700 dark:text-slate-300 font-medium">
-                  启用后台 IMAP IDLE 实时收件监听
+                  {tr(
+                    '启用后台 IMAP IDLE 实时收件监听',
+                    'Enable background IMAP IDLE live listening'
+                  )}
                 </span>
               </label>
             )}
@@ -718,12 +804,22 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   {testResult.success ? (
                     <>
                       <div className="font-semibold">
-                        连接与登录验证通过（耗时 {testResult.latency_ms} ms）
+                        {tr(
+                          `连接与登录验证通过（耗时 ${testResult.latency_ms} ms）`,
+                          `Connection & login verified (${testResult.latency_ms} ms)`
+                        )}
                       </div>
                       <div className="text-[11px] opacity-85">
-                        收件箱共 {testResult.message_count} 封邮件 · 路由:{' '}
-                        {testResult.effective_route} ·{' '}
-                        {testResult.supports_idle ? '支持 IDLE 秒级推送' : '轮询模式'}
+                        {tr(
+                          `收件箱共 ${testResult.message_count} 封邮件 · 路由: ${testResult.effective_route} · ${
+                            testResult.supports_idle ? '支持 IDLE 秒级推送' : '轮询模式'
+                          }`,
+                          `Inbox: ${testResult.message_count} messages · Route: ${testResult.effective_route} · ${
+                            testResult.supports_idle
+                              ? 'IDLE Push Supported'
+                              : 'Polling Mode'
+                          }`
+                        )}
                       </div>
                     </>
                   ) : (
@@ -749,7 +845,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                     className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 font-medium cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>移除账号</span>
+                    <span>{tr('移除账号', 'Remove Account')}</span>
                   </button>
                 )}
               </div>
@@ -766,7 +862,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   ) : (
                     <PlugZap className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                   )}
-                  <span>测试连接</span>
+                  <span>{tr('测试连接', 'Test Connection')}</span>
                 </button>
 
                 <button
@@ -775,10 +871,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium disabled:opacity-50 cursor-pointer"
                 >
                   {saving
-                    ? '保存中...'
+                    ? tr('保存中...', 'Saving...')
                     : editingAccount
-                    ? '保存修改'
-                    : '保存并启动监听'}
+                    ? tr('保存修改', 'Save Changes')
+                    : tr('保存并启动监听', 'Save & Start Listening')}
                 </button>
               </div>
             </div>
@@ -788,7 +884,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             {/* 批量导入页顶部的常用授权码直达胶囊栏 */}
             <div className="space-y-2">
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                官方授权码 / 应用密码生成页快捷直达：
+                {tr(
+                  '官方授权码 / 应用密码生成页快捷直达：',
+                  'Quick links to generate official App Passwords:'
+                )}
               </div>
               <div className="flex flex-wrap gap-2">
                 {quickAuthPresets.map((p) => (
@@ -800,7 +899,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200/70 dark:bg-blue-500/15 dark:hover:bg-blue-500/25 dark:text-blue-300 dark:border-blue-500/30 font-medium transition-colors"
                   >
                     <KeyRound className="w-3 h-3" />
-                    <span>{p.label} 授权码直达</span>
+                    <span>
+                      {tr(`${p.label} 授权码直达`, `${p.label} App Password`)}
+                    </span>
                     <ExternalLink className="w-3 h-3" />
                   </a>
                 ))}
@@ -808,11 +909,14 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             </div>
 
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 leading-relaxed">
-              每行填写一个账号，自动根据邮箱域名匹配 IMAP 服务器与代理分流规则。支持分隔符{' '}
+              {tr(
+                '每行填写一个账号，自动根据邮箱域名匹配 IMAP 服务器与代理分流规则。支持分隔符 ',
+                'Enter one account per line. IMAP host and proxy rules are auto-matched by domain. Supported delimiters: '
+              )}
               <code className="px-1 py-0.5 bg-slate-200/70 dark:bg-slate-700 rounded">
                 ----
               </code>
-              、逗号、竖线、冒号或空格：
+              {tr('、逗号、竖线、冒号或空格：', ', comma, pipe, colon, or space:')}
               <pre className="mt-1.5 text-[11px] font-mono text-slate-700 dark:text-slate-300">
 {`sub01@gmail.com----abcd efgh ijkl mnop
 sub02@gmail.com----wxyz abcd efgh ijkl
@@ -825,31 +929,43 @@ demo@163.com----neteaseauthcode`}
               rows={7}
               value={batchLines}
               onChange={(e) => setBatchLines(e.target.value)}
-              placeholder="在此粘贴多行账号与应用专用密码/授权码..."
+              placeholder={tr(
+                '在此粘贴多行账号与应用专用密码/授权码...',
+                'Paste accounts and app passwords here (one per line)...'
+              )}
               className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-blue-500 outline-none font-mono text-xs"
             />
 
             <div className="flex items-center justify-between">
               <label className="text-slate-600 dark:text-slate-300 font-medium">
-                每个新账号首次拉取邮件数：
+                {tr('每个新账号首次拉取邮件数：', 'Initial sync limit per account:')}
               </label>
               <select
                 value={batchLimit}
                 onChange={(e) => setBatchLimit(Number(e.target.value))}
                 className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
               >
-                <option value={20}>最新 20 封</option>
-                <option value={50}>最新 50 封</option>
-                <option value={100}>最新 100 封</option>
+                <option value={20}>{tr('最新 20 封', 'Latest 20')}</option>
+                <option value={50}>{tr('最新 50 封', 'Latest 50')}</option>
+                <option value={100}>{tr('最新 100 封', 'Latest 100')}</option>
               </select>
             </div>
 
             {batchReport && (
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1">
                 <div className="font-semibold text-slate-800 dark:text-slate-200">
-                  成功导入 {batchReport.created_count} 个账号
-                  {batchReport.failed_count > 0 &&
-                    `，失败 ${batchReport.failed_count} 个`}
+                  {tr(
+                    `成功导入 ${batchReport.created_count} 个账号${
+                      batchReport.failed_count > 0
+                        ? `，失败 ${batchReport.failed_count} 个`
+                        : ''
+                    }`,
+                    `Imported ${batchReport.created_count} account(s)${
+                      batchReport.failed_count > 0
+                        ? `, ${batchReport.failed_count} failed`
+                        : ''
+                    }`
+                  )}
                 </div>
                 {batchReport.failed?.map((f, idx) => (
                   <div
@@ -874,7 +990,7 @@ demo@163.com----neteaseauthcode`}
                 onClick={onClose}
                 className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
-                关闭
+                {tr('关闭', 'Close')}
               </button>
               <button
                 type="button"
@@ -882,7 +998,9 @@ demo@163.com----neteaseauthcode`}
                 onClick={handleBatchImport}
                 className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium disabled:opacity-50 cursor-pointer"
               >
-                {saving ? '正在批量导入...' : '一键导入并启动全部监听'}
+                {saving
+                  ? tr('正在批量导入...', 'Importing...')
+                  : tr('一键导入并启动全部监听', 'Import All & Start Listening')}
               </button>
             </div>
           </div>
@@ -896,6 +1014,7 @@ const ProviderIcon: React.FC<{ provider: string; small?: boolean }> = ({
   provider,
   small,
 }) => {
+  const { tr } = useI18n();
   const size = small ? 'w-5 h-5 text-[10px]' : 'w-9 h-9 text-xs';
   switch (provider) {
     case 'gmail':
@@ -921,7 +1040,7 @@ const ProviderIcon: React.FC<{ provider: string; small?: boolean }> = ({
         <div
           className={`${size} rounded-xl bg-red-50 text-red-600 border border-red-200/80 dark:bg-red-500/15 dark:text-red-400 dark:border-red-500/30 font-bold flex items-center justify-center shrink-0`}
         >
-          網
+          {tr('網', 'N')}
         </div>
       );
     case 'icloud':

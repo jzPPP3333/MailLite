@@ -24,6 +24,7 @@ import {
   type OverviewCounts,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 
 interface SidebarProps {
@@ -81,6 +82,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onReorderAccounts,
   onOpenSettings,
 }) => {
+  const { tr } = useI18n();
   const [accountsFolded, setAccountsFolded] = useState<boolean>(() => {
     try {
       return localStorage.getItem('mh_accounts_folded') === '1';
@@ -323,25 +325,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }> = [
     {
       key: 'all',
-      label: '全部收件',
+      label: tr('全部收件', 'All Mail'),
       badge: counts.unread,
       icon: <Inbox className="w-4 h-4" />,
     },
     {
       key: 'unread',
-      label: '未读邮件',
+      label: tr('未读邮件', 'Unread'),
       badge: counts.unread,
       icon: <Mail className="w-4 h-4" />,
     },
     {
       key: 'otp',
-      label: '验证码专箱',
+      label: tr('验证码专箱', 'OTP Codes'),
       badge: counts.otp,
       icon: <KeyRound className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
     },
     {
       key: 'starred',
-      label: '星标邮件',
+      label: tr('星标邮件', 'Starred'),
       badge: counts.starred,
       icon: <Star className="w-4 h-4 text-amber-500" />,
     },
@@ -349,24 +351,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const themeTooltip =
     resolvedTheme === 'dark'
-      ? `当前：夜间深色${themeMode === 'system' ? '（跟随系统）' : ''} · 点击切换日间模式`
-      : `当前：日间浅色${themeMode === 'system' ? '（跟随系统）' : ''} · 点击切换夜间模式`;
+      ? tr(
+          `当前：夜间深色${themeMode === 'system' ? '（跟随系统）' : ''} · 点击切换日间模式`,
+          `Current: Dark${themeMode === 'system' ? ' (System)' : ''} · Click for Light mode`
+        )
+      : tr(
+          `当前：日间浅色${themeMode === 'system' ? '（跟随系统）' : ''} · 点击切换夜间模式`,
+          `Current: Light${themeMode === 'system' ? ' (System)' : ''} · Click for Dark mode`
+        );
+
+  const listeningCount = accounts.filter((a) => a.status === 'listening').length;
 
   const content = (
     <aside className="w-64 h-full shrink-0 bg-slate-100/95 dark:bg-slate-950 text-slate-700 dark:text-slate-200 flex flex-col border-r border-slate-200/90 dark:border-slate-800/90 select-none safe-area-top safe-area-bottom">
       {/* 顶部标题栏 */}
-      <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="h-14 px-3.5 flex items-center justify-between gap-1 border-b border-slate-200/80 dark:border-slate-800/80">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <img
             src="/icon.svg?v=2"
             alt="MailLite"
             className="w-7 h-7 rounded-lg shadow-xs shrink-0"
           />
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white leading-tight whitespace-nowrap">
-              <span>MailLite</span>
+            <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white leading-tight truncate">
+              <span className="truncate">MailLite</span>
             </div>
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 whitespace-nowrap">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
               <span
                 className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                   sseConnected
@@ -376,14 +386,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
               <span className="truncate">
                 {!sseConnected
-                  ? '正在重连...'
-                  : `${accounts.length} 个邮箱在线`}
+                  ? tr('重连中...', 'Reconnecting...')
+                  : tr(`${accounts.length} 邮箱在线`, `${accounts.length} online`)}
               </span>
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-0.5">
+        <div className="flex items-center gap-0.5 shrink-0">
+          <LangSwitchButton
+            compact
+            className="text-slate-500 hover:text-slate-900 hover:bg-slate-200/75 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800"
+          />
+
           <button
             onClick={onToggleTheme}
             title={themeTooltip}
@@ -400,8 +415,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={onOpenSettings}
             title={
               IS_LITE_EDITION
-                ? '外观主题、代理分流与手机扫码直连设置'
-                : '外观主题、代理分流与通知设置'
+                ? tr(
+                    '外观主题、代理分流与手机扫码直连设置',
+                    'Theme, Proxy Routing & Mobile QR Pairing'
+                  )
+                : tr(
+                    '外观主题、代理分流与通知设置',
+                    'Theme, Proxy Routing & Notifications'
+                  )
             }
             className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/75 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
@@ -411,7 +432,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {/* 桌面端收起整列邮箱栏按钮 */}
           <button
             onClick={onCollapseDesktop}
-            title="收起左侧邮箱栏"
+            title={tr('收起左侧邮箱栏', 'Collapse sidebar')}
             className="hidden md:inline-flex p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/75 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <PanelLeftClose className="w-4 h-4" />
@@ -420,6 +441,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {/* 手机端关闭抽屉按钮 */}
           <button
             onClick={onCloseMobile}
+            title={tr('关闭导航栏', 'Close menu')}
+            aria-label={tr('关闭导航栏', 'Close menu')}
             className="md:hidden p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/75 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -437,20 +460,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onCloseMobile();
             }
           }}
-          title="进入 Telegram 对话看信视图 (/tg)"
+          title={tr('进入 Telegram 对话看信视图 (/tg)', 'Switch to Telegram Chat View (/tg)')}
           className="mb-2 w-full flex items-center justify-between px-2.5 py-2 rounded-xl border text-xs font-semibold transition-all bg-gradient-to-r from-[#37aee2]/15 to-[#1e96c8]/15 hover:from-[#37aee2]/25 hover:to-[#1e96c8]/25 border-[#3390ec]/25 text-[#1e80c1] dark:text-[#6ab2f2]"
         >
           <span className="flex items-center gap-2 min-w-0">
             <span className="w-5 h-5 rounded-full text-white flex items-center justify-center shrink-0 bg-gradient-to-br from-[#37aee2] to-[#1e96c8]">
               <Send className="w-3 h-3 -ml-0.5" />
             </span>
-            <span className="truncate">Telegram 对话看信</span>
+            <span className="truncate">{tr('Telegram 对话看信', 'Telegram Chat View')}</span>
           </span>
           <span className="text-[10px] opacity-75 shrink-0">/tg</span>
         </a>
 
         <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500">
-          智能聚合箱
+          {tr('智能聚合箱', 'Smart Views')}
         </div>
         {navItems.map((item) => {
           const active = selectedAccountId === 0 && selectedFilter === item.key;
@@ -500,7 +523,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={toggleAccountsFold}
-          title={accountsFolded ? '展开邮箱列表' : '收起邮箱列表'}
+          title={
+            accountsFolded
+              ? tr('展开邮箱列表', 'Expand mailboxes')
+              : tr('收起邮箱列表', 'Collapse mailboxes')
+          }
           className="flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium uppercase tracking-wider text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
         >
           {accountsFolded ? (
@@ -510,8 +537,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
           <span>
             {accountsFolded
-              ? `已收起邮箱 (${accounts.length})`
-              : `已绑邮箱 (${accounts.length})`}
+              ? tr(`已收起邮箱 (${accounts.length})`, `Hidden (${accounts.length})`)
+              : tr(`已绑邮箱 (${accounts.length})`, `Mailboxes (${accounts.length})`)}
           </span>
         </button>
 
@@ -520,7 +547,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 hover:bg-blue-500/10 dark:text-blue-400 dark:hover:text-blue-300 px-2 py-1 rounded-md dark:hover:bg-slate-800 transition-colors cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
-          <span>添加</span>
+          <span>{tr('添加', 'Add')}</span>
         </button>
       </div>
 
@@ -533,13 +560,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {renderedAccounts.length === 0 ? (
             <div className="mt-4 mx-1 p-4 rounded-xl bg-white/80 dark:bg-slate-900/60 border border-slate-200/90 dark:border-slate-800 text-center">
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed mb-3">
-                支持无上限挂载 Gmail、QQ 与 163 邮箱，秒级推送收件
+                {tr(
+                  '支持无上限挂载 Gmail、QQ 与 163 邮箱，秒级推送收件',
+                  'Connect unlimited Gmail, Outlook, iCloud, QQ & 163 mailboxes with instant push.'
+                )}
               </p>
               <button
                 onClick={onOpenAddAccount}
                 className="w-full py-1.5 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors cursor-pointer"
               >
-                + 立即添加邮箱
+                {tr('+ 立即添加邮箱', '+ Add Mailbox')}
               </button>
             </div>
           ) : (
@@ -580,7 +610,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     {canReorder && (
                       <span
                         data-drag-handle
-                        title="按住上下拖动调整排序"
+                        title={tr('按住上下拖动调整排序', 'Drag to reorder')}
                         className={`-ml-0.5 p-0.5 rounded text-slate-400 dark:text-slate-500 touch-none shrink-0 transition-opacity ${
                           isDragging
                             ? 'opacity-100 text-blue-600 dark:text-blue-400 cursor-grabbing'
@@ -623,7 +653,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             e.stopPropagation();
                             onSyncAccount(acc.id);
                           }}
-                          title="立即同步此邮箱"
+                          title={tr('立即同步此邮箱', 'Sync this mailbox now')}
                           className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-900 dark:hover:bg-slate-700 dark:text-slate-400 dark:hover:text-white cursor-pointer"
                         >
                           <RefreshCw
@@ -639,7 +669,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             e.stopPropagation();
                             onEditAccount(acc);
                           }}
-                          title="修改账号配置"
+                          title={tr('修改账号配置', 'Edit mailbox settings')}
                           className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-900 dark:hover:bg-slate-700 dark:text-slate-400 dark:hover:text-white cursor-pointer"
                         >
                           <SlidersHorizontal className="w-3 h-3" />
@@ -664,8 +694,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       ) : (
         <div className="px-4 py-2 text-[11px] text-slate-500">
-          {accounts.filter((a) => a.status === 'listening').length} /{' '}
-          {accounts.length} 个邮箱在线监听中
+          {tr(
+            `${listeningCount} / ${accounts.length} 个邮箱在线监听中`,
+            `${listeningCount} / ${accounts.length} listening live`
+          )}
         </div>
       )}
     </aside>
@@ -695,6 +727,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 };
 
 const ProviderBadge: React.FC<{ provider: string }> = ({ provider }) => {
+  const { tr } = useI18n();
   switch (provider) {
     case 'gmail':
       return (
@@ -712,7 +745,7 @@ const ProviderBadge: React.FC<{ provider: string }> = ({ provider }) => {
     case '126':
       return (
         <span className="w-5 h-5 rounded bg-amber-500/15 text-amber-700 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] font-bold flex items-center justify-center shrink-0">
-          網
+          {tr('網', 'N')}
         </span>
       );
     default:
@@ -728,11 +761,12 @@ const StatusDot: React.FC<{ status: string; error?: string }> = ({
   status,
   error,
 }) => {
+  const { tr } = useI18n();
   switch (status) {
     case 'listening':
       return (
         <span
-          title="IMAP IDLE 实时监听中"
+          title={tr('IMAP IDLE 实时监听中', 'IMAP IDLE Live Listening')}
           className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0"
         />
       );
@@ -740,21 +774,21 @@ const StatusDot: React.FC<{ status: string; error?: string }> = ({
     case 'connecting':
       return (
         <span
-          title="正在同步邮件..."
+          title={tr('正在同步邮件...', 'Syncing messages...')}
           className="w-1.5 h-1.5 rounded-full bg-blue-500 dark:bg-blue-400 animate-ping shrink-0"
         />
       );
     case 'error':
       return (
         <span
-          title={error || '连接错误'}
+          title={error || tr('连接错误', 'Connection error')}
           className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"
         />
       );
     default:
       return (
         <span
-          title="已停用或空闲"
+          title={tr('已停用或空闲', 'Disabled or idle')}
           className="w-1.5 h-1.5 rounded-full bg-slate-400 dark:bg-slate-500 shrink-0"
         />
       );

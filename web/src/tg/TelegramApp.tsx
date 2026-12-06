@@ -15,6 +15,7 @@ import {
 import { AccountModal } from '../components/AccountModal';
 import { SettingsModal } from '../components/SettingsModal';
 import { IS_LITE_EDITION } from '../edition';
+import { trStatic, useI18n } from '../i18n';
 import { useTheme } from '../theme';
 import { TelegramBubbleStream } from './TelegramBubbleStream';
 import {
@@ -43,6 +44,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
   onNavigateClassic,
 }) => {
   const { themeMode, resolvedTheme, setThemeMode, toggleQuickTheme } = useTheme();
+  const { tr } = useI18n();
 
   const [counts, setCounts] = useState<OverviewCounts>({
     total: 0,
@@ -134,7 +136,13 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
 
   // 动态同步页面标题、图标与 TeleMail PWA Manifest，卸载切回主站时还原为 MailLite
   useEffect(() => {
-    document.title = 'TeleMail · Telegram 对话看信台';
+    document.title = tr(
+      'TeleMail · Telegram 对话看信台',
+      'TeleMail · Telegram-Style Mail'
+    );
+  }, [tr]);
+
+  useEffect(() => {
     const mf = document.getElementById('mh-manifest');
     const at = document.getElementById('mh-apple-title');
     const fSvg = document.getElementById('mh-favicon-svg');
@@ -146,7 +154,10 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     fPng?.setAttribute('href', '/tg-icon-192.png?v=2');
     aIcon?.setAttribute('href', '/tg-icon-180.png?v=2');
     return () => {
-      document.title = 'MailLite · 多邮箱聚合收件台';
+      document.title = trStatic(
+        'MailLite · 多邮箱聚合收件台',
+        'MailLite · Unified Multi-Mailbox Inbox'
+      );
       mf?.setAttribute('href', '/manifest.webmanifest?v=2');
       at?.setAttribute('content', 'MailLite');
       fSvg?.setAttribute('href', '/icon.svg?v=2');

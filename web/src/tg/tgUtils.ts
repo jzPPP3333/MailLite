@@ -1,4 +1,6 @@
 import React from 'react';
+import { formatBytes } from '../api/client';
+import { getCurrentLocale, trStatic } from '../i18n';
 
 // Telegram 官方风格的 7 组标志性渐变头像色盘
 const TG_AVATAR_GRADIENTS = [
@@ -65,19 +67,26 @@ export function getAvatarInitials(label: string, fallbackEmail = ''): string {
   return clean.slice(0, 2).toUpperCase();
 }
 
-// Telegram 左侧会话列表紧凑时间格式（今天显示 HH:mm，昨天，本周显示周几，更早显示 M/D）
+// Telegram 左侧会话列表紧凑时间格式（今天显示刚刚/HH:mm，昨天，本周显示周几，更早显示日期）
 export function formatTGChatListTime(iso?: string): string {
   if (!iso) return '';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
 
+  const isEn = getCurrentLocale() === 'en';
+  const localeTag = isEn ? 'en-US' : 'zh-CN';
   const now = new Date();
+  const diffSec = Math.floor((now.getTime() - date.getTime()) / 1000);
+  if (diffSec >= 0 && diffSec < 45) {
+    return trStatic('刚刚', 'Just now');
+  }
+
   const sameDay =
     date.getFullYear() === now.getFullYear() &&
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
   if (sameDay) {
-    return date.toLocaleTimeString('zh-CN', {
+    return date.toLocaleTimeString(localeTag, {
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,
@@ -90,16 +99,27 @@ export function formatTGChatListTime(iso?: string): string {
     date.getFullYear() === yesterday.getFullYear() &&
     date.getMonth() === yesterday.getMonth() &&
     date.getDate() === yesterday.getDate();
-  if (isYesterday) return '昨天';
+  if (isYesterday) return trStatic('昨天', 'Yesterday');
 
   const diffDays = Math.floor((now.getTime() - date.getTime()) / 86400000);
   if (diffDays >= 0 && diffDays < 6) {
-    const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+    const weekdays = isEn
+      ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+      : ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
     return weekdays[date.getDay()];
   }
 
   if (date.getFullYear() === now.getFullYear()) {
+    if (isEn) {
+      return date.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+      });
+    }
     return `${date.getMonth() + 1}/${date.getDate()}`;
+  }
+  if (isEn) {
+    return `${date.getMonth() + 1}/${date.getDate()}/${String(date.getFullYear()).slice(2)}`;
   }
   return `${String(date.getFullYear()).slice(2)}/${date.getMonth() + 1}/${date.getDate()}`;
 }
@@ -108,7 +128,8 @@ export function formatTGChatListTime(iso?: string): string {
 export function formatTGBubbleTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleTimeString('zh-CN', {
+  const localeTag = getCurrentLocale() === 'en' ? 'en-US' : 'zh-CN';
+  return date.toLocaleTimeString(localeTag, {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
@@ -119,6 +140,7 @@ export function formatTGBubbleTime(iso: string): string {
 export function formatTGDatePill(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
+  const isEn = getCurrentLocale() === 'en';
   const now = new Date();
 
   if (
@@ -126,7 +148,7 @@ export function formatTGDatePill(iso: string): string {
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate()
   ) {
-    return '今天';
+    return trStatic('今天', 'Today');
   }
 
   const yesterday = new Date(now);
@@ -136,13 +158,33 @@ export function formatTGDatePill(iso: string): string {
     date.getMonth() === yesterday.getMonth() &&
     date.getDate() === yesterday.getDate()
   ) {
-    return '昨天';
+    return trStatic('昨天', 'Yesterday');
   }
 
   if (date.getFullYear() === now.getFullYear()) {
+    if (isEn) {
+      return date.toLocaleDateString('en-US', {
+        month: 'long',
+        day: 'numeric',
+      });
+    }
     return `${date.getMonth() + 1}月${date.getDate()}日`;
   }
+  if (isEn) {
+    return date.toLocaleDateString('en-US', {
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  }
   return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+}
+
+export function formatTGBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) {
+    return trStatic('未知大小', 'Unknown size');
+  }
+  return formatBytes(bytes);
 }
 
 export function getDayKey(iso: string): string {

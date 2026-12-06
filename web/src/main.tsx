@@ -2,6 +2,7 @@ import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import { IS_LITE_EDITION } from './edition';
+import { I18nProvider, useI18n } from './i18n';
 import './index.css';
 
 const PREFERRED_UI_KEY = 'mh_preferred_ui';
@@ -50,6 +51,7 @@ function detectIsTelegramRoute(): boolean {
 
 const RootRouter: React.FC = () => {
   const [isTG, setIsTG] = useState<boolean>(() => detectIsTelegramRoute());
+  const { tr } = useI18n();
 
   useEffect(() => {
     const p = window.location.pathname.toLowerCase();
@@ -63,6 +65,10 @@ const RootRouter: React.FC = () => {
     }
 
     if (isTG) {
+      document.title = tr(
+        'TeleMail · Telegram 对话看信台',
+        'TeleMail · Chat-Style Multi-Mailbox Inbox'
+      );
       if (p === '/' || p === '') {
         window.history.replaceState(
           window.history.state,
@@ -71,7 +77,10 @@ const RootRouter: React.FC = () => {
         );
       }
     } else {
-      document.title = 'MailLite · 多邮箱聚合收件台';
+      document.title = tr(
+        'MailLite · 多邮箱聚合收件台',
+        'MailLite · Multi-Mailbox Real-Time Inbox'
+      );
       const mf = document.getElementById('mh-manifest');
       if (mf) mf.setAttribute('href', '/manifest.webmanifest?v=2');
       const at = document.getElementById('mh-apple-title');
@@ -89,7 +98,7 @@ const RootRouter: React.FC = () => {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [isTG]);
+  }, [isTG, tr]);
 
   const navigateTo = useCallback((targetPath: '/' | '/tg') => {
     savePreferredUI(targetPath === '/tg' ? 'tg' : 'classic');
@@ -111,6 +120,8 @@ const RootRouter: React.FC = () => {
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <RootRouter />
+    <I18nProvider>
+      <RootRouter />
+    </I18nProvider>
   </React.StrictMode>
 );

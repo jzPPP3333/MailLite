@@ -17,7 +17,54 @@ import {
 } from 'lucide-react';
 import { copyText, formatRelativeTime, type MessageSummary } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
+
+function formatLocalizedRelativeTime(
+  iso: string,
+  isEn: boolean,
+  tr: (zh: string, en: string) => string
+): string {
+  if (!isEn) return formatRelativeTime(iso);
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+  const diffSec = Math.floor((now.getTime() - date.getTime()) / 1000);
+
+  if (diffSec < 45) return tr('刚刚', 'Just now');
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+
+  if (sameDay) {
+    return date.toLocaleTimeString('en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+  }
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate()
+  ) {
+    return tr('昨天', 'Yesterday');
+  }
+
+  if (date.getFullYear() === now.getFullYear()) {
+    return date.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+    });
+  }
+  return date.toLocaleDateString('en-US');
+}
 
 interface MessageListProps {
   messages: MessageSummary[];
@@ -64,6 +111,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   onSyncAll,
   onLoadMore,
 }) => {
+  const { isEn, tr } = useI18n();
   const [copiedId, setCopiedId] = useState<number | null>(null);
 
   const freshUnreadOTP = React.useMemo(() => {
@@ -87,8 +135,14 @@ export const MessageList: React.FC<MessageListProps> = ({
 
   const themeTooltip =
     resolvedTheme === 'dark'
-      ? `当前：夜间深色${themeMode === 'system' ? '（跟随系统）' : ''} · 点击切换日间模式`
-      : `当前：日间浅色${themeMode === 'system' ? '（跟随系统）' : ''} · 点击切换夜间模式`;
+      ? tr(
+          `当前：夜间深色${themeMode === 'system' ? '（跟随系统）' : ''} · 点击切换日间模式`,
+          `Current: Dark${themeMode === 'system' ? ' (System)' : ''} · Click for Light mode`
+        )
+      : tr(
+          `当前：日间浅色${themeMode === 'system' ? '（跟随系统）' : ''} · 点击切换夜间模式`,
+          `Current: Light${themeMode === 'system' ? ' (System)' : ''} · Click for Dark mode`
+        );
 
   return (
     <section className="w-full md:w-96 shrink-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col h-full safe-area-top">
@@ -98,7 +152,8 @@ export const MessageList: React.FC<MessageListProps> = ({
           {/* 手机端菜单按钮 */}
           <button
             onClick={onOpenMobileMenu}
-            title="打开邮箱导航"
+            title={tr('打开邮箱导航', 'Open mailbox menu')}
+            aria-label={tr('打开邮箱导航', 'Open mailbox menu')}
             className="md:hidden p-1.5 -ml-1 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
             <Menu className="w-4 h-4" />
@@ -108,7 +163,8 @@ export const MessageList: React.FC<MessageListProps> = ({
           {sidebarCollapsed && (
             <button
               onClick={onExpandSidebar}
-              title="展开左侧邮箱栏"
+              title={tr('展开左侧邮箱栏', 'Expand sidebar')}
+              aria-label={tr('展开左侧邮箱栏', 'Expand sidebar')}
               className="hidden md:inline-flex p-1.5 -ml-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <PanelLeftOpen className="w-4 h-4" />
@@ -128,7 +184,7 @@ export const MessageList: React.FC<MessageListProps> = ({
             <a
               href="/tg"
               onClick={onSwitchTelegram}
-              title="切换 Telegram 对话看信 (/tg)"
+              title={tr('切换 Telegram 对话看信 (/tg)', 'Switch to Telegram Chat View (/tg)')}
               className={`${
                 sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'
               } p-1.5 rounded-lg text-[#2481cc] hover:bg-sky-50 dark:text-[#6ab2f2] dark:hover:bg-slate-800 transition-colors`}
@@ -137,7 +193,14 @@ export const MessageList: React.FC<MessageListProps> = ({
             </a>
           )}
 
-          {/* 当左侧栏在桌面端收起或处于移动端时，在列表顶栏保留日/夜切换入口 */}
+          {/* 当左侧栏在桌面端收起或处于移动端时，在列表顶栏保留语言与日/夜切换入口 */}
+          <span className={sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'}>
+            <LangSwitchButton
+              compact
+              className="text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800"
+            />
+          </span>
+
           <button
             onClick={onToggleTheme}
             title={themeTooltip}
@@ -154,14 +217,14 @@ export const MessageList: React.FC<MessageListProps> = ({
 
           <button
             onClick={onMarkAllRead}
-            title="当前视图全部标为已读"
+            title={tr('当前视图全部标为已读', 'Mark all as read')}
             className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <CheckCheck className="w-4 h-4" />
           </button>
           <button
             onClick={onSyncAll}
-            title="立即同步全部邮箱"
+            title={tr('立即同步全部邮箱', 'Sync all mailboxes now')}
             className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <RefreshCw
@@ -181,12 +244,17 @@ export const MessageList: React.FC<MessageListProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="搜索主题、发件人、收件号或验证码..."
+            placeholder={tr(
+              '搜索主题、发件人、收件号或验证码...',
+              'Search subject, sender, recipient, or OTP...'
+            )}
             className="w-full pl-9 pr-8 py-1.5 text-xs bg-slate-100/80 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 border border-transparent focus:bg-white dark:focus:bg-slate-800 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 rounded-lg outline-none transition-all"
           />
           {searchQuery && (
             <button
               onClick={() => onSearchChange('')}
+              title={tr('清空搜索', 'Clear search')}
+              aria-label={tr('清空搜索', 'Clear search')}
               className="absolute right-2.5 text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
@@ -201,7 +269,7 @@ export const MessageList: React.FC<MessageListProps> = ({
           >
             <div className="min-w-0 flex items-center gap-1.5 text-xs">
               <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-semibold shrink-0">
-                新验证码
+                {tr('新验证码', 'New OTP')}
               </span>
               <span className="font-mono font-bold text-emerald-900 dark:text-emerald-200 tracking-wider">
                 {freshUnreadOTP.otp_code}
@@ -218,12 +286,12 @@ export const MessageList: React.FC<MessageListProps> = ({
               {copiedId === freshUnreadOTP.id ? (
                 <>
                   <Check className="w-3 h-3" />
-                  <span>已复制</span>
+                  <span>{tr('已复制', 'Copied')}</span>
                 </>
               ) : (
                 <>
                   <Copy className="w-3 h-3" />
-                  <span>一键复制</span>
+                  <span>{tr('一键复制', 'Copy Code')}</span>
                 </>
               )}
             </button>
@@ -235,18 +303,19 @@ export const MessageList: React.FC<MessageListProps> = ({
       <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70 safe-area-bottom">
         {loading && messages.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-400 dark:text-slate-500">
-            正在加载邮件列表...
+            {tr('正在加载邮件列表...', 'Loading messages...')}
           </div>
         ) : messages.length === 0 ? (
           <div className="p-10 text-center flex flex-col items-center justify-center text-slate-400 dark:text-slate-500">
             <Inbox className="w-9 h-9 text-slate-300 dark:text-slate-700 mb-2 stroke-[1.5]" />
-            <p className="text-xs">暂无匹配的邮件</p>
+            <p className="text-xs">{tr('暂无匹配的邮件', 'No matching messages')}</p>
           </div>
         ) : (
           <>
             {messages.map((msg) => {
               const selected = selectedMessageId === msg.id;
-              const sender = msg.from_name || msg.from_address || '未知发件人';
+              const sender =
+                msg.from_name || msg.from_address || tr('未知发件人', 'Unknown Sender');
               const isCopied = copiedId === msg.id;
 
               return (
@@ -283,16 +352,19 @@ export const MessageList: React.FC<MessageListProps> = ({
                       </span>
                       {msg.mailbox && msg.mailbox.toUpperCase() !== 'INBOX' && (
                         <span
-                          title={`来自垃圾邮件箱巡检 (${msg.mailbox})`}
+                          title={tr(
+                            `来自垃圾邮件箱巡检 (${msg.mailbox})`,
+                            `Rescued from Spam/Junk (${msg.mailbox})`
+                          )}
                           className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium shrink-0"
                         >
-                          垃圾箱
+                          {tr('垃圾箱', 'Spam')}
                         </span>
                       )}
                     </div>
 
                     <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0">
-                      {formatRelativeTime(msg.received_at)}
+                      {formatLocalizedRelativeTime(msg.received_at, isEn, tr)}
                     </span>
                   </div>
 
@@ -322,6 +394,11 @@ export const MessageList: React.FC<MessageListProps> = ({
                           e.stopPropagation();
                           onToggleStar(msg);
                         }}
+                        title={
+                          msg.is_starred
+                            ? tr('取消星标', 'Unstar')
+                            : tr('加星标', 'Star')
+                        }
                         className="text-slate-300 dark:text-slate-600 hover:text-amber-400 transition-colors cursor-pointer"
                       >
                         <Star
@@ -342,13 +419,13 @@ export const MessageList: React.FC<MessageListProps> = ({
                           : 'text-slate-600 dark:text-slate-400'
                       }`}
                     >
-                      {msg.subject || '（无主题）'}
+                      {msg.subject || tr('（无主题）', '(No subject)')}
                     </div>
 
                     {msg.otp_code && (
                       <button
                         onClick={(e) => handleCopyOTP(e, msg)}
-                        title="点击一键复制验证码"
+                        title={tr('点击一键复制验证码', 'Click to copy OTP code')}
                         className={`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold border transition-all cursor-pointer ${
                           isCopied
                             ? 'bg-emerald-600 text-white border-emerald-600'
@@ -358,7 +435,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                         {isCopied ? (
                           <>
                             <Check className="w-3 h-3" />
-                            <span>已复制</span>
+                            <span>{tr('已复制', 'Copied')}</span>
                           </>
                         ) : (
                           <>
@@ -386,7 +463,10 @@ export const MessageList: React.FC<MessageListProps> = ({
                   onClick={onLoadMore}
                   className="px-4 py-1.5 rounded-lg text-xs font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-500/10 transition-colors cursor-pointer"
                 >
-                  加载更多 ({messages.length} / {total})
+                  {tr(
+                    `加载更多 (${messages.length} / ${total})`,
+                    `Load more (${messages.length} / ${total})`
+                  )}
                 </button>
               </div>
             )}

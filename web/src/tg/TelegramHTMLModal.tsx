@@ -19,11 +19,12 @@ import {
 import {
   api,
   copyText,
-  formatBytes,
   type ChatBubbleMessage,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { useI18n } from '../i18n';
 import type { ResolvedTheme } from '../theme';
+import { formatTGBytes } from './tgUtils';
 
 interface TelegramHTMLModalProps {
   message: ChatBubbleMessage | null;
@@ -43,6 +44,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
   onClose,
   onTranslationCached,
 }) => {
+  const { tr } = useI18n();
   const [mode, setMode] = useState<'orig' | 'zh' | 'bilingual'>('orig');
   const [translating, setTranslating] = useState(false);
   const [transRev, setTransRev] = useState(0);
@@ -111,7 +113,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
         Boolean(res.has_translated_html)
       );
     } catch (e: any) {
-      setTranslateErr(e.message || '翻译失败');
+      setTranslateErr(e.message || tr('翻译失败', 'Translation failed'));
     } finally {
       setTranslating(false);
     }
@@ -157,14 +159,14 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
             <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
               {mode !== 'orig' && translatedSubject
                 ? translatedSubject
-                : message.subject || '（无主题）'}
+                : message.subject || tr('（无主题）', '(No subject)')}
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
               {message.from_name || message.from_address}
               {message.from_name && message.from_address
                 ? ` <${message.from_address}>`
                 : ''}{' '}
-              · 收件号: {message.account_email}
+              · {tr('收件号:', 'To:')} {message.account_email}
             </div>
           </div>
 
@@ -181,7 +183,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    原文
+                    {tr('原文', 'Original')}
                   </button>
                   <button
                     disabled={translating}
@@ -197,7 +199,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                     ) : (
                       <Languages className="w-3 h-3" />
                     )}
-                    <span>中文</span>
+                    <span>{tr('中文', 'Chinese')}</span>
                   </button>
                   <button
                     disabled={translating}
@@ -208,7 +210,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    双语
+                    {tr('双语', 'Bilingual')}
                   </button>
                 </div>
 
@@ -216,7 +218,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                   <button
                     disabled={translating}
                     onClick={() => ensureTranslated(mode, true)}
-                    title="强制重新翻译"
+                    title={tr('强制重新翻译', 'Force re-translate')}
                     className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-[#232e3c] cursor-pointer"
                   >
                     <RefreshCw
@@ -229,7 +231,11 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
 
             <button
               onClick={() => setMailDarkOverride(!effectiveMailDark)}
-              title={effectiveMailDark ? '切换为浅色信纸' : '切换为深色信纸'}
+              title={
+                effectiveMailDark
+                  ? tr('切换为浅色信纸', 'Switch to light paper')
+                  : tr('切换为深色信纸', 'Switch to dark paper')
+              }
               className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-[#232e3c] cursor-pointer"
             >
               {effectiveMailDark ? (
@@ -245,8 +251,14 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                 onClick={() => setAllowRemoteImages((v) => !v)}
                 title={
                   allowRemoteImages
-                    ? '恢复屏蔽外部追踪图片'
-                    : '默认已屏蔽外部追踪像素，点击临时加载图片'
+                    ? tr(
+                        '恢复屏蔽外部追踪图片',
+                        'Block external tracking images again'
+                      )
+                    : tr(
+                        '默认已屏蔽外部追踪像素，点击临时加载图片',
+                        'External tracking pixels blocked by default; click to load images'
+                      )
                 }
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                   allowRemoteImages
@@ -260,14 +272,16 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
                 )}
                 <span className="hidden sm:inline">
-                  {allowRemoteImages ? '屏蔽外链图' : '显示图片'}
+                  {allowRemoteImages
+                    ? tr('屏蔽外链图', 'Block Images')
+                    : tr('显示图片', 'Load Images')}
                 </span>
               </button>
             )}
 
             <button
               onClick={onClose}
-              title="关闭 (Esc)"
+              title={tr('关闭 (Esc)', 'Close (Esc)')}
               className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-[#232e3c] cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -290,7 +304,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
               <div className="flex items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
                   <KeyRound className="w-3.5 h-3.5" />
-                  验证码:
+                  {tr('验证码:', 'OTP:')}
                   <strong className="font-mono text-sm tracking-wider text-emerald-900 dark:text-emerald-100">
                     {message.otp_code}
                   </strong>
@@ -302,12 +316,12 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                   {copiedOTP ? (
                     <>
                       <Check className="w-3 h-3" />
-                      <span>已复制</span>
+                      <span>{tr('已复制', 'Copied')}</span>
                     </>
                   ) : (
                     <>
                       <Copy className="w-3 h-3" />
-                      <span>复制</span>
+                      <span>{tr('复制', 'Copy')}</span>
                     </>
                   )}
                 </button>
@@ -323,7 +337,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#3390ec] hover:bg-[#2881d8] text-white text-xs font-medium"
                 >
                   <Link2 className="w-3 h-3" />
-                  <span>打开确认链接</span>
+                  <span>{tr('打开确认链接', 'Open Verification Link')}</span>
                   <ExternalLink className="w-3 h-3 opacity-85" />
                 </a>
                 <button
@@ -338,12 +352,12 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                   {copiedVerify ? (
                     <>
                       <Check className="w-3 h-3 text-emerald-500" />
-                      <span>已复制链接</span>
+                      <span>{tr('已复制链接', 'Link Copied')}</span>
                     </>
                   ) : (
                     <>
                       <Copy className="w-3 h-3" />
-                      <span>复制链接</span>
+                      <span>{tr('复制链接', 'Copy Link')}</span>
                     </>
                   )}
                 </button>
@@ -364,7 +378,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                     <Paperclip className="w-3 h-3 text-[#3390ec]" />
                     <span className="max-w-[160px] truncate">{att.filename}</span>
                     <span className="text-[10px] text-slate-400">
-                      ({formatBytes(att.size)})
+                      ({formatTGBytes(att.size)})
                     </span>
                     <Download className="w-3 h-3 text-[#3390ec]" />
                   </a>

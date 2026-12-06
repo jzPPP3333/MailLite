@@ -23,6 +23,7 @@ import {
   QrCode,
   SlidersHorizontal,
   LogOut,
+  Languages,
 } from 'lucide-react';
 import {
   api,
@@ -32,6 +33,7 @@ import {
   type SystemSettings,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { LangSwitchButton, localizeProxyLabel, useI18n } from '../i18n';
 import type { ThemeMode } from '../theme';
 
 interface SettingsModalProps {
@@ -49,6 +51,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeThemeMode,
   onClose,
 }) => {
+  const { lang, isEn, setLang, tr } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
 
   const [settings, setSettings] = useState<SystemSettings>({
@@ -221,7 +224,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const res = await api.detectProxies();
       setCandidates(res.candidates || []);
     } catch (e: any) {
-      setErrMsg(e.message || '代理扫描失败');
+      setErrMsg(e.message || tr('代理扫描失败', 'Proxy scan failed'));
     } finally {
       setDetecting(false);
     }
@@ -250,7 +253,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setSavedToast(true);
       setTimeout(() => setSavedToast(false), 1800);
     } catch (e: any) {
-      setErrMsg(e.message || '保存设置失败');
+      setErrMsg(e.message || tr('保存设置失败', 'Failed to save settings'));
     } finally {
       setSaving(false);
     }
@@ -264,7 +267,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const next = await api.toggleService(!serviceStatus.installed);
       setServiceStatus(next);
     } catch (e: any) {
-      setErrMsg(e.message || '切换开机自启失败');
+      setErrMsg(
+        e.message || tr('切换开机自启失败', 'Failed to toggle launch at login')
+      );
     } finally {
       setTogglingService(false);
     }
@@ -294,7 +299,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         expires_at: Date.now() + (res.expires_in || 120) * 1000,
       });
     } catch (e: any) {
-      setErrMsg(e.message || '生成扫码配对票据失败');
+      setErrMsg(
+        e.message || tr('生成扫码配对票据失败', 'Failed to create pairing QR ticket')
+      );
     } finally {
       setPairingLoading(false);
     }
@@ -311,10 +318,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         bark_auto_copy: settings.bark_auto_copy,
         public_url: settings.public_url,
       });
-      setBarkToast('✓ 测试通知已推送至 iPhone 锁屏');
+      setBarkToast(
+        tr('✓ 测试通知已推送至 iPhone 锁屏', '✓ Test notification sent to iPhone')
+      );
       setTimeout(() => setBarkToast(''), 3000);
     } catch (e: any) {
-      setErrMsg(e.message || 'Bark 推送测试失败');
+      setErrMsg(e.message || tr('Bark 推送测试失败', 'Bark push test failed'));
     } finally {
       setTestingBark(false);
     }
@@ -331,10 +340,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         tg_chat_id: settings.tg_chat_id,
         public_url: settings.public_url,
       });
-      setTgToast('✓ 测试消息已发送至你的 Telegram 会话');
+      setTgToast(
+        tr(
+          '✓ 测试消息已发送至你的 Telegram 会话',
+          '✓ Test message sent to your Telegram chat'
+        )
+      );
       setTimeout(() => setTgToast(''), 3000);
     } catch (e: any) {
-      setErrMsg(e.message || 'Telegram Bot 推送测试失败');
+      setErrMsg(
+        e.message || tr('Telegram Bot 推送测试失败', 'Telegram Bot push test failed')
+      );
     } finally {
       setTestingTg(false);
     }
@@ -348,7 +364,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setApiTokenMasked(res.api_token_masked || '');
       setFreshApiToken(res.token || '');
     } catch (e: any) {
-      setErrMsg(e.message || '更新 API Token 失败');
+      setErrMsg(e.message || tr('更新 API Token 失败', 'Failed to update API Token'));
     } finally {
       setRotatingToken(false);
     }
@@ -363,7 +379,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setTotpSetup(res);
       setTotpVerifyCode('');
     } catch (e: any) {
-      setErrMsg(e.message || '生成两步验证密钥失败');
+      setErrMsg(
+        e.message || tr('生成两步验证密钥失败', 'Failed to generate 2FA secret')
+      );
     } finally {
       setTotpLoading(false);
     }
@@ -380,7 +398,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setTotpSetup(null);
       setTotpVerifyCode('');
     } catch (e: any) {
-      setErrMsg(e.message || '动态验证码校验失败');
+      setErrMsg(
+        e.message || tr('动态验证码校验失败', 'Invalid 2FA verification code')
+      );
     } finally {
       setTotpLoading(false);
     }
@@ -395,7 +415,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setSettings((prev) => ({ ...prev, totp_enabled: false }));
       setTotpSetup(null);
     } catch (e: any) {
-      setErrMsg(e.message || '关闭两步验证失败');
+      setErrMsg(e.message || tr('关闭两步验证失败', 'Failed to disable 2FA'));
     } finally {
       setTotpLoading(false);
     }
@@ -406,10 +426,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       await api.unlockAuth();
       setLockedAuthIps(0);
-      setUnlockToast('✓ 已解除所有登录冷却锁定');
+      setUnlockToast(
+        tr('✓ 已解除所有登录冷却锁定', '✓ Cleared all login cooldown locks')
+      );
       setTimeout(() => setUnlockToast(''), 2500);
     } catch (e: any) {
-      setErrMsg(e.message || '解除冷却失败');
+      setErrMsg(e.message || tr('解除冷却失败', 'Failed to clear cooldown'));
     }
   };
 
@@ -419,10 +441,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setRevokeToast('');
     try {
       await api.revokeSessions();
-      setRevokeToast('✓ 已吊销全部外部设备登录态');
+      setRevokeToast(
+        tr('✓ 已吊销全部外部设备登录态', '✓ Revoked all external device sessions')
+      );
       setTimeout(() => setRevokeToast(''), 2800);
     } catch (e: any) {
-      setErrMsg(e.message || '吊销设备会话失败');
+      setErrMsg(e.message || tr('吊销设备会话失败', 'Failed to revoke sessions'));
     } finally {
       setRevokingSessions(false);
     }
@@ -434,17 +458,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const tabs: Array<{ key: SettingsTab; label: string; icon: React.ReactNode }> = [
     {
       key: 'general',
-      label: '网络与常规',
+      label: tr('网络与常规', 'General & Network'),
       icon: <SlidersHorizontal className="w-3.5 h-3.5" />,
     },
     {
       key: 'mobile',
-      label: IS_LITE_EDITION ? '手机扫码直连' : '手机与推送',
+      label: IS_LITE_EDITION
+        ? tr('手机扫码直连', 'Mobile Pairing')
+        : tr('手机与推送', 'Mobile & Push'),
       icon: <Smartphone className="w-3.5 h-3.5" />,
     },
     {
       key: 'security',
-      label: '安全与 API',
+      label: tr('安全与 API', 'Security & API'),
       icon: <ShieldCheck className="w-3.5 h-3.5" />,
     },
   ];
@@ -457,16 +483,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                系统设置
+                {tr('系统设置', 'Settings')}
               </h3>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1.5">
+              <LangSwitchButton />
+              <button
+                type="button"
+                onClick={onClose}
+                title={tr('关闭', 'Close')}
+                aria-label={tr('关闭', 'Close')}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           {!IS_LITE_EDITION && (
@@ -500,28 +531,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="flex-1 p-5 overflow-y-auto space-y-5">
             {(IS_LITE_EDITION || activeTab === 'general') && (
               <>
-                {/* 1. 外观主题 */}
-                <div className="space-y-2">
+                {/* 1. 外观主题与语言 */}
+                <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                      界面外观主题
+                      {tr('界面外观主题', 'Appearance')}
                     </label>
                     <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
                       {(
                         [
                           {
                             key: 'system',
-                            label: '跟随系统',
+                            label: tr('跟随系统', 'System'),
                             icon: <Monitor className="w-3.5 h-3.5" />,
                           },
                           {
                             key: 'light',
-                            label: '浅色',
+                            label: tr('浅色', 'Light'),
                             icon: <Sun className="w-3.5 h-3.5" />,
                           },
                           {
                             key: 'dark',
-                            label: '深色',
+                            label: tr('深色', 'Dark'),
                             icon: <Moon className="w-3.5 h-3.5" />,
                           },
                         ] as const
@@ -545,13 +576,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       })}
                     </div>
                   </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="font-semibold text-slate-900 dark:text-slate-100 text-sm flex items-center gap-1.5">
+                      <Languages className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                      <span>{tr('界面显示语言', 'Language')}</span>
+                    </label>
+                    <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                      {(
+                        [
+                          { key: 'zh', label: tr('简体中文', '中文') },
+                          { key: 'en', label: 'English' },
+                        ] as const
+                      ).map((opt) => {
+                        const active = lang === opt.key;
+                        return (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            onClick={() => setLang(opt.key)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-2xs'
+                                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
 
                 {/* 2. 海外邮箱本地代理分流 */}
                 <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <label className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                      海外邮箱代理地址（Gmail 专用）
+                      {tr(
+                        '海外邮箱代理地址（Gmail 专用）',
+                        'Outbound Proxy (For Gmail & Global Mail)'
+                      )}
                     </label>
                     <button
                       type="button"
@@ -564,7 +629,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ) : (
                         <Radar className="w-3.5 h-3.5" />
                       )}
-                      <span>探测本机代理</span>
+                      <span>{tr('探测本机代理', 'Detect Local Proxy')}</span>
                     </button>
                   </div>
 
@@ -574,18 +639,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={(e) =>
                       setSettings({ ...settings, global_proxy: e.target.value })
                     }
-                    placeholder="例如 socks5://127.0.0.1:10808 或 http://127.0.0.1:7890（TUN 模式可留空）"
+                    placeholder={tr(
+                      '例如 socks5://127.0.0.1:10808 或 http://127.0.0.1:7890（TUN 模式可留空）',
+                      'e.g. socks5://127.0.0.1:10808 or http://127.0.0.1:7890 (leave blank for TUN)'
+                    )}
                     className={`${inputCls} font-mono`}
                   />
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    智能分流：<strong>Gmail</strong> 走代理防超时；<strong>QQ / 163 / 国内企邮</strong>强制直连防异地风控。
+                    {tr('智能分流：', 'Smart routing: ')}
+                    <strong>{tr('Gmail', 'Gmail / Global')}</strong>
+                    {tr(' 走代理防超时；', ' uses proxy; ')}
+                    <strong>{tr('QQ / 163 / 国内企邮', 'QQ / 163 / Domestic')}</strong>
+                    {tr('强制直连防异地风控。', ' connects directly.')}
                   </p>
 
                   {candidates && (
                     <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5">
                       {candidates.length === 0 ? (
                         <div className="text-slate-500 dark:text-slate-400">
-                          未探测到常见本地代理端口，请确认代理客户端已启动。
+                          {tr(
+                            '未探测到常见本地代理端口，请确认代理客户端已启动。',
+                            'No local proxy ports detected. Make sure your proxy client is running.'
+                          )}
                         </div>
                       ) : (
                         candidates.map((c, idx) => (
@@ -601,7 +676,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               )}
                               <div className="truncate">
                                 <span className="font-medium text-slate-800 dark:text-slate-200">
-                                  {c.label}
+                                  {localizeProxyLabel(c.label, isEn)}
                                 </span>
                                 {c.reachable_gmail ? (
                                   <span className="ml-1.5 text-emerald-600 dark:text-emerald-400 font-mono">
@@ -609,7 +684,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   </span>
                                 ) : (
                                   <span className="ml-1.5 text-rose-500 dark:text-rose-400">
-                                    无法连通 Gmail
+                                    {tr('无法连通 Gmail', 'Cannot reach Gmail')}
                                   </span>
                                 )}
                               </div>
@@ -626,7 +701,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 }
                                 className="px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium shrink-0 cursor-pointer"
                               >
-                                选用
+                                {tr('选用', 'Use')}
                               </button>
                             )}
                           </div>
@@ -642,13 +717,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="flex items-center gap-2">
                       <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                       <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                        零 AI 隐私保护与外文翻译
+                        {tr('零 AI 隐私保护与外文翻译', 'Zero-AI Privacy & Translation')}
                       </span>
                     </div>
 
                     <label className="flex items-center justify-between gap-3 cursor-pointer">
                       <span className="text-slate-700 dark:text-slate-300">
-                        彻底禁用在线翻译（100% 纯本地运行，不向 Google Translate 发请求）
+                        {tr(
+                          '彻底禁用在线翻译（100% 纯本地运行，不向 Google Translate 发请求）',
+                          'Disable online translation (100% local offline mode, zero Google Translate requests)'
+                        )}
                       </span>
                       <input
                         type="checkbox"
@@ -666,7 +744,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {!settings.disable_online_translate && (
                       <label className="flex items-center justify-between gap-3 cursor-pointer">
                         <span className="text-slate-700 dark:text-slate-300">
-                          后台静默预翻译普通外文邮件（验证码/重置密码邮件始终强制跳过）
+                          {tr(
+                            '后台静默预翻译普通外文邮件（验证码/重置密码邮件始终强制跳过）',
+                            'Pre-translate regular foreign emails in background (OTP & password reset emails are always skipped)'
+                          )}
                         </span>
                         <input
                           type="checkbox"
@@ -683,20 +764,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     )}
 
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      内置防护：本系统无任何大模型/AI SDK；手动翻译前自动在本地遮罩验证码与带参私密链接，并默认屏蔽 HTML 追踪像素。
+                      {tr(
+                        '内置防护：本系统无任何大模型/AI SDK；手动翻译前自动在本地遮罩验证码与带参私密链接，并默认屏蔽 HTML 追踪像素。',
+                        'Built-in privacy: No LLM/AI SDKs included. OTP codes and private query links are masked locally before translation, and tracking pixels are blocked by default.'
+                      )}
                     </p>
                   </div>
                 )}
 
                 {/* 4. 保活心跳与桌面原生通知 */}
                 <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <div>
                       <div className="font-medium text-slate-800 dark:text-slate-200">
-                        IMAP IDLE 心跳与垃圾箱防漏巡检
+                        {tr(
+                          'IMAP IDLE 心跳与垃圾箱防漏巡检',
+                          'IMAP IDLE Keepalive & Spam Rescue'
+                        )}
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        自动每 2 分钟无损巡检 Spam/Junk 文件夹，挽回误判验证码
+                        {tr(
+                          '自动每 2 分钟无损巡检 Spam/Junk 文件夹，挽回误判验证码',
+                          'Checks Spam/Junk folders every 2 min without altering unread status to rescue OTP emails'
+                        )}
                       </div>
                     </div>
                     <select
@@ -709,9 +799,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       }
                       className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shrink-0"
                     >
-                      <option value={55}>每 55 秒（推荐）</option>
-                      <option value={120}>每 2 分钟</option>
-                      <option value={180}>每 3 分钟</option>
+                      <option value={55}>{tr('每 55 秒（推荐）', 'Every 55s (Recommended)')}</option>
+                      <option value={120}>{tr('每 2 分钟', 'Every 2 min')}</option>
+                      <option value={180}>{tr('每 3 分钟', 'Every 3 min')}</option>
                     </select>
                   </div>
 
@@ -719,7 +809,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="pt-2 space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="font-medium text-slate-800 dark:text-slate-200">
-                          macOS 系统通知与剪贴板
+                          {tr('macOS 系统通知与剪贴板', 'macOS Notifications & Clipboard')}
                         </span>
                         <button
                           type="button"
@@ -727,13 +817,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium cursor-pointer"
                         >
                           <Bell className="w-3.5 h-3.5 text-amber-500" />
-                          <span>测试弹窗</span>
+                          <span>{tr('测试弹窗', 'Test Alert')}</span>
                         </button>
                       </div>
 
                       <label className="flex items-center justify-between cursor-pointer">
                         <span className="text-slate-700 dark:text-slate-300">
-                          收到新邮件弹出 macOS 系统横幅通知
+                          {tr(
+                            '收到新邮件弹出 macOS 系统横幅通知',
+                            'Show macOS banner notification on new mail'
+                          )}
                         </span>
                         <input
                           type="checkbox"
@@ -750,7 +843,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                       <label className="flex items-center justify-between cursor-pointer">
                         <span className="text-slate-700 dark:text-slate-300">
-                          弹窗附带清脆提示音
+                          {tr('弹窗附带清脆提示音', 'Play notification sound')}
                         </span>
                         <input
                           type="checkbox"
@@ -767,7 +860,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                       <label className="flex items-center justify-between cursor-pointer">
                         <span className="text-slate-700 dark:text-slate-300">
-                          收到新验证码自动写入本机剪贴板
+                          {tr(
+                            '收到新验证码自动写入本机剪贴板',
+                            'Auto-copy new OTP codes to local clipboard'
+                          )}
                         </span>
                         <input
                           type="checkbox"
@@ -790,10 +886,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                        macOS 登录自动常驻 (LaunchAgent)
+                        {tr(
+                          'macOS 登录自动常驻 (LaunchAgent)',
+                          'Launch at Login on macOS (LaunchAgent)'
+                        )}
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                        本地加密目录: <code className="font-mono">{dataDir}</code>
+                        {tr('本地加密目录:', 'Encrypted data dir:')}{' '}
+                        <code className="font-mono">{dataDir}</code>
                       </div>
                     </div>
 
@@ -809,7 +909,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     >
                       <Power className="w-3.5 h-3.5" />
                       <span>
-                        {serviceStatus.installed ? '已开启自启' : '开启开机自启'}
+                        {serviceStatus.installed
+                          ? tr('已开启自启', 'Auto-Start Enabled')
+                          : tr('开启开机自启', 'Enable Auto-Start')}
                       </span>
                     </button>
                   </div>
@@ -831,7 +933,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="flex items-center gap-2">
                       <QrCode className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                       <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                        手机扫码一键免密配对（支持添加到主屏幕）
+                        {tr(
+                          '手机扫码一键免密配对（支持添加到主屏幕）',
+                          'Mobile QR Pairing & PWA Home Screen'
+                        )}
                       </span>
                     </div>
                   </div>
@@ -839,7 +944,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {isLoopback && (
                     <label className="flex items-center justify-between cursor-pointer">
                       <span className="text-slate-700 dark:text-slate-300">
-                        允许同一 Wi-Fi 或 Tailscale 组网下的手机访问
+                        {tr(
+                          '允许同一 Wi-Fi 或 Tailscale 组网下的手机访问',
+                          'Allow mobile access over local Wi-Fi or Tailscale'
+                        )}
                       </span>
                       <input
                         type="checkbox"
@@ -856,7 +964,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <div className="sm:col-span-2">
                         <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                          手机可达的服务地址
+                          {tr('手机可达的服务地址', 'Reachable Server URL')}
                         </label>
                         {availableBaseUrls.length > 1 ? (
                           <select
@@ -875,7 +983,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             type="text"
                             value={pairingBaseUrl}
                             onChange={(e) => setPairingBaseUrl(e.target.value)}
-                            placeholder="例如 http://192.168.1.10:18888 或 https://mail.example.com"
+                            placeholder={tr(
+                              '例如 http://192.168.1.10:18888 或 https://mail.example.com',
+                              'e.g. http://192.168.1.10:18888 or https://mail.example.com'
+                            )}
                             className={`${inputCls} py-1.5 font-mono`}
                           />
                         )}
@@ -883,7 +994,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                       <div>
                         <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                          扫码后打开界面
+                          {tr('扫码后打开界面', 'Open View After Scan')}
                         </label>
                         <select
                           value={pairingTarget}
@@ -892,15 +1003,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }
                           className={`${inputCls} py-1.5`}
                         >
-                          <option value="/tg">TeleMail 对话流</option>
-                          <option value="/">经典三栏收件台</option>
+                          <option value="/tg">
+                            {tr('TeleMail 对话流', 'TeleMail Chat')}
+                          </option>
+                          <option value="/">
+                            {tr('经典三栏收件台', 'Classic 3-Pane')}
+                          </option>
                         </select>
                       </div>
                     </div>
 
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                        二维码仅含一次性随机票据（不含明文密码），扫一次即焚。
+                        {tr(
+                          '二维码仅含一次性随机票据（不含明文密码），扫一次即焚。',
+                          'QR code contains a one-time random ticket (no plaintext password) and expires after first scan.'
+                        )}
                       </span>
                       <button
                         type="button"
@@ -913,7 +1031,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         ) : (
                           <QrCode className="w-3.5 h-3.5" />
                         )}
-                        <span>{pairingData ? '刷新二维码' : '生成扫码登录'}</span>
+                        <span>
+                          {pairingData
+                            ? tr('刷新二维码', 'Refresh QR')
+                            : tr('生成扫码登录', 'Generate QR Login')}
+                        </span>
                       </button>
                     </div>
 
@@ -923,15 +1045,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           src={`data:image/svg+xml;utf8,${encodeURIComponent(
                             pairingData.qr_svg
                           )}`}
-                          alt="手机扫码配对二维码"
+                          alt={tr('手机扫码配对二维码', 'Mobile Pairing QR Code')}
                           className="w-36 h-36 rounded-lg border border-slate-100 bg-white shrink-0"
                         />
                         <div className="space-y-2 text-[11px] min-w-0 flex-1">
                           <div className="font-semibold text-emerald-600 dark:text-emerald-400">
-                            请在 {pairingLeftSec} 秒内用手机相机扫码直连
+                            {tr(
+                              `请在 ${pairingLeftSec} 秒内用手机相机扫码直连`,
+                              `Scan with your phone camera within ${pairingLeftSec}s`
+                            )}
                           </div>
                           <p className="text-slate-500 dark:text-slate-400 leading-relaxed">
-                            扫码后自动写入 30 天加密登录态。在 iOS Safari 点底部「分享 → 添加到主屏幕」即可获得全屏独立图标。
+                            {tr(
+                              '扫码后自动写入 30 天加密登录态。在 iOS Safari 点底部「分享 → 添加到主屏幕」即可获得全屏独立图标。',
+                              'Signs in for 30 days automatically. In iOS Safari, tap Share → Add to Home Screen for a full-screen app icon.'
+                            )}
                           </p>
                           <button
                             type="button"
@@ -945,12 +1073,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             {copiedClaimUrl ? (
                               <>
                                 <Check className="w-3 h-3" />
-                                <span>已复制一次性登录链接</span>
+                                <span>
+                                  {tr(
+                                    '已复制一次性登录链接',
+                                    'One-time login link copied'
+                                  )}
+                                </span>
                               </>
                             ) : (
                               <>
                                 <Copy className="w-3 h-3" />
-                                <span>复制一次性免密链接发到手机</span>
+                                <span>
+                                  {tr(
+                                    '复制一次性免密链接发到手机',
+                                    'Copy one-time login link for phone'
+                                  )}
+                                </span>
                               </>
                             )}
                           </button>
@@ -961,7 +1099,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {isLoopback && settings.allow_lan && lanUrls.length > 0 && (
                       <div className="space-y-1 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          本机局域网 / Tailscale 地址：
+                          {tr('本机局域网 / Tailscale 地址：', 'Local LAN / Tailscale URLs:')}
                         </div>
                         {lanUrls.map((u) => (
                           <div
@@ -979,12 +1117,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               {copiedUrl === u ? (
                                 <>
                                   <Check className="w-3 h-3 text-emerald-500" />
-                                  <span>已复制</span>
+                                  <span>{tr('已复制', 'Copied')}</span>
                                 </>
                               ) : (
                                 <>
                                   <Copy className="w-3 h-3" />
-                                  <span>复制</span>
+                                  <span>{tr('复制', 'Copy')}</span>
                                 </>
                               )}
                             </button>
@@ -998,7 +1136,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div>
                     <div className="flex items-center justify-between mb-1">
                       <label className="font-medium text-slate-700 dark:text-slate-300">
-                        外部反代域名或公网访问地址（选填）
+                        {tr(
+                          '外部反代域名或公网访问地址（选填）',
+                          'Public / Reverse Proxy URL (Optional)'
+                        )}
                       </label>
                       {!isLoopback &&
                         typeof window !== 'undefined' &&
@@ -1013,7 +1154,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             }
                             className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                           >
-                            填入当前域名
+                            {tr('填入当前域名', 'Use current origin')}
                           </button>
                         )}
                     </div>
@@ -1023,7 +1164,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onChange={(e) =>
                         setSettings({ ...settings, public_url: e.target.value })
                       }
-                      placeholder="例如 https://mail.example.com（用于通知跳转与公网扫码）"
+                      placeholder={tr(
+                        '例如 https://mail.example.com（用于通知跳转与公网扫码）',
+                        'e.g. https://mail.example.com (for push deep links & QR pairing)'
+                      )}
                       className={`${inputCls} py-1.5 font-mono`}
                     />
                   </div>
@@ -1037,7 +1181,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="flex items-center gap-2">
                       <Bell className="w-4 h-4 text-rose-500" />
                       <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                        iOS Bark 锁屏秒推通知
+                        {tr('iOS Bark 锁屏秒推通知', 'iOS Bark Instant Push')}
                       </span>
                     </div>
                     <button
@@ -1051,7 +1195,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ) : (
                         <Smartphone className="w-3.5 h-3.5" />
                       )}
-                      <span>测试 Bark</span>
+                      <span>{tr('测试 Bark', 'Test Bark')}</span>
                     </button>
                   </div>
 
@@ -1063,7 +1207,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <label className="flex items-center justify-between cursor-pointer">
                     <span className="text-slate-700 dark:text-slate-300 font-medium">
-                      开启新邮件实时推送至 iPhone Bark
+                      {tr(
+                        '开启新邮件实时推送至 iPhone Bark',
+                        'Push new emails instantly to iPhone via Bark'
+                      )}
                     </span>
                     <input
                       type="checkbox"
@@ -1081,20 +1228,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div>
                     <div className="flex items-center justify-between mb-1">
                       <label className="font-medium text-slate-700 dark:text-slate-300">
-                        Bark 地址或 Key
+                        {tr('Bark 地址或 Key', 'Bark Server URL or Key')}
                         {barkMasked && (
                           <span className="ml-1.5 text-emerald-600 dark:text-emerald-400 font-mono font-normal">
-                            （已加密存储: {barkMasked}）
+                            {tr(
+                              `（已加密存储: ${barkMasked}）`,
+                              `(Encrypted: ${barkMasked})`
+                            )}
                           </span>
                         )}
                       </label>
                       <a
-                        href="https://apps.apple.com/cn/app/bark-customed-notifications/id1403753865"
+                        href={
+                          isEn
+                            ? 'https://apps.apple.com/us/app/bark-customed-notifications/id1403753865'
+                            : 'https://apps.apple.com/cn/app/bark-customed-notifications/id1403753865'
+                        }
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 text-[11px] text-rose-600 dark:text-rose-400 hover:underline"
                       >
-                        <span>下载 Bark</span>
+                        <span>{tr('下载 Bark', 'Get Bark App')}</span>
                         <ExternalLink className="w-3 h-3" />
                       </a>
                     </div>
@@ -1108,14 +1262,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         }
                         placeholder={
                           barkMasked
-                            ? '留空保持已存 Key 不变；填入新值替换'
-                            : '粘贴 https://api.day.app/你的Key'
+                            ? tr(
+                                '留空保持已存 Key 不变；填入新值替换',
+                                'Leave blank to keep saved Key; enter new value to replace'
+                              )
+                            : tr(
+                                '粘贴 https://api.day.app/你的Key',
+                                'Paste https://api.day.app/YOUR_KEY'
+                              )
                         }
                         className={`${inputCls} pr-9 font-mono`}
                       />
                       <button
                         type="button"
                         onClick={() => setShowBarkKey((v) => !v)}
+                        title={showBarkKey ? tr('隐藏', 'Hide') : tr('显示', 'Show')}
                         className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                       >
                         {showBarkKey ? (
@@ -1130,7 +1291,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <label className="flex items-center justify-between cursor-pointer">
                       <span className="text-slate-700 dark:text-slate-300">
-                        下拉自动复制验证码
+                        {tr('下拉自动复制验证码', 'Auto-copy OTP on pull-down')}
                       </span>
                       <input
                         type="checkbox"
@@ -1147,7 +1308,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                     <label className="flex items-center justify-between cursor-pointer">
                       <span className="text-slate-700 dark:text-slate-300">
-                        仅推送验证码邮件
+                        {tr('仅推送验证码邮件', 'Push OTP emails only')}
                       </span>
                       <input
                         type="checkbox"
@@ -1170,7 +1331,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="flex items-center gap-2">
                       <Send className="w-4 h-4 text-[#3390ec]" />
                       <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                        Telegram Bot 推送与 /otp 查码
+                        {tr(
+                          'Telegram Bot 推送与 /otp 查码',
+                          'Telegram Bot Push & /otp Command'
+                        )}
                       </span>
                     </div>
                     <button
@@ -1184,7 +1348,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ) : (
                         <Send className="w-3.5 h-3.5" />
                       )}
-                      <span>测试 TG</span>
+                      <span>{tr('测试 TG', 'Test TG')}</span>
                     </button>
                   </div>
 
@@ -1196,7 +1360,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <label className="flex items-center justify-between cursor-pointer">
                     <span className="text-slate-700 dark:text-slate-300 font-medium">
-                      启用 Telegram Bot 实时推送与双向查码指令
+                      {tr(
+                        '启用 Telegram Bot 实时推送与双向查码指令',
+                        'Enable Telegram Bot live push & /otp commands'
+                      )}
                     </span>
                     <input
                       type="checkbox"
@@ -1217,7 +1384,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         Bot Token
                         {tgMasked && (
                           <span className="ml-1 text-emerald-600 dark:text-emerald-400 font-mono font-normal">
-                            （已存: {tgMasked}）
+                            {tr(`（已存: ${tgMasked}）`, `(Saved: ${tgMasked})`)}
                           </span>
                         )}
                       </label>
@@ -1234,14 +1401,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }
                           placeholder={
                             tgMasked
-                              ? '留空保持不变；填新 Token 替换'
-                              : '来自 @BotFather 的 123456:ABC...'
+                              ? tr(
+                                  '留空保持不变；填新 Token 替换',
+                                  'Leave blank to keep saved Token; enter new value to replace'
+                                )
+                              : tr(
+                                  '来自 @BotFather 的 123456:ABC...',
+                                  '123456:ABC... from @BotFather'
+                                )
                           }
                           className={`${inputCls} pr-9 font-mono`}
                         />
                         <button
                           type="button"
                           onClick={() => setShowTgToken((v) => !v)}
+                          title={showTgToken ? tr('隐藏', 'Hide') : tr('显示', 'Show')}
                           className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                         >
                           {showTgToken ? (
@@ -1255,7 +1429,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                     <div>
                       <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        接收 Chat ID
+                        {tr('接收 Chat ID', 'Target Chat ID')}
                       </label>
                       <input
                         type="text"
@@ -1266,7 +1440,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             tg_chat_id: e.target.value,
                           })
                         }
-                        placeholder="例如 612345678"
+                        placeholder={tr('例如 612345678', 'e.g. 612345678')}
                         className={`${inputCls} font-mono`}
                       />
                     </div>
@@ -1274,7 +1448,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <label className="flex items-center justify-between cursor-pointer">
                     <span className="text-slate-700 dark:text-slate-300">
-                      仅推送包含验证码或确认链接的邮件
+                      {tr(
+                        '仅推送包含验证码或确认链接的邮件',
+                        'Only push emails with OTP codes or verification links'
+                      )}
                     </span>
                     <input
                       type="checkbox"
@@ -1306,13 +1483,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                      访问保护口令与设备登录态管理
+                      {tr(
+                        '访问保护口令与设备登录态管理',
+                        'Access PIN & Device Sessions'
+                      )}
                     </span>
                   </div>
 
                   <div>
                     <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      外部访问安全口令（本机 127.0.0.1 默认免输）
+                      {tr(
+                        '外部访问安全口令（本机 127.0.0.1 默认免输）',
+                        'External Access PIN (127.0.0.1 loopback is exempt by default)'
+                      )}
                     </label>
                     <div className="relative">
                       <input
@@ -1327,14 +1510,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         }
                         placeholder={
                           requireAuth
-                            ? '留空保持当前口令不变；填入新口令保存即刻更换'
-                            : '设置口令保护手机/局域网访问（加密存储于本地 Vault）'
+                            ? tr(
+                                '留空保持当前口令不变；填入新口令保存即刻更换',
+                                'Leave blank to keep current PIN; enter new PIN and save to replace'
+                              )
+                            : tr(
+                                '设置口令保护手机/局域网访问（加密存储于本地 Vault）',
+                                'Set a PIN to protect LAN/remote access (encrypted in local Vault)'
+                              )
                         }
                         className={`${inputCls} pr-9 font-mono`}
                       />
                       <button
                         type="button"
                         onClick={() => setShowPin((v) => !v)}
+                        title={showPin ? tr('隐藏', 'Hide') : tr('显示', 'Show')}
                         className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                       >
                         {showPin ? (
@@ -1357,10 +1547,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </span>
                         ) : lockedAuthIps > 0 ? (
                           <span className="text-rose-600 dark:text-rose-400 font-medium">
-                            有 {lockedAuthIps} 台设备输错口令处于 10 分钟冷却中
+                            {tr(
+                              `有 ${lockedAuthIps} 台设备输错口令处于 10 分钟冷却中`,
+                              `${lockedAuthIps} IP(s) currently in 10-min failed-login cooldown`
+                            )}
                           </span>
                         ) : (
-                          '口令采用动态 HMAC-SHA256 会话签名，修改口令自动使旧 Cookie 失效'
+                          tr(
+                            '口令采用动态 HMAC-SHA256 会话签名，修改口令自动使旧 Cookie 失效',
+                            'Dynamic HMAC-SHA256 session signing; changing PIN invalidates old cookies automatically'
+                          )
                         )}
                       </span>
 
@@ -1374,7 +1570,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               : 'text-blue-600 dark:text-blue-400 hover:underline'
                           }`}
                         >
-                          {lockedAuthIps > 0 ? '解除冷却' : '重置冷却'}
+                          {lockedAuthIps > 0
+                            ? tr('解除冷却', 'Unlock Cooldown')
+                            : tr('重置冷却', 'Reset Cooldown')}
                         </button>
 
                         <button
@@ -1384,7 +1582,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 dark:hover:bg-rose-950/40 dark:hover:text-rose-300 font-medium cursor-pointer"
                         >
                           <LogOut className="w-3 h-3" />
-                          <span>踢出已登录外部设备</span>
+                          <span>
+                            {tr('踢出已登录外部设备', 'Revoke External Sessions')}
+                          </span>
                         </button>
                       </div>
                     </div>
@@ -1398,7 +1598,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="flex items-center gap-2">
                       <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                       <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                        TOTP 动态两步验证 (2FA)
+                        {tr('TOTP 动态两步验证 (2FA)', 'TOTP Two-Factor Auth (2FA)')}
                       </span>
                     </div>
 
@@ -1409,7 +1609,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={handleDisableTOTP}
                         className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-300 text-[11px] font-medium cursor-pointer"
                       >
-                        已启用（点击关闭）
+                        {tr('已启用（点击关闭）', 'Enabled (Click to Disable)')}
                       </button>
                     ) : !totpSetup ? (
                       <button
@@ -1418,13 +1618,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={handleStartTOTPSetup}
                         className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium cursor-pointer"
                       >
-                        立即绑定 2FA
+                        {tr('立即绑定 2FA', 'Set Up 2FA')}
                       </button>
                     ) : null}
                   </div>
 
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    适合公网或反代暴露场景：外部登录需同时校验访问口令与验证器 6 位动态码（单设备验证一次管 30 天）。
+                    {tr(
+                      '适合公网或反代暴露场景：外部登录需同时校验访问口令与验证器 6 位动态码（单设备验证一次管 30 天）。',
+                      'Recommended for public exposure: external login requires both Access PIN and a 6-digit authenticator code (remembered for 30 days per device).'
+                    )}
                   </p>
 
                   {totpSetup && !settings.totp_enabled && (
@@ -1435,19 +1638,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             src={`data:image/svg+xml;utf8,${encodeURIComponent(
                               totpSetup.qr_svg
                             )}`}
-                            alt="TOTP 2FA 绑定二维码"
+                            alt={tr('TOTP 2FA 绑定二维码', 'TOTP 2FA Setup QR Code')}
                             className="w-32 h-32 rounded-lg border border-slate-200 bg-white shrink-0"
                           />
                         )}
                         <div className="space-y-2 flex-1 min-w-0 w-full">
                           <div className="text-[11px] text-slate-600 dark:text-slate-300 font-medium">
-                            第 1 步：使用 Google Authenticator 或苹果「密码」扫码绑定
+                            {tr(
+                              '第 1 步：使用 Google Authenticator 或苹果「密码」扫码绑定',
+                              'Step 1: Scan with Google Authenticator, 1Password, or Apple Passwords'
+                            )}
                           </div>
                           <a
                             href={totpSetup.otpauth_uri}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium"
                           >
-                            <span>一键唤起密码管理 App</span>
+                            <span>
+                              {tr('一键唤起密码管理 App', 'Open in Authenticator App')}
+                            </span>
                             <ExternalLink className="w-3 h-3" />
                           </a>
                           <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700">
@@ -1466,12 +1674,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               {copiedTotpSecret ? (
                                 <>
                                   <Check className="w-3 h-3" />
-                                  <span>已复制</span>
+                                  <span>{tr('已复制', 'Copied')}</span>
                                 </>
                               ) : (
                                 <>
                                   <Copy className="w-3 h-3" />
-                                  <span>复制密钥</span>
+                                  <span>{tr('复制密钥', 'Copy Secret')}</span>
                                 </>
                               )}
                             </button>
@@ -1486,7 +1694,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           maxLength={6}
                           value={totpVerifyCode}
                           onChange={(e) => setTotpVerifyCode(e.target.value)}
-                          placeholder="第 2 步：输入 6 位动态数字确认开启"
+                          placeholder={tr(
+                            '第 2 步：输入 6 位动态数字确认开启',
+                            'Step 2: Enter 6-digit code to confirm'
+                          )}
                           className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs outline-none focus:border-emerald-500"
                         />
                         <button
@@ -1495,7 +1706,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           onClick={handleConfirmEnableTOTP}
                           className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium disabled:opacity-50 cursor-pointer shrink-0"
                         >
-                          验证开启
+                          {tr('验证开启', 'Verify & Enable')}
                         </button>
                       </div>
                     </div>
@@ -1509,7 +1720,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="flex items-center gap-2">
                       <KeyRound className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                       <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                        自动化脚本只读接码 API Token
+                        {tr(
+                          '自动化脚本只读接码 API Token',
+                          'Read-Only OTP Automation API Token'
+                        )}
                       </span>
                     </div>
 
@@ -1521,7 +1735,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           onClick={() => handleRotateAPIToken(true)}
                           className="px-2 py-1 rounded-lg border border-rose-200 dark:border-rose-800/70 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-medium cursor-pointer"
                         >
-                          吊销
+                          {tr('吊销', 'Revoke')}
                         </button>
                       )}
                       <button
@@ -1536,7 +1750,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }`}
                         />
                         <span>
-                          {apiTokenMasked ? '重置生成令牌' : '生成只读令牌'}
+                          {apiTokenMasked
+                            ? tr('重置生成令牌', 'Rotate Token')
+                            : tr('生成只读令牌', 'Generate Read-Only Token')}
                         </span>
                       </button>
                     </div>
@@ -1545,7 +1761,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {freshApiToken ? (
                     <div className="p-3 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/60 space-y-2">
                       <div className="text-[11px] text-emerald-800 dark:text-emerald-300 font-medium">
-                        新只读令牌已生成（关闭窗口后仅显示脱敏尾号，请立即复制）：
+                        {tr(
+                          '新只读令牌已生成（关闭窗口后仅显示脱敏尾号，请立即复制）：',
+                          'New read-only token generated (copy now — only masked suffix will be shown later):'
+                        )}
                       </div>
                       <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800">
                         <code className="font-mono text-xs text-emerald-900 dark:text-emerald-200 break-all">
@@ -1563,12 +1782,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           {copiedTokenType === 'token' ? (
                             <>
                               <Check className="w-3 h-3" />
-                              <span>已复制</span>
+                              <span>{tr('已复制', 'Copied')}</span>
                             </>
                           ) : (
                             <>
                               <Copy className="w-3 h-3" />
-                              <span>复制</span>
+                              <span>{tr('复制', 'Copy')}</span>
                             </>
                           )}
                         </button>
@@ -1588,25 +1807,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className="text-[11px] text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
                       >
                         {copiedTokenType === 'curl'
-                          ? '✓ 已复制带 wait=25s 零延迟阻塞取码命令'
-                          : '📋 一键复制 curl 零延迟等待取码命令 (?wait=25s)'}
+                          ? tr(
+                              '✓ 已复制带 wait=25s 零延迟阻塞取码命令',
+                              '✓ Copied zero-latency long-polling curl command (?wait=25s)'
+                            )
+                          : tr(
+                              '📋 一键复制 curl 零延迟等待取码命令 (?wait=25s)',
+                              '📋 Copy curl zero-latency OTP wait command (?wait=25s)'
+                            )}
                       </button>
                     </div>
                   ) : apiTokenMasked ? (
                     <div className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                      当前生效只读令牌:{' '}
+                      {tr('当前生效只读令牌:', 'Active read-only token:')}{' '}
                       <code className="font-mono text-emerald-600 dark:text-emerald-400">
                         {apiTokenMasked}
                       </code>
                       <br />
-                      支持零延迟挂起接码:{' '}
+                      {tr('支持零延迟挂起接码:', 'Zero-latency long-poll endpoint:')}{' '}
                       <code className="font-mono">
-                        GET /api/v1/otp/latest?to=邮箱&amp;wait=25s&amp;after_id=0
+                        {tr(
+                          'GET /api/v1/otp/latest?to=邮箱&wait=25s&after_id=0',
+                          'GET /api/v1/otp/latest?to=EMAIL&wait=25s&after_id=0'
+                        )}
                       </code>
                     </div>
                   ) : (
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      外部自动化脚本可通过 <code className="font-mono">GET /api/v1/otp/latest?wait=25s</code> 挂起等待新验证码到达并 0ms 唤醒返回，无需轮询也无需暴露管理口令。
+                      {tr('外部自动化脚本可通过 ', 'Automation scripts can call ')}
+                      <code className="font-mono">GET /api/v1/otp/latest?wait=25s</code>
+                      {tr(
+                        ' 挂起等待新验证码到达并 0ms 唤醒返回，无需轮询也无需暴露管理口令。',
+                        ' to long-poll for new OTPs with 0ms wake-up latency — no polling loops or admin PIN exposure needed.'
+                      )}
                     </p>
                   )}
                 </div>
@@ -1623,7 +1856,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2 shrink-0 bg-white dark:bg-slate-900">
             {savedToast && (
               <span className="text-emerald-600 dark:text-emerald-400 font-medium mr-2">
-                ✓ 配置已保存并热生效
+                {tr('✓ 配置已保存并热生效', '✓ Settings saved & applied live')}
               </span>
             )}
             <button
@@ -1631,7 +1864,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onClick={onClose}
               className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
-              关闭
+              {tr('关闭', 'Close')}
             </button>
             <button
               type="submit"
@@ -1642,7 +1875,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   : 'bg-blue-600 hover:bg-blue-500'
               }`}
             >
-              {saving ? '保存中...' : '保存配置'}
+              {saving ? tr('保存中...', 'Saving...') : tr('保存配置', 'Save Settings')}
             </button>
           </div>
         </form>

@@ -24,7 +24,7 @@ import (
 	"mailbox-hub/internal/store"
 )
 
-var version = "v1.0.1"
+var version = "v1.1.0"
 
 func main() {
 	if len(os.Args) > 1 {

@@ -29,6 +29,7 @@ import {
   type MessageDetail as MessageDetailType,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { useI18n } from '../i18n';
 import type { ResolvedTheme } from '../theme';
 
 interface MessageDetailProps {
@@ -50,6 +51,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   onToggleStar,
   onDelete,
 }) => {
+  const { isEn, tr } = useI18n();
   const [viewMode, setViewMode] = useState<'html' | 'text'>('html');
   const [copiedOTP, setCopiedOTP] = useState(false);
   const [copiedVerify, setCopiedVerify] = useState(false);
@@ -81,7 +83,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   if (loading && !detail) {
     return (
       <main className="flex-1 bg-slate-50 dark:bg-slate-950 flex items-center justify-center text-xs text-slate-400 dark:text-slate-500 h-full">
-        正在读取邮件正文...
+        {tr('正在读取邮件正文...', 'Loading message...')}
       </main>
     );
   }
@@ -91,12 +93,18 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       <main className="flex-1 bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 select-none h-full px-6 text-center">
         <MailOpen className="w-12 h-12 text-slate-300 dark:text-slate-700 mb-3 stroke-[1.2]" />
         <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
-          选择一封邮件查看详情
+          {tr('选择一封邮件查看详情', 'Select a message to read')}
         </p>
         <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">
           {IS_LITE_EDITION
-            ? '支持富文本排版渲染、验证码提取与附件下载'
-            : '支持富文本安全渲染、原位保留排版翻译中文、验证码提取与附件下载'}
+            ? tr(
+                '支持富文本排版渲染、验证码提取与附件下载',
+                'Rich HTML rendering, instant OTP extraction & attachments'
+              )
+            : tr(
+                '支持富文本安全渲染、原位保留排版翻译中文、验证码提取与附件下载',
+                'Safe HTML rendering, layout-preserving translation, OTP extraction & attachments'
+              )}
         </p>
       </main>
     );
@@ -137,7 +145,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       setTransRev((r) => r + 1);
       setShowTranslated(true);
     } catch (e: any) {
-      setTranslateErr(e.message || '翻译失败');
+      setTranslateErr(e.message || tr('翻译失败', 'Translation failed'));
     } finally {
       setTranslating(false);
     }
@@ -169,28 +177,34 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             className="md:hidden inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>返回</span>
+            <span>{tr('返回', 'Back')}</span>
           </button>
 
           <button
             onClick={() => onToggleRead(detail)}
+            title={
+              detail.is_read
+                ? tr('标为未读', 'Mark Unread')
+                : tr('标为已读', 'Mark Read')
+            }
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
           >
             {detail.is_read ? (
               <>
                 <Mail className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">标为未读</span>
+                <span className="hidden sm:inline">{tr('标为未读', 'Mark Unread')}</span>
               </>
             ) : (
               <>
                 <MailOpen className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">标为已读</span>
+                <span className="hidden sm:inline">{tr('标为已读', 'Mark Read')}</span>
               </>
             )}
           </button>
 
           <button
             onClick={() => onToggleStar(detail)}
+            title={detail.is_starred ? tr('已星标', 'Starred') : tr('加星标', 'Star')}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
           >
             <Star
@@ -199,16 +213,17 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               }`}
             />
             <span className="hidden sm:inline">
-              {detail.is_starred ? '已星标' : '加星标'}
+              {detail.is_starred ? tr('已星标', 'Starred') : tr('加星标', 'Star')}
             </span>
           </button>
 
           <button
             onClick={() => onDelete(detail)}
+            title={tr('删除', 'Delete')}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors shrink-0 cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">删除</span>
+            <span className="hidden sm:inline">{tr('删除', 'Delete')}</span>
           </button>
 
           {/* 一键原位富文本翻译切换按钮（仅完整版挂载） */}
@@ -230,12 +245,12 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 )}
                 <span>
                   {translating
-                    ? '正在保留排版翻译...'
+                    ? tr('正在保留排版翻译...', 'Translating...')
                     : showTranslated
-                    ? '查看原文'
+                    ? tr('查看原文', 'Original')
                     : hasTranslatedHTML
-                    ? '秒看中文'
-                    : '译为中文'}
+                    ? tr('秒看中文', 'Quick Chinese')
+                    : tr('译为中文', 'Translate')}
                 </span>
               </button>
 
@@ -249,7 +264,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                         : 'text-blue-600/70 hover:text-blue-800 dark:text-blue-300/80 dark:hover:text-blue-200'
                     }`}
                   >
-                    纯译文
+                    {tr('纯译文', 'Translated')}
                   </button>
                   <button
                     onClick={() => setTransMode('bilingual')}
@@ -259,7 +274,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                         : 'text-blue-600/70 hover:text-blue-800 dark:text-blue-300/80 dark:hover:text-blue-200'
                     }`}
                   >
-                    双语对照
+                    {tr('双语对照', 'Bilingual')}
                   </button>
                 </div>
               )}
@@ -274,20 +289,20 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               onClick={() => setForceLightMail((v) => !v)}
               title={
                 forceLightMail
-                  ? '恢复邮件正文夜间护眼深色'
-                  : '临时以原版浅色纸张查看此邮件'
+                  ? tr('恢复邮件正文夜间护眼深色', 'Restore dark background for email body')
+                  : tr('临时以原版浅色纸张查看此邮件', 'View this email on original light background')
               }
               className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-100 hover:bg-slate-800 border border-slate-800 transition-colors cursor-pointer"
             >
               {forceLightMail ? (
                 <>
                   <Moon className="w-3.5 h-3.5 text-blue-400" />
-                  <span className="hidden lg:inline">深色正文</span>
+                  <span className="hidden lg:inline">{tr('深色正文', 'Dark Body')}</span>
                 </>
               ) : (
                 <>
                   <Sun className="w-3.5 h-3.5 text-amber-400" />
-                  <span className="hidden lg:inline">原色纸张</span>
+                  <span className="hidden lg:inline">{tr('原色纸张', 'Light Paper')}</span>
                 </>
               )}
             </button>
@@ -297,6 +312,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
           <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg">
             <button
               onClick={() => setViewMode('html')}
+              title={tr('富文本', 'Rich HTML')}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                 viewMode === 'html'
                   ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-xs'
@@ -304,10 +320,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               }`}
             >
               <Code2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">富文本</span>
+              <span className="hidden sm:inline">{tr('富文本', 'Rich HTML')}</span>
             </button>
             <button
               onClick={() => setViewMode('text')}
+              title={tr('纯文本', 'Plain Text')}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                 viewMode === 'text'
                   ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-xs'
@@ -315,7 +332,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               }`}
             >
               <FileText className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">纯文本</span>
+              <span className="hidden sm:inline">{tr('纯文本', 'Plain Text')}</span>
             </button>
           </div>
         </div>
@@ -325,7 +342,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       <div className="px-4 md:px-6 py-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0 space-y-3">
         <div>
           <h1 className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug break-words">
-            {detail.subject || '（无主题）'}
+            {detail.subject || tr('（无主题）', '(No subject)')}
           </h1>
           {showTranslated && translatedSubject && (
             <div className="mt-1.5 flex items-start justify-between gap-2 text-sm text-blue-900 dark:text-blue-200 bg-blue-50/80 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-800/60 px-3 py-1.5 rounded-lg">
@@ -340,13 +357,13 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 <button
                   disabled={translating}
                   onClick={() => handleToggleTranslate(true)}
-                  title="强制重新翻译"
+                  title={tr('强制重新翻译', 'Force re-translate')}
                   className="inline-flex items-center gap-1 text-blue-700/80 hover:text-blue-800 dark:text-blue-300 dark:hover:text-blue-200 cursor-pointer"
                 >
                   <RefreshCw
                     className={`w-3 h-3 ${translating ? 'animate-spin' : ''}`}
                   />
-                  <span className="hidden sm:inline">重译</span>
+                  <span className="hidden sm:inline">{tr('重译', 'Retry')}</span>
                 </button>
               </div>
             </div>
@@ -373,28 +390,34 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             </div>
             <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
               <span>
-                收件账号:{' '}
+                {tr('收件账号:', 'To:')}{' '}
                 <strong className="font-medium text-blue-700 bg-blue-50 dark:text-blue-300 dark:bg-blue-500/15 px-1.5 py-0.5 rounded">
                   {detail.account_email}
                 </strong>
               </span>
               {detail.mailbox && detail.mailbox.toUpperCase() !== 'INBOX' && (
                 <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium">
-                  垃圾箱巡检挽回 ({detail.mailbox})
+                  {tr(
+                    `垃圾箱巡检挽回 (${detail.mailbox})`,
+                    `Rescued from Spam (${detail.mailbox})`
+                  )}
                 </span>
               )}
               {detail.raw_size > 0 && (
                 <span className="text-slate-400 dark:text-slate-500">
-                  · 大小 {formatBytes(detail.raw_size)}
+                  · {tr(`大小 ${formatBytes(detail.raw_size)}`, `Size ${formatBytes(detail.raw_size)}`)}
                 </span>
               )}
             </div>
           </div>
 
           <div className="text-xs text-slate-400 dark:text-slate-500">
-            {new Date(detail.received_at).toLocaleString('zh-CN', {
-              hour12: false,
-            })}
+            {new Date(detail.received_at).toLocaleString(
+              isEn ? 'en-US' : 'zh-CN',
+              {
+                hour12: false,
+              }
+            )}
           </div>
         </div>
 
@@ -407,7 +430,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               </div>
               <div className="min-w-0">
                 <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
-                  自动识别到验证码
+                  {tr('自动识别到验证码', 'Verification Code Detected')}
                 </div>
                 <div className="text-base font-mono font-bold text-emerald-950 dark:text-emerald-100 tracking-wider truncate">
                   {detail.otp_code}
@@ -422,12 +445,12 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               {copiedOTP ? (
                 <>
                   <Check className="w-3.5 h-3.5" />
-                  <span>已复制</span>
+                  <span>{tr('已复制', 'Copied')}</span>
                 </>
               ) : (
                 <>
                   <Copy className="w-3.5 h-3.5" />
-                  <span>一键复制</span>
+                  <span>{tr('一键复制', 'Copy Code')}</span>
                 </>
               )}
             </button>
@@ -439,7 +462,12 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200/80 dark:border-blue-800/60">
             <div className="flex items-center gap-2 min-w-0 text-xs text-blue-800 dark:text-blue-200 font-medium">
               <Link2 className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-              <span className="truncate">自动识别到验证 / 激活确认链接</span>
+              <span className="truncate">
+                {tr(
+                  '自动识别到验证 / 激活确认链接',
+                  'Verification / Activation Link Detected'
+                )}
+              </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <a
@@ -448,7 +476,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium"
               >
-                <span>打开确认链接</span>
+                <span>{tr('打开确认链接', 'Open Link')}</span>
                 <ExternalLink className="w-3 h-3" />
               </a>
               <button
@@ -463,12 +491,12 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 {copiedVerify ? (
                   <>
                     <Check className="w-3 h-3" />
-                    <span>已复制</span>
+                    <span>{tr('已复制', 'Copied')}</span>
                   </>
                 ) : (
                   <>
                     <Copy className="w-3 h-3" />
-                    <span>复制链接</span>
+                    <span>{tr('复制链接', 'Copy Link')}</span>
                   </>
                 )}
               </button>
@@ -491,7 +519,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   {att.filename}
                 </span>
                 <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                  ({formatBytes(att.size)})
+                  ({att.size > 0 ? formatBytes(att.size) : tr('未知大小', 'Unknown size')})
                 </span>
                 <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
               </a>
@@ -506,8 +534,14 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <span className="truncate">
                 {allowRemoteImages
-                  ? '已临时加载本封邮件的外部图片'
-                  : '已默认屏蔽外部图片与追踪像素，防止发件方探测阅读状态'}
+                  ? tr(
+                      '已临时加载本封邮件的外部图片',
+                      'Remote images loaded for this email'
+                    )
+                  : tr(
+                      '已默认屏蔽外部图片与追踪像素，防止发件方探测阅读状态',
+                      'Remote images & tracking pixels blocked for privacy'
+                    )}
               </span>
             </div>
             <button
@@ -516,7 +550,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500 font-medium cursor-pointer"
             >
               <ImageIcon className="w-3 h-3" />
-              <span>{allowRemoteImages ? '恢复屏蔽' : '显示图片'}</span>
+              <span>
+                {allowRemoteImages
+                  ? tr('恢复屏蔽', 'Block Images')
+                  : tr('显示图片', 'Load Images')}
+              </span>
             </button>
           </div>
         )}
@@ -543,9 +581,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             <pre className="whitespace-pre-wrap break-words font-sans text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
               {showTranslated
                 ? transMode === 'bilingual' && detail.text_body
-                  ? `${detail.text_body}\n\n──────── 中文译文 ────────\n\n${translatedBody}`
-                  : translatedBody || '（无纯文本译文）'
-                : detail.text_body || '（此邮件无纯文本内容）'}
+                  ? `${detail.text_body}\n\n──────── ${tr('中文译文', 'Translation')} ────────\n\n${translatedBody}`
+                  : translatedBody || tr('（无纯文本译文）', '(No plain-text translation)')
+                : detail.text_body ||
+                  tr('（此邮件无纯文本内容）', '(No plain-text content in this message)')}
             </pre>
           </div>
         )}

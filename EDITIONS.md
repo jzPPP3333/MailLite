@@ -48,7 +48,7 @@
 ```bash
 make build-lite
 ./bin/mailbox-hub-lite version
-# 输出: mailbox-hub v1.0.1 [lite] (darwin/arm64)
+# 输出: mailbox-hub v1.1.0 [lite] (darwin/arm64)
 
 strings ./bin/mailbox-hub-lite | grep -E "(translate\.google|api\.telegram\.org|api\.day\.app|net/smtp)" || echo "CLEAN: 零外发模块残留"
 ```

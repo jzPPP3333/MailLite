@@ -140,7 +140,7 @@ func (s *Server) Handler() http.Handler {
 			if !cfg.AllowLAN {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" type="image/svg+xml" href="/icon.svg"><title>未开启局域网访问</title><style>body{margin:0;font-family:-apple-system,sans-serif;padding:48px 24px;text-align:center;background:#f8fafc;color:#334155}p{font-size:14px;color:#64748b}@media (prefers-color-scheme:dark){body{background:#020617;color:#e2e8f0}p{color:#94a3b8}}</style></head><body><h3>尚未开启手机端 / 局域网访问</h3><p>请先在电脑端打开 MailLite「设置 → 手机与推送」，开启「允许手机端 / 局域网访问」开关。</p></body></html>`))
+				_, _ = w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" type="image/svg+xml" href="/icon.svg"><title>MailLite · LAN Access Disabled</title><style>body{margin:0;font-family:-apple-system,sans-serif;padding:48px 24px;text-align:center;background:#f8fafc;color:#334155}p{font-size:14px;color:#64748b}@media (prefers-color-scheme:dark){body{background:#020617;color:#e2e8f0}p{color:#94a3b8}}</style></head><body><h3 id="t">尚未开启手机端 / 局域网访问</h3><p id="d">请先在电脑端打开 MailLite「设置 → 手机与推送」，开启「允许手机端 / 局域网访问」开关。</p><script>(function(){var s=localStorage.getItem('mh_lang')||(navigator.language||'').toLowerCase();if(s==='en'||(s!=='zh'&&!s.startsWith('zh'))){document.getElementById('t').textContent='Mobile / LAN Access Disabled';document.getElementById('d').textContent='Open MailLite on your desktop → Settings → Mobile & Push, then enable "Allow Mobile / LAN Access".';}})();</script></body></html>`))
 				return
 			}
 			pin := strings.TrimSpace(cfg.AccessPIN)
@@ -381,8 +381,10 @@ func servePINLoginPage(w http.ResponseWriter, totpEnabled bool) {
 
 	totpInputHTML := ""
 	subtitle := "请输入访问安全口令"
+	hasTOTP := "false"
 	if totpEnabled {
 		subtitle = "请输入安全口令与 6 位动态验证码"
+		hasTOTP = "true"
 		totpInputHTML = `<input type="text" id="totp" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="6 位动态验证码 (2FA)" required />`
 	}
 
@@ -399,12 +401,14 @@ func servePINLoginPage(w http.ResponseWriter, totpEnabled bool) {
 <title>MailLite · 访问验证</title>
 <style>
   body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:#f1f5f9; font-family:-apple-system,BlinkMacSystemFont,sans-serif; padding:20px; box-sizing:border-box; }
-  .card { width:100%; max-width:340px; background:#ffffff; border:1px solid #e2e8f0; border-radius:20px; padding:28px 24px; box-shadow:0 16px 36px rgba(15,23,42,.08); text-align:center; }
+  .card { position:relative; width:100%; max-width:340px; background:#ffffff; border:1px solid #e2e8f0; border-radius:20px; padding:28px 24px; box-shadow:0 16px 36px rgba(15,23,42,.08); text-align:center; }
+  .lang-btn { position:absolute; top:14px; right:14px; padding:4px 8px; font-size:11px; font-weight:600; color:#64748b; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; cursor:pointer; }
+  .lang-btn:hover { color:#0f172a; border-color:#cbd5e1; }
   .logo { display:block; width:52px; height:52px; margin:0 auto 12px; border-radius:12px; box-shadow:0 8px 18px rgba(15,23,42,.18); }
   h2 { margin:0 0 6px; font-size:18px; color:#0f172a; }
   p { margin:0 0 20px; font-size:13px; color:#64748b; }
   .field { position:relative; margin-bottom:12px; }
-  input { width:100%; box-sizing:border-box; padding:12px 38px 12px 14px; font-size:16px; background:#f8fafc; color:#0f172a; border:1px solid #cbd5e1; border-radius:12px; text-align:center; letter-spacing:2px; outline:none; margin-bottom:0; }
+  input { width:100%; box-sizing:border-box; padding:12px 46px 12px 14px; font-size:16px; background:#f8fafc; color:#0f172a; border:1px solid #cbd5e1; border-radius:12px; text-align:center; letter-spacing:2px; outline:none; margin-bottom:0; }
   #totp { padding:12px 14px; margin-bottom:12px; letter-spacing:4px; }
   input:focus { border-color:#2563eb; background:#ffffff; }
   .eye { position:absolute; right:10px; top:50%; transform:translateY(-50%); width:auto; margin:0; padding:4px 6px; font-size:12px; font-weight:500; color:#64748b; background:transparent; border:none; cursor:pointer; }
@@ -416,6 +420,8 @@ func servePINLoginPage(w http.ResponseWriter, totpEnabled bool) {
   @media (prefers-color-scheme: dark) {
     body { background:#020617; }
     .card { background:#0f172a; border-color:#1e293b; box-shadow:0 20px 40px rgba(0,0,0,.45); }
+    .lang-btn { background:#1e293b; border-color:#334155; color:#94a3b8; }
+    .lang-btn:hover { color:#f8fafc; }
     h2 { color:#f8fafc; }
     p { color:#94a3b8; }
     input { background:#1e293b; color:#f8fafc; border-color:#334155; }
@@ -428,9 +434,10 @@ func servePINLoginPage(w http.ResponseWriter, totpEnabled bool) {
 </head>
 <body>
   <form class="card" id="f">
+    <button type="button" class="lang-btn" id="langBtn">EN</button>
     <img src="/icon.svg?v=2" alt="MailLite" class="logo" />
     <h2>MailLite</h2>
-    <p>` + subtitle + `</p>
+    <p id="sub">` + subtitle + `</p>
     <div class="err" id="err">验证失败，请重试</div>
     <div class="field">
       <input type="password" id="pin" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="输入访问口令" autofocus required />
@@ -440,23 +447,52 @@ func servePINLoginPage(w http.ResponseWriter, totpEnabled bool) {
     <button type="submit" class="submit" id="btn">解锁进入收件箱（30天免登）</button>
   </form>
   <script>
+    const hasTOTP = ` + hasTOTP + `;
     const pinEl = document.getElementById('pin');
+    const totpEl = document.getElementById('totp');
     const toggleBtn = document.getElementById('togglePin');
+    const langBtn = document.getElementById('langBtn');
+    const subEl = document.getElementById('sub');
+    const btnEl = document.getElementById('btn');
+    let lang = (function() {
+      const saved = localStorage.getItem('mh_lang');
+      if (saved === 'en' || saved === 'zh') return saved;
+      return ((navigator.language || '').toLowerCase().startsWith('zh')) ? 'zh' : 'en';
+    })();
+    function applyLang() {
+      const en = lang === 'en';
+      document.documentElement.lang = en ? 'en' : 'zh-CN';
+      document.title = en ? 'MailLite · Sign In' : 'MailLite · 访问验证';
+      langBtn.textContent = en ? '中文' : 'EN';
+      subEl.textContent = en
+        ? (hasTOTP ? 'Enter your access PIN and 6-digit 2FA code' : 'Enter your access PIN to continue')
+        : (hasTOTP ? '请输入安全口令与 6 位动态验证码' : '请输入访问安全口令');
+      pinEl.placeholder = en ? 'Access PIN' : '输入访问口令';
+      if (totpEl) totpEl.placeholder = en ? '6-digit 2FA Code' : '6 位动态验证码 (2FA)';
+      const hidden = pinEl.type === 'password';
+      toggleBtn.textContent = en ? (hidden ? 'Show' : 'Hide') : (hidden ? '显示' : '隐藏');
+      if (!btnEl.disabled) {
+        btnEl.textContent = en ? 'Unlock Inbox (30-day session)' : '解锁进入收件箱（30天免登）';
+      }
+    }
+    applyLang();
+    langBtn.onclick = () => {
+      lang = lang === 'en' ? 'zh' : 'en';
+      try { localStorage.setItem('mh_lang', lang); } catch (e) {}
+      applyLang();
+    };
     toggleBtn.onclick = () => {
       const show = pinEl.type === 'password';
       pinEl.type = show ? 'text' : 'password';
-      toggleBtn.textContent = show ? '隐藏' : '显示';
+      applyLang();
       pinEl.focus();
     };
     document.getElementById('f').onsubmit = async (e) => {
       e.preventDefault();
-      const btn = document.getElementById('btn');
-      if (btn.disabled) return;
-      btn.disabled = true;
-      const origText = btn.textContent;
-      btn.textContent = '正在验证...';
+      if (btnEl.disabled) return;
+      btnEl.disabled = true;
+      btnEl.textContent = lang === 'en' ? 'Verifying...' : '正在验证...';
       try {
-        const totpEl = document.getElementById('totp');
         const res = await fetch('/api/lan-auth', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
@@ -471,11 +507,11 @@ func servePINLoginPage(w http.ResponseWriter, totpEnabled bool) {
         }
         const d = await res.json().catch(() => ({}));
         const el = document.getElementById('err');
-        el.textContent = d.error || '验证失败，请重试';
+        el.textContent = d.error || (lang === 'en' ? 'Verification failed, please try again' : '验证失败，请重试');
         el.style.display = 'block';
       } finally {
-        btn.disabled = false;
-        btn.textContent = origText;
+        btnEl.disabled = false;
+        applyLang();
       }
     };
   </script>

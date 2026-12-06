@@ -3,6 +3,9 @@
 bin
 dist
 docs
+Formula
+scripts
+install.sh
 data
 .trash
 private_*/

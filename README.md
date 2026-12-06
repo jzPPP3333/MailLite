@@ -85,13 +85,36 @@
 
 ## 🚀 快速开始
 
-### 方式一：下载预编译单文件（桌面端 / 轻量首选，零依赖即开即用）
+### 方式一：命令行一键安装 / Homebrew / 单文件下载（桌面端首选）
+
+**1. 一行命令自动验签安装（macOS / Linux，自动识别 `arm64`/`amd64` 并强制核验官方 `SHA256SUMS.txt`）**：
+
+```bash
+# 安装 Full 完整功能版（默认装入 /usr/local/bin 或 ~/.local/bin）
+curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh
+
+# 或安装 Lite 多邮箱只读聚合版
+curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh -s -- --lite
+
+# 启动并打开浏览器（Web 面板自动识别中英文并支持顶栏 EN/中文 一键切换）
+maillite serve --open
+```
+
+**2. Homebrew 安装（macOS & Linuxbrew）**：
+
+```bash
+brew tap jzPPP3333/maillite https://github.com/jzPPP3333/MailLite
+brew install maillite          # 或安装只读版: brew install maillite-lite
+brew services start maillite   # 可选：注册后台常驻服务
+```
+
+**3. 手动下载预编译单文件（Windows / macOS / Linux 离线环境）**：
 
 前往 [**GitHub Releases**](https://github.com/jzPPP3333/MailLite/releases/latest) 下载对应系统的 `maillite-full-*` 或 `maillite-lite-*` 压缩包，解压即可直接运行（无需安装 Node.js、Go 或外部数据库）：
 
 ```bash
 # 以 macOS Apple Silicon (Full 版) 为例
-tar -xzf maillite-full-v1.0.1-darwin-arm64.tar.gz
+tar -xzf maillite-full-v1.1.0-darwin-arm64.tar.gz
 chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64   # macOS 首次运行如遇未签名拦截可执行此行放行
 

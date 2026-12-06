@@ -37,7 +37,7 @@ Instead of running a 500 MB+ Electron desktop client, maintaining custom domains
 
 | 💬 Full Bidirectional `TeleMail` (`/tg`) Chat & Reply | 📥 Classic 3-Pane Power Workbench (`/`) | 🌱 Lite Read-Only Multi-Mailbox `TeleMail` (`/tg`) |
 | :---: | :---: | :---: |
-| ![TeleMail Chat Stream](docs/screenshots/telemail-chat.webp) | ![Classic 3-Pane Workbench](docs/screenshots/classic-workbench.webp) | ![Lite Multi-Mailbox TeleMail](docs/screenshots/lite-telemail-v2.webp) |
+| ![TeleMail Chat Stream](docs/screenshots/telemail-chat-en.webp) | ![Classic 3-Pane Workbench](docs/screenshots/classic-workbench-en.webp) | ![Lite Multi-Mailbox TeleMail](docs/screenshots/lite-telemail-en.webp) |
 
 ---
 
@@ -85,13 +85,36 @@ Designed from the ground up for emails containing login codes, password-reset li
 
 ## 🚀 Quick Start
 
-### Option 1: Prebuilt Single Binary (Recommended for Desktop · Zero Dependencies)
+### Option 1: One-Line Installer / Homebrew / Prebuilt Binary (Recommended for Desktop)
 
-Download `maillite-full-*` or `maillite-lite-*` for macOS, Linux, or Windows from [**GitHub Releases**](https://github.com/jzPPP3333/MailLite/releases/latest) and run directly:
+**1. One-Line SHA-256 Verified Installer (macOS & Linux · auto-detects `arm64` / `amd64`)**:
+
+```bash
+# Install Full Flagship Edition (verifies official SHA256SUMS.txt before installing)
+curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh
+
+# Or install Lite Pure-Inbox Edition
+curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh -s -- --lite
+
+# Launch and open browser (Web UI auto-detects English/Chinese with a 1-click header toggle)
+maillite serve --open
+```
+
+**2. Homebrew (macOS & Linuxbrew)**:
+
+```bash
+brew tap jzPPP3333/maillite https://github.com/jzPPP3333/MailLite
+brew install maillite          # Or Pure-Inbox edition: brew install maillite-lite
+brew services start maillite   # Optional: run as background daemon
+```
+
+**3. Manual Prebuilt Archive (Windows / macOS / Linux)**:
+
+Download `maillite-full-*` or `maillite-lite-*` from [**GitHub Releases**](https://github.com/jzPPP3333/MailLite/releases/latest) and run directly:
 
 ```bash
 # Example: macOS Apple Silicon (Full Edition)
-tar -xzf maillite-full-v1.0.1-darwin-arm64.tar.gz
+tar -xzf maillite-full-v1.1.0-darwin-arm64.tar.gz
 chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64   # Optional on macOS to clear Gatekeeper quarantine
 

@@ -35,7 +35,6 @@ import {
 import {
   api,
   copyText,
-  formatBytes,
   type Account,
   type ChatBubbleMessage,
   type MessageSummary,
@@ -44,8 +43,10 @@ import {
 } from '../api/client';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { IS_LITE_EDITION } from '../edition';
+import { useI18n } from '../i18n';
 import {
   formatTGBubbleTime,
+  formatTGBytes,
   formatTGDatePill,
   getAvatarGradient,
   getAvatarInitials,
@@ -116,6 +117,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
   onEditAccount,
   onUpdateCachedTranslation,
 }) => {
+  const { tr } = useI18n();
   const orderedMessages = useMemo(
     () => [...messagesDesc].reverse(),
     [messagesDesc]
@@ -334,7 +336,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
     } catch (e: any) {
       setTranslateErrById((prev) => ({
         ...prev,
-        [msg.id]: e.message || '翻译失败',
+        [msg.id]: e.message || tr('翻译失败', 'Translation failed'),
       }));
     } finally {
       setTranslatingIds((prev) => ({ ...prev, [msg.id]: false }));
@@ -347,11 +349,16 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
     const cleanText = replyText.trim();
     if (!cleanText && replyFiles.length === 0) return;
     if (!replyFromAccountId) {
-      setSendErr('请选择发件邮箱账号');
+      setSendErr(tr('请选择发件邮箱账号', 'Please select a sender mailbox'));
       return;
     }
     if (!replyToEmail.trim() || !replyToEmail.includes('@')) {
-      setSendErr('请填写有效的收件人邮箱地址');
+      setSendErr(
+        tr(
+          '请填写有效的收件人邮箱地址',
+          'Please enter a valid recipient email address'
+        )
+      );
       return;
     }
 
@@ -387,7 +394,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
       onSentMessage(sent);
       setTimeout(() => scrollToBottom(true), 60);
     } catch (err: any) {
-      setSendErr(err.message || 'SMTP 发送失败');
+      setSendErr(err.message || tr('SMTP 发送失败', 'SMTP send failed'));
     } finally {
       setSendingReply(false);
     }
@@ -398,10 +405,18 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
       <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center justify-center p-6 select-none gap-2">
         <div className="px-5 py-3 rounded-2xl bg-black/25 dark:bg-[#17212b]/85 backdrop-blur-md text-white text-xs sm:text-sm font-medium shadow-sm flex items-center gap-2">
           <MessageSquare className="w-4 h-4 opacity-85" />
-          <span>在左侧选择一个联系人对话或邮箱频道开始看信</span>
+          <span>
+            {tr(
+              '在左侧选择一个联系人对话或邮箱频道开始看信',
+              'Select a conversation or mailbox channel on the left to start reading'
+            )}
+          </span>
         </div>
         <div className="text-[11px] text-slate-700/75 dark:text-[#8fa2b7]/80 font-medium">
-          快捷键: ⌘K 搜索会话 · Alt+↑/↓ 切换对话 · Esc 退出会话
+          {tr(
+            '快捷键: ⌘K 搜索会话 · Alt+↑/↓ 切换对话 · Esc 退出会话',
+            'Shortcuts: ⌘K Search · Alt+↑/↓ Switch chat · Esc Close chat'
+          )}
         </div>
       </main>
     );
@@ -415,22 +430,37 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
 
   if (activeChat.kind === 'otp_bot') {
     isOTPBot = true;
-    headerTitle = '验证码速递 Bot';
-    headerSubtitle = `自动汇总全部邮箱验证码 · 共 ${total} 条`;
+    headerTitle = tr('验证码速递 Bot', 'OTP Express Bot');
+    headerSubtitle = tr(
+      `自动汇总全部邮箱验证码 · 共 ${total} 条`,
+      `Auto-collected OTPs across all mailboxes · ${total} ${
+        total === 1 ? 'item' : 'items'
+      }`
+    );
     avatarSeed = 'otp_bot';
   } else if (activeChat.kind === 'channel') {
     channelAccount = accounts.find((a) => a.id === activeChat.accountId);
     headerTitle =
-      channelAccount?.display_name || channelAccount?.email || '邮箱频道';
+      channelAccount?.display_name ||
+      channelAccount?.email ||
+      tr('邮箱频道', 'Mailbox Channel');
     const statusLabel =
       channelAccount?.status === 'listening'
-        ? 'IMAP IDLE 实时监听中'
+        ? tr('IMAP IDLE 实时监听中', 'IMAP IDLE live')
         : channelAccount?.status === 'syncing'
-        ? '正在同步新邮件...'
+        ? tr('正在同步新邮件...', 'Syncing new mail...')
         : channelAccount?.status === 'error'
-        ? `连接异常: ${channelAccount.last_error}`
-        : '频道就绪';
-    headerSubtitle = `${channelAccount?.email || ''} · ${statusLabel} · 共 ${total} 封`;
+        ? tr(
+            `连接异常: ${channelAccount.last_error}`,
+            `Connection error: ${channelAccount.last_error}`
+          )
+        : tr('频道就绪', 'Channel ready');
+    headerSubtitle = tr(
+      `${channelAccount?.email || ''} · ${statusLabel} · 共 ${total} 封`,
+      `${channelAccount?.email || ''} · ${statusLabel} · ${total} ${
+        total === 1 ? 'email' : 'emails'
+      }`
+    );
     avatarSeed = channelAccount?.email || String(activeChat.accountId);
   } else {
     headerTitle = activeChat.senderName || activeChat.senderAddress;
@@ -440,14 +470,28 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
         : undefined;
     const crossHint =
       !scopedAcc && (currentSenderThread?.account_count || 0) > 1
-        ? `跨 ${currentSenderThread?.account_count} 个收件箱 · `
+        ? tr(
+            `跨 ${currentSenderThread?.account_count} 个收件箱 · `,
+            `Across ${currentSenderThread?.account_count} mailboxes · `
+          )
         : scopedAcc
-        ? `仅看 ${scopedAcc.display_name || scopedAcc.email} · `
+        ? tr(
+            `仅看 ${scopedAcc.display_name || scopedAcc.email} · `,
+            `Filtered to ${scopedAcc.display_name || scopedAcc.email} · `
+          )
         : '';
-    const msgUnit = IS_LITE_EDITION ? '封邮件' : '封往来消息';
+    const totalSummary = IS_LITE_EDITION
+      ? tr(
+          `共 ${total} 封邮件`,
+          `${total} ${total === 1 ? 'email' : 'emails'}`
+        )
+      : tr(
+          `共 ${total} 封往来消息`,
+          `${total} ${total === 1 ? 'message' : 'messages'}`
+        );
     headerSubtitle = activeChat.senderAddress
-      ? `${activeChat.senderAddress} · ${crossHint}共 ${total} ${msgUnit}`
-      : `${crossHint}共 ${total} ${msgUnit}`;
+      ? `${activeChat.senderAddress} · ${crossHint}${totalSummary}`
+      : `${crossHint}${totalSummary}`;
     avatarSeed = activeChat.senderKey;
   }
 
@@ -461,6 +505,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             onClick={onBackMobile}
+            title={tr('返回会话列表', 'Back to chats')}
             className="md:hidden p-1.5 -ml-1 rounded-full text-slate-600 dark:text-[#8fa2b7] hover:bg-slate-100 dark:hover:bg-[#232e3c] cursor-pointer"
           >
             <ArrowLeft className="w-5 h-5" />
@@ -492,7 +537,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                   <button
                     type="button"
                     onClick={() => onChangeAccountScope(0)}
-                    title="点击取消单邮箱过滤，查看全部收件箱的聚合对话"
+                    title={tr(
+                      '点击取消单邮箱过滤，查看全部收件箱的聚合对话',
+                      'Clear single-mailbox filter and show all mailboxes'
+                    )}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#3390ec]/12 hover:bg-[#3390ec]/20 text-[#2481cc] dark:bg-[#3390ec]/25 dark:text-[#7cc4ff] text-[10px] font-medium shrink-0 cursor-pointer"
                   >
                     <Filter className="w-2.5 h-2.5" />
@@ -502,7 +550,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                         accounts
                           .find((a) => a.id === accountScopeId)
                           ?.email.split('@')[0] ||
-                        '单邮箱过滤'}
+                        tr('单邮箱过滤', 'Filtered')}
                     </span>
                     <X className="w-2.5 h-2.5" />
                   </button>
@@ -521,7 +569,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
               onClick={() =>
                 handleCopyTextWithKey(latestOTPMessage.otp_code, 'header')
               }
-              title="一键复制本会话最新验证码"
+              title={tr('一键复制本会话最新验证码', 'Copy latest OTP in this chat')}
               className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-mono font-semibold transition-colors cursor-pointer ${
                 copiedId === 'header'
                   ? 'bg-emerald-600 text-white'
@@ -531,7 +579,12 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
               {copiedId === 'header' ? (
                 <>
                   <Check className="w-3.5 h-3.5" />
-                  <span>已复制 {latestOTPMessage.otp_code}</span>
+                  <span>
+                    {tr(
+                      `已复制 ${latestOTPMessage.otp_code}`,
+                      `Copied ${latestOTPMessage.otp_code}`
+                    )}
+                  </span>
                 </>
               ) : (
                 <>
@@ -552,7 +605,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                   )
                 }
                 title={
-                  currentSenderThread?.is_pinned ? '取消置顶' : '置顶此对话'
+                  currentSenderThread?.is_pinned
+                    ? tr('取消置顶', 'Unpin chat')
+                    : tr('置顶此对话', 'Pin chat')
                 }
                 className={`p-2 rounded-full transition-colors cursor-pointer ${
                   currentSenderThread?.is_pinned
@@ -576,8 +631,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                 }
                 title={
                   currentSenderThread?.is_muted
-                    ? '取消静音通知'
-                    : '静音此发件人新信通知'
+                    ? tr('取消静音通知', 'Unmute notifications')
+                    : tr(
+                        '静音此发件人新信通知',
+                        'Mute notifications for this sender'
+                      )
                 }
                 className={`p-2 rounded-full transition-colors cursor-pointer ${
                   currentSenderThread?.is_muted
@@ -601,8 +659,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                 }
                 title={
                   currentSenderThread?.is_archived
-                    ? '移出归档夹'
-                    : '归档折叠此发件人'
+                    ? tr('移出归档夹', 'Unarchive chat')
+                    : tr('归档折叠此发件人', 'Archive this sender')
                 }
                 className="p-2 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c] transition-colors cursor-pointer"
               >
@@ -622,7 +680,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
               }
               setSearchBarOpen((v) => !v);
             }}
-            title="在当前对话中搜索"
+            title={tr('在当前对话中搜索', 'Search in this chat')}
             className={`p-2 rounded-full transition-colors cursor-pointer ${
               searchBarOpen || chatSearch
                 ? 'bg-[#3390ec]/15 text-[#3390ec] dark:text-[#6ab2f2]'
@@ -634,7 +692,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
 
           <button
             onClick={onMarkChatAllRead}
-            title="将本对话全部邮件标为已读"
+            title={tr(
+              '将本对话全部邮件标为已读',
+              'Mark all messages in this chat as read'
+            )}
             className="p-2 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c] transition-colors cursor-pointer"
           >
             <CheckCheck className="w-4 h-4" />
@@ -644,7 +705,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
             <>
               <button
                 onClick={() => onSyncAccount(channelAccount!.id)}
-                title="立即同步此邮箱频道"
+                title={tr('立即同步此邮箱频道', 'Sync this mailbox channel now')}
                 className="p-2 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c] transition-colors cursor-pointer"
               >
                 <RefreshCw
@@ -657,7 +718,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
               </button>
               <button
                 onClick={() => onEditAccount(channelAccount!)}
-                title="修改该邮箱频道连接配置"
+                title={tr('修改该邮箱频道连接配置', 'Configure mailbox connection')}
                 className="p-2 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c] transition-colors cursor-pointer"
               >
                 <SlidersHorizontal className="w-4 h-4" />
@@ -675,7 +736,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
             type="text"
             value={chatSearch}
             onChange={(e) => onChatSearchChange(e.target.value)}
-            placeholder="在当前对话内搜索关键字或验证码..."
+            placeholder={tr(
+              '在当前对话内搜索关键字或验证码...',
+              'Search keywords or OTPs in this chat...'
+            )}
             autoFocus
             className="flex-1 text-xs bg-transparent text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#6c7883] outline-none"
           />
@@ -684,7 +748,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
               onClick={() => onChatSearchChange('')}
               className="text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
             >
-              清空
+              {tr('清空', 'Clear')}
             </button>
           )}
           <button
@@ -692,6 +756,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
               onChatSearchChange('');
               setSearchBarOpen(false);
             }}
+            title={tr('关闭搜索', 'Close search')}
             className="p-1 rounded hover:bg-slate-100 dark:hover:bg-[#232e3c] text-slate-400 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
@@ -720,8 +785,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                 )}
                 <span>
                   {loadingOlder
-                    ? '正在拉取更早邮件...'
-                    : `加载更早历史消息（已显示 ${orderedMessages.length} / ${total}）`}
+                    ? tr('正在拉取更早邮件...', 'Loading older messages...')
+                    : tr(
+                        `加载更早历史消息（已显示 ${orderedMessages.length} / ${total}）`,
+                        `Load older messages (showing ${orderedMessages.length} of ${total})`
+                      )}
                 </span>
               </button>
             </div>
@@ -730,13 +798,13 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
           {loading && orderedMessages.length === 0 ? (
             <div className="py-16 flex justify-center">
               <div className="px-4 py-2 rounded-full bg-black/25 dark:bg-[#182533]/90 text-white text-xs backdrop-blur-md">
-                正在读取对话消息流...
+                {tr('正在读取对话消息流...', 'Loading messages...')}
               </div>
             </div>
           ) : orderedMessages.length === 0 ? (
             <div className="py-16 flex justify-center">
               <div className="px-5 py-3 rounded-2xl bg-black/25 dark:bg-[#182533]/90 text-white text-xs backdrop-blur-md">
-                当前会话暂无邮件消息
+                {tr('当前会话暂无邮件消息', 'No messages in this chat yet')}
               </div>
             </div>
           ) : (
@@ -814,11 +882,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                         <div className="min-w-0 flex items-center gap-1.5">
                           {isOutbound ? (
                             <span className="text-[11px] font-semibold text-emerald-700 dark:text-[#9bd4ff] truncate">
-                              我 ({msg.account_email}) → {msg.to_address}
+                              {tr('我', 'Me')} ({msg.account_email}) →{' '}
+                              {msg.to_address}
                             </span>
                           ) : showSenderHeader ? (
                             <span className="text-xs font-semibold text-[#2481cc] dark:text-[#6ab2f2] truncate">
-                              {msg.from_name || msg.from_address || '未知发件人'}
+                              {msg.from_name ||
+                                msg.from_address ||
+                                tr('未知发件人', 'Unknown sender')}
                               {msg.from_name && msg.from_address && (
                                 <span className="font-normal text-[11px] text-slate-400 dark:text-[#6c7883] ml-1">
                                   &lt;{msg.from_address}&gt;
@@ -837,10 +908,13 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                             {msg.mailbox &&
                               msg.mailbox.toUpperCase() !== 'INBOX' && (
                                 <span
-                                  title={`垃圾箱巡检发现 (${msg.mailbox})`}
+                                  title={tr(
+                                    `垃圾箱巡检发现 (${msg.mailbox})`,
+                                    `Found in spam/junk folder (${msg.mailbox})`
+                                  )}
                                   className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium"
                                 >
-                                  垃圾箱
+                                  {tr('垃圾箱', 'Spam')}
                                 </span>
                               )}
                             {activeChat.kind !== 'channel' && (
@@ -853,7 +927,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                                       `acc:${msg.id}`
                                     )
                                   }
-                                  title={`收件邮箱: ${msg.account_email}（点击一键复制邮箱地址）`}
+                                  title={tr(
+                                    `收件邮箱: ${msg.account_email}（点击一键复制邮箱地址）`,
+                                    `Recipient mailbox: ${msg.account_email} (Click to copy)`
+                                  )}
                                   className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium max-w-[185px] truncate transition-colors cursor-pointer ${
                                     copiedId === `acc:${msg.id}`
                                       ? 'bg-emerald-600 text-white'
@@ -864,7 +941,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                                     <>
                                       <Check className="w-2.5 h-2.5 shrink-0" />
                                       <span className="truncate">
-                                        已复制 {msg.account_email}
+                                        {tr(
+                                          `已复制 ${msg.account_email}`,
+                                          `Copied ${msg.account_email}`
+                                        )}
                                       </span>
                                     </>
                                   ) : (
@@ -899,8 +979,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                                       }
                                       title={
                                         accountScopeId === msg.account_id
-                                          ? '恢复显示全部邮箱收到的消息'
-                                          : `仅筛选 ${msg.account_email} 在此对话中的邮件`
+                                          ? tr(
+                                              '恢复显示全部邮箱收到的消息',
+                                              'Show messages from all mailboxes'
+                                            )
+                                          : tr(
+                                              `仅筛选 ${msg.account_email} 在此对话中的邮件`,
+                                              `Only show messages for ${msg.account_email} in this chat`
+                                            )
                                       }
                                       className={`p-1 rounded-md transition-colors cursor-pointer ${
                                         accountScopeId === msg.account_id
@@ -921,14 +1007,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                       <div className="text-[13.5px] font-semibold text-slate-900 dark:text-white leading-snug break-words">
                         {isTranslatedOpen && msg.translated_subject
                           ? msg.translated_subject
-                          : msg.subject || '（无主题）'}
+                          : msg.subject || tr('（无主题）', '(No subject)')}
                       </div>
                       {isTranslatedOpen &&
                         msg.translated_subject &&
                         msg.subject &&
                         msg.translated_subject !== msg.subject && (
                           <div className="text-[11px] text-slate-400 dark:text-[#9ab1c7] mt-0.5 break-words">
-                            原题: {msg.subject}
+                            {tr('原题:', 'Original:')} {msg.subject}
                           </div>
                         )}
 
@@ -982,17 +1068,17 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                             className="text-xs font-medium text-[#2481cc] dark:text-[#7cc4ff] hover:underline cursor-pointer"
                           >
                             {loadingFullTextIds[msg.id]
-                              ? '正在加载全文…'
+                              ? tr('正在加载全文…', 'Loading full text…')
                               : expanded
-                              ? '收起正文 ▴'
-                              : '展开全部正文 ▾'}
+                              ? tr('收起正文 ▴', 'Collapse ▴')
+                              : tr('展开全部正文 ▾', 'Show full text ▾')}
                           </button>
                           {msg.has_html && (
                             <button
                               onClick={() => onOpenHTMLModal(msg)}
                               className="text-xs font-medium text-[#2481cc] dark:text-[#7cc4ff] hover:underline cursor-pointer"
                             >
-                              打开完整富文本排版 ↗
+                              {tr('打开完整富文本排版 ↗', 'Open full HTML view ↗')}
                             </button>
                           )}
                         </div>
@@ -1011,7 +1097,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                             <div className="flex items-center gap-2 min-w-0">
                               <KeyRound className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                               <span className="text-xs text-emerald-800 dark:text-emerald-300 font-medium">
-                                验证码
+                                {tr('验证码', 'Verification Code')}
                               </span>
                             </div>
                             <span className="font-mono text-base font-bold tracking-widest text-emerald-950 dark:text-emerald-100 select-all">
@@ -1031,12 +1117,22 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                             {isCopiedOTP ? (
                               <>
                                 <Check className="w-3.5 h-3.5" />
-                                <span>已复制验证码 {msg.otp_code}</span>
+                                <span>
+                                  {tr(
+                                    `已复制验证码 ${msg.otp_code}`,
+                                    `Copied OTP ${msg.otp_code}`
+                                  )}
+                                </span>
                               </>
                             ) : (
                               <>
                                 <Copy className="w-3.5 h-3.5" />
-                                <span>点击复制验证码 {msg.otp_code}</span>
+                                <span>
+                                  {tr(
+                                    `点击复制验证码 ${msg.otp_code}`,
+                                    `Click to copy OTP ${msg.otp_code}`
+                                  )}
+                                </span>
                               </>
                             )}
                           </button>
@@ -1053,7 +1149,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                             className="col-span-3 py-1.5 px-3 rounded-xl bg-[#3390ec]/12 hover:bg-[#3390ec]/20 dark:bg-[#3390ec]/25 dark:hover:bg-[#3390ec]/35 text-[#1f78d1] dark:text-[#7cc4ff] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
                           >
                             <Link2 className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">打开确认/验证链接</span>
+                            <span className="truncate">
+                              {tr('打开确认/验证链接', 'Open verification link')}
+                            </span>
                             <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
                           </a>
 
@@ -1065,7 +1163,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                                 `verify:${msg.id}`
                               )
                             }
-                            title="复制确认链接（方便粘贴至防关联或无痕浏览器打开）"
+                            title={tr(
+                              '复制确认链接（方便粘贴至防关联或无痕浏览器打开）',
+                              'Copy verification link (for pasting into incognito or anti-detect browsers)'
+                            )}
                             className={`col-span-2 py-1.5 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                               isCopiedVerify
                                 ? 'bg-emerald-600 text-white'
@@ -1075,12 +1176,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                             {isCopiedVerify ? (
                               <>
                                 <Check className="w-3.5 h-3.5" />
-                                <span>已复制链接</span>
+                                <span>{tr('已复制链接', 'Link copied')}</span>
                               </>
                             ) : (
                               <>
                                 <Copy className="w-3.5 h-3.5" />
-                                <span>复制验证链接</span>
+                                <span>
+                                  {tr('复制验证链接', 'Copy verify link')}
+                                </span>
                               </>
                             )}
                           </button>
@@ -1105,7 +1208,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                                   {att.filename}
                                 </div>
                                 <div className="text-[11px] text-slate-500 dark:text-[#9ab1c7]">
-                                  {formatBytes(att.size)} · 点击下载附件
+                                  {formatTGBytes(att.size)} ·{' '}
+                                  {tr('点击下载附件', 'Click to download')}
                                 </div>
                               </div>
                             </a>
@@ -1131,7 +1235,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                               ) : (
                                 <Languages className="w-3 h-3" />
                               )}
-                              <span>{isTranslatedOpen ? '原文' : '译'}</span>
+                              <span>
+                                {isTranslatedOpen
+                                  ? tr('原文', 'Original')
+                                  : tr('译', 'Translate')}
+                              </span>
                             </button>
                           )}
 
@@ -1144,12 +1252,20 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                             ) : (
                               <FileText className="w-3 h-3" />
                             )}
-                            <span>{msg.has_html ? '原信排版' : '详情'}</span>
+                            <span>
+                              {msg.has_html
+                                ? tr('原信排版', 'Original HTML')
+                                : tr('详情', 'Details')}
+                            </span>
                           </button>
 
                           <button
                             onClick={() => onToggleStar(msg)}
-                            title={msg.is_starred ? '取消星标' : '加星标'}
+                            title={
+                              msg.is_starred
+                                ? tr('取消星标', 'Unstar')
+                                : tr('加星标', 'Star')
+                            }
                             className="p-1 rounded-md text-slate-400 hover:text-amber-400 hover:bg-black/5 dark:text-[#9ab1c7] dark:hover:bg-white/10 transition-colors cursor-pointer"
                           >
                             <Star
@@ -1164,7 +1280,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                           {!isOutbound && (
                             <button
                               onClick={() => onToggleRead(msg)}
-                              title={msg.is_read ? '标为未读' : '标为已读'}
+                              title={
+                                msg.is_read
+                                  ? tr('标为未读', 'Mark as unread')
+                                  : tr('标为已读', 'Mark as read')
+                              }
                               className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-black/5 dark:text-[#9ab1c7] dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"
                             >
                               {msg.is_read ? (
@@ -1177,7 +1297,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
 
                           <button
                             onClick={() => onDeleteMessage(msg)}
-                            title="删除此消息"
+                            title={tr('删除此消息', 'Delete message')}
                             className="p-1 rounded-md text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:text-[#9ab1c7] dark:hover:text-rose-300 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1188,7 +1308,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                           <span>{formatTGBubbleTime(msg.received_at)}</span>
                           {msg.is_read || isOutbound ? (
                             <span
-                              title={isOutbound ? '已通过 SMTP 发出' : '已读'}
+                              title={
+                                isOutbound
+                                  ? tr('已通过 SMTP 发出', 'Sent via SMTP')
+                                  : tr('已读', 'Read')
+                              }
                               className="inline-flex items-center"
                             >
                               <CheckCheck
@@ -1201,7 +1325,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                             </span>
                           ) : (
                             <span
-                              title="未读新消息"
+                              title={tr('未读新消息', 'Unread message')}
                               className="inline-flex items-center gap-0.5 text-[#3390ec] font-semibold"
                             >
                               <Check className="w-3.5 h-3.5" />
@@ -1222,7 +1346,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
       {(showScrollBottom || newBelowCount > 0) && (
         <button
           onClick={() => scrollToBottom(true)}
-          title="回到底部最新消息"
+          title={tr('回到底部最新消息', 'Jump to latest message')}
           className="absolute right-5 bottom-20 z-20 w-10 h-10 rounded-full bg-white dark:bg-[#243447] text-slate-700 dark:text-white shadow-lg border border-slate-200/80 dark:border-[#32465e] flex items-center justify-center hover:scale-105 transition-transform cursor-pointer"
         >
           <ArrowDown className="w-4 h-4" />
@@ -1242,17 +1366,29 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
               {isOTPBot && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 text-[11px] font-semibold shrink-0">
                   <KeyRound className="w-3 h-3" />
-                  <span>验证码聚合</span>
+                  <span>{tr('验证码聚合', 'OTP Feed')}</span>
                 </span>
               )}
               <span className="truncate text-[11px] text-slate-500 dark:text-[#7f91a4]">
                 {isOTPBot
                   ? orderedMessages.length < total
-                    ? `已显示 ${orderedMessages.length} / ${total} 条验证码`
-                    : `共 ${total} 条验证码`
+                    ? tr(
+                        `已显示 ${orderedMessages.length} / ${total} 条验证码`,
+                        `Showing ${orderedMessages.length} of ${total} OTPs`
+                      )
+                    : tr(
+                        `共 ${total} 条验证码`,
+                        `${total} ${total === 1 ? 'OTP' : 'OTPs'} total`
+                      )
                   : orderedMessages.length < total
-                  ? `已显示 ${orderedMessages.length} / ${total} 封邮件`
-                  : `共 ${total} 封邮件`}
+                  ? tr(
+                      `已显示 ${orderedMessages.length} / ${total} 封邮件`,
+                      `Showing ${orderedMessages.length} of ${total} emails`
+                    )
+                  : tr(
+                      `共 ${total} 封邮件`,
+                      `${total} ${total === 1 ? 'email' : 'emails'} total`
+                    )}
               </span>
             </div>
 
@@ -1271,12 +1407,22 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                   {copiedId === 'footer_otp' ? (
                     <>
                       <Check className="w-3.5 h-3.5" />
-                      <span>已复制 {latestOTPMessage.otp_code}</span>
+                      <span>
+                        {tr(
+                          `已复制 ${latestOTPMessage.otp_code}`,
+                          `Copied ${latestOTPMessage.otp_code}`
+                        )}
+                      </span>
                     </>
                   ) : (
                     <>
                       <Copy className="w-3.5 h-3.5" />
-                      <span>复制最新码 {latestOTPMessage.otp_code}</span>
+                      <span>
+                        {tr(
+                          `复制最新码 ${latestOTPMessage.otp_code}`,
+                          `Copy latest ${latestOTPMessage.otp_code}`
+                        )}
+                      </span>
                     </>
                   )}
                 </button>
@@ -1296,12 +1442,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                   {copiedId === 'footer_verify' ? (
                     <>
                       <Check className="w-3.5 h-3.5" />
-                      <span>已复制确认链接</span>
+                      <span>{tr('已复制确认链接', 'Verify link copied')}</span>
                     </>
                   ) : (
                     <>
                       <Link2 className="w-3.5 h-3.5" />
-                      <span>复制最新确认链接</span>
+                      <span>
+                        {tr('复制最新确认链接', 'Copy latest verify link')}
+                      </span>
                     </>
                   )}
                 </button>
@@ -1325,12 +1473,12 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                   {currentSenderThread?.is_muted ? (
                     <>
                       <Bell className="w-3.5 h-3.5" />
-                      <span>开启通知</span>
+                      <span>{tr('开启通知', 'Unmute')}</span>
                     </>
                   ) : (
                     <>
                       <BellOff className="w-3.5 h-3.5" />
-                      <span>静音对话</span>
+                      <span>{tr('静音对话', 'Mute chat')}</span>
                     </>
                   )}
                 </button>
@@ -1349,7 +1497,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                         : ''
                     }`}
                   />
-                  <span>同步频道</span>
+                  <span>{tr('同步频道', 'Sync channel')}</span>
                 </button>
               )}
 
@@ -1360,7 +1508,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#3390ec]/12 text-[#2481cc] dark:bg-[#3390ec]/25 dark:text-[#6ab2f2] text-xs font-medium cursor-pointer"
                 >
                   <CheckCheck className="w-3.5 h-3.5" />
-                  <span>全部已读</span>
+                  <span>{tr('全部已读', 'Mark all read')}</span>
                 </button>
               )}
             </div>
@@ -1375,7 +1523,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
             {/* 发件号、收件人与主题微调条 */}
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-[#8fa2b7]">
               <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                <span>发件号:</span>
+                <span>{tr('发件号:', 'From:')}</span>
                 <select
                   value={replyFromAccountId}
                   onChange={(e) =>
@@ -1395,7 +1543,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                   type="email"
                   value={replyToEmail}
                   onChange={(e) => setReplyToEmail(e.target.value)}
-                  placeholder="收件人邮箱..."
+                  placeholder={tr('收件人邮箱...', 'Recipient email...')}
                   className="w-44 sm:w-52 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#242f3d] text-slate-800 dark:text-slate-100 outline-none focus:ring-1 focus:ring-[#3390ec]"
                 />
               </div>
@@ -1405,7 +1553,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                 onClick={() => setShowSubjectInput((v) => !v)}
                 className="text-[#2481cc] dark:text-[#6ab2f2] hover:underline cursor-pointer"
               >
-                {showSubjectInput ? '收起主题' : '自定义主题'}
+                {showSubjectInput
+                  ? tr('收起主题', 'Hide subject')
+                  : tr('自定义主题', 'Custom subject')}
               </button>
             </div>
 
@@ -1414,7 +1564,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                 type="text"
                 value={replySubject}
                 onChange={(e) => setReplySubject(e.target.value)}
-                placeholder="可选：填写邮件主题（留空默认 Re: 上一封主题）"
+                placeholder={tr(
+                  '可选：填写邮件主题（留空默认 Re: 上一封主题）',
+                  'Optional: Email subject (defaults to Re: previous subject)'
+                )}
                 className="w-full px-3 py-1.5 rounded-xl text-xs bg-slate-100 dark:bg-[#242f3d] text-slate-900 dark:text-white outline-none focus:ring-1 focus:ring-[#3390ec]"
               />
             )}
@@ -1435,6 +1588,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                           prev.filter((_, i) => i !== idx)
                         )
                       }
+                      title={tr('移除附件', 'Remove attachment')}
                       className="text-slate-400 hover:text-rose-500 cursor-pointer"
                     >
                       <X className="w-3 h-3" />
@@ -1468,7 +1622,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                title="添加附件发送"
+                title={tr('添加附件发送', 'Attach files')}
                 className="p-2.5 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#242f3d] transition-colors shrink-0 cursor-pointer"
               >
                 <Paperclip className="w-4 h-4" />
@@ -1484,7 +1638,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                     handleSendReply();
                   }
                 }}
-                placeholder="输入回信内容...（⌘+Enter 快捷发送）"
+                placeholder={tr(
+                  '输入回信内容...（⌘+Enter 快捷发送）',
+                  'Write a reply... (⌘+Enter to send)'
+                )}
                 className="flex-1 max-h-28 py-2 px-3.5 rounded-2xl bg-[#f1f3f5] dark:bg-[#242f3d] text-xs sm:text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#6c7883] outline-none focus:ring-1 focus:ring-[#3390ec] resize-none leading-relaxed"
               />
 
@@ -1494,7 +1651,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                   sendingReply ||
                   (!replyText.trim() && replyFiles.length === 0)
                 }
-                title="通过 SMTP 发送回信"
+                title={tr('通过 SMTP 发送回信', 'Send reply via SMTP')}
                 className="w-9 h-9 rounded-full bg-[#3390ec] hover:bg-[#2881d8] disabled:opacity-45 text-white flex items-center justify-center shadow-xs shrink-0 transition-all cursor-pointer"
               >
                 {sendingReply ? (
