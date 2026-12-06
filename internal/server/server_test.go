@@ -602,3 +602,131 @@ func jsonNumber(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)
 }
+
+func TestCloudflaredRealIPAndAntiSpoof(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:        "0.0.0.0",
+		Port:        18891,
+		DataDir:     dir,
+		DisableKey:  true,
+		RequireAuth: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "mailbox.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	_ = st.SaveSettings(store.SystemSettings{
+		AllowLAN:  true,
+		AccessPIN: "654321",
+	})
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+
+	srv := New(cfg, st, mgr, hub)
+
+	// 1. cloudflared 容器反代（无 X-Real-IP，仅携带 CF-Connecting-IP 与 X-Forwarded-For）：
+	// 扫描器输错 5 次只锁定扫描器公网 IP，绝不误锁 cloudflared 内网 IP (172.18.0.3)，主人自身公网 IP 仍可正常登录
+	for i, wrong := range []string{"0001", "0002", "0003", "0004", "0005"} {
+		req := httptest.NewRequest(http.MethodPost, "https://mail.example.com/api/lan-auth", bytes.NewBufferString(`{"pin":"`+wrong+`"}`))
+		req.RemoteAddr = "172.18.0.3:45100" // Docker 内网 cloudflared 容器 IP
+		req.Header.Set("CF-Connecting-IP", "203.0.113.91")
+		req.Header.Set("X-Forwarded-For", "8.8.8.8, 203.0.113.91")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		want := http.StatusUnauthorized
+		if i == 4 {
+			want = http.StatusTooManyRequests
+		}
+		if rec.Code != want {
+			t.Fatalf("cloudflared scanner attempt %d: want %d, got %d", i+1, want, rec.Code)
+		}
+	}
+
+	ownerReq := httptest.NewRequest(http.MethodPost, "https://mail.example.com/api/lan-auth", bytes.NewBufferString(`{"pin":"654321"}`))
+	ownerReq.RemoteAddr = "172.18.0.3:45101" // 同一 cloudflared 内网对端
+	ownerReq.Header.Set("CF-Connecting-IP", "198.51.100.200")
+	ownerReq.Header.Set("X-Forwarded-For", "198.51.100.200")
+	ownerReq.Header.Set("Cf-Visitor", `{"scheme":"https"}`)
+	ownerRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(ownerRec, ownerReq)
+	if ownerRec.Code != http.StatusOK {
+		t.Fatalf("owner login via cloudflared should succeed (200) despite scanner lock, got %d: %s", ownerRec.Code, ownerRec.Body.String())
+	}
+	cookies := ownerRec.Result().Cookies()
+	if len(cookies) == 0 || !cookies[0].Secure {
+		t.Fatalf("expected Secure cookie when Cf-Visitor indicates https")
+	}
+
+	// 2. 防绕过验证：攻击者未经过 Cloudflare 直连本地 Nginx/Caddy 并每轮伪造随机 CF-Connecting-IP，必须按真实外部公网 IP 锁定
+	for i, wrong := range []string{"2001", "2002", "2003", "2004", "2005"} {
+		req := httptest.NewRequest(http.MethodPost, "https://mail.example.com/api/lan-auth", bytes.NewBufferString(`{"pin":"`+wrong+`"}`))
+		req.RemoteAddr = "127.0.0.1:46000"                                // 本地 Nginx / Caddy
+		req.Header.Set("X-Real-IP", "198.51.100.44")                      // 本地 Nginx 记录的真实非 CF 外部对端
+		req.Header.Set("CF-Connecting-IP", "192.0.2."+strconv.Itoa(i+10)) // 攻击者伪造的随机 CF 头
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		want := http.StatusUnauthorized
+		if i == 4 {
+			want = http.StatusTooManyRequests
+		}
+		if rec.Code != want {
+			t.Fatalf("direct-to-nginx spoofing CF-Connecting-IP attempt %d: want %d, got %d", i+1, want, rec.Code)
+		}
+	}
+
+	// 3. Cloudflare CDN 小黄云 -> 本地默认 Nginx（X-Real-IP 为 Cloudflare 官方边缘节点 IP 172.68.132.15）应正确穿透提取 CF-Connecting-IP
+	cfCDNReq := httptest.NewRequest(http.MethodGet, "https://mail.example.com/api/health", nil)
+	cfCDNReq.RemoteAddr = "127.0.0.1:46001"
+	cfCDNReq.Header.Set("X-Real-IP", "172.68.132.15")
+	cfCDNReq.Header.Set("CF-Connecting-IP", "203.0.113.188")
+	if gotIP := srv.clientIP(cfCDNReq); gotIP != "203.0.113.188" {
+		t.Fatalf("expected clientIP via Cloudflare CDN + Nginx to be 203.0.113.188, got %q", gotIP)
+	}
+
+	// 4. 非 RequireAuth 桌面模式下本机 127.0.0.1 运行 cloudflared：不得误入回环免密通道或误报 Host 403，且锁定访客 IP 不影响本机浏览器直连
+	desktopCfg := *cfg
+	desktopCfg.RequireAuth = false
+	desktopSrv := New(&desktopCfg, st, mgr, hub)
+
+	tunnelReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18891/api/overview", nil)
+	tunnelReq.Host = "mail.tunnel.example"
+	tunnelReq.RemoteAddr = "127.0.0.1:51234"
+	tunnelReq.Header.Set("CF-Connecting-IP", "203.0.113.77")
+	tunnelReq.Header.Set("X-Forwarded-Proto", "https")
+	tunnelRec := httptest.NewRecorder()
+	desktopSrv.Handler().ServeHTTP(tunnelRec, tunnelReq)
+	if tunnelRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected unauthenticated loopback cloudflared API request to require PIN (401), got %d: %s", tunnelRec.Code, tunnelRec.Body.String())
+	}
+
+	// 即使 cloudflared 配置了 --http-host-header localhost，携带转发头的请求也绝不能免密穿透
+	tunnelLocalHostReq := httptest.NewRequest(http.MethodGet, "http://localhost:18891/api/settings", nil)
+	tunnelLocalHostReq.RemoteAddr = "127.0.0.1:51235"
+	tunnelLocalHostReq.Header.Set("CF-Connecting-IP", "203.0.113.77")
+	tunnelLocalHostRec := httptest.NewRecorder()
+	desktopSrv.Handler().ServeHTTP(tunnelLocalHostRec, tunnelLocalHostReq)
+	if tunnelLocalHostRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected loopback tunnel with localhost Host header to still require PIN (401), got %d", tunnelLocalHostRec.Code)
+	}
+
+	// 本机浏览器无转发头直连仍正常免密访问
+	directLocalReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18891/api/overview", nil)
+	directLocalReq.RemoteAddr = "127.0.0.1:51236"
+	directLocalRec := httptest.NewRecorder()
+	desktopSrv.Handler().ServeHTTP(directLocalRec, directLocalReq)
+	if directLocalRec.Code != http.StatusOK {
+		t.Fatalf("expected direct local browser request to remain passwordless (200), got %d", directLocalRec.Code)
+	}
+}

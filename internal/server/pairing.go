@@ -40,7 +40,7 @@ func (s *Server) handleCreatePairing(w http.ResponseWriter, r *http.Request) {
 			base = urls[0]
 		} else {
 			scheme := "http"
-			if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			if isForwardedHTTPS(r) {
 				scheme = "https"
 			}
 			base = fmt.Sprintf("%s://%s", scheme, r.Host)
