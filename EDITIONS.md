@@ -15,8 +15,8 @@
 | **垃圾邮件箱 (`Spam/Junk`) 2 分钟防漏巡检** | ✅ 内置 | ✅ 内置 |
 | **国内外邮箱智能代理分流（Gmail 走代理 / QQ 163 直连）** | ✅ 内置 | ✅ 内置 |
 | **界面形态与双视图体验** | **清爽双视图 · 默认首屏 TeleMail 对话聚合台 (`/tg`) + 经典三栏 (`/`)**<br>（自动记忆上次停留视图 · 多邮箱筛选胶囊 + 跨邮箱透视） | **全功能双视图 · 经典三栏 (`/`) + TeleMail 双向聊天室 (`/tg`)**<br>（自动记忆上次停留视图 · 三栏全功能设置中心） |
-| **TeleMail (`/tg`) 类 TG 气泡流、邮箱频道、置顶静音与归档夹** | ✅ **内置（只读广播频道模式 · 零发信框）** | ✅ **内置（左收右发双向对话模式）** |
-| **本地离线正则提取 4~8 位验证码与激活链接** | ✅ 内置（详情页 + 聊天室置顶验证码 Bot 秒拷） | ✅ 内置（详情页 + 聊天室置顶验证码 Bot 秒拷） |
+| **TeleMail (`/tg`) 类 TG 气泡/卡片流、People/Feeds 智能分类、一分钟快速分拣、`⌘K` 命令面板与联系人透视抽屉** | ✅ **内置（只读广播频道模式 · 零发信框）** | ✅ **内置（左收右发双向对话模式）** |
+| **本地离线正则提取 4~8 位验证码与激活链接（支持 Catch-All 子地址防串码）** | ✅ 内置（详情页 + 聊天室置顶验证码 Bot 秒拷） | ✅ 内置（详情页 + 聊天室置顶验证码 Bot 秒拷） |
 | **HTML 富文本无脚本沙箱 + 默认拦截追踪像素 + 本地星标** | ✅ 内置 | ✅ 内置 |
 | **手机一次性二维码免密配对（支持直达 `/tg` 独立图标 PWA）** | ✅ 内置 | ✅ 内置 |
 | **本地 `GET /api/v1/otp/latest?wait=25s` 0ms 接码 API** | ✅ 内置 | ✅ 内置 |
@@ -33,7 +33,7 @@
 `Lite` 版并非简单的“界面隐藏开关”，而是在保留完整的**本地多邮箱聚合三栏与类 TG 只读看信界面 (`/tg`)** 的同时，于编译阶段将一切发信与第三方外联代码彻底排除在可执行程序之外：
 
 1. **后端 Go `-tags lite` 文件级隔离**：
-   - 本地只读类 TG 聚合接口（`internal/server/handlers_tg_read.go`：`/api/tg/threads`、`/api/tg/messages`、`/api/tg/prefs`）由纯本地 SQLite 驱动，双版本共享；
+   - 本地只读类 TG 聚合接口（`internal/server/handlers_tg_read.go`：`/api/tg/threads`、`/api/tg/messages`、`/api/tg/prefs`、`/api/tg/triage`）由纯本地 SQLite 驱动，双版本共享；
    - `internal/mail/smtp.go`（`//go:build !lite`）不参与编译，`net/smtp` 发信协议栈不进入二进制；
    - `internal/translate/translator.go`（`//go:build !lite`）不参与编译，无任何 `translate.googleapis.com` 域名或请求逻辑；
    - `internal/notify/bark.go` 与 `internal/notify/tgbot.go`（`//go:build !lite`）不参与编译，无任何 `api.day.app` 或 `api.telegram.org` 请求与后台轮询协程；

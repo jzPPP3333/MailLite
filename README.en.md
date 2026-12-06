@@ -61,8 +61,10 @@ Every release builds **two physically isolated single-binary editions** at compi
 
 ### 1. 💬 `TeleMail` (`/tg`) Messenger-Style Inbox (Read-Only in Lite / Two-Way in Full)
 Alongside the classic 3-pane workbench (`/`), **both Lite and Full editions ship with a full Telegram-inspired chat & channel interface (`/tg`)**:
-- **Purpose-Built for Multi-Mailbox Aggregation**: Automatically groups threads by sender across all connected accounts (with `N accounts` cross-mailbox badges, horizontal one-tap account filter pills, and instant recipient copying), or switches to a per-mailbox **Channel View**. Supports pinning, muting, and an archived folder.
-- **Pinned "Verification Bot"**: A deterministic local regex/rule engine extracts **4–8 digit alphanumeric OTP codes** and **one-time Magic Links** offline—copy codes in one click straight from the chat list or open verification links in anti-detect browsers.
+- **Purpose-Built for Multi-Mailbox Aggregation**: Automatically groups threads by sender across all connected accounts (with `N accounts` cross-mailbox badges, horizontal one-tap account filter pills, and instant recipient copying), or switches to a per-mailbox **Channel View**. Supports **Chat Bubble ⇄ Email Card** view toggling, pinning, muting, and an archived folder.
+- **Smart `People / Feeds` Categories & 1-Minute Quick Triage**: Separates real human/service conversations (`People`) from newsletters and automated updates (`Feeds`) with per-sender manual overrides, paired with a **1-Minute Quick Triage** modal to batch-mark stale OTPs read and fold noisy feeds—complete with one-click glassmorphic undo toasts.
+- **`⌘K` Command Palette & Contact Inspector Drawer**: Press `⌘K / Ctrl+K` for spotlight full-text search and instant keyboard navigation, or toggle the right-hand **Contact Inspector (`Alt+I`)** to browse a sender's historical OTPs and shared attachments in one place.
+- **Pinned "Verification Bot"**: A deterministic local regex/rule engine extracts **4–8 digit alphanumeric OTP codes** (including trailing-punctuation English sentences) and **one-time Magic Links** offline—copy codes in one click straight from the chat list or open verification links in anti-detect browsers.
 - **Strict Edition Boundaries**: `Lite` renders a **read-only broadcast channel bar** (zero compose inputs, zero accidental outbound mail), while `Full` adds an inline chat composer for **instant SMTP replies and file attachments**.
 
 ### 2. 🛡️ Auditable Local Privacy & Hardened Web Security
@@ -70,7 +72,7 @@ Designed from the ground up for emails containing login codes, password-reset li
 - **Zero LLMs · Zero Telemetry**: No OpenAI/Anthropic SDKs, analytics beacons, or external fonts. OTP extraction, magic-link detection, and trigram full-text search (SQLite FTS5) run **100% offline**.
 - **Anti-Tracking HTML Sandbox**: Email HTML renders inside a scriptless isolated `iframe` (without `allow-same-origin`) enforced by a strict CSP (`sandbox; default-src 'none'; img-src 'self' data:`). **External images, remote fonts, and `1×1` tracking pixels are stripped by default** so senders cannot leak your IP or read timestamps; images can be revealed per message on demand.
 - **Local Secret Redaction Before Translation (Full)**: When manually translating foreign emails, OTP codes, tokenized URLs, and long secrets are masked locally as `[[MHS_0]]` placeholders before text leaves your machine, then restored locally afterward. Security/auth emails automatically bypass pre-translation.
-- **AES-256-GCM Credential Vault & Gateway Guards**: App passwords, access PINs, TOTP secrets, and API/push tokens are encrypted at rest with **AES-256-GCM** (stored in macOS Keychain by default, or a `0600` master key / `MAILBOX_MASTER_KEY` on Linux, Windows & Docker). Built-in **DNS Rebinding host validation**, **same-origin CSRF guards**, **attachment XSS sandboxing**, and **constant-time auth with per-IP brute-force cooldowns**.
+- **AES-256-GCM Credential Vault & Reverse-Proxy Guards**: App passwords, access PINs, TOTP secrets, and API/push tokens are encrypted at rest with **AES-256-GCM** (stored in macOS Keychain by default, or a `0600` master key / `MAILBOX_MASTER_KEY` on Linux, Windows & Docker). Built-in **DNS Rebinding host validation**, **same-origin CSRF guards**, **attachment XSS sandboxing**, **Cloudflare edge CIDR verification & real client IP extraction (preventing spoofed `CF-Connecting-IP` lock bypasses, blocking unauthenticated loopback `cloudflared` tunnel bypasses, and honoring `Cf-Visitor` HTTPS)**, and **constant-time auth with per-IP brute-force cooldowns**.
 
 ### 3. 🌐 Smart Split-Proxy Routing & Spam Folder Rescue
 - **Anti-Timeout + Anti-Risk-Control**: International providers (`Gmail`, `Outlook`, `iCloud`, `Fastmail`) automatically route through your HTTP/SOCKS5 proxy (with one-click local port auto-detection & latency probing for Clash / Surge / v2ray), while domestic providers (`QQ Mail`, `NetEase 163/126`, `Tencent/Alibaba/Feishu Exmail`) are **forced `DIRECT`** to prevent geo-anomaly account locks—including native **RFC 2971 `IMAP ID`** handshakes for NetEase.
@@ -192,7 +194,7 @@ curl -s -H "Authorization: Bearer mht_your_readonly_token" \
 
 | Query Param | Description |
 | --- | --- |
-| `to` (or `email`) | Filter by recipient mailbox address (optional; omit to match across all accounts) |
+| `to` (or `email`) | Exact recipient filter with native **Catch-All sub-address & `+` alias boundary matching** (querying `1@catchall.dev` never bleeds into `21@catchall.dev`; falls back across `X-Original-To` / `Envelope-To` / `Delivered-To` headers and echoes the matched sub-address in `to_address` & push notifications) |
 | `sender` (or `from`) | Case-insensitive substring filter on sender address or display name (e.g. `github`, `openai`) |
 | `after_id` | Only match messages with `id > after_id` to prevent reading stale codes across parallel test runs |
 | `within` | Lookback window (defaults to `30m`; accepts `5m`, `300`, or `0` / `all` for no time limit) |
@@ -254,6 +256,7 @@ Paste `email@example.com----app_password` lines to **batch-import dozens of acco
 | --- | --- |
 | `MAILBOX_ACCESS_PIN` | Initial access passcode (applied when no passcode is stored in SQLite yet; required in `--require-auth` / Docker mode) |
 | `MAILBOX_MASTER_KEY` | Custom AES-256-GCM master key (if unset: stored in macOS Keychain on Darwin, or persisted as `0600` `.master.key` on Linux/Windows/Docker) |
+| `MAILBOX_TRUSTED_PROXIES` | Comma-separated list of trusted reverse-proxy peer IPs or CIDRs (e.g. `172.16.0.0/12,10.0.0.0/8`) allowed to supply forwarded client IP headers |
 | `HTTPS_PROXY` / `ALL_PROXY` | Fallback system proxy candidates (can also be configured independently inside Web Settings) |
 
 ---
