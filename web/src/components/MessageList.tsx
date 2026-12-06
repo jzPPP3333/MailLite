@@ -1,0 +1,401 @@
+import React, { useState } from 'react';
+import {
+  Search,
+  RefreshCw,
+  CheckCheck,
+  Paperclip,
+  Star,
+  Copy,
+  Check,
+  X,
+  Inbox,
+  PanelLeftOpen,
+  Send,
+  Sun,
+  Moon,
+  Menu,
+} from 'lucide-react';
+import { copyText, formatRelativeTime, type MessageSummary } from '../api/client';
+import { IS_LITE_EDITION } from '../edition';
+import type { ResolvedTheme, ThemeMode } from '../theme';
+
+interface MessageListProps {
+  messages: MessageSummary[];
+  total: number;
+  loading: boolean;
+  syncingAll: boolean;
+  selectedMessageId: number | null;
+  searchQuery: string;
+  title: string;
+  sidebarCollapsed: boolean;
+  themeMode: ThemeMode;
+  resolvedTheme: ResolvedTheme;
+  onToggleTheme: () => void;
+  onSwitchTelegram?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
+  onExpandSidebar: () => void;
+  onOpenMobileMenu: () => void;
+  onSearchChange: (q: string) => void;
+  onSelectMessage: (msg: MessageSummary) => void;
+  onToggleStar: (msg: MessageSummary) => void;
+  onMarkAllRead: () => void;
+  onSyncAll: () => void;
+  onLoadMore: () => void;
+}
+
+export const MessageList: React.FC<MessageListProps> = ({
+  messages,
+  total,
+  loading,
+  syncingAll,
+  selectedMessageId,
+  searchQuery,
+  title,
+  sidebarCollapsed,
+  themeMode,
+  resolvedTheme,
+  onToggleTheme,
+  onSwitchTelegram,
+  onExpandSidebar,
+  onOpenMobileMenu,
+  onSearchChange,
+  onSelectMessage,
+  onToggleStar,
+  onMarkAllRead,
+  onSyncAll,
+  onLoadMore,
+}) => {
+  const [copiedId, setCopiedId] = useState<number | null>(null);
+
+  const freshUnreadOTP = React.useMemo(() => {
+    const now = Date.now();
+    return messages.find((m) => {
+      if (!m.otp_code || m.is_read) return false;
+      const ts = new Date(m.received_at).getTime();
+      return !Number.isNaN(ts) && now - ts <= 15 * 60 * 1000;
+    });
+  }, [messages]);
+
+  const handleCopyOTP = async (e: React.MouseEvent, msg: MessageSummary) => {
+    e.stopPropagation();
+    if (!msg.otp_code) return;
+    await copyText(msg.otp_code);
+    setCopiedId(msg.id);
+    setTimeout(() => {
+      setCopiedId((prev) => (prev === msg.id ? null : prev));
+    }, 1800);
+  };
+
+  const themeTooltip =
+    resolvedTheme === 'dark'
+      ? `当前：夜间深色${themeMode === 'system' ? '（跟随系统）' : ''} · 点击切换日间模式`
+      : `当前：日间浅色${themeMode === 'system' ? '（跟随系统）' : ''} · 点击切换夜间模式`;
+
+  return (
+    <section className="w-full md:w-96 shrink-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col h-full safe-area-top">
+      {/* 顶部标题与全局动作栏 */}
+      <div className="h-14 px-4 flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80">
+        <div className="flex items-center gap-2 min-w-0">
+          {/* 手机端菜单按钮 */}
+          <button
+            onClick={onOpenMobileMenu}
+            title="打开邮箱导航"
+            className="md:hidden p-1.5 -ml-1 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+
+          {/* 桌面端侧栏收起时的展开按钮 */}
+          {sidebarCollapsed && (
+            <button
+              onClick={onExpandSidebar}
+              title="展开左侧邮箱栏"
+              className="hidden md:inline-flex p-1.5 -ml-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+            </button>
+          )}
+
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+            {title}
+          </h2>
+          <span className="text-xs text-slate-400 dark:text-slate-500 shrink-0">
+            ({total})
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1">
+          {!IS_LITE_EDITION && onSwitchTelegram && (
+            <a
+              href="/tg"
+              onClick={onSwitchTelegram}
+              title="切换 Telegram 对话看信 (/tg)"
+              className={`${
+                sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'
+              } p-1.5 rounded-lg text-[#2481cc] hover:bg-sky-50 dark:text-[#6ab2f2] dark:hover:bg-slate-800 transition-colors`}
+            >
+              <Send className="w-4 h-4" />
+            </a>
+          )}
+
+          {/* 当左侧栏在桌面端收起或处于移动端时，在列表顶栏保留日/夜切换入口 */}
+          <button
+            onClick={onToggleTheme}
+            title={themeTooltip}
+            className={`${
+              sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'
+            } p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer`}
+          >
+            {resolvedTheme === 'dark' ? (
+              <Sun className="w-4 h-4 text-amber-400" />
+            ) : (
+              <Moon className="w-4 h-4" />
+            )}
+          </button>
+
+          <button
+            onClick={onMarkAllRead}
+            title="当前视图全部标为已读"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <CheckCheck className="w-4 h-4" />
+          </button>
+          <button
+            onClick={onSyncAll}
+            title="立即同步全部邮箱"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <RefreshCw
+              className={`w-4 h-4 ${
+                syncingAll ? 'animate-spin text-blue-600 dark:text-blue-400' : ''
+              }`}
+            />
+          </button>
+        </div>
+      </div>
+
+      {/* 搜索输入框 */}
+      <div className="p-3 border-b border-slate-100 dark:border-slate-800/80 space-y-2">
+        <div className="relative flex items-center">
+          <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="搜索主题、发件人、收件号或验证码..."
+            className="w-full pl-9 pr-8 py-1.5 text-xs bg-slate-100/80 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 border border-transparent focus:bg-white dark:focus:bg-slate-800 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 rounded-lg outline-none transition-all"
+          />
+          {searchQuery && (
+            <button
+              onClick={() => onSearchChange('')}
+              className="absolute right-2.5 text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        {freshUnreadOTP && (
+          <div
+            onClick={() => onSelectMessage(freshUnreadOTP)}
+            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/45 border border-emerald-200 dark:border-emerald-800/60 cursor-pointer"
+          >
+            <div className="min-w-0 flex items-center gap-1.5 text-xs">
+              <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-semibold shrink-0">
+                新验证码
+              </span>
+              <span className="font-mono font-bold text-emerald-900 dark:text-emerald-200 tracking-wider">
+                {freshUnreadOTP.otp_code}
+              </span>
+              <span className="text-[11px] text-emerald-700/80 dark:text-emerald-300/75 truncate">
+                · {freshUnreadOTP.from_name || freshUnreadOTP.from_address}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={(e) => handleCopyOTP(e, freshUnreadOTP)}
+              className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-medium cursor-pointer"
+            >
+              {copiedId === freshUnreadOTP.id ? (
+                <>
+                  <Check className="w-3 h-3" />
+                  <span>已复制</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3" />
+                  <span>一键复制</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 邮件卡片流 */}
+      <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70 safe-area-bottom">
+        {loading && messages.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-400 dark:text-slate-500">
+            正在加载邮件列表...
+          </div>
+        ) : messages.length === 0 ? (
+          <div className="p-10 text-center flex flex-col items-center justify-center text-slate-400 dark:text-slate-500">
+            <Inbox className="w-9 h-9 text-slate-300 dark:text-slate-700 mb-2 stroke-[1.5]" />
+            <p className="text-xs">暂无匹配的邮件</p>
+          </div>
+        ) : (
+          <>
+            {messages.map((msg) => {
+              const selected = selectedMessageId === msg.id;
+              const sender = msg.from_name || msg.from_address || '未知发件人';
+              const isCopied = copiedId === msg.id;
+
+              return (
+                <div
+                  key={msg.id}
+                  onClick={() => onSelectMessage(msg)}
+                  className={`px-4 py-3 transition-colors cursor-pointer relative ${
+                    selected
+                      ? 'bg-blue-50/85 dark:bg-blue-950/45'
+                      : !msg.is_read
+                      ? 'bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800/60'
+                      : 'bg-slate-50/35 hover:bg-slate-50 dark:bg-slate-900/40 dark:hover:bg-slate-800/50'
+                  }`}
+                >
+                  {selected && (
+                    <span className="absolute left-0 top-0 bottom-0 w-0.5 bg-blue-600 dark:bg-blue-500" />
+                  )}
+
+                  {/* 第一行：所属收件小号标签 + 时间 */}
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <div className="flex items-center gap-1 min-w-0">
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-medium max-w-[205px] truncate">
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            msg.account_provider === 'gmail'
+                              ? 'bg-rose-500'
+                              : msg.account_provider === 'qq'
+                              ? 'bg-sky-500'
+                              : 'bg-amber-500'
+                          }`}
+                        />
+                        <span className="truncate">
+                          {msg.account_name || msg.account_email}
+                        </span>
+                      </span>
+                      {msg.mailbox && msg.mailbox.toUpperCase() !== 'INBOX' && (
+                        <span
+                          title={`来自垃圾邮件箱巡检 (${msg.mailbox})`}
+                          className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium shrink-0"
+                        >
+                          垃圾箱
+                        </span>
+                      )}
+                    </div>
+
+                    <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0">
+                      {formatRelativeTime(msg.received_at)}
+                    </span>
+                  </div>
+
+                  {/* 第二行：未读蓝点 + 发件人 + 星标/附件 */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {!msg.is_read && (
+                        <span className="w-2 h-2 rounded-full bg-blue-600 dark:bg-blue-500 shrink-0" />
+                      )}
+                      <span
+                        className={`text-xs truncate ${
+                          !msg.is_read
+                            ? 'font-semibold text-slate-900 dark:text-slate-100'
+                            : 'font-medium text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {sender}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {msg.has_attachments && (
+                        <Paperclip className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                      )}
+                      {!IS_LITE_EDITION && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleStar(msg);
+                          }}
+                          className="text-slate-300 dark:text-slate-600 hover:text-amber-400 transition-colors cursor-pointer"
+                        >
+                          <Star
+                            className={`w-3.5 h-3.5 ${
+                              msg.is_starred ? 'fill-amber-400 text-amber-400' : ''
+                            }`}
+                          />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 第三行：邮件主题 + 一键复制验证码胶囊 */}
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <div
+                      className={`text-xs truncate ${
+                        !msg.is_read
+                          ? 'font-medium text-slate-800 dark:text-slate-200'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {msg.subject || '（无主题）'}
+                    </div>
+
+                    {msg.otp_code && (
+                      <button
+                        onClick={(e) => handleCopyOTP(e, msg)}
+                        title="点击一键复制验证码"
+                        className={`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold border transition-all cursor-pointer ${
+                          isCopied
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 dark:hover:bg-emerald-500/25'
+                        }`}
+                      >
+                        {isCopied ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            <span>已复制</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>{msg.otp_code}</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* 第四行：纯文本摘要 */}
+                  {msg.snippet && (
+                    <p className="mt-1 text-[11px] text-slate-400 dark:text-slate-500 line-clamp-1">
+                      {msg.snippet}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+
+            {messages.length < total && (
+              <div className="p-3 text-center">
+                <button
+                  onClick={onLoadMore}
+                  className="px-4 py-1.5 rounded-lg text-xs font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-500/10 transition-colors cursor-pointer"
+                >
+                  加载更多 ({messages.length} / {total})
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </section>
+  );
+};

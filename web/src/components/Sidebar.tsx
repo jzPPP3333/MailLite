@@ -1,0 +1,781 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Inbox,
+  Mail,
+  KeyRound,
+  Star,
+  Plus,
+  Settings,
+  RefreshCw,
+  SlidersHorizontal,
+  AlertCircle,
+  ChevronDown,
+  ChevronRight,
+  PanelLeftClose,
+  Send,
+  Sun,
+  Moon,
+  X,
+  GripVertical,
+  ShieldCheck,
+} from 'lucide-react';
+import {
+  applyAccountOrder,
+  type Account,
+  type OverviewCounts,
+} from '../api/client';
+import { IS_LITE_EDITION } from '../edition';
+import type { ResolvedTheme, ThemeMode } from '../theme';
+
+interface SidebarProps {
+  counts: OverviewCounts;
+  accounts: Account[];
+  selectedFilter: 'all' | 'unread' | 'otp' | 'starred';
+  selectedAccountId: number;
+  sseConnected: boolean;
+  themeMode: ThemeMode;
+  resolvedTheme: ResolvedTheme;
+  onToggleTheme: () => void;
+  onSwitchTelegram?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
+  onCollapseDesktop: () => void;
+  onSelectFilter: (filter: 'all' | 'unread' | 'otp' | 'starred', accountId?: number) => void;
+  onOpenAddAccount: () => void;
+  onEditAccount: (acc: Account) => void;
+  onSyncAccount: (id: number) => void;
+  onReorderAccounts?: (orderedIds: number[]) => void;
+  onOpenSettings: () => void;
+}
+
+interface DragSession {
+  accountId: number;
+  pointerId: number;
+  pointerType: string;
+  startX: number;
+  startY: number;
+  lastClientY: number;
+  started: boolean;
+  initialIds: number[];
+  currentIds: number[];
+  container: HTMLDivElement;
+  rafId: number | null;
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  counts,
+  accounts,
+  selectedFilter,
+  selectedAccountId,
+  sseConnected,
+  themeMode,
+  resolvedTheme,
+  onToggleTheme,
+  onSwitchTelegram,
+  mobileOpen,
+  onCloseMobile,
+  onCollapseDesktop,
+  onSelectFilter,
+  onOpenAddAccount,
+  onEditAccount,
+  onSyncAccount,
+  onReorderAccounts,
+  onOpenSettings,
+}) => {
+  const [accountsFolded, setAccountsFolded] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mh_accounts_folded') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleAccountsFold = () => {
+    setAccountsFolded((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('mh_accounts_folded', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const [draggingAccountId, setDraggingAccountId] = useState<number | null>(null);
+  const [dragOrderIds, setDragOrderIds] = useState<number[] | null>(null);
+
+  const dragSessionRef = useRef<DragSession | null>(null);
+  const cleanupListenersRef = useRef<(() => void) | null>(null);
+  const suppressClickRef = useRef(false);
+  const accountsRef = useRef(accounts);
+  accountsRef.current = accounts;
+  const onReorderRef = useRef(onReorderAccounts);
+  onReorderRef.current = onReorderAccounts;
+
+  useEffect(() => {
+    return () => {
+      cleanupListenersRef.current?.();
+    };
+  }, []);
+
+  const renderedAccounts = useMemo(
+    () => (dragOrderIds ? applyAccountOrder(accounts, dragOrderIds) : accounts),
+    [accounts, dragOrderIds]
+  );
+
+  const canReorder = Boolean(onReorderAccounts) && accounts.length > 1;
+
+  const updateReorderByClientY = useCallback(
+    (session: DragSession, clientY: number) => {
+      const rows = Array.from(
+        session.container.querySelectorAll<HTMLElement>('[data-account-id]')
+      );
+      const currentIds = session.currentIds;
+      const fromIdx = currentIds.indexOf(session.accountId);
+      if (fromIdx < 0 || rows.length <= 1) return;
+
+      let targetIdx = fromIdx;
+      for (let i = 0; i < rows.length; i++) {
+        const rowEl = rows[i];
+        const id = Number(rowEl.dataset.accountId);
+        const idx = currentIds.indexOf(id);
+        if (idx < 0 || idx === fromIdx) continue;
+        const rect = rowEl.getBoundingClientRect();
+        const midY = rect.top + rect.height * 0.5;
+        if (idx < fromIdx && clientY < midY) {
+          targetIdx = Math.min(targetIdx, idx);
+        } else if (idx > fromIdx && clientY > midY) {
+          targetIdx = Math.max(targetIdx, idx);
+        }
+      }
+
+      if (targetIdx !== fromIdx) {
+        const next = [...currentIds];
+        const [moved] = next.splice(fromIdx, 1);
+        next.splice(targetIdx, 0, moved);
+        session.currentIds = next;
+        setDragOrderIds(next);
+      }
+    },
+    []
+  );
+
+  const handleRowPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>, accountId: number) => {
+      if (!onReorderRef.current || accountsRef.current.length <= 1) return;
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest('button')) return;
+
+      const onHandle = Boolean(targetEl?.closest('[data-drag-handle]'));
+      if (e.pointerType === 'mouse') {
+        if (e.button !== 0) return;
+      } else {
+        // 触屏设备仅在按住左侧拖拽手柄时启动排序，保留主体区域的顺滑上下滚屏
+        if (!onHandle) return;
+        e.preventDefault();
+      }
+
+      const container = (e.currentTarget as HTMLElement).closest(
+        '[data-accounts-list]'
+      ) as HTMLDivElement | null;
+      if (!container) return;
+
+      cleanupListenersRef.current?.();
+
+      const initialIds = accountsRef.current.map((a) => a.id);
+      const session: DragSession = {
+        accountId,
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastClientY: e.clientY,
+        started: false,
+        initialIds,
+        currentIds: [...initialIds],
+        container,
+        rafId: null,
+      };
+      dragSessionRef.current = session;
+
+      const EDGE_PX = 36;
+      const MAX_SPEED = 9;
+      const tickAutoScroll = () => {
+        const cur = dragSessionRef.current;
+        if (!cur || !cur.started) return;
+        const cRect = cur.container.getBoundingClientRect();
+        let delta = 0;
+        if (cur.lastClientY < cRect.top + EDGE_PX) {
+          const ratio = Math.min(
+            1,
+            (cRect.top + EDGE_PX - cur.lastClientY) / EDGE_PX
+          );
+          delta = -Math.ceil(ratio * MAX_SPEED);
+        } else if (cur.lastClientY > cRect.bottom - EDGE_PX) {
+          const ratio = Math.min(
+            1,
+            (cur.lastClientY - (cRect.bottom - EDGE_PX)) / EDGE_PX
+          );
+          delta = Math.ceil(ratio * MAX_SPEED);
+        }
+        if (delta !== 0) {
+          const prevTop = cur.container.scrollTop;
+          cur.container.scrollTop += delta;
+          if (cur.container.scrollTop !== prevTop) {
+            updateReorderByClientY(cur, cur.lastClientY);
+          }
+        }
+        cur.rafId = window.requestAnimationFrame(tickAutoScroll);
+      };
+
+      const finishSession = (commit: boolean) => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerCancel);
+        window.removeEventListener('keydown', onKeyDown);
+        cleanupListenersRef.current = null;
+
+        if (session.rafId !== null) {
+          window.cancelAnimationFrame(session.rafId);
+          session.rafId = null;
+        }
+        document.body.style.cursor = '';
+
+        if (dragSessionRef.current !== session) return;
+        dragSessionRef.current = null;
+
+        if (session.started) {
+          suppressClickRef.current = true;
+          window.setTimeout(() => {
+            suppressClickRef.current = false;
+          }, 80);
+
+          setDraggingAccountId(null);
+          setDragOrderIds(null);
+
+          if (commit) {
+            const changed =
+              session.currentIds.length === session.initialIds.length &&
+              session.currentIds.some(
+                (id, idx) => id !== session.initialIds[idx]
+              );
+            if (changed) {
+              onReorderRef.current?.(session.currentIds);
+            }
+          }
+        }
+      };
+
+      const onPointerMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== session.pointerId) return;
+        session.lastClientY = ev.clientY;
+
+        if (!session.started) {
+          const dist = Math.hypot(
+            ev.clientX - session.startX,
+            ev.clientY - session.startY
+          );
+          const threshold = session.pointerType === 'mouse' ? 5 : 3;
+          if (dist < threshold) return;
+
+          session.started = true;
+          setDraggingAccountId(session.accountId);
+          setDragOrderIds(session.currentIds);
+          document.body.style.cursor = 'grabbing';
+          session.rafId = window.requestAnimationFrame(tickAutoScroll);
+        }
+
+        if (ev.cancelable) ev.preventDefault();
+        updateReorderByClientY(session, ev.clientY);
+      };
+
+      const onPointerUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== session.pointerId) return;
+        finishSession(true);
+      };
+
+      const onPointerCancel = (ev: PointerEvent) => {
+        if (ev.pointerId !== session.pointerId) return;
+        finishSession(false);
+      };
+
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape' && session.started) {
+          ev.preventDefault();
+          finishSession(false);
+        }
+      };
+
+      cleanupListenersRef.current = () => finishSession(false);
+      window.addEventListener('pointermove', onPointerMove, { passive: false });
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerCancel);
+      window.addEventListener('keydown', onKeyDown);
+    },
+    [updateReorderByClientY]
+  );
+
+  const navItems: Array<{
+    key: 'all' | 'unread' | 'otp' | 'starred';
+    label: string;
+    badge: number;
+    icon: React.ReactNode;
+  }> = [
+    {
+      key: 'all',
+      label: '全部收件',
+      badge: counts.unread,
+      icon: <Inbox className="w-4 h-4" />,
+    },
+    {
+      key: 'unread',
+      label: '未读邮件',
+      badge: counts.unread,
+      icon: <Mail className="w-4 h-4" />,
+    },
+    {
+      key: 'otp',
+      label: '验证码专箱',
+      badge: counts.otp,
+      icon: <KeyRound className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
+    },
+    ...(!IS_LITE_EDITION
+      ? [
+          {
+            key: 'starred' as const,
+            label: '星标邮件',
+            badge: counts.starred,
+            icon: <Star className="w-4 h-4 text-amber-500" />,
+          },
+        ]
+      : []),
+  ];
+
+  const themeTooltip =
+    resolvedTheme === 'dark'
+      ? `当前：夜间深色${themeMode === 'system' ? '（跟随系统）' : ''} · 点击切换日间模式`
+      : `当前：日间浅色${themeMode === 'system' ? '（跟随系统）' : ''} · 点击切换夜间模式`;
+
+  const content = (
+    <aside className="w-64 h-full shrink-0 bg-slate-100/95 dark:bg-slate-950 text-slate-700 dark:text-slate-200 flex flex-col border-r border-slate-200/90 dark:border-slate-800/90 select-none safe-area-top safe-area-bottom">
+      {/* 顶部标题栏 */}
+      <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200/80 dark:border-slate-800/80">
+        <div className="flex items-center gap-2.5">
+          <img
+            src="/icon.svg?v=2"
+            alt="MailLite"
+            className="w-7 h-7 rounded-lg shadow-xs shrink-0"
+          />
+          <div>
+            <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white leading-tight">
+              <span>MailLite</span>
+              {IS_LITE_EDITION ? (
+                <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-600 text-white font-semibold tracking-wide">
+                  纯收件版
+                </span>
+              ) : (
+                <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-blue-600/12 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300 font-semibold">
+                  完整版
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  sseConnected
+                    ? 'bg-emerald-500 dark:bg-emerald-400'
+                    : 'bg-amber-500 dark:bg-amber-400 animate-pulse'
+                }`}
+              />
+              <span>
+                {!sseConnected
+                  ? '正在重连总线'
+                  : IS_LITE_EDITION
+                  ? '只读 IMAP · 零外发'
+                  : '实时推送在线'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-0.5">
+          <button
+            onClick={onToggleTheme}
+            title={themeTooltip}
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/75 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            {resolvedTheme === 'dark' ? (
+              <Sun className="w-4 h-4 text-amber-400" />
+            ) : (
+              <Moon className="w-4 h-4" />
+            )}
+          </button>
+
+          <button
+            onClick={onOpenSettings}
+            title="外观主题、代理分流与通知设置"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/75 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+
+          {/* 桌面端收起整列邮箱栏按钮 */}
+          <button
+            onClick={onCollapseDesktop}
+            title="收起左侧邮箱栏"
+            className="hidden md:inline-flex p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/75 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <PanelLeftClose className="w-4 h-4" />
+          </button>
+
+          {/* 手机端关闭抽屉按钮 */}
+          <button
+            onClick={onCloseMobile}
+            className="md:hidden p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/75 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* 智能聚合视图 */}
+      <div className="p-3 space-y-1">
+        {IS_LITE_EDITION ? (
+          <div className="mb-2 px-2.5 py-2 rounded-xl bg-emerald-500/10 dark:bg-emerald-500/15 border border-emerald-500/25 flex items-center gap-2 text-[11px] font-medium text-emerald-800 dark:text-emerald-300">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="truncate">纯收件极简沙箱 · 无发信与外联模块</span>
+          </div>
+        ) : (
+          <a
+            href="/tg"
+            onClick={(e) => {
+              onSwitchTelegram?.(e);
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                onCloseMobile();
+              }
+            }}
+            title="进入 Telegram 对话式看信与回信系统 (/tg)"
+            className="mb-2 w-full flex items-center justify-between px-2.5 py-2 rounded-xl bg-gradient-to-r from-[#37aee2]/15 to-[#1e96c8]/15 hover:from-[#37aee2]/25 hover:to-[#1e96c8]/25 border border-[#3390ec]/25 text-xs font-semibold text-[#1e80c1] dark:text-[#6ab2f2] transition-all"
+          >
+            <span className="flex items-center gap-2">
+              <span className="w-5 h-5 rounded-full bg-gradient-to-br from-[#37aee2] to-[#1e96c8] text-white flex items-center justify-center shrink-0">
+                <Send className="w-3 h-3 -ml-0.5" />
+              </span>
+              <span>Telegram 对话看信</span>
+            </span>
+            <span className="text-[10px] opacity-75">/tg</span>
+          </a>
+        )}
+
+        <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500">
+          {IS_LITE_EDITION ? '纯收件视图' : '智能聚合箱'}
+        </div>
+        {navItems.map((item) => {
+          const active = selectedAccountId === 0 && selectedFilter === item.key;
+          return (
+            <button
+              key={item.key}
+              onClick={() => {
+                onSelectFilter(item.key, 0);
+                onCloseMobile();
+              }}
+              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-sm transition-colors cursor-pointer ${
+                active
+                  ? IS_LITE_EDITION
+                    ? 'bg-emerald-600 text-white font-medium shadow-xs'
+                    : 'bg-blue-600 text-white font-medium shadow-xs'
+                  : 'text-slate-700 hover:bg-slate-200/75 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/80 dark:hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                {active ? (
+                  <span className="text-white">{item.icon}</span>
+                ) : (
+                  item.icon
+                )}
+                <span>{item.label}</span>
+              </span>
+              {item.badge > 0 && (
+                <span
+                  className={`text-xs px-1.5 py-0.5 rounded-full font-medium ${
+                    active
+                      ? 'bg-white/20 text-white'
+                      : item.key === 'otp'
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                      : 'bg-slate-200/90 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 邮箱账号分组标题（支持点击一键收起/展开全部邮箱账号） */}
+      <div className="px-3 pt-2 pb-1 flex items-center justify-between">
+        <button
+          type="button"
+          onClick={toggleAccountsFold}
+          title={accountsFolded ? '展开邮箱列表' : '收起邮箱列表'}
+          className="flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium uppercase tracking-wider text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+        >
+          {accountsFolded ? (
+            <ChevronRight className="w-3.5 h-3.5" />
+          ) : (
+            <ChevronDown className="w-3.5 h-3.5" />
+          )}
+          <span>
+            {accountsFolded
+              ? `已收起邮箱 (${accounts.length})`
+              : `已绑邮箱 (${accounts.length})`}
+          </span>
+        </button>
+
+        <button
+          onClick={onOpenAddAccount}
+          className="flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 hover:bg-blue-500/10 dark:text-blue-400 dark:hover:text-blue-300 px-2 py-1 rounded-md dark:hover:bg-slate-800 transition-colors cursor-pointer"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>添加</span>
+        </button>
+      </div>
+
+      {/* 邮箱账号滚动列表 */}
+      {!accountsFolded ? (
+        <div
+          data-accounts-list
+          className="flex-1 overflow-y-auto px-3 pb-3 space-y-1"
+        >
+          {renderedAccounts.length === 0 ? (
+            <div className="mt-4 mx-1 p-4 rounded-xl bg-white/80 dark:bg-slate-900/60 border border-slate-200/90 dark:border-slate-800 text-center">
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed mb-3">
+                支持无上限挂载 Gmail、QQ 与 163 邮箱，秒级推送收件
+              </p>
+              <button
+                onClick={onOpenAddAccount}
+                className="w-full py-1.5 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors cursor-pointer"
+              >
+                + 立即添加邮箱
+              </button>
+            </div>
+          ) : (
+            renderedAccounts.map((acc) => {
+              const active = selectedAccountId === acc.id;
+              const isDragging = draggingAccountId === acc.id;
+              const anyDragging = draggingAccountId !== null;
+              return (
+                <div
+                  key={acc.id}
+                  data-account-id={acc.id}
+                  onPointerDown={(e) => handleRowPointerDown(e, acc.id)}
+                  onClickCapture={(e) => {
+                    if (suppressClickRef.current) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      suppressClickRef.current = false;
+                    }
+                  }}
+                  onClick={() => {
+                    if (suppressClickRef.current) return;
+                    onSelectFilter(selectedFilter, acc.id);
+                    onCloseMobile();
+                  }}
+                  className={`group relative flex items-center justify-between px-2 py-2 rounded-lg text-sm transition-all ${
+                    anyDragging ? 'cursor-grabbing' : 'cursor-pointer'
+                  } ${
+                    isDragging
+                      ? 'z-10 bg-white text-slate-900 shadow-md ring-2 ring-blue-500/65 scale-[1.01] dark:bg-slate-800 dark:text-white dark:ring-blue-400/65'
+                      : active
+                      ? 'bg-white text-slate-900 shadow-2xs ring-1 ring-blue-500/40 dark:bg-slate-800/90 dark:text-white dark:ring-blue-500/50'
+                      : anyDragging
+                      ? 'text-slate-700 dark:text-slate-300'
+                      : 'text-slate-700 hover:bg-slate-200/65 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/60 dark:hover:text-white'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                    {canReorder && (
+                      <span
+                        data-drag-handle
+                        title="按住上下拖动调整排序"
+                        className={`-ml-0.5 p-0.5 rounded text-slate-400 dark:text-slate-500 touch-none shrink-0 transition-opacity ${
+                          isDragging
+                            ? 'opacity-100 text-blue-600 dark:text-blue-400 cursor-grabbing'
+                            : 'opacity-55 md:opacity-0 md:group-hover:opacity-70 hover:!opacity-100 hover:text-slate-700 dark:hover:text-slate-200 cursor-grab'
+                        }`}
+                      >
+                        <GripVertical className="w-3.5 h-3.5" />
+                      </span>
+                    )}
+                    <ProviderBadge provider={acc.provider} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <StatusDot status={acc.status} error={acc.last_error} />
+                        <span className="truncate text-xs font-medium">
+                          {acc.display_name || acc.email}
+                        </span>
+                      </div>
+                      {acc.display_name && (
+                        <div className="truncate text-[11px] text-slate-400 dark:text-slate-500 pl-3">
+                          {acc.email}
+                        </div>
+                      )}
+                      {acc.status === 'error' && acc.last_error && (
+                        <div
+                          title={acc.last_error}
+                          className="flex items-center gap-1 truncate text-[11px] text-rose-600 dark:text-rose-400 mt-0.5"
+                        >
+                          <AlertCircle className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{acc.last_error}</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1 ml-1 shrink-0">
+                    {!anyDragging && (
+                      <div className="hidden group-hover:flex items-center gap-0.5">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSyncAccount(acc.id);
+                          }}
+                          title="立即同步此邮箱"
+                          className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-900 dark:hover:bg-slate-700 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${
+                              acc.status === 'syncing'
+                                ? 'animate-spin text-blue-600 dark:text-blue-400'
+                                : ''
+                            }`}
+                          />
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditAccount(acc);
+                          }}
+                          title="修改账号配置"
+                          className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-900 dark:hover:bg-slate-700 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                        >
+                          <SlidersHorizontal className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+
+                    {acc.unread_count > 0 && (
+                      <span
+                        className={`${
+                          anyDragging ? '' : 'group-hover:hidden '
+                        }text-[11px] px-1.5 py-0.5 rounded-full bg-blue-500/15 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300 font-medium`}
+                      >
+                        {acc.unread_count}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      ) : (
+        <div className="px-4 py-2 text-[11px] text-slate-500">
+          {accounts.filter((a) => a.status === 'listening').length} /{' '}
+          {accounts.length} 个邮箱在线监听中
+        </div>
+      )}
+    </aside>
+  );
+
+  return (
+    <>
+      {/* 手机端抽屉遮罩 */}
+      {mobileOpen && (
+        <div
+          onClick={onCloseMobile}
+          className="fixed inset-0 z-40 bg-slate-950/50 dark:bg-slate-950/70 backdrop-blur-xs md:hidden"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="h-full w-64 shadow-2xl"
+          >
+            {content}
+          </div>
+        </div>
+      )}
+
+      {/* 桌面端常驻侧栏 */}
+      <div className="hidden md:flex h-full">{content}</div>
+    </>
+  );
+};
+
+const ProviderBadge: React.FC<{ provider: string }> = ({ provider }) => {
+  switch (provider) {
+    case 'gmail':
+      return (
+        <span className="w-5 h-5 rounded bg-rose-500/15 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400 text-[10px] font-bold flex items-center justify-center shrink-0">
+          G
+        </span>
+      );
+    case 'qq':
+      return (
+        <span className="w-5 h-5 rounded bg-sky-500/15 text-sky-600 dark:bg-sky-500/20 dark:text-sky-400 text-[10px] font-bold flex items-center justify-center shrink-0">
+          Q
+        </span>
+      );
+    case '163':
+    case '126':
+      return (
+        <span className="w-5 h-5 rounded bg-amber-500/15 text-amber-700 dark:bg-amber-500/20 dark:text-amber-400 text-[10px] font-bold flex items-center justify-center shrink-0">
+          網
+        </span>
+      );
+    default:
+      return (
+        <span className="w-5 h-5 rounded bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300 text-[10px] font-bold flex items-center justify-center shrink-0">
+          @
+        </span>
+      );
+  }
+};
+
+const StatusDot: React.FC<{ status: string; error?: string }> = ({
+  status,
+  error,
+}) => {
+  switch (status) {
+    case 'listening':
+      return (
+        <span
+          title="IMAP IDLE 实时监听中"
+          className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0"
+        />
+      );
+    case 'syncing':
+    case 'connecting':
+      return (
+        <span
+          title="正在同步邮件..."
+          className="w-1.5 h-1.5 rounded-full bg-blue-500 dark:bg-blue-400 animate-ping shrink-0"
+        />
+      );
+    case 'error':
+      return (
+        <span
+          title={error || '连接错误'}
+          className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"
+        />
+      );
+    default:
+      return (
+        <span
+          title="已停用或空闲"
+          className="w-1.5 h-1.5 rounded-full bg-slate-400 dark:bg-slate-500 shrink-0"
+        />
+      );
+  }
+};

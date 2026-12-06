@@ -1,0 +1,606 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"mailbox-hub/internal/config"
+	"mailbox-hub/internal/crypto"
+	"mailbox-hub/internal/mail"
+	"mailbox-hub/internal/notify"
+	"mailbox-hub/internal/store"
+)
+
+func TestServerBatchAccountsAndSafeHTMLAPI(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:       "127.0.0.1",
+		Port:       18888,
+		DataDir:    dir,
+		DisableKey: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "mailbox.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+
+	srv := New(cfg, st, mgr, hub)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. 测试批量导入 Gmail + QQ + 163 账号（自动推断预设且密码全程不回显）
+	disabled := false
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:    "main@gmail.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "abcd efgh ijkl mnop",
+		Enabled:  &disabled,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+
+	msgID, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		UID:         55,
+		Subject:     "Security code",
+		FromName:    "GitHub",
+		FromAddress: "noreply@github.com",
+		ToAddress:   "main@gmail.com",
+		ReceivedAt:  time.Now(),
+		HTMLBody:    `<p>Your code is <b>771239</b></p><script>window.evil=1</script>`,
+		TextBody:    "Your code is 771239",
+		OTPCode:     "771239",
+	})
+	if err != nil {
+		t.Fatalf("SaveMessage 失败: %v", err)
+	}
+
+	// 2. 验证账号列表 API 脱敏
+	respAcc, err := http.Get(ts.URL + "/api/accounts")
+	if err != nil || respAcc.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/accounts 失败: %v", err)
+	}
+	var rawAcc bytes.Buffer
+	_, _ = rawAcc.ReadFrom(respAcc.Body)
+	_ = respAcc.Body.Close()
+	if strings.Contains(rawAcc.String(), "abcdefghijklmnop") {
+		t.Fatalf("严重安全漏洞：/api/accounts 响应泄漏了明文密码！")
+	}
+
+	// 3. 验证安全 HTML 渲染端点 CSP 头与脚本剥离
+	respHTML, err := http.Get(ts.URL + "/api/messages/" + jsonNumber(msgID) + "/html")
+	if err != nil || respHTML.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/messages/{id}/html 失败: %v", err)
+	}
+	csp := respHTML.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "default-src 'none'") {
+		t.Fatalf("缺少严格的 CSP 隔离响应头: %q", csp)
+	}
+	var htmlBuf bytes.Buffer
+	_, _ = htmlBuf.ReadFrom(respHTML.Body)
+	_ = respHTML.Body.Close()
+	if strings.Contains(htmlBuf.String(), "<script") {
+		t.Fatalf("安全 HTML 端点未剥离 <script>")
+	}
+
+	// 验证 ?theme=dark 参数返回夜间适配邮件 HTML
+	respDarkHTML, err := http.Get(ts.URL + "/api/messages/" + jsonNumber(msgID) + "/html?theme=dark")
+	if err != nil || respDarkHTML.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/messages/{id}/html?theme=dark 失败: %v", err)
+	}
+	var darkBuf bytes.Buffer
+	_, _ = darkBuf.ReadFrom(respDarkHTML.Body)
+	_ = respDarkHTML.Body.Close()
+	if !strings.Contains(darkBuf.String(), "mh-mail-canvas") {
+		t.Fatalf("theme=dark 端点未注入暗色画布样式")
+	}
+
+	// 4. 验证行解析器支持多种批量导入分隔符
+	e1, p1 := parseBatchLine("sub01@gmail.com----abcd efgh ijkl mnop")
+	if e1 != "sub01@gmail.com" || p1 != "abcd efgh ijkl mnop" {
+		t.Fatalf("parseBatchLine(----) 异常: %q / %q", e1, p1)
+	}
+	e2, p2 := parseBatchLine("888888@qq.com 16charqqauthcode")
+	if e2 != "888888@qq.com" || p2 != "16charqqauthcode" {
+		t.Fatalf("parseBatchLine(space) 异常: %q / %q", e2, p2)
+	}
+
+	// 5. 验证邮件详情 mark_read=1 自动已读
+	respDetail, err := http.Get(ts.URL + "/api/messages/" + jsonNumber(msgID) + "?mark_read=1")
+	if err != nil || respDetail.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/messages/{id} 失败: %v", err)
+	}
+	var detail store.MessageDetail
+	_ = json.NewDecoder(respDetail.Body).Decode(&detail)
+	_ = respDetail.Body.Close()
+	if !detail.IsRead || detail.OTPCode != "771239" {
+		t.Fatalf("详情返回不预期: is_read=%v, otp=%q", detail.IsRead, detail.OTPCode)
+	}
+
+	// 6. 验证默认拒绝非回环局域网请求（403），开启 AllowLAN + PIN 后需口令解锁
+	lanReq := httptest.NewRequest(http.MethodGet, "/api/overview", nil)
+	lanReq.RemoteAddr = "192.168.1.88:54321"
+	lanRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lanRec, lanReq)
+	if lanRec.Code != http.StatusForbidden {
+		t.Fatalf("默认未开启 AllowLAN 时局域网请求应当被 403 拦截，实际为 %d", lanRec.Code)
+	}
+
+	_ = st.SaveSettings(store.SystemSettings{
+		AllowLAN:         true,
+		AccessPIN:        "2468",
+		IdleKeepaliveSec: 55,
+	})
+	lanRecPin := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lanRecPin, lanReq)
+	if lanRecPin.Code != http.StatusUnauthorized {
+		t.Fatalf("开启 PIN 时未携带 Cookie 的局域网 API 请求应返回 401，实际为 %d", lanRecPin.Code)
+	}
+
+	// 7. 验证 Telegram 对话看信系统 API（发件人聚合、邮箱频道聚合、气泡消息流与会话已读）及 /tg 路由回退
+	_, _, err = st.SaveMessage(store.MessageInsert{
+		AccountID:      acc.ID,
+		UID:            56,
+		Subject:        "GitHub Billing Receipt",
+		FromName:       "GitHub Billing",
+		FromAddress:    "NoReply@GitHub.com", // 大小写不同但应与 noreply@github.com 聚入同一会话
+		ToAddress:      "main@gmail.com",
+		ReceivedAt:     time.Now().Add(2 * time.Second),
+		TextBody:       "Thanks for your payment.",
+		HasAttachments: true,
+		Attachments: []store.Attachment{
+			{
+				PartID:      "2",
+				Filename:    "invoice.pdf",
+				ContentType: "application/pdf",
+				Size:        2048,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveMessage #2 失败: %v", err)
+	}
+
+	if !config.IsLite {
+		respThreads, err := http.Get(ts.URL + "/api/tg/threads?mode=sender")
+	if err != nil || respThreads.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/tg/threads?mode=sender 失败: %v", err)
+	}
+	var tgThreads struct {
+		Senders []store.SenderThread `json:"senders"`
+		Total   int                  `json:"total"`
+		OTPBot  store.OTPBotSummary  `json:"otp_bot"`
+	}
+	_ = json.NewDecoder(respThreads.Body).Decode(&tgThreads)
+	_ = respThreads.Body.Close()
+	if tgThreads.Total != 1 || len(tgThreads.Senders) != 1 {
+		t.Fatalf("同一发件人邮箱不同大小写应聚合为 1 个会话，实际 total=%d", tgThreads.Total)
+	}
+	if tgThreads.Senders[0].TotalCount != 2 || tgThreads.Senders[0].UnreadCount != 1 || tgThreads.OTPBot.TotalCount != 1 {
+		t.Fatalf("会话计数不预期: %+v / otp=%+v", tgThreads.Senders[0], tgThreads.OTPBot)
+	}
+
+	respChan, err := http.Get(ts.URL + "/api/tg/threads?mode=channel")
+	if err != nil || respChan.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/tg/threads?mode=channel 失败: %v", err)
+	}
+	var tgChannels struct {
+		Channels []store.ChannelThread `json:"channels"`
+	}
+	_ = json.NewDecoder(respChan.Body).Decode(&tgChannels)
+	_ = respChan.Body.Close()
+	if len(tgChannels.Channels) != 1 || tgChannels.Channels[0].TotalCount != 2 {
+		t.Fatalf("频道聚合返回异常: %+v", tgChannels.Channels)
+	}
+
+	respChatMsgs, err := http.Get(ts.URL + "/api/tg/messages?sender_key=noreply@github.com")
+	if err != nil || respChatMsgs.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/tg/messages 失败: %v", err)
+	}
+	var chatPayload struct {
+		Items []store.ChatBubbleMessage `json:"items"`
+		Total int                       `json:"total"`
+	}
+	_ = json.NewDecoder(respChatMsgs.Body).Decode(&chatPayload)
+	_ = respChatMsgs.Body.Close()
+	if chatPayload.Total != 2 || len(chatPayload.Items) != 2 || len(chatPayload.Items[0].Attachments) != 1 {
+		t.Fatalf("气泡消息流及批量附件查询异常: total=%d, att=%d", chatPayload.Total, len(chatPayload.Items[0].Attachments))
+	}
+
+	markBody := bytes.NewBufferString(`{"action":"mark_sender_read","sender_key":"noreply@github.com"}`)
+	respMark, err := http.Post(ts.URL+"/api/messages/actions", "application/json", markBody)
+	if err != nil || respMark.StatusCode != http.StatusOK {
+		t.Fatalf("POST mark_sender_read 失败: %v", err)
+	}
+	_ = respMark.Body.Close()
+
+	respTGPage, err := http.Get(ts.URL + "/tg")
+	if err != nil || respTGPage.StatusCode != http.StatusOK {
+		t.Fatalf("GET /tg SPA 路由回退失败: status=%v, err=%v", respTGPage.StatusCode, err)
+	}
+	_ = respTGPage.Body.Close()
+
+	// 8. 验证会话静音、归档折叠与置顶还原，以及发出邮件双向合并至同一联系人会话
+	_, err = st.SaveOutboundMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		Subject:     "Re: GitHub Billing Receipt",
+		FromName:    "Me",
+		FromAddress: "main@gmail.com",
+		ToAddress:   "noreply@github.com",
+		ReceivedAt:  time.Now().Add(5 * time.Second),
+		Snippet:     "Got the invoice, thanks!",
+		TextBody:    "Got the invoice, thanks!",
+	})
+	if err != nil {
+		t.Fatalf("SaveOutboundMessage 失败: %v", err)
+	}
+
+	respMute, err := http.Post(ts.URL+"/api/tg/prefs", "application/json", bytes.NewBufferString(`{"sender_key":"noreply@github.com","action":"mute"}`))
+	if err != nil || respMute.StatusCode != http.StatusOK || !st.IsSenderMuted("noreply@github.com") {
+		t.Fatalf("静音联系人设置失败: err=%v", err)
+	}
+	_ = respMute.Body.Close()
+
+	respArch, err := http.Post(ts.URL+"/api/tg/prefs", "application/json", bytes.NewBufferString(`{"sender_key":"noreply@github.com","action":"archive"}`))
+	if err != nil || respArch.StatusCode != http.StatusOK {
+		t.Fatalf("归档联系人失败: %v", err)
+	}
+	_ = respArch.Body.Close()
+
+	respMainAfterArch, _ := http.Get(ts.URL + "/api/tg/threads?mode=sender")
+	var afterArch struct {
+		Total    int                   `json:"total"`
+		Archived store.ArchivedSummary `json:"archived"`
+	}
+	_ = json.NewDecoder(respMainAfterArch.Body).Decode(&afterArch)
+	_ = respMainAfterArch.Body.Close()
+	if afterArch.Total != 0 || afterArch.Archived.ThreadCount != 1 {
+		t.Fatalf("归档后主列表应隐藏且归档计数为 1，实际: %+v", afterArch)
+	}
+
+	respPin, _ := http.Post(ts.URL+"/api/tg/prefs", "application/json", bytes.NewBufferString(`{"sender_key":"noreply@github.com","action":"pin"}`))
+	_ = respPin.Body.Close()
+
+	respAfterPin, _ := http.Get(ts.URL + "/api/tg/threads?mode=sender")
+	var afterPin struct {
+		Senders []store.SenderThread `json:"senders"`
+	}
+	_ = json.NewDecoder(respAfterPin.Body).Decode(&afterPin)
+	_ = respAfterPin.Body.Close()
+		if len(afterPin.Senders) != 1 || !afterPin.Senders[0].IsPinned || afterPin.Senders[0].TotalCount != 3 || afterPin.Senders[0].LastDirection != "outbound" {
+			t.Fatalf("置顶还原及双向消息合并异常: %+v", afterPin.Senders)
+		}
+	}
+
+	// 9. 验证外部脚本自动化只读接码 Token API 鉴权与取码
+	respNoTok, _ := http.Get(ts.URL + "/api/v1/otp/latest")
+	if respNoTok.StatusCode != http.StatusForbidden {
+		t.Fatalf("未生成 Token 时访问 /api/v1/otp/latest 应返回 403，实际 %d", respNoTok.StatusCode)
+	}
+	_ = respNoTok.Body.Close()
+
+	respGenTok, err := http.Post(ts.URL+"/api/settings/api-token", "application/json", bytes.NewBufferString(`{"clear":false}`))
+	if err != nil || respGenTok.StatusCode != http.StatusOK {
+		t.Fatalf("生成 API Token 失败: %v", err)
+	}
+	var tokRes struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(respGenTok.Body).Decode(&tokRes)
+	_ = respGenTok.Body.Close()
+	if !strings.HasPrefix(tokRes.Token, "mht_") {
+		t.Fatalf("生成的 Token 格式异常: %q", tokRes.Token)
+	}
+
+	autoReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/otp/latest?to=main@gmail.com&sender=github&within=1h", nil)
+	autoReq.Header.Set("Authorization", "Bearer "+tokRes.Token)
+	respAuto, err := http.DefaultClient.Do(autoReq)
+	if err != nil || respAuto.StatusCode != http.StatusOK {
+		t.Fatalf("携带有效 Bearer Token 请求 /api/v1/otp/latest 失败: %v", err)
+	}
+	var autoData struct {
+		Found   bool   `json:"found"`
+		OTPCode string `json:"otp_code"`
+	}
+	_ = json.NewDecoder(respAuto.Body).Decode(&autoData)
+	_ = respAuto.Body.Close()
+	if !autoData.Found || autoData.OTPCode != "771239" {
+		t.Fatalf("自动化取码返回不预期: %+v", autoData)
+	}
+
+	// 10. 验证手机端登录同口令防手滑连点误锁、5次不同错误冷却与本机一键解锁
+	postLANAuth := func(pinVal string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/lan-auth", bytes.NewBufferString(`{"pin":"`+pinVal+`"}`))
+		req.RemoteAddr = "100.77.25.117:44321"
+		req.Header.Set("X-Real-IP", "203.0.113.55")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	// 连点 3 次完全相同的错误口令 "0000"，应仅算 1 次失败，不应触发 429
+	for i := 0; i < 3; i++ {
+		if code := postLANAuth("0000"); code != http.StatusUnauthorized {
+			t.Fatalf("同口令连点第 %d 次预期 401，实际 %d", i+1, code)
+		}
+	}
+	// 再输 3 个不同的错误口令（累计 4 次不同失败），仍应返回 401
+	for _, wrong := range []string{"1111", "2222", "3333"} {
+		if code := postLANAuth(wrong); code != http.StatusUnauthorized {
+			t.Fatalf("错误口令 %s 预期 401，实际 %d", wrong, code)
+		}
+	}
+	// 第 5 个不同错误口令应立即触发 10 分钟冷却返回 429
+	if code := postLANAuth("4444"); code != http.StatusTooManyRequests {
+		t.Fatalf("第 5 次不同错误口令预期 429，实际 %d", code)
+	}
+	if srv.LockedAuthIPCount() != 1 {
+		t.Fatalf("预期锁定 IP 数为 1，实际 %d", srv.LockedAuthIPCount())
+	}
+	// Mac 本机调用 /api/settings/unlock-auth 立即解除冷却
+	respUnlock, err := http.Post(ts.URL+"/api/settings/unlock-auth", "application/json", nil)
+	if err != nil || respUnlock.StatusCode != http.StatusOK {
+		t.Fatalf("本机解除冷却失败: %v", err)
+	}
+	_ = respUnlock.Body.Close()
+	if code := postLANAuth("2468"); code != http.StatusOK {
+		t.Fatalf("解除冷却后输入正确口令预期 200，实际 %d", code)
+	}
+}
+
+func TestServerAccountReorderAPI(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:       "127.0.0.1",
+		Port:       18889,
+		DataDir:    dir,
+		DisableKey: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "mailbox.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+
+	srv := New(cfg, st, mgr, hub)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	disabled := false
+	a1, _ := st.CreateAccount(store.AccountInput{
+		Email:    "first@gmail.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "aaaa bbbb cccc dddd",
+		Enabled:  &disabled,
+	})
+	a2, _ := st.CreateAccount(store.AccountInput{
+		Email:    "second@qq.com",
+		Provider: "qq",
+		IMAPHost: "imap.qq.com",
+		IMAPPort: 993,
+		Password: "qqauthpassword88",
+		Enabled:  &disabled,
+	})
+	a3, _ := st.CreateAccount(store.AccountInput{
+		Email:    "third@163.com",
+		Provider: "163",
+		IMAPHost: "imap.163.com",
+		IMAPPort: 993,
+		Password: "wy163authpassword",
+		Enabled:  &disabled,
+	})
+
+	eventCh, unsub := hub.Subscribe()
+	defer unsub()
+
+	body := bytes.NewBufferString(`{"ordered_ids":[` + jsonNumber(a3.ID) + `,` + jsonNumber(a1.ID) + `,` + jsonNumber(a2.ID) + `]}`)
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/accounts/reorder", body)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/accounts/reorder 失败: status=%v, err=%v", resp.StatusCode, err)
+	}
+	var reordered []store.Account
+	_ = json.NewDecoder(resp.Body).Decode(&reordered)
+	_ = resp.Body.Close()
+	if len(reordered) != 3 || reordered[0].ID != a3.ID || reordered[1].ID != a1.ID || reordered[2].ID != a2.ID {
+		t.Fatalf("重排返回结果不预期: %+v", reordered)
+	}
+
+	// 验证 SSE 广播了 accounts_reordered 事件
+	select {
+	case rawEvt := <-eventCh:
+		if !strings.Contains(string(rawEvt), `"accounts_reordered"`) {
+			t.Fatalf("预期收到 accounts_reordered 事件，实际收到: %s", string(rawEvt))
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("等待 accounts_reordered SSE 广播超时")
+	}
+
+	// 验证 PUT /api/accounts/{id} 与 PUT /api/accounts/reorder 路由互不冲突且保留排序位置
+	updReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/accounts/"+jsonNumber(a1.ID), bytes.NewBufferString(`{"display_name":"主力邮箱"}`))
+	updReq.Header.Set("Content-Type", "application/json")
+	updResp, err := http.DefaultClient.Do(updReq)
+	if err != nil || updResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/accounts/{id} 失败: status=%v, err=%v", updResp.StatusCode, err)
+	}
+	_ = updResp.Body.Close()
+
+	ovResp, err := http.Get(ts.URL + "/api/overview")
+	if err != nil || ovResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/overview 失败: %v", err)
+	}
+	var ov struct {
+		Accounts []store.Account `json:"accounts"`
+	}
+	_ = json.NewDecoder(ovResp.Body).Decode(&ov)
+	_ = ovResp.Body.Close()
+	if len(ov.Accounts) != 3 || ov.Accounts[0].ID != a3.ID || ov.Accounts[1].ID != a1.ID || ov.Accounts[1].DisplayName != "主力邮箱" {
+		t.Fatalf("GET /api/overview 未返回持久化排序结果: %+v", ov.Accounts)
+	}
+}
+
+func TestServerSecurityGuardsXSSAndCSRF(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:       "127.0.0.1",
+		Port:       18890,
+		DataDir:    dir,
+		DisableKey: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "mailbox.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+
+	srv := New(cfg, st, mgr, hub)
+
+	// 1. DNS Rebinding 防护：回环 IP 但携带外部恶意 Host 请求头必须返回 403
+	rebindReq := httptest.NewRequest(http.MethodGet, "http://evil-rebind.example:18890/api/overview", nil)
+	rebindReq.RemoteAddr = "127.0.0.1:51000"
+	rebindRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rebindRec, rebindReq)
+	if rebindRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for DNS rebinding Host header, got %d", rebindRec.Code)
+	}
+
+	// 2. CSRF 防护：跨站 Sec-Fetch-Site 或异源 Origin 的状态变更请求必须返回 403
+	csrfReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18890/api/settings/api-token", bytes.NewBufferString(`{"clear":false}`))
+	csrfReq.RemoteAddr = "127.0.0.1:51001"
+	csrfReq.Header.Set("Origin", "https://attacker.example")
+	csrfReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	csrfRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(csrfRec, csrfReq)
+	if csrfRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-site mutation, got %d", csrfRec.Code)
+	}
+
+	// 3. 附件下载 XSS 防护：SVG / HTML 附件即使声明 inline 也必须强制降级为 attachment + application/octet-stream + sandbox CSP
+	disabled := false
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:    "sec@gmail.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "abcd efgh ijkl mnop",
+		Enabled:  &disabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svgPath := filepath.Join(cfg.AttachmentsDir(), "evil.svg")
+	_ = os.WriteFile(svgPath, []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`), 0o600)
+	msgID, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:      acc.ID,
+		UID:            99,
+		Subject:        "Malicious inline SVG",
+		FromAddress:    "bad@example.com",
+		ReceivedAt:     time.Now(),
+		HasAttachments: true,
+		Attachments: []store.Attachment{
+			{
+				PartID:      "2",
+				Filename:    "evil.svg",
+				ContentType: "image/svg+xml",
+				Size:        58,
+				IsInline:    true,
+				LocalPath:   svgPath,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err := st.GetMessage(msgID)
+	if err != nil || len(detail.Attachments) != 1 {
+		t.Fatalf("expected 1 attachment, err=%v", err)
+	}
+	attReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18890/api/messages/"+jsonNumber(msgID)+"/attachments/"+jsonNumber(detail.Attachments[0].ID)+"?inline=1", nil)
+	attReq.RemoteAddr = "127.0.0.1:51002"
+	attRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(attRec, attReq)
+	if attRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 downloading attachment, got %d", attRec.Code)
+	}
+	if !strings.HasPrefix(attRec.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("expected SVG attachment forced to attachment disposition, got %q", attRec.Header().Get("Content-Disposition"))
+	}
+	if !strings.HasPrefix(attRec.Header().Get("Content-Type"), "application/octet-stream") {
+		t.Fatalf("expected SVG attachment Content-Type downgraded to application/octet-stream, got %q", attRec.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(attRec.Header().Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("expected sandbox CSP on attachment download, got %q", attRec.Header().Get("Content-Security-Policy"))
+	}
+
+	// 4. 公网直连伪造 X-Real-IP 防绕过验证（RequireAuth 模式下非内网对端自报 X-Real-IP 不得采信）
+	pubCfg := *cfg
+	pubCfg.RequireAuth = true
+	_ = st.SaveSettings(store.SystemSettings{
+		AccessPIN: "987654",
+	})
+	pubSrv := New(&pubCfg, st, mgr, hub)
+	for i, wrong := range []string{"1001", "1002", "1003", "1004", "1005"} {
+		req := httptest.NewRequest(http.MethodPost, "https://mail.example.com/api/lan-auth", bytes.NewBufferString(`{"pin":"`+wrong+`"}`))
+		req.RemoteAddr = "198.51.100.77:40000" // 公网直连 IP
+		req.Header.Set("X-Real-IP", "203.0.113."+strconv.Itoa(i+1))
+		rec := httptest.NewRecorder()
+		pubSrv.Handler().ServeHTTP(rec, req)
+		want := http.StatusUnauthorized
+		if i == 4 {
+			want = http.StatusTooManyRequests
+		}
+		if rec.Code != want {
+			t.Fatalf("attempt %d from public IP spoofing X-Real-IP: want %d, got %d", i+1, want, rec.Code)
+		}
+	}
+}
+
+func jsonNumber(n int64) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}

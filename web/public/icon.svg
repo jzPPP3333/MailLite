@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="mlBg" x1="32" y1="16" x2="480" y2="496" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="52%" stop-color="#172554" />
+      <stop offset="100%" stop-color="#1d4ed8" />
+    </linearGradient>
+    <radialGradient id="mlAura" cx="50%" cy="46%" r="54%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#1e3a8a" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="mlPillarL" x1="138" y1="152" x2="138" y2="368" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60a5fa" />
+      <stop offset="100%" stop-color="#2563eb" />
+    </linearGradient>
+    <linearGradient id="mlPillarR" x1="374" y1="152" x2="374" y2="368" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399" />
+      <stop offset="100%" stop-color="#0284c7" />
+    </linearGradient>
+    <linearGradient id="mlWingR" x1="384" y1="164" x2="244" y2="296" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6ee7b7" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+    <linearGradient id="mlWingL" x1="128" y1="164" x2="268" y2="296" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="65%" stop-color="#e0f2fe" />
+      <stop offset="100%" stop-color="#7dd3fc" />
+    </linearGradient>
+    <filter id="mlOverlap" x="84" y="120" width="228" height="220" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="6" dy="10" stdDeviation="10" flood-color="#090d16" flood-opacity="0.42" />
+    </filter>
+  </defs>
+
+  <rect width="512" height="512" rx="116" fill="url(#mlBg)" />
+  <rect width="512" height="512" rx="116" fill="url(#mlAura)" />
+  <rect x="3" y="3" width="506" height="506" rx="113" stroke="#ffffff" stroke-opacity="0.2" stroke-width="6" />
+
+  <rect
+    x="88"
+    y="138"
+    width="336"
+    height="244"
+    rx="48"
+    fill="#38bdf8"
+    fill-opacity="0.08"
+    stroke="#7dd3fc"
+    stroke-opacity="0.22"
+    stroke-width="4"
+  />
+
+  <rect x="108" y="152" width="60" height="216" rx="30" fill="url(#mlPillarL)" />
+  <rect x="344" y="152" width="60" height="216" rx="30" fill="url(#mlPillarR)" />
+
+  <path
+    d="M374 182L256 286"
+    stroke="url(#mlWingR)"
+    stroke-width="60"
+    stroke-linecap="round"
+  />
+
+  <g filter="url(#mlOverlap)">
+    <path
+      d="M138 182L256 286"
+      stroke="url(#mlWingL)"
+      stroke-width="60"
+      stroke-linecap="round"
+    />
+  </g>
+
+  <circle cx="374" cy="182" r="14" fill="#ffffff" fill-opacity="0.92" />
+</svg>

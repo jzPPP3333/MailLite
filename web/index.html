@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" id="mh-theme-color" content="#f8fafc" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" id="mh-apple-title" content="MailLite" />
+    <link rel="icon" id="mh-favicon-svg" type="image/svg+xml" href="/icon.svg?v=2" />
+    <link rel="icon" id="mh-favicon-png" type="image/png" sizes="192x192" href="/icon-192.png?v=2" />
+    <link rel="apple-touch-icon" id="mh-apple-icon" sizes="180x180" href="/icon-180.png?v=2" />
+    <link rel="manifest" id="mh-manifest" href="/manifest.webmanifest?v=2" />
+    <title>MailLite · 轻量多邮箱实时收件台</title>
+    <script>
+      (function () {
+        try {
+          var isTG =
+            location.pathname.toLowerCase().indexOf('/tg') === 0 ||
+            new URLSearchParams(location.search).get('ui') === 'tg';
+          if (isTG) {
+            var mf = document.getElementById('mh-manifest');
+            if (mf) mf.setAttribute('href', '/tg-manifest.webmanifest?v=2');
+            var at = document.getElementById('mh-apple-title');
+            if (at) at.setAttribute('content', 'TeleMail');
+            var fSvg = document.getElementById('mh-favicon-svg');
+            if (fSvg) fSvg.setAttribute('href', '/tg-icon.svg?v=2');
+            var fPng = document.getElementById('mh-favicon-png');
+            if (fPng) fPng.setAttribute('href', '/tg-icon-192.png?v=2');
+            var aIcon = document.getElementById('mh-apple-icon');
+            if (aIcon) aIcon.setAttribute('href', '/tg-icon-180.png?v=2');
+            document.title = 'TeleMail · Telegram 对话看信台';
+          }
+          var mode = localStorage.getItem('mh_theme_mode') || 'system';
+          var sysDark =
+            window.matchMedia &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = mode === 'dark' || (mode === 'system' && sysDark);
+          var root = document.documentElement;
+          root.classList.toggle('dark', Boolean(isDark));
+          root.style.colorScheme = isDark ? 'dark' : 'light';
+          var meta = document.getElementById('mh-theme-color');
+          if (meta) {
+            meta.setAttribute('content', isDark ? '#0f172a' : '#f8fafc');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased selection:bg-blue-100 selection:text-blue-900 dark:selection:bg-blue-500/30 dark:selection:text-blue-100">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

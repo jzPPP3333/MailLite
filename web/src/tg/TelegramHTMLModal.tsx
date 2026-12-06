@@ -1,0 +1,352 @@
+import React, { useEffect, useState } from 'react';
+import {
+  X,
+  Languages,
+  Loader2,
+  RefreshCw,
+  Sun,
+  Moon,
+  Copy,
+  Check,
+  Download,
+  Paperclip,
+  KeyRound,
+  Image as ImageIcon,
+  ShieldCheck,
+} from 'lucide-react';
+import {
+  api,
+  copyText,
+  formatBytes,
+  type ChatBubbleMessage,
+} from '../api/client';
+import { IS_LITE_EDITION } from '../edition';
+import type { ResolvedTheme } from '../theme';
+
+interface TelegramHTMLModalProps {
+  message: ChatBubbleMessage | null;
+  resolvedTheme: ResolvedTheme;
+  onClose: () => void;
+  onTranslationCached?: (
+    msgId: number,
+    subject: string,
+    body: string,
+    hasHTML: boolean
+  ) => void;
+}
+
+export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
+  message,
+  resolvedTheme,
+  onClose,
+  onTranslationCached,
+}) => {
+  const [mode, setMode] = useState<'orig' | 'zh' | 'bilingual'>('orig');
+  const [translating, setTranslating] = useState(false);
+  const [transRev, setTransRev] = useState(0);
+  const [translateErr, setTranslateErr] = useState('');
+  const [translatedSubject, setTranslatedSubject] = useState('');
+  const [hasTranslatedHTML, setHasTranslatedHTML] = useState(false);
+  const [mailDarkOverride, setMailDarkOverride] = useState<boolean | null>(null);
+  const [allowRemoteImages, setAllowRemoteImages] = useState(false);
+  const [copiedOTP, setCopiedOTP] = useState(false);
+
+  useEffect(() => {
+    if (!message) return;
+    setMode('orig');
+    setTranslating(false);
+    setTranslateErr('');
+    setTranslatedSubject(message.translated_subject || '');
+    setHasTranslatedHTML(Boolean(message.has_translated_html));
+    setMailDarkOverride(null);
+    setAllowRemoteImages(false);
+    setTransRev(0);
+  }, [message?.id]);
+
+  useEffect(() => {
+    if (!message) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [message, onClose]);
+
+  if (!message) return null;
+
+  const effectiveMailDark =
+    mailDarkOverride !== null ? mailDarkOverride : resolvedTheme === 'dark';
+
+  const ensureTranslated = async (
+    targetMode: 'zh' | 'bilingual',
+    force = false
+  ) => {
+    const ready = message.has_html
+      ? hasTranslatedHTML
+      : Boolean(message.translated_body || translatedSubject);
+
+    if (!force && ready) {
+      setMode(targetMode);
+      return;
+    }
+
+    setTranslating(true);
+    setTranslateErr('');
+    try {
+      const res = await api.translateMessage(message.id, force);
+      setTranslatedSubject(res.translated_subject || '');
+      setHasTranslatedHTML(Boolean(res.has_translated_html));
+      setTransRev((r) => r + 1);
+      setMode(targetMode);
+      onTranslationCached?.(
+        message.id,
+        res.translated_subject || '',
+        res.translated_body || '',
+        Boolean(res.has_translated_html)
+      );
+    } catch (e: any) {
+      setTranslateErr(e.message || '翻译失败');
+    } finally {
+      setTranslating(false);
+    }
+  };
+
+  const handleCopyOTP = async () => {
+    if (!message.otp_code) return;
+    await copyText(message.otp_code);
+    setCopiedOTP(true);
+    setTimeout(() => setCopiedOTP(false), 1800);
+  };
+
+  const params = new URLSearchParams();
+  if (mode === 'zh') {
+    params.set('translated', '1');
+    params.set('r', String(transRev));
+  } else if (mode === 'bilingual') {
+    params.set('translated', 'bilingual');
+    params.set('r', String(transRev));
+  }
+  if (effectiveMailDark) {
+    params.set('theme', 'dark');
+  }
+  if (allowRemoteImages) {
+    params.set('remote_img', '1');
+  }
+  const src = `/api/messages/${message.id}/html${
+    params.toString() ? `?${params.toString()}` : ''
+  }`;
+
+  return (
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-2 sm:p-5"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-4xl h-[90vh] rounded-2xl bg-white dark:bg-[#17212b] border border-slate-200 dark:border-[#243447] shadow-2xl flex flex-col overflow-hidden"
+      >
+        {/* 弹窗顶栏 */}
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-[#232e3c] flex items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+              {mode !== 'orig' && translatedSubject
+                ? translatedSubject
+                : message.subject || '（无主题）'}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+              {message.from_name || message.from_address}
+              {message.from_name && message.from_address
+                ? ` <${message.from_address}>`
+                : ''}{' '}
+              · 收件号: {message.account_email}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* 原文 / 译文 / 双语切换（仅完整版显示） */}
+            {!IS_LITE_EDITION && (
+              <>
+                <div className="flex items-center bg-slate-100 dark:bg-[#0e1621] p-0.5 rounded-lg text-xs">
+                  <button
+                    onClick={() => setMode('orig')}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                      mode === 'orig'
+                        ? 'bg-white dark:bg-[#2b5278] text-slate-900 dark:text-white shadow-2xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    原文
+                  </button>
+                  <button
+                    disabled={translating}
+                    onClick={() => ensureTranslated('zh', false)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                      mode === 'zh'
+                        ? 'bg-[#3390ec] text-white shadow-2xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {translating && mode !== 'bilingual' ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Languages className="w-3 h-3" />
+                    )}
+                    <span>中文</span>
+                  </button>
+                  <button
+                    disabled={translating}
+                    onClick={() => ensureTranslated('bilingual', false)}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                      mode === 'bilingual'
+                        ? 'bg-[#3390ec] text-white shadow-2xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    双语
+                  </button>
+                </div>
+
+                {mode !== 'orig' && (
+                  <button
+                    disabled={translating}
+                    onClick={() => ensureTranslated(mode, true)}
+                    title="强制重新翻译"
+                    className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-[#232e3c] cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${translating ? 'animate-spin' : ''}`}
+                    />
+                  </button>
+                )}
+              </>
+            )}
+
+            <button
+              onClick={() => setMailDarkOverride(!effectiveMailDark)}
+              title={effectiveMailDark ? '切换为浅色信纸' : '切换为深色信纸'}
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-[#232e3c] cursor-pointer"
+            >
+              {effectiveMailDark ? (
+                <Sun className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Moon className="w-4 h-4" />
+              )}
+            </button>
+
+            {message.has_remote_images && (
+              <button
+                type="button"
+                onClick={() => setAllowRemoteImages((v) => !v)}
+                title={
+                  allowRemoteImages
+                    ? '恢复屏蔽外部追踪图片'
+                    : '默认已屏蔽外部追踪像素，点击临时加载图片'
+                }
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                  allowRemoteImages
+                    ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-[#2b5278] dark:text-white dark:border-[#396896]'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 dark:bg-[#0e1621] dark:text-slate-300 dark:border-[#243447]'
+                }`}
+              >
+                {allowRemoteImages ? (
+                  <ImageIcon className="w-3.5 h-3.5" />
+                ) : (
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                )}
+                <span className="hidden sm:inline">
+                  {allowRemoteImages ? '屏蔽外链图' : '显示图片'}
+                </span>
+              </button>
+            )}
+
+            <button
+              onClick={onClose}
+              title="关闭 (Esc)"
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-[#232e3c] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {translateErr && (
+          <div className="px-4 py-2 bg-rose-50 dark:bg-rose-950/50 text-xs text-rose-600 dark:text-rose-300 border-b border-rose-200 dark:border-rose-800/60">
+            {translateErr}
+          </div>
+        )}
+
+        {/* 验证码与附件快捷条 */}
+        {(message.otp_code || message.attachments.length > 0) && (
+          <div className="px-4 py-2 bg-slate-50 dark:bg-[#131c26] border-b border-slate-200 dark:border-[#232e3c] flex flex-wrap items-center justify-between gap-2 shrink-0">
+            {message.otp_code && (
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                  <KeyRound className="w-3.5 h-3.5" />
+                  验证码:
+                  <strong className="font-mono text-sm tracking-wider text-emerald-900 dark:text-emerald-100">
+                    {message.otp_code}
+                  </strong>
+                </span>
+                <button
+                  onClick={handleCopyOTP}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer"
+                >
+                  {copiedOTP ? (
+                    <>
+                      <Check className="w-3 h-3" />
+                      <span>已复制</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      <span>复制</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
+            {message.attachments.some((att) => !att.is_inline) && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {message.attachments
+                  .filter((att) => !att.is_inline)
+                  .map((att) => (
+                  <a
+                    key={att.id}
+                    href={`/api/messages/${message.id}/attachments/${att.id}`}
+                    download={att.filename}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white dark:bg-[#1f2c3a] border border-slate-200 dark:border-[#2c3e50] text-xs text-slate-700 dark:text-slate-200 hover:border-[#3390ec]"
+                  >
+                    <Paperclip className="w-3 h-3 text-[#3390ec]" />
+                    <span className="max-w-[160px] truncate">{att.filename}</span>
+                    <span className="text-[10px] text-slate-400">
+                      ({formatBytes(att.size)})
+                    </span>
+                    <Download className="w-3 h-3 text-[#3390ec]" />
+                  </a>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 安全隔离沙箱 iframe */}
+        <div className="flex-1 p-2 sm:p-3 bg-slate-100 dark:bg-[#0e1621] overflow-hidden flex flex-col">
+          <iframe
+            key={`${message.id}-${mode}-${transRev}-${
+              effectiveMailDark ? 'dark' : 'light'
+            }-${allowRemoteImages ? 'img1' : 'img0'}`}
+            title={`tg-html-${message.id}`}
+            src={src}
+            sandbox="allow-popups allow-popups-to-escape-sandbox"
+            className={`w-full flex-1 rounded-xl border ${
+              effectiveMailDark
+                ? 'bg-[#0f172a] border-slate-800'
+                : 'bg-white border-slate-200'
+            }`}
+          />
+        </div>
+      </div>
+    </div>
+  );
+};

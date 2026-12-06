@@ -1,0 +1,488 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"mailbox-hub/internal/crypto"
+	"mailbox-hub/internal/otp"
+
+	_ "modernc.org/sqlite"
+)
+
+// SystemSettings 保存全局网络代理、隐私保护与系统通知偏好
+type SystemSettings struct {
+	GlobalProxy            string `json:"global_proxy"`
+	DesktopNotify          bool   `json:"desktop_notify"`
+	NotifySound            bool   `json:"notify_sound"`
+	AutoCopyOTP            bool   `json:"auto_copy_otp"`
+	IdleKeepaliveSec       int    `json:"idle_keepalive_sec"`
+	AllowLAN               bool   `json:"allow_lan"`
+	AccessPIN              string `json:"access_pin"`
+	BarkEnabled            bool   `json:"bark_enabled"`
+	BarkURL                string `json:"bark_url"`
+	BarkOnlyOTP            bool   `json:"bark_only_otp"`
+	BarkAutoCopy           bool   `json:"bark_auto_copy"`
+	PublicURL              string `json:"public_url"`
+	AutoPretranslate       bool   `json:"auto_pretranslate"`
+	DisableOnlineTranslate bool   `json:"disable_online_translate"`
+	TGBotEnabled           bool   `json:"tg_bot_enabled"`
+	TGBotToken             string `json:"tg_bot_token"`
+	TGChatID               string `json:"tg_chat_id"`
+	TGOnlyOTP              bool   `json:"tg_only_otp"`
+	APIToken               string `json:"api_token"`
+	TOTPEnabled            bool   `json:"totp_enabled"`
+	TOTPSecret             string `json:"totp_secret,omitempty"`
+	SessionEpoch           int    `json:"session_epoch"`
+}
+
+// DefaultSettings 返回开箱即用的默认系统配置（默认零正文外传：关闭后台静默预翻译）
+func DefaultSettings() SystemSettings {
+	return SystemSettings{
+		GlobalProxy:            "",
+		DesktopNotify:          true,
+		NotifySound:            true,
+		AutoCopyOTP:            false,
+		IdleKeepaliveSec:       55,
+		AllowLAN:               false,
+		AccessPIN:              strings.TrimSpace(os.Getenv("MAILBOX_ACCESS_PIN")),
+		BarkEnabled:            false,
+		BarkURL:                "",
+		BarkOnlyOTP:            false,
+		BarkAutoCopy:           true,
+		PublicURL:              "",
+		AutoPretranslate:       false,
+		DisableOnlineTranslate: false,
+		TGOnlyOTP:              false,
+		SessionEpoch:           1,
+	}
+}
+
+// Store 封装读写分离的 SQLite WAL 连接池与凭证保险箱
+type Store struct {
+	writeDB *sql.DB
+	readDB  *sql.DB
+	vault   *crypto.Vault
+	writeMu sync.Mutex
+}
+
+// Open 打开或初始化 SQLite 数据库并执行 Schema 迁移
+func Open(dbPath string, vault *crypto.Vault) (*Store, error) {
+	dsn := buildSQLiteDSN(dbPath)
+
+	writeDB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("打开写数据库连接失败: %w", err)
+	}
+	writeDB.SetMaxOpenConns(1)
+	writeDB.SetMaxIdleConns(1)
+	writeDB.SetConnMaxLifetime(0)
+
+	readDB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("打开读数据库连接失败: %w", err)
+	}
+	readDB.SetMaxOpenConns(8)
+	readDB.SetMaxIdleConns(4)
+
+	s := &Store{
+		writeDB: writeDB,
+		readDB:  readDB,
+		vault:   vault,
+	}
+	if err := s.migrate(); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	s.backfillOTPAndVerifyURLsOnce()
+	return s, nil
+}
+
+func buildSQLiteDSN(dbPath string) string {
+	q := url.Values{}
+	q.Add("_pragma", "journal_mode(WAL)")
+	q.Add("_pragma", "busy_timeout(10000)")
+	q.Add("_pragma", "foreign_keys(ON)")
+	q.Add("_pragma", "synchronous(NORMAL)")
+	return fmt.Sprintf("file:%s?%s", dbPath, q.Encode())
+}
+
+// Close 安全关闭读写数据库连接池
+func (s *Store) Close() error {
+	var firstErr error
+	if s.readDB != nil {
+		if err := s.readDB.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if s.writeDB != nil {
+		if err := s.writeDB.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func (s *Store) migrate() error {
+	schema := `
+CREATE TABLE IF NOT EXISTS settings (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL,
+	updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS accounts (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	email TEXT NOT NULL UNIQUE,
+	display_name TEXT NOT NULL DEFAULT '',
+	provider TEXT NOT NULL,
+	imap_host TEXT NOT NULL,
+	imap_port INTEGER NOT NULL DEFAULT 993,
+	encrypted_password TEXT NOT NULL,
+	proxy_mode TEXT NOT NULL DEFAULT 'auto_proxy',
+	custom_proxy TEXT NOT NULL DEFAULT '',
+	initial_fetch_limit INTEGER NOT NULL DEFAULT 50,
+	sort_order INTEGER NOT NULL DEFAULT 0,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	uid_validity INTEGER NOT NULL DEFAULT 0,
+	last_synced_uid INTEGER NOT NULL DEFAULT 0,
+	status TEXT NOT NULL DEFAULT 'idle',
+	last_error TEXT NOT NULL DEFAULT '',
+	last_sync_at DATETIME,
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+	uid INTEGER NOT NULL,
+	message_id TEXT NOT NULL DEFAULT '',
+	subject TEXT NOT NULL DEFAULT '',
+	from_name TEXT NOT NULL DEFAULT '',
+	from_address TEXT NOT NULL DEFAULT '',
+	to_address TEXT NOT NULL DEFAULT '',
+	received_at DATETIME NOT NULL,
+	snippet TEXT NOT NULL DEFAULT '',
+	text_body TEXT NOT NULL DEFAULT '',
+	html_body TEXT NOT NULL DEFAULT '',
+	otp_code TEXT NOT NULL DEFAULT '',
+	is_read INTEGER NOT NULL DEFAULT 0,
+	is_starred INTEGER NOT NULL DEFAULT 0,
+	is_deleted INTEGER NOT NULL DEFAULT 0,
+	has_attachments INTEGER NOT NULL DEFAULT 0,
+	raw_size INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	UNIQUE(account_id, uid)
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_timeline ON messages(is_deleted, received_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_account ON messages(account_id, is_deleted, received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_unread ON messages(is_deleted, is_read, received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_starred ON messages(is_deleted, is_starred, received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_otp ON messages(is_deleted, otp_code, received_at DESC);
+
+CREATE TABLE IF NOT EXISTS attachments (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+	part_id TEXT NOT NULL DEFAULT '',
+	encoding TEXT NOT NULL DEFAULT '',
+	filename TEXT NOT NULL DEFAULT '',
+	content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+	content_id TEXT NOT NULL DEFAULT '',
+	is_inline INTEGER NOT NULL DEFAULT 0,
+	size INTEGER NOT NULL DEFAULT 0,
+	local_path TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_attachments_msg ON attachments(message_id);
+CREATE INDEX IF NOT EXISTS idx_attachments_cid ON attachments(message_id, content_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+	subject,
+	from_name,
+	from_address,
+	to_address,
+	text_body,
+	otp_code,
+	content='messages',
+	content_rowid='id',
+	tokenize='trigram'
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_messages_ai AFTER INSERT ON messages BEGIN
+	INSERT INTO messages_fts(rowid, subject, from_name, from_address, to_address, text_body, otp_code)
+	VALUES (new.id, new.subject, new.from_name, new.from_address, new.to_address, new.text_body, new.otp_code);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_messages_ad AFTER DELETE ON messages BEGIN
+	INSERT INTO messages_fts(messages_fts, rowid, subject, from_name, from_address, to_address, text_body, otp_code)
+	VALUES ('delete', old.id, old.subject, old.from_name, old.from_address, old.to_address, old.text_body, old.otp_code);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_messages_au AFTER UPDATE OF subject, from_name, from_address, to_address, text_body, otp_code ON messages BEGIN
+	INSERT INTO messages_fts(messages_fts, rowid, subject, from_name, from_address, to_address, text_body, otp_code)
+	VALUES ('delete', old.id, old.subject, old.from_name, old.from_address, old.to_address, old.text_body, old.otp_code);
+	INSERT INTO messages_fts(rowid, subject, from_name, from_address, to_address, text_body, otp_code)
+	VALUES (new.id, new.subject, new.from_name, new.from_address, new.to_address, new.text_body, new.otp_code);
+END;
+`
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if _, err := s.writeDB.Exec(schema); err != nil {
+		return fmt.Errorf("数据库表结构初始化失败: %w", err)
+	}
+	if err := s.ensureColumn("messages", "translated_subject", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "translated_body", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "translated_html", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "verify_url", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "direction", "TEXT NOT NULL DEFAULT 'inbound'"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "mailbox", "TEXT NOT NULL DEFAULT 'INBOX'"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "remote_uid", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("accounts", "sort_order", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if _, err := s.writeDB.Exec(`
+		UPDATE accounts SET sort_order = id WHERE sort_order = 0;
+		CREATE INDEX IF NOT EXISTS idx_accounts_sort ON accounts(sort_order ASC, id ASC);
+	`); err != nil {
+		return fmt.Errorf("初始化账号排序索引失败: %w", err)
+	}
+	if _, err := s.writeDB.Exec(`
+		CREATE TABLE IF NOT EXISTS sender_prefs (
+			sender_key TEXT PRIMARY KEY,
+			is_pinned INTEGER NOT NULL DEFAULT 0,
+			pinned_at DATETIME,
+			is_muted INTEGER NOT NULL DEFAULT 0,
+			is_archived INTEGER NOT NULL DEFAULT 0,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE TABLE IF NOT EXISTS account_folder_cursors (
+			account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+			mailbox TEXT NOT NULL,
+			uid_validity INTEGER NOT NULL DEFAULT 0,
+			last_synced_uid INTEGER NOT NULL DEFAULT 0,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (account_id, mailbox)
+		);
+	`); err != nil {
+		return fmt.Errorf("创建辅助表失败: %w", err)
+	}
+	return nil
+}
+
+// backfillOTPAndVerifyURLsOnce 在升级 OTP 规则与 Magic Link 提取器后对存量邮件做一次性幂等校准
+func (s *Store) backfillOTPAndVerifyURLsOnce() {
+	var done string
+	if err := s.readDB.QueryRow(`SELECT value FROM settings WHERE key = 'migration_otp_v2'`).Scan(&done); err == nil && done == "1" {
+		return
+	}
+
+	rows, err := s.readDB.Query(`
+		SELECT id, subject, text_body, html_body, otp_code, verify_url
+		FROM messages
+		WHERE is_deleted = 0 AND direction != 'outbound'
+	`)
+	if err != nil {
+		return
+	}
+	type patch struct {
+		id        int64
+		otpCode   string
+		verifyURL string
+	}
+	var patches []patch
+	for rows.Next() {
+		var id int64
+		var subj, textB, htmlB, oldOTP, oldVerify string
+		if scanErr := rows.Scan(&id, &subj, &textB, &htmlB, &oldOTP, &oldVerify); scanErr != nil {
+			continue
+		}
+		newOTP := otp.Extract(subj, textB, htmlB)
+		newVerify := otp.ExtractVerifyURL(subj, textB, htmlB)
+		if newOTP != oldOTP || newVerify != oldVerify {
+			patches = append(patches, patch{id: id, otpCode: newOTP, verifyURL: newVerify})
+		}
+	}
+	_ = rows.Close()
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return
+	}
+	for _, p := range patches {
+		_, _ = tx.Exec(`UPDATE messages SET otp_code = ?, verify_url = ? WHERE id = ?`, p.otpCode, p.verifyURL, p.id)
+	}
+	_, _ = tx.Exec(`
+		INSERT INTO settings(key, value, updated_at)
+		VALUES('migration_otp_v2', '1', ?)
+		ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at
+	`, time.Now().UTC())
+	_ = tx.Commit()
+}
+
+func (s *Store) ensureColumn(table, col, def string) error {
+	rows, err := s.writeDB.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return err
+	}
+	exists := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt any
+		var pk int
+		if scanErr := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); scanErr == nil && name == col {
+			exists = true
+		}
+	}
+	_ = rows.Close()
+	if exists {
+		return nil
+	}
+	_, err = s.writeDB.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, col, def))
+	return err
+}
+
+// DeriveSessionSecret 派生供 HTTP 鉴权 Cookie 与扫码配对使用的独立服务端 HMAC 密钥
+func (s *Store) DeriveSessionSecret() []byte {
+	return s.vault.DeriveSubKey("http-auth-session-v2")
+}
+
+// GetFolderCursor 查询指定账号在附属文件夹（如 Spam/Junk）的同步游标
+func (s *Store) GetFolderCursor(accountID int64, mailbox string) (uidValidity uint32, lastUID uint32, exists bool) {
+	var uv, lu int64
+	err := s.readDB.QueryRow(`
+		SELECT uid_validity, last_synced_uid
+		FROM account_folder_cursors
+		WHERE account_id = ? AND mailbox = ?
+	`, accountID, mailbox).Scan(&uv, &lu)
+	if err != nil {
+		return 0, 0, false
+	}
+	return uint32(uv), uint32(lu), true
+}
+
+// UpdateFolderCursor 更新指定账号在附属文件夹（如 Spam/Junk）的最高已同步 UID
+func (s *Store) UpdateFolderCursor(accountID int64, mailbox string, uidValidity, lastUID uint32) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.writeDB.Exec(`
+		INSERT INTO account_folder_cursors(account_id, mailbox, uid_validity, last_synced_uid, updated_at)
+		VALUES(?, ?, ?, ?, ?)
+		ON CONFLICT(account_id, mailbox) DO UPDATE SET
+			uid_validity = excluded.uid_validity,
+			last_synced_uid = excluded.last_synced_uid,
+			updated_at = excluded.updated_at
+	`, accountID, mailbox, uidValidity, lastUID, time.Now().UTC())
+	return err
+}
+
+// GetSettings 读取全局配置并透明解密敏感凭证，若尚未保存则返回默认值
+func (s *Store) GetSettings() (SystemSettings, error) {
+	cfg := DefaultSettings()
+	var raw string
+	err := s.readDB.QueryRow(`SELECT value FROM settings WHERE key = 'system'`).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return cfg, nil
+	}
+	if err != nil {
+		return cfg, fmt.Errorf("读取配置失败: %w", err)
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return DefaultSettings(), nil
+	}
+	if dec, dErr := s.vault.DecryptOptional(cfg.AccessPIN); dErr == nil {
+		cfg.AccessPIN = dec
+	}
+	if cfg.AccessPIN == "" {
+		if envPIN := strings.TrimSpace(os.Getenv("MAILBOX_ACCESS_PIN")); envPIN != "" {
+			cfg.AccessPIN = envPIN
+		}
+	}
+	if dec, dErr := s.vault.DecryptOptional(cfg.BarkURL); dErr == nil {
+		cfg.BarkURL = dec
+	}
+	if dec, dErr := s.vault.DecryptOptional(cfg.TGBotToken); dErr == nil {
+		cfg.TGBotToken = dec
+	}
+	if dec, dErr := s.vault.DecryptOptional(cfg.APIToken); dErr == nil {
+		cfg.APIToken = dec
+	}
+	if dec, dErr := s.vault.DecryptOptional(cfg.TOTPSecret); dErr == nil {
+		cfg.TOTPSecret = dec
+	}
+	if cfg.IdleKeepaliveSec < 45 {
+		cfg.IdleKeepaliveSec = 55
+	}
+	if cfg.SessionEpoch <= 0 {
+		cfg.SessionEpoch = 1
+	}
+	return cfg, nil
+}
+
+// SaveSettings 对敏感凭证字段执行 AES-256-GCM 加密后持久化保存全局配置
+func (s *Store) SaveSettings(cfg SystemSettings) error {
+	if cfg.IdleKeepaliveSec < 45 {
+		cfg.IdleKeepaliveSec = 55
+	}
+	if cfg.SessionEpoch <= 0 {
+		cfg.SessionEpoch = 1
+	}
+	toStore := cfg
+	var err error
+	if toStore.AccessPIN, err = s.vault.EncryptOptional(cfg.AccessPIN); err != nil {
+		return err
+	}
+	if toStore.BarkURL, err = s.vault.EncryptOptional(cfg.BarkURL); err != nil {
+		return err
+	}
+	if toStore.TGBotToken, err = s.vault.EncryptOptional(cfg.TGBotToken); err != nil {
+		return err
+	}
+	if toStore.APIToken, err = s.vault.EncryptOptional(cfg.APIToken); err != nil {
+		return err
+	}
+	if toStore.TOTPSecret, err = s.vault.EncryptOptional(cfg.TOTPSecret); err != nil {
+		return err
+	}
+
+	raw, err := json.Marshal(toStore)
+	if err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err = s.writeDB.Exec(`
+		INSERT INTO settings(key, value, updated_at)
+		VALUES('system', ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+	`, string(raw), time.Now().UTC())
+	return err
+}

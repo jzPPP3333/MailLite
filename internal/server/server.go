@@ -1,0 +1,560 @@
+package server
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"mailbox-hub/internal/config"
+	"mailbox-hub/internal/mail"
+	"mailbox-hub/internal/notify"
+	"mailbox-hub/internal/store"
+)
+
+type failRecord struct {
+	count           int
+	lastAttemptHash string
+	lockedUntil     time.Time
+	updatedAt       time.Time
+}
+
+// Server 承载本地 RESTful API、SSE 推送流与嵌入式前端单页应用
+type Server struct {
+	cfg      *config.Config
+	store    *store.Store
+	manager  *mail.Manager
+	hub      *notify.Hub
+	tgPoller *notify.TGBotPoller
+	mux      *http.ServeMux
+
+	authMu    sync.Mutex
+	authFails map[string]*failRecord
+
+	pairMu      sync.Mutex
+	pairTickets map[string]pairTicket
+}
+
+// New 创建并注册全部 HTTP 路由
+func New(cfg *config.Config, st *store.Store, mgr *mail.Manager, hub *notify.Hub) *Server {
+	s := &Server{
+		cfg:         cfg,
+		store:       st,
+		manager:     mgr,
+		hub:         hub,
+		mux:         http.NewServeMux(),
+		authFails:   make(map[string]*failRecord),
+		pairTickets: make(map[string]pairTicket),
+	}
+	s.registerRoutes()
+	return s
+}
+
+// SetTGBotPoller 注入 Telegram Bot 指令轮询守护器，支持配置变更热重载
+func (s *Server) SetTGBotPoller(p *notify.TGBotPoller) {
+	s.tgPoller = p
+}
+
+func isPublicPWAAsset(path string) bool {
+	switch path {
+	case "/manifest.webmanifest",
+		"/icon.svg",
+		"/icon-180.png",
+		"/icon-192.png",
+		"/icon-512.png":
+		return true
+	case "/tg-manifest.webmanifest",
+		"/tg-icon.svg",
+		"/tg-icon-180.png",
+		"/tg-icon-192.png",
+		"/tg-icon-512.png":
+		return !config.IsLite
+	default:
+		return false
+	}
+}
+
+// Handler 返回带安全响应头及局域网/公网云端访问守卫的顶层 http.Handler
+func (s *Server) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+
+		// 放行纯静态公开 PWA 清单与图标，避免 iOS/Android 添加到主屏幕无 Cookie 抓取图标失败
+		if r.Method == http.MethodGet && isPublicPWAAsset(r.URL.Path) {
+			s.mux.ServeHTTP(w, r)
+			return
+		}
+
+		// 外部自动化接码只读接口走独立的 Bearer / Query APIToken 校验
+		if strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			s.mux.ServeHTTP(w, r)
+			return
+		}
+
+		// 跨站请求伪造 (CSRF) 防护：拦截浏览器跨站发起的状态修改请求
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			if !isSameOriginMutation(r) {
+				writeError(w, http.StatusForbidden, "拒绝跨站状态变更请求")
+				return
+			}
+		}
+		if s.cfg.RequireAuth {
+			if r.URL.Path != "/api/health" && r.URL.Path != "/api/lan-auth" && r.URL.Path != "/api/pairing/claim" {
+				cfg, _ := s.store.GetSettings()
+				pin := strings.TrimSpace(cfg.AccessPIN)
+				if pin == "" {
+					writeError(w, http.StatusServiceUnavailable, "云端模式尚未初始化访问口令，拒绝访问")
+					return
+				}
+				if !s.hasValidAuthCookie(r, cfg) {
+					if strings.HasPrefix(r.URL.Path, "/api/") {
+						writeError(w, http.StatusUnauthorized, "未登录或口令已失效")
+						return
+					}
+					servePINLoginPage(w, cfg.TOTPEnabled)
+					return
+				}
+			}
+			s.mux.ServeHTTP(w, r)
+			return
+		}
+
+		if !isLoopbackRequest(r) {
+			if r.URL.Path == "/api/health" {
+				s.mux.ServeHTTP(w, r)
+				return
+			}
+			cfg, _ := s.store.GetSettings()
+			if !cfg.AllowLAN {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" type="image/svg+xml" href="/icon.svg"><title>未开启局域网访问</title><style>body{margin:0;font-family:-apple-system,sans-serif;padding:48px 24px;text-align:center;background:#f8fafc;color:#334155}p{font-size:14px;color:#64748b}@media (prefers-color-scheme:dark){body{background:#020617;color:#e2e8f0}p{color:#94a3b8}}</style></head><body><h3>尚未开启手机端 / 局域网访问</h3><p>请先在电脑端打开 MailLite「设置 → 手机与推送」，开启「允许手机端 / 局域网访问」开关。</p></body></html>`))
+				return
+			}
+			pin := strings.TrimSpace(cfg.AccessPIN)
+			// 来自 Tailscale 云端反代网关或携带反代头的外部请求，强制要求必须配置非空口令，杜绝免密裸奔
+			if pin == "" && (isTailscalePeer(r) || r.Header.Get("X-Forwarded-Proto") != "") {
+				writeError(w, http.StatusServiceUnavailable, "远程反代访问要求必须在管理端设置访问保护口令")
+				return
+			}
+			if (pin != "" || cfg.TOTPEnabled) && r.URL.Path != "/api/lan-auth" && r.URL.Path != "/api/pairing/claim" {
+				if !s.hasValidAuthCookie(r, cfg) {
+					if strings.HasPrefix(r.URL.Path, "/api/") {
+						writeError(w, http.StatusUnauthorized, "需要输入访问口令")
+						return
+					}
+					servePINLoginPage(w, cfg.TOTPEnabled)
+					return
+				}
+			}
+		} else if !isAllowedLoopbackHost(r.Host) {
+			// DNS Rebinding 防护：本机回环免密通道仅放行 localhost / 127.0.0.1 / [::1] 主机头
+			writeError(w, http.StatusForbidden, "非法 Host 请求头，拒绝回环免密访问")
+			return
+		}
+
+		s.mux.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) hasValidAuthCookie(r *http.Request, cfg store.SystemSettings) bool {
+	expected := s.computeAuthCookieToken(cfg)
+	cookie, err := r.Cookie("mh_lan_auth")
+	if err != nil {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(expected)) == 1
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	if (s.cfg.RequireAuth || isTailscalePeer(r)) && isTrustedProxyPeer(r) {
+		if xrip := strings.TrimSpace(r.Header.Get("X-Real-IP")); xrip != "" && net.ParseIP(xrip) != nil {
+			return xrip
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func parseRemoteIP(remoteAddr string) net.IP {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	return net.ParseIP(host)
+}
+
+func isTailscaleIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	ip4 := ip.To4()
+	// Tailscale WireGuard CGNAT 专用内网段 100.64.0.0/10
+	return ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+}
+
+func isTailscalePeer(r *http.Request) bool {
+	return isTailscaleIP(parseRemoteIP(r.RemoteAddr))
+}
+
+func isTrustedProxyPeer(r *http.Request) bool {
+	ip := parseRemoteIP(r.RemoteAddr)
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || isTailscaleIP(ip)
+}
+
+func extractHostname(hostport string) string {
+	h := strings.TrimSpace(hostport)
+	if h == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		return strings.ToLower(strings.Trim(host, "[]"))
+	}
+	return strings.ToLower(strings.Trim(h, "[]"))
+}
+
+func isLoopbackHostname(h string) bool {
+	switch h {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	default:
+		return strings.HasSuffix(h, ".localhost")
+	}
+}
+
+func isAllowedLoopbackHost(hostHeader string) bool {
+	h := extractHostname(hostHeader)
+	return h != "" && isLoopbackHostname(h)
+}
+
+func isSameOriginMutation(r *http.Request) bool {
+	if secSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); secSite == "cross-site" {
+		return false
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	origHost := extractHostname(u.Host)
+	reqHost := extractHostname(r.Host)
+	return isLoopbackHostname(origHost) && isLoopbackHostname(reqHost)
+}
+
+func (s *Server) checkAuthRateLimit(ip string) (bool, time.Duration) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	rec, ok := s.authFails[ip]
+	if !ok {
+		return true, 0
+	}
+	now := time.Now()
+	if now.Before(rec.lockedUntil) {
+		return false, time.Until(rec.lockedUntil)
+	}
+	return true, 0
+}
+
+func (s *Server) recordAuthSuccess(ip string) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	delete(s.authFails, ip)
+}
+
+// recordAuthFailure 记录一次鉴权失败；同一 IP 重复提交完全相同的错误口令（如手滑连点）不重复扣减次数
+func (s *Server) recordAuthFailure(ip, attempt string) (locked bool, remaining int, wait time.Duration) {
+	sum := sha256.Sum256([]byte(attempt))
+	attemptHash := hex.EncodeToString(sum[:])
+
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	now := time.Now()
+	rec, ok := s.authFails[ip]
+	if !ok {
+		if len(s.authFails) >= 4096 {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, v := range s.authFails {
+				if now.After(v.lockedUntil) && now.Sub(v.updatedAt) > 15*time.Minute {
+					delete(s.authFails, k)
+					continue
+				}
+				if oldestKey == "" || v.updatedAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.updatedAt
+				}
+			}
+			if len(s.authFails) >= 4096 && oldestKey != "" {
+				delete(s.authFails, oldestKey)
+			}
+		}
+		rec = &failRecord{}
+		s.authFails[ip] = rec
+	}
+	rec.updatedAt = now
+	if now.Before(rec.lockedUntil) {
+		return true, 0, time.Until(rec.lockedUntil)
+	}
+	if rec.lastAttemptHash == attemptHash && rec.count > 0 {
+		return false, 5 - rec.count, 0
+	}
+	rec.lastAttemptHash = attemptHash
+	rec.count++
+	if rec.count >= 5 {
+		rec.lockedUntil = now.Add(10 * time.Minute)
+		rec.count = 0
+		rec.lastAttemptHash = ""
+		return true, 0, 10 * time.Minute
+	}
+	return false, 5 - rec.count, 0
+}
+
+// ClearAuthLocks 清空所有 IP 的登录冷却与失败计数，返回清除的记录条数
+func (s *Server) ClearAuthLocks() int {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	n := len(s.authFails)
+	s.authFails = make(map[string]*failRecord)
+	return n
+}
+
+// LockedAuthIPCount 返回当前处于 10 分钟冷却期内的客户端 IP 数量
+func (s *Server) LockedAuthIPCount() int {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	now := time.Now()
+	locked := 0
+	for _, rec := range s.authFails {
+		if now.Before(rec.lockedUntil) {
+			locked++
+		}
+	}
+	return locked
+}
+
+func isLoopbackRequest(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (s *Server) computeAuthCookieToken(cfg store.SystemSettings) string {
+	epoch := cfg.SessionEpoch
+	if epoch <= 0 {
+		epoch = 1
+	}
+	mac := hmac.New(sha256.New, s.store.DeriveSessionSecret())
+	_, _ = fmt.Fprintf(mac, "v3|epoch=%d|pin=%s|totp=%t:%s", epoch, strings.TrimSpace(cfg.AccessPIN), cfg.TOTPEnabled, cfg.TOTPSecret)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func servePINLoginPage(w http.ResponseWriter, totpEnabled bool) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+
+	totpInputHTML := ""
+	subtitle := "请输入访问安全口令"
+	if totpEnabled {
+		subtitle = "请输入安全口令与 6 位动态验证码"
+		totpInputHTML = `<input type="text" id="totp" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="6 位动态验证码 (2FA)" required />`
+	}
+
+	page := `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8fafc">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f172a">
+<link rel="icon" type="image/svg+xml" href="/icon.svg?v=2">
+<link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png?v=2">
+<title>MailLite · 访问验证</title>
+<style>
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:#f1f5f9; font-family:-apple-system,BlinkMacSystemFont,sans-serif; padding:20px; box-sizing:border-box; }
+  .card { width:100%; max-width:340px; background:#ffffff; border:1px solid #e2e8f0; border-radius:20px; padding:28px 24px; box-shadow:0 16px 36px rgba(15,23,42,.08); text-align:center; }
+  .logo { display:block; width:52px; height:52px; margin:0 auto 12px; border-radius:12px; box-shadow:0 8px 18px rgba(15,23,42,.18); }
+  h2 { margin:0 0 6px; font-size:18px; color:#0f172a; }
+  p { margin:0 0 20px; font-size:13px; color:#64748b; }
+  .field { position:relative; margin-bottom:12px; }
+  input { width:100%; box-sizing:border-box; padding:12px 38px 12px 14px; font-size:16px; background:#f8fafc; color:#0f172a; border:1px solid #cbd5e1; border-radius:12px; text-align:center; letter-spacing:2px; outline:none; margin-bottom:0; }
+  #totp { padding:12px 14px; margin-bottom:12px; letter-spacing:4px; }
+  input:focus { border-color:#2563eb; background:#ffffff; }
+  .eye { position:absolute; right:10px; top:50%; transform:translateY(-50%); width:auto; margin:0; padding:4px 6px; font-size:12px; font-weight:500; color:#64748b; background:transparent; border:none; cursor:pointer; }
+  .eye:hover { background:transparent; color:#0f172a; }
+  button.submit { width:100%; padding:12px; font-size:14px; font-weight:600; color:#fff; background:#2563eb; border:none; border-radius:12px; cursor:pointer; margin-top:4px; }
+  button.submit:hover { background:#3b82f6; }
+  button.submit:disabled { opacity:.6; cursor:not-allowed; }
+  .err { color:#e11d48; font-size:12px; margin-bottom:10px; display:none; line-height:1.5; }
+  @media (prefers-color-scheme: dark) {
+    body { background:#020617; }
+    .card { background:#0f172a; border-color:#1e293b; box-shadow:0 20px 40px rgba(0,0,0,.45); }
+    h2 { color:#f8fafc; }
+    p { color:#94a3b8; }
+    input { background:#1e293b; color:#f8fafc; border-color:#334155; }
+    input:focus { border-color:#3b82f6; background:#1e293b; }
+    .eye { color:#94a3b8; }
+    .eye:hover { color:#f8fafc; }
+    .err { color:#fb7185; }
+  }
+</style>
+</head>
+<body>
+  <form class="card" id="f">
+    <img src="/icon.svg?v=2" alt="MailLite" class="logo" />
+    <h2>MailLite</h2>
+    <p>` + subtitle + `</p>
+    <div class="err" id="err">验证失败，请重试</div>
+    <div class="field">
+      <input type="password" id="pin" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="输入访问口令" autofocus required />
+      <button type="button" class="eye" id="togglePin" aria-label="显示或隐藏口令">显示</button>
+    </div>
+    ` + totpInputHTML + `
+    <button type="submit" class="submit" id="btn">解锁进入收件箱（30天免登）</button>
+  </form>
+  <script>
+    const pinEl = document.getElementById('pin');
+    const toggleBtn = document.getElementById('togglePin');
+    toggleBtn.onclick = () => {
+      const show = pinEl.type === 'password';
+      pinEl.type = show ? 'text' : 'password';
+      toggleBtn.textContent = show ? '隐藏' : '显示';
+      pinEl.focus();
+    };
+    document.getElementById('f').onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('btn');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      const origText = btn.textContent;
+      btn.textContent = '正在验证...';
+      try {
+        const totpEl = document.getElementById('totp');
+        const res = await fetch('/api/lan-auth', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            pin: pinEl.value,
+            totp_code: totpEl ? totpEl.value : ''
+          })
+        });
+        if (res.ok) {
+          location.reload();
+          return;
+        }
+        const d = await res.json().catch(() => ({}));
+        const el = document.getElementById('err');
+        el.textContent = d.error || '验证失败，请重试';
+        el.style.display = 'block';
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    };
+  </script>
+</body>
+</html>`
+	_, _ = w.Write([]byte(page))
+}
+
+func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("POST /api/lan-auth", s.handleLANAuth)
+	s.mux.HandleFunc("GET /api/pairing/claim", s.handleClaimPairing)
+	s.mux.HandleFunc("GET /api/events", s.handleSSE)
+	s.mux.HandleFunc("GET /api/presets", s.handlePresets)
+	s.mux.HandleFunc("GET /api/overview", s.handleOverview)
+
+	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	s.mux.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
+	s.mux.HandleFunc("POST /api/settings/unlock-auth", s.handleUnlockAuth)
+	s.mux.HandleFunc("POST /api/settings/pairing", s.handleCreatePairing)
+	s.mux.HandleFunc("POST /api/settings/revoke-sessions", s.handleRevokeSessions)
+	s.mux.HandleFunc("POST /api/settings/api-token", s.handleGenerateAPIToken)
+	s.mux.HandleFunc("POST /api/settings/totp/setup", s.handleTOTPSetup)
+	s.mux.HandleFunc("POST /api/settings/totp/enable", s.handleTOTPEnable)
+	s.mux.HandleFunc("POST /api/settings/totp/disable", s.handleTOTPDisable)
+	s.mux.HandleFunc("GET /api/proxy/detect", s.handleDetectProxies)
+	s.mux.HandleFunc("POST /api/notify/test", s.handleTestNotification)
+	s.mux.HandleFunc("GET /api/service/status", s.handleServiceStatus)
+	s.mux.HandleFunc("POST /api/service/toggle", s.handleServiceToggle)
+
+	s.mux.HandleFunc("GET /api/accounts", s.handleListAccounts)
+	s.mux.HandleFunc("POST /api/accounts", s.handleCreateAccount)
+	s.mux.HandleFunc("POST /api/accounts/batch", s.handleBatchImportAccounts)
+	s.mux.HandleFunc("POST /api/accounts/test", s.handleTestAccount)
+	s.mux.HandleFunc("PUT /api/accounts/reorder", s.handleReorderAccounts)
+	s.mux.HandleFunc("PUT /api/accounts/{id}", s.handleUpdateAccount)
+	s.mux.HandleFunc("DELETE /api/accounts/{id}", s.handleDeleteAccount)
+	s.mux.HandleFunc("POST /api/accounts/{id}/sync", s.handleSyncAccount)
+	s.mux.HandleFunc("POST /api/accounts/sync-all", s.handleSyncAll)
+
+	s.mux.HandleFunc("GET /api/messages", s.handleListMessages)
+	s.mux.HandleFunc("POST /api/messages/actions", s.handleMessageActions)
+	s.mux.HandleFunc("GET /api/messages/{id}", s.handleGetMessage)
+	s.mux.HandleFunc("GET /api/messages/{id}/html", s.handleGetMessageHTML)
+	s.mux.HandleFunc("GET /api/messages/{id}/attachments/{attId}", s.handleDownloadAttachment)
+
+	s.registerFullEditionRoutes()
+
+	s.mux.HandleFunc("GET /api/v1/otp/latest", s.handleAutomationLatestOTP)
+	s.mux.HandleFunc("GET /api/v1/messages", s.handleAutomationListMessages)
+
+	distFS, err := distSubFS()
+	if err == nil {
+		_, hasIndexErr := fs.Stat(distFS, "index.html")
+		hasIndex := hasIndexErr == nil
+		fileServer := http.FileServer(http.FS(distFS))
+		s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				writeError(w, http.StatusNotFound, "API 路径不存在")
+				return
+			}
+			cleanPath := strings.TrimPrefix(r.URL.Path, "/")
+			if cleanPath != "" {
+				if info, statErr := fs.Stat(distFS, cleanPath); statErr == nil && !info.IsDir() && !strings.HasPrefix(cleanPath, ".") {
+					fileServer.ServeHTTP(w, r)
+					return
+				}
+				if isPublicPWAAsset(r.URL.Path) || strings.HasPrefix(cleanPath, "assets/") {
+					http.NotFound(w, r)
+					return
+				}
+			}
+			if !hasIndex {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("<!doctype html><html><head><meta charset=\"utf-8\"><title>MailLite</title></head><body><p>Frontend bundle not built yet. Run <code>make build</code> first.</p></body></html>"))
+				return
+			}
+			// SPA 前端路由（如 /tg）回退至 index.html
+			r2 := r.Clone(r.Context())
+			r2.URL.Path = "/"
+			r2.URL.RawPath = ""
+			fileServer.ServeHTTP(w, r2)
+		})
+	}
+}

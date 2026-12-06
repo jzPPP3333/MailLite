@@ -1,0 +1,15 @@
+services:
+  mailbox-hub:
+    build: .
+    container_name: mailbox-hub
+    restart: unless-stopped
+    ports:
+      - "18888:18888"
+    environment:
+      - TZ=Asia/Shanghai
+      # 首次启动访问口令（必填，登录后台后可在「设置 -> 安全与 API」随时修改）
+      - MAILBOX_ACCESS_PIN=${MAILBOX_ACCESS_PIN:?请先设置环境变量 MAILBOX_ACCESS_PIN（例如 MAILBOX_ACCESS_PIN=你的安全口令 docker compose up -d）}
+      # 可选：固定主加密密钥（未设置时自动在 /data/.master.key 生成并持久化）
+      - MAILBOX_MASTER_KEY=${MAILBOX_MASTER_KEY:-}
+    volumes:
+      - ./data:/data

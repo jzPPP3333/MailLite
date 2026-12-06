@@ -1,0 +1,208 @@
+import React from 'react';
+
+// Telegram 官方风格的 7 组标志性渐变头像色盘
+const TG_AVATAR_GRADIENTS = [
+  'from-[#ff845e] to-[#d45246]', // 珊瑚红
+  'from-[#febb5b] to-[#f68136]', // 琥珀橙
+  'from-[#b694f9] to-[#6c61df]', // 紫罗兰
+  'from-[#9ad164] to-[#46ba43]', // 翡翠绿
+  'from-[#53edd6] to-[#28c9b7]', // 青松石
+  'from-[#5bcbe3] to-[#359ad4]', // 天空蓝
+  'from-[#ff8aac] to-[#d95574]', // 玫瑰粉
+];
+
+export function computeSenderKey(fromAddress?: string, fromName?: string): string {
+  return computeConversationKey('inbound', fromAddress, fromName, '');
+}
+
+export function computeConversationKey(
+  direction?: string,
+  fromAddress?: string,
+  fromName?: string,
+  toAddress?: string
+): string {
+  if ((direction || '').trim().toLowerCase() === 'outbound') {
+    const to = (toAddress || '').trim().toLowerCase();
+    if (to) return to;
+  }
+  const addr = (fromAddress || '').trim().toLowerCase();
+  if (addr) return addr;
+  const name = (fromName || '').trim().toLowerCase();
+  if (name) return `name:${name}`;
+  return 'unknown';
+}
+
+export function getAvatarGradient(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  }
+  const idx = Math.abs(hash) % TG_AVATAR_GRADIENTS.length;
+  return TG_AVATAR_GRADIENTS[idx];
+}
+
+export function getAvatarInitials(label: string, fallbackEmail = ''): string {
+  const clean = (label || fallbackEmail || '?')
+    .replace(/["'<>()[\]]/g, '')
+    .trim();
+  if (!clean) return '?';
+
+  // 若首字符是中文/日韩字符，取第 1 个字
+  const firstCode = clean.codePointAt(0) || 0;
+  if (firstCode > 0x2e80) {
+    return Array.from(clean)[0];
+  }
+
+  // 英文单词取前两个词首字母（如 GitHub Security -> GS），单个词或邮箱取前 2 个字母
+  const words = clean.split(/[\s._@-]+/).filter(Boolean);
+  if (words.length >= 2 && words[0][0] && words[1][0]) {
+    const a = words[0][0].toUpperCase();
+    const b = words[1][0].toUpperCase();
+    if (/[A-Z0-9]/.test(a) && /[A-Z0-9]/.test(b)) {
+      return `${a}${b}`;
+    }
+  }
+  return clean.slice(0, 2).toUpperCase();
+}
+
+// Telegram 左侧会话列表紧凑时间格式（今天显示 HH:mm，昨天，本周显示周几，更早显示 M/D）
+export function formatTGChatListTime(iso?: string): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) {
+    return date.toLocaleTimeString('zh-CN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+  }
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday =
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate();
+  if (isYesterday) return '昨天';
+
+  const diffDays = Math.floor((now.getTime() - date.getTime()) / 86400000);
+  if (diffDays >= 0 && diffDays < 6) {
+    const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+    return weekdays[date.getDay()];
+  }
+
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${date.getMonth() + 1}/${date.getDate()}`;
+  }
+  return `${String(date.getFullYear()).slice(2)}/${date.getMonth() + 1}/${date.getDate()}`;
+}
+
+// 气泡右下角精确时分（如 14:28）
+export function formatTGBubbleTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+// 聊天流居中的跨天日期胶囊（今天 / 昨天 / X月X日 / XXXX年X月X日）
+export function formatTGDatePill(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+
+  if (
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  ) {
+    return '今天';
+  }
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate()
+  ) {
+    return '昨天';
+  }
+
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${date.getMonth() + 1}月${date.getDate()}日`;
+  }
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+}
+
+export function getDayKey(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'unknown';
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+// 剥离营销邮件常见的隐形填充字符（U+034F / 零宽字符 / MSO 条件注释残留）
+export function stripEmailNoise(raw?: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<!\[endif\]-->/gi, '')
+    .replace(/[\u034f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '')
+    .replace(/\u2007{2,}/g, ' ')
+    .replace(/(?:\s*\u2007\s*)+/g, ' ');
+}
+
+export function cleanPreviewText(raw?: string): string {
+  return stripEmailNoise(raw).replace(/\s+/g, ' ').trim();
+}
+
+// 清理邮件纯文本中连续空白空行，使其适合聊天气泡阅读
+export function normalizeBubbleText(text: string, fallbackSnippet = ''): string {
+  const cleanedText = stripEmailNoise(text).replace(/\r\n/g, '\n');
+  const src = cleanedText.trim()
+    ? cleanedText
+    : stripEmailNoise(fallbackSnippet).replace(/\r\n/g, '\n');
+  if (!src.trim()) return '';
+  return src
+    .replace(/<<((?:https?:\/\/)[^>\s]+)>>/gi, '$1')
+    .replace(/<((?:https?:\/\/)[^>\s]+)>/gi, '$1')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+const URL_REGEX = /(https?:\/\/[^\s<>"')\]}]+)/gi;
+
+// 将纯文本安全拆分为普通文本与可点击外链节点
+export function renderLinkedText(text: string): React.ReactNode {
+  if (!text) return null;
+  const parts = text.split(URL_REGEX);
+  return parts.map((part, idx) => {
+    if (/^https?:\/\//i.test(part)) {
+      return React.createElement(
+        'a',
+        {
+          key: idx,
+          href: part,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          onClick: (e: React.MouseEvent) => e.stopPropagation(),
+          className:
+            'text-[#2481cc] dark:text-[#6ab2f2] hover:underline break-all',
+        },
+        part
+      );
+    }
+    return React.createElement(React.Fragment, { key: idx }, part);
+  });
+}

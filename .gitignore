@@ -1,0 +1,37 @@
+# 编译与运行产物
+/bin/
+/dist/
+*.exe
+*.out
+*.test
+
+# 前端依赖与缓存
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo
+
+# 嵌入目录仅保留占位符以支持裸 git clone 后直接 go test
+internal/server/dist/*
+!internal/server/dist/.gitkeep
+internal/server/dist_lite/*
+!internal/server/dist_lite/.gitkeep
+
+# 本地私密凭证、环境配置、数据库与私有联动扩展（严禁入库）
+.cloud_access_pin
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+*.key
+*.pem
+.trash/
+data/
+private_*/
+
+# 系统与编辑器文件
+.DS_Store
+**/.DS_Store
+Thumbs.db
+.idea/
+.vscode/

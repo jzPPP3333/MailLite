@@ -1,0 +1,1263 @@
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  Archive,
+  ArchiveRestore,
+  ArrowDown,
+  ArrowLeft,
+  Bell,
+  BellOff,
+  Check,
+  CheckCheck,
+  Copy,
+  Download,
+  ExternalLink,
+  FileText,
+  KeyRound,
+  Languages,
+  Link2,
+  Loader2,
+  Mail,
+  MailOpen,
+  MessageSquare,
+  Paperclip,
+  Pin,
+  PinOff,
+  RefreshCw,
+  Search,
+  Send,
+  SlidersHorizontal,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  api,
+  copyText,
+  formatBytes,
+  type Account,
+  type ChatBubbleMessage,
+  type MessageSummary,
+  type OutgoingAttachmentInput,
+  type SenderThread,
+} from '../api/client';
+import type { ActiveChatTarget } from './TelegramChatList';
+import { IS_LITE_EDITION } from '../edition';
+import { fileToOutgoingAttachment } from './TelegramComposeModal';
+import {
+  formatTGBubbleTime,
+  formatTGDatePill,
+  getAvatarGradient,
+  getAvatarInitials,
+  getDayKey,
+  normalizeBubbleText,
+  renderLinkedText,
+} from './tgUtils';
+
+interface TelegramBubbleStreamProps {
+  activeChat: ActiveChatTarget | null;
+  currentSenderThread?: SenderThread | null;
+  accounts: Account[];
+  messagesDesc: ChatBubbleMessage[];
+  total: number;
+  loading: boolean;
+  loadingOlder: boolean;
+  chatSearch: string;
+  onChatSearchChange: (q: string) => void;
+  onBackMobile: () => void;
+  onLoadOlder: () => void;
+  onOpenHTMLModal: (msg: ChatBubbleMessage) => void;
+  onToggleStar: (msg: ChatBubbleMessage) => void;
+  onToggleRead: (msg: ChatBubbleMessage) => void;
+  onDeleteMessage: (msg: ChatBubbleMessage) => void;
+  onMarkChatAllRead: () => void;
+  onPrefAction: (
+    senderKey: string,
+    action: 'pin' | 'unpin' | 'mute' | 'unmute' | 'archive' | 'unarchive'
+  ) => void;
+  onSentMessage: (sent: MessageSummary) => void;
+  onSyncAccount: (id: number) => void;
+  onEditAccount: (acc: Account) => void;
+  onUpdateCachedTranslation: (
+    msgId: number,
+    subject: string,
+    body: string,
+    hasHTML: boolean
+  ) => void;
+}
+
+const COLLAPSE_CHAR_LIMIT = 340;
+const COLLAPSE_LINE_LIMIT = 9;
+
+export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
+  activeChat,
+  currentSenderThread,
+  accounts,
+  messagesDesc,
+  total,
+  loading,
+  loadingOlder,
+  chatSearch,
+  onChatSearchChange,
+  onBackMobile,
+  onLoadOlder,
+  onOpenHTMLModal,
+  onToggleStar,
+  onToggleRead,
+  onDeleteMessage,
+  onMarkChatAllRead,
+  onPrefAction,
+  onSentMessage,
+  onSyncAccount,
+  onEditAccount,
+  onUpdateCachedTranslation,
+}) => {
+  const orderedMessages = useMemo(
+    () => [...messagesDesc].reverse(),
+    [messagesDesc]
+  );
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const prevChatKeyRef = useRef<string>('');
+  const prevLatestIdRef = useRef<number>(0);
+  const prependAnchorRef = useRef<{
+    prevScrollHeight: number;
+    prevScrollTop: number;
+  } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [newBelowCount, setNewBelowCount] = useState(0);
+  const [searchBarOpen, setSearchBarOpen] = useState(false);
+
+  const [copiedId, setCopiedId] = useState<string | number | null>(null);
+  const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
+  const [translatedOpenIds, setTranslatedOpenIds] = useState<
+    Record<number, boolean>
+  >({});
+  const [translatingIds, setTranslatingIds] = useState<Record<number, boolean>>(
+    {}
+  );
+  const [translateErrById, setTranslateErrById] = useState<
+    Record<number, string>
+  >({});
+
+  // 底部 SMTP 聊天回信框状态
+  const [replyFromAccountId, setReplyFromAccountId] = useState<number>(0);
+  const [replyToEmail, setReplyToEmail] = useState<string>('');
+  const [replySubject, setReplySubject] = useState<string>('');
+  const [showSubjectInput, setShowSubjectInput] = useState(false);
+  const [replyText, setReplyText] = useState('');
+  const [replyFiles, setReplyFiles] = useState<File[]>([]);
+  const [sendingReply, setSendingReply] = useState(false);
+  const [sendErr, setSendErr] = useState('');
+
+  const chatIdentity = useMemo(() => {
+    if (!activeChat) return '';
+    if (activeChat.kind === 'otp_bot') return 'otp_bot';
+    if (activeChat.kind === 'channel') return `channel:${activeChat.accountId}`;
+    return `sender:${activeChat.senderKey}`;
+  }, [activeChat]);
+
+  useEffect(() => {
+    setSearchBarOpen(false);
+    setNewBelowCount(0);
+    setReplyText('');
+    setReplyFiles([]);
+    setReplySubject('');
+    setShowSubjectInput(false);
+    setSendErr('');
+  }, [chatIdentity]);
+
+  // 自动匹配最合理的发件邮箱账号与回复目标地址
+  useEffect(() => {
+    if (!activeChat) return;
+    if (activeChat.kind === 'channel') {
+      setReplyFromAccountId(activeChat.accountId);
+      const lastInbound = [...orderedMessages]
+        .reverse()
+        .find((m) => m.direction !== 'outbound' && m.from_address);
+      setReplyToEmail(lastInbound?.from_address || '');
+    } else if (activeChat.kind === 'sender') {
+      const targetAddr =
+        activeChat.senderAddress ||
+        (activeChat.senderKey.includes('@') ? activeChat.senderKey : '');
+      setReplyToEmail(targetAddr);
+
+      const lastMsg = orderedMessages[orderedMessages.length - 1];
+      const preferredId =
+        lastMsg?.account_id ||
+        currentSenderThread?.last_account_id ||
+        accounts.find((a) => a.enabled)?.id ||
+        accounts[0]?.id ||
+        0;
+      setReplyFromAccountId(preferredId);
+    }
+  }, [activeChat, orderedMessages, currentSenderThread, accounts]);
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+
+    if (prependAnchorRef.current) {
+      const { prevScrollHeight, prevScrollTop } = prependAnchorRef.current;
+      const diff = el.scrollHeight - prevScrollHeight;
+      el.scrollTop = prevScrollTop + Math.max(0, diff);
+      prependAnchorRef.current = null;
+      return;
+    }
+
+    const latestId =
+      orderedMessages.length > 0
+        ? orderedMessages[orderedMessages.length - 1].id
+        : 0;
+
+    if (prevChatKeyRef.current !== chatIdentity) {
+      if (!loading) {
+        el.scrollTop = el.scrollHeight;
+        prevChatKeyRef.current = chatIdentity;
+        prevLatestIdRef.current = latestId;
+        setShowScrollBottom(false);
+        setNewBelowCount(0);
+      }
+      return;
+    }
+
+    if (latestId > prevLatestIdRef.current) {
+      const distFromBottom =
+        el.scrollHeight - el.scrollTop - el.clientHeight;
+      prevLatestIdRef.current = latestId;
+      if (distFromBottom < 260) {
+        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+        setNewBelowCount(0);
+      } else {
+        setNewBelowCount((c) => c + 1);
+      }
+    }
+  }, [orderedMessages, chatIdentity, loading]);
+
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const farFromBottom = distFromBottom > 220;
+    setShowScrollBottom(farFromBottom);
+    if (!farFromBottom && newBelowCount > 0) {
+      setNewBelowCount(0);
+    }
+  };
+
+  const scrollToBottom = (smooth = true) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: smooth ? 'smooth' : 'auto',
+    });
+    setNewBelowCount(0);
+  };
+
+  const handleClickLoadOlder = () => {
+    const el = scrollRef.current;
+    if (el) {
+      prependAnchorRef.current = {
+        prevScrollHeight: el.scrollHeight,
+        prevScrollTop: el.scrollTop,
+      };
+    }
+    onLoadOlder();
+  };
+
+  const latestOTPMessage = useMemo(() => {
+    for (let i = orderedMessages.length - 1; i >= 0; i--) {
+      if (orderedMessages[i].otp_code) return orderedMessages[i];
+    }
+    return null;
+  }, [orderedMessages]);
+
+  const unreadInLoaded = useMemo(
+    () => orderedMessages.filter((m) => !m.is_read).length,
+    [orderedMessages]
+  );
+
+  const handleCopyTextWithKey = async (
+    val: string,
+    key: string | number
+  ) => {
+    if (!val) return;
+    await copyText(val);
+    setCopiedId(key);
+    setTimeout(() => {
+      setCopiedId((prev) => (prev === key ? null : prev));
+    }, 1800);
+  };
+
+  const handleToggleBubbleTranslate = async (msg: ChatBubbleMessage) => {
+    const currentlyShown = Boolean(translatedOpenIds[msg.id]);
+    if (currentlyShown) {
+      setTranslatedOpenIds((prev) => ({ ...prev, [msg.id]: false }));
+      return;
+    }
+
+    if (msg.translated_body || msg.translated_subject) {
+      setTranslatedOpenIds((prev) => ({ ...prev, [msg.id]: true }));
+      return;
+    }
+
+    setTranslatingIds((prev) => ({ ...prev, [msg.id]: true }));
+    setTranslateErrById((prev) => ({ ...prev, [msg.id]: '' }));
+    try {
+      const res = await api.translateMessage(msg.id, false);
+      onUpdateCachedTranslation(
+        msg.id,
+        res.translated_subject || '',
+        res.translated_body || '',
+        Boolean(res.has_translated_html)
+      );
+      setTranslatedOpenIds((prev) => ({ ...prev, [msg.id]: true }));
+    } catch (e: any) {
+      setTranslateErrById((prev) => ({
+        ...prev,
+        [msg.id]: e.message || '翻译失败',
+      }));
+    } finally {
+      setTranslatingIds((prev) => ({ ...prev, [msg.id]: false }));
+    }
+  };
+
+  const handleSendReply = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (sendingReply) return;
+    const cleanText = replyText.trim();
+    if (!cleanText && replyFiles.length === 0) return;
+    if (!replyFromAccountId) {
+      setSendErr('请选择发件邮箱账号');
+      return;
+    }
+    if (!replyToEmail.trim() || !replyToEmail.includes('@')) {
+      setSendErr('请填写有效的收件人邮箱地址');
+      return;
+    }
+
+    setSendingReply(true);
+    setSendErr('');
+    try {
+      const atts: OutgoingAttachmentInput[] = [];
+      for (const f of replyFiles) {
+        atts.push(await fileToOutgoingAttachment(f));
+      }
+      const lastInbound = [...orderedMessages]
+        .reverse()
+        .find((m) => m.direction !== 'outbound');
+
+      const sent = await api.sendTGMail({
+        account_id: replyFromAccountId,
+        to: replyToEmail.trim(),
+        subject: replySubject.trim(),
+        text_body: replyText,
+        reply_to_msg_id: lastInbound?.id || 0,
+        attachments: atts,
+      });
+
+      setReplyText('');
+      setReplyFiles([]);
+      setReplySubject('');
+      setShowSubjectInput(false);
+      onSentMessage(sent);
+      setTimeout(() => scrollToBottom(true), 60);
+    } catch (err: any) {
+      setSendErr(err.message || 'SMTP 发送失败');
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  if (!activeChat) {
+    return (
+      <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center justify-center p-6 select-none gap-2">
+        <div className="px-5 py-3 rounded-2xl bg-black/25 dark:bg-[#17212b]/85 backdrop-blur-md text-white text-xs sm:text-sm font-medium shadow-sm flex items-center gap-2">
+          <MessageSquare className="w-4 h-4 opacity-85" />
+          <span>在左侧选择一个联系人对话或邮箱频道开始看信</span>
+        </div>
+        <div className="text-[11px] text-slate-700/75 dark:text-[#8fa2b7]/80 font-medium">
+          快捷键: ⌘K 搜索会话 · Alt+↑/↓ 切换对话 · Esc 退出会话
+        </div>
+      </main>
+    );
+  }
+
+  let headerTitle = '';
+  let headerSubtitle = '';
+  let avatarSeed = '';
+  let isOTPBot = false;
+  let channelAccount: Account | undefined;
+
+  if (activeChat.kind === 'otp_bot') {
+    isOTPBot = true;
+    headerTitle = '验证码速递 Bot';
+    headerSubtitle = `自动汇总全部邮箱验证码 · 共 ${total} 条`;
+    avatarSeed = 'otp_bot';
+  } else if (activeChat.kind === 'channel') {
+    channelAccount = accounts.find((a) => a.id === activeChat.accountId);
+    headerTitle =
+      channelAccount?.display_name || channelAccount?.email || '邮箱频道';
+    const statusLabel =
+      channelAccount?.status === 'listening'
+        ? 'IMAP IDLE 实时监听中'
+        : channelAccount?.status === 'syncing'
+        ? '正在同步新邮件...'
+        : channelAccount?.status === 'error'
+        ? `连接异常: ${channelAccount.last_error}`
+        : '频道就绪';
+    headerSubtitle = `${channelAccount?.email || ''} · ${statusLabel} · 共 ${total} 封`;
+    avatarSeed = channelAccount?.email || String(activeChat.accountId);
+  } else {
+    headerTitle = activeChat.senderName || activeChat.senderAddress;
+    headerSubtitle = activeChat.senderAddress
+      ? `${activeChat.senderAddress} · 共 ${total} 封往来消息`
+      : `共 ${total} 封往来消息`;
+    avatarSeed = activeChat.senderKey;
+  }
+
+  const grad = getAvatarGradient(avatarSeed);
+  const initials = getAvatarInitials(headerTitle, avatarSeed);
+
+  return (
+    <main className="flex-1 min-w-0 h-full flex flex-col relative tg-chat-wallpaper safe-area-top">
+      {/* Telegram 聊天室顶栏 */}
+      <header className="h-14 px-3 sm:px-5 bg-white/95 dark:bg-[#17212b]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-[#0e1621] flex items-center justify-between gap-2 shrink-0 z-10">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            onClick={onBackMobile}
+            className="md:hidden p-1.5 -ml-1 rounded-full text-slate-600 dark:text-[#8fa2b7] hover:bg-slate-100 dark:hover:bg-[#232e3c] cursor-pointer"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+
+          {isOTPBot ? (
+            <div className="w-9 h-9 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white shadow-2xs shrink-0">
+              <KeyRound className="w-4 h-4" />
+            </div>
+          ) : (
+            <div
+              className={`w-9 h-9 rounded-full bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-xs shadow-2xs shrink-0`}
+            >
+              {initials}
+            </div>
+          )}
+
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-sm font-semibold text-slate-900 dark:text-white truncate leading-tight">
+                {headerTitle}
+              </span>
+              {currentSenderThread?.is_muted && (
+                <BellOff className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              )}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-[#7f91a4] truncate mt-0.5">
+              {headerSubtitle}
+            </div>
+          </div>
+        </div>
+
+        {/* 顶栏右侧动作组 */}
+        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+          {latestOTPMessage && (
+            <button
+              onClick={() =>
+                handleCopyTextWithKey(latestOTPMessage.otp_code, 'header')
+              }
+              title="一键复制本会话最新验证码"
+              className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-mono font-semibold transition-colors cursor-pointer ${
+                copiedId === 'header'
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:bg-emerald-500/20 dark:text-emerald-300'
+              }`}
+            >
+              {copiedId === 'header' ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>已复制 {latestOTPMessage.otp_code}</span>
+                </>
+              ) : (
+                <>
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>{latestOTPMessage.otp_code}</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {activeChat.kind === 'sender' && (
+            <>
+              <button
+                onClick={() =>
+                  onPrefAction(
+                    activeChat.senderKey,
+                    currentSenderThread?.is_pinned ? 'unpin' : 'pin'
+                  )
+                }
+                title={
+                  currentSenderThread?.is_pinned ? '取消置顶' : '置顶此对话'
+                }
+                className={`p-2 rounded-full transition-colors cursor-pointer ${
+                  currentSenderThread?.is_pinned
+                    ? 'text-[#3390ec] bg-[#3390ec]/12'
+                    : 'text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c]'
+                }`}
+              >
+                {currentSenderThread?.is_pinned ? (
+                  <PinOff className="w-4 h-4" />
+                ) : (
+                  <Pin className="w-4 h-4" />
+                )}
+              </button>
+
+              <button
+                onClick={() =>
+                  onPrefAction(
+                    activeChat.senderKey,
+                    currentSenderThread?.is_muted ? 'unmute' : 'mute'
+                  )
+                }
+                title={
+                  currentSenderThread?.is_muted
+                    ? '取消静音通知'
+                    : '静音此发件人新信通知'
+                }
+                className={`p-2 rounded-full transition-colors cursor-pointer ${
+                  currentSenderThread?.is_muted
+                    ? 'text-amber-500 bg-amber-500/12'
+                    : 'text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c]'
+                }`}
+              >
+                {currentSenderThread?.is_muted ? (
+                  <Bell className="w-4 h-4" />
+                ) : (
+                  <BellOff className="w-4 h-4" />
+                )}
+              </button>
+
+              <button
+                onClick={() =>
+                  onPrefAction(
+                    activeChat.senderKey,
+                    currentSenderThread?.is_archived ? 'unarchive' : 'archive'
+                  )
+                }
+                title={
+                  currentSenderThread?.is_archived
+                    ? '移出归档夹'
+                    : '归档折叠此发件人'
+                }
+                className="p-2 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c] transition-colors cursor-pointer"
+              >
+                {currentSenderThread?.is_archived ? (
+                  <ArchiveRestore className="w-4 h-4 text-[#3390ec]" />
+                ) : (
+                  <Archive className="w-4 h-4" />
+                )}
+              </button>
+            </>
+          )}
+
+          <button
+            onClick={() => {
+              if (searchBarOpen && chatSearch) {
+                onChatSearchChange('');
+              }
+              setSearchBarOpen((v) => !v);
+            }}
+            title="在当前对话中搜索"
+            className={`p-2 rounded-full transition-colors cursor-pointer ${
+              searchBarOpen || chatSearch
+                ? 'bg-[#3390ec]/15 text-[#3390ec] dark:text-[#6ab2f2]'
+                : 'text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c]'
+            }`}
+          >
+            <Search className="w-4 h-4" />
+          </button>
+
+          <button
+            onClick={onMarkChatAllRead}
+            title="将本对话全部邮件标为已读"
+            className="p-2 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c] transition-colors cursor-pointer"
+          >
+            <CheckCheck className="w-4 h-4" />
+          </button>
+
+          {channelAccount && (
+            <>
+              <button
+                onClick={() => onSyncAccount(channelAccount!.id)}
+                title="立即同步此邮箱频道"
+                className="p-2 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c] transition-colors cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 ${
+                    channelAccount.status === 'syncing'
+                      ? 'animate-spin text-[#3390ec]'
+                      : ''
+                  }`}
+                />
+              </button>
+              <button
+                onClick={() => onEditAccount(channelAccount!)}
+                title="修改该邮箱频道连接配置"
+                className="p-2 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#232e3c] transition-colors cursor-pointer"
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+              </button>
+            </>
+          )}
+        </div>
+      </header>
+
+      {/* 会话内展开式搜索条 */}
+      {(searchBarOpen || chatSearch) && (
+        <div className="px-4 py-2 bg-white/95 dark:bg-[#17212b]/95 border-b border-slate-200/80 dark:border-[#0e1621] flex items-center gap-2 shrink-0 z-10">
+          <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          <input
+            type="text"
+            value={chatSearch}
+            onChange={(e) => onChatSearchChange(e.target.value)}
+            placeholder="在当前对话内搜索关键字或验证码..."
+            autoFocus
+            className="flex-1 text-xs bg-transparent text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#6c7883] outline-none"
+          />
+          {chatSearch && (
+            <button
+              onClick={() => onChatSearchChange('')}
+              className="text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+            >
+              清空
+            </button>
+          )}
+          <button
+            onClick={() => {
+              onChatSearchChange('');
+              setSearchBarOpen(false);
+            }}
+            className="p-1 rounded hover:bg-slate-100 dark:hover:bg-[#232e3c] text-slate-400 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* 聊天气泡正序滚动主视口 */}
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        className="flex-1 overflow-y-auto px-3 sm:px-6 lg:px-10 py-4 space-y-2.5"
+      >
+        <div className="max-w-3xl mx-auto space-y-3">
+          {orderedMessages.length < total && (
+            <div className="flex justify-center pb-1">
+              <button
+                disabled={loadingOlder}
+                onClick={handleClickLoadOlder}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-black/25 hover:bg-black/35 dark:bg-[#182533]/90 dark:hover:bg-[#203142] backdrop-blur-md text-white text-xs font-medium shadow-xs transition-colors cursor-pointer"
+              >
+                {loadingOlder && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                )}
+                <span>
+                  {loadingOlder
+                    ? '正在拉取更早邮件...'
+                    : `⬆️ 加载更早历史消息（已显示 ${orderedMessages.length} / ${total}）`}
+                </span>
+              </button>
+            </div>
+          )}
+
+          {loading && orderedMessages.length === 0 ? (
+            <div className="py-16 flex justify-center">
+              <div className="px-4 py-2 rounded-full bg-black/25 dark:bg-[#182533]/90 text-white text-xs backdrop-blur-md">
+                正在读取对话消息流...
+              </div>
+            </div>
+          ) : orderedMessages.length === 0 ? (
+            <div className="py-16 flex justify-center">
+              <div className="px-5 py-3 rounded-2xl bg-black/25 dark:bg-[#182533]/90 text-white text-xs backdrop-blur-md">
+                当前会话暂无邮件消息
+              </div>
+            </div>
+          ) : (
+            orderedMessages.map((msg, idx) => {
+              const prevMsg = idx > 0 ? orderedMessages[idx - 1] : null;
+              const showDateDivider =
+                !prevMsg ||
+                getDayKey(prevMsg.received_at) !== getDayKey(msg.received_at);
+
+              const isOutbound = msg.direction === 'outbound';
+              const showSenderHeader =
+                !isOutbound &&
+                (activeChat.kind === 'channel' || activeChat.kind === 'otp_bot');
+
+              const isTranslatedOpen = Boolean(translatedOpenIds[msg.id]);
+              const isTranslating = Boolean(translatingIds[msg.id]);
+              const transErr = translateErrById[msg.id];
+
+              const rawBody = normalizeBubbleText(
+                isTranslatedOpen && msg.translated_body
+                  ? msg.translated_body
+                  : msg.text_body,
+                msg.snippet
+              );
+              const lineCount = rawBody ? rawBody.split('\n').length : 0;
+              const isLongText =
+                rawBody.length > COLLAPSE_CHAR_LIMIT ||
+                lineCount > COLLAPSE_LINE_LIMIT ||
+                msg.text_truncated;
+              const expanded = Boolean(expandedIds[msg.id]);
+              const displayedText =
+                isLongText && !expanded
+                  ? rawBody
+                      .split('\n')
+                      .slice(0, COLLAPSE_LINE_LIMIT)
+                      .join('\n')
+                      .slice(0, COLLAPSE_CHAR_LIMIT)
+                      .trimEnd() + '…'
+                  : rawBody;
+
+              const isCopiedOTP = copiedId === msg.id;
+              const isCopiedVerify = copiedId === `verify:${msg.id}`;
+
+              return (
+                <React.Fragment key={msg.id}>
+                  {showDateDivider && (
+                    <div className="flex justify-center my-2 select-none">
+                      <span className="px-3 py-0.5 rounded-full bg-black/25 dark:bg-[#182533]/85 backdrop-blur-xs text-white text-[11px] font-medium shadow-2xs">
+                        {formatTGDatePill(msg.received_at)}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* 左收右发双向 Telegram 聊天气泡 */}
+                  <div
+                    className={`flex items-end gap-2 group ${
+                      isOutbound ? 'justify-end' : 'justify-start'
+                    }`}
+                  >
+                    <div
+                      className={`relative w-full max-w-[650px] px-3.5 py-2.5 shadow-xs border transition-colors ${
+                        isOutbound
+                          ? 'rounded-2xl rounded-br-sm bg-[#eeffde] dark:bg-[#2b5278] border-emerald-200/70 dark:border-[#396896]'
+                          : !msg.is_read
+                          ? 'rounded-2xl rounded-bl-sm bg-white dark:bg-[#182533] border-[#3390ec]/55 dark:border-[#3390ec]/60 ring-1 ring-[#3390ec]/15'
+                          : 'rounded-2xl rounded-bl-sm bg-white dark:bg-[#182533] border-black/5 dark:border-white/5'
+                      }`}
+                    >
+                      {/* 气泡首行：发言人 / 发收账号徽章 */}
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <div className="min-w-0 flex items-center gap-1.5">
+                          {isOutbound ? (
+                            <span className="text-[11px] font-semibold text-emerald-700 dark:text-[#9bd4ff] truncate">
+                              我 ({msg.account_email}) → {msg.to_address}
+                            </span>
+                          ) : showSenderHeader ? (
+                            <span className="text-xs font-semibold text-[#2481cc] dark:text-[#6ab2f2] truncate">
+                              {msg.from_name || msg.from_address || '未知发件人'}
+                              {msg.from_name && msg.from_address && (
+                                <span className="font-normal text-[11px] text-slate-400 dark:text-[#6c7883] ml-1">
+                                  &lt;{msg.from_address}&gt;
+                                </span>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] font-medium text-[#2481cc] dark:text-[#6ab2f2] truncate">
+                              {msg.from_name || msg.from_address}
+                            </span>
+                          )}
+                        </div>
+
+                        {!isOutbound && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            {msg.mailbox &&
+                              msg.mailbox.toUpperCase() !== 'INBOX' && (
+                                <span
+                                  title={`垃圾箱巡检发现 (${msg.mailbox})`}
+                                  className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium"
+                                >
+                                  垃圾箱
+                                </span>
+                              )}
+                            {activeChat.kind !== 'channel' && (
+                              <span
+                                title={`收件账号: ${msg.account_email}`}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-[#243447] text-[10px] font-medium text-slate-600 dark:text-[#9ab1c7] max-w-[180px] truncate"
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                    msg.account_provider === 'gmail'
+                                      ? 'bg-rose-500'
+                                      : msg.account_provider === 'qq'
+                                      ? 'bg-sky-500'
+                                      : 'bg-amber-500'
+                                  }`}
+                                />
+                                <span className="truncate">
+                                  {msg.account_name || msg.account_email}
+                                </span>
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 邮件主题 */}
+                      <div className="text-[13.5px] font-semibold text-slate-900 dark:text-white leading-snug break-words">
+                        {isTranslatedOpen && msg.translated_subject
+                          ? msg.translated_subject
+                          : msg.subject || '（无主题）'}
+                      </div>
+                      {isTranslatedOpen &&
+                        msg.translated_subject &&
+                        msg.subject &&
+                        msg.translated_subject !== msg.subject && (
+                          <div className="text-[11px] text-slate-400 dark:text-[#9ab1c7] mt-0.5 break-words">
+                            原题: {msg.subject}
+                          </div>
+                        )}
+
+                      {/* 纯文本正文 */}
+                      {displayedText && (
+                        <div className="mt-1.5 text-[13px] text-slate-700 dark:text-[#e6eff7] leading-relaxed whitespace-pre-wrap break-words">
+                          {renderLinkedText(displayedText)}
+                        </div>
+                      )}
+
+                      {isLongText && (
+                        <div className="mt-1 flex items-center gap-3">
+                          <button
+                            onClick={() =>
+                              setExpandedIds((prev) => ({
+                                ...prev,
+                                [msg.id]: !expanded,
+                              }))
+                            }
+                            className="text-xs font-medium text-[#2481cc] dark:text-[#7cc4ff] hover:underline cursor-pointer"
+                          >
+                            {expanded ? '收起正文 ▴' : '展开全部正文 ▾'}
+                          </button>
+                          {msg.has_html && (
+                            <button
+                              onClick={() => onOpenHTMLModal(msg)}
+                              className="text-xs font-medium text-[#2481cc] dark:text-[#7cc4ff] hover:underline cursor-pointer"
+                            >
+                              打开完整富文本排版 ↗
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {transErr && (
+                        <div className="mt-1.5 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-[11px] text-rose-600 dark:text-rose-300">
+                          {transErr}
+                        </div>
+                      )}
+
+                      {/* Telegram Bot 风格验证码卡片 */}
+                      {msg.otp_code && (
+                        <div className="mt-2.5 rounded-xl overflow-hidden border border-emerald-200/90 dark:border-emerald-800/60 bg-emerald-50/85 dark:bg-emerald-950/40">
+                          <div className="px-3 py-2 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <KeyRound className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              <span className="text-xs text-emerald-800 dark:text-emerald-300 font-medium">
+                                验证码
+                              </span>
+                            </div>
+                            <span className="font-mono text-base font-bold tracking-widest text-emerald-950 dark:text-emerald-100 select-all">
+                              {msg.otp_code}
+                            </span>
+                          </div>
+                          <button
+                            onClick={() =>
+                              handleCopyTextWithKey(msg.otp_code, msg.id)
+                            }
+                            className={`w-full py-1.5 text-xs font-semibold flex items-center justify-center gap-1.5 border-t transition-colors cursor-pointer ${
+                              isCopiedOTP
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 border-emerald-200/80 dark:border-emerald-800/60'
+                            }`}
+                          >
+                            {isCopiedOTP ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                <span>已复制验证码 {msg.otp_code}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>点击复制验证码 {msg.otp_code}</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Magic Link 确认/激活链接双按钮卡片（支持直开或复制给指纹浏览器） */}
+                      {msg.verify_url && (
+                        <div className="mt-2 grid grid-cols-5 gap-1.5">
+                          <a
+                            href={msg.verify_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="col-span-3 py-1.5 px-3 rounded-xl bg-[#3390ec]/12 hover:bg-[#3390ec]/20 dark:bg-[#3390ec]/25 dark:hover:bg-[#3390ec]/35 text-[#1f78d1] dark:text-[#7cc4ff] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                          >
+                            <Link2 className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">打开确认/验证链接</span>
+                            <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
+                          </a>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopyTextWithKey(
+                                msg.verify_url!,
+                                `verify:${msg.id}`
+                              )
+                            }
+                            title="复制确认链接（方便粘贴至防关联或无痕浏览器打开）"
+                            className={`col-span-2 py-1.5 px-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                              isCopiedVerify
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-[#233344] dark:hover:bg-[#2b3f54] text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            {isCopiedVerify ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                <span>已复制链接</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>复制验证链接</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
+
+                      {/* 附件列表 */}
+                      {msg.attachments.length > 0 && (
+                        <div className="mt-2 space-y-1.5">
+                          {msg.attachments.map((att) => (
+                            <a
+                              key={att.id}
+                              href={`/api/messages/${msg.id}/attachments/${att.id}`}
+                              download={att.filename}
+                              className="flex items-center gap-2.5 p-2 rounded-xl bg-black/5 hover:bg-black/8 dark:bg-black/20 dark:hover:bg-black/30 transition-colors"
+                            >
+                              <div className="w-9 h-9 rounded-full bg-[#3390ec] text-white flex items-center justify-center shrink-0">
+                                <Download className="w-4 h-4" />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                                  {att.filename}
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-[#9ab1c7]">
+                                  {formatBytes(att.size)} · 点击下载附件
+                                </div>
+                              </div>
+                            </a>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* 气泡底栏 */}
+                      <div className="mt-2 pt-1.5 border-t border-black/5 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1">
+                          {!IS_LITE_EDITION && !isOutbound && (
+                            <button
+                              disabled={isTranslating}
+                              onClick={() => handleToggleBubbleTranslate(msg)}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                                isTranslatedOpen
+                                  ? 'bg-[#3390ec] text-white'
+                                  : 'text-slate-500 hover:bg-black/5 dark:text-[#9ab1c7] dark:hover:bg-white/10'
+                              }`}
+                            >
+                              {isTranslating ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Languages className="w-3 h-3" />
+                              )}
+                              <span>{isTranslatedOpen ? '原文' : '译'}</span>
+                            </button>
+                          )}
+
+                          <button
+                            onClick={() => onOpenHTMLModal(msg)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-slate-500 hover:bg-black/5 dark:text-[#9ab1c7] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                          >
+                            {msg.has_html ? (
+                              <ExternalLink className="w-3 h-3" />
+                            ) : (
+                              <FileText className="w-3 h-3" />
+                            )}
+                            <span>{msg.has_html ? '原信排版' : '详情'}</span>
+                          </button>
+
+                          <button
+                            onClick={() => onToggleStar(msg)}
+                            title={msg.is_starred ? '取消星标' : '加星标'}
+                            className="p-1 rounded-md text-slate-400 hover:text-amber-400 hover:bg-black/5 dark:text-[#9ab1c7] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                          >
+                            <Star
+                              className={`w-3.5 h-3.5 ${
+                                msg.is_starred
+                                  ? 'fill-amber-400 text-amber-400'
+                                  : ''
+                              }`}
+                            />
+                          </button>
+
+                          {!isOutbound && (
+                            <button
+                              onClick={() => onToggleRead(msg)}
+                              title={msg.is_read ? '标为未读' : '标为已读'}
+                              className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-black/5 dark:text-[#9ab1c7] dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"
+                            >
+                              {msg.is_read ? (
+                                <Mail className="w-3.5 h-3.5" />
+                              ) : (
+                                <MailOpen className="w-3.5 h-3.5 text-[#3390ec]" />
+                              )}
+                            </button>
+                          )}
+
+                          <button
+                            onClick={() => onDeleteMessage(msg)}
+                            title="删除此消息"
+                            className="p-1 rounded-md text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:text-[#9ab1c7] dark:hover:text-rose-300 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-1 text-[11px] text-slate-400 dark:text-[#9ab1c7] select-none ml-auto">
+                          <span>{formatTGBubbleTime(msg.received_at)}</span>
+                          {msg.is_read || isOutbound ? (
+                            <span
+                              title={isOutbound ? '已通过 SMTP 发出' : '已读'}
+                              className="inline-flex items-center"
+                            >
+                              <CheckCheck
+                                className={`w-3.5 h-3.5 ${
+                                  isOutbound
+                                    ? 'text-emerald-600 dark:text-[#7cc4ff]'
+                                    : 'text-[#3390ec] dark:text-[#6ab2f2]'
+                                }`}
+                              />
+                            </span>
+                          ) : (
+                            <span
+                              title="未读新消息"
+                              className="inline-flex items-center gap-0.5 text-[#3390ec] font-semibold"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </React.Fragment>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {/* 右下角悬浮「回到底部 ↓」按钮 */}
+      {(showScrollBottom || newBelowCount > 0) && (
+        <button
+          onClick={() => scrollToBottom(true)}
+          title="回到底部最新消息"
+          className="absolute right-5 bottom-20 z-20 w-10 h-10 rounded-full bg-white dark:bg-[#243447] text-slate-700 dark:text-white shadow-lg border border-slate-200/80 dark:border-[#32465e] flex items-center justify-center hover:scale-105 transition-transform cursor-pointer"
+        >
+          <ArrowDown className="w-4 h-4" />
+          {newBelowCount > 0 && (
+            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#3390ec] text-white text-[10px] font-bold flex items-center justify-center">
+              {newBelowCount}
+            </span>
+          )}
+        </button>
+      )}
+
+      {/* 底部：纯收件/验证码 Bot 快捷栏 vs 完整版联系人/频道真·Telegram SMTP 回信输入栏 */}
+      {isOTPBot || IS_LITE_EDITION ? (
+        <footer className="min-h-12 px-3 sm:px-6 py-2 safe-area-bottom bg-white/95 dark:bg-[#17212b]/95 backdrop-blur-md border-t border-slate-200/80 dark:border-[#0e1621] flex items-center justify-between gap-2 shrink-0">
+          <div className="text-xs text-slate-500 dark:text-[#7f91a4] truncate">
+            {isOTPBot ? '验证码专流' : '纯收件只读流'} · 已加载 {orderedMessages.length} / {total} 条
+          </div>
+          <div className="flex items-center gap-1.5">
+            {latestOTPMessage && (
+              <button
+                onClick={() =>
+                  handleCopyTextWithKey(latestOTPMessage.otp_code, 'header')
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>复制最新码 {latestOTPMessage.otp_code}</span>
+              </button>
+            )}
+            {unreadInLoaded > 0 && (
+              <button
+                onClick={onMarkChatAllRead}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#3390ec]/12 text-[#2481cc] dark:bg-[#3390ec]/25 dark:text-[#6ab2f2] text-xs font-medium cursor-pointer"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                <span>全部已读</span>
+              </button>
+            )}
+          </div>
+        </footer>
+      ) : (
+        <form
+          onSubmit={handleSendReply}
+          className="px-3 sm:px-6 pt-2.5 pb-2.5 safe-area-bottom bg-white/95 dark:bg-[#17212b]/95 backdrop-blur-md border-t border-slate-200/80 dark:border-[#0e1621] shrink-0"
+        >
+          <div className="max-w-3xl mx-auto space-y-1.5">
+            {/* 发件号、收件人与主题微调条 */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-[#8fa2b7]">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span>发件号:</span>
+                <select
+                  value={replyFromAccountId}
+                  onChange={(e) =>
+                    setReplyFromAccountId(Number(e.target.value))
+                  }
+                  className="max-w-[180px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#242f3d] text-slate-800 dark:text-slate-100 outline-none truncate"
+                >
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.email}
+                    </option>
+                  ))}
+                </select>
+
+                <span>→</span>
+                <input
+                  type="email"
+                  value={replyToEmail}
+                  onChange={(e) => setReplyToEmail(e.target.value)}
+                  placeholder="收件人邮箱..."
+                  className="w-44 sm:w-52 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#242f3d] text-slate-800 dark:text-slate-100 outline-none focus:ring-1 focus:ring-[#3390ec]"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowSubjectInput((v) => !v)}
+                className="text-[#2481cc] dark:text-[#6ab2f2] hover:underline cursor-pointer"
+              >
+                {showSubjectInput ? '收起主题' : '自定义主题'}
+              </button>
+            </div>
+
+            {showSubjectInput && (
+              <input
+                type="text"
+                value={replySubject}
+                onChange={(e) => setReplySubject(e.target.value)}
+                placeholder="可选：填写邮件主题（留空默认 Re: 上一封主题）"
+                className="w-full px-3 py-1.5 rounded-xl text-xs bg-slate-100 dark:bg-[#242f3d] text-slate-900 dark:text-white outline-none focus:ring-1 focus:ring-[#3390ec]"
+              />
+            )}
+
+            {replyFiles.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {replyFiles.map((f, idx) => (
+                  <span
+                    key={idx}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-[#242f3d] text-[11px] text-slate-700 dark:text-slate-200"
+                  >
+                    <Paperclip className="w-3 h-3 text-[#3390ec]" />
+                    <span className="max-w-[140px] truncate">{f.name}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setReplyFiles((prev) =>
+                          prev.filter((_, i) => i !== idx)
+                        )
+                      }
+                      className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {sendErr && (
+              <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                {sendErr}
+              </div>
+            )}
+
+            {/* 主聊天输入行 */}
+            <div className="flex items-end gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  const picked = Array.from(e.target.files || []);
+                  if (picked.length > 0) {
+                    setReplyFiles((prev) => [...prev, ...picked]);
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                title="添加附件发送"
+                className="p-2.5 rounded-full text-slate-500 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:bg-[#242f3d] transition-colors shrink-0 cursor-pointer"
+              >
+                <Paperclip className="w-4 h-4" />
+              </button>
+
+              <textarea
+                rows={1}
+                value={replyText}
+                onChange={(e) => setReplyText(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    handleSendReply();
+                  }
+                }}
+                placeholder="输入回信内容...（⌘+Enter 快捷发送）"
+                className="flex-1 max-h-28 py-2 px-3.5 rounded-2xl bg-[#f1f3f5] dark:bg-[#242f3d] text-xs sm:text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#6c7883] outline-none focus:ring-1 focus:ring-[#3390ec] resize-none leading-relaxed"
+              />
+
+              <button
+                type="submit"
+                disabled={
+                  sendingReply ||
+                  (!replyText.trim() && replyFiles.length === 0)
+                }
+                title="通过 SMTP 发送回信"
+                className="w-9 h-9 rounded-full bg-[#3390ec] hover:bg-[#2881d8] disabled:opacity-45 text-white flex items-center justify-center shadow-xs shrink-0 transition-all cursor-pointer"
+              >
+                {sendingReply ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Send className="w-4 h-4 -ml-0.5 translate-y-[0.5px]" />
+                )}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+    </main>
+  );
+};

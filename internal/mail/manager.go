@@ -1,0 +1,371 @@
+package mail
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+
+	"mailbox-hub/internal/crypto"
+	"mailbox-hub/internal/notify"
+	"mailbox-hub/internal/otp"
+	"mailbox-hub/internal/store"
+)
+
+// Manager 协调所有邮箱账号的实时监听协程、连接测试与大附件按需回源下载
+type Manager struct {
+	store          *store.Store
+	hub            *notify.Hub
+	attachmentsDir string
+
+	mu      sync.RWMutex
+	ctx     context.Context
+	cancel  context.CancelFunc
+	workers map[int64]*AccountWorker
+}
+
+// NewManager 创建多邮箱协程池管理器
+func NewManager(st *store.Store, hub *notify.Hub, attachmentsDir string) *Manager {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Manager{
+		store:          st,
+		hub:            hub,
+		attachmentsDir: attachmentsDir,
+		ctx:            ctx,
+		cancel:         cancel,
+		workers:        make(map[int64]*AccountWorker),
+	}
+}
+
+// Start 启动所有已启用邮箱账号的后台监听协程
+func (m *Manager) Start() error {
+	accounts, err := m.store.ListAccounts()
+	if err != nil {
+		return err
+	}
+	for _, acc := range accounts {
+		if acc.Enabled {
+			m.startWorker(acc.ID)
+		}
+	}
+	return nil
+}
+
+// Stop 优雅停止所有活跃的 IMAP 监听协程
+func (m *Manager) Stop() {
+	m.cancel()
+	m.mu.Lock()
+	list := make([]*AccountWorker, 0, len(m.workers))
+	for _, w := range m.workers {
+		list = append(list, w)
+	}
+	m.workers = make(map[int64]*AccountWorker)
+	m.mu.Unlock()
+
+	var wg sync.WaitGroup
+	for _, w := range list {
+		wg.Add(1)
+		go func(wk *AccountWorker) {
+			defer wg.Done()
+			wk.Stop()
+		}(w)
+	}
+	wg.Wait()
+}
+
+// ReloadAccount 在新增、修改账号配置或切换开关后无缝重启对应账号的协程
+func (m *Manager) ReloadAccount(accountID int64) {
+	m.RemoveAccount(accountID)
+	acc, err := m.store.GetAccount(accountID)
+	if err != nil || !acc.Enabled {
+		return
+	}
+	m.startWorker(accountID)
+}
+
+// ReloadAll 在修改全局代理等系统级配置后平滑热重启所有启用账号
+func (m *Manager) ReloadAll() {
+	accounts, err := m.store.ListAccounts()
+	if err != nil {
+		return
+	}
+	for _, acc := range accounts {
+		m.ReloadAccount(acc.ID)
+	}
+}
+
+// RemoveAccount 停止并移除指定账号的后台监听协程
+func (m *Manager) RemoveAccount(accountID int64) {
+	m.mu.Lock()
+	wk, exists := m.workers[accountID]
+	if exists {
+		delete(m.workers, accountID)
+	}
+	m.mu.Unlock()
+
+	if exists {
+		wk.Stop()
+	}
+}
+
+// TriggerSync 立即唤醒指定账号执行增量拉取
+func (m *Manager) TriggerSync(accountID int64) {
+	m.mu.RLock()
+	wk := m.workers[accountID]
+	m.mu.RUnlock()
+
+	if wk != nil {
+		wk.TriggerSync()
+		return
+	}
+	// 若之前处于未启动态但账号已启用，重新拉起
+	if acc, err := m.store.GetAccount(accountID); err == nil && acc.Enabled {
+		m.startWorker(accountID)
+	}
+}
+
+// TriggerSyncAll 立即唤醒所有在线邮箱执行同步刷新
+func (m *Manager) TriggerSyncAll() {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, wk := range m.workers {
+		wk.TriggerSync()
+	}
+}
+
+// QueueFlagUpdate 将本地已读/未读、星标或删除变更异步回写至远端 IMAP 服务器
+func (m *Manager) QueueFlagUpdate(targets []store.MessageFlagTarget, flag imap.Flag, add bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, t := range targets {
+		if wk, ok := m.workers[t.AccountID]; ok {
+			wk.EnqueueFlagOp(t.Mailbox, t.UID, flag, add)
+		}
+	}
+}
+
+func (m *Manager) startWorker(accountID int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.workers[accountID]; exists {
+		return
+	}
+	wk := newAccountWorker(accountID, m.store, m.hub, m.attachmentsDir)
+	m.workers[accountID] = wk
+	wk.Start(m.ctx)
+}
+
+// TestConnectionInput 保存前连接测试请求参数
+type TestConnectionInput struct {
+	AccountID   int64  `json:"account_id"`
+	Email       string `json:"email"`
+	Provider    string `json:"provider"`
+	IMAPHost    string `json:"imap_host"`
+	IMAPPort    int    `json:"imap_port"`
+	Password    string `json:"password"`
+	ProxyMode   string `json:"proxy_mode"`
+	CustomProxy string `json:"custom_proxy"`
+}
+
+// TestConnectionResult 连接测试实测诊断结果
+type TestConnectionResult struct {
+	Success       bool   `json:"success"`
+	MessageCount  uint32 `json:"message_count"`
+	LatencyMs     int64  `json:"latency_ms"`
+	EffectiveRuta string `json:"effective_route"`
+	SupportsIdle  bool   `json:"supports_idle"`
+	Error         string `json:"error,omitempty"`
+}
+
+// TestConnection 执行真实的 TLS 握手、代理验证、163 ID 声明、密码登录与收件箱打开测试
+func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) TestConnectionResult {
+	email := strings.ToLower(strings.TrimSpace(in.Email))
+	preset := InferPreset(email)
+
+	provider := strings.TrimSpace(in.Provider)
+	if provider == "" {
+		provider = preset.Provider
+	}
+	host := strings.TrimSpace(in.IMAPHost)
+	if host == "" {
+		host = preset.IMAPHost
+	}
+	port := in.IMAPPort
+	if port <= 0 {
+		port = preset.IMAPPort
+	}
+	proxyMode := strings.TrimSpace(in.ProxyMode)
+	if proxyMode == "" {
+		proxyMode = preset.DefaultProxyMode
+	}
+
+	secret := crypto.NormalizeSecret(provider, in.Password)
+	if secret == "" && in.AccountID > 0 {
+		if existing, err := m.store.GetAccount(in.AccountID); err == nil {
+			secret, _ = m.store.DecryptAccountPassword(existing)
+		}
+	}
+	if secret == "" {
+		return TestConnectionResult{
+			Success: false,
+			Error:   "请填写应用专用密码或客户端授权码",
+		}
+	}
+
+	settings, _ := m.store.GetSettings()
+	proxyUsed := ResolveEffectiveProxy(proxyMode, in.CustomProxy, settings.GlobalProxy)
+	routeDesc := "本机直连 (DIRECT)"
+	if proxyUsed != "" {
+		routeDesc = fmt.Sprintf("代理隧道 (%s)", proxyUsed)
+	}
+
+	start := time.Now()
+	client, rawConn, err := DialIMAPTLS(ctx, host, port, proxyUsed, nil)
+	if err != nil {
+		return TestConnectionResult{
+			Success:       false,
+			EffectiveRuta: routeDesc,
+			Error:         HumanizeError(provider, host, proxyUsed, err),
+		}
+	}
+	defer func() {
+		_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
+		_ = client.Close()
+	}()
+
+	if NeedsNeteaseID(provider, host) {
+		_ = sendClientID(client, rawConn)
+	}
+
+	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
+	if err := client.Login(email, secret).Wait(); err != nil {
+		return TestConnectionResult{
+			Success:       false,
+			EffectiveRuta: routeDesc,
+			Error:         HumanizeError(provider, host, proxyUsed, err),
+		}
+	}
+
+	if NeedsNeteaseID(provider, host) || client.Caps().Has(imap.CapID) {
+		_ = sendClientID(client, rawConn)
+	}
+
+	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
+	mbox, err := client.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
+		return TestConnectionResult{
+			Success:       false,
+			EffectiveRuta: routeDesc,
+			Error:         HumanizeError(provider, host, proxyUsed, err),
+		}
+	}
+
+	return TestConnectionResult{
+		Success:       true,
+		MessageCount:  mbox.NumMessages,
+		LatencyMs:     time.Since(start).Milliseconds(),
+		EffectiveRuta: routeDesc,
+		SupportsIdle:  client.Caps().Has(imap.CapIdle),
+	}
+}
+
+// FetchAttachmentOnDemand 按需通过只读短连接从 IMAP 下载未缓存的大附件并落盘
+func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attachment) (string, error) {
+	if att.LocalPath != "" {
+		if _, err := os.Stat(att.LocalPath); err == nil {
+			return att.LocalPath, nil
+		}
+	}
+	if att.PartID == "" || att.MessageUID == 0 {
+		return "", fmt.Errorf("附件缺少远端分片定位信息")
+	}
+
+	partPath, err := ParsePartPath(att.PartID)
+	if err != nil {
+		return "", err
+	}
+
+	acc, err := m.store.GetAccount(att.AccountID)
+	if err != nil {
+		return "", err
+	}
+	pwd, err := m.store.DecryptAccountPassword(acc)
+	if err != nil {
+		return "", err
+	}
+	settings, _ := m.store.GetSettings()
+	proxyUsed := ResolveEffectiveProxy(acc.ProxyMode, acc.CustomProxy, settings.GlobalProxy)
+
+	client, rawConn, err := DialIMAPTLS(ctx, acc.IMAPHost, acc.IMAPPort, proxyUsed, nil)
+	if err != nil {
+		return "", fmt.Errorf("连接邮件服务器下载附件失败: %s", HumanizeError(acc.Provider, acc.IMAPHost, proxyUsed, err))
+	}
+	defer func() {
+		_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
+		_ = client.Close()
+	}()
+
+	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) {
+		_ = sendClientID(client, rawConn)
+	}
+	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
+	if err := client.Login(acc.Email, pwd).Wait(); err != nil {
+		return "", err
+	}
+	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || client.Caps().Has(imap.CapID) {
+		_ = sendClientID(client, rawConn)
+	}
+	targetBox := strings.TrimSpace(att.Mailbox)
+	if targetBox == "" {
+		targetBox = "INBOX"
+	}
+	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
+	if _, err := client.Select(targetBox, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+		return "", err
+	}
+
+	var uSet imap.UIDSet
+	uSet.AddNum(imap.UID(att.MessageUID))
+	sec := &imap.FetchItemBodySection{
+		Part: partPath,
+		Peek: true,
+	}
+
+	_ = rawConn.SetDeadline(time.Now().Add(120 * time.Second))
+	bufs, err := client.Fetch(uSet, &imap.FetchOptions{
+		UID:         true,
+		BodySection: []*imap.FetchItemBodySection{sec},
+	}).Collect()
+	_ = rawConn.SetDeadline(time.Time{})
+	if err != nil || len(bufs) == 0 {
+		return "", fmt.Errorf("从 IMAP 拉取附件数据失败: %w", err)
+	}
+
+	rawBytes := bufs[0].FindBodySection(sec)
+	if len(rawBytes) == 0 {
+		return "", fmt.Errorf("远端返回的附件内容为空")
+	}
+
+	decoded, err := DecodePartBytes(rawBytes, att.Encoding, "")
+	if err != nil {
+		return "", fmt.Errorf("解码附件内容失败: %w", err)
+	}
+
+	safeName := sanitizeFilename(att.Filename)
+	fullPath := filepath.Join(m.attachmentsDir, fmt.Sprintf("%d_%d_part_%d_%s", acc.ID, att.MessageUID, att.ID, safeName))
+	if err := os.WriteFile(fullPath, decoded, 0o600); err != nil {
+		return "", fmt.Errorf("写入附件缓存文件失败: %w", err)
+	}
+
+	_ = m.store.UpdateAttachmentLocalPath(att.ID, fullPath, int64(len(decoded)))
+	return fullPath, nil
+}
+
+func extractOTPFromParsed(p *ParsedMessage) string {
+	return otp.Extract(p.Subject, p.TextBody, p.HTMLBody)
+}

@@ -1,0 +1,16 @@
+services:
+  maillite-pure:
+    build:
+      context: .
+      args:
+        EDITION: lite
+    container_name: maillite-lite
+    restart: unless-stopped
+    ports:
+      - "18888:18888"
+    environment:
+      - TZ=Asia/Shanghai
+      - MAILBOX_ACCESS_PIN=${MAILBOX_ACCESS_PIN:?请先设置环境变量 MAILBOX_ACCESS_PIN（例如 MAILBOX_ACCESS_PIN=你的安全口令 docker compose -f docker-compose.lite.yml up -d）}
+      - MAILBOX_MASTER_KEY=${MAILBOX_MASTER_KEY:-}
+    volumes:
+      - ./data:/data

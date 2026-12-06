@@ -1,0 +1,577 @@
+import React, { useEffect, useState } from 'react';
+import {
+  MailOpen,
+  Mail,
+  Star,
+  Trash2,
+  Download,
+  Copy,
+  Check,
+  FileText,
+  Code2,
+  Paperclip,
+  KeyRound,
+  Languages,
+  Loader2,
+  ArrowLeft,
+  RefreshCw,
+  Sun,
+  Moon,
+  Image as ImageIcon,
+  ShieldCheck,
+  Link2,
+  ExternalLink,
+} from 'lucide-react';
+import {
+  api,
+  copyText,
+  formatBytes,
+  type MessageDetail as MessageDetailType,
+} from '../api/client';
+import { IS_LITE_EDITION } from '../edition';
+import type { ResolvedTheme } from '../theme';
+
+interface MessageDetailProps {
+  detail: MessageDetailType | null;
+  loading: boolean;
+  resolvedTheme: ResolvedTheme;
+  onBackMobile: () => void;
+  onToggleRead: (detail: MessageDetailType) => void;
+  onToggleStar: (detail: MessageDetailType) => void;
+  onDelete: (detail: MessageDetailType) => void;
+}
+
+export const MessageDetail: React.FC<MessageDetailProps> = ({
+  detail,
+  loading,
+  resolvedTheme,
+  onBackMobile,
+  onToggleRead,
+  onToggleStar,
+  onDelete,
+}) => {
+  const [viewMode, setViewMode] = useState<'html' | 'text'>('html');
+  const [copiedOTP, setCopiedOTP] = useState(false);
+  const [copiedVerify, setCopiedVerify] = useState(false);
+  // 夜间模式下若某封海报邮件需临时查看原版白底，可单封切换
+  const [forceLightMail, setForceLightMail] = useState(false);
+  const [allowRemoteImages, setAllowRemoteImages] = useState(false);
+
+  const [showTranslated, setShowTranslated] = useState(false);
+  const [transMode, setTransMode] = useState<'zh' | 'bilingual'>('zh');
+  const [translating, setTranslating] = useState(false);
+  const [translatedSubject, setTranslatedSubject] = useState('');
+  const [translatedBody, setTranslatedBody] = useState('');
+  const [hasTranslatedHTML, setHasTranslatedHTML] = useState(false);
+  const [transRev, setTransRev] = useState(0);
+  const [translateErr, setTranslateErr] = useState('');
+
+  useEffect(() => {
+    setShowTranslated(false);
+    setTranslating(false);
+    setTranslateErr('');
+    setForceLightMail(false);
+    setAllowRemoteImages(false);
+    setTranslatedSubject(detail?.translated_subject || '');
+    setTranslatedBody(detail?.translated_body || '');
+    setHasTranslatedHTML(Boolean(detail?.has_translated_html));
+    setTransRev(0);
+  }, [detail?.id]);
+
+  if (loading && !detail) {
+    return (
+      <main className="flex-1 bg-slate-50 dark:bg-slate-950 flex items-center justify-center text-xs text-slate-400 dark:text-slate-500 h-full">
+        正在读取邮件正文...
+      </main>
+    );
+  }
+
+  if (!detail) {
+    return (
+      <main className="flex-1 bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 select-none h-full px-6 text-center">
+        {IS_LITE_EDITION ? (
+          <>
+            <div className="w-12 h-12 rounded-2xl bg-emerald-500/12 border border-emerald-500/25 flex items-center justify-center mb-3">
+              <ShieldCheck className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+            </div>
+            <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+              MailLite 纯收件极简版 · 选择邮件查看详情
+            </p>
+            <p className="text-xs text-slate-400 dark:text-slate-500 mt-1.5 max-w-md leading-relaxed">
+              已物理移除发信、聊天室、在线翻译与外部推送模块 · 仅维持只读 IMAP 连接、本地提码与反追踪沙箱
+            </p>
+          </>
+        ) : (
+          <>
+            <MailOpen className="w-12 h-12 text-slate-300 dark:text-slate-700 mb-3 stroke-[1.2]" />
+            <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
+              选择一封邮件查看详情
+            </p>
+            <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">
+              支持富文本安全渲染、原位保留排版翻译中文、验证码提取与附件下载
+            </p>
+          </>
+        )}
+      </main>
+    );
+  }
+
+  const downloadableAttachments = detail.attachments.filter((a) => !a.is_inline);
+  const effectiveMailDark = resolvedTheme === 'dark' && !forceLightMail;
+
+  const handleCopyCode = async () => {
+    if (!detail.otp_code) return;
+    await copyText(detail.otp_code);
+    setCopiedOTP(true);
+    setTimeout(() => setCopiedOTP(false), 1800);
+  };
+
+  const handleToggleTranslate = async (force = false) => {
+    if (!force && showTranslated) {
+      setShowTranslated(false);
+      return;
+    }
+    const readyCached =
+      (Boolean(detail.html_body) ? hasTranslatedHTML : Boolean(translatedBody)) ||
+      (!detail.html_body && Boolean(translatedSubject));
+
+    if (!force && readyCached) {
+      setShowTranslated(true);
+      return;
+    }
+
+    setTranslating(true);
+    setTranslateErr('');
+    try {
+      const res = await api.translateMessage(detail.id, force);
+      setTranslatedSubject(res.translated_subject || '');
+      setTranslatedBody(res.translated_body || '');
+      setHasTranslatedHTML(Boolean(res.has_translated_html));
+      setTransRev((r) => r + 1);
+      setShowTranslated(true);
+    } catch (e: any) {
+      setTranslateErr(e.message || '翻译失败');
+    } finally {
+      setTranslating(false);
+    }
+  };
+
+  const iframeParams = new URLSearchParams();
+  if (showTranslated) {
+    iframeParams.set('translated', transMode === 'bilingual' ? 'bilingual' : '1');
+    iframeParams.set('r', String(transRev));
+  }
+  if (effectiveMailDark) {
+    iframeParams.set('theme', 'dark');
+  }
+  if (allowRemoteImages) {
+    iframeParams.set('remote_img', '1');
+  }
+  const iframeQuery = iframeParams.toString();
+  const iframeSrc = `/api/messages/${detail.id}/html${
+    iframeQuery ? `?${iframeQuery}` : ''
+  }`;
+
+  return (
+    <main className="flex-1 bg-slate-50 dark:bg-slate-950 flex flex-col min-w-0 h-full safe-area-top safe-area-bottom">
+      {/* 顶部工具栏 */}
+      <div className="h-14 px-3 md:px-6 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-1 overflow-x-auto">
+          <button
+            onClick={onBackMobile}
+            className="md:hidden inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>返回</span>
+          </button>
+
+          <button
+            onClick={() => onToggleRead(detail)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
+          >
+            {detail.is_read ? (
+              <>
+                <Mail className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">标为未读</span>
+              </>
+            ) : (
+              <>
+                <MailOpen className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">标为已读</span>
+              </>
+            )}
+          </button>
+
+          {!IS_LITE_EDITION && (
+            <button
+              onClick={() => onToggleStar(detail)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
+            >
+              <Star
+                className={`w-3.5 h-3.5 ${
+                  detail.is_starred ? 'fill-amber-400 text-amber-400' : ''
+                }`}
+              />
+              <span className="hidden sm:inline">
+                {detail.is_starred ? '已星标' : '加星标'}
+              </span>
+            </button>
+          )}
+
+          <button
+            onClick={() => onDelete(detail)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors shrink-0 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">删除</span>
+          </button>
+
+          {IS_LITE_EDITION && (
+            <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 shrink-0">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>纯收件只读沙箱</span>
+            </span>
+          )}
+
+          {/* 一键原位富文本翻译切换按钮（仅完整版挂载） */}
+          {!IS_LITE_EDITION && (
+            <>
+              <button
+                disabled={translating}
+                onClick={() => handleToggleTranslate(false)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors shrink-0 cursor-pointer ${
+                  showTranslated
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'bg-blue-50/70 text-blue-700 border-blue-200 hover:bg-blue-100 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30 dark:hover:bg-blue-500/25'
+                }`}
+              >
+                {translating ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Languages className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {translating
+                    ? '正在保留排版翻译...'
+                    : showTranslated
+                    ? '查看原文'
+                    : hasTranslatedHTML
+                    ? '秒看中文'
+                    : '译为中文'}
+                </span>
+              </button>
+
+              {showTranslated && (
+                <div className="flex items-center bg-blue-50 dark:bg-blue-950/60 p-0.5 rounded-lg border border-blue-100 dark:border-blue-800/60 shrink-0">
+                  <button
+                    onClick={() => setTransMode('zh')}
+                    className={`px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      transMode === 'zh'
+                        ? 'bg-white text-blue-700 dark:bg-blue-600 dark:text-white shadow-2xs'
+                        : 'text-blue-600/70 hover:text-blue-800 dark:text-blue-300/80 dark:hover:text-blue-200'
+                    }`}
+                  >
+                    纯译文
+                  </button>
+                  <button
+                    onClick={() => setTransMode('bilingual')}
+                    className={`px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      transMode === 'bilingual'
+                        ? 'bg-white text-blue-700 dark:bg-blue-600 dark:text-white shadow-2xs'
+                        : 'text-blue-600/70 hover:text-blue-800 dark:text-blue-300/80 dark:hover:text-blue-200'
+                    }`}
+                  >
+                    双语对照
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* 夜间模式下允许临时切换单封富文本邮件原版白底/护眼暗底 */}
+          {resolvedTheme === 'dark' && viewMode === 'html' && (
+            <button
+              onClick={() => setForceLightMail((v) => !v)}
+              title={
+                forceLightMail
+                  ? '恢复邮件正文夜间护眼深色'
+                  : '临时以原版浅色纸张查看此邮件'
+              }
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-100 hover:bg-slate-800 border border-slate-800 transition-colors cursor-pointer"
+            >
+              {forceLightMail ? (
+                <>
+                  <Moon className="w-3.5 h-3.5 text-blue-400" />
+                  <span className="hidden lg:inline">深色正文</span>
+                </>
+              ) : (
+                <>
+                  <Sun className="w-3.5 h-3.5 text-amber-400" />
+                  <span className="hidden lg:inline">原色纸张</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {/* 富文本 / 纯文本切换（翻译前后始终保留） */}
+          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg">
+            <button
+              onClick={() => setViewMode('html')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                viewMode === 'html'
+                  ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-xs'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <Code2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">富文本</span>
+            </button>
+            <button
+              onClick={() => setViewMode('text')}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                viewMode === 'text'
+                  ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-xs'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">纯文本</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* 邮件头部信息卡 */}
+      <div className="px-4 md:px-6 py-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0 space-y-3">
+        <div>
+          <h1 className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug break-words">
+            {detail.subject || '（无主题）'}
+          </h1>
+          {showTranslated && translatedSubject && (
+            <div className="mt-1.5 flex items-start justify-between gap-2 text-sm text-blue-900 dark:text-blue-200 bg-blue-50/80 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-800/60 px-3 py-1.5 rounded-lg">
+              <div className="flex items-start gap-2 min-w-0">
+                <Languages className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                <span className="font-medium break-words">
+                  {translatedSubject}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0 text-xs pt-0.5">
+                <button
+                  disabled={translating}
+                  onClick={() => handleToggleTranslate(true)}
+                  title="强制重新翻译"
+                  className="inline-flex items-center gap-1 text-blue-700/80 hover:text-blue-800 dark:text-blue-300 dark:hover:text-blue-200 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${translating ? 'animate-spin' : ''}`}
+                  />
+                  <span className="hidden sm:inline">重译</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {translateErr && (
+          <div className="px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-700 dark:text-rose-300">
+            {translateErr}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <div className="space-y-0.5 min-w-0">
+            <div className="truncate">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                {detail.from_name || detail.from_address}
+              </span>
+              {detail.from_name && detail.from_address && (
+                <span className="text-slate-400 dark:text-slate-500 ml-1.5">
+                  &lt;{detail.from_address}&gt;
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <span>
+                收件账号:{' '}
+                <strong className="font-medium text-blue-700 bg-blue-50 dark:text-blue-300 dark:bg-blue-500/15 px-1.5 py-0.5 rounded">
+                  {detail.account_email}
+                </strong>
+              </span>
+              {detail.mailbox && detail.mailbox.toUpperCase() !== 'INBOX' && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium">
+                  垃圾箱巡检挽回 ({detail.mailbox})
+                </span>
+              )}
+              {detail.raw_size > 0 && (
+                <span className="text-slate-400 dark:text-slate-500">
+                  · 大小 {formatBytes(detail.raw_size)}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="text-xs text-slate-400 dark:text-slate-500">
+            {new Date(detail.received_at).toLocaleString('zh-CN', {
+              hour12: false,
+            })}
+          </div>
+        </div>
+
+        {/* 醒目的验证码复制横幅 */}
+        {detail.otp_code && (
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/45 border border-emerald-200 dark:border-emerald-800/60">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                <KeyRound className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
+                  自动识别到验证码
+                </div>
+                <div className="text-base font-mono font-bold text-emerald-950 dark:text-emerald-100 tracking-wider truncate">
+                  {detail.otp_code}
+                </div>
+              </div>
+            </div>
+
+            <button
+              onClick={handleCopyCode}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors shrink-0 cursor-pointer"
+            >
+              {copiedOTP ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>已复制</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>一键复制</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
+
+        {/* 识别到确认/激活链接快捷条 */}
+        {detail.verify_url && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200/80 dark:border-blue-800/60">
+            <div className="flex items-center gap-2 min-w-0 text-xs text-blue-800 dark:text-blue-200 font-medium">
+              <Link2 className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span className="truncate">自动识别到验证 / 激活确认链接</span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <a
+                href={detail.verify_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium"
+              >
+                <span>打开确认链接</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+              <button
+                type="button"
+                onClick={async () => {
+                  await copyText(detail.verify_url!);
+                  setCopiedVerify(true);
+                  setTimeout(() => setCopiedVerify(false), 1800);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-medium cursor-pointer"
+              >
+                {copiedVerify ? (
+                  <>
+                    <Check className="w-3 h-3" />
+                    <span>已复制</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    <span>复制链接</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* 附件下载列表 */}
+        {downloadableAttachments.length > 0 && (
+          <div className="pt-1 flex flex-wrap gap-2">
+            {downloadableAttachments.map((att) => (
+              <a
+                key={att.id}
+                href={`/api/messages/${detail.id}/attachments/${att.id}`}
+                download={att.filename}
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 transition-colors"
+              >
+                <Paperclip className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                <span className="max-w-[180px] truncate font-medium">
+                  {att.filename}
+                </span>
+                <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                  ({formatBytes(att.size)})
+                </span>
+                <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+              </a>
+            ))}
+          </div>
+        )}
+
+        {/* 外部追踪图片隐私保护拦截提示条 */}
+        {viewMode === 'html' && detail.has_remote_images && (
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-100/80 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 text-xs">
+            <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 min-w-0">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="truncate">
+                {allowRemoteImages
+                  ? '已临时加载本封邮件的外部图片'
+                  : '已默认屏蔽外部图片与追踪像素，防止发件方探测阅读状态'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAllowRemoteImages((v) => !v)}
+              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500 font-medium cursor-pointer"
+            >
+              <ImageIcon className="w-3 h-3" />
+              <span>{allowRemoteImages ? '恢复屏蔽' : '显示图片'}</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 正文内容区：富文本模式在沙箱 iframe 中渲染原版或原位翻译版 HTML */}
+      <div className="flex-1 p-3 md:p-4 overflow-hidden flex flex-col">
+        {viewMode === 'html' ? (
+          <iframe
+            key={`${detail.id}-${showTranslated ? transMode : 'orig'}-${transRev}-${
+              effectiveMailDark ? 'dark' : 'light'
+            }-${allowRemoteImages ? 'img1' : 'img0'}`}
+            title={`message-${detail.id}`}
+            src={iframeSrc}
+            sandbox="allow-popups allow-popups-to-escape-sandbox"
+            className={`w-full flex-1 rounded-xl border shadow-2xs ${
+              effectiveMailDark
+                ? 'bg-[#0f172a] border-slate-800'
+                : 'bg-white border-slate-200 dark:border-slate-700'
+            }`}
+          />
+        ) : (
+          <div className="w-full flex-1 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 overflow-y-auto">
+            <pre className="whitespace-pre-wrap break-words font-sans text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
+              {showTranslated
+                ? transMode === 'bilingual' && detail.text_body
+                  ? `${detail.text_body}\n\n──────── 中文译文 ────────\n\n${translatedBody}`
+                  : translatedBody || '（无纯文本译文）'
+                : detail.text_body || '（此邮件无纯文本内容）'}
+            </pre>
+          </div>
+        )}
+      </div>
+    </main>
+  );
+};

@@ -1,0 +1,1089 @@
+package mail
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
+
+	"mailbox-hub/internal/notify"
+	"mailbox-hub/internal/otp"
+	"mailbox-hub/internal/store"
+	"mailbox-hub/internal/translate"
+)
+
+var pretranslateSem = make(chan struct{}, 1) // 全局串行预翻译信号量，避免多账号同时收信并发冲击接口
+
+const (
+	largeMessageThreshold = 5 * 1024 * 1024 // 5MB 以上大邮件采用分片延迟下载附件策略
+	fetchBatchSize        = 25
+)
+
+type flagMutation struct {
+	mailbox string
+	uid     uint32
+	flag    imap.Flag
+	add     bool
+}
+
+// AccountWorker 维护单个邮箱账号的常驻连接、增量同步与 IMAP IDLE 秒级监听
+type AccountWorker struct {
+	accountID      int64
+	store          *store.Store
+	hub            *notify.Hub
+	attachmentsDir string
+
+	wakeupCh chan struct{}
+	mu       sync.Mutex
+	flagOps  []flagMutation
+	cancel   context.CancelFunc
+	doneCh   chan struct{}
+}
+
+func newAccountWorker(accountID int64, st *store.Store, hub *notify.Hub, attachmentsDir string) *AccountWorker {
+	return &AccountWorker{
+		accountID:      accountID,
+		store:          st,
+		hub:            hub,
+		attachmentsDir: attachmentsDir,
+		wakeupCh:       make(chan struct{}, 1),
+		doneCh:         make(chan struct{}),
+	}
+}
+
+func (w *AccountWorker) Start(parent context.Context) {
+	ctx, cancel := context.WithCancel(parent)
+	w.cancel = cancel
+	go w.loop(ctx)
+}
+
+func (w *AccountWorker) Stop() {
+	if w.cancel != nil {
+		w.cancel()
+	}
+	<-w.doneCh
+}
+
+func (w *AccountWorker) TriggerSync() {
+	select {
+	case w.wakeupCh <- struct{}{}:
+	default:
+	}
+}
+
+func (w *AccountWorker) EnqueueFlagOp(mailbox string, uid uint32, flag imap.Flag, add bool) {
+	if strings.TrimSpace(mailbox) == "" {
+		mailbox = "INBOX"
+	}
+	w.mu.Lock()
+	w.flagOps = append(w.flagOps, flagMutation{mailbox: mailbox, uid: uid, flag: flag, add: add})
+	w.mu.Unlock()
+	w.TriggerSync()
+}
+
+func (w *AccountWorker) drainFlagOps() []flagMutation {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.flagOps) == 0 {
+		return nil
+	}
+	ops := w.flagOps
+	w.flagOps = nil
+	return ops
+}
+
+func (w *AccountWorker) loop(ctx context.Context) {
+	defer close(w.doneCh)
+
+	backoff := time.Second
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+
+		acc, err := w.store.GetAccount(w.accountID)
+		if err != nil || !acc.Enabled {
+			_ = w.store.UpdateAccountStatus(w.accountID, "disabled", "", false)
+			w.broadcastAccountUpdate()
+			return
+		}
+
+		sessionStart := time.Now()
+		err = w.runSession(ctx, acc)
+		if ctx.Err() != nil {
+			return
+		}
+
+		// 若会话曾经稳定存活超过 45 秒，重置退避时间以便偶发网络闪断时 1 秒极速重连
+		if time.Since(sessionStart) > 45*time.Second {
+			backoff = time.Second
+		}
+
+		settings, _ := w.store.GetSettings()
+		proxyUsed := ResolveEffectiveProxy(acc.ProxyMode, acc.CustomProxy, settings.GlobalProxy)
+		friendlyErr := HumanizeError(acc.Provider, acc.IMAPHost, proxyUsed, err)
+
+		// 鉴权/密码错误熔断保护：立即停止自动定时重试，防止连续撞库触发腾讯/网易/Google 频率封禁
+		if IsAuthFailure(err) {
+			fusedMsg := friendlyErr + " 【已触发鉴权熔断：暂停后台自动重试防锁号，修改密码或手动点刷新后恢复】"
+			log.Printf("[worker:%s] 触发鉴权熔断: %s", acc.Email, fusedMsg)
+			_ = w.store.UpdateAccountStatus(w.accountID, "error", fusedMsg, false)
+			w.broadcastAccountUpdate()
+
+			select {
+			case <-ctx.Done():
+				return
+			case <-w.wakeupCh:
+				backoff = time.Second
+				continue
+			}
+		}
+
+		// 若长连接曾稳定运行后仅因代理/服务端空闲 EOF 回收，静默 1 秒极速重连不标红报错
+		if time.Since(sessionStart) > 25*time.Second && isBenignDisconnect(err) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-w.wakeupCh:
+			case <-time.After(800 * time.Millisecond):
+			}
+			backoff = time.Second
+			continue
+		}
+
+		log.Printf("[worker:%s] 会话中断 (%v)，将在 %s 后重连", acc.Email, friendlyErr, backoff)
+
+		_ = w.store.UpdateAccountStatus(w.accountID, "error", friendlyErr, false)
+		w.broadcastAccountUpdate()
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.wakeupCh:
+			// 用户手动点击了重连/立即同步，跳过等待立即重连
+			backoff = time.Second
+		case <-time.After(backoff):
+			backoff *= 2
+			if backoff > 30*time.Second {
+				backoff = 30 * time.Second
+			}
+		}
+	}
+}
+
+func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) error {
+	_ = w.store.UpdateAccountStatus(acc.ID, "connecting", "", false)
+	w.broadcastAccountUpdate()
+
+	pwd, err := w.store.DecryptAccountPassword(acc)
+	if err != nil {
+		return fmt.Errorf("解密本地保存的密码失败: %w", err)
+	}
+
+	settings, _ := w.store.GetSettings()
+	proxyUsed := ResolveEffectiveProxy(acc.ProxyMode, acc.CustomProxy, settings.GlobalProxy)
+
+	unilateralCh := make(chan struct{}, 1)
+	unilateral := &imapclient.UnilateralDataHandler{
+		Mailbox: func(data *imapclient.UnilateralDataMailbox) {
+			if data.NumMessages != nil {
+				select {
+				case unilateralCh <- struct{}{}:
+				default:
+				}
+			}
+		},
+	}
+
+	client, rawConn, err := DialIMAPTLS(ctx, acc.IMAPHost, acc.IMAPPort, proxyUsed, unilateral)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
+		_ = client.Close()
+	}()
+
+	// 1. 登录前若为网易邮箱且支持 ID，先发一次客户端声明；登录后再发一次，双重兼容网易各机房节点
+	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) {
+		_ = sendClientID(client, rawConn)
+	}
+
+	_ = rawConn.SetDeadline(time.Now().Add(20 * time.Second))
+	if err := client.Login(acc.Email, pwd).Wait(); err != nil {
+		return err
+	}
+
+	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || client.Caps().Has(imap.CapID) {
+		_ = sendClientID(client, rawConn)
+	}
+
+	spamMailbox := discoverSpamMailbox(client, rawConn)
+	lastSpamCheck := time.Time{}
+
+	_ = rawConn.SetDeadline(time.Now().Add(20 * time.Second))
+	mbox, err := client.Select("INBOX", nil).Wait()
+	if err != nil {
+		return fmt.Errorf("打开收件箱 INBOX 失败: %w", err)
+	}
+	_ = rawConn.SetDeadline(time.Time{})
+
+	// 2. 首次或重连后的增量同步（主收件箱 + 顺路建立垃圾箱防漏码基线）
+	if err := w.syncMailbox(ctx, client, rawConn, acc, mbox); err != nil {
+		return err
+	}
+	if spamMailbox != "" {
+		if reselected, sErr := w.syncSpamFolder(ctx, client, rawConn, acc, spamMailbox); sErr == nil && reselected != nil {
+			mbox = reselected
+			lastSpamCheck = time.Now()
+		}
+	}
+
+	// 3. 常驻循环：处理 Flag 回写 -> 进入 IMAP IDLE 实时阻塞等待（带主动心跳防代理断流）
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+
+		if err := w.flushFlagMutations(client, rawConn); err != nil {
+			return err
+		}
+
+		_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", false)
+		w.broadcastAccountUpdate()
+
+		curSettings, _ := w.store.GetSettings()
+		keepalive := time.Duration(curSettings.IdleKeepaliveSec) * time.Second
+		if keepalive < 45*time.Second {
+			keepalive = 55 * time.Second
+		}
+
+		if client.Caps().Has(imap.CapIdle) {
+			if err := w.waitInIdle(ctx, client, rawConn, unilateralCh, keepalive); err != nil {
+				return err
+			}
+		} else {
+			// 极少数不支持 IDLE 的老旧自建服务器降级为短间隔轮询
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-w.wakeupCh:
+			case <-unilateralCh:
+			case <-time.After(30 * time.Second):
+			}
+		}
+
+		if ctx.Err() != nil {
+			return nil
+		}
+
+		// 唤醒后先执行一次轻量 NOOP 确保连接存活并冲刷服务端挂起的单向通知
+		_ = rawConn.SetDeadline(time.Now().Add(12 * time.Second))
+		if err := client.Noop().Wait(); err != nil {
+			return fmt.Errorf("连接保活检测失败: %w", err)
+		}
+		_ = rawConn.SetDeadline(time.Time{})
+
+		if err := w.flushFlagMutations(client, rawConn); err != nil {
+			return err
+		}
+
+		// 重新读取最新账号游标并拉取增量新邮件
+		freshAcc, err := w.store.GetAccount(acc.ID)
+		if err != nil {
+			return err
+		}
+		if err := w.syncIncremental(ctx, client, rawConn, freshAcc, mbox.UIDValidity, false); err != nil {
+			return err
+		}
+
+		// 每隔 2 分钟利用同一连接顺路巡检一次垃圾箱（Spam/Junk），防止注册验证码被误判漏收
+		if spamMailbox != "" && time.Since(lastSpamCheck) >= 2*time.Minute {
+			if reselected, sErr := w.syncSpamFolder(ctx, client, rawConn, freshAcc, spamMailbox); sErr != nil {
+				return sErr
+			} else if reselected != nil {
+				mbox = reselected
+			}
+			lastSpamCheck = time.Now()
+		}
+	}
+}
+
+func (w *AccountWorker) waitInIdle(
+	ctx context.Context,
+	client *imapclient.Client,
+	rawConn net.Conn,
+	unilateralCh <-chan struct{},
+	keepalive time.Duration,
+) error {
+	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
+	idleCmd, err := client.Idle()
+	if err != nil {
+		return fmt.Errorf("进入 IMAP IDLE 失败: %w", err)
+	}
+	// IDLE 阻塞等待期间清空固定超时，由 keepalive 定时器主动唤醒
+	_ = rawConn.SetDeadline(time.Time{})
+
+	stopIdleDone := make(chan struct{})
+	go func() {
+		timer := time.NewTimer(keepalive)
+		defer timer.Stop()
+
+		select {
+		case <-ctx.Done():
+		case <-unilateralCh:
+		case <-w.wakeupCh:
+		case <-timer.C:
+		case <-stopIdleDone:
+			return
+		}
+		// 设置退出 IDLE 时的 10 秒死锁保护超时，若代理或 NAT 已静默断流将立即触发超时重连
+		_ = rawConn.SetDeadline(time.Now().Add(10 * time.Second))
+		_ = idleCmd.Close()
+	}()
+
+	waitErr := idleCmd.Wait()
+	close(stopIdleDone)
+	_ = rawConn.SetDeadline(time.Time{})
+	return waitErr
+}
+
+func (w *AccountWorker) syncMailbox(
+	ctx context.Context,
+	client *imapclient.Client,
+	rawConn net.Conn,
+	acc *store.Account,
+	mbox *imap.SelectData,
+) error {
+	_ = w.store.UpdateAccountStatus(acc.ID, "syncing", "", false)
+	w.broadcastAccountUpdate()
+
+	lastUID := acc.LastSyncedUID
+	if acc.UIDValidity != 0 && mbox.UIDValidity != 0 && acc.UIDValidity != mbox.UIDValidity {
+		lastUID = 0
+	}
+
+	// 首次接入该账号：只拉取末尾最新 InitialFetchLimit 封邮件，静默入库不弹系统通知
+	if lastUID == 0 {
+		if mbox.NumMessages == 0 {
+			var initUID uint32
+			if mbox.UIDNext > 1 {
+				initUID = uint32(mbox.UIDNext - 1)
+			}
+			return w.store.UpdateAccountCursor(acc.ID, mbox.UIDValidity, initUID)
+		}
+
+		limit := uint32(acc.InitialFetchLimit)
+		if limit == 0 {
+			limit = 50
+		}
+		startSeq := uint32(1)
+		if mbox.NumMessages > limit {
+			startSeq = mbox.NumMessages - limit + 1
+		}
+
+		var seqSet imap.SeqSet
+		seqSet.AddRange(startSeq, mbox.NumMessages)
+
+		_ = rawConn.SetDeadline(time.Now().Add(30 * time.Second))
+		searchData, err := client.Search(&imap.SearchCriteria{
+			SeqNum: []imap.SeqSet{seqSet},
+		}, nil).Wait()
+		_ = rawConn.SetDeadline(time.Time{})
+		if err != nil {
+			// 若部分服务器对 SeqNum Search 表现特殊，直接按 SeqSet Fetch UID
+			uids, fErr := fetchUIDsBySeqSet(client, rawConn, seqSet)
+			if fErr != nil {
+				return fErr
+			}
+			return w.fetchAndSaveUIDs(ctx, client, rawConn, acc, mbox.UIDValidity, uids, true)
+		}
+
+		seqNums := searchData.AllSeqNums()
+		if len(seqNums) == 0 {
+			return w.store.UpdateAccountCursor(acc.ID, mbox.UIDValidity, 0)
+		}
+		uids, err := fetchUIDsBySeqSet(client, rawConn, seqSet)
+		if err != nil {
+			return err
+		}
+		return w.fetchAndSaveUIDs(ctx, client, rawConn, acc, mbox.UIDValidity, uids, true)
+	}
+
+	return w.syncIncremental(ctx, client, rawConn, acc, mbox.UIDValidity, false)
+}
+
+func (w *AccountWorker) syncIncremental(
+	ctx context.Context,
+	client *imapclient.Client,
+	rawConn net.Conn,
+	acc *store.Account,
+	uidValidity uint32,
+	isInitial bool,
+) error {
+	var uidSet imap.UIDSet
+	uidSet.AddRange(imap.UID(acc.LastSyncedUID+1), 0)
+
+	_ = rawConn.SetDeadline(time.Now().Add(20 * time.Second))
+	searchData, err := client.UIDSearch(&imap.SearchCriteria{
+		UID: []imap.UIDSet{uidSet},
+	}, nil).Wait()
+	_ = rawConn.SetDeadline(time.Time{})
+	if err != nil {
+		return fmt.Errorf("检索增量新邮件 UID 失败: %w", err)
+	}
+
+	// 严格过滤 uid > LastSyncedUID（规避 RFC 3501 中 (last+1):* 返回最后一封已同步邮件的协议陷阱）
+	var newUIDs []imap.UID
+	for _, u := range searchData.AllUIDs() {
+		if uint32(u) > acc.LastSyncedUID {
+			newUIDs = append(newUIDs, u)
+		}
+	}
+
+	if len(newUIDs) == 0 {
+		_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
+		return nil
+	}
+
+	_ = w.store.UpdateAccountStatus(acc.ID, "syncing", "", false)
+	w.broadcastAccountUpdate()
+
+	return w.fetchAndSaveUIDs(ctx, client, rawConn, acc, uidValidity, newUIDs, isInitial)
+}
+
+func (w *AccountWorker) fetchAndSaveUIDs(
+	ctx context.Context,
+	client *imapclient.Client,
+	rawConn net.Conn,
+	acc *store.Account,
+	uidValidity uint32,
+	uids []imap.UID,
+	isInitial bool,
+) error {
+	return w.fetchAndSaveUIDsInMailbox(ctx, client, rawConn, acc, "INBOX", uidValidity, acc.LastSyncedUID, uids, isInitial)
+}
+
+func (w *AccountWorker) fetchAndSaveUIDsInMailbox(
+	ctx context.Context,
+	client *imapclient.Client,
+	rawConn net.Conn,
+	acc *store.Account,
+	mailbox string,
+	uidValidity uint32,
+	baseLastUID uint32,
+	uids []imap.UID,
+	isInitial bool,
+) error {
+	if strings.TrimSpace(mailbox) == "" {
+		mailbox = "INBOX"
+	}
+	isInbox := strings.EqualFold(mailbox, "INBOX")
+	maxUID := baseLastUID
+	var newlyArrived []store.MessageSummary
+
+	for start := 0; start < len(uids); start += fetchBatchSize {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		end := start + fetchBatchSize
+		if end > len(uids) {
+			end = len(uids)
+		}
+		batch := uids[start:end]
+
+		var batchSet imap.UIDSet
+		batchSet.AddNum(batch...)
+
+		// 第一阶段：获取信封、Flags、大小与 BodyStructure，区分常规邮件与 >5MB 超大邮件
+		_ = rawConn.SetDeadline(time.Now().Add(30 * time.Second))
+		metaList, err := client.Fetch(batchSet, &imap.FetchOptions{
+			UID:           true,
+			Flags:         true,
+			RFC822Size:    true,
+			InternalDate:  true,
+			Envelope:      true,
+			BodyStructure: &imap.FetchItemBodyStructure{Extended: true},
+		}).Collect()
+		_ = rawConn.SetDeadline(time.Time{})
+		if err != nil {
+			return fmt.Errorf("拉取邮件元数据失败: %w", err)
+		}
+
+		var normalUIDs []imap.UID
+		metaByUID := make(map[imap.UID]*imapclient.FetchMessageBuffer, len(metaList))
+		var largeMetas []*imapclient.FetchMessageBuffer
+
+		for _, m := range metaList {
+			if m.UID == 0 {
+				continue
+			}
+			metaByUID[m.UID] = m
+			if m.RFC822Size > 0 && m.RFC822Size <= largeMessageThreshold {
+				normalUIDs = append(normalUIDs, m.UID)
+			} else if m.RFC822Size > largeMessageThreshold {
+				largeMetas = append(largeMetas, m)
+			} else {
+				normalUIDs = append(normalUIDs, m.UID)
+			}
+		}
+
+		// 第二阶段 A：批量通过 BODY.PEEK[] 拉取常规体积邮件（保持远端原始未读状态）
+		if len(normalUIDs) > 0 {
+			var normalSet imap.UIDSet
+			normalSet.AddNum(normalUIDs...)
+			wholeBodySec := &imap.FetchItemBodySection{Peek: true}
+
+			_ = rawConn.SetDeadline(time.Now().Add(60 * time.Second))
+			fullList, err := client.Fetch(normalSet, &imap.FetchOptions{
+				UID:          true,
+				Flags:        true,
+				RFC822Size:   true,
+				InternalDate: true,
+				BodySection:  []*imap.FetchItemBodySection{wholeBodySec},
+			}).Collect()
+			_ = rawConn.SetDeadline(time.Time{})
+			if err != nil {
+				return fmt.Errorf("拉取邮件正文失败: %w", err)
+			}
+
+			for _, msgBuf := range fullList {
+				rawBytes := msgBuf.FindBodySection(wholeBodySec)
+				if len(rawBytes) == 0 {
+					continue
+				}
+				parsed, pErr := ParseRawMessage(rawBytes, w.attachmentsDir, acc.ID, uint32(msgBuf.UID), msgBuf.InternalDate)
+				if pErr != nil {
+					log.Printf("[worker:%s] 解析 UID=%d 失败: %v", acc.Email, msgBuf.UID, pErr)
+					continue
+				}
+				summary, inserted := w.persistParsedMessage(acc, mailbox, msgBuf.UID, msgBuf.Flags, msgBuf.RFC822Size, parsed)
+				if uint32(msgBuf.UID) > maxUID {
+					maxUID = uint32(msgBuf.UID)
+				}
+				if inserted && summary != nil {
+					newlyArrived = append(newlyArrived, *summary)
+				}
+			}
+		}
+
+		// 第二阶段 B：超大邮件只拉取文本分片，大附件保留 PartID 按需下载
+		for _, lm := range largeMetas {
+			summary, inserted, lErr := w.fetchAndSaveLargeMessage(client, rawConn, acc, mailbox, lm)
+			if lErr != nil {
+				log.Printf("[worker:%s] 拉取大邮件 UID=%d 失败: %v", acc.Email, lm.UID, lErr)
+				continue
+			}
+			if uint32(lm.UID) > maxUID {
+				maxUID = uint32(lm.UID)
+			}
+			if inserted && summary != nil {
+				newlyArrived = append(newlyArrived, *summary)
+			}
+		}
+
+		if maxUID > baseLastUID {
+			if isInbox {
+				_ = w.store.UpdateAccountCursor(acc.ID, uidValidity, maxUID)
+				acc.LastSyncedUID = maxUID
+			} else {
+				_ = w.store.UpdateFolderCursor(acc.ID, mailbox, uidValidity, maxUID)
+			}
+			baseLastUID = maxUID
+		}
+	}
+
+	if isInbox {
+		_ = w.store.UpdateAccountCursor(acc.ID, uidValidity, maxUID)
+	} else {
+		_ = w.store.UpdateFolderCursor(acc.ID, mailbox, uidValidity, maxUID)
+	}
+	_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
+	w.broadcastAccountUpdate()
+
+	if len(newlyArrived) > 0 {
+		for _, item := range newlyArrived {
+			w.hub.Broadcast("new_message", item)
+		}
+		if !isInitial {
+			// 过滤已被用户设为静音（Mute）的联系人会话，静默入库不触发弹窗与手机推送
+			var unmuted []store.MessageSummary
+			for _, m := range newlyArrived {
+				sKey := store.ComputeSenderKey(m.FromAddress, m.FromName)
+				if !w.store.IsSenderMuted(sKey) {
+					unmuted = append(unmuted, m)
+				}
+			}
+
+			settings, _ := w.store.GetSettings()
+			proxyForPush := ResolveEffectiveProxy("auto_proxy", "", settings.GlobalProxy)
+
+			if len(unmuted) > 0 {
+				if settings.DesktopNotify {
+					notify.SendDesktopNotifications(unmuted, settings.NotifySound, settings.AutoCopyOTP)
+				}
+				if settings.BarkEnabled && strings.TrimSpace(settings.BarkURL) != "" {
+					barkMsgs := append([]store.MessageSummary(nil), unmuted...)
+					barkCfg := notify.BarkConfig{
+						Enabled:     settings.BarkEnabled,
+						ServerOrKey: settings.BarkURL,
+						OnlyOTP:     settings.BarkOnlyOTP,
+						AutoCopy:    settings.BarkAutoCopy,
+						PublicURL:   settings.PublicURL,
+						ProxyURL:    proxyForPush,
+					}
+					go func() {
+						if bErr := notify.SendBarkNotifications(context.Background(), barkMsgs, barkCfg); bErr != nil {
+							log.Printf("[bark] 推送失败: %v", bErr)
+						}
+					}()
+				}
+				if settings.TGBotEnabled && strings.TrimSpace(settings.TGBotToken) != "" && strings.TrimSpace(settings.TGChatID) != "" {
+					tgMsgs := append([]store.MessageSummary(nil), unmuted...)
+					tgCfg := notify.TGBotConfig{
+						Enabled:   settings.TGBotEnabled,
+						BotToken:  settings.TGBotToken,
+						ChatID:    settings.TGChatID,
+						OnlyOTP:   settings.TGOnlyOTP,
+						PublicURL: settings.PublicURL,
+						ProxyURL:  proxyForPush,
+					}
+					go func() {
+						if tErr := notify.SendTelegramBotNotifications(context.Background(), tgMsgs, tgCfg); tErr != nil {
+							log.Printf("[tgbot] 推送失败: %v", tErr)
+						}
+					}()
+				}
+			}
+			if settings.AutoPretranslate && !settings.DisableOnlineTranslate {
+				limit := len(newlyArrived)
+				if limit > 3 {
+					limit = 3
+				}
+				targets := append([]store.MessageSummary(nil), newlyArrived[:limit]...)
+				go w.pretranslateNewMessages(targets, proxyForPush)
+			}
+		}
+	}
+	return nil
+}
+
+func (w *AccountWorker) fetchAndSaveLargeMessage(
+	client *imapclient.Client,
+	rawConn net.Conn,
+	acc *store.Account,
+	mailbox string,
+	meta *imapclient.FetchMessageBuffer,
+) (*store.MessageSummary, bool, error) {
+	textSpecs, atts := InspectBodyStructure(meta.BodyStructure)
+
+	var sections []*imap.FetchItemBodySection
+	specBySec := make(map[*imap.FetchItemBodySection]TextPartSpec)
+	for _, sp := range textSpecs {
+		sec := &imap.FetchItemBodySection{
+			Part: sp.Path,
+			Peek: true,
+		}
+		sections = append(sections, sec)
+		specBySec[sec] = sp
+	}
+
+	var plainParts, htmlParts []string
+	if len(sections) > 0 {
+		var uSet imap.UIDSet
+		uSet.AddNum(meta.UID)
+		_ = rawConn.SetDeadline(time.Now().Add(45 * time.Second))
+		partBufs, err := client.Fetch(uSet, &imap.FetchOptions{
+			UID:         true,
+			BodySection: sections,
+		}).Collect()
+		_ = rawConn.SetDeadline(time.Time{})
+		if err == nil && len(partBufs) > 0 {
+			pb := partBufs[0]
+			for _, sec := range sections {
+				rawPart := pb.FindBodySection(sec)
+				if len(rawPart) == 0 {
+					continue
+				}
+				sp := specBySec[sec]
+				decoded, decErr := DecodePartBytes(rawPart, sp.Encoding, sp.Charset)
+				if decErr != nil {
+					continue
+				}
+				if sp.Media == "text/plain" {
+					plainParts = append(plainParts, ensureUTF8(decoded))
+				} else if sp.Media == "text/html" {
+					htmlParts = append(htmlParts, ensureUTF8(decoded))
+				}
+			}
+		}
+	}
+
+	parsed := &ParsedMessage{
+		ReceivedAt:  meta.InternalDate,
+		Attachments: atts,
+	}
+	if meta.Envelope != nil {
+		parsed.MessageID = meta.Envelope.MessageID
+		parsed.Subject = meta.Envelope.Subject
+		if !meta.Envelope.Date.IsZero() {
+			parsed.ReceivedAt = meta.Envelope.Date
+		}
+		if len(meta.Envelope.From) > 0 {
+			parsed.FromName = meta.Envelope.From[0].Name
+			parsed.FromAddress = meta.Envelope.From[0].Addr()
+		}
+		if len(meta.Envelope.To) > 0 {
+			parsed.ToAddress = meta.Envelope.To[0].Addr()
+		}
+	}
+	parsed.TextBody = joinTrimmed(plainParts, "\n\n")
+	parsed.HTMLBody = joinTrimmed(htmlParts, "\n")
+	if parsed.TextBody == "" && parsed.HTMLBody != "" {
+		parsed.TextBody = htmlToPlainSnippet(parsed.HTMLBody, 0)
+	}
+	parsed.Snippet = buildSnippet(parsed.TextBody, parsed.HTMLBody)
+	parsed.OTPCode = extractOTPFromParsed(parsed)
+	parsed.VerifyURL = otp.ExtractVerifyURL(parsed.Subject, parsed.TextBody, parsed.HTMLBody)
+	for _, a := range atts {
+		if !a.IsInline {
+			parsed.HasAttachments = true
+			break
+		}
+	}
+
+	summary, inserted := w.persistParsedMessage(acc, mailbox, meta.UID, meta.Flags, meta.RFC822Size, parsed)
+	return summary, inserted, nil
+}
+
+func (w *AccountWorker) persistParsedMessage(
+	acc *store.Account,
+	mailbox string,
+	uid imap.UID,
+	flags []imap.Flag,
+	rawSize int64,
+	parsed *ParsedMessage,
+) (*store.MessageSummary, bool) {
+	if strings.TrimSpace(mailbox) == "" {
+		mailbox = "INBOX"
+	}
+	isRead := hasFlag(flags, imap.FlagSeen)
+	isStarred := hasFlag(flags, imap.FlagFlagged)
+
+	msgID, inserted, err := w.store.SaveMessage(store.MessageInsert{
+		AccountID:      acc.ID,
+		Mailbox:        mailbox,
+		UID:            uint32(uid),
+		MessageID:      parsed.MessageID,
+		Subject:        parsed.Subject,
+		FromName:       parsed.FromName,
+		FromAddress:    parsed.FromAddress,
+		ToAddress:      parsed.ToAddress,
+		ReceivedAt:     parsed.ReceivedAt,
+		Snippet:        parsed.Snippet,
+		TextBody:       parsed.TextBody,
+		HTMLBody:       parsed.HTMLBody,
+		OTPCode:        parsed.OTPCode,
+		VerifyURL:      parsed.VerifyURL,
+		Direction:      "inbound",
+		IsRead:         isRead,
+		IsStarred:      isStarred,
+		HasAttachments: parsed.HasAttachments,
+		RawSize:        rawSize,
+		Attachments:    parsed.Attachments,
+	})
+	if err != nil || !inserted {
+		return nil, false
+	}
+
+	return &store.MessageSummary{
+		ID:              msgID,
+		AccountID:       acc.ID,
+		AccountEmail:    acc.Email,
+		AccountName:     acc.DisplayName,
+		AccountProvider: acc.Provider,
+		Mailbox:         mailbox,
+		UID:             uint32(uid),
+		MessageID:       parsed.MessageID,
+		Subject:         parsed.Subject,
+		FromName:        parsed.FromName,
+		FromAddress:     parsed.FromAddress,
+		ToAddress:       parsed.ToAddress,
+		ReceivedAt:      parsed.ReceivedAt,
+		Snippet:         parsed.Snippet,
+		OTPCode:         parsed.OTPCode,
+		VerifyURL:       parsed.VerifyURL,
+		IsRead:          isRead,
+		IsStarred:       isStarred,
+		HasAttachments:  parsed.HasAttachments,
+		RawSize:         rawSize,
+	}, true
+}
+
+func (w *AccountWorker) flushFlagMutations(client *imapclient.Client, rawConn net.Conn) error {
+	ops := w.drainFlagOps()
+	if len(ops) == 0 {
+		return nil
+	}
+	currentBox := "INBOX"
+	for _, op := range ops {
+		if op.uid == 0 {
+			continue
+		}
+		targetBox := strings.TrimSpace(op.mailbox)
+		if targetBox == "" {
+			targetBox = "INBOX"
+		}
+		if !strings.EqualFold(targetBox, currentBox) {
+			_ = rawConn.SetDeadline(time.Now().Add(12 * time.Second))
+			_, selErr := client.Select(targetBox, nil).Wait()
+			_ = rawConn.SetDeadline(time.Time{})
+			if selErr != nil {
+				continue
+			}
+			currentBox = targetBox
+		}
+
+		var uSet imap.UIDSet
+		uSet.AddNum(imap.UID(op.uid))
+		storeOp := imap.StoreFlagsDel
+		if op.add {
+			storeOp = imap.StoreFlagsAdd
+		}
+		_ = rawConn.SetDeadline(time.Now().Add(12 * time.Second))
+		err := client.Store(uSet, &imap.StoreFlags{
+			Op:     storeOp,
+			Silent: true,
+			Flags:  []imap.Flag{op.flag},
+		}, nil).Close()
+		_ = rawConn.SetDeadline(time.Time{})
+		if err != nil {
+			log.Printf("[worker:%d] 同步远端 Flag (%s) 失败: %v", w.accountID, op.flag, err)
+		}
+	}
+	if !strings.EqualFold(currentBox, "INBOX") {
+		_ = rawConn.SetDeadline(time.Now().Add(12 * time.Second))
+		_, err := client.Select("INBOX", nil).Wait()
+		_ = rawConn.SetDeadline(time.Time{})
+		if err != nil {
+			return fmt.Errorf("恢复选中收件箱 INBOX 失败: %w", err)
+		}
+	}
+	return nil
+}
+
+// discoverSpamMailbox 自动发现账号的垃圾邮件文件夹（优先匹配 RFC 6154 \Junk 属性，回退匹配常见垃圾箱名称）
+func discoverSpamMailbox(client *imapclient.Client, rawConn net.Conn) string {
+	_ = rawConn.SetDeadline(time.Now().Add(12 * time.Second))
+	boxes, err := client.List("", "*", nil).Collect()
+	_ = rawConn.SetDeadline(time.Time{})
+	if err != nil || len(boxes) == 0 {
+		return ""
+	}
+
+	for _, b := range boxes {
+		for _, attr := range b.Attrs {
+			if attr == imap.MailboxAttrJunk {
+				return b.Mailbox
+			}
+		}
+	}
+
+	knownNames := map[string]bool{
+		"[gmail]/spam":     true,
+		"[gmail]/垃圾邮件":     true,
+		"junk":             true,
+		"spam":             true,
+		"junk e-mail":      true,
+		"junk mail":        true,
+		"垃圾邮件":             true,
+		"垃圾箱":              true,
+	}
+	for _, b := range boxes {
+		lower := strings.ToLower(strings.TrimSpace(b.Mailbox))
+		if lower != "inbox" && knownNames[lower] {
+			return b.Mailbox
+		}
+	}
+	return ""
+}
+
+// syncSpamFolder 复用当前 IMAP 连接低频只读扫描垃圾箱增量新邮件（防验证码误入垃圾箱漏收），执行完毕后恢复选中 INBOX
+func (w *AccountWorker) syncSpamFolder(
+	ctx context.Context,
+	client *imapclient.Client,
+	rawConn net.Conn,
+	acc *store.Account,
+	spamMailbox string,
+) (*imap.SelectData, error) {
+	reselectInbox := func() (*imap.SelectData, error) {
+		_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
+		inboxData, err := client.Select("INBOX", nil).Wait()
+		_ = rawConn.SetDeadline(time.Time{})
+		if err != nil {
+			return nil, fmt.Errorf("从垃圾箱切回收件箱 INBOX 失败: %w", err)
+		}
+		return inboxData, nil
+	}
+
+	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
+	spamData, err := client.Select(spamMailbox, &imap.SelectOptions{ReadOnly: true}).Wait()
+	_ = rawConn.SetDeadline(time.Time{})
+	if err != nil {
+		return reselectInbox()
+	}
+
+	savedValidity, lastUID, exists := w.store.GetFolderCursor(acc.ID, spamMailbox)
+	if exists && savedValidity != 0 && spamData.UIDValidity != 0 && savedValidity != spamData.UIDValidity {
+		exists = false
+		lastUID = 0
+	}
+
+	if !exists {
+		if spamData.NumMessages == 0 {
+			var initUID uint32
+			if spamData.UIDNext > 1 {
+				initUID = uint32(spamData.UIDNext - 1)
+			}
+			_ = w.store.UpdateFolderCursor(acc.ID, spamMailbox, spamData.UIDValidity, initUID)
+			return reselectInbox()
+		}
+		// 首次挂载仅静默拉取垃圾箱末尾最新 8 封建立基线，不触发历史通知轰炸
+		limit := uint32(8)
+		startSeq := uint32(1)
+		if spamData.NumMessages > limit {
+			startSeq = spamData.NumMessages - limit + 1
+		}
+		var seqSet imap.SeqSet
+		seqSet.AddRange(startSeq, spamData.NumMessages)
+		if uids, fErr := fetchUIDsBySeqSet(client, rawConn, seqSet); fErr == nil && len(uids) > 0 {
+			_ = w.fetchAndSaveUIDsInMailbox(ctx, client, rawConn, acc, spamMailbox, spamData.UIDValidity, 0, uids, true)
+		}
+		return reselectInbox()
+	}
+
+	var uidSet imap.UIDSet
+	uidSet.AddRange(imap.UID(lastUID+1), 0)
+	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
+	searchData, sErr := client.UIDSearch(&imap.SearchCriteria{
+		UID: []imap.UIDSet{uidSet},
+	}, nil).Wait()
+	_ = rawConn.SetDeadline(time.Time{})
+	if sErr == nil {
+		var newUIDs []imap.UID
+		for _, u := range searchData.AllUIDs() {
+			if uint32(u) > lastUID {
+				newUIDs = append(newUIDs, u)
+			}
+		}
+		if len(newUIDs) > 0 {
+			_ = w.fetchAndSaveUIDsInMailbox(ctx, client, rawConn, acc, spamMailbox, spamData.UIDValidity, lastUID, newUIDs, false)
+		}
+	}
+
+	return reselectInbox()
+}
+
+func (w *AccountWorker) broadcastAccountUpdate() {
+	if acc, err := w.store.GetAccount(w.accountID); err == nil {
+		w.hub.Broadcast("account_updated", acc)
+	}
+	if counts, err := w.store.GetOverviewCounts(); err == nil {
+		w.hub.Broadcast("overview_counts", counts)
+	}
+}
+
+func fetchUIDsBySeqSet(client *imapclient.Client, rawConn net.Conn, seqSet imap.SeqSet) ([]imap.UID, error) {
+	_ = rawConn.SetDeadline(time.Now().Add(25 * time.Second))
+	list, err := client.Fetch(seqSet, &imap.FetchOptions{UID: true}).Collect()
+	_ = rawConn.SetDeadline(time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	uids := make([]imap.UID, 0, len(list))
+	for _, item := range list {
+		if item.UID != 0 {
+			uids = append(uids, item.UID)
+		}
+	}
+	return uids, nil
+}
+
+func sendClientID(client *imapclient.Client, rawConn net.Conn) error {
+	_ = rawConn.SetDeadline(time.Now().Add(10 * time.Second))
+	defer func() { _ = rawConn.SetDeadline(time.Time{}) }()
+	_, err := client.ID(&imap.IDData{
+		Name:       "MailLite",
+		Version:    "1.0.0",
+		Vendor:     "MailLiteClient",
+		SupportURL: "https://mail.163.com",
+	}).Wait()
+	return err
+}
+
+func hasFlag(flags []imap.Flag, target imap.Flag) bool {
+	for _, f := range flags {
+		if f == target {
+			return true
+		}
+	}
+	return false
+}
+
+func joinTrimmed(parts []string, sep string) string {
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return strings.Join(out, sep)
+}
+
+func isBenignDisconnect(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "eof") ||
+		strings.Contains(s, "connection reset") ||
+		strings.Contains(s, "broken pipe") ||
+		strings.Contains(s, "closed network connection")
+}
+
+func (w *AccountWorker) pretranslateNewMessages(items []store.MessageSummary, proxyURL string) {
+	pretranslateSem <- struct{}{}
+	defer func() { <-pretranslateSem }()
+
+	settings, _ := w.store.GetSettings()
+	if settings.DisableOnlineTranslate {
+		return
+	}
+
+	for _, summary := range items {
+		detail, err := w.store.GetMessage(summary.ID)
+		if err != nil || detail.HasTranslatedHTML || detail.TranslatedBody != "" {
+			continue
+		}
+		// 隐私红线：凡包含验证码、激活链接或安全重置关键词的高敏邮件，严禁在后台静默发往外部翻译服务
+		if translate.IsSensitiveAuthMail(detail.Subject, detail.OTPCode, detail.VerifyURL) {
+			continue
+		}
+		if !translate.NeedsTranslation(detail.Subject, detail.TextBody, detail.HTMLBody) {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		res, tErr := translate.ToSimplifiedChinese(ctx, detail.Subject, detail.TextBody, detail.HTMLBody, proxyURL, detail.OTPCode, detail.VerifyURL)
+		cancel()
+		if tErr == nil && res != nil {
+			_ = w.store.SaveMessageTranslation(detail.ID, res.TranslatedSubject, res.TranslatedBody, res.TranslatedHTML)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}

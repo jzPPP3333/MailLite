@@ -1,0 +1,84 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    height: 100dvh;
+    overflow: hidden;
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* 防止 iOS Safari 点击小于 16px 的输入框时强制放大整个视口 */
+  @media (max-width: 639px) {
+    input,
+    textarea,
+    select {
+      font-size: 16px !important;
+    }
+  }
+}
+
+.safe-area-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-area-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* 简洁现代的细滚动条（自适应日间/夜间对比度） */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.45);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.7);
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(71, 85, 105, 0.65);
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.85);
+}
+
+/* 隐藏横向分组栏滚动条 */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Telegram 聊天室标志性柔和几何壁纸背景（日间清透薄荷灰绿 / 夜间深邃海蓝灰） */
+.tg-chat-wallpaper {
+  background-color: #d6e4ce;
+  background-image:
+    radial-gradient(circle at 18% 22%, rgba(255, 255, 255, 0.42) 0%, transparent 45%),
+    radial-gradient(circle at 82% 78%, rgba(166, 206, 157, 0.45) 0%, transparent 50%),
+    url("data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%235a7d52' stroke-opacity='0.09' stroke-width='1.3'%3E%3Cpath d='M12 10l6-3-2 7-4-4zm28 6a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM14 40h10v7H14zm30 2l7 4-7 4v-8z'/%3E%3C/g%3E%3C/svg%3E");
+}
+
+.dark .tg-chat-wallpaper {
+  background-color: #0e1621;
+  background-image:
+    radial-gradient(circle at 20% 20%, rgba(43, 82, 120, 0.22) 0%, transparent 50%),
+    radial-gradient(circle at 80% 80%, rgba(24, 37, 51, 0.45) 0%, transparent 50%),
+    url("data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%236490b8' stroke-opacity='0.07' stroke-width='1.3'%3E%3Cpath d='M12 10l6-3-2 7-4-4zm28 6a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM14 40h10v7H14zm30 2l7 4-7 4v-8z'/%3E%3C/g%3E%3C/svg%3E");
+}

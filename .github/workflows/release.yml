@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release-dual-editions:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          check-latest: true
+
+      - name: Build Lite & Full frontend bundles
+        working-directory: web
+        run: |
+          npm run build:lite
+          npm run build
+
+      - name: Run Full & Lite test suites
+        run: make test
+
+      - name: Build both Lite & Full cross-platform binaries
+        run: make release-all VERSION=${GITHUB_REF_NAME}
+
+      - name: Package Lite & Full archives with SHA-256 checksums
+        working-directory: dist
+        run: |
+          for edition in lite full; do
+            for target in darwin-arm64 darwin-amd64 linux-amd64 linux-arm64; do
+              tar -czf maillite-${edition}-${GITHUB_REF_NAME}-${target}.tar.gz maillite-${edition}-${target}
+            done
+            zip -q maillite-${edition}-${GITHUB_REF_NAME}-windows-amd64.zip maillite-${edition}-windows-amd64.exe
+          done
+          sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+
+      - name: Publish Dual-Edition GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          body: |
+            ### 📦 双版本发行包选型说明
+            - **🌱 Lite 极简纯收件版 (`maillite-lite-*`)**：编译期已物理移除 SMTP 发信、在线翻译、iOS Bark 及 Telegram Bot 外联模块，二进制仅保留只读 IMAP 收信、垃圾箱巡检、本地验证码/链接提取、反追踪沙箱、手机扫码 PWA 与本地 `?wait=25s` 接码 API，适合追求极致纯粹与零外发的洁癖用户。
+            - **🚀 Full 完整功能版 (`maillite-full-*`)**：包含全部 Lite 核心能力，并内置 TeleMail 双向 SMTP 回信发附件、原位排版双语翻译（含本地敏感信息占位遮罩）、iOS Bark 锁屏自动拷码推送与 Telegram Bot `/otp` 双向指令查码。
+          files: |
+            dist/maillite-lite-*.tar.gz
+            dist/maillite-lite-*.zip
+            dist/maillite-full-*.tar.gz
+            dist/maillite-full-*.zip
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
