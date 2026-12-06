@@ -55,6 +55,7 @@ import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import type { ResolvedTheme } from '../theme';
 import {
+  extractDistinctToAddress,
   formatTGBubbleTime,
   formatTGBytes,
   formatTGDatePill,
@@ -63,6 +64,7 @@ import {
   getAvatarInitials,
   getDayKey,
   inferLocalSenderCategory,
+  isSafeHttpUrl,
   normalizeBubbleText,
   normalizeSubjectTopic,
   renderLinkedText,
@@ -1155,10 +1157,19 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                       onClick={() =>
                         handleCopyTextWithKey(msg.account_email, `acc:${msg.id}`)
                       }
-                      title={tr(
-                        `收件邮箱: ${msg.account_email}（点击复制）`,
-                        `Recipient mailbox: ${msg.account_email} (Click to copy)`
-                      )}
+                      title={(() => {
+                        const subTo = extractDistinctToAddress(
+                          msg.account_email,
+                          msg.to_address
+                        );
+                        const routeLabel = subTo
+                          ? `${msg.account_email} → ${subTo}`
+                          : msg.account_email;
+                        return tr(
+                          `收件邮箱: ${routeLabel}（点击复制）`,
+                          `Recipient mailbox: ${routeLabel} (Click to copy)`
+                        );
+                      })()}
                       className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium max-w-[175px] truncate transition-colors cursor-pointer ${
                         copiedId === `acc:${msg.id}`
                           ? 'bg-emerald-600 text-white'
@@ -1242,7 +1253,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                     </div>
                   )}
 
-                  {msg.verify_url && (
+                  {isSafeHttpUrl(msg.verify_url) && (
                     <div className="mt-2 grid grid-cols-5 gap-1.5">
                       <a
                         href={msg.verify_url}
@@ -1415,9 +1426,17 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                         <div className="mt-3 rounded-xl overflow-hidden border border-slate-200 dark:border-[#243447]">
                           <iframe
                             title={`inline-card-${msg.id}`}
-                            src={`/api/messages/${msg.id}/html${
-                              resolvedTheme === 'dark' ? '?theme=dark' : ''
-                            }`}
+                            src={(() => {
+                              const p = new URLSearchParams();
+                              if (isTranslatedOpen && msg.has_translated_html) {
+                                p.set('translated', '1');
+                              }
+                              if (resolvedTheme === 'dark') {
+                                p.set('theme', 'dark');
+                              }
+                              const qs = p.toString();
+                              return `/api/messages/${msg.id}/html${qs ? `?${qs}` : ''}`;
+                            })()}
                             sandbox="allow-popups allow-popups-to-escape-sandbox"
                             className="w-full h-80 bg-white dark:bg-[#0f172a]"
                           />

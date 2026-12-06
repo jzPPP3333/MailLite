@@ -221,19 +221,29 @@ export const TelegramTriageModal: React.FC<TelegramTriageModalProps> = ({
               {/* 分组 1：未读验证码一键标为已读 */}
               {(plan?.unread_otp_count || 0) > 0 && (
                 <div className="rounded-xl bg-slate-50 dark:bg-[#202b36] border border-slate-200/80 dark:border-[#2b3948] p-3">
-                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div
+                    role="checkbox"
+                    aria-checked={markOTPsRead}
+                    tabIndex={0}
+                    onClick={() => setMarkOTPsRead((v) => !v)}
+                    onKeyDown={(e) => {
+                      if (e.key === ' ' || e.key === 'Enter') {
+                        e.preventDefault();
+                        setMarkOTPsRead((v) => !v);
+                      }
+                    }}
+                    className="flex items-center justify-between gap-3 cursor-pointer select-none"
+                  >
                     <div className="flex items-center gap-3 min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => setMarkOTPsRead((v) => !v)}
-                        className={`w-5 h-5 rounded-md flex items-center justify-center border transition-colors shrink-0 cursor-pointer ${
+                      <span
+                        className={`w-5 h-5 rounded-md flex items-center justify-center border transition-colors shrink-0 ${
                           markOTPsRead
                             ? 'bg-[#3390ec] border-[#3390ec] text-white'
                             : 'bg-white dark:bg-[#17212b] border-slate-300 dark:border-[#3b4d61]'
                         }`}
                       >
                         {markOTPsRead && <Check className="w-3.5 h-3.5" />}
-                      </button>
+                      </span>
 
                       <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
                         <KeyRound className="w-4 h-4" />
@@ -263,7 +273,7 @@ export const TelegramTriageModal: React.FC<TelegramTriageModalProps> = ({
                     <span className="shrink-0 text-[11px] font-semibold text-[#2481cc] dark:text-[#6ab2f2]">
                       {tr('标为已读', 'Mark Read')}
                     </span>
-                  </label>
+                  </div>
                 </div>
               )}
 

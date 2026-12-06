@@ -44,6 +44,7 @@ import {
   getAvatarGradient,
   getAvatarInitials,
   inferLocalSenderCategory,
+  isSafeHttpUrl,
 } from './tgUtils';
 
 interface TelegramContactInspectorProps {
@@ -496,7 +497,7 @@ export const TelegramContactInspector: React.FC<
                     </button>
                   )}
 
-                  {item.verify_url && (
+                  {isSafeHttpUrl(item.verify_url) && (
                     <div className="flex items-center gap-1">
                       <a
                         href={item.verify_url}

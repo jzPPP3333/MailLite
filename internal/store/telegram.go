@@ -266,7 +266,7 @@ func isAutomatedLocalPart(localPart string) bool {
 	}
 	for _, tok := range splitLocalTokens(localPart) {
 		switch trimTrailingDigits(tok) {
-		case "news", "auth", "auto", "bot":
+		case "news", "auth", "auto", "bot", "admin", "marketing", "promo":
 			return true
 		}
 	}

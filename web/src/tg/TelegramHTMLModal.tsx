@@ -24,7 +24,11 @@ import {
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import type { ResolvedTheme } from '../theme';
-import { formatTGBytes } from './tgUtils';
+import {
+  extractDistinctToAddress,
+  formatTGBytes,
+  isSafeHttpUrl,
+} from './tgUtils';
 
 interface TelegramHTMLModalProps {
   message: ChatBubbleMessage | null;
@@ -170,6 +174,13 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                 ? ` <${message.from_address}>`
                 : ''}{' '}
               · {tr('收件号:', 'To:')} {message.account_email}
+              {(() => {
+                const subTo = extractDistinctToAddress(
+                  message.account_email,
+                  message.to_address
+                );
+                return subTo ? ` → ${subTo}` : '';
+              })()}
             </div>
           </div>
 
@@ -300,7 +311,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
 
         {/* 验证码与附件快捷条 */}
         {(message.otp_code ||
-          message.verify_url ||
+          isSafeHttpUrl(message.verify_url) ||
           message.attachments.some((att) => !att.is_inline)) && (
           <div className="px-4 py-2 bg-slate-50 dark:bg-[#131c26] border-b border-slate-200 dark:border-[#232e3c] flex flex-wrap items-center justify-between gap-2 shrink-0">
             {message.otp_code && (
@@ -331,7 +342,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
               </div>
             )}
 
-            {message.verify_url && (
+            {isSafeHttpUrl(message.verify_url) && (
               <div className="flex items-center gap-1.5">
                 <a
                   href={message.verify_url}

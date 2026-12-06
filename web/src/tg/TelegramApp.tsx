@@ -488,9 +488,10 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     refreshTriageBadge();
   }, [loadThreads, refreshTriageBadge]);
 
+  const channelFilter = activeChat?.kind === 'channel' ? folder : 'all';
   useEffect(() => {
     loadChatMessages(activeChat, true, 0);
-  }, [activeChat, debouncedChatSearch, accountScopeId]);
+  }, [activeChat, debouncedChatSearch, accountScopeId, channelFilter]);
 
   const handleSelectChat = useCallback((target: ActiveChatTarget) => {
     setChatSearchInput('');
@@ -741,9 +742,11 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
               cur.loadThreads(true);
               cur.refreshTriageBadge();
               if (
-                cur.activeChat?.kind === 'channel' &&
-                cur.activeChat.accountId === accId &&
-                !cur.debouncedChatSearch
+                cur.activeChat &&
+                !cur.debouncedChatSearch &&
+                (cur.activeChat.kind === 'channel'
+                  ? cur.activeChat.accountId === accId
+                  : cur.accountScopeId === 0 || cur.accountScopeId === accId)
               ) {
                 cur.loadChatMessages(cur.activeChat, true, 0).catch(() => null);
               }
