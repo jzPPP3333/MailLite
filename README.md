@@ -10,6 +10,7 @@
   <a href="https://github.com/jzPPP3333/MailLite/pkgs/container/maillite"><img src="https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-0ea5e9?style=flat-square&logo=docker&logoColor=white" alt="GHCR Multi-Arch" /></a>
   <img src="https://img.shields.io/badge/Go-1.26%2B%20(CGO__ENABLED%3D0)-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Pure Go" />
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jzPPP3333/MailLite?style=flat-square&color=10b981" alt="License" /></a>
+  <a href="https://linux.do/"><img src="https://img.shields.io/badge/Community-LINUX%20DO-ffb003?style=flat-square&logo=linux&logoColor=white" alt="LINUX DO Community" /></a>
 </p>
 
 <p align="left">
@@ -258,6 +259,12 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
 | `MAILBOX_MASTER_KEY` | 自定义 AES-256-GCM 主加密密钥（未指定时：macOS 存入系统 Keychain，Linux / Windows / Docker 自动生成 `0600` `.master.key`） |
 | `MAILBOX_TRUSTED_PROXIES` | 自定义可信反向代理对端 IP 或 CIDR 白名单（逗号分隔，如 `172.16.0.0/12,10.0.0.0/8`），用于多级反代穿透提取真实客户端 IP |
 | `HTTPS_PROXY` / `ALL_PROXY` | 系统默认代理候选识别（也可在 Web 设置页内独立配置海外邮箱专用代理） |
+
+---
+
+## 🤝 社区认可与致谢
+
+本开源项目已链接并认可 [LINUX DO 社区](https://linux.do/)，感谢社区为开发者提供真诚、友善、专业的技术交流与开源分享平台。
 
 ---
 

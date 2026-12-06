@@ -10,6 +10,7 @@
   <a href="https://github.com/jzPPP3333/MailLite/pkgs/container/maillite"><img src="https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-0ea5e9?style=flat-square&logo=docker&logoColor=white" alt="GHCR Multi-Arch" /></a>
   <img src="https://img.shields.io/badge/Go-1.26%2B%20(CGO__ENABLED%3D0)-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Pure Go" />
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jzPPP3333/MailLite?style=flat-square&color=10b981" alt="License" /></a>
+  <a href="https://linux.do/"><img src="https://img.shields.io/badge/Community-LINUX%20DO-ffb003?style=flat-square&logo=linux&logoColor=white" alt="LINUX DO Community" /></a>
 </p>
 
 <p align="left">
@@ -258,6 +259,12 @@ Paste `email@example.com----app_password` lines to **batch-import dozens of acco
 | `MAILBOX_MASTER_KEY` | Custom AES-256-GCM master key (if unset: stored in macOS Keychain on Darwin, or persisted as `0600` `.master.key` on Linux/Windows/Docker) |
 | `MAILBOX_TRUSTED_PROXIES` | Comma-separated list of trusted reverse-proxy peer IPs or CIDRs (e.g. `172.16.0.0/12,10.0.0.0/8`) allowed to supply forwarded client IP headers |
 | `HTTPS_PROXY` / `ALL_PROXY` | Fallback system proxy candidates (can also be configured independently inside Web Settings) |
+
+---
+
+## 🤝 Community & Acknowledgments
+
+This open-source project links to and acknowledges the [LINUX DO Community](https://linux.do/) — thank you for providing a sincere, open, and vibrant home for developers and open-source builders.
 
 ---
 
