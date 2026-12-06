@@ -606,7 +606,11 @@ func isTokenIsolated(text string, start, end int) bool {
 	}
 	if end < len(text) {
 		next := text[end]
-		if isASCIILetterOrDigit(next) || next == '%' || next == '.' || next == '/' || next == '-' || next == '_' || next == '@' {
+		if isASCIILetterOrDigit(next) || next == '%' || next == '/' || next == '-' || next == '_' || next == '@' {
+			return false
+		}
+		// 仅当句点后紧接字母或数字（如小数 1280.00、版本号 v2.1045 或文件名）时视为非独立 Token，放行英文句末句号 "code is 582910."
+		if next == '.' && end+1 < len(text) && isASCIILetterOrDigit(text[end+1]) {
 			return false
 		}
 	}

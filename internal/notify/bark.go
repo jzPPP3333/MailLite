@@ -24,12 +24,12 @@ const defaultBarkServer = "https://api.day.app"
 
 // BarkConfig 封装 Bark 推送所需的运行参数
 type BarkConfig struct {
-	Enabled   bool
+	Enabled     bool
 	ServerOrKey string
-	OnlyOTP   bool
-	AutoCopy  bool
-	PublicURL string
-	ProxyURL  string
+	OnlyOTP     bool
+	AutoCopy    bool
+	PublicURL   string
+	ProxyURL    string
 }
 
 type barkPushPayload struct {
@@ -144,7 +144,7 @@ func SendBarkNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 		payload := barkPushPayload{
 			DeviceKey: deviceKey,
 			Title:     title,
-			Subtitle:  fmt.Sprintf("收件号: %s", latestMsg.AccountEmail),
+			Subtitle:  fmt.Sprintf("收件号: %s", effectiveBarkRecipient(latestMsg)),
 			Body:      nonEmpty(latestMsg.Subject, latestMsg.Snippet, "点击查看聚合收件箱"),
 			Group:     "MailLite",
 			Copy:      latestOTP,
@@ -168,10 +168,11 @@ func SendBarkNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 		}
 
 		title := sender
-		subtitle := fmt.Sprintf("收件号: %s", m.AccountEmail)
+		recipient := effectiveBarkRecipient(m)
+		subtitle := fmt.Sprintf("收件号: %s", recipient)
 		if m.OTPCode != "" {
 			title = fmt.Sprintf("验证码 %s · %s", m.OTPCode, sender)
-			subtitle = fmt.Sprintf("%s（长按或点击复制验证码）", m.AccountEmail)
+			subtitle = fmt.Sprintf("%s（长按或点击复制验证码）", recipient)
 		}
 
 		bodyText := strings.TrimSpace(m.Subject)
@@ -295,4 +296,11 @@ func nonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func effectiveBarkRecipient(m store.MessageSummary) string {
+	if to := strings.TrimSpace(m.ToAddress); to != "" {
+		return to
+	}
+	return m.AccountEmail
 }

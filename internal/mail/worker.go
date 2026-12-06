@@ -866,7 +866,13 @@ func (w *AccountWorker) fetchAndSaveLargeMessage(
 			parsed.FromAddress = meta.Envelope.From[0].Addr()
 		}
 		if len(meta.Envelope.To) > 0 {
-			parsed.ToAddress = meta.Envelope.To[0].Addr()
+			toAddrs := make([]string, 0, len(meta.Envelope.To))
+			for _, a := range meta.Envelope.To {
+				if addr := strings.TrimSpace(a.Addr()); addr != "" {
+					toAddrs = append(toAddrs, addr)
+				}
+			}
+			parsed.ToAddress = strings.Join(toAddrs, ", ")
 		}
 	}
 	parsed.TextBody = joinTrimmed(plainParts, "\n\n")
@@ -1022,14 +1028,14 @@ func discoverSpamMailbox(client *imapclient.Client, rawConn net.Conn) string {
 	}
 
 	knownNames := map[string]bool{
-		"[gmail]/spam":     true,
-		"[gmail]/垃圾邮件":     true,
-		"junk":             true,
-		"spam":             true,
-		"junk e-mail":      true,
-		"junk mail":        true,
-		"垃圾邮件":             true,
-		"垃圾箱":              true,
+		"[gmail]/spam": true,
+		"[gmail]/垃圾邮件": true,
+		"junk":         true,
+		"spam":         true,
+		"junk e-mail":  true,
+		"junk mail":    true,
+		"垃圾邮件":         true,
+		"垃圾箱":          true,
 	}
 	for _, b := range boxes {
 		lower := strings.ToLower(strings.TrimSpace(b.Mailbox))

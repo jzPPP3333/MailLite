@@ -118,7 +118,7 @@ func formatTGIncomingMessage(m store.MessageSummary, publicURL string) (string, 
 		sb.WriteString(fmt.Sprintf(" &lt;%s&gt;", html.EscapeString(m.FromAddress)))
 	}
 	sb.WriteString("\n")
-	sb.WriteString(fmt.Sprintf("<b>收件号:</b> <code>%s</code>\n", html.EscapeString(m.AccountEmail)))
+	sb.WriteString(fmt.Sprintf("<b>收件号:</b> %s\n", formatTGRecipientHTML(m)))
 	sb.WriteString(fmt.Sprintf("<b>主　题:</b> %s", html.EscapeString(m.Subject)))
 
 	if m.Snippet != "" && m.OTPCode == "" {
@@ -380,7 +380,7 @@ func (p *TGBotPoller) handleCommand(rawText string) string {
 			if m.OTPCode != "" {
 				sb.WriteString(fmt.Sprintf("<code>%s</code> · ", html.EscapeString(m.OTPCode)))
 			}
-			sb.WriteString(fmt.Sprintf("<b>%s</b> → <code>%s</code>\n", html.EscapeString(sender), html.EscapeString(m.AccountEmail)))
+			sb.WriteString(fmt.Sprintf("<b>%s</b> → <code>%s</code>\n", html.EscapeString(sender), html.EscapeString(effectiveTGRecipient(m))))
 			sb.WriteString(fmt.Sprintf("   %s (%s)\n", html.EscapeString(m.Subject), m.ReceivedAt.Local().Format("01-02 15:04")))
 			if m.VerifyURL != "" {
 				sb.WriteString(fmt.Sprintf("   <a href=\"%s\">打开验证链接</a>\n", html.EscapeString(m.VerifyURL)))
@@ -403,7 +403,7 @@ func (p *TGBotPoller) handleCommand(rawText string) string {
 			sb.WriteString(fmt.Sprintf("%d. <b>%s</b> → <code>%s</code>\n   %s (%s)\n",
 				i+1,
 				html.EscapeString(sender),
-				html.EscapeString(m.AccountEmail),
+				html.EscapeString(effectiveTGRecipient(m)),
 				html.EscapeString(m.Subject),
 				m.ReceivedAt.Local().Format("01-02 15:04"),
 			))
@@ -435,4 +435,23 @@ func (p *TGBotPoller) handleCommand(rawText string) string {
 		return "🤖 <b>TeleMail 接码助手已连接</b>\n\n可用指令：\n• <code>/otp</code> — 查看最近 5 条验证码/验证链接（可加邮箱过滤如 <code>/otp foo@gmail.com</code>）\n• <code>/latest</code> — 查看最新 5 封邮件摘要\n• <code>/status</code> — 查看全部挂载邮箱在线监听状态"
 	}
 	return ""
+}
+
+func effectiveTGRecipient(m store.MessageSummary) string {
+	if to := strings.TrimSpace(m.ToAddress); to != "" {
+		return to
+	}
+	return m.AccountEmail
+}
+
+func formatTGRecipientHTML(m store.MessageSummary) string {
+	to := strings.TrimSpace(m.ToAddress)
+	acc := strings.TrimSpace(m.AccountEmail)
+	if to != "" && acc != "" && !strings.EqualFold(to, acc) {
+		return fmt.Sprintf("<code>%s</code> (<code>%s</code>)", html.EscapeString(to), html.EscapeString(acc))
+	}
+	if to != "" {
+		return fmt.Sprintf("<code>%s</code>", html.EscapeString(to))
+	}
+	return fmt.Sprintf("<code>%s</code>", html.EscapeString(acc))
 }
