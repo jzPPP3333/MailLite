@@ -703,3 +703,265 @@ func TestBulkMessageBoolColumnChunking(t *testing.T) {
 		t.Fatalf("撤销后未读计数未恢复: got=%d, want=%d", countsAfterUndo.Unread, totalMsgs)
 	}
 }
+
+func TestTGScenesSortingAndCustomFolders(t *testing.T) {
+	dir := t.TempDir()
+	dbFile := filepath.Join(dir, "folders_scenes.db")
+	vault := mustTestVault(t, dir)
+
+	st, err := Open(dbFile, vault)
+	if err != nil {
+		t.Fatalf("初始化库失败: %v", err)
+	}
+	defer st.Close()
+
+	accWork, err := st.CreateAccount(AccountInput{
+		Email:    "work@company.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "work pass 1234",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accPersonal, err := st.CreateAccount(AccountInput{
+		Email:    "personal@qq.com",
+		Provider: "qq",
+		IMAPHost: "imap.qq.com",
+		IMAPPort: 993,
+		Password: "personal pass 5678",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	// 1. security 场景：验证码邮件 (total=1, unread=0)
+	_, _, _ = st.SaveMessage(MessageInsert{
+		AccountID:   accPersonal.ID,
+		UID:         1,
+		FromName:    "OpenAI Security",
+		FromAddress: "noreply@tm.openai.com",
+		ToAddress:   "personal@qq.com",
+		Subject:     "Your login code is 998877",
+		OTPCode:     "998877",
+		ReceivedAt:  now.Add(-5 * time.Minute),
+		IsRead:      true,
+	})
+	// 2. billing 场景：账单收据 + 星标 (total=2, unread=0, starred=1)
+	billMsg1, _, _ := st.SaveMessage(MessageInsert{
+		AccountID:   accWork.ID,
+		UID:         2,
+		FromName:    "Stripe Billing",
+		FromAddress: "receipts@stripe.com",
+		ToAddress:   "work@company.com",
+		Subject:     "Invoice #1024 receipt",
+		ReceivedAt:  now.Add(-30 * time.Minute),
+		IsRead:      true,
+	})
+	_, _, _ = st.SaveMessage(MessageInsert{
+		AccountID:   accWork.ID,
+		UID:         3,
+		FromName:    "Stripe Billing",
+		FromAddress: "receipts@stripe.com",
+		ToAddress:   "work@company.com",
+		Subject:     "Invoice #1025 receipt",
+		ReceivedAt:  now.Add(-20 * time.Minute),
+		IsRead:      true,
+	})
+	_, _ = st.SetMessagesStarred([]int64{billMsg1}, true)
+
+	// 3. dev 场景：Cloudflare 告警，高频 3 封全部已读 (total=3, unread=0)
+	for i := 0; i < 3; i++ {
+		_, _, _ = st.SaveMessage(MessageInsert{
+			AccountID:   accWork.ID,
+			UID:         uint32(10 + i),
+			FromName:    "Cloudflare",
+			FromAddress: "noreply@notify.cloudflare.com",
+			ToAddress:   "work@company.com",
+			Subject:     "Worker deploy alert",
+			ReceivedAt:  now.Add(-time.Duration(40-i) * time.Minute),
+			IsRead:      true,
+		})
+	}
+
+	// 4. people 场景：真人客户来信，未读 (total=1, unread=1)
+	_, _, _ = st.SaveMessage(MessageInsert{
+		AccountID:   accPersonal.ID,
+		UID:         20,
+		FromName:    "Linus",
+		FromAddress: "linus@kernel.org",
+		ToAddress:   "personal@qq.com",
+		Subject:     "Patch review",
+		ReceivedAt:  now.Add(-2 * time.Hour),
+		IsRead:      false,
+	})
+
+	// 5. promo 场景：普通周刊订阅 (total=1, unread=0)
+	_, _, _ = st.SaveMessage(MessageInsert{
+		AccountID:   accPersonal.ID,
+		UID:         21,
+		FromName:    "Design Weekly",
+		FromAddress: "newsletter@mail.designweekly.io",
+		ToAddress:   "personal@qq.com",
+		Subject:     "Issue #88",
+		ReceivedAt:  now.Add(-3 * time.Hour),
+		IsRead:      true,
+	})
+
+	// 验证 5 大智能场景确定性推断
+	allThreads, total, _, err := st.ListSenderThreadsWithCounts(ThreadQuery{})
+	if err != nil || total != 5 {
+		t.Fatalf("ListSenderThreadsWithCounts 异常: total=%d, err=%v", total, err)
+	}
+	sceneBySender := make(map[string]string)
+	for _, th := range allThreads {
+		sceneBySender[th.SenderKey] = th.Scene
+	}
+	wantScenes := map[string]string{
+		"noreply@tm.openai.com":          "security",
+		"receipts@stripe.com":            "billing",
+		"noreply@notify.cloudflare.com":  "dev",
+		"linus@kernel.org":               "people",
+		"newsletter@mail.designweekly.io": "promo",
+	}
+	for sk, want := range wantScenes {
+		if sceneBySender[sk] != want {
+			t.Fatalf("联系人 %s 场景推断不符: got=%q, want=%q", sk, sceneBySender[sk], want)
+		}
+	}
+
+	// 验证手动场景覆盖 set_scene:billing 与 clear_scene
+	if _, err := st.UpdateSenderPrefsBatch([]string{"newsletter@mail.designweekly.io"}, "set_scene:billing"); err != nil {
+		t.Fatalf("set_scene:billing 失败: %v", err)
+	}
+	afterOv, _, _, _ := st.ListSenderThreadsWithCounts(ThreadQuery{})
+	for _, th := range afterOv {
+		if th.SenderKey == "newsletter@mail.designweekly.io" && (th.Scene != "billing" || th.SceneOverride != "billing") {
+			t.Fatalf("手动覆盖场景未生效: %+v", th)
+		}
+	}
+	_, _ = st.UpdateSenderPrefsBatch([]string{"newsletter@mail.designweekly.io"}, "clear_scene")
+
+	// 验证 unread_first 排序：未读 Linus 排第 1，星标已读 Stripe 排第 2
+	unreadSorted, _, _, err := st.ListSenderThreadsWithCounts(ThreadQuery{SortBy: "unread_first"})
+	if err != nil || len(unreadSorted) != 5 {
+		t.Fatalf("unread_first 查询失败: %v", err)
+	}
+	if unreadSorted[0].SenderKey != "linus@kernel.org" || unreadSorted[1].SenderKey != "receipts@stripe.com" {
+		t.Fatalf("unread_first 排序结果不符: [0]=%s, [1]=%s", unreadSorted[0].SenderKey, unreadSorted[1].SenderKey)
+	}
+
+	// 验证 volume 排序：3 封 Cloudflare 排第 1，2 封 Stripe 排第 2
+	volSorted, _, _, err := st.ListSenderThreadsWithCounts(ThreadQuery{SortBy: "volume"})
+	if err != nil || len(volSorted) != 5 {
+		t.Fatalf("volume 查询失败: %v", err)
+	}
+	if volSorted[0].SenderKey != "noreply@notify.cloudflare.com" || volSorted[1].SenderKey != "receipts@stripe.com" {
+		t.Fatalf("volume 排序结果不符: [0]=%s(%d), [1]=%s(%d)", volSorted[0].SenderKey, volSorted[0].TotalCount, volSorted[1].SenderKey, volSorted[1].TotalCount)
+	}
+
+	// 验证自定义文件夹：整箱绑定 accWork (Stripe + Cloudflare) + 显式绑定联系人 linus@kernel.org -> 共 3 个会话、1 封未读
+	createdFolder, err := st.CreateTGCustomFolder(TGCustomFolderInput{
+		Name:       "核心工作台",
+		Icon:       "briefcase",
+		Color:      "emerald",
+		SenderKeys: []string{"linus@kernel.org"},
+		AccountIDs: []int64{accWork.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreateTGCustomFolder 失败: %v", err)
+	}
+	if createdFolder.ThreadCount != 3 || createdFolder.UnreadCount != 1 {
+		t.Fatalf("自定义文件夹统计不预期: %+v", createdFolder)
+	}
+
+	folderThreads, fTotal, fCatCounts, err := st.ListSenderThreadsWithCounts(ThreadQuery{FolderID: createdFolder.ID})
+	if err != nil || fTotal != 3 || len(folderThreads) != 3 {
+		t.Fatalf("按 FolderID 过滤异常: total=%d, len=%d, err=%v", fTotal, len(folderThreads), err)
+	}
+	if fCatCounts != (CategoryCounts{All: 3, People: 1, Feeds: 2}) {
+		t.Fatalf("自定义文件夹内 CategoryCounts 异常: %+v", fCatCounts)
+	}
+
+	// 验证快捷成员切换 UpdateTGFolderMembership（加入/移出 OpenAI）
+	inFolder, err := st.UpdateTGFolderMembership(createdFolder.ID, "noreply@tm.openai.com", "toggle")
+	if err != nil || !inFolder {
+		t.Fatalf("toggle 加入文件夹失败: inFolder=%v, err=%v", inFolder, err)
+	}
+	foldersAfterAdd, _ := st.ListTGCustomFolders()
+	if len(foldersAfterAdd) != 1 || foldersAfterAdd[0].ThreadCount != 4 {
+		t.Fatalf("加入联系人后文件夹会话数异常: %+v", foldersAfterAdd)
+	}
+	inFolder, err = st.UpdateTGFolderMembership(createdFolder.ID, "noreply@tm.openai.com", "toggle")
+	if err != nil || inFolder {
+		t.Fatalf("toggle 移出文件夹失败: inFolder=%v, err=%v", inFolder, err)
+	}
+
+	// 验证删除自定义文件夹
+	if err := st.DeleteTGCustomFolder(createdFolder.ID); err != nil {
+		t.Fatalf("DeleteTGCustomFolder 失败: %v", err)
+	}
+	emptyAfterDel, _, _, _ := st.ListSenderThreadsWithCounts(ThreadQuery{FolderID: createdFolder.ID})
+	if len(emptyAfterDel) != 0 {
+		t.Fatalf("已删除文件夹过滤应返回空切片: %+v", emptyAfterDel)
+	}
+
+	// 验证发件人域名后缀/通配规则自动归入（子域名命中、点号边界防误杀、拦截全匹配脏串）及文件夹拖拽重排
+	if NormalizeFolderPattern("*") != "" || NormalizeFolderPattern("*@*") != "" {
+		t.Fatalf("全匹配脏通配串应被拦截")
+	}
+	if !MatchFolderPattern("*@*.edu.cn", "dean@cs.tsinghua.edu.cn") || MatchFolderPattern("*@*.edu.cn", "spam@fakeedu.cn") {
+		t.Fatalf("*.edu.cn 域名后缀点号边界匹配异常")
+	}
+	if !MatchFolderPattern("openai.com", "noreply@tm.openai.com") || MatchFolderPattern("openai.com", "phish@myopenai.com") {
+		t.Fatalf("根域名简写对子域名匹配或防钓鱼边界异常")
+	}
+
+	// 新增一封高校来信，验证还未在文件夹显式勾选时即可凭 *@*.edu.cn 自动归入
+	_, _, _ = st.SaveMessage(MessageInsert{
+		AccountID:   accPersonal.ID,
+		UID:         30,
+		FromName:    "PKU Lab",
+		FromAddress: "notice@pku.edu.cn",
+		ToAddress:   "personal@qq.com",
+		Subject:     "学术讲座通知",
+		ReceivedAt:  now.Add(-1 * time.Minute),
+		IsRead:      false,
+	})
+
+	eduAndAI, err := st.CreateTGCustomFolder(TGCustomFolderInput{
+		Name:     "学术与AI",
+		Icon:     "code",
+		Color:    "violet",
+		Patterns: []string{"*.edu.cn", "@openai.com", "*"}, // "*" 应被静默过滤，其余两条规范化为 *@*.edu.cn 与 *@openai.com
+	})
+	if err != nil {
+		t.Fatalf("创建通配规则文件夹失败: %v", err)
+	}
+	if len(eduAndAI.Patterns) != 2 || eduAndAI.ThreadCount != 2 || eduAndAI.UnreadCount != 1 {
+		t.Fatalf("通配规则文件夹统计异常 (期望命中 OpenAI + PKU 共2会话1未读): %+v", eduAndAI)
+	}
+
+	billingAuto, err := st.CreateTGCustomFolder(TGCustomFolderInput{
+		Name:     "自动账单夹",
+		Icon:     "receipt",
+		Color:    "amber",
+		Patterns: []string{"stripe.com", "noreply@notify.cloudflare.com"},
+	})
+	if err != nil || billingAuto.ThreadCount != 2 {
+		t.Fatalf("创建第二个通配文件夹异常: %+v, err=%v", billingAuto, err)
+	}
+
+	// 验证拖拽重排：将 billingAuto 排在 eduAndAI 前面，且会话 FolderIDs 同步跟随新顺序
+	reordered, err := st.ReorderTGCustomFolders([]int64{billingAuto.ID, eduAndAI.ID})
+	if err != nil || len(reordered) != 2 || reordered[0].ID != billingAuto.ID || reordered[1].ID != eduAndAI.ID {
+		t.Fatalf("ReorderTGCustomFolders 结果不符: %+v, err=%v", reordered, err)
+	}
+
+	patFiltered, patTotal, _, err := st.ListSenderThreadsWithCounts(ThreadQuery{FolderID: eduAndAI.ID})
+	if err != nil || patTotal != 2 || len(patFiltered) != 2 {
+		t.Fatalf("按通配规则文件夹过滤结果异常: total=%d, list=%+v, err=%v", patTotal, patFiltered, err)
+	}
+}

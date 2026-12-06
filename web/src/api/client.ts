@@ -113,6 +113,9 @@ export interface MessageDetail extends MessageSummary {
 export type TGSenderCategory = 'people' | 'feeds';
 export type TGSenderCategoryFilter = 'all' | 'people' | 'feeds';
 
+export type TGSceneKey = 'security' | 'people' | 'billing' | 'dev' | 'promo';
+export type TGListGroupSortMode = 'time' | 'scene' | 'unread_first' | 'volume';
+
 export interface TGCategoryCounts {
   all: number;
   people: number;
@@ -128,7 +131,35 @@ export type TGPrefAction =
   | 'unarchive'
   | 'set_people'
   | 'set_feeds'
-  | 'clear_category';
+  | 'clear_category'
+  | 'set_scene:security'
+  | 'set_scene:people'
+  | 'set_scene:billing'
+  | 'set_scene:dev'
+  | 'set_scene:promo'
+  | 'clear_scene';
+
+export interface TGCustomFolder {
+  id: number;
+  name: string;
+  icon: string;
+  color: string;
+  sort_order: number;
+  sender_keys: string[];
+  account_ids: number[];
+  patterns?: string[];
+  thread_count: number;
+  unread_count: number;
+}
+
+export interface TGCustomFolderInput {
+  name: string;
+  icon: string;
+  color: string;
+  sender_keys?: string[];
+  account_ids?: number[];
+  patterns?: string[];
+}
 
 export interface SenderThread {
   sender_key: string;
@@ -136,6 +167,9 @@ export interface SenderThread {
   sender_address: string;
   category?: TGSenderCategory;
   category_override?: '' | TGSenderCategory;
+  scene?: TGSceneKey;
+  scene_override?: '' | TGSceneKey;
+  folder_ids?: number[];
   outbound_count?: number;
   is_pinned: boolean;
   is_muted: boolean;
@@ -224,6 +258,7 @@ export interface TGThreadsResponse {
   otp_bot: OTPBotSummary;
   archived: ArchivedSummary;
   category_counts?: TGCategoryCounts;
+  custom_folders?: TGCustomFolder[];
 }
 
 export interface TriageSenderCandidate {
@@ -390,8 +425,10 @@ export const api = {
   listTGThreads: (params: {
     mode?: 'sender' | 'channel';
     account_id?: number;
+    folder_id?: number;
     category?: TGSenderCategoryFilter;
     filter?: string;
+    sort?: 'time' | 'unread_first' | 'volume';
     archived?: boolean;
     search?: string;
     limit?: number;
@@ -400,10 +437,16 @@ export const api = {
     const q = new URLSearchParams();
     if (params.mode) q.set('mode', params.mode);
     if (params.account_id) q.set('account_id', String(params.account_id));
+    if (params.folder_id && params.folder_id > 0) {
+      q.set('folder_id', String(params.folder_id));
+    }
     if (params.category && params.category !== 'all') {
       q.set('category', params.category);
     }
     if (params.filter) q.set('filter', params.filter);
+    if (params.sort && params.sort !== 'time') {
+      q.set('sort', params.sort);
+    }
     if (params.archived) q.set('archived', '1');
     if (params.search) q.set('search', params.search);
     if (params.limit) q.set('limit', String(params.limit));
@@ -422,6 +465,45 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ sender_keys: senderKeys, action }),
     }),
+
+  listTGFolders: () =>
+    request<{ folders: TGCustomFolder[] }>('/api/tg/folders'),
+
+  createTGFolder: (input: TGCustomFolderInput) =>
+    request<TGCustomFolder>('/api/tg/folders', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateTGFolder: (id: number, input: TGCustomFolderInput) =>
+    request<TGCustomFolder>(`/api/tg/folders/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+
+  reorderTGFolders: (orderedIds: number[]) =>
+    request<{ folders: TGCustomFolder[] }>('/api/tg/folders/reorder', {
+      method: 'PUT',
+      body: JSON.stringify({ ordered_ids: orderedIds }),
+    }),
+
+  deleteTGFolder: (id: number) =>
+    request<{ ok: boolean }>(`/api/tg/folders/${id}`, {
+      method: 'DELETE',
+    }),
+
+  updateTGFolderMembership: (
+    folderId: number,
+    senderKey: string,
+    action: 'add' | 'remove' | 'toggle' = 'toggle'
+  ) =>
+    request<{ ok: boolean; in_folder: boolean }>(
+      `/api/tg/folders/${folderId}/membership`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ sender_key: senderKey, action }),
+      }
+    ),
 
   getTGTriage: (accountId = 0) => {
     const q = new URLSearchParams();

@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpDown,
   Check,
   Copy,
+  FolderPlus,
   KeyRound,
+  Layers,
   LayoutList,
   LayoutPanelLeft,
   ListChecks,
@@ -26,16 +29,20 @@ import {
   type MessageSummary,
   type OTPBotSummary,
   type SenderThread,
+  type TGCustomFolder,
+  type TGListGroupSortMode,
 } from '../api/client';
 import { useI18n } from '../i18n';
 import type { ResolvedTheme } from '../theme';
 import type { ActiveChatTarget } from './TelegramChatList';
+import { renderTGFolderIcon } from './TelegramFolderModal';
 import {
   cleanPreviewText,
   computeConversationKey,
   formatTGChatListTime,
   getAvatarGradient,
   getAvatarInitials,
+  getFolderColorStyles,
   inferLocalSenderCategory,
 } from './tgUtils';
 
@@ -43,6 +50,8 @@ interface TelegramCommandPaletteProps {
   open: boolean;
   senders: SenderThread[];
   channels: ChannelThread[];
+  customFolders?: TGCustomFolder[];
+  groupSortMode?: TGListGroupSortMode;
   accounts: Account[];
   otpBot: OTPBotSummary;
   accountScopeId: number;
@@ -50,6 +59,9 @@ interface TelegramCommandPaletteProps {
   chatDisplayMode: 'bubble' | 'card';
   onClose: () => void;
   onSelectChat: (target: ActiveChatTarget) => void;
+  onSelectCustomFolder?: (folderId: number) => void;
+  onOpenCreateFolder?: () => void;
+  onChangeGroupSortMode?: (mode: TGListGroupSortMode) => void;
   onOpenTriage: () => void;
   onSyncAll: () => void;
   onToggleChatDisplayMode: () => void;
@@ -71,6 +83,8 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   open,
   senders,
   channels,
+  customFolders = [],
+  groupSortMode = 'time',
   accounts,
   otpBot,
   accountScopeId,
@@ -78,6 +92,9 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   chatDisplayMode,
   onClose,
   onSelectChat,
+  onSelectCustomFolder,
+  onOpenCreateFolder,
+  onChangeGroupSortMode,
   onOpenTriage,
   onSyncAll,
   onToggleChatDisplayMode,
@@ -335,7 +352,36 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
       }
     }
 
-    // 4. 快捷操作命令
+    // 4. 自定义会话文件夹快速跳转 + 快捷操作命令
+    for (const f of customFolders) {
+      if (!kw || f.name.toLowerCase().includes(kw) || 'folder'.includes(kw) || '文件夹'.includes(kw)) {
+        const st = getFolderColorStyles(f.color);
+        list.push({
+          id: `custom-folder:${f.id}`,
+          section: 'actions',
+          title: `${tr('切换至文件夹：', 'Switch to Folder: ')}${f.name}`,
+          subtitle: tr(
+            `包含 ${f.thread_count} 个联系人会话${
+              f.unread_count > 0 ? ` · ${f.unread_count} 封未读` : ''
+            }`,
+            `${f.thread_count} conversations${
+              f.unread_count > 0 ? ` · ${f.unread_count} unread` : ''
+            }`
+          ),
+          badge: f.unread_count > 0 ? String(f.unread_count) : undefined,
+          icon: (
+            <div className={`w-8 h-8 rounded-xl bg-slate-100 dark:bg-[#242f3d] ${st.idleIcon} flex items-center justify-center shrink-0`}>
+              {renderTGFolderIcon(f.icon, 'w-4 h-4')}
+            </div>
+          ),
+          run: () => {
+            onSelectCustomFolder?.(f.id);
+            onClose();
+          },
+        });
+      }
+    }
+
     const commands: Array<{
       id: string;
       keywords: string;
@@ -344,6 +390,56 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
       icon: React.ReactNode;
       run: () => void;
     }> = [
+      {
+        id: 'cmd-new-folder',
+        keywords: 'folder 新建 文件夹 标签 分组 custom',
+        title: tr('新建 Telegram 自定义会话文件夹', 'Create Custom Chat Folder'),
+        subtitle: tr(
+          '按联系人或整个收件箱创建专属标签页（如工作客户 / 财务报销）',
+          'Group specific contacts or whole mailboxes into a dedicated tab'
+        ),
+        icon: <FolderPlus className="w-4 h-4 text-[#3390ec]" />,
+        run: () => {
+          onClose();
+          onOpenCreateFolder?.();
+        },
+      },
+      {
+        id: 'cmd-sort-scene',
+        keywords: 'scene 场景 智能 分类 折叠 group',
+        title:
+          groupSortMode === 'scene'
+            ? tr('恢复「按时间分段」会话列表', 'Switch List to Time Buckets')
+            : tr('切换列表为「智能场景折叠分组」', 'Group Chats by Smart Scenes'),
+        subtitle: tr(
+          '自动归类为验证码安全、真人往来、账单财务、开发运维与订阅推广',
+          'Auto-group into Security, People, Billing, Dev & Promo'
+        ),
+        icon: <Layers className="w-4 h-4 text-[#3390ec]" />,
+        run: () => {
+          onChangeGroupSortMode?.(groupSortMode === 'scene' ? 'time' : 'scene');
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-sort-unread-volume',
+        keywords: 'sort unread volume 未读 优先 频次 封数 排序',
+        title:
+          groupSortMode === 'unread_first'
+            ? tr('切换列表为「按往来封数频次排序」', 'Sort Chats by Message Volume')
+            : tr('切换列表为「未读与星标优先」', 'Sort Chats by Unread & Starred First'),
+        subtitle: tr(
+          '在未读待办置顶与高频发件人排行间快速切换',
+          'Switch between unread-first priority and total message count ranking'
+        ),
+        icon: <ArrowUpDown className="w-4 h-4 text-emerald-500" />,
+        run: () => {
+          onChangeGroupSortMode?.(
+            groupSortMode === 'unread_first' ? 'volume' : 'unread_first'
+          );
+          onClose();
+        },
+      },
       {
         id: 'cmd-triage',
         keywords: 'triage 分拣 清理 归档 已读 clean',
@@ -461,6 +557,8 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     remoteSenders,
     senders,
     channels,
+    customFolders,
+    groupSortMode,
     accounts,
     remoteMessages,
     chatDisplayMode,
@@ -468,6 +566,9 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     tr,
     onClose,
     onSelectChat,
+    onSelectCustomFolder,
+    onOpenCreateFolder,
+    onChangeGroupSortMode,
     onOpenTriage,
     onToggleChatDisplayMode,
     onSyncAll,

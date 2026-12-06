@@ -20,6 +20,9 @@ import {
   type ProviderPreset,
   type SenderThread,
   type TGCategoryCounts,
+  type TGCustomFolder,
+  type TGCustomFolderInput,
+  type TGListGroupSortMode,
   type TGPrefAction,
   type TGSenderCategoryFilter,
 } from '../api/client';
@@ -40,13 +43,13 @@ import {
 } from './TelegramChatList';
 import { TelegramCommandPalette } from './TelegramCommandPalette';
 import { TelegramContactInspector } from './TelegramContactInspector';
+import { TelegramFolderModal } from './TelegramFolderModal';
 import { TelegramHTMLModal } from './TelegramHTMLModal';
 import {
   TelegramTriageModal,
   type TriageExecutionResult,
 } from './TelegramTriageModal';
 import { computeConversationKey } from './tgUtils';
-
 const LazyTelegramComposeModal = !IS_LITE_EDITION
   ? React.lazy(() =>
       import('./TelegramComposeModal').then((m) => ({
@@ -100,9 +103,27 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     feeds: 0,
   });
   const [folder, setFolder] = useState<TGFolderFilter>('all');
+  const [customFolders, setCustomFolders] = useState<TGCustomFolder[]>([]);
+  const [activeFolderId, setActiveFolderId] = useState<number>(0);
+  const [groupSortMode, setGroupSortModeState] =
+    useState<TGListGroupSortMode>(() => {
+      try {
+        const saved = localStorage.getItem('mh_tg_group_sort');
+        if (
+          saved === 'scene' ||
+          saved === 'unread_first' ||
+          saved === 'volume' ||
+          saved === 'time'
+        ) {
+          return saved;
+        }
+        return 'time';
+      } catch {
+        return 'time';
+      }
+    });
   const [viewingArchived, setViewingArchived] = useState(false);
   const [accountScopeId, setAccountScopeId] = useState<number>(0);
-
   const [chatDisplayMode, setChatDisplayModeState] = useState<
     'bubble' | 'card'
   >(() => {
@@ -194,6 +215,12 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [triageOpen, setTriageOpen] = useState(false);
+  const [folderModalOpen, setFolderModalOpen] = useState(false);
+  const [editingFolder, setEditingFolder] = useState<TGCustomFolder | null>(
+    null
+  );
+  const [initialFolderSenderKey, setInitialFolderSenderKey] = useState('');
+  const [allKnownSenders, setAllKnownSenders] = useState<SenderThread[]>([]);
   const [undoToast, setUndoToast] = useState<UndoToastState | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -201,6 +228,15 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
+
+  const setGroupSortMode = useCallback((next: TGListGroupSortMode) => {
+    setGroupSortModeState(next);
+    try {
+      localStorage.setItem('mh_tg_group_sort', next);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const setChatDisplayMode = useCallback((next: 'bubble' | 'card') => {
     setChatDisplayModeState(next);
@@ -210,7 +246,6 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
       // ignore
     }
   }, []);
-
   const setInspectorOpen = useCallback((next: boolean) => {
     setInspectorOpenState(next);
     try {
@@ -293,21 +328,34 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     }
   }, [accountScopeId]);
 
+  const threadsReqSeqRef = useRef(0);
+
   const loadThreads = useCallback(
-    async (silent = false) => {
+    async (silent = false, overrideFolderId?: number) => {
+      const seq = ++threadsReqSeqRef.current;
+      const targetFolderId =
+        overrideFolderId !== undefined ? overrideFolderId : activeFolderId;
       if (!silent) setLoadingThreads(true);
       try {
+        const effectiveSort =
+          groupSortMode === 'unread_first' || groupSortMode === 'volume'
+            ? groupSortMode
+            : 'time';
         const res = await api.listTGThreads({
           mode: viewMode,
           account_id: viewMode === 'sender' ? accountScopeId : 0,
+          folder_id:
+            viewMode === 'sender' && !viewingArchived ? targetFolderId : 0,
           category:
             viewMode === 'sender' && !viewingArchived ? category : 'all',
           filter: folder,
+          sort: viewMode === 'sender' ? effectiveSort : 'time',
           archived: viewMode === 'sender' && viewingArchived,
           search: debouncedSearch,
           limit: 160,
           offset: 0,
         });
+        if (seq !== threadsReqSeqRef.current) return;
         setOtpBot(res.otp_bot);
         if (res.archived) {
           setArchivedSummary(res.archived);
@@ -315,20 +363,38 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
         if (res.category_counts) {
           setCategoryCounts(res.category_counts);
         }
+        if (res.custom_folders) {
+          setCustomFolders(res.custom_folders);
+          if (
+            targetFolderId > 0 &&
+            !res.custom_folders.some((f) => f.id === targetFolderId)
+          ) {
+            setActiveFolderId(0);
+          }
+        }
         if (res.mode === 'channel') {
           setChannels(res.channels || []);
         } else {
           const list = res.senders || [];
           setSenders(list);
+          if (list.length > 0) {
+            setAllKnownSenders((prev) => {
+              const map = new Map<string, SenderThread>();
+              for (const p of prev) map.set(p.sender_key, p);
+              for (const s of list) map.set(s.sender_key, s);
+              return Array.from(map.values());
+            });
+          }
           if (
             !viewingArchived &&
+            activeFolderId === 0 &&
             category === 'all' &&
             folder === 'all' &&
             !debouncedSearch
           ) {
             setPinnedSenders(list.filter((s) => s.is_pinned));
           } else if (!viewingArchived) {
-            // 在子分类筛选下仍同步更新已知置顶项的未读计数与置顶状态
+            // 在子分类或自定义文件夹筛选下仍同步更新已知置顶项与联系人名录
             api
               .listTGThreads({
                 mode: 'sender',
@@ -336,13 +402,20 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
                 category: 'all',
                 filter: 'all',
                 archived: false,
-                limit: 60,
+                limit: 80,
                 offset: 0,
               })
               .then((allRes) => {
-                setPinnedSenders(
-                  (allRes.senders || []).filter((s) => s.is_pinned)
-                );
+                const fullList = allRes.senders || [];
+                setPinnedSenders(fullList.filter((s) => s.is_pinned));
+                if (fullList.length > 0) {
+                  setAllKnownSenders((prev) => {
+                    const map = new Map<string, SenderThread>();
+                    for (const p of prev) map.set(p.sender_key, p);
+                    for (const s of fullList) map.set(s.sender_key, s);
+                    return Array.from(map.values());
+                  });
+                }
               })
               .catch(() => null);
           }
@@ -356,8 +429,10 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     [
       viewMode,
       accountScopeId,
+      activeFolderId,
       category,
       folder,
+      groupSortMode,
       viewingArchived,
       debouncedSearch,
     ]
@@ -627,7 +702,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
           setComposeOpen(false);
           return;
         }
-        if (accountModalOpen || settingsOpen) {
+        if (accountModalOpen || settingsOpen || folderModalOpen) {
           return;
         }
         if (chatSearchInput) {
@@ -658,6 +733,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     composeOpen,
     accountModalOpen,
     settingsOpen,
+    folderModalOpen,
     chatSearchInput,
     inspectorOpen,
     setInspectorOpen,
@@ -868,6 +944,78 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     loadThreads(true);
     refreshTriageBadge();
   };
+
+  const handleOpenCreateFolder = useCallback((senderKey = '') => {
+    setEditingFolder(null);
+    setInitialFolderSenderKey(senderKey);
+    setFolderModalOpen(true);
+  }, []);
+
+  const handleOpenEditFolder = useCallback((target: TGCustomFolder) => {
+    setEditingFolder(target);
+    setInitialFolderSenderKey('');
+    setFolderModalOpen(true);
+  }, []);
+
+  const handleSaveCustomFolder = async (
+    input: TGCustomFolderInput,
+    editingId?: number
+  ) => {
+    if (editingId && editingId > 0) {
+      await api.updateTGFolder(editingId, input);
+      await loadThreads(true, activeFolderId);
+    } else {
+      const created = await api.createTGFolder(input);
+      setViewModeState('sender');
+      setViewingArchived(false);
+      setActiveFolderId(created.id);
+      await loadThreads(true, created.id);
+    }
+  };
+
+  const handleDeleteCustomFolder = async (folderId: number) => {
+    await api.deleteTGFolder(folderId);
+    const nextFolder = activeFolderId === folderId ? 0 : activeFolderId;
+    if (activeFolderId === folderId) {
+      setActiveFolderId(0);
+    }
+    await loadThreads(true, nextFolder);
+  };
+
+  const handleToggleFolderMembership = async (
+    folderId: number,
+    senderKey: string
+  ) => {
+    await api.updateTGFolderMembership(folderId, senderKey, 'toggle');
+    await loadThreads(true);
+  };
+
+  const handleReorderCustomFolders = useCallback(
+    async (orderedIds: number[]) => {
+      const prevFolders = customFolders;
+      const byId = new Map(prevFolders.map((f) => [f.id, f]));
+      const optimistic: TGCustomFolder[] = [];
+      for (const id of orderedIds) {
+        const hit = byId.get(id);
+        if (hit) optimistic.push(hit);
+      }
+      for (const f of prevFolders) {
+        if (!orderedIds.includes(f.id)) optimistic.push(f);
+      }
+      setCustomFolders(optimistic);
+
+      try {
+        const res = await api.reorderTGFolders(orderedIds);
+        if (res.folders) {
+          setCustomFolders(res.folders);
+        }
+        await loadThreads(true);
+      } catch {
+        setCustomFolders(prevFolders);
+      }
+    },
+    [customFolders, loadThreads]
+  );
 
   const handleTriageApplied = (res: TriageExecutionResult) => {
     if (
@@ -1184,6 +1332,9 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
           category={category}
           categoryCounts={categoryCounts}
           folder={folder}
+          customFolders={customFolders}
+          activeFolderId={activeFolderId}
+          groupSortMode={groupSortMode}
           viewingArchived={viewingArchived}
           archived={archivedSummary}
           accountScopeId={accountScopeId}
@@ -1208,6 +1359,12 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
           }}
           onChangeCategory={setCategory}
           onChangeFolder={setFolder}
+          onChangeActiveFolder={setActiveFolderId}
+          onChangeGroupSortMode={setGroupSortMode}
+          onOpenCreateFolder={handleOpenCreateFolder}
+          onEditFolder={handleOpenEditFolder}
+          onReorderFolders={handleReorderCustomFolders}
+          onToggleFolderMembership={handleToggleFolderMembership}
           onToggleArchivedView={(open) => {
             setViewingArchived(open);
             setActiveChat(null);
@@ -1293,6 +1450,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
           open={Boolean(activeChat && inspectorOpen)}
           activeChat={activeChat}
           currentSenderThread={currentSenderThread}
+          customFolders={customFolders}
           accounts={accounts}
           accountScopeId={accountScopeId}
           messagesDesc={messagesDesc}
@@ -1304,6 +1462,9 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
             }
           }}
           onPrefAction={handlePrefAction}
+          onToggleFolderMembership={handleToggleFolderMembership}
+          onOpenCreateFolderForSender={handleOpenCreateFolder}
+          onEditFolder={handleOpenEditFolder}
           onMarkChatAllRead={handleMarkChatAllRead}
           onOpenComposeTo={
             !IS_LITE_EDITION ? handleOpenComposeModal : undefined
@@ -1343,6 +1504,8 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
         open={paletteOpen}
         senders={senders}
         channels={channels}
+        customFolders={customFolders}
+        groupSortMode={groupSortMode}
         accounts={accounts}
         otpBot={otpBot}
         accountScopeId={accountScopeId}
@@ -1350,6 +1513,13 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
         chatDisplayMode={chatDisplayMode}
         onClose={() => setPaletteOpen(false)}
         onSelectChat={handleSelectChat}
+        onSelectCustomFolder={(fid) => {
+          setViewMode('sender');
+          setActiveFolderId(fid);
+          setMobileInRoom(false);
+        }}
+        onOpenCreateFolder={() => handleOpenCreateFolder('')}
+        onChangeGroupSortMode={setGroupSortMode}
         onOpenTriage={() => setTriageOpen(true)}
         onSyncAll={handleSyncAll}
         onToggleChatDisplayMode={() =>
@@ -1367,6 +1537,19 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
         onApplied={handleTriageApplied}
       />
 
+      {/* 原生 TG 自定义文件夹新建与编辑弹窗 */}
+      <TelegramFolderModal
+        open={folderModalOpen}
+        editingFolder={editingFolder}
+        allFolders={customFolders}
+        initialSenderKey={initialFolderSenderKey}
+        accounts={accounts}
+        knownSenders={allKnownSenders.length > 0 ? allKnownSenders : senders}
+        onClose={() => setFolderModalOpen(false)}
+        onSave={handleSaveCustomFolder}
+        onReorderFolders={handleReorderCustomFolders}
+        onDelete={handleDeleteCustomFolder}
+      />
       {/* 原信富文本安全隔离弹窗 */}
       <TelegramHTMLModal
         message={htmlModalMessage}

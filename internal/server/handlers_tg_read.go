@@ -16,8 +16,10 @@ func (s *Server) handleTGThreads(w http.ResponseWriter, r *http.Request) {
 		mode = "sender"
 	}
 	accID, _ := strconv.ParseInt(q.Get("account_id"), 10, 64)
+	folderID, _ := strconv.ParseInt(q.Get("folder_id"), 10, 64)
 	filter := strings.TrimSpace(q.Get("filter"))
 	category := strings.ToLower(strings.TrimSpace(q.Get("category")))
+	sortBy := strings.ToLower(strings.TrimSpace(q.Get("sort")))
 	archived := q.Get("archived") == "1"
 	search := strings.TrimSpace(q.Get("search"))
 	limit, _ := strconv.Atoi(q.Get("limit"))
@@ -25,6 +27,10 @@ func (s *Server) handleTGThreads(w http.ResponseWriter, r *http.Request) {
 
 	otpBot, _ := s.store.GetOTPBotSummary(accID)
 	archivedSummary, _ := s.store.GetArchivedSummary(accID)
+	customFolders, _ := s.store.ListTGCustomFolders()
+	if customFolders == nil {
+		customFolders = []store.TGCustomFolder{}
+	}
 
 	if mode == "channel" {
 		channels, err := s.store.ListChannelThreads(filter, search)
@@ -39,14 +45,17 @@ func (s *Server) handleTGThreads(w http.ResponseWriter, r *http.Request) {
 			"otp_bot":         otpBot,
 			"archived":        archivedSummary,
 			"category_counts": store.CategoryCounts{},
+			"custom_folders":  customFolders,
 		})
 		return
 	}
 
 	senders, total, catCounts, err := s.store.ListSenderThreadsWithCounts(store.ThreadQuery{
 		AccountID: accID,
+		FolderID:  folderID,
 		Filter:    filter,
 		Category:  category,
+		SortBy:    sortBy,
 		Archived:  archived,
 		Search:    search,
 		Limit:     limit,
@@ -63,6 +72,7 @@ func (s *Server) handleTGThreads(w http.ResponseWriter, r *http.Request) {
 		"otp_bot":         otpBot,
 		"archived":        archivedSummary,
 		"category_counts": catCounts,
+		"custom_folders":  customFolders,
 	})
 }
 
@@ -125,4 +135,122 @@ func (s *Server) handleTGTriage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, plan)
+}
+
+func (s *Server) handleListTGFolders(w http.ResponseWriter, _ *http.Request) {
+	folders, err := s.store.ListTGCustomFolders()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if folders == nil {
+		folders = []store.TGCustomFolder{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"folders": folders,
+	})
+}
+
+func (s *Server) handleCreateTGFolder(w http.ResponseWriter, r *http.Request) {
+	var in store.TGCustomFolderInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "请求参数错误")
+		return
+	}
+	folder, err := s.store.CreateTGCustomFolder(in)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, folder)
+}
+
+func (s *Server) handleReorderTGFolders(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		OrderedIDs []int64 `json:"ordered_ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求参数错误")
+		return
+	}
+	folders, err := s.store.ReorderTGCustomFolders(req.OrderedIDs)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if folders == nil {
+		folders = []store.TGCustomFolder{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"folders": folders,
+	})
+}
+
+func (s *Server) handleUpdateTGFolder(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "无效的文件夹 ID")
+		return
+	}
+	var in store.TGCustomFolderInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "请求参数错误")
+		return
+	}
+	folder, err := s.store.UpdateTGCustomFolder(id, in)
+	if err != nil {
+		if strings.Contains(err.Error(), "不存在") {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, folder)
+}
+
+func (s *Server) handleDeleteTGFolder(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "无效的文件夹 ID")
+		return
+	}
+	if err := s.store.DeleteTGCustomFolder(id); err != nil {
+		if strings.Contains(err.Error(), "不存在") {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleTGFolderMembership(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "无效的文件夹 ID")
+		return
+	}
+	var req struct {
+		SenderKey string `json:"sender_key"`
+		Action    string `json:"action"` // add | remove | toggle
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求参数错误")
+		return
+	}
+	inFolder, err := s.store.UpdateTGFolderMembership(id, req.SenderKey, req.Action)
+	if err != nil {
+		if strings.Contains(err.Error(), "不存在") {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"in_folder": inFolder,
+	})
 }

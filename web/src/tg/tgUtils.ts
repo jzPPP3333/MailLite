@@ -1,5 +1,9 @@
 import React from 'react';
-import { formatBytes, type TGSenderCategory } from '../api/client';
+import {
+  formatBytes,
+  type TGSceneKey,
+  type TGSenderCategory,
+} from '../api/client';
 import { getCurrentLocale, trStatic } from '../i18n';
 
 // Telegram 官方风格的 7 组标志性渐变头像色盘
@@ -217,6 +221,346 @@ export function inferLocalSenderCategory(
   }
 
   return 'people';
+}
+
+export const TG_SCENE_ORDER: TGSceneKey[] = [
+  'security',
+  'people',
+  'billing',
+  'dev',
+  'promo',
+];
+
+const SCENE_SECURITY_KW = [
+  'verify',
+  'verification',
+  'security',
+  '2fa',
+  'passcode',
+  'login code',
+  '验证码',
+  '安全中心',
+  '安全提醒',
+  '安全团队',
+  '登录验证',
+  '身份验证',
+  '密保',
+];
+
+const SCENE_BILLING_KW = [
+  'billing',
+  'invoice',
+  'receipt',
+  'payment',
+  'stripe',
+  'paypal',
+  'paddle',
+  'subscription',
+  'statement',
+  '发票',
+  '账单',
+  '收据',
+  '订单',
+  '支付',
+  '扣款',
+  '续费',
+  '报销',
+  '财务',
+];
+
+const SCENE_DEV_KW = [
+  'github',
+  'gitlab',
+  'bitbucket',
+  'cloudflare',
+  'vercel',
+  'netlify',
+  'heroku',
+  'amazonaws',
+  'aliyun',
+  'qcloud',
+  'tencentcloud',
+  '腾讯云',
+  '阿里云',
+  'sentry',
+  'datadog',
+  'grafana',
+  'docker',
+  'ci/cd',
+  'pipeline',
+  'deploy',
+  'buildbot',
+  'webhook',
+  'ssl',
+  '告警',
+  '监控',
+  '部署',
+  '流水线',
+  '证书',
+];
+
+export function inferLocalSenderScene(
+  senderAddress?: string,
+  senderKey?: string,
+  senderName?: string,
+  lastSubject?: string,
+  category?: TGSenderCategory,
+  sceneOverride?: '' | TGSceneKey,
+  otpCount = 0,
+  hasVerify = false
+): TGSceneKey {
+  if (
+    sceneOverride === 'security' ||
+    sceneOverride === 'people' ||
+    sceneOverride === 'billing' ||
+    sceneOverride === 'dev' ||
+    sceneOverride === 'promo'
+  ) {
+    return sceneOverride;
+  }
+  if (category === 'people') {
+    return 'people';
+  }
+  if (otpCount > 0 || hasVerify) {
+    return 'security';
+  }
+  const haystack = `${senderAddress || ''} ${senderName || ''} ${
+    lastSubject || ''
+  } ${senderKey || ''}`.toLowerCase();
+  if (SCENE_SECURITY_KW.some((kw) => haystack.includes(kw))) {
+    return 'security';
+  }
+  if (SCENE_BILLING_KW.some((kw) => haystack.includes(kw))) {
+    return 'billing';
+  }
+  if (SCENE_DEV_KW.some((kw) => haystack.includes(kw))) {
+    return 'dev';
+  }
+  return 'promo';
+}
+
+export function formatSceneLabel(
+  scene: TGSceneKey,
+  tr: (zh: string, en: string) => string
+): string {
+  switch (scene) {
+    case 'security':
+      return tr('验证码与安全', 'Security & OTP');
+    case 'people':
+      return tr('真人往来', 'People & Direct');
+    case 'billing':
+      return tr('账单与财务', 'Billing & Receipts');
+    case 'dev':
+      return tr('开发与运维', 'Dev & Cloud');
+    default:
+      return tr('订阅与推广', 'Newsletters & Promo');
+  }
+}
+
+export function formatSceneShortLabel(
+  scene: TGSceneKey,
+  tr: (zh: string, en: string) => string
+): string {
+  switch (scene) {
+    case 'security':
+      return tr('安全接码', 'Security');
+    case 'people':
+      return tr('真人往来', 'People');
+    case 'billing':
+      return tr('账单财务', 'Billing');
+    case 'dev':
+      return tr('开发运维', 'Dev');
+    default:
+      return tr('订阅推广', 'Promo');
+  }
+}
+
+export function getFolderColorStyles(color?: string): {
+  activePill: string;
+  idleIcon: string;
+  miniTag: string;
+} {
+  switch (color) {
+    case 'emerald':
+      return {
+        activePill: 'bg-emerald-600 text-white shadow-2xs',
+        idleIcon: 'text-emerald-600 dark:text-emerald-400',
+        miniTag:
+          'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300',
+      };
+    case 'amber':
+      return {
+        activePill: 'bg-amber-500 text-white shadow-2xs',
+        idleIcon: 'text-amber-600 dark:text-amber-400',
+        miniTag:
+          'bg-amber-500/12 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300',
+      };
+    case 'violet':
+      return {
+        activePill: 'bg-violet-600 text-white shadow-2xs',
+        idleIcon: 'text-violet-600 dark:text-violet-400',
+        miniTag:
+          'bg-violet-500/12 text-violet-700 dark:bg-violet-500/20 dark:text-violet-300',
+      };
+    case 'rose':
+      return {
+        activePill: 'bg-rose-600 text-white shadow-2xs',
+        idleIcon: 'text-rose-600 dark:text-rose-400',
+        miniTag:
+          'bg-rose-500/12 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300',
+      };
+    case 'cyan':
+      return {
+        activePill: 'bg-cyan-600 text-white shadow-2xs',
+        idleIcon: 'text-cyan-600 dark:text-cyan-400',
+        miniTag:
+          'bg-cyan-500/12 text-cyan-700 dark:bg-cyan-500/20 dark:text-cyan-300',
+      };
+    default:
+      return {
+        activePill: 'bg-[#3390ec] text-white shadow-2xs',
+        idleIcon: 'text-[#2481cc] dark:text-[#6ab2f2]',
+        miniTag:
+          'bg-[#3390ec]/12 text-[#2481cc] dark:bg-[#243447] dark:text-[#7cc4ff]',
+      };
+  }
+}
+
+// 规范化自定义文件夹的发件域名后缀/通配规则（与后端 Go NormalizeFolderPattern 保持 100% 同构）
+export function normalizeFolderPattern(raw: string): string {
+  let p = (raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^["'<> ]+|["'<> ]+$/g, '');
+  if (!p || /[\s,;]/.test(p)) return '';
+  if (!p.replace(/[*@.]/g, '')) return '';
+
+  if (p.startsWith('@')) {
+    p = `*${p}`;
+  } else if (!p.includes('@')) {
+    if (p.startsWith('*.')) {
+      p = `*@${p}`;
+    } else if (p.startsWith('.')) {
+      p = `*@*${p}`;
+    } else if (!p.includes('*') && p.includes('.')) {
+      p = `*@${p}`;
+    }
+  }
+  p = p.replace(/\*+/g, '*');
+  return p.slice(0, 120);
+}
+
+function wildcardLinearMatch(pattern: string, target: string): boolean {
+  let pi = 0;
+  let ti = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+
+  while (ti < target.length) {
+    if (pi < pattern.length && pattern[pi] === target[ti]) {
+      pi += 1;
+      ti += 1;
+    } else if (pi < pattern.length && pattern[pi] === '*') {
+      starIdx = pi;
+      matchIdx = ti;
+      pi += 1;
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1;
+      matchIdx += 1;
+      ti = matchIdx;
+    } else {
+      return false;
+    }
+  }
+  while (pi < pattern.length && pattern[pi] === '*') {
+    pi += 1;
+  }
+  return pi === pattern.length;
+}
+
+export function matchFolderPattern(
+  rawPattern: string,
+  senderEmailOrKey?: string
+): boolean {
+  const pat = normalizeFolderPattern(rawPattern);
+  if (!pat) return false;
+  let target = (senderEmailOrKey || '').trim().toLowerCase();
+  if (!target) return false;
+
+  if (target.startsWith('name:')) {
+    if (pat.includes('@')) return false;
+    target = target.slice(5);
+  }
+
+  if (pat.startsWith('*@')) {
+    const at = target.lastIndexOf('@');
+    if (at <= 0 || at >= target.length - 1) return false;
+    const domain = target.slice(at + 1);
+    const domPat = pat.slice(2);
+    if (domPat.startsWith('*.') && !domPat.slice(2).includes('*')) {
+      const suffix = domPat.slice(2);
+      return domain === suffix || domain.endsWith(`.${suffix}`);
+    }
+    if (!domPat.includes('*')) {
+      return domain === domPat || domain.endsWith(`.${domPat}`);
+    }
+  }
+
+  if (!pat.includes('*')) {
+    return target === pat;
+  }
+  return wildcardLinearMatch(pat, target);
+}
+
+export function matchAnyFolderPattern(
+  patterns?: string[],
+  senderKey?: string,
+  senderAddress?: string
+): boolean {
+  if (!patterns || patterns.length === 0) return false;
+  for (const p of patterns) {
+    if (senderKey && matchFolderPattern(p, senderKey)) return true;
+    if (
+      senderAddress &&
+      senderAddress !== senderKey &&
+      matchFolderPattern(p, senderAddress)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const MULTI_PART_TLDS = new Set([
+  'edu.cn',
+  'com.cn',
+  'org.cn',
+  'gov.cn',
+  'net.cn',
+  'ac.cn',
+  'co.uk',
+  'ac.uk',
+  'co.jp',
+  'com.hk',
+  'edu.hk',
+  'com.tw',
+  'edu.tw',
+]);
+
+// 从发件邮箱提取适合一键添加的根域名通配建议（如 noreply@notify.cloudflare.com -> *@cloudflare.com）
+export function extractRootDomainPattern(emailOrKey?: string): string {
+  const clean = (emailOrKey || '').trim().toLowerCase();
+  const at = clean.lastIndexOf('@');
+  if (at <= 0 || at >= clean.length - 1) return '';
+  const domain = clean.slice(at + 1);
+  const parts = domain.split('.').filter(Boolean);
+  if (parts.length < 2) return '';
+
+  const tail2 = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+  if (MULTI_PART_TLDS.has(tail2) && parts.length >= 3) {
+    return `*@${parts.slice(-3).join('.')}`;
+  }
+  return `*@${tail2}`;
 }
 
 // 左侧会话列表时间分组桶（今天 / 昨天 / 本周 / 更早）

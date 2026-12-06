@@ -5,6 +5,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -199,5 +200,81 @@ func TestLiteEditionPhysicalStrippingAndReadonlyTelegram(t *testing.T) {
 	_ = json.Unmarshal(prefRec.Body.Bytes(), &prefResp)
 	if !prefResp.OK || prefResp.Affected != 2 {
 		t.Fatalf("expected affected=2 from batch /api/tg/prefs, got %+v", prefResp)
+	}
+
+	// 4. 验证 Lite 版完整保留原生 TG 自定义文件夹与场景排序路由
+	createFolderReq := httptest.NewRequest(
+		http.MethodPost,
+		"http://127.0.0.1:18888/api/tg/folders",
+		bytes.NewBufferString(`{"name":"VIP 联系人","icon":"star","color":"amber","sender_keys":["bob@gmail.com"]}`),
+	)
+	createFolderReq.RemoteAddr = "127.0.0.1:50007"
+	createFolderRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(createFolderRec, createFolderReq)
+	if createFolderRec.Code != http.StatusCreated {
+		t.Fatalf("expected POST /api/tg/folders to be 201 in lite edition, got %d (%s)", createFolderRec.Code, createFolderRec.Body.String())
+	}
+	var createdFolder store.TGCustomFolder
+	_ = json.Unmarshal(createFolderRec.Body.Bytes(), &createdFolder)
+	if createdFolder.ID <= 0 || createdFolder.ThreadCount != 1 {
+		t.Fatalf("unexpected created folder in lite: %+v", createdFolder)
+	}
+
+	folderFilterReq := httptest.NewRequest(
+		http.MethodGet,
+		fmt.Sprintf("http://127.0.0.1:18888/api/tg/threads?mode=sender&folder_id=%d&sort=volume", createdFolder.ID),
+		nil,
+	)
+	folderFilterReq.RemoteAddr = "127.0.0.1:50008"
+	folderFilterRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(folderFilterRec, folderFilterReq)
+	if folderFilterRec.Code != http.StatusOK {
+		t.Fatalf("expected folder-filtered /api/tg/threads to be 200 in lite, got %d", folderFilterRec.Code)
+	}
+	var folderThreadsResp struct {
+		Senders       []store.SenderThread   `json:"senders"`
+		Total         int                    `json:"total"`
+		CustomFolders []store.TGCustomFolder `json:"custom_folders"`
+	}
+	_ = json.Unmarshal(folderFilterRec.Body.Bytes(), &folderThreadsResp)
+	if folderThreadsResp.Total != 1 || len(folderThreadsResp.Senders) != 1 || folderThreadsResp.Senders[0].SenderKey != "bob@gmail.com" || len(folderThreadsResp.CustomFolders) != 1 {
+		t.Fatalf("unexpected folder-filtered threads response in lite: %+v", folderThreadsResp)
+	}
+
+	// 验证 Lite 版支持域名后缀通配规则与 PUT /api/tg/folders/reorder 拖拽重排接口
+	patFolderReq := httptest.NewRequest(
+		http.MethodPost,
+		"http://127.0.0.1:18888/api/tg/folders",
+		bytes.NewBufferString(`{"name":"GitHub 通知","icon":"code","color":"violet","patterns":["@github.com"]}`),
+	)
+	patFolderReq.RemoteAddr = "127.0.0.1:50009"
+	patFolderRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(patFolderRec, patFolderReq)
+	if patFolderRec.Code != http.StatusCreated {
+		t.Fatalf("expected pattern folder creation 201 in lite, got %d", patFolderRec.Code)
+	}
+	var patFolder store.TGCustomFolder
+	_ = json.Unmarshal(patFolderRec.Body.Bytes(), &patFolder)
+	if patFolder.ThreadCount != 1 || patFolder.UnreadCount != 2 {
+		t.Fatalf("unexpected pattern folder counts in lite: %+v", patFolder)
+	}
+
+	reorderReq := httptest.NewRequest(
+		http.MethodPut,
+		"http://127.0.0.1:18888/api/tg/folders/reorder",
+		bytes.NewBufferString(fmt.Sprintf(`{"ordered_ids":[%d,%d]}`, patFolder.ID, createdFolder.ID)),
+	)
+	reorderReq.RemoteAddr = "127.0.0.1:50010"
+	reorderRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(reorderRec, reorderReq)
+	if reorderRec.Code != http.StatusOK {
+		t.Fatalf("expected PUT /api/tg/folders/reorder 200 in lite, got %d (%s)", reorderRec.Code, reorderRec.Body.String())
+	}
+	var reorderResp struct {
+		Folders []store.TGCustomFolder `json:"folders"`
+	}
+	_ = json.Unmarshal(reorderRec.Body.Bytes(), &reorderResp)
+	if len(reorderResp.Folders) != 2 || reorderResp.Folders[0].ID != patFolder.ID {
+		t.Fatalf("unexpected reordered folders in lite: %+v", reorderResp.Folders)
 	}
 }

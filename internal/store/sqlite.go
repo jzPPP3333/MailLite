@@ -295,7 +295,35 @@ END;
 			is_muted INTEGER NOT NULL DEFAULT 0,
 			is_archived INTEGER NOT NULL DEFAULT 0,
 			category_override TEXT NOT NULL DEFAULT '',
+			scene_override TEXT NOT NULL DEFAULT '',
 			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE TABLE IF NOT EXISTS tg_folders (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL,
+			icon TEXT NOT NULL DEFAULT 'folder',
+			color TEXT NOT NULL DEFAULT 'blue',
+			sort_order INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE TABLE IF NOT EXISTS tg_folder_senders (
+			folder_id INTEGER NOT NULL REFERENCES tg_folders(id) ON DELETE CASCADE,
+			sender_key TEXT NOT NULL,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (folder_id, sender_key)
+		);
+		CREATE TABLE IF NOT EXISTS tg_folder_accounts (
+			folder_id INTEGER NOT NULL REFERENCES tg_folders(id) ON DELETE CASCADE,
+			account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (folder_id, account_id)
+		);
+		CREATE TABLE IF NOT EXISTS tg_folder_patterns (
+			folder_id INTEGER NOT NULL REFERENCES tg_folders(id) ON DELETE CASCADE,
+			pattern TEXT NOT NULL,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (folder_id, pattern)
 		);
 		CREATE TABLE IF NOT EXISTS account_folder_cursors (
 			account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -309,6 +337,9 @@ END;
 		return fmt.Errorf("创建辅助表失败: %w", err)
 	}
 	if err := s.ensureColumn("sender_prefs", "category_override", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("sender_prefs", "scene_override", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	return nil
