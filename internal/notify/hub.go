@@ -3,6 +3,7 @@ package notify
 import (
 	"encoding/json"
 	"sync"
+	"sync/atomic"
 )
 
 // Event 表示通过 SSE 实时推送至前端面板的事件包
@@ -13,11 +14,12 @@ type Event struct {
 
 // Hub 管理所有在线浏览器 SSE 订阅端并广播实时状态
 type Hub struct {
-	mu          sync.RWMutex
-	clients     map[chan []byte]struct{}
-	seenMsgMu   sync.Mutex
-	maxMsgID    int64
-	recentMsgID map[int64]struct{}
+	mu                 sync.RWMutex
+	clients            map[chan []byte]struct{}
+	seenMsgMu          sync.Mutex
+	maxMsgID           int64
+	recentMsgID        map[int64]struct{}
+	silentIngestActive atomic.Int32
 }
 
 // NewHub 创建 SSE 广播中心
@@ -42,6 +44,32 @@ func (h *Hub) LastBroadcastMessageID() int64 {
 	h.seenMsgMu.Lock()
 	defer h.seenMsgMu.Unlock()
 	return h.maxMsgID
+}
+
+// BeginSilentIngest 标记后台正在执行历史邮件静默落库，暂缓外部水位补偿巡检以消除微秒级竞态窗口
+func (h *Hub) BeginSilentIngest() {
+	if h != nil {
+		h.silentIngestActive.Add(1)
+	}
+}
+
+// EndSilentIngest 结束单次历史邮件静默落库临界区
+func (h *Hub) EndSilentIngest() {
+	if h != nil {
+		h.silentIngestActive.Add(-1)
+	}
+}
+
+// IsSilentIngestActive 返回当前是否存在正在落库中的静默历史回填写操作
+func (h *Hub) IsSilentIngestActive() bool {
+	return h != nil && h.silentIngestActive.Load() > 0
+}
+
+// SuppressMessageBroadcast 将静默回填的历史邮件 ID 记入已处理集合并推进水位，防止补偿巡检将其误推为实时 new_message
+func (h *Hub) SuppressMessageBroadcast(id int64) {
+	if h != nil {
+		h.markMessageBroadcasted(id)
+	}
 }
 
 func (h *Hub) markMessageBroadcasted(id int64) bool {

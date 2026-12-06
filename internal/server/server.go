@@ -550,6 +550,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/accounts/{id}", s.handleUpdateAccount)
 	s.mux.HandleFunc("DELETE /api/accounts/{id}", s.handleDeleteAccount)
 	s.mux.HandleFunc("POST /api/accounts/{id}/sync", s.handleSyncAccount)
+	s.mux.HandleFunc("POST /api/accounts/{id}/sync-full", s.handleFullSyncAccount)
 	s.mux.HandleFunc("POST /api/accounts/sync-all", s.handleSyncAll)
 
 	s.mux.HandleFunc("GET /api/messages", s.handleListMessages)

@@ -471,17 +471,20 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     accountScopeId,
     debouncedChatSearch,
     loadThreads,
+    loadChatMessages,
   });
   runtimeRef.current = {
     activeChat,
     accountScopeId,
     debouncedChatSearch,
     loadThreads,
+    loadChatMessages,
   };
 
   useEffect(() => {
     let es: EventSource | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let historyRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
     const connect = () => {
       es = new EventSource('/api/events');
@@ -528,6 +531,28 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
             setAccounts((prev) =>
               applyAccountOrder(prev, pkt.payload.ordered_ids)
             );
+          } else if (pkt.type === 'history_sync_progress' && pkt.payload) {
+            const cur = runtimeRef.current;
+            const accId = Number(pkt.payload.account_id || 0);
+            if (pkt.payload.done) {
+              if (historyRefreshTimer) {
+                clearTimeout(historyRefreshTimer);
+                historyRefreshTimer = null;
+              }
+              cur.loadThreads(true);
+              if (
+                cur.activeChat?.kind === 'channel' &&
+                cur.activeChat.accountId === accId &&
+                !cur.debouncedChatSearch
+              ) {
+                cur.loadChatMessages(cur.activeChat, true, 0).catch(() => null);
+              }
+            } else if (!historyRefreshTimer) {
+              historyRefreshTimer = setTimeout(() => {
+                historyRefreshTimer = null;
+                runtimeRef.current.loadThreads(true);
+              }, 1200);
+            }
           } else if (pkt.type === 'new_message' && pkt.payload) {
             const incoming: MessageSummary = pkt.payload;
             const cur = runtimeRef.current;
@@ -596,6 +621,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     connect();
     return () => {
       if (retryTimer) clearTimeout(retryTimer);
+      if (historyRefreshTimer) clearTimeout(historyRefreshTimer);
       es?.close();
     };
   }, []);
@@ -700,6 +726,19 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
     },
     [loadOverview, loadThreads, activeChat, loadChatMessages]
   );
+
+  const handleFullSyncSingleAccount = useCallback(
+    async (id: number) => {
+      await api.syncAccountFull(id);
+      await Promise.all([loadOverview(), loadThreads(true)]);
+    },
+    [loadOverview, loadThreads]
+  );
+
+  const liveEditingAccount = useMemo(() => {
+    if (!editingAccount) return null;
+    return accounts.find((a) => a.id === editingAccount.id) || editingAccount;
+  }, [editingAccount, accounts]);
 
   // 切回 TeleMail 标签页/窗口时静默触发一次即时收件巡检
   useEffect(() => {
@@ -857,6 +896,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
           onOpenCompose={() => setComposeOpen(true)}
           onSyncAll={handleSyncAll}
           onSyncAccount={handleSyncSingleAccount}
+          onFullSyncAccount={handleFullSyncSingleAccount}
           onOpenAddAccount={() => {
             setEditingAccount(null);
             setAccountModalOpen(true);
@@ -937,7 +977,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
 
       <AccountModal
         open={accountModalOpen}
-        editingAccount={editingAccount}
+        editingAccount={liveEditingAccount}
         presets={presets}
         onClose={() => setAccountModalOpen(false)}
         onSaved={() => {

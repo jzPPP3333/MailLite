@@ -28,6 +28,10 @@ export interface Account {
   unread_count: number;
   total_count: number;
   has_password: boolean;
+  full_sync_done?: boolean;
+  syncing_full?: boolean;
+  sync_synced?: number;
+  sync_total?: number;
 }
 
 export interface AccountInput {
@@ -441,6 +445,9 @@ export const api = {
 
   syncAccount: (id: number) =>
     request<{ ok: boolean }>(`/api/accounts/${id}/sync`, { method: 'POST' }),
+
+  syncAccountFull: (id: number) =>
+    request<Account>(`/api/accounts/${id}/sync-full`, { method: 'POST' }),
 
   syncAll: () => request<{ ok: boolean }>('/api/accounts/sync-all', { method: 'POST' }),
 

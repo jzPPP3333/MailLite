@@ -92,8 +92,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   }, []);
 
   const loadMessages = useCallback(
-    async (resetOffset = true, currentLen = 0) => {
-      if (resetOffset) setLoadingList(true);
+    async (resetOffset = true, currentLen = 0, silent = false) => {
+      if (resetOffset && !silent) setLoadingList(true);
       try {
         const offset = resetOffset ? 0 : currentLen;
         const res = await api.listMessages({
@@ -110,11 +110,14 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           setMessages((prev) => [...prev, ...res.items]);
         }
       } finally {
-        setLoadingList(false);
+        if (!silent) setLoadingList(false);
       }
     },
     [selectedAccountId, selectedFilter, debouncedSearch]
   );
+
+  const loadMessagesRef = useRef(loadMessages);
+  loadMessagesRef.current = loadMessages;
 
   useEffect(() => {
     api.getPresets().then(setPresets).catch(() => null);
@@ -135,6 +138,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   useEffect(() => {
     let es: EventSource | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let historyRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
     const connect = () => {
       es = new EventSource('/api/events');
@@ -166,6 +170,23 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             setAccounts((prev) =>
               applyAccountOrder(prev, pkt.payload.ordered_ids)
             );
+          } else if (pkt.type === 'history_sync_progress' && pkt.payload) {
+            const cur = filterRef.current;
+            const accId = Number(pkt.payload.account_id || 0);
+            if (cur.selectedAccountId === 0 || cur.selectedAccountId === accId) {
+              if (pkt.payload.done) {
+                if (historyRefreshTimer) {
+                  clearTimeout(historyRefreshTimer);
+                  historyRefreshTimer = null;
+                }
+                loadMessagesRef.current(true, 0, true).catch(() => null);
+              } else if (!historyRefreshTimer) {
+                historyRefreshTimer = setTimeout(() => {
+                  historyRefreshTimer = null;
+                  loadMessagesRef.current(true, 0, true).catch(() => null);
+                }, 1200);
+              }
+            }
           } else if (pkt.type === 'new_message' && pkt.payload) {
             const incoming: MessageSummary = pkt.payload;
             const cur = filterRef.current;
@@ -212,6 +233,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     connect();
     return () => {
       if (retryTimer) clearTimeout(retryTimer);
+      if (historyRefreshTimer) clearTimeout(historyRefreshTimer);
       es?.close();
     };
   }, []);
@@ -321,6 +343,19 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     [loadOverview, loadMessages]
   );
 
+  const handleFullSyncSingleAccount = useCallback(
+    async (id: number) => {
+      await api.syncAccountFull(id);
+      await loadOverview();
+    },
+    [loadOverview]
+  );
+
+  const liveEditingAccount = useMemo(() => {
+    if (!editingAccount) return null;
+    return accounts.find((a) => a.id === editingAccount.id) || editingAccount;
+  }, [editingAccount, accounts]);
+
   // 从外部注册页点击“发送验证码”切回本窗口时，自动静默唤醒一次即时同步，告别手动刷新
   useEffect(() => {
     let lastAutoSync = Date.now();
@@ -418,6 +453,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             setAccountModalOpen(true);
           }}
           onSyncAccount={handleSyncSingleAccount}
+          onFullSyncAccount={handleFullSyncSingleAccount}
           onReorderAccounts={handleReorderAccounts}
           onOpenSettings={() => {
             setMobileMenuOpen(false);
@@ -452,6 +488,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
               setAccountModalOpen(true);
             }}
             onSyncAccount={handleSyncSingleAccount}
+            onFullSyncAccount={handleFullSyncSingleAccount}
             onReorderAccounts={handleReorderAccounts}
             onOpenSettings={() => {
               setMobileMenuOpen(false);
@@ -509,7 +546,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
       <AccountModal
         open={accountModalOpen}
-        editingAccount={editingAccount}
+        editingAccount={liveEditingAccount}
         presets={presets}
         onClose={() => setAccountModalOpen(false)}
         onSaved={() => {

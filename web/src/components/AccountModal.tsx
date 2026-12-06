@@ -15,6 +15,7 @@ import {
   Search,
   ArrowLeft,
   Server,
+  Download,
 } from 'lucide-react';
 import {
   api,
@@ -64,6 +65,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     null
   );
   const [saving, setSaving] = useState(false);
+  const [triggeringFull, setTriggeringFull] = useState(false);
+  const [fullSyncStartedHint, setFullSyncStartedHint] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   // 批量导入状态
@@ -81,6 +84,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     setErrorMsg('');
     setBatchReport(null);
     setShowPassword(false);
+    setFullSyncStartedHint(false);
     setProviderSearch('');
     setCategoryFilter('all');
 
@@ -95,7 +99,11 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setPassword('');
       setProxyMode(editingAccount.proxy_mode);
       setCustomProxy(editingAccount.custom_proxy);
-      setInitialFetchLimit(editingAccount.initial_fetch_limit || 50);
+      setInitialFetchLimit(
+        editingAccount.initial_fetch_limit === -1
+          ? -1
+          : editingAccount.initial_fetch_limit || 50
+      );
       setEnabled(editingAccount.enabled);
     } else {
       setTab('single');
@@ -111,7 +119,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setInitialFetchLimit(50);
       setEnabled(true);
     }
-  }, [open, editingAccount]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editingAccount?.id]);
 
   const localizedPresets = useMemo(
     () => presets.map((p) => localizePreset(p, isEn)),
@@ -221,6 +230,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     setSaving(true);
     setErrorMsg('');
     try {
+      const limitNum = Number(initialFetchLimit);
       const payload = {
         email,
         display_name: displayName,
@@ -230,7 +240,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         password,
         proxy_mode: proxyMode,
         custom_proxy: customProxy,
-        initial_fetch_limit: Number(initialFetchLimit) || 50,
+        initial_fetch_limit: limitNum < 0 ? -1 : limitNum || 50,
         enabled,
       };
       if (editingAccount) {
@@ -265,6 +275,24 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setErrorMsg(err.message || tr('批量导入失败', 'Batch import failed'));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTriggerFullSync = async () => {
+    if (!editingAccount) return;
+    setTriggeringFull(true);
+    setErrorMsg('');
+    try {
+      await api.syncAccountFull(editingAccount.id);
+      setInitialFetchLimit(-1);
+      setFullSyncStartedHint(true);
+      onSaved();
+    } catch (err: any) {
+      setErrorMsg(
+        err.message || tr('启动全量拉取失败', 'Failed to start full sync')
+      );
+    } finally {
+      setTriggeringFull(false);
     }
   };
 
@@ -747,9 +775,93 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   </option>
                   <option value={100}>{tr('最新 100 封', 'Latest 100 emails')}</option>
                   <option value={200}>{tr('最新 200 封', 'Latest 200 emails')}</option>
+                  <option value={500}>{tr('最新 500 封', 'Latest 500 emails')}</option>
+                  <option value={-1}>
+                    {tr('全部邮件（按批倒序回填）', 'All emails (batched backfill)')}
+                  </option>
                 </select>
               </div>
             </div>
+
+            {editingAccount && (
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/90 dark:border-slate-700/80 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                      <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                      <span>
+                        {tr('全量历史收件箱回填', 'Full Historical Inbox Sync')}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {editingAccount.syncing_full
+                        ? tr(
+                            `正在后台按批回填：${editingAccount.sync_synced || 0} / ${
+                              editingAccount.sync_total || '?'
+                            } 封（支持断网重启续传，可随时关闭窗口）`,
+                            `Backfilling in batches: ${editingAccount.sync_synced || 0} / ${
+                              editingAccount.sync_total || '?'
+                            } (resumable in background)`
+                          )
+                        : fullSyncStartedHint
+                        ? tr(
+                            '已在后台启动全量历史回填（由近及远静默入库，不干扰新收验证码）',
+                            'Full historical backfill started in background (newest first, silent)'
+                          )
+                        : tr(
+                            `当前本地已收录 ${editingAccount.total_count} 封邮件 · 倒序分批补齐老邮件且不弹历史通知`,
+                            `${editingAccount.total_count} messages cached locally · Backfills older emails silently in batches`
+                          )}
+                    </div>
+                  </div>
+
+                  {!editingAccount.syncing_full && (
+                    <button
+                      type="button"
+                      disabled={triggeringFull || !enabled}
+                      onClick={handleTriggerFullSync}
+                      className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600/10 hover:bg-blue-600/20 text-blue-700 dark:bg-blue-500/20 dark:hover:bg-blue-500/30 dark:text-blue-300 font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      {triggeringFull ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {editingAccount.full_sync_done
+                          ? tr('重新扫描补齐历史邮件', 'Re-scan All History')
+                          : tr('一键拉取全部历史邮件', 'Pull All Historical Mail')}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                {editingAccount.syncing_full && (
+                  <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                    <div
+                      className="h-full bg-blue-600 dark:bg-blue-400 rounded-full transition-all duration-300"
+                      style={{
+                        width: `${
+                          editingAccount.sync_total && editingAccount.sync_total > 0
+                            ? Math.min(
+                                100,
+                                Math.max(
+                                  4,
+                                  Math.round(
+                                    ((editingAccount.sync_synced || 0) /
+                                      editingAccount.sync_total) *
+                                      100
+                                  )
+                                )
+                              )
+                            : 15
+                        }%`,
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             {proxyMode === 'custom' && (
               <div>
@@ -948,6 +1060,10 @@ demo@163.com----neteaseauthcode`}
                 <option value={20}>{tr('最新 20 封', 'Latest 20')}</option>
                 <option value={50}>{tr('最新 50 封', 'Latest 50')}</option>
                 <option value={100}>{tr('最新 100 封', 'Latest 100')}</option>
+                <option value={200}>{tr('最新 200 封', 'Latest 200')}</option>
+                <option value={-1}>
+                  {tr('全部邮件（按批回填）', 'All emails (batched)')}
+                </option>
               </select>
             </div>
 

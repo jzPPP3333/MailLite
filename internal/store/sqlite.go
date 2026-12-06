@@ -149,6 +149,7 @@ CREATE TABLE IF NOT EXISTS accounts (
 	proxy_mode TEXT NOT NULL DEFAULT 'auto_proxy',
 	custom_proxy TEXT NOT NULL DEFAULT '',
 	initial_fetch_limit INTEGER NOT NULL DEFAULT 50,
+	full_sync_done INTEGER NOT NULL DEFAULT 0,
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	enabled INTEGER NOT NULL DEFAULT 1,
 	uid_validity INTEGER NOT NULL DEFAULT 0,
@@ -240,6 +241,9 @@ END;
 	if _, err := s.writeDB.Exec(schema); err != nil {
 		return fmt.Errorf("数据库表结构初始化失败: %w", err)
 	}
+	if err := s.ensureColumn("accounts", "full_sync_done", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
 	if err := s.ensureColumn("messages", "translated_subject", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
@@ -258,10 +262,10 @@ END;
 	if err := s.ensureColumn("messages", "mailbox", "TEXT NOT NULL DEFAULT 'INBOX'"); err != nil {
 		return err
 	}
-	if err := s.ensureColumn("messages", "sender_key", "TEXT NOT NULL DEFAULT ''"); err != nil {
+	if err := s.ensureColumn("messages", "remote_uid", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
-	if err := s.ensureColumn("messages", "remote_uid", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+	if err := s.ensureColumn("messages", "sender_key", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	if err := s.ensureColumn("accounts", "sort_order", "INTEGER NOT NULL DEFAULT 0"); err != nil {
