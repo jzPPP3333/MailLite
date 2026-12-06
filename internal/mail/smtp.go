@@ -275,6 +275,7 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 
 	m.hub.Broadcast("new_message", *summary)
 	if updatedAcc, aErr := m.store.GetAccount(acc.ID); aErr == nil {
+		m.DecorateAccount(updatedAcc)
 		m.hub.Broadcast("account_updated", updatedAcc)
 	}
 	if counts, cErr := m.store.GetOverviewCounts(); cErr == nil {

@@ -587,6 +587,8 @@ func (s *Store) MarkAllRead(accountID int64) ([]MessageFlagTarget, error) {
 	return s.SetMessagesRead(ids, true)
 }
 
+const sqliteMaxIDChunk = 500
+
 func (s *Store) updateMessageBoolColumn(ids []int64, col string, val bool) ([]MessageFlagTarget, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -597,42 +599,86 @@ func (s *Store) updateMessageBoolColumn(ids []int64, col string, val bool) ([]Me
 		return nil, errors.New("非法的邮件状态字段")
 	}
 
-	placeholders := make([]string, len(ids))
-	args := make([]any, 0, len(ids)+1)
-	args = append(args, boolToInt(val))
-	idArgs := make([]any, len(ids))
-	for i, id := range ids {
-		placeholders[i] = "?"
-		args = append(args, id)
-		idArgs[i] = id
+	seen := make(map[int64]struct{}, len(ids))
+	uniqIDs := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqIDs = append(uniqIDs, id)
 	}
-	inClause := strings.Join(placeholders, ",")
+	if len(uniqIDs) == 0 {
+		return nil, nil
+	}
 
-	rows, err := s.readDB.Query(fmt.Sprintf(`SELECT account_id, mailbox, uid, remote_uid FROM messages WHERE id IN (%s)`, inClause), idArgs...)
+	var targets []MessageFlagTarget
+	for start := 0; start < len(uniqIDs); start += sqliteMaxIDChunk {
+		end := start + sqliteMaxIDChunk
+		if end > len(uniqIDs) {
+			end = len(uniqIDs)
+		}
+		chunk := uniqIDs[start:end]
+		placeholders := make([]string, len(chunk))
+		idArgs := make([]any, len(chunk))
+		for i, id := range chunk {
+			placeholders[i] = "?"
+			idArgs[i] = id
+		}
+		inClause := strings.Join(placeholders, ",")
+
+		rows, err := s.readDB.Query(fmt.Sprintf(`SELECT account_id, mailbox, uid, remote_uid FROM messages WHERE id IN (%s)`, inClause), idArgs...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var t MessageFlagTarget
+			var uid, remoteUID int64
+			if err := rows.Scan(&t.AccountID, &t.Mailbox, &uid, &remoteUID); err == nil {
+				effUID := resolveEffectiveUID(uid, remoteUID)
+				if effUID > 0 {
+					if t.Mailbox == "" {
+						t.Mailbox = "INBOX"
+					}
+					t.UID = effUID
+					targets = append(targets, t)
+				}
+			}
+		}
+		_ = rows.Close()
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
 	if err != nil {
 		return nil, err
 	}
-	var targets []MessageFlagTarget
-	for rows.Next() {
-		var t MessageFlagTarget
-		var uid, remoteUID int64
-		if err := rows.Scan(&t.AccountID, &t.Mailbox, &uid, &remoteUID); err == nil {
-			effUID := resolveEffectiveUID(uid, remoteUID)
-			if effUID > 0 {
-				if t.Mailbox == "" {
-					t.Mailbox = "INBOX"
-				}
-				t.UID = effUID
-				targets = append(targets, t)
-			}
+	valInt := boolToInt(val)
+	for start := 0; start < len(uniqIDs); start += sqliteMaxIDChunk {
+		end := start + sqliteMaxIDChunk
+		if end > len(uniqIDs) {
+			end = len(uniqIDs)
+		}
+		chunk := uniqIDs[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, valInt)
+		for i, id := range chunk {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		inClause := strings.Join(placeholders, ",")
+		if _, err := tx.Exec(fmt.Sprintf(`UPDATE messages SET %s = ? WHERE id IN (%s)`, col, inClause), args...); err != nil {
+			_ = tx.Rollback()
+			return nil, err
 		}
 	}
-	_ = rows.Close()
-
-	s.writeMu.Lock()
-	_, err = s.writeDB.Exec(fmt.Sprintf(`UPDATE messages SET %s = ? WHERE id IN (%s)`, col, inClause), args...)
-	s.writeMu.Unlock()
-	if err != nil {
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return targets, nil

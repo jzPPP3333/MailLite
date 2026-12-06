@@ -629,6 +629,9 @@ func (s *Server) handleReorderAccounts(w http.ResponseWriter, r *http.Request) {
 	for _, acc := range list {
 		ordered = append(ordered, acc.ID)
 	}
+	if s.manager != nil {
+		s.manager.DecorateAccounts(list)
+	}
 	s.hub.Broadcast("accounts_reordered", map[string]any{
 		"ordered_ids": ordered,
 	})
@@ -651,7 +654,10 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	go s.manager.ReloadAccount(acc.ID)
+	if s.manager != nil {
+		s.manager.DecorateAccount(acc)
+		go s.manager.ReloadAccount(acc.ID)
+	}
 	s.hub.Broadcast("account_updated", acc)
 	writeJSON(w, http.StatusOK, acc)
 }
