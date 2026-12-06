@@ -65,6 +65,7 @@ import {
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
+import { UpdateModal } from '../components/UpdateModal';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import { renderTGFolderIcon } from './TelegramFolderModal';
 import {
@@ -284,6 +285,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
 
   const sysFollowHint =
     themeMode === 'system' ? tr('（跟随系统）', ' (System)') : '';
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
 
   const quickFilters: Array<{
     key: TGFolderFilter;
@@ -1188,6 +1190,18 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
               >
                 <Settings className="w-3.5 h-3.5 text-slate-500 dark:text-[#8fa2b7]" />
                 <span>{tr('系统与推送设置', 'System & Push Settings')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setUpdateModalOpen(true);
+                }}
+                className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-[#283747] cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#3390ec]" />
+                <span>{tr('检查版本更新', 'Check for Updates')}</span>
               </button>
             </div>
           )}
@@ -2536,6 +2550,11 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
           )}
         </div>
       )}
+
+      <UpdateModal
+        open={updateModalOpen}
+        onClose={() => setUpdateModalOpen(false)}
+      />
     </aside>
   );
 };

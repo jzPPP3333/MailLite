@@ -714,7 +714,157 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ enable }),
     }),
+
+  getHealth: () =>
+    request<{
+      ok: boolean;
+      service: string;
+      edition: string;
+      version: string;
+    }>('/api/health'),
+
+  getSystemVersion: () => request<SystemVersionInfo>('/api/system/version'),
+
+  checkSystemUpdate: IS_LITE_EDITION
+    ? async (): Promise<ReleaseCheckInfo> => {
+        const localInfo = await request<SystemVersionInfo>('/api/system/version');
+        return checkGitHubReleaseFromBrowser(localInfo);
+      }
+    : async (): Promise<ReleaseCheckInfo> => {
+        return request<ReleaseCheckInfo>('/api/system/update/check', {
+          method: 'POST',
+        });
+      },
+
+  applySystemUpdate: IS_LITE_EDITION
+    ? async (): Promise<{
+        ok: boolean;
+        updated: boolean;
+        latest_version: string;
+        restarting: boolean;
+      }> => {
+        throw new Error('Self-update is disabled in Lite edition');
+      }
+    : () =>
+        request<{
+          ok: boolean;
+          updated: boolean;
+          latest_version: string;
+          restarting: boolean;
+        }>('/api/system/update/apply', {
+          method: 'POST',
+        }),
 };
+
+export type InstallMethod =
+  | 'docker'
+  | 'homebrew'
+  | 'readonly_binary'
+  | 'standalone';
+
+export interface SystemVersionInfo {
+  current_version: string;
+  edition: string;
+  os: string;
+  arch: string;
+  install_method: InstallMethod;
+  can_self_update: boolean;
+  upgrade_command: string;
+}
+
+export interface ReleaseCheckInfo extends SystemVersionInfo {
+  latest_version: string;
+  release_name: string;
+  release_notes: string;
+  release_url: string;
+  published_at: string;
+  has_update: boolean;
+  asset_name?: string;
+  asset_url?: string;
+  asset_size?: number;
+}
+
+function normalizeSemVerTag(v: string): string {
+  const s = (v || '').trim();
+  if (!s) return 'v0.0.0';
+  return s.startsWith('v') || s.startsWith('V') ? 'v' + s.slice(1) : 'v' + s;
+}
+
+export function compareSemVerTags(a: string, b: string): number {
+  const parse = (raw: string) => {
+    let s = (raw || '').trim().replace(/^[vV]/, '');
+    const plusIdx = s.indexOf('+');
+    if (plusIdx >= 0) s = s.slice(0, plusIdx);
+    let pre = '';
+    const dashIdx = s.indexOf('-');
+    if (dashIdx >= 0) {
+      pre = s.slice(dashIdx + 1);
+      s = s.slice(0, dashIdx);
+    }
+    const parts = s.split('.');
+    return {
+      major: Number(parts[0] || 0),
+      minor: Number(parts[1] || 0),
+      patch: Number(parts[2] || 0),
+      pre,
+    };
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1;
+  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
+  if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1;
+  if (pa.pre === pb.pre) return 0;
+  if (!pa.pre && pb.pre) return 1;
+  if (pa.pre && !pb.pre) return -1;
+  return pa.pre < pb.pre ? -1 : 1;
+}
+
+async function checkGitHubReleaseFromBrowser(
+  localInfo: SystemVersionInfo
+): Promise<ReleaseCheckInfo> {
+  const res = await fetch(
+    'https://api.github.com/repos/jzPPP3333/MailLite/releases/latest',
+    {
+      headers: { Accept: 'application/vnd.github+json' },
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`GitHub API HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as {
+    tag_name?: string;
+    name?: string;
+    body?: string;
+    html_url?: string;
+    published_at?: string;
+    assets?: Array<{
+      name: string;
+      size: number;
+      browser_download_url: string;
+    }>;
+  };
+  const latestTag = normalizeSemVerTag(data.tag_name || '');
+  const ed = localInfo.edition === 'lite' ? 'lite' : 'full';
+  const ext = localInfo.os === 'windows' ? 'zip' : 'tar.gz';
+  const expectedAsset = `maillite-${ed}-${latestTag}-${localInfo.os}-${localInfo.arch}.${ext}`;
+  const matchedAsset = (data.assets || []).find((a) => a.name === expectedAsset);
+
+  return {
+    ...localInfo,
+    can_self_update: false,
+    latest_version: latestTag,
+    release_name: data.name || latestTag,
+    release_notes: data.body || '',
+    release_url:
+      data.html_url || 'https://github.com/jzPPP3333/MailLite/releases/latest',
+    published_at: data.published_at || '',
+    has_update: compareSemVerTags(localInfo.current_version, latestTag) < 0,
+    asset_name: expectedAsset,
+    asset_url: matchedAsset?.browser_download_url,
+    asset_size: matchedAsset?.size,
+  };
+}
 
 export function applyAccountOrder(
   accounts: Account[],

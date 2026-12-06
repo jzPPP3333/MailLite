@@ -53,6 +53,8 @@ func TestLiteEditionPhysicalStrippingAndReadonlyTelegram(t *testing.T) {
 		"/api/messages/1/translate",
 		"/api/notify/test-bark",
 		"/api/notify/test-tg",
+		"/api/system/update/check",
+		"/api/system/update/apply",
 	}
 	for _, route := range strippedRoutes {
 		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18888"+route, nil)

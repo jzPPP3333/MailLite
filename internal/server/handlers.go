@@ -24,6 +24,7 @@ import (
 	"mailbox-hub/internal/service"
 	"mailbox-hub/internal/store"
 	"mailbox-hub/internal/translate"
+	"mailbox-hub/internal/updater"
 )
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -31,8 +32,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"ok":      true,
 		"service": "mailbox-hub",
 		"edition": config.Edition,
+		"version": updater.NormalizeTag(config.Version),
 		"time":    time.Now(),
 	})
+}
+
+func (s *Server) handleSystemVersion(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, updater.DetectRuntimeEnv())
 }
 
 func (s *Server) handlePresets(w http.ResponseWriter, _ *http.Request) {

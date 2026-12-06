@@ -11,7 +11,9 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -22,11 +24,14 @@ import (
 	"mailbox-hub/internal/server"
 	"mailbox-hub/internal/service"
 	"mailbox-hub/internal/store"
+	"mailbox-hub/internal/updater"
 )
 
 var version = "v1.1.0"
 
 func main() {
+	config.Version = version
+
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "version", "--version", "-v":
@@ -34,6 +39,9 @@ func main() {
 			return
 		case "service":
 			runServiceCmd(os.Args[2:])
+			return
+		case "update", "upgrade":
+			runUpdateCmd(os.Args[2:])
 			return
 		}
 	}
@@ -72,26 +80,30 @@ func runServeCmd(args []string) {
 	if err != nil {
 		log.Fatalf("初始化 SQLite 存储失败: %v", err)
 	}
-	defer st.Close()
 
 	hub := notify.NewHub()
 	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
 	if err := mgr.Start(); err != nil {
 		log.Printf("启动邮箱监听协程警告: %v", err)
 	}
-	defer mgr.Stop()
 
 	srv := server.New(cfg, st, mgr, hub)
+	var tgPoller *notify.TGBotPoller
 	if !config.IsLite {
-		tgPoller := notify.NewTGBotPoller(st, func(globalProxy string) string {
+		tgPoller = notify.NewTGBotPoller(st, func(globalProxy string) string {
 			return mail.ResolveEffectiveProxy("auto_proxy", "", globalProxy)
 		})
 		tgPoller.Reload()
-		defer tgPoller.Stop()
 		srv.SetTGBotPoller(tgPoller)
 	}
+
 	ln, err := net.Listen("tcp", cfg.ListenAddr())
 	if err != nil {
+		if tgPoller != nil {
+			tgPoller.Stop()
+		}
+		mgr.Stop()
+		_ = st.Close()
 		log.Fatalf("无法监听 %s（端口可能已被后台常驻服务或另一实例占用，请改用 --port 指定其它端口）: %v", cfg.ListenAddr(), err)
 	}
 
@@ -101,8 +113,17 @@ func runServeCmd(args []string) {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	var restartRequested atomic.Bool
+	restartCh := make(chan struct{}, 1)
+	srv.SetRestartTrigger(func() {
+		select {
+		case restartCh <- struct{}{}:
+		default:
+		}
+	})
+
 	localURL := fmt.Sprintf("http://127.0.0.1:%d", cfg.Port)
-	log.Printf("MailLite [%s] 已启动 -> %s （数据目录: %s）", config.Edition, localURL, cfg.DataDir)
+	log.Printf("MailLite [%s] %s 已启动 -> %s （数据目录: %s）", config.Edition, version, localURL, cfg.DataDir)
 
 	if cfg.OpenWeb {
 		go func() {
@@ -115,16 +136,108 @@ func runServeCmd(args []string) {
 	defer stop()
 
 	go func() {
-		<-sigCtx.Done()
-		log.Println("收到停止信号，正在安全关闭连接池与 HTTP 服务...")
+		select {
+		case <-sigCtx.Done():
+			log.Println("收到停止信号，正在安全关闭连接池与 HTTP 服务...")
+		case <-restartCh:
+			restartRequested.Store(true)
+			time.Sleep(350 * time.Millisecond)
+			log.Println("新版本校验安装完毕，正在平滑释放句柄并热重启至新版本...")
+		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 		_ = httpServer.Shutdown(shutdownCtx)
 	}()
 
-	if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("HTTP 服务异常退出: %v", err)
+	serveErr := httpServer.Serve(ln)
+	if tgPoller != nil {
+		tgPoller.Stop()
 	}
+	mgr.Stop()
+	_ = st.Close()
+
+	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		log.Fatalf("HTTP 服务异常退出: %v", serveErr)
+	}
+
+	if restartRequested.Load() {
+		exePath, eErr := os.Executable()
+		if eErr == nil {
+			if resolved, rErr := filepath.EvalSymlinks(exePath); rErr == nil && resolved != "" {
+				exePath = resolved
+			}
+			if execErr := updater.ExecReplaceProcess(exePath, os.Args, os.Environ()); execErr != nil {
+				log.Printf("原位热重启失败（将退出交由守护进程拉起）: %v", execErr)
+			}
+		}
+		os.Exit(0)
+	}
+}
+
+func runUpdateCmd(args []string) {
+	cfg, err := config.Default()
+	if err != nil {
+		log.Fatalf("加载默认配置失败: %v", err)
+	}
+	var checkOnly bool
+	var customProxy string
+	fs := flag.NewFlagSet("update", flag.ExitOnError)
+	fs.BoolVar(&checkOnly, "check", false, "仅检查是否有新版本，不执行下载替换")
+	fs.StringVar(&customProxy, "proxy", "", "可选 HTTP/SOCKS5 代理地址（留空自动读取已保存的海外代理或环境变量）")
+	fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "数据目录（用于读取已保存的海外代理配置）")
+	_ = fs.Parse(args)
+
+	rt := updater.DetectRuntimeEnv()
+	if config.IsLite {
+		fmt.Printf("当前版本: %s [lite] (%s/%s)\n", rt.CurrentVersion, rt.OS, rt.Arch)
+		fmt.Printf("Lite 纯收件版保持零外联设计，请运行以下命令验签更新:\n  %s\n", rt.UpgradeCommand)
+		return
+	}
+
+	proxyURL := customProxy
+	if proxyURL == "" {
+		if vault, vErr := crypto.NewVaultFromDir(cfg.DataDir, false); vErr == nil {
+			if st, sErr := store.Open(cfg.DBPath(), vault); sErr == nil {
+				if saved, gErr := st.GetSettings(); gErr == nil {
+					proxyURL = mail.ResolveEffectiveProxy("auto_proxy", "", saved.GlobalProxy)
+				}
+				_ = st.Close()
+			}
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+
+	if checkOnly || !rt.CanSelfUpdate {
+		res, cErr := updater.CheckLatestRelease(ctx, updater.CheckOptions{ProxyURL: proxyURL})
+		if cErr != nil {
+			log.Fatalf("检查更新失败: %v", cErr)
+		}
+		fmt.Printf("当前版本: %s [%s] (%s/%s)\n最新版本: %s\n", res.CurrentVersion, res.Edition, res.OS, res.Arch, res.LatestVersion)
+		if !res.HasUpdate {
+			fmt.Println("当前已是最新版本。")
+			return
+		}
+		fmt.Printf("发现新版本 %s！发布页: %s\n", res.LatestVersion, res.ReleaseURL)
+		if !checkOnly && !rt.CanSelfUpdate {
+			fmt.Printf("当前安装方式为 %s，请执行以下命令完成升级:\n  %s\n", rt.InstallMethod, rt.UpgradeCommand)
+		}
+		return
+	}
+
+	fmt.Printf("正在检查官方更新（当前 %s [%s] %s/%s）...\n", rt.CurrentVersion, rt.Edition, rt.OS, rt.Arch)
+	res, uErr := updater.ApplySelfUpdate(ctx, updater.ApplyOptions{
+		CheckOptions: updater.CheckOptions{ProxyURL: proxyURL},
+	})
+	if uErr != nil {
+		log.Fatalf("更新失败: %v", uErr)
+	}
+	if !res.HasUpdate {
+		fmt.Printf("当前 %s 已是最新版本。\n", res.CurrentVersion)
+		return
+	}
+	fmt.Printf("已完成 SHA-256 验签并升级至 %s！如后台常驻服务正在运行，请重启服务使其生效。\n", res.LatestVersion)
 }
 
 func runServiceCmd(args []string) {
