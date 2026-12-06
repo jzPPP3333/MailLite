@@ -419,3 +419,219 @@ func TestFullSyncStateSyncedUIDSetAndSenderKeyBackfill(t *testing.T) {
 		t.Fatalf("双向对话归并查询异常: total=%d, err=%v", chatTotal, err)
 	}
 }
+
+func TestSenderCategoriesBatchPrefsAndTriagePlan(t *testing.T) {
+	dir := t.TempDir()
+	dbFile := filepath.Join(dir, "triage.db")
+	vault := mustTestVault(t, dir)
+
+	st, err := Open(dbFile, vault)
+	if err != nil {
+		t.Fatalf("初始化库失败: %v", err)
+	}
+	defer st.Close()
+
+	// 空库分拣计划应返回非 nil 空切片，避免 JSON 序列化为 null
+	emptyPlan, err := st.GetTGTriagePlan(0)
+	if err != nil {
+		t.Fatalf("空库 GetTGTriagePlan 失败: %v", err)
+	}
+	if emptyPlan.UnreadOTPIDs == nil || emptyPlan.FeedSenders == nil || emptyPlan.TotalCleanable != 0 {
+		t.Fatalf("空库分拣计划返回值异常: %+v", emptyPlan)
+	}
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:    "me@gmail.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "abcd efgh ijkl mnop",
+	})
+	if err != nil {
+		t.Fatalf("创建测试账号失败: %v", err)
+	}
+
+	now := time.Now()
+	// 1. 人物联系人：普通个人邮箱（含易混淆字母名 abbott）
+	_, _, _ = st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         1,
+		FromName:    "Alice Abbott",
+		FromAddress: "abbott@gmail.com",
+		ToAddress:   "me@gmail.com",
+		Subject:     "Weekend dinner?",
+		ReceivedAt:  now.Add(-2 * time.Hour),
+		IsRead:      false,
+	})
+	// 2. 原本是 support@ 通知邮箱，但因我方主动回复过（outboundCount > 0），应自动归为 people
+	_, _, _ = st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         2,
+		FromName:    "Partner Support",
+		FromAddress: "support@partner.io",
+		ToAddress:   "me@gmail.com",
+		Subject:     "Contract question",
+		ReceivedAt:  now.Add(-3 * time.Hour),
+		IsRead:      true,
+	})
+	_, _ = st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		FromAddress: "me@gmail.com",
+		ToAddress:   "support@partner.io",
+		Subject:     "Re: Contract question",
+		TextBody:    "Signed and attached.",
+		ReceivedAt:  now.Add(-90 * time.Minute),
+	})
+	// 3. 通知/订阅会话 A：超 24 小时的未读验证码邮件（feeds）
+	oldOTPID, _, _ := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         3,
+		FromName:    "GitHub",
+		FromAddress: "noreply@github.com",
+		ToAddress:   "me@gmail.com",
+		Subject:     "Your GitHub launch code",
+		OTPCode:     "819203",
+		ReceivedAt:  now.Add(-30 * time.Hour),
+		IsRead:      false,
+	})
+	// 即使给 noreply 发过信，明显的 noreply 仍应保持为 feeds
+	_, _ = st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		FromAddress: "me@gmail.com",
+		ToAddress:   "noreply@github.com",
+		Subject:     "accidental reply",
+		ReceivedAt:  now.Add(-29 * time.Hour),
+	})
+	// 4. 通知/订阅会话 B：24 小时内的新鲜未读验证码（feeds）
+	freshOTPID, _, _ := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         4,
+		FromName:    "Vercel",
+		FromAddress: "system@notifications.vercel.com",
+		ToAddress:   "me@gmail.com",
+		Subject:     "Login verification",
+		OTPCode:     "445566",
+		ReceivedAt:  now.Add(-10 * time.Minute),
+		IsRead:      false,
+	})
+	// 5. 通知/订阅会话 C：带星标的账单邮件（feeds，但因含星标不应进入一键归档候选）
+	starredMsgID, _, _ := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         5,
+		FromName:    "Stripe",
+		FromAddress: "receipts@stripe.com",
+		ToAddress:   "me@gmail.com",
+		Subject:     "Invoice paid",
+		ReceivedAt:  now.Add(-20 * time.Minute),
+		IsRead:      true,
+	})
+	_, _ = st.SetMessagesStarred([]int64{starredMsgID}, true)
+
+	// 验证全部、people、feeds 过滤时 CategoryCounts 始终稳定为 {All:5, People:2, Feeds:3}
+	allList, allTotal, countsAll, err := st.ListSenderThreadsWithCounts(ThreadQuery{AccountID: acc.ID, Category: "all"})
+	if err != nil || allTotal != 5 || len(allList) != 5 {
+		t.Fatalf("查询全部会话失败: total=%d, len=%d, err=%v", allTotal, len(allList), err)
+	}
+	wantCounts := CategoryCounts{All: 5, People: 2, Feeds: 3}
+	if countsAll != wantCounts {
+		t.Fatalf("CategoryCounts(all) 不预期: got=%+v, want=%+v", countsAll, wantCounts)
+	}
+
+	peopleList, peopleTotal, countsWhenPeople, err := st.ListSenderThreadsWithCounts(ThreadQuery{AccountID: acc.ID, Category: "people"})
+	if err != nil || peopleTotal != 2 || len(peopleList) != 2 || countsWhenPeople != wantCounts {
+		t.Fatalf("people 过滤或跨 Tab 计数异常: total=%d, counts=%+v, err=%v", peopleTotal, countsWhenPeople, err)
+	}
+
+	feedsList, feedsTotal, countsWhenFeeds, err := st.ListSenderThreadsWithCounts(ThreadQuery{AccountID: acc.ID, Category: "feeds"})
+	if err != nil || feedsTotal != 3 || len(feedsList) != 3 || countsWhenFeeds != wantCounts {
+		t.Fatalf("feeds 过滤或跨 Tab 计数异常: total=%d, counts=%+v, err=%v", feedsTotal, countsWhenFeeds, err)
+	}
+
+	// 验证手动覆盖 set_people / set_feeds / clear_category
+	if affected, err := st.UpdateSenderPrefsBatch([]string{"noreply@github.com"}, "set_people"); err != nil || affected != 1 {
+		t.Fatalf("set_people 失败: affected=%d, err=%v", affected, err)
+	}
+	_, _, countsAfterSetPeople, _ := st.ListSenderThreadsWithCounts(ThreadQuery{AccountID: acc.ID, Category: "feeds"})
+	if countsAfterSetPeople != (CategoryCounts{All: 5, People: 3, Feeds: 2}) {
+		t.Fatalf("set_people 后计数异常: %+v", countsAfterSetPeople)
+	}
+
+	if _, err := st.UpdateSenderPrefsBatch([]string{"abbott@gmail.com"}, "set_feeds"); err != nil {
+		t.Fatalf("set_feeds 失败: %v", err)
+	}
+	_, _, countsAfterSetFeeds, _ := st.ListSenderThreadsWithCounts(ThreadQuery{AccountID: acc.ID})
+	if countsAfterSetFeeds != (CategoryCounts{All: 5, People: 2, Feeds: 3}) {
+		t.Fatalf("set_feeds 后计数异常: %+v", countsAfterSetFeeds)
+	}
+
+	if _, err := st.UpdateSenderPrefsBatch([]string{"noreply@github.com", "abbott@gmail.com"}, "clear_category"); err != nil {
+		t.Fatalf("批量 clear_category 失败: %v", err)
+	}
+	_, _, countsRestored, _ := st.ListSenderThreadsWithCounts(ThreadQuery{AccountID: acc.ID})
+	if countsRestored != wantCounts {
+		t.Fatalf("clear_category 后未恢复自动分类计数: %+v", countsRestored)
+	}
+
+	// 验证一分钟快速分拣计划：2 封未读 OTP（其中 1 封超 24h）+ 2 个可归档 feeds（排除星标 Stripe）
+	plan, err := st.GetTGTriagePlan(acc.ID)
+	if err != nil {
+		t.Fatalf("GetTGTriagePlan 失败: %v", err)
+	}
+	if plan.UnreadOTPCount != 2 || plan.StaleUnreadOTPCount != 1 || len(plan.UnreadOTPIDs) != 2 {
+		t.Fatalf("未读验证码分拣统计异常: %+v", plan)
+	}
+	if plan.UnreadOTPIDs[0] != freshOTPID || plan.UnreadOTPIDs[1] != oldOTPID {
+		t.Fatalf("UnreadOTPIDs 排序异常: got=%v, want=[%d,%d]", plan.UnreadOTPIDs, freshOTPID, oldOTPID)
+	}
+	if len(plan.FeedSenders) != 2 || plan.TotalCleanable != 4 {
+		t.Fatalf("可归档订阅源候选统计异常（应排除星标会话）: %+v", plan)
+	}
+
+	// 验证批量去重归档与取消归档
+	affected, err := st.UpdateSenderPrefsBatch([]string{"  noreply@github.com ", "", "SYSTEM@notifications.vercel.com", "noreply@github.com"}, "archive")
+	if err != nil || affected != 2 {
+		t.Fatalf("批量归档失败: affected=%d, err=%v", affected, err)
+	}
+	archSummary, _ := st.GetArchivedSummary(acc.ID)
+	if archSummary.ThreadCount != 2 {
+		t.Fatalf("批量归档后归档夹会话数异常: %+v", archSummary)
+	}
+	if affected, err := st.UpdateSenderPrefsBatch([]string{"noreply@github.com", "system@notifications.vercel.com"}, "unarchive"); err != nil || affected != 2 {
+		t.Fatalf("批量取消归档失败: affected=%d, err=%v", affected, err)
+	}
+
+	// 验证不含 category_override 列的旧版 sender_prefs 表平滑升级无损保留置顶/静音状态
+	_ = st.Close()
+	legacyConn, err := sqlOpenForTest(dbFile)
+	if err != nil {
+		t.Fatalf("打开旧表测试连接失败: %v", err)
+	}
+	_, err = legacyConn.Exec(`
+		DROP TABLE sender_prefs;
+		CREATE TABLE sender_prefs (
+			sender_key TEXT PRIMARY KEY,
+			is_pinned INTEGER NOT NULL DEFAULT 0,
+			pinned_at DATETIME,
+			is_muted INTEGER NOT NULL DEFAULT 0,
+			is_archived INTEGER NOT NULL DEFAULT 0,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+		INSERT INTO sender_prefs(sender_key, is_pinned, is_muted, is_archived) VALUES ('abbott@gmail.com', 1, 1, 0);
+	`)
+	_ = legacyConn.Close()
+	if err != nil {
+		t.Fatalf("模拟旧版 sender_prefs 表失败: %v", err)
+	}
+
+	reopened, err := Open(dbFile, vault)
+	if err != nil {
+		t.Fatalf("旧版 sender_prefs 平滑迁移失败: %v", err)
+	}
+	defer reopened.Close()
+	if !reopened.IsSenderMuted("abbott@gmail.com") {
+		t.Fatalf("迁移后旧有静音状态丢失")
+	}
+	if _, err := reopened.UpdateSenderPrefsBatch([]string{"abbott@gmail.com"}, "set_feeds"); err != nil {
+		t.Fatalf("迁移后写入 category_override 失败: %v", err)
+	}
+}

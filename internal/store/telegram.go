@@ -38,11 +38,21 @@ func ComputeConversationKey(direction, fromAddress, fromName, toAddress string) 
 	return "unknown"
 }
 
-// SenderThread 表示 Telegram「对话模式」下按往来联系人聚合的单个会话（支持置顶、静音与归档夹）
+// CategoryCounts 统计当前筛选条件下全部、人物与通知/订阅会话数量
+type CategoryCounts struct {
+	All    int `json:"all"`
+	People int `json:"people"`
+	Feeds  int `json:"feeds"`
+}
+
+// SenderThread 表示 Telegram「对话模式」下按往来联系人聚合的单个会话（支持置顶、静音、归档夹与人物/通知分流）
 type SenderThread struct {
 	SenderKey           string    `json:"sender_key"`
 	SenderName          string    `json:"sender_name"`
 	SenderAddress       string    `json:"sender_address"`
+	Category            string    `json:"category"`          // "people" | "feeds"
+	CategoryOverride    string    `json:"category_override"` // "" | "people" | "feeds"
+	OutboundCount       int       `json:"outbound_count"`
 	IsPinned            bool      `json:"is_pinned"`
 	IsMuted             bool      `json:"is_muted"`
 	IsArchived          bool      `json:"is_archived"`
@@ -65,6 +75,27 @@ type SenderThread struct {
 	LastIsRead          bool      `json:"last_is_read"`
 	LastIsStarred       bool      `json:"last_is_starred"`
 	LastHasAttachments  bool      `json:"last_has_attachments"`
+}
+
+// TriageSenderCandidate 表示待一键归档的通知/订阅类发件人候选
+type TriageSenderCandidate struct {
+	SenderKey      string    `json:"sender_key"`
+	SenderName     string    `json:"sender_name"`
+	SenderAddress  string    `json:"sender_address"`
+	TotalCount     int       `json:"total_count"`
+	UnreadCount    int       `json:"unread_count"`
+	OTPCount       int       `json:"otp_count"`
+	LastSubject    string    `json:"last_subject"`
+	LastReceivedAt time.Time `json:"last_received_at"`
+}
+
+// TGTriagePlan 表示 TeleMail 一分钟快速分拣计划
+type TGTriagePlan struct {
+	UnreadOTPIDs        []int64                 `json:"unread_otp_ids"`
+	UnreadOTPCount      int                     `json:"unread_otp_count"`
+	StaleUnreadOTPCount int                     `json:"stale_unread_otp_count"`
+	FeedSenders         []TriageSenderCandidate `json:"feed_senders"`
+	TotalCleanable      int                     `json:"total_cleanable"`
 }
 
 // ChannelThread 表示 Telegram「频道模式」下按收件邮箱账号聚合的频道会话
@@ -131,10 +162,165 @@ type ChatBubbleMessage struct {
 type ThreadQuery struct {
 	AccountID int64
 	Filter    string // all | unread | otp | starred
+	Category  string // "" | "all" | "people" | "feeds"
 	Archived  bool   // true 时专查归档夹会话；false 时只查主列表未归档会话（但若带全局搜索词则不隐藏归档）
 	Search    string
 	Limit     int
 	Offset    int
+}
+
+var hardNoReplySubstrings = []string{
+	"noreply",
+	"no-reply",
+	"no_reply",
+	"donotreply",
+	"do-not-reply",
+	"do_not_reply",
+	"mailer-daemon",
+	"postmaster",
+}
+
+var feedLocalSubstrings = []string{
+	"notification",
+	"notifications",
+	"notify",
+	"alert",
+	"alerts",
+	"billing",
+	"invoice",
+	"receipt",
+	"receipts",
+	"newsletter",
+	"digest",
+	"updates",
+	"update",
+	"security",
+	"verify",
+	"verification",
+	"account",
+	"accounts",
+	"automated",
+	"system",
+	"daemon",
+	"bounce",
+	"robot",
+}
+
+var feedExactGenericLocals = map[string]struct{}{
+	"info":    {},
+	"service": {},
+	"support": {},
+	"team":    {},
+	"hello":   {},
+}
+
+func trimTrailingDigits(s string) string {
+	return strings.TrimRight(s, "0123456789")
+}
+
+func splitLocalTokens(local string) []string {
+	return strings.FieldsFunc(local, func(r rune) bool {
+		return r == '.' || r == '-' || r == '_' || r == '+' || r == ' '
+	})
+}
+
+func isAutomatedFeedDomain(domain string) bool {
+	if domain == "" {
+		return false
+	}
+	if strings.HasPrefix(domain, "notifications.") ||
+		strings.HasPrefix(domain, "mail.") ||
+		strings.HasPrefix(domain, "em.") ||
+		strings.Contains(domain, ".notifications.") ||
+		strings.Contains(domain, ".mail.") ||
+		strings.Contains(domain, ".em.") {
+		return true
+	}
+	for _, suffix := range []string{"amazonses.com", "sendgrid.net", "mailgun.org"} {
+		if domain == suffix || strings.HasSuffix(domain, "."+suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAutomatedLocalPart(localPart string) bool {
+	if localPart == "" {
+		return false
+	}
+	baseLocal := localPart
+	if plusIdx := strings.IndexByte(baseLocal, '+'); plusIdx > 0 {
+		baseLocal = baseLocal[:plusIdx]
+	}
+	baseNoDigits := trimTrailingDigits(baseLocal)
+	if _, ok := feedExactGenericLocals[baseLocal]; ok {
+		return true
+	}
+	if _, ok := feedExactGenericLocals[baseNoDigits]; ok {
+		return true
+	}
+	for _, kw := range feedLocalSubstrings {
+		if strings.Contains(localPart, kw) {
+			return true
+		}
+	}
+	for _, tok := range splitLocalTokens(localPart) {
+		switch trimTrailingDigits(tok) {
+		case "news", "auth", "auto", "bot":
+			return true
+		}
+	}
+	for _, kw := range []string{"news", "auth", "auto"} {
+		if strings.HasPrefix(baseNoDigits, kw) || strings.HasSuffix(baseNoDigits, kw) {
+			return true
+		}
+	}
+	if strings.HasPrefix(baseNoDigits, "bot") && baseNoDigits != "both" {
+		return true
+	}
+	if strings.HasSuffix(baseNoDigits, "bot") &&
+		!strings.HasSuffix(baseNoDigits, "abbot") &&
+		!strings.HasSuffix(baseNoDigits, "talbot") {
+		return true
+	}
+	return false
+}
+
+// InferSenderCategory 纯本地确定性推断联系人分类（"people" | "feeds"），手动覆盖优先
+func InferSenderCategory(senderKey, peerAddr, categoryOverride string, otpCount, verifyCount, outboundCount int) string {
+	switch strings.ToLower(strings.TrimSpace(categoryOverride)) {
+	case "people":
+		return "people"
+	case "feeds":
+		return "feeds"
+	}
+
+	addr := strings.ToLower(strings.TrimSpace(peerAddr))
+	if addr == "" {
+		addr = strings.ToLower(strings.TrimSpace(senderKey))
+	}
+	localPart := strings.TrimPrefix(addr, "name:")
+	domain := ""
+	if at := strings.LastIndex(addr, "@"); at >= 0 {
+		localPart = addr[:at]
+		domain = addr[at+1:]
+	}
+
+	for _, kw := range hardNoReplySubstrings {
+		if strings.Contains(localPart, kw) {
+			return "feeds"
+		}
+	}
+	if outboundCount > 0 {
+		return "people"
+	}
+	if otpCount > 0 || verifyCount > 0 {
+		return "feeds"
+	}
+	if isAutomatedLocalPart(localPart) || isAutomatedFeedDomain(domain) {
+		return "feeds"
+	}
+	return "people"
 }
 
 // ChatMessageQuery 单个会话/频道内的聊天气泡流分页查询参数
@@ -163,63 +349,116 @@ func appendSearchCondition(where *[]string, args *[]any, rawSearch string) {
 	}
 }
 
-// UpdateSenderPref 更新联系人的置顶（pin/unpin）、静音（mute/unmute）或归档（archive/unarchive）状态
-func (s *Store) UpdateSenderPref(senderKey, action string) error {
-	key := strings.ToLower(strings.TrimSpace(senderKey))
-	if key == "" {
-		return errors.New("缺少有效的会话标识")
+// UpdateSenderPrefsBatch 批量更新联系人的置顶、静音、归档或手动分类覆盖状态
+func (s *Store) UpdateSenderPrefsBatch(senderKeys []string, action string) (int, error) {
+	seen := make(map[string]struct{}, len(senderKeys))
+	keys := make([]string, 0, len(senderKeys))
+	for _, raw := range senderKeys {
+		k := strings.ToLower(strings.TrimSpace(raw))
+		if k == "" {
+			continue
+		}
+		if _, exists := seen[k]; exists {
+			continue
+		}
+		seen[k] = struct{}{}
+		keys = append(keys, k)
 	}
+	if len(keys) == 0 {
+		return 0, errors.New("缺少有效的会话标识")
+	}
+
+	act := strings.ToLower(strings.TrimSpace(action))
+	switch act {
+	case "pin", "unpin", "mute", "unmute", "archive", "unarchive", "set_people", "set_feeds", "clear_category":
+	default:
+		return 0, errors.New("不支持的会话偏好操作")
+	}
+
 	now := time.Now().UTC()
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	switch action {
-	case "pin":
-		_, err := s.writeDB.Exec(`
-			INSERT INTO sender_prefs(sender_key, is_pinned, pinned_at, is_archived, updated_at)
-			VALUES(?, 1, ?, 0, ?)
-			ON CONFLICT(sender_key) DO UPDATE SET is_pinned = 1, pinned_at = excluded.pinned_at, is_archived = 0, updated_at = excluded.updated_at
-		`, key, now, now)
-		return err
-	case "unpin":
-		_, err := s.writeDB.Exec(`
-			INSERT INTO sender_prefs(sender_key, is_pinned, updated_at)
-			VALUES(?, 0, ?)
-			ON CONFLICT(sender_key) DO UPDATE SET is_pinned = 0, pinned_at = NULL, updated_at = excluded.updated_at
-		`, key, now)
-		return err
-	case "mute":
-		_, err := s.writeDB.Exec(`
-			INSERT INTO sender_prefs(sender_key, is_muted, updated_at)
-			VALUES(?, 1, ?)
-			ON CONFLICT(sender_key) DO UPDATE SET is_muted = 1, updated_at = excluded.updated_at
-		`, key, now)
-		return err
-	case "unmute":
-		_, err := s.writeDB.Exec(`
-			INSERT INTO sender_prefs(sender_key, is_muted, updated_at)
-			VALUES(?, 0, ?)
-			ON CONFLICT(sender_key) DO UPDATE SET is_muted = 0, updated_at = excluded.updated_at
-		`, key, now)
-		return err
-	case "archive":
-		_, err := s.writeDB.Exec(`
-			INSERT INTO sender_prefs(sender_key, is_archived, is_pinned, updated_at)
-			VALUES(?, 1, 0, ?)
-			ON CONFLICT(sender_key) DO UPDATE SET is_archived = 1, is_pinned = 0, pinned_at = NULL, updated_at = excluded.updated_at
-		`, key, now)
-		return err
-	case "unarchive":
-		_, err := s.writeDB.Exec(`
-			INSERT INTO sender_prefs(sender_key, is_archived, updated_at)
-			VALUES(?, 0, ?)
-			ON CONFLICT(sender_key) DO UPDATE SET is_archived = 0, updated_at = excluded.updated_at
-		`, key, now)
-		return err
-	default:
-		return errors.New("不支持的会话偏好操作")
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return 0, err
 	}
+
+	for _, key := range keys {
+		var execErr error
+		switch act {
+		case "pin":
+			_, execErr = tx.Exec(`
+				INSERT INTO sender_prefs(sender_key, is_pinned, pinned_at, is_archived, updated_at)
+				VALUES(?, 1, ?, 0, ?)
+				ON CONFLICT(sender_key) DO UPDATE SET is_pinned = 1, pinned_at = excluded.pinned_at, is_archived = 0, updated_at = excluded.updated_at
+			`, key, now, now)
+		case "unpin":
+			_, execErr = tx.Exec(`
+				INSERT INTO sender_prefs(sender_key, is_pinned, updated_at)
+				VALUES(?, 0, ?)
+				ON CONFLICT(sender_key) DO UPDATE SET is_pinned = 0, pinned_at = NULL, updated_at = excluded.updated_at
+			`, key, now)
+		case "mute":
+			_, execErr = tx.Exec(`
+				INSERT INTO sender_prefs(sender_key, is_muted, updated_at)
+				VALUES(?, 1, ?)
+				ON CONFLICT(sender_key) DO UPDATE SET is_muted = 1, updated_at = excluded.updated_at
+			`, key, now)
+		case "unmute":
+			_, execErr = tx.Exec(`
+				INSERT INTO sender_prefs(sender_key, is_muted, updated_at)
+				VALUES(?, 0, ?)
+				ON CONFLICT(sender_key) DO UPDATE SET is_muted = 0, updated_at = excluded.updated_at
+			`, key, now)
+		case "archive":
+			_, execErr = tx.Exec(`
+				INSERT INTO sender_prefs(sender_key, is_archived, is_pinned, updated_at)
+				VALUES(?, 1, 0, ?)
+				ON CONFLICT(sender_key) DO UPDATE SET is_archived = 1, is_pinned = 0, pinned_at = NULL, updated_at = excluded.updated_at
+			`, key, now)
+		case "unarchive":
+			_, execErr = tx.Exec(`
+				INSERT INTO sender_prefs(sender_key, is_archived, updated_at)
+				VALUES(?, 0, ?)
+				ON CONFLICT(sender_key) DO UPDATE SET is_archived = 0, updated_at = excluded.updated_at
+			`, key, now)
+		case "set_people":
+			_, execErr = tx.Exec(`
+				INSERT INTO sender_prefs(sender_key, category_override, updated_at)
+				VALUES(?, 'people', ?)
+				ON CONFLICT(sender_key) DO UPDATE SET category_override = 'people', updated_at = excluded.updated_at
+			`, key, now)
+		case "set_feeds":
+			_, execErr = tx.Exec(`
+				INSERT INTO sender_prefs(sender_key, category_override, updated_at)
+				VALUES(?, 'feeds', ?)
+				ON CONFLICT(sender_key) DO UPDATE SET category_override = 'feeds', updated_at = excluded.updated_at
+			`, key, now)
+		case "clear_category":
+			_, execErr = tx.Exec(`
+				INSERT INTO sender_prefs(sender_key, category_override, updated_at)
+				VALUES(?, '', ?)
+				ON CONFLICT(sender_key) DO UPDATE SET category_override = '', updated_at = excluded.updated_at
+			`, key, now)
+		}
+		if execErr != nil {
+			_ = tx.Rollback()
+			return 0, execErr
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(keys), nil
+}
+
+// UpdateSenderPref 更新单个联系人的置顶（pin/unpin）、静音（mute/unmute）、归档（archive/unarchive）或分类覆盖状态
+func (s *Store) UpdateSenderPref(senderKey, action string) error {
+	_, err := s.UpdateSenderPrefsBatch([]string{senderKey}, action)
+	return err
 }
 
 // IsSenderMuted 判断指定发件人是否已被用户设为静音免打扰
@@ -310,6 +549,12 @@ func (s *Store) GetOTPBotSummary(accountID int64) (OTPBotSummary, error) {
 
 // ListSenderThreads 按联系人聚合并支持置顶优先、静音标识与归档夹过滤
 func (s *Store) ListSenderThreads(q ThreadQuery) ([]SenderThread, int, error) {
+	threads, total, _, err := s.ListSenderThreadsWithCounts(q)
+	return threads, total, err
+}
+
+// ListSenderThreadsWithCounts 按联系人聚合会话，同时返回不受 Category 过滤影响的跨分类准确计数
+func (s *Store) ListSenderThreadsWithCounts(q ThreadQuery) ([]SenderThread, int, CategoryCounts, error) {
 	if q.Limit <= 0 || q.Limit > 300 {
 		q.Limit = 150
 	}
@@ -350,7 +595,7 @@ func (s *Store) ListSenderThreads(q ThreadQuery) ([]SenderThread, int, error) {
 		filterSQL = " AND " + strings.Join(filterConds, " AND ")
 	}
 
-	cteSQL := fmt.Sprintf(`
+	listSQL := fmt.Sprintf(`
 		WITH base AS (
 			SELECT
 				m.id,
@@ -381,30 +626,15 @@ func (s *Store) ListSenderThreads(q ThreadQuery) ([]SenderThread, int, error) {
 				COUNT(*) AS total_count,
 				COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
 				COALESCE(SUM(CASE WHEN otp_code != '' THEN 1 ELSE 0 END), 0) AS otp_count,
+				COALESCE(SUM(CASE WHEN verify_url != '' THEN 1 ELSE 0 END), 0) AS verify_count,
+				COALESCE(SUM(CASE WHEN direction = 'outbound' THEN 1 ELSE 0 END), 0) AS outbound_count,
 				COALESCE(SUM(CASE WHEN is_starred = 1 THEN 1 ELSE 0 END), 0) AS starred_count,
 				COUNT(DISTINCT account_id) AS account_count,
 				MAX(CASE WHEN direction != 'outbound' AND TRIM(from_name) != '' THEN from_name ELSE '' END) AS peer_name,
 				MAX(CASE WHEN direction != 'outbound' AND TRIM(from_address) != '' THEN from_address ELSE '' END) AS peer_addr
 			FROM base
 			GROUP BY sender_key
-		)
-	`, SenderKeyExpr, whereSQL)
-
-	var total int
-	countSQL := cteSQL + fmt.Sprintf(`
-		SELECT COUNT(*)
-		FROM agg
-		LEFT JOIN sender_prefs sp ON sp.sender_key = agg.sender_key
-		WHERE 1=1%s
-	`, filterSQL)
-	if err := s.readDB.QueryRow(countSQL, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	if total == 0 {
-		return []SenderThread{}, 0, nil
-	}
-
-	listSQL := cteSQL + fmt.Sprintf(`,
+		),
 		latest AS (
 			SELECT
 				base.*,
@@ -418,9 +648,12 @@ func (s *Store) ListSenderThreads(q ThreadQuery) ([]SenderThread, int, error) {
 			COALESCE(sp.is_pinned, 0),
 			COALESCE(sp.is_muted, 0),
 			COALESCE(sp.is_archived, 0),
+			COALESCE(sp.category_override, ''),
 			agg.total_count,
 			agg.unread_count,
 			agg.otp_count,
+			agg.verify_count,
+			agg.outbound_count,
 			agg.starred_count,
 			agg.account_count,
 			latest.id,
@@ -445,21 +678,22 @@ func (s *Store) ListSenderThreads(q ThreadQuery) ([]SenderThread, int, error) {
 		LEFT JOIN sender_prefs sp ON sp.sender_key = agg.sender_key
 		WHERE 1=1%s
 		ORDER BY COALESCE(sp.is_pinned, 0) DESC, sp.pinned_at DESC, latest.received_at DESC, latest.id DESC
-		LIMIT ? OFFSET ?
-	`, filterSQL)
+	`, SenderKeyExpr, whereSQL, filterSQL)
 
-	listArgs := append(append([]any{}, args...), q.Limit, q.Offset)
-	rows, err := s.readDB.Query(listSQL, listArgs...)
+	rows, err := s.readDB.Query(listSQL, args...)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, CategoryCounts{}, err
 	}
 	defer rows.Close()
 
-	out := make([]SenderThread, 0)
+	var counts CategoryCounts
+	catFilter := strings.ToLower(strings.TrimSpace(q.Category))
+	filtered := make([]SenderThread, 0)
+
 	for rows.Next() {
 		var t SenderThread
-		var peerName, peerAddr, latestFromName, latestFromAddr, latestToAddr string
-		var pinned, muted, archived, isRead, isStarred, hasAtt int
+		var peerName, peerAddr, rawOverride, latestFromName, latestFromAddr, latestToAddr string
+		var pinned, muted, archived, verifyCount, isRead, isStarred, hasAtt int
 		if err := rows.Scan(
 			&t.SenderKey,
 			&peerName,
@@ -467,9 +701,12 @@ func (s *Store) ListSenderThreads(q ThreadQuery) ([]SenderThread, int, error) {
 			&pinned,
 			&muted,
 			&archived,
+			&rawOverride,
 			&t.TotalCount,
 			&t.UnreadCount,
 			&t.OTPCount,
+			&verifyCount,
+			&t.OutboundCount,
 			&t.StarredCount,
 			&t.AccountCount,
 			&t.LastMessageID,
@@ -490,7 +727,7 @@ func (s *Store) ListSenderThreads(q ThreadQuery) ([]SenderThread, int, error) {
 			&isStarred,
 			&hasAtt,
 		); err != nil {
-			return nil, 0, err
+			return nil, 0, CategoryCounts{}, err
 		}
 
 		if t.LastDirection == "" {
@@ -519,15 +756,124 @@ func (s *Store) ListSenderThreads(q ThreadQuery) ([]SenderThread, int, error) {
 			t.SenderName = "未知联系人"
 		}
 
+		normOverride := strings.ToLower(strings.TrimSpace(rawOverride))
+		if normOverride == "people" || normOverride == "feeds" {
+			t.CategoryOverride = normOverride
+		}
+		addrForInfer := t.SenderAddress
+		if addrForInfer == "" {
+			addrForInfer = peerAddr
+		}
+		t.Category = InferSenderCategory(t.SenderKey, addrForInfer, t.CategoryOverride, t.OTPCount, verifyCount, t.OutboundCount)
+
 		t.IsPinned = pinned != 0
 		t.IsMuted = muted != 0
 		t.IsArchived = archived != 0
 		t.LastIsRead = isRead != 0
 		t.LastIsStarred = isStarred != 0
 		t.LastHasAttachments = hasAtt != 0
-		out = append(out, t)
+
+		counts.All++
+		if t.Category == "feeds" {
+			counts.Feeds++
+		} else {
+			counts.People++
+		}
+
+		if catFilter == "people" || catFilter == "feeds" {
+			if t.Category != catFilter {
+				continue
+			}
+		}
+		filtered = append(filtered, t)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, CategoryCounts{}, err
+	}
+
+	total := len(filtered)
+	if total == 0 || q.Offset >= total {
+		return []SenderThread{}, total, counts, nil
+	}
+	end := q.Offset + q.Limit
+	if end > total {
+		end = total
+	}
+	return filtered[q.Offset:end], total, counts, nil
+}
+
+// GetTGTriagePlan 生成 TeleMail 一分钟快速分拣计划（未读验证码 + 未置顶未星标未归档通知订阅源）
+func (s *Store) GetTGTriagePlan(accountID int64) (TGTriagePlan, error) {
+	plan := TGTriagePlan{
+		UnreadOTPIDs: []int64{},
+		FeedSenders:  []TriageSenderCandidate{},
+	}
+
+	otpSQL := `
+		SELECT m.id, m.received_at
+		FROM messages m
+		WHERE m.is_deleted = 0 AND m.is_read = 0 AND m.otp_code != ''
+	`
+	var args []any
+	if accountID > 0 {
+		otpSQL += " AND m.account_id = ?"
+		args = append(args, accountID)
+	}
+	otpSQL += " ORDER BY m.received_at DESC, m.id DESC"
+
+	rows, err := s.readDB.Query(otpSQL, args...)
+	if err != nil {
+		return plan, err
+	}
+	staleCutoff := time.Now().Add(-24 * time.Hour)
+	for rows.Next() {
+		var id int64
+		var recvAt time.Time
+		if scanErr := rows.Scan(&id, &recvAt); scanErr != nil {
+			_ = rows.Close()
+			return plan, scanErr
+		}
+		plan.UnreadOTPIDs = append(plan.UnreadOTPIDs, id)
+		if recvAt.Before(staleCutoff) {
+			plan.StaleUnreadOTPCount++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return plan, err
+	}
+	_ = rows.Close()
+	plan.UnreadOTPCount = len(plan.UnreadOTPIDs)
+
+	feedThreads, _, _, err := s.ListSenderThreadsWithCounts(ThreadQuery{
+		AccountID: accountID,
+		Category:  "feeds",
+		Archived:  false,
+		Limit:     300,
+	})
+	if err != nil {
+		return plan, err
+	}
+	for _, t := range feedThreads {
+		if t.IsPinned || t.IsArchived || t.StarredCount > 0 {
+			continue
+		}
+		plan.FeedSenders = append(plan.FeedSenders, TriageSenderCandidate{
+			SenderKey:      t.SenderKey,
+			SenderName:     t.SenderName,
+			SenderAddress:  t.SenderAddress,
+			TotalCount:     t.TotalCount,
+			UnreadCount:    t.UnreadCount,
+			OTPCount:       t.OTPCount,
+			LastSubject:    t.LastSubject,
+			LastReceivedAt: t.LastReceivedAt,
+		})
+		if len(plan.FeedSenders) >= 50 {
+			break
+		}
+	}
+	plan.TotalCleanable = plan.UnreadOTPCount + len(plan.FeedSenders)
+	return plan, nil
 }
 
 // ListChannelThreads 按收件邮箱账号聚合频道列表
