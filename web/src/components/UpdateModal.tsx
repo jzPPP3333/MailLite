@@ -26,7 +26,7 @@ import {
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 
-interface UpdateModalProps {
+export interface UpdateModalProps {
   open: boolean;
   initialVersionInfo?: SystemVersionInfo | null;
   onClose: () => void;
@@ -374,29 +374,29 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const methodGuidance = (m?: InstallMethod) => {
     if (IS_LITE_EDITION && m === 'standalone') {
       return tr(
-        'Lite 纯收件版严格保持二进制零非 IMAP 外联，推荐使用下方官方 SHA-256 验签脚本一键升级：',
-        'Lite edition keeps zero non-IMAP outbound code in the binary. Upgrade safely with the SHA-256 verified installer:'
+        'Lite 纯收件版不包含后台自更新模块，请在终端执行验签脚本升级：',
+        'Lite edition omits background self-update; run the SHA-256 verified installer in terminal:'
       );
     }
     switch (m) {
       case 'docker':
         return tr(
-          '检测到当前运行在 Docker 容器内，请拉取最新多架构镜像重建容器：',
+          '当前运行在 Docker 容器内，请拉取最新多架构镜像重建容器：',
           'Running inside a Docker container. Pull the latest multi-arch image and recreate:'
         );
       case 'homebrew':
         return tr(
-          '检测到通过 Homebrew 安装，请使用 brew 升级以保持包管理状态一致：',
+          '当前通过 Homebrew 安装，请使用 brew 升级以保持包管理状态一致：',
           'Installed via Homebrew. Upgrade with brew to keep formula metadata in sync:'
         );
       case 'readonly_binary':
         return tr(
-          '当前二进制所在目录需管理员写权限，请在终端运行官方验签安装命令完成升级：',
+          '当前二进制目录需管理员写权限，请在终端运行验签安装命令完成升级：',
           'Executable directory requires elevated write permission. Run the verified installer in your terminal:'
         );
       default:
         return tr(
-          '你也可以使用终端一键验签升级命令：',
+          '也可使用终端命令升级：',
           'Or upgrade manually from your terminal:'
         );
     }
@@ -430,8 +430,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                 {tr(
-                  '仅在手动点击时查询 GitHub Releases · 零后台静默联网',
-                  'Manual check only · Zero background update telemetry'
+                  '手动查询 GitHub Releases · 无后台自动联网',
+                  'Manual GitHub Releases check · No background requests'
                 )}
               </p>
             </div>
@@ -460,13 +460,15 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                     {info.current_version}
                   </span>
                   <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase ${
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
                       info.edition === 'lite'
                         ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                         : 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
                     }`}
                   >
-                    {info.edition}
+                    {info.edition === 'lite'
+                      ? tr('Lite 纯收件版', 'Lite Edition')
+                      : tr('Full 完整版', 'Full Edition')}
                   </span>
                   <span className="px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-[10px] font-medium">
                     {info.os}/{info.arch} · {methodLabel(info.install_method)}
@@ -653,8 +655,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                           <Loader2 className="w-4 h-4 animate-spin" />
                           <span>
                             {tr(
-                              '正在下载安装包并核验官方 SHA256SUMS.txt...',
-                              'Downloading & verifying official SHA256SUMS.txt...'
+                              '正在下载安装包并校验 SHA256SUMS.txt...',
+                              'Downloading & verifying SHA256SUMS.txt...'
                             )}
                           </span>
                         </>
@@ -663,8 +665,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                           <Download className="w-4 h-4" />
                           <span>
                             {tr(
-                              `一键验签升级至 ${checkResult.latest_version} 并自动重启`,
-                              `Verify SHA-256 & Update to ${checkResult.latest_version} Now`
+                              `Full 完整版验签升级至 ${checkResult.latest_version} 并重启`,
+                              `Verify SHA-256 & Update to ${checkResult.latest_version}`
                             )}
                           </span>
                         </>
@@ -674,8 +676,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                       <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                       <span>
                         {tr(
-                          '自动复用海外代理高速下载，强制核对官方 SHA-256 签名并保留回滚保护',
-                          'Uses configured proxy, enforces official SHA-256 verification & atomic rollback'
+                          '复用已配置代理下载，校验 SHA-256 签名并支持失败回滚',
+                          'Uses configured proxy with SHA-256 verification & atomic rollback'
                         )}
                       </span>
                     </div>

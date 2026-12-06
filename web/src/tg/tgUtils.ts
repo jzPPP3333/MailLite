@@ -5,6 +5,7 @@ import {
   type TGSenderCategory,
 } from '../api/client';
 import { getCurrentLocale, trStatic } from '../i18n';
+import { formatCompactChatTime } from '../utils/time';
 
 // Telegram 官方风格的 7 组标志性渐变头像色盘
 const TG_AVATAR_GRADIENTS = [
@@ -18,10 +19,6 @@ const TG_AVATAR_GRADIENTS = [
 ];
 
 export type TGTimeBucket = 'today' | 'yesterday' | 'this_week' | 'earlier';
-
-export function computeSenderKey(fromAddress?: string, fromName?: string): string {
-  return computeConversationKey('inbound', fromAddress, fromName, '');
-}
 
 export function computeConversationKey(
   direction?: string,
@@ -656,59 +653,7 @@ export function getAttachmentKindBadge(
 
 // Telegram 左侧会话列表紧凑时间格式（今天显示刚刚/HH:mm，昨天，本周显示周几，更早显示日期）
 export function formatTGChatListTime(iso?: string): string {
-  if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-
-  const isEn = getCurrentLocale() === 'en';
-  const localeTag = isEn ? 'en-US' : 'zh-CN';
-  const now = new Date();
-  const diffSec = Math.floor((now.getTime() - date.getTime()) / 1000);
-  if (diffSec >= 0 && diffSec < 45) {
-    return trStatic('刚刚', 'Just now');
-  }
-
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-  if (sameDay) {
-    return date.toLocaleTimeString(localeTag, {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
-  }
-
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  const isYesterday =
-    date.getFullYear() === yesterday.getFullYear() &&
-    date.getMonth() === yesterday.getMonth() &&
-    date.getDate() === yesterday.getDate();
-  if (isYesterday) return trStatic('昨天', 'Yesterday');
-
-  const diffDays = Math.floor((now.getTime() - date.getTime()) / 86400000);
-  if (diffDays >= 0 && diffDays < 6) {
-    const weekdays = isEn
-      ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-      : ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-    return weekdays[date.getDay()];
-  }
-
-  if (date.getFullYear() === now.getFullYear()) {
-    if (isEn) {
-      return date.toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-      });
-    }
-    return `${date.getMonth() + 1}/${date.getDate()}`;
-  }
-  if (isEn) {
-    return `${date.getMonth() + 1}/${date.getDate()}/${String(date.getFullYear()).slice(2)}`;
-  }
-  return `${String(date.getFullYear()).slice(2)}/${date.getMonth() + 1}/${date.getDate()}`;
+  return formatCompactChatTime(iso, getCurrentLocale() === 'en');
 }
 
 // 气泡右下角精确时分（如 14:28）

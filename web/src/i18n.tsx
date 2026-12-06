@@ -207,7 +207,7 @@ const EN_PRESETS: Record<string, PresetTrans> = {
     domain_desc: 'outlook.com / hotmail.com',
     badge: 'App Password',
     auth_hint:
-      'Generate an app password under Microsoft Account → Security → Advanced security options.',
+      'Generate an app password under Microsoft Account → Security → Advanced security options (note: some newer personal accounts require work/school or app password support enabled).',
     auth_button_label: 'Open Microsoft Security Settings',
   },
   yahoo: {
@@ -231,7 +231,7 @@ const EN_PRESETS: Record<string, PresetTrans> = {
     domain_desc: 'exmail.qq.com · WeCom Mail',
     badge: 'Client Password',
     auth_hint:
-      'Sign in to Tencent Exmail web → Settings → Client Settings to generate a dedicated client password.',
+      'Sign in to Tencent Exmail web → Settings → Client Settings, enable WeChat-bound secure login, and generate a dedicated client password.',
     auth_button_label: 'Open Tencent Exmail Console',
   },
   aliyun_qiye: {
@@ -303,16 +303,17 @@ export function localizePreset<
 
 export function localizeProxyLabel(label: string, isEn: boolean): string {
   if (!isEn || !label) return label;
+  // 先替换完整短语，再替换通用词，避免“免填端口”被提前拆成“免填Port”导致失配
   return label
+    .replace(
+      '系统直连 / TUN 虚拟网卡模式（免填端口）',
+      'Direct / TUN Virtual NIC Mode (No port needed)'
+    )
     .replace('macOS 系统代理', 'macOS System Proxy')
     .replace('Windows 系统代理', 'Windows System Proxy')
     .replace('系统环境变量代理', 'Env System Proxy')
     .replace('混合端口', 'Mixed Port')
     .replace('端口', 'Port')
     .replace('代理', 'Proxy')
-    .replace('本地通用', 'Local Generic')
-    .replace(
-      '系统直连 / TUN 虚拟网卡模式（免填端口）',
-      'Direct / TUN Virtual NIC Mode (No port needed)'
-    );
+    .replace('本地通用', 'Local Generic');
 }

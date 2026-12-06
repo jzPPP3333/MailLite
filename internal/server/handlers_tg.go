@@ -3,7 +3,6 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -24,14 +23,23 @@ func (s *Server) registerFullEditionRoutes() {
 }
 
 func (s *Server) handleTestBark(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRemoteAdminAuth(w, r, "测试 Bark 推送") {
+		return
+	}
 	var req struct {
 		BarkURL      string `json:"bark_url"`
 		BarkAutoCopy bool   `json:"bark_auto_copy"`
 		PublicURL    string `json:"public_url"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &req, true, "请求参数格式错误") {
+		return
+	}
 
-	saved, _ := s.store.GetSettings()
+	saved, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取系统配置失败")
+		return
+	}
 	target := strings.TrimSpace(req.BarkURL)
 	if target == "" {
 		target = saved.BarkURL
@@ -46,7 +54,7 @@ func (s *Server) handleTestBark(w http.ResponseWriter, r *http.Request) {
 		pubURL = saved.PublicURL
 	}
 
-	err := notify.SendBarkNotifications(r.Context(), []store.MessageSummary{
+	err = notify.SendBarkNotifications(r.Context(), []store.MessageSummary{
 		{
 			AccountEmail: "demo@example.com",
 			FromName:     "MailLite",
@@ -80,7 +88,11 @@ func (s *Server) handleTranslateMessage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	settings, _ := s.store.GetSettings()
+	settings, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取系统配置失败")
+		return
+	}
 	if settings.DisableOnlineTranslate {
 		writeError(w, http.StatusForbidden, "当前已在隐私设置中彻底禁用外部在线翻译")
 		return
@@ -115,11 +127,16 @@ func (s *Server) handleTranslateMessage(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleTGSendMail(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRemoteAdminAuth(w, r, "发送外部邮件") {
+		return
+	}
 	// 允许最多 28MB 请求体以支持 Base64 附件上传
-	r.Body = http.MaxBytesReader(w, r.Body, 28*1024*1024)
 	var in mail.SendMailInput
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		writeError(w, http.StatusBadRequest, "发信参数解析失败或附件超出限制")
+	if !decodeJSONRequest(w, r, 28*1024*1024, &in, false, "发信参数解析失败或附件超出限制") {
+		return
+	}
+	if s.manager == nil {
+		writeError(w, http.StatusServiceUnavailable, "邮件管理器尚未就绪")
 		return
 	}
 	summary, err := s.manager.SendMail(r.Context(), in)
@@ -131,14 +148,23 @@ func (s *Server) handleTGSendMail(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTestTelegramBot(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRemoteAdminAuth(w, r, "测试 Telegram Bot 推送") {
+		return
+	}
 	var req struct {
 		BotToken  string `json:"tg_bot_token"`
 		ChatID    string `json:"tg_chat_id"`
 		PublicURL string `json:"public_url"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &req, true, "请求参数格式错误") {
+		return
+	}
 
-	saved, _ := s.store.GetSettings()
+	saved, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取系统配置失败")
+		return
+	}
 	token := strings.TrimSpace(req.BotToken)
 	if token == "" {
 		token = saved.TGBotToken
@@ -156,7 +182,7 @@ func (s *Server) handleTestTelegramBot(w http.ResponseWriter, r *http.Request) {
 		pubURL = saved.PublicURL
 	}
 
-	err := notify.SendTelegramBotNotifications(r.Context(), []store.MessageSummary{
+	err = notify.SendTelegramBotNotifications(r.Context(), []store.MessageSummary{
 		{
 			AccountEmail: "demo@gmail.com",
 			FromName:     "TeleMail Bot",

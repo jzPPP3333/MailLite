@@ -14,13 +14,24 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
-	"golang.org/x/net/proxy"
-
+	"mailbox-hub/internal/httputil"
 	"mailbox-hub/internal/store"
 )
 
-const defaultBarkServer = "https://api.day.app"
+const (
+	defaultBarkServer       = "https://api.day.app"
+	maxBarkErrorBodyBytes   = 512
+	maxBarkSuccessBodyBytes = 8 * 1024
+)
+
+var (
+	newBarkHTTPClient = buildBarkHTTPClient
+	lookupBarkIPAddr  = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+		return net.DefaultResolver.LookupIPAddr(ctx, host)
+	}
+)
 
 // BarkConfig 封装 Bark 推送所需的运行参数
 type BarkConfig struct {
@@ -52,15 +63,29 @@ func ParseBarkTarget(raw string) (pushEndpoint string, deviceKey string, err err
 	}
 
 	if !strings.Contains(s, "://") && !strings.Contains(s, "/") {
+		if strings.ContainsAny(s, " \t\r\n:?#@\\") {
+			return "", "", errors.New("Bark Device Key 或地址格式无效，示例: https://api.day.app/你的Key")
+		}
 		return defaultBarkServer + "/push", s, nil
 	}
 
-	if !strings.Contains(s, "://") {
+	if !strings.Contains(s, "://") && !hasExplicitSchemePrefix(s) {
 		s = "https://" + s
 	}
 	u, err := url.Parse(s)
-	if err != nil || u.Host == "" {
+	if err != nil {
 		return "", "", errors.New("Bark 地址格式无效，示例: https://api.day.app/你的Key")
+	}
+
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", "", errors.New("Bark 地址仅支持 http 或 https 协议")
+	}
+	if strings.TrimSpace(u.Host) == "" || strings.TrimSpace(u.Hostname()) == "" {
+		return "", "", errors.New("Bark 地址缺少有效主机名，示例: https://api.day.app/你的Key")
+	}
+	if err := validateBarkHost(u.Hostname()); err != nil {
+		return "", "", err
 	}
 
 	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
@@ -75,8 +100,86 @@ func ParseBarkTarget(raw string) (pushEndpoint string, deviceKey string, err err
 	}
 
 	deviceKey = cleanSegs[0]
-	base := fmt.Sprintf("%s://%s", u.Scheme, u.Host)
+	base := fmt.Sprintf("%s://%s", scheme, u.Host)
 	return base + "/push", deviceKey, nil
+}
+
+// hasExplicitSchemePrefix 判断形如 "file:/etc/passwd" 或 "javascript:alert(1)/x" 是否显式带非端口协议头
+func hasExplicitSchemePrefix(s string) bool {
+	slashIdx := strings.IndexByte(s, '/')
+	head := s
+	if slashIdx >= 0 {
+		head = s[:slashIdx]
+	}
+	colonIdx := strings.IndexByte(head, ':')
+	if colonIdx <= 0 {
+		return false
+	}
+	// IPv6 字面量（如 [fd00::1]:8080/key）不是 scheme 前缀
+	if strings.HasPrefix(head, "[") {
+		return false
+	}
+	// host:port 形态（如 192.168.1.5:8080/key）冒号后全为数字，属于端口而非 scheme
+	rest := head[colonIdx+1:]
+	if rest != "" {
+		allDigits := true
+		for i := 0; i < len(rest); i++ {
+			if rest[i] < '0' || rest[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			return false
+		}
+	}
+	scheme := head[:colonIdx]
+	for i := 0; i < len(scheme); i++ {
+		c := scheme[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isLetter {
+			return false
+		}
+		if !isLetter && !isDigit && c != '+' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+// validateBarkHost 阻断回环地址与常见云元数据主机名，同时允许普通内网自建 Bark（如 192.168.x.x / 10.x.x.x / 172.16-31.x.x）
+func validateBarkHost(hostname string) error {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
+	if h == "" {
+		return errors.New("Bark 地址缺少有效主机名")
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return errors.New("禁止将 Bark 推送指向本机回环地址")
+	}
+	if h == "metadata.google.internal" || strings.HasSuffix(h, ".metadata.google.internal") ||
+		h == "metadata.goog" || strings.HasSuffix(h, ".metadata.goog") ||
+		h == "instance-data.ec2.internal" {
+		return errors.New("禁止将 Bark 推送指向云元数据地址")
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return validateBarkIP(ip)
+	}
+	return nil
+}
+
+// validateBarkIP 二次校验实际 IP，拦截回环、链路本地/云元数据与未指定地址，放行公网与普通内网自建地址
+func validateBarkIP(ip net.IP) error {
+	if ip == nil {
+		return errors.New("无效的目标 IP 地址")
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+	}
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		return fmt.Errorf("禁止访问受限目标地址 (%s)", ip.String())
+	}
+	return nil
 }
 
 // MaskBarkTarget 对已保存的 Bark Key 进行脱敏展示（如 https://api.day.app/****x9a2）
@@ -121,10 +224,11 @@ func SendBarkNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 		return err
 	}
 
-	cli, err := buildBarkHTTPClient(cfg.ProxyURL)
+	cli, err := newBarkHTTPClient(cfg.ProxyURL)
 	if err != nil {
 		return err
 	}
+	defer closeHTTPClientIdle(cli)
 
 	// 单批超过 3 封时合并推送防止连响轰炸，filtered 按 UID 从旧到新排列，倒序优先突出最新一枚验证码
 	if len(filtered) > 3 {
@@ -144,7 +248,7 @@ func SendBarkNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 		payload := barkPushPayload{
 			DeviceKey: deviceKey,
 			Title:     title,
-			Subtitle:  fmt.Sprintf("收件号: %s", effectiveBarkRecipient(latestMsg)),
+			Subtitle:  fmt.Sprintf("收件号: %s", effectiveRecipient(latestMsg)),
 			Body:      nonEmpty(latestMsg.Subject, latestMsg.Snippet, "点击查看聚合收件箱"),
 			Group:     "MailLite",
 			Copy:      latestOTP,
@@ -168,7 +272,7 @@ func SendBarkNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 		}
 
 		title := sender
-		recipient := effectiveBarkRecipient(m)
+		recipient := effectiveRecipient(m)
 		subtitle := fmt.Sprintf("收件号: %s", recipient)
 		if m.OTPCode != "" {
 			title = fmt.Sprintf("验证码 %s · %s", m.OTPCode, sender)
@@ -178,9 +282,9 @@ func SendBarkNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 		bodyText := strings.TrimSpace(m.Subject)
 		if m.Snippet != "" && m.Snippet != m.Subject {
 			if bodyText != "" {
-				bodyText = bodyText + "\n" + truncateBarkRunes(m.Snippet, 90)
+				bodyText = bodyText + "\n" + truncateRunes(m.Snippet, 90)
 			} else {
-				bodyText = truncateBarkRunes(m.Snippet, 110)
+				bodyText = truncateRunes(m.Snippet, 110)
 			}
 		}
 		if bodyText == "" {
@@ -189,8 +293,8 @@ func SendBarkNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 
 		payload := barkPushPayload{
 			DeviceKey: deviceKey,
-			Title:     truncateBarkRunes(title, 60),
-			Subtitle:  truncateBarkRunes(subtitle, 60),
+			Title:     truncateRunes(title, 60),
+			Subtitle:  truncateRunes(subtitle, 60),
 			Body:      bodyText,
 			Group:     "MailLite",
 			Copy:      m.OTPCode,
@@ -228,19 +332,35 @@ func postBarkJSON(ctx context.Context, cli *http.Client, endpoint string, payloa
 	}
 	defer resp.Body.Close()
 
-	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Bark 返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+		errBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxBarkErrorBodyBytes))
+		snippet := sanitizeErrorSnippet(errBytes)
+		if snippet == "" {
+			return fmt.Errorf("Bark 返回 HTTP %d", resp.StatusCode)
+		}
+		return fmt.Errorf("Bark 返回 HTTP %d: %s", resp.StatusCode, snippet)
 	}
 
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxBarkSuccessBodyBytes))
 	var apiResp struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 	}
 	if json.Unmarshal(respBytes, &apiResp) == nil && apiResp.Code != 0 && apiResp.Code != 200 {
-		return fmt.Errorf("Bark 推送异常 (%d): %s", apiResp.Code, apiResp.Message)
+		return fmt.Errorf("Bark 推送异常 (%d): %s", apiResp.Code, truncateRunes(apiResp.Message, 200))
 	}
 	return nil
+}
+
+func sanitizeErrorSnippet(raw []byte) string {
+	// 若按字节截断落在多字节 UTF-8 中间，回退剔除尾部不完整字节
+	for len(raw) > 0 && !utf8.Valid(raw) {
+		raw = raw[:len(raw)-1]
+	}
+	s := strings.TrimSpace(string(raw))
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	return truncateRunes(s, 200)
 }
 
 func buildBarkHTTPClient(proxyURL string) (*http.Client, error) {
@@ -248,45 +368,82 @@ func buildBarkHTTPClient(proxyURL string) (*http.Client, error) {
 		Timeout:   8 * time.Second,
 		KeepAlive: 30 * time.Second,
 	}
-	tr := &http.Transport{
-		DialContext:         baseDialer.DialContext,
-		TLSHandshakeTimeout: 8 * time.Second,
-	}
-	p := strings.TrimSpace(proxyURL)
-	if p != "" {
-		if !strings.Contains(p, "://") {
-			p = "http://" + p
+	safeDialContext := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("无效的目标地址: %w", err)
 		}
-		if u, err := url.Parse(p); err == nil {
-			switch strings.ToLower(u.Scheme) {
-			case "http", "https":
-				tr.Proxy = http.ProxyURL(u)
-			case "socks5", "socks5h":
-				var auth *proxy.Auth
-				if u.User != nil {
-					pwd, _ := u.User.Password()
-					auth = &proxy.Auth{User: u.User.Username(), Password: pwd}
+		if err := validateBarkHost(host); err != nil {
+			return nil, err
+		}
+		var ips []net.IP
+		if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+			ips = []net.IP{ip}
+		} else {
+			resolved, lookupErr := lookupBarkIPAddr(ctx, host)
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+			for _, item := range resolved {
+				ips = append(ips, item.IP)
+			}
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("无法解析目标主机: %s", host)
+		}
+		for _, ip := range ips {
+			if err := validateBarkIP(ip); err != nil {
+				return nil, err
+			}
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, dialErr := baseDialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		return nil, lastErr
+	}
+
+	cli, err := httputil.NewProxyClient(proxyURL, 12*time.Second, safeDialContext)
+	if err != nil {
+		return nil, err
+	}
+	if tr, ok := cli.Transport.(*http.Transport); ok && tr != nil {
+		if strings.TrimSpace(proxyURL) == "" {
+			// 无显式代理直连时严格走 safeDialContext 防 DNS Rebinding SSRF，不受进程环境变量本地代理干扰
+			tr.Proxy = nil
+		} else if tr.Proxy == nil && tr.DialContext != nil {
+			// SOCKS5 代理模式下对传入隧道的最终目标主机名执行 SSRF 守卫校验
+			socksDial := tr.DialContext
+			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, _, splitErr := net.SplitHostPort(addr)
+				if splitErr != nil {
+					return nil, splitErr
 				}
-				if sd, sErr := proxy.SOCKS5("tcp", u.Host, auth, baseDialer); sErr == nil {
-					if cd, ok := sd.(proxy.ContextDialer); ok {
-						tr.DialContext = cd.DialContext
-					}
+				if err := validateBarkHost(host); err != nil {
+					return nil, err
 				}
+				return socksDial(ctx, network, addr)
 			}
 		}
 	}
-	return &http.Client{
-		Transport: tr,
-		Timeout:   12 * time.Second,
-	}, nil
-}
-
-func truncateBarkRunes(s string, max int) string {
-	r := []rune(strings.TrimSpace(s))
-	if len(r) > max {
-		return string(r[:max]) + "…"
+	cli.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("重定向次数过多")
+		}
+		scheme := strings.ToLower(strings.TrimSpace(req.URL.Scheme))
+		if scheme != "http" && scheme != "https" {
+			return errors.New("拒绝重定向至非 HTTP(S) 协议")
+		}
+		if err := validateBarkHost(req.URL.Hostname()); err != nil {
+			return fmt.Errorf("拒绝重定向至受限目标: %w", err)
+		}
+		return nil
 	}
-	return string(r)
+	return cli, nil
 }
 
 func nonEmpty(vals ...string) string {
@@ -296,11 +453,4 @@ func nonEmpty(vals ...string) string {
 		}
 	}
 	return ""
-}
-
-func effectiveBarkRecipient(m store.MessageSummary) string {
-	if to := strings.TrimSpace(m.ToAddress); to != "" {
-		return to
-	}
-	return m.AccountEmail
 }

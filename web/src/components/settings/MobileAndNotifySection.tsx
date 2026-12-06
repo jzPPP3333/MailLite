@@ -1,0 +1,588 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Bell, Loader2, Power, Copy, Check, QrCode } from 'lucide-react';
+import {
+  api,
+  copyText,
+  type ServiceStatus,
+  type SystemSettings,
+} from '../../api/client';
+import { IS_LITE_EDITION } from '../../edition';
+import { useI18n } from '../../i18n';
+import { PushChannelsSection } from './PushChannelsSection';
+import { useTimedValue } from './useTimedValue';
+
+export interface MobileAndNotifySectionProps {
+  part?: 'desktop' | 'mobile' | 'all';
+  settings: SystemSettings;
+  inputClassName: string;
+  platform: string;
+  isLoopback: boolean;
+  dataDir: string;
+  lanUrls: string[];
+  barkMasked: string;
+  tgMasked: string;
+  serviceStatus: ServiceStatus | null;
+  onPatchSettings: (patch: Partial<SystemSettings>) => void;
+  onReplaceSettings: (next: SystemSettings) => void;
+  onLanUrlsChange: (urls: string[]) => void;
+  onServiceStatusChange: (next: ServiceStatus) => void;
+  onError: (msg: string) => void;
+}
+
+function isBrowserLoopbackHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return (
+    !h ||
+    h === 'localhost' ||
+    h === '::1' ||
+    h === '0.0.0.0' ||
+    h.endsWith('.localhost') ||
+    /^127(?:\.\d{1,3}){3}$/.test(h)
+  );
+}
+
+export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
+  part = 'all',
+  settings,
+  inputClassName,
+  platform,
+  isLoopback,
+  dataDir,
+  lanUrls,
+  barkMasked,
+  tgMasked,
+  serviceStatus,
+  onPatchSettings,
+  onReplaceSettings,
+  onLanUrlsChange,
+  onServiceStatusChange,
+  onError,
+}) => {
+  const { tr } = useI18n();
+  const showDesktop = part === 'desktop' || part === 'all';
+  const showMobile = part === 'mobile' || part === 'all';
+
+  const [testingDesktop, setTestingDesktop] = useState(false);
+  const [desktopToast, triggerDesktopToast] = useTimedValue('');
+  const [togglingService, setTogglingService] = useState(false);
+
+  const [pairingBaseUrl, setPairingBaseUrl] = useState('');
+  const [hasCustomBaseUrl, setHasCustomBaseUrl] = useState(false);
+  const [pairingTarget, setPairingTarget] = useState<'/tg' | '/'>('/tg');
+  const [pairingLoading, setPairingLoading] = useState(false);
+  const [pairingData, setPairingData] = useState<{
+    claim_url: string;
+    qr_svg: string;
+    expires_at: number;
+  } | null>(null);
+  const [pairingLeftSec, setPairingLeftSec] = useState(0);
+  const [copiedClaimUrl, triggerCopiedClaimUrl] = useTimedValue(false);
+  const [copiedUrl, triggerCopiedUrl] = useTimedValue('');
+
+  const nonLoopbackOrigin =
+    !isLoopback &&
+    typeof window !== 'undefined' &&
+    !isBrowserLoopbackHost(window.location.hostname)
+      ? window.location.origin
+      : '';
+
+  const availableBaseUrls = useMemo(() => {
+    const list: string[] = [];
+    const add = (u?: string) => {
+      const clean = (u || '').trim().replace(/\/$/, '');
+      if (clean && !list.includes(clean)) list.push(clean);
+    };
+    add(settings.public_url);
+    add(nonLoopbackOrigin);
+    lanUrls.forEach(add);
+    return list;
+  }, [settings.public_url, nonLoopbackOrigin, lanUrls]);
+
+  useEffect(() => {
+    if (availableBaseUrls.length === 0) return;
+    const shouldSyncDefault =
+      !pairingBaseUrl ||
+      !hasCustomBaseUrl ||
+      (availableBaseUrls.length > 1 &&
+        !availableBaseUrls.includes(pairingBaseUrl));
+    if (shouldSyncDefault && pairingBaseUrl !== availableBaseUrls[0]) {
+      setPairingBaseUrl(availableBaseUrls[0]);
+    }
+  }, [availableBaseUrls, pairingBaseUrl, hasCustomBaseUrl]);
+
+  useEffect(() => {
+    if (!pairingData) {
+      setPairingLeftSec(0);
+      return;
+    }
+    const tick = () => {
+      const rem = Math.max(
+        0,
+        Math.ceil((pairingData.expires_at - Date.now()) / 1000)
+      );
+      setPairingLeftSec(rem);
+      if (rem <= 0) {
+        setPairingData(null);
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [pairingData]);
+
+  const handleTestDesktopNotify = async () => {
+    setTestingDesktop(true);
+    onError('');
+    try {
+      await api.testNotify();
+      triggerDesktopToast(
+        tr('✓ 已触发系统测试通知', '✓ Test notification triggered'),
+        2200
+      );
+    } catch (e: unknown) {
+      onError(
+        e instanceof Error
+          ? e.message
+          : tr('发送系统测试通知失败', 'Failed to send test notification')
+      );
+    } finally {
+      setTestingDesktop(false);
+    }
+  };
+
+  const handleToggleService = async () => {
+    if (!serviceStatus) return;
+    setTogglingService(true);
+    onError('');
+    try {
+      const next = await api.toggleService(!serviceStatus.installed);
+      onServiceStatusChange(next);
+    } catch (e: unknown) {
+      onError(
+        e instanceof Error
+          ? e.message
+          : tr('切换开机自启失败', 'Failed to toggle launch at login')
+      );
+    } finally {
+      setTogglingService(false);
+    }
+  };
+
+  const handleCreatePairing = async () => {
+    let candidateBase = (
+      pairingBaseUrl ||
+      availableBaseUrls[0] ||
+      nonLoopbackOrigin
+    ).trim();
+    setPairingLoading(true);
+    onError('');
+    try {
+      if (isLoopback && !settings.allow_lan) {
+        const nextSettings = { ...settings, allow_lan: true };
+        const saved = await api.saveSettings(nextSettings);
+        onReplaceSettings(saved.settings);
+        if (saved.lan_urls) {
+          onLanUrlsChange(saved.lan_urls);
+          if (!candidateBase && saved.lan_urls.length > 0) {
+            candidateBase = saved.lan_urls[0];
+          }
+        }
+      }
+      const res = await api.createPairing(candidateBase, pairingTarget);
+      setPairingData({
+        claim_url: res.pair_url || res.claim_url,
+        qr_svg: res.qr_svg,
+        expires_at: Date.now() + (res.expires_in || 120) * 1000,
+      });
+    } catch (e: unknown) {
+      onError(
+        e instanceof Error
+          ? e.message
+          : tr('生成扫码配对票据失败', 'Failed to create pairing QR ticket')
+      );
+    } finally {
+      setPairingLoading(false);
+    }
+  };
+
+  return (
+    <>
+      {showDesktop && (
+        <>
+          {platform === 'darwin' && (
+            <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-slate-800 dark:text-slate-200">
+                  {tr('macOS 系统通知与剪贴板', 'macOS Notifications & Clipboard')}
+                </span>
+                <button
+                  type="button"
+                  disabled={testingDesktop}
+                  onClick={handleTestDesktopNotify}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium cursor-pointer disabled:opacity-50"
+                >
+                  {testingDesktop ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
+                  ) : (
+                    <Bell className="w-3.5 h-3.5 text-amber-500" />
+                  )}
+                  <span>{tr('测试弹窗', 'Test Alert')}</span>
+                </button>
+              </div>
+
+              {desktopToast && (
+                <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                  {desktopToast}
+                </div>
+              )}
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-slate-700 dark:text-slate-300">
+                  {tr(
+                    '收到新邮件弹出 macOS 系统横幅通知',
+                    'Show macOS banner notification on new mail'
+                  )}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.desktop_notify}
+                  onChange={(e) =>
+                    onPatchSettings({ desktop_notify: e.target.checked })
+                  }
+                  className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-slate-700 dark:text-slate-300">
+                  {tr('弹窗附带提示音', 'Play notification sound')}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.notify_sound}
+                  onChange={(e) =>
+                    onPatchSettings({ notify_sound: e.target.checked })
+                  }
+                  className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
+                />
+              </label>
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-slate-700 dark:text-slate-300">
+                  {tr(
+                    '收到新验证码自动写入本机剪贴板',
+                    'Auto-copy new OTP codes to local clipboard'
+                  )}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.auto_copy_otp}
+                  onChange={(e) =>
+                    onPatchSettings({ auto_copy_otp: e.target.checked })
+                  }
+                  className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
+                />
+              </label>
+            </div>
+          )}
+
+          {isLoopback && serviceStatus?.supported && (
+            <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
+                  {tr(
+                    'macOS 登录自动启动 (LaunchAgent)',
+                    'Launch at Login on macOS (LaunchAgent)'
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                  {tr('本地加密目录:', 'Encrypted data dir:')}{' '}
+                  <code className="font-mono">{dataDir}</code>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={togglingService}
+                onClick={handleToggleService}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium border transition-colors cursor-pointer shrink-0 ${
+                  serviceStatus.installed
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:border-emerald-500/30 dark:text-emerald-300'
+                    : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <Power className="w-3.5 h-3.5" />
+                <span>
+                  {serviceStatus.installed
+                    ? tr('已开启自启', 'Auto-Start Enabled')
+                    : tr('开启开机自启', 'Enable Auto-Start')}
+                </span>
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {showMobile && (
+        <>
+          <div
+            className={`space-y-3 ${
+              IS_LITE_EDITION || showDesktop
+                ? 'pt-3.5 border-t border-slate-100 dark:border-slate-800'
+                : ''
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <QrCode className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
+                {tr(
+                  '手机扫码配对（支持添加到主屏幕）',
+                  'Mobile QR Pairing & PWA Home Screen'
+                )}
+              </span>
+            </div>
+
+            {isLoopback && (
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-slate-700 dark:text-slate-300">
+                  {tr(
+                    '允许同一 Wi-Fi 或 Tailscale 组网下的手机访问',
+                    'Allow mobile access over local Wi-Fi or Tailscale'
+                  )}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings.allow_lan}
+                  onChange={(e) =>
+                    onPatchSettings({ allow_lan: e.target.checked })
+                  }
+                  className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
+                />
+              </label>
+            )}
+
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    {tr('手机可达的服务地址', 'Reachable Server URL')}
+                  </label>
+                  {availableBaseUrls.length > 1 ? (
+                    <select
+                      value={pairingBaseUrl}
+                      onChange={(e) => {
+                        setHasCustomBaseUrl(true);
+                        setPairingBaseUrl(e.target.value);
+                      }}
+                      className={`${inputClassName} py-1.5 font-mono`}
+                    >
+                      {availableBaseUrls.map((u) => (
+                        <option key={u} value={u}>
+                          {u}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={pairingBaseUrl}
+                      onChange={(e) => {
+                        setHasCustomBaseUrl(true);
+                        setPairingBaseUrl(e.target.value);
+                      }}
+                      placeholder={tr(
+                        '例如 http://192.168.1.10:18888 或 https://mail.example.com',
+                        'e.g. http://192.168.1.10:18888 or https://mail.example.com'
+                      )}
+                      className={`${inputClassName} py-1.5 font-mono`}
+                    />
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                    {tr('扫码后打开界面', 'Open View After Scan')}
+                  </label>
+                  <select
+                    value={pairingTarget}
+                    onChange={(e) =>
+                      setPairingTarget(e.target.value as '/tg' | '/')
+                    }
+                    className={`${inputClassName} py-1.5`}
+                  >
+                    <option value="/tg">
+                      {tr('TeleMail 对话流', 'TeleMail Chat')}
+                    </option>
+                    <option value="/">
+                      {tr('经典三栏收件台', 'Classic 3-Pane')}
+                    </option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {tr(
+                    '二维码仅含一次性随机票据（不含明文口令），单次有效。',
+                    'QR code contains a one-time random ticket (no plaintext PIN) and expires after first scan.'
+                  )}
+                </span>
+                <button
+                  type="button"
+                  disabled={pairingLoading}
+                  onClick={handleCreatePairing}
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium cursor-pointer"
+                >
+                  {pairingLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <QrCode className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {pairingData
+                      ? tr('刷新二维码', 'Refresh QR')
+                      : tr('生成扫码登录', 'Generate QR Login')}
+                  </span>
+                </button>
+              </div>
+
+              {pairingData && (
+                <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center gap-3.5">
+                  <img
+                    src={`data:image/svg+xml;utf8,${encodeURIComponent(
+                      pairingData.qr_svg
+                    )}`}
+                    alt={tr('手机扫码配对二维码', 'Mobile Pairing QR Code')}
+                    className="w-36 h-36 rounded-lg border border-slate-100 bg-white shrink-0"
+                  />
+                  <div className="space-y-2 text-[11px] min-w-0 flex-1">
+                    <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+                      {tr(
+                        `请在 ${pairingLeftSec} 秒内用手机相机扫码登录`,
+                        `Scan with your phone camera within ${pairingLeftSec}s`
+                      )}
+                    </div>
+                    <p className="text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {tr(
+                        '扫码后自动建立 30 天加密会话。在 iOS Safari 点击「分享 → 添加到主屏幕」可作为独立应用打开。',
+                        'Signs in for 30 days automatically. In iOS Safari, tap Share → Add to Home Screen for a full-screen app icon.'
+                      )}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await copyText(pairingData.claim_url);
+                        triggerCopiedClaimUrl(true, 1800);
+                      }}
+                      className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      {copiedClaimUrl ? (
+                        <>
+                          <Check className="w-3 h-3" />
+                          <span>
+                            {tr('已复制一次性登录链接', 'One-time login link copied')}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>
+                            {tr(
+                              '复制一次性登录链接发到手机',
+                              'Copy one-time login link for phone'
+                            )}
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {isLoopback && settings.allow_lan && lanUrls.length > 0 && (
+                <div className="space-y-1 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {tr('本机局域网 / Tailscale 地址：', 'Local LAN / Tailscale URLs:')}
+                  </div>
+                  {lanUrls.map((u) => (
+                    <div
+                      key={u}
+                      className="flex items-center justify-between bg-white dark:bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800"
+                    >
+                      <code className="font-mono text-blue-700 dark:text-blue-400 truncate">
+                        {u}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await copyText(u);
+                          triggerCopiedUrl(u, 1800);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 hover:text-blue-600 cursor-pointer shrink-0"
+                      >
+                        {copiedUrl === u ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-500" />
+                            <span>{tr('已复制', 'Copied')}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>{tr('复制', 'Copy')}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="font-medium text-slate-700 dark:text-slate-300">
+                  {tr(
+                    '外部反代域名或公网访问地址（选填）',
+                    'Public / Reverse Proxy URL (Optional)'
+                  )}
+                </label>
+                {Boolean(nonLoopbackOrigin) &&
+                  settings.public_url.trim().replace(/\/$/, '') !==
+                    nonLoopbackOrigin && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onPatchSettings({ public_url: nonLoopbackOrigin })
+                      }
+                      className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      {tr('填入当前域名', 'Use current origin')}
+                    </button>
+                  )}
+              </div>
+              <input
+                type="text"
+                value={settings.public_url}
+                onChange={(e) => onPatchSettings({ public_url: e.target.value })}
+                placeholder={tr(
+                  '例如 https://mail.example.com（用于通知跳转与公网扫码）',
+                  'e.g. https://mail.example.com (for push deep links & QR pairing)'
+                )}
+                className={`${inputClassName} py-1.5 font-mono`}
+              />
+            </div>
+          </div>
+
+          <PushChannelsSection
+            settings={settings}
+            inputClassName={inputClassName}
+            barkMasked={barkMasked}
+            tgMasked={tgMasked}
+            onPatchSettings={onPatchSettings}
+            onError={onError}
+          />
+        </>
+      )}
+    </>
+  );
+};

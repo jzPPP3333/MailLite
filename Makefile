@@ -2,7 +2,7 @@
 
 BINARY      := bin/mailbox-hub
 BINARY_LITE := bin/mailbox-hub-lite
-VERSION     ?= v1.2.0
+VERSION     ?= v1.2.1
 LDFLAGS     := -s -w -X main.version=$(VERSION)
 
 all: build-both
@@ -13,19 +13,19 @@ web:
 web-lite:
 	cd web && npm run build:lite
 
-# 编译完整功能版 (Full Edition)
+# 编译 Full 完整版
 build-full: web
 	@mkdir -p bin
 	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o $(BINARY) ./cmd/mailbox-hub
 
 build: build-full
 
-# 编译极简纯收件版 (Lite Edition: 物理剥离 SMTP / 在线翻译 / Bark / TG 外联代码)
+# 编译 Lite 纯收件版（物理剥离 SMTP / 在线翻译 / Bark / TG 外联代码）
 build-lite: web-lite
 	@mkdir -p bin
 	CGO_ENABLED=0 go build -tags lite -trimpath -ldflags="$(LDFLAGS)" -o $(BINARY_LITE) ./cmd/mailbox-hub
 
-# 同时编译极简版与完整版两个独立单文件（最终将 dist 保持在完整版状态）
+# 同时编译 Lite 纯收件版与 Full 完整版两个独立单文件（前端产物分别独立嵌入 internal/server/dist_lite 与 internal/server/dist）
 build-both: build-lite build-full
 
 release-lite: web-lite
@@ -44,7 +44,7 @@ release-full: web
 	CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/maillite-full-linux-arm64 ./cmd/mailbox-hub
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/maillite-full-windows-amd64.exe ./cmd/mailbox-hub
 
-# 一次性产出 Lite 极简纯收件版 + Full 完整功能版 全平台共 10 个发行二进制
+# 一次性产出 Lite 纯收件版 + Full 完整版 全平台共 10 个发行二进制
 release-all: release-lite release-full
 
 test:
@@ -57,7 +57,7 @@ run: build-full
 run-lite: build-lite
 	./$(BINARY_LITE) serve --open
 
-# 一键同步全仓版本号: make bump V=patch | make bump V=minor | make bump V=v1.2.0
+# 同步全仓版本号: make bump V=patch | make bump V=minor | make bump V=v1.2.0
 bump:
 	@if [ -z "$(V)" ]; then echo "Usage: make bump V=<patch|minor|major|vX.Y.Z>"; exit 1; fi
 	./scripts/bump-version.sh "$(V)"

@@ -8,6 +8,30 @@ All notable changes to **MailLite** are documented in this file in both Simplifi
 
 ---
 
+## [v1.2.1] - 2026-12-07
+
+### 🇨🇳 更新说明（简体中文）
+
+#### ✨ 新增与体验优化
+- **经典三栏（`/`）`⌘K` 聚光灯命令面板与模块化升级**：为经典三栏工作台新增 `⌘K / Ctrl+K` 全局全文检索（SQLite FTS5）、一键复制最新验证码与快捷指令面板；完成前后端全链路模块化架构重构，并保持设置中心切换标签页时瞬态 API Token 与配对二维码状态不丢失。
+- **多区域邮局路由与多国编码/附件解析增强**：新增 `yahoo.co.jp`、`188.com` / `vip.126.com`（含网易 RFC 2971 `IMAP ID` 握手）、Zoho `.eu / .in / .com.au` 区域预设及 Yahoo 16 位应用密码自动去空格；扩展 `GB18030 / CP936 / EUC-KR / TIS-620 / CP932` 字符集容错解码，保留 Apple Mail / iCloud `inline` PDF/文档附件及嵌套 `message/rfc822` 递归提码。
+
+#### 🐛 问题修复与安全加固
+- **全类型邮箱全量历史回填 IMAP 协议韧性修复**：根治 QQ / 163 邮箱历史非标嵌套 `BODYSTRUCTURE` 触发 `imapwire` 解码中断回填问题（首阶段精简为纯数值 `{UID, RFC822Size}`，超大邮件遇畸形结构或 `NO/BAD` 自动无结构降级重连）；修复 Zoho / Exchange / Yahoo 将 `UID` 置于 `BODY[]` 之后导致误判丢信的隐患（改用 `SeqSet` + `UID` 归属核验）；新增毒丸 `INTERNALDATE` 拆单隔离、连接级看门狗定时器（防代理半开挂死占槽）与服务端频控智能退避防误熔断。
+- **反代扫码配对、SSE 实时流与鉴权 Fail-Closed 加固**：优化远程隧道手机扫码配对默认域名优先级与 `Host` 安全校验，补充 `/api/events` 防反代缓冲头（`X-Accel-Buffering: no`），并加固顶层认证中间件在安全配置读取异常时严格执行 Fail-Closed 拒绝访问。
+
+### 🌐 What's New (English)
+
+#### ✨ Improvements & Enhancements
+- **Classic 3-Pane (`/`) `⌘K` Command Palette & Modular Architecture**: Added `⌘K / Ctrl+K` spotlight FTS5 search, 1-key latest OTP copy, and quick preference toggles to the classic 3-pane workbench; refactored backend & frontend into clean modular packages while preserving transient tokens/QR state across Settings tabs.
+- **Regional Provider Presets & Charset/MIME Resilience**: Added presets & routing for `yahoo.co.jp`, `188.com` / `vip.126.com` (with NetEase RFC 2971 `IMAP ID`), and Zoho `.eu / .in / .com.au` plus automatic whitespace stripping for Yahoo 16-char app passwords; expanded `GB18030 / CP936 / EUC-KR / TIS-620 / CP932` decoding, `inline` PDF/document retention, and recursive `message/rfc822` OTP extraction.
+
+#### 🐛 Bug Fixes & Security Hardening
+- **Cross-Provider Full-Sync IMAP Protocol Hardening**: Eliminated QQ / NetEase malformed nested `BODYSTRUCTURE` wire-decode aborts (lean `{UID, RFC822Size}` metadata pass + automatic structureless fallback for oversized mail); fixed Zoho / Exchange / Yahoo trailing-`UID` silent drops via `SeqSet` + `UID` ownership verification; added per-message fallback isolation for non-standard `INTERNALDATE / FLAGS`, connection-level watchdog timers against half-open proxy stalls, and rate-limit backoff guards.
+- **Tunnel QR Pairing, SSE Streaming & Fail-Closed Auth**: Refined mobile QR pairing domain precedence & `Host` validation behind tunnels, added `X-Accel-Buffering: no` for reverse-proxied SSE streams, and enforced strict fail-closed `503` handling on settings read errors.
+
+---
+
 ## [v1.2.0] - 2026-12-07
 
 ### 🇨🇳 更新说明（简体中文）
@@ -49,6 +73,16 @@ All notable changes to **MailLite** are documented in this file in both Simplifi
 
 ### 🌐 What's New (English)
 - **✨ New Features**: Full bilingual Web UI (`English ⇄ 中文`) with automatic locale detection; added `SHA256SUMS.txt`-verified one-line `install.sh` installer and Homebrew Formulae (`maillite` & `maillite-lite`).
+
+---
+
+## [v1.0.1] - 2026-12-06
+
+### 🇨🇳 更新说明（简体中文）
+- **✨ 新增功能**：为 Lite 纯收件版引入 `TeleMail (/tg)` 多邮箱聚合对话视图并优化验证码提取体验；新增英文文档 `README.en.md` 与中英文切换导航。
+
+### 🌐 What's New (English)
+- **✨ New Features**: Added `TeleMail (/tg)` multi-mailbox chat view and OTP enhancements to Lite Pure-Inbox Edition; added `README.en.md` with bilingual switcher.
 
 ---
 

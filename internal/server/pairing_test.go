@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -322,4 +324,366 @@ func itoa64(n int64) string {
 		n /= 10
 	}
 	return string(buf[i:])
+}
+
+// TestQRFormatInformationISO18004 纯 Go 跨平台验证 ISO/IEC 18004 Format Information 两份副本逐 bit 一致，
+// 且反解出的纠错等级与掩码号能够完整还原编码前的原始载荷字节。
+func TestQRFormatInformationISO18004(t *testing.T) {
+	readTopLeftFormat := func(grid [][]bool) int {
+		bits := 0
+		setBit := func(pos int, v bool) {
+			if v {
+				bits |= 1 << pos
+			}
+		}
+		for i := 0; i <= 5; i++ {
+			setBit(14-i, grid[8][i])
+		}
+		setBit(8, grid[8][7])
+		setBit(7, grid[8][8])
+		setBit(6, grid[7][8])
+		for r := 0; r <= 5; r++ {
+			setBit(r, grid[r][8])
+		}
+		return bits
+	}
+
+	readMirrorFormat := func(grid [][]bool) int {
+		dim := len(grid)
+		bits := 0
+		setBit := func(pos int, v bool) {
+			if v {
+				bits |= 1 << pos
+			}
+		}
+		for i := 0; i < 8; i++ {
+			setBit(i, grid[8][dim-1-i])
+		}
+		for i := 8; i < 15; i++ {
+			setBit(i, grid[dim-15+i][8])
+		}
+		return bits
+	}
+
+	bchRem := func(code int) int {
+		r := code
+		for i := 14; i >= 10; i-- {
+			if ((r >> i) & 1) != 0 {
+				r ^= 0x537 << (i - 10)
+			}
+		}
+		return r
+	}
+
+	// 1. 直接验证 8 种掩码写入的 Format Information 两份副本逐位一致且 BCH(15,5) 校验为 0
+	for mask := 0; mask < 8; mask++ {
+		dim := 21
+		grid := make([][]bool, dim)
+		for r := range grid {
+			grid[r] = make([]bool, dim)
+		}
+		writeQRFormatBits(grid, dim, mask)
+		topLeft := readTopLeftFormat(grid)
+		mirror := readMirrorFormat(grid)
+		if topLeft != mirror {
+			t.Fatalf("mask=%d: top-left format bits %015b != mirror copy %015b", mask, topLeft, mirror)
+		}
+		unmasked := topLeft ^ 0x5412
+		if rem := bchRem(unmasked); rem != 0 {
+			t.Fatalf("mask=%d: invalid BCH(15,5) format bits %015b (rem=%b)", mask, unmasked, rem)
+		}
+		ecLevel := (unmasked >> 13) & 0x03
+		gotMask := (unmasked >> 10) & 0x07
+		if ecLevel != 0b01 || gotMask != mask {
+			t.Fatalf("mask=%d: decoded ecLevel=%02b gotMask=%d, want ecLevel=01 mask=%d", mask, ecLevel, gotMask, mask)
+		}
+	}
+
+	// 2. 端到端验证多版本实际 QR 矩阵（覆盖单块 Version 1..5 与双块交织 Version 6..9）
+	samples := []string{
+		"hi", // Version 1
+		"http://192.168.1.10:18888/api/pairing/claim?t=a1b2c3d4e5f60718293a4b5c&to=/tg",                                                  // Version 4
+		"otpauth://totp/MailLite:Admin?algorithm=SHA1&digits=6&issuer=MailLite&period=30&secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",       // Version 6 (2 blocks)
+		"https://mail.example.com/api/pairing/claim?t=0123456789abcdef0123456789abcdef0123456789abcdef&to=/tg&extra=version7_payload_ok", // Version 7 (Golay version bits + 2 blocks)
+		strings.Repeat("Q", 220), // Version 9 (max capacity)
+	}
+
+	buildFuncMask := func(spec *qrVersionSpec, dim int) [][]bool {
+		isFunc := make([][]bool, dim)
+		for r := range isFunc {
+			isFunc[r] = make([]bool, dim)
+		}
+		markFinder := func(top, left int) {
+			for dy := -1; dy <= 7; dy++ {
+				for dx := -1; dx <= 7; dx++ {
+					ry, rx := top+dy, left+dx
+					if ry >= 0 && ry < dim && rx >= 0 && rx < dim {
+						isFunc[ry][rx] = true
+					}
+				}
+			}
+		}
+		markFinder(0, 0)
+		markFinder(0, dim-7)
+		markFinder(dim-7, 0)
+		for i := 8; i < dim-8; i++ {
+			isFunc[6][i] = true
+			isFunc[i][6] = true
+		}
+		for _, cy := range spec.align {
+			for _, cx := range spec.align {
+				if (cy == 6 && cx == 6) || (cy == 6 && cx == dim-7) || (cy == dim-7 && cx == 6) {
+					continue
+				}
+				for dy := -2; dy <= 2; dy++ {
+					for dx := -2; dx <= 2; dx++ {
+						isFunc[cy+dy][cx+dx] = true
+					}
+				}
+			}
+		}
+		for i := 0; i < 9; i++ {
+			if i != 6 {
+				isFunc[8][i] = true
+				isFunc[i][8] = true
+			}
+		}
+		for i := 0; i < 8; i++ {
+			isFunc[8][dim-1-i] = true
+			isFunc[dim-1-i][8] = true
+		}
+		isFunc[dim-8][8] = true
+		if spec.version >= 7 {
+			for i := 0; i < 18; i++ {
+				a := dim - 11 + (i % 3)
+				b := i / 3
+				isFunc[b][a] = true
+				isFunc[a][b] = true
+			}
+		}
+		return isFunc
+	}
+
+	for _, sample := range samples {
+		mat, err := EncodeQRMatrix(sample)
+		if err != nil {
+			t.Fatalf("EncodeQRMatrix(%q) failed: %v", sample, err)
+		}
+		dim := len(mat)
+		if !mat[dim-8][8] {
+			t.Fatalf("sample len=%d: missing fixed dark module at (%d,8)", len(sample), dim-8)
+		}
+		topLeft := readTopLeftFormat(mat)
+		mirror := readMirrorFormat(mat)
+		if topLeft != mirror {
+			t.Fatalf("sample len=%d: top-left format bits %015b != mirror copy %015b", len(sample), topLeft, mirror)
+		}
+		unmasked := topLeft ^ 0x5412
+		if rem := bchRem(unmasked); rem != 0 {
+			t.Fatalf("sample len=%d: invalid BCH(15,5) format bits %015b (rem=%b)", len(sample), unmasked, rem)
+		}
+		ecLevel := (unmasked >> 13) & 0x03
+		maskPattern := (unmasked >> 10) & 0x07
+		if ecLevel != 0b01 {
+			t.Fatalf("sample len=%d: expected EC Level L (01), got %02b", len(sample), ecLevel)
+		}
+
+		// 根据矩阵尺寸反查对应版本规格，使用反解出的 maskPattern 反掩码并还原原始 Byte Mode 载荷
+		ver := (dim - 17) / 4
+		if ver < 1 || ver > len(qrSpecsL) {
+			t.Fatalf("unexpected QR version %d for dim=%d", ver, dim)
+		}
+		spec := &qrSpecsL[ver-1]
+		isFunc := buildFuncMask(spec, dim)
+
+		unmaskedGrid := cloneBoolGrid(mat)
+		applyQRMask(unmaskedGrid, isFunc, maskPattern)
+
+		var rawBits []byte
+		upward := true
+		for right := dim - 1; right >= 1; right -= 2 {
+			if right == 6 {
+				right = 5
+			}
+			for vert := 0; vert < dim; vert++ {
+				r := vert
+				if upward {
+					r = dim - 1 - vert
+				}
+				for j := 0; j < 2; j++ {
+					c := right - j
+					if isFunc[r][c] {
+						continue
+					}
+					if unmaskedGrid[r][c] {
+						rawBits = append(rawBits, 1)
+					} else {
+						rawBits = append(rawBits, 0)
+					}
+				}
+			}
+			upward = !upward
+		}
+
+		totalData := spec.blocks1 * spec.data1
+		interleaved := make([]byte, totalData)
+		for i := 0; i < totalData; i++ {
+			var b byte
+			for k := 0; k < 8; k++ {
+				b = (b << 1) | rawBits[i*8+k]
+			}
+			interleaved[i] = b
+		}
+		// 按块反交织回原始顺序数据码字
+		dataWords := make([]byte, 0, totalData)
+		for blk := 0; blk < spec.blocks1; blk++ {
+			for i := 0; i < spec.data1; i++ {
+				dataWords = append(dataWords, interleaved[i*spec.blocks1+blk])
+			}
+		}
+
+		// 解码前导 4-bit Mode + 8-bit Length + Payload
+		mode := (dataWords[0] >> 4) & 0x0F
+		if mode != 0b0100 {
+			t.Fatalf("sample len=%d (v%d, mask=%d): decoded mode=%04b, want Byte Mode 0100", len(sample), ver, maskPattern, mode)
+		}
+		payloadLen := int(((dataWords[0] & 0x0F) << 4) | ((dataWords[1] >> 4) & 0x0F))
+		if payloadLen != len(sample) {
+			t.Fatalf("sample len=%d (v%d, mask=%d): decoded payload len=%d, want %d", len(sample), ver, maskPattern, payloadLen, len(sample))
+		}
+		decoded := make([]byte, payloadLen)
+		for i := 0; i < payloadLen; i++ {
+			decoded[i] = ((dataWords[i+1] & 0x0F) << 4) | ((dataWords[i+2] >> 4) & 0x0F)
+		}
+		if string(decoded) != sample {
+			t.Fatalf("sample len=%d (v%d, mask=%d): decoded payload mismatch: got %q, want %q", len(sample), ver, maskPattern, string(decoded), sample)
+		}
+	}
+}
+
+func TestTunnelPairingOriginPriorityAndSSENoBuffering(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg := &config.Config{
+		Host:        "127.0.0.1",
+		Port:        18888,
+		DataDir:     tmpDir,
+		DisableKey:  true,
+		RequireAuth: true,
+	}
+	_ = cfg.EnsureDirs()
+	vault, err := crypto.NewVaultFromDir(tmpDir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(cfg.DBPath(), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	sysCfg := store.DefaultSettings()
+	sysCfg.AllowLAN = true
+	sysCfg.AccessPIN = "864209"
+	if err := st.SaveSettings(sysCfg); err != nil {
+		t.Fatal(err)
+	}
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	srv := New(cfg, st, mgr, hub)
+
+	authCookie := &http.Cookie{
+		Name:  "mh_lan_auth",
+		Value: srv.computeAuthCookieToken(sysCfg),
+	}
+
+	// 1. 通过 Cloudflare Tunnel 公网域名访问但未填写 PublicURL 时，空 base_url 优先采用当前隧道 HTTPS 域名而非局域网 IP
+	cfPairReq := httptest.NewRequest(http.MethodPost, "http://mail.example.com/api/settings/pairing", bytes.NewBufferString(`{"target":"/tg"}`))
+	cfPairReq.Host = "mail.example.com"
+	cfPairReq.RemoteAddr = "127.0.0.1:51234"
+	cfPairReq.Header.Set("Origin", "https://mail.example.com")
+	cfPairReq.Header.Set("CF-Connecting-IP", "203.0.113.25")
+	cfPairReq.Header.Set("Cf-Visitor", `{"scheme":"https"}`)
+	cfPairReq.AddCookie(authCookie)
+
+	cfPairRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(cfPairRec, cfPairReq)
+	if cfPairRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 creating tunnel pairing, got %d: %s", cfPairRec.Code, cfPairRec.Body.String())
+	}
+	var cfPairData struct {
+		PairURL string `json:"pair_url"`
+	}
+	_ = json.Unmarshal(cfPairRec.Body.Bytes(), &cfPairData)
+	if !strings.HasPrefix(cfPairData.PairURL, "https://mail.example.com/api/pairing/claim?t=") {
+		t.Fatalf("expected tunnel origin https://mail.example.com priority, got %q", cfPairData.PairURL)
+	}
+
+	// 2. 配置了显式 PublicURL 后，优先级高于当前请求 Host 与局域网 IP
+	sysCfg.PublicURL = "https://inbox.custom.dev/"
+	if err := st.SaveSettings(sysCfg); err != nil {
+		t.Fatal(err)
+	}
+	pubPairReq := httptest.NewRequest(http.MethodPost, "http://mail.example.com/api/settings/pairing", bytes.NewBufferString(`{"target":"/"}`))
+	pubPairReq.Host = "mail.example.com"
+	pubPairReq.RemoteAddr = "127.0.0.1:51235"
+	pubPairReq.Header.Set("Origin", "https://mail.example.com")
+	pubPairReq.Header.Set("CF-Connecting-IP", "203.0.113.25")
+	pubPairReq.AddCookie(authCookie)
+
+	pubPairRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(pubPairRec, pubPairReq)
+	if pubPairRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 creating public_url pairing, got %d", pubPairRec.Code)
+	}
+	_ = json.Unmarshal(pubPairRec.Body.Bytes(), &cfPairData)
+	if !strings.HasPrefix(cfPairData.PairURL, "https://inbox.custom.dev/api/pairing/claim?t=") {
+		t.Fatalf("expected saved PublicURL priority, got %q", cfPairData.PairURL)
+	}
+
+	// 3. 验证公开 PWA 清单同时放行无 Cookie 的 GET 与 HEAD 请求（不误拦截为 HTML 登录页）
+	headReq := httptest.NewRequest(http.MethodHead, "https://mail.example.com/tg-manifest.webmanifest", nil)
+	headReq.RemoteAddr = "127.0.0.1:51236"
+	headReq.Header.Set("CF-Connecting-IP", "203.0.113.25")
+	headRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(headRec, headReq)
+	if headRec.Code == http.StatusUnauthorized || strings.Contains(headRec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("HEAD /tg-manifest.webmanifest should bypass PIN login page, got code=%d ct=%q", headRec.Code, headRec.Header().Get("Content-Type"))
+	}
+
+	// 4. 验证 /api/events SSE 反代防缓冲与防压缩转换响应头及即时首帧输出
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	sseReq, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sseReq.AddCookie(authCookie)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("GET /api/events failed: %v", err)
+	}
+	defer sseResp.Body.Close()
+
+	if got := sseResp.Header.Get("X-Accel-Buffering"); got != "no" {
+		t.Fatalf("expected X-Accel-Buffering=no, got %q", got)
+	}
+	if got := sseResp.Header.Get("Cache-Control"); got != "no-cache, no-transform" {
+		t.Fatalf("expected Cache-Control='no-cache, no-transform', got %q", got)
+	}
+	if got := sseResp.Header.Get("Content-Type"); !strings.HasPrefix(got, "text/event-stream") {
+		t.Fatalf("expected text/event-stream Content-Type, got %q", got)
+	}
+
+	reader := bufio.NewReader(sseResp.Body)
+	firstLine, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatalf("reading initial SSE frame failed: %v", err)
+	}
+	if !strings.HasPrefix(firstLine, "data: ") || !strings.Contains(firstLine, "overview_counts") {
+		t.Fatalf("unexpected initial SSE frame: %q", firstLine)
+	}
 }

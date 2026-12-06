@@ -12,6 +12,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +22,43 @@ import (
 	"mailbox-hub/internal/store"
 )
 
-const tgAPIBase = "https://api.telegram.org"
+var (
+	tgAPIBase        = "https://api.telegram.org"
+	newTGHTTPClient  = buildBarkHTTPClient
+	reTGBotToken     = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]+$`)
+	reTGBotPathToken = regexp.MustCompile(`/bot[0-9]+:[A-Za-z0-9_-]+`)
+)
+
+// validateBotToken 严格校验 Telegram Bot Token 格式，防止 URL 路径/查询参数注入
+func validateBotToken(token string) error {
+	s := strings.TrimSpace(token)
+	if s == "" || len(s) > 256 || !reTGBotToken.MatchString(s) {
+		return errors.New("Telegram Bot Token 格式无效（应为 数字:字母数字下划线短横线）")
+	}
+	return nil
+}
+
+// sanitizeTGError 脱敏任何报错中的 Telegram Bot Token，严禁将 bot<token> 明文写入日志或返回前端
+func sanitizeTGError(err error, token string) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	tok := strings.TrimSpace(token)
+	if tok != "" {
+		msg = strings.ReplaceAll(msg, "bot"+tok, "bot<redacted>")
+		if esc := url.PathEscape(tok); esc != "" && esc != tok {
+			msg = strings.ReplaceAll(msg, "bot"+esc, "bot<redacted>")
+			msg = strings.ReplaceAll(msg, esc, "<redacted>")
+		}
+		if qEsc := url.QueryEscape(tok); qEsc != "" && qEsc != tok {
+			msg = strings.ReplaceAll(msg, qEsc, "<redacted>")
+		}
+		msg = strings.ReplaceAll(msg, tok, "<redacted>")
+	}
+	msg = reTGBotPathToken.ReplaceAllString(msg, "/bot<redacted>")
+	return errors.New(msg)
+}
 
 // TGBotConfig 封装真实 Telegram Bot 推送与交互轮询配置
 type TGBotConfig struct {
@@ -59,6 +97,9 @@ func SendTelegramBotNotifications(ctx context.Context, msgs []store.MessageSumma
 	if !cfg.Enabled || token == "" || chatID == "" || len(msgs) == 0 {
 		return nil
 	}
+	if err := validateBotToken(token); err != nil {
+		return err
+	}
 
 	filtered := make([]store.MessageSummary, 0, len(msgs))
 	for _, m := range msgs {
@@ -71,10 +112,11 @@ func SendTelegramBotNotifications(ctx context.Context, msgs []store.MessageSumma
 		return nil
 	}
 
-	cli, err := buildBarkHTTPClient(cfg.ProxyURL)
+	cli, err := newTGHTTPClient(cfg.ProxyURL)
 	if err != nil {
-		return err
+		return sanitizeTGError(err, token)
 	}
+	defer closeHTTPClientIdle(cli)
 	cli.Timeout = 12 * time.Second
 
 	// filtered 按 UID 升序（从旧到新）排列，超出 4 封时优先逐条推送最新的 4 封防止漏掉最新验证码
@@ -95,7 +137,7 @@ func SendTelegramBotNotifications(ctx context.Context, msgs []store.MessageSumma
 		moreText := fmt.Sprintf("📬 另有 <b>%d</b> 封较早同时到达的新邮件，请打开 TeleMail 面板查看。", startIdx)
 		_ = postTGSendMessage(ctx, cli, token, chatID, moreText, nil)
 	}
-	return firstErr
+	return sanitizeTGError(firstErr, token)
 }
 
 func formatTGIncomingMessage(m store.MessageSummary, publicURL string) (string, any) {
@@ -122,11 +164,7 @@ func formatTGIncomingMessage(m store.MessageSummary, publicURL string) (string, 
 	sb.WriteString(fmt.Sprintf("<b>主　题:</b> %s", html.EscapeString(m.Subject)))
 
 	if m.Snippet != "" && m.OTPCode == "" {
-		snip := []rune(strings.TrimSpace(m.Snippet))
-		if len(snip) > 120 {
-			snip = append(snip[:120], '…')
-		}
-		sb.WriteString(fmt.Sprintf("\n\n<i>%s</i>", html.EscapeString(string(snip))))
+		sb.WriteString(fmt.Sprintf("\n\n<i>%s</i>", html.EscapeString(truncateRunes(m.Snippet, 120))))
 	}
 
 	var row []map[string]string
@@ -152,6 +190,9 @@ func formatTGIncomingMessage(m store.MessageSummary, publicURL string) (string, 
 }
 
 func postTGSendMessage(ctx context.Context, cli *http.Client, token, chatID, htmlText string, replyMarkup any) error {
+	if err := validateBotToken(token); err != nil {
+		return err
+	}
 	payload := map[string]any{
 		"chat_id":                  chatID,
 		"text":                     htmlText,
@@ -166,13 +207,13 @@ func postTGSendMessage(ctx context.Context, cli *http.Client, token, chatID, htm
 	endpoint := fmt.Sprintf("%s/bot%s/sendMessage", tgAPIBase, token)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return err
+		return sanitizeTGError(err, token)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := cli.Do(req)
 	if err != nil {
-		return fmt.Errorf("连接 Telegram API 失败（若在国内网络请先配置本地代理）: %w", err)
+		return sanitizeTGError(fmt.Errorf("连接 Telegram API 失败（若在国内网络请先配置本地代理）: %w", err), token)
 	}
 	defer resp.Body.Close()
 
@@ -187,7 +228,7 @@ func postTGSendMessage(ctx context.Context, cli *http.Client, token, chatID, htm
 		if desc == "" {
 			desc = fmt.Sprintf("HTTP %d", resp.StatusCode)
 		}
-		return fmt.Errorf("Telegram Bot 响应错误: %s", desc)
+		return sanitizeTGError(fmt.Errorf("Telegram Bot 响应错误: %s", truncateRunes(desc, 200)), token)
 	}
 	return nil
 }
@@ -198,6 +239,7 @@ type TGBotPoller struct {
 	resolveProxy  func(globalProxy string) string
 	mu            sync.Mutex
 	cancelCurrent context.CancelFunc
+	doneCurrent   chan struct{}
 	closed        bool
 }
 
@@ -209,16 +251,24 @@ func NewTGBotPoller(st *store.Store, resolveProxy func(globalProxy string) strin
 	}
 }
 
+func (p *TGBotPoller) stopCurrentLocked() {
+	if p.cancelCurrent != nil {
+		p.cancelCurrent()
+		p.cancelCurrent = nil
+	}
+	if p.doneCurrent != nil {
+		<-p.doneCurrent
+		p.doneCurrent = nil
+	}
+}
+
 // Reload 根据最新数据库设置热启动或停止 Telegram Bot 轮询协程
 func (p *TGBotPoller) Reload() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.cancelCurrent != nil {
-		p.cancelCurrent()
-		p.cancelCurrent = nil
-	}
-	if p.closed {
+	p.stopCurrentLocked()
+	if p.closed || p.store == nil {
 		return
 	}
 
@@ -231,6 +281,10 @@ func (p *TGBotPoller) Reload() {
 	if token == "" || chatID == "" {
 		return
 	}
+	if err := validateBotToken(token); err != nil {
+		log.Printf("[tgbot] 忽略格式无效的 Bot Token: %v", sanitizeTGError(err, token))
+		return
+	}
 
 	proxyURL := ""
 	if p.resolveProxy != nil {
@@ -238,19 +292,21 @@ func (p *TGBotPoller) Reload() {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	p.cancelCurrent = cancel
-	go p.loop(ctx, token, chatID, proxyURL)
+	p.doneCurrent = done
+	go func() {
+		defer close(done)
+		p.loop(ctx, token, chatID, proxyURL)
+	}()
 }
 
-// Stop 优雅停止 Bot 轮询协程
+// Stop 优雅停止 Bot 轮询协程并等待旧轮询循环彻底退出，避免停机后访问已关闭数据库
 func (p *TGBotPoller) Stop() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.closed = true
-	if p.cancelCurrent != nil {
-		p.cancelCurrent()
-		p.cancelCurrent = nil
-	}
+	p.stopCurrentLocked()
 }
 
 type tgUpdate struct {
@@ -265,11 +321,12 @@ type tgUpdate struct {
 }
 
 func (p *TGBotPoller) loop(ctx context.Context, token, allowedChatID, proxyURL string) {
-	cli, err := buildBarkHTTPClient(proxyURL)
+	cli, err := newTGHTTPClient(proxyURL)
 	if err != nil {
-		log.Printf("[tgbot] 初始化代理客户端失败: %v", err)
+		log.Printf("[tgbot] 初始化代理客户端失败: %v", sanitizeTGError(err, token))
 		return
 	}
+	defer closeHTTPClientIdle(cli)
 	cli.Timeout = 35 * time.Second
 
 	var offset int64
@@ -297,6 +354,9 @@ func (p *TGBotPoller) loop(ctx context.Context, token, allowedChatID, proxyURL s
 		backoff = 2 * time.Second
 
 		for _, u := range updates {
+			if ctx.Err() != nil {
+				return
+			}
 			if u.UpdateID >= offset {
 				offset = u.UpdateID + 1
 			}
@@ -313,7 +373,7 @@ func (p *TGBotPoller) loop(ctx context.Context, token, allowedChatID, proxyURL s
 				continue
 			}
 			reply := p.handleCommand(text)
-			if reply != "" {
+			if reply != "" && ctx.Err() == nil {
 				_ = postTGSendMessage(ctx, cli, token, allowedChatID, reply, nil)
 			}
 		}
@@ -321,23 +381,26 @@ func (p *TGBotPoller) loop(ctx context.Context, token, allowedChatID, proxyURL s
 }
 
 func fetchTGUpdates(ctx context.Context, cli *http.Client, token string, offset int64) ([]tgUpdate, error) {
+	if err := validateBotToken(token); err != nil {
+		return nil, err
+	}
 	endpoint := fmt.Sprintf("%s/bot%s/getUpdates?timeout=25&allowed_updates=%%5B%%22message%%22%%5D", tgAPIBase, token)
 	if offset > 0 {
 		endpoint += fmt.Sprintf("&offset=%d", offset)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeTGError(err, token)
 	}
 	resp, err := cli.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeTGError(err, token)
 	}
 	defer resp.Body.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 	if err != nil {
-		return nil, err
+		return nil, sanitizeTGError(err, token)
 	}
 	var parsed struct {
 		OK     bool       `json:"ok"`
@@ -380,7 +443,7 @@ func (p *TGBotPoller) handleCommand(rawText string) string {
 			if m.OTPCode != "" {
 				sb.WriteString(fmt.Sprintf("<code>%s</code> · ", html.EscapeString(m.OTPCode)))
 			}
-			sb.WriteString(fmt.Sprintf("<b>%s</b> → <code>%s</code>\n", html.EscapeString(sender), html.EscapeString(effectiveTGRecipient(m))))
+			sb.WriteString(fmt.Sprintf("<b>%s</b> → <code>%s</code>\n", html.EscapeString(sender), html.EscapeString(effectiveRecipient(m))))
 			sb.WriteString(fmt.Sprintf("   %s (%s)\n", html.EscapeString(m.Subject), m.ReceivedAt.Local().Format("01-02 15:04")))
 			if m.VerifyURL != "" {
 				sb.WriteString(fmt.Sprintf("   <a href=\"%s\">打开验证链接</a>\n", html.EscapeString(m.VerifyURL)))
@@ -403,7 +466,7 @@ func (p *TGBotPoller) handleCommand(rawText string) string {
 			sb.WriteString(fmt.Sprintf("%d. <b>%s</b> → <code>%s</code>\n   %s (%s)\n",
 				i+1,
 				html.EscapeString(sender),
-				html.EscapeString(effectiveTGRecipient(m)),
+				html.EscapeString(effectiveRecipient(m)),
 				html.EscapeString(m.Subject),
 				m.ReceivedAt.Local().Format("01-02 15:04"),
 			))
@@ -435,13 +498,6 @@ func (p *TGBotPoller) handleCommand(rawText string) string {
 		return "🤖 <b>TeleMail 接码助手已连接</b>\n\n可用指令：\n• <code>/otp</code> — 查看最近 5 条验证码/验证链接（可加邮箱过滤如 <code>/otp foo@gmail.com</code>）\n• <code>/latest</code> — 查看最新 5 封邮件摘要\n• <code>/status</code> — 查看全部挂载邮箱在线监听状态"
 	}
 	return ""
-}
-
-func effectiveTGRecipient(m store.MessageSummary) string {
-	if to := strings.TrimSpace(m.ToAddress); to != "" {
-		return to
-	}
-	return m.AccountEmail
 }
 
 func formatTGRecipientHTML(m store.MessageSummary) string {

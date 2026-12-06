@@ -12,19 +12,20 @@ import (
 	"time"
 )
 
-const (
-	keychainService = "com.local.mailbox-hub"
-	keychainAccount = "master-key-v1"
-)
+const keychainService = "com.local.mailbox-hub"
 
-// loadFromOSKeychain 尝试从 macOS 系统钥匙串读取 32 字节主密钥
-func loadFromOSKeychain() ([]byte, error) {
+// loadFromOSKeychain 尝试从 macOS 系统钥匙串按指定 account 标识读取 32 字节主密钥
+func loadFromOSKeychain(account string) ([]byte, error) {
+	acc := strings.TrimSpace(account)
+	if acc == "" {
+		acc = legacyKeychainAccount
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password",
 		"-s", keychainService,
-		"-a", keychainAccount,
+		"-a", acc,
 		"-w",
 	)
 	var out bytes.Buffer
@@ -40,8 +41,12 @@ func loadFromOSKeychain() ([]byte, error) {
 	return key, nil
 }
 
-// saveToOSKeychain 将生成的 32 字节主密钥存入 macOS 系统钥匙串
-func saveToOSKeychain(key []byte) error {
+// saveToOSKeychain 将 32 字节主密钥按指定 account 标识存入 macOS 系统钥匙串
+func saveToOSKeychain(account string, key []byte) error {
+	acc := strings.TrimSpace(account)
+	if acc == "" {
+		acc = legacyKeychainAccount
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
@@ -49,7 +54,7 @@ func saveToOSKeychain(key []byte) error {
 	cmd := exec.CommandContext(ctx, "/usr/bin/security", "add-generic-password",
 		"-U",
 		"-s", keychainService,
-		"-a", keychainAccount,
+		"-a", acc,
 		"-w", encoded,
 	)
 	return cmd.Run()

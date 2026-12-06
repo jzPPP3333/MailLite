@@ -92,20 +92,14 @@ export function useMailDisplayPrefs() {
     setPrefs(writeMailDisplayPrefs({ defaultBodyMode: mode }));
   }, []);
 
-  const setPreferRichMail = useCallback((val: boolean) => {
-    setPrefs(writeMailDisplayPrefs({ defaultBodyMode: val ? 'rich' : 'plain' }));
-  }, []);
-
   const setAllowRemoteImages = useCallback((val: boolean) => {
     setPrefs(writeMailDisplayPrefs({ allowRemoteImages: val }));
   }, []);
 
   return {
     defaultBodyMode: prefs.defaultBodyMode,
-    preferRichMail: prefs.defaultBodyMode !== 'plain',
     allowRemoteImages: prefs.allowRemoteImages,
     setDefaultBodyMode,
-    setPreferRichMail,
     setAllowRemoteImages,
   };
 }

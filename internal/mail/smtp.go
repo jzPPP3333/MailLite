@@ -133,7 +133,7 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 		return nil, errors.New("请选择发件邮箱账号")
 	}
 	toAddr := strings.TrimSpace(in.To)
-	if toAddr == "" || !strings.Contains(toAddr, "@") {
+	if toAddr == "" || !strings.Contains(toAddr, "@") || strings.ContainsAny(toAddr, "\r\n") {
 		return nil, errors.New("请输入有效的收件人邮箱地址")
 	}
 	bodyText := strings.TrimSpace(in.TextBody)
@@ -182,7 +182,7 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 		}
 	}
 
-	// 解析并缓存待发送附件
+	// 解析并校验待发送附件（先仅在内存校验与构包，待 SMTP 投递成功后再落盘，杜绝失败产生孤儿附件文件）
 	var preparedAtts []smtpAttachment
 	now := time.Now()
 
@@ -198,27 +198,16 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 		if len(rawBytes) > 20*1024*1024 {
 			return nil, fmt.Errorf("单个附件 %q 超过 20MB 限制", att.Filename)
 		}
-		fn := sanitizeFilename(att.Filename)
+		fn := cleanMIMEHeaderValue(sanitizeFilename(att.Filename))
 		if fn == "" {
 			fn = fmt.Sprintf("file_%d.bin", idx+1)
 		}
-		ct := strings.TrimSpace(att.ContentType)
-		if ct == "" {
-			ct = "application/octet-stream"
-		}
+		ct := sanitizeAttachmentContentType(att.ContentType)
 
-		var savedPath string
-		if m.attachmentsDir != "" {
-			subDir := filepath.Join(m.attachmentsDir, fmt.Sprintf("acc_%d_sent", acc.ID))
-			_ = os.MkdirAll(subDir, 0o700)
-			savedPath = filepath.Join(subDir, fmt.Sprintf("%d_%d_%s", now.UnixNano(), idx+1, fn))
-			_ = os.WriteFile(savedPath, rawBytes, 0o600)
-		}
 		preparedAtts = append(preparedAtts, smtpAttachment{
 			filename:    fn,
 			contentType: ct,
 			raw:         rawBytes,
-			localPath:   savedPath,
 		})
 	}
 
@@ -240,6 +229,21 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 			}
 		} else {
 			return nil, fmt.Errorf("SMTP 发送失败 (%s:%d): %w", smtpHost, smtpPort, err)
+		}
+	}
+
+	// 仅在 SMTP 发送成功后再将附件缓存落盘；若后续写库失败则回滚清理本次写入的附件
+	var writtenPaths []string
+	if m.attachmentsDir != "" && len(preparedAtts) > 0 {
+		subDir := filepath.Join(m.attachmentsDir, fmt.Sprintf("acc_%d_sent", acc.ID))
+		if mkErr := os.MkdirAll(subDir, 0o700); mkErr == nil {
+			for idx := range preparedAtts {
+				savedPath := filepath.Join(subDir, fmt.Sprintf("%d_%d_%s", now.UnixNano(), idx+1, preparedAtts[idx].filename))
+				if wErr := os.WriteFile(savedPath, preparedAtts[idx].raw, 0o600); wErr == nil {
+					preparedAtts[idx].localPath = savedPath
+					writtenPaths = append(writtenPaths, savedPath)
+				}
+			}
 		}
 	}
 
@@ -270,6 +274,9 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 		Attachments:    storeAtts,
 	})
 	if err != nil {
+		for _, p := range writtenPaths {
+			_ = os.Remove(p)
+		}
 		return nil, err
 	}
 
@@ -398,6 +405,41 @@ func writeWrappedBase64(buf *bytes.Buffer, src []byte) {
 	}
 }
 
+func cleanMIMEHeaderValue(v string) string {
+	v = strings.ReplaceAll(v, "\r", "")
+	v = strings.ReplaceAll(v, "\n", "")
+	return strings.TrimSpace(v)
+}
+
+// sanitizeAttachmentContentType 清洗并校验附件 MIME 类型，防止 \r\n 头注入或恶意参数污染，非法值一律兜底 application/octet-stream
+func sanitizeAttachmentContentType(raw string) string {
+	if strings.ContainsAny(raw, "\r\n") {
+		// 检测到 CR/LF 头注入特征时先彻底剔除换行再校验；仅保留规范 mediaType，防止携带伪造头字段
+		cleaned := cleanMIMEHeaderValue(raw)
+		if mediaType, _, err := mime.ParseMediaType(cleaned); err == nil && strings.Contains(mediaType, "/") {
+			// 若原始串在换行后附带了额外头部文本（例如 "text/plain\r\nBcc: a@b.com"），拒绝直接放行
+			firstLine := raw
+			if idx := strings.IndexAny(firstLine, "\r\n"); idx >= 0 {
+				rest := strings.TrimSpace(raw[idx:])
+				if rest != "" {
+					return "application/octet-stream"
+				}
+			}
+			return mediaType
+		}
+		return "application/octet-stream"
+	}
+	cleaned := cleanMIMEHeaderValue(raw)
+	if cleaned == "" {
+		return "application/octet-stream"
+	}
+	mediaType, _, err := mime.ParseMediaType(cleaned)
+	if err != nil || !strings.Contains(mediaType, "/") {
+		return "application/octet-stream"
+	}
+	return mediaType
+}
+
 func buildOutgoingMIME(
 	fromName, fromEmail, toEmail, subject, textBody, msgID, inReplyTo, references string,
 	sentAt time.Time,
@@ -405,25 +447,20 @@ func buildOutgoingMIME(
 ) ([]byte, error) {
 	var buf bytes.Buffer
 
-	cleanHeader := func(v string) string {
-		v = strings.ReplaceAll(v, "\r", "")
-		v = strings.ReplaceAll(v, "\n", "")
-		return strings.TrimSpace(v)
-	}
-	fromEmail = cleanHeader(fromEmail)
-	toEmail = cleanHeader(toEmail)
-	msgID = cleanHeader(msgID)
-	inReplyTo = cleanHeader(inReplyTo)
-	references = cleanHeader(references)
+	fromEmail = cleanMIMEHeaderValue(fromEmail)
+	toEmail = cleanMIMEHeaderValue(toEmail)
+	msgID = cleanMIMEHeaderValue(msgID)
+	inReplyTo = cleanMIMEHeaderValue(inReplyTo)
+	references = cleanMIMEHeaderValue(references)
 
 	fromHeader := fromEmail
-	if cleanName := cleanHeader(fromName); cleanName != "" {
+	if cleanName := cleanMIMEHeaderValue(fromName); cleanName != "" {
 		fromHeader = fmt.Sprintf("%s <%s>", mime.BEncoding.Encode("utf-8", cleanName), fromEmail)
 	}
 
 	fmt.Fprintf(&buf, "From: %s\r\n", fromHeader)
 	fmt.Fprintf(&buf, "To: %s\r\n", toEmail)
-	fmt.Fprintf(&buf, "Subject: %s\r\n", mime.BEncoding.Encode("utf-8", cleanHeader(subject)))
+	fmt.Fprintf(&buf, "Subject: %s\r\n", mime.BEncoding.Encode("utf-8", cleanMIMEHeaderValue(subject)))
 	fmt.Fprintf(&buf, "Date: %s\r\n", sentAt.Format(time.RFC1123Z))
 	fmt.Fprintf(&buf, "Message-ID: %s\r\n", msgID)
 	if inReplyTo != "" {
@@ -460,9 +497,14 @@ func buildOutgoingMIME(
 
 	// 2. 附件分片
 	for _, att := range atts {
-		encodedName := mime.BEncoding.Encode("utf-8", att.filename)
+		safeFilename := cleanMIMEHeaderValue(att.filename)
+		if safeFilename == "" {
+			safeFilename = "attachment.bin"
+		}
+		safeContentType := sanitizeAttachmentContentType(att.contentType)
+		encodedName := mime.BEncoding.Encode("utf-8", safeFilename)
 		attHeader := make(textproto.MIMEHeader)
-		attHeader.Set("Content-Type", fmt.Sprintf("%s; name=%q", att.contentType, encodedName))
+		attHeader.Set("Content-Type", fmt.Sprintf("%s; name=%q", safeContentType, encodedName))
 		attHeader.Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", encodedName))
 		attHeader.Set("Content-Transfer-Encoding", "base64")
 		apw, cErr := mw.CreatePart(attHeader)

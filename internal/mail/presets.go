@@ -1,8 +1,11 @@
 package mail
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/emersion/go-imap/v2"
 )
 
 // ProviderPreset 定义主流邮箱服务商的 IMAP 连接参数与官方授权码获取直达链接
@@ -257,6 +260,14 @@ func InferPreset(email string) ProviderPreset {
 		return p
 	case "126.com":
 		return builtinPresets["126"]
+	case "vip.126.com":
+		p := builtinPresets["126"]
+		p.IMAPHost = "imap.vip.126.com"
+		return p
+	case "188.com":
+		p := builtinPresets["163"]
+		p.IMAPHost = "imap.188.com"
+		return p
 	case "yeah.net":
 		p := builtinPresets["163"]
 		p.IMAPHost = "imap.yeah.net"
@@ -265,14 +276,30 @@ func InferPreset(email string) ProviderPreset {
 		return builtinPresets["icloud"]
 	case "outlook.com", "hotmail.com", "live.com", "msn.com":
 		return builtinPresets["outlook"]
-	case "yahoo.com", "yahoo.co.jp", "ymail.com":
+	case "yahoo.com", "ymail.com":
 		return builtinPresets["yahoo"]
+	case "yahoo.co.jp":
+		p := builtinPresets["yahoo"]
+		p.IMAPHost = "imap.mail.yahoo.co.jp"
+		return p
 	case "yandex.com", "yandex.ru":
 		return builtinPresets["yandex"]
 	case "fastmail.com", "fastmail.fm":
 		return builtinPresets["fastmail"]
 	case "zoho.com", "zohomail.com":
 		return builtinPresets["zoho"]
+	case "zoho.eu", "zohomail.eu":
+		p := builtinPresets["zoho"]
+		p.IMAPHost = "imap.zoho.eu"
+		return p
+	case "zoho.in", "zohomail.in":
+		p := builtinPresets["zoho"]
+		p.IMAPHost = "imap.zoho.in"
+		return p
+	case "zoho.com.au", "zohomail.com.au":
+		p := builtinPresets["zoho"]
+		p.IMAPHost = "imap.zoho.com.au"
+		return p
 	case "zoho.com.cn", "zohomail.cn":
 		p := builtinPresets["zoho"]
 		p.IMAPHost = "imap.zoho.com.cn"
@@ -289,12 +316,36 @@ func InferPreset(email string) ProviderPreset {
 	}
 }
 
-// IsAuthFailure 判断错误是否属于明确的密码/授权码/服务未开启鉴权错误（触发熔断暂停自动重试防锁号）
+// IsAuthFailure 判断错误是否属于明确的密码/授权码/服务未开启鉴权错误（触发熔断暂停自动重试防锁号）；
+// 严格排除全量回填高负载下的并发连接数超限、系统繁忙、带宽频控等临时性拒绝，避免误熔断停机
 func IsAuthFailure(err error) bool {
 	if err == nil {
 		return false
 	}
+	var imapErr *imap.Error
+	if errors.As(err, &imapErr) {
+		switch imapErr.Code {
+		case imap.ResponseCodeUnavailable,
+			imap.ResponseCodeInUse,
+			imap.ResponseCodeOverQuota,
+			imap.ResponseCodeLimit,
+			imap.ResponseCodeServerBug,
+			imap.ResponseCodeClientBug:
+			return false
+		case imap.ResponseCodeAuthenticationFailed,
+			imap.ResponseCodeAuthorizationFailed:
+			// 仍继续向下核对文本是否带有并发连接数超限或临时繁忙提示
+		}
+	}
 	lower := strings.ToLower(err.Error())
+	for _, transient := range []string{
+		"too many", "systembusy", "busy", "temporar", "try again",
+		"later", "frequency", "rate", "overquota", "bandwidth", "inuse",
+	} {
+		if strings.Contains(lower, transient) {
+			return false
+		}
+	}
 	return strings.Contains(lower, "authenticationfailed") ||
 		strings.Contains(lower, "invalid credentials") ||
 		strings.Contains(lower, "application-specific password") ||
@@ -312,6 +363,7 @@ func NeedsNeteaseID(provider, host string) bool {
 	return p == "163" || p == "126" ||
 		strings.Contains(h, "163.com") ||
 		strings.Contains(h, "126.com") ||
+		strings.Contains(h, "188.com") ||
 		strings.Contains(h, "yeah.net") ||
 		strings.Contains(h, "netease.com")
 }

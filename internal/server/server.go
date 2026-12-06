@@ -101,8 +101,8 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 
-		// 放行纯静态公开 PWA 清单与图标，避免 iOS/Android 添加到主屏幕无 Cookie 抓取图标失败
-		if r.Method == http.MethodGet && isPublicPWAAsset(r.URL.Path) {
+		// 放行纯静态公开 PWA 清单与图标（含 HEAD 预检），避免 iOS/Android 添加到主屏幕无 Cookie 抓取图标失败
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && isPublicPWAAsset(r.URL.Path) {
 			s.mux.ServeHTTP(w, r)
 			return
 		}
@@ -122,7 +122,11 @@ func (s *Server) Handler() http.Handler {
 		}
 		if s.cfg.RequireAuth {
 			if r.URL.Path != "/api/health" && r.URL.Path != "/api/lan-auth" && r.URL.Path != "/api/pairing/claim" {
-				cfg, _ := s.store.GetSettings()
+				cfg, err := s.store.GetSettings()
+				if err != nil {
+					writeError(w, http.StatusServiceUnavailable, "读取安全配置失败，拒绝访问")
+					return
+				}
 				pin := strings.TrimSpace(cfg.AccessPIN)
 				if pin == "" {
 					writeError(w, http.StatusServiceUnavailable, "云端模式尚未初始化访问口令，拒绝访问")
@@ -146,7 +150,11 @@ func (s *Server) Handler() http.Handler {
 				s.mux.ServeHTTP(w, r)
 				return
 			}
-			cfg, _ := s.store.GetSettings()
+			cfg, err := s.store.GetSettings()
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, "读取安全配置失败，拒绝访问")
+				return
+			}
 			if !cfg.AllowLAN {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(http.StatusForbidden)
@@ -726,9 +734,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/settings/pairing", s.handleCreatePairing)
 	s.mux.HandleFunc("POST /api/settings/revoke-sessions", s.handleRevokeSessions)
 	s.mux.HandleFunc("POST /api/settings/api-token", s.handleGenerateAPIToken)
-	s.mux.HandleFunc("POST /api/settings/totp/setup", s.handleTOTPSetup)
-	s.mux.HandleFunc("POST /api/settings/totp/enable", s.handleTOTPEnable)
-	s.mux.HandleFunc("POST /api/settings/totp/disable", s.handleTOTPDisable)
+	if !config.IsLite {
+		s.mux.HandleFunc("POST /api/settings/totp/setup", s.handleTOTPSetup)
+		s.mux.HandleFunc("POST /api/settings/totp/enable", s.handleTOTPEnable)
+		s.mux.HandleFunc("POST /api/settings/totp/disable", s.handleTOTPDisable)
+	}
 	s.mux.HandleFunc("GET /api/proxy/detect", s.handleDetectProxies)
 	s.mux.HandleFunc("POST /api/notify/test", s.handleTestNotification)
 	s.mux.HandleFunc("GET /api/service/status", s.handleServiceStatus)

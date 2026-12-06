@@ -12,7 +12,7 @@ RUN mkdir -p /src/internal/server/dist /src/internal/server/dist_lite && \
 
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS go-builder
 ARG EDITION
-ARG VERSION=v1.2.0
+ARG VERSION=v1.2.1
 ARG TARGETOS
 ARG TARGETARCH
 ENV CGO_ENABLED=0 \
@@ -41,6 +41,7 @@ RUN apk add --no-cache ca-certificates tzdata && \
     addgroup -S mailbox && adduser -S -G mailbox mailbox && \
     mkdir -p /data && chown -R mailbox:mailbox /data
 COPY --from=go-builder /out/mailbox-hub /usr/local/bin/mailbox-hub
+RUN ln -s /usr/local/bin/mailbox-hub /usr/local/bin/maillite
 USER mailbox
 VOLUME ["/data"]
 EXPOSE 18888

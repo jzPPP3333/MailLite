@@ -28,7 +28,7 @@ import (
 	"mailbox-hub/internal/updater"
 )
 
-var version = "v1.2.0"
+var version = "v1.2.1"
 
 var startupExePath string
 
@@ -133,7 +133,7 @@ func runServeCmd(args []string) {
 	})
 
 	localURL := fmt.Sprintf("http://127.0.0.1:%d", cfg.Port)
-	log.Printf("MailLite [%s] %s 已启动 -> %s （数据目录: %s）", config.Edition, version, localURL, cfg.DataDir)
+	log.Printf("MailLite [%s · %s] %s 已启动 -> %s （数据目录: %s）", config.Edition, config.EditionLabel, version, localURL, cfg.DataDir)
 
 	if cfg.OpenWeb {
 		go func() {

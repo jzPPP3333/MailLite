@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -963,5 +964,411 @@ func TestTGScenesSortingAndCustomFolders(t *testing.T) {
 	patFiltered, patTotal, _, err := st.ListSenderThreadsWithCounts(ThreadQuery{FolderID: eduAndAI.ID})
 	if err != nil || patTotal != 2 || len(patFiltered) != 2 {
 		t.Fatalf("按通配规则文件夹过滤结果异常: total=%d, list=%+v, err=%v", patTotal, patFiltered, err)
+	}
+}
+
+func TestGetSettingsErrorPropagation(t *testing.T) {
+	dir := t.TempDir()
+	dbFile := filepath.Join(dir, "settings.db")
+	vault := mustTestVault(t, dir)
+
+	st, err := Open(dbFile, vault)
+	if err != nil {
+		t.Fatalf("初始化库失败: %v", err)
+	}
+	defer st.Close()
+
+	// 1. sql.ErrNoRows 时返回默认配置且无错误
+	defCfg, err := st.GetSettings()
+	if err != nil {
+		t.Fatalf("空库 GetSettings 不应报错: %v", err)
+	}
+	if defCfg.SessionEpoch != 1 || defCfg.IdleKeepaliveSec != 55 {
+		t.Fatalf("默认配置异常: %+v", defCfg)
+	}
+
+	// 2. 正常保存敏感凭证并透明解密
+	saved := defCfg
+	saved.AccessPIN = "654321"
+	saved.BarkURL = "https://api.day.app/secretkey"
+	saved.TGBotToken = "123456:ABCDEF"
+	saved.APIToken = "tok_live_secret"
+	saved.TOTPSecret = "JBSWY3DPEHPK3PXP"
+	if err := st.SaveSettings(saved); err != nil {
+		t.Fatalf("SaveSettings 失败: %v", err)
+	}
+	got, err := st.GetSettings()
+	if err != nil {
+		t.Fatalf("读取已保存配置失败: %v", err)
+	}
+	if got.AccessPIN != saved.AccessPIN || got.BarkURL != saved.BarkURL ||
+		got.TGBotToken != saved.TGBotToken || got.APIToken != saved.APIToken ||
+		got.TOTPSecret != saved.TOTPSecret {
+		t.Fatalf("解密后的配置与原文不符: got=%+v", got)
+	}
+
+	// 3. 当 settings.value 损坏为非法 JSON 时必须返回错误，绝不静默退回空默认配置
+	if _, err := st.writeDB.Exec(`UPDATE settings SET value = '{invalid-json' WHERE key = 'system'`); err != nil {
+		t.Fatalf("构造损坏 JSON 失败: %v", err)
+	}
+	if _, err := st.GetSettings(); err == nil {
+		t.Fatalf("损坏 JSON 应返回明确错误，而非静默吞错")
+	}
+
+	// 4. 当加密字段损坏或主密钥不匹配时必须返回解密错误，绝不将 enc:v1: 密文当明文返回
+	if err := st.SaveSettings(saved); err != nil {
+		t.Fatalf("重新保存配置失败: %v", err)
+	}
+	otherVault := mustTestVault(t, t.TempDir())
+	reopenedWrongKey, err := Open(dbFile, otherVault)
+	if err != nil {
+		t.Fatalf("使用其他主密钥打开库失败: %v", err)
+	}
+	defer reopenedWrongKey.Close()
+
+	badCfg, err := reopenedWrongKey.GetSettings()
+	if err == nil {
+		t.Fatalf("主密钥不匹配解密 enc:v1: 字段应返回错误，而非返回密文: %+v", badCfg)
+	}
+	if strings.HasPrefix(badCfg.AccessPIN, "enc:v1:") || strings.HasPrefix(badCfg.APIToken, "enc:v1:") {
+		t.Fatalf("失败返回结果不应夹带 enc:v1: 密文: %+v", badCfg)
+	}
+}
+
+func TestBackfillOTPBatchedPagination(t *testing.T) {
+	dir := t.TempDir()
+	dbFile := filepath.Join(dir, "backfill_batch.db")
+	vault := mustTestVault(t, dir)
+
+	st, err := Open(dbFile, vault)
+	if err != nil {
+		t.Fatalf("初始化库失败: %v", err)
+	}
+	acc, err := st.CreateAccount(AccountInput{
+		Email:    "1815974036@qq.com",
+		Provider: "qq",
+		IMAPHost: "imap.qq.com",
+		IMAPPort: 993,
+		Password: "qqpassword123456",
+	})
+	if err != nil {
+		t.Fatalf("创建测试账号失败: %v", err)
+	}
+
+	// 插入超过单批 200 封（245 封）受 CSS 与错误 OTP 污染的邮件，验证游标翻页覆盖所有批次
+	const totalCount = 245
+	ids := make([]int64, 0, totalCount)
+	now := time.Now()
+	for i := 1; i <= totalCount; i++ {
+		code := fmt.Sprintf("%06d", 300000+i)
+		msgID, _, err := st.SaveMessage(MessageInsert{
+			AccountID:   acc.ID,
+			UID:         uint32(i),
+			Subject:     fmt.Sprintf("验证码 #%d", i),
+			FromName:    "VerifyBot",
+			FromAddress: "noreply@verify.example",
+			ToAddress:   "1815974036@qq.com",
+			ReceivedAt:  now.Add(-time.Duration(i) * time.Second),
+			Snippet:     `body { margin: 0; padding: 12px; }`,
+			TextBody:    fmt.Sprintf(`body { margin: 0; padding: 12px; } 1815974036 您好，验证码是 %s`, code),
+			HTMLBody:    fmt.Sprintf(`<html><head><style>body { margin: 0; padding: 12px; }</style></head><body><p>1815974036，您好：</p><p>您的验证码是：%s</p></body></html>`, code),
+			OTPCode:     "18159740",
+		})
+		if err != nil {
+			t.Fatalf("插入第 %d 封测试邮件失败: %v", i, err)
+		}
+		ids = append(ids, msgID)
+	}
+	_ = st.Close()
+
+	// 清除 migration_otp_v3 标记并重新打开，触发分批回填
+	rawConn, err := sqlOpenForTest(dbFile)
+	if err != nil {
+		t.Fatalf("打开测试连接失败: %v", err)
+	}
+	_, _ = rawConn.Exec(`DELETE FROM settings WHERE key = 'migration_otp_v3'`)
+	_ = rawConn.Close()
+
+	reopened, err := Open(dbFile, vault)
+	if err != nil {
+		t.Fatalf("重新打开并分批回填失败: %v", err)
+	}
+	defer reopened.Close()
+
+	// 抽查首批、跨批边界（第 200、201 封）及尾批邮件均已修复
+	for _, idx := range []int{0, 199, 200, totalCount - 1} {
+		wantCode := fmt.Sprintf("%06d", 300000+idx+1)
+		got, err := reopened.GetMessage(ids[idx])
+		if err != nil {
+			t.Fatalf("读取第 %d 封邮件失败: %v", idx+1, err)
+		}
+		if got.OTPCode != wantCode {
+			t.Fatalf("第 %d 封邮件 OTP 回填异常: got=%q, want=%q", idx+1, got.OTPCode, wantCode)
+		}
+		if strings.HasPrefix(got.Snippet, "body") {
+			t.Fatalf("第 %d 封邮件摘要未清洗 CSS: %q", idx+1, got.Snippet)
+		}
+	}
+}
+
+func TestUIDValidityChangeResetPreservesHistoryAndPreventsCollision(t *testing.T) {
+	dir := t.TempDir()
+	dbFile := filepath.Join(dir, "uidvalidity.db")
+	vault := mustTestVault(t, dir)
+
+	st, err := Open(dbFile, vault)
+	if err != nil {
+		t.Fatalf("初始化库失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:             "rotate@example.com",
+		Provider:          "custom",
+		IMAPHost:          "imap.example.com",
+		IMAPPort:          993,
+		Password:          "secret123",
+		InitialFetchLimit: FullSyncFetchLimit,
+	})
+	if err != nil {
+		t.Fatalf("创建账号失败: %v", err)
+	}
+	if err := st.UpdateAccountCursor(acc.ID, 100, 30); err != nil {
+		t.Fatalf("更新初始游标失败: %v", err)
+	}
+	if err := st.SetAccountFullSyncDone(acc.ID, true); err != nil {
+		t.Fatalf("设置全量完成态失败: %v", err)
+	}
+
+	now := time.Now()
+	// 旧 UIDValidity=100 下的 3 封 INBOX 邮件（含星标、软删除、未读）、1 封 Spam 邮件及 1 封本地发件（占用 uid=-1）
+	oldStarredID, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         1,
+		Subject:     "重要历史账单 AlphaKeep",
+		FromAddress: "billing@old.example",
+		ToAddress:   "rotate@example.com",
+		ReceivedAt:  now.Add(-3 * time.Hour),
+		TextBody:    "旧时代星标账单正文",
+		IsRead:      true,
+		IsStarred:   true,
+	})
+	if err != nil {
+		t.Fatalf("保存旧邮件1失败: %v", err)
+	}
+	oldDeletedID, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         2,
+		Subject:     "旧软删除邮件",
+		FromAddress: "trash@old.example",
+		ToAddress:   "rotate@example.com",
+		ReceivedAt:  now.Add(-2 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("保存旧邮件2失败: %v", err)
+	}
+	if _, err := st.SoftDeleteMessages([]int64{oldDeletedID}); err != nil {
+		t.Fatalf("软删除旧邮件2失败: %v", err)
+	}
+	oldUnreadID, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         3,
+		Subject:     "旧未读邮件",
+		FromAddress: "friend@old.example",
+		ToAddress:   "rotate@example.com",
+		ReceivedAt:  now.Add(-1 * time.Hour),
+		IsRead:      false,
+	})
+	if err != nil {
+		t.Fatalf("保存旧邮件3失败: %v", err)
+	}
+	spamOldID, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "Spam",
+		UID:         1,
+		Subject:     "旧垃圾邮件",
+		FromAddress: "spam@old.example",
+		ToAddress:   "rotate@example.com",
+		ReceivedAt:  now.Add(-50 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("保存旧垃圾邮件失败: %v", err)
+	}
+	if err := st.UpdateFolderCursor(acc.ID, "Spam", 500, 1); err != nil {
+		t.Fatalf("更新垃圾箱游标失败: %v", err)
+	}
+	if _, err := st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		FromAddress: "rotate@example.com",
+		ToAddress:   "friend@old.example",
+		Subject:     "旧已发送邮件",
+		TextBody:    "占用负数 uid=-1",
+		ReceivedAt:  now.Add(-40 * time.Minute),
+	}); err != nil {
+		t.Fatalf("保存本地发件失败: %v", err)
+	}
+
+	// 触发 INBOX UIDValidity 从 100 变更为 200
+	migrated, err := st.ResetAccountUIDsForValidityChange(acc.ID, 200)
+	if err != nil {
+		t.Fatalf("ResetAccountUIDsForValidityChange 失败: %v", err)
+	}
+	if migrated != 3 {
+		t.Fatalf("期望迁移 3 封旧 INBOX 邮件（含已软删除），实际 %d", migrated)
+	}
+
+	// 验证账号游标与全量状态已原子重置
+	afterAcc, err := st.GetAccount(acc.ID)
+	if err != nil {
+		t.Fatalf("读取账号失败: %v", err)
+	}
+	if afterAcc.UIDValidity != 200 || afterAcc.LastSyncedUID != 0 || afterAcc.FullSyncDone {
+		t.Fatalf("重置后账号游标异常: validity=%d, lastUID=%d, fullDone=%v", afterAcc.UIDValidity, afterAcc.LastSyncedUID, afterAcc.FullSyncDone)
+	}
+
+	// 验证历史星标邮件完好保留且 FTS5 搜索正常，且 UID 已解绑为 0
+	histStarred, err := st.GetMessage(oldStarredID)
+	if err != nil || !histStarred.IsStarred || histStarred.UID != 0 {
+		t.Fatalf("历史星标邮件应保留且解绑远端 UID: detail=%+v, err=%v", histStarred, err)
+	}
+	ftsList, ftsTotal, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Search: "AlphaKeep"})
+	if err != nil || ftsTotal != 1 || len(ftsList) != 1 || ftsList[0].ID != oldStarredID {
+		t.Fatalf("归档历史邮件 FTS5 检索异常: total=%d, err=%v", ftsTotal, err)
+	}
+
+	// 验证 ListSyncedRemoteUIDs(INBOX) 已清空旧时代 UID，但 Spam 仍保留 UID=1
+	inboxUIDs, err := st.ListSyncedRemoteUIDs(acc.ID, "INBOX")
+	if err != nil || len(inboxUIDs) != 0 {
+		t.Fatalf("重置后 INBOX 已同步集合应为空: %v, err=%v", inboxUIDs, err)
+	}
+	spamUIDs, err := st.ListSyncedRemoteUIDs(acc.ID, "Spam")
+	if err != nil || len(spamUIDs) != 1 {
+		t.Fatalf("INBOX 重置不应影响 Spam 已同步集合: %v, err=%v", spamUIDs, err)
+	}
+
+	// 验证新 UIDValidity=200 下复用同号 UID=1, 2, 3 可无冲突入库
+	newMsg1ID, inserted1, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         1,
+		Subject:     "新时代 UID=1 邮件",
+		FromAddress: "fresh@new.example",
+		ToAddress:   "rotate@example.com",
+		ReceivedAt:  now,
+	})
+	if err != nil || !inserted1 || newMsg1ID == oldStarredID {
+		t.Fatalf("新 UIDValidity 下 UID=1 入库失败或发生碰撞: id=%d, inserted=%v, err=%v", newMsg1ID, inserted1, err)
+	}
+	_, inserted2, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         2,
+		Subject:     "新时代 UID=2 邮件",
+		FromAddress: "fresh@new.example",
+		ToAddress:   "rotate@example.com",
+		ReceivedAt:  now.Add(time.Second),
+	})
+	if err != nil || !inserted2 {
+		t.Fatalf("新 UIDValidity 下 UID=2（原软删除槽位）入库失败: inserted=%v, err=%v", inserted2, err)
+	}
+
+	// 验证对已归档历史邮件执行已读/星标操作：本地生效但绝不返回远端 IMAP Flag 同步目标
+	oldTargets, err := st.SetMessagesRead([]int64{oldUnreadID}, true)
+	if err != nil {
+		t.Fatalf("标记旧归档邮件已读失败: %v", err)
+	}
+	if len(oldTargets) != 0 {
+		t.Fatalf("已归档历史邮件不应生成远端 IMAP Flag 同步目标: %+v", oldTargets)
+	}
+	checkedOld, _ := st.GetMessage(oldUnreadID)
+	if !checkedOld.IsRead {
+		t.Fatalf("旧归档邮件本地已读状态未更新")
+	}
+
+	// 验证对新 UIDValidity=200 邮件执行已读操作正常返回远端目标 UID=1
+	newTargets, err := st.SetMessagesRead([]int64{newMsg1ID}, true)
+	if err != nil || len(newTargets) != 1 || newTargets[0].UID != 1 || newTargets[0].Mailbox != "INBOX" {
+		t.Fatalf("新邮件应正常返回远端 Flag 同步目标: targets=%+v, err=%v", newTargets, err)
+	}
+
+	// 验证 Spam 独立 UIDValidity 重置后可复用 Spam UID=1
+	spamMigrated, err := st.ResetMailboxUIDsForValidityChange(acc.ID, "Spam", 600)
+	if err != nil || spamMigrated != 1 {
+		t.Fatalf("ResetMailboxUIDsForValidityChange(Spam) 异常: migrated=%d, err=%v", spamMigrated, err)
+	}
+	newSpamID, insertedSpam, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "Spam",
+		UID:         1,
+		Subject:     "新时代 Spam UID=1",
+		FromAddress: "spam@new.example",
+		ToAddress:   "rotate@example.com",
+		ReceivedAt:  now.Add(2 * time.Second),
+	})
+	if err != nil || !insertedSpam || newSpamID == spamOldID {
+		t.Fatalf("重置 Spam UIDValidity 后新 UID=1 入库失败: id=%d, inserted=%v, err=%v", newSpamID, insertedSpam, err)
+	}
+
+	// 验证迁移后继续发送本地出站邮件分配负数 UID 不会与归档槽位冲突
+	if _, err := st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		FromAddress: "rotate@example.com",
+		ToAddress:   "fresh@new.example",
+		Subject:     "重置后的新发件",
+		TextBody:    "验证负数 UID 空间连续安全",
+		ReceivedAt:  now.Add(3 * time.Second),
+	}); err != nil {
+		t.Fatalf("重置后 SaveOutboundMessage 冲突失败: %v", err)
+	}
+}
+
+func TestListChannelThreadsSorting(t *testing.T) {
+	dir := t.TempDir()
+	dbFile := filepath.Join(dir, "channels_sort.db")
+	vault := mustTestVault(t, dir)
+
+	st, err := Open(dbFile, vault)
+	if err != nil {
+		t.Fatalf("初始化库失败: %v", err)
+	}
+	defer st.Close()
+
+	accA, _ := st.CreateAccount(AccountInput{Email: "a@example.com", Provider: "custom", IMAPHost: "imap.example.com", Password: "p1"})
+	accB, _ := st.CreateAccount(AccountInput{Email: "b@example.com", Provider: "custom", IMAPHost: "imap.example.com", Password: "p2"})
+	accC, _ := st.CreateAccount(AccountInput{Email: "c@example.com", Provider: "custom", IMAPHost: "imap.example.com", Password: "p3"})
+	accD, _ := st.CreateAccount(AccountInput{Email: "d@example.com", Provider: "custom", IMAPHost: "imap.example.com", Password: "p4"})
+
+	now := time.Now()
+	// accA 无邮件，accB 有旧邮件，accC 有最新邮件，accD 无邮件
+	_, _, _ = st.SaveMessage(MessageInsert{
+		AccountID:   accB.ID,
+		UID:         1,
+		FromAddress: "s@example.com",
+		ToAddress:   "b@example.com",
+		Subject:     "older",
+		ReceivedAt:  now.Add(-10 * time.Minute),
+	})
+	_, _, _ = st.SaveMessage(MessageInsert{
+		AccountID:   accC.ID,
+		UID:         1,
+		FromAddress: "s@example.com",
+		ToAddress:   "c@example.com",
+		Subject:     "newest",
+		ReceivedAt:  now.Add(-1 * time.Minute),
+	})
+
+	channels, err := st.ListChannelThreads("all", "")
+	if err != nil || len(channels) != 4 {
+		t.Fatalf("ListChannelThreads 异常: len=%d, err=%v", len(channels), err)
+	}
+	// 期望顺序：accC（最新） -> accB（较旧） -> accA（无邮件，sort_order 靠前） -> accD（无邮件，sort_order 靠后）
+	if channels[0].AccountID != accC.ID || channels[1].AccountID != accB.ID ||
+		channels[2].AccountID != accA.ID || channels[3].AccountID != accD.ID {
+		t.Fatalf("频道排序结果异常: got=[%d,%d,%d,%d], want=[%d,%d,%d,%d]",
+			channels[0].AccountID, channels[1].AccountID, channels[2].AccountID, channels[3].AccountID,
+			accC.ID, accB.ID, accA.ID, accD.ID)
 	}
 }

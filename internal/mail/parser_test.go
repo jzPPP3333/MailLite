@@ -126,3 +126,101 @@ func TestParseCatchAllFallbackRecipientHeaders(t *testing.T) {
 		t.Fatalf("expected OTP 582910, got %q", parsed.OTPCode)
 	}
 }
+
+func TestParseRawMessageNonStandardTransferEncodingAndBrokenHeaderFallback(t *testing.T) {
+	b64Body := base64.StdEncoding.EncodeToString([]byte("尊敬的用户，您的验证码为 492817，5 分钟内有效。"))
+	rawNonStd := strings.Join([]string{
+		"From: Service <bot@example.cn>",
+		"To: user@qq.com",
+		"Subject: 非标编码历史邮件",
+		"MIME-Version: 1.0",
+		"Content-Type: multipart/mixed; boundary=\"BOUND_1\"",
+		"",
+		"--BOUND_1",
+		"Content-Type: text/plain; charset=utf-8",
+		"Content-Transfer-Encoding: \"base64\"",
+		"",
+		b64Body,
+		"--BOUND_1--",
+	}, "\r\n")
+
+	parsed, err := ParseRawMessage([]byte(rawNonStd), t.TempDir(), 1, 201, time.Now(), "user@qq.com")
+	if err != nil {
+		t.Fatalf("非标 Content-Transfer-Encoding 解析失败: %v", err)
+	}
+	if parsed.OTPCode != "492817" || !strings.Contains(parsed.TextBody, "492817") {
+		t.Fatalf("非标 base64 正文或验证码解码异常: body=%q, otp=%q", parsed.TextBody, parsed.OTPCode)
+	}
+
+	// 模拟老旧系统损坏邮件头（首行含非键值对噪声导致标准 MIME 头读取器失败），验证兜底解析不丢信
+	rawBroken := strings.Join([]string{
+		"From mailer-daemon Mon Jan  1 00:00:00 2024",
+		"Subject: 历史系统退信通知",
+		"From: postmaster@qq.com",
+		"To: 1815974036@qq.com",
+		"",
+		"<div>退信详情：动态码为 816205</div>",
+	}, "\r\n")
+	fallbackParsed, err := ParseRawMessage([]byte(rawBroken), t.TempDir(), 1, 202, time.Now(), "1815974036@qq.com")
+	if err != nil {
+		t.Fatalf("损坏邮件头兜底解析失败: %v", err)
+	}
+	if fallbackParsed.Subject != "历史系统退信通知" || fallbackParsed.OTPCode != "816205" {
+		t.Fatalf("兜底解析结果不预期: subj=%q, otp=%q", fallbackParsed.Subject, fallbackParsed.OTPCode)
+	}
+}
+
+func TestParseAppleMailInlinePDFNestedRFC822AndUnpaddedBase64(t *testing.T) {
+	// 故意去掉末尾 '=' padding 的 Base64 文本
+	unpaddedB64 := strings.TrimRight(base64.StdEncoding.EncodeToString([]byte("Apple 账单通知正文")), "=")
+	b64PDF := base64.StdEncoding.EncodeToString([]byte("%PDF-1.7 inline invoice"))
+	nestedEML := strings.Join([]string{
+		"From: Sender <code@service.io>",
+		"To: user@icloud.com",
+		"Subject: Forwarded Security Code",
+		"Content-Type: text/plain; charset=\"utf-8;\"",
+		"",
+		"Your security code is 640291.",
+	}, "\r\n")
+
+	raw := strings.Join([]string{
+		"From: Apple Mail <sender@icloud.com>",
+		"To: user@icloud.com",
+		"Subject: Fwd: 电子发票与安全码",
+		"MIME-Version: 1.0",
+		"Content-Type: multipart/mixed; boundary=\"APPLE_MIX\"",
+		"",
+		"--APPLE_MIX",
+		"Content-Type: text/plain; charset=\"utf-8;\"",
+		"Content-Transfer-Encoding: base64 (Apple-Mail)",
+		"",
+		unpaddedB64,
+		"--APPLE_MIX",
+		"Content-Type: application/pdf; name=\"invoice.pdf\"",
+		"Content-Disposition: inline; filename=\"invoice.pdf\"",
+		"Content-Transfer-Encoding: base64",
+		"",
+		b64PDF,
+		"--APPLE_MIX",
+		"Content-Type: message/rfc822",
+		"Content-Disposition: inline",
+		"",
+		nestedEML,
+		"--APPLE_MIX--",
+	}, "\r\n")
+
+	attDir := t.TempDir()
+	parsed, err := ParseRawMessage([]byte(raw), attDir, 2, 88, time.Now(), "user@icloud.com")
+	if err != nil {
+		t.Fatalf("ParseRawMessage 失败: %v", err)
+	}
+	if !strings.Contains(parsed.TextBody, "Apple 账单通知正文") {
+		t.Fatalf("缺 '=' padding 的 Base64 正文未正确解码: got=%q", parsed.TextBody)
+	}
+	if parsed.OTPCode != "640291" {
+		t.Fatalf("嵌套 message/rfc822 验证码提取失败: got=%q, want=640291", parsed.OTPCode)
+	}
+	if !parsed.HasAttachments || len(parsed.Attachments) != 2 {
+		t.Fatalf("Apple Mail inline PDF 与转发 .eml 附件应完整保留: has=%v, count=%d", parsed.HasAttachments, len(parsed.Attachments))
+	}
+}

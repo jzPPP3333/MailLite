@@ -7,6 +7,7 @@ import {
   FolderPlus,
   Image as ImageIcon,
   KeyRound,
+  Languages,
   Layers,
   LayoutList,
   LayoutPanelLeft,
@@ -15,10 +16,12 @@ import {
   Mail,
   MessageSquare,
   Moon,
+  Plus,
   Radio,
   RefreshCw,
   Rss,
   Search,
+  Settings,
   ShieldCheck,
   Sun,
   Users,
@@ -35,6 +38,7 @@ import {
   type TGCustomFolder,
   type TGListGroupSortMode,
 } from '../api/client';
+import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
@@ -70,6 +74,8 @@ interface TelegramCommandPaletteProps {
   onSyncAll: () => void;
   onToggleChatDisplayMode: () => void;
   onToggleTheme: () => void;
+  onOpenAddAccount?: () => void;
+  onOpenSettings?: () => void;
   onSwitchClassic: () => void;
 }
 
@@ -103,9 +109,11 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   onSyncAll,
   onToggleChatDisplayMode,
   onToggleTheme,
+  onOpenAddAccount,
+  onOpenSettings,
   onSwitchClassic,
 }) => {
-  const { tr } = useI18n();
+  const { isEn, toggleLang, tr } = useI18n();
   const {
     defaultBodyMode,
     allowRemoteImages,
@@ -113,6 +121,8 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     setAllowRemoteImages,
   } = useMailDisplayPrefs();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const [searchingFTS, setSearchingFTS] = useState(false);
@@ -121,7 +131,13 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      return;
+    }
     setQuery('');
     setActiveIndex(0);
     setRemoteSenders([]);
@@ -130,7 +146,13 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     const t = setTimeout(() => {
       inputRef.current?.focus();
     }, 20);
-    return () => clearTimeout(t);
+    return () => {
+      clearTimeout(t);
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
   }, [open]);
 
   // 输入关键词时联动 SQLite FTS5 搜索全库联系人与邮件正文
@@ -215,7 +237,9 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
         run: async () => {
           await copyText(code);
           setCopiedCode(code);
-          setTimeout(() => {
+          if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+          closeTimerRef.current = setTimeout(() => {
+            closeTimerRef.current = null;
             onClose();
           }, 320);
         },
@@ -288,12 +312,16 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     }
 
     // 匹配邮箱频道
-    const matchedChannels = (channels.length > 0 ? channels : accounts.map((a) => ({
-      account_id: a.id,
-      email: a.email,
-      display_name: a.display_name,
-      unread_count: a.unread_count,
-    }))).filter((ch) => {
+    const matchedChannels = (
+      channels.length > 0
+        ? channels
+        : accounts.map((a) => ({
+            account_id: a.id,
+            email: a.email,
+            display_name: a.display_name,
+            unread_count: a.unread_count,
+          }))
+    ).filter((ch) => {
       if (!kw) return false;
       return (
         ch.email.toLowerCase().includes(kw) ||
@@ -309,7 +337,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
         subtitle: `${tr('邮箱频道', 'Mailbox Channel')} · ${ch.email}`,
         badge: ch.unread_count > 0 ? String(ch.unread_count) : undefined,
         icon: (
-          <div className="w-8 h-8 rounded-full bg-[#3390ec]/15 text-[#2481cc] dark:text-[#6ab2f2] flex items-center justify-center shrink-0">
+          <div className="w-8 h-8 rounded-full bg-tg-accent/15 text-tg-accent-ink dark:text-tg-accent-soft flex items-center justify-center shrink-0">
             <Radio className="w-4 h-4" />
           </div>
         ),
@@ -320,7 +348,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
       });
     }
 
-    // 3. FTS5 全文搜索命中的具体邮件（直达对应对话或复制邮件内验证码）
+    // 3. FTS5 全文搜索命中的具体邮件
     if (kw && remoteMessages.length > 0) {
       for (const m of remoteMessages.slice(0, 8)) {
         const convKey = computeConversationKey(
@@ -345,7 +373,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
           } · ${cleanPreviewText(m.snippet)}`,
           badge: formatTGChatListTime(m.received_at),
           icon: (
-            <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-[#243447] text-[#2481cc] dark:text-[#6ab2f2] flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-tg-elevated text-tg-accent-ink dark:text-tg-accent-soft flex items-center justify-center shrink-0">
               <Mail className="w-4 h-4" />
             </div>
           ),
@@ -364,7 +392,12 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
 
     // 4. 自定义会话文件夹快速跳转 + 快捷操作命令
     for (const f of customFolders) {
-      if (!kw || f.name.toLowerCase().includes(kw) || 'folder'.includes(kw) || '文件夹'.includes(kw)) {
+      if (
+        !kw ||
+        f.name.toLowerCase().includes(kw) ||
+        'folder'.includes(kw) ||
+        '文件夹'.includes(kw)
+      ) {
         const st = getFolderColorStyles(f.color);
         list.push({
           id: `custom-folder:${f.id}`,
@@ -380,7 +413,9 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
           ),
           badge: f.unread_count > 0 ? String(f.unread_count) : undefined,
           icon: (
-            <div className={`w-8 h-8 rounded-xl bg-slate-100 dark:bg-[#242f3d] ${st.idleIcon} flex items-center justify-center shrink-0`}>
+            <div
+              className={`w-8 h-8 rounded-xl bg-slate-100 dark:bg-tg-input ${st.idleIcon} flex items-center justify-center shrink-0`}
+            >
               {renderTGFolderIcon(f.icon, 'w-4 h-4')}
             </div>
           ),
@@ -408,7 +443,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
           '按联系人或整个收件箱创建专属标签页（如工作客户 / 财务报销）',
           'Group specific contacts or whole mailboxes into a dedicated tab'
         ),
-        icon: <FolderPlus className="w-4 h-4 text-[#3390ec]" />,
+        icon: <FolderPlus className="w-4 h-4 text-tg-accent" />,
         run: () => {
           onClose();
           onOpenCreateFolder?.();
@@ -425,7 +460,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
           '自动归类为验证码安全、真人往来、账单财务、开发运维与订阅推广',
           'Auto-group into Security, People, Billing, Dev & Promo'
         ),
-        icon: <Layers className="w-4 h-4 text-[#3390ec]" />,
+        icon: <Layers className="w-4 h-4 text-tg-accent" />,
         run: () => {
           onChangeGroupSortMode?.(groupSortMode === 'scene' ? 'time' : 'scene');
           onClose();
@@ -437,7 +472,10 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
         title:
           groupSortMode === 'unread_first'
             ? tr('切换列表为「按往来封数频次排序」', 'Sort Chats by Message Volume')
-            : tr('切换列表为「未读与星标优先」', 'Sort Chats by Unread & Starred First'),
+            : tr(
+                '切换列表为「未读与星标优先」',
+                'Sort Chats by Unread & Starred First'
+              ),
         subtitle: tr(
           '在未读待办置顶与高频发件人排行间快速切换',
           'Switch between unread-first priority and total message count ranking'
@@ -458,7 +496,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
           '批量标已读未读验证码、一键折叠机器通知（支持撤销）',
           'Batch mark OTPs read & archive feed notifications with Undo'
         ),
-        icon: <ListChecks className="w-4 h-4 text-[#3390ec]" />,
+        icon: <ListChecks className="w-4 h-4 text-tg-accent" />,
         run: () => {
           onClose();
           onOpenTriage();
@@ -477,9 +515,9 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
         ),
         icon:
           chatDisplayMode === 'bubble' ? (
-            <LayoutList className="w-4 h-4 text-[#3390ec]" />
+            <LayoutList className="w-4 h-4 text-tg-accent" />
           ) : (
-            <MessageSquare className="w-4 h-4 text-[#3390ec]" />
+            <MessageSquare className="w-4 h-4 text-tg-accent" />
           ),
         run: () => {
           onToggleChatDisplayMode();
@@ -498,13 +536,19 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
               ? '富文本'
               : '纯文本'
           }）`,
-          `Cycle Default Mail View (Current: ${defaultBodyMode})`
+          `Cycle Default Mail View (Current: ${
+            defaultBodyMode === 'original'
+              ? 'Original Layout'
+              : defaultBodyMode === 'rich'
+              ? 'Rich HTML'
+              : 'Plain Text'
+          })`
         ),
         subtitle: tr(
           '在「原信排版 → 富文本 → 纯文本」三种默认打开方式间一键切换',
           'Cycle default view between Original Layout, Rich HTML, and Plain Text'
         ),
-        icon: <Code2 className="w-4 h-4 text-[#3390ec]" />,
+        icon: <Code2 className="w-4 h-4 text-tg-accent" />,
         run: () => {
           const next =
             defaultBodyMode === 'rich'
@@ -535,7 +579,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
         icon: allowRemoteImages ? (
           <ShieldCheck className="w-4 h-4 text-amber-500" />
         ) : (
-          <ImageIcon className="w-4 h-4 text-[#3390ec]" />
+          <ImageIcon className="w-4 h-4 text-tg-accent" />
         ),
         run: () => {
           setAllowRemoteImages(!allowRemoteImages);
@@ -564,17 +608,77 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
             ? tr('切换为日间浅色模式', 'Switch to Light Mode')
             : tr('切换为夜间深色模式', 'Switch to Dark Mode'),
         subtitle: tr(
-          '反转 Telegram 明暗外观配色',
-          'Toggle Telegram light/dark appearance'
+          '即时切换界面明暗外观配色',
+          'Toggle light/dark appearance'
         ),
         icon:
           resolvedTheme === 'dark' ? (
             <Sun className="w-4 h-4 text-amber-400" />
           ) : (
-            <Moon className="w-4 h-4 text-[#3390ec]" />
+            <Moon className="w-4 h-4 text-tg-accent" />
           ),
         run: () => {
           onToggleTheme();
+          onClose();
+        },
+      },
+      ...(onOpenAddAccount
+        ? [
+            {
+              id: 'cmd-add-account',
+              keywords: 'add account new 添加 新增 绑定 邮箱 账号 imap',
+              title: tr('添加新邮箱账号', 'Add Mailbox Account'),
+              subtitle: tr(
+                '连接 Gmail、QQ、163、Outlook 或自定义 IMAP 邮箱',
+                'Connect Gmail, Outlook, iCloud, QQ, 163 or custom IMAP'
+              ),
+              icon: <Plus className="w-4 h-4 text-emerald-500" />,
+              run: () => {
+                onClose();
+                onOpenAddAccount();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenSettings
+        ? [
+            {
+              id: 'cmd-settings',
+              keywords:
+                'settings config proxy qr theme 设置 配置 代理 扫码 通知 更新',
+              title: tr('打开系统设置', 'Open Settings'),
+              subtitle: IS_LITE_EDITION
+                ? tr(
+                    '配置外观主题、代理分流与手机扫码直连',
+                    'Theme, proxy routing & mobile QR pairing'
+                  )
+                : tr(
+                    '配置外观主题、代理分流、通知推送与版本更新',
+                    'Theme, proxy routing, notifications & updates'
+                  ),
+              icon: (
+                <Settings className="w-4 h-4 text-slate-500 dark:text-tg-muted" />
+              ),
+              run: () => {
+                onClose();
+                onOpenSettings();
+              },
+            },
+          ]
+        : []),
+      {
+        id: 'cmd-language',
+        keywords: 'lang language english chinese 语言 中文 英文 切换',
+        title: isEn
+          ? '切换界面语言为简体中文'
+          : 'Switch Interface Language to English',
+        subtitle: tr(
+          '在简体中文与英文界面之间即时切换',
+          'Toggle UI copy between English and Simplified Chinese'
+        ),
+        icon: <Languages className="w-4 h-4 text-indigo-500" />,
+        run: () => {
+          toggleLang();
           onClose();
         },
       },
@@ -586,7 +690,9 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
           '前往传统三栏高效邮件列表与详情视图 (/)',
           'Open classic 3-column inbox workbench (/)'
         ),
-        icon: <LayoutPanelLeft className="w-4 h-4 text-slate-500 dark:text-[#8fa2b7]" />,
+        icon: (
+          <LayoutPanelLeft className="w-4 h-4 text-slate-500 dark:text-tg-muted" />
+        ),
         run: () => {
           onClose();
           onSwitchClassic();
@@ -598,6 +704,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
       if (
         !kw ||
         cmd.title.toLowerCase().includes(kw) ||
+        cmd.subtitle.toLowerCase().includes(kw) ||
         cmd.keywords.toLowerCase().includes(kw)
       ) {
         list.push({
@@ -606,7 +713,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
           title: cmd.title,
           subtitle: cmd.subtitle,
           icon: (
-            <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-[#242f3d] flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-tg-input flex items-center justify-center shrink-0">
               {cmd.icon}
             </div>
           ),
@@ -629,7 +736,13 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     remoteMessages,
     chatDisplayMode,
     resolvedTheme,
+    defaultBodyMode,
+    allowRemoteImages,
+    isEn,
     tr,
+    toggleLang,
+    setDefaultBodyMode,
+    setAllowRemoteImages,
     onClose,
     onSelectChat,
     onSelectCustomFolder,
@@ -639,6 +752,8 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     onToggleChatDisplayMode,
     onSyncAll,
     onToggleTheme,
+    onOpenAddAccount,
+    onOpenSettings,
     onSwitchClassic,
   ]);
 
@@ -646,37 +761,56 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     setActiveIndex(0);
   }, [query]);
 
-  if (!open) return null;
-
   const safeIndex =
     entries.length === 0 ? -1 : Math.min(activeIndex, entries.length - 1);
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      onClose();
-      return;
-    }
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      if (entries.length > 0) {
-        setActiveIndex((prev) => (prev + 1) % entries.length);
+  // 键盘上下导航时自动将当前高亮项滚动到可视范围内
+  useEffect(() => {
+    if (!open || safeIndex < 0) return;
+    const container = listRef.current;
+    if (!container) return;
+    const el = container.querySelector<HTMLElement>(
+      `[data-palette-idx="${safeIndex}"]`
+    );
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [open, safeIndex]);
+
+  // 面板开启时在 window 级响应方向键、回车与 Esc，避免点击空白区域失焦导致键盘失效
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        return;
       }
-      return;
-    }
-    if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (entries.length > 0) {
-        setActiveIndex((prev) => (prev - 1 + entries.length) % entries.length);
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (entries.length > 0) {
+          setActiveIndex((prev) => (prev + 1) % entries.length);
+        }
+        return;
       }
-      return;
-    }
-    if (e.key === 'Enter' && safeIndex >= 0 && entries[safeIndex]) {
-      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-      e.preventDefault();
-      entries[safeIndex].run();
-    }
-  };
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (entries.length > 0) {
+          setActiveIndex((prev) => (prev - 1 + entries.length) % entries.length);
+        }
+        return;
+      }
+      if (e.key === 'Enter' && safeIndex >= 0 && entries[safeIndex]) {
+        if (e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        entries[safeIndex].run();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, entries, safeIndex, onClose]);
+
+  if (!open) return null;
 
   const sectionTitle = (sec: PaletteEntry['section']) => {
     switch (sec) {
@@ -696,19 +830,21 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   return (
     <div
       onClick={onClose}
-      onKeyDown={handleKeyDown}
+      role="dialog"
+      aria-modal="true"
+      aria-label={tr('聚光灯全文搜索与快捷指令面板', 'Spotlight Command Palette')}
       className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-start justify-center pt-[10vh] px-3 sm:px-6"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl rounded-2xl bg-white/98 dark:bg-[#17212b]/98 backdrop-blur-xl border border-slate-200/90 dark:border-[#243447] shadow-2xl overflow-hidden flex flex-col max-h-[76vh] tg-pop-in"
+        className="w-full max-w-xl rounded-2xl bg-white/98 dark:bg-tg-panel/98 backdrop-blur-xl border border-slate-200/90 dark:border-tg-elevated shadow-2xl overflow-hidden flex flex-col max-h-[76vh] tg-pop-in"
       >
         {/* 聚光灯搜索输入栏 */}
-        <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-[#0e1621] flex items-center gap-3">
+        <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-tg-canvas flex items-center gap-3">
           {searchingFTS ? (
-            <Loader2 className="w-4 h-4 text-[#3390ec] animate-spin shrink-0" />
+            <Loader2 className="w-4 h-4 text-tg-accent animate-spin shrink-0" />
           ) : (
-            <Search className="w-4 h-4 text-[#3390ec] dark:text-[#6ab2f2] shrink-0" />
+            <Search className="w-4 h-4 text-tg-accent dark:text-tg-accent-soft shrink-0" />
           )}
           <input
             ref={inputRef}
@@ -719,26 +855,31 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
               '搜索联系人、邮件全文、验证码或输入快捷动作...',
               'Search contacts, full-text emails, OTP codes, or actions...'
             )}
-            className="flex-1 bg-transparent text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#6c7883] outline-none"
+            className="flex-1 bg-transparent text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none"
           />
           {query && (
             <button
               type="button"
-              onClick={() => setQuery('')}
-              className="p-1 rounded-full text-slate-400 hover:text-slate-600 dark:text-[#6c7883] dark:hover:text-slate-200 cursor-pointer"
+              onClick={() => {
+                setQuery('');
+                inputRef.current?.focus();
+              }}
+              title={tr('清空搜索', 'Clear search')}
+              aria-label={tr('清空搜索', 'Clear search')}
+              className="p-1 rounded-full text-slate-400 hover:text-slate-600 dark:text-tg-faint dark:hover:text-slate-200 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           )}
-          <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#242f3d] text-[10px] font-mono text-slate-500 dark:text-[#8fa2b7]">
+          <kbd className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-slate-100 dark:bg-tg-input text-[10px] font-mono text-slate-500 dark:text-tg-muted">
             ESC
           </kbd>
         </div>
 
         {/* 搜索结果与快捷指令滚动区 */}
-        <div className="flex-1 overflow-y-auto p-2 space-y-1">
+        <div ref={listRef} className="flex-1 overflow-y-auto p-2 space-y-1">
           {entries.length === 0 ? (
-            <div className="py-12 text-center text-xs text-slate-400 dark:text-[#6c7883]">
+            <div className="py-12 text-center text-xs text-slate-400 dark:text-tg-faint">
               {tr(
                 '未找到匹配的联系人、验证码或邮件内容',
                 'No matching contacts, OTPs, or emails found'
@@ -753,7 +894,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
               return (
                 <React.Fragment key={entry.id}>
                   {showHeader && (
-                    <div className="px-2.5 pt-2 pb-1 text-[10.5px] font-semibold text-slate-400 dark:text-[#7f91a4] flex items-center gap-1.5 select-none">
+                    <div className="px-2.5 pt-2 pb-1 text-[10.5px] font-semibold text-slate-400 dark:text-tg-subtle flex items-center gap-1.5 select-none">
                       {entry.section === 'threads' && (
                         <Users className="w-3 h-3" />
                       )}
@@ -766,12 +907,15 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
 
                   <button
                     type="button"
-                    onMouseEnter={() => setActiveIndex(idx)}
+                    data-palette-idx={idx}
+                    onMouseMove={() => {
+                      if (activeIndex !== idx) setActiveIndex(idx);
+                    }}
                     onClick={() => entry.run()}
                     className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-3 text-left transition-colors cursor-pointer ${
                       active
-                        ? 'bg-[#3390ec] dark:bg-[#2b5278] text-white'
-                        : 'hover:bg-slate-100/80 dark:hover:bg-[#202b36] text-slate-900 dark:text-slate-100'
+                        ? 'bg-tg-accent dark:bg-tg-selected text-white'
+                        : 'hover:bg-slate-100/80 dark:hover:bg-tg-surface text-slate-900 dark:text-slate-100'
                     }`}
                   >
                     {entry.icon}
@@ -783,7 +927,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
                         className={`text-[11px] truncate mt-0.5 ${
                           active
                             ? 'text-white/85'
-                            : 'text-slate-500 dark:text-[#7f91a4]'
+                            : 'text-slate-500 dark:text-tg-subtle'
                         }`}
                       >
                         {entry.subtitle}
@@ -794,7 +938,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
                         className={`shrink-0 text-[10.5px] px-2 py-0.5 rounded-full tabular-nums ${
                           active
                             ? 'bg-white/20 text-white font-medium'
-                            : 'bg-slate-100 dark:bg-[#242f3d] text-slate-500 dark:text-[#8fa2b7]'
+                            : 'bg-slate-100 dark:bg-tg-input text-slate-500 dark:text-tg-muted'
                         }`}
                       >
                         {entry.badge}
@@ -808,14 +952,14 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
         </div>
 
         {/* 底部键盘操作提示栏 */}
-        <div className="px-4 py-2 bg-slate-50/90 dark:bg-[#131c26] border-t border-slate-200/80 dark:border-[#0e1621] flex items-center justify-between text-[11px] text-slate-400 dark:text-[#6c7883] select-none">
+        <div className="px-4 py-2 bg-slate-50/90 dark:bg-tg-canvas-deep border-t border-slate-200/80 dark:border-tg-canvas flex items-center justify-between text-[11px] text-slate-400 dark:text-tg-faint select-none">
           <span>
             {tr(
               '↑↓ 选择项目 · Enter 立即跳转或执行',
               '↑↓ Navigate · Enter Open or execute'
             )}
           </span>
-          <span className="font-mono">⌘K</span>
+          <span className="font-mono">⌘K / Ctrl+K</span>
         </div>
       </div>
     </div>
