@@ -84,7 +84,7 @@ brew services start maillite
 
 Prebuilt archive from [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest) (Windows / macOS / Linux):
 ```bash
-tar -xzf maillite-full-v1.2.0-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.2.1-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # Binds 0.0.0.0:18888 (loopback guard); opens http://127.0.0.1:18888
 ./maillite-full-darwin-arm64 service install     # macOS LaunchAgent: install | status | uninstall
