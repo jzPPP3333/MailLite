@@ -23,7 +23,7 @@ internal/server/dist/*
 !internal/server/dist/.gitkeep
 internal/server/dist_lite/*
 !internal/server/dist_lite/.gitkeep
-README.md
+README*.md
 EDITIONS.md
 Makefile
 docker-compose*.yml

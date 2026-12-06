@@ -17,6 +17,8 @@
 </p>
 
 <p align="left">
+  <strong>简体中文</strong> | <a href="README.en.md">English</a>
+  &nbsp;·&nbsp;
   <a href="#-双版本发行按需选择安全与功能边界">双版本选型</a> ·
   <a href="#-核心特性">核心特性</a> ·
   <a href="#-快速开始">快速开始</a> ·
@@ -89,7 +91,7 @@
 
 ```bash
 # 以 macOS Apple Silicon (Full 版) 为例
-tar -xzf maillite-full-v1.0.0-darwin-arm64.tar.gz
+tar -xzf maillite-full-v1.0.1-darwin-arm64.tar.gz
 chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64   # macOS 首次运行如遇未签名拦截可执行此行放行
 
