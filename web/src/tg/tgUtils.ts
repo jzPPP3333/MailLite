@@ -141,21 +141,34 @@ export function inferLocalSenderCategory(
     return categoryOverride;
   }
   const raw = (senderAddress || senderKey || '').trim().toLowerCase();
-  const atIdx = raw.indexOf('@');
-  const localPart = atIdx > 0 ? raw.slice(0, atIdx) : raw;
-  const domain = atIdx > 0 ? raw.slice(atIdx + 1) : '';
+  const atIdx = raw.lastIndexOf('@');
+  const localPart =
+    atIdx >= 0 ? raw.slice(0, atIdx) : raw.replace(/^name:/, '');
+  const domain = atIdx >= 0 ? raw.slice(atIdx + 1) : '';
 
   const isHardNoReply =
     localPart.includes('noreply') ||
     localPart.includes('no-reply') ||
+    localPart.includes('no_reply') ||
     localPart.includes('donotreply') ||
-    localPart.includes('mailer-daemon');
+    localPart.includes('do-not-reply') ||
+    localPart.includes('do_not_reply') ||
+    localPart.includes('mailer-daemon') ||
+    localPart.includes('postmaster');
 
   if (outboundCount > 0 && !isHardNoReply) {
     return 'people';
   }
 
   if (otpCount > 0 || hasVerify || isHardNoReply) {
+    return 'feeds';
+  }
+
+  const plusIdx = localPart.indexOf('+');
+  const baseLocal = plusIdx > 0 ? localPart.slice(0, plusIdx) : localPart;
+  const baseNoDigits = baseLocal.replace(/\d+$/, '');
+
+  if (FEED_TOKEN_EXACT.has(baseLocal) || FEED_TOKEN_EXACT.has(baseNoDigits)) {
     return 'feeds';
   }
 
@@ -170,13 +183,35 @@ export function inferLocalSenderCategory(
     }
   }
 
+  for (const kw of ['news', 'auth', 'auto']) {
+    if (baseNoDigits.startsWith(kw) || baseNoDigits.endsWith(kw)) {
+      return 'feeds';
+    }
+  }
+  if (baseNoDigits.startsWith('bot') && baseNoDigits !== 'both') {
+    return 'feeds';
+  }
+  if (
+    baseNoDigits.endsWith('bot') &&
+    !baseNoDigits.endsWith('abbot') &&
+    !baseNoDigits.endsWith('talbot')
+  ) {
+    return 'feeds';
+  }
+
   if (
     domain.startsWith('notifications.') ||
     domain.startsWith('mail.') ||
     domain.startsWith('em.') ||
-    domain.endsWith('amazonses.com') ||
-    domain.endsWith('sendgrid.net') ||
-    domain.endsWith('mailgun.org')
+    domain.includes('.notifications.') ||
+    domain.includes('.mail.') ||
+    domain.includes('.em.') ||
+    domain === 'amazonses.com' ||
+    domain.endsWith('.amazonses.com') ||
+    domain === 'sendgrid.net' ||
+    domain.endsWith('.sendgrid.net') ||
+    domain === 'mailgun.org' ||
+    domain.endsWith('.mailgun.org')
   ) {
     return 'feeds';
   }
@@ -468,4 +503,23 @@ export function renderLinkedText(text: string): React.ReactNode {
     }
     return React.createElement(React.Fragment, { key: idx }, part);
   });
+}
+
+export function isSafeHttpUrl(url?: string | null): url is string {
+  return Boolean(url && /^https?:\/\//i.test(url.trim()));
+}
+
+export function extractDistinctToAddress(
+  accountEmail?: string,
+  toAddress?: string
+): string {
+  const rawTo = (toAddress || '').trim();
+  if (!rawTo) return '';
+  const acct = (accountEmail || '').trim().toLowerCase();
+  const angleMatch = rawTo.match(/<([^<>@\s]+@[^<>@\s]+)>/);
+  const cleanTo = (angleMatch ? angleMatch[1] : rawTo).trim();
+  if (!cleanTo || cleanTo.toLowerCase() === acct) {
+    return '';
+  }
+  return cleanTo;
 }

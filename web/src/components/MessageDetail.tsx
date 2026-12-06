@@ -394,6 +394,13 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 <strong className="font-medium text-blue-700 bg-blue-50 dark:text-blue-300 dark:bg-blue-500/15 px-1.5 py-0.5 rounded">
                   {detail.account_email}
                 </strong>
+                {detail.to_address &&
+                  detail.to_address.trim().toLowerCase() !==
+                    detail.account_email.trim().toLowerCase() && (
+                    <span className="ml-1 text-slate-500 dark:text-slate-400">
+                      → {detail.to_address}
+                    </span>
+                  )}
               </span>
               {detail.mailbox && detail.mailbox.toUpperCase() !== 'INBOX' && (
                 <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium">
@@ -458,7 +465,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
         )}
 
         {/* 识别到确认/激活链接快捷条 */}
-        {detail.verify_url && (
+        {detail.verify_url && /^https?:\/\//i.test(detail.verify_url.trim()) && (
           <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200/80 dark:border-blue-800/60">
             <div className="flex items-center gap-2 min-w-0 text-xs text-blue-800 dark:text-blue-200 font-medium">
               <Link2 className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
