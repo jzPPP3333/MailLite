@@ -22,17 +22,143 @@ import (
 var pretranslateSem = make(chan struct{}, 1) // 全局串行预翻译信号量，避免多账号同时收信并发冲击接口
 
 const (
-	largeMessageThreshold = 5 * 1024 * 1024 // 5MB 以上大邮件采用分片延迟下载附件策略
-	fetchBatchSize        = 25
-	uidWindowSize         = 1500 // 全量回填每次按序号窗口扫描的 UID 数量上限
-	uidWindowOverlap      = 10   // 相邻序号窗口重叠量，规避同步期间远端删信导致序号左移漏信
+	largeMessageThreshold     = 5 * 1024 * 1024 // 5MB 以上大邮件采用分片延迟下载附件策略
+	maxBatchFetchBytes        = 8 * 1024 * 1024 // 单次 BODY.PEEK[] 批量读入内存的原始邮件总字节上限
+	defaultEstimatedMailBytes = 256 * 1024      // 远端未返回 RFC822Size 时的保守单封估算体积
+	maxConcurrentFullSync     = 2               // 全局同时执行全量历史回填的最大账号数，超额账号保持 IDLE 监听排队接力
+	fetchBatchSize            = 25
+	uidWindowSize             = 1500 // 全量回填每次按序号窗口扫描的 UID 数量上限
+	uidWindowOverlap          = 10   // 相邻序号窗口重叠量，规避同步期间远端删信导致序号左移漏信
 )
 
-// SyncProgress 描述单个邮箱运行期的全量历史回填进度
+// SyncProgress 描述单个邮箱运行期的全量历史回填与排队进度
 type SyncProgress struct {
 	SyncingFull bool
+	SyncQueued  bool
 	Synced      int
 	Total       int
+}
+
+// fullSyncGate 控制全局全量历史回填并发上限，未抢到槽位的账号保持在线实时收信并按 FIFO 顺序自动接力唤醒
+type fullSyncGate struct {
+	mu       sync.Mutex
+	limit    int
+	active   map[int64]struct{}
+	queue    []int64
+	queued   map[int64]struct{}
+	onWakeup func(accountID int64)
+}
+
+func newFullSyncGate(limit int, onWakeup func(accountID int64)) *fullSyncGate {
+	if limit <= 0 {
+		limit = maxConcurrentFullSync
+	}
+	return &fullSyncGate{
+		limit:    limit,
+		active:   make(map[int64]struct{}, limit),
+		queued:   make(map[int64]struct{}),
+		onWakeup: onWakeup,
+	}
+}
+
+func (g *fullSyncGate) tryAcquire(accountID int64) bool {
+	if g == nil || accountID <= 0 {
+		return true
+	}
+	var wakeTarget int64
+	var cb func(int64)
+
+	g.mu.Lock()
+	if _, ok := g.active[accountID]; ok {
+		g.removeQueuedLocked(accountID)
+		g.mu.Unlock()
+		return true
+	}
+
+	freeSlots := g.limit - len(g.active)
+	if freeSlots > 0 {
+		canTake := len(g.queue) == 0
+		if !canTake {
+			bound := freeSlots
+			if bound > len(g.queue) {
+				bound = len(g.queue)
+			}
+			for i := 0; i < bound; i++ {
+				if g.queue[i] == accountID {
+					canTake = true
+					break
+				}
+			}
+		}
+		if canTake {
+			g.removeQueuedLocked(accountID)
+			g.active[accountID] = struct{}{}
+			g.mu.Unlock()
+			return true
+		}
+		// 槽位预留给排在更前面的等待账号，顺手再次唤醒队首防止唤醒信号丢失
+		if len(g.queue) > 0 && g.onWakeup != nil {
+			wakeTarget = g.queue[0]
+			cb = g.onWakeup
+		}
+	}
+
+	if _, exists := g.queued[accountID]; !exists {
+		g.queued[accountID] = struct{}{}
+		g.queue = append(g.queue, accountID)
+	}
+	g.mu.Unlock()
+
+	if cb != nil && wakeTarget > 0 && wakeTarget != accountID {
+		cb(wakeTarget)
+	}
+	return false
+}
+
+func (g *fullSyncGate) release(accountID int64) {
+	if g == nil || accountID <= 0 {
+		return
+	}
+	var wakeTargets []int64
+	var cb func(int64)
+
+	g.mu.Lock()
+	_, wasActive := g.active[accountID]
+	_, wasQueued := g.queued[accountID]
+	delete(g.active, accountID)
+	g.removeQueuedLocked(accountID)
+
+	if (wasActive || wasQueued) && g.onWakeup != nil && len(g.queue) > 0 && len(g.active) < g.limit {
+		freeSlots := g.limit - len(g.active)
+		if freeSlots > len(g.queue) {
+			freeSlots = len(g.queue)
+		}
+		if freeSlots > 0 {
+			wakeTargets = make([]int64, freeSlots)
+			copy(wakeTargets, g.queue[:freeSlots])
+			cb = g.onWakeup
+		}
+	}
+	g.mu.Unlock()
+
+	if cb != nil {
+		for _, nextID := range wakeTargets {
+			cb(nextID)
+		}
+	}
+}
+
+func (g *fullSyncGate) removeQueuedLocked(accountID int64) {
+	if _, ok := g.queued[accountID]; !ok {
+		return
+	}
+	delete(g.queued, accountID)
+	for i, id := range g.queue {
+		if id == accountID {
+			g.queue = append(g.queue[:i], g.queue[i+1:]...)
+			break
+		}
+	}
 }
 
 type flagMutation struct {
@@ -48,6 +174,7 @@ type AccountWorker struct {
 	store          *store.Store
 	hub            *notify.Hub
 	attachmentsDir string
+	fullGate       *fullSyncGate
 
 	wakeupCh      chan struct{}
 	mu            sync.Mutex
@@ -61,12 +188,13 @@ type AccountWorker struct {
 	doneCh        chan struct{}
 }
 
-func newAccountWorker(accountID int64, st *store.Store, hub *notify.Hub, attachmentsDir string) *AccountWorker {
+func newAccountWorker(accountID int64, st *store.Store, hub *notify.Hub, attachmentsDir string, fullGate *fullSyncGate) *AccountWorker {
 	return &AccountWorker{
 		accountID:      accountID,
 		store:          st,
 		hub:            hub,
 		attachmentsDir: attachmentsDir,
+		fullGate:       fullGate,
 		wakeupCh:       make(chan struct{}, 1),
 		syncWaiters:    make(map[uint64]chan struct{}),
 		doneCh:         make(chan struct{}),
@@ -200,11 +328,19 @@ func (w *AccountWorker) GetSyncProgress() SyncProgress {
 	return w.syncProgress
 }
 
+func (w *AccountWorker) Wakeup() {
+	select {
+	case w.wakeupCh <- struct{}{}:
+	default:
+	}
+}
+
 func (w *AccountWorker) setSyncProgress(syncing bool, synced, total int) {
 	w.mu.Lock()
 	if syncing {
 		w.syncProgress = SyncProgress{
 			SyncingFull: true,
+			SyncQueued:  false,
 			Synced:      synced,
 			Total:       total,
 		}
@@ -212,6 +348,51 @@ func (w *AccountWorker) setSyncProgress(syncing bool, synced, total int) {
 		w.syncProgress = SyncProgress{}
 	}
 	w.mu.Unlock()
+}
+
+func (w *AccountWorker) setSyncQueued(queued bool) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if queued {
+		if !w.syncProgress.SyncingFull && !w.syncProgress.SyncQueued {
+			w.syncProgress = SyncProgress{SyncQueued: true}
+			return true
+		}
+		return false
+	}
+	if w.syncProgress.SyncQueued {
+		w.syncProgress.SyncQueued = false
+		return true
+	}
+	return false
+}
+
+func (w *AccountWorker) runFullHistoryOrQueue(
+	ctx context.Context,
+	client *imapclient.Client,
+	rawConn net.Conn,
+	unilateralCh <-chan struct{},
+	supportsIdle bool,
+	acc *store.Account,
+	mbox *imap.SelectData,
+) (*imap.SelectData, error) {
+	if w.fullGate != nil && !w.fullGate.tryAcquire(w.accountID) {
+		if w.setSyncQueued(true) {
+			w.broadcastAccountUpdate()
+		}
+		return mbox, nil
+	}
+	wasQueued := w.setSyncQueued(false)
+	if !w.GetSyncProgress().SyncingFull {
+		w.setSyncProgress(true, 0, 0)
+		if wasQueued {
+			w.broadcastAccountUpdate()
+		}
+	}
+	if w.fullGate != nil {
+		defer w.fullGate.release(w.accountID)
+	}
+	return w.syncFullHistory(ctx, client, rawConn, unilateralCh, supportsIdle, acc, mbox)
 }
 
 func (w *AccountWorker) loop(ctx context.Context) {
@@ -295,6 +476,15 @@ func (w *AccountWorker) loop(ctx context.Context) {
 }
 
 func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) error {
+	defer func() {
+		if w.fullGate != nil {
+			w.fullGate.release(acc.ID)
+		}
+		if w.setSyncQueued(false) {
+			w.broadcastAccountUpdate()
+		}
+	}()
+
 	_ = w.store.UpdateAccountStatus(acc.ID, "connecting", "", false)
 	w.broadcastAccountUpdate()
 
@@ -367,7 +557,7 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 
 	if latestAcc, aErr := w.store.GetAccount(acc.ID); aErr == nil {
 		if latestAcc.InitialFetchLimit == store.FullSyncFetchLimit && !latestAcc.FullSyncDone {
-			updatedBox, fErr := w.syncFullHistory(ctx, client, rawConn, unilateralCh, supportsIdle, latestAcc, mbox)
+			updatedBox, fErr := w.runFullHistoryOrQueue(ctx, client, rawConn, unilateralCh, supportsIdle, latestAcc, mbox)
 			if updatedBox != nil {
 				mbox = updatedBox
 			}
@@ -478,12 +668,19 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			freshAcc = latestAcc
 		}
 		if freshAcc.InitialFetchLimit == store.FullSyncFetchLimit && !freshAcc.FullSyncDone {
-			updatedBox, fErr := w.syncFullHistory(ctx, client, rawConn, unilateralCh, supportsIdle, freshAcc, mbox)
+			updatedBox, fErr := w.runFullHistoryOrQueue(ctx, client, rawConn, unilateralCh, supportsIdle, freshAcc, mbox)
 			if updatedBox != nil {
 				mbox = updatedBox
 			}
 			if fErr != nil {
 				return fErr
+			}
+		} else {
+			if w.fullGate != nil {
+				w.fullGate.release(acc.ID)
+			}
+			if w.setSyncQueued(false) {
+				w.broadcastAccountUpdate()
 			}
 		}
 
@@ -697,14 +894,16 @@ func (w *AccountWorker) fetchAndSaveUIDsInMailbox(
 		batch := uids[start:end]
 
 		insertedBatch, _, batchMaxUID, err := w.fetchAndPersistBatch(ctx, client, rawConn, acc, mailbox, batch, false)
+		if len(insertedBatch) > 0 {
+			newlyArrived = append(newlyArrived, insertedBatch...)
+		}
 		if err != nil {
+			// 若前序批次或前序子批已有新邮件成功落库，断线返回前先广播并推送，避免重连幂等查重后漏推
+			w.dispatchNewlyArrived(newlyArrived, isInitial)
 			return err
 		}
 		if batchMaxUID > maxUID {
 			maxUID = batchMaxUID
-		}
-		if len(insertedBatch) > 0 {
-			newlyArrived = append(newlyArrived, insertedBatch...)
 		}
 
 		if maxUID > baseLastUID {
@@ -726,72 +925,77 @@ func (w *AccountWorker) fetchAndSaveUIDsInMailbox(
 	_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
 	w.broadcastAccountUpdate()
 
-	if len(newlyArrived) > 0 {
-		w.markHotActivity()
-		for _, item := range newlyArrived {
-			w.hub.Broadcast("new_message", item)
+	w.dispatchNewlyArrived(newlyArrived, isInitial)
+	return nil
+}
+
+func (w *AccountWorker) dispatchNewlyArrived(newlyArrived []store.MessageSummary, isInitial bool) {
+	if len(newlyArrived) == 0 {
+		return
+	}
+	w.markHotActivity()
+	for _, item := range newlyArrived {
+		w.hub.Broadcast("new_message", item)
+	}
+	if !isInitial {
+		// 过滤已被用户设为静音（Mute）的联系人会话，静默入库不触发弹窗与手机推送
+		var unmuted []store.MessageSummary
+		for _, m := range newlyArrived {
+			sKey := store.ComputeSenderKey(m.FromAddress, m.FromName)
+			if !w.store.IsSenderMuted(sKey) {
+				unmuted = append(unmuted, m)
+			}
 		}
-		if !isInitial {
-			// 过滤已被用户设为静音（Mute）的联系人会话，静默入库不触发弹窗与手机推送
-			var unmuted []store.MessageSummary
-			for _, m := range newlyArrived {
-				sKey := store.ComputeSenderKey(m.FromAddress, m.FromName)
-				if !w.store.IsSenderMuted(sKey) {
-					unmuted = append(unmuted, m)
-				}
-			}
 
-			settings, _ := w.store.GetSettings()
-			proxyForPush := ResolveEffectiveProxy("auto_proxy", "", settings.GlobalProxy)
+		settings, _ := w.store.GetSettings()
+		proxyForPush := ResolveEffectiveProxy("auto_proxy", "", settings.GlobalProxy)
 
-			if len(unmuted) > 0 {
-				if settings.DesktopNotify {
-					notify.SendDesktopNotifications(unmuted, settings.NotifySound, settings.AutoCopyOTP)
-				}
-				if settings.BarkEnabled && strings.TrimSpace(settings.BarkURL) != "" {
-					barkMsgs := append([]store.MessageSummary(nil), unmuted...)
-					barkCfg := notify.BarkConfig{
-						Enabled:     settings.BarkEnabled,
-						ServerOrKey: settings.BarkURL,
-						OnlyOTP:     settings.BarkOnlyOTP,
-						AutoCopy:    settings.BarkAutoCopy,
-						PublicURL:   settings.PublicURL,
-						ProxyURL:    proxyForPush,
-					}
-					go func() {
-						if bErr := notify.SendBarkNotifications(context.Background(), barkMsgs, barkCfg); bErr != nil {
-							log.Printf("[bark] 推送失败: %v", bErr)
-						}
-					}()
-				}
-				if settings.TGBotEnabled && strings.TrimSpace(settings.TGBotToken) != "" && strings.TrimSpace(settings.TGChatID) != "" {
-					tgMsgs := append([]store.MessageSummary(nil), unmuted...)
-					tgCfg := notify.TGBotConfig{
-						Enabled:   settings.TGBotEnabled,
-						BotToken:  settings.TGBotToken,
-						ChatID:    settings.TGChatID,
-						OnlyOTP:   settings.TGOnlyOTP,
-						PublicURL: settings.PublicURL,
-						ProxyURL:  proxyForPush,
-					}
-					go func() {
-						if tErr := notify.SendTelegramBotNotifications(context.Background(), tgMsgs, tgCfg); tErr != nil {
-							log.Printf("[tgbot] 推送失败: %v", tErr)
-						}
-					}()
-				}
+		if len(unmuted) > 0 {
+			if settings.DesktopNotify {
+				notify.SendDesktopNotifications(unmuted, settings.NotifySound, settings.AutoCopyOTP)
 			}
-			if settings.AutoPretranslate && !settings.DisableOnlineTranslate {
-				limit := len(newlyArrived)
-				if limit > 3 {
-					limit = 3
+			if settings.BarkEnabled && strings.TrimSpace(settings.BarkURL) != "" {
+				barkMsgs := append([]store.MessageSummary(nil), unmuted...)
+				barkCfg := notify.BarkConfig{
+					Enabled:     settings.BarkEnabled,
+					ServerOrKey: settings.BarkURL,
+					OnlyOTP:     settings.BarkOnlyOTP,
+					AutoCopy:    settings.BarkAutoCopy,
+					PublicURL:   settings.PublicURL,
+					ProxyURL:    proxyForPush,
 				}
-				targets := append([]store.MessageSummary(nil), newlyArrived[:limit]...)
-				go w.pretranslateNewMessages(targets, proxyForPush)
+				go func() {
+					if bErr := notify.SendBarkNotifications(context.Background(), barkMsgs, barkCfg); bErr != nil {
+						log.Printf("[bark] 推送失败: %v", bErr)
+					}
+				}()
 			}
+			if settings.TGBotEnabled && strings.TrimSpace(settings.TGBotToken) != "" && strings.TrimSpace(settings.TGChatID) != "" {
+				tgMsgs := append([]store.MessageSummary(nil), unmuted...)
+				tgCfg := notify.TGBotConfig{
+					Enabled:   settings.TGBotEnabled,
+					BotToken:  settings.TGBotToken,
+					ChatID:    settings.TGChatID,
+					OnlyOTP:   settings.TGOnlyOTP,
+					PublicURL: settings.PublicURL,
+					ProxyURL:  proxyForPush,
+				}
+				go func() {
+					if tErr := notify.SendTelegramBotNotifications(context.Background(), tgMsgs, tgCfg); tErr != nil {
+						log.Printf("[tgbot] 推送失败: %v", tErr)
+					}
+				}()
+			}
+		}
+		if settings.AutoPretranslate && !settings.DisableOnlineTranslate {
+			limit := len(newlyArrived)
+			if limit > 3 {
+				limit = 3
+			}
+			targets := append([]store.MessageSummary(nil), newlyArrived[:limit]...)
+			go w.pretranslateNewMessages(targets, proxyForPush)
 		}
 	}
-	return nil
 }
 
 func (w *AccountWorker) fetchAndPersistBatch(
@@ -824,7 +1028,7 @@ func (w *AccountWorker) fetchAndPersistBatch(
 		return nil, nil, 0, fmt.Errorf("拉取邮件元数据失败: %w", err)
 	}
 
-	var normalUIDs []imap.UID
+	var normalMetas []*imapclient.FetchMessageBuffer
 	var largeMetas []*imapclient.FetchMessageBuffer
 	for _, m := range metaList {
 		if m.UID == 0 {
@@ -833,7 +1037,7 @@ func (w *AccountWorker) fetchAndPersistBatch(
 		if m.RFC822Size > largeMessageThreshold {
 			largeMetas = append(largeMetas, m)
 		} else {
-			normalUIDs = append(normalUIDs, m.UID)
+			normalMetas = append(normalMetas, m)
 		}
 	}
 
@@ -841,10 +1045,13 @@ func (w *AccountWorker) fetchAndPersistBatch(
 	processedUIDs := make([]uint32, 0, len(batch))
 	var batchMaxUID uint32
 
-	// 第二阶段 A：批量通过 BODY.PEEK[] 拉取常规体积邮件（保持远端原始未读状态）
-	if len(normalUIDs) > 0 {
+	// 第二阶段 A：按单次 <= 8MB 字节预算动态拆分子批拉取常规邮件正文（既保持小邮件单次批量速度，又杜绝多封数 MB 邮件叠加冲高内存）
+	for _, subUIDs := range chunkNormalUIDsByBytes(normalMetas, maxBatchFetchBytes) {
+		if ctx.Err() != nil {
+			return insertedList, processedUIDs, batchMaxUID, ctx.Err()
+		}
 		var normalSet imap.UIDSet
-		normalSet.AddNum(normalUIDs...)
+		normalSet.AddNum(subUIDs...)
 		wholeBodySec := &imap.FetchItemBodySection{Peek: true}
 
 		_ = rawConn.SetDeadline(time.Now().Add(60 * time.Second))
@@ -857,7 +1064,7 @@ func (w *AccountWorker) fetchAndPersistBatch(
 		}).Collect()
 		_ = rawConn.SetDeadline(time.Time{})
 		if err != nil {
-			return nil, nil, 0, fmt.Errorf("拉取邮件正文失败: %w", err)
+			return insertedList, processedUIDs, batchMaxUID, fmt.Errorf("拉取邮件正文失败: %w", err)
 		}
 
 		for _, msgBuf := range fullList {
@@ -1508,6 +1715,7 @@ func (w *AccountWorker) broadcastAccountUpdate() {
 	if acc, err := w.store.GetAccount(w.accountID); err == nil {
 		prog := w.GetSyncProgress()
 		acc.SyncingFull = prog.SyncingFull
+		acc.SyncQueued = prog.SyncQueued
 		acc.SyncSynced = prog.Synced
 		acc.SyncTotal = prog.Total
 		w.hub.Broadcast("account_updated", acc)
@@ -1541,6 +1749,39 @@ func filterAndSortMissingUIDs(remote []imap.UID, localSet map[uint32]struct{}) [
 		return missing[i] > missing[j]
 	})
 	return missing
+}
+
+func chunkNormalUIDsByBytes(metas []*imapclient.FetchMessageBuffer, maxChunkBytes int64) [][]imap.UID {
+	if len(metas) == 0 {
+		return nil
+	}
+	if maxChunkBytes <= 0 {
+		maxChunkBytes = maxBatchFetchBytes
+	}
+	var chunks [][]imap.UID
+	var cur []imap.UID
+	var curBytes int64
+
+	for _, m := range metas {
+		if m == nil || m.UID == 0 {
+			continue
+		}
+		sz := m.RFC822Size
+		if sz <= 0 {
+			sz = defaultEstimatedMailBytes
+		}
+		if len(cur) > 0 && curBytes+sz > maxChunkBytes {
+			chunks = append(chunks, cur)
+			cur = nil
+			curBytes = 0
+		}
+		cur = append(cur, m.UID)
+		curBytes += sz
+	}
+	if len(cur) > 0 {
+		chunks = append(chunks, cur)
+	}
+	return chunks
 }
 
 func nextHistoryWindowHigh(windowLow, windowHigh, overlap uint32) (uint32, bool) {

@@ -22,16 +22,17 @@ type Manager struct {
 	hub            *notify.Hub
 	attachmentsDir string
 
-	mu      sync.RWMutex
-	ctx     context.Context
-	cancel  context.CancelFunc
-	workers map[int64]*AccountWorker
+	mu       sync.RWMutex
+	ctx      context.Context
+	cancel   context.CancelFunc
+	workers  map[int64]*AccountWorker
+	fullGate *fullSyncGate
 }
 
 // NewManager 创建多邮箱协程池管理器
 func NewManager(st *store.Store, hub *notify.Hub, attachmentsDir string) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Manager{
+	m := &Manager{
 		store:          st,
 		hub:            hub,
 		attachmentsDir: attachmentsDir,
@@ -39,6 +40,15 @@ func NewManager(st *store.Store, hub *notify.Hub, attachmentsDir string) *Manage
 		cancel:         cancel,
 		workers:        make(map[int64]*AccountWorker),
 	}
+	m.fullGate = newFullSyncGate(maxConcurrentFullSync, func(nextAccountID int64) {
+		m.mu.RLock()
+		wk := m.workers[nextAccountID]
+		m.mu.RUnlock()
+		if wk != nil {
+			wk.Wakeup()
+		}
+	})
+	return m
 }
 
 // Start 启动所有已启用邮箱账号的后台监听协程
@@ -109,6 +119,9 @@ func (m *Manager) RemoveAccount(accountID int64) {
 
 	if exists {
 		wk.Stop()
+	}
+	if m.fullGate != nil {
+		m.fullGate.release(accountID)
 	}
 }
 
@@ -182,6 +195,7 @@ func (m *Manager) DecorateAccount(acc *store.Account) {
 	}
 	prog := wk.GetSyncProgress()
 	acc.SyncingFull = prog.SyncingFull
+	acc.SyncQueued = prog.SyncQueued
 	acc.SyncSynced = prog.Synced
 	acc.SyncTotal = prog.Total
 }
@@ -197,6 +211,7 @@ func (m *Manager) DecorateAccounts(list []store.Account) {
 		if wk := m.workers[list[i].ID]; wk != nil {
 			prog := wk.GetSyncProgress()
 			list[i].SyncingFull = prog.SyncingFull
+			list[i].SyncQueued = prog.SyncQueued
 			list[i].SyncSynced = prog.Synced
 			list[i].SyncTotal = prog.Total
 		}
@@ -243,7 +258,7 @@ func (m *Manager) startWorker(accountID int64) {
 	if _, exists := m.workers[accountID]; exists {
 		return
 	}
-	wk := newAccountWorker(accountID, m.store, m.hub, m.attachmentsDir)
+	wk := newAccountWorker(accountID, m.store, m.hub, m.attachmentsDir, m.fullGate)
 	m.workers[accountID] = wk
 	wk.Start(m.ctx)
 }

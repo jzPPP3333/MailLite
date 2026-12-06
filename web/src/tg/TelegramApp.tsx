@@ -844,7 +844,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
                 historyRefreshTimer = null;
                 runtimeRef.current.loadThreads(true);
                 runtimeRef.current.refreshTriageBadge();
-              }, 1200);
+              }, 2500);
             }
           } else if (pkt.type === 'new_message' && pkt.payload) {
             const incoming: MessageSummary = pkt.payload;

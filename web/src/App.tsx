@@ -184,7 +184,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
                 historyRefreshTimer = setTimeout(() => {
                   historyRefreshTimer = null;
                   loadMessagesRef.current(true, 0, true).catch(() => null);
-                }, 1200);
+                }, 2000);
               }
             }
           } else if (pkt.type === 'new_message' && pkt.payload) {

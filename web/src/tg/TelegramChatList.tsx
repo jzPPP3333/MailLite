@@ -1046,6 +1046,21 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
 
         {/* 右上精简动作组 */}
         <div className="flex items-center gap-0.5 shrink-0 relative">
+          <a
+            href="/"
+            onClick={onSwitchClassic}
+            title={tr(
+              '切换到传统三栏邮箱视图',
+              'Switch to classic 3-pane mail view'
+            )}
+            aria-label={tr(
+              '切换到传统三栏邮箱视图',
+              'Switch to classic 3-pane mail view'
+            )}
+            className="p-2 rounded-full text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-[#8fa2b7] dark:hover:text-white dark:hover:bg-[#232e3c] transition-colors shrink-0"
+          >
+            <LayoutPanelLeft className="w-4 h-4" />
+          </a>
           <button
             type="button"
             onClick={onOpenTriage}
@@ -1165,18 +1180,6 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                   {isEn ? '中文' : 'EN'}
                 </span>
               </button>
-
-              <a
-                href="/"
-                onClick={(e) => {
-                  setMoreMenuOpen(false);
-                  onSwitchClassic(e);
-                }}
-                className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-[#283747] text-slate-700 dark:text-slate-100"
-              >
-                <LayoutPanelLeft className="w-3.5 h-3.5 text-slate-500 dark:text-[#8fa2b7]" />
-                <span>{tr('切换到经典三栏视图', 'Classic 3-Pane View')}</span>
-              </a>
 
               <div className="my-1 border-t border-slate-100 dark:border-[#2c3d4f]" />
 
@@ -2104,7 +2107,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                         {onFullSyncAccount &&
                           rawAccount &&
                           rawAccount.enabled &&
-                          !rawAccount.syncing_full && (
+                          !rawAccount.syncing_full &&
+                          !rawAccount.sync_queued && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -2234,6 +2238,19 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                             }}
                           />
                         </div>
+                      </div>
+                    ) : rawAccount?.sync_queued ? (
+                      <div
+                        className={`text-xs truncate font-medium ${
+                          selected
+                            ? 'text-white/90'
+                            : 'text-slate-500 dark:text-[#8fa2b7]'
+                        }`}
+                      >
+                        {tr(
+                          '排队等待全量回填 · 实时收信正常',
+                          'Queued for history backfill · Live sync active'
+                        )}
                       </div>
                     ) : ch.status === 'error' && ch.last_error ? (
                       <div

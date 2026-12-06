@@ -47,6 +47,7 @@ type Account struct {
 	TotalCount        int        `json:"total_count"`
 	HasPassword       bool       `json:"has_password"`
 	SyncingFull       bool       `json:"syncing_full,omitempty"`
+	SyncQueued        bool       `json:"sync_queued,omitempty"`
 	SyncSynced        int        `json:"sync_synced,omitempty"`
 	SyncTotal         int        `json:"sync_total,omitempty"`
 }
