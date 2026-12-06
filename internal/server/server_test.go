@@ -861,3 +861,176 @@ func TestCatchAllSubAddressOTPAndEcho(t *testing.T) {
 		t.Fatalf("expected exact 1 item for /api/v1/messages?to=1@catchall.dev, got: %+v", listRes)
 	}
 }
+
+func TestServerFullSyncAPI(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:       "127.0.0.1",
+		Port:       18891,
+		DataDir:    dir,
+		DisableKey: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "mailbox.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+
+	srv := New(cfg, st, mgr, hub)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. 新建账号支持 initial_fetch_limit = -1 全量模式（先置 enabled=false 避免外连网络）
+	createBody := bytes.NewBufferString(`{"email":"fullnew@gmail.com","password":"abcd efgh ijkl mnop","initial_fetch_limit":-1,"enabled":false}`)
+	respCreate, err := http.Post(ts.URL+"/api/accounts", "application/json", createBody)
+	if err != nil || respCreate.StatusCode != http.StatusCreated {
+		t.Fatalf("创建全量拉取账号失败: status=%v, err=%v", respCreate.StatusCode, err)
+	}
+	var created store.Account
+	_ = json.NewDecoder(respCreate.Body).Decode(&created)
+	_ = respCreate.Body.Close()
+	if created.InitialFetchLimit != store.FullSyncFetchLimit || created.FullSyncDone {
+		t.Fatalf("新建全量账号返回异常: %+v", created)
+	}
+
+	// 2. 存量普通账号调用 POST /api/accounts/{id}/sync-full 应切换为全量回填待执行态
+	disabled := false
+	legacyAcc, err := st.CreateAccount(store.AccountInput{
+		Email:             "legacy50@qq.com",
+		Provider:          "qq",
+		IMAPHost:          "imap.qq.com",
+		IMAPPort:          993,
+		Password:          "qqpassword123456",
+		InitialFetchLimit: 50,
+		Enabled:           &disabled,
+	})
+	if err != nil {
+		t.Fatalf("创建存量账号失败: %v", err)
+	}
+	_ = st.SetAccountFullSyncDone(legacyAcc.ID, true)
+
+	respSyncFull, err := http.Post(ts.URL+"/api/accounts/"+jsonNumber(legacyAcc.ID)+"/sync-full", "application/json", nil)
+	if err != nil || respSyncFull.StatusCode != http.StatusOK {
+		t.Fatalf("调用 sync-full 接口失败: status=%v, err=%v", respSyncFull.StatusCode, err)
+	}
+	var updated store.Account
+	_ = json.NewDecoder(respSyncFull.Body).Decode(&updated)
+	_ = respSyncFull.Body.Close()
+	if updated.InitialFetchLimit != store.FullSyncFetchLimit || updated.FullSyncDone {
+		t.Fatalf("sync-full 后账号状态未切换为待全量回填: %+v", updated)
+	}
+}
+
+func TestSilentBackfillDoesNotLeakViaSSEReconcile(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:       "127.0.0.1",
+		Port:       18892,
+		DataDir:    dir,
+		DisableKey: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "mailbox.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+
+	srv := New(cfg, st, mgr, hub)
+
+	disabled := false
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:             "history@gmail.com",
+		Provider:          "gmail",
+		IMAPHost:          "imap.gmail.com",
+		IMAPPort:          993,
+		Password:          "abcd efgh ijkl mnop",
+		InitialFetchLimit: store.FullSyncFetchLimit,
+		Enabled:           &disabled,
+	})
+	if err != nil {
+		t.Fatalf("创建账号失败: %v", err)
+	}
+
+	eventCh, unsub := hub.Subscribe()
+	defer unsub()
+
+	// 1. 模拟后台静默回填临界区进行中：即使已落库但尚未 Suppress，补偿巡检也必须避让
+	hub.BeginSilentIngest()
+	backfillID1, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         10,
+		Subject:     "2022 Old Receipt #1",
+		FromAddress: "billing@example.com",
+		ReceivedAt:  time.Now().Add(-365 * 24 * time.Hour),
+	})
+	if err != nil {
+		hub.EndSilentIngest()
+		t.Fatalf("保存回填邮件 1 失败: %v", err)
+	}
+	srv.reconcileExternalNewMessages()
+	hub.SuppressMessageBroadcast(backfillID1)
+	hub.EndSilentIngest()
+
+	// 2. 临界区退出后再次执行 SSE 水位补偿巡检：已登记的静默历史邮件绝不能作为 new_message 泄出
+	srv.reconcileExternalNewMessages()
+	select {
+	case raw := <-eventCh:
+		if strings.Contains(string(raw), `"new_message"`) {
+			t.Fatalf("静默历史回填邮件不应被 reconcileExternalNewMessages 误广播为 new_message: %s", string(raw))
+		}
+	default:
+	}
+
+	// 3. 随后正常入库的未抑制新邮件（如跨实例写入或实时到达），仍应被精准检测并广播
+	liveID, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         999,
+		Subject:     "Live OTP 668899",
+		FromAddress: "auth@example.com",
+		OTPCode:     "668899",
+		ReceivedAt:  time.Now(),
+	})
+	if err != nil || liveID <= backfillID1 {
+		t.Fatalf("保存实时邮件失败: id=%d, err=%v", liveID, err)
+	}
+	srv.reconcileExternalNewMessages()
+
+	foundLive := false
+	deadline := time.After(500 * time.Millisecond)
+	for !foundLive {
+		select {
+		case raw := <-eventCh:
+			s := string(raw)
+			if strings.Contains(s, `"2022 Old Receipt #1"`) {
+				t.Fatalf("历史回填邮件被意外混入广播流: %s", s)
+			}
+			if strings.Contains(s, `"new_message"`) && strings.Contains(s, `"Live OTP 668899"`) {
+				foundLive = true
+			}
+		case <-deadline:
+			t.Fatalf("实时新邮件未被正常广播")
+		}
+	}
+}

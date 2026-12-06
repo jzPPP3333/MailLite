@@ -290,3 +290,132 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 		t.Fatalf("期望修复后摘要已剥离 CSS, 实际得到 %q", fixed.Snippet)
 	}
 }
+
+func TestFullSyncStateSyncedUIDSetAndSenderKeyBackfill(t *testing.T) {
+	dir := t.TempDir()
+	dbFile := filepath.Join(dir, "fullsync.db")
+	vault := mustTestVault(t, dir)
+
+	st, err := Open(dbFile, vault)
+	if err != nil {
+		t.Fatalf("初始化库失败: %v", err)
+	}
+
+	// 1. 新建全量拉取账号应保留 InitialFetchLimit = -1 且 FullSyncDone = false
+	fullAcc, err := st.CreateAccount(AccountInput{
+		Email:             "archive@gmail.com",
+		Provider:          "gmail",
+		IMAPHost:          "imap.gmail.com",
+		IMAPPort:          993,
+		Password:          "abcd efgh ijkl mnop",
+		InitialFetchLimit: FullSyncFetchLimit,
+	})
+	if err != nil {
+		t.Fatalf("创建全量账号失败: %v", err)
+	}
+	if fullAcc.InitialFetchLimit != FullSyncFetchLimit || fullAcc.FullSyncDone {
+		t.Fatalf("全量账号初始状态异常: limit=%d, done=%v", fullAcc.InitialFetchLimit, fullAcc.FullSyncDone)
+	}
+
+	// 2. 存量普通账号一键切换为全量同步及完成态标记
+	normAcc, err := st.CreateAccount(AccountInput{
+		Email:    "normal@qq.com",
+		Provider: "qq",
+		IMAPHost: "imap.qq.com",
+		IMAPPort: 993,
+		Password: "qqpassword123456",
+	})
+	if err != nil || normAcc.InitialFetchLimit != 50 {
+		t.Fatalf("创建默认50封账号异常: %+v, err=%v", normAcc, err)
+	}
+	reqAcc, err := st.RequestAccountFullSync(normAcc.ID)
+	if err != nil || reqAcc.InitialFetchLimit != FullSyncFetchLimit || reqAcc.FullSyncDone {
+		t.Fatalf("RequestAccountFullSync 异常: %+v, err=%v", reqAcc, err)
+	}
+	if err := st.SetAccountFullSyncDone(normAcc.ID, true); err != nil {
+		t.Fatalf("SetAccountFullSyncDone 失败: %v", err)
+	}
+	doneAcc, _ := st.GetAccount(normAcc.ID)
+	if !doneAcc.FullSyncDone {
+		t.Fatalf("期望 FullSyncDone=true, 实际 false")
+	}
+
+	// 3. 验证 ListSyncedRemoteUIDs 包含已软删除邮件、排除垃圾箱其它目录与本地发件负数 UID
+	m1, _, _ := st.SaveMessage(MessageInsert{
+		AccountID:   fullAcc.ID,
+		Mailbox:     "INBOX",
+		UID:         101,
+		FromAddress: "billing@stripe.com",
+		ToAddress:   "archive@gmail.com",
+		Subject:     "Invoice 101",
+		ReceivedAt:  time.Now(),
+	})
+	m2, _, _ := st.SaveMessage(MessageInsert{
+		AccountID:   fullAcc.ID,
+		Mailbox:     "INBOX",
+		UID:         202,
+		FromAddress: "billing@stripe.com",
+		ToAddress:   "archive@gmail.com",
+		Subject:     "Deleted 202",
+		ReceivedAt:  time.Now(),
+	})
+	_, _ = st.SoftDeleteMessages([]int64{m2})
+	_, _, _ = st.SaveMessage(MessageInsert{
+		AccountID:   fullAcc.ID,
+		Mailbox:     "Spam",
+		UID:         303,
+		FromAddress: "spam@bad.example",
+		ToAddress:   "archive@gmail.com",
+		Subject:     "Spam 303",
+		ReceivedAt:  time.Now(),
+	})
+	_, _ = st.SaveOutboundMessage(MessageInsert{
+		AccountID:   fullAcc.ID,
+		FromAddress: "archive@gmail.com",
+		ToAddress:   "Billing@Stripe.com",
+		Subject:     "Re: Invoice 101",
+		TextBody:    "Paid!",
+		ReceivedAt:  time.Now().Add(time.Second),
+	})
+
+	uidSet, err := st.ListSyncedRemoteUIDs(fullAcc.ID, "INBOX")
+	if err != nil {
+		t.Fatalf("ListSyncedRemoteUIDs 失败: %v", err)
+	}
+	if _, ok := uidSet[101]; !ok {
+		t.Fatalf("缺少正常邮件 UID 101: %v", uidSet)
+	}
+	if _, ok := uidSet[202]; !ok {
+		t.Fatalf("已软删除邮件 UID 202 必须保留在已同步集合防重复拉回: %v", uidSet)
+	}
+	if _, ok := uidSet[303]; ok || len(uidSet) != 2 {
+		t.Fatalf("不应混入 Spam 目录或本地发件 UID: %v (m1=%d)", uidSet, m1)
+	}
+
+	// 4. 模拟旧版数据库 sender_key 为空，重新打开后应自动回填并命中索引聚合会话
+	_ = st.Close()
+	rawConn, err := sqlOpenForTest(dbFile)
+	if err != nil {
+		t.Fatalf("打开测试连接失败: %v", err)
+	}
+	_, _ = rawConn.Exec(`UPDATE messages SET sender_key = ''`)
+	_ = rawConn.Close()
+
+	reopened, err := Open(dbFile, vault)
+	if err != nil {
+		t.Fatalf("重新打开并迁移 sender_key 失败: %v", err)
+	}
+	defer reopened.Close()
+
+	threads, totalThreads, err := reopened.ListSenderThreads(ThreadQuery{AccountID: fullAcc.ID})
+	if err != nil || totalThreads != 2 {
+		t.Fatalf("sender_key 索引回填后聚合会话异常: total=%d, threads=%+v, err=%v", totalThreads, threads, err)
+	}
+	chatItems, chatTotal, err := reopened.ListChatMessages(ChatMessageQuery{
+		AccountID: fullAcc.ID,
+		SenderKey: "billing@stripe.com",
+	})
+	if err != nil || chatTotal != 2 || len(chatItems) != 2 {
+		t.Fatalf("双向对话归并查询异常: total=%d, err=%v", chatTotal, err)
+	}
+}

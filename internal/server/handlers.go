@@ -53,6 +53,9 @@ func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
 	if accounts == nil {
 		accounts = []store.Account{}
 	}
+	if s.manager != nil {
+		s.manager.DecorateAccounts(accounts)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"counts":   counts,
 		"accounts": accounts,
@@ -108,7 +111,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) reconcileExternalNewMessages() {
-	if s.store == nil || s.hub == nil {
+	if s.store == nil || s.hub == nil || s.hub.IsSilentIngestActive() {
 		return
 	}
 	curMax, err := s.store.MaxMessageID()
@@ -136,6 +139,9 @@ func (s *Server) reconcileExternalNewMessages() {
 	}
 	for accID := range touchedAccounts {
 		if acc, aErr := s.store.GetAccount(accID); aErr == nil {
+			if s.manager != nil {
+				s.manager.DecorateAccount(acc)
+			}
 			s.hub.Broadcast("account_updated", acc)
 		}
 	}
@@ -499,6 +505,9 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, _ *http.Request) {
 	if list == nil {
 		list = []store.Account{}
 	}
+	if s.manager != nil {
+		s.manager.DecorateAccounts(list)
+	}
 	writeJSON(w, http.StatusOK, list)
 }
 
@@ -531,8 +540,10 @@ func (s *Server) handleBatchImportAccounts(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "请求参数格式错误")
 		return
 	}
-	if req.InitialFetchLimit <= 0 {
+	if req.InitialFetchLimit == 0 {
 		req.InitialFetchLimit = 50
+	} else if req.InitialFetchLimit < 0 {
+		req.InitialFetchLimit = store.FullSyncFetchLimit
 	}
 
 	type itemFailure struct {
@@ -676,6 +687,26 @@ func (s *Server) handleSyncAccount(w http.ResponseWriter, r *http.Request) {
 	s.manager.SyncAccountNow(r.Context(), id, 1800*time.Millisecond)
 	s.reconcileExternalNewMessages()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleFullSyncAccount(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "无效的账号 ID")
+		return
+	}
+	var acc *store.Account
+	if s.manager != nil {
+		acc, err = s.manager.TriggerFullSync(id)
+	} else {
+		acc, err = s.store.RequestAccountFullSync(id)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.hub.Broadcast("account_updated", acc)
+	writeJSON(w, http.StatusOK, acc)
 }
 
 func (s *Server) handleSyncAll(w http.ResponseWriter, r *http.Request) {
@@ -946,6 +977,9 @@ func (s *Server) handleMessageActions(w http.ResponseWriter, r *http.Request) {
 	}
 	for accID := range affectedAccounts {
 		if acc, aErr := s.store.GetAccount(accID); aErr == nil {
+			if s.manager != nil {
+				s.manager.DecorateAccount(acc)
+			}
 			s.hub.Broadcast("account_updated", acc)
 		}
 	}
@@ -961,6 +995,9 @@ func (s *Server) handleMessageActions(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) broadcastCountsAndAccount(accountID int64) {
 	if acc, err := s.store.GetAccount(accountID); err == nil {
+		if s.manager != nil {
+			s.manager.DecorateAccount(acc)
+		}
 		s.hub.Broadcast("account_updated", acc)
 	}
 	if counts, err := s.store.GetOverviewCounts(); err == nil {
@@ -982,8 +1019,10 @@ func applyPresetDefaults(in *store.AccountInput) {
 	if strings.TrimSpace(in.ProxyMode) == "" {
 		in.ProxyMode = preset.DefaultProxyMode
 	}
-	if in.InitialFetchLimit <= 0 {
+	if in.InitialFetchLimit == 0 {
 		in.InitialFetchLimit = 50
+	} else if in.InitialFetchLimit < 0 {
+		in.InitialFetchLimit = store.FullSyncFetchLimit
 	}
 }
 

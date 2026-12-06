@@ -31,6 +31,7 @@ import {
   Check,
   Inbox,
   Mail,
+  Download,
 } from 'lucide-react';
 import {
   copyText,
@@ -99,6 +100,7 @@ interface TelegramChatListProps {
   onOpenCompose: () => void;
   onSyncAll: () => void;
   onSyncAccount: (id: number) => void;
+  onFullSyncAccount?: (id: number) => void;
   onOpenAddAccount: () => void;
   onEditAccount: (acc: Account) => void;
   onOpenSettings: () => void;
@@ -137,6 +139,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   onOpenCompose,
   onSyncAll,
   onSyncAccount,
+  onFullSyncAccount,
   onOpenAddAccount,
   onEditAccount,
   onOpenSettings,
@@ -236,6 +239,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     archived.thread_count > 0;
 
   const isOTPBotSelected = activeChat?.kind === 'otp_bot';
+  const fullSyncingAcc = accounts.find((a) => a.syncing_full);
 
   return (
     <aside className="w-full md:w-[360px] lg:w-[395px] shrink-0 h-full bg-white dark:bg-[#17212b] border-r border-slate-200 dark:border-[#0e1621] flex flex-col select-none relative safe-area-top">
@@ -284,6 +288,15 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                 <span className="truncate">
                   {!sseConnected
                     ? tr('重连中...', 'Reconnecting...')
+                    : fullSyncingAcc
+                    ? tr(
+                        `全量回填 ${fullSyncingAcc.sync_synced || 0}/${
+                          fullSyncingAcc.sync_total || '?'
+                        }`,
+                        `Backfill ${fullSyncingAcc.sync_synced || 0}/${
+                          fullSyncingAcc.sync_total || '?'
+                        }`
+                      )
                     : tr(
                         `${accounts.length} 邮箱在线`,
                         `${accounts.length} online`
@@ -1072,6 +1085,35 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
 
                     <div className="flex items-center gap-1 shrink-0">
                       <div className="hidden group-hover:flex items-center gap-0.5">
+                        {onFullSyncAccount &&
+                          rawAccount &&
+                          rawAccount.enabled &&
+                          !rawAccount.syncing_full && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onFullSyncAccount(ch.account_id);
+                              }}
+                              title={
+                                rawAccount.full_sync_done
+                                  ? tr(
+                                      '重新扫描并补齐全部历史邮件',
+                                      'Re-scan & backfill all historical emails'
+                                    )
+                                  : tr(
+                                      '一键拉取此频道全部历史邮件',
+                                      'Pull all historical emails for this channel'
+                                    )
+                              }
+                              className={`p-1 rounded ${
+                                selected
+                                  ? 'hover:bg-white/20 text-white'
+                                  : 'hover:bg-slate-200 dark:hover:bg-[#2c3a48] text-slate-500 hover:text-[#3390ec] dark:text-[#8fa2b7] dark:hover:text-[#6ab2f2]'
+                              } cursor-pointer`}
+                            >
+                              <Download className="w-3 h-3" />
+                            </button>
+                          )}
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1123,7 +1165,58 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                   </div>
 
                   <div className="mt-1 flex items-center justify-between gap-2">
-                    {ch.status === 'error' && ch.last_error ? (
+                    {rawAccount?.syncing_full ? (
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div
+                          className={`text-xs truncate font-medium ${
+                            selected
+                              ? 'text-white'
+                              : 'text-[#3390ec] dark:text-[#6ab2f2]'
+                          }`}
+                        >
+                          {tr(
+                            `正在按批回填历史邮件 · ${rawAccount.sync_synced || 0} / ${
+                              rawAccount.sync_total || '?'
+                            }`,
+                            `Backfilling history · ${rawAccount.sync_synced || 0} / ${
+                              rawAccount.sync_total || '?'
+                            }`
+                          )}
+                        </div>
+                        <div
+                          className={`w-full h-1 rounded-full overflow-hidden ${
+                            selected
+                              ? 'bg-white/25'
+                              : 'bg-slate-200 dark:bg-[#242f3d]'
+                          }`}
+                        >
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${
+                              selected
+                                ? 'bg-white'
+                                : 'bg-[#3390ec] dark:bg-[#6ab2f2]'
+                            }`}
+                            style={{
+                              width: `${
+                                rawAccount.sync_total && rawAccount.sync_total > 0
+                                  ? Math.min(
+                                      100,
+                                      Math.max(
+                                        6,
+                                        Math.round(
+                                          ((rawAccount.sync_synced || 0) /
+                                            rawAccount.sync_total) *
+                                            100
+                                        )
+                                      )
+                                    )
+                                  : 15
+                              }%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ) : ch.status === 'error' && ch.last_error ? (
                       <div
                         title={ch.last_error}
                         className={`text-xs truncate flex items-center gap-1 ${

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +24,16 @@ var pretranslateSem = make(chan struct{}, 1) // 全局串行预翻译信号量�
 const (
 	largeMessageThreshold = 5 * 1024 * 1024 // 5MB 以上大邮件采用分片延迟下载附件策略
 	fetchBatchSize        = 25
+	uidWindowSize         = 1500 // 全量回填每次按序号窗口扫描的 UID 数量上限
+	uidWindowOverlap      = 10   // 相邻序号窗口重叠量，规避同步期间远端删信导致序号左移漏信
 )
+
+// SyncProgress 描述单个邮箱运行期的全量历史回填进度
+type SyncProgress struct {
+	SyncingFull bool
+	Synced      int
+	Total       int
+}
 
 type flagMutation struct {
 	mailbox string
@@ -44,6 +54,7 @@ type AccountWorker struct {
 	flagOps       []flagMutation
 	manualPending bool
 	lastHotAt     time.Time
+	syncProgress  SyncProgress
 	syncSeq       uint64
 	syncWaiters   map[uint64]chan struct{}
 	cancel        context.CancelFunc
@@ -174,6 +185,33 @@ func (w *AccountWorker) drainFlagOps() []flagMutation {
 	ops := w.flagOps
 	w.flagOps = nil
 	return ops
+}
+
+func (w *AccountWorker) hasPendingFlagOps() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.flagOps) > 0
+}
+
+// GetSyncProgress 返回当前协程线程安全的全量历史同步进度快照
+func (w *AccountWorker) GetSyncProgress() SyncProgress {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.syncProgress
+}
+
+func (w *AccountWorker) setSyncProgress(syncing bool, synced, total int) {
+	w.mu.Lock()
+	if syncing {
+		w.syncProgress = SyncProgress{
+			SyncingFull: true,
+			Synced:      synced,
+			Total:       total,
+		}
+	} else {
+		w.syncProgress = SyncProgress{}
+	}
+	w.mu.Unlock()
 }
 
 func (w *AccountWorker) loop(ctx context.Context) {
@@ -313,7 +351,7 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 	}
 	_ = rawConn.SetDeadline(time.Time{})
 
-	// 2. 首次或重连后的增量同步（主收件箱 + 顺路建立垃圾箱防漏码基线）
+	// 2. 首次或重连后的增量同步（主收件箱 + 顺路建立垃圾箱防漏码基线 + 按需执行全量历史回填）
 	if err := w.syncMailbox(ctx, client, rawConn, acc, mbox); err != nil {
 		return err
 	}
@@ -326,6 +364,22 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 	w.notifySyncCompleted()
 
 	supportsIdle := client.Caps().Has(imap.CapIdle)
+
+	if latestAcc, aErr := w.store.GetAccount(acc.ID); aErr == nil {
+		if latestAcc.InitialFetchLimit == store.FullSyncFetchLimit && !latestAcc.FullSyncDone {
+			updatedBox, fErr := w.syncFullHistory(ctx, client, rawConn, unilateralCh, supportsIdle, latestAcc, mbox)
+			if updatedBox != nil {
+				mbox = updatedBox
+			}
+			if fErr != nil {
+				return fErr
+			}
+		} else if latestAcc.InitialFetchLimit > 0 {
+			if eErr := w.syncExpandedLimitIfNeeded(ctx, client, rawConn, latestAcc, mbox); eErr != nil {
+				return eErr
+			}
+		}
+	}
 
 	// 3. 常驻循环：处理 Flag 回写 -> 进入 IMAP IDLE 实时阻塞等待（无 IDLE 邮局采用高频快照轮询）
 	for {
@@ -398,6 +452,10 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			mbox = refreshedBox
 
 			if freshAcc.UIDValidity != 0 && mbox.UIDValidity != 0 && freshAcc.UIDValidity != mbox.UIDValidity {
+				if freshAcc.InitialFetchLimit == store.FullSyncFetchLimit {
+					_ = w.store.SetAccountFullSyncDone(acc.ID, false)
+					freshAcc.FullSyncDone = false
+				}
 				if err := w.syncMailbox(ctx, client, rawConn, freshAcc, mbox); err != nil {
 					return err
 				}
@@ -413,6 +471,19 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		if needSearch {
 			if err := w.syncIncremental(ctx, client, rawConn, freshAcc, mbox.UIDValidity, false); err != nil {
 				return err
+			}
+		}
+
+		if latestAcc, gErr := w.store.GetAccount(acc.ID); gErr == nil {
+			freshAcc = latestAcc
+		}
+		if freshAcc.InitialFetchLimit == store.FullSyncFetchLimit && !freshAcc.FullSyncDone {
+			updatedBox, fErr := w.syncFullHistory(ctx, client, rawConn, unilateralCh, supportsIdle, freshAcc, mbox)
+			if updatedBox != nil {
+				mbox = updatedBox
+			}
+			if fErr != nil {
+				return fErr
 			}
 		}
 
@@ -490,9 +561,13 @@ func (w *AccountWorker) syncMailbox(
 	lastUID := acc.LastSyncedUID
 	if acc.UIDValidity != 0 && mbox.UIDValidity != 0 && acc.UIDValidity != mbox.UIDValidity {
 		lastUID = 0
+		if acc.InitialFetchLimit == store.FullSyncFetchLimit {
+			_ = w.store.SetAccountFullSyncDone(acc.ID, false)
+			acc.FullSyncDone = false
+		}
 	}
 
-	// 首次接入该账号：只拉取末尾最新 InitialFetchLimit 封邮件，静默入库不弹系统通知
+	// 首次接入该账号：先拉取末尾最新邮件秒级呈现（全量模式先拉最新 50 封建立实时游标，随后由 syncFullHistory 倒序回填全部历史），静默入库不弹系统通知
 	if lastUID == 0 {
 		if mbox.NumMessages == 0 {
 			var initUID uint32
@@ -502,9 +577,9 @@ func (w *AccountWorker) syncMailbox(
 			return w.store.UpdateAccountCursor(acc.ID, mbox.UIDValidity, initUID)
 		}
 
-		limit := uint32(acc.InitialFetchLimit)
-		if limit == 0 {
-			limit = 50
+		limit := uint32(50)
+		if acc.InitialFetchLimit > 0 {
+			limit = uint32(acc.InitialFetchLimit)
 		}
 		startSeq := uint32(1)
 		if mbox.NumMessages > limit {
@@ -621,96 +696,15 @@ func (w *AccountWorker) fetchAndSaveUIDsInMailbox(
 		}
 		batch := uids[start:end]
 
-		var batchSet imap.UIDSet
-		batchSet.AddNum(batch...)
-
-		// 第一阶段：获取信封、Flags、大小与 BodyStructure，区分常规邮件与 >5MB 超大邮件
-		_ = rawConn.SetDeadline(time.Now().Add(30 * time.Second))
-		metaList, err := client.Fetch(batchSet, &imap.FetchOptions{
-			UID:           true,
-			Flags:         true,
-			RFC822Size:    true,
-			InternalDate:  true,
-			Envelope:      true,
-			BodyStructure: &imap.FetchItemBodyStructure{Extended: true},
-		}).Collect()
-		_ = rawConn.SetDeadline(time.Time{})
+		insertedBatch, _, batchMaxUID, err := w.fetchAndPersistBatch(ctx, client, rawConn, acc, mailbox, batch, false)
 		if err != nil {
-			return fmt.Errorf("拉取邮件元数据失败: %w", err)
+			return err
 		}
-
-		var normalUIDs []imap.UID
-		metaByUID := make(map[imap.UID]*imapclient.FetchMessageBuffer, len(metaList))
-		var largeMetas []*imapclient.FetchMessageBuffer
-
-		for _, m := range metaList {
-			if m.UID == 0 {
-				continue
-			}
-			metaByUID[m.UID] = m
-			if m.RFC822Size > 0 && m.RFC822Size <= largeMessageThreshold {
-				normalUIDs = append(normalUIDs, m.UID)
-			} else if m.RFC822Size > largeMessageThreshold {
-				largeMetas = append(largeMetas, m)
-			} else {
-				normalUIDs = append(normalUIDs, m.UID)
-			}
+		if batchMaxUID > maxUID {
+			maxUID = batchMaxUID
 		}
-
-		// 第二阶段 A：批量通过 BODY.PEEK[] 拉取常规体积邮件（保持远端原始未读状态）
-		if len(normalUIDs) > 0 {
-			var normalSet imap.UIDSet
-			normalSet.AddNum(normalUIDs...)
-			wholeBodySec := &imap.FetchItemBodySection{Peek: true}
-
-			_ = rawConn.SetDeadline(time.Now().Add(60 * time.Second))
-			fullList, err := client.Fetch(normalSet, &imap.FetchOptions{
-				UID:          true,
-				Flags:        true,
-				RFC822Size:   true,
-				InternalDate: true,
-				BodySection:  []*imap.FetchItemBodySection{wholeBodySec},
-			}).Collect()
-			_ = rawConn.SetDeadline(time.Time{})
-			if err != nil {
-				return fmt.Errorf("拉取邮件正文失败: %w", err)
-			}
-
-			for _, msgBuf := range fullList {
-				rawBytes := msgBuf.FindBodySection(wholeBodySec)
-				if len(rawBytes) == 0 {
-					continue
-				}
-				parsed, pErr := ParseRawMessage(rawBytes, w.attachmentsDir, acc.ID, uint32(msgBuf.UID), msgBuf.InternalDate)
-				if pErr != nil {
-					log.Printf("[worker:%s] 解析 UID=%d 失败: %v", acc.Email, msgBuf.UID, pErr)
-					continue
-				}
-				// 结合收件账号本身地址再次提取验证码，自动排除像 1815974036@qq.com 这样不带域名的纯数字 QQ 称呼
-				parsed.OTPCode = otp.ExtractWithHints(parsed.Subject, parsed.TextBody, parsed.HTMLBody, acc.Email, parsed.ToAddress)
-				summary, inserted := w.persistParsedMessage(acc, mailbox, msgBuf.UID, msgBuf.Flags, msgBuf.RFC822Size, parsed)
-				if uint32(msgBuf.UID) > maxUID {
-					maxUID = uint32(msgBuf.UID)
-				}
-				if inserted && summary != nil {
-					newlyArrived = append(newlyArrived, *summary)
-				}
-			}
-		}
-
-		// 第二阶段 B：超大邮件只拉取文本分片，大附件保留 PartID 按需下载
-		for _, lm := range largeMetas {
-			summary, inserted, lErr := w.fetchAndSaveLargeMessage(client, rawConn, acc, mailbox, lm)
-			if lErr != nil {
-				log.Printf("[worker:%s] 拉取大邮件 UID=%d 失败: %v", acc.Email, lm.UID, lErr)
-				continue
-			}
-			if uint32(lm.UID) > maxUID {
-				maxUID = uint32(lm.UID)
-			}
-			if inserted && summary != nil {
-				newlyArrived = append(newlyArrived, *summary)
-			}
+		if len(insertedBatch) > 0 {
+			newlyArrived = append(newlyArrived, insertedBatch...)
 		}
 
 		if maxUID > baseLastUID {
@@ -800,12 +794,385 @@ func (w *AccountWorker) fetchAndSaveUIDsInMailbox(
 	return nil
 }
 
+func (w *AccountWorker) fetchAndPersistBatch(
+	ctx context.Context,
+	client *imapclient.Client,
+	rawConn net.Conn,
+	acc *store.Account,
+	mailbox string,
+	batch []imap.UID,
+	silentHistory bool,
+) ([]store.MessageSummary, []uint32, uint32, error) {
+	if len(batch) == 0 {
+		return nil, nil, 0, nil
+	}
+	var batchSet imap.UIDSet
+	batchSet.AddNum(batch...)
+
+	// 第一阶段：获取信封、Flags、大小与 BodyStructure，区分常规邮件与 >5MB 超大邮件
+	_ = rawConn.SetDeadline(time.Now().Add(30 * time.Second))
+	metaList, err := client.Fetch(batchSet, &imap.FetchOptions{
+		UID:           true,
+		Flags:         true,
+		RFC822Size:    true,
+		InternalDate:  true,
+		Envelope:      true,
+		BodyStructure: &imap.FetchItemBodyStructure{Extended: true},
+	}).Collect()
+	_ = rawConn.SetDeadline(time.Time{})
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("拉取邮件元数据失败: %w", err)
+	}
+
+	var normalUIDs []imap.UID
+	var largeMetas []*imapclient.FetchMessageBuffer
+	for _, m := range metaList {
+		if m.UID == 0 {
+			continue
+		}
+		if m.RFC822Size > largeMessageThreshold {
+			largeMetas = append(largeMetas, m)
+		} else {
+			normalUIDs = append(normalUIDs, m.UID)
+		}
+	}
+
+	var insertedList []store.MessageSummary
+	processedUIDs := make([]uint32, 0, len(batch))
+	var batchMaxUID uint32
+
+	// 第二阶段 A：批量通过 BODY.PEEK[] 拉取常规体积邮件（保持远端原始未读状态）
+	if len(normalUIDs) > 0 {
+		var normalSet imap.UIDSet
+		normalSet.AddNum(normalUIDs...)
+		wholeBodySec := &imap.FetchItemBodySection{Peek: true}
+
+		_ = rawConn.SetDeadline(time.Now().Add(60 * time.Second))
+		fullList, err := client.Fetch(normalSet, &imap.FetchOptions{
+			UID:          true,
+			Flags:        true,
+			RFC822Size:   true,
+			InternalDate: true,
+			BodySection:  []*imap.FetchItemBodySection{wholeBodySec},
+		}).Collect()
+		_ = rawConn.SetDeadline(time.Time{})
+		if err != nil {
+			return nil, nil, 0, fmt.Errorf("拉取邮件正文失败: %w", err)
+		}
+
+		for _, msgBuf := range fullList {
+			if msgBuf.UID == 0 {
+				continue
+			}
+			processedUIDs = append(processedUIDs, uint32(msgBuf.UID))
+			if uint32(msgBuf.UID) > batchMaxUID {
+				batchMaxUID = uint32(msgBuf.UID)
+			}
+			rawBytes := msgBuf.FindBodySection(wholeBodySec)
+			if len(rawBytes) == 0 {
+				continue
+			}
+			parsed, pErr := ParseRawMessage(rawBytes, w.attachmentsDir, acc.ID, uint32(msgBuf.UID), msgBuf.InternalDate)
+			if pErr != nil {
+				log.Printf("[worker:%s] 解析 UID=%d 失败: %v", acc.Email, msgBuf.UID, pErr)
+				continue
+			}
+			// 结合收件账号本身地址再次提取验证码，自动排除像 1815974036@qq.com 这样不带域名的纯数字 QQ 称呼
+			parsed.OTPCode = otp.ExtractWithHints(parsed.Subject, parsed.TextBody, parsed.HTMLBody, acc.Email, parsed.ToAddress)
+			summary, inserted := w.persistParsedMessage(acc, mailbox, msgBuf.UID, msgBuf.Flags, msgBuf.RFC822Size, parsed, silentHistory)
+			if inserted && summary != nil {
+				insertedList = append(insertedList, *summary)
+			}
+		}
+	}
+
+	// 第二阶段 B：超大邮件只拉取文本分片，大附件保留 PartID 按需下载
+	for _, lm := range largeMetas {
+		if lm.UID == 0 {
+			continue
+		}
+		summary, inserted, lErr := w.fetchAndSaveLargeMessage(client, rawConn, acc, mailbox, lm, silentHistory)
+		if lErr != nil {
+			log.Printf("[worker:%s] 拉取大邮件 UID=%d 失败: %v", acc.Email, lm.UID, lErr)
+			continue
+		}
+		processedUIDs = append(processedUIDs, uint32(lm.UID))
+		if uint32(lm.UID) > batchMaxUID {
+			batchMaxUID = uint32(lm.UID)
+		}
+		if inserted && summary != nil {
+			insertedList = append(insertedList, *summary)
+		}
+	}
+
+	return insertedList, processedUIDs, batchMaxUID, nil
+}
+
+// syncFullHistory 以滑动序号窗口 + UID 差集倒序分批方式补齐收件箱全部历史邮件，支持新邮件实时插队、静默防轰炸与断网重启断点续传
+func (w *AccountWorker) syncFullHistory(
+	ctx context.Context,
+	client *imapclient.Client,
+	rawConn net.Conn,
+	unilateralCh <-chan struct{},
+	supportsIdle bool,
+	acc *store.Account,
+	mbox *imap.SelectData,
+) (*imap.SelectData, error) {
+	_ = rawConn.SetDeadline(time.Now().Add(20 * time.Second))
+	refreshed, err := client.Select("INBOX", nil).Wait()
+	_ = rawConn.SetDeadline(time.Time{})
+	if err != nil {
+		return mbox, fmt.Errorf("全量同步打开收件箱失败: %w", err)
+	}
+	mbox = refreshed
+
+	if mbox.NumMessages == 0 {
+		if acc.LastSyncedUID == 0 && mbox.UIDNext > 1 {
+			_ = w.store.UpdateAccountCursor(acc.ID, mbox.UIDValidity, uint32(mbox.UIDNext-1))
+		}
+		_ = w.store.SetAccountFullSyncDone(acc.ID, true)
+		w.setSyncProgress(false, 0, 0)
+		_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
+		w.broadcastAccountUpdate()
+		w.hub.Broadcast("history_sync_progress", map[string]any{
+			"account_id": acc.ID,
+			"synced":     0,
+			"total":      0,
+			"done":       true,
+		})
+		return mbox, nil
+	}
+
+	localSet, err := w.store.ListSyncedRemoteUIDs(acc.ID, "INBOX")
+	if err != nil {
+		return mbox, fmt.Errorf("查询本地已存邮件 UID 失败: %w", err)
+	}
+
+	totalTarget := int(mbox.NumMessages)
+	if len(localSet) > totalTarget {
+		totalTarget = len(localSet)
+	}
+	w.setSyncProgress(true, len(localSet), totalTarget)
+	_ = w.store.UpdateAccountStatus(acc.ID, "syncing", "", false)
+	w.broadcastAccountUpdate()
+	defer w.setSyncProgress(false, 0, 0)
+
+	windowHigh := mbox.NumMessages
+	batchesSinceNewCheck := 0
+
+	for windowHigh >= 1 {
+		if ctx.Err() != nil {
+			return mbox, ctx.Err()
+		}
+		curAcc, aErr := w.store.GetAccount(acc.ID)
+		if aErr != nil || !curAcc.Enabled || curAcc.InitialFetchLimit != store.FullSyncFetchLimit {
+			return mbox, nil
+		}
+		acc = curAcc
+
+		var windowLow uint32 = 1
+		if windowHigh > uidWindowSize {
+			windowLow = windowHigh - uidWindowSize + 1
+		}
+
+		var seqSet imap.SeqSet
+		seqSet.AddRange(windowLow, windowHigh)
+		windowUIDs, fErr := fetchUIDsBySeqSet(client, rawConn, seqSet)
+		if fErr != nil {
+			// 若同步期间远端有邮件被外部客户端删除导致 windowHigh 超出最新 NumMessages，刷新快照后自适应校准
+			_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
+			reBox, selErr := client.Select("INBOX", nil).Wait()
+			_ = rawConn.SetDeadline(time.Time{})
+			if selErr != nil {
+				return mbox, fErr
+			}
+			mbox = reBox
+			if mbox.NumMessages == 0 {
+				break
+			}
+			if windowHigh > mbox.NumMessages {
+				windowHigh = mbox.NumMessages
+				continue
+			}
+			return mbox, fErr
+		}
+
+		missingUIDs := filterAndSortMissingUIDs(windowUIDs, localSet)
+		for start := 0; start < len(missingUIDs); start += fetchBatchSize {
+			if ctx.Err() != nil {
+				return mbox, ctx.Err()
+			}
+			end := start + fetchBatchSize
+			if end > len(missingUIDs) {
+				end = len(missingUIDs)
+			}
+			batch := missingUIDs[start:end]
+
+			insertedBatch, processedUIDs, batchMaxUID, bErr := w.fetchAndPersistBatch(ctx, client, rawConn, acc, "INBOX", batch, true)
+			if bErr != nil {
+				return mbox, bErr
+			}
+			for _, u := range processedUIDs {
+				localSet[u] = struct{}{}
+			}
+			for _, u := range batch {
+				localSet[uint32(u)] = struct{}{}
+			}
+			if batchMaxUID > acc.LastSyncedUID {
+				_ = w.store.UpdateAccountCursor(acc.ID, mbox.UIDValidity, batchMaxUID)
+				acc.LastSyncedUID = batchMaxUID
+			}
+
+			syncedCount := len(localSet)
+			if syncedCount > totalTarget {
+				totalTarget = syncedCount
+			}
+			w.setSyncProgress(true, syncedCount, totalTarget)
+			w.broadcastAccountUpdate()
+			if len(insertedBatch) > 0 {
+				w.hub.Broadcast("history_sync_progress", map[string]any{
+					"account_id": acc.ID,
+					"synced":     syncedCount,
+					"total":      totalTarget,
+					"inserted":   len(insertedBatch),
+					"done":       false,
+				})
+			}
+
+			// 实时抢占：处理挂起的本地已读/星标回写，并检测新到达邮件插队拉取（保障全量同步期间验证码秒到）
+			if w.hasPendingFlagOps() {
+				if flErr := w.flushFlagMutations(client, rawConn); flErr != nil {
+					return mbox, flErr
+				}
+			}
+
+			batchesSinceNewCheck++
+			gotNewSignal := false
+			select {
+			case <-unilateralCh:
+				gotNewSignal = true
+			default:
+			}
+			if gotNewSignal || (!supportsIdle && batchesSinceNewCheck >= 3) {
+				batchesSinceNewCheck = 0
+				_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
+				if liveBox, sErr := client.Select("INBOX", nil).Wait(); sErr == nil {
+					mbox = liveBox
+					if int(mbox.NumMessages) > totalTarget {
+						totalTarget = int(mbox.NumMessages)
+					}
+				}
+				_ = rawConn.SetDeadline(time.Time{})
+				if incErr := w.syncIncremental(ctx, client, rawConn, acc, mbox.UIDValidity, false); incErr != nil {
+					return mbox, incErr
+				}
+				if refreshedSet, lErr := w.store.ListSyncedRemoteUIDs(acc.ID, "INBOX"); lErr == nil {
+					for k := range refreshedSet {
+						localSet[k] = struct{}{}
+					}
+				}
+			}
+		}
+
+		nextHigh, hasMore := nextHistoryWindowHigh(windowLow, windowHigh, uidWindowOverlap)
+		if !hasMore {
+			break
+		}
+		windowHigh = nextHigh
+	}
+
+	_ = w.store.SetAccountFullSyncDone(acc.ID, true)
+	w.setSyncProgress(false, 0, 0)
+	_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
+	w.broadcastAccountUpdate()
+	w.hub.Broadcast("history_sync_progress", map[string]any{
+		"account_id": acc.ID,
+		"synced":     len(localSet),
+		"total":      totalTarget,
+		"done":       true,
+	})
+	return mbox, nil
+}
+
+// syncExpandedLimitIfNeeded 当存量账号将定量拉取上限调大（如 50 -> 200/500）时，按差集倒序静默补齐末尾窗口缺失邮件
+func (w *AccountWorker) syncExpandedLimitIfNeeded(
+	ctx context.Context,
+	client *imapclient.Client,
+	rawConn net.Conn,
+	acc *store.Account,
+	mbox *imap.SelectData,
+) error {
+	if acc == nil || mbox == nil || acc.LastSyncedUID == 0 || acc.InitialFetchLimit <= 0 || mbox.NumMessages == 0 {
+		return nil
+	}
+	localSet, err := w.store.ListSyncedRemoteUIDs(acc.ID, "INBOX")
+	if err != nil {
+		return nil
+	}
+	limit := uint32(acc.InitialFetchLimit)
+	targetCount := limit
+	if mbox.NumMessages < targetCount {
+		targetCount = mbox.NumMessages
+	}
+	if uint32(len(localSet)) >= targetCount {
+		return nil
+	}
+	startSeq := uint32(1)
+	if mbox.NumMessages > limit {
+		startSeq = mbox.NumMessages - limit + 1
+	}
+	var seqSet imap.SeqSet
+	seqSet.AddRange(startSeq, mbox.NumMessages)
+	windowUIDs, fErr := fetchUIDsBySeqSet(client, rawConn, seqSet)
+	if fErr != nil {
+		return nil
+	}
+	missingUIDs := filterAndSortMissingUIDs(windowUIDs, localSet)
+	if len(missingUIDs) == 0 {
+		return nil
+	}
+	_ = w.store.UpdateAccountStatus(acc.ID, "syncing", "", false)
+	w.broadcastAccountUpdate()
+	totalInserted := 0
+	for start := 0; start < len(missingUIDs); start += fetchBatchSize {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		end := start + fetchBatchSize
+		if end > len(missingUIDs) {
+			end = len(missingUIDs)
+		}
+		insertedBatch, _, batchMaxUID, bErr := w.fetchAndPersistBatch(ctx, client, rawConn, acc, "INBOX", missingUIDs[start:end], true)
+		if bErr != nil {
+			return bErr
+		}
+		if batchMaxUID > acc.LastSyncedUID {
+			_ = w.store.UpdateAccountCursor(acc.ID, mbox.UIDValidity, batchMaxUID)
+			acc.LastSyncedUID = batchMaxUID
+		}
+		totalInserted += len(insertedBatch)
+	}
+	_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
+	w.broadcastAccountUpdate()
+	if totalInserted > 0 && w.hub != nil {
+		w.hub.Broadcast("history_sync_progress", map[string]any{
+			"account_id": acc.ID,
+			"synced":     len(localSet) + totalInserted,
+			"total":      int(targetCount),
+			"inserted":   totalInserted,
+			"done":       true,
+		})
+	}
+	return nil
+}
+
 func (w *AccountWorker) fetchAndSaveLargeMessage(
 	client *imapclient.Client,
 	rawConn net.Conn,
 	acc *store.Account,
 	mailbox string,
 	meta *imapclient.FetchMessageBuffer,
+	silentHistory bool,
 ) (*store.MessageSummary, bool, error) {
 	textSpecs, atts := InspectBodyStructure(meta.BodyStructure)
 
@@ -890,7 +1257,7 @@ func (w *AccountWorker) fetchAndSaveLargeMessage(
 		}
 	}
 
-	summary, inserted := w.persistParsedMessage(acc, mailbox, meta.UID, meta.Flags, meta.RFC822Size, parsed)
+	summary, inserted := w.persistParsedMessage(acc, mailbox, meta.UID, meta.Flags, meta.RFC822Size, parsed, silentHistory)
 	return summary, inserted, nil
 }
 
@@ -901,12 +1268,18 @@ func (w *AccountWorker) persistParsedMessage(
 	flags []imap.Flag,
 	rawSize int64,
 	parsed *ParsedMessage,
+	silentHistory bool,
 ) (*store.MessageSummary, bool) {
 	if strings.TrimSpace(mailbox) == "" {
 		mailbox = "INBOX"
 	}
 	isRead := hasFlag(flags, imap.FlagSeen)
 	isStarred := hasFlag(flags, imap.FlagFlagged)
+
+	if silentHistory && w.hub != nil {
+		w.hub.BeginSilentIngest()
+		defer w.hub.EndSilentIngest()
+	}
 
 	msgID, inserted, err := w.store.SaveMessage(store.MessageInsert{
 		AccountID:      acc.ID,
@@ -932,6 +1305,9 @@ func (w *AccountWorker) persistParsedMessage(
 	})
 	if err != nil || !inserted {
 		return nil, false
+	}
+	if silentHistory && w.hub != nil {
+		w.hub.SuppressMessageBroadcast(msgID)
 	}
 
 	return &store.MessageSummary{
@@ -1124,11 +1500,55 @@ func (w *AccountWorker) syncSpamFolder(
 
 func (w *AccountWorker) broadcastAccountUpdate() {
 	if acc, err := w.store.GetAccount(w.accountID); err == nil {
+		prog := w.GetSyncProgress()
+		acc.SyncingFull = prog.SyncingFull
+		acc.SyncSynced = prog.Synced
+		acc.SyncTotal = prog.Total
 		w.hub.Broadcast("account_updated", acc)
 	}
 	if counts, err := w.store.GetOverviewCounts(); err == nil {
 		w.hub.Broadcast("overview_counts", counts)
 	}
+}
+
+func filterAndSortMissingUIDs(remote []imap.UID, localSet map[uint32]struct{}) []imap.UID {
+	if len(remote) == 0 {
+		return nil
+	}
+	seen := make(map[uint32]struct{}, len(remote))
+	missing := make([]imap.UID, 0, len(remote))
+	for _, u := range remote {
+		uid32 := uint32(u)
+		if uid32 == 0 {
+			continue
+		}
+		if _, ok := localSet[uid32]; ok {
+			continue
+		}
+		if _, dup := seen[uid32]; dup {
+			continue
+		}
+		seen[uid32] = struct{}{}
+		missing = append(missing, u)
+	}
+	sort.Slice(missing, func(i, j int) bool {
+		return missing[i] > missing[j]
+	})
+	return missing
+}
+
+func nextHistoryWindowHigh(windowLow, windowHigh, overlap uint32) (uint32, bool) {
+	if windowLow <= 1 {
+		return 0, false
+	}
+	nextHigh := windowLow - 1 + overlap
+	if nextHigh >= windowHigh {
+		nextHigh = windowLow - 1
+	}
+	if nextHigh == 0 {
+		return 0, false
+	}
+	return nextHigh, true
 }
 
 func fetchUIDsBySeqSet(client *imapclient.Client, rawConn net.Conn, seqSet imap.SeqSet) ([]imap.UID, error) {

@@ -10,6 +10,18 @@ import (
 	"mailbox-hub/internal/crypto"
 )
 
+const FullSyncFetchLimit = -1
+
+func normalizeInitialFetchLimit(v int, defaultVal int) int {
+	if v < 0 {
+		return FullSyncFetchLimit
+	}
+	if v == 0 {
+		return defaultVal
+	}
+	return v
+}
+
 // Account 表示单个邮箱账号元数据及运行期统计（密码全程脱敏）
 type Account struct {
 	ID                int64      `json:"id"`
@@ -22,6 +34,7 @@ type Account struct {
 	ProxyMode         string     `json:"proxy_mode"`
 	CustomProxy       string     `json:"custom_proxy"`
 	InitialFetchLimit int        `json:"initial_fetch_limit"`
+	FullSyncDone      bool       `json:"full_sync_done"`
 	SortOrder         int        `json:"sort_order"`
 	Enabled           bool       `json:"enabled"`
 	UIDValidity       uint32     `json:"uid_validity"`
@@ -33,6 +46,9 @@ type Account struct {
 	UnreadCount       int        `json:"unread_count"`
 	TotalCount        int        `json:"total_count"`
 	HasPassword       bool       `json:"has_password"`
+	SyncingFull       bool       `json:"syncing_full,omitempty"`
+	SyncSynced        int        `json:"sync_synced,omitempty"`
+	SyncTotal         int        `json:"sync_total,omitempty"`
 }
 
 // AccountInput 创建或更新账号参数
@@ -66,9 +82,7 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 	if in.IMAPPort <= 0 {
 		in.IMAPPort = 993
 	}
-	if in.InitialFetchLimit <= 0 {
-		in.InitialFetchLimit = 50
-	}
+	in.InitialFetchLimit = normalizeInitialFetchLimit(in.InitialFetchLimit, 50)
 	if in.ProxyMode == "" {
 		in.ProxyMode = "auto_proxy"
 	}
@@ -159,9 +173,10 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 	if proxyMode == "" {
 		proxyMode = existing.ProxyMode
 	}
-	fetchLimit := in.InitialFetchLimit
-	if fetchLimit <= 0 {
-		fetchLimit = existing.InitialFetchLimit
+	fetchLimit := normalizeInitialFetchLimit(in.InitialFetchLimit, existing.InitialFetchLimit)
+	fullSyncDoneInt := boolToInt(existing.FullSyncDone)
+	if fetchLimit == FullSyncFetchLimit && existing.InitialFetchLimit != FullSyncFetchLimit {
+		fullSyncDoneInt = 0
 	}
 	enabledBool := existing.Enabled
 	if in.Enabled != nil {
@@ -182,7 +197,7 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 		UPDATE accounts SET
 			email = ?, display_name = ?, provider = ?, imap_host = ?, imap_port = ?,
 			encrypted_password = ?, proxy_mode = ?, custom_proxy = ?,
-			initial_fetch_limit = ?, enabled = ?, status = ?
+			initial_fetch_limit = ?, full_sync_done = ?, enabled = ?, status = ?
 		WHERE id = ?
 	`,
 		email,
@@ -194,6 +209,7 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 		proxyMode,
 		strings.TrimSpace(in.CustomProxy),
 		fetchLimit,
+		fullSyncDoneInt,
 		enabledInt,
 		status,
 		id,
@@ -237,7 +253,7 @@ func (s *Store) GetAccount(id int64) (*Account, error) {
 	row := s.readDB.QueryRow(`
 		SELECT
 			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port,
-			a.encrypted_password, a.proxy_mode, a.custom_proxy, a.initial_fetch_limit,
+			a.encrypted_password, a.proxy_mode, a.custom_proxy, a.initial_fetch_limit, a.full_sync_done,
 			a.sort_order, a.enabled, a.uid_validity, a.last_synced_uid, a.status, a.last_error,
 			a.last_sync_at, a.created_at,
 			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_deleted = 0 AND m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
@@ -255,7 +271,7 @@ func (s *Store) ListAccounts() ([]Account, error) {
 	rows, err := s.readDB.Query(`
 		SELECT
 			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port,
-			a.encrypted_password, a.proxy_mode, a.custom_proxy, a.initial_fetch_limit,
+			a.encrypted_password, a.proxy_mode, a.custom_proxy, a.initial_fetch_limit, a.full_sync_done,
 			a.sort_order, a.enabled, a.uid_validity, a.last_synced_uid, a.status, a.last_error,
 			a.last_sync_at, a.created_at,
 			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_deleted = 0 AND m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
@@ -389,19 +405,46 @@ func (s *Store) UpdateAccountCursor(id int64, uidValidity, lastUID uint32) error
 	return err
 }
 
+// RequestAccountFullSync 标记指定邮箱进入全量历史邮件回填模式（持久化支持断网与重启断点续传）
+func (s *Store) RequestAccountFullSync(id int64) (*Account, error) {
+	if _, err := s.GetAccount(id); err != nil {
+		return nil, err
+	}
+	s.writeMu.Lock()
+	_, err := s.writeDB.Exec(`
+		UPDATE accounts
+		SET initial_fetch_limit = ?, full_sync_done = 0
+		WHERE id = ?
+	`, FullSyncFetchLimit, id)
+	s.writeMu.Unlock()
+	if err != nil {
+		return nil, fmt.Errorf("标记全量同步失败: %w", err)
+	}
+	return s.GetAccount(id)
+}
+
+// SetAccountFullSyncDone 更新指定邮箱是否已完成全量历史收件箱回填
+func (s *Store) SetAccountFullSyncDone(id int64, done bool) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.writeDB.Exec(`UPDATE accounts SET full_sync_done = ? WHERE id = ?`, boolToInt(done), id)
+	return err
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }
 
 func scanAccount(r rowScanner) (*Account, error) {
 	var a Account
-	var enabled int
+	var fullSyncDone, enabled int
 	var uidValidity, lastUID int64
 	var lastSync sql.NullTime
 
 	err := r.Scan(
 		&a.ID, &a.Email, &a.DisplayName, &a.Provider, &a.IMAPHost, &a.IMAPPort,
-		&a.EncryptedPassword, &a.ProxyMode, &a.CustomProxy, &a.InitialFetchLimit,
+		&a.EncryptedPassword, &a.ProxyMode, &a.CustomProxy, &a.InitialFetchLimit, &fullSyncDone,
 		&a.SortOrder, &enabled, &uidValidity, &lastUID, &a.Status, &a.LastError,
 		&lastSync, &a.CreatedAt, &a.UnreadCount, &a.TotalCount,
 	)
@@ -411,6 +454,7 @@ func scanAccount(r rowScanner) (*Account, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.FullSyncDone = fullSyncDone != 0
 	a.Enabled = enabled != 0
 	a.UIDValidity = uint32(uidValidity)
 	a.LastSyncedUID = uint32(lastUID)

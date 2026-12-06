@@ -17,6 +17,7 @@ import {
   Moon,
   X,
   GripVertical,
+  Download,
 } from 'lucide-react';
 import {
   applyAccountOrder,
@@ -44,6 +45,7 @@ interface SidebarProps {
   onOpenAddAccount: () => void;
   onEditAccount: (acc: Account) => void;
   onSyncAccount: (id: number) => void;
+  onFullSyncAccount?: (id: number) => void;
   onReorderAccounts?: (orderedIds: number[]) => void;
   onOpenSettings: () => void;
 }
@@ -79,6 +81,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenAddAccount,
   onEditAccount,
   onSyncAccount,
+  onFullSyncAccount,
   onReorderAccounts,
   onOpenSettings,
 }) => {
@@ -633,6 +636,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {acc.email}
                         </div>
                       )}
+                      {acc.syncing_full && (
+                        <div className="pl-3 mt-1 space-y-1">
+                          <div className="truncate text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                            {tr(
+                              `全量回填 ${acc.sync_synced || 0} / ${acc.sync_total || '?'}`,
+                              `Backfill ${acc.sync_synced || 0} / ${acc.sync_total || '?'}`
+                            )}
+                          </div>
+                          <div className="w-full h-1 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                            <div
+                              className="h-full bg-blue-600 dark:bg-blue-400 rounded-full transition-all duration-300"
+                              style={{
+                                width: `${
+                                  acc.sync_total && acc.sync_total > 0
+                                    ? Math.min(
+                                        100,
+                                        Math.max(
+                                          6,
+                                          Math.round(
+                                            ((acc.sync_synced || 0) /
+                                              acc.sync_total) *
+                                              100
+                                          )
+                                        )
+                                      )
+                                    : 15
+                                }%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      )}
                       {acc.status === 'error' && acc.last_error && (
                         <div
                           title={acc.last_error}
@@ -648,6 +683,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="flex items-center gap-1 ml-1 shrink-0">
                     {!anyDragging && (
                       <div className="hidden group-hover:flex items-center gap-0.5">
+                        {onFullSyncAccount && !acc.syncing_full && acc.enabled && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onFullSyncAccount(acc.id);
+                            }}
+                            title={
+                              acc.full_sync_done
+                                ? tr(
+                                    '重新扫描并补齐全部历史邮件',
+                                    'Re-scan & backfill all historical emails'
+                                  )
+                                : tr(
+                                    '一键拉取此邮箱全部历史邮件',
+                                    'Pull all historical emails for this mailbox'
+                                  )
+                            }
+                            className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-blue-600 dark:hover:bg-slate-700 dark:text-slate-400 dark:hover:text-blue-400 cursor-pointer"
+                          >
+                            <Download className="w-3 h-3" />
+                          </button>
+                        )}
                         <button
                           onClick={(e) => {
                             e.stopPropagation();

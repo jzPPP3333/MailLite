@@ -255,7 +255,7 @@ func (s *Store) SaveOutboundMessage(in MessageInsert) (*MessageSummary, error) {
 	if receivedAt.IsZero() {
 		receivedAt = time.Now().UTC()
 	}
-	senderKey := ComputeConversationKey("outbound", in.FromAddress, in.FromName, in.ToAddress)
+	outSenderKey := ComputeConversationKey("outbound", in.FromAddress, in.FromName, in.ToAddress)
 
 	res, err := tx.Exec(`
 		INSERT INTO messages (
@@ -271,7 +271,7 @@ func (s *Store) SaveOutboundMessage(in MessageInsert) (*MessageSummary, error) {
 		in.FromName,
 		in.FromAddress,
 		in.ToAddress,
-		senderKey,
+		outSenderKey,
 		receivedAt,
 		in.Snippet,
 		in.TextBody,
@@ -658,6 +658,39 @@ func (s *Store) MaxMessageID() (int64, error) {
 	var maxID int64
 	err := s.readDB.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM messages`).Scan(&maxID)
 	return maxID, err
+}
+
+// ListSyncedRemoteUIDs 返回指定账号在指定文件夹下本地已存（含已软删除）的全部有效远端正数 UID 集合，用于全量历史差集回填去重
+func (s *Store) ListSyncedRemoteUIDs(accountID int64, mailbox string) (map[uint32]struct{}, error) {
+	mbox := strings.TrimSpace(mailbox)
+	if mbox == "" {
+		mbox = "INBOX"
+	}
+	rows, err := s.readDB.Query(`
+		SELECT uid, remote_uid
+		FROM messages
+		WHERE account_id = ? AND (LOWER(mailbox) = LOWER(?) OR (? = 'INBOX' AND mailbox = ''))
+	`, accountID, mbox, strings.ToUpper(mbox))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	set := make(map[uint32]struct{})
+	for rows.Next() {
+		var uid, remoteUID int64
+		if err := rows.Scan(&uid, &remoteUID); err != nil {
+			return nil, err
+		}
+		if uid < 0 && remoteUID <= 0 {
+			continue
+		}
+		eff := resolveEffectiveUID(uid, remoteUID)
+		if eff > 0 {
+			set[eff] = struct{}{}
+		}
+	}
+	return set, rows.Err()
 }
 
 // ListMessagesAfterID 按主键升序返回 id > afterID 的新入库邮件（供 SSE 水位补齐使用）

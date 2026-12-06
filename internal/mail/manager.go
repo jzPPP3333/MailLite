@@ -156,6 +156,53 @@ func (m *Manager) TriggerSyncAll() {
 	}
 }
 
+// TriggerFullSync 标记指定邮箱拉取全部收件箱历史邮件（支持存量老账号一键补拉与断点续传）并立即唤醒协程
+func (m *Manager) TriggerFullSync(accountID int64) (*store.Account, error) {
+	acc, err := m.store.RequestAccountFullSync(accountID)
+	if err != nil {
+		return nil, err
+	}
+	if acc.Enabled {
+		m.TriggerSync(accountID)
+	}
+	m.DecorateAccount(acc)
+	return acc, nil
+}
+
+// DecorateAccount 将后台协程实时的全量回填进度注入单个账号视图对象
+func (m *Manager) DecorateAccount(acc *store.Account) {
+	if acc == nil {
+		return
+	}
+	m.mu.RLock()
+	wk := m.workers[acc.ID]
+	m.mu.RUnlock()
+	if wk == nil {
+		return
+	}
+	prog := wk.GetSyncProgress()
+	acc.SyncingFull = prog.SyncingFull
+	acc.SyncSynced = prog.Synced
+	acc.SyncTotal = prog.Total
+}
+
+// DecorateAccounts 批量注入所有在线协程的全量回填实时进度
+func (m *Manager) DecorateAccounts(list []store.Account) {
+	if len(list) == 0 {
+		return
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for i := range list {
+		if wk := m.workers[list[i].ID]; wk != nil {
+			prog := wk.GetSyncProgress()
+			list[i].SyncingFull = prog.SyncingFull
+			list[i].SyncSynced = prog.Synced
+			list[i].SyncTotal = prog.Total
+		}
+	}
+}
+
 // SyncAllNow 并发唤醒所有在线邮箱并在给定超时内等待本轮增量巡检完成
 func (m *Manager) SyncAllNow(ctx context.Context, timeout time.Duration) {
 	m.mu.RLock()
