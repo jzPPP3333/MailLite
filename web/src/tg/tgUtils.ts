@@ -808,22 +808,35 @@ export function cleanPreviewText(raw?: string): string {
   return stripEmailNoise(raw).replace(/\s+/g, ' ').trim();
 }
 
-// 清理邮件纯文本中连续空白空行，使其适合聊天气泡阅读
+// 清理邮件纯文本中连续空白空行及纯文本回退常见的 [image: xxx] 占位噪音，使其适合聊天气泡阅读
 export function normalizeBubbleText(text: string, fallbackSnippet = ''): string {
   const cleanedText = stripEmailNoise(text).replace(/\r\n/g, '\n');
   const src = cleanedText.trim()
     ? cleanedText
     : stripEmailNoise(fallbackSnippet).replace(/\r\n/g, '\n');
   if (!src.trim()) return '';
-  return src
+  const normalized = src
     .replace(/<<((?:https?:\/\/)[^>\s]+)>>/gi, '$1')
     .replace(/<((?:https?:\/\/)[^>\s]+)>/gi, '$1')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+  const withoutImagePlaceholders = normalized
+    .replace(/^\s*\[(?:image|cid)\s*:[^\n\]]{1,120}\]\s*$/gim, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return withoutImagePlaceholders || normalized;
 }
 
 const URL_REGEX = /(https?:\/\/[^\s<>"')\]}]+)/gi;
+
+// 折算长链接后的纯文本视觉有效字符数，避免仅带一两条长确认链接的短通知邮件被误判折叠
+export function estimateBubbleVisualLength(text: string): number {
+  if (!text) return 0;
+  return text.replace(URL_REGEX, (url) =>
+    url.length > 64 ? 'x'.repeat(64) : url
+  ).length;
+}
 
 // 将纯文本安全拆分为普通文本与可点击外链节点
 export function renderLinkedText(text: string): React.ReactNode {

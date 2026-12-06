@@ -13,12 +13,13 @@ import {
   BellOff,
   Check,
   CheckCheck,
+  Code2,
   Copy,
   Download,
   ExternalLink,
-  Eye,
   FileText,
   Filter,
+  Image as ImageIcon,
   KeyRound,
   Languages,
   LayoutList,
@@ -35,6 +36,7 @@ import {
   Reply,
   Search,
   Send,
+  ShieldCheck,
   SlidersHorizontal,
   Star,
   Trash2,
@@ -53,8 +55,14 @@ import {
 import type { ActiveChatTarget } from './TelegramChatList';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
-import type { ResolvedTheme } from '../theme';
 import {
+  useMailDisplayPrefs,
+  type DefaultMailBodyMode,
+} from '../mailPrefs';
+import type { ResolvedTheme } from '../theme';
+import { NativeRichMailBody } from './NativeRichMailBody';
+import {
+  estimateBubbleVisualLength,
   extractDistinctToAddress,
   formatTGBubbleTime,
   formatTGBytes,
@@ -110,12 +118,19 @@ interface TelegramBubbleStreamProps {
     msgId: number,
     subject: string,
     body: string,
-    hasHTML: boolean
+    hasHTML: boolean,
+    translatedHTML?: string
   ) => void;
 }
 
-const COLLAPSE_CHAR_LIMIT = 360;
-const COLLAPSE_LINE_LIMIT = 9;
+const COLLAPSE_CHAR_LIMIT = 900;
+const COLLAPSE_CHAR_TRIGGER = 1150;
+const COLLAPSE_LINE_LIMIT = 18;
+const COLLAPSE_LINE_TRIGGER = 24;
+const BUBBLE_RICH_COLLAPSE_MAX_PX = 480;
+const BUBBLE_RICH_COLLAPSE_TRIGGER_PX = 620;
+const CARD_RICH_COLLAPSE_MAX_PX = 580;
+const CARD_RICH_COLLAPSE_TRIGGER_PX = 740;
 
 export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
   activeChat,
@@ -150,12 +165,19 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
   onUpdateCachedTranslation,
 }) => {
   const { tr } = useI18n();
+  const {
+    defaultBodyMode,
+    allowRemoteImages,
+    setDefaultBodyMode,
+    setAllowRemoteImages,
+  } = useMailDisplayPrefs();
   const orderedMessages = useMemo(
     () => [...messagesDesc].reverse(),
     [messagesDesc]
   );
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef<boolean>(true);
   const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
   const prevChatKeyRef = useRef<string>('');
   const prevLatestIdRef = useRef<number>(0);
@@ -170,13 +192,17 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
   const [newBelowCount, setNewBelowCount] = useState(0);
   const [searchBarOpen, setSearchBarOpen] = useState(false);
   const [mobileMenuMsgId, setMobileMenuMsgId] = useState<number | null>(null);
-  const [inlineHTMLIds, setInlineHTMLIds] = useState<Record<number, boolean>>(
-    {}
-  );
+  const [richModeOverrideIds, setRichModeOverrideIds] = useState<
+    Record<number, DefaultMailBodyMode>
+  >({});
 
   const [copiedId, setCopiedId] = useState<string | number | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
   const [fullTextById, setFullTextById] = useState<Record<number, string>>({});
+  const [fullHTMLById, setFullHTMLById] = useState<Record<number, string>>({});
+  const [fullTransHTMLById, setFullTransHTMLById] = useState<
+    Record<number, string>
+  >({});
   const [loadingFullTextIds, setLoadingFullTextIds] = useState<
     Record<number, boolean>
   >({});
@@ -220,6 +246,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
     setShowSubjectInput(false);
     setShowRecipientEdit(false);
     setSendErr('');
+    setFullHTMLById({});
+    setFullTextById({});
+    setFullTransHTMLById({});
+    setExpandedIds({});
   }, [chatIdentity]);
 
   // 自动匹配最合理的发件邮箱账号与回复目标地址
@@ -279,6 +309,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
     if (prevChatKeyRef.current !== chatIdentity) {
       if (!loading) {
         el.scrollTop = el.scrollHeight;
+        stickToBottomRef.current = true;
         prevChatKeyRef.current = chatIdentity;
         prevLatestIdRef.current = latestId;
         setShowScrollBottom(false);
@@ -291,6 +322,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
       const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
       prevLatestIdRef.current = latestId;
       if (distFromBottom < 260) {
+        stickToBottomRef.current = true;
         el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
         setNewBelowCount(0);
       } else {
@@ -299,10 +331,19 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
     }
   }, [orderedMessages, chatIdentity, loading]);
 
+  const handleRichContentResize = () => {
+    const el = scrollRef.current;
+    if (!el || prependAnchorRef.current) return;
+    if (stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  };
+
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickToBottomRef.current = distFromBottom < 120;
     const farFromBottom = distFromBottom > 220;
     setShowScrollBottom(farFromBottom);
     if (!farFromBottom && newBelowCount > 0) {
@@ -394,7 +435,25 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
       return;
     }
 
-    if (msg.translated_body || msg.translated_subject) {
+    const effectiveMode: DefaultMailBodyMode =
+      richModeOverrideIds[msg.id] || defaultBodyMode;
+    const wantsRichHTML = msg.has_html && effectiveMode !== 'plain';
+
+    // 若富文本译文超 512KB 在列表中被省略，按需单封补拉全文
+    if (
+      wantsRichHTML &&
+      msg.has_translated_html &&
+      !msg.translated_html &&
+      fullTransHTMLById[msg.id] === undefined
+    ) {
+      await ensureFullMessageBodies(msg);
+    }
+
+    const hasReadyTranslation = Boolean(
+      (msg.translated_body || msg.translated_subject) &&
+        (!wantsRichHTML || msg.has_translated_html)
+    );
+    if (hasReadyTranslation) {
       setTranslatedOpenIds((prev) => ({ ...prev, [msg.id]: true }));
       return;
     }
@@ -407,8 +466,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
         msg.id,
         res.translated_subject || '',
         res.translated_body || '',
-        Boolean(res.has_translated_html)
+        Boolean(res.has_translated_html),
+        res.translated_html
       );
+      if (res.translated_html) {
+        setFullTransHTMLById((prev) => ({
+          ...prev,
+          [msg.id]: res.translated_html!,
+        }));
+      }
       setTranslatedOpenIds((prev) => ({ ...prev, [msg.id]: true }));
     } catch (e: any) {
       setTranslateErrById((prev) => ({
@@ -417,6 +483,50 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
       }));
     } finally {
       setTranslatingIds((prev) => ({ ...prev, [msg.id]: false }));
+    }
+  };
+
+  const ensureFullMessageBodies = async (msg: ChatBubbleMessage) => {
+    if (loadingFullTextIds[msg.id]) return;
+    const needText = msg.text_truncated && fullTextById[msg.id] === undefined;
+    const needHTML = msg.html_truncated && fullHTMLById[msg.id] === undefined;
+    const needTransHTML =
+      msg.has_translated_html &&
+      !msg.translated_html &&
+      fullTransHTMLById[msg.id] === undefined;
+    if (!needText && !needHTML && !needTransHTML) return;
+
+    setLoadingFullTextIds((prev) => ({
+      ...prev,
+      [msg.id]: true,
+    }));
+    try {
+      const detail = await api.getMessage(msg.id, false);
+      if (detail.text_body) {
+        setFullTextById((prev) => ({
+          ...prev,
+          [msg.id]: detail.text_body,
+        }));
+      }
+      if (detail.html_body) {
+        setFullHTMLById((prev) => ({
+          ...prev,
+          [msg.id]: detail.html_body,
+        }));
+      }
+      if (detail.translated_html) {
+        setFullTransHTMLById((prev) => ({
+          ...prev,
+          [msg.id]: detail.translated_html!,
+        }));
+      }
+    } catch {
+      // 保持已有内容展示
+    } finally {
+      setLoadingFullTextIds((prev) => ({
+        ...prev,
+        [msg.id]: false,
+      }));
     }
   };
 
@@ -429,32 +539,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
       ...prev,
       [msg.id]: nextExpanded,
     }));
-    if (
-      nextExpanded &&
-      msg.text_truncated &&
-      fullTextById[msg.id] === undefined &&
-      !loadingFullTextIds[msg.id]
-    ) {
-      setLoadingFullTextIds((prev) => ({
-        ...prev,
-        [msg.id]: true,
-      }));
-      try {
-        const detail = await api.getMessage(msg.id, false);
-        if (detail.text_body) {
-          setFullTextById((prev) => ({
-            ...prev,
-            [msg.id]: detail.text_body,
-          }));
-        }
-      } catch {
-        // 保持已有文本展示
-      } finally {
-        setLoadingFullTextIds((prev) => ({
-          ...prev,
-          [msg.id]: false,
-        }));
-      }
+    if (nextExpanded) {
+      await ensureFullMessageBodies(msg);
     }
   };
 
@@ -790,6 +876,95 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
             </button>
           </div>
 
+          {/* 默认正文打开模式：原信排版 ⇄ 富文本 ⇄ 纯文本 */}
+          <div className="hidden sm:inline-flex p-0.5 rounded-full bg-slate-100 dark:bg-[#0e1621] text-[11px]">
+            {(
+              [
+                {
+                  key: 'original',
+                  label: tr('原信排版', 'Orig'),
+                  title: tr(
+                    '默认打开原信排版（独立原色信纸展示）',
+                    'Default: Original paper layout'
+                  ),
+                  icon: <MailOpen className="w-3 h-3" />,
+                },
+                {
+                  key: 'rich',
+                  label: tr('富文本', 'Rich'),
+                  title: tr(
+                    '默认打开富文本（自适应气泡与深浅色主题）',
+                    'Default: Theme-adaptive rich HTML'
+                  ),
+                  icon: <Code2 className="w-3 h-3" />,
+                },
+                {
+                  key: 'plain',
+                  label: tr('纯文本', 'Plain'),
+                  title: tr(
+                    '默认打开纯文本（仅显示纯文字与超链接）',
+                    'Default: Plain text'
+                  ),
+                  icon: <FileText className="w-3 h-3" />,
+                },
+              ] as const
+            ).map((opt) => {
+              const active = defaultBodyMode === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => {
+                    setRichModeOverrideIds({});
+                    setDefaultBodyMode(opt.key);
+                  }}
+                  title={opt.title}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-full font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-white dark:bg-[#2b5278] text-[#2481cc] dark:text-white shadow-2xs'
+                      : 'text-slate-500 dark:text-[#7f91a4] hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {opt.icon}
+                  <span className="hidden xl:inline">{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* 默认展示外链图片 ⇄ 默认屏蔽外链图片 全局开关 */}
+          <button
+            type="button"
+            onClick={() => setAllowRemoteImages(!allowRemoteImages)}
+            title={
+              allowRemoteImages
+                ? tr(
+                    '当前默认展示外链图片（点击切换为默认屏蔽图片）',
+                    'Default: Show remote images (click to block images by default)'
+                  )
+                : tr(
+                    '当前默认屏蔽外链图片（点击切换为默认展示图片）',
+                    'Default: Block remote images (click to show images by default)'
+                  )
+            }
+            className={`hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+              allowRemoteImages
+                ? 'bg-slate-100 text-slate-600 hover:text-slate-900 dark:bg-[#0e1621] dark:text-[#9ab1c7] dark:hover:text-white'
+                : 'bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:bg-amber-500/20 dark:text-amber-300'
+            }`}
+          >
+            {allowRemoteImages ? (
+              <ImageIcon className="w-3.5 h-3.5 text-[#3390ec] dark:text-[#6ab2f2]" />
+            ) : (
+              <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+            )}
+            <span className="hidden 2xl:inline">
+              {allowRemoteImages
+                ? tr('展示图片', 'Img On')
+                : tr('屏蔽图片', 'Img Off')}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -999,10 +1174,36 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                 msg.snippet
               );
               const lineCount = rawBody ? rawBody.split('\n').length : 0;
+              const effectiveBodyMode: DefaultMailBodyMode =
+                richModeOverrideIds[msg.id] || defaultBodyMode;
+              const isOriginalMode = effectiveBodyMode === 'original';
+
+              const resolvedRichHTML =
+                fullHTMLById[msg.id] !== undefined
+                  ? fullHTMLById[msg.id]
+                  : msg.html_body || '';
+              const resolvedTransHTML =
+                fullTransHTMLById[msg.id] !== undefined
+                  ? fullTransHTMLById[msg.id]
+                  : msg.translated_html || '';
+              const activeRichHTML = isTranslatedOpen
+                ? resolvedTransHTML ||
+                  (!msg.translated_body ? resolvedRichHTML : '')
+                : resolvedRichHTML;
+
+              const showNativeRich =
+                msg.has_html &&
+                effectiveBodyMode !== 'plain' &&
+                Boolean(activeRichHTML);
+
+              const visualCharLen = estimateBubbleVisualLength(rawBody);
               const isLongText =
-                rawBody.length > COLLAPSE_CHAR_LIMIT ||
-                lineCount > COLLAPSE_LINE_LIMIT ||
-                msg.text_truncated;
+                visualCharLen > COLLAPSE_CHAR_TRIGGER ||
+                lineCount > COLLAPSE_LINE_TRIGGER ||
+                msg.text_truncated ||
+                (msg.html_truncated &&
+                  effectiveBodyMode !== 'plain' &&
+                  !activeRichHTML);
               const expanded = Boolean(expandedIds[msg.id]);
               const displayedText =
                 isLongText && !expanded
@@ -1020,7 +1221,6 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                 msg.otp_code || msg.verify_url || msg.attachments.length > 0
               );
               const showMobileActions = mobileMenuMsgId === msg.id;
-              const inlineHTMLOpen = Boolean(inlineHTMLIds[msg.id]);
 
               // 悬浮/内联共享单封邮件操作组
               const actionButtons = (
@@ -1363,7 +1563,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
 
                   {chatDisplayMode === 'card' ? (
                     /* ───────── 模式 B：舒展「邮件卡片」视图（适合阅读表格/正式长信/内嵌信纸） ───────── */
-                    <article className="group/msg relative w-full rounded-2xl bg-white dark:bg-[#182533] border border-slate-200/80 dark:border-white/8 shadow-xs p-4 transition-colors">
+                    <div className="group/msg relative w-full rounded-2xl bg-white dark:bg-[#182533] border border-slate-200/80 dark:border-white/8 shadow-xs p-4 transition-colors">
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div
@@ -1422,69 +1622,115 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                         </div>
                       )}
 
-                      {inlineHTMLOpen && msg.has_html ? (
-                        <div className="mt-3 rounded-xl overflow-hidden border border-slate-200 dark:border-[#243447]">
-                          <iframe
-                            title={`inline-card-${msg.id}`}
-                            src={(() => {
-                              const p = new URLSearchParams();
-                              if (isTranslatedOpen && msg.has_translated_html) {
-                                p.set('translated', '1');
-                              }
-                              if (resolvedTheme === 'dark') {
-                                p.set('theme', 'dark');
-                              }
-                              const qs = p.toString();
-                              return `/api/messages/${msg.id}/html${qs ? `?${qs}` : ''}`;
-                            })()}
-                            sandbox="allow-popups allow-popups-to-escape-sandbox"
-                            className="w-full h-80 bg-white dark:bg-[#0f172a]"
-                          />
+                      {showNativeRich ? (
+                        <div className="mt-3">
+                          {activeRichHTML ? (
+                            <NativeRichMailBody
+                              messageId={msg.id}
+                              html={activeRichHTML}
+                              variant={isOriginalMode ? 'original' : 'rich'}
+                              attachments={msg.attachments}
+                              resolvedTheme={resolvedTheme}
+                              allowRemoteImages={allowRemoteImages}
+                              expanded={expanded}
+                              forceCollapsible={Boolean(
+                                msg.html_truncated && fullHTMLById[msg.id] === undefined
+                              )}
+                              loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
+                              collapseMaxHeight={CARD_RICH_COLLAPSE_MAX_PX}
+                              collapseTriggerHeight={CARD_RICH_COLLAPSE_TRIGGER_PX}
+                              onToggleExpand={() => handleExpandText(msg, expanded)}
+                              onContentResize={handleRichContentResize}
+                              expandLabel={tr('展开正文 ▾', 'Expand body ▾')}
+                              collapseLabel={tr('收起正文 ▴', 'Collapse ▴')}
+                              loadingLabel={tr('加载全文…', 'Loading…')}
+                            />
+                          ) : (
+                            <div className="py-3 flex items-center gap-2 text-xs text-slate-400 dark:text-[#8fa2b7]">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>{tr('正在加载富文本正文…', 'Loading rich content…')}</span>
+                            </div>
+                          )}
                         </div>
                       ) : (
-                        rawBody && (
-                          <div className="mt-3 text-[13.5px] text-slate-700 dark:text-[#e6eff7] leading-relaxed whitespace-pre-wrap break-words">
-                            {renderLinkedText(rawBody)}
-                          </div>
-                        )
+                        <>
+                          {displayedText && (
+                            <div
+                              className={`mt-3 text-[13.5px] text-slate-700 dark:text-[#e6eff7] leading-relaxed whitespace-pre-wrap break-words ${
+                                isLongText && !expanded ? 'tg-fade-mask pb-2' : ''
+                              }`}
+                            >
+                              {renderLinkedText(displayedText)}
+                            </div>
+                          )}
+
+                          {isLongText && (
+                            <div className="mt-1.5 flex items-center justify-center">
+                              <button
+                                type="button"
+                                onClick={() => handleExpandText(msg, expanded)}
+                                className="px-3 py-0.5 rounded-full bg-slate-100/90 hover:bg-slate-200/80 dark:bg-[#243447] dark:hover:bg-[#2e4259] text-[11px] font-semibold text-[#2481cc] dark:text-[#7cc4ff] shadow-2xs transition-colors cursor-pointer"
+                              >
+                                {loadingFullTextIds[msg.id]
+                                  ? tr('加载全文…', 'Loading…')
+                                  : expanded
+                                  ? tr('收起正文 ▴', 'Collapse ▴')
+                                  : tr('展开正文 ▾', 'Expand body ▾')}
+                              </button>
+                            </div>
+                          )}
+                        </>
                       )}
 
                       {msg.has_html && (
-                        <div className="mt-2.5 flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setInlineHTMLIds((prev) => ({
-                                ...prev,
-                                [msg.id]: !inlineHTMLOpen,
-                              }))
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200/80 dark:bg-[#243447] dark:hover:bg-[#2d4057] text-xs font-medium text-[#2481cc] dark:text-[#7cc4ff] cursor-pointer transition-colors"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>
-                              {inlineHTMLOpen
-                                ? tr('切回纯文本摘要', 'Plain text view')
-                                : tr(
-                                    '卡片内展开富文本信纸',
-                                    'Preview rich HTML inline'
-                                  )}
-                            </span>
-                          </button>
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                          <div className="inline-flex items-center p-0.5 rounded-full bg-slate-100 dark:bg-[#243447] text-[11px]">
+                            {(
+                              [
+                                {
+                                  key: 'original',
+                                  label: tr('原信排版', 'Original'),
+                                },
+                                { key: 'rich', label: tr('富文本', 'Rich') },
+                                { key: 'plain', label: tr('纯文本', 'Plain') },
+                              ] as const
+                            ).map((opt) => {
+                              const active = effectiveBodyMode === opt.key;
+                              return (
+                                <button
+                                  key={opt.key}
+                                  type="button"
+                                  onClick={() =>
+                                    setRichModeOverrideIds((prev) => ({
+                                      ...prev,
+                                      [msg.id]: opt.key,
+                                    }))
+                                  }
+                                  className={`px-2 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-white dark:bg-[#344d67] text-[#2481cc] dark:text-white shadow-2xs'
+                                      : 'text-slate-500 dark:text-[#9ab1c7] hover:text-slate-800 dark:hover:text-white'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
 
                           <button
                             type="button"
                             onClick={() => onOpenHTMLModal(msg)}
                             className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-[#2481cc] dark:text-[#8fa2b7] dark:hover:text-[#7cc4ff] cursor-pointer"
                           >
-                            <span>{tr('全屏窗口查看', 'Open modal')}</span>
+                            <span>{tr('全屏窗口', 'Full modal')}</span>
                             <ExternalLink className="w-3 h-3" />
                           </button>
                         </div>
                       )}
 
                       {structuredExtras}
-                    </article>
+                    </div>
                   ) : (
                     /* ───────── 模式 A：轻盈自适应「聊天气泡」视图（默认） ───────── */
                     <div
@@ -1505,10 +1751,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
 
                       <div
                         className={`relative w-fit ${
-                          hasRichExtras
-                            ? 'min-w-[264px] sm:min-w-[330px]'
-                            : 'min-w-[144px]'
-                        } max-w-[90%] sm:max-w-[75%] px-3.5 py-2 shadow-xs border transition-colors ${
+                          showNativeRich && isOriginalMode
+                            ? 'min-w-[264px] sm:min-w-[380px] max-w-[96%] sm:max-w-[92%]'
+                            : showNativeRich
+                            ? 'min-w-[248px] sm:min-w-[330px] max-w-[95%] sm:max-w-[85%]'
+                            : hasRichExtras
+                            ? 'min-w-[264px] sm:min-w-[330px] max-w-[90%] sm:max-w-[75%]'
+                            : 'min-w-[144px] max-w-[90%] sm:max-w-[75%]'
+                        } px-3.5 py-2 shadow-xs border transition-colors ${
                           isOutbound
                             ? 'rounded-2xl rounded-br-sm bg-[#eeffde] dark:bg-[#2b5278] border-emerald-200/70 dark:border-[#396896]'
                             : 'rounded-2xl rounded-bl-sm bg-white dark:bg-[#182533] border-black/5 dark:border-white/6'
@@ -1612,31 +1862,79 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
                           </div>
                         )}
 
-                        {/* 纯文本正文（超长时应用底部柔和渐变遮罩） */}
-                        {displayedText && (
-                          <div
-                            className={`text-[13.5px] text-slate-800 dark:text-[#e9f1f8] leading-relaxed whitespace-pre-wrap break-words ${
-                              isLongText && !expanded ? 'tg-fade-mask pb-2' : ''
-                            }`}
-                          >
-                            {renderLinkedText(displayedText)}
+                        {/* 正文区域：默认原生安全富文本渲染，短文完整直出，仅超长正文折叠 */}
+                        {showNativeRich ? (
+                          <div className="my-0.5">
+                            {activeRichHTML ? (
+                              <NativeRichMailBody
+                                messageId={msg.id}
+                                html={activeRichHTML}
+                                variant={isOriginalMode ? 'original' : 'rich'}
+                                attachments={msg.attachments}
+                                resolvedTheme={resolvedTheme}
+                                allowRemoteImages={allowRemoteImages}
+                                expanded={expanded}
+                                forceCollapsible={Boolean(
+                                  msg.html_truncated &&
+                                    fullHTMLById[msg.id] === undefined
+                                )}
+                                loadingFullContent={Boolean(
+                                  loadingFullTextIds[msg.id]
+                                )}
+                                collapseMaxHeight={BUBBLE_RICH_COLLAPSE_MAX_PX}
+                                collapseTriggerHeight={
+                                  BUBBLE_RICH_COLLAPSE_TRIGGER_PX
+                                }
+                                onToggleExpand={() =>
+                                  handleExpandText(msg, expanded)
+                                }
+                                onContentResize={handleRichContentResize}
+                                expandLabel={tr('展开正文 ▾', 'Expand body ▾')}
+                                collapseLabel={tr('收起正文 ▴', 'Collapse ▴')}
+                                loadingLabel={tr('加载全文…', 'Loading…')}
+                              />
+                            ) : (
+                              <div className="py-2 flex items-center gap-2 text-xs text-slate-400 dark:text-[#8fa2b7]">
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>
+                                  {tr(
+                                    '正在加载富文本正文…',
+                                    'Loading rich content…'
+                                  )}
+                                </span>
+                              </div>
+                            )}
                           </div>
-                        )}
+                        ) : (
+                          <>
+                            {displayedText && (
+                              <div
+                                className={`text-[13.5px] text-slate-800 dark:text-[#e9f1f8] leading-relaxed whitespace-pre-wrap break-words ${
+                                  isLongText && !expanded
+                                    ? 'tg-fade-mask pb-2'
+                                    : ''
+                                }`}
+                              >
+                                {renderLinkedText(displayedText)}
+                              </div>
+                            )}
 
-                        {isLongText && (
-                          <div className="mt-1 flex items-center justify-center">
-                            <button
-                              type="button"
-                              onClick={() => handleExpandText(msg, expanded)}
-                              className="px-3 py-0.5 rounded-full bg-slate-100/90 hover:bg-slate-200/80 dark:bg-[#243447] dark:hover:bg-[#2e4259] text-[11px] font-semibold text-[#2481cc] dark:text-[#7cc4ff] shadow-2xs transition-colors cursor-pointer"
-                            >
-                              {loadingFullTextIds[msg.id]
-                                ? tr('加载全文…', 'Loading…')
-                                : expanded
-                                ? tr('收起正文 ▴', 'Collapse ▴')
-                                : tr('展开全文 ▾', 'Read more ▾')}
-                            </button>
-                          </div>
+                            {isLongText && (
+                              <div className="mt-1 flex items-center justify-center">
+                                <button
+                                  type="button"
+                                  onClick={() => handleExpandText(msg, expanded)}
+                                  className="px-3 py-0.5 rounded-full bg-slate-100/90 hover:bg-slate-200/80 dark:bg-[#243447] dark:hover:bg-[#2e4259] text-[11px] font-semibold text-[#2481cc] dark:text-[#7cc4ff] shadow-2xs transition-colors cursor-pointer"
+                                >
+                                  {loadingFullTextIds[msg.id]
+                                    ? tr('加载全文…', 'Loading…')
+                                    : expanded
+                                    ? tr('收起正文 ▴', 'Collapse ▴')
+                                    : tr('展开正文 ▾', 'Expand body ▾')}
+                                </button>
+                              </div>
+                            )}
+                          </>
                         )}
 
                         {transErr && (
@@ -1647,18 +1945,60 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = ({
 
                         {structuredExtras}
 
-                        {/* 紧凑轻盈的右下角状态与原信链接尾注（替代原先沉重的 5 按钮分割线栏） */}
+                        {/* 紧凑轻盈的右下角状态、单封排版切换与原信窗口尾注 */}
                         <div className="mt-1 flex items-center justify-between gap-3 select-none">
-                          <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
                             {msg.has_html && (
-                              <button
-                                type="button"
-                                onClick={() => onOpenHTMLModal(msg)}
-                                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#2481cc]/90 hover:text-[#2481cc] dark:text-[#7cc4ff]/90 dark:hover:text-[#7cc4ff] hover:underline cursor-pointer"
-                              >
-                                <span>{tr('原信排版', 'HTML')}</span>
-                                <ExternalLink className="w-2.5 h-2.5" />
-                              </button>
+                              <>
+                                {(
+                                  [
+                                    {
+                                      key: 'original',
+                                      label: tr('原信排版', 'Orig'),
+                                    },
+                                    {
+                                      key: 'rich',
+                                      label: tr('富文本', 'Rich'),
+                                    },
+                                    {
+                                      key: 'plain',
+                                      label: tr('纯文本', 'Plain'),
+                                    },
+                                  ] as const
+                                ).map((opt) => {
+                                  const active = effectiveBodyMode === opt.key;
+                                  return (
+                                    <button
+                                      key={opt.key}
+                                      type="button"
+                                      onClick={() =>
+                                        setRichModeOverrideIds((prev) => ({
+                                          ...prev,
+                                          [msg.id]: opt.key,
+                                        }))
+                                      }
+                                      className={`text-[11px] transition-colors cursor-pointer ${
+                                        active
+                                          ? 'font-semibold text-[#2481cc] dark:text-[#7cc4ff]'
+                                          : 'font-medium text-slate-400 hover:text-[#2481cc] dark:text-[#7f91a4] dark:hover:text-[#7cc4ff] hover:underline'
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  );
+                                })}
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenHTMLModal(msg)}
+                                  title={tr(
+                                    '在独立大窗口中打开原信排版',
+                                    'Open in full modal window'
+                                  )}
+                                  className="inline-flex items-center gap-0.5 text-[11px] font-medium text-slate-400 hover:text-[#2481cc] dark:text-[#7f91a4] dark:hover:text-[#7cc4ff] cursor-pointer"
+                                >
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                </button>
+                              </>
                             )}
                             {isTranslatedOpen && (
                               <button

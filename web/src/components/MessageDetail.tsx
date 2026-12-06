@@ -15,8 +15,6 @@ import {
   Loader2,
   ArrowLeft,
   RefreshCw,
-  Sun,
-  Moon,
   Image as ImageIcon,
   ShieldCheck,
   Link2,
@@ -30,6 +28,10 @@ import {
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
+import {
+  useMailDisplayPrefs,
+  type DefaultMailBodyMode,
+} from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
 
 interface MessageDetailProps {
@@ -52,12 +54,23 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   onDelete,
 }) => {
   const { isEn, tr } = useI18n();
-  const [viewMode, setViewMode] = useState<'html' | 'text'>('html');
+  const {
+    defaultBodyMode,
+    allowRemoteImages: defaultAllowRemoteImages,
+    setDefaultBodyMode,
+    setAllowRemoteImages: setGlobalAllowRemoteImages,
+  } = useMailDisplayPrefs();
+  const [bodyMode, setBodyMode] = useState<DefaultMailBodyMode>(defaultBodyMode);
+  const viewMode: 'html' | 'text' = bodyMode === 'plain' ? 'text' : 'html';
   const [copiedOTP, setCopiedOTP] = useState(false);
   const [copiedVerify, setCopiedVerify] = useState(false);
-  // 夜间模式下若某封海报邮件需临时查看原版白底，可单封切换
-  const [forceLightMail, setForceLightMail] = useState(false);
-  const [allowRemoteImages, setAllowRemoteImages] = useState(false);
+  // 夜间模式下若选「原信排版」或手动切原色纸张，则保持原版白底渲染
+  const [forceLightMail, setForceLightMail] = useState(
+    defaultBodyMode === 'original'
+  );
+  const [allowRemoteImages, setAllowRemoteImages] = useState<boolean>(
+    defaultAllowRemoteImages
+  );
 
   const [showTranslated, setShowTranslated] = useState(false);
   const [transMode, setTransMode] = useState<'zh' | 'bilingual'>('zh');
@@ -69,11 +82,21 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   const [translateErr, setTranslateErr] = useState('');
 
   useEffect(() => {
+    setBodyMode(defaultBodyMode);
+    setForceLightMail(defaultBodyMode === 'original');
+  }, [defaultBodyMode]);
+
+  useEffect(() => {
+    setAllowRemoteImages(defaultAllowRemoteImages);
+  }, [defaultAllowRemoteImages]);
+
+  useEffect(() => {
     setShowTranslated(false);
     setTranslating(false);
     setTranslateErr('');
-    setForceLightMail(false);
-    setAllowRemoteImages(false);
+    setBodyMode(defaultBodyMode);
+    setForceLightMail(defaultBodyMode === 'original');
+    setAllowRemoteImages(defaultAllowRemoteImages);
     setTranslatedSubject(detail?.translated_subject || '');
     setTranslatedBody(detail?.translated_body || '');
     setHasTranslatedHTML(Boolean(detail?.has_translated_html));
@@ -159,8 +182,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   if (effectiveMailDark) {
     iframeParams.set('theme', 'dark');
   }
-  if (allowRemoteImages) {
-    iframeParams.set('remote_img', '1');
+  if (!allowRemoteImages) {
+    iframeParams.set('remote_img', '0');
   }
   const iframeQuery = iframeParams.toString();
   const iframeSrc = `/api/messages/${detail.id}/html${
@@ -283,50 +306,94 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {/* 夜间模式下允许临时切换单封富文本邮件原版白底/护眼暗底 */}
-          {resolvedTheme === 'dark' && viewMode === 'html' && (
+          {viewMode === 'html' && (
             <button
-              onClick={() => setForceLightMail((v) => !v)}
+              type="button"
+              onClick={() => {
+                const next = !allowRemoteImages;
+                setAllowRemoteImages(next);
+                setGlobalAllowRemoteImages(next);
+              }}
               title={
-                forceLightMail
-                  ? tr('恢复邮件正文夜间护眼深色', 'Restore dark background for email body')
-                  : tr('临时以原版浅色纸张查看此邮件', 'View this email on original light background')
+                allowRemoteImages
+                  ? tr(
+                      '当前默认展示图片（点击切换为默认屏蔽图片）',
+                      'Default: Show remote images (click to block by default)'
+                    )
+                  : tr(
+                      '当前默认屏蔽图片（点击切换为默认展示图片）',
+                      'Default: Block remote images (click to show by default)'
+                    )
               }
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-100 hover:bg-slate-800 border border-slate-800 transition-colors cursor-pointer"
+              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                allowRemoteImages
+                  ? 'text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-50 border-slate-200 dark:text-slate-300 dark:hover:text-white dark:bg-slate-900 dark:hover:bg-slate-800 dark:border-slate-700'
+                  : 'text-amber-700 bg-amber-50 border-amber-200 dark:text-amber-300 dark:bg-amber-950/40 dark:border-amber-800/60'
+              }`}
             >
-              {forceLightMail ? (
-                <>
-                  <Moon className="w-3.5 h-3.5 text-blue-400" />
-                  <span className="hidden lg:inline">{tr('深色正文', 'Dark Body')}</span>
-                </>
+              {allowRemoteImages ? (
+                <ImageIcon className="w-3.5 h-3.5 text-blue-500" />
               ) : (
-                <>
-                  <Sun className="w-3.5 h-3.5 text-amber-400" />
-                  <span className="hidden lg:inline">{tr('原色纸张', 'Light Paper')}</span>
-                </>
+                <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
               )}
+              <span className="hidden lg:inline">
+                {allowRemoteImages
+                  ? tr('展示图片', 'Images On')
+                  : tr('屏蔽图片', 'Images Off')}
+              </span>
             </button>
           )}
 
-          {/* 富文本 / 纯文本切换（翻译前后始终保留） */}
+          {/* 原信排版 / 富文本 / 纯文本 三态切换（同步保存为默认偏好） */}
           <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg">
             <button
-              onClick={() => setViewMode('html')}
-              title={tr('富文本', 'Rich HTML')}
+              onClick={() => {
+                setBodyMode('original');
+                setForceLightMail(true);
+                setDefaultBodyMode('original');
+              }}
+              title={tr(
+                '原信排版（设为默认原色独立信纸展示）',
+                'Original Layout (set as default light paper HTML)'
+              )}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                viewMode === 'html'
+                bodyMode === 'original'
+                  ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-xs'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <MailOpen className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">
+                {tr('原信排版', 'Original')}
+              </span>
+            </button>
+            <button
+              onClick={() => {
+                setBodyMode('rich');
+                setForceLightMail(false);
+                setDefaultBodyMode('rich');
+              }}
+              title={tr(
+                '富文本（设为默认自适应深浅色主题富文本）',
+                'Rich HTML (set as default theme-adaptive HTML)'
+              )}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                bodyMode === 'rich'
                   ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-xs'
                   : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
               <Code2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{tr('富文本', 'Rich HTML')}</span>
+              <span className="hidden sm:inline">{tr('富文本', 'Rich')}</span>
             </button>
             <button
-              onClick={() => setViewMode('text')}
-              title={tr('纯文本', 'Plain Text')}
+              onClick={() => {
+                setBodyMode('plain');
+                setDefaultBodyMode('plain');
+              }}
+              title={tr('纯文本（设为默认纯文本展示）', 'Plain Text (set as default)')}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                viewMode === 'text'
+                bodyMode === 'plain'
                   ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-xs'
                   : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
@@ -534,34 +601,25 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
           </div>
         )}
 
-        {/* 外部追踪图片隐私保护拦截提示条 */}
-        {viewMode === 'html' && detail.has_remote_images && (
+        {/* 仅在当前屏蔽外链图片时展示恢复加载提示条 */}
+        {viewMode === 'html' && detail.has_remote_images && !allowRemoteImages && (
           <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-100/80 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 text-xs">
             <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 min-w-0">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <ShieldCheck className="w-3.5 h-3.5 text-amber-500 shrink-0" />
               <span className="truncate">
-                {allowRemoteImages
-                  ? tr(
-                      '已临时加载本封邮件的外部图片',
-                      'Remote images loaded for this email'
-                    )
-                  : tr(
-                      '已默认屏蔽外部图片与追踪像素，防止发件方探测阅读状态',
-                      'Remote images & tracking pixels blocked for privacy'
-                    )}
+                {tr(
+                  '已屏蔽本封邮件的外部图片，点击右侧可恢复显示',
+                  'External images are blocked for this email'
+                )}
               </span>
             </div>
             <button
               type="button"
-              onClick={() => setAllowRemoteImages((v) => !v)}
+              onClick={() => setAllowRemoteImages(true)}
               className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500 font-medium cursor-pointer"
             >
               <ImageIcon className="w-3 h-3" />
-              <span>
-                {allowRemoteImages
-                  ? tr('恢复屏蔽', 'Block Images')
-                  : tr('显示图片', 'Load Images')}
-              </span>
+              <span>{tr('显示图片', 'Load Images')}</span>
             </button>
           </div>
         )}

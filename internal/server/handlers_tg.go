@@ -94,6 +94,7 @@ func (s *Server) handleTranslateMessage(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, translate.Result{
 			TranslatedSubject: detail.TranslatedSubject,
 			TranslatedBody:    detail.TranslatedBody,
+			TranslatedHTML:    detail.TranslatedHTML,
 			HasTranslatedHTML: detail.HasTranslatedHTML,
 			SourceLang:        "cached",
 		})
@@ -109,8 +110,7 @@ func (s *Server) handleTranslateMessage(w http.ResponseWriter, r *http.Request) 
 	}
 
 	_ = s.store.SaveMessageTranslation(id, res.TranslatedSubject, res.TranslatedBody, res.TranslatedHTML)
-	// 大体积 HTML 经由 /api/messages/{id}/html?translated=1 沙箱加载，JSON 响应保持轻量
-	res.TranslatedHTML = ""
+	res.TranslatedHTML = store.RewriteCIDReferences(id, res.TranslatedHTML, detail.Attachments)
 	writeJSON(w, http.StatusOK, res)
 }
 

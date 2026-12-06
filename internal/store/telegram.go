@@ -9,7 +9,10 @@ import (
 	"unicode/utf8"
 )
 
-const maxBubbleTextRunes = 8000
+const (
+	maxBubbleTextRunes = 8000
+	maxBubbleHTMLBytes = 512 * 1024
+)
 
 // SenderKeyExpr SQL 层双向对话对象索引列：写入与迁移阶段已按收发方向归一化至 m.sender_key
 const SenderKeyExpr = `m.sender_key`
@@ -147,16 +150,19 @@ type ArchivedSummary struct {
 	UnreadCount int `json:"unread_count"`
 }
 
-// ChatBubbleMessage 用于 Telegram 右侧气泡流一次渲染正文、译文、验证链接与附件的富摘要对象
+// ChatBubbleMessage 用于 Telegram 右侧气泡流一次渲染正文、原生富文本、译文、验证链接与附件的富摘要对象
 type ChatBubbleMessage struct {
 	MessageSummary
 	SenderKey         string       `json:"sender_key"`
 	TextBody          string       `json:"text_body"`
 	TextTruncated     bool         `json:"text_truncated"`
+	HTMLBody          string       `json:"html_body,omitempty"`
+	HTMLTruncated     bool         `json:"html_truncated,omitempty"`
 	HasHTML           bool         `json:"has_html"`
 	HasRemoteImages   bool         `json:"has_remote_images"`
 	TranslatedSubject string       `json:"translated_subject"`
 	TranslatedBody    string       `json:"translated_body"`
+	TranslatedHTML    string       `json:"translated_html,omitempty"`
 	HasTranslatedHTML bool         `json:"has_translated_html"`
 	Attachments       []Attachment `json:"attachments"`
 }
@@ -1189,7 +1195,7 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 			m.text_body, m.html_body,
 			m.translated_subject,
 			m.translated_body,
-			CASE WHEN TRIM(m.translated_html) != '' THEN 1 ELSE 0 END AS has_trans_html
+			m.translated_html
 		FROM messages m
 		JOIN accounts a ON a.id = m.account_id
 		WHERE %s
@@ -1212,14 +1218,14 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 	for rows.Next() {
 		var item ChatBubbleMessage
 		var uid, remoteUID int64
-		var rawHTML string
-		var isRead, isStarred, hasAtt, hasTransHTML int
+		var rawHTML, rawTransHTML string
+		var isRead, isStarred, hasAtt int
 		if err := rows.Scan(
 			&item.ID, &item.AccountID, &item.AccountEmail, &item.AccountName, &item.AccountProvider,
 			&item.Mailbox, &uid, &remoteUID, &item.MessageID, &item.Subject, &item.FromName, &item.FromAddress,
 			&item.ToAddress, &item.ReceivedAt, &item.Snippet, &item.OTPCode, &item.VerifyURL, &item.Direction,
 			&isRead, &isStarred, &hasAtt, &item.RawSize,
-			&item.TextBody, &rawHTML, &item.TranslatedSubject, &item.TranslatedBody, &hasTransHTML,
+			&item.TextBody, &rawHTML, &item.TranslatedSubject, &item.TranslatedBody, &rawTransHTML,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -1233,9 +1239,21 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 		item.IsRead = isRead != 0
 		item.IsStarred = isStarred != 0
 		item.HasAttachments = hasAtt != 0
-		item.HasHTML = strings.TrimSpace(rawHTML) != ""
+		trimmedHTML := strings.TrimSpace(rawHTML)
+		trimmedTransHTML := strings.TrimSpace(rawTransHTML)
+		item.HasHTML = trimmedHTML != ""
 		item.HasRemoteImages = DetectRemoteImages(rawHTML)
-		item.HasTranslatedHTML = hasTransHTML != 0
+		item.HasTranslatedHTML = trimmedTransHTML != ""
+		if item.HasHTML {
+			if len(rawHTML) <= maxBubbleHTMLBytes {
+				item.HTMLBody = rawHTML
+			} else {
+				item.HTMLTruncated = true
+			}
+		}
+		if item.HasTranslatedHTML && len(rawTransHTML) <= maxBubbleHTMLBytes {
+			item.TranslatedHTML = rawTransHTML
+		}
 		item.SenderKey = ComputeConversationKey(item.Direction, item.FromAddress, item.FromName, item.ToAddress)
 		item.Attachments = []Attachment{}
 
@@ -1247,7 +1265,10 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 
 		idxByID[item.ID] = len(items)
 		items = append(items, item)
-		if item.HasAttachments {
+		needsAttLookup := item.HasAttachments ||
+			strings.Contains(strings.ToLower(item.HTMLBody), "cid:") ||
+			strings.Contains(strings.ToLower(item.TranslatedHTML), "cid:")
+		if needsAttLookup {
 			msgIDs = append(msgIDs, item.ID)
 			placeholders = append(placeholders, "?")
 		}
@@ -1260,11 +1281,12 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 		attSQL := fmt.Sprintf(`
 			SELECT id, message_id, part_id, encoding, filename, content_type, content_id, is_inline, size, local_path
 			FROM attachments
-			WHERE message_id IN (%s) AND is_inline = 0
+			WHERE message_id IN (%s)
 			ORDER BY id ASC
 		`, strings.Join(placeholders, ","))
 		attRows, attErr := s.readDB.Query(attSQL, msgIDs...)
 		if attErr == nil {
+			allAttsByMsg := make(map[int64][]Attachment, len(msgIDs))
 			for attRows.Next() {
 				var a Attachment
 				var inline int
@@ -1277,11 +1299,24 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 					if idx, ok := idxByID[a.MessageID]; ok {
 						a.AccountID = items[idx].AccountID
 						a.MessageUID = items[idx].UID
-						items[idx].Attachments = append(items[idx].Attachments, a)
+						allAttsByMsg[a.MessageID] = append(allAttsByMsg[a.MessageID], a)
+						if !a.IsInline {
+							items[idx].Attachments = append(items[idx].Attachments, a)
+						}
 					}
 				}
 			}
 			_ = attRows.Close()
+			for msgID, atts := range allAttsByMsg {
+				if idx, ok := idxByID[msgID]; ok {
+					if items[idx].HTMLBody != "" {
+						items[idx].HTMLBody = RewriteCIDReferences(msgID, items[idx].HTMLBody, atts)
+					}
+					if items[idx].TranslatedHTML != "" {
+						items[idx].TranslatedHTML = RewriteCIDReferences(msgID, items[idx].TranslatedHTML, atts)
+					}
+				}
+			}
 		}
 	}
 

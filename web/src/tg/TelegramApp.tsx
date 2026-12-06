@@ -1298,7 +1298,13 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
   };
 
   const handleUpdateCachedTranslation = useCallback(
-    (msgId: number, subject: string, body: string, hasHTML: boolean) => {
+    (
+      msgId: number,
+      subject: string,
+      body: string,
+      hasHTML: boolean,
+      translatedHTML?: string
+    ) => {
       setMessagesDesc((prev) =>
         prev.map((m) =>
           m.id === msgId
@@ -1306,6 +1312,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
                 ...m,
                 translated_subject: subject,
                 translated_body: body,
+                translated_html: translatedHTML || m.translated_html,
                 has_translated_html: hasHTML,
               }
             : m
@@ -1317,6 +1324,7 @@ export const TelegramApp: React.FC<TelegramAppProps> = ({
               ...prev,
               translated_subject: subject,
               translated_body: body,
+              translated_html: translatedHTML || prev.translated_html,
               has_translated_html: hasHTML,
             }
           : prev

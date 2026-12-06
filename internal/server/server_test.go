@@ -227,6 +227,9 @@ func TestServerBatchAccountsAndSafeHTMLAPI(t *testing.T) {
 	if chatPayload.Total != 2 || len(chatPayload.Items) != 2 || len(chatPayload.Items[0].Attachments) != 1 {
 		t.Fatalf("气泡消息流及批量附件查询异常: total=%d, att=%d", chatPayload.Total, len(chatPayload.Items[0].Attachments))
 	}
+	if !chatPayload.Items[1].HasHTML || !strings.Contains(chatPayload.Items[1].HTMLBody, "<b>771239</b>") {
+		t.Fatalf("气泡消息流应直接返回原生富文本 html_body，实际: has_html=%v, html=%q", chatPayload.Items[1].HasHTML, chatPayload.Items[1].HTMLBody)
+	}
 
 	markBody := bytes.NewBufferString(`{"action":"mark_sender_read","sender_key":"noreply@github.com"}`)
 	respMark, err := http.Post(ts.URL+"/api/messages/actions", "application/json", markBody)

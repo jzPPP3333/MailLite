@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
   Check,
+  Code2,
   Copy,
   FolderPlus,
+  Image as ImageIcon,
   KeyRound,
   Layers,
   LayoutList,
@@ -17,6 +19,7 @@ import {
   RefreshCw,
   Rss,
   Search,
+  ShieldCheck,
   Sun,
   Users,
   X,
@@ -33,6 +36,7 @@ import {
   type TGListGroupSortMode,
 } from '../api/client';
 import { useI18n } from '../i18n';
+import { useMailDisplayPrefs } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { renderTGFolderIcon } from './TelegramFolderModal';
@@ -102,6 +106,12 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   onSwitchClassic,
 }) => {
   const { tr } = useI18n();
+  const {
+    defaultBodyMode,
+    allowRemoteImages,
+    setDefaultBodyMode,
+    setAllowRemoteImages,
+  } = useMailDisplayPrefs();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -473,6 +483,62 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
           ),
         run: () => {
           onToggleChatDisplayMode();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-body-mode',
+        keywords:
+          'html rich plain original 富文本 原信排版 纯文本 默认排版 排版',
+        title: tr(
+          `切换默认打开排版（当前：${
+            defaultBodyMode === 'original'
+              ? '原信排版'
+              : defaultBodyMode === 'rich'
+              ? '富文本'
+              : '纯文本'
+          }）`,
+          `Cycle Default Mail View (Current: ${defaultBodyMode})`
+        ),
+        subtitle: tr(
+          '在「原信排版 → 富文本 → 纯文本」三种默认打开方式间一键切换',
+          'Cycle default view between Original Layout, Rich HTML, and Plain Text'
+        ),
+        icon: <Code2 className="w-4 h-4 text-[#3390ec]" />,
+        run: () => {
+          const next =
+            defaultBodyMode === 'rich'
+              ? 'original'
+              : defaultBodyMode === 'original'
+              ? 'plain'
+              : 'rich';
+          setDefaultBodyMode(next);
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-remote-images',
+        keywords: 'image remote block show 外链 图片 屏蔽 展示 显示',
+        title: allowRemoteImages
+          ? tr(
+              '切换为「默认屏蔽外链图片」',
+              'Switch to Block Remote Images by Default'
+            )
+          : tr(
+              '切换为「默认展示外链图片」',
+              'Switch to Show Remote Images by Default'
+            ),
+        subtitle: tr(
+          '控制打开邮件时默认加载外部图标配图，或默认拦截外链图片',
+          'Control whether external images in emails are loaded or blocked by default'
+        ),
+        icon: allowRemoteImages ? (
+          <ShieldCheck className="w-4 h-4 text-amber-500" />
+        ) : (
+          <ImageIcon className="w-4 h-4 text-[#3390ec]" />
+        ),
+        run: () => {
+          setAllowRemoteImages(!allowRemoteImages);
           onClose();
         },
       },

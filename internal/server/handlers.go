@@ -863,13 +863,14 @@ func (s *Server) handleGetMessageHTML(w http.ResponseWriter, r *http.Request) {
 	}
 
 	darkMode := r.URL.Query().Get("theme") == "dark"
-	allowRemoteImg := r.URL.Query().Get("remote_img") == "1"
+	// 默认放行外链图片与字体渲染；仅在显式请求 ?remote_img=0 或 ?block_remote_img=1 时拦截
+	allowRemoteImg := r.URL.Query().Get("remote_img") != "0" && r.URL.Query().Get("block_remote_img") != "1"
 	safeDoc := mail.BuildSafeHTMLWithOptions(renderTarget, darkMode, allowRemoteImg)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if allowRemoteImg {
 		w.Header().Set("Content-Security-Policy", "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; img-src 'self' data: https: http:; style-src 'unsafe-inline'; font-src 'self' data: https:;")
 	} else {
-		// 默认阻断外链追踪像素与远程字体加载，防止向营销/第三方服务器暴露阅读者真实 IP
+		// 按需阻断外链追踪像素与远程字体加载
 		w.Header().Set("Content-Security-Policy", "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src 'self' data:;")
 	}
 	w.WriteHeader(http.StatusOK)
