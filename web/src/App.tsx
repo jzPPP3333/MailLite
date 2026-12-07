@@ -882,31 +882,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         handleOpenNewCompose();
       }
       if (payload.message_id && payload.message_id > 0) {
-        const targetId = payload.message_id;
-        const seq = ++detailReqSeqRef.current;
-        setSelectedMessageId(targetId);
-        setMobileReading(true);
-        const cachedNav = detailCacheRef.current.get(targetId);
-        if (cachedNav) {
-          setDetail(cachedNav.is_read ? cachedNav : { ...cachedNav, is_read: true });
-          setLoadingDetail(false);
-        } else {
-          setDetail((prev) => (prev && prev.id === targetId ? prev : null));
-          setLoadingDetail(true);
-        }
-        api
-          .getMessage(targetId, true)
-          .then((full) => {
-            detailCacheRef.current.set(full);
-            if (seq !== detailReqSeqRef.current) return;
-            setDetail(full);
-          })
-          .catch(() => null)
-          .finally(() => {
-            if (seq === detailReqSeqRef.current) {
-              setLoadingDetail(false);
-            }
-          });
+        void focusMessageByIdRef.current(payload.message_id);
       }
     });
   }, [handleOpenNewCompose]);

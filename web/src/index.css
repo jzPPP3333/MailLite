@@ -314,6 +314,7 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
 }
 
 .tg-toast-up {
+  transform: translate(-50%, 0);
   animation: tgToastUp 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 

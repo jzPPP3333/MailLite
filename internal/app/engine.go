@@ -123,6 +123,7 @@ func Start(opts Options) (*Engine, error) {
 
 	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && tcpAddr.Port > 0 {
 		cfg.Port = tcpAddr.Port
+		notify.ConfigureLocalServer(cfg.Port, nil)
 	}
 
 	if err := mgr.Start(); err != nil {
