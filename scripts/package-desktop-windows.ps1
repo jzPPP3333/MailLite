@@ -24,10 +24,21 @@ $OutDir = Join-Path $RootDir "desktop\dist"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 Push-Location (Join-Path $RootDir "web")
+$OrigViteEdition = $env:VITE_EDITION
 try {
-  if ($Edition -eq "lite") { npm run build:lite } else { npm run build }
+  if ($Edition -eq "lite") {
+    $env:VITE_EDITION = "lite"
+  } else {
+    Remove-Item Env:VITE_EDITION -ErrorAction SilentlyContinue
+  }
+  npm run build
   if ($LASTEXITCODE -ne 0) { throw "npm frontend build failed with exit code $LASTEXITCODE" }
 } finally {
+  if ($null -ne $OrigViteEdition) {
+    $env:VITE_EDITION = $OrigViteEdition
+  } else {
+    Remove-Item Env:VITE_EDITION -ErrorAction SilentlyContinue
+  }
   Pop-Location
 }
 
@@ -40,7 +51,7 @@ Push-Location (Join-Path $RootDir "desktop")
 try {
   # 若已安装 wails3 则生成带高清满画布 .ico 与 PerMonitorV2 DPI 清单的 Windows .syso 资源
   if (Get-Command wails3 -ErrorAction SilentlyContinue) {
-    wails3 generate syso -arch amd64 -icon "build/icons/appicon.ico" -out "maillite_windows_amd64.syso" | Out-Null
+    wails3 generate syso -arch amd64 -icon "build/icons/appicon.ico" -manifest "build/windows/wails.exe.manifest" -out "maillite_windows_amd64.syso" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "wails3 generate syso failed with exit code $LASTEXITCODE" }
   }
 

@@ -162,10 +162,9 @@ func (w *AccountWorker) fetchNewUIDsAfter(
 		}
 
 		if isIMAPWireError(fetchErr) {
+			// imapwire 协议流一旦失步，go-imap 读协程将异步关闭当前连接，直接标记偏好并交由上层重连后走 UID SEARCH
 			w.markPreferUIDSearch()
-			if isClientClosed(client) {
-				return nil, errRetryWithoutBodyStructure
-			}
+			return nil, errRetryWithoutBodyStructure
 		} else {
 			var imapErr *imap.Error
 			if !errors.As(fetchErr, &imapErr) || isClientClosed(client) {

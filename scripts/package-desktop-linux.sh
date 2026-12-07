@@ -80,7 +80,7 @@ Version: ${VER_NUM}
 Section: mail
 Priority: optional
 Architecture: ${ARCH}
-Depends: libgtk-3-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37
+Depends: libgtk-4-1, libwebkitgtk-6.0-4
 Maintainer: MailLite Maintainers
 Description: ${APP_NAME} - Lightweight privacy-first multi-mailbox desktop client
 EOF
