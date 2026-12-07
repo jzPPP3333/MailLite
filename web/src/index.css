@@ -78,6 +78,109 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* 桌面端原生融合标题栏与窗口拖拽区（仅在宿主模式下激活，Web/移动端保持 0px 无侵入） */
+:root {
+  --desktop-titlebar-inset: 0px;
+}
+
+html.maillite-desktop-macos {
+  --desktop-titlebar-inset: 34px;
+}
+
+.desktop-titlebar-pad {
+  padding-top: calc(env(safe-area-inset-top, 0px) + var(--desktop-titlebar-inset));
+}
+
+/* 悬浮三岛工作台：macOS 隐藏内嵌标题栏模式下由外层衬底带承托左上角红黄绿交通灯，保持三岛顶边与 h-14 分割线一字贯通 */
+@media (min-width: 768px) {
+  html.maillite-desktop-macos .desktop-workbench-shell {
+    padding-top: var(--desktop-titlebar-inset);
+  }
+}
+
+html.maillite-desktop-macos .desktop-modal-topbar {
+  padding-left: 82px;
+}
+
+html.maillite-desktop-macos .desktop-tg-empty-expand {
+  top: calc(var(--desktop-titlebar-inset) + 10px);
+}
+
+html.maillite-desktop .desktop-drag-region {
+  --wails-draggable: drag;
+  -webkit-app-region: drag;
+}
+
+html.maillite-desktop .desktop-no-drag,
+html.maillite-desktop .desktop-drag-region button,
+html.maillite-desktop .desktop-drag-region a,
+html.maillite-desktop .desktop-drag-region input,
+html.maillite-desktop .desktop-drag-region select,
+html.maillite-desktop .desktop-drag-region textarea,
+html.maillite-desktop .desktop-drag-region label,
+html.maillite-desktop .desktop-drag-region [role="button"],
+html.maillite-desktop .desktop-drag-region [tabindex],
+html.maillite-desktop .desktop-drag-region [contenteditable="true"],
+html.maillite-desktop .desktop-drag-region [data-mh-resize-handle] {
+  --wails-draggable: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+/* 规避 macOS WKWebView 非不透明窗口下，全屏毛玻璃遮罩覆盖沙箱 iframe 时的 GPU 合成黑屏/闪黑 */
+html.maillite-desktop-macos .fixed.inset-0[class*="backdrop-blur"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* 桌面端界面 Chrome 禁止意外框选文字（保留输入框与邮件正文正常可选） */
+html.maillite-desktop button,
+html.maillite-desktop header,
+html.maillite-desktop nav,
+html.maillite-desktop aside {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html.maillite-desktop input,
+html.maillite-desktop textarea,
+html.maillite-desktop pre,
+html.maillite-desktop code,
+html.maillite-desktop .select-text {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Windows 桌面端高辨识度常驻细滚动条（解决滚动条过细难点击拖动的痛点） */
+html.maillite-desktop-windows ::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+html.maillite-desktop-windows ::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.48);
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: 9999px;
+}
+
+html.maillite-desktop-windows ::-webkit-scrollbar-thumb:hover {
+  background: rgba(71, 85, 105, 0.78);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.42);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.72);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
 /* 简洁现代的细滚动条（自适应日间/夜间对比度） */
 ::-webkit-scrollbar {
   width: 6px;

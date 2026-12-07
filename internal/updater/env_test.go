@@ -56,4 +56,25 @@ func TestCompareSemVerAndExpectedNames(t *testing.T) {
 	if !strings.Contains(cmdWinLite, "maillite-lite-") || !strings.Contains(cmdWinFull, "maillite-full-") {
 		t.Fatalf("Windows 升级指引应指明对应发行版压缩包: lite=%q, full=%q", cmdWinLite, cmdWinFull)
 	}
+
+	cmdDesktopFull := BuildUpgradeCommand(InstallDesktop, "full", "darwin")
+	if cmdDesktopFull != "https://github.com/jzPPP3333/MailLite/releases/latest" {
+		t.Fatalf("unexpected desktop upgrade command: %q", cmdDesktopFull)
+	}
+	cmdDesktopLite := BuildUpgradeCommand(InstallDesktop, "lite", "windows")
+	if cmdDesktopLite != "https://github.com/jzPPP3333/MailLite/releases/latest" {
+		t.Fatalf("unexpected desktop lite upgrade command: %q", cmdDesktopLite)
+	}
+}
+
+func TestDetectInstallMethodDesktop(t *testing.T) {
+	t.Setenv("MAILLITE_DESKTOP_MANAGED", "1")
+	if got := detectInstallMethod("/usr/local/bin/maillite"); got != InstallDesktop {
+		t.Fatalf("expected InstallDesktop when env set, got %q", got)
+	}
+
+	t.Setenv("MAILLITE_DESKTOP_MANAGED", "")
+	if got := detectInstallMethod("/Applications/MailLite.app/Contents/MacOS/MailLite"); got != InstallDesktop {
+		t.Fatalf("expected InstallDesktop for macOS .app bundle, got %q", got)
+	}
 }

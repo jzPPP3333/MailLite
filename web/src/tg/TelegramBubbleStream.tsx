@@ -370,14 +370,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   if (!activeChat) {
     return (
-      <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center justify-center p-6 select-none relative">
+      <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center justify-center p-6 select-none relative desktop-titlebar-pad">
+        <div className="hidden md:block absolute inset-x-0 top-0 h-13.5 desktop-drag-region" />
         {sidebarCollapsed && onExpandSidebar && (
           <button
             type="button"
             onClick={onExpandSidebar}
             title={tr('显示边栏', 'Show sidebar')}
             aria-label={tr('显示边栏', 'Show sidebar')}
-            className="hidden md:flex absolute left-4 top-3.5 w-7.5 h-7.5 rounded-full tg-mac-icon-btn items-center justify-center cursor-pointer"
+            className="hidden md:flex absolute left-4 top-3.5 desktop-tg-empty-expand w-7.5 h-7.5 rounded-full tg-mac-icon-btn items-center justify-center cursor-pointer z-10"
           >
             <PanelLeft className="w-3.5 h-3.5" />
           </button>
@@ -442,7 +443,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         const end = e.changedTouches[0];
         if (end.clientX - start.x > 68 && Math.abs(end.clientY - start.y) < 42) onBackMobile();
       }}
-      className="flex-1 min-w-0 h-full flex flex-col relative tg-chat-wallpaper safe-area-top"
+      className="flex-1 min-w-0 h-full flex flex-col relative tg-chat-wallpaper desktop-titlebar-pad"
     >
       <TelegramStreamHeader
         activeChat={activeChat} meta={headerMeta} currentSenderThread={currentSenderThread}
@@ -1018,6 +1019,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         currentSenderThread={currentSenderThread} accounts={accounts} orderedMessages={orderedMessages}
         latestOTPMessage={latestOTPMessage} latestVerifyMessage={latestVerifyMessage}
         copiedId={copiedId} quotedMsg={quotedMsg} replyInputRef={replyInputRef}
+        inspectorOpen={inspectorOpen} onToggleInspector={onToggleInspector}
         onClearQuotedMsg={() => setQuotedMsg(null)} onCopyTextWithKey={handleCopyTextWithKey}
         onPrefAction={onPrefAction} onMarkChatAllRead={onMarkChatAllRead}
         onOpenComposeWithDraft={onOpenComposeWithDraft} onSentMessage={onSentMessage}

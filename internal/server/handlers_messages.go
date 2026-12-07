@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"mime"
 	"net/http"
@@ -102,9 +104,13 @@ func (s *Server) handleGetMessageHTML(w http.ResponseWriter, r *http.Request) {
 	// 默认放行外链图片与字体渲染；仅在显式请求 ?remote_img=0 或 ?block_remote_img=1 时拦截
 	allowRemoteImg := r.URL.Query().Get("remote_img") != "0" && r.URL.Query().Get("block_remote_img") != "1"
 	safeDoc := mail.BuildSafeHTMLWithOptions(renderTarget, darkMode, allowRemoteImg)
+	if r.URL.Query().Get("desktop_host") == "1" && s.HostBridge() != nil && isLoopbackRequest(r) {
+		safeDoc = RewriteExternalLinksForHostRedirect(safeDoc, s.redirectSigner.SignURL)
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if allowRemoteImg {
-		w.Header().Set("Content-Security-Policy", "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; img-src 'self' data: https: http:; style-src 'unsafe-inline'; font-src 'self' data: https:;")
+		// 始终锁定 font-src 为本机与 data:，禁止外链字体下载引发 WKWebView 3 秒 FOIT 黑屏
+		w.Header().Set("Content-Security-Policy", "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; img-src 'self' data: https: http:; style-src 'unsafe-inline'; font-src 'self' data:;")
 	} else {
 		// 按需阻断外链追踪像素与远程字体加载
 		w.Header().Set("Content-Security-Policy", "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src 'self' data:;")
@@ -113,16 +119,13 @@ func (s *Server) handleGetMessageHTML(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(safeDoc))
 }
 
-func (s *Server) handleExportMessageEML(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "无效的邮件 ID")
-		return
+func (s *Server) buildMessageEMLBytes(ctx context.Context, id int64) (string, []byte, error) {
+	if s.store == nil {
+		return "", nil, errors.New("服务存储未就绪")
 	}
 	detail, err := s.store.GetMessage(id)
 	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
-		return
+		return "", nil, err
 	}
 
 	var emlAtts []mail.EMLAttachment
@@ -135,7 +138,7 @@ func (s *Server) handleExportMessageEML(w http.ResponseWriter, r *http.Request) 
 		}
 		if localPath == "" && s.manager != nil && att.Size >= 0 && att.Size <= maxEMLOnDemandAttachmentBytes {
 			attCopy := att
-			if fetched, fErr := s.manager.FetchAttachmentOnDemand(r.Context(), &attCopy); fErr == nil {
+			if fetched, fErr := s.manager.FetchAttachmentOnDemand(ctx, &attCopy); fErr == nil {
 				localPath = fetched
 			}
 		}
@@ -157,12 +160,29 @@ func (s *Server) handleExportMessageEML(w http.ResponseWriter, r *http.Request) 
 
 	rawEML, err := mail.BuildEML(detail, emlAtts)
 	if err != nil {
+		return "", nil, err
+	}
+	return fmt.Sprintf("maillite-%d.eml", id), rawEML, nil
+}
+
+func (s *Server) handleExportMessageEML(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "无效的邮件 ID")
+		return
+	}
+	filename, rawEML, err := s.buildMessageEMLBytes(r.Context(), id)
+	if err != nil {
+		if strings.Contains(err.Error(), "不存在") || strings.Contains(strings.ToLower(err.Error()), "no rows") {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	w.Header().Set("Content-Type", "message/rfc822")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="maillite-%d.eml"`, id))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, filename))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(rawEML)

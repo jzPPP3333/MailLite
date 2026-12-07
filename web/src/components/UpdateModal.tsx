@@ -389,6 +389,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         return tr('Docker 容器', 'Docker Container');
       case 'homebrew':
         return 'Homebrew';
+      case 'desktop':
+        return tr('桌面客户端', 'Desktop App');
       case 'readonly_binary':
         return tr('系统只读目录', 'System Directory');
       default:
@@ -397,6 +399,12 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   };
 
   const methodGuidance = (m?: InstallMethod) => {
+    if (m === 'desktop') {
+      return tr(
+        '桌面客户端含原生系统壳层与签名包，请前往官方 GitHub Releases 下载最新安装包覆盖升级：',
+        'Desktop app includes native OS shell & signed bundle; download the latest installer from GitHub Releases:'
+      );
+    }
     if (IS_LITE_EDITION && m === 'standalone') {
       return tr(
         'Lite 纯收件版不包含后台自更新模块，请在终端执行验签脚本升级：',
@@ -756,10 +764,15 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                       className="inline-flex items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400 hover:underline"
                     >
                       <span>
-                        {tr(
-                          '前往 GitHub Releases 手动下载安装包',
-                          'Download archive from GitHub Releases'
-                        )}
+                        {info.install_method === 'desktop'
+                          ? tr(
+                              '前往 GitHub Releases 下载最新桌面安装包 (.dmg / .exe / .AppImage)',
+                              'Download desktop installer from GitHub Releases'
+                            )
+                          : tr(
+                              '前往 GitHub Releases 手动下载安装包',
+                              'Download archive from GitHub Releases'
+                            )}
                       </span>
                       <ExternalLink className="w-3 h-3" />
                     </a>

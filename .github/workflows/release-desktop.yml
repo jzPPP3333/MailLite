@@ -1,0 +1,202 @@
+name: Release Desktop (Wails v3 Dual Editions)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Manual build version tag (e.g. v1.2.0)'
+        required: false
+        default: 'v1.2.0'
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  build-macos:
+    name: macOS (${{ matrix.arch }} / ${{ matrix.edition }})
+    runs-on: macos-14
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [full, lite]
+        arch: [arm64, amd64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          check-latest: true
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+      - name: Build macOS .app and .dmg
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          MATRIX_EDITION: ${{ matrix.edition }}
+          MATRIX_ARCH: ${{ matrix.arch }}
+        run: |
+          VER="${REF_NAME}"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            VER="${INPUT_VERSION}"
+          fi
+          case "${VER}" in
+            *$'\n'*|*$'\r'*)
+              echo "ERROR: Invalid multiline version tag" >&2
+              exit 1
+              ;;
+          esac
+          if ! printf '%s\n' "${VER}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "ERROR: Invalid version tag format: ${VER}" >&2
+            exit 1
+          fi
+          sh ./scripts/build-desktop-macos.sh "${MATRIX_EDITION}" "${MATRIX_ARCH}" "${VER}" --dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos-${{ matrix.edition }}-${{ matrix.arch }}
+          path: desktop/dist/*.dmg
+
+  build-windows:
+    name: Windows (x64 / ${{ matrix.edition }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [full, lite]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          check-latest: true
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+      - name: Install wails3 CLI for Windows icon resource embedding
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+      - name: Build Windows NSIS Setup & Portable ZIP
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          MATRIX_EDITION: ${{ matrix.edition }}
+        run: |
+          $ver = $env:REF_NAME
+          if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $ver = $env:INPUT_VERSION
+          }
+          if ([string]::IsNullOrEmpty($ver) -or $ver.Contains("`n") -or $ver.Contains("`r") -or ($ver -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$')) {
+            Write-Error "ERROR: Invalid version tag format: $ver"
+            exit 1
+          }
+          ./scripts/package-desktop-windows.ps1 -Edition $env:MATRIX_EDITION -Version $ver
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-${{ matrix.edition }}
+          path: |
+            desktop/dist/*-windows-x64-setup.exe
+            desktop/dist/*-windows-x64-portable.zip
+
+  build-linux:
+    name: Linux (amd64 / ${{ matrix.edition }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [full, lite]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          check-latest: true
+      - name: Install GTK3 & WebKitGTK system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+      - name: Build Linux .deb and Portable Tarball
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          MATRIX_EDITION: ${{ matrix.edition }}
+        run: |
+          VER="${REF_NAME}"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            VER="${INPUT_VERSION}"
+          fi
+          case "${VER}" in
+            *$'\n'*|*$'\r'*)
+              echo "ERROR: Invalid multiline version tag" >&2
+              exit 1
+              ;;
+          esac
+          if ! printf '%s\n' "${VER}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "ERROR: Invalid version tag format: ${VER}" >&2
+            exit 1
+          fi
+          sh ./scripts/package-desktop-linux.sh "${MATRIX_EDITION}" "${VER}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-${{ matrix.edition }}
+          path: |
+            desktop/dist/*.deb
+            desktop/dist/*-portable.tar.gz
+
+  publish-desktop-release:
+    name: Publish Desktop Artifacts & Checksums
+    needs: [build-macos, build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: desktop-artifacts
+          merge-multiple: true
+      - name: Generate Desktop SHA-256 Checksums
+        working-directory: desktop-artifacts
+        run: |
+          sha256sum * > SHA256SUMS-desktop.txt
+          cat SHA256SUMS-desktop.txt
+      - name: Attach Desktop Packages to GitHub Release
+        uses: softprops/action-gh-release@c95fe1489396fe8a9eb87c0abf8aa5b2ef267fda # v2.2.1
+        with:
+          files: |
+            desktop-artifacts/*.dmg
+            desktop-artifacts/*.exe
+            desktop-artifacts/*.zip
+            desktop-artifacts/*.deb
+            desktop-artifacts/*.tar.gz
+            desktop-artifacts/SHA256SUMS-desktop.txt

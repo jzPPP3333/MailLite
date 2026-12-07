@@ -8,6 +8,7 @@ import { getAttachmentPreviewKind } from '../../components/AttachmentPreviewModa
 import { getProviderDotColor } from '../../components/ProviderBadge';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
+import { handleAttachmentLinkClick } from '../../platform/bridge';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
 import type { ResolvedTheme } from '../../theme';
 import { NativeRichMailBody } from '../NativeRichMailBody';
@@ -502,7 +503,9 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                     if (canPreview && onPreviewAttachment) {
                       e.preventDefault();
                       onPreviewAttachment(att);
+                      return;
                     }
+                    handleAttachmentLinkClick(e, msg.id, att.id, att.filename);
                   }}
                   title={
                     canPreview
@@ -523,7 +526,10 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                 <a
                   href={downloadUrl}
                   download={att.filename}
-                  onClick={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleAttachmentLinkClick(e, msg.id, att.id, att.filename);
+                  }}
                   title={tr('下载原文件', 'Download original file')}
                   aria-label={tr('下载原文件', 'Download original file')}
                   className="px-2.5 self-stretch flex items-center border-l border-black/[0.06] dark:border-white/[0.08] hover:bg-black/[0.04] dark:hover:bg-white/[0.07] text-tg-accent dark:text-tg-accent-soft shrink-0 transition-colors"

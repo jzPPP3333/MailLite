@@ -1,6 +1,9 @@
 # 编译与运行产物
 /bin/
 /dist/
+desktop/bin/
+desktop/dist/
+desktop/*.syso
 *.exe
 *.out
 *.test

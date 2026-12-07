@@ -31,6 +31,10 @@ import { IS_LITE_EDITION } from '../edition';
 import { MailSandboxFrame } from '../components/MailSandboxFrame';
 import { buildMailSandboxUrl } from '../hooks/useMailTranslation';
 import { useI18n } from '../i18n';
+import {
+  handleAttachmentLinkClick,
+  handleRawMessageExportClick,
+} from '../platform/bridge';
 import { useMailDisplayPrefs } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
 import {
@@ -310,6 +314,9 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
             <a
               href={api.getRawMessageUrl(message.id)}
               download
+              onClick={(e) =>
+                handleRawMessageExportClick(e, message.id, `maillite-${message.id}.eml`)
+              }
               title={tr('导出原信 (.eml)', 'Export Original (.eml)')}
               className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-tg-hover"
             >
@@ -423,7 +430,9 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                                 messageId: message.id,
                                 attachment: att,
                               });
+                              return;
                             }
+                            handleAttachmentLinkClick(e, message.id, att.id, att.filename);
                           }}
                           className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 cursor-pointer"
                         >
@@ -440,7 +449,10 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                         <a
                           href={downloadUrl}
                           download={att.filename}
-                          onClick={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleAttachmentLinkClick(e, message.id, att.id, att.filename);
+                          }}
                           title={tr('下载原文件', 'Download')}
                           className="px-2 py-1 border-l border-slate-200/80 dark:border-tg-border text-tg-accent hover:bg-slate-50 dark:hover:bg-tg-hover"
                         >

@@ -13,6 +13,7 @@ import {
   Paperclip,
   Plus,
   Reply,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import {
@@ -136,6 +137,8 @@ interface TelegramReplyDockProps {
   copiedId: string | number | null;
   quotedMsg: ChatBubbleMessage | null;
   replyInputRef: React.RefObject<HTMLTextAreaElement | null>;
+  inspectorOpen?: boolean;
+  onToggleInspector?: () => void;
   onClearQuotedMsg: () => void;
   onCopyTextWithKey: (val: string, key: string | number) => void;
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
@@ -163,6 +166,8 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   copiedId,
   quotedMsg,
   replyInputRef,
+  inspectorOpen,
+  onToggleInspector,
   onClearQuotedMsg,
   onCopyTextWithKey,
   onPrefAction,
@@ -463,6 +468,25 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                     </span>
                   </>
                 )}
+              </button>
+            )}
+
+            {isOTPBot && onToggleInspector && (
+              <button
+                type="button"
+                onClick={onToggleInspector}
+                title={tr(
+                  '展开最小脱敏接码连接与调用审计 (Alt+I)',
+                  'Open OTP Bot redacted API connect & audit log (Alt+I)'
+                )}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                  inspectorOpen
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-black/[0.06] hover:bg-black/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.13] border-transparent text-[#3a3a3c] dark:text-tg-muted'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>{tr('接码连接与审计', 'Connect & Audit')}</span>
               </button>
             )}
 

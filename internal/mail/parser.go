@@ -119,9 +119,17 @@ var (
 	reEventAttrs      = regexp.MustCompile(`(?i)[\s/]on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
 	reUnsafeHref      = regexp.MustCompile(`(?i)(\b(?:href|src|action|formaction)\s*=\s*["']?)\s*(?:javascript|vbscript|data:text/html)[^"'>\s]*`)
 	reRemoteLinkCSS   = regexp.MustCompile(`(?is)<link\b[^>]*\bhref\s*=\s*["']?\s*(?:https?:)?//[^>]*>`)
+	reCSSImport       = regexp.MustCompile(`(?is)@import\s+(?:url\s*\([^)]*\)|["'][^"']*["'])[^;]*;`)
+	reRemoteFontFace  = regexp.MustCompile(`(?is)@font-face\s*\{[^}]*(?:https?:)?//[^}]*\}`)
+	reNestedDocShell  = regexp.MustCompile(`(?is)<!doctype\b[^>]*>|</?(?:html|head|body)\b[^>]*>|<title\b[^>]*>.*?</title>|<meta\b[^>]*>`)
+	reImgTag          = regexp.MustCompile(`(?is)<img\b[^>]*>`)
 	reRemoteImgSrc    = regexp.MustCompile(`(?i)(\b(?:src|srcset|poster)\s*=\s*["'])\s*(?:https?:)?//[^"']+(["'])`)
 	reRemoteImgBare   = regexp.MustCompile(`(?i)(\b(?:src|poster)\s*=\s*)(?:https?:)?//[^\s>]+`)
 	reRemoteCSSURL    = regexp.MustCompile(`(?is)(?:url|(?:-webkit-)?image-set)\s*\(\s*["']?\s*(?:https?:)?//[^)]*\)`)
+	reAttrBgColor     = regexp.MustCompile(`(?i)(\bbgcolor\s*=\s*["']?)(#[0-9a-f]{3,8}|rgb\([^)]*\)|rgba\([^)]*\)|[a-z]+)(["']?)`)
+	reStyleBlock      = regexp.MustCompile(`(?is)(<style\b[^>]*>)(.*?)(</style>)`)
+	reInlineStyleAttr = regexp.MustCompile(`(?is)(\bstyle\s*=\s*)(?:"([^"]*)"|'([^']*)')`)
+	reCSSColorProp    = regexp.MustCompile(`(?i)(^|[;{\s])(background-color|background|color)\s*:\s*([^;}"']+)`)
 )
 
 const blankPixelDataURI = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
@@ -666,13 +674,21 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 		rawHTML = reMetaRefresh.ReplaceAllString(rawHTML, "")
 		rawHTML = reEventAttrs.ReplaceAllString(rawHTML, " ")
 		rawHTML = reUnsafeHref.ReplaceAllString(rawHTML, "${1}#")
+		// 无论是否放行外链图片，始终移除阻塞渲染的外链样式表、@import 与远程字体 @font-face（彻底根治 macOS WKWebView 3 秒 FOIT 黑屏）
+		rawHTML = reRemoteLinkCSS.ReplaceAllString(rawHTML, "")
+		rawHTML = reCSSImport.ReplaceAllString(rawHTML, "")
+		rawHTML = reRemoteFontFace.ReplaceAllString(rawHTML, "")
+		// 剥离内层多余文档壳标签，避免 html.Parse 合并内层 <body> 样式破坏外层布局
+		rawHTML = reNestedDocShell.ReplaceAllString(rawHTML, "")
 		rawHTML = store.RewriteCIDReferences(detail.ID, rawHTML, detail.Attachments)
 
 		if !allowRemoteImages {
-			rawHTML = reRemoteLinkCSS.ReplaceAllString(rawHTML, "")
 			rawHTML = reRemoteCSSURL.ReplaceAllString(rawHTML, "none")
 			rawHTML = reRemoteImgSrc.ReplaceAllString(rawHTML, "${1}"+blankPixelDataURI+"${2}")
 			rawHTML = reRemoteImgBare.ReplaceAllString(rawHTML, `${1}"`+blankPixelDataURI+`"`)
+		} else {
+			// 为图片补充异步解码与靠后图片懒加载，避免几十张外链图同步抢占 WKWebView 首帧合成线程
+			rawHTML = enhanceImgAsyncLoading(rawHTML)
 		}
 	}
 
@@ -709,6 +725,8 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 	}
 
 	if darkMode {
+		// 使用零 GPU filter 的语义颜色亮度自适应，彻底根治 macOS WKWebView 大面积 filter:invert 超出离屏纹理上限导致的数秒黑屏/闪黑，同时保持图片与品牌色真实不反相
+		darkAdapted := adaptHTMLColorsForDarkMode(rawHTML)
 		return `<!DOCTYPE html>
 <html style="color-scheme: dark; background: #0f172a;">
 <head>
@@ -722,20 +740,20 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
     margin: 0;
     padding: 0;
     min-height: 100%;
-    background: #0f172a;
+    background: #0f172a !important;
+    color: #e2e8f0 !important;
     overflow-x: auto;
   }
   .mh-mail-canvas {
     min-height: 100vh;
     box-sizing: border-box;
     padding: 16px 20px;
-    background: #edf2fb;
-    color: #0f172a;
+    background: #0f172a;
+    color: #e2e8f0;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
     font-size: 14px;
     line-height: 1.6;
     word-wrap: break-word;
-    filter: invert(0.93) hue-rotate(180deg);
   }
   .mh-mail-canvas img,
   .mh-mail-canvas video,
@@ -743,16 +761,17 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
   .mh-mail-canvas canvas {
     max-width: 100%;
     height: auto;
-    filter: invert(1) hue-rotate(180deg);
   }
-  .mh-mail-canvas a { color: #1d4ed8; }
+  .mh-mail-canvas a { color: #60a5fa; }
+  .mh-mail-canvas hr { border-color: rgba(148, 163, 184, 0.25); }
+  .mh-mail-canvas blockquote { border-left: 3px solid rgba(148, 163, 184, 0.35); color: #cbd5e1; }
   .mh-mail-canvas pre, .mh-mail-canvas code { white-space: pre-wrap; word-break: break-word; }
   ::-webkit-scrollbar { width: 6px; height: 6px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb { background: rgba(71, 85, 105, 0.65); border-radius: 9999px; }
 </style>
 </head>
-<body><div class="mh-mail-canvas">` + rawHTML + `</div></body>
+<body><div class="mh-mail-canvas">` + darkAdapted + `</div></body>
 </html>`
 	}
 
@@ -1103,4 +1122,283 @@ func parseFallbackRawMessage(raw []byte, fallbackDate time.Time, extraRecipientH
 	out.OTPCode = otp.ExtractWithHints(out.Subject, out.TextBody, out.HTMLBody, otpHints...)
 	out.VerifyURL = otp.ExtractVerifyURL(out.Subject, out.TextBody, out.HTMLBody)
 	return out
+}
+
+// enhanceImgAsyncLoading 为邮件正文图片补齐 decoding="async" 与靠后图片 loading="lazy"，防止数十张海外外链图阻塞 WKWebView 首帧绘制
+func enhanceImgAsyncLoading(rawHTML string) string {
+	idx := 0
+	return reImgTag.ReplaceAllStringFunc(rawHTML, func(tag string) string {
+		idx++
+		lower := strings.ToLower(tag)
+		var extra strings.Builder
+		if !strings.Contains(lower, "decoding=") {
+			extra.WriteString(` decoding="async"`)
+		}
+		if idx > 4 && !strings.Contains(lower, "loading=") {
+			extra.WriteString(` loading="lazy"`)
+		}
+		if extra.Len() == 0 {
+			return tag
+		}
+		if strings.HasSuffix(tag, "/>") {
+			return tag[:len(tag)-2] + extra.String() + "/>"
+		}
+		return tag[:len(tag)-1] + extra.String() + ">"
+	})
+}
+
+// adaptHTMLColorsForDarkMode 在不引入 GPU filter:invert 的前提下，仅对 <style>、内联 style 与 bgcolor 做语义亮度重映射，
+// 既根治 macOS WKWebView 大面积滤镜纹理超限黑屏，又完整保留图片与品牌按钮原色。
+func adaptHTMLColorsForDarkMode(rawHTML string) string {
+	out := reAttrBgColor.ReplaceAllStringFunc(rawHTML, func(match string) string {
+		sub := reAttrBgColor.FindStringSubmatch(match)
+		if len(sub) < 4 {
+			return match
+		}
+		if mapped, ok := remapColorForDark(sub[2], true); ok {
+			return sub[1] + mapped + sub[3]
+		}
+		return match
+	})
+
+	out = reStyleBlock.ReplaceAllStringFunc(out, func(match string) string {
+		sub := reStyleBlock.FindStringSubmatch(match)
+		if len(sub) < 4 {
+			return match
+		}
+		return sub[1] + remapCSSDeclarationsForDark(sub[2]) + sub[3]
+	})
+
+	out = reInlineStyleAttr.ReplaceAllStringFunc(out, func(match string) string {
+		sub := reInlineStyleAttr.FindStringSubmatch(match)
+		if len(sub) < 4 {
+			return match
+		}
+		if strings.HasPrefix(match[len(sub[1]):], `"`) {
+			return sub[1] + `"` + remapCSSDeclarationsForDark(sub[2]) + `"`
+		}
+		return sub[1] + `'` + remapCSSDeclarationsForDark(sub[3]) + `'`
+	})
+
+	return out
+}
+
+func remapCSSDeclarationsForDark(cssText string) string {
+	return reCSSColorProp.ReplaceAllStringFunc(cssText, func(match string) string {
+		sub := reCSSColorProp.FindStringSubmatch(match)
+		if len(sub) < 4 {
+			return match
+		}
+		prefix := sub[1]
+		prop := strings.ToLower(sub[2])
+		rawVal := strings.TrimSpace(sub[3])
+		imp := ""
+		if strings.HasSuffix(strings.ToLower(rawVal), "!important") {
+			imp = " !important"
+			rawVal = strings.TrimSpace(rawVal[:len(rawVal)-len("!important")])
+		}
+		lowerVal := strings.ToLower(rawVal)
+		if rawVal == "" || strings.Contains(lowerVal, "url(") || strings.Contains(lowerVal, "gradient(") {
+			return match
+		}
+		isBg := prop == "background" || prop == "background-color"
+		// 先整体尝试解析（避免 rgb(255, 255, 255) 中的空格被按复合简写拆断）
+		if mapped, ok := remapColorForDark(rawVal, isBg); ok {
+			return prefix + sub[2] + ": " + mapped + imp
+		}
+		// 对于 background 复合简写（如 "#fff no-repeat"），仅替换其中独立的色值 token
+		if prop == "background" && strings.ContainsAny(rawVal, " \t") {
+			fields := strings.Fields(rawVal)
+			changed := false
+			for i, f := range fields {
+				if mapped, ok := remapColorForDark(f, true); ok {
+					fields[i] = mapped
+					changed = true
+				}
+			}
+			if !changed {
+				return match
+			}
+			return prefix + sub[2] + ": " + strings.Join(fields, " ") + imp
+		}
+		return match
+	})
+}
+
+func remapColorForDark(raw string, isBackground bool) (string, bool) {
+	r, g, b, a, ok := parseSimpleCSSColor(raw)
+	if !ok || a < 0.15 {
+		return "", false
+	}
+	maxC := maxInt(r, maxInt(g, b))
+	minC := minInt(r, minInt(g, b))
+	sat := 0.0
+	if maxC > 0 {
+		sat = float64(maxC-minC) / float64(maxC)
+	}
+	lum := (0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)) / 255.0
+
+	if isBackground {
+		if lum >= 0.78 && sat <= 0.25 {
+			if lum >= 0.93 {
+				return "#0f172a", true
+			}
+			return "#162032", true
+		}
+		return "", false
+	}
+
+	if lum <= 0.48 {
+		if sat <= 0.24 {
+			if lum <= 0.28 {
+				return "#e2e8f0", true
+			}
+			return "#cbd5e1", true
+		}
+		if b > r+25 && b > g+10 && lum <= 0.45 {
+			return "#60a5fa", true
+		}
+	}
+	return "", false
+}
+
+func parseRGBChannelValue(tok string) (int, bool) {
+	t := strings.TrimSpace(tok)
+	if strings.HasSuffix(t, "%") {
+		pct, err := strconv.ParseFloat(strings.TrimSuffix(t, "%"), 64)
+		if err != nil {
+			return 0, false
+		}
+		v := int(pct*2.55 + 0.5)
+		if v < 0 {
+			v = 0
+		} else if v > 255 {
+			v = 255
+		}
+		return v, true
+	}
+	v, err := strconv.Atoi(t)
+	if err != nil {
+		return 0, false
+	}
+	if v < 0 {
+		v = 0
+	} else if v > 255 {
+		v = 255
+	}
+	return v, true
+}
+
+func parseSimpleCSSColor(raw string) (r, g, b int, a float64, ok bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimSuffix(s, "!important")
+	s = strings.TrimSpace(s)
+	if s == "" || s == "transparent" || s == "inherit" || s == "initial" || s == "unset" || s == "none" || s == "currentcolor" {
+		return 0, 0, 0, 0, false
+	}
+	named := map[string][3]int{
+		"white":         {255, 255, 255},
+		"whitesmoke":    {245, 245, 245},
+		"snow":          {255, 250, 250},
+		"ivory":         {255, 255, 240},
+		"ghostwhite":    {248, 248, 255},
+		"aliceblue":     {240, 248, 255},
+		"gainsboro":     {220, 220, 220},
+		"lightgray":     {211, 211, 211},
+		"lightgrey":     {211, 211, 211},
+		"black":         {0, 0, 0},
+		"dimgray":       {105, 105, 105},
+		"dimgrey":       {105, 105, 105},
+		"gray":          {128, 128, 128},
+		"grey":          {128, 128, 128},
+		"darkgray":      {80, 80, 80},
+		"darkslategray": {47, 79, 79},
+		"navy":          {0, 0, 128},
+		"darkblue":      {0, 0, 139},
+		"mediumblue":    {0, 0, 205},
+		"blue":          {0, 0, 255},
+	}
+	if rgb, hit := named[s]; hit {
+		return rgb[0], rgb[1], rgb[2], 1.0, true
+	}
+	if strings.HasPrefix(s, "#") {
+		hexStr := s[1:]
+		switch len(hexStr) {
+		case 3, 4:
+			rv, e1 := strconv.ParseInt(string([]byte{hexStr[0], hexStr[0]}), 16, 32)
+			gv, e2 := strconv.ParseInt(string([]byte{hexStr[1], hexStr[1]}), 16, 32)
+			bv, e3 := strconv.ParseInt(string([]byte{hexStr[2], hexStr[2]}), 16, 32)
+			if e1 != nil || e2 != nil || e3 != nil {
+				return 0, 0, 0, 0, false
+			}
+			alpha := 1.0
+			if len(hexStr) == 4 {
+				if av, e4 := strconv.ParseInt(string([]byte{hexStr[3], hexStr[3]}), 16, 32); e4 == nil {
+					alpha = float64(av) / 255.0
+				}
+			}
+			return int(rv), int(gv), int(bv), alpha, true
+		case 6, 8:
+			rv, e1 := strconv.ParseInt(hexStr[0:2], 16, 32)
+			gv, e2 := strconv.ParseInt(hexStr[2:4], 16, 32)
+			bv, e3 := strconv.ParseInt(hexStr[4:6], 16, 32)
+			if e1 != nil || e2 != nil || e3 != nil {
+				return 0, 0, 0, 0, false
+			}
+			alpha := 1.0
+			if len(hexStr) == 8 {
+				if av, e4 := strconv.ParseInt(hexStr[6:8], 16, 32); e4 == nil {
+					alpha = float64(av) / 255.0
+				}
+			}
+			return int(rv), int(gv), int(bv), alpha, true
+		}
+		return 0, 0, 0, 0, false
+	}
+	if (strings.HasPrefix(s, "rgb(") || strings.HasPrefix(s, "rgba(")) && strings.HasSuffix(s, ")") {
+		inner := s[strings.IndexByte(s, '(')+1 : len(s)-1]
+		inner = strings.ReplaceAll(inner, "/", ",")
+		var parts []string
+		if strings.Contains(inner, ",") {
+			parts = strings.Split(inner, ",")
+		} else {
+			parts = strings.Fields(inner)
+		}
+		if len(parts) < 3 {
+			return 0, 0, 0, 0, false
+		}
+		rv, ok1 := parseRGBChannelValue(parts[0])
+		gv, ok2 := parseRGBChannelValue(parts[1])
+		bv, ok3 := parseRGBChannelValue(parts[2])
+		if !ok1 || !ok2 || !ok3 {
+			return 0, 0, 0, 0, false
+		}
+		alpha := 1.0
+		if len(parts) >= 4 {
+			at := strings.TrimSpace(parts[3])
+			if strings.HasSuffix(at, "%") {
+				if av, e4 := strconv.ParseFloat(strings.TrimSuffix(at, "%"), 64); e4 == nil {
+					alpha = av / 100.0
+				}
+			} else if av, e4 := strconv.ParseFloat(at, 64); e4 == nil {
+				alpha = av
+			}
+		}
+		return rv, gv, bv, alpha, true
+	}
+	return 0, 0, 0, 0, false
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }

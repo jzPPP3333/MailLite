@@ -163,7 +163,7 @@ export const MessageList: React.FC<MessageListProps> = ({
       className="w-full md:w-[var(--mh-list-w)] shrink-0 bg-white dark:bg-[#12161f] border-r border-slate-200 dark:border-slate-800 md:border md:border-[#dce1e9] md:dark:border-white/[0.08] md:rounded-2xl md:shadow-2xs md:overflow-hidden flex flex-col h-full safe-area-top"
     >
       {/* 顶部标题与全局动作栏（严格 h-14 px-3 与左右岛顶栏水平一字贯通） */}
-      <div className="h-14 px-3 flex items-center justify-between border-b border-[#eef1f6] dark:border-white/[0.07] shrink-0">
+      <div className="h-14 px-3 flex items-center justify-between border-b border-[#eef1f6] dark:border-white/[0.07] shrink-0 desktop-drag-region">
         <div className="flex items-center gap-2 min-w-0">
           <button
             onClick={onOpenMobileMenu}

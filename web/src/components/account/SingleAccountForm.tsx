@@ -65,6 +65,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     null
   );
   const [saving, setSaving] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const initializedTargetKeyRef = useRef<string | null>(null);
@@ -81,6 +82,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     setTestResult(null);
     setErrorMsg('');
     setShowPassword(false);
+    setConfirmingDelete(false);
 
     if (editingAccount) {
       setEmail(editingAccount.email);
@@ -284,19 +286,10 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
 
   const handleDelete = async () => {
     if (!editingAccount) return;
-    if (
-      !window.confirm(
-        tr(
-          `确认移除邮箱 ${editingAccount.email} 及其本地缓存邮件吗？`,
-          `Remove mailbox ${editingAccount.email} and its locally cached messages?`
-        )
-      )
-    ) {
-      return;
-    }
     setSaving(true);
     try {
       await api.deleteAccount(editingAccount.id);
+      setConfirmingDelete(false);
       onSaved();
       onClose();
     } catch (err: unknown) {
@@ -703,16 +696,37 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
 
       <div className="pt-2 flex items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800">
         <div>
-          {editingAccount && (
-            <button
-              type="button"
-              onClick={handleDelete}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 font-medium cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>{tr('移除账号', 'Remove Account')}</span>
-            </button>
-          )}
+          {editingAccount &&
+            (confirmingDelete ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleDelete}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{tr('确认移除', 'Confirm Remove')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => setConfirmingDelete(false)}
+                  className="px-2 py-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  {tr('取消', 'Cancel')}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmingDelete(true)}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 font-medium cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{tr('移除账号', 'Remove Account')}</span>
+              </button>
+            ))}
         </div>
 
         <div className="flex items-center gap-2">

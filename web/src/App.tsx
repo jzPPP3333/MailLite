@@ -31,6 +31,7 @@ import {
   useWakeAutoSync,
 } from './hooks/useMailboxSSE';
 import { useI18n } from './i18n';
+import { onHostNavigate } from './platform/bridge';
 import { useTheme } from './theme';
 import type { ComposeMode } from './tg/TelegramComposeModal';
 
@@ -558,6 +559,38 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     });
   }, [selectedAccountId]);
 
+  useEffect(() => {
+    return onHostNavigate((payload) => {
+      if (payload.open_settings) {
+        setSettingsOpen(true);
+      }
+      if (payload.open_palette) {
+        setPaletteOpen(true);
+      }
+      if (payload.compose && !IS_LITE_EDITION) {
+        handleOpenNewCompose();
+      }
+      if (payload.message_id && payload.message_id > 0) {
+        const seq = ++detailReqSeqRef.current;
+        setSelectedMessageId(payload.message_id);
+        setMobileReading(true);
+        setLoadingDetail(true);
+        api
+          .getMessage(payload.message_id, true)
+          .then((full) => {
+            if (seq !== detailReqSeqRef.current) return;
+            setDetail(full);
+          })
+          .catch(() => null)
+          .finally(() => {
+            if (seq === detailReqSeqRef.current) {
+              setLoadingDetail(false);
+            }
+          });
+      }
+    });
+  }, [handleOpenNewCompose]);
+
   const handleOpenDetailCompose = useCallback(
     async (targetDetail: MessageDetailType, mode: 'reply' | 'reply_all' | 'forward') => {
       if (IS_LITE_EDITION) return;
@@ -810,7 +843,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   };
 
   return (
-    <div className="h-dvh w-screen flex overflow-hidden bg-slate-50 md:bg-[#ebeef3] text-slate-900 dark:bg-slate-950 md:dark:bg-[#090c11] dark:text-slate-100 md:p-2.5 md:gap-2.5 relative">
+    <div className="h-dvh w-screen flex overflow-hidden bg-slate-50 md:bg-[#ebeef3] text-slate-900 dark:bg-slate-950 md:dark:bg-[#090c11] dark:text-slate-100 md:p-2.5 md:gap-2.5 relative desktop-workbench-shell desktop-drag-region">
       <Sidebar
         counts={counts}
         accounts={accounts}
@@ -884,9 +917,10 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         />
         {/* 桌面端中岛与右岛间隙隐形拖拽调宽热区（平时完全透明零残留条，悬停或拖拽时轻柔提示） */}
         <div
+          data-mh-resize-handle="1"
           onPointerDown={handleStartListResize}
           title={tr('拖动调整邮件列表宽度', 'Drag to resize list width')}
-          className="hidden md:flex items-center justify-center absolute -right-2.5 inset-y-4 w-2.5 cursor-col-resize z-20 group"
+          className="hidden md:flex items-center justify-center absolute -right-2.5 inset-y-4 w-2.5 cursor-col-resize z-20 group desktop-no-drag"
         >
           <span
             className={`w-[3px] h-10 rounded-full transition-colors ${

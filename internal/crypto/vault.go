@@ -79,40 +79,25 @@ func (v *Vault) DecryptOptional(stored string) (string, error) {
 	return v.Decrypt(strings.TrimPrefix(s, encryptedValuePrefix))
 }
 
-func canonicalDataDirPath(dir string) string {
-	trimmed := strings.TrimSpace(dir)
-	if trimmed == "" {
-		trimmed = "."
-	}
-	abs, err := filepath.Abs(trimmed)
-	if err != nil {
-		abs = filepath.Clean(trimmed)
-	}
-	if resolved, rErr := filepath.EvalSymlinks(abs); rErr == nil && resolved != "" {
-		return filepath.Clean(resolved)
-	}
-	return filepath.Clean(abs)
-}
-
 func deriveKeychainAccount(dataDir string) (scopedAccount string, isDefaultDir bool) {
-	canon := canonicalDataDirPath(dataDir)
-	sum := sha256.Sum256([]byte("mailbox-hub-datadir:" + canon))
-	scopedAccount = "master-key-v1-" + hex.EncodeToString(sum[:8])
-
+	scopedAccount = ScopedKeychainAccount(dataDir)
+	canon := CanonicalizeDataDir(dataDir)
 	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		defCanon := canonicalDataDirPath(filepath.Join(home, ".mailbox-hub"))
-		isDefaultDir = canon == defCanon
+		defCanon := CanonicalizeDataDir(filepath.Join(home, ".mailbox-hub"))
+		isDefaultDir = defCanon != "" && sameDataDirPath(canon, defCanon)
 	}
 	return scopedAccount, isDefaultDir
 }
 
-func fileExistsRegular(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
-}
-
 // NewVaultFromDir 按 环境变量 MAILBOX_MASTER_KEY -> 当前 dataDir/.master.key -> 按 dataDir 派生的专属系统 Keychain（默认目录或旧库兼容回退）顺序加载主密钥
 func NewVaultFromDir(dataDir string, skipKeychain bool) (*Vault, error) {
+	return NewVaultFromDirWithOptions(dataDir, VaultOptions{
+		SkipKeychain: skipKeychain,
+	})
+}
+
+// NewVaultFromDirWithOptions 根据平台运行策略初始化密钥保险箱，兼容桌面端零弹窗模式与未来 gomobile 宿主注入
+func NewVaultFromDirWithOptions(dataDir string, opts VaultOptions) (*Vault, error) {
 	if envKey := strings.TrimSpace(os.Getenv("MAILBOX_MASTER_KEY")); envKey != "" {
 		if decoded, err := hex.DecodeString(envKey); err == nil && len(decoded) == 32 {
 			return NewVault(decoded)
@@ -121,29 +106,38 @@ func NewVaultFromDir(dataDir string, skipKeychain bool) (*Vault, error) {
 		return NewVault(sum[:])
 	}
 
-	keyFile := filepath.Join(dataDir, ".master.key")
-	scopedAccount, isDefaultDir := deriveKeychainAccount(dataDir)
+	provider := opts.Provider
+	if provider == nil {
+		provider = osKeychainProvider{}
+	}
 
-	// 1. 优先读取当前数据目录的 .master.key，确保同机多 --data-dir 实例严格使用各自密钥互不串号
+	keyFile := filepath.Join(dataDir, ".master.key")
+	scopedAccount := ScopedKeychainAccount(dataDir)
+	allowLegacy := shouldAllowLegacyKeychainFallback(dataDir)
+
+	// 1. 优先读取当前数据目录的 .master.key，确保同机多 --data-dir 实例严格使用各自密钥互不串号；
+	//    当启用 PreferKeyfile（桌面 ad-hoc 签名）时零 Keychain 写回，避免重复弹出 macOS 钥匙串授权框。
 	if raw, err := os.ReadFile(keyFile); err == nil {
 		decoded, decErr := hex.DecodeString(strings.TrimSpace(string(raw)))
 		if decErr == nil && len(decoded) == 32 {
-			if !skipKeychain {
-				_ = osKeychainSave(scopedAccount, decoded)
+			if !opts.SkipKeychain && !opts.PreferKeyfile {
+				_ = provider.Save(scopedAccount, decoded)
 			}
 			return NewVault(decoded)
 		}
 	}
 
 	// 2. 若本地 .master.key 不存在，优先按当前 dataDir 规范路径派生的专属 Keychain 条目查找；对默认目录或已存在旧数据库的实例兼容回退旧全局条目
-	if !skipKeychain {
-		if key, err := osKeychainLoad(scopedAccount); err == nil && len(key) == 32 {
+	if !opts.SkipKeychain {
+		if key, err := provider.Load(scopedAccount); err == nil && len(key) == 32 {
 			_ = os.WriteFile(keyFile, []byte(hex.EncodeToString(key)+"\n"), 0o600)
 			return NewVault(key)
 		}
-		if isDefaultDir || fileExistsRegular(filepath.Join(dataDir, "mailbox.db")) {
-			if legacyKey, err := osKeychainLoad(legacyKeychainAccount); err == nil && len(legacyKey) == 32 {
-				_ = osKeychainSave(scopedAccount, legacyKey)
+		if allowLegacy && scopedAccount != LegacyKeychainAccount {
+			if legacyKey, err := provider.Load(LegacyKeychainAccount); err == nil && len(legacyKey) == 32 {
+				if !opts.PreferKeyfile {
+					_ = provider.Save(scopedAccount, legacyKey)
+				}
 				_ = os.WriteFile(keyFile, []byte(hex.EncodeToString(legacyKey)+"\n"), 0o600)
 				return NewVault(legacyKey)
 			}
@@ -157,13 +151,13 @@ func NewVaultFromDir(dataDir string, skipKeychain bool) (*Vault, error) {
 	}
 
 	savedKeychain := false
-	if !skipKeychain {
-		if err := osKeychainSave(scopedAccount, key); err == nil {
+	if !opts.SkipKeychain && !opts.PreferKeyfile {
+		if err := provider.Save(scopedAccount, key); err == nil {
 			savedKeychain = true
 		}
 	}
 
-	// 写入系统 Keychain 并同步保存 0600 .master.key 供后台无 GUI 守护进程兜底
+	// 保存 0600 .master.key 供后台无 GUI 守护进程及桌面免弹窗模式读取
 	if err := os.WriteFile(keyFile, []byte(hex.EncodeToString(key)+"\n"), 0o600); err != nil && !savedKeychain {
 		return nil, fmt.Errorf("保存主密钥失败: %w", err)
 	}

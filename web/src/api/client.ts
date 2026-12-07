@@ -1,4 +1,5 @@
 import { IS_LITE_EDITION } from '../edition';
+import { copyHostClipboard, isHostApp } from '../platform/bridge';
 
 export type MailFilter = 'all' | 'unread' | 'otp' | 'starred' | 'sent' | 'spam';
 
@@ -791,11 +792,31 @@ export const api = {
         }>('/api/system/update/apply', {
           method: 'POST',
         }),
+
+  getOTPBotAudit: () =>
+    request<{ ok: boolean; count: number; items: OTPAuditEntry[] }>(
+      '/api/tg/otp-bot/audit'
+    ),
 };
+
+export interface OTPAuditEntry {
+  time: string;
+  client_ip: string;
+  user_agent?: string;
+  to_filter?: string;
+  sender?: string;
+  redacted: boolean;
+  found: boolean;
+  message_id?: number;
+  matched_to?: string;
+  has_otp: boolean;
+  has_verify: boolean;
+}
 
 export type InstallMethod =
   | 'docker'
   | 'homebrew'
+  | 'desktop'
   | 'readonly_binary'
   | 'standalone';
 
@@ -946,6 +967,10 @@ export function formatBytes(bytes: number): string {
 }
 
 export async function copyText(text: string): Promise<boolean> {
+  if (isHostApp()) {
+    const okHost = await copyHostClipboard(text);
+    if (okHost) return true;
+  }
   try {
     await navigator.clipboard.writeText(text);
     return true;
