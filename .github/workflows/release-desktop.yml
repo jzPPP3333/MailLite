@@ -19,14 +19,9 @@ env:
 
 jobs:
   build-macos:
-    name: macOS (${{ matrix.arch }} / ${{ matrix.edition }})
+    name: macOS (arm64 + x64 / Full + Lite)
     runs-on: macos-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        edition: [full, lite]
-        arch: [arm64, amd64]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -41,13 +36,11 @@ jobs:
       - name: Install frontend dependencies
         working-directory: web
         run: npm ci --no-audit --no-fund
-      - name: Build macOS .app and .dmg
+      - name: Build macOS .app bundles and .dmg installers (Full & Lite · arm64 & amd64)
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
-          MATRIX_EDITION: ${{ matrix.edition }}
-          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
           VER="${REF_NAME}"
           if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
@@ -66,20 +59,21 @@ jobs:
             echo "ERROR: Invalid version tag format: ${VER}" >&2
             exit 1
           fi
-          sh ./scripts/build-desktop-macos.sh "${MATRIX_EDITION}" "${MATRIX_ARCH}" "${VER}" --dmg
+          for edition in full lite; do
+            for arch in arm64 amd64; do
+              sh ./scripts/build-desktop-macos.sh "${edition}" "${arch}" "${VER}" --dmg
+            done
+          done
+          ls -lh desktop/dist/*.dmg
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-macos-${{ matrix.edition }}-${{ matrix.arch }}
+          name: desktop-macos-all
           path: desktop/dist/*.dmg
 
   build-windows:
-    name: Windows (x64 / ${{ matrix.edition }})
+    name: Windows (x64 / Full + Lite)
     runs-on: windows-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        edition: [full, lite]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -91,18 +85,31 @@ jobs:
         with:
           go-version-file: 'go.mod'
           check-latest: true
+      - name: Ensure NSIS (makensis) is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") -and -not (Test-Path "C:\Program Files\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed" }
+          }
+          foreach ($dir in @("C:\Program Files (x86)\NSIS", "C:\Program Files\NSIS")) {
+            if (Test-Path "$dir\makensis.exe") {
+              "$dir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              & "$dir\makensis.exe" /VERSION
+              break
+            }
+          }
       - name: Install frontend dependencies
         working-directory: web
         run: npm ci --no-audit --no-fund
       - name: Install wails3 CLI for Windows icon resource embedding
         run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
-      - name: Build Windows NSIS Setup & Portable ZIP
+      - name: Build Windows NSIS Setup & Portable ZIP (Full & Lite)
         shell: pwsh
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
-          MATRIX_EDITION: ${{ matrix.edition }}
         run: |
           $ver = $env:REF_NAME
           if ($env:EVENT_NAME -eq "workflow_dispatch") {
@@ -118,27 +125,25 @@ jobs:
             Write-Error "ERROR: Invalid version tag format: $ver"
             exit 1
           }
-          ./scripts/package-desktop-windows.ps1 -Edition $env:MATRIX_EDITION -Version $ver
+          foreach ($ed in @("full", "lite")) {
+            ./scripts/package-desktop-windows.ps1 -Edition $ed -Version $ver
+          }
           $setups = @(Get-ChildItem -Path "desktop/dist/*-windows-x64-setup.exe" -ErrorAction SilentlyContinue)
-          if ($setups.Count -eq 0) {
-            Write-Error "ERROR: Expected Windows NSIS installer (*-windows-x64-setup.exe) was not found in desktop/dist/"
+          if ($setups.Count -lt 2) {
+            Write-Error "ERROR: Expected 2 Windows NSIS installers (*-windows-x64-setup.exe), found $($setups.Count)"
             exit 1
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-windows-${{ matrix.edition }}
+          name: desktop-windows-all
           path: |
             desktop/dist/*-windows-x64-setup.exe
             desktop/dist/*-windows-x64-portable.zip
 
   build-linux:
-    name: Linux (amd64 / ${{ matrix.edition }})
+    name: Linux (amd64 / Full + Lite)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        edition: [full, lite]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -157,12 +162,11 @@ jobs:
       - name: Install frontend dependencies
         working-directory: web
         run: npm ci --no-audit --no-fund
-      - name: Build Linux .deb and Portable Tarball
+      - name: Build Linux .deb and Portable Tarball (Full & Lite)
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
-          MATRIX_EDITION: ${{ matrix.edition }}
         run: |
           VER="${REF_NAME}"
           if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
@@ -181,10 +185,13 @@ jobs:
             echo "ERROR: Invalid version tag format: ${VER}" >&2
             exit 1
           fi
-          sh ./scripts/package-desktop-linux.sh "${MATRIX_EDITION}" "${VER}"
+          for edition in full lite; do
+            sh ./scripts/package-desktop-linux.sh "${edition}" "${VER}"
+          done
+          ls -lh desktop/dist/*.deb desktop/dist/*-portable.tar.gz
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-linux-${{ matrix.edition }}
+          name: desktop-linux-all
           path: |
             desktop/dist/*.deb
             desktop/dist/*-portable.tar.gz

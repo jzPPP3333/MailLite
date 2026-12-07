@@ -125,4 +125,6 @@ if ($MakensisBin) {
     $NsiScript
   if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
   Write-Host "==> Built Windows NSIS Setup: $SetupOut"
+} else {
+  Write-Warning "makensis not found on PATH or standard NSIS directories; skipped *-setup.exe installer build"
 }
