@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Search,
   RefreshCw,
@@ -9,23 +9,30 @@ import {
   Check,
   X,
   Inbox,
+  KeyRound,
+  MailCheck,
   PanelLeftOpen,
   Send,
   Sun,
   Moon,
   Menu,
 } from 'lucide-react';
-import { copyText, type MessageSummary } from '../api/client';
+import { copyText, type Account, type MessageSummary } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import { formatLocalizedRelativeTime } from '../utils/time';
+
+type MailFilter = 'all' | 'unread' | 'otp' | 'starred';
 
 interface MessageListProps {
   messages: MessageSummary[];
   total: number;
   loading: boolean;
   syncingAll: boolean;
+  syncingSingleAccount?: boolean;
+  activeAccount?: Account | null;
+  selectedFilter: MailFilter;
   selectedMessageId: number | null;
   searchQuery: string;
   title: string;
@@ -38,10 +45,12 @@ interface MessageListProps {
   onOpenMobileMenu: () => void;
   onOpenPalette?: () => void;
   onSearchChange: (q: string) => void;
+  onSelectFilter: (filter: MailFilter, accountId?: number) => void;
   onSelectMessage: (msg: MessageSummary) => void;
   onToggleStar: (msg: MessageSummary) => void;
   onMarkAllRead: () => void;
   onSyncAll: () => void;
+  onSyncAccount?: (accountId: number) => void;
   onLoadMore: () => void;
 }
 
@@ -50,6 +59,9 @@ export const MessageList: React.FC<MessageListProps> = ({
   total,
   loading,
   syncingAll,
+  syncingSingleAccount = false,
+  activeAccount = null,
+  selectedFilter,
   selectedMessageId,
   searchQuery,
   title,
@@ -62,14 +74,23 @@ export const MessageList: React.FC<MessageListProps> = ({
   onOpenMobileMenu,
   onOpenPalette,
   onSearchChange,
+  onSelectFilter,
   onSelectMessage,
   onToggleStar,
   onMarkAllRead,
   onSyncAll,
+  onSyncAccount,
   onLoadMore,
 }) => {
   const { isEn, tr } = useI18n();
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (listScrollRef.current) {
+      listScrollRef.current.scrollTop = 0;
+    }
+  }, [activeAccount?.id, selectedFilter]);
 
   const freshUnreadOTP = React.useMemo(() => {
     // 仅检查时间轴上最新的一封验证码邮件；若最新验证码已读，绝不回退展示更早未读的旧验证码
@@ -174,27 +195,173 @@ export const MessageList: React.FC<MessageListProps> = ({
 
           <button
             onClick={onMarkAllRead}
-            title={tr('当前视图全部标为已读', 'Mark all as read')}
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            disabled={Boolean(
+              activeAccount &&
+                activeAccount.unread_count === 0 &&
+                !messages.some((m) => !m.is_read)
+            )}
+            title={
+              activeAccount
+                ? activeAccount.unread_count > 0
+                  ? tr(
+                      `将此邮箱 ${activeAccount.unread_count} 封未读标为已读`,
+                      `Mark ${activeAccount.unread_count} unread in this mailbox as read`
+                    )
+                  : tr('此邮箱已全部已读', 'All emails in this mailbox are read')
+                : tr('当前视图全部标为已读', 'Mark all as read')
+            }
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-40 disabled:pointer-events-none dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <CheckCheck className="w-4 h-4" />
           </button>
           <button
-            onClick={onSyncAll}
-            title={tr('立即同步全部邮箱', 'Sync all mailboxes now')}
+            onClick={() => {
+              if (activeAccount && onSyncAccount) {
+                onSyncAccount(activeAccount.id);
+              } else {
+                onSyncAll();
+              }
+            }}
+            title={
+              activeAccount && onSyncAccount
+                ? tr('立即同步此邮箱', 'Sync this mailbox now')
+                : tr('立即同步全部邮箱', 'Sync all mailboxes now')
+            }
             className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <RefreshCw
               className={`w-4 h-4 ${
-                syncingAll ? 'animate-spin text-blue-600 dark:text-blue-400' : ''
+                syncingAll ||
+                (activeAccount &&
+                  (syncingSingleAccount || activeAccount.status === 'syncing'))
+                  ? IS_LITE_EDITION
+                    ? 'animate-spin text-emerald-600 dark:text-emerald-400'
+                    : 'animate-spin text-blue-600 dark:text-blue-400'
+                  : ''
               }`}
             />
           </button>
         </div>
       </div>
 
-      {/* 搜索输入框 */}
+      {/* 单邮箱分段切换栏 + 搜索输入框 */}
       <div className="p-3 border-b border-slate-100 dark:border-slate-800/80 space-y-2">
+        {activeAccount && (
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <div
+                role="tablist"
+                aria-label={tr('单邮箱全部与未读切换', 'Mailbox all and unread filter')}
+                className="flex-1 grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100/95 dark:bg-slate-800/90 border border-slate-200/60 dark:border-slate-700/50"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedFilter === 'all'}
+                  onClick={() => onSelectFilter('all', activeAccount.id)}
+                  className={`flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs transition-all cursor-pointer ${
+                    selectedFilter === 'all'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 font-medium'
+                  }`}
+                >
+                  <span className="truncate">{tr('全部邮件', 'All Mail')}</span>
+                  <span
+                    className={`text-[11px] px-1.5 py-0.5 leading-none rounded-full tabular-nums shrink-0 ${
+                      selectedFilter === 'all'
+                        ? 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    {activeAccount.total_count}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedFilter === 'unread'}
+                  onClick={() => onSelectFilter('unread', activeAccount.id)}
+                  className={`flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs transition-all cursor-pointer ${
+                    selectedFilter === 'unread'
+                      ? IS_LITE_EDITION
+                        ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 font-semibold shadow-2xs'
+                        : 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 font-semibold shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 font-medium'
+                  }`}
+                >
+                  {activeAccount.unread_count > 0 && (
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        IS_LITE_EDITION
+                          ? 'bg-emerald-500 dark:bg-emerald-400'
+                          : 'bg-blue-600 dark:bg-blue-400'
+                      }`}
+                    />
+                  )}
+                  <span className="truncate">{tr('未读邮件', 'Unread')}</span>
+                  <span
+                    className={`text-[11px] px-1.5 py-0.5 leading-none rounded-full tabular-nums shrink-0 ${
+                      selectedFilter === 'unread'
+                        ? IS_LITE_EDITION
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/25 dark:text-emerald-300'
+                          : 'bg-blue-500/15 text-blue-700 dark:bg-blue-500/25 dark:text-blue-300'
+                        : activeAccount.unread_count > 0
+                        ? IS_LITE_EDITION
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                          : 'bg-blue-500/15 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300'
+                        : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    {activeAccount.unread_count}
+                  </span>
+                </button>
+              </div>
+
+              {/* 侧栏收起或移动端时，提供一键退回全局「全部收件」的轻量出口 */}
+              <button
+                type="button"
+                onClick={() => onSelectFilter('all', 0)}
+                title={tr('退出单邮箱筛选，返回全部收件', 'Exit single mailbox, back to All Mail')}
+                aria-label={tr('返回全部收件', 'Back to All Mail')}
+                className={`${
+                  sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'
+                } items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-100/90 hover:bg-slate-200/80 dark:bg-slate-800/90 dark:hover:bg-slate-700/80 text-[11px] font-medium text-slate-600 dark:text-slate-300 shrink-0 transition-colors cursor-pointer`}
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>{tr('全部邮箱', 'All')}</span>
+              </button>
+            </div>
+
+            {(selectedFilter === 'otp' || selectedFilter === 'starred') && (
+              <div className="flex items-center justify-between px-2.5 py-1 rounded-md bg-slate-100/80 dark:bg-slate-800/70 text-[11px] text-slate-600 dark:text-slate-300">
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  {selectedFilter === 'otp' ? (
+                    <KeyRound className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  ) : (
+                    <Star className="w-3 h-3 text-amber-500 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {selectedFilter === 'otp'
+                      ? tr('当前仅展示此邮箱验证码邮件', 'Showing OTP emails in this mailbox')
+                      : tr('当前仅展示此邮箱星标邮件', 'Showing starred emails in this mailbox')}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onSelectFilter('all', activeAccount.id)}
+                  className={`font-medium hover:underline shrink-0 ml-2 cursor-pointer ${
+                    IS_LITE_EDITION
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-blue-600 dark:text-blue-400'
+                  }`}
+                >
+                  {tr('显示全部', 'Show all')}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         <div className="relative flex items-center">
           <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 pointer-events-none" />
           <input
@@ -275,15 +442,47 @@ export const MessageList: React.FC<MessageListProps> = ({
       </div>
 
       {/* 邮件卡片流 */}
-      <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70 safe-area-bottom">
+      <div
+        ref={listScrollRef}
+        className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70 safe-area-bottom"
+      >
         {loading && messages.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-400 dark:text-slate-500">
             {tr('正在加载邮件列表...', 'Loading messages...')}
           </div>
         ) : messages.length === 0 ? (
           <div className="p-10 text-center flex flex-col items-center justify-center text-slate-400 dark:text-slate-500">
-            <Inbox className="w-9 h-9 text-slate-300 dark:text-slate-700 mb-2 stroke-[1.5]" />
-            <p className="text-xs">{tr('暂无匹配的邮件', 'No matching messages')}</p>
+            {selectedFilter === 'unread' && !searchQuery.trim() ? (
+              <>
+                <MailCheck className="w-9 h-9 text-slate-300 dark:text-slate-700 mb-2 stroke-[1.5]" />
+                <p className="text-xs">
+                  {activeAccount
+                    ? tr('此邮箱当前没有未读邮件', 'No unread emails in this mailbox')
+                    : tr('当前没有未读邮件', 'No unread messages')}
+                </p>
+                {activeAccount && activeAccount.total_count > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectFilter('all', activeAccount.id)}
+                    className={`mt-3 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                      IS_LITE_EDITION
+                        ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25'
+                        : 'bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/25'
+                    }`}
+                  >
+                    {tr(
+                      `查看全部 ${activeAccount.total_count} 封邮件`,
+                      `View all ${activeAccount.total_count} emails`
+                    )}
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <Inbox className="w-9 h-9 text-slate-300 dark:text-slate-700 mb-2 stroke-[1.5]" />
+                <p className="text-xs">{tr('暂无匹配的邮件', 'No matching messages')}</p>
+              </>
+            )}
           </div>
         ) : (
           <>

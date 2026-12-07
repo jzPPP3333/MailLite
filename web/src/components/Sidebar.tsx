@@ -581,8 +581,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ) : (
             renderedAccounts.map((acc) => {
               const active = selectedAccountId === acc.id;
+              const unreadActive = active && selectedFilter === 'unread';
+              const showUnreadBadge = acc.unread_count > 0 || unreadActive;
               const isDragging = draggingAccountId === acc.id;
               const anyDragging = draggingAccountId !== null;
+              const activeRingCls = IS_LITE_EDITION
+                ? 'bg-white text-slate-900 shadow-2xs ring-1 ring-emerald-500/45 dark:bg-slate-800/90 dark:text-white dark:ring-emerald-500/50'
+                : 'bg-white text-slate-900 shadow-2xs ring-1 ring-blue-500/40 dark:bg-slate-800/90 dark:text-white dark:ring-blue-500/50';
+              const dragRingCls = IS_LITE_EDITION
+                ? 'z-10 bg-white text-slate-900 shadow-md ring-2 ring-emerald-500/65 scale-[1.01] dark:bg-slate-800 dark:text-white dark:ring-emerald-400/65'
+                : 'z-10 bg-white text-slate-900 shadow-md ring-2 ring-blue-500/65 scale-[1.01] dark:bg-slate-800 dark:text-white dark:ring-blue-400/65';
+              const unreadBadgeCls = unreadActive
+                ? IS_LITE_EDITION
+                  ? 'bg-emerald-600 text-white shadow-2xs ring-1 ring-emerald-500/40'
+                  : 'bg-blue-600 text-white shadow-2xs ring-1 ring-blue-500/40'
+                : IS_LITE_EDITION
+                ? 'bg-emerald-500/15 text-emerald-700 hover:bg-emerald-600 hover:text-white dark:bg-emerald-500/20 dark:text-emerald-300 dark:hover:bg-emerald-500 dark:hover:text-white'
+                : 'bg-blue-500/15 text-blue-700 hover:bg-blue-600 hover:text-white dark:bg-blue-500/20 dark:text-blue-300 dark:hover:bg-blue-500 dark:hover:text-white';
+
               return (
                 <div
                   key={acc.id}
@@ -597,16 +613,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }}
                   onClick={() => {
                     if (suppressClickRef.current) return;
-                    onSelectFilter(selectedFilter, acc.id);
+                    onSelectFilter('all', acc.id);
                     onCloseMobile();
                   }}
                   className={`group relative flex items-center justify-between px-2 py-2 rounded-lg text-sm transition-all ${
                     anyDragging ? 'cursor-grabbing' : 'cursor-pointer'
                   } ${
                     isDragging
-                      ? 'z-10 bg-white text-slate-900 shadow-md ring-2 ring-blue-500/65 scale-[1.01] dark:bg-slate-800 dark:text-white dark:ring-blue-400/65'
+                      ? dragRingCls
                       : active
-                      ? 'bg-white text-slate-900 shadow-2xs ring-1 ring-blue-500/40 dark:bg-slate-800/90 dark:text-white dark:ring-blue-500/50'
+                      ? activeRingCls
                       : anyDragging
                       ? 'text-slate-700 dark:text-slate-300'
                       : 'text-slate-700 hover:bg-slate-200/65 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/60 dark:hover:text-white'
@@ -741,14 +757,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </div>
                     )}
 
-                    {acc.unread_count > 0 && (
-                      <span
-                        className={`${
-                          anyDragging ? '' : 'group-hover:hidden '
-                        }text-[11px] px-1.5 py-0.5 rounded-full bg-blue-500/15 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300 font-medium`}
+                    {showUnreadBadge && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectFilter(unreadActive ? 'all' : 'unread', acc.id);
+                          onCloseMobile();
+                        }}
+                        title={
+                          unreadActive
+                            ? tr(
+                                '当前仅看此邮箱未读邮件 · 点击切回全部邮件',
+                                'Viewing unread only · Click to show all emails'
+                              )
+                            : tr(
+                                `点击仅看此邮箱 ${acc.unread_count} 封未读邮件`,
+                                `Click to view ${acc.unread_count} unread emails in this mailbox`
+                              )
+                        }
+                        aria-label={
+                          unreadActive
+                            ? tr('切回此邮箱全部邮件', 'Show all emails in this mailbox')
+                            : tr(
+                                `查看此邮箱 ${acc.unread_count} 封未读邮件`,
+                                `View ${acc.unread_count} unread emails`
+                              )
+                        }
+                        className={`text-[11px] min-w-[22px] px-1.5 py-0.5 rounded-full font-medium tabular-nums text-center transition-colors cursor-pointer ${unreadBadgeCls}`}
                       >
                         {acc.unread_count}
-                      </span>
+                      </button>
                     )}
                   </div>
                 </div>

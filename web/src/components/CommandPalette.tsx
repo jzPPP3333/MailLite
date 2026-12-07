@@ -443,38 +443,116 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       }
     }
 
+    const matchCurrentScope = Boolean(
+      activeAccount &&
+        (!kw ||
+          'all'.includes(kw) ||
+          'unread'.includes(kw) ||
+          '全部'.includes(kw) ||
+          '未读'.includes(kw) ||
+          activeAccount.email.toLowerCase().includes(kw) ||
+          (activeAccount.display_name || '').toLowerCase().includes(kw))
+    );
+
+    if (activeAccount && matchCurrentScope) {
+      const accLabel = activeAccount.display_name || activeAccount.email;
+      const isAccAll = selectedFilter === 'all';
+      const isAccUnread = selectedFilter === 'unread';
+      list.push({
+        id: `active-acc-all:${activeAccount.id}`,
+        section: 'views',
+        title: tr(`${accLabel} · 全部邮件`, `${accLabel} · All Mail`),
+        subtitle: tr(
+          `查看当前邮箱的全部邮件 (${activeAccount.email})`,
+          `Show all emails in current mailbox (${activeAccount.email})`
+        ),
+        badge: isAccAll
+          ? tr(`当前 · ${activeAccount.total_count}`, `Active · ${activeAccount.total_count}`)
+          : String(activeAccount.total_count),
+        icon: (
+          <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+            <Inbox className="w-4 h-4 text-blue-500" />
+          </div>
+        ),
+        run: () => {
+          onSelectFilter('all', activeAccount.id);
+          onClose();
+        },
+      });
+      list.push({
+        id: `active-acc-unread:${activeAccount.id}`,
+        section: 'views',
+        title: tr(`${accLabel} · 未读邮件`, `${accLabel} · Unread`),
+        subtitle: tr(
+          `仅看当前邮箱的未读邮件 (${activeAccount.email})`,
+          `Show unread emails only in current mailbox (${activeAccount.email})`
+        ),
+        badge: isAccUnread
+          ? tr(`当前 · ${activeAccount.unread_count}`, `Active · ${activeAccount.unread_count}`)
+          : String(activeAccount.unread_count),
+        icon: (
+          <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+            <Mail className="w-4 h-4 text-indigo-500" />
+          </div>
+        ),
+        run: () => {
+          onSelectFilter('unread', activeAccount.id);
+          onClose();
+        },
+      });
+    }
+
     const matchedAccounts = accounts.filter((acc) => {
+      if (activeAccount && acc.id === activeAccount.id && matchCurrentScope) {
+        return false;
+      }
       if (!kw) return true;
       return (
         acc.email.toLowerCase().includes(kw) ||
         (acc.display_name || '').toLowerCase().includes(kw) ||
         (acc.provider || '').toLowerCase().includes(kw) ||
         'account'.includes(kw) ||
+        'unread'.includes(kw) ||
+        '未读'.includes(kw) ||
         '账号'.includes(kw) ||
         '邮箱'.includes(kw)
       );
     });
 
+    const wantsUnreadOnly = kw.includes('未读') || kw.includes('unread');
+
     for (const acc of matchedAccounts.slice(0, kw ? 12 : 6)) {
+      if (wantsUnreadOnly && acc.unread_count === 0 && selectedAccountId !== acc.id) {
+        continue;
+      }
       const dotColor = getProviderDotColor(acc.provider);
       const isCurrent = selectedAccountId === acc.id;
+      const targetFilter: SmartFilter = wantsUnreadOnly ? 'unread' : 'all';
       list.push({
-        id: `account:${acc.id}`,
+        id: `account:${acc.id}:${targetFilter}`,
         section: 'views',
-        title: acc.display_name || acc.email,
-        subtitle: `${tr('切换至邮箱', 'Filter mailbox')} · ${acc.email}`,
+        title: wantsUnreadOnly
+          ? `${acc.display_name || acc.email} · ${tr('未读邮件', 'Unread')}`
+          : acc.display_name || acc.email,
+        subtitle: `${
+          wantsUnreadOnly
+            ? tr('直达此邮箱未读邮件', 'Jump to unread emails')
+            : tr('切换至邮箱全部邮件', 'Switch to mailbox all mail')
+        } · ${acc.email}`,
         badge: isCurrent
-          ? tr('当前', 'Active')
+          ? selectedFilter === 'unread'
+            ? tr('当前 · 未读', 'Active · Unread')
+            : tr('当前 · 全部', 'Active · All')
           : acc.unread_count > 0
           ? tr(`${acc.unread_count} 未读`, `${acc.unread_count} unread`)
-          : undefined,
+          : String(acc.total_count),
         icon: (
           <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
             <span className={`w-2.5 h-2.5 rounded-full ${dotColor}`} />
           </div>
         ),
         run: () => {
-          onSelectFilter('all', acc.id);
+          onSelectFilter(targetFilter, acc.id);
           onClose();
         },
       });

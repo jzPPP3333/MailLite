@@ -51,6 +51,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [totalMessages, setTotalMessages] = useState(0);
   const [loadingList, setLoadingList] = useState(true);
   const [syncingAll, setSyncingAll] = useState(false);
+  const [syncingAccountId, setSyncingAccountId] = useState<number | null>(null);
 
   const [selectedMessageId, setSelectedMessageId] = useState<number | null>(null);
   const [detail, setDetail] = useState<MessageDetailType | null>(null);
@@ -262,6 +263,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     }
   }, []);
 
+  const sseConnectedRef = useRef(sseConnected);
+  sseConnectedRef.current = sseConnected;
+
   const handleSelectMessage = useCallback(async (msg: MessageSummary) => {
     const seq = ++detailReqSeqRef.current;
     setSelectedMessageId(msg.id);
@@ -282,13 +286,16 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         setMessages((prev) =>
           prev.map((m) => (m.id === msg.id ? { ...m, is_read: true } : m))
         );
+        if (!sseConnectedRef.current) {
+          loadOverview();
+        }
       }
     } finally {
       if (seq === detailReqSeqRef.current) {
         setLoadingDetail(false);
       }
     }
-  }, []);
+  }, [loadOverview]);
 
   const handleToggleStarInList = async (msg: MessageSummary) => {
     const nextStar = !msg.is_starred;
@@ -308,6 +315,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       prev.map((m) => (m.id === d.id ? { ...m, is_read: nextRead } : m))
     );
     await api.messageAction(nextRead ? 'mark_read' : 'mark_unread', [d.id]);
+    if (!sseConnectedRef.current) {
+      loadOverview();
+    }
   };
 
   const handleDeleteDetail = async (d: MessageDetailType) => {
@@ -317,11 +327,19 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     setDetail(null);
     setSelectedMessageId(null);
     setMobileReading(false);
+    if (!sseConnectedRef.current) {
+      loadOverview();
+    }
   };
 
   const handleMarkAllRead = useCallback(async () => {
     await api.messageAction('mark_all_read', [], selectedAccountId);
-    setMessages((prev) => prev.map((m) => ({ ...m, is_read: true })));
+    if (filterRef.current.selectedFilter === 'unread') {
+      setMessages([]);
+      setTotalMessages(0);
+    } else {
+      setMessages((prev) => prev.map((m) => ({ ...m, is_read: true })));
+    }
     setDetail((prev) => (prev ? { ...prev, is_read: true } : prev));
     loadOverview();
   }, [selectedAccountId, loadOverview]);
@@ -338,8 +356,15 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   const handleSyncSingleAccount = useCallback(
     async (id: number) => {
-      await api.syncAccount(id);
-      await Promise.all([loadOverview(), loadMessages(true, 0)]);
+      setSyncingAccountId(id);
+      try {
+        await api.syncAccount(id);
+        await Promise.all([loadOverview(), loadMessages(true, 0)]);
+      } finally {
+        setTimeout(() => {
+          setSyncingAccountId((prev) => (prev === id ? null : prev));
+        }, 400);
+      }
     },
     [loadOverview, loadMessages]
   );
@@ -453,10 +478,19 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     [loadOverview]
   );
 
+  const activeAccount = useMemo(
+    () =>
+      selectedAccountId > 0
+        ? accounts.find((a) => a.id === selectedAccountId) || null
+        : null,
+    [selectedAccountId, accounts]
+  );
+
   const currentListTitle = useMemo(() => {
     if (selectedAccountId > 0) {
-      const acc = accounts.find((a) => a.id === selectedAccountId);
-      return acc ? acc.display_name || acc.email : tr('账号收件箱', 'Mailbox');
+      return activeAccount
+        ? activeAccount.display_name || activeAccount.email
+        : tr('账号收件箱', 'Mailbox');
     }
     switch (selectedFilter) {
       case 'unread':
@@ -468,7 +502,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       default:
         return tr('全部收件', 'All Mail');
     }
-  }, [selectedAccountId, selectedFilter, accounts, tr]);
+  }, [selectedAccountId, activeAccount, selectedFilter, tr]);
 
   const handleSwitchTGLink = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (
@@ -532,6 +566,11 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           total={totalMessages}
           loading={loadingList}
           syncingAll={syncingAll}
+          syncingSingleAccount={
+            selectedAccountId > 0 && syncingAccountId === selectedAccountId
+          }
+          activeAccount={activeAccount}
+          selectedFilter={selectedFilter}
           selectedMessageId={selectedMessageId}
           searchQuery={searchInput}
           title={currentListTitle}
@@ -544,10 +583,12 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
           onSearchChange={setSearchInput}
+          onSelectFilter={handleSelectFilter}
           onSelectMessage={handleSelectMessage}
           onToggleStar={handleToggleStarInList}
           onMarkAllRead={handleMarkAllRead}
           onSyncAll={handleSyncAll}
+          onSyncAccount={handleSyncSingleAccount}
           onLoadMore={() => loadMessages(false, messages.length)}
         />
       </div>
