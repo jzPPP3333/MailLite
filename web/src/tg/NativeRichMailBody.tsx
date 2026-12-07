@@ -265,6 +265,182 @@ function hasDirectReadableText(el: Element): boolean {
   return false;
 }
 
+const DARK_LOGO_SVG_FILTER_ID = 'mh-dark-logo-lift';
+const GLOBAL_DARK_LOGO_SVG_HOST_ID = 'mh-global-dark-logo-svg-defs';
+
+function buildDarkLogoSvgDefsElement(id?: string): SVGSVGElement {
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNS, 'svg');
+  if (id) svg.setAttribute('id', id);
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('width', '0');
+  svg.setAttribute('height', '0');
+  svg.setAttribute(
+    'style',
+    'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none'
+  );
+  svg.innerHTML = `<defs><filter id="${DARK_LOGO_SVG_FILTER_ID}" color-interpolation-filters="sRGB"><feColorMatrix in="SourceGraphic" type="matrix" values="-1.15 -1.15 -1.15 0 0.95 -1.16 -1.16 -1.16 0 0.96 -1.18 -1.18 -1.18 0 0.98 0 0 0 0 1" result="darkLift"/><feComponentTransfer in="SourceGraphic" result="opaqueSrc"><feFuncA type="discrete" tableValues="1"/></feComponentTransfer><feComposite in="opaqueSrc" in2="darkLift" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="liftedRgb"/><feComposite in="liftedRgb" in2="SourceGraphic" operator="in"/></filter></defs>`;
+  return svg;
+}
+
+function ensureGlobalDarkLogoFilterMounted(): void {
+  if (typeof document === 'undefined' || !document.body) return;
+  if (document.getElementById(GLOBAL_DARK_LOGO_SVG_HOST_ID)) return;
+  document.body.appendChild(
+    buildDarkLogoSvgDefsElement(GLOBAL_DARK_LOGO_SVG_HOST_ID)
+  );
+}
+
+// 精准识别暗色背景上易隐形的透明底深色文字品牌 Logo / Wordmark，仅提亮纯黑/深炭黑笔画，100% 保留彩色品牌图标与透明通道
+function applyDarkLogoFilterIfNeeded(
+  img: HTMLImageElement,
+  bgLum: number,
+  adaptDarkColors: boolean
+): void {
+  if (!adaptDarkColors || typeof window === 'undefined' || !window.getComputedStyle) {
+    return;
+  }
+  if (bgLum >= 0.35) {
+    if (img.dataset.mhLogoFiltered === '1') {
+      img.style.removeProperty('filter');
+      delete img.dataset.mhLogoFiltered;
+    }
+    return;
+  }
+
+  const src = (img.getAttribute('src') || '').trim();
+  if (!src || src === BLANK_PIXEL_URI) return;
+  const cleanPath = src.split(/[?#]/)[0].toLowerCase();
+  if (/\.(?:jpe?g|bmp)$/i.test(cleanPath)) return;
+
+  const alt = img.getAttribute('alt') || '';
+  const cls = img.getAttribute('class') || '';
+  const metaText = `${cleanPath} ${alt} ${cls}`;
+  if (/\b(?:avatar|user_avatar|portrait|headshot)\b/i.test(metaText)) return;
+
+  const cs = window.getComputedStyle(img);
+  const ownBg = parseSimpleCssColor(cs.backgroundColor);
+  if (ownBg && ownBg[3] >= 0.2 && computeLuminance(ownBg[0], ownBg[1], ownBg[2]) >= 0.45) {
+    return;
+  }
+  const brRaw = (cs.borderRadius || '').trim();
+  if (brRaw.includes('50%') || (parseFloat(brRaw) || 0) >= 10) {
+    return;
+  }
+
+  const rect = img.getBoundingClientRect();
+  let w =
+    rect.width ||
+    parseFloat(cs.width) ||
+    parseFloat(img.getAttribute('width') || '0') ||
+    img.naturalWidth ||
+    0;
+  let h =
+    rect.height ||
+    parseFloat(cs.height) ||
+    parseFloat(img.getAttribute('height') || '0') ||
+    img.naturalHeight ||
+    0;
+
+  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+    if (w > 0 && h <= 0) {
+      h = (w * img.naturalHeight) / img.naturalWidth;
+    } else if (h > 0 && w <= 0) {
+      w = (h * img.naturalWidth) / img.naturalHeight;
+    }
+  }
+
+  if (w < 16 || h < 12 || h > 56 || w > 340) return;
+
+  const aspect = w / h;
+  const hasLogoHint = /(?:logo|brand|wordmark)/i.test(metaText);
+  if (aspect >= 1.55 || (hasLogoHint && aspect >= 0.85)) {
+    const existingFilter = (img.style.filter || '').trim();
+    if (!existingFilter || img.dataset.mhLogoFiltered === '1') {
+      img.style.filter = `url(#${DARK_LOGO_SVG_FILTER_ID})`;
+      img.dataset.mhLogoFiltered = '1';
+    }
+  }
+}
+
+function inspectInlineBgAndAdaptStyle(
+  safeStyle: string,
+  inheritedBgLum: number,
+  isImgTag: boolean
+): { style: string; nextBgLum: number; hasExplicitColor: boolean } {
+  let nextBgLum = inheritedBgLum;
+  let hasExplicitColor = false;
+  const segments = safeStyle.split(';');
+
+  // 先扫描背景声明，计算当前元素适配后的真实背景亮度
+  for (const seg of segments) {
+    const colon = seg.indexOf(':');
+    if (colon <= 0) continue;
+    const prop = seg.slice(0, colon).trim().toLowerCase();
+    const rawVal = seg
+      .slice(colon + 1)
+      .replace(/!important/gi, '')
+      .trim();
+    if (!rawVal || rawVal.toLowerCase().includes('url(')) continue;
+
+    if (prop === 'background-color' || prop === 'background') {
+      const direct = parseSimpleCssColor(rawVal);
+      if (direct && direct[3] >= 0.05) {
+        if (!isImgTag && remapColorForDark(rawVal, true, false)) {
+          nextBgLum = 0.13;
+        } else {
+          const lum = computeLuminance(direct[0], direct[1], direct[2]);
+          nextBgLum = lum * direct[3] + nextBgLum * (1 - direct[3]);
+        }
+      } else if (prop === 'background') {
+        const tokens =
+          rawVal.match(/#[0-9a-f]{3,8}\b|(?:rgba?|hsla?)\([^)]+\)|\b[a-z]{3,20}\b/gi) || [];
+        for (const tok of tokens) {
+          const p = parseSimpleCssColor(tok);
+          if (p && p[3] >= 0.05) {
+            if (!isImgTag && remapColorForDark(tok, true, false)) {
+              nextBgLum = 0.13;
+            } else {
+              const lum = computeLuminance(p[0], p[1], p[2]);
+              nextBgLum = lum * p[3] + nextBgLum * (1 - p[3]);
+            }
+          }
+        }
+      }
+    } else if (prop === 'color') {
+      if (
+        parseSimpleCssColor(rawVal) ||
+        /^(?:inherit|currentcolor)$/i.test(rawVal)
+      ) {
+        hasExplicitColor = true;
+      }
+    }
+  }
+
+  // <img> 标签若显式设置了浅白衬底（如 ChatGPT 官方黑色透明 Logo），保留其自备白底不压暗
+  if (isImgTag) {
+    if (nextBgLum >= 0.72 && !/\bborder-radius\s*:/i.test(safeStyle)) {
+      return {
+        style: `${safeStyle.replace(/;\s*$/, '')}; border-radius: 6px`,
+        nextBgLum,
+        hasExplicitColor,
+      };
+    }
+    return { style: safeStyle, nextBgLum, hasExplicitColor };
+  }
+
+  // 若当前元素处于高亮度未压暗的彩色表面（如 #c6ff00 荧光绿按钮），保留深色文字不翻白
+  if (nextBgLum >= 0.55) {
+    return { style: safeStyle, nextBgLum, hasExplicitColor };
+  }
+
+  return {
+    style: adaptCssDeclarationsForDark(safeStyle),
+    nextBgLum,
+    hasExplicitColor,
+  };
+}
+
 // 同帧计算样式对比度兜底护栏：杜绝复杂渐变/局部亮暗卡片或继承异常导致的“黑底黑字”与“白底白字”（自动跳过隐藏的 Preheader 摘要节点）
 function enforceComputedContrastGuard(
   rootEl: HTMLElement,
@@ -273,7 +449,7 @@ function enforceComputedContrastGuard(
 ): void {
   if (typeof window === 'undefined' || !window.getComputedStyle) return;
   let visited = 0;
-  const MAX_VISITED = 800;
+  const MAX_VISITED = 3000;
 
   const walk = (el: HTMLElement, inheritedBgLum: number) => {
     if (visited >= MAX_VISITED) return;
@@ -283,6 +459,13 @@ function enforceComputedContrastGuard(
     if (cs.display === 'none' || cs.visibility === 'hidden') return;
     const opacity = parseFloat(cs.opacity);
     if (Number.isFinite(opacity) && opacity < 0.2) return;
+
+    if (el instanceof HTMLImageElement) {
+      el.dataset.mhBgLum = inheritedBgLum.toFixed(3);
+      applyDarkLogoFilterIfNeeded(el, inheritedBgLum, adaptDarkColors);
+      return;
+    }
+
     const fontSize = parseFloat(cs.fontSize);
     const maxH = parseFloat(cs.maxHeight);
     if (
@@ -323,9 +506,9 @@ function enforceComputedContrastGuard(
       const fgParsed = parseSimpleCssColor(cs.color);
       if (fgParsed && fgParsed[3] >= 0.25) {
         const fgLum = computeLuminance(fgParsed[0], fgParsed[1], fgParsed[2]);
-        if (currentBgLum <= 0.24 && fgLum <= 0.26) {
+        if (currentBgLum <= 0.26 && fgLum <= 0.26) {
           el.style.setProperty('color', '#f2f2f7', 'important');
-        } else if (adaptDarkColors && currentBgLum >= 0.68 && fgLum >= 0.65) {
+        } else if (adaptDarkColors && currentBgLum >= 0.55 && fgLum >= 0.62) {
           el.style.setProperty('color', '#1d1d1f', 'important');
         }
       }
@@ -492,7 +675,12 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       }
     });
 
-    const sanitizeNode = (node: Node): Node | null => {
+    const initialCanvasLum = adaptDarkColors ? 0.13 : 0.96;
+
+    const sanitizeNode = (
+      node: Node,
+      inheritedBgLum = initialCanvasLum
+    ): Node | null => {
       if (node.nodeType === Node.TEXT_NODE) {
         return document.createTextNode(node.textContent || '');
       }
@@ -510,13 +698,39 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       if (!ALLOWED_TAGS.has(targetTag)) {
         const frag = document.createDocumentFragment();
         el.childNodes.forEach((child) => {
-          const cleanChild = sanitizeNode(child);
+          const cleanChild = sanitizeNode(child, inheritedBgLum);
           if (cleanChild) frag.appendChild(cleanChild);
         });
         return frag;
       }
 
       const cleanEl = document.createElement(targetTag);
+      let currentBgLum = inheritedBgLum;
+      let hasExplicitColor = false;
+      let pendingColorAttr: string | null = null;
+
+      // 先处理 bgcolor 属性，确立元素基础背景亮度，供后续 style 与子节点继承使用
+      const rawBgAttr = el.getAttribute('bgcolor');
+      if (rawBgAttr && rawBgAttr.trim()) {
+        if (adaptDarkColors && targetTag !== 'img') {
+          const mappedBg = remapColorForDark(rawBgAttr, true, true);
+          if (mappedBg) {
+            currentBgLum = 0.13;
+          } else {
+            const p = parseSimpleCssColor(rawBgAttr, true);
+            if (p && p[3] >= 0.05) {
+              const lum = computeLuminance(p[0], p[1], p[2]);
+              currentBgLum = lum * p[3] + currentBgLum * (1 - p[3]);
+            }
+          }
+        } else {
+          const p = parseSimpleCssColor(rawBgAttr, true);
+          if (p && p[3] >= 0.05) {
+            const lum = computeLuminance(p[0], p[1], p[2]);
+            currentBgLum = lum * p[3] + currentBgLum * (1 - p[3]);
+          }
+        }
+      }
 
       for (const attr of Array.from(el.attributes)) {
         const name = attr.name.toLowerCase();
@@ -536,7 +750,14 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
             allowRemoteImages
           );
           if (adaptDarkColors && safeStyle.trim()) {
-            safeStyle = adaptCssDeclarationsForDark(safeStyle);
+            const inspected = inspectInlineBgAndAdaptStyle(
+              safeStyle,
+              currentBgLum,
+              targetTag === 'img'
+            );
+            safeStyle = inspected.style;
+            currentBgLum = inspected.nextBgLum;
+            hasExplicitColor = inspected.hasExplicitColor;
           }
           if (safeStyle.trim()) {
             cleanEl.setAttribute('style', safeStyle);
@@ -589,15 +810,38 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
             continue;
           }
           if (adaptDarkColors && name === 'bgcolor') {
-            const mappedBg = remapColorForDark(val, true, true);
-            cleanEl.setAttribute(name, mappedBg || val);
+            if (targetTag === 'img') {
+              cleanEl.setAttribute(name, val);
+            } else {
+              const mappedBg = remapColorForDark(val, true, true);
+              cleanEl.setAttribute(name, mappedBg || val);
+            }
           } else if (adaptDarkColors && name === 'color') {
-            const mappedColor = remapColorForDark(val, false, true);
-            cleanEl.setAttribute(name, mappedColor || val);
+            pendingColorAttr = val;
           } else {
             cleanEl.setAttribute(name, val);
           }
         }
+      }
+
+      if (pendingColorAttr !== null) {
+        hasExplicitColor = true;
+        if (currentBgLum >= 0.55) {
+          cleanEl.setAttribute('color', pendingColorAttr);
+        } else {
+          const mappedColor = remapColorForDark(pendingColorAttr, false, true);
+          cleanEl.setAttribute('color', mappedColor || pendingColorAttr);
+        }
+      }
+
+      if (
+        adaptDarkColors &&
+        targetTag !== 'img' &&
+        inheritedBgLum < 0.55 &&
+        currentBgLum >= 0.62 &&
+        !hasExplicitColor
+      ) {
+        cleanEl.style.color = '#1d1d1f';
       }
 
       if (targetTag === 'img') {
@@ -627,7 +871,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       }
 
       el.childNodes.forEach((child) => {
-        const cleanChild = sanitizeNode(child);
+        const cleanChild = sanitizeNode(child, currentBgLum);
         if (cleanChild) cleanEl.appendChild(cleanChild);
       });
 
@@ -639,9 +883,10 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       :host {
         display: block !important;
         position: relative !important;
-        contain: content !important;
+        contain: layout style !important;
         isolation: isolate !important;
-        overflow: hidden !important;
+        overflow-x: hidden !important;
+        overflow-y: visible !important;
         max-width: 100% !important;
         color-scheme: ${adaptDarkColors ? 'dark' : 'light'};
         font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
@@ -657,8 +902,10 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       }
       .mh-rich-scroll {
         max-width: 100%;
-        overflow-x: auto;
-        overflow-y: hidden;
+        height: auto !important;
+        max-height: none !important;
+        overflow-x: hidden;
+        overflow-y: visible !important;
         word-wrap: break-word;
         overflow-wrap: anywhere;
         box-sizing: border-box;
@@ -667,6 +914,9 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         margin: 0;
         padding: 0;
         max-width: 100%;
+        height: auto !important;
+        max-height: none !important;
+        overflow: visible !important;
         box-sizing: border-box;
       }
       .mh-orig-paper {
@@ -761,18 +1011,22 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
 
     if (parsedDoc.body) {
       parsedDoc.body.childNodes.forEach((child) => {
-        const cleanChild = sanitizeNode(child);
+        const cleanChild = sanitizeNode(child, initialCanvasLum);
         if (cleanChild) bodyContainer.appendChild(cleanChild);
       });
     }
 
     scrollWrap.appendChild(bodyContainer);
     installHostLinkInterceptor(shadow);
-    shadow.replaceChildren(
-      ...(mailStyleEl
-        ? [baseStyle, mailStyleEl, scrollWrap]
-        : [baseStyle, scrollWrap])
-    );
+    if (adaptDarkColors) {
+      ensureGlobalDarkLogoFilterMounted();
+    }
+    const shadowLogoSvg = adaptDarkColors ? buildDarkLogoSvgDefsElement() : null;
+    const shadowChildren: Node[] = [baseStyle];
+    if (mailStyleEl) shadowChildren.push(mailStyleEl);
+    if (shadowLogoSvg) shadowChildren.push(shadowLogoSvg);
+    shadowChildren.push(scrollWrap);
+    shadow.replaceChildren(...shadowChildren);
 
     // 若邮件通过 html/body 设置了非透明画布底色，自动补齐圆角；对未显式重置边距且首层子容器无自备内边距的通知类邮件还原阅读留白
     if (typeof window !== 'undefined' && window.getComputedStyle) {
@@ -863,11 +1117,17 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
             bodyContainer.style.maxWidth = 'none';
             bodyContainer.style.setProperty('zoom', ratio.toFixed(4));
             scrollWrap.style.overflowX = 'hidden';
+            scrollWrap.style.setProperty('overflow-y', 'visible', 'important');
             isZoomed = true;
             return;
           }
+          scrollWrap.style.overflowX = 'auto';
+          scrollWrap.style.setProperty('overflow-y', 'hidden', 'important');
+          return;
         }
-        scrollWrap.style.overflowX = 'auto';
+        // 非超宽内容保持 overflow-x: hidden + overflow-y: visible，避免在 macOS WebKit (Safari / WKWebView) 下创建多余 ScrollableArea 劫持垂直滚轮
+        scrollWrap.style.overflowX = 'hidden';
+        scrollWrap.style.setProperty('overflow-y', 'visible', 'important');
       } finally {
         fittingInProgress = false;
       }
@@ -891,9 +1151,28 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
 
     syncLayoutAndHeight(true);
 
-    const onImgSettled = () => syncLayoutAndHeight(true);
+    const onImgSettled = (ev: Event) => {
+      if (adaptDarkColors && ev.currentTarget instanceof HTMLImageElement) {
+        const imgEl = ev.currentTarget;
+        const savedLum = parseFloat(imgEl.dataset.mhBgLum || '0.13');
+        applyDarkLogoFilterIfNeeded(
+          imgEl,
+          Number.isFinite(savedLum) ? savedLum : 0.13,
+          adaptDarkColors
+        );
+      }
+      syncLayoutAndHeight(true);
+    };
     const imgs = Array.from(scrollWrap.querySelectorAll('img'));
     imgs.forEach((img) => {
+      if (adaptDarkColors && img.complete) {
+        const savedLum = parseFloat(img.dataset.mhBgLum || '0.13');
+        applyDarkLogoFilterIfNeeded(
+          img,
+          Number.isFinite(savedLum) ? savedLum : 0.13,
+          adaptDarkColors
+        );
+      }
       img.addEventListener('load', onImgSettled);
       img.addEventListener('error', onImgSettled);
     });
@@ -914,7 +1193,42 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       ro.observe(bodyContainer);
     }
 
+    // 兜底护栏：当极端超宽大表 (<0.56) 开启了内部横向滚动条 (overflow-x: auto) 时，若用户主轴为上下滚动滚轮，透传驱动外层阅读滚动容器，防止 WebKit Scroll Latching 吞掉垂直滑动
+    const onWheelForwardVertical = (ev: WheelEvent) => {
+      if (scrollWrap.style.overflowX !== 'auto') return;
+      if (ev.shiftKey || Math.abs(ev.deltaY) <= Math.abs(ev.deltaX)) return;
+      if (typeof window === 'undefined' || !window.getComputedStyle) return;
+
+      let parent: HTMLElement | null = host.parentElement;
+      while (parent && parent !== document.body) {
+        const cs = window.getComputedStyle(parent);
+        if (
+          (cs.overflowY === 'auto' || cs.overflowY === 'scroll') &&
+          parent.scrollHeight > parent.clientHeight + 1
+        ) {
+          const factor =
+            ev.deltaMode === 1
+              ? 16
+              : ev.deltaMode === 2
+              ? parent.clientHeight
+              : 1;
+          const deltaPx = ev.deltaY * factor;
+          const prevTop = parent.scrollTop;
+          parent.scrollTop += deltaPx;
+          if (parent.scrollTop !== prevTop) {
+            ev.preventDefault();
+          }
+          return;
+        }
+        parent = parent.parentElement;
+      }
+    };
+    scrollWrap.addEventListener('wheel', onWheelForwardVertical, {
+      passive: false,
+    });
+
     return () => {
+      scrollWrap.removeEventListener('wheel', onWheelForwardVertical);
       imgs.forEach((img) => {
         img.removeEventListener('load', onImgSettled);
         img.removeEventListener('error', onImgSettled);

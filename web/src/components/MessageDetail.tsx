@@ -132,9 +132,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   const viewMode: 'html' | 'text' = bodyMode === 'plain' ? 'text' : 'html';
   const [copiedOTP, setCopiedOTP] = useState(false);
   const [copiedVerify, setCopiedVerify] = useState(false);
-  const [forceLightMail, setForceLightMail] = useState(
-    defaultBodyMode === 'original'
-  );
+  const [forceLightMail, setForceLightMail] = useState(false);
+  const [trackedResolvedTheme, setTrackedResolvedTheme] =
+    useState<ResolvedTheme>(resolvedTheme);
   const [allowRemoteImages, setAllowRemoteImages] = useState<boolean>(
     defaultAllowRemoteImages
   );
@@ -174,7 +174,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     setTranslating(false);
     setTranslateErr('');
     setBodyMode(defaultBodyMode);
-    setForceLightMail(defaultBodyMode === 'original');
+    setForceLightMail(false);
     setAllowRemoteImages(defaultAllowRemoteImages);
     setTranslatedSubject(detail?.translated_subject || '');
     setTranslatedBody(detail?.translated_body || '');
@@ -187,6 +187,12 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     setPreviewTarget(null);
   }
 
+  // 面板切换日夜间主题时，立即归位单封邮件的临时白纸覆盖，确保邮件正文始终实时跟随面板日夜间切换
+  if (resolvedTheme !== trackedResolvedTheme) {
+    setTrackedResolvedTheme(resolvedTheme);
+    setForceLightMail(false);
+  }
+
   useLayoutEffect(() => {
     if (richScrollRef.current) {
       richScrollRef.current.scrollTop = 0;
@@ -195,7 +201,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
   useEffect(() => {
     setBodyMode(defaultBodyMode);
-    setForceLightMail(defaultBodyMode === 'original');
+    setForceLightMail(false);
   }, [defaultBodyMode]);
 
   useEffect(() => {
@@ -643,7 +649,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                       type="button"
                       onClick={() => {
                         setBodyMode('original');
-                        setForceLightMail(true);
+                        setForceLightMail(false);
                       }}
                       className={`py-1 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                         bodyMode === 'original'
@@ -689,8 +695,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                     </span>
                   </button>
 
-                  {/* 暗色模式且为原信排版时：自适应暗色 / 原色白纸切换 */}
-                  {resolvedTheme === 'dark' && bodyMode === 'original' && (
+                  {/* 暗色模式且为 HTML 排版（富文本/原信）时：默认自适应暗色跟随面板，支持单封临时切原色白纸 */}
+                  {resolvedTheme === 'dark' && bodyMode !== 'plain' && (
                     <div className="pt-0.5">
                       <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-white/8">
                         <button
@@ -1107,7 +1113,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
           if (useOriginalSandbox) {
             return (
-              <div className="flex-1 px-3 md:px-5 py-3 overflow-hidden flex flex-col">
+              <div className="flex-1 px-4 md:px-6 py-3.5 overflow-hidden flex flex-col">
                 <MailSandboxFrame
                   frameKey={`${detail.id}-${showTranslated ? transMode : 'orig'}-${transRev}-${
                     effectiveMailDark ? 'dark' : 'light'
@@ -1115,6 +1121,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   title={`message-${detail.id}`}
                   src={iframeSrc}
                   dark={effectiveMailDark}
+                  lightSurfaceClassName="bg-white border-slate-200/90 dark:border-white/12 shadow-2xs"
+                  darkSurfaceClassName="bg-[#0f172a] border-white/[0.08] shadow-2xs"
                 />
               </div>
             );
@@ -1133,15 +1141,29 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               className="w-full flex-1 bg-white dark:bg-[#12161f] px-4 md:px-6 py-5 overflow-y-auto"
             >
               {activeRichHTML ? (
-                <NativeRichMailBody
-                  messageId={detail.id}
-                  html={activeRichHTML}
-                  variant="rich"
-                  attachments={detail.attachments}
-                  resolvedTheme={resolvedTheme}
-                  allowRemoteImages={allowRemoteImages}
-                  collapsible={false}
-                />
+                forceLightMail && resolvedTheme === 'dark' ? (
+                  <div className="rounded-xl bg-white text-slate-900 p-4 md:p-5 border border-white/12 shadow-2xs">
+                    <NativeRichMailBody
+                      messageId={detail.id}
+                      html={activeRichHTML}
+                      variant="rich"
+                      attachments={detail.attachments}
+                      resolvedTheme="light"
+                      allowRemoteImages={allowRemoteImages}
+                      collapsible={false}
+                    />
+                  </div>
+                ) : (
+                  <NativeRichMailBody
+                    messageId={detail.id}
+                    html={activeRichHTML}
+                    variant="rich"
+                    attachments={detail.attachments}
+                    resolvedTheme={resolvedTheme}
+                    allowRemoteImages={allowRemoteImages}
+                    collapsible={false}
+                  />
+                )
               ) : (
                 <pre className="whitespace-pre-wrap break-words font-sans text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
                   {splitPlainTextWithLinks(

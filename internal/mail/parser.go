@@ -770,6 +770,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
   .mh-mail-canvas tr > th:not(:only-child) img {
     max-width: none;
   }
+  .mh-mail-canvas img.mh-dark-logo { filter: url(#mh-dark-logo-lift); }
   .mh-mail-canvas a { color: #60a5fa; }
   .mh-mail-canvas hr { border-color: rgba(148, 163, 184, 0.25); }
   .mh-mail-canvas blockquote { border-left: 3px solid rgba(148, 163, 184, 0.35); color: #cbd5e1; }
@@ -779,7 +780,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
   ::-webkit-scrollbar-thumb { background: rgba(71, 85, 105, 0.65); border-radius: 9999px; }
 </style>
 </head>
-<body><div class="mh-mail-canvas">` + darkAdapted + `</div></body>
+<body><svg aria-hidden="true" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none"><defs><filter id="mh-dark-logo-lift" color-interpolation-filters="sRGB"><feColorMatrix in="SourceGraphic" type="matrix" values="-1.15 -1.15 -1.15 0 0.95 -1.16 -1.16 -1.16 0 0.96 -1.18 -1.18 -1.18 0 0.98 0 0 0 0 1" result="darkLift"/><feComponentTransfer in="SourceGraphic" result="opaqueSrc"><feFuncA type="discrete" tableValues="1"/></feComponentTransfer><feComposite in="opaqueSrc" in2="darkLift" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="liftedRgb"/><feComposite in="liftedRgb" in2="SourceGraphic" operator="in"/></filter></defs></svg><div class="mh-mail-canvas">` + darkAdapted + `</div></body>
 </html>`
 	}
 
@@ -1159,6 +1160,10 @@ func enhanceImgAsyncLoading(rawHTML string) string {
 // adaptHTMLColorsForDarkMode 在不引入 GPU filter:invert 的前提下，仅对 <style>、内联 style 与 bgcolor 做语义亮度重映射，
 // 既根治 macOS WKWebView 大面积滤镜纹理超限黑屏，又完整保留图片与品牌按钮原色。
 func adaptHTMLColorsForDarkMode(rawHTML string) string {
+	return adaptHTMLColorsWithBgContext(rawHTML)
+}
+
+func adaptHTMLColorsRegexFallback(rawHTML string) string {
 	out := reAttrBgColor.ReplaceAllStringFunc(rawHTML, func(match string) string {
 		sub := reAttrBgColor.FindStringSubmatch(match)
 		if len(sub) < 4 {

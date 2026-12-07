@@ -127,14 +127,14 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
             {(
               [
                 {
-                  key: 'original',
-                  label: tr('原信排版', 'Original'),
-                  icon: <MailOpen className="w-3.5 h-3.5" />,
-                },
-                {
                   key: 'rich',
                   label: tr('富文本', 'Rich'),
                   icon: <Code2 className="w-3.5 h-3.5" />,
+                },
+                {
+                  key: 'original',
+                  label: tr('原信排版', 'Original'),
+                  icon: <MailOpen className="w-3.5 h-3.5" />,
                 },
                 {
                   key: 'plain',
@@ -204,8 +204,8 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
 
         <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
           {tr(
-            '切换后全站对话流与详情页即时同步，单封邮件仍可在阅读时单独切换。',
-            'Applies immediately across chat bubbles and detail view; individual emails can still be toggled inline.'
+            '富文本与经典原信排版均默认跟随日夜间面板自动切换；单封邮件仍可在阅读菜单中临时切回原色白纸。',
+            'Rich view and classic Original layout automatically follow light/dark panel switching; individual emails can still toggle light paper inline.'
           )}
         </p>
       </div>

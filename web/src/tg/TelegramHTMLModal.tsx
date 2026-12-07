@@ -76,6 +76,13 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
   const [translatedSubject, setTranslatedSubject] = useState('');
   const [hasTranslatedHTML, setHasTranslatedHTML] = useState(false);
   const [mailDarkOverride, setMailDarkOverride] = useState<boolean | null>(null);
+  const [trackedResolvedTheme, setTrackedResolvedTheme] =
+    useState<ResolvedTheme>(resolvedTheme);
+
+  if (resolvedTheme !== trackedResolvedTheme) {
+    setTrackedResolvedTheme(resolvedTheme);
+    setMailDarkOverride(null);
+  }
   const [allowRemoteImages, setAllowRemoteImages] = useState<boolean>(
     defaultAllowRemoteImages
   );

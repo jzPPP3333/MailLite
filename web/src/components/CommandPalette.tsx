@@ -665,8 +665,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           })`
         ),
         subtitle: tr(
-          '在「原信排版 → 富文本 → 纯文本」三种默认打开方式间一键切换',
-          'Cycle default view between Original Layout, Rich HTML, and Plain Text'
+          '在「富文本 → 原信排版 → 纯文本」三种默认打开方式间一键切换',
+          'Cycle default view between Rich HTML, Original Layout, and Plain Text'
         ),
         icon: <Code2 className="w-4 h-4 text-blue-500" />,
         run: () => {
