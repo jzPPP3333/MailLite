@@ -456,3 +456,29 @@ func TestImgQuoteAwareRegexAndDataAttrDarkModePreservation(t *testing.T) {
 		t.Fatalf("引号内含 > 的 <img> 不应被提前截断: %s", darkDoc)
 	}
 }
+
+func TestDarkModeFontColorLightGradientAndBorderRemap(t *testing.T) {
+	raw := `<html><body>` +
+		`<div style="background-image: linear-gradient(#ffffff, #f8fafc); border: 1px solid #eeeeee;">` +
+		`<font color="#222222">Legacy Font Dark Text</font>` +
+		`</div>` +
+		`<div style="background: linear-gradient(90deg, #2563eb, #7c3aed); color: #ffffff;">Brand Banner</div>` +
+		`</body></html>`
+	detail := &store.MessageDetail{
+		MessageSummary: store.MessageSummary{ID: 106},
+		HTMLBody:       raw,
+	}
+	darkDoc := BuildSafeHTMLWithOptions(detail, true, true)
+	if !strings.Contains(darkDoc, `color="#e2e8f0"`) {
+		t.Fatalf("<font color> 深色文字未在暗色沙箱中提亮: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, `linear-gradient(#0f172a, #0f172a)`) {
+		t.Fatalf("纯浅色防反色 linear-gradient 未在暗色沙箱中压暗: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, `rgba(148, 163, 184, 0.24)`) {
+		t.Fatalf("刺眼高亮浅白边框未在暗色沙箱中柔和化: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, `#2563eb`) || !strings.Contains(darkDoc, `#7c3aed`) {
+		t.Fatalf("彩色品牌渐变不应被误重映射: %s", darkDoc)
+	}
+}

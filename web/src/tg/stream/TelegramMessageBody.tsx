@@ -204,7 +204,7 @@ export const TelegramMessageAccountBadge: React.FC<{
         data-allhub-bubble-account={msg.account_email}
         onClick={onCopy}
         title={tr(`收件邮箱: ${routeLabel}（点击复制）`, `Recipient mailbox: ${routeLabel} (Click to copy)`)}
-        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium max-w-[175px] truncate transition-colors cursor-pointer ${
+        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] leading-[1.35] font-medium min-w-0 max-w-[185px] transition-colors cursor-pointer ${
           copied
             ? 'bg-emerald-600 text-white'
             : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-tg-elevated dark:hover:bg-tg-hover text-slate-600 dark:text-tg-muted'
@@ -213,12 +213,12 @@ export const TelegramMessageAccountBadge: React.FC<{
         {copied ? (
           <>
             <Check className="w-2.5 h-2.5 shrink-0" />
-            <span className="truncate">{msg.account_email}</span>
+            <span className="truncate leading-[1.35]">{msg.account_email}</span>
           </>
         ) : (
           <>
             <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${getProviderDotColor(msg.account_provider)}`} />
-            <span className="truncate">{msg.account_name || msg.account_email.split('@')[0]}</span>
+            <span className="truncate leading-[1.35]">{msg.account_name || msg.account_email.split('@')[0]}</span>
           </>
         )}
       </button>
@@ -289,7 +289,7 @@ export const TelegramBodyModeSwitcher: React.FC<{
             key={opt.key}
             type="button"
             onClick={() => onChangeMode(opt.key)}
-            className={`text-[11px] transition-colors cursor-pointer ${
+            className={`text-[11px] leading-[1.35] transition-colors cursor-pointer ${
               active
                 ? 'font-semibold text-tg-accent-ink dark:text-tg-accent-bright'
                 : 'font-medium text-slate-400 hover:text-tg-accent-ink dark:text-tg-subtle dark:hover:text-tg-accent-bright hover:underline'

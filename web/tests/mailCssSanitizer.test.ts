@@ -1,4 +1,6 @@
 import {
+  adaptCssDeclarationsForDark,
+  parseSimpleCssColor,
   rewriteShadowRootSelectors,
   sanitizeCssValueUrls,
   sanitizeMailStyleSheet,
@@ -12,11 +14,11 @@ function assert(cond: unknown, msg: string): void {
   }
 }
 
-// 1. Discourse / Apple / OpenRouter / Google 混合 prefers-color-scheme 偏求值测试
+// 1. Discourse / Apple / ChatGPT / Spaceship 混合 prefers-color-scheme 浅色基准统一求值测试
 const mixedMailCss = `
   /* @media (prefers-color-scheme: dark) { html { background: #ff0000; } } */
   :root { --brand: #006699; }
-  html > body .post { color: #222222; }
+  html > body .post { color: #222222; background: #ffffff; border: 1px solid #e5e7eb; }
   .sm\\:px-6 { padding-left: 24px; }
   @\\69mport "https://evil.example/x.css";
   @media (prefers-color-scheme: light) {
@@ -28,7 +30,7 @@ const mixedMailCss = `
   @media not all and (prefers-color-scheme: dark) {
     .not-dark-fallback { border-color: #e2e8f0; }
   }
-  @media(prefers-color-scheme:dark){html{background:#151515!important}body{color:#eee}[dm="body"]{background:#222222!important;color:#dddddd!important}.or-cta{background-color:#fcfcfe!important;color:#03080a!important}}
+  @media(prefers-color-scheme:dark){html{background:#151515!important}body{background-color:#ffffff!important;color:#000000!important}[dm="body"]{background:#222222!important;color:#dddddd!important}.spaceship-bg2{background:#f9f9f9!important}}
   @media only screen and (max-width: 480px) and (prefers-color-scheme: dark ) {
     .dark-mobile { padding: 10px !important; }
   }
@@ -54,33 +56,51 @@ assert(
 );
 assert(
   lightCss.includes('.not-dark-fallback'),
-  'not all and (prefers-color-scheme: dark) 在浅色模式下应求值为真'
+  'not all and (prefers-color-scheme: dark) 在浅色基准下应求值为真'
 );
 
-// 深色渲染目标（深色界面富文本）
+// 深色渲染目标（深色界面富文本：统一归一至浅色基准后执行对比度守恒暗色重映射，防止 ChatGPT/Spaceship 对抗性 dark media 锁死白底撞反白文字）
 const darkCss = sanitizeMailStyleSheet(mixedMailCss, 1803, true, true);
-assert(!darkCss.includes('.apple-light'), '深色模式下应剥离 prefers-color-scheme: light');
-assert(!darkCss.includes('.not-dark-fallback'), 'not all and (prefers-color-scheme: dark) 在深色模式下应剥离');
 assert(
-  darkCss.includes('.mh-rich-root{background:#151515!important}'),
-  '零空格压缩 @media{html{...}} 中的 html 应准确映射为 .mh-rich-root'
+  !darkCss.includes('background-color:#ffffff!important') &&
+    !darkCss.includes('.spaceship-bg2') &&
+    !darkCss.includes('#151515'),
+  '深色富文本应先剥离对抗性/割裂的 prefers-color-scheme: dark 块，与内联样式保持同一浅色基准坐标系'
 );
 assert(
-  darkCss.includes('.mh-rich-body{color:#eee}'),
-  '零空格压缩 @media{...body{...}} 中的 body 应准确映射为 .mh-rich-body'
+  darkCss.includes('.apple-light') &&
+    darkCss.includes('#1e1e20') &&
+    darkCss.includes('#f2f2f7'),
+  '深色富文本应在统一浅色基准上将白底压暗为 #1e1e20 并将深色文字提亮为 #f2f2f7'
 );
 assert(
-  darkCss.includes('#fcfcfe!important') && darkCss.includes('#03080a!important'),
-  '原生 prefers-color-scheme: dark 块内作者显式指定的反转按钮颜色不应被二次反色'
+  darkCss.includes('rgba(148, 163, 184, 0.24)'),
+  '深色富文本应将刺眼的高亮浅灰白边框温和重映射为半透明暗色分割线'
+);
+
+// 纯浅色防反色渐变与彩色品牌渐变区分测试
+const gradAdapted = adaptCssDeclarationsForDark(
+  'background-image: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%) !important; border-top: 1px solid #eeeeee;'
 );
 assert(
-  darkCss.includes('@media only screen and (max-width: 480px)') &&
-    darkCss.includes('.dark-mobile'),
-  '复合 dark 媒体查询在深色模式下应化简保留视口条件'
+  gradAdapted.includes('linear-gradient(180deg, #1e1e20 0%, #1e1e20 100%) !important'),
+  '纯浅白防反色 linear-gradient 应在暗色下同步压暗'
 );
 assert(
-  darkCss.includes('#f2f2f7'),
-  '非 dark 媒体块之外的基础浅色深灰黑字应自动提亮适配暗色背景'
+  gradAdapted.includes('border-top: 1px solid rgba(148, 163, 184, 0.24)'),
+  '复合 border 属性中的高亮浅白边框应柔和化'
+);
+const brandGrad = adaptCssDeclarationsForDark(
+  'background: linear-gradient(135deg, #2563eb 0%, #7c3aed 100%);'
+);
+assert(
+  brandGrad.includes('#2563eb') && brandGrad.includes('#7c3aed'),
+  '彩色品牌渐变应原样保留不误改'
+);
+const hslParsed = parseSimpleCssColor('hsl(210, 20%, 98%)');
+assert(
+  hslParsed !== null && hslParsed[0] > 240,
+  'parseSimpleCssColor 应支持 hsl/hsla 颜色格式解析'
 );
 
 // 2. 外链图片屏蔽与 srcset / @import 安全边界回归测试

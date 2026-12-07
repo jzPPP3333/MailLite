@@ -5,9 +5,21 @@ const NAMED_CSS_RGB: Record<string, [number, number, number]> = {
   ivory: [255, 255, 240],
   ghostwhite: [248, 248, 255],
   aliceblue: [240, 248, 255],
+  floralwhite: [255, 250, 240],
+  linen: [250, 240, 230],
+  oldlace: [253, 245, 230],
+  seashell: [255, 245, 238],
+  mintcream: [245, 255, 250],
+  azure: [240, 255, 255],
+  honeydew: [240, 255, 240],
+  lavenderblush: [255, 240, 245],
+  beige: [245, 245, 220],
+  antiquewhite: [250, 235, 215],
+  cornsilk: [255, 248, 220],
   gainsboro: [220, 220, 220],
   lightgray: [211, 211, 211],
   lightgrey: [211, 211, 211],
+  silver: [192, 192, 192],
   black: [0, 0, 0],
   dimgray: [105, 105, 105],
   dimgrey: [105, 105, 105],
@@ -15,6 +27,13 @@ const NAMED_CSS_RGB: Record<string, [number, number, number]> = {
   grey: [128, 128, 128],
   darkgray: [80, 80, 80],
   darkslategray: [47, 79, 79],
+  darkslategrey: [47, 79, 79],
+  midnightblue: [25, 25, 112],
+  darkslateblue: [72, 61, 139],
+  indigo: [75, 0, 130],
+  maroon: [128, 0, 0],
+  darkred: [139, 0, 0],
+  darkgreen: [0, 100, 0],
   navy: [0, 0, 128],
   darkblue: [0, 0, 139],
   mediumblue: [0, 0, 205],
@@ -405,7 +424,43 @@ function parseCssChannelValue(token: string, isAlpha: boolean): number {
   return isAlpha ? Math.min(1, Math.max(0, num)) : Math.min(255, Math.max(0, num));
 }
 
-function parseSimpleCssColor(
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const normH = (((h % 360) + 360) % 360) / 360;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((normH * 6) % 2) - 1));
+  const m = l - c / 2;
+  let r1 = 0;
+  let g1 = 0;
+  let b1 = 0;
+  const sector = Math.floor(normH * 6);
+  switch (sector) {
+    case 0:
+      r1 = c; g1 = x; b1 = 0;
+      break;
+    case 1:
+      r1 = x; g1 = c; b1 = 0;
+      break;
+    case 2:
+      r1 = 0; g1 = c; b1 = x;
+      break;
+    case 3:
+      r1 = 0; g1 = x; b1 = c;
+      break;
+    case 4:
+      r1 = x; g1 = 0; b1 = c;
+      break;
+    default:
+      r1 = c; g1 = 0; b1 = x;
+      break;
+  }
+  return [
+    Math.round((r1 + m) * 255),
+    Math.round((g1 + m) * 255),
+    Math.round((b1 + m) * 255),
+  ];
+}
+
+export function parseSimpleCssColor(
   raw: string,
   allowBareHex = false
 ): [number, number, number, number] | null {
@@ -467,6 +522,25 @@ function parseSimpleCssColor(
       if ([r, g, b, a].every(Number.isFinite)) return [r, g, b, a];
     }
   }
+  const hm = s.match(/^hsla?\(\s*([^)]+)\s*\)$/);
+  if (hm) {
+    const parts = hm[1].replace(/\//g, ',').split(/[,\s]+/).filter(Boolean);
+    if (parts.length >= 3) {
+      const hueRaw = parts[0].replace(/deg$/i, '');
+      const h = parseFloat(hueRaw);
+      const satPct = parseFloat(parts[1].replace(/%$/, ''));
+      const ligPct = parseFloat(parts[2].replace(/%$/, ''));
+      const a = parts.length >= 4 ? parseCssChannelValue(parts[3], true) : 1;
+      if ([h, satPct, ligPct, a].every(Number.isFinite)) {
+        const [r, g, b] = hslToRgb(
+          h,
+          Math.min(1, Math.max(0, satPct / 100)),
+          Math.min(1, Math.max(0, ligPct / 100))
+        );
+        return [r, g, b, a];
+      }
+    }
+  }
   return null;
 }
 
@@ -502,9 +576,71 @@ export function remapColorForDark(
   return null;
 }
 
+export function remapBorderColorForDark(raw: string): string | null {
+  const parsed = parseSimpleCssColor(raw, false);
+  if (!parsed) return null;
+  const [r, g, b, a] = parsed;
+  if (a < 0.18) return null;
+  const maxC = Math.max(r, g, b);
+  const minC = Math.min(r, g, b);
+  const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  if (lum >= 0.75 && sat <= 0.25) {
+    return 'rgba(148, 163, 184, 0.24)';
+  }
+  return null;
+}
+
+const CSS_COLOR_TOKEN_RE =
+  /#[0-9a-f]{3,8}\b|(?:rgba?|hsla?)\(\s*[^)]+\)|(?:\b[a-z]{3,20}\b)/gi;
+
+// 识别邮件防反色常用的纯浅白渐变（如 linear-gradient(#fff, #fff)）：仅当渐变内全部颜色色标均为浅白底色时统一压暗，保留彩色品牌渐变
+function remapPureLightGradientValue(val: string): string | null {
+  if (!/gradient\s*\(/i.test(val) || /url\s*\(/i.test(val)) {
+    return null;
+  }
+  let colorCount = 0;
+  let allLightBg = true;
+  const replaced = replaceBalancedCssFunction(
+    val,
+    /(?:-\w+-)?(?:linear|radial)-gradient\s*\(/gi,
+    (header, inner) => {
+      const nextInner = inner.replace(CSS_COLOR_TOKEN_RE, (tok) => {
+        const parsed = parseSimpleCssColor(tok, false);
+        if (!parsed) return tok;
+        colorCount++;
+        const mapped = remapColorForDark(tok, true, false);
+        if (!mapped) {
+          allLightBg = false;
+          return tok;
+        }
+        return mapped;
+      });
+      return `${header}${nextInner})`;
+    }
+  );
+  return colorCount > 0 && allLightBg ? replaced : null;
+}
+
+function remapCompositeColorTokens(
+  val: string,
+  mapper: (tok: string) => string | null
+): string | null {
+  let changed = false;
+  const next = val.replace(CSS_COLOR_TOKEN_RE, (tok) => {
+    const mapped = mapper(tok);
+    if (mapped) {
+      changed = true;
+      return mapped;
+    }
+    return tok;
+  });
+  return changed ? next : null;
+}
+
 export function adaptCssDeclarationsForDark(cssText: string): string {
   return cssText.replace(
-    /(^|[;{\s])(background-color|background|color)\s*:\s*([^;}"']+)/gi,
+    /(^|[;{\s])(background-color|background-image|background|color|border(?:-(?:top|right|bottom|left))?(?:-color)?)\s*:\s*([^;}"']+)/gi,
     (full, prefix: string, prop: string, rawSegment: string) => {
       let trimmed = rawSegment.trim();
       let impSuffix = '';
@@ -513,26 +649,50 @@ export function adaptCssDeclarationsForDark(cssText: string): string {
         trimmed = trimmed.replace(/\s*!important$/i, '').trim();
       }
       const lowerVal = trimmed.toLowerCase();
-      if (!trimmed || lowerVal.includes('url(') || lowerVal.includes('gradient(')) {
+      if (!trimmed || lowerVal.includes('url(')) {
         return full;
       }
       const lowerProp = prop.toLowerCase();
-      const isBg = lowerProp === 'background' || lowerProp === 'background-color';
+
+      if (lowerVal.includes('gradient(')) {
+        if (lowerProp === 'background' || lowerProp === 'background-image') {
+          const mappedGrad = remapPureLightGradientValue(trimmed);
+          if (mappedGrad) {
+            return `${prefix}${prop}: ${mappedGrad}${impSuffix}`;
+          }
+        }
+        return full;
+      }
+
+      if (lowerProp.startsWith('border')) {
+        const directBorder = remapBorderColorForDark(trimmed);
+        if (directBorder) {
+          return `${prefix}${prop}: ${directBorder}${impSuffix}`;
+        }
+        const compBorder = remapCompositeColorTokens(
+          trimmed,
+          remapBorderColorForDark
+        );
+        return compBorder
+          ? `${prefix}${prop}: ${compBorder}${impSuffix}`
+          : full;
+      }
+
+      if (lowerProp === 'background-image') {
+        return full;
+      }
+
+      const isBg =
+        lowerProp === 'background' || lowerProp === 'background-color';
       const directMapped = remapColorForDark(trimmed, isBg, false);
       if (directMapped) {
         return `${prefix}${prop}: ${directMapped}${impSuffix}`;
       }
-      if (lowerProp === 'background' && /\s/.test(trimmed)) {
-        let changed = false;
-        const nextTokens = trimmed.split(/\s+/).map((tok) => {
-          const mapped = remapColorForDark(tok, true, false);
-          if (mapped) {
-            changed = true;
-            return mapped;
-          }
-          return tok;
-        });
-        return changed ? `${prefix}${prop}: ${nextTokens.join(' ')}${impSuffix}` : full;
+      if (lowerProp === 'background') {
+        const compBg = remapCompositeColorTokens(trimmed, (tok) =>
+          remapColorForDark(tok, true, false)
+        );
+        return compBg ? `${prefix}${prop}: ${compBg}${impSuffix}` : full;
       }
       return full;
     }
@@ -875,6 +1035,7 @@ export function sanitizeMailStyleSheet(
 ): string {
   const cleaned = sanitizeCssValueUrls(rawCss, messageId, allowRemoteImages);
   if (!cleaned.trim()) return '';
-  const targetScheme: 'light' | 'dark' = adaptDarkColors ? 'dark' : 'light';
-  return transformCssStatements(cleaned, targetScheme, adaptDarkColors);
+  // 始终将 prefers-color-scheme 固定归一至浅色基准（剥离 dark 媒体块、解包 light 媒体块），
+  // 再按需在统一浅色坐标系上执行对比度守恒的暗色重映射，彻底杜绝系统暗色越界穿透与邮件对抗性 dark media 白底白字冲突
+  return transformCssStatements(cleaned, 'light', adaptDarkColors);
 }

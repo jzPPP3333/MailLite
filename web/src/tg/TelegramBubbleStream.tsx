@@ -114,6 +114,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef<boolean>(true);
+  const lastKnownScrollHeightRef = useRef<number>(0);
   const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
   const prevChatKeyRef = useRef<string>('');
   const prevLatestIdRef = useRef<number>(0);
@@ -250,6 +251,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
           applyFocusScrollAndHighlight(focusedMessageTarget.id, focusedMessageTarget.nonce);
         } else {
           el.scrollTop = el.scrollHeight;
+          lastKnownScrollHeightRef.current = el.scrollHeight;
           stickToBottomRef.current = true;
           setShowScrollBottom(false);
         }
@@ -279,14 +281,24 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const handleRichContentResize = () => {
     const el = scrollRef.current;
     if (!el || prependAnchorRef.current) return;
-    if (stickToBottomRef.current) el.scrollTop = el.scrollHeight;
+    if (stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+      lastKnownScrollHeightRef.current = el.scrollHeight;
+    }
   };
 
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickToBottomRef.current = distFromBottom < 120;
+    // 若 scrollHeight 刚因图片异步加载而陡增，不因瞬时 distFromBottom 增大误判用户脱离底部
+    const grewByAsyncContent =
+      lastKnownScrollHeightRef.current > 0 &&
+      el.scrollHeight > lastKnownScrollHeightRef.current + 8;
+    if (!grewByAsyncContent) {
+      stickToBottomRef.current = distFromBottom < 140;
+    }
+    lastKnownScrollHeightRef.current = el.scrollHeight;
     const farFromBottom = distFromBottom > 220;
     setShowScrollBottom(farFromBottom);
     if (!farFromBottom && newBelowCount > 0) setNewBelowCount(0);
@@ -550,9 +562,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         onClick={() => {
           if (mobileMenuMsgId !== null) setMobileMenuMsgId(null);
         }}
-        className="flex-1 overflow-y-auto px-3.5 sm:px-6 lg:px-8 py-4"
+        className="flex-1 overflow-y-auto px-3.5 sm:px-6 lg:px-8 pt-4 pb-6"
       >
-        <div className="max-w-3xl mx-auto space-y-3.5">
+        <div className="max-w-[812px] mx-auto space-y-3.5">
           {orderedMessages.length < total && (
             <div className="flex justify-center pb-1">
               <button
@@ -668,8 +680,32 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                   />
                 ) : null;
 
-              const changeModeOverride = (mode: DefaultMailBodyMode) =>
+              const hasModeOverride =
+                richModeOverrideIds[msg.id] !== undefined &&
+                richModeOverrideIds[msg.id] !== defaultBodyMode;
+
+              const changeModeOverride = (mode: DefaultMailBodyMode) => {
                 setRichModeOverrideIds((prev) => ({ ...prev, [msg.id]: mode }));
+                if (mode !== 'plain') {
+                  void ensureFullMessageBodies(msg);
+                }
+                if (typeof window !== 'undefined') {
+                  window.requestAnimationFrame(() => {
+                    const scrollEl = scrollRef.current;
+                    const msgEl = document.getElementById(`tg-msg-${msg.id}`);
+                    if (!scrollEl || !msgEl) return;
+                    const scrollRect = scrollEl.getBoundingClientRect();
+                    const msgRect = msgEl.getBoundingClientRect();
+                    const bottomOverflow = msgRect.bottom - (scrollRect.bottom - 12);
+                    if (bottomOverflow > 0 && bottomOverflow < 180) {
+                      scrollEl.scrollBy({
+                        top: bottomOverflow + 8,
+                        behavior: 'smooth',
+                      });
+                    }
+                  });
+                }
+              };
 
               const peerLabel =
                 activeChat.kind === 'sender'
@@ -800,10 +836,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                       <div className="flex items-end justify-end gap-2 max-w-full">
                         <div
                           className={`relative w-fit ${
-                            bodyState.showNativeRich && bodyState.isOriginalMode
-                              ? 'min-w-[256px] sm:min-w-[370px] max-w-[88vw] sm:max-w-[660px]'
-                              : bodyState.showNativeRich
-                              ? 'min-w-[240px] sm:min-w-[320px] max-w-[86vw] sm:max-w-[580px]'
+                            bodyState.showNativeRich
+                              ? 'min-w-[256px] sm:min-w-[360px] max-w-[88vw] sm:max-w-[648px] md:max-w-[688px]'
                               : 'max-w-[85vw] sm:max-w-[540px]'
                           } rounded-[18px] bg-tg-bubble-out-light dark:bg-tg-bubble-out px-4 py-2.5 transition-all duration-300${focusRingClass}`}
                         >
@@ -858,7 +892,23 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         </div>
                       </div>
 
-                      <div className="mt-1 pr-9 flex items-center gap-1.5 text-[11px] text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
+                      <div className="mt-1 pr-9 py-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-normal text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
+                        {msg.has_html && (
+                          <span
+                            className={`${
+                              hasModeOverride
+                                ? 'inline-flex'
+                                : 'hidden group-hover/msg:inline-flex'
+                            } items-center gap-1.5`}
+                          >
+                            <TelegramBodyModeSwitcher
+                              variant="bubble"
+                              effectiveBodyMode={bodyState.effectiveBodyMode}
+                              onChangeMode={changeModeOverride}
+                              onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                            />
+                          </span>
+                        )}
                         {msg.is_starred && <Star className="w-3 h-3 fill-amber-400 text-amber-400" />}
                         <span>
                           {formatTGBubbleTime(msg.received_at)} · {tr('已发送', 'Sent')}
@@ -905,10 +955,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
                         <div
                           className={`relative w-fit ${
-                            bodyState.showNativeRich && bodyState.isOriginalMode
-                              ? 'min-w-[256px] sm:min-w-[376px] max-w-[88vw] sm:max-w-[660px]'
-                              : bodyState.showNativeRich
-                              ? 'min-w-[240px] sm:min-w-[326px] max-w-[86vw] sm:max-w-[590px]'
+                            bodyState.showNativeRich
+                              ? 'min-w-[256px] sm:min-w-[366px] max-w-[88vw] sm:max-w-[656px] md:max-w-[696px]'
                               : bodyState.hasRichExtras
                               ? 'min-w-[250px] sm:min-w-[320px] max-w-[85vw] sm:max-w-[550px]'
                               : 'max-w-[85vw] sm:max-w-[550px]'
@@ -960,7 +1008,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                       </div>
 
                       {/* 气泡外侧左下方元数据条 */}
-                      <div className="mt-1 pl-9 flex flex-wrap items-center gap-2 text-[11px] text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
+                      <div className="mt-1 pl-9 py-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-normal text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
                         <span>{formatTGBubbleTime(msg.received_at)}</span>
                         {msg.is_starred && <Star className="w-3 h-3 fill-amber-400 text-amber-400" />}
 
@@ -982,14 +1030,20 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                           <button
                             type="button"
                             onClick={() => handleToggleBubbleTranslate(msg)}
-                            className="text-[10.5px] font-medium text-tg-accent-ink dark:text-tg-accent-soft hover:underline cursor-pointer"
+                            className="text-[10.5px] leading-[1.35] font-medium text-tg-accent-ink dark:text-tg-accent-soft hover:underline cursor-pointer"
                           >
                             {tr('已译 · 原文', 'Translated · Orig')}
                           </button>
                         )}
 
                         {msg.has_html && (
-                          <span className="hidden group-hover/msg:inline-flex items-center gap-1.5">
+                          <span
+                            className={`${
+                              hasModeOverride
+                                ? 'inline-flex'
+                                : 'hidden group-hover/msg:inline-flex'
+                            } items-center gap-1.5`}
+                          >
                             <TelegramBodyModeSwitcher
                               variant="bubble"
                               effectiveBodyMode={bodyState.effectiveBodyMode}
