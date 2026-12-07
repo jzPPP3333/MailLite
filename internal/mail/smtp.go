@@ -423,6 +423,9 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 	if counts, cErr := m.store.GetOverviewCounts(); cErr == nil {
 		m.hub.Broadcast("overview_counts", counts)
 	}
+
+	// 异步将本次发出的 RFC822 MIME 原信幂等同步回远端邮箱的「已发送」文件夹（如 QQ / 163 / iCloud / 企业邮）
+	m.enqueueOrRunSentAppend(acc, summary.ID, summary.MessageID, rawMIME, now, smtpHost)
 	return summary, nil
 }
 

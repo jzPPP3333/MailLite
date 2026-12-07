@@ -236,6 +236,9 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 		status,
 		id,
 	)
+	if err == nil && fullSyncDoneInt == 0 {
+		_, _ = s.writeDB.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0 WHERE account_id = ?`, id)
+	}
 	s.writeMu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("更新邮箱账号失败: %w", err)
@@ -442,6 +445,9 @@ func (s *Store) RequestAccountFullSync(id int64) (*Account, error) {
 		SET initial_fetch_limit = ?, full_sync_done = 0
 		WHERE id = ?
 	`, FullSyncFetchLimit, id)
+	if err == nil {
+		_, _ = s.writeDB.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0 WHERE account_id = ?`, id)
+	}
 	s.writeMu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("标记全量同步失败: %w", err)

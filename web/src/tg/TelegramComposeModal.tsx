@@ -966,6 +966,12 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               <Paperclip className="w-3.5 h-3.5" />
               <span>{tr('添加附件', 'Attach')}</span>
             </button>
+            <span className="hidden sm:inline text-[11px] text-slate-400 dark:text-tg-subtle">
+              {tr(
+                '已发邮件将自动同步至邮箱「已发送」',
+                'Auto-synced to remote Sent folder'
+              )}
+            </span>
           </div>
 
           <button

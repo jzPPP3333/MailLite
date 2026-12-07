@@ -68,6 +68,8 @@ type AccountWorker struct {
 	mu               sync.Mutex
 	activeConn       net.Conn
 	flagOps          []flagMutation
+	sentMailbox      string
+	sentAppendOps    []sentAppendOp
 	brokenBodyStruct map[string]struct{}
 	bodyStructTries  map[string]int
 	minimalFetchUIDs map[string]struct{}
@@ -441,7 +443,9 @@ func runWithConnTimeout(ctx context.Context, rawConn net.Conn, timeout time.Dura
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if timedOut.Load() {
+		var ne net.Error
+		if timedOut.Load() || (errors.As(err, &ne) && ne.Timeout()) {
+			_ = rawConn.Close()
 			return fmt.Errorf("IMAP 命令响应超时 (%s): %w", timeout, err)
 		}
 	}
@@ -852,11 +856,12 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		_ = sendClientID(ctx, client, rawConn)
 	}
 
-	spamMailbox, spamListErr := w.discoverSpamMailbox(ctx, client, rawConn, acc)
-	if spamListErr != nil {
-		return spamListErr
+	spamMailbox, sentMailbox, specialListErr := w.discoverSpecialMailboxes(ctx, client, rawConn, acc)
+	if specialListErr != nil {
+		return specialListErr
 	}
 	lastSpamCheck := time.Time{}
+	lastSentCheck := time.Time{}
 
 	var mbox *imap.SelectData
 	if err := runWithConnTimeout(ctx, rawConn, 20*time.Second, func() error {
@@ -867,19 +872,38 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		return fmt.Errorf("打开收件箱 INBOX 失败: %w", err)
 	}
 
-	// 2. 首次或重连后的增量同步（主收件箱 + 顺路建立垃圾箱防漏码基线 + 按需执行全量历史回填）
+	// 2. 首次或重连后的增量同步（主收件箱 + 垃圾箱防漏码基线 + 已发送文件夹同步 + 按需执行全量历史回填）
 	if err := w.syncMailbox(ctx, client, rawConn, acc, mbox); err != nil {
 		return err
 	}
 	if spamMailbox != "" {
 		reselected, sErr := w.syncSpamFolder(ctx, client, rawConn, acc, spamMailbox)
 		if sErr != nil {
-			if errors.Is(sErr, errRetryWithoutBodyStructure) || isClientClosed(client) {
-				return sErr
-			}
+			return sErr
 		} else if reselected != nil {
 			mbox = reselected
 			lastSpamCheck = time.Now()
+		}
+	}
+	if sentMailbox != "" {
+		reselected, sErr := w.syncSentFolder(ctx, client, rawConn, acc, sentMailbox)
+		if sErr != nil {
+			return sErr
+		} else if reselected != nil {
+			mbox = reselected
+			lastSentCheck = time.Now()
+		}
+	}
+	if w.hasPendingSentAppends() {
+		reselected, nextSent, aErr := w.flushSentAppendOps(ctx, client, rawConn, acc, sentMailbox)
+		if nextSent != "" {
+			sentMailbox = nextSent
+		}
+		if aErr != nil {
+			return aErr
+		} else if reselected != nil {
+			mbox = reselected
+			lastSentCheck = time.Now()
 		}
 	}
 	w.notifySyncCompleted()
@@ -892,20 +916,39 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		if !latestAcc.Enabled {
 			return errAccountDisabled
 		}
-		if latestAcc.InitialFetchLimit == store.FullSyncFetchLimit && !latestAcc.FullSyncDone {
-			updatedBox, fErr := w.runFullHistoryOrQueue(ctx, client, rawConn, unilateralCh, supportsIdle, latestAcc, mbox)
-			if updatedBox != nil {
-				mbox = updatedBox
+		if latestAcc.InitialFetchLimit == store.FullSyncFetchLimit {
+			if !latestAcc.FullSyncDone {
+				updatedBox, fErr := w.runFullHistoryOrQueue(ctx, client, rawConn, unilateralCh, supportsIdle, latestAcc, mbox)
+				if updatedBox != nil {
+					mbox = updatedBox
+				}
+				if fErr != nil {
+					return fErr
+				}
+				if !w.GetSyncProgress().SyncQueued {
+					lastFullSyncAttempt = time.Now()
+				}
 			}
-			if fErr != nil {
-				return fErr
-			}
-			if !w.GetSyncProgress().SyncQueued {
+			if sentMailbox != "" && !w.GetSyncProgress().SyncQueued && !w.store.IsFolderFullSyncDone(latestAcc.ID, sentMailbox) {
+				updatedBox, sfErr := w.syncSentFullHistory(ctx, client, rawConn, latestAcc, sentMailbox)
+				if updatedBox != nil {
+					mbox = updatedBox
+				}
+				if sfErr != nil {
+					return sfErr
+				}
 				lastFullSyncAttempt = time.Now()
 			}
 		} else if latestAcc.InitialFetchLimit > 0 {
 			if eErr := w.syncExpandedLimitIfNeeded(ctx, client, rawConn, latestAcc, mbox); eErr != nil {
 				return eErr
+			}
+			if sentMailbox != "" {
+				if reselected, seErr := w.syncExpandedSentLimitIfNeeded(ctx, client, rawConn, latestAcc, sentMailbox); seErr != nil {
+					return seErr
+				} else if reselected != nil {
+					mbox = reselected
+				}
 			}
 		}
 	}
@@ -920,6 +963,19 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			return err
 		} else if reBox != nil {
 			mbox = reBox
+		}
+		if w.hasPendingSentAppends() {
+			if reBox, nextSent, aErr := w.flushSentAppendOps(ctx, client, rawConn, acc, sentMailbox); aErr != nil {
+				return aErr
+			} else {
+				if nextSent != "" {
+					sentMailbox = nextSent
+				}
+				if reBox != nil {
+					mbox = reBox
+				}
+				lastSentCheck = time.Now()
+			}
 		}
 
 		_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", false)
@@ -976,6 +1032,20 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			return errAccountDisabled
 		}
 
+		if w.hasPendingSentAppends() {
+			if reBox, nextSent, aErr := w.flushSentAppendOps(ctx, client, rawConn, freshAcc, sentMailbox); aErr != nil {
+				return aErr
+			} else {
+				if nextSent != "" {
+					sentMailbox = nextSent
+				}
+				if reBox != nil {
+					mbox = reBox
+				}
+				lastSentCheck = time.Now()
+			}
+		}
+
 		needSearch := true
 		if !supportsIdle || manualWakeup {
 			// 非 IDLE 邮局（如 QQ 邮箱 XMIMAP4Server）或用户手动点刷新时，重新 SELECT INBOX 强制刷新服务端会话视图快照
@@ -1015,21 +1085,34 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		if !freshAcc.Enabled {
 			return errAccountDisabled
 		}
-		if freshAcc.InitialFetchLimit == store.FullSyncFetchLimit && !freshAcc.FullSyncDone {
+		needSentFull := sentMailbox != "" && !w.store.IsFolderFullSyncDone(freshAcc.ID, sentMailbox)
+		if freshAcc.InitialFetchLimit == store.FullSyncFetchLimit && (!freshAcc.FullSyncDone || needSentFull) {
 			if manualWakeup {
 				fullSyncCooldown = fullSyncRetryBaseCooldown
 			}
 			if manualWakeup || w.GetSyncProgress().SyncQueued || lastFullSyncAttempt.IsZero() || time.Since(lastFullSyncAttempt) >= fullSyncCooldown {
-				updatedBox, fErr := w.runFullHistoryOrQueue(ctx, client, rawConn, unilateralCh, supportsIdle, freshAcc, mbox)
-				if updatedBox != nil {
-					mbox = updatedBox
+				if !freshAcc.FullSyncDone {
+					updatedBox, fErr := w.runFullHistoryOrQueue(ctx, client, rawConn, unilateralCh, supportsIdle, freshAcc, mbox)
+					if updatedBox != nil {
+						mbox = updatedBox
+					}
+					if fErr != nil {
+						return fErr
+					}
 				}
-				if fErr != nil {
-					return fErr
+				if sentMailbox != "" && !w.GetSyncProgress().SyncQueued && !w.store.IsFolderFullSyncDone(freshAcc.ID, sentMailbox) {
+					updatedBox, sfErr := w.syncSentFullHistory(ctx, client, rawConn, freshAcc, sentMailbox)
+					if updatedBox != nil {
+						mbox = updatedBox
+					}
+					if sfErr != nil {
+						return sfErr
+					}
 				}
 				if !w.GetSyncProgress().SyncQueued {
 					lastFullSyncAttempt = time.Now()
-					if recheck, rErr := w.store.GetAccount(acc.ID); rErr == nil && !recheck.FullSyncDone {
+					stillPendingSent := sentMailbox != "" && !w.store.IsFolderFullSyncDone(acc.ID, sentMailbox)
+					if recheck, rErr := w.store.GetAccount(acc.ID); rErr == nil && (!recheck.FullSyncDone || stillPendingSent) {
 						fullSyncCooldown *= 2
 						if fullSyncCooldown > fullSyncRetryMaxCooldown {
 							fullSyncCooldown = fullSyncRetryMaxCooldown
@@ -1049,10 +1132,12 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			}
 		}
 
-		// 手动点击同步时立即顺路扫描垃圾箱；常态下每 60 秒利用同一连接巡检一次垃圾箱（Spam/Junk）防漏码
+		// 手动点击同步时立即顺路扫描垃圾箱与已发送；常态下利用同一连接定期巡检垃圾箱（防漏码）与已发送（同步跨端发件）
 		spamInterval := 60 * time.Second
+		sentInterval := 45 * time.Second
 		if w.isHotWindow() {
 			spamInterval = 30 * time.Second
+			sentInterval = 15 * time.Second
 		}
 		if spamMailbox != "" && (manualWakeup || time.Since(lastSpamCheck) >= spamInterval) {
 			latestAcc, gErr := w.store.GetAccount(acc.ID)
@@ -1068,6 +1153,21 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 				mbox = reselected
 			}
 			lastSpamCheck = time.Now()
+		}
+		if sentMailbox != "" && (manualWakeup || time.Since(lastSentCheck) >= sentInterval) {
+			latestAcc, gErr := w.store.GetAccount(acc.ID)
+			if gErr == nil {
+				freshAcc = latestAcc
+			}
+			if !freshAcc.Enabled {
+				return errAccountDisabled
+			}
+			if reselected, sErr := w.syncSentFolder(ctx, client, rawConn, freshAcc, sentMailbox); sErr != nil {
+				return sErr
+			} else if reselected != nil {
+				mbox = reselected
+			}
+			lastSentCheck = time.Now()
 		}
 
 		w.notifySyncCompleted()

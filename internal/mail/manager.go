@@ -32,6 +32,7 @@ type Manager struct {
 	paused         bool
 	desktopManaged bool
 	notifyFn       func(notify.DesktopNotifyPayload)
+	bgWG           sync.WaitGroup
 }
 
 // SetDesktopNotifier 配置桌面宿主通知回调；当 desktopManaged 为 true 时，由宿主接管系统通知与自动拷码，跳过旧版 osascript
@@ -154,6 +155,7 @@ func (m *Manager) Stop() {
 		}(w)
 	}
 	wg.Wait()
+	m.bgWG.Wait()
 }
 
 // ReloadAccount 在新增、修改账号配置或切换开关后无缝重启对应账号的协程

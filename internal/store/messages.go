@@ -215,6 +215,11 @@ type OverviewCounts struct {
 	SpamUnread int `json:"spam_unread"` // 垃圾邮件未读数
 }
 
+// NormalizeMessageID 去除 Message-ID 头两侧空白与尖括号，统一为纯规范标识符
+func NormalizeMessageID(raw string) string {
+	return strings.Trim(strings.TrimSpace(raw), "<> \t\r\n")
+}
+
 // SaveMessage 幂等保存单封邮件及其附件，返回 (messageID, insertedNew, error)
 func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 	s.writeMu.Lock()
@@ -249,7 +254,81 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 	if direction == "" {
 		direction = "inbound"
 	}
+	cleanMsgID := NormalizeMessageID(in.MessageID)
 	senderKey := ComputeConversationKey(direction, in.FromAddress, in.FromName, in.ToAddress)
+
+	// 出站邮件（Sent 同步回拉）按同账号 + direction='outbound' + Message-ID 去重合并：
+	// 若命中本地刚通过 SMTP 发送的负数临时 UID 记录，原地升级绑定远端文件夹与真实 UID，保留原主键 ID、软删状态与本地附件；
+	// 严格限定 direction='outbound'，确保“自己给自己发邮件”时 INBOX 收件副本不会被误吞。
+	if strings.EqualFold(direction, "outbound") && cleanMsgID != "" {
+		var matchID, matchUID, matchRemoteUID int64
+		var matchHasAtt int
+		mErr := tx.QueryRow(`
+			SELECT id, uid, remote_uid, has_attachments
+			FROM messages
+			WHERE account_id = ? AND direction = 'outbound'
+			  AND (message_id = ? OR TRIM(message_id, '<> ') = ?)
+			ORDER BY CASE WHEN uid < 0 OR remote_uid <= 0 THEN 0 ELSE 1 END ASC, id ASC
+			LIMIT 1
+		`, in.AccountID, cleanMsgID, cleanMsgID).Scan(&matchID, &matchUID, &matchRemoteUID, &matchHasAtt)
+		if mErr == nil && matchID > 0 {
+			if matchUID < 0 || matchRemoteUID <= 0 {
+				if _, uErr := tx.Exec(`
+					UPDATE messages
+					SET mailbox = ?,
+						uid = ?,
+						remote_uid = ?,
+						sender_key = ?,
+						is_starred = CASE WHEN is_starred = 1 OR ? = 1 THEN 1 ELSE 0 END,
+						html_body = CASE WHEN TRIM(html_body) = '' AND ? != '' THEN ? ELSE html_body END,
+						cc_address = CASE WHEN TRIM(cc_address) = '' AND ? != '' THEN ? ELSE cc_address END
+					WHERE id = ?
+				`,
+					mbox,
+					storageUID,
+					int64(in.UID),
+					senderKey,
+					boolToInt(in.IsStarred),
+					in.HTMLBody,
+					in.HTMLBody,
+					strings.TrimSpace(in.CcAddress),
+					strings.TrimSpace(in.CcAddress),
+					matchID,
+				); uErr != nil {
+					return 0, false, fmt.Errorf("升级绑定已发送邮件远端 UID 失败: %w", uErr)
+				}
+				if matchHasAtt == 0 && len(in.Attachments) > 0 {
+					for _, att := range in.Attachments {
+						if _, aErr := tx.Exec(`
+							INSERT INTO attachments (
+								message_id, part_id, encoding, filename, content_type,
+								content_id, is_inline, size, local_path
+							) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+						`,
+							matchID,
+							att.PartID,
+							att.Encoding,
+							att.Filename,
+							att.ContentType,
+							strings.Trim(att.ContentID, "<> "),
+							boolToInt(att.IsInline),
+							att.Size,
+							att.LocalPath,
+						); aErr != nil {
+							return 0, false, fmt.Errorf("补齐已发送邮件附件元数据失败: %w", aErr)
+						}
+					}
+					if in.HasAttachments {
+						_, _ = tx.Exec(`UPDATE messages SET has_attachments = 1 WHERE id = ?`, matchID)
+					}
+				}
+				if cErr := tx.Commit(); cErr != nil {
+					return 0, false, cErr
+				}
+			}
+			return matchID, false, nil
+		}
+	}
 
 	res, err := tx.Exec(`
 		INSERT INTO messages (
@@ -262,7 +341,7 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 		mbox,
 		storageUID,
 		int64(in.UID),
-		in.MessageID,
+		cleanMsgID,
 		in.Subject,
 		in.FromName,
 		in.FromAddress,
@@ -337,6 +416,11 @@ func (s *Store) SaveOutboundMessage(in MessageInsert) (*MessageSummary, error) {
 			localUID = minUID.Int64 - 1
 		}
 
+		mbox := strings.TrimSpace(in.Mailbox)
+		if mbox == "" {
+			mbox = "Sent"
+		}
+		cleanMsgID := NormalizeMessageID(in.MessageID)
 		receivedAt := in.ReceivedAt.UTC()
 		if receivedAt.IsZero() {
 			receivedAt = time.Now().UTC()
@@ -345,14 +429,15 @@ func (s *Store) SaveOutboundMessage(in MessageInsert) (*MessageSummary, error) {
 
 		res, err := tx.Exec(`
 			INSERT INTO messages (
-				account_id, uid, message_id, subject, from_name, from_address,
+				account_id, mailbox, uid, message_id, subject, from_name, from_address,
 				to_address, cc_address, sender_key, received_at, snippet, text_body, html_body, otp_code,
 				verify_url, direction, is_read, is_starred, is_deleted, has_attachments, raw_size, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 'outbound', 1, 0, 0, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 'outbound', 1, 0, 0, ?, ?, ?)
 		`,
 			in.AccountID,
+			mbox,
 			localUID,
-			in.MessageID,
+			cleanMsgID,
 			in.Subject,
 			in.FromName,
 			in.FromAddress,
@@ -394,6 +479,87 @@ func (s *Store) SaveOutboundMessage(in MessageInsert) (*MessageSummary, error) {
 		return nil, err
 	}
 	return &d.MessageSummary, nil
+}
+
+// IsAttachmentPathReferenced 判断给定本地附件路径是否仍被全库任意一封邮件记录引用（防止跨文件夹同 UID 附件被误删）
+func (s *Store) IsAttachmentPathReferenced(localPath string) (bool, error) {
+	p := strings.TrimSpace(localPath)
+	if p == "" {
+		return false, nil
+	}
+	var one int
+	err := s.readDB.QueryRow(`SELECT 1 FROM attachments WHERE local_path = ? LIMIT 1`, p).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// HasRemoteOutboundByMessageID 判断指定账号是否已同步到具备真实远端 UID 的同 Message-ID 出站邮件（用于防重复 APPEND）
+func (s *Store) HasRemoteOutboundByMessageID(accountID int64, messageID string) bool {
+	cleanID := NormalizeMessageID(messageID)
+	if accountID <= 0 || cleanID == "" {
+		return false
+	}
+	var id int64
+	err := s.readDB.QueryRow(`
+		SELECT id
+		FROM messages
+		WHERE account_id = ? AND direction = 'outbound'
+		  AND remote_uid > 0 AND (message_id = ? OR TRIM(message_id, '<> ') = ?)
+		LIMIT 1
+	`, accountID, cleanID, cleanID).Scan(&id)
+	return err == nil && id > 0
+}
+
+// BindOutboundRemoteUID 在 IMAP APPEND 返回 UIDPLUS 新分配的远端 UID 时，将本地负数 UID 发件记录原地升级绑定
+func (s *Store) BindOutboundRemoteUID(msgID int64, mailbox string, remoteUID uint32) error {
+	if msgID <= 0 || remoteUID == 0 {
+		return nil
+	}
+	mbox := strings.TrimSpace(mailbox)
+	if mbox == "" {
+		mbox = "Sent"
+	}
+	storageUID := computeStorageUID(mbox, remoteUID)
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var accountID int64
+	var curRemoteUID int64
+	if err := tx.QueryRow(`SELECT account_id, remote_uid FROM messages WHERE id = ? AND direction = 'outbound'`, msgID).Scan(&accountID, &curRemoteUID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if curRemoteUID > 0 {
+		return nil
+	}
+
+	var occupiedID int64
+	if err := tx.QueryRow(`SELECT id FROM messages WHERE account_id = ? AND uid = ?`, accountID, storageUID).Scan(&occupiedID); err == nil && occupiedID != msgID {
+		return nil
+	}
+
+	if _, err := tx.Exec(`
+		UPDATE messages
+		SET mailbox = ?, uid = ?, remote_uid = ?
+		WHERE id = ?
+	`, mbox, storageUID, int64(remoteUID), msgID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func messageSummaryColumns(msgAlias, accAlias string) string {
@@ -897,11 +1063,12 @@ func (s *Store) ResetMailboxUIDsForValidityChange(accountID int64, mailbox strin
 		}
 	} else {
 		if _, err := tx.Exec(`
-			INSERT INTO account_folder_cursors(account_id, mailbox, uid_validity, last_synced_uid, updated_at)
-			VALUES(?, ?, ?, 0, ?)
+			INSERT INTO account_folder_cursors(account_id, mailbox, uid_validity, last_synced_uid, full_sync_done, updated_at)
+			VALUES(?, ?, ?, 0, 0, ?)
 			ON CONFLICT(account_id, mailbox) DO UPDATE SET
 				uid_validity = excluded.uid_validity,
 				last_synced_uid = 0,
+				full_sync_done = 0,
 				updated_at = excluded.updated_at
 		`, accountID, mbox, newValidity, now); err != nil {
 			return 0, fmt.Errorf("更新文件夹新 UIDValidity 游标失败: %w", err)
