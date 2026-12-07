@@ -60,7 +60,10 @@ interface TelegramBubbleStreamProps {
   onDeleteMessage: (msg: ChatBubbleMessage) => void;
   onMarkChatAllRead: () => void;
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
-  onSentMessage: (sent: MessageSummary) => void;
+  onSentMessage: (
+    sent: MessageSummary,
+    context?: { stillInOriginChat?: boolean }
+  ) => void;
   onSyncAccount: (id: number) => void;
   onEditAccount: (acc: Account) => void;
   onUpdateCachedTranslation: (msgId: number, subject: string, body: string, hasHTML: boolean, translatedHTML?: string) => void;

@@ -164,6 +164,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }));
       setServerMeta((prev) => ({
         ...prev,
+        requireAuth:
+          res.require_auth !== undefined ? res.require_auth : prev.requireAuth,
         lockedAuthIps:
           res.locked_auth_ips !== undefined
             ? res.locked_auth_ips
@@ -409,8 +411,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             >
               <RefreshCw className="w-3 h-3" />
               <span>
-                {systemVersion?.current_version || 'v1.2.0'} ·{' '}
-                {tr('检查更新', 'Check Updates')}
+                {systemVersion?.current_version
+                  ? `${systemVersion.current_version} · ${tr('检查更新', 'Check Updates')}`
+                  : tr('检查更新', 'Check Updates')}
               </span>
             </button>
 

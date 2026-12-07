@@ -218,6 +218,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               value={body}
               onChange={(e) => setBody(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && to.trim()) {
                   e.preventDefault();
                   void submitMail();

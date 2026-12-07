@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -60,7 +60,17 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  const initializedTargetKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
+    const targetKey = editingAccount
+      ? `edit:${editingAccount.id}`
+      : `preset:${selectedPreset?.provider ?? ''}`;
+    if (initializedTargetKeyRef.current === targetKey) {
+      return;
+    }
+    initializedTargetKeyRef.current = targetKey;
+
     setTestResult(null);
     setErrorMsg('');
     setShowPassword(false);

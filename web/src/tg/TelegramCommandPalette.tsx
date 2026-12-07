@@ -779,6 +779,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -800,7 +801,6 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
         return;
       }
       if (e.key === 'Enter' && safeIndex >= 0 && entries[safeIndex]) {
-        if (e.isComposing || e.keyCode === 229) return;
         e.preventDefault();
         entries[safeIndex].run();
       }
