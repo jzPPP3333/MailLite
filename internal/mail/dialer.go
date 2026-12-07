@@ -164,7 +164,7 @@ func DialIMAPTLS(ctx context.Context, host string, port int, proxyURL string, un
 		WordDecoder:           NewWordDecoder(),
 		UnilateralDataHandler: unilateral,
 	}
-	client := imapclient.New(tlsConn, opts)
+	client := imapclient.New(newIMAPWireNormalizerConn(tlsConn), opts)
 	if err := client.WaitGreeting(); err != nil {
 		_ = tlsConn.Close()
 		return nil, nil, fmt.Errorf("等待 IMAP 服务器响应失败: %w", err)

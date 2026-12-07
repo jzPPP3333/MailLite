@@ -272,7 +272,7 @@ func dialMockIMAPSession(t *testing.T, handler func(conn net.Conn)) (*imapclient
 	}
 	t.Cleanup(func() { _ = cliConn.Close() })
 
-	cli := imapclient.New(cliConn, &imapclient.Options{
+	cli := imapclient.New(newIMAPWireNormalizerConn(cliConn), &imapclient.Options{
 		WordDecoder: NewWordDecoder(),
 	})
 	if err := cli.WaitGreeting(); err != nil {
@@ -632,6 +632,12 @@ func TestProviderPresetsRegionalRoutingAndTransientAuthGuard(t *testing.T) {
 	if p := InferPreset("ops@zoho.eu"); p.IMAPHost != "imap.zoho.eu" {
 		t.Fatalf("zoho.eu 主机推断错误: got=%q", p.IMAPHost)
 	}
+	if p := InferPreset("staff@exmail.qq.com"); p.Provider != "exmail_qq" || p.IMAPHost != "imap.exmail.qq.com" {
+		t.Fatalf("exmail.qq.com 预设推断错误: provider=%q, host=%q", p.Provider, p.IMAPHost)
+	}
+	if p := InferPreset("dev@qiye.aliyun.com"); p.Provider != "aliyun_qiye" || p.IMAPHost != "imap.qiye.aliyun.com" {
+		t.Fatalf("qiye.aliyun.com 预设推断错误: provider=%q, host=%q", p.Provider, p.IMAPHost)
+	}
 	if got := crypto.NormalizeSecret("yahoo", "abcd efgh ijkl mnop"); got != "abcdefghijklmnop" {
 		t.Fatalf("Yahoo 16 位应用密码去空格失败: got=%q", got)
 	}
@@ -766,4 +772,272 @@ func TestRunWithConnTimeoutClosesStalledAndCanceledConn(t *testing.T) {
 		t.Fatalf("预期返回 context.Canceled，实际 got=%v", err2)
 	}
 }
+
+func TestSyncIncrementalFoxmailTrailingSpaceFetchAndOutboundUIDNextConvergence(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "foxmail_issue1.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:     "hadeweix@foxmail.com",
+		Provider:  "qq",
+		IMAPHost:  "imap.qq.com",
+		IMAPPort:  993,
+		Password:  "dummysecret123456",
+		ProxyMode: "direct",
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+
+	// 模拟已同步至 INBOX UID=100，随后用户通过 SMTP 发出 1 封新邮件（Foxmail 存入 Sent Messages 消耗全局 UID=101，导致 INBOX UIDNEXT=102）
+	if err := st.UpdateAccountCursor(acc.ID, 1796412586, 100); err != nil {
+		t.Fatalf("UpdateAccountCursor 失败: %v", err)
+	}
+
+	rawReply102 := strings.Join([]string{
+		"From: Friend <friend@example.com>",
+		"To: hadeweix@foxmail.com",
+		"Subject: Re: 你好，收到你的邮件了",
+		"MIME-Version: 1.0",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"这是回复正文，包含容易被误伤的文本: * 9 FETCH (UID 999 ) 以及括号 (test ) {123}。",
+	}, "\r\n")
+
+	var replyArrived atomic.Bool
+
+	cli, rawConn := dialMockIMAPSession(t, func(conn net.Conn) {
+		_, _ = fmt.Fprintf(conn, "* OK [CAPABILITY IMAP4rev1] Mock Foxmail XMIMAP4Server ready\r\n")
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+			line := sc.Text()
+			parts := strings.SplitN(line, " ", 2)
+			if len(parts) < 2 {
+				continue
+			}
+			tag, rest := parts[0], parts[1]
+			upper := strings.ToUpper(rest)
+			switch {
+			case strings.HasPrefix(upper, "SELECT "):
+				if !replyArrived.Load() {
+					// INBOX 仍只有 1 封旧信 (UID=100)，但因 SMTP 发信存入已发送文件夹，UIDNEXT 跳到了 102
+					_, _ = fmt.Fprintf(conn, "* 1 EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY 1796412586] ok\r\n* OK [UIDNEXT 102] ok\r\n* FLAGS (\\Seen)\r\n%s OK [READ-WRITE] SELECT completed\r\n", tag)
+				} else {
+					// 对方回复的新邮件到达 INBOX (UID=102, UIDNEXT=103)
+					_, _ = fmt.Fprintf(conn, "* 2 EXISTS\r\n* 1 RECENT\r\n* OK [UIDVALIDITY 1796412586] ok\r\n* OK [UIDNEXT 103] ok\r\n* FLAGS (\\Seen)\r\n%s OK [READ-WRITE] SELECT completed\r\n", tag)
+				}
+			case strings.HasPrefix(upper, "UID FETCH "):
+				if !replyArrived.Load() {
+					// 模拟腾讯 XMIMAP4Server 对 UID FETCH 101:* 返回最后一封旧邮件并在 ')' 前附带非标尾随空格（Issue #1 根因）
+					_, _ = fmt.Fprintf(conn, "* 1 FETCH (UID 100 )\r\n%s OK UID FETCH completed\r\n", tag)
+				} else {
+					_, _ = fmt.Fprintf(conn, "* 2 FETCH ( UID 102  RFC822.SIZE %d )\r\n%s OK UID FETCH completed\r\n", len(rawReply102), tag)
+				}
+			case strings.HasPrefix(upper, "FETCH "):
+				if strings.Contains(upper, "BODY.PEEK[]") {
+					// 同时覆盖嵌套 FLAGS 尾随空格、BODY[] Literal 内特殊字符与续行尾随空格
+					_, _ = fmt.Fprintf(conn, "* 2 FETCH ( FLAGS ( \\Seen )  RFC822.SIZE %d INTERNALDATE \"07-Dec-2026 16:50:00 +0800\" BODY[] {%d}\r\n%s UID 102 )\r\n%s OK FETCH completed\r\n",
+						len(rawReply102), len(rawReply102), rawReply102, tag)
+					continue
+				}
+				_, _ = fmt.Fprintf(conn, "* 2 FETCH (UID 102 )\r\n%s OK FETCH completed\r\n", tag)
+			default:
+				_, _ = fmt.Fprintf(conn, "%s OK completed\r\n", tag)
+			}
+		}
+	})
+	defer cli.Close()
+
+	wk := newAccountWorker(acc.ID, st, notify.NewHub(), dir, nil)
+
+	// 1. 等待对方回复期间：连续两次轮询均不因 "(UID 100 )" 触发 imapwire 崩溃，并在第 2 次确认后激活空跳变轮询短路
+	mboxEmpty, err := cli.Select("INBOX", nil).Wait()
+	if err != nil {
+		t.Fatalf("Select #1 失败: %v", err)
+	}
+	freshAcc, _ := st.GetAccount(acc.ID)
+	if err := wk.syncIncremental(context.Background(), cli, rawConn, freshAcc, mboxEmpty, false); err != nil {
+		t.Fatalf("第 1 次增量同步不应因尾随空格报错: %v", err)
+	}
+	if wk.canSkipIdlelessEmptyPoll(mboxEmpty) {
+		t.Fatalf("仅确认 1 次时尚不应提前跳过增量轮询")
+	}
+
+	if err := wk.syncIncremental(context.Background(), cli, rawConn, freshAcc, mboxEmpty, false); err != nil {
+		t.Fatalf("第 2 次增量同步不应报错: %v", err)
+	}
+	if !wk.canSkipIdlelessEmptyPoll(mboxEmpty) {
+		t.Fatalf("连续 2 次确认跨文件夹 UIDNext 空跳变无新邮件后，应启用空闲轮询短路避免持续刷命令")
+	}
+
+	// 2. 对方回复邮件到达：UIDNEXT 与 EXISTS 增长后短路立即失效，成功拉取新回复且 Literal 正文一字不差
+	replyArrived.Store(true)
+	mboxReply, err := cli.Select("INBOX", nil).Wait()
+	if err != nil {
+		t.Fatalf("Select #2 失败: %v", err)
+	}
+	if wk.canSkipIdlelessEmptyPoll(mboxReply) {
+		t.Fatalf("新回复邮件到达导致快照变化后必须立即解除轮询短路")
+	}
+	if err := wk.syncIncremental(context.Background(), cli, rawConn, freshAcc, mboxReply, false); err != nil {
+		t.Fatalf("拉取对方回复新邮件失败: %v", err)
+	}
+
+	afterAcc, err := st.GetAccount(acc.ID)
+	if err != nil {
+		t.Fatalf("GetAccount 失败: %v", err)
+	}
+	if afterAcc.LastSyncedUID != 102 || afterAcc.TotalCount != 1 {
+		t.Fatalf("新回复邮件游标或计数不预期: LastSyncedUID=%d, TotalCount=%d", afterAcc.LastSyncedUID, afterAcc.TotalCount)
+	}
+	msgs, total, err := st.ListMessages(store.MessageQuery{AccountID: acc.ID, Limit: 10})
+	if err != nil || total != 1 {
+		t.Fatalf("查询入库回复邮件失败: total=%d, err=%v", total, err)
+	}
+	fullMsg, err := st.GetMessage(msgs[0].ID)
+	if err != nil {
+		t.Fatalf("GetMessage 失败: %v", err)
+	}
+	if !strings.Contains(fullMsg.TextBody, "* 9 FETCH (UID 999 )") || !strings.Contains(fullMsg.TextBody, "(test ) {123}") {
+		t.Fatalf("Literal 正文内容被意外篡改: got=%q", fullMsg.TextBody)
+	}
+}
+
+func TestFetchNewUIDsAfterSelfHealsToUIDSearchOnUnrecoverableWireError(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "uid_search_fallback.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:     "quirk@example.com",
+		Provider:  "custom",
+		IMAPHost:  "imap.example.com",
+		IMAPPort:  993,
+		Password:  "dummysecret123456",
+		ProxyMode: "direct",
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+	_ = st.UpdateAccountCursor(acc.ID, 77, 50)
+
+	serveBrokenFetch := func(conn net.Conn) {
+		_, _ = fmt.Fprintf(conn, "* OK [CAPABILITY IMAP4rev1] Broken Server ready\r\n")
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+			line := sc.Text()
+			parts := strings.SplitN(line, " ", 2)
+			if len(parts) < 2 {
+				continue
+			}
+			tag, rest := parts[0], parts[1]
+			upper := strings.ToUpper(rest)
+			switch {
+			case strings.HasPrefix(upper, "SELECT "):
+				_, _ = fmt.Fprintf(conn, "* 2 EXISTS\r\n* OK [UIDVALIDITY 77] ok\r\n* OK [UIDNEXT 52] ok\r\n%s OK [READ-WRITE] SELECT completed\r\n", tag)
+			case strings.HasPrefix(upper, "UID FETCH "):
+				// 模拟极端损坏的 FETCH 属性值（缺少 UID 数字），触发不可恢复的 imapwire 错误
+				_, _ = fmt.Fprintf(conn, "* 2 FETCH (UID NOT_A_NUMBER)\r\n%s OK UID FETCH completed\r\n", tag)
+			case strings.HasPrefix(upper, "UID SEARCH "):
+				_, _ = fmt.Fprintf(conn, "* SEARCH 50 51\r\n%s OK UID SEARCH completed\r\n", tag)
+			default:
+				_, _ = fmt.Fprintf(conn, "%s OK completed\r\n", tag)
+			}
+		}
+	}
+
+	wk := newAccountWorker(acc.ID, st, notify.NewHub(), dir, nil)
+
+	// 第 1 次连接：UID FETCH 遭遇未知 wire 错误 -> 自动标记 preferUIDSearch 并返回无感降级信号
+	cli1, conn1 := dialMockIMAPSession(t, serveBrokenFetch)
+	mbox1, err := cli1.Select("INBOX", nil).Wait()
+	if err != nil {
+		t.Fatalf("Select #1 失败: %v", err)
+	}
+	_, err = wk.fetchNewUIDsAfter(context.Background(), cli1, conn1, 50, mbox1)
+	_ = cli1.Close()
+	if !errors.Is(err, errRetryWithoutBodyStructure) {
+		t.Fatalf("预期返回 errRetryWithoutBodyStructure 触发无感降级，实际 got=%v", err)
+	}
+	if !wk.shouldPreferUIDSearch() {
+		t.Fatalf("预期已记忆 preferUIDSearch=true")
+	}
+
+	// 第 2 次连接：自动切换走 UID SEARCH 成功拿到增量 UID=51，不再触发死循环
+	cli2, conn2 := dialMockIMAPSession(t, serveBrokenFetch)
+	defer cli2.Close()
+	mbox2, err := cli2.Select("INBOX", nil).Wait()
+	if err != nil {
+		t.Fatalf("Select #2 失败: %v", err)
+	}
+	uids, err := wk.fetchNewUIDsAfter(context.Background(), cli2, conn2, 50, mbox2)
+	if err != nil {
+		t.Fatalf("降级走 UID SEARCH 后不应报错: %v", err)
+	}
+	if !reflect.DeepEqual(uids, []imap.UID{51}) {
+		t.Fatalf("增量 UID 结果不预期: got=%v, want=[51]", uids)
+	}
+}
+
+func TestIMAPWireNormalizerChunkedReadsZeroLiteralAndQuotes(t *testing.T) {
+	c1, s1 := net.Pipe()
+	defer c1.Close()
+
+	rawStream := strings.Join([]string{
+		"* OK [CAPABILITY IMAP4rev1] Welcome (server ready ) {99}",
+		"* 1 FETCH (   )",
+		"* 2 FETCH ( UID  201  FLAGS ( \\Seen  \\Draft ) ENVELOPE (\"Mon\" \"Subj \\\"(keep )\\\" {5}\" NIL) BODY[1] {0}",
+		"  UID 201 )",
+		"A01 OK FETCH completed (0.01 sec )",
+		"",
+	}, "\r\n")
+
+	go func() {
+		_, _ = s1.Write([]byte(rawStream))
+		_ = s1.Close()
+	}()
+
+	norm := newIMAPWireNormalizerConn(c1)
+	var out strings.Builder
+	var smallBuf [5]byte // 故意以 5 字节微缓冲跨行、跨 Literal 读取，检验流式状态机正确性
+	for {
+		n, err := norm.Read(smallBuf[:])
+		if n > 0 {
+			out.Write(smallBuf[:n])
+		}
+		if err != nil {
+			break
+		}
+	}
+
+	wantStream := strings.Join([]string{
+		"* OK [CAPABILITY IMAP4rev1] Welcome (server ready ) {99}",
+		"* 1 FETCH ()",
+		"* 2 FETCH (UID 201 FLAGS (\\Seen \\Draft) ENVELOPE (\"Mon\" \"Subj \\\"(keep )\\\" {5}\" NIL) BODY[1] {0}",
+		" UID 201)",
+		"A01 OK FETCH completed (0.01 sec )",
+		"",
+	}, "\r\n")
+
+	if out.String() != wantStream {
+		t.Fatalf("流式协议净化结果不预期:\ngot:\n%q\nwant:\n%q", out.String(), wantStream)
+	}
+}
+
+
 

@@ -73,9 +73,16 @@ type AccountWorker struct {
 	minimalTries     map[string]int
 	poisonSkipUIDs   map[string]struct{}
 	skipSpamList     bool
+	preferUIDSearch  bool
 	manualPending    bool
 	lastHotAt        time.Time
-	syncProgress     SyncProgress
+
+	verifiedEmptyUIDValidity uint32
+	verifiedEmptyUIDNext     imap.UID
+	verifiedEmptyNumMessages uint32
+	verifiedEmptyStreak      int
+
+	syncProgress SyncProgress
 	syncSeq          uint64
 	syncWaiters      map[uint64]chan struct{}
 	cancel           context.CancelFunc
@@ -223,6 +230,59 @@ func (w *AccountWorker) shouldSkipSpamList() bool {
 	v := w.skipSpamList
 	w.mu.Unlock()
 	return v
+}
+
+func (w *AccountWorker) markPreferUIDSearch() {
+	w.mu.Lock()
+	w.preferUIDSearch = true
+	w.mu.Unlock()
+}
+
+func (w *AccountWorker) shouldPreferUIDSearch() bool {
+	w.mu.Lock()
+	v := w.preferUIDSearch
+	w.mu.Unlock()
+	return v
+}
+
+func (w *AccountWorker) resetVerifiedEmptyPoll() {
+	w.mu.Lock()
+	w.verifiedEmptyUIDValidity = 0
+	w.verifiedEmptyUIDNext = 0
+	w.verifiedEmptyNumMessages = 0
+	w.verifiedEmptyStreak = 0
+	w.mu.Unlock()
+}
+
+func (w *AccountWorker) recordVerifiedEmptyPoll(mbox *imap.SelectData) {
+	if mbox == nil || mbox.UIDValidity == 0 || mbox.UIDNext <= 1 {
+		return
+	}
+	w.mu.Lock()
+	if w.verifiedEmptyUIDValidity == mbox.UIDValidity &&
+		w.verifiedEmptyUIDNext == mbox.UIDNext &&
+		w.verifiedEmptyNumMessages == mbox.NumMessages {
+		w.verifiedEmptyStreak++
+	} else {
+		w.verifiedEmptyUIDValidity = mbox.UIDValidity
+		w.verifiedEmptyUIDNext = mbox.UIDNext
+		w.verifiedEmptyNumMessages = mbox.NumMessages
+		w.verifiedEmptyStreak = 1
+	}
+	w.mu.Unlock()
+}
+
+func (w *AccountWorker) canSkipIdlelessEmptyPoll(mbox *imap.SelectData) bool {
+	if mbox == nil || mbox.UIDValidity == 0 || mbox.UIDNext <= 1 {
+		return false
+	}
+	w.mu.Lock()
+	ok := w.verifiedEmptyStreak >= 2 &&
+		w.verifiedEmptyUIDValidity == mbox.UIDValidity &&
+		w.verifiedEmptyUIDNext == mbox.UIDNext &&
+		w.verifiedEmptyNumMessages == mbox.NumMessages
+	w.mu.Unlock()
+	return ok
 }
 
 func (w *AccountWorker) setActiveConn(conn net.Conn) {
@@ -814,8 +874,9 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 				}
 				needSearch = false
 			} else if !supportsIdle && !manualWakeup && !gotUnilateral &&
-				freshAcc.LastSyncedUID > 0 && mbox.UIDNext > 1 && uint32(mbox.UIDNext-1) <= freshAcc.LastSyncedUID {
-				// 服务端分配的下一个 UID 未增长，无需额外发送增量扫描，仅更新时间与保活状态
+				freshAcc.LastSyncedUID > 0 && mbox.UIDNext > 1 &&
+				(uint32(mbox.UIDNext-1) <= freshAcc.LastSyncedUID || w.canSkipIdlelessEmptyPoll(mbox)) {
+				// 服务端分配的下一个 UID 未增长（或跨文件夹 SMTP 发信引起的 UIDNext 空跳变已连续核实无新收件），无需重复发送增量扫描
 				_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
 				needSearch = false
 			}

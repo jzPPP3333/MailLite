@@ -642,9 +642,9 @@ func (w *AccountWorker) syncSpamFolder(
 		return reselectInbox()
 	}
 
-	newUIDs, sErr := fetchNewUIDsAfter(ctx, client, rawConn, lastUID, spamData)
+	newUIDs, sErr := w.fetchNewUIDsAfter(ctx, client, rawConn, lastUID, spamData)
 	if sErr != nil {
-		if isClientClosed(client) {
+		if errors.Is(sErr, errRetryWithoutBodyStructure) || isClientClosed(client) {
 			return nil, sErr
 		}
 		return reselectInbox()

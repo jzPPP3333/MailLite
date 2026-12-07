@@ -307,6 +307,10 @@ func InferPreset(email string) ProviderPreset {
 		return p
 	case "feishu.cn":
 		return builtinPresets["feishu"]
+	case "exmail.qq.com":
+		return builtinPresets["exmail_qq"]
+	case "qiye.aliyun.com":
+		return builtinPresets["aliyun_qiye"]
 	default:
 		p := builtinPresets["custom"]
 		if domain != "" {

@@ -94,15 +94,20 @@ func (w *AccountWorker) syncIncremental(
 		uidValidity = mbox.UIDValidity
 	}
 
-	newUIDs, err := fetchNewUIDsAfter(ctx, client, rawConn, acc.LastSyncedUID, mbox)
+	newUIDs, err := w.fetchNewUIDsAfter(ctx, client, rawConn, acc.LastSyncedUID, mbox)
 	if err != nil {
+		if errors.Is(err, errRetryWithoutBodyStructure) {
+			return err
+		}
 		return fmt.Errorf("检索增量新邮件 UID 失败: %w", err)
 	}
 
 	if len(newUIDs) == 0 {
+		w.recordVerifiedEmptyPoll(mbox)
 		_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
 		return nil
 	}
+	w.resetVerifiedEmptyPoll()
 
 	_ = w.store.UpdateAccountStatus(acc.ID, "syncing", "", false)
 	w.broadcastAccountUpdate()
@@ -110,8 +115,9 @@ func (w *AccountWorker) syncIncremental(
 	return w.fetchAndSaveUIDs(ctx, client, rawConn, acc, uidValidity, newUIDs, isInitial)
 }
 
-// fetchNewUIDsAfter 使用轻量无 literal 的 UID FETCH <last+1>:* (UID) 扫描增量邮件（避免大收件箱 UID SEARCH 超时或报 LIMIT），在特殊非标服务端上自动回退 UID SEARCH
-func fetchNewUIDsAfter(
+// fetchNewUIDsAfter 使用轻量无 literal 的 UID FETCH <last+1>:* (UID RFC822.SIZE) 扫描增量邮件（避免大收件箱 UID SEARCH 超时或报 LIMIT，
+// 同时携带 RFC822.SIZE 规避腾讯 XMIMAP4Server 单属性 UID FETCH (UID) 尾随空格拼接缺陷），在特殊非标服务端上自动记忆并回退 UID SEARCH
+func (w *AccountWorker) fetchNewUIDsAfter(
 	ctx context.Context,
 	client *imapclient.Client,
 	rawConn net.Conn,
@@ -128,31 +134,44 @@ func fetchNewUIDsAfter(
 	var uidSet imap.UIDSet
 	uidSet.AddRange(imap.UID(lastUID+1), 0)
 
-	var fetchList []*imapclient.FetchMessageBuffer
-	fetchErr := runWithConnTimeout(ctx, rawConn, 20*time.Second, func() error {
-		var e error
-		fetchList, e = client.Fetch(uidSet, &imap.FetchOptions{UID: true}).Collect()
-		return e
-	})
-	if fetchErr == nil {
-		seen := make(map[uint32]struct{}, len(fetchList))
-		out := make([]imap.UID, 0, len(fetchList))
-		for _, item := range fetchList {
-			u32 := uint32(item.UID)
-			if u32 > lastUID {
-				if _, dup := seen[u32]; !dup {
-					seen[u32] = struct{}{}
-					out = append(out, item.UID)
+	if !w.shouldPreferUIDSearch() {
+		var fetchList []*imapclient.FetchMessageBuffer
+		fetchErr := runWithConnTimeout(ctx, rawConn, 20*time.Second, func() error {
+			var e error
+			fetchList, e = client.Fetch(uidSet, &imap.FetchOptions{
+				UID:        true,
+				RFC822Size: true,
+			}).Collect()
+			return e
+		})
+		if fetchErr == nil {
+			seen := make(map[uint32]struct{}, len(fetchList))
+			out := make([]imap.UID, 0, len(fetchList))
+			for _, item := range fetchList {
+				u32 := uint32(item.UID)
+				if u32 > lastUID {
+					if _, dup := seen[u32]; !dup {
+						seen[u32] = struct{}{}
+						out = append(out, item.UID)
+					}
 				}
 			}
+			sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+			return out, nil
 		}
-		sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-		return out, nil
-	}
 
-	var imapErr *imap.Error
-	if !errors.As(fetchErr, &imapErr) || isClientClosed(client) {
-		return nil, fetchErr
+		if isIMAPWireError(fetchErr) {
+			w.markPreferUIDSearch()
+			if isClientClosed(client) {
+				return nil, errRetryWithoutBodyStructure
+			}
+		} else {
+			var imapErr *imap.Error
+			if !errors.As(fetchErr, &imapErr) || isClientClosed(client) {
+				return nil, fetchErr
+			}
+			w.markPreferUIDSearch()
+		}
 	}
 
 	var searchData *imap.SearchData
@@ -696,7 +715,10 @@ func fetchSingleByUIDSafe(
 		var list []*imapclient.FetchMessageBuffer
 		err := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
 			var e error
-			list, e = client.Fetch(uSet, &imap.FetchOptions{UID: true}).Collect()
+			list, e = client.Fetch(uSet, &imap.FetchOptions{
+				UID:        true,
+				RFC822Size: true,
+			}).Collect()
 			return e
 		})
 		if err != nil {
