@@ -1,17 +1,23 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowUp, Check, CheckCheck, Loader2, Mail, MessageSquare,
-  MoreHorizontal, Star,
+  ArrowDown, ArrowUp, Columns3, Loader2, Mail, MessageSquare, MoreHorizontal,
+  PanelLeft, ShieldCheck, Sparkles, Star,
 } from 'lucide-react';
 import {
   api, copyText, type Account, type ChatBubbleMessage, type MessageSummary,
   type SenderThread, type TGPrefAction,
 } from '../api/client';
+import {
+  AttachmentPreviewModal,
+  type PreviewAttachmentTarget,
+} from '../components/AttachmentPreviewModal';
+import { SenderAvatar } from '../components/SenderAvatar';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs, type DefaultMailBodyMode } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
 import type { ActiveChatTarget } from './TelegramChatList';
+import { isStaleSameLangTranslation } from '../utils/mailLanguage';
 import {
   TelegramBodyModeSwitcher,
   TelegramMessageAccountBadge,
@@ -27,11 +33,22 @@ import {
   type UnreadBannerSnapshot,
 } from './stream/TelegramStreamHeader';
 import {
-  formatTGBubbleTime, formatTGDatePill, getAvatarGradient, getAvatarInitials,
-  getDayKey, normalizeSubjectTopic,
+  countRemoteImagesInHTML,
+  extractWaitingOnYouQuestions,
+  formatTGBubbleTime,
+  formatTGDatePill,
+  getAvatarGradient,
+  getAvatarInitials,
+  getDayKey,
+  normalizeSubjectTopic,
 } from './tgUtils';
 
 export type { UnreadBannerSnapshot };
+
+export interface FocusedMessageTarget {
+  id: number;
+  nonce: number;
+}
 
 interface TelegramBubbleStreamProps {
   activeChat: ActiveChatTarget | null;
@@ -44,9 +61,14 @@ interface TelegramBubbleStreamProps {
   loading: boolean;
   loadingOlder: boolean;
   unreadBanner?: UnreadBannerSnapshot | null;
+  focusedMessageTarget?: FocusedMessageTarget | null;
   chatDisplayMode: 'bubble' | 'card';
   onChangeChatDisplayMode: (mode: 'bubble' | 'card') => void;
   inspectorOpen: boolean;
+  sidebarCollapsed?: boolean;
+  onExpandSidebar?: () => void;
+  onSwitchClassic?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
+  onOpenPalette?: () => void;
   onToggleInspector: () => void;
   resolvedTheme: ResolvedTheme;
   chatSearch: string;
@@ -54,7 +76,13 @@ interface TelegramBubbleStreamProps {
   onBackMobile: () => void;
   onLoadOlder: () => void;
   onOpenHTMLModal: (msg: ChatBubbleMessage) => void;
-  onOpenComposeWithDraft?: (toEmail: string, defaultAccountId?: number) => void;
+  onOpenComposeWithDraft?: (
+    presetTo?: string,
+    defaultAccountId?: number,
+    draftBody?: string,
+    draftSubject?: string,
+    draftFiles?: File[]
+  ) => void;
   onToggleStar: (msg: ChatBubbleMessage) => void;
   onToggleRead: (msg: ChatBubbleMessage) => void;
   onDeleteMessage: (msg: ChatBubbleMessage) => void;
@@ -73,12 +101,12 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const {
     activeChat, currentSenderThread, accounts, accountScopeId = 0,
     onChangeAccountScope, messagesDesc, total, loading, loadingOlder,
-    unreadBanner, chatDisplayMode, onChangeChatDisplayMode, inspectorOpen,
-    onToggleInspector, resolvedTheme, chatSearch, onChatSearchChange,
-    onBackMobile, onLoadOlder, onOpenHTMLModal, onOpenComposeWithDraft,
-    onToggleStar, onToggleRead, onDeleteMessage, onMarkChatAllRead,
-    onPrefAction, onSentMessage, onSyncAccount, onEditAccount,
-    onUpdateCachedTranslation,
+    unreadBanner, focusedMessageTarget, chatDisplayMode, onChangeChatDisplayMode, inspectorOpen,
+    sidebarCollapsed, onExpandSidebar, onSwitchClassic, onOpenPalette, onToggleInspector,
+    resolvedTheme, chatSearch, onChatSearchChange, onBackMobile, onLoadOlder,
+    onOpenHTMLModal, onOpenComposeWithDraft, onToggleStar, onToggleRead,
+    onDeleteMessage, onMarkChatAllRead, onPrefAction, onSentMessage,
+    onSyncAccount, onEditAccount, onUpdateCachedTranslation,
   } = props;
 
   const { tr } = useI18n();
@@ -88,6 +116,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef<boolean>(true);
+  const lastKnownScrollHeightRef = useRef<number>(0);
   const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
   const prevChatKeyRef = useRef<string>('');
   const prevLatestIdRef = useRef<number>(0);
@@ -101,6 +130,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const [mobileMenuMsgId, setMobileMenuMsgId] = useState<number | null>(null);
   const [quotedMsg, setQuotedMsg] = useState<ChatBubbleMessage | null>(null);
   const [richModeOverrideIds, setRichModeOverrideIds] = useState<Record<number, DefaultMailBodyMode>>({});
+  const [previewTarget, setPreviewTarget] = useState<PreviewAttachmentTarget | null>(null);
 
   const [copiedId, setCopiedId] = useState<string | number | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
@@ -111,6 +141,33 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const [translatedOpenIds, setTranslatedOpenIds] = useState<Record<number, boolean>>({});
   const [translatingIds, setTranslatingIds] = useState<Record<number, boolean>>({});
   const [translateErrById, setTranslateErrById] = useState<Record<number, string>>({});
+
+  // 本地持久化每个会话「✦ 等你回复」卡片已完成的最新邮件 ID
+  const [waitingDoneMap, setWaitingDoneMap] = useState<Record<string, number>>(() => {
+    try {
+      const raw = localStorage.getItem('mh_tg_waiting_done');
+      if (!raw) return {};
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, number>;
+      }
+      return {};
+    } catch {
+      return {};
+    }
+  });
+
+  const dismissWaitingCard = (senderKey: string, latestInboundId: number) => {
+    setWaitingDoneMap((prev) => {
+      const next = { ...prev, [senderKey]: latestInboundId };
+      try {
+        localStorage.setItem('mh_tg_waiting_done', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   const chatIdentity = useMemo(() => {
     if (!activeChat) return '';
@@ -130,11 +187,24 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     setNewBelowCount(0);
     setMobileMenuMsgId(null);
     setQuotedMsg(null);
+    setPreviewTarget(null);
     setFullHTMLById({});
     setFullTextById({});
     setFullTransHTMLById({});
     setExpandedIds({});
   }, [chatIdentity]);
+
+  const lastHandledFocusNonceRef = useRef<number>(0);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollRefineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      if (scrollRefineTimerRef.current) clearTimeout(scrollRefineTimerRef.current);
+    };
+  }, []);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -148,16 +218,52 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     }
 
     const latestId = orderedMessages.length > 0 ? orderedMessages[orderedMessages.length - 1].id : 0;
+    const hasPendingFocus = Boolean(
+      !loading &&
+        focusedMessageTarget &&
+        focusedMessageTarget.nonce !== lastHandledFocusNonceRef.current &&
+        orderedMessages.some((m) => m.id === focusedMessageTarget.id)
+    );
+
+    const applyFocusScrollAndHighlight = (targetId: number, nonce: number) => {
+      lastHandledFocusNonceRef.current = nonce;
+      stickToBottomRef.current = false;
+      setHighlightedMsgId(targetId);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = setTimeout(() => {
+        setHighlightedMsgId((prev) => (prev === targetId ? null : prev));
+      }, 2600);
+
+      const targetNode = document.getElementById(`tg-msg-${targetId}`);
+      targetNode?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (scrollRefineTimerRef.current) clearTimeout(scrollRefineTimerRef.current);
+      scrollRefineTimerRef.current = setTimeout(() => {
+        document
+          .getElementById(`tg-msg-${targetId}`)
+          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 180);
+    };
 
     if (prevChatKeyRef.current !== chatIdentity) {
       if (!loading) {
-        el.scrollTop = el.scrollHeight;
-        stickToBottomRef.current = true;
         prevChatKeyRef.current = chatIdentity;
         prevLatestIdRef.current = latestId;
-        setShowScrollBottom(false);
         setNewBelowCount(0);
+        if (hasPendingFocus && focusedMessageTarget) {
+          applyFocusScrollAndHighlight(focusedMessageTarget.id, focusedMessageTarget.nonce);
+        } else {
+          el.scrollTop = el.scrollHeight;
+          lastKnownScrollHeightRef.current = el.scrollHeight;
+          stickToBottomRef.current = true;
+          setShowScrollBottom(false);
+        }
       }
+      return;
+    }
+
+    if (hasPendingFocus && focusedMessageTarget) {
+      prevLatestIdRef.current = Math.max(prevLatestIdRef.current, latestId);
+      applyFocusScrollAndHighlight(focusedMessageTarget.id, focusedMessageTarget.nonce);
       return;
     }
 
@@ -172,19 +278,29 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         setNewBelowCount((c) => c + 1);
       }
     }
-  }, [orderedMessages, chatIdentity, loading]);
+  }, [orderedMessages, chatIdentity, loading, focusedMessageTarget]);
 
   const handleRichContentResize = () => {
     const el = scrollRef.current;
     if (!el || prependAnchorRef.current) return;
-    if (stickToBottomRef.current) el.scrollTop = el.scrollHeight;
+    if (stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+      lastKnownScrollHeightRef.current = el.scrollHeight;
+    }
   };
 
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickToBottomRef.current = distFromBottom < 120;
+    // 若 scrollHeight 刚因图片异步加载而陡增，不因瞬时 distFromBottom 增大误判用户脱离底部
+    const grewByAsyncContent =
+      lastKnownScrollHeightRef.current > 0 &&
+      el.scrollHeight > lastKnownScrollHeightRef.current + 8;
+    if (!grewByAsyncContent) {
+      stickToBottomRef.current = distFromBottom < 140;
+    }
+    lastKnownScrollHeightRef.current = el.scrollHeight;
     const farFromBottom = distFromBottom > 220;
     setShowScrollBottom(farFromBottom);
     if (!farFromBottom && newBelowCount > 0) setNewBelowCount(0);
@@ -221,6 +337,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   const unreadInLoaded = useMemo(
     () => orderedMessages.filter((m) => !m.is_read).length,
+    [orderedMessages]
+  );
+
+  const waitingData = useMemo(
+    () => extractWaitingOnYouQuestions(orderedMessages, 3),
     [orderedMessages]
   );
 
@@ -282,8 +403,18 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
       await ensureFullMessageBodies(msg);
     }
 
+    const staleSameLang = isStaleSameLangTranslation({
+      origSubject: msg.subject,
+      origText: fullTextById[msg.id] ?? msg.text_body,
+      origHTML: fullHTMLById[msg.id] ?? msg.html_body,
+      transSubject: msg.translated_subject,
+      transBody: msg.translated_body,
+      transHTML: fullTransHTMLById[msg.id] ?? msg.translated_html,
+    });
     const hasReadyTranslation = Boolean(
-      (msg.translated_body || msg.translated_subject) && (!wantsRichHTML || msg.has_translated_html)
+      !staleSameLang &&
+        (msg.translated_body || msg.translated_subject) &&
+        (!wantsRichHTML || msg.has_translated_html)
     );
     if (hasReadyTranslation) {
       setTranslatedOpenIds((prev) => ({ ...prev, [msg.id]: true }));
@@ -323,20 +454,46 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   if (!activeChat) {
     return (
-      <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center justify-center p-6 select-none gap-2.5">
-        <div className="px-5 py-3 rounded-2xl bg-black/25 dark:bg-tg-panel/88 backdrop-blur-md text-white text-xs sm:text-sm font-medium shadow-sm flex items-center gap-2">
-          <MessageSquare className="w-4 h-4 opacity-85" />
-          <span>
-            {tr(
-              '在左侧选择一个联系人对话或邮箱频道开始看信',
-              'Select a conversation or mailbox channel on the left to start reading'
+      <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center justify-center p-6 select-none relative desktop-titlebar-pad">
+        <div className="hidden md:block absolute inset-x-0 top-0 h-13.5 desktop-drag-region" />
+        {sidebarCollapsed && onExpandSidebar && (
+          <div className="hidden md:flex items-center gap-1.5 absolute left-4 top-3.5 desktop-tg-empty-expand z-10">
+            <button
+              type="button"
+              onClick={onExpandSidebar}
+              title={tr('显示边栏', 'Show sidebar')}
+              aria-label={tr('显示边栏', 'Show sidebar')}
+              className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center cursor-pointer"
+            >
+              <PanelLeft className="w-3.5 h-3.5" />
+            </button>
+            {onSwitchClassic && (
+              <a
+                href="/"
+                onClick={onSwitchClassic}
+                title={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
+                aria-label={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
+                className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer"
+              >
+                <Columns3 className="w-3.5 h-3.5" />
+              </a>
             )}
-          </span>
+          </div>
+        )}
+
+        <div className="w-12 h-12 rounded-2xl bg-[#f6f6f8] dark:bg-tg-bubble-in border border-black/[0.06] dark:border-white/[0.08] flex items-center justify-center text-tg-accent dark:text-tg-accent-soft mb-3">
+          <MessageSquare className="w-5 h-5" />
         </div>
-        <div className="text-[11px] text-slate-700/80 dark:text-tg-muted/85 font-medium">
+        <div className="text-[14px] font-semibold text-[#1d1d1f] dark:text-tg-text">
           {tr(
-            '⌘K 聚光灯全文搜索 · Alt+↑/↓ 切换对话 · Alt+I 联系人透视侧栏',
-            '⌘K Spotlight Search · Alt+↑/↓ Switch Chat · Alt+I Contact Inspector'
+            '在左侧选择一个联系人或订阅对话',
+            'Select a conversation on the left to start reading'
+          )}
+        </div>
+        <div className="mt-1.5 text-xs text-[#86868b] dark:text-tg-subtle">
+          {tr(
+            '⌘K 聚光灯全文检索 · Alt+↑/↓ 快速切换对话 · Alt+I 联系人信息侧栏',
+            '⌘K Spotlight Search · Alt+↑/↓ Switch Chat · Alt+I Contact Info'
           )}
         </div>
       </main>
@@ -363,6 +520,13 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
       ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
+  const showWaitingCard =
+    activeChat.kind === 'sender' &&
+    !headerMeta.isFeedSender &&
+    !chatSearch.trim() &&
+    waitingData.items.length > 0 &&
+    waitingDoneMap[activeChat.senderKey] !== waitingData.latestInboundId;
+
   return (
     <main
       onTouchStart={(e) => {
@@ -376,16 +540,19 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         const end = e.changedTouches[0];
         if (end.clientX - start.x > 68 && Math.abs(end.clientY - start.y) < 42) onBackMobile();
       }}
-      className="flex-1 min-w-0 h-full flex flex-col relative tg-chat-wallpaper safe-area-top"
+      className="flex-1 min-w-0 min-h-0 overflow-hidden h-full flex flex-col relative tg-chat-wallpaper desktop-titlebar-pad"
     >
       <TelegramStreamHeader
         activeChat={activeChat} meta={headerMeta} currentSenderThread={currentSenderThread}
         accounts={accounts} accountScopeId={accountScopeId} latestOTPMessage={latestOTPMessage}
         copiedId={copiedId} chatDisplayMode={chatDisplayMode} defaultBodyMode={defaultBodyMode}
         allowRemoteImages={allowRemoteImages} searchBarOpen={searchBarOpen} chatSearch={chatSearch}
-        inspectorOpen={inspectorOpen} activeUnreadBanner={activeUnreadBanner}
+        inspectorOpen={inspectorOpen} sidebarCollapsed={sidebarCollapsed}
+        activeUnreadBanner={activeUnreadBanner}
         showUnreadJumpBar={Boolean(activeUnreadBanner && activeUnreadBanner.count > 1)}
-        onBackMobile={onBackMobile} onToggleInspector={onToggleInspector}
+        onBackMobile={onBackMobile} onExpandSidebar={onExpandSidebar}
+        onSwitchClassic={onSwitchClassic}
+        onOpenPalette={onOpenPalette} onToggleInspector={onToggleInspector}
         onChangeAccountScope={onChangeAccountScope}
         onCopyHeaderOTP={(code) => handleCopyTextWithKey(code, 'header')}
         onChangeChatDisplayMode={onChangeChatDisplayMode}
@@ -400,23 +567,23 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         onSyncAccount={onSyncAccount} onEditAccount={onEditAccount} onJumpToFirstUnread={jumpToFirstUnread}
       />
 
-      {/* 对话正序滚动主视口 */}
+      {/* 对话正序滚动主视口（纯净无壁纸画布） */}
       <div
         ref={scrollRef}
         onScroll={handleScroll}
         onClick={() => {
           if (mobileMenuMsgId !== null) setMobileMenuMsgId(null);
         }}
-        className="flex-1 overflow-y-auto px-3 sm:px-6 lg:px-8 py-4"
+        className="flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-6 lg:px-8 pt-4 pb-6 desktop-no-drag"
       >
-        <div className="max-w-3xl mx-auto space-y-2.5">
+        <div className="max-w-[812px] mx-auto space-y-3.5">
           {orderedMessages.length < total && (
             <div className="flex justify-center pb-1">
               <button
                 type="button"
                 disabled={loadingOlder}
                 onClick={handleClickLoadOlder}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-white hover:bg-slate-50 dark:bg-tg-panel-alt dark:hover:bg-tg-hover text-slate-700 dark:text-tg-text border border-slate-200/80 dark:border-tg-border-strong text-xs font-medium shadow-xs transition-colors cursor-pointer tabular-nums"
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#f6f6f8] hover:bg-black/[0.07] dark:bg-tg-bubble-in dark:hover:bg-tg-hover text-[#3a3a3c] dark:text-tg-text border border-black/[0.07] dark:border-white/[0.09] text-xs font-medium transition-colors cursor-pointer tabular-nums"
               >
                 {loadingOlder ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUp className="w-3.5 h-3.5" />}
                 <span>
@@ -432,11 +599,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
           )}
 
           {loading && orderedMessages.length === 0 ? (
-            <div className="py-12 space-y-3 max-w-md mx-auto">
+            <div className="py-12 space-y-3.5 max-w-md mx-auto">
               {[1, 2, 3].map((k) => (
                 <div
                   key={k}
-                  className={`h-20 rounded-2xl bg-white/75 dark:bg-tg-bubble-in/80 animate-pulse ${
+                  className={`h-20 rounded-[18px] bg-[#eeeef1] dark:bg-tg-bubble-in animate-pulse ${
                     k === 2 ? 'ml-auto w-3/4' : 'w-4/5'
                   }`}
                 />
@@ -444,7 +611,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
             </div>
           ) : orderedMessages.length === 0 ? (
             <div className="py-16 flex justify-center">
-              <div className="px-5 py-3 rounded-2xl bg-white dark:bg-tg-panel-alt text-slate-600 dark:text-tg-text border border-slate-200/80 dark:border-tg-border text-xs shadow-2xs">
+              <div className="px-5 py-3 rounded-2xl bg-[#f6f6f8] dark:bg-tg-bubble-in text-[#6e6e73] dark:text-tg-muted border border-black/[0.06] dark:border-white/[0.08] text-xs">
                 {tr('当前会话暂无邮件消息', 'No messages in this chat yet')}
               </div>
             </div>
@@ -485,6 +652,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                 fullTransHTML: fullTransHTMLById[msg.id],
               });
 
+              const remoteTrackerCount =
+                !isOutbound && !allowRemoteImages
+                  ? countRemoteImagesInHTML(fullHTMLById[msg.id] || msg.html_body)
+                  : 0;
+
               const showMobileActions = mobileMenuMsgId === msg.id;
 
               const actionButtons = (
@@ -512,7 +684,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
               );
 
               const accountBadgeNode =
-                !isOutbound && activeChat.kind !== 'channel' ? (
+                !isOutbound && accounts.length > 1 && activeChat.kind !== 'channel' ? (
                   <TelegramMessageAccountBadge
                     msg={msg}
                     copied={copiedId === `acc:${msg.id}`}
@@ -520,14 +692,55 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                   />
                 ) : null;
 
-              const changeModeOverride = (mode: DefaultMailBodyMode) =>
+              const hasModeOverride =
+                richModeOverrideIds[msg.id] !== undefined &&
+                richModeOverrideIds[msg.id] !== defaultBodyMode;
+
+              const changeModeOverride = (mode: DefaultMailBodyMode) => {
                 setRichModeOverrideIds((prev) => ({ ...prev, [msg.id]: mode }));
+                if (mode !== 'plain') {
+                  void ensureFullMessageBodies(msg);
+                }
+                if (typeof window !== 'undefined') {
+                  window.requestAnimationFrame(() => {
+                    const scrollEl = scrollRef.current;
+                    const msgEl = document.getElementById(`tg-msg-${msg.id}`);
+                    if (!scrollEl || !msgEl) return;
+                    const scrollRect = scrollEl.getBoundingClientRect();
+                    const msgRect = msgEl.getBoundingClientRect();
+                    const bottomOverflow = msgRect.bottom - (scrollRect.bottom - 12);
+                    if (bottomOverflow > 0 && bottomOverflow < 180) {
+                      scrollEl.scrollBy({
+                        top: bottomOverflow + 8,
+                        behavior: 'smooth',
+                      });
+                    }
+                  });
+                }
+              };
+
+              const peerLabel =
+                activeChat.kind === 'sender'
+                  ? headerMeta.headerTitle
+                  : msg.to_address || tr('收件人', 'Recipient');
+
+              const avatarSeed = isOutbound
+                ? msg.account_email || 'me'
+                : msg.from_address || msg.sender_key;
+              const avatarInitials = isOutbound
+                ? getAvatarInitials(msg.account_name || msg.account_email || tr('我', 'Me'), msg.account_email)
+                : getAvatarInitials(msg.from_name || headerMeta.headerTitle, msg.from_address);
+
+              const isFocusedHighlight = highlightedMsgId === msg.id;
+              const focusRingClass = isFocusedHighlight
+                ? ' ring-2 ring-tg-accent ring-offset-2 ring-offset-white dark:ring-offset-tg-canvas shadow-[0_0_20px_rgba(36,129,204,0.28)]'
+                : '';
 
               return (
                 <div key={msg.id} id={`tg-msg-${msg.id}`}>
                   {showDateDivider && (
-                    <div className="flex justify-center my-2 select-none">
-                      <span className="px-3 py-0.5 rounded-full bg-white dark:bg-tg-panel-alt text-slate-600 dark:text-tg-text border border-slate-200/70 dark:border-tg-border text-[11px] font-medium shadow-2xs">
+                    <div className="flex justify-center my-3 select-none">
+                      <span className="text-[11.5px] font-medium text-[#86868b] dark:text-tg-subtle">
                         {formatTGDatePill(msg.received_at)}
                       </span>
                     </div>
@@ -536,31 +749,48 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                   {showUnreadDivider && <TelegramUnreadDivider count={activeUnreadBanner.count} />}
 
                   {chatDisplayMode === 'card' ? (
-                    <div className="group/msg relative w-full rounded-2xl bg-white dark:bg-tg-bubble-in border border-slate-200/80 dark:border-white/8 shadow-xs p-4 transition-colors">
+                    <div className={`group/msg relative w-full rounded-[18px] bg-[#f8f8fa] dark:bg-tg-bubble-in border border-black/[0.07] dark:border-white/[0.08] p-4 transition-all duration-300${focusRingClass}`}>
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div
-                            className={`w-9 h-9 rounded-full bg-gradient-to-br ${getAvatarGradient(
-                              isOutbound ? msg.account_email : msg.from_address || msg.sender_key
-                            )} text-white font-bold text-xs flex items-center justify-center shrink-0`}
-                          >
-                            {getAvatarInitials(
-                              isOutbound ? tr('我', 'Me') : msg.from_name || msg.from_address,
-                              msg.from_address
-                            )}
-                          </div>
+                          {isOutbound ? (
+                            <div
+                              className={`w-9 h-9 rounded-full bg-gradient-to-br ${getAvatarGradient(
+                                avatarSeed
+                              )} text-white font-bold text-xs flex items-center justify-center shrink-0`}
+                            >
+                              {avatarInitials}
+                            </div>
+                          ) : (
+                            <SenderAvatar
+                              address={msg.from_address || avatarSeed}
+                              name={msg.from_name}
+                              sizeClass="w-9 h-9"
+                              roundedClass={headerMeta.isFeedSender ? 'rounded-[9px]' : 'rounded-full'}
+                              tgFallback={
+                                <div
+                                  className={`w-9 h-9 ${
+                                    headerMeta.isFeedSender ? 'rounded-[9px]' : 'rounded-full'
+                                  } bg-gradient-to-br ${getAvatarGradient(
+                                    avatarSeed
+                                  )} text-white font-bold text-xs flex items-center justify-center shrink-0`}
+                                >
+                                  {avatarInitials}
+                                </div>
+                              }
+                            />
+                          )}
                           <div className="min-w-0">
-                            <div className="text-sm font-bold text-slate-900 dark:text-white break-words leading-snug">
+                            <div className="text-[14px] font-bold text-[#1d1d1f] dark:text-tg-text break-words leading-snug">
                               {isTranslatedOpen && msg.translated_subject
                                 ? msg.translated_subject
                                 : msg.subject || tr('（无主题）', '(No subject)')}
                             </div>
                             <div
                               data-allhub-outbound-account={isOutbound ? msg.account_email : undefined}
-                              className="text-[11px] text-slate-500 dark:text-tg-muted truncate mt-0.5"
+                              className="text-[11.5px] text-[#86868b] dark:text-tg-muted truncate mt-0.5"
                             >
                               {isOutbound
-                                ? `${tr('我', 'Me')} (${msg.account_email}) → ${msg.to_address}`
+                                ? `${tr('发给', 'To')} ${peerLabel} (${msg.account_email})`
                                 : `${msg.from_name || msg.from_address}${
                                     msg.from_name && msg.from_address ? ` <${msg.from_address}>` : ''
                                   }`}
@@ -571,7 +801,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         <div className="flex flex-col items-end gap-1 shrink-0">
                           <div className="flex items-center gap-1.5">
                             {accountBadgeNode}
-                            <span className="text-[11px] text-slate-400 dark:text-tg-muted tabular-nums">
+                            <span className="text-[11px] text-[#86868b] dark:text-tg-subtle tabular-nums">
                               {formatTGBubbleTime(msg.received_at)}
                             </span>
                           </div>
@@ -581,6 +811,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
                       <TelegramMessageBody
                         variant="card"
+                        isOutbound={isOutbound}
                         msg={msg}
                         bodyState={bodyState}
                         expanded={expanded}
@@ -595,166 +826,329 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         onCopyTextWithKey={handleCopyTextWithKey}
                         onChangeModeOverride={changeModeOverride}
                         onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                        onPreviewAttachment={(att) =>
+                          setPreviewTarget({ messageId: msg.id, attachment: att })
+                        }
                       />
                     </div>
-                  ) : (
-                    <div className={`group/msg relative flex items-end gap-2 ${isOutbound ? 'justify-end' : 'justify-start'}`}>
-                      {showSenderHeader && (
+                  ) : isOutbound ? (
+                    /* 对标 ChatInbox 发件气泡：右上方「发给 xxx」+ 柔和蓝底气泡 + 右侧个人小头像 + 右下方「HH:mm · 已发送」 */
+                    <div className="group/msg flex flex-col items-end">
+                      <div className="mb-1 pr-9 flex items-center gap-1.5 text-[11px] text-[#86868b] dark:text-tg-subtle">
+                        <span data-allhub-outbound-account={msg.account_email} className="truncate">
+                          {accounts.length > 1
+                            ? tr(
+                                `通过 ${msg.account_name || msg.account_email.split('@')[0]} 发给 ${peerLabel}`,
+                                `To ${peerLabel} via ${msg.account_name || msg.account_email.split('@')[0]}`
+                              )
+                            : tr(`发给 ${peerLabel}`, `To ${peerLabel}`)}
+                        </span>
+                      </div>
+
+                      <div className="flex items-end justify-end gap-2 max-w-full">
                         <div
-                          className={`w-7 h-7 rounded-full bg-gradient-to-br ${getAvatarGradient(
-                            msg.from_address || msg.sender_key
+                          className={`relative w-fit ${
+                            bodyState.showNativeRich
+                              ? 'min-w-[256px] sm:min-w-[360px] max-w-[88vw] sm:max-w-[648px] md:max-w-[688px]'
+                              : 'max-w-[85vw] sm:max-w-[540px]'
+                          } rounded-[18px] bg-tg-bubble-out-light dark:bg-tg-bubble-out px-4 py-2.5 transition-all duration-300${focusRingClass}`}
+                        >
+                          <div
+                            className={`${
+                              showMobileActions ? 'flex' : 'hidden md:group-hover/msg:flex'
+                            } absolute -top-4 left-2 z-20`}
+                          >
+                            {actionButtons}
+                          </div>
+
+                          {!isRepeatedSubject && msg.subject && (
+                            <div className="flex items-center justify-between gap-2 mb-1.5 pb-1.5 border-b border-[#14263b]/10 dark:border-white/12">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <Mail className="w-3.5 h-3.5 text-tg-accent-ink dark:text-tg-accent-soft shrink-0" />
+                                <span className="text-[13px] font-semibold text-[#14263b] dark:text-white leading-snug break-words">
+                                  {isTranslatedOpen && msg.translated_subject
+                                    ? msg.translated_subject
+                                    : msg.subject}
+                                </span>
+                              </div>
+                            </div>
+                          )}
+
+                          <TelegramMessageBody
+                            variant="bubble"
+                            isOutbound={true}
+                            msg={msg}
+                            bodyState={bodyState}
+                            expanded={expanded}
+                            hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
+                            loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
+                            resolvedTheme={resolvedTheme}
+                            allowRemoteImages={allowRemoteImages}
+                            transErr={transErr}
+                            copiedId={copiedId}
+                            onToggleExpand={() => handleExpandText(msg, expanded)}
+                            onContentResize={handleRichContentResize}
+                            onCopyTextWithKey={handleCopyTextWithKey}
+                            onChangeModeOverride={changeModeOverride}
+                            onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                            onPreviewAttachment={(att) =>
+                              setPreviewTarget({ messageId: msg.id, attachment: att })
+                            }
+                          />
+                        </div>
+
+                        <div
+                          className={`w-6.5 h-6.5 rounded-full bg-gradient-to-br ${getAvatarGradient(
+                            avatarSeed
                           )} text-white font-bold text-[10px] flex items-center justify-center shrink-0 mb-0.5 shadow-2xs`}
                         >
-                          {getAvatarInitials(msg.from_name, msg.from_address)}
+                          {avatarInitials}
+                        </div>
+                      </div>
+
+                      <div className="mt-1 pr-9 py-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-normal text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
+                        {msg.has_html && (
+                          <span
+                            className={`${
+                              hasModeOverride
+                                ? 'inline-flex'
+                                : 'hidden group-hover/msg:inline-flex'
+                            } items-center gap-1.5`}
+                          >
+                            <TelegramBodyModeSwitcher
+                              variant="bubble"
+                              effectiveBodyMode={bodyState.effectiveBodyMode}
+                              onChangeMode={changeModeOverride}
+                              onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                            />
+                          </span>
+                        )}
+                        {isTranslatedOpen && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleBubbleTranslate(msg)}
+                            className="text-[10.5px] leading-[1.35] font-medium text-tg-accent-ink dark:text-tg-accent-soft hover:underline cursor-pointer"
+                          >
+                            {tr('已译 · 原文', 'Translated · Orig')}
+                          </button>
+                        )}
+                        {msg.is_starred && <Star className="w-3 h-3 fill-amber-400 text-amber-400" />}
+                        <span>
+                          {formatTGBubbleTime(msg.received_at)} · {tr('已发送', 'Sent')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMobileMenuMsgId((prev) => (prev === msg.id ? null : msg.id));
+                          }}
+                          className="md:hidden p-0.5 rounded text-[#8e8e93]"
+                        >
+                          <MoreHorizontal className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    /* 对标 ChatInbox 收件气泡：左下侧对方小头像 + 18px 柔灰圆角气泡 + 外侧左下方时间戳与追踪器防护微标 */
+                    <div className="group/msg flex flex-col items-start">
+                      {showSenderHeader && (
+                        <div className="mb-1 pl-9 text-[11px] font-semibold text-[#6e6e73] dark:text-tg-muted truncate max-w-full">
+                          {msg.from_name || msg.from_address || tr('未知发件人', 'Unknown sender')}
                         </div>
                       )}
 
-                      <div
-                        className={`relative w-fit ${
-                          bodyState.showNativeRich && bodyState.isOriginalMode
-                            ? 'min-w-[264px] sm:min-w-[380px] max-w-[96%] sm:max-w-[92%]'
-                            : bodyState.showNativeRich
-                            ? 'min-w-[248px] sm:min-w-[330px] max-w-[95%] sm:max-w-[85%]'
-                            : bodyState.hasRichExtras
-                            ? 'min-w-[264px] sm:min-w-[330px] max-w-[90%] sm:max-w-[75%]'
-                            : 'min-w-[144px] max-w-[90%] sm:max-w-[75%]'
-                        } px-3.5 py-2 shadow-xs border transition-colors ${
-                          isOutbound
-                            ? 'rounded-2xl rounded-br-sm bg-tg-bubble-out-light dark:bg-tg-bubble-out border-emerald-200/70 dark:border-tg-selected-border'
-                            : 'rounded-2xl rounded-bl-sm bg-white dark:bg-tg-bubble-in border-black/5 dark:border-white/6'
-                        }`}
-                      >
-                        <div
-                          className={`${
-                            showMobileActions ? 'flex' : 'hidden md:group-hover/msg:flex'
-                          } absolute -top-4 ${isOutbound ? 'left-2' : 'right-2'} z-20`}
-                        >
-                          {actionButtons}
-                        </div>
-
-                        {(isOutbound ||
-                          showSenderHeader ||
-                          (accounts.length > 1 && activeChat.kind !== 'channel') ||
-                          (msg.mailbox && msg.mailbox.toUpperCase() !== 'INBOX')) && (
-                          <div className="flex items-center justify-between gap-2 mb-1">
-                            <div className="min-w-0 flex items-center gap-1.5">
-                              {isOutbound ? (
-                                <span
-                                  data-allhub-outbound-account={msg.account_email}
-                                  className="text-[11px] font-semibold text-emerald-700 dark:text-tg-accent-bright truncate"
-                                >
-                                  {tr('我', 'Me')}
-                                  {accounts.length > 1 ? ` (${msg.account_name || msg.account_email.split('@')[0]})` : ''}{' '}
-                                  → {msg.to_address}
-                                </span>
-                              ) : showSenderHeader ? (
-                                <span className="text-xs font-semibold text-tg-accent-ink dark:text-tg-accent-soft truncate">
-                                  {msg.from_name || msg.from_address || tr('未知发件人', 'Unknown sender')}
-                                </span>
-                              ) : null}
+                      <div className="flex items-end justify-start gap-2 max-w-full">
+                        <SenderAvatar
+                          address={msg.from_address || avatarSeed}
+                          name={msg.from_name}
+                          sizeClass="w-6.5 h-6.5 mb-0.5 shadow-2xs"
+                          roundedClass={headerMeta.isFeedSender ? 'rounded-[7px]' : 'rounded-full'}
+                          tgFallback={
+                            <div
+                              className={`w-6.5 h-6.5 ${
+                                headerMeta.isFeedSender ? 'rounded-[7px]' : 'rounded-full'
+                              } bg-gradient-to-br ${getAvatarGradient(
+                                avatarSeed
+                              )} text-white font-bold text-[10px] flex items-center justify-center shrink-0`}
+                            >
+                              {avatarInitials}
                             </div>
-
-                            <div className="flex items-center gap-1 shrink-0 ml-auto">
-                              {accountBadgeNode}
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setMobileMenuMsgId((prev) => (prev === msg.id ? null : msg.id));
-                                }}
-                                className="md:hidden p-0.5 rounded text-slate-400 dark:text-tg-muted"
-                              >
-                                <MoreHorizontal className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        )}
-
-                        {!isRepeatedSubject && (
-                          <div className="flex items-start justify-between gap-2 mb-1 pb-1 border-b border-black/5 dark:border-white/8">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <Mail className="w-3 h-3 text-tg-accent dark:text-tg-accent-soft shrink-0" />
-                              <span className="text-[13px] font-semibold text-slate-900 dark:text-white leading-snug break-words">
-                                {isTranslatedOpen && msg.translated_subject
-                                  ? msg.translated_subject
-                                  : msg.subject || tr('（无主题）', '(No subject)')}
-                              </span>
-                            </div>
-
-                            {accounts.length <= 1 && !isOutbound && !showSenderHeader && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setMobileMenuMsgId((prev) => (prev === msg.id ? null : msg.id));
-                                }}
-                                className="md:hidden p-0.5 rounded text-slate-400 dark:text-tg-muted shrink-0"
-                              >
-                                <MoreHorizontal className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        )}
-
-                        <TelegramMessageBody
-                          variant="bubble"
-                          msg={msg}
-                          bodyState={bodyState}
-                          expanded={expanded}
-                          hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
-                          loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
-                          resolvedTheme={resolvedTheme}
-                          allowRemoteImages={allowRemoteImages}
-                          transErr={transErr}
-                          copiedId={copiedId}
-                          onToggleExpand={() => handleExpandText(msg, expanded)}
-                          onContentResize={handleRichContentResize}
-                          onCopyTextWithKey={handleCopyTextWithKey}
-                          onChangeModeOverride={changeModeOverride}
-                          onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                          }
                         />
 
-                        <div className="mt-1 flex items-center justify-between gap-3 select-none">
-                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                            {msg.has_html && (
-                              <TelegramBodyModeSwitcher
-                                variant="bubble"
-                                effectiveBodyMode={bodyState.effectiveBodyMode}
-                                onChangeMode={changeModeOverride}
-                                onOpenHTMLModal={() => onOpenHTMLModal(msg)}
-                              />
-                            )}
-                            {isTranslatedOpen && (
-                              <button
-                                type="button"
-                                onClick={() => handleToggleBubbleTranslate(msg)}
-                                className="text-[10.5px] font-medium text-tg-accent dark:text-tg-accent-soft hover:underline cursor-pointer"
-                              >
-                                {tr('已译 · 看原文', 'Translated · Original')}
-                              </button>
-                            )}
+                        <div
+                          className={`relative w-fit ${
+                            bodyState.showNativeRich
+                              ? 'min-w-[256px] sm:min-w-[366px] max-w-[88vw] sm:max-w-[656px] md:max-w-[696px]'
+                              : bodyState.hasRichExtras
+                              ? 'min-w-[250px] sm:min-w-[320px] max-w-[85vw] sm:max-w-[550px]'
+                              : 'max-w-[85vw] sm:max-w-[550px]'
+                          } rounded-[18px] bg-tg-bubble-in-light dark:bg-tg-bubble-in px-4 py-2.5 transition-all duration-300${focusRingClass}`}
+                        >
+                          <div
+                            className={`${
+                              showMobileActions ? 'flex' : 'hidden md:group-hover/msg:flex'
+                            } absolute -top-4 right-2 z-20`}
+                          >
+                            {actionButtons}
                           </div>
 
-                          <div className="flex items-center gap-1 text-[11px] text-slate-400 dark:text-tg-muted ml-auto tabular-nums">
-                            {msg.is_starred && <Star className="w-3 h-3 fill-amber-400 text-amber-400" />}
-                            <span>{formatTGBubbleTime(msg.received_at)}</span>
-                            {msg.is_read || isOutbound ? (
-                              <CheckCheck
-                                className={`w-3.5 h-3.5 ${
-                                  isOutbound ? 'text-emerald-600 dark:text-tg-accent-bright' : 'text-tg-accent dark:text-tg-accent-soft'
-                                }`}
-                              />
-                            ) : (
-                              <Check className="w-3.5 h-3.5 text-tg-accent" />
-                            )}
-                          </div>
+                          {!isRepeatedSubject && (
+                            <div className="flex items-center justify-between gap-2 mb-2 pb-1.5 border-b border-black/[0.07] dark:border-white/[0.09]">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <Mail className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted shrink-0" />
+                                <span className="text-[13.5px] font-bold text-[#1d1d1f] dark:text-tg-text leading-snug break-words">
+                                  {isTranslatedOpen && msg.translated_subject
+                                    ? msg.translated_subject
+                                    : msg.subject || tr('（无主题）', '(No subject)')}
+                                </span>
+                              </div>
+                            </div>
+                          )}
+
+                          <TelegramMessageBody
+                            variant="bubble"
+                            isOutbound={false}
+                            msg={msg}
+                            bodyState={bodyState}
+                            expanded={expanded}
+                            hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
+                            loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
+                            resolvedTheme={resolvedTheme}
+                            allowRemoteImages={allowRemoteImages}
+                            transErr={transErr}
+                            copiedId={copiedId}
+                            onToggleExpand={() => handleExpandText(msg, expanded)}
+                            onContentResize={handleRichContentResize}
+                            onCopyTextWithKey={handleCopyTextWithKey}
+                            onChangeModeOverride={changeModeOverride}
+                            onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                            onPreviewAttachment={(att) =>
+                              setPreviewTarget({ messageId: msg.id, attachment: att })
+                            }
+                          />
                         </div>
+                      </div>
+
+                      {/* 气泡外侧左下方元数据条 */}
+                      <div className="mt-1 pl-9 py-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-normal text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
+                        <span>{formatTGBubbleTime(msg.received_at)}</span>
+                        {msg.is_starred && <Star className="w-3 h-3 fill-amber-400 text-amber-400" />}
+
+                        {remoteTrackerCount > 0 && (
+                          <span
+                            title={tr(
+                              `已自动拦截 ${remoteTrackerCount} 处外链图片/追踪像素`,
+                              `Blocked ${remoteTrackerCount} remote images / tracking pixels`
+                            )}
+                            className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400"
+                          >
+                            <ShieldCheck className="w-3 h-3" />
+                          </span>
+                        )}
+
+                        {accountBadgeNode}
+
+                        {isTranslatedOpen && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleBubbleTranslate(msg)}
+                            className="text-[10.5px] leading-[1.35] font-medium text-tg-accent-ink dark:text-tg-accent-soft hover:underline cursor-pointer"
+                          >
+                            {tr('已译 · 原文', 'Translated · Orig')}
+                          </button>
+                        )}
+
+                        {msg.has_html && (
+                          <span
+                            className={`${
+                              hasModeOverride
+                                ? 'inline-flex'
+                                : 'hidden group-hover/msg:inline-flex'
+                            } items-center gap-1.5`}
+                          >
+                            <TelegramBodyModeSwitcher
+                              variant="bubble"
+                              effectiveBodyMode={bodyState.effectiveBodyMode}
+                              onChangeMode={changeModeOverride}
+                              onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                            />
+                          </span>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMobileMenuMsgId((prev) => (prev === msg.id ? null : msg.id));
+                          }}
+                          className="md:hidden p-0.5 rounded text-[#8e8e93]"
+                        >
+                          <MoreHorizontal className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                   )}
                 </div>
               );
             })
+          )}
+
+          {/* 对标 ChatInbox 标志性「✦ 等你回复」100% 本地确定性智能待办卡 */}
+          {showWaitingCard && activeChat.kind === 'sender' && (
+            <div className="mt-4 rounded-[14px] bg-[#f8f8fa] dark:bg-tg-dock-dark border border-black/[0.08] dark:border-white/[0.11] px-4 py-3 tg-pop-in">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="inline-flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
+                  <span className="text-[13px] font-bold text-[#1d1d1f] dark:text-tg-text">
+                    {tr('等你回复', 'Waiting on you')}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    dismissWaitingCard(activeChat.senderKey, waitingData.latestInboundId)
+                  }
+                  className="text-xs font-medium text-[#86868b] hover:text-[#1d1d1f] dark:text-tg-subtle dark:hover:text-white transition-colors cursor-pointer"
+                >
+                  {tr('完成', 'Done')}
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                {waitingData.items.map((q) => {
+                  const sourceMsg = orderedMessages.find((m) => m.id === q.messageId);
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => {
+                        if (!IS_LITE_EDITION && sourceMsg) {
+                          handleQuoteReply(sourceMsg);
+                        } else {
+                          document
+                            .getElementById(`tg-msg-${q.messageId}`)
+                            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }
+                      }}
+                      title={
+                        IS_LITE_EDITION
+                          ? tr('点击跳转到对应原邮件', 'Jump to source message')
+                          : tr('点击引用该问题并聚焦回复框', 'Quote & focus reply box')
+                      }
+                      className="w-full py-1 px-2 -mx-2 rounded-lg hover:bg-black/[0.045] dark:hover:bg-white/[0.06] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer group/wq"
+                    >
+                      <span className="text-[13px] text-[#3a3a3c] dark:text-[#d1d1d6] group-hover/wq:text-[#1d1d1f] dark:group-hover/wq:text-white leading-snug">
+                        {q.question}
+                      </span>
+                      <span className="shrink-0 text-[11.5px] text-[#86868b] dark:text-tg-subtle tabular-nums">
+                        {formatTGDatePill(q.receivedAt)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           )}
         </div>
       </div>
@@ -764,7 +1158,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
           type="button"
           onClick={() => scrollToBottom(true)}
           title={tr('回到底部最新消息', 'Jump to latest message')}
-          className="absolute right-5 bottom-22 z-20 w-10 h-10 rounded-full bg-white dark:bg-tg-elevated text-slate-700 dark:text-white shadow-lg border border-slate-200/80 dark:border-tg-border-strong flex items-center justify-center hover:scale-105 transition-transform cursor-pointer"
+          className="absolute right-5 bottom-23 z-20 w-9.5 h-9.5 rounded-full tg-mac-icon-btn flex items-center justify-center hover:scale-105 transition-transform cursor-pointer"
         >
           <ArrowDown className="w-4 h-4" />
           {newBelowCount > 0 && (
@@ -781,10 +1175,16 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         currentSenderThread={currentSenderThread} accounts={accounts} orderedMessages={orderedMessages}
         latestOTPMessage={latestOTPMessage} latestVerifyMessage={latestVerifyMessage}
         copiedId={copiedId} quotedMsg={quotedMsg} replyInputRef={replyInputRef}
+        inspectorOpen={inspectorOpen} onToggleInspector={onToggleInspector}
         onClearQuotedMsg={() => setQuotedMsg(null)} onCopyTextWithKey={handleCopyTextWithKey}
         onPrefAction={onPrefAction} onMarkChatAllRead={onMarkChatAllRead}
         onOpenComposeWithDraft={onOpenComposeWithDraft} onSentMessage={onSentMessage}
         onScrollToBottom={scrollToBottom}
+      />
+
+      <AttachmentPreviewModal
+        target={previewTarget}
+        onClose={() => setPreviewTarget(null)}
       />
     </main>
   );

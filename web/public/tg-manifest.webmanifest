@@ -5,6 +5,9 @@
   "start_url": "/tg",
   "scope": "/",
   "display": "standalone",
+  "launch_handler": {
+    "client_mode": "navigate-existing"
+  },
   "background_color": "#0e1621",
   "theme_color": "#17212b",
   "icons": [

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -8,16 +8,23 @@ import {
   Eye,
   EyeOff,
   ExternalLink,
-  KeyRound,
   ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  SlidersHorizontal,
+  KeyRound,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   api,
   type Account,
+  type AccountInput,
   type ProviderPreset,
   type TestConnectionResult,
 } from '../../api/client';
+import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
+import { parseAccountConnectionError } from '../../utils/accountError';
 import { ProviderBadge } from '../ProviderBadge';
 import { FullSyncSection } from './FullSyncSection';
 
@@ -28,6 +35,7 @@ export interface SingleAccountFormProps {
   localizedPresets: ProviderPreset[];
   onBackToPicker: () => void;
   onSaved: () => void;
+  onCompletedCurrentAccount?: (completedEmail: string) => boolean;
   onClose: () => void;
 }
 
@@ -38,6 +46,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   localizedPresets,
   onBackToPicker,
   onSaved,
+  onCompletedCurrentAccount,
   onClose,
 }) => {
   const { tr } = useI18n();
@@ -46,21 +55,38 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   const [provider, setProvider] = useState('gmail');
   const [imapHost, setImapHost] = useState('imap.gmail.com');
   const [imapPort, setImapPort] = useState(993);
+  const [smtpHost, setSmtpHost] = useState('');
+  const [smtpPortInput, setSmtpPortInput] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [proxyMode, setProxyMode] = useState('auto_proxy');
   const [customProxy, setCustomProxy] = useState('');
   const [initialFetchLimit, setInitialFetchLimit] = useState(50);
   const [enabled, setEnabled] = useState(true);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(
     null
   );
   const [saving, setSaving] = useState(false);
+  const [allowForceSave, setAllowForceSave] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const initializedTargetKeyRef = useRef<string | null>(null);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
+
+  const parsedEditingError = useMemo(
+    () =>
+      editingAccount &&
+      editingAccount.status === 'error' &&
+      editingAccount.last_error
+        ? parseAccountConnectionError(editingAccount.last_error)
+        : null,
+    [editingAccount]
+  );
+  const isReauthError = parsedEditingError?.kind === 'auth';
 
   useEffect(() => {
     const targetKey = editingAccount
@@ -72,8 +98,10 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     initializedTargetKeyRef.current = targetKey;
 
     setTestResult(null);
+    setAllowForceSave(false);
     setErrorMsg('');
     setShowPassword(false);
+    setConfirmingDelete(false);
 
     if (editingAccount) {
       setEmail(editingAccount.email);
@@ -81,6 +109,12 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       setProvider(editingAccount.provider);
       setImapHost(editingAccount.imap_host);
       setImapPort(editingAccount.imap_port);
+      setSmtpHost(editingAccount.smtp_host || '');
+      setSmtpPortInput(
+        editingAccount.smtp_port && editingAccount.smtp_port > 0
+          ? String(editingAccount.smtp_port)
+          : ''
+      );
       setPassword('');
       setProxyMode(editingAccount.proxy_mode);
       setCustomProxy(editingAccount.custom_proxy);
@@ -90,17 +124,42 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           : editingAccount.initial_fetch_limit || 50
       );
       setEnabled(editingAccount.enabled);
+
+      const errInfo =
+        editingAccount.status === 'error' && editingAccount.last_error
+          ? parseAccountConnectionError(editingAccount.last_error)
+          : null;
+      const hasCustomNetwork =
+        editingAccount.provider === 'custom' ||
+        editingAccount.proxy_mode === 'custom' ||
+        Boolean(editingAccount.custom_proxy?.trim()) ||
+        errInfo?.kind === 'proxy' ||
+        errInfo?.kind === 'network';
+      const hasCustomSmtp =
+        !IS_LITE_EDITION &&
+        (Boolean(editingAccount.smtp_host?.trim()) ||
+          Boolean(editingAccount.smtp_port && editingAccount.smtp_port > 0));
+      setAdvancedOpen(hasCustomNetwork || hasCustomSmtp);
+
+      if (errInfo?.kind === 'auth') {
+        window.requestAnimationFrame(() => {
+          passwordInputRef.current?.focus();
+        });
+      }
     } else if (selectedPreset) {
       setEmail('');
       setDisplayName('');
       setProvider(selectedPreset.provider);
       setImapHost(selectedPreset.imap_host);
       setImapPort(selectedPreset.imap_port || 993);
+      setSmtpHost('');
+      setSmtpPortInput('');
       setPassword('');
       setProxyMode(selectedPreset.default_proxy_mode || 'direct');
       setCustomProxy('');
       setInitialFetchLimit(50);
       setEnabled(true);
+      setAdvancedOpen(selectedPreset.provider === 'custom');
     }
   }, [editingAccount, selectedPreset]);
 
@@ -129,20 +188,40 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     else if (
       domain === 'outlook.com' ||
       domain === 'hotmail.com' ||
-      domain === 'live.com'
+      domain === 'live.com' ||
+      domain === 'msn.com'
     )
       matched = 'outlook';
     else if (domain === 'yahoo.com' || domain === 'ymail.com')
       matched = 'yahoo';
     else if (domain === 'yandex.com' || domain === 'yandex.ru')
       matched = 'yandex';
+    else if (domain === 'exmail.qq.com') matched = 'exmail_qq';
+    else if (domain === 'aliyun.com' || domain === 'qiye.aliyun.com')
+      matched = 'aliyun_qiye';
+    else if (domain === 'feishu.cn' || domain === 'larksuite.com')
+      matched = 'feishu';
+    else if (domain === 'fastmail.com' || domain === 'fastmail.fm')
+      matched = 'fastmail';
+    else if (
+      domain === 'zoho.com' ||
+      domain === 'zohomail.com' ||
+      domain === 'zohomail.cn'
+    )
+      matched = 'zoho';
 
     if (matched) {
       const p = presets.find((x) => x.provider === matched);
       if (p) {
         setProvider(p.provider);
-        setImapHost(domain === 'yeah.net' ? 'imap.yeah.net' : p.imap_host);
-        setImapPort(p.imap_port);
+        if (domain === 'yeah.net') {
+          setImapHost('imap.yeah.net');
+        } else if (domain === 'zohomail.cn') {
+          setImapHost('imap.zoho.com.cn');
+        } else {
+          setImapHost(p.imap_host);
+        }
+        setImapPort(p.imap_port || 993);
         setProxyMode(p.default_proxy_mode);
       }
     } else if (provider === 'custom' && domain.includes('.')) {
@@ -150,20 +229,52 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     }
   };
 
+  const advancedSummary = useMemo(() => {
+    const portPart = `IMAP ${imapPort || 993}`;
+    const proxyPart =
+      proxyMode === 'direct'
+        ? tr('直连', 'Direct')
+        : proxyMode === 'custom'
+        ? tr('自定义代理', 'Custom Proxy')
+        : tr('自动代理', 'Auto Proxy');
+    const smtpPart =
+      !IS_LITE_EDITION && smtpHost.trim()
+        ? ` · SMTP ${Number(smtpPortInput) > 0 ? Number(smtpPortInput) : 465}`
+        : '';
+    return `${portPart} · ${proxyPart}${smtpPart}`;
+  }, [imapPort, proxyMode, smtpHost, smtpPortInput, tr]);
+
+  const buildAccountPayload = (): AccountInput => {
+    const limitNum = Number(initialFetchLimit);
+    const base: AccountInput = {
+      email: email.trim(),
+      display_name: displayName.trim(),
+      provider,
+      imap_host: imapHost.trim(),
+      imap_port: Number(imapPort) || 993,
+      password,
+      proxy_mode: proxyMode,
+      custom_proxy: customProxy.trim(),
+      initial_fetch_limit: limitNum < 0 ? -1 : limitNum || 50,
+      enabled,
+    };
+    if (!IS_LITE_EDITION) {
+      const parsedSmtpPort = Number(smtpPortInput);
+      base.smtp_host = smtpHost.trim();
+      base.smtp_port = parsedSmtpPort > 0 ? parsedSmtpPort : 0;
+    }
+    return base;
+  };
+
   const handleTest = async () => {
     setTesting(true);
     setTestResult(null);
     setErrorMsg('');
     try {
+      const payload = buildAccountPayload();
       const res = await api.testAccount({
+        ...payload,
         account_id: editingAccount?.id,
-        email,
-        provider,
-        imap_host: imapHost,
-        imap_port: imapPort,
-        password,
-        proxy_mode: proxyMode,
-        custom_proxy: customProxy,
       });
       setTestResult(res);
     } catch (err: unknown) {
@@ -177,31 +288,58 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     }
   };
 
+  const persistAccount = async (payload: AccountInput) => {
+    if (editingAccount) {
+      await api.updateAccount(editingAccount.id, payload);
+    } else {
+      await api.createAccount(payload);
+    }
+    onSaved();
+    if (editingAccount && onCompletedCurrentAccount?.(editingAccount.email)) {
+      return;
+    }
+    onClose();
+  };
+
   const handleSaveSingle = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!imapHost.trim()) {
+      setAdvancedOpen(true);
+      setErrorMsg(tr('请填写 IMAP 服务器主机名', 'Please enter IMAP server hostname'));
+      return;
+    }
     setSaving(true);
     setErrorMsg('');
     try {
-      const limitNum = Number(initialFetchLimit);
-      const payload = {
-        email,
-        display_name: displayName,
-        provider,
-        imap_host: imapHost,
-        imap_port: Number(imapPort) || 993,
-        password,
-        proxy_mode: proxyMode,
-        custom_proxy: customProxy,
-        initial_fetch_limit: limitNum < 0 ? -1 : limitNum || 50,
-        enabled,
-      };
-      if (editingAccount) {
-        await api.updateAccount(editingAccount.id, payload);
-      } else {
-        await api.createAccount(payload);
+      const payload = buildAccountPayload();
+      // 当修复异常账号且账号处于启用态时，先实测新凭据/新网络配置是否已可连上，避免填错密码后盲目关窗又变红
+      if (editingAccount && editingAccount.status === 'error' && enabled) {
+        const res = await api.testAccount({
+          ...payload,
+          account_id: editingAccount.id,
+        });
+        setTestResult(res);
+        if (!res.success) {
+          setAllowForceSave(true);
+          return;
+        }
       }
-      onSaved();
-      onClose();
+      await persistAccount(payload);
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error ? err.message : tr('保存失败', 'Failed to save')
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleForceSaveWithoutVerify = async () => {
+    if (!imapHost.trim()) return;
+    setSaving(true);
+    setErrorMsg('');
+    try {
+      await persistAccount(buildAccountPayload());
     } catch (err: unknown) {
       setErrorMsg(
         err instanceof Error ? err.message : tr('保存失败', 'Failed to save')
@@ -213,20 +351,15 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
 
   const handleDelete = async () => {
     if (!editingAccount) return;
-    if (
-      !window.confirm(
-        tr(
-          `确认移除邮箱 ${editingAccount.email} 及其本地缓存邮件吗？`,
-          `Remove mailbox ${editingAccount.email} and its locally cached messages?`
-        )
-      )
-    ) {
-      return;
-    }
     setSaving(true);
     try {
+      const removedEmail = editingAccount.email;
       await api.deleteAccount(editingAccount.id);
+      setConfirmingDelete(false);
       onSaved();
+      if (onCompletedCurrentAccount?.(removedEmail)) {
+        return;
+      }
       onClose();
     } catch (err: unknown) {
       setErrorMsg(
@@ -238,7 +371,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   };
 
   const inputCls =
-    'w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-blue-500 outline-none';
+    'w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-blue-500 outline-none transition-colors';
 
   return (
     <form
@@ -246,14 +379,14 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       className="p-6 overflow-y-auto space-y-4 text-xs"
     >
       {!editingAccount && (
-        <div className="flex items-center justify-between pb-1">
+        <div className="flex items-center justify-between pb-0.5">
           <button
             type="button"
             onClick={onBackToPicker}
-            className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer"
+            className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>{tr('重新选择服务商', 'Change Provider')}</span>
+            <span>{tr('切换服务商', 'Change Provider')}</span>
           </button>
 
           <div className="flex items-center gap-2">
@@ -265,129 +398,204 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         </div>
       )}
 
-      {currentPreset && (currentPreset.auth_hint || currentPreset.auth_url) && (
-        <div className="p-3.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200/80 dark:border-blue-800/60 space-y-2.5">
-          <p className="text-slate-700 dark:text-slate-300 leading-relaxed text-[11px]">
-            {currentPreset.auth_hint}
-          </p>
+      {/* 异常账号专属：完整失败原因诊断与分步重新认证引导卡（零省略号截断） */}
+      {parsedEditingError && (
+        <div className="p-3.5 rounded-xl border border-rose-200/90 bg-rose-50/85 text-rose-950 dark:border-rose-500/35 dark:bg-rose-950/35 dark:text-rose-100 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-semibold text-[12.5px] text-rose-700 dark:text-rose-300">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>
+                {parsedEditingError.kind === 'auth'
+                  ? tr('上次连接认证失败原因', 'Why Authentication Failed')
+                  : parsedEditingError.kind === 'proxy'
+                  ? tr('代理或网络连接超时原因', 'Proxy / Network Timeout Details')
+                  : tr('当前邮箱连接异常原因', 'Mailbox Connection Error Details')}
+              </span>
+            </div>
+            {parsedEditingError.authFused && (
+              <span className="px-2 py-0.5 rounded-md bg-rose-600/12 dark:bg-rose-400/15 text-rose-700 dark:text-rose-200 text-[10.5px] font-medium">
+                {tr(
+                  '已暂停后台自动重试防锁号',
+                  'Auto-retry paused to prevent lockout'
+                )}
+              </span>
+            )}
+          </div>
 
-          {currentPreset.auth_url && (
-            <div className="flex flex-wrap items-center gap-2">
-              <a
-                href={currentPreset.auth_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-2xs transition-colors"
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                <span>
-                  {currentPreset.auth_button_label ||
-                    tr('获取授权码', 'Get App Password')}
-                </span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
+          <div className="text-xs leading-relaxed whitespace-pre-wrap break-words text-rose-900 dark:text-rose-100/95">
+            {parsedEditingError.summary}
+          </div>
 
-              {currentPreset.secondary_url && (
-                <a
-                  href={currentPreset.secondary_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 dark:border-slate-700 text-xs font-medium transition-colors"
-                >
-                  <span>
-                    {currentPreset.secondary_label ||
-                      tr('安全设置', 'Security Settings')}
-                  </span>
-                  <ExternalLink className="w-3 h-3 text-slate-400" />
-                </a>
+          {parsedEditingError.rawDetail && (
+            <div className="px-2.5 py-1.5 rounded-lg bg-white/80 dark:bg-black/30 border border-rose-200/70 dark:border-rose-500/20 font-mono text-[11px] text-rose-800 dark:text-rose-200/90 break-all select-text">
+              <span className="font-sans font-semibold mr-1.5 opacity-80">
+                {tr('服务器原始响应:', 'Server response:')}
+              </span>
+              {parsedEditingError.rawDetail}
+            </div>
+          )}
+
+          {parsedEditingError.kind === 'auth' ? (
+            <div className="pt-1 border-t border-rose-200/70 dark:border-rose-500/20 space-y-2">
+              <div className="text-[11.5px] text-rose-800 dark:text-rose-200/90 leading-relaxed">
+                {tr(
+                  '如何重新认证恢复收信：① 点击下方官方入口生成新的「应用专用密码 / 客户端授权码」（非邮箱网页登录密码）；② 粘贴到下方密码框，点击右下角「验证并重新连接」即可立即恢复。',
+                  'How to re-authenticate: ① Generate a new App Password / Auth Code via your provider link below (not your regular login password); ② Paste it into the password field below and click "Verify & Reconnect".'
+                )}
+              </div>
+              {currentPreset &&
+                (currentPreset.auth_url || currentPreset.secondary_url) && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {currentPreset.auth_url && (
+                      <a
+                        href={currentPreset.auth_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11.5px] font-semibold shadow-2xs transition-colors"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>
+                          {currentPreset.auth_button_label ||
+                            tr('前往生成新授权码', 'Generate New App Password')}
+                        </span>
+                        <ExternalLink className="w-3 h-3 opacity-90" />
+                      </a>
+                    )}
+                    {currentPreset.secondary_url && (
+                      <a
+                        href={currentPreset.secondary_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-rose-50 dark:bg-white/10 dark:hover:bg-white/15 border border-rose-200 dark:border-rose-400/30 text-rose-800 dark:text-rose-100 text-[11.5px] font-medium transition-colors"
+                      >
+                        <span>
+                          {currentPreset.secondary_label ||
+                            tr('检查两步验证设置', 'Check 2-Step Verification')}
+                        </span>
+                        <ExternalLink className="w-3 h-3 opacity-80" />
+                      </a>
+                    )}
+                  </div>
+                )}
+            </div>
+          ) : (
+            <div className="pt-1 border-t border-rose-200/70 dark:border-rose-500/20 text-[11.5px] text-rose-800 dark:text-rose-200/90 leading-relaxed">
+              {tr(
+                '已为您自动展开下方「高级选项」，请核对「连接代理策略」（海外邮箱建议开启本地代理）或 IMAP 服务器地址后，点击「验证并重新连接」。',
+                'Advanced Options have been expanded below. Please verify your Proxy Routing or IMAP server settings, then click "Verify & Reconnect".'
               )}
             </div>
           )}
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-3">
-        <div className="col-span-2 sm:col-span-1">
-          <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-            {tr('邮箱地址 *', 'Email Address *')}
-          </label>
-          <input
-            type="email"
-            required
-            value={email}
-            onChange={(e) => applyPresetByEmail(e.target.value)}
-            placeholder={
-              provider === 'gmail'
-                ? 'example@gmail.com'
-                : provider === 'qq'
-                ? '123456@qq.com'
-                : provider === '163'
-                ? 'example@163.com'
-                : 'name@domain.com'
-            }
-            className={inputCls}
-          />
-        </div>
-
-        <div className="col-span-2 sm:col-span-1">
-          <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-            {tr('左侧栏备注别名（选填）', 'Display Alias (Optional)')}
-          </label>
-          <input
-            type="text"
-            value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
-            placeholder={tr('如：美区主号 / 工作 02', 'e.g. Primary US / Work 02')}
-            className={inputCls}
-          />
-        </div>
+      {/* 核心第 1 项：邮箱地址（输入自动识别预设） */}
+      <div>
+        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+          {tr('邮箱地址', 'Email Address')}
+        </label>
+        <input
+          type="email"
+          required
+          autoFocus={!editingAccount}
+          value={email}
+          onChange={(e) => applyPresetByEmail(e.target.value)}
+          placeholder={
+            provider === 'gmail'
+              ? 'example@gmail.com'
+              : provider === 'qq'
+              ? '123456@qq.com'
+              : provider === '163'
+              ? 'example@163.com'
+              : 'name@domain.com'
+          }
+          className={inputCls}
+        />
       </div>
 
+      {/* 核心第 2 项：应用专用密码 / 客户端授权码（带获取指引小链接） */}
       <div>
-        <div className="flex items-center justify-between mb-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
           <label className="font-medium text-slate-700 dark:text-slate-300">
             {provider === 'gmail'
-              ? tr('16 位应用专用密码 *', '16-char App Password *')
-              : tr(
-                  'IMAP 客户端授权码 / 专用密码 *',
-                  'IMAP App Password / Auth Code *'
-                )}
-            {editingAccount && (
-              <span className="text-slate-400 dark:text-slate-500 font-normal ml-1">
-                {tr(
-                  '（留空则保持原已加密密码不变）',
-                  '(Leave blank to keep existing encrypted password)'
-                )}
-              </span>
-            )}
+              ? tr('16 位应用专用密码', '16-char App Password')
+              : tr('客户端授权码 / 应用密码', 'App Password / Auth Code')}
+            {editingAccount &&
+              (isReauthError ? (
+                <span className="text-rose-600 dark:text-rose-400 font-semibold ml-1.5">
+                  {tr(
+                    '（请粘贴新生成的专用密码以重新认证）',
+                    '(Paste new app password to re-authenticate)'
+                  )}
+                </span>
+              ) : (
+                <span className="text-slate-400 dark:text-slate-500 font-normal ml-1">
+                  {tr('（留空保持原密码）', '(Leave blank to keep existing)')}
+                </span>
+              ))}
           </label>
 
-          {currentPreset?.auth_url && (
-            <a
-              href={currentPreset.auth_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
-            >
-              <span>{tr('去生成授权码', 'Generate App Password')}</span>
-              <ExternalLink className="w-3 h-3" />
-            </a>
+          {!isReauthError && currentPreset && (currentPreset.auth_url || currentPreset.secondary_url) && (
+            <div className="flex items-center gap-2.5">
+              {currentPreset.secondary_url && (
+                <a
+                  href={currentPreset.secondary_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-0.5 text-[11px] text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                >
+                  <span>
+                    {currentPreset.secondary_label ||
+                      tr('安全设置', 'Security Settings')}
+                  </span>
+                  <ExternalLink className="w-2.5 h-2.5" />
+                </a>
+              )}
+              {currentPreset.auth_url && (
+                <a
+                  href={currentPreset.auth_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  <span>
+                    {currentPreset.auth_button_label ||
+                      tr('获取授权码', 'Get App Password')}
+                  </span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
           )}
         </div>
 
         <div className="relative">
           <input
+            ref={passwordInputRef}
             type={showPassword ? 'text' : 'password'}
             autoComplete="new-password"
             required={!editingAccount}
             value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              if (allowForceSave) setAllowForceSave(false);
+            }}
             placeholder={
               editingAccount
-                ? tr(
-                    '••••••••••••（如需更换请重新输入）',
-                    '•••••••••••• (Enter new password to replace)'
-                  )
+                ? isReauthError
+                  ? provider === 'gmail'
+                    ? tr(
+                        '在此粘贴新的 16 位应用专用密码（自带空格自动去除）',
+                        'Paste new 16-char Google App Password here (spaces stripped)'
+                      )
+                    : tr(
+                        '在此粘贴新生成的客户端授权码 / 应用专用密码',
+                        'Paste new app password or auth code here'
+                      )
+                  : tr(
+                      '••••••••••••（如需更换请重新输入）',
+                      '•••••••••••• (Enter new password to replace)'
+                    )
                 : provider === 'gmail'
                 ? tr(
                     'abcd efgh ijkl mnop（支持带空格直接粘贴）',
@@ -395,7 +603,11 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                   )
                 : tr('粘贴应用专用密码或授权码', 'Paste your app password or auth code')
             }
-            className={`${inputCls} pr-9 font-mono`}
+            className={`${inputCls} pr-9 font-mono ${
+              isReauthError && !password
+                ? 'border-rose-300 dark:border-rose-500/55 ring-2 ring-rose-500/10'
+                : ''
+            }`}
           />
           <button
             type="button"
@@ -414,133 +626,211 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
             )}
           </button>
         </div>
+
+        {currentPreset?.auth_hint && (
+          <p className="mt-1.5 text-[11px] text-slate-400 dark:text-slate-500 leading-relaxed">
+            {currentPreset.auth_hint}
+          </p>
+        )}
       </div>
 
-      <div className="grid grid-cols-3 gap-3">
-        <div className="col-span-2">
-          <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-            {tr('IMAP 服务器', 'IMAP Server')}
-          </label>
-          <input
-            type="text"
-            required
-            value={imapHost}
-            onChange={(e) => setImapHost(e.target.value)}
-            placeholder="imap.example.com"
-            className={inputCls}
-          />
-        </div>
-        <div>
-          <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-            {tr('SSL 端口', 'SSL Port')}
-          </label>
-          <input
-            type="number"
-            required
-            value={imapPort}
-            onChange={(e) => setImapPort(Number(e.target.value))}
-            className={inputCls}
-          />
-        </div>
-      </div>
-
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-            {tr('网络路由策略', 'Network Routing')}
-          </label>
-          <select
-            value={proxyMode}
-            onChange={(e) => setProxyMode(e.target.value)}
-            className={inputCls}
-          >
-            <option value="auto_proxy">
-              {tr(
-                '自动走全局代理（海外邮箱推荐）',
-                'Auto Proxy (Recommended for Gmail/Global)'
-              )}
-            </option>
-            <option value="direct">
-              {tr(
-                '强制直连（QQ / 163 防风控推荐）',
-                'Direct Connection (Best for Domestic Mail)'
-              )}
-            </option>
-            <option value="custom">
-              {tr('为此账号单独指定代理', 'Custom Proxy for This Account')}
-            </option>
-          </select>
-        </div>
-
-        <div>
-          <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-            {tr('首次同步拉取数量', 'Initial Sync Limit')}
-          </label>
-          <select
-            value={initialFetchLimit}
-            onChange={(e) => setInitialFetchLimit(Number(e.target.value))}
-            className={inputCls}
-          >
-            <option value={20}>{tr('最新 20 封', 'Latest 20 emails')}</option>
-            <option value={50}>
-              {tr('最新 50 封（默认）', 'Latest 50 emails (Default)')}
-            </option>
-            <option value={100}>{tr('最新 100 封', 'Latest 100 emails')}</option>
-            <option value={200}>{tr('最新 200 封', 'Latest 200 emails')}</option>
-            <option value={500}>{tr('最新 500 封', 'Latest 500 emails')}</option>
-            <option value={-1}>
-              {tr('全部邮件（按批倒序回填）', 'All emails (batched backfill)')}
-            </option>
-          </select>
-        </div>
-      </div>
-
-      {editingAccount && (
-        <FullSyncSection
-          editingAccount={editingAccount}
-          enabled={enabled}
-          onTriggered={() => {
-            setInitialFetchLimit(-1);
-            onSaved();
-          }}
-          onError={setErrorMsg}
-        />
-      )}
-
-      {proxyMode === 'custom' && (
-        <div>
-          <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-            {tr('自定义代理地址', 'Custom Proxy URL')}
-          </label>
-          <input
-            type="text"
-            value={customProxy}
-            onChange={(e) => setCustomProxy(e.target.value)}
-            placeholder={tr(
-              'http://127.0.0.1:7890 或 socks5://127.0.0.1:10808',
-              'http://127.0.0.1:7890 or socks5://127.0.0.1:10808'
+      {/* 渐进式披露：高级选项可折叠面板 */}
+      <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setAdvancedOpen((v) => !v)}
+          className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-100/80 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
+            {advancedOpen ? (
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
             )}
-            className={`${inputCls} font-mono`}
-          />
-        </div>
-      )}
-
-      {editingAccount && (
-        <label className="flex items-center gap-2 pt-1 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={enabled}
-            onChange={(e) => setEnabled(e.target.checked)}
-            className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
-          />
-          <span className="text-slate-700 dark:text-slate-300 font-medium">
-            {tr(
-              '启用后台 IMAP IDLE 实时收件监听',
-              'Enable background IMAP IDLE live listening'
-            )}
+            <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
+            <span>{tr('高级选项', 'Advanced Options')}</span>
           </span>
-        </label>
-      )}
+          <span className="text-[11px] text-slate-400 dark:text-slate-500 font-mono truncate">
+            {advancedSummary}
+          </span>
+        </button>
+
+        {advancedOpen && (
+          <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  {tr('显示备注名（选填）', 'Display Alias (Optional)')}
+                </label>
+                <input
+                  type="text"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder={tr('如：美区主号 / 工作 02', 'e.g. Primary US / Work 02')}
+                  className={inputCls}
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  {tr('首次同步拉取数量', 'Initial Sync Limit')}
+                </label>
+                <select
+                  value={initialFetchLimit}
+                  onChange={(e) => setInitialFetchLimit(Number(e.target.value))}
+                  className={inputCls}
+                >
+                  <option value={20}>{tr('最新 20 封', 'Latest 20 emails')}</option>
+                  <option value={50}>
+                    {tr('最新 50 封（默认）', 'Latest 50 emails (Default)')}
+                  </option>
+                  <option value={100}>{tr('最新 100 封', 'Latest 100 emails')}</option>
+                  <option value={200}>{tr('最新 200 封', 'Latest 200 emails')}</option>
+                  <option value={500}>{tr('最新 500 封', 'Latest 500 emails')}</option>
+                  <option value={-1}>
+                    {tr('全部邮件（按批倒序回填）', 'All emails (batched backfill)')}
+                  </option>
+                </select>
+              </div>
+            </div>
+
+            {/* IMAP 主机与端口 */}
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-2">
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  {tr('IMAP 服务器', 'IMAP Server')}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={imapHost}
+                  onChange={(e) => setImapHost(e.target.value)}
+                  placeholder="imap.example.com"
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  {tr('IMAP SSL 端口', 'IMAP Port')}
+                </label>
+                <input
+                  type="number"
+                  required
+                  value={imapPort}
+                  onChange={(e) => setImapPort(Number(e.target.value))}
+                  className={inputCls}
+                />
+              </div>
+            </div>
+
+            {/* Full 版专属：自定义发信服务器与端口（留空自动推导） */}
+            {!IS_LITE_EDITION && (
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-2">
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {tr('自定义 SMTP 主机（选填）', 'Custom SMTP Host (Optional)')}
+                  </label>
+                  <input
+                    type="text"
+                    value={smtpHost}
+                    onChange={(e) => setSmtpHost(e.target.value)}
+                    placeholder={tr(
+                      '留空按邮箱服务商自动推导',
+                      'Leave blank to infer automatically'
+                    )}
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {tr('SMTP 端口', 'SMTP Port')}
+                  </label>
+                  <input
+                    type="number"
+                    value={smtpPortInput}
+                    onChange={(e) => setSmtpPortInput(e.target.value)}
+                    placeholder="465 / 587"
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* 代理路由策略 */}
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                {tr('连接代理策略', 'Proxy Routing')}
+              </label>
+              <select
+                value={proxyMode}
+                onChange={(e) => setProxyMode(e.target.value)}
+                className={inputCls}
+              >
+                <option value="auto_proxy">
+                  {tr(
+                    '自动走全局代理（海外邮箱推荐）',
+                    'Auto Proxy (Recommended for Gmail/Global)'
+                  )}
+                </option>
+                <option value="direct">
+                  {tr(
+                    '强制直连（QQ / 163 防风控推荐）',
+                    'Direct Connection (Best for Domestic Mail)'
+                  )}
+                </option>
+                <option value="custom">
+                  {tr('为此账号单独指定代理', 'Custom Proxy for This Account')}
+                </option>
+              </select>
+            </div>
+
+            {proxyMode === 'custom' && (
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  {tr('自定义代理地址', 'Custom Proxy URL')}
+                </label>
+                <input
+                  type="text"
+                  value={customProxy}
+                  onChange={(e) => setCustomProxy(e.target.value)}
+                  placeholder={tr(
+                    'http://127.0.0.1:7890 或 socks5://127.0.0.1:10808',
+                    'http://127.0.0.1:7890 or socks5://127.0.0.1:10808'
+                  )}
+                  className={`${inputCls} font-mono`}
+                />
+              </div>
+            )}
+
+            {editingAccount && (
+              <FullSyncSection
+                editingAccount={editingAccount}
+                enabled={enabled}
+                onTriggered={() => {
+                  setInitialFetchLimit(-1);
+                  onSaved();
+                }}
+                onError={setErrorMsg}
+              />
+            )}
+
+            <label className="flex items-center gap-2 pt-0.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(e) => setEnabled(e.target.checked)}
+                className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
+              />
+              <span className="text-slate-700 dark:text-slate-300 font-medium">
+                {tr(
+                  '启用后台 IMAP IDLE 实时收件监听',
+                  'Enable background IMAP IDLE live listening'
+                )}
+              </span>
+            </label>
+          </div>
+        )}
+      </div>
 
       {testResult && (
         <div
@@ -592,22 +882,54 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
 
       <div className="pt-2 flex items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800">
         <div>
-          {editingAccount && (
-            <button
-              type="button"
-              onClick={handleDelete}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 font-medium cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>{tr('移除账号', 'Remove Account')}</span>
-            </button>
-          )}
+          {editingAccount &&
+            (confirmingDelete ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleDelete}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{tr('确认移除', 'Confirm Remove')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => setConfirmingDelete(false)}
+                  className="px-2 py-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  {tr('取消', 'Cancel')}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmingDelete(true)}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 font-medium cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{tr('移除账号', 'Remove Account')}</span>
+              </button>
+            ))}
         </div>
 
         <div className="flex items-center gap-2">
+          {allowForceSave && editingAccount && (
+            <button
+              type="button"
+              disabled={saving || testing}
+              onClick={handleForceSaveWithoutVerify}
+              className="px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-600/60 bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 text-amber-900 dark:text-amber-200 font-medium disabled:opacity-50 cursor-pointer"
+            >
+              {tr('仍直接保存', 'Save Anyway')}
+            </button>
+          )}
+
           <button
             type="button"
-            disabled={testing || !email}
+            disabled={testing || saving || !email.trim()}
             onClick={handleTest}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium disabled:opacity-50 cursor-pointer"
           >
@@ -621,14 +943,19 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
 
           <button
             type="submit"
-            disabled={saving}
-            className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium disabled:opacity-50 cursor-pointer"
+            disabled={saving || testing}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium disabled:opacity-50 cursor-pointer"
           >
-            {saving
-              ? tr('保存中...', 'Saving...')
-              : editingAccount
-              ? tr('保存修改', 'Save Changes')
-              : tr('保存并启动监听', 'Save & Start Listening')}
+            {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>
+              {saving
+                ? parsedEditingError && enabled
+                  ? tr('正在验证并重连...', 'Verifying & Reconnecting...')
+                  : tr('保存中...', 'Saving...')
+                : parsedEditingError && enabled
+                ? tr('验证并重新连接', 'Verify & Reconnect')
+                : tr('保存', 'Save')}
+            </span>
           </button>
         </div>
       </div>

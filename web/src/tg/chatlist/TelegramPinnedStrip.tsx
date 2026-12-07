@@ -7,6 +7,7 @@ import {
 } from '../../api/client';
 import { useI18n } from '../../i18n';
 import type { ActiveChatTarget, TGViewMode } from '../TelegramChatList';
+import { SenderAvatar } from '../../components/SenderAvatar';
 import {
   cleanPreviewText,
   getAvatarGradient,
@@ -53,10 +54,10 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
   const isOTPBotSelected = activeChat?.kind === 'otp_bot';
 
   return (
-    <div className="px-3 pt-2.5 pb-2 border-b border-slate-200/70 dark:border-tg-canvas flex items-center gap-2.5 overflow-x-auto no-scrollbar tg-scroll-fade-right shrink-0">
+    <div className="px-3 py-2.5 border-b border-black/[0.07] dark:border-white/[0.08] flex items-center gap-2.5 overflow-x-auto no-scrollbar tg-scroll-fade-right shrink-0">
       {/* 置顶槽位 1：验证码速递 Bot + 最新码直拷胶囊 */}
       {otpBot.total_count > 0 && (
-        <div className="shrink-0 flex items-center gap-1.5 pr-1">
+        <div className="shrink-0 flex items-center gap-2">
           <button
             type="button"
             onClick={() => onSelectChat({ kind: 'otp_bot' })}
@@ -64,31 +65,22 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
               `验证码速递 Bot · 共 ${otpBot.total_count} 条`,
               `OTP Express Bot · ${otpBot.total_count} items`
             )}
-            className="group flex flex-col items-center gap-1 w-12 cursor-pointer"
+            className="relative cursor-pointer group shrink-0"
           >
             <div
-              className={`relative w-10 h-10 rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white transition-shadow ${
+              className={`w-10.5 h-10.5 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white transition-all ${
                 isOTPBotSelected
-                  ? 'ring-2 ring-tg-accent ring-offset-2 ring-offset-white dark:ring-offset-tg-panel'
-                  : 'shadow-2xs'
+                  ? 'ring-2 ring-tg-accent ring-offset-2 ring-offset-tg-sidebar-light dark:ring-offset-tg-panel'
+                  : 'shadow-2xs group-hover:brightness-105'
               }`}
             >
               <KeyRound className="w-4 h-4" />
-              {otpBot.unread_count > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-500 border-2 border-white dark:border-tg-panel text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                  {otpBot.unread_count > 99 ? '99+' : otpBot.unread_count}
-                </span>
-              )}
             </div>
-            <span
-              className={`text-[10px] truncate w-full text-center ${
-                isOTPBotSelected
-                  ? 'font-semibold text-tg-accent-ink dark:text-tg-accent-soft'
-                  : 'text-slate-500 dark:text-tg-muted'
-              }`}
-            >
-              {tr('接码Bot', 'OTP Bot')}
-            </span>
+            {otpBot.unread_count > 0 && (
+              <span className="absolute -top-0.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent border-2 border-tg-sidebar-light dark:border-tg-panel text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                {otpBot.unread_count > 99 ? '99+' : otpBot.unread_count}
+              </span>
+            )}
           </button>
 
           {otpBot.last_otp_code && (
@@ -96,13 +88,13 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
               type="button"
               onClick={handleQuickCopyBotOTP}
               title={tr(
-                `不进会话一键复制最新验证码 ${otpBot.last_otp_code}`,
+                `一键复制最新验证码 ${otpBot.last_otp_code}`,
                 `Copy latest OTP ${otpBot.last_otp_code}`
               )}
               className={`px-2 py-1 rounded-xl text-[11px] font-mono font-bold flex flex-col items-start leading-tight transition-colors cursor-pointer ${
                 copiedBotOTP
                   ? 'bg-emerald-600 text-white'
-                  : 'bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                  : 'bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:bg-emerald-500/18 dark:text-emerald-300'
               }`}
             >
               <span className="inline-flex items-center gap-1 tabular-nums">
@@ -113,7 +105,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
                 )}
                 <span>{otpBot.last_otp_code}</span>
               </span>
-              <span className="text-[9.5px] font-sans font-normal opacity-80 max-w-[76px] truncate">
+              <span className="text-[9.5px] font-sans font-normal opacity-80 max-w-[72px] truncate">
                 {copiedBotOTP
                   ? tr('已复制', 'Copied')
                   : otpBot.last_sender_name || tr('最新码', 'Latest')}
@@ -122,12 +114,12 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
           )}
 
           {viewMode === 'sender' && pinnedSenders.length > 0 && (
-            <span className="w-px h-7 bg-slate-200 dark:bg-tg-elevated ml-1" />
+            <span className="w-px h-6 bg-black/[0.08] dark:bg-white/[0.1] ml-0.5" />
           )}
         </div>
       )}
 
-      {/* 置顶联系人横向头像圆环 */}
+      {/* 对标 ChatInbox 的纯圆置顶联系人头像条（右上角苹果蓝角标，悬浮展示姓名与最新主题） */}
       {viewMode === 'sender' &&
         pinnedSenders.map((p) => {
           const selected =
@@ -162,33 +154,38 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
               title={`${p.sender_name}${
                 p.last_subject ? ` · ${cleanPreviewText(p.last_subject)}` : ''
               }`}
-              className="shrink-0 flex flex-col items-center gap-1 w-12 cursor-pointer group"
+              className="relative shrink-0 cursor-pointer group"
             >
               <div
-                className={`relative w-10 h-10 ${
-                  cat === 'feeds' ? 'rounded-2xl' : 'rounded-full'
-                } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-xs transition-shadow ${
+                className={`${
+                  cat === 'feeds' ? 'rounded-[11px]' : 'rounded-full'
+                } transition-all ${
                   selected
-                    ? 'ring-2 ring-tg-accent ring-offset-2 ring-offset-white dark:ring-offset-tg-panel'
+                    ? 'ring-2 ring-tg-accent ring-offset-2 ring-offset-tg-sidebar-light dark:ring-offset-tg-panel'
                     : 'shadow-2xs group-hover:brightness-105'
                 }`}
               >
-                {ini}
-                {p.unread_count > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent border-2 border-white dark:border-tg-panel text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                    {p.unread_count > 99 ? '99+' : p.unread_count}
-                  </span>
-                )}
+                <SenderAvatar
+                  address={p.sender_address || p.sender_key}
+                  name={p.sender_name}
+                  sizeClass="w-10.5 h-10.5"
+                  roundedClass={cat === 'feeds' ? 'rounded-[11px]' : 'rounded-full'}
+                  tgFallback={
+                    <div
+                      className={`w-10.5 h-10.5 ${
+                        cat === 'feeds' ? 'rounded-[11px]' : 'rounded-full'
+                      } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-xs`}
+                    >
+                      {ini}
+                    </div>
+                  }
+                />
               </div>
-              <span
-                className={`text-[10px] truncate w-full text-center ${
-                  selected
-                    ? 'font-semibold text-tg-accent-ink dark:text-tg-accent-soft'
-                    : 'text-slate-500 dark:text-tg-muted'
-                }`}
-              >
-                {p.sender_name}
-              </span>
+              {p.unread_count > 0 && (
+                <span className="absolute -top-0.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent border-2 border-tg-sidebar-light dark:border-tg-panel text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                  {p.unread_count > 99 ? '99+' : p.unread_count}
+                </span>
+              )}
             </button>
           );
         })}

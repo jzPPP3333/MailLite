@@ -34,6 +34,7 @@ var (
 	reNodeMarker     = regexp.MustCompile(`\[\[\s*#\s*(\d+)\s*#\s*\]\]`)
 	reSensitiveSubj  = regexp.MustCompile(`(?i)(verification|security\s*code|passcode|one-time|\botp\b|two-factor|\b2fa\b|reset\s+password|recovery\s+code|backup\s+code|secret\s+key|private\s+key|验证码|安全码|动态码|重置密码|两步验证|恢复代码)`)
 	reSensitiveURL   = regexp.MustCompile(`(?i)https?://[^\s<>"')\]}]+`)
+	reEmailNoise     = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	reSensitiveToken = regexp.MustCompile(`\b(?:[Gg]-\d{6}|\d{4,8}|[A-Z0-9]{4}-[A-Z0-9]{4}|(?:sk|pk|rk|ghp|gho|mht)_[A-Za-z0-9_\-]{12,})\b`)
 )
 
@@ -95,7 +96,7 @@ func (r *secretRedactor) mask(s string) string {
 	return out
 }
 
-var reRestoreSecret = regexp.MustCompile(`\[\[\s*MHS_(\d+)\s*\]\]`)
+var reRestoreSecret = regexp.MustCompile(`(?i)\[\[\s*MHS_(\d+)\s*\]\]`)
 
 // restore 在本地将翻译返回文本中的占位符无损还原为原始验证码与链接
 func (r *secretRedactor) restore(s string) string {
@@ -115,13 +116,14 @@ func (r *secretRedactor) restore(s string) string {
 
 const combinedMarker = "\n\n[[[948201]]]\n\n"
 
-// Result 表示单封邮件的主题、纯文本与原位富文本 HTML 中译结果
+// Result 表示单封邮件的主题、纯文本与原位富文本 HTML 双向自动翻译结果
 type Result struct {
 	TranslatedSubject string `json:"translated_subject"`
 	TranslatedBody    string `json:"translated_body"`
 	TranslatedHTML    string `json:"translated_html,omitempty"`
 	HasTranslatedHTML bool   `json:"has_translated_html"`
 	SourceLang        string `json:"source_lang"`
+	TargetLang        string `json:"target_lang,omitempty"`
 }
 
 type dj1Response struct {
@@ -131,20 +133,87 @@ type dj1Response struct {
 	Src string `json:"src"`
 }
 
-// NeedsTranslation 判断邮件是否主要为非中文外文内容（用于后台静默自动预翻译过滤）
-func NeedsTranslation(subject, textBody, htmlBody string) bool {
+func cleanLanguageSample(subject, textBody, htmlBody string, maxRunes int) []rune {
 	sample := subject + "\n" + ExtractReadableText(textBody, htmlBody)
+	sample = reSensitiveURL.ReplaceAllString(sample, " ")
+	sample = reEmailNoise.ReplaceAllString(sample, " ")
 	runes := []rune(sample)
-	if len(runes) > 600 {
-		runes = runes[:600]
+	if maxRunes > 0 && len(runes) > maxRunes {
+		runes = runes[:maxRunes]
 	}
-	var hanCount, foreignLetterCount int
+	return runes
+}
+
+// DetectTargetLanguage 自动识别邮件原文语种并决定翻译目标语言：
+//   - 中文为主（含夹杂英文品牌词、用户名或链接）-> 译为英文 ("en")
+//   - 英文、日文、韩文及其他外文为主（含开头带中文收件人昵称的外文邮件）-> 译为简体中文 ("zh-CN")
+func DetectTargetLanguage(subject, textBody, htmlBody string) string {
+	runes := cleanLanguageSample(subject, textBody, htmlBody, 1500)
+	var hanCount, kanaCount, hangulCount, otherLetterCount int
 	for _, r := range runes {
-		if unicode.Is(unicode.Han, r) {
+		switch {
+		case unicode.Is(unicode.Han, r):
 			hanCount++
-		} else if unicode.IsLetter(r) {
+		case unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r):
+			kanaCount++
+		case unicode.Is(unicode.Hangul, r):
+			hangulCount++
+		case unicode.IsLetter(r):
+			otherLetterCount++
+		}
+	}
+	if hanCount == 0 {
+		return "zh-CN"
+	}
+	if kanaCount >= 3 && float64(kanaCount)/float64(hanCount+kanaCount) >= 0.12 {
+		return "zh-CN"
+	}
+	if hangulCount > hanCount {
+		return "zh-CN"
+	}
+	if otherLetterCount == 0 {
+		return "en"
+	}
+	if hanCount == 1 && otherLetterCount >= 3 {
+		return "zh-CN"
+	}
+	if float64(hanCount)*3.5 >= float64(otherLetterCount) {
+		return "en"
+	}
+	return "zh-CN"
+}
+
+// IsStaleSameLanguageCache 检测历史数据库缓存是否为旧版固定 tl=zh-CN 留下的“中译中”同语种无效缓存
+func IsStaleSameLanguageCache(origSubject, origText, origHTML, transSubject, transBody, transHTML string) bool {
+	if DetectTargetLanguage(origSubject, origText, origHTML) != "en" {
+		return false
+	}
+	if strings.TrimSpace(transSubject) == "" && strings.TrimSpace(transBody) == "" && strings.TrimSpace(transHTML) == "" {
+		return false
+	}
+	return DetectTargetLanguage(transSubject, transBody, transHTML) == "en"
+}
+
+// NeedsTranslation 判断邮件是否主要为非中文外文内容（用于后台静默自动预翻译过滤，中文邮件不静默预翻）
+func NeedsTranslation(subject, textBody, htmlBody string) bool {
+	if DetectTargetLanguage(subject, textBody, htmlBody) == "en" {
+		return false
+	}
+	runes := cleanLanguageSample(subject, textBody, htmlBody, 800)
+	var hanCount, kanaHangulCount, foreignLetterCount int
+	for _, r := range runes {
+		switch {
+		case unicode.Is(unicode.Han, r):
+			hanCount++
+		case unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r):
+			kanaHangulCount++
+			foreignLetterCount++
+		case unicode.IsLetter(r):
 			foreignLetterCount++
 		}
+	}
+	if kanaHangulCount >= 4 {
+		return true
 	}
 	if foreignLetterCount < 12 {
 		return false
@@ -269,8 +338,34 @@ func ExtractReadableText(textBody, htmlBody string) string {
 	return strings.TrimSpace(src)
 }
 
-// ToSimplifiedChinese 翻译邮件标题、纯文本及原位保留排版的富文本 HTML（自动在本地剥离验证码与敏感链接占位）
+// AutoTranslate 自动识别邮件原文语种（中文译英文 en，英文及其他外文译简体中文 zh-CN）并保留富文本排版
+func AutoTranslate(ctx context.Context, subject, textBody, htmlBody, proxyURL string, explicitSecrets ...string) (*Result, error) {
+	targetLang := DetectTargetLanguage(subject, textBody, htmlBody)
+	return TranslateTo(ctx, targetLang, subject, textBody, htmlBody, proxyURL, explicitSecrets...)
+}
+
+// ToSimplifiedChinese 翻译邮件标题、纯文本及原位保留排版的富文本 HTML 至简体中文（供后台外文预翻译等场景使用）
 func ToSimplifiedChinese(ctx context.Context, subject, textBody, htmlBody, proxyURL string, explicitSecrets ...string) (*Result, error) {
+	return TranslateTo(ctx, "zh-CN", subject, textBody, htmlBody, proxyURL, explicitSecrets...)
+}
+
+func normalizeTargetLang(targetLang string) string {
+	trimmed := strings.TrimSpace(targetLang)
+	if trimmed == "" || strings.EqualFold(trimmed, "auto") {
+		return "zh-CN"
+	}
+	if strings.EqualFold(trimmed, "en") || strings.HasPrefix(strings.ToLower(trimmed), "en-") {
+		return "en"
+	}
+	if strings.EqualFold(trimmed, "zh") || strings.EqualFold(trimmed, "zh-cn") || strings.EqualFold(trimmed, "zh_cn") {
+		return "zh-CN"
+	}
+	return trimmed
+}
+
+// TranslateTo 按指定目标语言（如 "zh-CN" 或 "en"）翻译邮件标题、纯文本及原位富文本 HTML（自动在本地剥离验证码与敏感链接占位）
+func TranslateTo(ctx context.Context, targetLang, subject, textBody, htmlBody, proxyURL string, explicitSecrets ...string) (*Result, error) {
+	tl := normalizeTargetLang(targetLang)
 	subj := strings.TrimSpace(subject)
 	rawHTML := strings.TrimSpace(htmlBody)
 	readable := ExtractReadableText(textBody, rawHTML)
@@ -290,11 +385,13 @@ func ToSimplifiedChinese(ctx context.Context, subject, textBody, htmlBody, proxy
 	redactor := newSecretRedactor(explicitSecrets...)
 	maskedSubj := redactor.mask(subj)
 
-	out := &Result{}
+	out := &Result{
+		TargetLang: tl,
+	}
 
 	// 1. 若邮件包含富文本 HTML，优先执行 DOM 树原位文本节点替换，100% 保留图片、卡片与按钮样式
 	if rawHTML != "" {
-		tSubj, tHTML, plainFromDOM, lang, hErr := translateHTMLDocument(ctx, httpClient, maskedSubj, rawHTML, redactor)
+		tSubj, tHTML, plainFromDOM, lang, hErr := translateHTMLDocument(ctx, httpClient, tl, maskedSubj, rawHTML, redactor)
 		if hErr == nil && tHTML != "" {
 			out.TranslatedSubject = redactor.restore(tSubj)
 			out.TranslatedHTML = tHTML
@@ -302,7 +399,7 @@ func ToSimplifiedChinese(ctx context.Context, subject, textBody, htmlBody, proxy
 			out.TranslatedBody = redactor.restore(plainFromDOM)
 			out.SourceLang = lang
 			if out.TranslatedSubject == "" && maskedSubj != "" {
-				if sTrans, sLang, sErr := translateWithFailover(ctx, httpClient, maskedSubj); sErr == nil {
+				if sTrans, sLang, sErr := translateWithFailover(ctx, httpClient, tl, maskedSubj); sErr == nil {
 					out.TranslatedSubject = redactor.restore(sTrans)
 					if out.SourceLang == "" {
 						out.SourceLang = sLang
@@ -325,7 +422,7 @@ func ToSimplifiedChinese(ctx context.Context, subject, textBody, htmlBody, proxy
 
 	if maskedSubj != "" && maskedReadable != "" && utf8.RuneCountInString(maskedSubj)+utf8.RuneCountInString(maskedReadable) <= 3200 {
 		merged := maskedSubj + combinedMarker + maskedReadable
-		if tMerged, lang, mErr := translateWithFailover(ctx, httpClient, merged); mErr == nil {
+		if tMerged, lang, mErr := translateWithFailover(ctx, httpClient, tl, merged); mErr == nil {
 			parts := reCombinedSep.Split(tMerged, 2)
 			if len(parts) == 2 {
 				out.TranslatedSubject = redactor.restore(strings.TrimSpace(parts[0]))
@@ -337,7 +434,7 @@ func ToSimplifiedChinese(ctx context.Context, subject, textBody, htmlBody, proxy
 	}
 
 	if maskedSubj != "" {
-		tSubj, lang, sErr := translateWithFailover(ctx, httpClient, maskedSubj)
+		tSubj, lang, sErr := translateWithFailover(ctx, httpClient, tl, maskedSubj)
 		if sErr != nil {
 			return nil, sErr
 		}
@@ -349,7 +446,7 @@ func ToSimplifiedChinese(ctx context.Context, subject, textBody, htmlBody, proxy
 		chunks := splitIntoChunks(maskedReadable, 2400)
 		translatedParts := make([]string, 0, len(chunks))
 		for _, ch := range chunks {
-			tPart, lang, cErr := translateWithFailover(ctx, httpClient, ch)
+			tPart, lang, cErr := translateWithFailover(ctx, httpClient, tl, ch)
 			if cErr != nil {
 				return nil, cErr
 			}
@@ -372,7 +469,7 @@ type domTextSlot struct {
 }
 
 // translateHTMLDocument 解析 HTML AST，仅提取可见自然语言文本节点脱敏批量翻译并原位还原写回 DOM
-func translateHTMLDocument(ctx context.Context, cli *http.Client, maskedSubject, rawHTML string, redactor *secretRedactor) (string, string, string, string, error) {
+func translateHTMLDocument(ctx context.Context, cli *http.Client, targetLang, maskedSubject, rawHTML string, redactor *secretRedactor) (string, string, string, string, error) {
 	doc, err := nethtml.Parse(strings.NewReader(rawHTML))
 	if err != nil {
 		return "", "", "", "", err
@@ -451,7 +548,7 @@ func translateHTMLDocument(ctx context.Context, cli *http.Client, maskedSubject,
 			idx++
 		}
 
-		respText, lang, bErr := translateWithFailover(ctx, cli, sb.String())
+		respText, lang, bErr := translateWithFailover(ctx, cli, targetLang, sb.String())
 		if bErr != nil {
 			return "", "", "", "", bErr
 		}
@@ -555,23 +652,24 @@ func shouldTranslateSegment(s string) bool {
 }
 
 // translateWithFailover 依次尝试：1) Android client=at POST -> 2) Chrome clients5 dict-chrome-ex POST -> 3) gtx POST
-func translateWithFailover(ctx context.Context, cli *http.Client, text string) (string, string, error) {
-	if res, lang, err := translateViaAndroidAT(ctx, cli, text); err == nil && res != "" {
+func translateWithFailover(ctx context.Context, cli *http.Client, targetLang, text string) (string, string, error) {
+	tl := normalizeTargetLang(targetLang)
+	if res, lang, err := translateViaAndroidAT(ctx, cli, tl, text); err == nil && res != "" {
 		return res, lang, nil
 	}
-	if res, lang, err := translateViaClients5(ctx, cli, text); err == nil && res != "" {
+	if res, lang, err := translateViaClients5(ctx, cli, tl, text); err == nil && res != "" {
 		return res, lang, nil
 	}
-	return translateViaGTXPost(ctx, cli, text)
+	return translateViaGTXPost(ctx, cli, tl, text)
 }
 
 const (
-	endpointAndroidAT = "https://translate.google.com/translate_a/single?client=at&dt=t&dj=1&sl=auto&tl=zh-CN"
-	uaAndroidAT       = "GoogleTranslate/6.29.0.05.421483610 (Linux; U; Android 13; Pixel 7)"
-	endpointClients5  = "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=zh-CN"
-	uaClients5        = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
-	endpointGTX       = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t"
-	uaGTX             = "Mozilla/5.0"
+	endpointAndroidATBase = "https://translate.google.com/translate_a/single?client=at&dt=t&dj=1&sl=auto&tl="
+	uaAndroidAT           = "GoogleTranslate/6.29.0.05.421483610 (Linux; U; Android 13; Pixel 7)"
+	endpointClients5Base  = "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl="
+	uaClients5            = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/" + "131" + ".0.0.0 Safari/537.36"
+	endpointGTXBase       = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&dt=t&tl="
+	uaGTX                 = "Mozilla/5.0"
 )
 
 func doTranslateFormPost(ctx context.Context, cli *http.Client, endpoint, userAgent, label, text string) ([]byte, error) {
@@ -607,24 +705,24 @@ func doTranslateFormPost(ctx context.Context, cli *http.Client, endpoint, userAg
 	return body, nil
 }
 
-func translateViaAndroidAT(ctx context.Context, cli *http.Client, text string) (string, string, error) {
-	body, err := doTranslateFormPost(ctx, cli, endpointAndroidAT, uaAndroidAT, "AT", text)
+func translateViaAndroidAT(ctx context.Context, cli *http.Client, targetLang, text string) (string, string, error) {
+	body, err := doTranslateFormPost(ctx, cli, endpointAndroidATBase+url.QueryEscape(targetLang), uaAndroidAT, "AT", text)
 	if err != nil {
 		return "", "", err
 	}
 	return parseDJ1Response(body)
 }
 
-func translateViaClients5(ctx context.Context, cli *http.Client, text string) (string, string, error) {
-	body, err := doTranslateFormPost(ctx, cli, endpointClients5, uaClients5, "Clients5", text)
+func translateViaClients5(ctx context.Context, cli *http.Client, targetLang, text string) (string, string, error) {
+	body, err := doTranslateFormPost(ctx, cli, endpointClients5Base+url.QueryEscape(targetLang), uaClients5, "Clients5", text)
 	if err != nil {
 		return "", "", err
 	}
 	return parseClients5Response(body)
 }
 
-func translateViaGTXPost(ctx context.Context, cli *http.Client, text string) (string, string, error) {
-	body, err := doTranslateFormPost(ctx, cli, endpointGTX, uaGTX, "GTX", text)
+func translateViaGTXPost(ctx context.Context, cli *http.Client, targetLang, text string) (string, string, error) {
+	body, err := doTranslateFormPost(ctx, cli, endpointGTXBase+url.QueryEscape(targetLang), uaGTX, "GTX", text)
 	if err != nil {
 		return "", "", err
 	}

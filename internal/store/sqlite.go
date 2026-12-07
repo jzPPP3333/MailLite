@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -13,8 +12,6 @@ import (
 
 	"mailbox-hub/internal/crypto"
 	"mailbox-hub/internal/otp"
-
-	_ "modernc.org/sqlite"
 )
 
 // SystemSettings 保存全局网络代理、隐私保护与系统通知偏好
@@ -75,9 +72,7 @@ type Store struct {
 
 // Open 打开或初始化 SQLite 数据库并执行 Schema 迁移
 func Open(dbPath string, vault *crypto.Vault) (*Store, error) {
-	dsn := buildSQLiteDSN(dbPath)
-
-	writeDB, err := sql.Open("sqlite", dsn)
+	writeDB, err := openSQLiteDB(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("打开写数据库连接失败: %w", err)
 	}
@@ -85,7 +80,7 @@ func Open(dbPath string, vault *crypto.Vault) (*Store, error) {
 	writeDB.SetMaxIdleConns(1)
 	writeDB.SetConnMaxLifetime(0)
 
-	readDB, err := sql.Open("sqlite", dsn)
+	readDB, err := openSQLiteDB(dbPath)
 	if err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("打开读数据库连接失败: %w", err)
@@ -107,15 +102,6 @@ func Open(dbPath string, vault *crypto.Vault) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
-}
-
-func buildSQLiteDSN(dbPath string) string {
-	q := url.Values{}
-	q.Add("_pragma", "journal_mode(WAL)")
-	q.Add("_pragma", "busy_timeout(10000)")
-	q.Add("_pragma", "foreign_keys(ON)")
-	q.Add("_pragma", "synchronous(NORMAL)")
-	return fmt.Sprintf("file:%s?%s", dbPath, q.Encode())
 }
 
 // Close 安全关闭读写数据库连接池
@@ -149,6 +135,8 @@ CREATE TABLE IF NOT EXISTS accounts (
 	provider TEXT NOT NULL,
 	imap_host TEXT NOT NULL,
 	imap_port INTEGER NOT NULL DEFAULT 993,
+	smtp_host TEXT NOT NULL DEFAULT '',
+	smtp_port INTEGER NOT NULL DEFAULT 0,
 	encrypted_password TEXT NOT NULL,
 	proxy_mode TEXT NOT NULL DEFAULT 'auto_proxy',
 	custom_proxy TEXT NOT NULL DEFAULT '',
@@ -173,6 +161,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	from_name TEXT NOT NULL DEFAULT '',
 	from_address TEXT NOT NULL DEFAULT '',
 	to_address TEXT NOT NULL DEFAULT '',
+	cc_address TEXT NOT NULL DEFAULT '',
 	sender_key TEXT NOT NULL DEFAULT '',
 	received_at DATETIME NOT NULL,
 	snippet TEXT NOT NULL DEFAULT '',
@@ -275,6 +264,15 @@ END;
 	if err := s.ensureColumn("accounts", "sort_order", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("accounts", "smtp_host", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("accounts", "smtp_port", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "cc_address", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	if _, err := s.writeDB.Exec(`
 		UPDATE accounts SET sort_order = id WHERE sort_order = 0;
 		CREATE INDEX IF NOT EXISTS idx_accounts_sort ON accounts(sort_order ASC, id ASC);
@@ -288,6 +286,7 @@ END;
 		WHERE sender_key = '';
 		CREATE INDEX IF NOT EXISTS idx_messages_sender_key ON messages(is_deleted, sender_key, received_at DESC, id DESC);
 		CREATE INDEX IF NOT EXISTS idx_messages_account_sender ON messages(account_id, is_deleted, sender_key, received_at DESC, id DESC);
+		CREATE INDEX IF NOT EXISTS idx_messages_outbound_msgid ON messages(account_id, direction, message_id);
 	`); err != nil {
 		return fmt.Errorf("初始化账号排序与会话索引失败: %w", err)
 	}
@@ -334,16 +333,23 @@ END;
 			mailbox TEXT NOT NULL,
 			uid_validity INTEGER NOT NULL DEFAULT 0,
 			last_synced_uid INTEGER NOT NULL DEFAULT 0,
+			full_sync_done INTEGER NOT NULL DEFAULT 0,
 			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY (account_id, mailbox)
 		);
 	`); err != nil {
 		return fmt.Errorf("创建辅助表失败: %w", err)
 	}
+	if err := s.ensureColumn("account_folder_cursors", "full_sync_done", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
 	if err := s.ensureColumn("sender_prefs", "category_override", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	if err := s.ensureColumn("sender_prefs", "scene_override", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.normalizeOutboundMultiRecipientSenderKeys(); err != nil {
 		return err
 	}
 	return nil
@@ -512,7 +518,42 @@ func (s *Store) DeriveSessionSecret() []byte {
 	return s.vault.DeriveSubKey("http-auth-session-v2")
 }
 
-// GetFolderCursor 查询指定账号在附属文件夹（如 Spam/Junk）的同步游标
+// normalizeOutboundMultiRecipientSenderKeys 在锁内将存量多收件人或含尖括号的出站邮件 sender_key 归一化为主收件人纯邮箱
+func (s *Store) normalizeOutboundMultiRecipientSenderKeys() error {
+	rows, err := s.writeDB.Query(`
+		SELECT id, from_address, from_name, to_address, sender_key
+		FROM messages
+		WHERE direction = 'outbound'
+		  AND (INSTR(sender_key, ',') > 0 OR INSTR(sender_key, ';') > 0 OR INSTR(sender_key, '<') > 0 OR sender_key = '')
+	`)
+	if err != nil {
+		return err
+	}
+	type patch struct {
+		id  int64
+		key string
+	}
+	var patches []patch
+	for rows.Next() {
+		var id int64
+		var fromAddr, fromName, toAddr, curKey string
+		if scanErr := rows.Scan(&id, &fromAddr, &fromName, &toAddr, &curKey); scanErr == nil {
+			nextKey := ComputeConversationKey("outbound", fromAddr, fromName, toAddr)
+			if nextKey != "" && nextKey != curKey {
+				patches = append(patches, patch{id: id, key: nextKey})
+			}
+		}
+	}
+	_ = rows.Close()
+	for _, p := range patches {
+		if _, err := s.writeDB.Exec(`UPDATE messages SET sender_key = ? WHERE id = ?`, p.key, p.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// GetFolderCursor 查询指定账号在附属文件夹（如 Spam/Junk、Sent）的同步游标
 func (s *Store) GetFolderCursor(accountID int64, mailbox string) (uidValidity uint32, lastUID uint32, exists bool) {
 	var uv, lu int64
 	err := s.readDB.QueryRow(`
@@ -526,7 +567,7 @@ func (s *Store) GetFolderCursor(accountID int64, mailbox string) (uidValidity ui
 	return uint32(uv), uint32(lu), true
 }
 
-// UpdateFolderCursor 更新指定账号在附属文件夹（如 Spam/Junk）的最高已同步 UID
+// UpdateFolderCursor 更新指定账号在附属文件夹（如 Spam/Junk、Sent）的最高已同步 UID
 func (s *Store) UpdateFolderCursor(accountID int64, mailbox string, uidValidity, lastUID uint32) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -539,6 +580,40 @@ func (s *Store) UpdateFolderCursor(accountID int64, mailbox string, uidValidity,
 			last_synced_uid = excluded.last_synced_uid,
 			updated_at = excluded.updated_at
 	`, accountID, mailbox, uidValidity, lastUID, time.Now().UTC())
+	return err
+}
+
+// IsFolderFullSyncDone 查询指定账号在附属文件夹（如 Sent）是否已完成全量历史回填
+func (s *Store) IsFolderFullSyncDone(accountID int64, mailbox string) bool {
+	mbox := strings.TrimSpace(mailbox)
+	if accountID <= 0 || mbox == "" {
+		return false
+	}
+	var done int
+	err := s.readDB.QueryRow(`
+		SELECT full_sync_done
+		FROM account_folder_cursors
+		WHERE account_id = ? AND mailbox = ?
+	`, accountID, mbox).Scan(&done)
+	return err == nil && done != 0
+}
+
+// SetFolderFullSyncDone 更新指定账号在附属文件夹（如 Sent）的全量历史回填完成标记
+func (s *Store) SetFolderFullSyncDone(accountID int64, mailbox string, done bool) error {
+	mbox := strings.TrimSpace(mailbox)
+	if accountID <= 0 || mbox == "" {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.writeDB.Exec(`
+		INSERT INTO account_folder_cursors(account_id, mailbox, uid_validity, last_synced_uid, full_sync_done, updated_at)
+		VALUES(?, ?, 0, 0, ?, ?)
+		ON CONFLICT(account_id, mailbox) DO UPDATE SET
+			full_sync_done = excluded.full_sync_done,
+			updated_at = excluded.updated_at
+	`, accountID, mbox, boolToInt(done), time.Now().UTC())
 	return err
 }
 

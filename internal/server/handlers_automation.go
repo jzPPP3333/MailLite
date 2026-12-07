@@ -87,7 +87,57 @@ func parseWaitDuration(raw string) time.Duration {
 	return d
 }
 
-// handleAutomationLatestOTP 供外部注册机、浏览器脚本或 CLI 按收件号与发件人秒取最新验证码/确认链接（支持 ?wait=25s 事件驱动零延迟阻塞等码）
+// OTPAuditEntry 记录一次通过验证码速递 Bot 接码 API 发起的只读查询审计条目（仅驻留内存，重启清空）
+type OTPAuditEntry struct {
+	Time      time.Time `json:"time"`
+	ClientIP  string    `json:"client_ip"`
+	UserAgent string    `json:"user_agent,omitempty"`
+	ToFilter  string    `json:"to_filter,omitempty"`
+	Sender    string    `json:"sender,omitempty"`
+	Redacted  bool      `json:"redacted"`
+	Found     bool      `json:"found"`
+	MessageID int64     `json:"message_id,omitempty"`
+	MatchedTo string    `json:"matched_to,omitempty"`
+	HasOTP    bool      `json:"has_otp"`
+	HasVerify bool      `json:"has_verify"`
+}
+
+func (s *Server) recordOTPAudit(entry OTPAuditEntry) {
+	ua := strings.TrimSpace(entry.UserAgent)
+	if runes := []rune(ua); len(runes) > 80 {
+		ua = string(runes[:80])
+	}
+	entry.UserAgent = ua
+
+	s.otpAuditMu.Lock()
+	defer s.otpAuditMu.Unlock()
+	const maxAuditEntries = 50
+	s.otpAuditLogs = append(s.otpAuditLogs, entry)
+	if len(s.otpAuditLogs) > maxAuditEntries {
+		s.otpAuditLogs = append([]OTPAuditEntry(nil), s.otpAuditLogs[len(s.otpAuditLogs)-maxAuditEntries:]...)
+	}
+}
+
+// handleOTPBotAudit 向本机/已鉴权管理界面提供最近的验证码速递 Bot 接码审计记录（按时间倒序）
+func (s *Server) handleOTPBotAudit(w http.ResponseWriter, r *http.Request) {
+	if !s.isAdminAuthorizedRequest(r) {
+		writeError(w, http.StatusForbidden, "需要本机或口令鉴权后才能查看接码审计日志")
+		return
+	}
+	s.otpAuditMu.Lock()
+	items := make([]OTPAuditEntry, 0, len(s.otpAuditLogs))
+	for i := len(s.otpAuditLogs) - 1; i >= 0; i-- {
+		items = append(items, s.otpAuditLogs[i])
+	}
+	s.otpAuditMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"count": len(items),
+		"items": items,
+	})
+}
+
+// handleAutomationLatestOTP 供外部注册机、浏览器脚本或本地自建扩展按收件号与发件人秒取最新验证码/确认链接（支持 ?wait=25s 事件驱动零延迟阻塞等码与 ?redact=1 最小脱敏零摘要模式）
 func (s *Server) handleAutomationLatestOTP(w http.ResponseWriter, r *http.Request) {
 	if !s.checkAutomationToken(w, r) {
 		return
@@ -103,6 +153,7 @@ func (s *Server) handleAutomationLatestOTP(w http.ResponseWriter, r *http.Reques
 	}
 	since := parseWithinDuration(q.Get("within"), 30*time.Minute)
 	unreadOnly := q.Get("unread_only") == "1"
+	redact := q.Get("redact") == "1" || strings.EqualFold(q.Get("redact"), "true")
 	afterID, _ := strconv.ParseInt(q.Get("after_id"), 10, 64)
 	waitDur := parseWaitDuration(q.Get("wait"))
 
@@ -156,7 +207,18 @@ func (s *Server) handleAutomationLatestOTP(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
+	ua := r.UserAgent()
+
 	if len(items) == 0 {
+		s.recordOTPAudit(OTPAuditEntry{
+			Time:      time.Now(),
+			ClientIP:  s.clientIP(r),
+			UserAgent: ua,
+			ToFilter:  toEmail,
+			Sender:    sender,
+			Redacted:  redact,
+			Found:     false,
+		})
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":         true,
 			"found":      false,
@@ -166,7 +228,21 @@ func (s *Server) handleAutomationLatestOTP(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	m := items[0]
-	writeJSON(w, http.StatusOK, map[string]any{
+	matchedTo := resolveAutomationToAddress(m.ToAddress, m.AccountEmail, toEmail)
+	s.recordOTPAudit(OTPAuditEntry{
+		Time:      time.Now(),
+		ClientIP:  s.clientIP(r),
+		UserAgent: ua,
+		ToFilter:  toEmail,
+		Sender:    sender,
+		Redacted:  redact,
+		Found:     true,
+		MessageID: m.ID,
+		MatchedTo: matchedTo,
+		HasOTP:    m.OTPCode != "",
+		HasVerify: m.VerifyURL != "",
+	})
+	resp := map[string]any{
 		"ok":            true,
 		"found":         true,
 		"id":            m.ID,
@@ -177,13 +253,23 @@ func (s *Server) handleAutomationLatestOTP(w http.ResponseWriter, r *http.Reques
 		"from_name":     m.FromName,
 		"from_address":  m.FromAddress,
 		"account_email": m.AccountEmail,
-		"to_address":    resolveAutomationToAddress(m.ToAddress, m.AccountEmail, toEmail),
+		"to_address":    matchedTo,
 		"received_at":   m.ReceivedAt,
-		"snippet":       m.Snippet,
-	})
+	}
+	// redact=1 最小脱敏模式：不回传任何邮件摘要文本与正文，仅返回验证码/验证链接与收发元数据
+	if !redact {
+		resp["snippet"] = m.Snippet
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
-// handleAutomationListMessages 供外部脚本批量拉取最近收件 JSON 列表
+// redactedAutomationMessageSummary 在 ?redact=1 最小脱敏模式下覆盖并省略内层 MessageSummary.Snippet 字段
+type redactedAutomationMessageSummary struct {
+	store.MessageSummary
+	Snippet string `json:"snippet,omitempty"`
+}
+
+// handleAutomationListMessages 供外部脚本批量拉取最近收件 JSON 列表（支持 ?redact=1 最小脱敏零摘要模式）
 func (s *Server) handleAutomationListMessages(w http.ResponseWriter, r *http.Request) {
 	if !s.checkAutomationToken(w, r) {
 		return
@@ -194,9 +280,13 @@ func (s *Server) handleAutomationListMessages(w http.ResponseWriter, r *http.Req
 		toEmail = q.Get("email")
 	}
 	sender := q.Get("sender")
+	if sender == "" {
+		sender = q.Get("from")
+	}
 	since := parseWithinDuration(q.Get("within"), 0)
 	onlyOTP := q.Get("only_otp") == "1"
 	unreadOnly := q.Get("unread_only") == "1"
+	redact := q.Get("redact") == "1" || strings.EqualFold(q.Get("redact"), "true")
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	if limit <= 0 {
 		limit = 10
@@ -207,13 +297,48 @@ func (s *Server) handleAutomationListMessages(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	hasOTP := false
+	hasVerify := false
 	for i := range items {
 		items[i].ToAddress = resolveAutomationToAddress(items[i].ToAddress, items[i].AccountEmail, toEmail)
+		if items[i].OTPCode != "" {
+			hasOTP = true
+		}
+		if items[i].VerifyURL != "" {
+			hasVerify = true
+		}
 	}
+	auditEntry := OTPAuditEntry{
+		Time:      time.Now(),
+		ClientIP:  s.clientIP(r),
+		UserAgent: r.UserAgent(),
+		ToFilter:  toEmail,
+		Sender:    sender,
+		Redacted:  redact,
+		Found:     len(items) > 0,
+		HasOTP:    hasOTP,
+		HasVerify: hasVerify,
+	}
+	if len(items) > 0 {
+		auditEntry.MessageID = items[0].ID
+		auditEntry.MatchedTo = items[0].ToAddress
+	}
+	s.recordOTPAudit(auditEntry)
+
+	var outItems any = items
+	if redact {
+		redactedItems := make([]redactedAutomationMessageSummary, len(items))
+		for i := range items {
+			items[i].Snippet = ""
+			redactedItems[i] = redactedAutomationMessageSummary{MessageSummary: items[i]}
+		}
+		outItems = redactedItems
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":    true,
 		"count": len(items),
-		"items": items,
+		"items": outItems,
 	})
 }
 

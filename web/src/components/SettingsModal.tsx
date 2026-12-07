@@ -16,6 +16,7 @@ import {
 import { IS_LITE_EDITION } from '../edition';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ThemeMode } from '../theme';
+import { DesktopSettingsCard } from './DesktopSettingsCard';
 import { UpdateModal } from './UpdateModal';
 import { AppearancePrefsSection } from './settings/AppearancePrefsSection';
 import { MobileAndNotifySection } from './settings/MobileAndNotifySection';
@@ -267,6 +268,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   : 'hidden'
               }
             >
+              <DesktopSettingsCard />
+
               <AppearancePrefsSection
                 themeMode={themeMode}
                 onChangeThemeMode={onChangeThemeMode}

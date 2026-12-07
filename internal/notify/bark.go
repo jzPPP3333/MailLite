@@ -119,7 +119,7 @@ func hasExplicitSchemePrefix(s string) bool {
 	if strings.HasPrefix(head, "[") {
 		return false
 	}
-	// host:port 形态（如 192.168.1.5:8080/key）冒号后全为数字，属于端口而非 scheme
+	// host:port 形态（如 127.0.0.1:8080/key）冒号后全为数字，属于端口而非 scheme
 	rest := head[colonIdx+1:]
 	if rest != "" {
 		allDigits := true
@@ -253,7 +253,7 @@ func SendBarkNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 			Group:     "MailLite",
 			Copy:      latestOTP,
 			IsArchive: "1",
-			URL:       strings.TrimSpace(cfg.PublicURL),
+			URL:       AppendMessageQueryParam(cfg.PublicURL, latestMsg.ID),
 		}
 		if latestOTP != "" && cfg.AutoCopy {
 			payload.AutoCopy = "1"
@@ -299,7 +299,7 @@ func SendBarkNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 			Group:     "MailLite",
 			Copy:      m.OTPCode,
 			IsArchive: "1",
-			URL:       strings.TrimSpace(cfg.PublicURL),
+			URL:       AppendMessageQueryParam(cfg.PublicURL, m.ID),
 		}
 		if m.OTPCode != "" && cfg.AutoCopy {
 			payload.AutoCopy = "1"

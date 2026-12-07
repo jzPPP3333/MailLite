@@ -224,3 +224,261 @@ func TestParseAppleMailInlinePDFNestedRFC822AndUnpaddedBase64(t *testing.T) {
 		t.Fatalf("Apple Mail inline PDF 与转发 .eml 附件应完整保留: has=%v, count=%d", parsed.HasAttachments, len(parsed.Attachments))
 	}
 }
+
+func TestBuildSafeHTMLNormalizesColorSchemeMediaQueries(t *testing.T) {
+	discourseAndMixedHTML := `<!DOCTYPE html><html><head>
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<style>
+  /* @media (prefers-color-scheme: dark) { fake comment } */
+  body { color: #222222; }
+  @media (prefers-color-scheme: light) {
+    .apple-card { background-color: #ffffff; color: #213547; }
+  }
+  @media only screen and (max-width: 600px) and (prefers-color-scheme: light) {
+    .apple-card { padding: 12px; }
+  }
+  @media not all and (prefers-color-scheme: dark) {
+    .light-fallback { border-color: #e2e8f0; }
+  }
+  @media (prefers-color-scheme: dark ) {
+    html { background: #151515 !important; }
+    p, span, td { color: inherit !important; }
+    [dm='body'] { background: #222222 !important; color: #dddddd !important; }
+  }
+  @media screen and (max-width: 480px) {
+    .mobile-pad { padding: 8px !important; }
+  }
+</style>
+</head><body><div dm="body"><p>提了一个issue</p></div></body></html>`
+
+	detail := &store.MessageDetail{
+		MessageSummary: store.MessageSummary{ID: 1803},
+		HTMLBody:       discourseAndMixedHTML,
+	}
+
+	for _, darkMode := range []bool{false, true} {
+		rendered := BuildSafeHTMLWithOptions(detail, darkMode, true)
+		if strings.Contains(strings.ToLower(rendered), "supported-color-schemes") {
+			t.Fatalf("darkMode=%v: 应剥离邮件内嵌 supported-color-schemes meta 标签", darkMode)
+		}
+		if strings.Contains(rendered, "#151515") || strings.Contains(rendered, "#222222 !important") {
+			t.Fatalf("darkMode=%v: 不应残留误触发黑底黑字或双重反色的 prefers-color-scheme: dark 样式块:\n%s", darkMode, rendered)
+		}
+		if strings.Contains(strings.ToLower(rendered), "prefers-color-scheme") {
+			t.Fatalf("darkMode=%v: 所有 prefers-color-scheme 条件均应完成静态化简:\n%s", darkMode, rendered)
+		}
+		if !darkMode && !strings.Contains(rendered, ".apple-card { background-color: #ffffff; color: #213547; }") {
+			t.Fatalf("darkMode=%v: prefers-color-scheme: light 规则应被解包保留:\n%s", darkMode, rendered)
+		}
+		if darkMode && !strings.Contains(rendered, ".apple-card") {
+			t.Fatalf("darkMode=%v: prefers-color-scheme: light 解包后应自适应为暗色样式:\n%s", darkMode, rendered)
+		}
+		if !strings.Contains(rendered, "@media only screen and (max-width: 600px)") {
+			t.Fatalf("darkMode=%v: 复合查询应保留视口宽度条件:\n%s", darkMode, rendered)
+		}
+		if !darkMode && !strings.Contains(rendered, ".light-fallback { border-color: #e2e8f0; }") {
+			t.Fatalf("darkMode=%v: not all and (prefers-color-scheme: dark) 在浅色基准下应求值为真:\n%s", darkMode, rendered)
+		}
+		if !strings.Contains(rendered, ".mobile-pad { padding: 8px !important; }") {
+			t.Fatalf("darkMode=%v: 普通响应式 @media 查询应原样保留:\n%s", darkMode, rendered)
+		}
+	}
+}
+
+func TestParseCcHeaderRecipientListAndBuildEMLRoundTrip(t *testing.T) {
+	// 1. 验证多分隔符收件人列表解析（分号、中文分号、尾随分号、中文显示名及 CRLF 注入拦截）
+	addrs, err := ParseRecipientAddresses(`"张三" <zhangsan@example.com>; lisi@example.com； "Dept; Finance" <fin@example.com>;`)
+	if err != nil || len(addrs) != 3 {
+		t.Fatalf("ParseRecipientAddresses 失败: len=%d, addrs=%+v, err=%v", len(addrs), addrs, err)
+	}
+	if ExtractPlainEmails(addrs) != "zhangsan@example.com, lisi@example.com, fin@example.com" {
+		t.Fatalf("ExtractPlainEmails 结果不符: %q", ExtractPlainEmails(addrs))
+	}
+	if _, err := ParseRecipientAddresses("ok@example.com\r\nBcc: evil@example.com"); err == nil {
+		t.Fatalf("含 CRLF 换行符的收件人串必须被拒绝")
+	}
+	if _, err := ParseRecipientAddresses("not-an-email"); err == nil {
+		t.Fatalf("非法邮箱格式必须被拒绝")
+	}
+
+	// 2. 验证 BuildEML 合成标准 RFC 5322 .eml（含中文 Q 编码、Cc、内联图片 cid 逆向还原与 PDF 附件）并无损 Round-Trip 解析
+	sentTime := time.Date(2026, 12, 7, 9, 30, 0, 0, time.FixedZone("CST", 8*3600))
+	detail := &store.MessageDetail{
+		MessageSummary: store.MessageSummary{
+			ID:          88,
+			MessageID:   "msg-88@maillite.dev",
+			Subject:     "年度财务报表与架构评审 🚀",
+			FromName:    "李雷 (研发部)",
+			FromAddress: "lilei@maillite.dev",
+			ToAddress:   "hanmeimei@maillite.dev, boss@maillite.dev",
+			CcAddress:   "audit@maillite.dev, archive@maillite.dev",
+			ReceivedAt:  sentTime,
+		},
+		TextBody: "您好，请查收附件中的 PDF 报表，验证码 904512。",
+		HTMLBody: `<html><body><p>您好，请查收附件中的 <b>PDF 报表</b>，验证码 904512。</p><img src="/api/messages/88/attachments/501?inline=1"></body></html>`,
+		Attachments: []store.Attachment{
+			{
+				ID:          501,
+				Filename:    "badge.png",
+				ContentType: "image/png",
+				ContentID:   "badge-cid-501",
+				IsInline:    true,
+			},
+			{
+				ID:          502,
+				Filename:    "财务报表_2026.pdf",
+				ContentType: "application/pdf",
+				IsInline:    false,
+			},
+		},
+	}
+
+	pdfPayload := []byte("%PDF-1.7 sample financial report payload bytes")
+	pngPayload := []byte("\x89PNG\r\n\x1a\ninline-badge")
+	emlBytes, err := BuildEML(detail, []EMLAttachment{
+		{
+			Filename:    "badge.png",
+			ContentType: "image/png",
+			ContentID:   "badge-cid-501",
+			IsInline:    true,
+			Data:        pngPayload,
+		},
+		{
+			Filename:    "财务报表_2026.pdf",
+			ContentType: "application/pdf",
+			IsInline:    false,
+			Data:        pdfPayload,
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildEML 合成失败: %v", err)
+	}
+
+	emlText := string(emlBytes)
+	if !strings.Contains(emlText, "=?utf-8?q?") {
+		t.Fatalf("BuildEML 应使用 mime.QEncoding UTF-8 编码非 ASCII 邮件头:\n%s", emlText)
+	}
+	if strings.Contains(emlText, "/api/messages/88/attachments/501") {
+		t.Fatalf("BuildEML 未将内部附件预览 URL 逆向还原为标准 cid: 引用")
+	}
+
+	roundTrip, err := ParseRawMessage(emlBytes, t.TempDir(), 1, 300, time.Time{})
+	if err != nil {
+		t.Fatalf("ParseRawMessage 解析导出的 .eml 失败: %v", err)
+	}
+	if roundTrip.Subject != detail.Subject {
+		t.Fatalf("Round-Trip Subject 不符: got=%q, want=%q", roundTrip.Subject, detail.Subject)
+	}
+	if roundTrip.FromName != detail.FromName || roundTrip.FromAddress != detail.FromAddress {
+		t.Fatalf("Round-Trip From 不符: got=%q <%s>", roundTrip.FromName, roundTrip.FromAddress)
+	}
+	if roundTrip.ToAddress != detail.ToAddress {
+		t.Fatalf("Round-Trip ToAddress 不符: got=%q, want=%q", roundTrip.ToAddress, detail.ToAddress)
+	}
+	if roundTrip.CcAddress != detail.CcAddress {
+		t.Fatalf("Round-Trip CcAddress 不符: got=%q, want=%q", roundTrip.CcAddress, detail.CcAddress)
+	}
+	if !strings.Contains(roundTrip.TextBody, "904512") || !strings.Contains(roundTrip.HTMLBody, "cid:badge-cid-501") {
+		t.Fatalf("Round-Trip 正文或 cid 还原异常: text=%q, html=%q", roundTrip.TextBody, roundTrip.HTMLBody)
+	}
+	if len(roundTrip.Attachments) != 2 {
+		t.Fatalf("Round-Trip 附件数异常: got=%d, want=2", len(roundTrip.Attachments))
+	}
+}
+
+func TestBuildSafeHTMLNoFOITAndZeroFilterDarkMode(t *testing.T) {
+	raw := `<!DOCTYPE html><html><head>
+<link href="https://fonts.googleapis.com/css?family=Roboto:400,700" rel="stylesheet"/>
+<style>
+@import url('https://fonts.googleapis.com/css?family=Open+Sans');
+@font-face { font-family: 'Google Sans'; src: url(https://fonts.gstatic.com/s/test.ttf); }
+.card { background-color: #ffffff; color: #3C4043; }
+.cta { background-color: #1a73e8; color: #ffffff; }
+</style>
+</head><body bgcolor="#FFFFFF">
+<div class="card" style="background:#f8f9fa; color:#202124;">Hello MailLite</div>
+<div class="rgb-box" style="background: rgb(255, 255, 255) !important; color: #111111 !important;">RGB Box</div>
+<a class="cta" style="background-color:#1a73e8; color:#ffffff;" href="https://example.com">Open</a>
+<img src="https://cdn.example.com/1.png"><img src="https://cdn.example.com/2.png">
+<img src="https://cdn.example.com/3.png"><img src="https://cdn.example.com/4.png">
+<img src="https://cdn.example.com/5.png">
+</body></html>`
+
+	detail := &store.MessageDetail{
+		MessageSummary: store.MessageSummary{ID: 99},
+		HTMLBody:       raw,
+	}
+	darkDoc := BuildSafeHTMLWithOptions(detail, true, true)
+	if strings.Contains(darkDoc, "fonts.googleapis.com") || strings.Contains(darkDoc, "fonts.gstatic.com") {
+		t.Fatalf("夜间 HTML 未剥离阻塞渲染的远程样式表或远程字体: %s", darkDoc)
+	}
+	if strings.Contains(darkDoc, "filter: invert(") {
+		t.Fatalf("夜间 HTML 不应再使用易致 WKWebView 黑屏的 GPU filter:invert")
+	}
+	if !strings.Contains(darkDoc, "background-color: #0f172a") || !strings.Contains(darkDoc, "color: #e2e8f0") {
+		t.Fatalf("夜间 HTML 未正确自适应浅背景与暗文字: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, "background: #0f172a !important") || !strings.Contains(darkDoc, "color: #e2e8f0 !important") {
+		t.Fatalf("夜间 HTML 未正确保留 !important 或未正确解析含空格的 rgb(...) 背景色: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, "#1a73e8") {
+		t.Fatalf("夜间 HTML 应保留彩色品牌按钮原色: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, `decoding="async"`) || !strings.Contains(darkDoc, `loading="lazy"`) {
+		t.Fatalf("多图邮件应自动补充 decoding=async 与靠后图片 loading=lazy: %s", darkDoc)
+	}
+	if strings.Count(strings.ToLower(darkDoc), "<body") != 1 {
+		t.Fatalf("嵌套邮件壳标签未剥离干净，出现多个 <body>: %s", darkDoc)
+	}
+}
+
+func TestImgQuoteAwareRegexAndDataAttrDarkModePreservation(t *testing.T) {
+	raw := `<html><body>` +
+		`<div data-bgcolor="#ffffff" data-style="background:#ffffff;color:#000000" bgcolor="#ffffff" style="background:#ffffff; color:#111111;">Box</div>` +
+		`<img alt="score 5 > 3" src="https://cdn.example.com/chart.png">` +
+		`</body></html>`
+	detail := &store.MessageDetail{
+		MessageSummary: store.MessageSummary{ID: 105},
+		HTMLBody:       raw,
+	}
+	darkDoc := BuildSafeHTMLWithOptions(detail, true, true)
+	if !strings.Contains(darkDoc, `data-bgcolor="#ffffff"`) {
+		t.Fatalf("data-bgcolor 不应被误当作 HTML bgcolor 属性重映射: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, `data-style="background:#ffffff;color:#000000"`) {
+		t.Fatalf("data-style 不应被误当作内联 style 属性重映射: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, ` bgcolor="#0f172a"`) || !strings.Contains(darkDoc, ` style="background: #0f172a; color: #e2e8f0;"`) {
+		t.Fatalf("真实 bgcolor 与 style 应正常完成夜间重映射且保留前导空白: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, `<img alt="score 5 > 3" src="https://cdn.example.com/chart.png" decoding="async">`) {
+		t.Fatalf("引号内含 > 的 <img> 不应被提前截断: %s", darkDoc)
+	}
+}
+
+func TestDarkModeFontColorLightGradientAndBorderRemap(t *testing.T) {
+	raw := `<html><body>` +
+		`<div style="background-image: linear-gradient(#ffffff, #f8fafc); border: 1px solid #eeeeee;">` +
+		`<font color="#222222">Legacy Font Dark Text</font>` +
+		`</div>` +
+		`<div style="background: linear-gradient(90deg, #2563eb, #7c3aed); color: #ffffff;">Brand Banner</div>` +
+		`</body></html>`
+	detail := &store.MessageDetail{
+		MessageSummary: store.MessageSummary{ID: 106},
+		HTMLBody:       raw,
+	}
+	darkDoc := BuildSafeHTMLWithOptions(detail, true, true)
+	if !strings.Contains(darkDoc, `color="#e2e8f0"`) {
+		t.Fatalf("<font color> 深色文字未在暗色沙箱中提亮: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, `linear-gradient(#0f172a, #0f172a)`) {
+		t.Fatalf("纯浅色防反色 linear-gradient 未在暗色沙箱中压暗: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, `rgba(148, 163, 184, 0.24)`) {
+		t.Fatalf("刺眼高亮浅白边框未在暗色沙箱中柔和化: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, `#2563eb`) || !strings.Contains(darkDoc, `#7c3aed`) {
+		t.Fatalf("彩色品牌渐变不应被误重映射: %s", darkDoc)
+	}
+}

@@ -84,7 +84,7 @@ brew services start maillite
 
 从 [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest) 下载预编译包运行（Windows / macOS / Linux）：
 ```bash
-tar -xzf maillite-full-v1.2.3-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.0-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # 默认绑定 0.0.0.0:18888（回环守卫保护），打开 http://127.0.0.1:18888
 ./maillite-full-darwin-arm64 service install     # macOS LaunchAgent 服务：install | status | uninstall
@@ -126,18 +126,18 @@ make release-all   # 交叉编译全平台 10 个二进制至 dist/
 
 ## 自动化接码 API
 
-使用「设置 → 安全与 API」生成的只读 `mht_*` 令牌鉴权（支持 `Authorization: Bearer mht_xxx`、`X-API-Token: mht_xxx` 或 `?token=mht_xxx`），由内存事件总线在新信到达时即时唤醒返回。
+使用 `/tg` 置顶「验证码速递 Bot」右侧抽屉或「设置 → 安全与 API」生成的只读 `mht_*` 令牌鉴权（支持 `Authorization: Bearer mht_xxx`、`X-API-Token: mht_xxx` 或 `?token=mht_xxx`，内置一键轮换/吊销与最近 50 条内存调用审计流水），由内存事件总线在新信到达时即时唤醒返回。
 
 ### 1. 等待最新验证码或确认链接：`GET /api/v1/otp/latest`
 
 ```bash
-# 直连单邮箱：最多挂起 25 秒等待晚于 id=120 的 github 新验证码
+# 直连单邮箱（推荐附加 redact=1 最小脱敏）：最多挂起 25 秒等待晚于 id=120 的 github 新验证码
 curl -s -H "Authorization: Bearer mht_你的只读令牌" \
-  "http://127.0.0.1:18888/api/v1/otp/latest?to=dev@example.com&sender=github&after_id=120&wait=25s"
+  "http://127.0.0.1:18888/api/v1/otp/latest?to=dev@example.com&sender=github&after_id=120&wait=25s&redact=1"
 
 # Catch-All 泛域名 / +别名并发接码：*@catchall.dev 转发至主邮箱，按子地址隔离取码
 curl -s -H "Authorization: Bearer mht_你的只读令牌" \
-  "http://127.0.0.1:18888/api/v1/otp/latest?to=reg%2B01@catchall.dev&sender=github&after_id=120&wait=25s"
+  "http://127.0.0.1:18888/api/v1/otp/latest?to=reg%2B01@catchall.dev&sender=github&after_id=120&wait=25s&redact=1"
 ```
 
 | 查询参数 | 说明 |
@@ -148,6 +148,7 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
 | `within` | 时间窗口（默认 `30m`，支持 `5m`、`300` 秒；`0` 或 `all` 不限） |
 | `unread_only` | 传 `1` 仅匹配未读邮件 |
 | `wait` | 阻塞等待时长（如 `25s` 或 `25`，上限 `60s`）；留空或 `0` 立即返回 |
+| `redact` | 传 `1` 开启最小脱敏模式：物理剔除 `snippet` 摘要与邮件正文，仅返回 `otp_code`、`verify_url` 与基础收发元数据 |
 
 ```json
 {
@@ -169,7 +170,9 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
 
 ### 2. 拉取最近收件列表：`GET /api/v1/messages`
 
-支持查询参数 `to`、`sender`、`within`、`only_otp=1`、`unread_only=1`、`limit=10`。
+支持查询参数 `to`（或 `email`）、`sender`（或 `from`）、`within`、`only_otp=1`、`unread_only=1`、`redact=1`（物理隐藏每条消息的 `snippet` 摘要）与 `limit=10`。
+
+> **本地自建 CLI 与 AI Agent 扩展位（官方默认不内置）**：为防止重要隐私邮件泄露，MailLite 官方 Full / Lite 发行版严守「默认绝不让 AI 读取私人邮件正文」红线，**不内置**任何面向终端脚本与 AI Coding Agent（如 Claude Code、Codex、Antigravity、OpenClaw 等）的读信/接码 CLI 子命令。外部接码推荐通过 `/tg`「验证码速递 Bot」以 `?redact=1` 最小脱敏方式连接；若需在个人开发机将现有本地接码与查信能力封装为结构化命令行子命令供终端脚本或 AI Agent 直接调用，源码已通过 `//go:build custom_agent_cli`（`cmd/mailbox-hub/cli_ext_stub.go`）与 `runtime.json` 端口自动发现预留了编译期扩展位，供用户本地自行构建，详见 [本地自建 CLI / AI Agent 扩展指南](docs/local-agent-extension.md)。
 
 ---
 

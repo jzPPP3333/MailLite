@@ -75,7 +75,7 @@ var (
 	reRawHTTPURL     = regexp.MustCompile(`(?i)https?://[^\s<>"')\]}，。；！]+`)
 	reBadURLKeywords = regexp.MustCompile(`(?i)(unsubscribe|optout|opt-out|preferences|notification-settings|privacy|terms|legal|policy|helpcenter|support\.|careers|about|twitter\.com|facebook\.com|instagram\.com|linkedin\.com|youtube\.com|play\.google\.com|apps\.apple\.com|\.(?:png|jpg|jpeg|gif|svg|webp|ico|css|js|woff|woff2|ttf|pdf)(?:\?|$))`)
 	reBadAnchorLabel = regexp.MustCompile(`(?i)(退订|取消订阅|隐私|条款|帮助|支持|联系我们|了解详情|unsubscribe|privacy|terms|help|support|learn\s+more|view\s+in\s+browser|manage\s+preferences)`)
-	reGoodAnchorText = regexp.MustCompile(`(?i)(验证|确认|激活|校验|绑定|完成注册|立即登录|授权登录|重置密码|批准|verify|confirm|activate|validate|authorize|approve|magic\s*link|sign\s*in|log\s*in|complete\s+registration|reset\s+password)`)
+	reGoodAnchorText = regexp.MustCompile(`(?i)(验证|确认|激活|校验|绑定|完成注册|立即登录|授权登录|重置密码|恢复账号|恢复帐户|检查活动|安全检查|批准|verify|confirm|activate|validate|authorize|approve|magic\s*link|sign\s*in|log\s*in|complete\s+registration|reset\s+password|recover\s+account|check\s+activity|review\s+activity)`)
 	reGoodURLPath    = regexp.MustCompile(`(?i)(verify|confirm|activate|validation|validate|bind|magic|authorize|approve|reset[-_]?password|safe/mail|token=|ticket=|code=|key=|auth[-_]?token|email[-_]?confirm|LinkID=)`)
 	reTextLinkCtx    = regexp.MustCompile(`(?i)(点击|链接|验证|确认|激活|校验|绑定|重置|click|verify|confirm|activate|follow\s+this\s+link)`)
 )

@@ -1,6 +1,9 @@
 # 编译与运行产物
 /bin/
 /dist/
+desktop/bin/
+desktop/dist/
+desktop/*.syso
 *.exe
 *.out
 *.test
@@ -28,8 +31,12 @@ internal/server/dist_lite/*
 .trash/
 data/
 private_*/
+cmd/mailbox-hub/*_local.go
+cmd/mailbox-hub/*_local_test.go
 
 # 系统与编辑器文件
+__pycache__/
+*.py[cod]
 .DS_Store
 **/.DS_Store
 Thumbs.db

@@ -19,7 +19,8 @@ MailLite 采用同源单仓库与编译期物理裁剪架构（Go Build Tag `-ta
 | 本地正则提取 4~8 位验证码与确认链接（含 Catch-All 子地址隔离） | 内置（详情页 + 置顶验证码 Bot 点击复制） | 内置（详情页 + 置顶验证码 Bot 点击复制） |
 | HTML 无脚本安全隔离 + 追踪像素拦截 + 本地星标 | 内置 | 内置 |
 | 手机一次性二维码配对与移动端 PWA | 内置 | 内置 |
-| `GET /api/v1/otp/latest?wait=25s` 事件驱动接码 API | 内置 | 内置 |
+| `GET /api/v1/otp/latest?wait=25s&redact=1` 事件驱动脱敏接码 API 与内存调用审计 | 内置 | 内置 |
+| 面向 AI Coding Agent 的结构化 CLI 子命令 | 默认不内置（预留 `custom_agent_cli` 本地自建扩展桩） | 默认不内置（预留 `custom_agent_cli` 本地自建扩展桩） |
 | SMTP 回复、写新邮件与发送附件 | 编译期物理移除 | 内置 |
 | 外文邮件保留排版双语翻译（目标语言 `zh-CN`） | 编译期物理移除 | 内置（含本地敏感信息遮罩） |
 | iOS Bark 锁屏推送与 Telegram Bot `/otp` 查码 | 编译期物理移除 | 内置 |
@@ -50,7 +51,7 @@ MailLite 采用同源单仓库与编译期物理裁剪架构（Go Build Tag `-ta
 ```bash
 make build-lite
 ./bin/mailbox-hub-lite version
-# 输出: mailbox-hub v1.2.3 [lite] (darwin/arm64)
+# 输出: mailbox-hub v1.3.0 [lite] (darwin/arm64)
 
 strings ./bin/mailbox-hub-lite | grep -E "(translate\.google|api\.telegram\.org|api\.day\.app|net/smtp)" || echo "CLEAN: 零外发模块残留"
 ```

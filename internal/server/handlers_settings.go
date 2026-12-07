@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -436,15 +437,64 @@ func (s *Server) handleTestNotification(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "读取系统配置失败")
 		return
 	}
-	notify.SendDesktopNotifications([]store.MessageSummary{
+	var latestID int64
+	if s.store != nil {
+		if items, _, qErr := s.store.ListMessages(store.MessageQuery{Limit: 1, Offset: 0}); qErr == nil && len(items) > 0 {
+			latestID = items[0].ID
+		}
+	}
+	sample := []store.MessageSummary{
 		{
+			ID:           latestID,
 			AccountEmail: "demo@gmail.com",
 			FromName:     "MailLite",
-			Subject:      "macOS 原生桌面通知与验证码提醒已就绪",
+			Subject:      "原生桌面通知与验证码提醒已就绪（点击可定位邮件）",
 			OTPCode:      "884820",
 		},
-	}, cfg.NotifySound, false)
+	}
+	payloads := notify.BuildDesktopNotifyPayloads(sample, cfg.NotifySound, false)
+	for _, p := range payloads {
+		if s.hub != nil {
+			s.hub.Broadcast("desktop_notify", p)
+		}
+		if hb := s.HostBridge(); hb != nil {
+			hb.DispatchDesktopNotify(p)
+		}
+	}
+	if (s.cfg == nil || !s.cfg.DesktopManaged) && (s.hub == nil || !s.hub.HasDesktopClient()) {
+		notify.SendDesktopNotifications(sample, cfg.NotifySound, false)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleNotifyOpen(w http.ResponseWriter, r *http.Request) {
+	rawMsg := strings.TrimSpace(r.URL.Query().Get("msg"))
+	var targetID int64
+	if rawMsg != "" && !strings.EqualFold(rawMsg, "latest") {
+		if parsed, err := strconv.ParseInt(rawMsg, 10, 64); err == nil && parsed > 0 {
+			targetID = parsed
+		}
+	}
+	if targetID <= 0 && s.store != nil {
+		if items, _, err := s.store.ListMessages(store.MessageQuery{Limit: 1, Offset: 0}); err == nil && len(items) > 0 {
+			targetID = items[0].ID
+		}
+	}
+
+	if isLoopbackRequest(r) && notify.VerifyLocalNotifyOpenToken(r.URL.Query().Get("token")) {
+		if s.hub != nil && targetID > 0 {
+			s.hub.Broadcast("focus_message", map[string]any{
+				"message_id": targetID,
+			})
+		}
+	}
+
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	if targetID > 0 {
+		http.Redirect(w, r, fmt.Sprintf("/?msg=%d", targetID), http.StatusFound)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusFound)
 }
 
 func (s *Server) handleServiceStatus(w http.ResponseWriter, _ *http.Request) {
@@ -502,7 +552,7 @@ func discoverLANURLs(port int) []string {
 			if ip4 == nil || ip4.IsLoopback() {
 				continue
 			}
-			// 过滤代理虚拟网卡 198.18.x.x / 172.18.0.1 网关网段，只保留真实局域网与 Tailscale (100.x)
+			// 过滤代理虚拟网卡 198.18.x.x / 127.0.0.1 网关网段，只保留真实局域网与 Tailscale (100.x)
 			if ip4[0] == 198 && ip4[1] == 18 {
 				continue
 			}

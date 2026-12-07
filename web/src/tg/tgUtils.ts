@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   formatBytes,
+  type ChatBubbleMessage,
   type TGSceneKey,
   type TGSenderCategory,
 } from '../api/client';
@@ -20,6 +21,29 @@ const TG_AVATAR_GRADIENTS = [
 
 export type TGTimeBucket = 'today' | 'yesterday' | 'this_week' | 'earlier';
 
+export function extractPrimaryEmail(raw?: string): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  const parts = s.split(/[,;；]+/);
+  for (const part of parts) {
+    const p = part.trim();
+    if (!p) continue;
+    const lt = p.lastIndexOf('<');
+    if (lt >= 0) {
+      const gt = p.indexOf('>', lt + 1);
+      if (gt >= 0) {
+        const candidate = p.slice(lt + 1, gt).trim().toLowerCase();
+        if (candidate.includes('@')) return candidate;
+      }
+    }
+    const cleaned = p.replace(/^[\s"'<>]+|[\s"'<>]+$/g, '').toLowerCase();
+    if (cleaned.includes('@') && !/\s/.test(cleaned)) {
+      return cleaned;
+    }
+  }
+  return '';
+}
+
 export function computeConversationKey(
   direction?: string,
   fromAddress?: string,
@@ -27,9 +51,13 @@ export function computeConversationKey(
   toAddress?: string
 ): string {
   if ((direction || '').trim().toLowerCase() === 'outbound') {
+    const primaryTo = extractPrimaryEmail(toAddress);
+    if (primaryTo) return primaryTo;
     const to = (toAddress || '').trim().toLowerCase();
     if (to) return to;
   }
+  const primaryFrom = extractPrimaryEmail(fromAddress);
+  if (primaryFrom) return primaryFrom;
   const addr = (fromAddress || '').trim().toLowerCase();
   if (addr) return addr;
   const name = (fromName || '').trim().toLowerCase();
@@ -415,10 +443,10 @@ export function getFolderColorStyles(color?: string): {
       };
     default:
       return {
-        activePill: 'bg-[#3390ec] text-white shadow-2xs',
-        idleIcon: 'text-[#2481cc] dark:text-[#6ab2f2]',
+        activePill: 'bg-tg-accent text-white shadow-2xs',
+        idleIcon: 'text-tg-accent-ink dark:text-tg-accent-soft',
         miniTag:
-          'bg-[#3390ec]/12 text-[#2481cc] dark:bg-[#243447] dark:text-[#7cc4ff]',
+          'bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-elevated dark:text-tg-accent-bright',
       };
   }
 }
@@ -647,7 +675,7 @@ export function getAttachmentKindBadge(
   }
   return {
     ext: rawExt || 'FILE',
-    cls: 'bg-[#3390ec]/15 text-[#2481cc] dark:bg-[#3390ec]/25 dark:text-[#7cc4ff]',
+    cls: 'bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-bright',
   };
 }
 
@@ -798,7 +826,7 @@ export function renderLinkedText(text: string): React.ReactNode {
           rel: 'noopener noreferrer',
           onClick: (e: React.MouseEvent) => e.stopPropagation(),
           className:
-            'text-[#2481cc] dark:text-[#6ab2f2] hover:underline break-all',
+            'text-tg-accent-ink dark:text-tg-accent-soft hover:underline break-all',
         },
         part
       );
@@ -824,4 +852,194 @@ export function extractDistinctToAddress(
     return '';
   }
   return cleanTo;
+}
+
+// 剥离邮件历史引用块与常见签名尾注，仅保留当前发言正文（100% 本地零外联确定性提取）
+function stripQuotedHistoryAndSignature(rawText: string): string {
+  if (!rawText) return '';
+  const lines = rawText.replace(/\r\n/g, '\n').split('\n');
+  const kept: string[] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('>')) continue;
+    if (
+      /^on\s+.+wrote:\s*$/i.test(trimmed) ||
+      /^在\s*.+写道[:：]\s*$/i.test(trimmed) ||
+      /^-{2,}\s*(?:original message|原始邮件|forwarded message)/i.test(trimmed) ||
+      /^发件人[:：]\s*/i.test(trimmed)
+    ) {
+      break;
+    }
+    if (trimmed === '--' || trimmed === '—' || trimmed === '___') {
+      break;
+    }
+    kept.push(trimmed);
+  }
+  return kept.join('\n');
+}
+
+export interface WaitingQuestionItem {
+  id: string;
+  messageId: number;
+  question: string;
+  receivedAt: string;
+}
+
+// 本地确定性提取某个邮件正文中的自然语言提问句（自动剔除 URL 查询参数中的 ?）
+function extractQuestionsFromText(text: string, maxPerMsg = 3): string[] {
+  const clean = stripQuotedHistoryAndSignature(text)
+    .replace(/https?:\/\/[^\s<>"')\]}]+/gi, ' ')
+    .replace(/<[^>]+>/g, ' ');
+  if (!clean || (!clean.includes('?') && !clean.includes('？'))) return [];
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const lines = clean.split('\n');
+
+  for (const rawLine of lines) {
+    // 去掉开头的编号前缀如 "1. " / "- " / "• "
+    const line = rawLine.replace(/^\s*(?:[\d①-⑨]+[.)、]|[-*•·])\s*/, '').trim();
+    if (!line || (!line.includes('?') && !line.includes('？'))) continue;
+
+    const segments = line.split(/(?<=[?？。!！；;])\s*/);
+    for (const seg of segments) {
+      const s = seg.replace(/^\s*(?:[\d①-⑨]+[.)、]|[-*•·])\s*/, '').replace(/\s+/g, ' ').trim();
+      if (!s || (!s.endsWith('?') && !s.endsWith('？'))) continue;
+      if (s.length < 4 || s.length > 115) continue;
+      // 过滤引导语（例如“我有三个问题：”不带问号，或者纯寒暄反问）
+      const normKey = s.toLowerCase();
+      if (seen.has(normKey)) continue;
+      seen.add(normKey);
+      out.push(s);
+      if (out.length >= maxPerMsg) return out;
+    }
+  }
+  return out;
+}
+
+// 对标 ChatInbox 底部「✦ 等你回复」智能待办卡：仅针对我方尚未回复的最新对方来信提取最多 3 个待答问题
+export function extractWaitingOnYouQuestions(
+  orderedMessages: ChatBubbleMessage[],
+  maxTotal = 3
+): { latestInboundId: number; items: WaitingQuestionItem[] } {
+  if (!orderedMessages.length) return { latestInboundId: 0, items: [] };
+  const lastMsg = orderedMessages[orderedMessages.length - 1];
+  // 若最后一封已是我方发出的回信，说明当前并不处于“等我回复”阻塞态
+  if (lastMsg.direction === 'outbound') {
+    return { latestInboundId: 0, items: [] };
+  }
+
+  let lastOutboundIdx = -1;
+  for (let i = orderedMessages.length - 1; i >= 0; i--) {
+    if (orderedMessages[i].direction === 'outbound') {
+      lastOutboundIdx = i;
+      break;
+    }
+  }
+
+  const trailingInbounds = orderedMessages
+    .slice(Math.max(lastOutboundIdx + 1, orderedMessages.length - 3))
+    .filter((m) => m.direction !== 'outbound');
+
+  const items: WaitingQuestionItem[] = [];
+  const seenQ = new Set<string>();
+  let latestInboundId = 0;
+
+  for (let i = trailingInbounds.length - 1; i >= 0; i--) {
+    const m = trailingInbounds[i];
+    if (m.id > latestInboundId) latestInboundId = m.id;
+    const bodySrc = normalizeBubbleText(m.text_body, m.snippet);
+    const qs = extractQuestionsFromText(bodySrc, maxTotal);
+    for (const q of qs) {
+      const k = q.toLowerCase();
+      if (seenQ.has(k)) continue;
+      seenQ.add(k);
+      items.push({
+        id: `${m.id}:${items.length}`,
+        messageId: m.id,
+        question: q,
+        receivedAt: m.received_at,
+      });
+      if (items.length >= maxTotal) break;
+    }
+    if (items.length >= maxTotal) break;
+  }
+
+  return { latestInboundId, items };
+}
+
+export interface WaitingInspectorEntry {
+  id: string;
+  actor: 'peer' | 'self';
+  text: string;
+  messageId: number;
+  receivedAt: string;
+}
+
+const SELF_FOLLOWUP_PROMISE_RE =
+  /(?:稍后|晚点|过会|确认后再|核实后再|再回复|跟进|发给你|发您|整理后|check with|get back to|follow up|let you know|send (?:it|over) later)/i;
+
+// 对标 ChatInbox 右侧联系人抽屉「等待中」摘要组：汇总近期对方未决提问与我方承诺跟进事项
+export function extractWaitingInspectorItems(
+  messagesDesc: ChatBubbleMessage[],
+  maxItems = 4
+): WaitingInspectorEntry[] {
+  if (!messagesDesc.length) return [];
+  const recent = messagesDesc.slice(0, 8);
+  const entries: WaitingInspectorEntry[] = [];
+  const seen = new Set<string>();
+
+  for (const m of recent) {
+    const isOut = m.direction === 'outbound';
+    const bodySrc = normalizeBubbleText(m.text_body, m.snippet);
+    if (!bodySrc) continue;
+
+    if (!isOut) {
+      const qs = extractQuestionsFromText(bodySrc, 3);
+      for (const q of qs) {
+        const key = `p:${q.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        entries.push({
+          id: `${m.id}-p-${entries.length}`,
+          actor: 'peer',
+          text: q,
+          messageId: m.id,
+          receivedAt: m.received_at,
+        });
+        if (entries.length >= maxItems) return entries;
+      }
+    } else {
+      const clean = stripQuotedHistoryAndSignature(bodySrc);
+      const sentences = clean
+        .split(/(?<=[。!！?？\n])\s*/)
+        .map((s) => s.replace(/\s+/g, ' ').trim())
+        .filter((s) => s.length >= 5 && s.length <= 96);
+      for (const s of sentences) {
+        if (SELF_FOLLOWUP_PROMISE_RE.test(s)) {
+          const key = `s:${s.toLowerCase()}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          entries.push({
+            id: `${m.id}-s-${entries.length}`,
+            actor: 'self',
+            text: s,
+            messageId: m.id,
+            receivedAt: m.received_at,
+          });
+          break;
+        }
+      }
+      if (entries.length >= maxItems) return entries;
+    }
+  }
+  return entries;
+}
+
+// 本地统计 HTML 邮件中外链远程图片/追踪像素数量（零网络请求）
+export function countRemoteImagesInHTML(html?: string): number {
+  if (!html || !html.includes('<img')) return 0;
+  const matches = html.match(/<img\b[^>]*\bsrc\s*=\s*["']?https?:\/\//gi);
+  return matches ? matches.length : 0;
 }

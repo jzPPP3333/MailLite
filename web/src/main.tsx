@@ -3,8 +3,11 @@ import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import { IS_LITE_EDITION } from './edition';
 import { getCurrentLocale, I18nProvider, useI18n } from './i18n';
+import { initPlatformBridge, onHostNavigate } from './platform/bridge';
 import { TelegramApp } from './tg/TelegramApp';
 import './index.css';
+
+void initPlatformBridge();
 
 const PREFERRED_UI_KEY = 'mh_preferred_ui';
 const CHUNK_RELOAD_GUARD_KEY = 'mh_chunk_reload_ts';
@@ -203,6 +206,14 @@ const RootRouter: React.FC = () => {
     setIsTG(targetPath === '/tg');
   }, []);
 
+  useEffect(() => {
+    return onHostNavigate((payload) => {
+      if (payload.route === '/tg' || payload.route === '/') {
+        navigateTo(payload.route);
+      }
+    });
+  }, [navigateTo]);
+
   if (isTG) {
     return <TelegramApp onNavigateClassic={() => navigateTo('/')} />;
   }
@@ -250,7 +261,7 @@ class AppErrorBoundary extends React.Component<
     };
 
     return (
-      <div className="h-dvh w-screen flex items-center justify-center p-6 bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <div className="h-dvh w-screen flex items-center justify-center p-6 bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 desktop-titlebar-pad">
         <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4">
           <div className="space-y-1">
             <h2 className="text-base font-semibold">

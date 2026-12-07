@@ -2,38 +2,41 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  /* TeleMail 语义色板 Token（统一收敛原散落的 80+ 处邻近十六进制色值，原生支持 /opacity 修饰符） */
-  --color-tg-accent: #3390ec;
-  --color-tg-accent-hover: #2881d8;
-  --color-tg-accent-ink: #2481cc;
-  --color-tg-accent-soft: #6ab2f2;
-  --color-tg-accent-bright: #7cc4ff;
+  /* ChatInbox / macOS 原生质感语义色板 Token（支持 Tailwind /opacity 修饰符） */
+  --color-tg-accent: #1273de;
+  --color-tg-accent-hover: #0e63c2;
+  --color-tg-accent-ink: #1273de;
+  --color-tg-accent-soft: #4da3ff;
+  --color-tg-accent-bright: #78baff;
 
-  --color-tg-canvas: #0e1621;
-  --color-tg-canvas-deep: #131c26;
-  --color-tg-panel: #17212b;
-  --color-tg-panel-alt: #1f2c3a;
-  --color-tg-bubble-in: #182533;
-  --color-tg-bubble-out: #2b5278;
-  --color-tg-bubble-out-light: #eeffde;
-  --color-tg-selected: #2b5278;
-  --color-tg-selected-border: #396896;
+  --color-tg-canvas: #1e1e20;
+  --color-tg-canvas-deep: #18181a;
+  --color-tg-panel: #262628;
+  --color-tg-panel-alt: #2c2c2e;
+  --color-tg-bubble-in: #2c2c2e;
+  --color-tg-bubble-in-light: #eeeef1;
+  --color-tg-bubble-out: #1b3656;
+  --color-tg-bubble-out-light: #d3e7ff;
+  --color-tg-selected: #1c1c1e;
+  --color-tg-selected-border: #3a3a3f;
 
-  --color-tg-surface: #202b36;
-  --color-tg-input: #242f3d;
-  --color-tg-elevated: #243447;
-  --color-tg-elevated-alt: #283747;
-  --color-tg-hover: #2b3c4e;
+  --color-tg-surface: #2f2f32;
+  --color-tg-input: #1c1c1e;
+  --color-tg-elevated: #343438;
+  --color-tg-elevated-alt: #3c3c40;
+  --color-tg-hover: #38383c;
 
-  --color-tg-border: #232e3c;
-  --color-tg-border-strong: #2e3f52;
+  --color-tg-border: #333337;
+  --color-tg-border-strong: #404045;
 
-  --color-tg-text: #e9f1f8;
-  --color-tg-muted: #8fa2b7;
-  --color-tg-subtle: #7f91a4;
-  --color-tg-faint: #6c7883;
+  --color-tg-text: #f2f2f7;
+  --color-tg-muted: #98989f;
+  --color-tg-subtle: #8e8e93;
+  --color-tg-faint: #6e6e73;
 
-  --color-tg-wallpaper-light: #d6e4ce;
+  --color-tg-sidebar-light: #f6f6f8;
+  --color-tg-dock-dark: #1c1c1e;
+  --color-tg-wallpaper-light: #ffffff;
 }
 
 @layer base {
@@ -75,6 +78,109 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* 桌面端原生融合标题栏与窗口拖拽区（仅在宿主模式下激活，Web/移动端保持 0px 无侵入） */
+:root {
+  --desktop-titlebar-inset: 0px;
+}
+
+html.maillite-desktop-macos {
+  --desktop-titlebar-inset: 34px;
+}
+
+.desktop-titlebar-pad {
+  padding-top: calc(env(safe-area-inset-top, 0px) + var(--desktop-titlebar-inset));
+}
+
+/* 悬浮三岛工作台：macOS 隐藏内嵌标题栏模式下由外层衬底带承托左上角红黄绿交通灯，保持三岛顶边与 h-14 分割线一字贯通 */
+@media (min-width: 768px) {
+  html.maillite-desktop-macos .desktop-workbench-shell {
+    padding-top: var(--desktop-titlebar-inset);
+  }
+}
+
+html.maillite-desktop-macos .desktop-modal-topbar {
+  padding-left: 82px;
+}
+
+html.maillite-desktop-macos .desktop-tg-empty-expand {
+  top: calc(var(--desktop-titlebar-inset) + 10px);
+}
+
+html.maillite-desktop .desktop-drag-region {
+  --wails-draggable: drag;
+  -webkit-app-region: drag;
+}
+
+html.maillite-desktop .desktop-no-drag,
+html.maillite-desktop .desktop-drag-region button,
+html.maillite-desktop .desktop-drag-region a,
+html.maillite-desktop .desktop-drag-region input,
+html.maillite-desktop .desktop-drag-region select,
+html.maillite-desktop .desktop-drag-region textarea,
+html.maillite-desktop .desktop-drag-region label,
+html.maillite-desktop .desktop-drag-region [role="button"],
+html.maillite-desktop .desktop-drag-region [tabindex],
+html.maillite-desktop .desktop-drag-region [contenteditable="true"],
+html.maillite-desktop .desktop-drag-region [data-mh-resize-handle] {
+  --wails-draggable: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+/* 规避 macOS WKWebView 非不透明窗口下，全屏毛玻璃遮罩覆盖沙箱 iframe 时的 GPU 合成黑屏/闪黑 */
+html.maillite-desktop-macos .fixed.inset-0[class*="backdrop-blur"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* 桌面端界面 Chrome 禁止意外框选文字（保留输入框与邮件正文正常可选） */
+html.maillite-desktop button,
+html.maillite-desktop header,
+html.maillite-desktop nav,
+html.maillite-desktop aside {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html.maillite-desktop input,
+html.maillite-desktop textarea,
+html.maillite-desktop pre,
+html.maillite-desktop code,
+html.maillite-desktop .select-text {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Windows 桌面端高辨识度常驻细滚动条（解决滚动条过细难点击拖动的痛点） */
+html.maillite-desktop-windows ::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+html.maillite-desktop-windows ::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.48);
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: 9999px;
+}
+
+html.maillite-desktop-windows ::-webkit-scrollbar-thumb:hover {
+  background: rgba(71, 85, 105, 0.78);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.42);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.72);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
 /* 简洁现代的细滚动条（自适应日间/夜间对比度） */
 ::-webkit-scrollbar {
   width: 6px;
@@ -111,21 +217,61 @@
   scrollbar-width: none;
 }
 
-/* Telegram 聊天室标志性柔和几何壁纸背景（日间清透薄荷灰绿 / 夜间深邃海蓝灰） */
+/* ChatInbox 原生纯净无壁纸画布（日间纯白 / 夜间 macOS 深灰 #1e1e20） */
 .tg-chat-wallpaper {
   background-color: var(--color-tg-wallpaper-light);
-  background-image:
-    radial-gradient(circle at 18% 22%, rgba(255, 255, 255, 0.42) 0%, transparent 45%),
-    radial-gradient(circle at 82% 78%, rgba(166, 206, 157, 0.45) 0%, transparent 50%),
-    url("data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%235a7d52' stroke-opacity='0.09' stroke-width='1.3'%3E%3Cpath d='M12 10l6-3-2 7-4-4zm28 6a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM14 40h10v7H14zm30 2l7 4-7 4v-8z'/%3E%3C/g%3E%3C/svg%3E");
+  background-image: none;
 }
 
 .dark .tg-chat-wallpaper {
   background-color: var(--color-tg-canvas);
-  background-image:
-    radial-gradient(circle at 20% 20%, rgba(43, 82, 120, 0.22) 0%, transparent 50%),
-    radial-gradient(circle at 80% 80%, rgba(24, 37, 51, 0.45) 0%, transparent 50%),
-    url("data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%236490b8' stroke-opacity='0.07' stroke-width='1.3'%3E%3Cpath d='M12 10l6-3-2 7-4-4zm28 6a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM14 40h10v7H14zm30 2l7 4-7 4v-8z'/%3E%3C/g%3E%3C/svg%3E");
+  background-image: none;
+}
+
+/* ChatInbox / macOS 顶栏微凸圆形与胶囊动作按钮质感 */
+.tg-mac-icon-btn {
+  background-color: #ffffff;
+  color: #1d1d1f;
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.11),
+    0 1px 2.5px rgba(0, 0, 0, 0.05);
+}
+
+.tg-mac-icon-btn:hover {
+  background-color: #efeff3;
+}
+
+.dark .tg-mac-icon-btn {
+  background-color: rgba(70, 70, 74, 0.82);
+  color: #f2f2f7;
+  box-shadow:
+    0 0 0 0.5px rgba(255, 255, 255, 0.08),
+    0 1px 3px rgba(0, 0, 0, 0.22);
+}
+
+.dark .tg-mac-icon-btn:hover {
+  background-color: rgba(88, 88, 92, 0.92);
+}
+
+/* ChatInbox 半透明毛玻璃浮层下拉菜单 */
+.tg-mac-menu {
+  background-color: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid rgba(0, 0, 0, 0.09);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.12),
+    0 2px 6px rgba(0, 0, 0, 0.05);
+}
+
+.dark .tg-mac-menu {
+  background-color: rgba(44, 44, 46, 0.95);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    0 16px 38px rgba(0, 0, 0, 0.45),
+    0 2px 8px rgba(0, 0, 0, 0.25);
 }
 
 /* 横向可滚动筛选栏右侧柔和渐隐提示 */
@@ -168,6 +314,7 @@
 }
 
 .tg-toast-up {
+  transform: translate(-50%, 0);
   animation: tgToastUp 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 

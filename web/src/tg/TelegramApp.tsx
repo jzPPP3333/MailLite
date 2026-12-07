@@ -11,11 +11,21 @@ import { AccountModal } from '../components/AccountModal';
 import { SettingsModal } from '../components/SettingsModal';
 import { IS_LITE_EDITION } from '../edition';
 import {
-  applyAccountOrder, upsertAccountInList, useMailboxSSE, useWakeAutoSync,
+  applyAccountOrder,
+  clearFocusMessageFromLocation,
+  peekFocusMessageFromLocation,
+  upsertAccountInList,
+  useMailboxSSE,
+  useWakeAutoSync,
 } from '../hooks/useMailboxSSE';
 import { useI18n } from '../i18n';
+import { onHostNavigate } from '../platform/bridge';
 import { useTheme } from '../theme';
-import { TelegramBubbleStream, type UnreadBannerSnapshot } from './TelegramBubbleStream';
+import {
+  TelegramBubbleStream,
+  type FocusedMessageTarget,
+  type UnreadBannerSnapshot,
+} from './TelegramBubbleStream';
 import {
   TelegramChatList, type ActiveChatTarget, type TGFolderFilter, type TGViewMode,
 } from './TelegramChatList';
@@ -75,6 +85,11 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     (raw) => raw === '1',
     (val) => (val ? '1' : '0')
   );
+  const [sidebarCollapsed, setSidebarCollapsed] = usePersistedState<boolean>(
+    'mh_tg_sidebar_collapsed',
+    (raw) => raw === '1',
+    (val) => (val ? '1' : '0')
+  );
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch] = useDebouncedTrimmed(searchInput, 200);
@@ -108,6 +123,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [composeOpen, setComposeOpen] = useState(false);
   const [composeDefaultTo, setComposeDefaultTo] = useState('');
   const [composeDefaultAccountId, setComposeDefaultAccountId] = useState<number | undefined>(undefined);
+  const [composeInitialSubject, setComposeInitialSubject] = useState('');
+  const [composeInitialBody, setComposeInitialBody] = useState('');
+  const [composeInitialFiles, setComposeInitialFiles] = useState<File[]>([]);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [triageOpen, setTriageOpen] = useState(false);
@@ -116,12 +134,18 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [initialFolderSenderKey, setInitialFolderSenderKey] = useState('');
   const [allKnownSenders, setAllKnownSenders] = useState<SenderThread[]>([]);
   const { undoToast, showUndoToast, dismissUndoToast } = useTelegramUndoToast();
+  const undoToastRef = useRef(undoToast);
+  undoToastRef.current = undoToast;
+  const pendingDeletesRef = useRef<Map<number, Promise<unknown>>>(new Map());
   const historyRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
+  const [focusedMessageTarget, setFocusedMessageTarget] = useState<FocusedMessageTarget | null>(null);
+  const pendingFocusBubbleRef = useRef<{ chatKey: string; bubble: ChatBubbleMessage } | null>(null);
+  const focusReqSeqRef = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -304,6 +328,18 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           } else {
             setUnreadBanner((prev) => (prev && prev.chatKey === targetIdentity ? prev : null));
           }
+          const pendingFocus = pendingFocusBubbleRef.current;
+          if (pendingFocus && pendingFocus.chatKey === targetIdentity) {
+            if (!normalizedItems.some((m) => m.id === pendingFocus.bubble.id)) {
+              normalizedItems = [pendingFocus.bubble, ...normalizedItems].sort((a, b) => {
+                const diff =
+                  (new Date(b.received_at).getTime() || 0) -
+                  (new Date(a.received_at).getTime() || 0);
+                return diff !== 0 ? diff : b.id - a.id;
+              });
+            }
+            pendingFocusBubbleRef.current = null;
+          }
           setMessagesDesc(normalizedItems);
         } else {
           setMessagesDesc((prev) => {
@@ -350,12 +386,37 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     [setDebouncedChatSearch]
   );
 
+  const handleOpenComposeModal = useCallback(
+    (
+      toEmail = '',
+      accId?: number,
+      draftBody = '',
+      draftSubject = '',
+      draftFiles: File[] = []
+    ) => {
+      setComposeDefaultTo(toEmail);
+      setComposeDefaultAccountId(
+        accId ||
+          (activeChat?.kind === 'channel'
+            ? activeChat.accountId
+            : accountScopeId || undefined)
+      );
+      setComposeInitialBody(draftBody);
+      setComposeInitialSubject(draftSubject);
+      setComposeInitialFiles(draftFiles);
+      setComposeOpen(true);
+    },
+    [activeChat, accountScopeId]
+  );
+
   const { handleOpenHTMLModal, handleCloseHTMLModal, handleBackMobileRoom } = useTelegramShortcuts({
     viewMode, senders, channels, activeChat, paletteOpen, triageOpen,
     htmlModalMessage, composeOpen, accountModalOpen, settingsOpen,
-    folderModalOpen, chatSearchInput, inspectorOpen, setPaletteOpen,
-    setTriageOpen, setHtmlModalMessage, setComposeOpen, setChatSearchInput,
-    setInspectorOpen, setActiveChat, setMobileInRoom, onSelectChat: handleSelectChat,
+    folderModalOpen, chatSearchInput, inspectorOpen, sidebarCollapsed,
+    setPaletteOpen, setTriageOpen, setHtmlModalMessage, setComposeOpen,
+    setChatSearchInput, setInspectorOpen, setSidebarCollapsed, setActiveChat,
+    setMobileInRoom, onSelectChat: handleSelectChat,
+    onOpenCompose: !IS_LITE_EDITION ? () => handleOpenComposeModal('', undefined) : undefined,
   });
 
   const runtimeRef = useRef({ activeChat, accountScopeId, debouncedChatSearch, loadThreads, loadChatMessages, refreshTriageBadge });
@@ -444,7 +505,144 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         })
         .catch(() => null);
     },
+    onFocusMessage: ({ message_id }) => {
+      focusMessageByIdRef.current(message_id);
+    },
   });
+
+  const focusMessageById = useCallback(
+    async (target: number | 'latest') => {
+      setSettingsOpen(false);
+      setPaletteOpen(false);
+      setTriageOpen(false);
+      setFolderModalOpen(false);
+      setAccountModalOpen(false);
+      setHtmlModalMessage(null);
+
+      let msgId = typeof target === 'number' ? target : 0;
+      if (target === 'latest') {
+        try {
+          const latestRes = await api.listMessages({ limit: 1, offset: 0 });
+          msgId = latestRes.items[0]?.id || 0;
+        } catch {
+          msgId = 0;
+        }
+      }
+      if (msgId <= 0) {
+        clearFocusMessageFromLocation();
+        return;
+      }
+
+      const fSeq = ++focusReqSeqRef.current;
+      try {
+        const detail = await api.getMessage(msgId, false);
+        if (fSeq !== focusReqSeqRef.current) return;
+
+        if (!detail.is_read && detail.direction !== 'outbound') {
+          detail.is_read = true;
+          api.messageAction('mark_read', [detail.id]).catch(() => null);
+        }
+
+        const convKey = computeConversationKey(
+          detail.direction,
+          detail.from_address,
+          detail.from_name,
+          detail.to_address
+        );
+        const bubble: ChatBubbleMessage = {
+          ...detail,
+          sender_key: convKey,
+          text_truncated: false,
+          has_html: Boolean(detail.html_body?.trim()),
+          attachments: (detail.attachments || []).filter((a) => !a.is_inline),
+        };
+
+        setChatSearchInput('');
+        setDebouncedChatSearch('');
+        if (accountScopeId !== 0 && accountScopeId !== detail.account_id) {
+          setAccountScopeId(0);
+        }
+        if (folder !== 'all') setFolder('all');
+        if (category !== 'all') setCategory('all');
+        if (activeFolderId !== 0) setActiveFolderId(0);
+
+        const peerName =
+          detail.direction === 'outbound'
+            ? detail.to_address
+            : detail.from_name || detail.from_address;
+        const peerAddr =
+          detail.direction === 'outbound' ? detail.to_address : detail.from_address;
+
+        const nextChat: ActiveChatTarget =
+          viewMode === 'channel'
+            ? { kind: 'channel', accountId: detail.account_id }
+            : {
+                kind: 'sender',
+                senderKey: convKey,
+                senderName: peerName,
+                senderAddress: peerAddr,
+              };
+
+        const nextChatKey = getChatIdentity(nextChat);
+        pendingFocusBubbleRef.current = { chatKey: nextChatKey, bubble };
+
+        if (getChatIdentity(activeChatRef.current) === nextChatKey) {
+          setMessagesDesc((prev) => {
+            if (prev.some((m) => m.id === bubble.id)) {
+              return prev.map((m) => (m.id === bubble.id ? { ...m, is_read: bubble.is_read } : m));
+            }
+            return [bubble, ...prev].sort((a, b) => {
+              const diff =
+                (new Date(b.received_at).getTime() || 0) -
+                (new Date(a.received_at).getTime() || 0);
+              return diff !== 0 ? diff : b.id - a.id;
+            });
+          });
+        } else {
+          setUnreadBanner(null);
+        }
+
+        setActiveChat(nextChat);
+        setMobileInRoom(true);
+        setFocusedMessageTarget({ id: detail.id, nonce: Date.now() + fSeq });
+        clearFocusMessageFromLocation();
+        loadOverview();
+        loadThreads(true);
+        refreshTriageBadge();
+      } catch {
+        clearFocusMessageFromLocation();
+      }
+    },
+    [
+      accountScopeId,
+      activeFolderId,
+      category,
+      folder,
+      loadOverview,
+      loadThreads,
+      refreshTriageBadge,
+      setDebouncedChatSearch,
+      viewMode,
+    ]
+  );
+
+  const focusMessageByIdRef = useRef(focusMessageById);
+  focusMessageByIdRef.current = focusMessageById;
+
+  useEffect(() => {
+    const initialTarget = peekFocusMessageFromLocation();
+    if (initialTarget !== null) {
+      focusMessageByIdRef.current(initialTarget);
+    }
+    const onPopState = () => {
+      const popTarget = peekFocusMessageFromLocation();
+      if (popTarget !== null) {
+        focusMessageByIdRef.current(popTarget);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   useWakeAutoSync(() => {
     loadOverview();
@@ -571,12 +769,21 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     const snap = undoToast;
     dismissUndoToast();
     try {
+      if (snap.deletedMessageIds && snap.deletedMessageIds.length > 0) {
+        const inflight = snap.deletedMessageIds
+          .map((id) => pendingDeletesRef.current.get(id))
+          .filter((p): p is Promise<unknown> => Boolean(p));
+        if (inflight.length > 0) {
+          await Promise.allSettled(inflight);
+        }
+        await api.messageAction('restore', snap.deletedMessageIds);
+      }
       if (snap.markedReadOTPIDs.length > 0) await api.messageAction('mark_unread', snap.markedReadOTPIDs);
       if (snap.archivedSenderKeys.length > 0) await api.updateTGPrefsBatch(snap.archivedSenderKeys, 'unarchive');
       loadOverview();
       loadThreads(true);
       refreshTriageBadge();
-      if (activeChat) loadChatMessages(activeChat, true, 0);
+      if (activeChatRef.current) loadChatMessages(activeChatRef.current, true, 0);
     } catch {
       // ignore
     }
@@ -606,12 +813,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       handleSelectChat({ kind: 'channel', accountId: channels[0].account_id });
       searchInputRef.current?.blur();
     }
-  };
-
-  const handleOpenComposeModal = (toEmail = '', accId?: number) => {
-    setComposeDefaultTo(toEmail);
-    setComposeDefaultAccountId(accId || (activeChat?.kind === 'channel' ? activeChat.accountId : accountScopeId || undefined));
-    setComposeOpen(true);
   };
 
   const handleSentMessage = async (
@@ -656,6 +857,46 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       ]),
     [loadOverview, loadThreads, refreshTriageBadge, activeChat, loadChatMessages]
   );
+
+  useEffect(() => {
+    return onHostNavigate((payload) => {
+      if (payload.open_settings) {
+        setSettingsOpen(true);
+      }
+      if (payload.open_palette) {
+        setPaletteOpen(true);
+      }
+      if (payload.compose && !IS_LITE_EDITION) {
+        setComposeDefaultTo('');
+        setComposeDefaultAccountId(accountScopeId > 0 ? accountScopeId : undefined);
+        setComposeInitialBody('');
+        setComposeInitialSubject('');
+        setComposeInitialFiles([]);
+        setComposeOpen(true);
+      }
+      if (payload.chat === 'otp_bot') {
+        setActiveChat({ kind: 'otp_bot' });
+        setMobileInRoom(true);
+        if (payload.message_id && payload.message_id > 0) {
+          setFocusedMessageTarget({ id: payload.message_id, nonce: Date.now() });
+        }
+      } else if (payload.message_id && payload.message_id > 0) {
+        void focusMessageByIdRef.current(payload.message_id);
+      } else if (payload.sender_key) {
+        const hit =
+          senders.find((s) => s.sender_key === payload.sender_key) ||
+          pinnedSenders.find((s) => s.sender_key === payload.sender_key) ||
+          allKnownSenders.find((s) => s.sender_key === payload.sender_key);
+        setActiveChat({
+          kind: 'sender',
+          senderKey: payload.sender_key,
+          senderName: hit?.sender_name || payload.sender_key,
+          senderAddress: hit?.sender_address || payload.sender_key,
+        });
+        setMobileInRoom(true);
+      }
+    });
+  }, [accountScopeId, senders, pinnedSenders, allKnownSenders]);
 
   const handleSyncAll = useCallback(async () => {
     setSyncingAll(true);
@@ -706,13 +947,40 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   };
 
   const handleDeleteMessage = async (msg: ChatBubbleMessage) => {
-    await api.messageAction('delete', [msg.id]);
     setMessagesDesc((prev) => prev.filter((m) => m.id !== msg.id));
     setTotalChatMessages((t) => Math.max(0, t - 1));
     if (htmlModalMessage?.id === msg.id) handleCloseHTMLModal();
-    loadOverview();
-    loadThreads(true);
-    refreshTriageBadge();
+    showUndoToast(
+      {
+        message: tr('已移至删除', 'Moved to Trash'),
+        markedReadOTPIDs: [],
+        archivedSenderKeys: [],
+        deletedMessageIds: [msg.id],
+      },
+      5000
+    );
+    const delPromise = api.messageAction('delete', [msg.id]);
+    pendingDeletesRef.current.set(msg.id, delPromise);
+    try {
+      await delPromise;
+      loadOverview();
+      loadThreads(true);
+      refreshTriageBadge();
+    } catch {
+      if (undoToastRef.current?.deletedMessageIds?.includes(msg.id)) {
+        dismissUndoToast();
+      }
+      loadOverview();
+      loadThreads(true);
+      refreshTriageBadge();
+      if (activeChatRef.current) {
+        loadChatMessages(activeChatRef.current, true, 0).catch(() => null);
+      }
+    } finally {
+      if (pendingDeletesRef.current.get(msg.id) === delPromise) {
+        pendingDeletesRef.current.delete(msg.id);
+      }
+    }
   };
 
   const handleMarkChatAllRead = async () => {
@@ -759,9 +1027,22 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     setAccountModalOpen(true);
   }, []);
 
+  const handleSwitchClassicLink = useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+      onNavigateClassic();
+    },
+    [onNavigateClassic]
+  );
+
   return (
-    <div className="h-dvh w-screen flex overflow-hidden bg-white dark:bg-tg-canvas text-slate-900 dark:text-slate-100 relative">
-      <div className={`${mobileInRoom && activeChat ? 'hidden md:flex' : 'flex'} w-full md:w-auto h-full shrink-0`}>
+    <div className="h-dvh w-screen flex overflow-hidden bg-white dark:bg-tg-canvas text-[#1d1d1f] dark:text-tg-text relative">
+      <div
+        className={`${mobileInRoom && activeChat ? 'hidden' : 'flex'} ${
+          sidebarCollapsed ? 'md:hidden' : 'md:flex'
+        } w-full md:w-auto h-full shrink-0`}
+      >
         <TelegramChatList
           viewMode={viewMode} category={category} categoryCounts={categoryCounts}
           folder={folder} customFolders={customFolders} activeFolderId={activeFolderId}
@@ -772,6 +1053,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           searchQuery={searchInput} searchInputRef={searchInputRef} loading={loadingThreads}
           syncingAll={syncingAll} sseConnected={sseConnected}
           themeMode={themeMode} resolvedTheme={resolvedTheme}
+          onToggleSidebar={() => setSidebarCollapsed(true)}
           onChangeViewMode={(m) => { setViewMode(m); setMobileInRoom(false); }}
           onChangeCategory={setCategory} onChangeFolder={setFolder}
           onChangeActiveFolder={setActiveFolderId} onChangeGroupSortMode={setGroupSortMode}
@@ -787,11 +1069,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onFullSyncAccount={handleFullSyncSingleAccount} onOpenAddAccount={openAddAccountModal}
           onEditAccount={openEditAccountModal} onOpenSettings={() => setSettingsOpen(true)}
           onToggleTheme={toggleQuickTheme}
-          onSwitchClassic={(e) => {
-            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-            e.preventDefault();
-            onNavigateClassic();
-          }}
+          onSwitchClassic={handleSwitchClassicLink}
         />
       </div>
 
@@ -802,8 +1080,13 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onChangeAccountScope={(id) => { if (viewMode === 'sender') setAccountScopeId(id); }}
           messagesDesc={messagesDesc} total={totalChatMessages}
           loading={loadingChat} loadingOlder={loadingOlder} unreadBanner={unreadBanner}
+          focusedMessageTarget={focusedMessageTarget}
           chatDisplayMode={chatDisplayMode} onChangeChatDisplayMode={setChatDisplayMode}
           inspectorOpen={Boolean(activeChat && inspectorOpen)}
+          sidebarCollapsed={sidebarCollapsed}
+          onExpandSidebar={() => setSidebarCollapsed(false)}
+          onSwitchClassic={handleSwitchClassicLink}
+          onOpenPalette={() => setPaletteOpen(true)}
           onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
           resolvedTheme={resolvedTheme} chatSearch={chatSearchInput} onChatSearchChange={setChatSearchInput}
           onBackMobile={handleBackMobileRoom}
@@ -859,12 +1142,15 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         accounts={accounts} otpBot={otpBot} accountScopeId={accountScopeId}
         resolvedTheme={resolvedTheme} chatDisplayMode={chatDisplayMode}
         onClose={() => setPaletteOpen(false)} onSelectChat={handleSelectChat}
+        onFocusMessage={(mid) => focusMessageById(mid)}
         onSelectCustomFolder={(fid) => { setViewMode('sender'); setActiveFolderId(fid); setMobileInRoom(false); }}
         onOpenCreateFolder={() => handleOpenCreateFolder('')}
         onChangeGroupSortMode={setGroupSortMode} onOpenTriage={() => setTriageOpen(true)}
         onSyncAll={handleSyncAll}
         onToggleChatDisplayMode={() => setChatDisplayMode(chatDisplayMode === 'bubble' ? 'card' : 'bubble')}
-        onToggleTheme={toggleQuickTheme} onOpenAddAccount={openAddAccountModal}
+        onToggleTheme={toggleQuickTheme}
+        onOpenCompose={!IS_LITE_EDITION ? () => handleOpenComposeModal('', undefined) : undefined}
+        onOpenAddAccount={openAddAccountModal}
         onOpenSettings={() => setSettingsOpen(true)} onSwitchClassic={onNavigateClassic}
       />
 
@@ -889,14 +1175,27 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       {!IS_LITE_EDITION && LazyTelegramComposeModal && composeOpen && (
         <Suspense fallback={null}>
           <LazyTelegramComposeModal
-            open={composeOpen} accounts={accounts} defaultAccountId={composeDefaultAccountId}
-            defaultTo={composeDefaultTo} onClose={() => setComposeOpen(false)} onSent={handleSentMessage}
+            open={composeOpen}
+            accounts={accounts}
+            defaultAccountId={composeDefaultAccountId}
+            defaultTo={composeDefaultTo}
+            initialSubject={composeInitialSubject}
+            initialBody={composeInitialBody}
+            initialFiles={composeInitialFiles}
+            onClose={() => {
+              setComposeOpen(false);
+              setComposeInitialSubject('');
+              setComposeInitialBody('');
+              setComposeInitialFiles([]);
+            }}
+            onSent={handleSentMessage}
           />
         </Suspense>
       )}
 
       <AccountModal
-        open={accountModalOpen} editingAccount={liveEditingAccount} presets={presets}
+        open={accountModalOpen} editingAccount={liveEditingAccount}
+        accounts={accounts} onSelectAccount={setEditingAccount} presets={presets}
         onClose={() => setAccountModalOpen(false)}
         onSaved={() => {
           loadOverview();

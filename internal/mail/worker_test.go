@@ -1039,5 +1039,119 @@ func TestIMAPWireNormalizerChunkedReadsZeroLiteralAndQuotes(t *testing.T) {
 	}
 }
 
+func TestDiscoverAndSyncSentMailboxAsOutboundReadWithoutOTPNoise(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "sent_sync.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:             "hadeweix@foxmail.com",
+		Provider:          "qq",
+		IMAPHost:          "imap.qq.com",
+		IMAPPort:          993,
+		Password:          "dummysecret123456",
+		ProxyMode:         "direct",
+		InitialFetchLimit: 50,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+
+	// 故意在已发送邮件正文中放入形似验证码的 6 位数字且不带 \Seen 标志，验证同步后强制 outbound + 已读 + 清空 OTP
+	sentRaw := strings.Join([]string{
+		`From: "" <hadeweix@foxmail.com>`,
+		`To: "feedback" <feedback@pixpin.cn>`,
+		"Subject: Callout suggestion",
+		"Date: Sat, 01 Aug 2026 23:58:00 +0800",
+		"Message-ID: <qq-sent-501@foxmail.com>",
+		"MIME-Version: 1.0",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"我的工单验证码编号是 654321，希望支持引线标注。",
+	}, "\r\n")
+
+	serveSentIMAP := func(conn net.Conn) {
+		_, _ = fmt.Fprintf(conn, "* OK [CAPABILITY IMAP4rev1 SPECIAL-USE] QQ XMIMAP4Server ready\r\n")
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+			line := sc.Text()
+			parts := strings.SplitN(line, " ", 2)
+			if len(parts) < 2 {
+				continue
+			}
+			tag, rest := parts[0], parts[1]
+			upper := strings.ToUpper(rest)
+			switch {
+			case strings.HasPrefix(upper, "LIST "):
+				_, _ = fmt.Fprintf(conn,
+					"* LIST (\\HasNoChildren \\Junk) \"/\" \"Junk\"\r\n"+
+						"* LIST (\\HasNoChildren \\Sent) \"/\" \"Sent Messages\"\r\n"+
+						"%s OK LIST completed\r\n",
+					tag,
+				)
+			case (strings.HasPrefix(upper, "SELECT ") || strings.HasPrefix(upper, "EXAMINE ")) && strings.Contains(upper, "SENT MESSAGES"):
+				_, _ = fmt.Fprintf(conn,
+					"* 1 EXISTS\r\n* OK [UIDVALIDITY 301] ok\r\n* OK [UIDNEXT 502] ok\r\n%s OK [READ-ONLY] SELECT completed\r\n",
+					tag,
+				)
+			case (strings.HasPrefix(upper, "SELECT ") || strings.HasPrefix(upper, "EXAMINE ")) && strings.Contains(upper, "INBOX"):
+				_, _ = fmt.Fprintf(conn,
+					"* 0 EXISTS\r\n* OK [UIDVALIDITY 101] ok\r\n* OK [UIDNEXT 1] ok\r\n%s OK [READ-WRITE] SELECT completed\r\n",
+					tag,
+				)
+			case strings.HasPrefix(upper, "FETCH "):
+				if strings.Contains(upper, "BODY.PEEK[]") {
+					_, _ = fmt.Fprintf(conn,
+						"* 1 FETCH (UID 501 FLAGS () RFC822.SIZE %d BODY[] {%d}\r\n%s)\r\n%s OK FETCH completed\r\n",
+						len(sentRaw), len(sentRaw), sentRaw, tag,
+					)
+				} else {
+					_, _ = fmt.Fprintf(conn, "* 1 FETCH (UID 501)\r\n%s OK FETCH completed\r\n", tag)
+				}
+			case strings.HasPrefix(upper, "UID FETCH "):
+				_, _ = fmt.Fprintf(conn, "* 1 FETCH (UID 501 RFC822.SIZE %d)\r\n%s OK UID FETCH completed\r\n", len(sentRaw), tag)
+			default:
+				_, _ = fmt.Fprintf(conn, "%s OK completed\r\n", tag)
+			}
+		}
+	}
+
+	wk := newAccountWorker(acc.ID, st, notify.NewHub(), dir, nil)
+	cli, rawConn := dialMockIMAPSession(t, serveSentIMAP)
+	defer cli.Close()
+
+	spamBox, sentBox, err := wk.discoverSpecialMailboxes(context.Background(), cli, rawConn, acc)
+	if err != nil {
+		t.Fatalf("discoverSpecialMailboxes 失败: %v", err)
+	}
+	if spamBox != "Junk" || sentBox != "Sent Messages" {
+		t.Fatalf("特殊文件夹识别结果不符: spam=%q, sent=%q", spamBox, sentBox)
+	}
+
+	if _, err := wk.syncSentFolder(context.Background(), cli, rawConn, acc, sentBox); err != nil {
+		t.Fatalf("syncSentFolder 失败: %v", err)
+	}
+
+	sentList, sentTotal, err := st.ListMessages(store.MessageQuery{AccountID: acc.ID, Filter: "sent"})
+	if err != nil || sentTotal != 1 || len(sentList) != 1 {
+		t.Fatalf("查询同步后的已发送列表异常: total=%d, err=%v", sentTotal, err)
+	}
+	got := sentList[0]
+	if got.Direction != "outbound" || !got.IsRead || got.OTPCode != "" || got.Mailbox != "Sent Messages" {
+		t.Fatalf("同步后的已发送邮件字段语义异常（期望 outbound + 已读 + 零 OTP 误提）: %+v", got)
+	}
+	otpSummary, err := st.GetOTPBotSummary(acc.ID)
+	if err != nil || otpSummary.TotalCount != 0 {
+		t.Fatalf("已发送邮件不应混入验证码速递 Bot: %+v, err=%v", otpSummary, err)
+	}
+}
+
 
 

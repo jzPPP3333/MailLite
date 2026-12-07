@@ -9,6 +9,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   Filter,
   FolderPlus,
   KeyRound,
@@ -20,13 +21,14 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Rss,
   SlidersHorizontal,
   SquarePen,
   Users,
   X,
-  Rss,
 } from 'lucide-react';
 import {
+  api,
   copyText,
   type Account,
   type Attachment,
@@ -37,12 +39,21 @@ import {
   type TGSceneKey,
   type TGSenderCategory,
 } from '../api/client';
+import {
+  AttachmentPreviewModal,
+  getAttachmentPreviewKind,
+  type PreviewAttachmentTarget,
+} from '../components/AttachmentPreviewModal';
+import { SenderAvatar } from '../components/SenderAvatar';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
+import { handleAttachmentLinkClick } from '../platform/bridge';
+import { OTPBotConnectPanel } from './OTPBotConnectPanel';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { renderTGFolderIcon } from './TelegramFolderModal';
 import {
   TG_SCENE_ORDER,
+  extractWaitingInspectorItems,
   formatSceneShortLabel,
   formatTGBubbleTime,
   formatTGBytes,
@@ -101,7 +112,21 @@ export const TelegramContactInspector: React.FC<
 }) => {
   const { tr } = useI18n();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] =
+    useState<PreviewAttachmentTarget | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const activeChatKey = !activeChat
+    ? ''
+    : activeChat.kind === 'otp_bot'
+    ? 'otp_bot'
+    : activeChat.kind === 'channel'
+    ? `channel:${activeChat.accountId}`
+    : `sender:${activeChat.senderKey}`;
+
+  useEffect(() => {
+    setPreviewTarget(null);
+  }, [activeChatKey, open]);
 
   useEffect(() => {
     return () => {
@@ -173,6 +198,12 @@ export const TelegramContactInspector: React.FC<
     return Array.from(map.values()).sort((a, b) => b.count - a.count);
   }, [messagesDesc, accounts]);
 
+  // 本地零外联提取「等待中」对方提问与我方跟进承诺
+  const waitingEntries = useMemo(
+    () => extractWaitingInspectorItems(messagesDesc, 4),
+    [messagesDesc]
+  );
+
   if (!open || !activeChat) return null;
 
   const isOTPBot = activeChat.kind === 'otp_bot';
@@ -243,265 +274,97 @@ export const TelegramContactInspector: React.FC<
   const grad = getAvatarGradient(avatarSeed);
   const initials = getAvatarInitials(title, avatarSeed);
   const unreadLoaded = messagesDesc.filter((m) => !m.is_read).length;
+  const emailDomain = emailAddr.includes('@') ? emailAddr.split('@')[1] : '';
+  const earliestLoadedMsg =
+    messagesDesc.length > 0 ? messagesDesc[messagesDesc.length - 1] : null;
+
+  const cardSurfaceCls =
+    'rounded-2xl bg-white dark:bg-tg-canvas border border-black/[0.06] dark:border-white/[0.07]';
+  const tileBtnBase =
+    'flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-[12px] bg-white hover:bg-black/[0.035] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] border border-black/[0.06] dark:border-white/[0.07] text-[11px] font-medium transition-colors cursor-pointer';
 
   const panelBody = (
     <aside
-      aria-label={tr('会话详情透视栏', 'Conversation inspector')}
-      className="w-[300px] sm:w-[310px] h-full bg-white dark:bg-tg-panel border-l border-slate-200/80 dark:border-tg-canvas flex flex-col shrink-0 select-none overflow-hidden safe-area-top"
+      aria-label={tr('联系人信息侧栏', 'Contact inspector')}
+      className="w-[296px] sm:w-[308px] h-full bg-tg-sidebar-light dark:bg-tg-panel border-l border-black/[0.08] dark:border-white/[0.09] flex flex-col shrink-0 select-none overflow-hidden desktop-titlebar-pad"
     >
-      {/* 抽屉顶栏 */}
-      <div className="h-14 px-3.5 border-b border-slate-200/80 dark:border-tg-canvas flex items-center justify-between shrink-0">
-        <span className="text-xs font-semibold text-slate-700 dark:text-tg-text">
+      {/* 极简顶栏（仅保留右侧轻巧收起按钮，让大头像成为视觉焦点，对标 ChatInbox 右栏） */}
+      <div className="h-11 px-3.5 pt-1 flex items-center justify-between shrink-0 desktop-drag-region">
+        <span className="text-[11.5px] font-semibold text-[#86868b] dark:text-tg-subtle">
           {isOTPBot
-            ? tr('Bot 聚合详情', 'Bot Info')
+            ? tr('Bot 详情', 'Bot Info')
             : isChannel
-            ? tr('频道邮箱信息', 'Channel Info')
+            ? tr('频道信息', 'Channel Info')
             : tr('联系人信息', 'Contact Info')}
         </span>
         <button
           type="button"
           onClick={onClose}
           title={tr('收起侧栏 (Alt+I)', 'Close inspector (Alt+I)')}
-          className="p-1.5 rounded-full text-slate-500 hover:bg-slate-100 dark:text-tg-muted dark:hover:bg-tg-hover transition-colors cursor-pointer"
+          className="w-6.5 h-6.5 rounded-full hover:bg-black/[0.07] dark:hover:bg-white/[0.1] text-[#86868b] dark:text-tg-muted flex items-center justify-center transition-colors cursor-pointer"
         >
-          <X className="w-4 h-4" />
+          <X className="w-3.5 h-3.5" />
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3.5 py-4 space-y-4 safe-area-bottom">
-        {/* 身份卡片头 */}
+      <div className="flex-1 overflow-y-auto px-3.5 pb-5 pt-1 space-y-4 safe-area-bottom">
+        {/* 身份头像头 */}
         <div className="flex flex-col items-center text-center">
           {isOTPBot ? (
-            <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white shadow-sm">
+            <div className="w-16 h-16 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white shadow-xs">
               <KeyRound className="w-7 h-7" />
             </div>
+          ) : !isChannel ? (
+            <SenderAvatar
+              address={emailAddr || avatarSeed}
+              name={title}
+              sizeClass="w-16 h-16 shadow-xs"
+              roundedClass={resolvedCat === 'feeds' ? 'rounded-2xl' : 'rounded-full'}
+              tgFallback={
+                <div
+                  className={`w-16 h-16 ${
+                    resolvedCat === 'feeds' ? 'rounded-2xl' : 'rounded-full'
+                  } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-lg shadow-xs`}
+                >
+                  {initials}
+                </div>
+              }
+            />
           ) : (
             <div
-              className={`w-16 h-16 ${
-                !isChannel && resolvedCat === 'feeds'
-                  ? 'rounded-2xl'
-                  : 'rounded-full'
-              } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-lg shadow-sm`}
+              className={`w-16 h-16 rounded-full bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-lg shadow-xs`}
             >
               {initials}
             </div>
           )}
 
-          <div className="mt-2.5 text-sm font-bold text-slate-900 dark:text-white break-all px-2 leading-snug">
+          <div className="mt-2.5 text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text break-all px-2 leading-snug">
             {title}
           </div>
 
-          {emailAddr && (
-            <button
-              type="button"
-              onClick={() => triggerCopy(emailAddr, 'peer_email')}
-              title={tr('点击复制邮箱地址', 'Click to copy email address')}
-              className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] text-slate-500 hover:text-tg-accent-ink hover:bg-slate-100 dark:text-tg-muted dark:hover:text-tg-accent-soft dark:hover:bg-tg-hover transition-colors cursor-pointer max-w-full"
-            >
-              <span className="truncate">{emailAddr}</span>
-              {copiedKey === 'peer_email' ? (
-                <Check className="w-3 h-3 text-emerald-500 shrink-0" />
-              ) : (
-                <Copy className="w-3 h-3 opacity-70 shrink-0" />
-              )}
-            </button>
-          )}
-
-          <div className="mt-1.5 text-[11px] text-slate-400 dark:text-tg-faint tabular-nums">
-            {tr(`共 ${total} 封邮件记录`, `${total} total messages`)}
-            {mailboxBreakdown.length > 1 &&
-              ` · ${tr(
-                `横跨 ${mailboxBreakdown.length} 个收件箱`,
-                `across ${mailboxBreakdown.length} mailboxes`
-              )}`}
-          </div>
-
-          {/* 人物 / 通知订阅 分类切换胶囊（仅发件人会话展示） */}
-          {activeChat.kind === 'sender' && (
-            <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
-              <div className="inline-flex p-0.5 rounded-full bg-slate-100 dark:bg-tg-canvas text-[11px]">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onPrefAction(activeChat.senderKey, 'set_people')
-                  }
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer ${
-                    resolvedCat === 'people'
-                      ? 'bg-tg-accent dark:bg-tg-selected text-white shadow-2xs'
-                      : 'text-slate-500 dark:text-tg-subtle hover:text-slate-800 dark:hover:text-slate-200'
-                  }`}
-                >
-                  <Users className="w-3 h-3" />
-                  <span>{tr('人物', 'People')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onPrefAction(activeChat.senderKey, 'set_feeds')
-                  }
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer ${
-                    resolvedCat === 'feeds'
-                      ? 'bg-tg-accent dark:bg-tg-selected text-white shadow-2xs'
-                      : 'text-slate-500 dark:text-tg-subtle hover:text-slate-800 dark:hover:text-slate-200'
-                  }`}
-                >
-                  <Rss className="w-3 h-3" />
-                  <span>{tr('通知与订阅', 'Feeds')}</span>
-                </button>
-              </div>
-
-              {catOverride && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onPrefAction(activeChat.senderKey, 'clear_category')
-                  }
-                  title={tr('恢复自动分类规则', 'Reset to automatic category')}
-                  className="p-1 rounded-full text-slate-400 hover:text-tg-accent hover:bg-slate-100 dark:text-tg-faint dark:hover:text-tg-accent-soft dark:hover:bg-tg-hover cursor-pointer"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                </button>
-              )}
+          {emailDomain && (
+            <div className="mt-0.5 text-xs text-[#86868b] dark:text-tg-subtle">
+              {emailDomain}
             </div>
           )}
 
-          {/* 5 大智能场景归类胶囊条（仅发件人会话展示） */}
-          {activeChat.kind === 'sender' && (
-            <div className="mt-2 flex flex-wrap items-center justify-center gap-1">
-              {TG_SCENE_ORDER.map((sc) => {
-                const active = resolvedScene === sc;
-                return (
-                  <button
-                    key={sc}
-                    type="button"
-                    onClick={() =>
-                      onPrefAction(
-                        activeChat.senderKey,
-                        `set_scene:${sc}` as TGPrefAction
-                      )
-                    }
-                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-tg-accent/15 text-tg-accent-ink dark:bg-tg-selected dark:text-white'
-                        : 'bg-slate-100/80 hover:bg-slate-200/70 dark:bg-tg-canvas-deep dark:hover:bg-tg-surface text-slate-500 dark:text-tg-subtle'
-                    }`}
-                  >
-                    {formatSceneShortLabel(sc, tr)}
-                  </button>
-                );
-              })}
-              {sceneOverride && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onPrefAction(activeChat.senderKey, 'clear_scene')
-                  }
-                  title={tr('恢复自动场景识别', 'Reset scene override')}
-                  className="p-0.5 rounded-full text-slate-400 hover:text-tg-accent dark:text-tg-faint dark:hover:text-tg-accent-soft cursor-pointer"
-                >
-                  <RotateCcw className="w-2.5 h-2.5" />
-                </button>
-              )}
+          <div className="mt-1 text-[11px] text-[#8e8e93] dark:text-tg-faint tabular-nums">
+            {tr(`${total} 封邮件`, `${total} messages`)}
+            {collectedAttachments.length > 0 &&
+              ` · ${tr(
+                `${collectedAttachments.length} 个文件`,
+                `${collectedAttachments.length} files`
+              )}`}
+          </div>
+
+          {isOTPBot && (
+            <div className="w-full text-left mt-3.5">
+              <OTPBotConnectPanel />
             </div>
           )}
         </div>
 
-        {/* 所属自定义会话文件夹（一键勾选归入或新建） */}
-        {activeChat.kind === 'sender' &&
-          (onToggleFolderMembership || onOpenCreateFolderForSender) && (
-            <div className="p-2.5 rounded-2xl bg-slate-50/90 dark:bg-tg-surface/80 border border-slate-200/60 dark:border-tg-border space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-slate-600 dark:text-tg-muted">
-                  {tr('所属会话文件夹', 'Chat Folders')}
-                </span>
-                {onOpenCreateFolderForSender && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onOpenCreateFolderForSender(activeChat.senderKey)
-                    }
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-tg-accent-ink hover:text-tg-accent-hover dark:text-tg-accent-soft cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>{tr('新建', 'New')}</span>
-                  </button>
-                )}
-              </div>
-
-              {customFolders.length === 0 ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOpenCreateFolderForSender?.(activeChat.senderKey)
-                  }
-                  className="w-full py-1.5 px-2.5 rounded-xl border border-dashed border-slate-300 dark:border-tg-border-strong text-[11px] text-slate-500 hover:text-tg-accent-ink hover:border-tg-accent dark:text-tg-muted dark:hover:text-tg-accent-soft flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <FolderPlus className="w-3.5 h-3.5" />
-                  <span>
-                    {tr(
-                      '创建文件夹并归入此联系人',
-                      'Create folder with this contact'
-                    )}
-                  </span>
-                </button>
-              ) : (
-                <div className="flex flex-wrap gap-1.5">
-                  {customFolders.map((f) => {
-                    const skNorm = activeChat.senderKey.trim().toLowerCase();
-                    const explicitMember = (f.sender_keys || []).includes(
-                      skNorm
-                    );
-                    const viaAutoRule =
-                      !explicitMember &&
-                      (currentSenderThread?.folder_ids || []).includes(f.id);
-                    const active = explicitMember || viaAutoRule;
-                    const st = getFolderColorStyles(f.color);
-
-                    return (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => {
-                          if (viaAutoRule) {
-                            onEditFolder?.(f);
-                          } else {
-                            onToggleFolderMembership?.(
-                              f.id,
-                              activeChat.senderKey
-                            );
-                          }
-                        }}
-                        title={
-                          viaAutoRule
-                            ? tr(
-                                '已通过域名通配或整箱邮箱规则自动归入（点击编辑规则）',
-                                'Included via domain or mailbox rule (click to edit)'
-                              )
-                            : explicitMember
-                            ? tr('点击从此文件夹移出', 'Click to remove from folder')
-                            : tr('点击加入此文件夹', 'Click to add to folder')
-                        }
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-                          active
-                            ? st.activePill
-                            : 'bg-white hover:bg-slate-100 dark:bg-tg-panel dark:hover:bg-tg-hover text-slate-600 dark:text-tg-muted border border-slate-200/70 dark:border-tg-border-strong'
-                        }`}
-                      >
-                        {renderTGFolderIcon(
-                          f.icon,
-                          `w-3 h-3 ${active ? 'text-white' : st.idleIcon}`
-                        )}
-                        <span className="max-w-[110px] truncate">{f.name}</span>
-                        {active && <Check className="w-2.5 h-2.5 opacity-90" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-        {/* 快捷操作瓦片宫格 */}
+        {/* 对标 ChatInbox 右栏 4 颗苹果蓝圆角快捷操作瓦片 */}
         {activeChat.kind === 'sender' && (
           <div
             className={`grid ${
@@ -517,10 +380,10 @@ export const TelegramContactInspector: React.FC<
                     currentSenderThread?.last_account_id
                   )
                 }
-                className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-slate-50 hover:bg-sky-50 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt text-tg-accent-ink dark:text-tg-accent-soft text-[11px] font-medium transition-colors cursor-pointer"
+                className={`${tileBtnBase} text-tg-accent dark:text-tg-accent-soft`}
               >
                 <SquarePen className="w-4 h-4" />
-                <span>{tr('写邮件', 'Compose')}</span>
+                <span>{tr('发邮件', 'Email')}</span>
               </button>
             )}
 
@@ -532,10 +395,10 @@ export const TelegramContactInspector: React.FC<
                   currentSenderThread?.is_pinned ? 'unpin' : 'pin'
                 )
               }
-              className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl text-[11px] font-medium transition-colors cursor-pointer ${
+              className={`${tileBtnBase} ${
                 currentSenderThread?.is_pinned
-                  ? 'bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-selected/70 dark:text-white'
-                  : 'bg-slate-50 hover:bg-slate-100 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt text-slate-600 dark:text-tg-muted'
+                  ? 'ring-1 ring-tg-accent/40 text-tg-accent dark:text-tg-accent-soft'
+                  : 'text-tg-accent dark:text-tg-accent-soft'
               }`}
             >
               {currentSenderThread?.is_pinned ? (
@@ -545,7 +408,7 @@ export const TelegramContactInspector: React.FC<
               )}
               <span>
                 {currentSenderThread?.is_pinned
-                  ? tr('取消置顶', 'Unpin')
+                  ? tr('取置', 'Unpin')
                   : tr('置顶', 'Pin')}
               </span>
             </button>
@@ -558,10 +421,10 @@ export const TelegramContactInspector: React.FC<
                   currentSenderThread?.is_muted ? 'unmute' : 'mute'
                 )
               }
-              className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl text-[11px] font-medium transition-colors cursor-pointer ${
+              className={`${tileBtnBase} ${
                 currentSenderThread?.is_muted
-                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                  : 'bg-slate-50 hover:bg-slate-100 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt text-slate-600 dark:text-tg-muted'
+                  ? 'text-amber-600 dark:text-amber-300'
+                  : 'text-tg-accent dark:text-tg-accent-soft'
               }`}
             >
               {currentSenderThread?.is_muted ? (
@@ -571,7 +434,7 @@ export const TelegramContactInspector: React.FC<
               )}
               <span>
                 {currentSenderThread?.is_muted
-                  ? tr('开启通知', 'Unmute')
+                  ? tr('提醒', 'Unmute')
                   : tr('静音', 'Mute')}
               </span>
             </button>
@@ -584,16 +447,16 @@ export const TelegramContactInspector: React.FC<
                   currentSenderThread?.is_archived ? 'unarchive' : 'archive'
                 )
               }
-              className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt text-slate-600 dark:text-tg-muted text-[11px] font-medium transition-colors cursor-pointer"
+              className={`${tileBtnBase} text-tg-accent dark:text-tg-accent-soft`}
             >
               {currentSenderThread?.is_archived ? (
-                <ArchiveRestore className="w-4 h-4 text-tg-accent" />
+                <ArchiveRestore className="w-4 h-4" />
               ) : (
                 <Archive className="w-4 h-4" />
               )}
               <span>
                 {currentSenderThread?.is_archived
-                  ? tr('移出归档', 'Restore')
+                  ? tr('还原', 'Restore')
                   : tr('归档', 'Archive')}
               </span>
             </button>
@@ -605,7 +468,7 @@ export const TelegramContactInspector: React.FC<
             <button
               type="button"
               onClick={() => onSyncAccount(channelAccount.id)}
-              className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt text-tg-accent-ink dark:text-tg-accent-soft text-[11px] font-medium transition-colors cursor-pointer"
+              className={`${tileBtnBase} text-tg-accent dark:text-tg-accent-soft`}
             >
               <RefreshCw
                 className={`w-4 h-4 ${
@@ -617,7 +480,7 @@ export const TelegramContactInspector: React.FC<
             <button
               type="button"
               onClick={() => onEditAccount(channelAccount)}
-              className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt text-slate-600 dark:text-tg-muted text-[11px] font-medium transition-colors cursor-pointer"
+              className={`${tileBtnBase} text-tg-accent dark:text-tg-accent-soft`}
             >
               <SlidersHorizontal className="w-4 h-4" />
               <span>{tr('连接配置', 'Config')}</span>
@@ -626,7 +489,7 @@ export const TelegramContactInspector: React.FC<
               type="button"
               disabled={unreadLoaded === 0}
               onClick={onMarkChatAllRead}
-              className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-slate-50 hover:bg-slate-100 disabled:opacity-45 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt text-slate-600 dark:text-tg-muted text-[11px] font-medium transition-colors cursor-pointer"
+              className={`${tileBtnBase} disabled:opacity-45 text-tg-accent dark:text-tg-accent-soft`}
             >
               <CheckCheck className="w-4 h-4" />
               <span>{tr('全部已读', 'Mark Read')}</span>
@@ -634,17 +497,277 @@ export const TelegramContactInspector: React.FC<
           </div>
         )}
 
+        {/* 对标 ChatInbox 右栏「等待中」上下文洞察组（100% 本地提取对方问题与我方承诺） */}
+        {activeChat.kind === 'sender' &&
+          resolvedCat === 'people' &&
+          waitingEntries.length > 0 && (
+            <div>
+              <div className="flex items-center justify-between text-[11px] font-semibold text-[#86868b] dark:text-tg-subtle mb-1.5 px-1">
+                <span>{tr('等待中', 'Waiting')}</span>
+                <span className="tabular-nums">{waitingEntries.length}</span>
+              </div>
+              <div className={`${cardSurfaceCls} p-2 space-y-1`}>
+                {waitingEntries.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      document
+                        .getElementById(`tg-msg-${item.messageId}`)
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }}
+                    className="w-full px-2 py-1.5 rounded-xl hover:bg-black/[0.04] dark:hover:bg-white/[0.06] flex items-start gap-2 text-left transition-colors cursor-pointer"
+                  >
+                    <span
+                      className={`mt-0.5 shrink-0 px-1.5 py-[1px] rounded text-[10px] font-semibold ${
+                        item.actor === 'peer'
+                          ? 'bg-amber-500/15 text-amber-700 dark:bg-amber-500/22 dark:text-amber-300'
+                          : 'bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft'
+                      }`}
+                    >
+                      {item.actor === 'peer'
+                        ? tr('对方', 'Them')
+                        : tr('你', 'You')}
+                    </span>
+                    <span className="text-xs text-[#1d1d1f] dark:text-tg-text leading-snug line-clamp-2">
+                      {item.text}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+        {/* 对标 ChatInbox 右栏「关于」与分类归属卡片 */}
+        <div>
+          <div className="text-[11px] font-semibold text-[#86868b] dark:text-tg-subtle mb-1.5 px-1">
+            {tr('关于', 'About')}
+          </div>
+          <div
+            className={`${cardSurfaceCls} divide-y divide-black/[0.05] dark:divide-white/[0.06] text-xs overflow-hidden`}
+          >
+            {emailAddr && (
+              <div className="px-3 py-2.5 flex items-center justify-between gap-2">
+                <span className="text-[#86868b] dark:text-tg-subtle shrink-0">
+                  {tr('电子邮件', 'Email')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => triggerCopy(emailAddr, 'peer_email')}
+                  title={tr('点击复制邮箱地址', 'Click to copy email')}
+                  className="inline-flex items-center gap-1 text-[#1d1d1f] dark:text-tg-text hover:text-tg-accent dark:hover:text-tg-accent-soft min-w-0 cursor-pointer"
+                >
+                  <span className="truncate">{emailAddr}</span>
+                  {copiedKey === 'peer_email' ? (
+                    <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+                  ) : (
+                    <Copy className="w-3 h-3 opacity-60 shrink-0" />
+                  )}
+                </button>
+              </div>
+            )}
+
+            {earliestLoadedMsg && (
+              <div className="px-3 py-2.5 flex items-center justify-between gap-2">
+                <span className="text-[#86868b] dark:text-tg-subtle shrink-0">
+                  {tr('往来记录', 'History')}
+                </span>
+                <span className="text-[#1d1d1f] dark:text-tg-text truncate tabular-nums">
+                  {tr(`${total} 封邮件`, `${total} msgs`)} ·{' '}
+                  {formatTGDatePill(earliestLoadedMsg.received_at)}
+                </span>
+              </div>
+            )}
+
+            {activeChat.kind === 'sender' && (
+              <div className="px-3 py-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#86868b] dark:text-tg-subtle shrink-0">
+                    {tr('类型归属', 'Category')}
+                  </span>
+                  <div className="inline-flex items-center gap-1">
+                    <div className="inline-flex p-0.5 rounded-full bg-black/[0.055] dark:bg-white/[0.08] text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onPrefAction(activeChat.senderKey, 'set_people')
+                        }
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${
+                          resolvedCat === 'people'
+                            ? 'bg-white dark:bg-tg-panel text-[#1d1d1f] dark:text-white shadow-2xs'
+                            : 'text-[#6e6e73] dark:text-tg-subtle'
+                        }`}
+                      >
+                        <Users className="w-3 h-3" />
+                        <span>{tr('人物', 'People')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onPrefAction(activeChat.senderKey, 'set_feeds')
+                        }
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${
+                          resolvedCat === 'feeds'
+                            ? 'bg-white dark:bg-tg-panel text-[#1d1d1f] dark:text-white shadow-2xs'
+                            : 'text-[#6e6e73] dark:text-tg-subtle'
+                        }`}
+                      >
+                        <Rss className="w-3 h-3" />
+                        <span>{tr('订阅', 'Feeds')}</span>
+                      </button>
+                    </div>
+                    {(catOverride || sceneOverride) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onPrefAction(activeChat.senderKey, 'clear_category')
+                        }
+                        title={tr('恢复自动识别', 'Reset to automatic')}
+                        className="p-1 rounded-full text-[#8e8e93] hover:text-tg-accent cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {TG_SCENE_ORDER.map((sc) => {
+                    const active = resolvedScene === sc;
+                    return (
+                      <button
+                        key={sc}
+                        type="button"
+                        onClick={() =>
+                          onPrefAction(
+                            activeChat.senderKey,
+                            `set_scene:${sc}` as TGPrefAction
+                          )
+                        }
+                        className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-tg-accent text-white'
+                            : 'bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-[#6e6e73] dark:text-tg-muted'
+                        }`}
+                      >
+                        {formatSceneShortLabel(sc, tr)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* 所属自定义会话文件夹（一键勾选归入或新建） */}
+        {activeChat.kind === 'sender' &&
+          (onToggleFolderMembership || onOpenCreateFolderForSender) && (
+            <div>
+              <div className="flex items-center justify-between text-[11px] font-semibold text-[#86868b] dark:text-tg-subtle mb-1.5 px-1">
+                <span>{tr('会话文件夹', 'Chat Folders')}</span>
+                {onOpenCreateFolderForSender && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenCreateFolderForSender(activeChat.senderKey)
+                    }
+                    className="inline-flex items-center gap-0.5 text-[11px] font-medium text-tg-accent-ink dark:text-tg-accent-soft hover:underline cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{tr('新建', 'New')}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className={`${cardSurfaceCls} p-2.5`}>
+                {customFolders.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenCreateFolderForSender?.(activeChat.senderKey)
+                    }
+                    className="w-full py-1.5 px-2.5 rounded-xl border border-dashed border-black/[0.14] dark:border-white/[0.16] text-[11px] text-[#6e6e73] hover:text-tg-accent-ink hover:border-tg-accent dark:text-tg-muted dark:hover:text-tg-accent-soft flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                    <span>
+                      {tr(
+                        '创建文件夹并归入此联系人',
+                        'Create folder with this contact'
+                      )}
+                    </span>
+                  </button>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {customFolders.map((f) => {
+                      const skNorm = activeChat.senderKey.trim().toLowerCase();
+                      const explicitMember = (f.sender_keys || []).includes(
+                        skNorm
+                      );
+                      const viaAutoRule =
+                        !explicitMember &&
+                        (currentSenderThread?.folder_ids || []).includes(f.id);
+                      const active = explicitMember || viaAutoRule;
+                      const st = getFolderColorStyles(f.color);
+
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => {
+                            if (viaAutoRule) {
+                              onEditFolder?.(f);
+                            } else {
+                              onToggleFolderMembership?.(
+                                f.id,
+                                activeChat.senderKey
+                              );
+                            }
+                          }}
+                          title={
+                            viaAutoRule
+                              ? tr(
+                                  '已通过域名通配或整箱邮箱规则自动归入（点击编辑规则）',
+                                  'Included via domain or mailbox rule (click to edit)'
+                                )
+                              : explicitMember
+                              ? tr('点击从此文件夹移出', 'Click to remove from folder')
+                              : tr('点击加入此文件夹', 'Click to add to folder')
+                          }
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                            active
+                              ? st.activePill
+                              : 'bg-black/[0.045] hover:bg-black/[0.08] dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-[#3a3a3c] dark:text-tg-muted'
+                          }`}
+                        >
+                          {renderTGFolderIcon(
+                            f.icon,
+                            `w-3 h-3 ${active ? 'text-white' : st.idleIcon}`
+                          )}
+                          <span className="max-w-[110px] truncate">{f.name}</span>
+                          {active && <Check className="w-2.5 h-2.5 opacity-90" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
         {/* 本会话验证码与确认链接速查盒 */}
         {extractedCredentials.length > 0 && (
           <div>
-            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-tg-subtle mb-1.5 px-0.5">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[#86868b] dark:text-tg-subtle mb-1.5 px-1">
               <span>{tr('验证码与验证链接', 'OTPs & Verify Links')}</span>
               <span className="tabular-nums">{extractedCredentials.length}</span>
             </div>
-            <div className="rounded-xl bg-slate-50 dark:bg-tg-surface border border-slate-200/70 dark:border-tg-border divide-y divide-slate-200/70 dark:divide-tg-border overflow-hidden">
+            <div
+              className={`${cardSurfaceCls} divide-y divide-black/[0.05] dark:divide-white/[0.06] overflow-hidden`}
+            >
               {extractedCredentials.map((item) => (
                 <div key={item.id} className="p-2.5 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400 dark:text-tg-subtle tabular-nums">
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-[#8e8e93] tabular-nums">
                     <span className="truncate">
                       {formatTGDatePill(item.received_at)}{' '}
                       {formatTGBubbleTime(item.received_at)}
@@ -686,7 +809,7 @@ export const TelegramContactInspector: React.FC<
                         href={item.verify_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="flex-1 px-2 py-1 rounded-lg bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-bright text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-colors"
+                        className="flex-1 px-2 py-1 rounded-lg bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-colors"
                       >
                         <Link2 className="w-3 h-3 shrink-0" />
                         <span className="truncate">
@@ -700,7 +823,7 @@ export const TelegramContactInspector: React.FC<
                           triggerCopy(item.verify_url!, `vurl:${item.id}`)
                         }
                         title={tr('复制确认链接', 'Copy verification link')}
-                        className="p-1.5 rounded-lg bg-slate-200/70 hover:bg-slate-200 dark:bg-tg-elevated dark:hover:bg-tg-hover text-slate-600 dark:text-slate-200 cursor-pointer"
+                        className="p-1.5 rounded-lg bg-black/[0.06] hover:bg-black/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#3a3a3c] dark:text-tg-text cursor-pointer"
                       >
                         {copiedKey === `vurl:${item.id}` ? (
                           <Check className="w-3 h-3 text-emerald-500" />
@@ -716,10 +839,10 @@ export const TelegramContactInspector: React.FC<
           </div>
         )}
 
-        {/* 跨邮箱往来分布 */}
+        {/* 跨邮箱往来分布（严格保留 data-allhub-inspector-account） */}
         {!isChannel && mailboxBreakdown.length > 0 && (
           <div>
-            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-tg-subtle mb-1.5 px-0.5">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[#86868b] dark:text-tg-subtle mb-1.5 px-1">
               <span>{tr('关联收件邮箱', 'Connected Mailboxes')}</span>
               {accountScopeId > 0 && (
                 <button
@@ -731,7 +854,9 @@ export const TelegramContactInspector: React.FC<
                 </button>
               )}
             </div>
-            <div className="rounded-xl bg-slate-50 dark:bg-tg-surface border border-slate-200/70 dark:border-tg-border divide-y divide-slate-200/70 dark:divide-tg-border overflow-hidden">
+            <div
+              className={`${cardSurfaceCls} divide-y divide-black/[0.05] dark:divide-white/[0.06] overflow-hidden`}
+            >
               {mailboxBreakdown.map((mb) => {
                 const isScoped = accountScopeId === mb.accountId;
                 return (
@@ -741,12 +866,12 @@ export const TelegramContactInspector: React.FC<
                       accounts.length > 1 &&
                       onChangeAccountScope(isScoped ? 0 : mb.accountId)
                     }
-                    className={`px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors ${
+                    className={`px-3 py-2.5 flex items-center justify-between gap-2 text-xs transition-colors ${
                       accounts.length > 1 ? 'cursor-pointer' : ''
                     } ${
                       isScoped
-                        ? 'bg-tg-accent/12 dark:bg-tg-selected/50'
-                        : 'hover:bg-slate-100/80 dark:hover:bg-tg-hover'
+                        ? 'bg-tg-accent/12 dark:bg-tg-accent/20'
+                        : 'hover:bg-black/[0.035] dark:hover:bg-white/[0.06]'
                     }`}
                   >
                     <div
@@ -754,7 +879,7 @@ export const TelegramContactInspector: React.FC<
                       className="min-w-0 flex items-center gap-1.5 flex-wrap"
                     >
                       <Mail className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0" />
-                      <span className="font-medium text-slate-800 dark:text-slate-100 truncate max-w-[155px]">
+                      <span className="font-medium text-[#1d1d1f] dark:text-tg-text truncate max-w-[155px]">
                         {mb.name || mb.email}
                       </span>
                     </div>
@@ -762,7 +887,7 @@ export const TelegramContactInspector: React.FC<
                       {isScoped && (
                         <Filter className="w-3 h-3 text-tg-accent dark:text-tg-accent-soft" />
                       )}
-                      <span className="text-[11px] text-slate-500 dark:text-tg-muted">
+                      <span className="text-[11px] text-[#86868b] dark:text-tg-muted">
                         {mb.count} {tr('封', 'msgs')}
                       </span>
                     </div>
@@ -775,7 +900,7 @@ export const TelegramContactInspector: React.FC<
 
         {/* 往来附件网格 */}
         <div>
-          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-tg-subtle mb-1.5 px-0.5">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-[#86868b] dark:text-tg-subtle mb-1.5 px-1">
             <span className="inline-flex items-center gap-1">
               <Paperclip className="w-3 h-3" />
               <span>{tr('会话附件文件', 'Attachments')}</span>
@@ -784,7 +909,9 @@ export const TelegramContactInspector: React.FC<
           </div>
 
           {collectedAttachments.length === 0 ? (
-            <div className="rounded-xl bg-slate-50 dark:bg-tg-surface border border-slate-200/70 dark:border-tg-border px-3 py-4 text-center text-[11px] text-slate-400 dark:text-tg-faint">
+            <div
+              className={`${cardSurfaceCls} px-3 py-4 text-center text-[11px] text-[#8e8e93] dark:text-tg-faint`}
+            >
               {tr('已加载消息中暂无附件', 'No attachments in loaded messages')}
             </div>
           ) : (
@@ -794,31 +921,63 @@ export const TelegramContactInspector: React.FC<
                   att.filename,
                   att.content_type
                 );
+                const previewKind = getAttachmentPreviewKind(att);
+                const downloadUrl = api.getAttachmentUrl(msgId, att.id, false);
                 return (
-                  <a
+                  <div
                     key={`${msgId}-${att.id}`}
-                    href={`/api/messages/${msgId}/attachments/${att.id}`}
-                    download={att.filename}
-                    title={`${att.filename} (${formatTGBytes(att.size)})`}
-                    className="group p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-tg-surface dark:hover:bg-tg-elevated-alt border border-slate-200/70 dark:border-tg-border flex flex-col justify-between gap-2 transition-colors"
+                    className={`group relative ${cardSurfaceCls} hover:bg-black/[0.03] dark:hover:bg-white/[0.06] transition-colors`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold tracking-tight ${badge.cls}`}
-                      >
-                        {badge.ext}
-                      </span>
-                      <Download className="w-3.5 h-3.5 text-slate-400 group-hover:text-tg-accent dark:text-tg-subtle dark:group-hover:text-tg-accent-soft transition-colors" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-medium text-slate-800 dark:text-slate-100 truncate">
-                        {att.filename}
+                    <a
+                      href={downloadUrl}
+                      download={previewKind ? undefined : att.filename}
+                      onClick={(e) => {
+                        if (previewKind) {
+                          e.preventDefault();
+                          setPreviewTarget({ messageId: msgId, attachment: att });
+                        } else {
+                          handleAttachmentLinkClick(e, msgId, att.id, att.filename);
+                        }
+                      }}
+                      title={
+                        previewKind
+                          ? `${att.filename} (${formatTGBytes(att.size)}) · ${tr('点击预览', 'Click to preview')}`
+                          : `${att.filename} (${formatTGBytes(att.size)})`
+                      }
+                      className="p-2.5 flex flex-col justify-between gap-2 h-full min-w-0 cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-1 pr-5.5">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold tracking-tight ${badge.cls}`}
+                        >
+                          {badge.ext}
+                        </span>
+                        {previewKind && (
+                          <Eye className="w-3.5 h-3.5 text-[#8e8e93] group-hover:text-tg-accent dark:group-hover:text-tg-accent-soft transition-colors" />
+                        )}
                       </div>
-                      <div className="text-[10px] text-slate-400 dark:text-tg-subtle tabular-nums">
-                        {formatTGBytes(att.size)}
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-medium text-[#1d1d1f] dark:text-tg-text truncate">
+                          {att.filename}
+                        </div>
+                        <div className="text-[10px] text-[#86868b] dark:text-tg-subtle tabular-nums">
+                          {formatTGBytes(att.size)}
+                        </div>
                       </div>
-                    </div>
-                  </a>
+                    </a>
+                    <a
+                      href={downloadUrl}
+                      download={att.filename}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleAttachmentLinkClick(e, msgId, att.id, att.filename);
+                      }}
+                      title={tr('直接下载原文件', 'Download original file')}
+                      className="absolute top-2.5 right-2.5 z-10 p-0.5 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#8e8e93] hover:text-tg-accent dark:hover:text-tg-accent-soft transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
                 );
               })}
             </div>
@@ -836,7 +995,7 @@ export const TelegramContactInspector: React.FC<
       {/* 移动端与窄屏平板右侧覆盖抽屉 */}
       <div
         onClick={onClose}
-        className="lg:hidden fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-xs flex justify-end"
+        className="lg:hidden fixed inset-0 z-40 bg-black/45 backdrop-blur-xs flex justify-end"
       >
         <div
           onClick={(e) => e.stopPropagation()}
@@ -845,6 +1004,11 @@ export const TelegramContactInspector: React.FC<
           {panelBody}
         </div>
       </div>
+
+      <AttachmentPreviewModal
+        target={previewTarget}
+        onClose={() => setPreviewTarget(null)}
+      />
     </>
   );
 };

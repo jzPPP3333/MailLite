@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,20 +45,34 @@ type Server struct {
 	pairMu      sync.Mutex
 	pairTickets map[string]pairTicket
 
-	updating  atomic.Bool
-	restartFn func()
+	updating       atomic.Bool
+	restartFn      func()
+	hostBridgeMu   sync.RWMutex
+	hostBridge     HostBridge
+	redirectSigner *RedirectSigner
+
+	otpAuditMu   sync.Mutex
+	otpAuditLogs []OTPAuditEntry
 }
 
 // New 创建并注册全部 HTTP 路由
 func New(cfg *config.Config, st *store.Store, mgr *mail.Manager, hub *notify.Hub) *Server {
 	s := &Server{
-		cfg:         cfg,
-		store:       st,
-		manager:     mgr,
-		hub:         hub,
-		mux:         http.NewServeMux(),
-		authFails:   make(map[string]*failRecord),
-		pairTickets: make(map[string]pairTicket),
+		cfg:            cfg,
+		store:          st,
+		manager:        mgr,
+		hub:            hub,
+		mux:            http.NewServeMux(),
+		authFails:      make(map[string]*failRecord),
+		pairTickets:    make(map[string]pairTicket),
+		redirectSigner: NewRedirectSigner(),
+	}
+	if cfg != nil {
+		var iconBytes []byte
+		if distFS, err := distSubFS(); err == nil {
+			iconBytes, _ = fs.ReadFile(distFS, "icon-512.png")
+		}
+		notify.ConfigureLocalServer(cfg.Port, iconBytes)
 	}
 	if st != nil && hub != nil {
 		if maxID, err := st.MaxMessageID(); err == nil {
@@ -66,6 +81,29 @@ func New(cfg *config.Config, st *store.Store, mgr *mail.Manager, hub *notify.Hub
 	}
 	s.registerRoutes()
 	return s
+}
+
+// SetHostBridge 注入原生桌面或移动端宿主桥接实现（不注入时所有 /api/host/* 自动以普通 Web 态降级）
+func (s *Server) SetHostBridge(bridge HostBridge) {
+	s.hostBridgeMu.Lock()
+	s.hostBridge = bridge
+	s.hostBridgeMu.Unlock()
+}
+
+// HostBridge 并发安全地读取当前注入的原生宿主桥接实例
+func (s *Server) HostBridge() HostBridge {
+	if s == nil {
+		return nil
+	}
+	s.hostBridgeMu.RLock()
+	b := s.hostBridge
+	s.hostBridgeMu.RUnlock()
+	return b
+}
+
+// RedirectSigner 返回当前 Server 使用的沙箱外链签名器
+func (s *Server) RedirectSigner() *RedirectSigner {
+	return s.redirectSigner
 }
 
 // SetTGBotPoller 注入 Telegram Bot 指令轮询守护器，支持配置变更热重载
@@ -121,7 +159,8 @@ func (s *Server) Handler() http.Handler {
 			}
 		}
 		if s.cfg.RequireAuth {
-			if r.URL.Path != "/api/health" && r.URL.Path != "/api/lan-auth" && r.URL.Path != "/api/pairing/claim" {
+			isLocalNotifyOpen := r.Method == http.MethodGet && r.URL.Path == "/api/notify/open" && isLoopbackRequest(r) && notify.VerifyLocalNotifyOpenToken(r.URL.Query().Get("token"))
+			if r.URL.Path != "/api/health" && r.URL.Path != "/api/lan-auth" && r.URL.Path != "/api/pairing/claim" && !isLocalNotifyOpen {
 				cfg, err := s.store.GetSettings()
 				if err != nil {
 					writeError(w, http.StatusServiceUnavailable, "读取安全配置失败，拒绝访问")
@@ -433,10 +472,24 @@ func extractHostname(hostport string) string {
 	if h == "" {
 		return ""
 	}
-	if host, _, err := net.SplitHostPort(h); err == nil {
+	if host, port, err := net.SplitHostPort(h); err == nil {
+		p, pErr := strconv.Atoi(port)
+		if pErr != nil || p < 1 || p > 65535 {
+			return ""
+		}
 		return strings.ToLower(strings.Trim(host, "[]"))
 	}
-	return strings.ToLower(strings.Trim(h, "[]"))
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		inner := h[1 : len(h)-1]
+		if strings.EqualFold(inner, "::1") {
+			return "::1"
+		}
+		return ""
+	}
+	if strings.Contains(h, ":") {
+		return ""
+	}
+	return strings.ToLower(h)
 }
 
 func isLoopbackHostname(h string) bool {
@@ -444,13 +497,23 @@ func isLoopbackHostname(h string) bool {
 	case "127.0.0.1", "localhost", "::1":
 		return true
 	default:
-		return strings.HasSuffix(h, ".localhost")
+		return false
 	}
 }
 
 func isAllowedLoopbackHost(hostHeader string) bool {
 	h := extractHostname(hostHeader)
 	return h != "" && isLoopbackHostname(h)
+}
+
+// IsAllowedLoopbackHost 校验 HTTP Host 请求头是否严格属于 127.0.0.1 / localhost / [::1]（及其合法端口），防 DNS Rebinding
+func IsAllowedLoopbackHost(hostHeader string) bool {
+	return isAllowedLoopbackHost(hostHeader)
+}
+
+// IsLoopbackRequest 校验请求来源是否为本机回环地址且未携带任何反向代理转发头
+func IsLoopbackRequest(r *http.Request) bool {
+	return isLoopbackRequest(r)
 }
 
 func isSameOriginMutation(r *http.Request) bool {
@@ -763,6 +826,7 @@ func (s *Server) registerRoutes() {
 	}
 	s.mux.HandleFunc("GET /api/proxy/detect", s.handleDetectProxies)
 	s.mux.HandleFunc("POST /api/notify/test", s.handleTestNotification)
+	s.mux.HandleFunc("GET /api/notify/open", s.handleNotifyOpen)
 	s.mux.HandleFunc("GET /api/service/status", s.handleServiceStatus)
 	s.mux.HandleFunc("POST /api/service/toggle", s.handleServiceToggle)
 	s.mux.HandleFunc("GET /api/system/version", s.handleSystemVersion)
@@ -782,6 +846,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/messages/actions", s.handleMessageActions)
 	s.mux.HandleFunc("GET /api/messages/{id}", s.handleGetMessage)
 	s.mux.HandleFunc("GET /api/messages/{id}/html", s.handleGetMessageHTML)
+	s.mux.HandleFunc("GET /api/messages/{id}/raw", s.handleExportMessageEML)
 	s.mux.HandleFunc("GET /api/messages/{id}/attachments/{attId}", s.handleDownloadAttachment)
 
 	// 类 TG 对话/频道聚合只读看信接口（Lite 与 Full 双版本内置核心特色）
@@ -800,6 +865,10 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("GET /api/v1/otp/latest", s.handleAutomationLatestOTP)
 	s.mux.HandleFunc("GET /api/v1/messages", s.handleAutomationListMessages)
+	s.mux.HandleFunc("GET /api/tg/otp-bot/audit", s.handleOTPBotAudit)
+
+	// 原生宿主极薄桥接路由（动态读取 s.hostBridge，普通 Web/Docker 模式下安全降级且严格限本机回环）
+	ServeHostBridgeRoutes(s.mux, &dynamicHostBridgeProxy{srv: s}, s.redirectSigner, s.fetchAttachmentBytes)
 
 	distFS, err := distSubFS()
 	if err == nil {

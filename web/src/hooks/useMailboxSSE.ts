@@ -6,6 +6,7 @@ import {
   type MessageSummary,
   type OverviewCounts,
 } from '../api/client';
+import { emitHostNavigateLocal } from '../platform/bridge';
 
 export interface MailboxSSEHandlers {
   onOverviewCounts: (counts: OverviewCounts) => void;
@@ -20,7 +21,40 @@ export interface MailboxSSEHandlers {
     total?: number;
   }) => void;
   onNewMessage?: (msg: MessageSummary) => void;
+  onFocusMessage?: (payload: { message_id: number }) => void;
   onConnectionChange?: (connected: boolean) => void;
+}
+
+// 从当前地址栏无副作用读取待定位的邮件目标（支持 ?msg=123 / ?message_id=123 / ?focus_msg=123 / ?msg=latest）
+export function peekFocusMessageFromLocation(): number | 'latest' | null {
+  if (typeof window === 'undefined') return null;
+  const q = new URLSearchParams(window.location.search);
+  const raw = (
+    q.get('msg') ||
+    q.get('message_id') ||
+    q.get('focus_msg') ||
+    ''
+  ).trim();
+  if (!raw) return null;
+  if (raw.toLowerCase() === 'latest') return 'latest';
+  const parsed = Number(raw);
+  if (Number.isInteger(parsed) && parsed > 0) return parsed;
+  return null;
+}
+
+// 邮件定位落地后无痕清理地址栏中的一次性 msg 参数，避免用户后续手动刷新时被重复拉回旧邮件
+export function clearFocusMessageFromLocation(): void {
+  if (typeof window === 'undefined') return;
+  const q = new URLSearchParams(window.location.search);
+  if (!q.has('msg') && !q.has('message_id') && !q.has('focus_msg')) return;
+  q.delete('msg');
+  q.delete('message_id');
+  q.delete('focus_msg');
+  const nextQuery = q.toString();
+  const nextURL = `${window.location.pathname}${
+    nextQuery ? `?${nextQuery}` : ''
+  }${window.location.hash}`;
+  window.history.replaceState(window.history.state, '', nextURL);
 }
 
 // 统一封装 Classic 与 TeleMail 共享的 /api/events 实时事件流与自动重连逻辑
@@ -66,6 +100,13 @@ export function useMailboxSSE(handlers: MailboxSSEHandlers): void {
             cur.onHistorySyncProgress?.(pkt.payload);
           } else if (pkt.type === 'new_message' && pkt.payload) {
             cur.onNewMessage?.(pkt.payload as MessageSummary);
+          } else if (pkt.type === 'focus_message' && pkt.payload) {
+            const mid = Number(pkt.payload.message_id || 0);
+            if (mid > 0) {
+              cur.onFocusMessage?.({ message_id: mid });
+            }
+          } else if (pkt.type === 'host_navigate' && pkt.payload) {
+            emitHostNavigateLocal(pkt.payload);
           }
         } catch {
           // 忽略格式异常的单帧事件

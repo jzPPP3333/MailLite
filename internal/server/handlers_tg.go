@@ -18,6 +18,7 @@ func (s *Server) registerFullEditionRoutes() {
 	s.mux.HandleFunc("POST /api/notify/test-tg", s.handleTestTelegramBot)
 	s.mux.HandleFunc("POST /api/messages/{id}/translate", s.handleTranslateMessage)
 	s.mux.HandleFunc("POST /api/tg/send", s.handleTGSendMail)
+	s.mux.HandleFunc("POST /api/messages/send", s.handleTGSendMail)
 	s.mux.HandleFunc("POST /api/system/update/check", s.handleCheckUpdate)
 	s.mux.HandleFunc("POST /api/system/update/apply", s.handleApplyUpdate)
 }
@@ -99,23 +100,35 @@ func (s *Server) handleTranslateMessage(w http.ResponseWriter, r *http.Request) 
 	}
 
 	force := r.URL.Query().Get("force") == "1"
+	requestedTarget := strings.TrimSpace(r.URL.Query().Get("target"))
+	targetLang := requestedTarget
+	if targetLang == "" || strings.EqualFold(targetLang, "auto") {
+		targetLang = translate.DetectTargetLanguage(detail.Subject, detail.TextBody, detail.HTMLBody)
+	}
+
 	// 若原邮件含富文本 HTML，但旧缓存尚未生成 translated_html，则自动升级重译富文本版本
 	needsHTMLUpgrade := strings.TrimSpace(detail.HTMLBody) != "" && strings.TrimSpace(detail.TranslatedHTML) == ""
+	// 若历史缓存是旧版固定 tl=zh-CN 留下的“中译中”同语种脏缓存，自动失效重译为英文
+	staleSameLang := requestedTarget == "" && translate.IsStaleSameLanguageCache(
+		detail.Subject, detail.TextBody, detail.HTMLBody,
+		detail.TranslatedSubject, detail.TranslatedBody, detail.TranslatedHTML,
+	)
 
-	if !force && !needsHTMLUpgrade && (detail.TranslatedBody != "" || detail.TranslatedSubject != "" || detail.TranslatedHTML != "") {
+	if !force && !needsHTMLUpgrade && !staleSameLang && (detail.TranslatedBody != "" || detail.TranslatedSubject != "" || detail.TranslatedHTML != "") {
 		writeJSON(w, http.StatusOK, translate.Result{
 			TranslatedSubject: detail.TranslatedSubject,
 			TranslatedBody:    detail.TranslatedBody,
 			TranslatedHTML:    detail.TranslatedHTML,
 			HasTranslatedHTML: detail.HasTranslatedHTML,
 			SourceLang:        "cached",
+			TargetLang:        targetLang,
 		})
 		return
 	}
 
 	proxyUsed := mail.ResolveEffectiveProxy("auto_proxy", "", settings.GlobalProxy)
 
-	res, err := translate.ToSimplifiedChinese(r.Context(), detail.Subject, detail.TextBody, detail.HTMLBody, proxyUsed, detail.OTPCode, detail.VerifyURL)
+	res, err := translate.TranslateTo(r.Context(), targetLang, detail.Subject, detail.TextBody, detail.HTMLBody, proxyUsed, detail.OTPCode, detail.VerifyURL)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return

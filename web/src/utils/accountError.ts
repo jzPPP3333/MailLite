@@ -1,0 +1,99 @@
+export type AccountErrorKind = 'auth' | 'proxy' | 'network';
+
+export interface ParsedAccountError {
+  kind: AccountErrorKind;
+  /** 核心可读排障说明（已剥离尾部熔断提示与括号内底层协议原文） */
+  summary: string;
+  /** 提取出的底层 IMAP / 网络协议原始报错（可折叠或等宽展示） */
+  rawDetail: string;
+  /** 是否已触发后台鉴权熔断（暂停自动重试防锁号） */
+  authFused: boolean;
+}
+
+const FUSED_MARKER_RE = /\s*【已触发鉴权熔断[^】]*】\s*$/;
+
+/**
+ * 将后端记录的账号 last_error 拆解为结构化的错误类型、核心人类可读原因与底层原始报错，
+ * 避免长串文本在侧边栏被截断后看不清失败原因，并驱动精准的「重新认证 / 代理修复」引导。
+ */
+export function parseAccountConnectionError(lastError?: string | null): ParsedAccountError {
+  const raw = (lastError || '').trim();
+  if (!raw) {
+    return {
+      kind: 'network',
+      summary: '',
+      rawDetail: '',
+      authFused: false,
+    };
+  }
+
+  const authFused = FUSED_MARKER_RE.test(raw);
+  let cleaned = raw.replace(FUSED_MARKER_RE, '').trim();
+  let rawDetail = '';
+
+  // 提取末尾全角括号包裹的底层原始协议报错，例如：
+  // Gmail 认证失败：请确认...（LOGIN failed: [AUTHENTICATIONFAILED] Invalid credentials (Failure)）
+  // 或 网易安全拦截...（原始信息: ...）
+  if (cleaned.endsWith('）')) {
+    let depth = 0;
+    let openIdx = -1;
+    for (let i = cleaned.length - 1; i >= 0; i--) {
+      const ch = cleaned[i];
+      if (ch === '）') {
+        depth++;
+      } else if (ch === '（') {
+        depth--;
+        if (depth === 0) {
+          openIdx = i;
+          break;
+        }
+      }
+    }
+    if (openIdx > 6) {
+      const candidate = cleaned.slice(openIdx + 1, -1).trim();
+      // 仅当括号内确实像底层英文报错或显式标注了“原始信息”时才拆出，避免误拆普通中文括号说明
+      if (
+        /^原始信息[:：]/.test(candidate) ||
+        /[a-zA-Z]{3,}/.test(candidate)
+      ) {
+        rawDetail = candidate.replace(/^原始信息[:：]\s*/, '').trim();
+        cleaned = cleaned.slice(0, openIdx).trim();
+      }
+    }
+  }
+
+  const lower = raw.toLowerCase();
+  let kind: AccountErrorKind = 'network';
+  if (
+    authFused ||
+    raw.includes('认证失败') ||
+    raw.includes('安全拦截') ||
+    raw.includes('授权码') ||
+    raw.includes('应用专用密码') ||
+    lower.includes('authenticationfailed') ||
+    lower.includes('invalid credentials') ||
+    lower.includes('application-specific password') ||
+    lower.includes('unsafe login') ||
+    lower.includes('username and password not accepted') ||
+    lower.includes('login fail') ||
+    lower.includes('auth fail')
+  ) {
+    kind = 'auth';
+  } else if (
+    raw.includes('代理') ||
+    (raw.includes('直连') && raw.includes('超时')) ||
+    lower.includes('proxy') ||
+    lower.includes('socks5') ||
+    (lower.includes('connection refused') &&
+      (lower.includes('127.0.0.1') || lower.includes('localhost')))
+  ) {
+    kind = 'proxy';
+  }
+
+  return {
+    kind,
+    summary: cleaned || raw,
+    rawDetail,
+    authFused,
+  };
+}

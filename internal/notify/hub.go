@@ -23,6 +23,7 @@ type Hub struct {
 	maxMsgID           int64
 	recentMsgID        map[int64]struct{}
 	silentIngestActive atomic.Int32
+	desktopClients     atomic.Int32
 }
 
 // NewHub 创建 SSE 广播中心
@@ -66,6 +67,25 @@ func (h *Hub) EndSilentIngest() {
 // IsSilentIngestActive 返回当前是否存在正在落库中的静默历史回填写操作
 func (h *Hub) IsSilentIngestActive() bool {
 	return h != nil && h.silentIngestActive.Load() > 0
+}
+
+// TrackDesktopClient 登记一个活跃的本机桌面宿主 SSE 订阅端，返回幂等的注销闭包
+func (h *Hub) TrackDesktopClient() func() {
+	if h == nil {
+		return func() {}
+	}
+	h.desktopClients.Add(1)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			h.desktopClients.Add(-1)
+		})
+	}
+}
+
+// HasDesktopClient 返回当前是否有本机桌面宿主正在附着订阅 SSE（用于抑制后台服务重复弹 osascript 通知）
+func (h *Hub) HasDesktopClient() bool {
+	return h != nil && h.desktopClients.Load() > 0
 }
 
 // SuppressMessageBroadcast 将静默回填的历史邮件 ID 记入已处理集合并推进水位，防止补偿巡检将其误推为实时 new_message
@@ -116,6 +136,17 @@ func (h *Hub) Subscribe() (<-chan []byte, func()) {
 		h.mu.Unlock()
 	}
 	return ch, unsubscribe
+}
+
+// ClientCount 返回当前在线订阅 SSE 事件流的浏览器客户端数量
+func (h *Hub) ClientCount() int {
+	if h == nil {
+		return 0
+	}
+	h.mu.RLock()
+	n := len(h.clients)
+	h.mu.RUnlock()
+	return n
 }
 
 // CloseAll 主动关闭全部在线 SSE 客户端订阅通道，供服务优雅退出或自更新热重启时秒级释放长连接

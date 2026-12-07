@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Languages,
@@ -15,22 +15,40 @@ import {
   ShieldCheck,
   Link2,
   ExternalLink,
+  Eye,
 } from 'lucide-react';
 import {
   api,
   copyText,
   type ChatBubbleMessage,
 } from '../api/client';
+import {
+  AttachmentPreviewModal,
+  getAttachmentPreviewKind,
+  type PreviewAttachmentTarget,
+} from '../components/AttachmentPreviewModal';
 import { IS_LITE_EDITION } from '../edition';
 import { MailSandboxFrame } from '../components/MailSandboxFrame';
 import { buildMailSandboxUrl } from '../hooks/useMailTranslation';
 import { useI18n } from '../i18n';
+import {
+  handleAttachmentLinkClick,
+  handleRawMessageExportClick,
+  useIsHostApp,
+} from '../platform/bridge';
 import { useMailDisplayPrefs } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
 import {
+  formatSmartActionButtonLabel,
+  resolveSmartMailActionLink,
+} from '../utils/mailActionLink';
+import {
+  detectMailTargetLang,
+  isStaleSameLangTranslation,
+} from '../utils/mailLanguage';
+import {
   extractDistinctToAddress,
   formatTGBytes,
-  isSafeHttpUrl,
 } from './tgUtils';
 
 interface TelegramHTMLModalProps {
@@ -52,7 +70,8 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
   onClose,
   onTranslationCached,
 }) => {
-  const { tr } = useI18n();
+  const { isEn, tr } = useI18n();
+  const hostApp = useIsHostApp();
   const { allowRemoteImages: defaultAllowRemoteImages } = useMailDisplayPrefs();
   const [mode, setMode] = useState<'orig' | 'zh' | 'bilingual'>('orig');
   const [translating, setTranslating] = useState(false);
@@ -61,15 +80,25 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
   const [translatedSubject, setTranslatedSubject] = useState('');
   const [hasTranslatedHTML, setHasTranslatedHTML] = useState(false);
   const [mailDarkOverride, setMailDarkOverride] = useState<boolean | null>(null);
+  const [trackedResolvedTheme, setTrackedResolvedTheme] =
+    useState<ResolvedTheme>(resolvedTheme);
+
+  if (resolvedTheme !== trackedResolvedTheme) {
+    setTrackedResolvedTheme(resolvedTheme);
+    setMailDarkOverride(null);
+  }
   const [allowRemoteImages, setAllowRemoteImages] = useState<boolean>(
     defaultAllowRemoteImages
   );
   const [copiedOTP, setCopiedOTP] = useState(false);
   const [copiedVerify, setCopiedVerify] = useState(false);
+  const [previewTarget, setPreviewTarget] =
+    useState<PreviewAttachmentTarget | null>(null);
   const translateReqSeqRef = useRef(0);
 
   useEffect(() => {
     translateReqSeqRef.current++;
+    setPreviewTarget(null);
     if (!message) return;
     setMode('orig');
     setTranslating(false);
@@ -92,19 +121,53 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [message, onClose]);
 
+  const smartActionLink = useMemo(() => {
+    if (!message) return null;
+    return resolveSmartMailActionLink({
+      verifyUrl: message.verify_url,
+      subject: message.subject,
+      htmlBody: message.html_body,
+      textBody: message.text_body,
+      direction: message.direction,
+    });
+  }, [
+    message?.id,
+    message?.verify_url,
+    message?.subject,
+    message?.html_body,
+    message?.text_body,
+    message?.direction,
+  ]);
+
   if (!message) return null;
 
   const effectiveMailDark =
     mailDarkOverride !== null ? mailDarkOverride : resolvedTheme === 'dark';
+
+  const targetTranslateLang = detectMailTargetLang(
+    message.subject,
+    message.text_body,
+    message.html_body
+  );
 
   const ensureTranslated = async (
     targetMode: 'zh' | 'bilingual',
     force = false
   ) => {
     if (IS_LITE_EDITION) return;
-    const ready = message.has_html
-      ? hasTranslatedHTML
-      : Boolean(message.translated_body || translatedSubject);
+    const staleSameLang = isStaleSameLangTranslation({
+      origSubject: message.subject,
+      origText: message.text_body,
+      origHTML: message.html_body,
+      transSubject: translatedSubject || message.translated_subject,
+      transBody: message.translated_body,
+      transHTML: message.translated_html,
+    });
+    const ready =
+      !staleSameLang &&
+      (message.has_html
+        ? hasTranslatedHTML
+        : Boolean(message.translated_body || translatedSubject));
 
     if (!force && ready) {
       setMode(targetMode);
@@ -146,12 +209,13 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
     setTimeout(() => setCopiedOTP(false), 1800);
   };
 
-  const src = buildMailSandboxUrl({
+  const iframeSrc = buildMailSandboxUrl({
     messageId: message.id,
     translatedMode: mode === 'orig' ? 'off' : mode,
     transRev,
     dark: effectiveMailDark,
     allowRemoteImages,
+    hostApp,
   });
 
   return (
@@ -219,7 +283,11 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                     ) : (
                       <Languages className="w-3 h-3" />
                     )}
-                    <span>{tr('中文', 'Chinese')}</span>
+                    <span>
+                      {targetTranslateLang === 'en'
+                        ? tr('英文', 'English')
+                        : tr('中文', 'Chinese')}
+                    </span>
                   </button>
                   <button
                     disabled={translating}
@@ -299,6 +367,18 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
               </button>
             )}
 
+            <a
+              href={api.getRawMessageUrl(message.id)}
+              download
+              onClick={(e) =>
+                handleRawMessageExportClick(e, message.id, `maillite-${message.id}.eml`)
+              }
+              title={tr('导出原信 (.eml)', 'Export Original (.eml)')}
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-tg-hover"
+            >
+              <Download className="w-4 h-4" />
+            </a>
+
             <button
               onClick={onClose}
               title={tr('关闭 (Esc)', 'Close (Esc)')}
@@ -315,9 +395,9 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
           </div>
         )}
 
-        {/* 验证码与附件快捷条 */}
+        {/* 验证码、操作链接与附件快捷条 */}
         {(message.otp_code ||
-          isSafeHttpUrl(message.verify_url) ||
+          Boolean(smartActionLink) ||
           message.attachments.some((att) => !att.is_inline)) && (
           <div className="px-4 py-2 bg-slate-50 dark:bg-tg-canvas-deep border-b border-slate-200 dark:border-tg-border flex flex-wrap items-center justify-between gap-2 shrink-0">
             {message.otp_code && (
@@ -348,26 +428,31 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
               </div>
             )}
 
-            {isSafeHttpUrl(message.verify_url) && (
-              <div className="flex items-center gap-1.5">
+            {smartActionLink && (
+              <div className="flex items-center gap-1.5 min-w-0">
                 <a
-                  href={message.verify_url}
+                  href={smartActionLink.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-tg-accent hover:bg-tg-accent-hover text-white text-xs font-medium"
+                  title={smartActionLink.url}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-tg-accent hover:bg-tg-accent-hover text-white text-xs font-medium max-w-[280px]"
                 >
-                  <Link2 className="w-3 h-3" />
-                  <span>{tr('打开确认链接', 'Open Verification Link')}</span>
-                  <ExternalLink className="w-3 h-3 opacity-85" />
+                  <Link2 className="w-3 h-3 shrink-0" />
+                  <span className="truncate">
+                    {smartActionLink.isVerify
+                      ? tr('打开确认链接', 'Open Verification Link')
+                      : formatSmartActionButtonLabel(smartActionLink, isEn)}
+                  </span>
+                  <ExternalLink className="w-3 h-3 opacity-85 shrink-0" />
                 </a>
                 <button
                   type="button"
                   onClick={async () => {
-                    await copyText(message.verify_url!);
+                    await copyText(smartActionLink.url);
                     setCopiedVerify(true);
                     setTimeout(() => setCopiedVerify(false), 1800);
                   }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white dark:bg-tg-panel-alt border border-slate-200 dark:border-tg-border-strong text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white dark:bg-tg-panel-alt border border-slate-200 dark:border-tg-border-strong text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer shrink-0"
                 >
                   {copiedVerify ? (
                     <>
@@ -388,40 +473,80 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
               <div className="flex flex-wrap items-center gap-1.5">
                 {message.attachments
                   .filter((att) => !att.is_inline)
-                  .map((att) => (
-                  <a
-                    key={att.id}
-                    href={`/api/messages/${message.id}/attachments/${att.id}`}
-                    download={att.filename}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white dark:bg-tg-panel-alt border border-slate-200 dark:border-tg-border-strong text-xs text-slate-700 dark:text-slate-200 hover:border-tg-accent"
-                  >
-                    <Paperclip className="w-3 h-3 text-tg-accent" />
-                    <span className="max-w-[160px] truncate">{att.filename}</span>
-                    <span className="text-[10px] text-slate-400">
-                      ({formatTGBytes(att.size)})
-                    </span>
-                    <Download className="w-3 h-3 text-tg-accent" />
-                  </a>
-                ))}
+                  .map((att) => {
+                    const previewKind = getAttachmentPreviewKind(att);
+                    const downloadUrl = api.getAttachmentUrl(message.id, att.id, false);
+                    return (
+                      <div
+                        key={att.id}
+                        className="inline-flex items-center rounded-md bg-white dark:bg-tg-panel-alt border border-slate-200 dark:border-tg-border-strong text-xs text-slate-700 dark:text-slate-200 hover:border-tg-accent overflow-hidden"
+                      >
+                        <a
+                          href={downloadUrl}
+                          download={previewKind ? undefined : att.filename}
+                          onClick={(e) => {
+                            if (previewKind) {
+                              e.preventDefault();
+                              setPreviewTarget({
+                                messageId: message.id,
+                                attachment: att,
+                              });
+                              return;
+                            }
+                            handleAttachmentLinkClick(e, message.id, att.id, att.filename);
+                          }}
+                          className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 cursor-pointer"
+                        >
+                          {previewKind ? (
+                            <Eye className="w-3 h-3 text-tg-accent" />
+                          ) : (
+                            <Paperclip className="w-3 h-3 text-tg-accent" />
+                          )}
+                          <span className="max-w-[160px] truncate">{att.filename}</span>
+                          <span className="text-[10px] text-slate-400">
+                            ({formatTGBytes(att.size)})
+                          </span>
+                        </a>
+                        <a
+                          href={downloadUrl}
+                          download={att.filename}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleAttachmentLinkClick(e, message.id, att.id, att.filename);
+                          }}
+                          title={tr('下载原文件', 'Download')}
+                          className="px-2 py-1 border-l border-slate-200/80 dark:border-tg-border text-tg-accent hover:bg-slate-50 dark:hover:bg-tg-hover"
+                        >
+                          <Download className="w-3 h-3" />
+                        </a>
+                      </div>
+                    );
+                  })}
               </div>
             )}
           </div>
         )}
 
         {/* 安全隔离双缓冲沙箱 iframe */}
-        <div className="flex-1 p-2 sm:p-3 bg-slate-100 dark:bg-tg-canvas overflow-hidden flex flex-col">
+        <div className="flex-1 min-h-0 p-2 sm:p-3 bg-slate-100 dark:bg-tg-canvas overflow-hidden flex flex-col desktop-no-drag">
           <MailSandboxFrame
             frameKey={`${message.id}-${mode}-${transRev}-${
               effectiveMailDark ? 'dark' : 'light'
-            }-${allowRemoteImages ? 'img1' : 'img0'}`}
+            }-${allowRemoteImages ? 'img1' : 'img0'}-${hostApp ? 'host1' : 'host0'}`}
+            contentIdentity={String(message.id)}
             title={`tg-html-${message.id}`}
-            src={src}
+            src={iframeSrc}
             dark={effectiveMailDark}
             lightSurfaceClassName="bg-white border-slate-200"
             darkSurfaceClassName="bg-slate-900 border-slate-800"
           />
         </div>
       </div>
+
+      <AttachmentPreviewModal
+        target={previewTarget}
+        onClose={() => setPreviewTarget(null)}
+      />
     </div>
   );
 };

@@ -1,0 +1,152 @@
+#!/bin/sh
+# 构建并打包 MailLite macOS 桌面应用 (.app 及可选 .dmg)
+# 用法:
+#   ./scripts/build-desktop-macos.sh [full|lite] [arm64|amd64] [vX.Y.Z] [--dmg]
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+ROOT_DIR="$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)"
+cd "$ROOT_DIR"
+
+EDITION="${1:-full}"
+ARCH="${2:-$(go env GOARCH)}"
+VERSION="${3:-$(sed -n 's/^var version = "\(v[^"]*\)"/\1/p' cmd/mailbox-hub/main.go | head -n 1)}"
+MAKE_DMG=0
+for arg in "$@"; do
+  if [ "$arg" = "--dmg" ]; then
+    MAKE_DMG=1
+  fi
+done
+
+VER_NUM="${VERSION#v}"
+BUILD_TAGS=""
+APP_NAME="MailLite"
+EXEC_NAME="MailLite"
+BUNDLE_ID="com.maillite.desktop"
+ARTIFACT_PREFIX="MailLite-Full"
+
+if [ "$EDITION" = "lite" ]; then
+  BUILD_TAGS="-tags lite"
+  APP_NAME="MailLite Lite"
+  EXEC_NAME="MailLite-Lite"
+  BUNDLE_ID="com.maillite.desktop.lite"
+  ARTIFACT_PREFIX="MailLite-Lite"
+fi
+
+echo "==> Building frontend (${EDITION}) ..."
+if [ "$EDITION" = "lite" ]; then
+  (cd web && npm run build:lite)
+else
+  (cd web && npm run build)
+fi
+
+TRASH_SEQ=0
+move_to_trash() {
+  for p in "$@"; do
+    if [ -e "$p" ] || [ -L "$p" ]; then
+      trash_dir="${HOME:-/tmp}/.Trash"
+      mkdir -p "$trash_dir"
+      base="$(basename -- "$p")"
+      TRASH_SEQ=$((TRASH_SEQ + 1))
+      mv "$p" "${trash_dir}/maillite_build_${base}_$$_$(date +%s)_${TRASH_SEQ}"
+    fi
+  done
+}
+
+OUT_DIR="${ROOT_DIR}/desktop/dist"
+APP_BUNDLE="${OUT_DIR}/${EXEC_NAME}.app"
+TMP_BUNDLE="${APP_BUNDLE}.tmp.$$"
+mkdir -p "${OUT_DIR}"
+mkdir -p "${TMP_BUNDLE}/Contents/MacOS" "${TMP_BUNDLE}/Contents/Resources"
+
+echo "==> Compiling Wails v3 macOS binary (${EDITION} / ${ARCH} / ${VERSION}) ..."
+(
+  cd "${ROOT_DIR}/desktop"
+  CGO_ENABLED=1 GOOS=darwin GOARCH="${ARCH}" \
+    go build ${BUILD_TAGS} -trimpath \
+    -ldflags="-s -w -X main.version=${VERSION}" \
+    -o "${TMP_BUNDLE}/Contents/MacOS/${EXEC_NAME}" .
+)
+
+if [ "$EDITION" = "lite" ]; then
+  echo "==> Auditing Lite desktop binary for zero outbound modules ..."
+  if strings "${TMP_BUNDLE}/Contents/MacOS/${EXEC_NAME}" | grep -Eq "(translate\.google|api\.telegram\.org|api\.day\.app|net/smtp)"; then
+    echo "ERROR: Lite desktop binary contains unexpected outbound symbols!" >&2
+    move_to_trash "${TMP_BUNDLE}"
+    exit 1
+  fi
+  echo "    [OK] CLEAN: zero non-IMAP outbound symbols in Lite desktop binary"
+fi
+
+cp "${ROOT_DIR}/desktop/build/icons/appicon.icns" "${TMP_BUNDLE}/Contents/Resources/appicon.icns"
+
+cat > "${TMP_BUNDLE}/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh_CN</string>
+  <key>CFBundleExecutable</key>
+  <string>${EXEC_NAME}</string>
+  <key>CFBundleIconFile</key>
+  <string>appicon.icns</string>
+  <key>CFBundleIdentifier</key>
+  <string>${BUNDLE_ID}</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>${APP_NAME}</string>
+  <key>CFBundleDisplayName</key>
+  <string>${APP_NAME}</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${VER_NUM}</string>
+  <key>CFBundleVersion</key>
+  <string>${VER_NUM}</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>11.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
+</dict>
+</plist>
+EOF
+
+# 执行本机 ad-hoc 签名，防止 macOS 报“应用已损坏”
+if command -v codesign >/dev/null 2>&1; then
+  codesign --force --deep --sign - "${TMP_BUNDLE}" >/dev/null 2>&1 || true
+fi
+
+move_to_trash "${APP_BUNDLE}"
+mv "${TMP_BUNDLE}" "${APP_BUNDLE}"
+
+echo "==> Built macOS App Bundle: ${APP_BUNDLE}"
+du -sh "${APP_BUNDLE}"
+
+if [ "$MAKE_DMG" -eq 1 ] && command -v hdiutil >/dev/null 2>&1; then
+  DMG_ARCH="${ARCH}"
+  if [ "$DMG_ARCH" = "amd64" ]; then
+    DMG_ARCH="x64"
+  fi
+  DMG_PATH="${OUT_DIR}/${ARTIFACT_PREFIX}-${VERSION}-macos-${DMG_ARCH}.dmg"
+  STAGING="${OUT_DIR}/.dmg-staging-${EDITION}-${ARCH}"
+  move_to_trash "${STAGING}" "${DMG_PATH}"
+  mkdir -p "${STAGING}"
+  cp -R "${APP_BUNDLE}" "${STAGING}/${APP_NAME}.app"
+  ln -s /Applications "${STAGING}/Applications"
+  hdiutil create -volname "${APP_NAME} ${VERSION}" \
+    -srcfolder "${STAGING}" \
+    -ov -format UDZO \
+    "${DMG_PATH}" >/dev/null
+  move_to_trash "${STAGING}"
+  echo "==> Built macOS DMG: ${DMG_PATH}"
+  ls -lh "${DMG_PATH}"
+fi

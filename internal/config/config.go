@@ -7,16 +7,19 @@ import (
 )
 
 // Version 由主程序入口在启动时同步当前语义化版本号（如 v1.2.0）
-var Version = "v1.2.3"
+var Version = "v1.3.0"
 
 // Config 保存守护进程运行期的核心监听与路径参数
 type Config struct {
-	Host        string
-	Port        int
-	DataDir     string
-	OpenWeb     bool
-	DisableKey  bool // 单元测试时跳过系统 Keychain 交互
-	RequireAuth bool // 公网云端部署模式：强制所有请求（含本机 Nginx 反代）通过口令鉴权
+	Host             string
+	Port             int
+	DataDir          string
+	OpenWeb          bool
+	DisableKey       bool // 跳过系统 Keychain 交互（单测、开发模式或 --disable-keychain）
+	PreferKeyfile    bool // 若 .master.key 已存在则优先直读，避免 macOS ad-hoc 签名反复弹 Keychain 授权框
+	RequireAuth      bool // 公网云端部署模式：强制所有请求（含本机 Nginx 反代）通过口令鉴权
+	DesktopManaged   bool // 是否由桌面客户端外壳托管运行（禁用单文件自替换、由宿主接管原生通知）
+	AutoPortFallback bool // 默认端口被占用时自动回退至空闲回环端口 (:0)
 }
 
 // Default 返回面向 macOS 本地单机运行的默认配置（HTTP 底层绑定全网卡，由中间件默认严格拦截非 127.0.0.1 请求，开启局域网开关后支持 iOS 秒连）

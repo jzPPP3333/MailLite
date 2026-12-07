@@ -30,6 +30,8 @@ type Account struct {
 	Provider          string     `json:"provider"`
 	IMAPHost          string     `json:"imap_host"`
 	IMAPPort          int        `json:"imap_port"`
+	SMTPHost          string     `json:"smtp_host"`
+	SMTPPort          int        `json:"smtp_port"`
 	EncryptedPassword string     `json:"-"`
 	ProxyMode         string     `json:"proxy_mode"`
 	CustomProxy       string     `json:"custom_proxy"`
@@ -59,6 +61,8 @@ type AccountInput struct {
 	Provider          string `json:"provider"`
 	IMAPHost          string `json:"imap_host"`
 	IMAPPort          int    `json:"imap_port"`
+	SMTPHost          string `json:"smtp_host"`
+	SMTPPort          int    `json:"smtp_port"`
 	Password          string `json:"password"`
 	ProxyMode         string `json:"proxy_mode"`
 	CustomProxy       string `json:"custom_proxy"`
@@ -83,6 +87,11 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 	if in.IMAPPort <= 0 {
 		in.IMAPPort = 993
 	}
+	smtpHost := strings.TrimSpace(in.SMTPHost)
+	smtpPort := in.SMTPPort
+	if smtpPort < 0 {
+		smtpPort = 0
+	}
 	in.InitialFetchLimit = normalizeInitialFetchLimit(in.InitialFetchLimit, 50)
 	if in.ProxyMode == "" {
 		in.ProxyMode = "auto_proxy"
@@ -104,16 +113,18 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 	}
 	res, err := s.writeDB.Exec(`
 		INSERT INTO accounts (
-			email, display_name, provider, imap_host, imap_port,
+			email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port,
 			encrypted_password, proxy_mode, custom_proxy, initial_fetch_limit,
 			sort_order, enabled, status, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		email,
 		strings.TrimSpace(in.DisplayName),
 		strings.ToLower(strings.TrimSpace(in.Provider)),
 		strings.TrimSpace(in.IMAPHost),
 		in.IMAPPort,
+		smtpHost,
+		smtpPort,
 		encrypted,
 		in.ProxyMode,
 		strings.TrimSpace(in.CustomProxy),
@@ -166,6 +177,11 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 	if port <= 0 {
 		port = existing.IMAPPort
 	}
+	smtpHost := strings.TrimSpace(in.SMTPHost)
+	smtpPort := in.SMTPPort
+	if smtpPort < 0 {
+		smtpPort = 0
+	}
 	provider := strings.ToLower(strings.TrimSpace(in.Provider))
 	if provider == "" {
 		provider = existing.Provider
@@ -185,13 +201,26 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 	if in.Enabled != nil {
 		enabledBool = *in.Enabled
 	}
+	customProxy := strings.TrimSpace(in.CustomProxy)
+	passwordChanged := strings.TrimSpace(in.Password) != ""
+	connChanged := passwordChanged ||
+		email != existing.Email ||
+		provider != existing.Provider ||
+		host != existing.IMAPHost ||
+		port != existing.IMAPPort ||
+		proxyMode != existing.ProxyMode ||
+		customProxy != existing.CustomProxy
+
 	enabledInt := 0
 	status := "disabled"
+	lastError := ""
 	if enabledBool {
 		enabledInt = 1
 		status = existing.Status
-		if status == "disabled" {
+		lastError = existing.LastError
+		if status == "disabled" || status == "error" || connChanged {
 			status = "idle"
+			lastError = ""
 		}
 	}
 
@@ -199,8 +228,9 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 	_, err = s.writeDB.Exec(`
 		UPDATE accounts SET
 			email = ?, display_name = ?, provider = ?, imap_host = ?, imap_port = ?,
+			smtp_host = ?, smtp_port = ?,
 			encrypted_password = ?, proxy_mode = ?, custom_proxy = ?,
-			initial_fetch_limit = ?, full_sync_done = ?, enabled = ?, status = ?
+			initial_fetch_limit = ?, full_sync_done = ?, enabled = ?, status = ?, last_error = ?
 		WHERE id = ?
 	`,
 		email,
@@ -208,15 +238,21 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 		provider,
 		host,
 		port,
+		smtpHost,
+		smtpPort,
 		encrypted,
 		proxyMode,
-		strings.TrimSpace(in.CustomProxy),
+		customProxy,
 		fetchLimit,
 		fullSyncDoneInt,
 		enabledInt,
 		status,
+		lastError,
 		id,
 	)
+	if err == nil && fullSyncDoneInt == 0 {
+		_, _ = s.writeDB.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0 WHERE account_id = ?`, id)
+	}
 	s.writeMu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("更新邮箱账号失败: %w", err)
@@ -251,39 +287,43 @@ func (s *Store) DeleteAccount(id int64) ([]string, error) {
 	return paths, nil
 }
 
-// GetAccount 查询单个邮箱账号及未读统计
+// GetAccount 查询单个邮箱账号及主收件箱未读统计（排除垃圾箱与已发送）
 func (s *Store) GetAccount(id int64) (*Account, error) {
-	row := s.readDB.QueryRow(`
+	inboxCond := sqlInboxCondition("m")
+	query := fmt.Sprintf(`
 		SELECT
-			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port,
+			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port, a.smtp_host, a.smtp_port,
 			a.encrypted_password, a.proxy_mode, a.custom_proxy, a.initial_fetch_limit, a.full_sync_done,
 			a.sort_order, a.enabled, a.uid_validity, a.last_synced_uid, a.status, a.last_error,
 			a.last_sync_at, a.created_at,
-			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_deleted = 0 AND m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
-			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_deleted = 0 THEN 1 ELSE 0 END), 0) AS total_count
+			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_deleted = 0 AND m.is_read = 0 AND (%[1]s) THEN 1 ELSE 0 END), 0) AS unread_count,
+			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_deleted = 0 AND (%[1]s) THEN 1 ELSE 0 END), 0) AS total_count
 		FROM accounts a
 		LEFT JOIN messages m ON m.account_id = a.id
 		WHERE a.id = ?
 		GROUP BY a.id
-	`, id)
+	`, inboxCond)
+	row := s.readDB.QueryRow(query, id)
 	return scanAccount(row)
 }
 
-// ListAccounts 查询所有邮箱账号及各自的未读/总数统计（按用户自定义 sort_order 升序返回）
+// ListAccounts 查询所有邮箱账号及各自的主收件箱未读/总数统计（按用户自定义 sort_order 升序返回）
 func (s *Store) ListAccounts() ([]Account, error) {
-	rows, err := s.readDB.Query(`
+	inboxCond := sqlInboxCondition("m")
+	query := fmt.Sprintf(`
 		SELECT
-			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port,
+			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port, a.smtp_host, a.smtp_port,
 			a.encrypted_password, a.proxy_mode, a.custom_proxy, a.initial_fetch_limit, a.full_sync_done,
 			a.sort_order, a.enabled, a.uid_validity, a.last_synced_uid, a.status, a.last_error,
 			a.last_sync_at, a.created_at,
-			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_deleted = 0 AND m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
-			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_deleted = 0 THEN 1 ELSE 0 END), 0) AS total_count
+			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_deleted = 0 AND m.is_read = 0 AND (%[1]s) THEN 1 ELSE 0 END), 0) AS unread_count,
+			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_deleted = 0 AND (%[1]s) THEN 1 ELSE 0 END), 0) AS total_count
 		FROM accounts a
 		LEFT JOIN messages m ON m.account_id = a.id
 		GROUP BY a.id
 		ORDER BY a.sort_order ASC, a.id ASC
-	`)
+	`, inboxCond)
+	rows, err := s.readDB.Query(query)
 	if err != nil {
 		return nil, err
 	}
@@ -419,6 +459,9 @@ func (s *Store) RequestAccountFullSync(id int64) (*Account, error) {
 		SET initial_fetch_limit = ?, full_sync_done = 0
 		WHERE id = ?
 	`, FullSyncFetchLimit, id)
+	if err == nil {
+		_, _ = s.writeDB.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0 WHERE account_id = ?`, id)
+	}
 	s.writeMu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("标记全量同步失败: %w", err)
@@ -446,7 +489,7 @@ func scanAccount(r rowScanner) (*Account, error) {
 	var lastSync sql.NullTime
 
 	err := r.Scan(
-		&a.ID, &a.Email, &a.DisplayName, &a.Provider, &a.IMAPHost, &a.IMAPPort,
+		&a.ID, &a.Email, &a.DisplayName, &a.Provider, &a.IMAPHost, &a.IMAPPort, &a.SMTPHost, &a.SMTPPort,
 		&a.EncryptedPassword, &a.ProxyMode, &a.CustomProxy, &a.InitialFetchLimit, &fullSyncDone,
 		&a.SortOrder, &enabled, &uidValidity, &lastUID, &a.Status, &a.LastError,
 		&lastSync, &a.CreatedAt, &a.UnreadCount, &a.TotalCount,

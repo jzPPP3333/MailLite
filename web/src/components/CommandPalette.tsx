@@ -12,6 +12,7 @@ import {
   Loader2,
   Mail,
   MailOpen,
+  MessageSquareWarning,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -20,8 +21,10 @@ import {
   Search,
   Send,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
+  SquarePen,
   Star,
   Sun,
   X,
@@ -30,17 +33,24 @@ import {
   api,
   copyText,
   type Account,
+  type MailFilter,
   type MessageSummary,
   type OverviewCounts,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs } from '../mailPrefs';
+import { openExternalUrl } from '../platform/bridge';
 import type { ResolvedTheme } from '../theme';
 import { formatLocalizedRelativeTime } from '../utils/time';
+import {
+  GITHUB_ISSUES_URL,
+  GITHUB_REPO_URL,
+  GitHubIcon,
+} from './GitHubIcon';
 import { getProviderDotColor } from './ProviderBadge';
 
-type SmartFilter = 'all' | 'unread' | 'otp' | 'starred';
+type SmartFilter = MailFilter;
 
 interface CommandPaletteProps {
   open: boolean;
@@ -57,6 +67,7 @@ interface CommandPaletteProps {
   onSyncAll: () => void;
   onMarkAllRead: () => void;
   onToggleSidebar: () => void;
+  onOpenCompose?: () => void;
   onOpenAddAccount: () => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
@@ -96,6 +107,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSyncAll,
   onMarkAllRead,
   onToggleSidebar,
+  onOpenCompose,
   onOpenAddAccount,
   onOpenSettings,
   onToggleTheme,
@@ -373,6 +385,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
 
     // 3. 智能聚合箱与邮箱账号切换
+    const showSentView = !IS_LITE_EDITION || (counts.sent ?? 0) > 0;
     const smartViews: Array<{
       key: SmartFilter;
       keywords: string;
@@ -384,8 +397,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         key: 'all',
         keywords: 'all inbox 全部 收件箱 聚合 邮箱',
-        title: tr('全部收件', 'All Mail'),
-        subtitle: tr('查看全部已绑定邮箱的聚合时间流', 'Unified inbox across all mailboxes'),
+        title: tr('全部收件', 'Inbox'),
+        subtitle: tr('查看全部已绑定邮箱的主收件箱聚合流', 'Unified inbox across all mailboxes'),
         count: counts.total,
         icon: <Inbox className="w-4 h-4 text-blue-500" />,
       },
@@ -400,8 +413,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         key: 'otp',
         keywords: 'otp code 验证码 专箱 安全',
-        title: tr('验证码专箱', 'OTP Codes'),
-        subtitle: tr('集中浏览全部自动提取的验证码邮件', 'All emails with extracted verification codes'),
+        title: tr('验证码', 'OTP'),
+        subtitle: tr('跨收件箱与垃圾箱浏览全部验证码邮件', 'All emails with extracted verification codes'),
         count: counts.otp,
         icon: <KeyRound className="w-4 h-4 text-emerald-500" />,
       },
@@ -412,6 +425,26 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: tr('查看所有已加星标的重要邮件', 'Browse all starred messages'),
         count: counts.starred,
         icon: <Star className="w-4 h-4 text-amber-500" />,
+      },
+      ...(showSentView
+        ? [
+            {
+              key: 'sent' as const,
+              keywords: 'sent outbound 已发送 发件 发件箱',
+              title: tr('已发送', 'Sent'),
+              subtitle: tr('查看所有已发出的邮件记录', 'Browse all sent messages'),
+              count: counts.sent ?? 0,
+              icon: <Send className="w-4 h-4 text-sky-500" />,
+            },
+          ]
+        : []),
+      {
+        key: 'spam',
+        keywords: 'spam junk trash 垃圾 垃圾邮件 垃圾箱 隔离',
+        title: tr('垃圾邮件', 'Spam'),
+        subtitle: tr('独立浏览 Spam / Junk 垃圾邮件文件夹', 'Isolated Spam & Junk folder messages'),
+        count: counts.spam_unread || counts.spam || 0,
+        icon: <ShieldAlert className="w-4 h-4 text-rose-500" />,
       },
     ];
 
@@ -443,38 +476,116 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       }
     }
 
+    const matchCurrentScope = Boolean(
+      activeAccount &&
+        (!kw ||
+          'all'.includes(kw) ||
+          'unread'.includes(kw) ||
+          '全部'.includes(kw) ||
+          '未读'.includes(kw) ||
+          activeAccount.email.toLowerCase().includes(kw) ||
+          (activeAccount.display_name || '').toLowerCase().includes(kw))
+    );
+
+    if (activeAccount && matchCurrentScope) {
+      const accLabel = activeAccount.display_name || activeAccount.email;
+      const isAccAll = selectedFilter === 'all';
+      const isAccUnread = selectedFilter === 'unread';
+      list.push({
+        id: `active-acc-all:${activeAccount.id}`,
+        section: 'views',
+        title: tr(`${accLabel} · 全部邮件`, `${accLabel} · All Mail`),
+        subtitle: tr(
+          `查看当前邮箱的全部邮件 (${activeAccount.email})`,
+          `Show all emails in current mailbox (${activeAccount.email})`
+        ),
+        badge: isAccAll
+          ? tr(`当前 · ${activeAccount.total_count}`, `Active · ${activeAccount.total_count}`)
+          : String(activeAccount.total_count),
+        icon: (
+          <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+            <Inbox className="w-4 h-4 text-blue-500" />
+          </div>
+        ),
+        run: () => {
+          onSelectFilter('all', activeAccount.id);
+          onClose();
+        },
+      });
+      list.push({
+        id: `active-acc-unread:${activeAccount.id}`,
+        section: 'views',
+        title: tr(`${accLabel} · 未读邮件`, `${accLabel} · Unread`),
+        subtitle: tr(
+          `仅看当前邮箱的未读邮件 (${activeAccount.email})`,
+          `Show unread emails only in current mailbox (${activeAccount.email})`
+        ),
+        badge: isAccUnread
+          ? tr(`当前 · ${activeAccount.unread_count}`, `Active · ${activeAccount.unread_count}`)
+          : String(activeAccount.unread_count),
+        icon: (
+          <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+            <Mail className="w-4 h-4 text-indigo-500" />
+          </div>
+        ),
+        run: () => {
+          onSelectFilter('unread', activeAccount.id);
+          onClose();
+        },
+      });
+    }
+
     const matchedAccounts = accounts.filter((acc) => {
+      if (activeAccount && acc.id === activeAccount.id && matchCurrentScope) {
+        return false;
+      }
       if (!kw) return true;
       return (
         acc.email.toLowerCase().includes(kw) ||
         (acc.display_name || '').toLowerCase().includes(kw) ||
         (acc.provider || '').toLowerCase().includes(kw) ||
         'account'.includes(kw) ||
+        'unread'.includes(kw) ||
+        '未读'.includes(kw) ||
         '账号'.includes(kw) ||
         '邮箱'.includes(kw)
       );
     });
 
+    const wantsUnreadOnly = kw.includes('未读') || kw.includes('unread');
+
     for (const acc of matchedAccounts.slice(0, kw ? 12 : 6)) {
+      if (wantsUnreadOnly && acc.unread_count === 0 && selectedAccountId !== acc.id) {
+        continue;
+      }
       const dotColor = getProviderDotColor(acc.provider);
       const isCurrent = selectedAccountId === acc.id;
+      const targetFilter: SmartFilter = wantsUnreadOnly ? 'unread' : 'all';
       list.push({
-        id: `account:${acc.id}`,
+        id: `account:${acc.id}:${targetFilter}`,
         section: 'views',
-        title: acc.display_name || acc.email,
-        subtitle: `${tr('切换至邮箱', 'Filter mailbox')} · ${acc.email}`,
+        title: wantsUnreadOnly
+          ? `${acc.display_name || acc.email} · ${tr('未读邮件', 'Unread')}`
+          : acc.display_name || acc.email,
+        subtitle: `${
+          wantsUnreadOnly
+            ? tr('直达此邮箱未读邮件', 'Jump to unread emails')
+            : tr('切换至邮箱全部邮件', 'Switch to mailbox all mail')
+        } · ${acc.email}`,
         badge: isCurrent
-          ? tr('当前', 'Active')
+          ? selectedFilter === 'unread'
+            ? tr('当前 · 未读', 'Active · Unread')
+            : tr('当前 · 全部', 'Active · All')
           : acc.unread_count > 0
           ? tr(`${acc.unread_count} 未读`, `${acc.unread_count} unread`)
-          : undefined,
+          : String(acc.total_count),
         icon: (
           <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
             <span className={`w-2.5 h-2.5 rounded-full ${dotColor}`} />
           </div>
         ),
         run: () => {
-          onSelectFilter('all', acc.id);
+          onSelectFilter(targetFilter, acc.id);
           onClose();
         },
       });
@@ -489,6 +600,24 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       icon: React.ReactNode;
       run: () => void;
     }> = [
+      ...(!IS_LITE_EDITION && onOpenCompose
+        ? [
+            {
+              id: 'cmd-compose',
+              keywords: 'compose write new send mail 写信 新邮件 发信 撰写',
+              title: tr('撰写新邮件', 'Compose New Email'),
+              subtitle: tr(
+                '打开写信弹窗（支持 Cc/Bcc、粘贴截图与本地草稿防丢，快捷键 C）',
+                'Open compose modal with Cc/Bcc, screenshot paste & draft autosave (C)'
+              ),
+              icon: <SquarePen className="w-4 h-4 text-blue-500" />,
+              run: () => {
+                onClose();
+                onOpenCompose();
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-sync-all',
         keywords: 'sync refresh 同步 刷新 收信 拉取',
@@ -543,8 +672,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           })`
         ),
         subtitle: tr(
-          '在「原信排版 → 富文本 → 纯文本」三种默认打开方式间一键切换',
-          'Cycle default view between Original Layout, Rich HTML, and Plain Text'
+          '在「富文本 → 原信排版 → 纯文本」三种默认打开方式间一键切换',
+          'Cycle default view between Rich HTML, Original Layout, and Plain Text'
         ),
         icon: <Code2 className="w-4 h-4 text-blue-500" />,
         run: () => {
@@ -691,6 +820,37 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       });
     }
 
+    commands.push(
+      {
+        id: 'cmd-open-github-repo',
+        keywords: 'github repo repository star source 开源 仓库 源码 项目',
+        title: tr('打开 MailLite GitHub 开源仓库', 'Open MailLite GitHub Repository'),
+        subtitle: tr(
+          'github.com/jzPPP3333/MailLite · 查看源码、文档或点亮 Star',
+          'github.com/jzPPP3333/MailLite · Source code, docs & Star'
+        ),
+        icon: <GitHubIcon className="w-4 h-4 text-slate-700 dark:text-slate-200" />,
+        run: () => {
+          onClose();
+          void openExternalUrl(GITHUB_REPO_URL);
+        },
+      },
+      {
+        id: 'cmd-open-github-issues',
+        keywords: 'github issue bug feedback report 反馈 问题 建议 报错',
+        title: tr('提交 Bug 或功能反馈 (GitHub Issues)', 'Report Issue or Feedback on GitHub'),
+        subtitle: tr(
+          'github.com/jzPPP3333/MailLite/issues · 反馈问题或提出新建议',
+          'github.com/jzPPP3333/MailLite/issues · Submit bug report or feature request'
+        ),
+        icon: <MessageSquareWarning className="w-4 h-4 text-amber-500" />,
+        run: () => {
+          onClose();
+          void openExternalUrl(GITHUB_ISSUES_URL);
+        },
+      }
+    );
+
     for (const cmd of commands) {
       if (
         !kw ||
@@ -743,6 +903,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onSyncAll,
     onMarkAllRead,
     onToggleSidebar,
+    onOpenCompose,
     onOpenAddAccount,
     onOpenSettings,
     onToggleTheme,

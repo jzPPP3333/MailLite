@@ -1,10 +1,11 @@
 {
   "name": "mailbox-hub-web",
   "private": true,
-  "version": "1.2.3",
+  "version": "1.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node tests/mailCssSanitizer.test.ts && node tests/mailActionLink.test.ts && node tests/mailLanguage.test.ts && node tests/mailSwitchState.test.ts",
     "build": "tsc --noEmit && vite build",
     "build:lite": "tsc --noEmit && VITE_EDITION=lite vite build"
   },
