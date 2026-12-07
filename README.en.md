@@ -21,9 +21,9 @@
 
 **MailLite** is a local, privacy-first multi-mailbox real-time inbox and OTP aggregator built around a **"Minimalist Yet Complete"** design philosophy. The core server compiles into a single **~14–15 MB** zero-dependency binary (embedded React SPA + pure-Go SQLite WAL/FTS5) using **30–50 MB RAM** across dozens of live IMAP accounts, paired with a cross-platform **Wails v3 native desktop app** (macOS / Windows / Linux with `Local / Attach / Remote` live mode switching and 1-click tray OTP copy) while keeping all credentials and mail encrypted locally.
 
-| Full Two-Way `TeleMail` (`/tg`) | Aligned 3-Island Workbench (`/`) | Lite Read-Only `TeleMail` (`/tg`) |
+| Aligned 3-Island Workbench (`/`) | `TeleMail` (`/tg`) & Redacted OTP Bot Audit | Lite Read-Only `TeleMail` (`/tg`) |
 | :---: | :---: | :---: |
-| ![TeleMail Chat](docs/screenshots/telemail-chat-en.webp) | ![3-Pane Workbench](docs/screenshots/classic-workbench-en.webp) | ![Lite TeleMail](docs/screenshots/lite-telemail-en.webp) |
+| ![Aligned 3-Island Workbench](docs/screenshots/classic-workbench-v1.3.0.webp) | ![TeleMail OTP Bot & Audit Drawer](docs/screenshots/telemail-otp-bot-v1.3.0.webp) | ![Lite TeleMail](docs/screenshots/lite-telemail-en.webp) |
 
 ---
 

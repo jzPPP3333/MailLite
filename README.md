@@ -21,9 +21,9 @@
 
 **MailLite** 是面向多邮箱日常收发、独立开发与自动化测试的本地实时邮件与验证码聚合终端，遵循**「极简 × 完备」**产品设计：核心服务端编译为约 **14~15 MB** 的零依赖单文件可执行程序（内嵌 React 前端与纯 Go SQLite WAL/FTS5 引擎），常驻数十个 IMAP 邮箱内存约 **30~50 MB**；同时提供 macOS / Windows / Linux **Wails v3 原生桌面客户端**（支持进程内单核、附着本机服务与远程反代三态热切换及托盘一键拷码），所有凭据与邮件数据全程加密保存在本地。
 
-| Full 双向 `TeleMail`（`/tg`） | 经典悬浮三岛工作台（`/`） | Lite 只读 `TeleMail`（`/tg`） |
+| 对齐式悬浮三岛工作台（`/`） | `TeleMail`（`/tg`）与最小脱敏接码审计 | Lite 只读 `TeleMail`（`/tg`） |
 | :---: | :---: | :---: |
-| ![TeleMail 对话看信](docs/screenshots/telemail-chat.webp) | ![经典三栏收件台](docs/screenshots/classic-workbench.webp) | ![Lite 多邮箱 TeleMail](docs/screenshots/lite-telemail-v2.webp) |
+| ![对齐式悬浮三岛工作台](docs/screenshots/classic-workbench-v1.3.0.webp) | ![TeleMail 验证码速递与脱敏审计](docs/screenshots/telemail-otp-bot-v1.3.0.webp) | ![Lite 多邮箱 TeleMail](docs/screenshots/lite-telemail-v2.webp) |
 
 ---
 
