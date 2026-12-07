@@ -617,6 +617,7 @@ export const api = {
       bark_url_masked?: string;
       tg_bot_token_masked?: string;
       api_token_masked?: string;
+      require_auth?: boolean;
       locked_auth_ips?: number;
       lan_urls?: string[];
     }>('/api/settings', {

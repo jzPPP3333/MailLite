@@ -204,6 +204,8 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
       settingsOpen || accountModalOpen || folderModalOpen || triageOpen || composeOpen || Boolean(htmlModalMessage);
 
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
         if (anyModalOpen && !paletteOpen) return;
         ev.preventDefault();
@@ -270,6 +272,10 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
           return;
         }
         if (accountModalOpen || settingsOpen || folderModalOpen) return;
+        if (isEditable && target?.tagName === 'TEXTAREA') {
+          target.blur();
+          return;
+        }
         if (chatSearchInput) {
           setChatSearchInput('');
           return;
@@ -278,9 +284,11 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
           setInspectorOpen(false);
           return;
         }
-        if (activeChat) {
+        if (activeChat && !isEditable) {
           setActiveChat(null);
           setMobileInRoom(false);
+        } else if (isEditable) {
+          target?.blur();
         }
       }
     };

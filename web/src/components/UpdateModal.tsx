@@ -350,6 +350,31 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!applying && !restarting) {
+          onClose();
+        }
+        return;
+      }
+      if (
+        ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') ||
+        ev.altKey
+      ) {
+        ev.stopPropagation();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, { capture: true });
+    };
+  }, [open, applying, restarting, onClose]);
+
   if (!open) return null;
 
   const info = checkResult || localInfo;

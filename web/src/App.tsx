@@ -367,6 +367,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   useEffect(() => {
     const anyModalOpen = accountModalOpen || settingsOpen;
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
         if (anyModalOpen && !paletteOpen) return;
         ev.preventDefault();

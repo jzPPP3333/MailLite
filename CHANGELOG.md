@@ -8,6 +8,32 @@ All notable changes to **MailLite** are documented in this file in both Simplifi
 
 ---
 
+## [v1.2.2] - 2026-12-07
+
+### 🇨🇳 更新说明（简体中文）
+
+#### ✨ 体验与渲染优化
+- **切换邮件零闪白（同步 Shadow DOM 直渲 + 双缓冲沙箱 `MailSandboxFrame`）**：经典三栏「富文本」模式升级为 `useLayoutEffect` 同步 Shadow DOM 原生直渲（切信零 `iframe` 重建、零额外请求、滚动条瞬时归零），并将整画布 `invert` 反色滤镜升级为自适应暗色色值重映射（支持百分比通道/透明度折算，完整保留邮件原生深色卡片与彩色按钮）；「原信排版」与原信弹窗引入双缓冲 `MailSandboxFrame`（旧帧顶层遮挡、底层完成光栅化与双 `rAF` 合成后原子切换，内联锁定明暗画布底色）。
+- **双视图切换防黑屏与分级缓存头**：将 `TelegramApp` 改为同包静态挂载，新增 `vite:preloadError` 防抖自愈刷新、顶层 `AppErrorBoundary` 恢复卡片及 `history.state.mhUi` 历史帧状态同步；后端为 SPA 入口与 Manifest 补充 `Cache-Control: no-cache, must-revalidate`、为哈希静态产物补充 `immutable` 强缓存、对未认证 `/assets/*` 严格返回 `401` 并为登录拦截页补充 `no-store`。
+
+#### 🐛 问题修复与安全加固
+- **Shadow DOM 样式与图片白名单安全加固**：新增引号与括号深度感知的 `@import` 循环剥离器并将危险属性替换为空格，彻底阻断链式替换拼合绕过（如 `@impjavascript:ort`）；收紧 `srcset` 描述符状态机校验与 `image-set()` 裸引号 URL 白名单。
+- **局域网免密守卫、代理校验与双版本 TOTP 兼容**：为 `PUT /api/settings` 与 `POST /api/notify/test` 补齐 `requireRemoteAdminAuth` 远程管理守卫，新增 `PublicURL` `http(s)://` 与全局代理 `ValidateProxyURL` 前置语法校验；修复共享 `--data-dir` 下从 Full 切至 Lite 时存量 TOTP 配置锁死登录的问题（无损保留底层 2FA 密钥）。
+- **表单防冲刷、跨会话回信隔离与并发看门狗补全**：修复编辑邮箱时后台 SSE `account_updated` 刷新清空未保存密码、慢速 SMTP 发信期间切换会话导致草稿被清与强跳旧会话、macOS 中文输入法（IME）组词态下 `Esc`/`Enter`/方向键误触及更新弹窗快捷键穿透；修复 `Manager.Stop()` 停机期异步重载孤儿 Worker 竞态，并将连接测试与按需附件拉取全面纳入 `runWithConnTimeout` 硬超时看门狗。
+
+### 🌐 What's New (English)
+
+#### ✨ Rendering & UX Enhancements
+- **Zero-Flash Mail Switching (Synchronous Shadow DOM + Double-Buffered `MailSandboxFrame`)**: Upgraded Classic 3-Pane `Rich` mode to synchronous `useLayoutEffect` Shadow DOM rendering with adaptive dark-mode color remapping (replacing whole-canvas `invert` filters while preserving native dark cards, brand accents, and percentage alpha overlays); introduced double-buffered `MailSandboxFrame` with inline canvas backgrounds for `Original` HTML view and full-HTML modals.
+- **Chunk-Skew Black-Screen Elimination & Tiered Cache Headers**: Statically bundled `TelegramApp` with `vite:preloadError` cooldown recovery, a top-level `AppErrorBoundary`, and `history.state.mhUi` back/forward restoration; added `no-cache, must-revalidate` on SPA HTML/manifests, `immutable` caching on hashed `/assets/*`, `no-store` on login gates, and strict `401` responses for unauthenticated `/assets/*` requests.
+
+#### 🐛 Bug Fixes & Security Hardening
+- **Shadow DOM CSS & Image Allowlist Hardening**: Added quote/paren-aware iterative `@import` stripping and whitespace replacement to defeat concatenation bypasses (`@impjavascript:ort`), alongside strict `srcset` descriptor state-machine validation and bare-quote `image-set()` normalization.
+- **LAN Admin Guards, Proxy Validation & Lite TOTP Compatibility**: Enforced `requireRemoteAdminAuth` on `PUT /api/settings` and `POST /api/notify/test`, validated `PublicURL` (`http/https`) and `GlobalProxy` syntax up front, and ensured shared `--data-dir` folders with Full-edition TOTP enabled remain accessible in Lite edition without erasing stored 2FA secrets.
+- **Draft Preservation, IME Composition Guards & IMAP Watchdogs**: Prevented background SSE `account_updated` events from wiping unsaved account edits, isolated slow async SMTP replies across conversation switches, added macOS IME (`isComposing` / `229`) and modal shortcut guards, prevented orphan workers after `Manager.Stop()`, and wrapped `TestConnection` / `FetchAttachmentOnDemand` in `runWithConnTimeout` watchdogs.
+
+---
+
 ## [v1.2.1] - 2026-12-07
 
 ### 🇨🇳 更新说明（简体中文）

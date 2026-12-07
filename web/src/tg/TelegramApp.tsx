@@ -91,6 +91,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   const initialRoute = useMemo(() => parseInitialChatFromLocation(), []);
   const [activeChat, setActiveChat] = useState<ActiveChatTarget | null>(initialRoute.activeChat);
+  const activeChatRef = useRef<ActiveChatTarget | null>(activeChat);
+  activeChatRef.current = activeChat;
   const [mobileInRoom, setMobileInRoom] = useState<boolean>(initialRoute.mobileInRoom);
 
   const [chatSearchInput, setChatSearchInput] = useState('');
@@ -138,8 +140,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const loadOverview = useCallback(async () => {
     try {
       const data = await api.getOverview();
-      setCounts(data.counts);
-      setAccounts(data.accounts);
+      if (data?.counts) setCounts(data.counts);
+      if (Array.isArray(data?.accounts)) setAccounts(data.accounts);
     } catch {
       // ignore
     }
@@ -186,7 +188,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           offset: 0,
         });
         if (seq !== threadsReqSeqRef.current) return;
-        setOtpBot(res.otp_bot);
+        setOtpBot(res.otp_bot || INITIAL_OTP_BOT);
         if (res.archived) setArchivedSummary(res.archived);
         if (res.category_counts) setCategoryCounts(res.category_counts);
         if (res.custom_folders) {
@@ -612,10 +614,26 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     setComposeOpen(true);
   };
 
-  const handleSentMessage = async (sent: MessageSummary) => {
-    await loadThreads(true);
+  const handleSentMessage = async (
+    sent: MessageSummary,
+    context?: { stillInOriginChat?: boolean }
+  ) => {
+    const originIdentityAtCall = getChatIdentity(activeChatRef.current);
     const convKey = computeConversationKey('outbound', sent.from_address, sent.from_name, sent.to_address);
-    if (viewMode === 'sender' && (activeChat?.kind !== 'sender' || activeChat.senderKey !== convKey)) {
+    await loadThreads(true);
+    const currentChat = activeChatRef.current;
+    // 若来自底部异步回信船坞且用户在发信期间（或刷新列表期间）已切去别的会话，仅静默刷新后台列表，绝不强拽回旧会话
+    if (
+      context?.stillInOriginChat === false ||
+      (context !== undefined && getChatIdentity(currentChat) !== originIdentityAtCall)
+    ) {
+      if (currentChat && doesMessageMatchActiveRoom(currentChat, accountScopeId, sent, convKey)) {
+        loadChatMessages(currentChat, true, 0);
+      }
+      return;
+    }
+
+    if (viewMode === 'sender' && (currentChat?.kind !== 'sender' || currentChat.senderKey !== convKey)) {
       setActiveChat({
         kind: 'sender',
         senderKey: convKey,
@@ -624,7 +642,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       });
       setMobileInRoom(true);
     } else {
-      loadChatMessages(activeChat, true, 0);
+      loadChatMessages(currentChat, true, 0);
     }
   };
 

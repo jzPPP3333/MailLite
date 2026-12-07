@@ -172,7 +172,12 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   >(() => {
     try {
       const raw = localStorage.getItem('mh_tg_collapsed_scenes');
-      return raw ? JSON.parse(raw) : {};
+      if (!raw) return {};
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, boolean>;
+      }
+      return {};
     } catch {
       return {};
     }

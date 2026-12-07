@@ -1,8 +1,8 @@
-.PHONY: all web web-lite build build-full build-lite build-both release-lite release-full release-all test run run-lite bump version-check sync-formula
+.PHONY: all web web-lite build build-full build-lite build-both reload release-lite release-full release-all test run run-lite bump version-check sync-formula
 
 BINARY      := bin/mailbox-hub
 BINARY_LITE := bin/mailbox-hub-lite
-VERSION     ?= v1.2.1
+VERSION     ?= v1.2.2
 LDFLAGS     := -s -w -X main.version=$(VERSION)
 
 all: build-both
@@ -13,20 +13,48 @@ web:
 web-lite:
 	cd web && npm run build:lite
 
-# 编译 Full 完整版
+# 编译 Full 完整版（临时文件 + mv 原子替换 inode，防止 macOS 运行中进程触发 Code Signature SIGKILL）
 build-full: web
 	@mkdir -p bin
-	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o $(BINARY) ./cmd/mailbox-hub
+	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o $(BINARY).tmp ./cmd/mailbox-hub
+	@mv -f $(BINARY).tmp $(BINARY)
 
 build: build-full
 
 # 编译 Lite 纯收件版（物理剥离 SMTP / 在线翻译 / Bark / TG 外联代码）
 build-lite: web-lite
 	@mkdir -p bin
-	CGO_ENABLED=0 go build -tags lite -trimpath -ldflags="$(LDFLAGS)" -o $(BINARY_LITE) ./cmd/mailbox-hub
+	CGO_ENABLED=0 go build -tags lite -trimpath -ldflags="$(LDFLAGS)" -o $(BINARY_LITE).tmp ./cmd/mailbox-hub
+	@mv -f $(BINARY_LITE).tmp $(BINARY_LITE)
 
 # 同时编译 Lite 纯收件版与 Full 完整版两个独立单文件（前端产物分别独立嵌入 internal/server/dist_lite 与 internal/server/dist）
 build-both: build-lite build-full
+
+# 平滑热更新本机 18888 常驻服务（仅允许在主工作树 dev / main 分支执行）
+reload:
+	@branch="$$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"; \
+	if [ "$${branch}" != "dev" ] && [ "$${branch}" != "main" ]; then \
+		printf "Error: 'make reload' 仅允许在 dev 或 main 主线分支执行（当前分支: %s）。子工作树请热更新对应专属隔离端口（18892~18895）。\n" "$${branch}" >&2; \
+		exit 1; \
+	fi
+	$(MAKE) build-full
+	@uid="$$(id -u)"; \
+	if launchctl print "gui/$${uid}/com.local.mailboxhub" >/dev/null 2>&1; then \
+		launchctl kickstart -k "gui/$${uid}/com.local.mailboxhub"; \
+		i=0; \
+		while [ "$${i}" -lt 25 ]; do \
+			if curl -fsS http://127.0.0.1:18888/api/health >/dev/null 2>&1; then \
+				echo "==> [OK] 本机常驻服务 (127.0.0.1:18888) 已平滑热更新并就绪"; \
+				exit 0; \
+			fi; \
+			sleep 0.2; \
+			i=$$((i + 1)); \
+		done; \
+		echo "Error: 18888 热更新后未在 5s 内通过 /api/health 健康检查" >&2; \
+		exit 1; \
+	else \
+		echo "==> [SKIP] 未检测到 com.local.mailboxhub launchd 服务，已完成二进制原子更新"; \
+	fi
 
 release-lite: web-lite
 	@mkdir -p dist

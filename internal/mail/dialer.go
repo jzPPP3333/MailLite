@@ -47,6 +47,71 @@ func NormalizeProxyURL(raw string) string {
 	return s
 }
 
+// ValidateProxyURL 校验并规范化代理地址，仅放行空串或合法的 http/https/socks5/socks5h 代理格式（纯标准库，兼容 Lite 与 Full）
+func ValidateProxyURL(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(s, " \t\r\n") {
+		return "", fmt.Errorf("代理地址包含非法空白字符")
+	}
+	if !strings.Contains(s, "://") {
+		if hasNonPortProxySchemePrefix(s) {
+			return "", fmt.Errorf("不支持的代理协议格式: %q（仅支持 http/https/socks5/socks5h）", raw)
+		}
+		s = "http://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", fmt.Errorf("无效的代理地址 %q: %w", raw, err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	switch scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return "", fmt.Errorf("不支持的代理协议 %q（仅支持 http/https/socks5/socks5h）", u.Scheme)
+	}
+	if strings.TrimSpace(u.Host) == "" || strings.TrimSpace(u.Hostname()) == "" || strings.HasSuffix(u.Host, ":") {
+		return "", fmt.Errorf("代理地址 %q 缺少有效主机名或端口", raw)
+	}
+	if portStr := u.Port(); portStr != "" {
+		p, pErr := strconv.Atoi(portStr)
+		if pErr != nil || p <= 0 || p > 65535 {
+			return "", fmt.Errorf("代理地址 %q 端口号超出有效范围 (1-65535)", raw)
+		}
+	}
+	u.Scheme = scheme
+	return u.String(), nil
+}
+
+func hasNonPortProxySchemePrefix(s string) bool {
+	if strings.HasPrefix(s, "[") {
+		return false
+	}
+	head := s
+	if slashIdx := strings.IndexByte(s, '/'); slashIdx >= 0 {
+		head = s[:slashIdx]
+	}
+	if strings.Contains(head, "@") {
+		return false
+	}
+	colonIdx := strings.IndexByte(head, ':')
+	if colonIdx <= 0 {
+		return false
+	}
+	portPart := head[colonIdx+1:]
+	if portPart == "" {
+		return true
+	}
+	for i := 0; i < len(portPart); i++ {
+		if portPart[i] < '0' || portPart[i] > '9' {
+			return true
+		}
+	}
+	return false
+}
+
 // ResolveEffectiveProxy 按账号代理策略（direct / custom / auto_proxy）计算本次连接使用的代理地址
 func ResolveEffectiveProxy(proxyMode, customProxy, globalProxy string) string {
 	switch strings.ToLower(strings.TrimSpace(proxyMode)) {

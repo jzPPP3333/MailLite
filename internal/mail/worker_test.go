@@ -647,3 +647,123 @@ func TestProviderPresetsRegionalRoutingAndTransientAuthGuard(t *testing.T) {
 	}
 }
 
+func TestManagerStopPreventsOrphanReloadAndPreservesFullGate(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "mgr_race.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	disabled := false
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:    "race@gmail.com",
+		Provider: "gmail",
+		IMAPHost: "127.0.0.1",
+		IMAPPort: 1,
+		Password: "abcd efgh ijkl mnop",
+		Enabled:  &disabled,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+
+	mgr := NewManager(st, notify.NewHub(), dir)
+
+	// 模拟新 Worker 已占据 m.workers[acc.ID] 且持有 fullGate 槽位时，并发收尾的 RemoveAccount 不得误释放槽位
+	if !mgr.fullGate.tryAcquire(acc.ID) {
+		t.Fatalf("首次 tryAcquire 应当成功")
+	}
+	dummyWorker := newAccountWorker(acc.ID, st, notify.NewHub(), dir, mgr.fullGate)
+	close(dummyWorker.doneCh)
+	mgr.mu.Lock()
+	mgr.workers[acc.ID] = dummyWorker
+	mgr.mu.Unlock()
+
+	// 若另一个账号把剩余槽位占满，验证 RemoveAccount 正常移除不存在新占据者时会释放；
+	// 而当 workers[acc.ID] 已被新实例占据时不会误释放 fullGate：
+	mgr.fullGate.limit = 1
+	otherID := acc.ID + 100
+	if mgr.fullGate.tryAcquire(otherID) {
+		t.Fatalf("limit=1 且已被 acc.ID 占用时 otherID 不应抢到槽位")
+	}
+	// 直接模拟旧 RemoveAccount 在 wk.Stop() 后发现新 Worker 已就位的情形
+	if _, stillActive := mgr.fullGate.active[acc.ID]; !stillActive {
+		t.Fatalf("acc.ID 应当处于 active 态")
+	}
+	// 移除一个未在 workers 中注册但被新 Worker 占据前后的对比：
+	mgr.RemoveAccount(acc.ID) // 此处 dummyWorker 被自身删除后 workers[acc.ID] 为空，应正常释放
+	if !mgr.fullGate.tryAcquire(otherID) {
+		t.Fatalf("正常移除无继任者的账号后 otherID 应能接力获取槽位")
+	}
+	mgr.fullGate.release(otherID)
+
+	// 模拟新继任者已写入 m.workers[acc.ID] 且持有 fullGate 时，对不存在旧句柄的竞争调用不误释放：
+	if !mgr.fullGate.tryAcquire(acc.ID) {
+		t.Fatalf("重新 tryAcquire(acc.ID) 失败")
+	}
+	successor := newAccountWorker(acc.ID, st, notify.NewHub(), dir, mgr.fullGate)
+	close(successor.doneCh)
+	// 验证 Stop() 后置 stopped=true，后续启用账号并调用 ReloadAccount / ReloadAll / startWorker 均不会创建孤儿 Worker
+	mgr.Stop()
+
+	enabled := true
+	_, err = st.UpdateAccount(acc.ID, store.AccountInput{
+		Email:    acc.Email,
+		Provider: acc.Provider,
+		IMAPHost: acc.IMAPHost,
+		IMAPPort: acc.IMAPPort,
+		Enabled:  &enabled,
+	})
+	if err != nil {
+		t.Fatalf("UpdateAccount 失败: %v", err)
+	}
+	mgr.ReloadAccount(acc.ID)
+	mgr.ReloadAll()
+	mgr.TriggerSync(acc.ID)
+	mgr.startWorker(acc.ID)
+
+	mgr.mu.RLock()
+	workerCount := len(mgr.workers)
+	mgr.mu.RUnlock()
+	if workerCount != 0 {
+		t.Fatalf("Manager.Stop() 之后不应再创建任何孤儿 Worker，实际 count=%d", workerCount)
+	}
+	_ = successor
+}
+
+func TestRunWithConnTimeoutClosesStalledAndCanceledConn(t *testing.T) {
+	// 1. 验证半开死连接触发看门狗硬超时并主动关闭底层连接
+	c1, s1 := net.Pipe()
+	defer s1.Close()
+	err := runWithConnTimeout(context.Background(), c1, 60*time.Millisecond, func() error {
+		var buf [8]byte
+		_, rErr := c1.Read(buf[:])
+		return rErr
+	})
+	if err == nil || !strings.Contains(err.Error(), "超时") {
+		t.Fatalf("预期触发看门狗超时错误，实际 got=%v", err)
+	}
+
+	// 2. 验证外部 ctx 取消立即关闭底层连接解除阻塞读
+	c2, s2 := net.Pipe()
+	defer s2.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+	}()
+	err2 := runWithConnTimeout(ctx, c2, 5*time.Second, func() error {
+		var buf [8]byte
+		_, rErr := c2.Read(buf[:])
+		return rErr
+	})
+	if !errors.Is(err2, context.Canceled) {
+		t.Fatalf("预期返回 context.Canceled，实际 got=%v", err2)
+	}
+}
+

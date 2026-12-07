@@ -654,7 +654,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 
 	if darkMode && isPlainOnly {
 		return `<!DOCTYPE html>
-<html style="color-scheme: dark;">
+<html style="color-scheme: dark; background: #0f172a;">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -686,7 +686,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 
 	if darkMode {
 		return `<!DOCTYPE html>
-<html style="color-scheme: dark;">
+<html style="color-scheme: dark; background: #0f172a;">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -733,7 +733,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 	}
 
 	wrapper := `<!DOCTYPE html>
-<html style="color-scheme: light;">
+<html style="color-scheme: light; background: #ffffff;">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

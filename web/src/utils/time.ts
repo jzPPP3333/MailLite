@@ -14,8 +14,10 @@ export function formatRelativeTimeZh(iso: string): string {
   const now = new Date();
   const diffSec = Math.floor((now.getTime() - date.getTime()) / 1000);
 
-  if (diffSec < 45) return '刚刚';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec >= 0 && diffSec < 45) return '刚刚';
+  if (diffSec >= 0 && diffSec < 3600) {
+    return `${Math.max(1, Math.floor(diffSec / 60))} 分钟前`;
+  }
 
   if (isSameCalendarDay(date, now)) {
     return date.toLocaleTimeString('zh-CN', {
@@ -41,9 +43,9 @@ export function formatLocalizedRelativeTime(
   const now = new Date();
   const diffSec = Math.floor((now.getTime() - date.getTime()) / 1000);
 
-  if (diffSec < 45) return 'Just now';
-  if (diffSec < 3600) {
-    const mins = Math.floor(diffSec / 60);
+  if (diffSec >= 0 && diffSec < 45) return 'Just now';
+  if (diffSec >= 0 && diffSec < 3600) {
+    const mins = Math.max(1, Math.floor(diffSec / 60));
     return options?.compactMinutes ? `${mins}m` : `${mins}m ago`;
   }
 

@@ -137,7 +137,12 @@ func (s *Server) Handler() http.Handler {
 						writeError(w, http.StatusUnauthorized, "未登录或口令已失效")
 						return
 					}
-					servePINLoginPage(w, cfg.TOTPEnabled)
+					if strings.HasPrefix(r.URL.Path, "/assets/") {
+						w.Header().Set("Cache-Control", "no-store")
+						http.Error(w, "Unauthorized", http.StatusUnauthorized)
+						return
+					}
+					servePINLoginPage(w, isTOTPRequired(cfg))
 					return
 				}
 			}
@@ -157,6 +162,7 @@ func (s *Server) Handler() http.Handler {
 			}
 			if !cfg.AllowLAN {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 				w.WriteHeader(http.StatusForbidden)
 				_, _ = w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" type="image/svg+xml" href="/icon.svg"><title>MailLite · LAN Access Disabled</title><style>body{margin:0;font-family:-apple-system,sans-serif;padding:48px 24px;text-align:center;background:#f8fafc;color:#334155}p{font-size:14px;color:#64748b}@media (prefers-color-scheme:dark){body{background:#020617;color:#e2e8f0}p{color:#94a3b8}}</style></head><body><h3 id="t">尚未开启手机端 / 局域网访问</h3><p id="d">请先在电脑端打开 MailLite「设置 → 手机与推送」，开启「允许手机端 / 局域网访问」开关。</p><script>(function(){var s=localStorage.getItem('mh_lang')||(navigator.language||'').toLowerCase();if(s==='en'||(s!=='zh'&&!s.startsWith('zh'))){document.getElementById('t').textContent='Mobile / LAN Access Disabled';document.getElementById('d').textContent='Open MailLite on your desktop → Settings → Mobile & Push, then enable "Allow Mobile / LAN Access".';}})();</script></body></html>`))
 				return
@@ -167,13 +173,19 @@ func (s *Server) Handler() http.Handler {
 				writeError(w, http.StatusServiceUnavailable, "远程反代访问要求必须在管理端设置访问保护口令")
 				return
 			}
-			if (pin != "" || cfg.TOTPEnabled) && r.URL.Path != "/api/lan-auth" && r.URL.Path != "/api/pairing/claim" {
+			totpReq := isTOTPRequired(cfg)
+			if (pin != "" || totpReq) && r.URL.Path != "/api/lan-auth" && r.URL.Path != "/api/pairing/claim" {
 				if !s.hasValidAuthCookie(r, cfg) {
 					if strings.HasPrefix(r.URL.Path, "/api/") {
 						writeError(w, http.StatusUnauthorized, "需要输入访问口令")
 						return
 					}
-					servePINLoginPage(w, cfg.TOTPEnabled)
+					if strings.HasPrefix(r.URL.Path, "/assets/") {
+						w.Header().Set("Cache-Control", "no-store")
+						http.Error(w, "Unauthorized", http.StatusUnauthorized)
+						return
+					}
+					servePINLoginPage(w, totpReq)
 					return
 				}
 			}
@@ -565,18 +577,28 @@ func isLoopbackRequest(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback() && !hasProxyForwardHeaders(r)
 }
 
+func isTOTPRequired(cfg store.SystemSettings) bool {
+	return !config.IsLite && cfg.TOTPEnabled && strings.TrimSpace(cfg.TOTPSecret) != ""
+}
+
 func (s *Server) computeAuthCookieToken(cfg store.SystemSettings) string {
 	epoch := cfg.SessionEpoch
 	if epoch <= 0 {
 		epoch = 1
 	}
+	totpEnabled := isTOTPRequired(cfg)
+	totpSecret := ""
+	if totpEnabled {
+		totpSecret = cfg.TOTPSecret
+	}
 	mac := hmac.New(sha256.New, s.store.DeriveSessionSecret())
-	_, _ = fmt.Fprintf(mac, "v3|epoch=%d|pin=%s|totp=%t:%s", epoch, strings.TrimSpace(cfg.AccessPIN), cfg.TOTPEnabled, cfg.TOTPSecret)
+	_, _ = fmt.Fprintf(mac, "v3|epoch=%d|pin=%s|totp=%t:%s", epoch, strings.TrimSpace(cfg.AccessPIN), totpEnabled, totpSecret)
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func servePINLoginPage(w http.ResponseWriter, totpEnabled bool) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	w.WriteHeader(http.StatusOK)
 
 	totpInputHTML := ""
@@ -792,6 +814,11 @@ func (s *Server) registerRoutes() {
 			cleanPath := strings.TrimPrefix(r.URL.Path, "/")
 			if cleanPath != "" {
 				if info, statErr := fs.Stat(distFS, cleanPath); statErr == nil && !info.IsDir() && !strings.HasPrefix(cleanPath, ".") {
+					if strings.HasPrefix(cleanPath, "assets/") {
+						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					} else if cleanPath == "index.html" || strings.HasSuffix(cleanPath, ".webmanifest") {
+						w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+					}
 					fileServer.ServeHTTP(w, r)
 					return
 				}
@@ -802,11 +829,13 @@ func (s *Server) registerRoutes() {
 			}
 			if !hasIndex {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache, must-revalidate")
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write([]byte("<!doctype html><html><head><meta charset=\"utf-8\"><title>MailLite</title></head><body><p>Frontend bundle not built yet. Run <code>make build</code> first.</p></body></html>"))
 				return
 			}
-			// SPA 前端路由（如 /tg）回退至 index.html
+			// SPA 前端路由（如 / 与 /tg）回退至 index.html，禁止 WebKit/浏览器启发式强缓存旧入口 HTML
+			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
 			r2 := r.Clone(r.Context())
 			r2.URL.Path = "/"
 			r2.URL.RawPath = ""

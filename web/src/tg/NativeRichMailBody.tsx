@@ -178,21 +178,54 @@ function resolveSafeImgSrc(
   return '';
 }
 
-function sanitizeSrcset(raw: string, allowRemoteImages: boolean): string {
+export function sanitizeSrcset(raw: string, allowRemoteImages: boolean): string {
   if (!allowRemoteImages || !raw.trim()) return '';
-  // 按描述符后的逗号边界切分，保留 Cloudinary / Substack URL 路径内的 w_424,c_limit 逗号参数
-  const candidates = raw
-    .trim()
-    .split(/,\s+(?=(?:https?:\/\/|\/\/))/i)
-    .map((part) => part.trim())
-    .filter(Boolean);
+  // 状态机扫描 URL + 可选合法描述符：保留 Cloudinary/Substack 路径内紧邻无空白的 w_424,c_limit 逗号参数，
+  // 同时封死描述符后夹带同源路径（如 `1x, /api/messages/999/attachments/1 2x`）
+  const input = raw.trim();
+  const len = input.length;
+  let i = 0;
+  const candidates: string[] = [];
+
+  while (i < len) {
+    while (i < len && /[\s,]/.test(input[i])) {
+      i++;
+    }
+    if (i >= len) break;
+
+    const candStart = i;
+    while (i < len && !/\s/.test(input[i])) {
+      if (input[i] === ',' && (i + 1 >= len || /[\s,]/.test(input[i + 1]))) {
+        break;
+      }
+      i++;
+    }
+
+    if (i >= len || input[i] === ',') {
+      candidates.push(input.slice(candStart, i).trim());
+      if (i < len && input[i] === ',') i++;
+      continue;
+    }
+
+    while (i < len && input[i] !== ',') {
+      i++;
+    }
+    candidates.push(input.slice(candStart, i).trim());
+    if (i < len && input[i] === ',') i++;
+  }
+
   const safeParts: string[] = [];
   for (const item of candidates) {
-    const tokens = item.split(/\s+/);
-    const url = (tokens[0] || '').replace(/,+$/, '');
+    if (!item) continue;
+    const tokens = item.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0 || tokens.length > 2) continue;
+    const url = tokens[0].replace(/["'<>\\\u0000-\u001f]/g, '');
+    const descriptor = tokens[1] || '';
+    if (descriptor && !/^\d+(?:\.\d+)?[wx]$/i.test(descriptor)) {
+      continue;
+    }
     if (/^https?:\/\//i.test(url) || url.startsWith('//')) {
       const normalized = url.startsWith('//') ? `https:${url}` : url;
-      const descriptor = tokens.slice(1).join(' ');
       safeParts.push(descriptor ? `${normalized} ${descriptor}` : normalized);
     }
   }
@@ -238,7 +271,6 @@ function sanitizeCssUrlToken(
   return 'none';
 }
 
-// 按括号深度平衡扫描 CSS 函数调用（正确处理引号与转义字符，防止嵌套括号绕过非贪婪正则）
 function replaceBalancedCssFunction(
   css: string,
   fnStartPattern: RegExp,
@@ -300,16 +332,137 @@ function replaceBalancedCssFunction(
   return result;
 }
 
-function sanitizeCssValueUrls(
+// 引号与括号感知地循环剥离所有 CSS @import 语句，跳过引号内分号直至顶层 `;`、`}` 或末尾
+export function stripCssAtImports(css: string): string {
+  let current = css;
+  const re = /@import\b/i;
+  while (true) {
+    const match = re.exec(current);
+    if (!match) break;
+
+    const startIdx = match.index;
+    let i = startIdx + match[0].length;
+    let quote: string | null = null;
+    let parenDepth = 0;
+    let end = current.length;
+
+    while (i < current.length) {
+      const ch = current[i];
+      if (quote) {
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) {
+          quote = null;
+        }
+      } else {
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '(') {
+          parenDepth++;
+        } else if (ch === ')') {
+          if (parenDepth > 0) parenDepth--;
+        } else if (parenDepth === 0 && ch === ';') {
+          end = i + 1;
+          break;
+        } else if (parenDepth === 0 && ch === '}') {
+          end = i;
+          break;
+        }
+      }
+      i++;
+    }
+
+    current = `${current.slice(0, startIdx)} ${current.slice(end)}`;
+  }
+  return current;
+}
+
+// 将 image-set(...) 内所有非 url(...) / 非合法 type(...) 的裸引号地址统一包为 url("...")，交由后续白名单统一裁决
+function normalizeImageSetInnerQuotes(inner: string): string {
+  let res = '';
+  let i = 0;
+  while (i < inner.length) {
+    const isIdentStart = i === 0 || !/[a-z0-9_-]/i.test(inner[i - 1]);
+    if (isIdentStart) {
+      const rest = inner.slice(i);
+      const urlPrefix = /^url\s*\(/i.exec(rest);
+      if (urlPrefix) {
+        let depth = 1;
+        let j = i + urlPrefix[0].length;
+        let q: string | null = null;
+        while (j < inner.length && depth > 0) {
+          const c = inner[j];
+          if (q) {
+            if (c === '\\') {
+              j += 2;
+              continue;
+            }
+            if (c === q) q = null;
+          } else if (c === '"' || c === "'") {
+            q = c;
+          } else if (c === '(') {
+            depth++;
+          } else if (c === ')') {
+            depth--;
+          }
+          j++;
+        }
+        res += inner.slice(i, j);
+        i = j;
+        continue;
+      }
+
+      const typeMatch = /^type\s*\(\s*(['"])(image\/[a-z0-9.+-]+)\1\s*\)/i.exec(
+        rest
+      );
+      if (typeMatch) {
+        res += typeMatch[0];
+        i += typeMatch[0].length;
+        continue;
+      }
+    }
+
+    const ch = inner[i];
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      while (j < inner.length) {
+        if (inner[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (inner[j] === ch) break;
+        j++;
+      }
+      const rawAddr = inner
+        .slice(i + 1, j)
+        .replace(/["'()\\\r\n\u0000-\u001f]/g, '');
+      res += `url("${rawAddr}")`;
+      i = j < inner.length ? j + 1 : inner.length;
+      continue;
+    }
+
+    res += ch;
+    i++;
+  }
+  return res;
+}
+
+export function sanitizeCssValueUrls(
   css: string,
   messageId: number,
   allowRemoteImages: boolean
 ): string {
-  let out = decodeCssEscapes(css.replace(/\/\*[\s\S]*?\*\//g, ''))
-    .replace(/@import\b[^;{}]*;?/gi, '')
-    .replace(/expression\s*\([^)]*\)/gi, '')
-    .replace(/(?:javascript|vbscript)\s*:/gi, '')
-    .replace(/(?:-moz-binding|behavior)\s*:[^;{}]*/gi, '')
+  let out = stripCssAtImports(
+    decodeCssEscapes(css.replace(/\/\*[\s\S]*?\*\//g, ''))
+  );
+  out = replaceBalancedCssFunction(out, /\bexpression\s*\(/gi, () => ' ');
+  out = out
+    .replace(/@font-face\s*\{[^}]*(?:https?:)?\/\/[^}]*\}/gi, ' ')
+    .replace(/expression\s*\([^)]*\)/gi, ' ')
+    .replace(/(?:javascript|vbscript)\s*:/gi, ' ')
+    .replace(/(?:-moz-binding|behavior)\s*:[^;{}]*/gi, ' ')
     .replace(/position\s*:\s*(?:fixed|sticky)\b/gi, 'position: static');
 
   if (!allowRemoteImages) {
@@ -319,17 +472,10 @@ function sanitizeCssValueUrls(
       () => 'none'
     );
   } else {
-    // 将 image-set("https://..." 1x) 内的裸引号地址统一转为 url(...) 以便纳入白名单校验
     out = replaceBalancedCssFunction(
       out,
       /(?:-\w+-)?image-set\s*\(/gi,
-      (open, inner) => {
-        const normalizedInner = inner.replace(
-          /(['"])((?:https?:\/\/|\/\/|\/api\/messages\/|data:image\/)[^'"]*)\1/gi,
-          (_qm, _q, addr: string) => `url("${addr}")`
-        );
-        return `${open}${normalizedInner})`;
-      }
+      (open, inner) => `${open}${normalizeImageSetInnerQuotes(inner)})`
     );
   }
 
@@ -337,16 +483,192 @@ function sanitizeCssValueUrls(
     sanitizeCssUrlToken(rawUrl, messageId, allowRemoteImages)
   );
 
-  return out;
+  // 所有重写完成后再次循环剥离，彻底杜绝链式替换拼合出 @import
+  return stripCssAtImports(out);
+}
+
+const NAMED_CSS_RGB: Record<string, [number, number, number]> = {
+  white: [255, 255, 255],
+  whitesmoke: [245, 245, 245],
+  snow: [255, 250, 250],
+  ivory: [255, 255, 240],
+  ghostwhite: [248, 248, 255],
+  aliceblue: [240, 248, 255],
+  gainsboro: [220, 220, 220],
+  lightgray: [211, 211, 211],
+  lightgrey: [211, 211, 211],
+  black: [0, 0, 0],
+  dimgray: [105, 105, 105],
+  dimgrey: [105, 105, 105],
+  gray: [128, 128, 128],
+  grey: [128, 128, 128],
+  darkgray: [80, 80, 80],
+  darkslategray: [47, 79, 79],
+  navy: [0, 0, 128],
+  darkblue: [0, 0, 139],
+  mediumblue: [0, 0, 205],
+  blue: [0, 0, 255],
+};
+
+function parseCssChannelValue(token: string, isAlpha: boolean): number {
+  const t = token.trim();
+  if (!t) return NaN;
+  if (t.endsWith('%')) {
+    const pct = parseFloat(t.slice(0, -1));
+    if (!Number.isFinite(pct)) return NaN;
+    const clamped = Math.min(100, Math.max(0, pct));
+    return isAlpha ? clamped / 100 : (clamped / 100) * 255;
+  }
+  const num = parseFloat(t);
+  if (!Number.isFinite(num)) return NaN;
+  return isAlpha ? Math.min(1, Math.max(0, num)) : Math.min(255, Math.max(0, num));
+}
+
+function parseSimpleCssColor(
+  raw: string,
+  allowBareHex = false
+): [number, number, number, number] | null {
+  const s = (raw || '')
+    .toLowerCase()
+    .trim()
+    .replace(/!important$/i, '')
+    .trim();
+  if (
+    !s ||
+    s === 'transparent' ||
+    s === 'inherit' ||
+    s === 'initial' ||
+    s === 'unset' ||
+    s === 'none' ||
+    s === 'currentcolor'
+  ) {
+    return null;
+  }
+  if (NAMED_CSS_RGB[s]) {
+    const [r, g, b] = NAMED_CSS_RGB[s];
+    return [r, g, b, 1];
+  }
+  const hexCandidate = s.startsWith('#')
+    ? s.slice(1)
+    : allowBareHex && /^[0-9a-f]{3}(?:[0-9a-f]{3})?$/.test(s)
+    ? s
+    : '';
+  if (hexCandidate) {
+    if (hexCandidate.length === 3 || hexCandidate.length === 4) {
+      const r = parseInt(hexCandidate[0] + hexCandidate[0], 16);
+      const g = parseInt(hexCandidate[1] + hexCandidate[1], 16);
+      const b = parseInt(hexCandidate[2] + hexCandidate[2], 16);
+      const a =
+        hexCandidate.length === 4
+          ? parseInt(hexCandidate[3] + hexCandidate[3], 16) / 255
+          : 1;
+      if ([r, g, b, a].every(Number.isFinite)) return [r, g, b, a];
+    } else if (hexCandidate.length === 6 || hexCandidate.length === 8) {
+      const r = parseInt(hexCandidate.slice(0, 2), 16);
+      const g = parseInt(hexCandidate.slice(2, 4), 16);
+      const b = parseInt(hexCandidate.slice(4, 6), 16);
+      const a =
+        hexCandidate.length === 8
+          ? parseInt(hexCandidate.slice(6, 8), 16) / 255
+          : 1;
+      if ([r, g, b, a].every(Number.isFinite)) return [r, g, b, a];
+    }
+    return null;
+  }
+  const m = s.match(/^rgba?\(\s*([^)]+)\s*\)$/);
+  if (m) {
+    const parts = m[1].replace(/\//g, ',').split(/[,\s]+/).filter(Boolean);
+    if (parts.length >= 3) {
+      const r = parseCssChannelValue(parts[0], false);
+      const g = parseCssChannelValue(parts[1], false);
+      const b = parseCssChannelValue(parts[2], false);
+      const a = parts.length >= 4 ? parseCssChannelValue(parts[3], true) : 1;
+      if ([r, g, b, a].every(Number.isFinite)) return [r, g, b, a];
+    }
+  }
+  return null;
+}
+
+function remapColorForDark(
+  raw: string,
+  isBackground: boolean,
+  allowBareHex = false
+): string | null {
+  const parsed = parseSimpleCssColor(raw, allowBareHex);
+  if (!parsed) return null;
+  const [r, g, b, a] = parsed;
+  if (a < 0.15) return null;
+  const maxC = Math.max(r, g, b);
+  const minC = Math.min(r, g, b);
+  const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+
+  if (isBackground) {
+    // 仅将高亮度浅灰白背景平滑压暗，保留邮件自带的暗黑模式深色（如 Google One #3c4043）与彩色按钮
+    if (lum >= 0.78 && sat <= 0.25) {
+      return lum >= 0.93 ? '#0f172a' : '#162032';
+    }
+    return null;
+  }
+  if (lum <= 0.48) {
+    if (sat <= 0.24) {
+      return lum <= 0.28 ? '#e2e8f0' : '#cbd5e1';
+    }
+    if (b > r + 25 && b > g + 10 && lum <= 0.45) {
+      return '#60a5fa';
+    }
+  }
+  return null;
+}
+
+function adaptCssDeclarationsForDark(cssText: string): string {
+  return cssText.replace(
+    /(^|[;{\s])(background-color|background|color)\s*:\s*([^;}"']+)/gi,
+    (full, prefix: string, prop: string, rawSegment: string) => {
+      let trimmed = rawSegment.trim();
+      let impSuffix = '';
+      if (/!important$/i.test(trimmed)) {
+        impSuffix = ' !important';
+        trimmed = trimmed.replace(/\s*!important$/i, '').trim();
+      }
+      const lowerVal = trimmed.toLowerCase();
+      if (!trimmed || lowerVal.includes('url(') || lowerVal.includes('gradient(')) {
+        return full;
+      }
+      const lowerProp = prop.toLowerCase();
+      const isBg = lowerProp === 'background' || lowerProp === 'background-color';
+      const directMapped = remapColorForDark(trimmed, isBg, false);
+      if (directMapped) {
+        return `${prefix}${prop}: ${directMapped}${impSuffix}`;
+      }
+      if (lowerProp === 'background' && /\s/.test(trimmed)) {
+        let changed = false;
+        const nextTokens = trimmed.split(/\s+/).map((tok) => {
+          const mapped = remapColorForDark(tok, true, false);
+          if (mapped) {
+            changed = true;
+            return mapped;
+          }
+          return tok;
+        });
+        return changed ? `${prefix}${prop}: ${nextTokens.join(' ')}${impSuffix}` : full;
+      }
+      return full;
+    }
+  );
 }
 
 function sanitizeMailStyleSheet(
   rawCss: string,
   messageId: number,
-  allowRemoteImages: boolean
+  allowRemoteImages: boolean,
+  adaptDarkColors: boolean
 ): string {
-  const cleaned = sanitizeCssValueUrls(rawCss, messageId, allowRemoteImages);
+  let cleaned = sanitizeCssValueUrls(rawCss, messageId, allowRemoteImages);
   if (!cleaned.trim()) return '';
+  if (adaptDarkColors) {
+    cleaned = adaptCssDeclarationsForDark(cleaned);
+  }
   // 将邮件样式表中针对顶层 html / body / :host 的选择器平滑映射至 Shadow DOM 内的 .mh-rich-body 容器
   return cleaned.replace(
     /(^|[},])\s*((?:@[^{]+\{\s*)?[^{}]+?)\s*(?=\{)/gm,
@@ -362,12 +684,6 @@ function sanitizeMailStyleSheet(
   );
 }
 
-function hasExplicitPaperColors(html: string): boolean {
-  return /(?:bgcolor\s*=|background(?:-color)?\s*:\s*(?:#[0-9a-f]{3,8}|white|rgba?\()|color\s*:\s*(?:#[0-5][0-9a-f]{2,5}|rgba?\(\s*[0-8]?\d\b|black)|border[^;]*#[c-f][0-9a-f]{2,5}|<style\b)/i.test(
-    html
-  );
-}
-
 export interface NativeRichMailBodyProps {
   messageId: number;
   html: string;
@@ -375,15 +691,16 @@ export interface NativeRichMailBodyProps {
   attachments?: Attachment[];
   resolvedTheme: ResolvedTheme;
   allowRemoteImages: boolean;
-  expanded: boolean;
+  collapsible?: boolean;
+  expanded?: boolean;
   forceCollapsible?: boolean;
   loadingFullContent?: boolean;
   collapseMaxHeight?: number;
   collapseTriggerHeight?: number;
-  onToggleExpand: () => void;
+  onToggleExpand?: () => void;
   onContentResize?: () => void;
-  expandLabel: string;
-  collapseLabel: string;
+  expandLabel?: string;
+  collapseLabel?: string;
   loadingLabel?: string;
 }
 
@@ -394,15 +711,16 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
   attachments,
   resolvedTheme,
   allowRemoteImages,
-  expanded,
+  collapsible = true,
+  expanded = true,
   forceCollapsible = false,
   loadingFullContent = false,
   collapseMaxHeight = 480,
   collapseTriggerHeight = 620,
   onToggleExpand,
   onContentResize,
-  expandLabel,
-  collapseLabel,
+  expandLabel = '',
+  collapseLabel = '',
   loadingLabel,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -423,15 +741,9 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
   }, [attachments]);
 
   const isOriginalPaper = variant === 'original';
-  const needsDarkPaperCanvas = useMemo(
-    () =>
-      !isOriginalPaper &&
-      resolvedTheme === 'dark' &&
-      hasExplicitPaperColors(html),
-    [isOriginalPaper, resolvedTheme, html]
-  );
+  const adaptDarkColors = !isOriginalPaper && resolvedTheme === 'dark';
 
-  // 构建安全隔离的 Shadow DOM 子树
+  // 构建安全隔离的 Shadow DOM 子树（同帧同步渲染，零 iframe、零全幅反色滤镜白光闪烁）
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -445,7 +757,8 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       const safeCss = sanitizeMailStyleSheet(
         styleNode.textContent || '',
         messageId,
-        allowRemoteImages
+        allowRemoteImages,
+        adaptDarkColors
       );
       if (safeCss.trim()) {
         collectedStyles.push(safeCss);
@@ -466,7 +779,6 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         return null;
       }
 
-      // 表单展示按钮安全降级为 span，其它未知容器解包保留文本与安全子节点
       const targetTag = rawTag === 'button' ? 'span' : rawTag;
       if (!ALLOWED_TAGS.has(targetTag)) {
         const frag = document.createDocumentFragment();
@@ -491,11 +803,14 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         }
 
         if (name === 'style') {
-          const safeStyle = sanitizeCssValueUrls(
+          let safeStyle = sanitizeCssValueUrls(
             val,
             messageId,
             allowRemoteImages
           );
+          if (adaptDarkColors && safeStyle.trim()) {
+            safeStyle = adaptCssDeclarationsForDark(safeStyle);
+          }
           if (safeStyle.trim()) {
             cleanEl.setAttribute('style', safeStyle);
           }
@@ -536,7 +851,15 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         }
 
         if (ALLOWED_COMMON_ATTRS.has(name)) {
-          cleanEl.setAttribute(name, val);
+          if (adaptDarkColors && name === 'bgcolor') {
+            const mappedBg = remapColorForDark(val, true, true);
+            cleanEl.setAttribute(name, mappedBg || val);
+          } else if (adaptDarkColors && name === 'color') {
+            const mappedColor = remapColorForDark(val, false, true);
+            cleanEl.setAttribute(name, mappedColor || val);
+          } else {
+            cleanEl.setAttribute(name, val);
+          }
         }
       }
 
@@ -609,15 +932,19 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       }
       .mh-orig-paper {
         box-sizing: border-box;
-        padding: 12px 14px;
-        border-radius: 11px;
+        padding: ${collapsible ? '12px 14px' : '0'};
+        border-radius: ${collapsible ? '11px' : '0'};
         background: #ffffff;
         color: #1e293b;
-        border: 1px solid ${
-          resolvedTheme === 'dark'
-            ? 'rgba(148, 163, 184, 0.22)'
-            : 'rgba(148, 163, 184, 0.28)'
-        };
+        ${
+          collapsible
+            ? `border: 1px solid ${
+                resolvedTheme === 'dark'
+                  ? 'rgba(148, 163, 184, 0.22)'
+                  : 'rgba(148, 163, 184, 0.28)'
+              };`
+            : ''
+        }
       }
       .mh-rich-body > :first-child {
         margin-top: 0;
@@ -637,30 +964,19 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         white-space: pre-wrap;
         word-break: break-word;
       }
-      .mh-rich-body a {
-        color: ${
-          !isOriginalPaper && resolvedTheme === 'dark' && !needsDarkPaperCanvas
-            ? '#6ab2f2'
-            : '#2563eb'
+      :where(.mh-rich-body a) {
+        color: ${adaptDarkColors ? '#60a5fa' : '#2563eb'};
+      }
+      .mh-rich-body hr {
+        border-color: ${
+          adaptDarkColors
+            ? 'rgba(148, 163, 184, 0.25)'
+            : 'rgba(148, 163, 184, 0.35)'
         };
       }
-      ${
-        needsDarkPaperCanvas
-          ? `
-      .mh-dark-canvas {
-        box-sizing: border-box;
-        padding: 8px 10px;
-        border-radius: 10px;
-        background: #eef3fa;
-        color: #0f172a;
-        filter: invert(0.92) hue-rotate(180deg);
-      }
-      .mh-dark-canvas img,
-      .mh-dark-canvas picture {
-        filter: invert(1) hue-rotate(180deg);
-      }
-      `
-          : ''
+      :where(.mh-rich-body blockquote) {
+        border-left: 3px solid rgba(148, 163, 184, 0.35);
+        ${adaptDarkColors ? 'color: #cbd5e1;' : ''}
       }
       ::-webkit-scrollbar { width: 5px; height: 5px; }
       ::-webkit-scrollbar-track { background: transparent; }
@@ -679,17 +995,31 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     const bodyContainer = document.createElement('div');
     bodyContainer.className = isOriginalPaper
       ? 'mh-rich-body mh-orig-paper'
-      : needsDarkPaperCanvas
-      ? 'mh-rich-body mh-dark-canvas'
       : 'mh-rich-body';
 
     if (parsedDoc.body) {
-      for (const attr of ['bgcolor', 'style', 'class', 'dir', 'lang']) {
+      const bodyBgAttr = parsedDoc.body.getAttribute('bgcolor');
+      if (bodyBgAttr && bodyBgAttr.trim()) {
+        const mappedBg = adaptDarkColors
+          ? remapColorForDark(bodyBgAttr, true, true)
+          : null;
+        bodyContainer.style.backgroundColor = mappedBg || bodyBgAttr.trim();
+      }
+      for (const attr of ['style', 'class', 'dir', 'lang']) {
         const val = parsedDoc.body.getAttribute(attr);
         if (!val) continue;
         if (attr === 'style') {
-          const safe = sanitizeCssValueUrls(val, messageId, allowRemoteImages);
-          if (safe.trim()) bodyContainer.setAttribute('style', safe);
+          let safe = sanitizeCssValueUrls(val, messageId, allowRemoteImages);
+          if (adaptDarkColors && safe.trim()) {
+            safe = adaptCssDeclarationsForDark(safe);
+          }
+          if (safe.trim()) {
+            const existingBg = bodyContainer.style.backgroundColor;
+            bodyContainer.setAttribute(
+              'style',
+              existingBg ? `background-color: ${existingBg}; ${safe}` : safe
+            );
+          }
         } else if (attr === 'class') {
           bodyContainer.className = `${bodyContainer.className} ${val}`;
         } else {
@@ -706,10 +1036,14 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     scrollWrap.appendChild(bodyContainer);
     shadow.replaceChildren(
       ...(mailStyleEl
-        ? [mailStyleEl, baseStyle, scrollWrap]
+        ? [baseStyle, mailStyleEl, scrollWrap]
         : [baseStyle, scrollWrap])
     );
     measureTargetRef.current = scrollWrap;
+
+    if (!collapsible) {
+      return;
+    }
 
     const updateHeight = () => {
       const h = scrollWrap.scrollHeight || scrollWrap.getBoundingClientRect().height || 0;
@@ -751,12 +1085,12 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     allowRemoteImages,
     resolvedTheme,
     isOriginalPaper,
-    needsDarkPaperCanvas,
+    adaptDarkColors,
+    collapsible,
   ]);
 
-  // 仅当正文真实高度显著超过触发阈值（或巨型邮件分片截断）时才折叠，杜绝短文误折叠
   const isLongRichBody =
-    forceCollapsible || contentHeight > collapseTriggerHeight;
+    collapsible && (forceCollapsible || contentHeight > collapseTriggerHeight);
   const shouldClamp = isLongRichBody && !expanded;
 
   return (
@@ -772,7 +1106,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         <div ref={hostRef} className="w-full min-w-0" />
       </div>
 
-      {isLongRichBody && (
+      {isLongRichBody && onToggleExpand && (
         <div className="mt-1.5 flex items-center justify-center">
           <button
             type="button"
