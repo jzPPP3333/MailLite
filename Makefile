@@ -33,8 +33,8 @@ build-both: build-lite build-full
 # 平滑热更新本机 18888 常驻服务（仅允许在主工作树 dev / main 分支执行）
 reload:
 	@branch="$$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"; \
-	if [ "$$branch" != "dev" ] && [ "$$branch" != "main" ]; then \
-		echo "Error: 'make reload' 仅允许在 dev 或 main 主线分支执行（当前分支: $$branch）。子工作树请热更新对应专属隔离端口（18892~18895）。" >&2; \
+	if [ "$${branch}" != "dev" ] && [ "$${branch}" != "main" ]; then \
+		printf "Error: 'make reload' 仅允许在 dev 或 main 主线分支执行（当前分支: %s）。子工作树请热更新对应专属隔离端口（18892~18895）。\n" "$${branch}" >&2; \
 		exit 1; \
 	fi
 	$(MAKE) build-full
@@ -42,7 +42,7 @@ reload:
 	if launchctl print "gui/$${uid}/com.local.mailboxhub" >/dev/null 2>&1; then \
 		launchctl kickstart -k "gui/$${uid}/com.local.mailboxhub"; \
 		i=0; \
-		while [ $$i -lt 25 ]; do \
+		while [ "$${i}" -lt 25 ]; do \
 			if curl -fsS http://127.0.0.1:18888/api/health >/dev/null 2>&1; then \
 				echo "==> [OK] 本机常驻服务 (127.0.0.1:18888) 已平滑热更新并就绪"; \
 				exit 0; \
