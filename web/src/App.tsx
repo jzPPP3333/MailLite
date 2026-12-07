@@ -161,6 +161,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     mode: 'compose',
   });
   const [deleteUndo, setDeleteUndo] = useState<DeleteUndoSnapshot | null>(null);
+  const deleteUndoRef = useRef<DeleteUndoSnapshot | null>(null);
+  deleteUndoRef.current = deleteUndo;
+  const pendingDeletesRef = useRef<Map<number, Promise<unknown>>>(new Map());
   const [sentToast, setSentToast] = useState<string | null>(null);
 
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -488,15 +491,24 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         setDeleteUndo(null);
       }, 5000);
 
+      const delPromise = api.messageAction('delete', [targetMsg.id]);
+      pendingDeletesRef.current.set(targetMsg.id, delPromise);
       try {
-        await api.messageAction('delete', [targetMsg.id]);
+        await delPromise;
         loadOverview();
       } catch {
+        if (deleteUndoRef.current?.deletedId === targetMsg.id) {
+          dismissDeleteUndo();
+        }
         loadOverview();
         loadMessages(true, 0, true).catch(() => null);
+      } finally {
+        if (pendingDeletesRef.current.get(targetMsg.id) === delPromise) {
+          pendingDeletesRef.current.delete(targetMsg.id);
+        }
       }
     },
-    [selectedMessageId, handleSelectMessage, loadOverview, loadMessages]
+    [selectedMessageId, handleSelectMessage, loadOverview, loadMessages, dismissDeleteUndo]
   );
 
   const handleUndoDelete = useCallback(async () => {
@@ -504,6 +516,10 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     const snap = deleteUndo;
     dismissDeleteUndo();
     try {
+      const inflight = pendingDeletesRef.current.get(snap.deletedId);
+      if (inflight) {
+        await Promise.allSettled([inflight]);
+      }
       await api.messageAction('restore', [snap.deletedId]);
       await Promise.all([loadOverview(), loadMessages(true, 0, true)]);
       void handleSelectMessage(snap.summary);

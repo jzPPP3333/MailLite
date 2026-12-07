@@ -143,7 +143,12 @@ interface TelegramReplyDockProps {
   onCopyTextWithKey: (val: string, key: string | number) => void;
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
   onMarkChatAllRead: () => void;
-  onOpenComposeWithDraft?: (toEmail: string, defaultAccountId?: number) => void;
+  onOpenComposeWithDraft?: (
+    presetTo?: string,
+    defaultAccountId?: number,
+    draftBody?: string,
+    draftSubject?: string
+  ) => void;
   onSentMessage: (
     sent: MessageSummary,
     context?: { stillInOriginChat?: boolean }
@@ -643,7 +648,12 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  onOpenComposeWithDraft(replyToEmail, replyFromAccountId)
+                  onOpenComposeWithDraft(
+                    replyToEmail,
+                    replyFromAccountId,
+                    replyText,
+                    replySubject
+                  )
                 }
                 title={tr('在窗口中打开完整写信器', 'Open in compose window')}
                 className="p-1 rounded-full text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white cursor-pointer"

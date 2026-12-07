@@ -77,6 +77,24 @@ export function useTheme() {
     return () => mql.removeEventListener('change', handler);
   }, []);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onSyncTheme = (ev: Event) => {
+      const qTheme = (
+        new URLSearchParams(window.location.search).get('theme') || ''
+      ).toLowerCase();
+      if (qTheme === 'light' || qTheme === 'dark' || qTheme === 'system') {
+        return;
+      }
+      const next = (ev as CustomEvent<ThemeMode>).detail;
+      if (next === 'light' || next === 'dark' || next === 'system') {
+        setThemeModeState(next);
+      }
+    };
+    window.addEventListener('maillite:sync-theme', onSyncTheme);
+    return () => window.removeEventListener('maillite:sync-theme', onSyncTheme);
+  }, []);
+
   const setThemeMode = useCallback((next: ThemeMode) => {
     setThemeModeState(next);
     try {

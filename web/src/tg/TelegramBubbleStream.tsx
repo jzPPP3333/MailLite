@@ -69,7 +69,12 @@ interface TelegramBubbleStreamProps {
   onBackMobile: () => void;
   onLoadOlder: () => void;
   onOpenHTMLModal: (msg: ChatBubbleMessage) => void;
-  onOpenComposeWithDraft?: (toEmail: string, defaultAccountId?: number) => void;
+  onOpenComposeWithDraft?: (
+    presetTo?: string,
+    defaultAccountId?: number,
+    draftBody?: string,
+    draftSubject?: string
+  ) => void;
   onToggleStar: (msg: ChatBubbleMessage) => void;
   onToggleRead: (msg: ChatBubbleMessage) => void;
   onDeleteMessage: (msg: ChatBubbleMessage) => void;
@@ -173,6 +178,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     setNewBelowCount(0);
     setMobileMenuMsgId(null);
     setQuotedMsg(null);
+    setPreviewTarget(null);
     setFullHTMLById({});
     setFullTextById({});
     setFullTransHTMLById({});

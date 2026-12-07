@@ -34,6 +34,7 @@ import { useI18n } from '../i18n';
 import {
   handleAttachmentLinkClick,
   handleRawMessageExportClick,
+  useIsHostApp,
 } from '../platform/bridge';
 import { useMailDisplayPrefs } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
@@ -63,6 +64,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
   onTranslationCached,
 }) => {
   const { tr } = useI18n();
+  const hostApp = useIsHostApp();
   const { allowRemoteImages: defaultAllowRemoteImages } = useMailDisplayPrefs();
   const [mode, setMode] = useState<'orig' | 'zh' | 'bilingual'>('orig');
   const [translating, setTranslating] = useState(false);
@@ -82,6 +84,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
 
   useEffect(() => {
     translateReqSeqRef.current++;
+    setPreviewTarget(null);
     if (!message) return;
     setMode('orig');
     setTranslating(false);
@@ -158,12 +161,13 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
     setTimeout(() => setCopiedOTP(false), 1800);
   };
 
-  const src = buildMailSandboxUrl({
+  const iframeSrc = buildMailSandboxUrl({
     messageId: message.id,
     translatedMode: mode === 'orig' ? 'off' : mode,
     transRev,
     dark: effectiveMailDark,
     allowRemoteImages,
+    hostApp,
   });
 
   return (
@@ -471,9 +475,9 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
           <MailSandboxFrame
             frameKey={`${message.id}-${mode}-${transRev}-${
               effectiveMailDark ? 'dark' : 'light'
-            }-${allowRemoteImages ? 'img1' : 'img0'}`}
+            }-${allowRemoteImages ? 'img1' : 'img0'}-${hostApp ? 'host1' : 'host0'}`}
             title={`tg-html-${message.id}`}
-            src={src}
+            src={iframeSrc}
             dark={effectiveMailDark}
             lightSurfaceClassName="bg-white border-slate-200"
             darkSurfaceClassName="bg-slate-900 border-slate-800"
