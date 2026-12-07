@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowUp, Loader2, Mail, MessageSquare, MoreHorizontal,
+  ArrowDown, ArrowUp, Columns3, Loader2, Mail, MessageSquare, MoreHorizontal,
   PanelLeft, ShieldCheck, Sparkles, Star,
 } from 'lucide-react';
 import {
@@ -60,6 +60,7 @@ interface TelegramBubbleStreamProps {
   inspectorOpen: boolean;
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
+  onSwitchClassic?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
   onOpenPalette?: () => void;
   onToggleInspector: () => void;
   resolvedTheme: ResolvedTheme;
@@ -88,7 +89,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     activeChat, currentSenderThread, accounts, accountScopeId = 0,
     onChangeAccountScope, messagesDesc, total, loading, loadingOlder,
     unreadBanner, chatDisplayMode, onChangeChatDisplayMode, inspectorOpen,
-    sidebarCollapsed, onExpandSidebar, onOpenPalette, onToggleInspector,
+    sidebarCollapsed, onExpandSidebar, onSwitchClassic, onOpenPalette, onToggleInspector,
     resolvedTheme, chatSearch, onChatSearchChange, onBackMobile, onLoadOlder,
     onOpenHTMLModal, onOpenComposeWithDraft, onToggleStar, onToggleRead,
     onDeleteMessage, onMarkChatAllRead, onPrefAction, onSentMessage,
@@ -373,15 +374,29 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
       <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center justify-center p-6 select-none relative desktop-titlebar-pad">
         <div className="hidden md:block absolute inset-x-0 top-0 h-13.5 desktop-drag-region" />
         {sidebarCollapsed && onExpandSidebar && (
-          <button
-            type="button"
-            onClick={onExpandSidebar}
-            title={tr('显示边栏', 'Show sidebar')}
-            aria-label={tr('显示边栏', 'Show sidebar')}
-            className="hidden md:flex absolute left-4 top-3.5 desktop-tg-empty-expand w-7.5 h-7.5 rounded-full tg-mac-icon-btn items-center justify-center cursor-pointer z-10"
-          >
-            <PanelLeft className="w-3.5 h-3.5" />
-          </button>
+          <div className="hidden md:flex items-center gap-1.5 absolute left-4 top-3.5 desktop-tg-empty-expand z-10">
+            <button
+              type="button"
+              onClick={onExpandSidebar}
+              title={tr('显示边栏', 'Show sidebar')}
+              aria-label={tr('显示边栏', 'Show sidebar')}
+              className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center cursor-pointer"
+            >
+              <PanelLeft className="w-3.5 h-3.5" />
+            </button>
+            {onSwitchClassic && (
+              <a
+                href="/"
+                onClick={onSwitchClassic}
+                title={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
+                aria-label={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
+                className="h-7.5 px-2.5 rounded-full tg-mac-icon-btn inline-flex items-center gap-1 text-[11.5px] font-semibold tracking-tight transition-all cursor-pointer"
+              >
+                <Columns3 className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0" />
+                <span>{tr('三栏', '3-Pane')}</span>
+              </a>
+            )}
+          </div>
         )}
 
         <div className="w-12 h-12 rounded-2xl bg-[#f6f6f8] dark:bg-tg-bubble-in border border-black/[0.06] dark:border-white/[0.08] flex items-center justify-center text-tg-accent dark:text-tg-accent-soft mb-3">
@@ -454,6 +469,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         activeUnreadBanner={activeUnreadBanner}
         showUnreadJumpBar={Boolean(activeUnreadBanner && activeUnreadBanner.count > 1)}
         onBackMobile={onBackMobile} onExpandSidebar={onExpandSidebar}
+        onSwitchClassic={onSwitchClassic}
         onOpenPalette={onOpenPalette} onToggleInspector={onToggleInspector}
         onChangeAccountScope={onChangeAccountScope}
         onCopyHeaderOTP={(code) => handleCopyTextWithKey(code, 'header')}
