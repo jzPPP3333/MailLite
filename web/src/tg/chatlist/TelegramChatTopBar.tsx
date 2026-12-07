@@ -993,8 +993,12 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                           }`}
                         />
                         <span className="truncate">{shortLabel}</span>
-                        {acc.status === 'error' && !isScoped && (
-                          <AlertCircle className="w-3 h-3 text-rose-500 shrink-0" />
+                        {acc.status === 'error' && (
+                          <AlertCircle
+                            className={`w-3 h-3 shrink-0 ${
+                              isScoped ? 'text-rose-200' : 'text-rose-500'
+                            }`}
+                          />
                         )}
                       </button>
 

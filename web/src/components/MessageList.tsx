@@ -19,6 +19,10 @@ import {
   Mail,
   MailOpen,
   Trash2,
+  AlertCircle,
+  KeyRound,
+  SlidersHorizontal,
+  Settings,
 } from 'lucide-react';
 import {
   copyText,
@@ -30,6 +34,7 @@ import {
 import { IS_LITE_EDITION } from '../edition';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
+import { parseAccountConnectionError } from '../utils/accountError';
 import { formatLocalizedRelativeTime } from '../utils/time';
 import { getProviderDotColor } from './ProviderBadge';
 import { SenderAvatar } from './SenderAvatar';
@@ -45,6 +50,7 @@ interface MessageListProps {
   syncingAll: boolean;
   syncingSingleAccount?: boolean;
   activeAccount?: Account | null;
+  accounts?: Account[];
   selectedMessageId: number | null;
   highlightedMessageId?: number | null;
   searchQuery: string;
@@ -58,6 +64,8 @@ interface MessageListProps {
   onOpenMobileMenu: () => void;
   onOpenPalette?: () => void;
   onOpenCompose?: () => void;
+  onEditAccount?: (acc: Account) => void;
+  onOpenSettings?: () => void;
   onSearchChange: (q: string) => void;
   onSelectFilter?: (filter: MailFilter, accountId?: number) => void;
   onSelectMessage: (msg: MessageSummary) => void;
@@ -81,6 +89,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   syncingAll,
   syncingSingleAccount = false,
   activeAccount = null,
+  accounts = [],
   selectedMessageId,
   highlightedMessageId,
   searchQuery,
@@ -94,6 +103,8 @@ export const MessageList: React.FC<MessageListProps> = ({
   onOpenMobileMenu,
   onOpenPalette,
   onOpenCompose,
+  onEditAccount,
+  onOpenSettings,
   onSearchChange,
   onSelectFilter,
   onSelectMessage,
@@ -114,6 +125,24 @@ export const MessageList: React.FC<MessageListProps> = ({
       scrollRef.current.scrollTop = 0;
     }
   }, [selectedAccountId, activeAccount?.id, selectedFilter]);
+
+  const activeAccountErr = React.useMemo(
+    () =>
+      activeAccount &&
+      activeAccount.status === 'error' &&
+      activeAccount.last_error
+        ? parseAccountConnectionError(activeAccount.last_error)
+        : null,
+    [activeAccount]
+  );
+
+  const globalErrorAccounts = React.useMemo(
+    () =>
+      selectedAccountId === 0
+        ? accounts.filter((a) => a.status === 'error' && Boolean(a.last_error))
+        : [],
+    [selectedAccountId, accounts]
+  );
 
   const freshUnreadOTP = React.useMemo(() => {
     const latestOTP = messages.find((m) => Boolean(m.otp_code));
@@ -427,6 +456,140 @@ export const MessageList: React.FC<MessageListProps> = ({
             )}
           </div>
         )}
+
+        {activeAccount && activeAccountErr && (
+          <div className="p-2.5 rounded-[10px] bg-rose-50/90 dark:bg-rose-950/35 border border-rose-200/90 dark:border-rose-500/35 space-y-2">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] font-semibold text-rose-800 dark:text-rose-200">
+                  <span>
+                    {activeAccountErr.kind === 'auth'
+                      ? tr('邮箱认证失败 · 暂停收信', 'Authentication Failed · Sync Paused')
+                      : activeAccountErr.kind === 'proxy'
+                      ? tr('代理或网络连接超时', 'Proxy / Network Timeout')
+                      : tr('邮箱连接失败', 'Connection Error')}
+                  </span>
+                  {activeAccountErr.authFused && (
+                    <span className="px-1.5 py-[0.5px] rounded bg-rose-600/12 dark:bg-rose-400/15 text-[10px] font-medium text-rose-700 dark:text-rose-300">
+                      {tr('防锁号熔断中', 'Auto-retry paused')}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] leading-relaxed text-rose-900 dark:text-rose-100/95 whitespace-pre-wrap break-words">
+                  {activeAccountErr.summary}
+                </div>
+                {activeAccountErr.rawDetail && (
+                  <div className="px-2 py-1 rounded bg-white/80 dark:bg-black/30 border border-rose-200/70 dark:border-rose-500/20 font-mono text-[10px] text-rose-800 dark:text-rose-200/85 break-all select-text">
+                    {activeAccountErr.rawDetail}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 pl-5.5">
+              {onEditAccount && (
+                <button
+                  type="button"
+                  onClick={() => onEditAccount(activeAccount)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold shadow-2xs cursor-pointer transition-colors"
+                >
+                  {activeAccountErr.kind === 'auth' ? (
+                    <KeyRound className="w-3 h-3" />
+                  ) : (
+                    <SlidersHorizontal className="w-3 h-3" />
+                  )}
+                  <span>
+                    {activeAccountErr.kind === 'auth'
+                      ? tr('重新认证', 'Re-authenticate')
+                      : tr('修改连接配置', 'Fix Settings')}
+                  </span>
+                </button>
+              )}
+
+              {activeAccountErr.kind === 'proxy' && onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white hover:bg-rose-50 dark:bg-white/10 dark:hover:bg-white/15 border border-rose-200 dark:border-rose-400/30 text-rose-800 dark:text-rose-100 text-[11px] font-medium cursor-pointer transition-colors"
+                >
+                  <Settings className="w-3 h-3" />
+                  <span>{tr('全局代理设置', 'Global Proxy')}</span>
+                </button>
+              )}
+
+              {onSyncAccount && (
+                <button
+                  type="button"
+                  onClick={() => onSyncAccount(activeAccount.id)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/85 hover:bg-white dark:bg-white/[0.08] dark:hover:bg-white/[0.15] border border-rose-200/75 dark:border-white/10 text-slate-700 dark:text-slate-200 text-[11px] font-medium cursor-pointer transition-colors"
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${
+                      syncingSingleAccount || activeAccount.status === 'syncing'
+                        ? 'animate-spin'
+                        : ''
+                    }`}
+                  />
+                  <span>{tr('重试连接', 'Retry')}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {!activeAccount && globalErrorAccounts.length > 0 && (() => {
+          const firstErrAcc = globalErrorAccounts[0];
+          const firstParsed = parseAccountConnectionError(firstErrAcc.last_error);
+          return (
+            <div
+              onClick={() => {
+                if (onSelectFilter) {
+                  onSelectFilter('all', firstErrAcc.id);
+                } else if (onEditAccount) {
+                  onEditAccount(firstErrAcc);
+                }
+              }}
+              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] bg-rose-50/90 hover:bg-rose-100/75 dark:bg-rose-950/35 dark:hover:bg-rose-950/50 border border-rose-200/90 dark:border-rose-500/30 cursor-pointer transition-colors"
+            >
+              <div className="min-w-0 flex items-center gap-1.5 text-[11.5px] text-rose-800 dark:text-rose-200">
+                <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                <span className="truncate">
+                  {globalErrorAccounts.length === 1
+                    ? tr(
+                        `${firstErrAcc.display_name || firstErrAcc.email} 连接失败`,
+                        `${firstErrAcc.display_name || firstErrAcc.email} failed`
+                      )
+                    : tr(
+                        `${globalErrorAccounts.length} 个邮箱连接失败（含 ${firstErrAcc.display_name || firstErrAcc.email}）`,
+                        `${globalErrorAccounts.length} mailboxes failed (${firstErrAcc.display_name || firstErrAcc.email}…)`
+                      )}
+                </span>
+              </div>
+              {onEditAccount && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEditAccount(firstErrAcc);
+                  }}
+                  className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold cursor-pointer transition-colors"
+                >
+                  {firstParsed.kind === 'auth' ? (
+                    <KeyRound className="w-3 h-3" />
+                  ) : (
+                    <SlidersHorizontal className="w-3 h-3" />
+                  )}
+                  <span>
+                    {firstParsed.kind === 'auth'
+                      ? tr('重新认证', 'Re-auth')
+                      : tr('立即修复', 'Fix')}
+                  </span>
+                </button>
+              )}
+            </div>
+          );
+        })()}
 
         {freshUnreadOTP && (
           <div

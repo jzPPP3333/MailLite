@@ -32,6 +32,7 @@ import {
 import { IS_LITE_EDITION } from '../edition';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
+import { parseAccountConnectionError } from '../utils/accountError';
 import { AccountStatusDot, ProviderBadge } from './ProviderBadge';
 
 interface SidebarProps {
@@ -721,10 +722,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 const active = selectedAccountId === acc.id;
                 const unreadActive = active && selectedFilter === 'unread';
                 const showUnreadBadge = acc.unread_count > 0 || unreadActive;
+                const hasError = acc.status === 'error' && Boolean(acc.last_error);
+                const parsedErr = hasError
+                  ? parseAccountConnectionError(acc.last_error)
+                  : null;
                 const activeCls = active
                   ? IS_LITE_EDITION
                     ? 'bg-white border-emerald-400 ring-2 ring-emerald-500/15 dark:bg-[#161e2b] dark:border-emerald-400/55'
                     : 'bg-white border-blue-400 ring-2 ring-blue-500/12 dark:bg-[#1a2232] dark:border-blue-400/55'
+                  : hasError
+                  ? 'bg-rose-50/40 hover:bg-rose-50/75 border-rose-300/80 dark:bg-rose-950/20 dark:hover:bg-rose-950/35 dark:border-rose-500/35'
                   : 'bg-white hover:bg-slate-50/90 border-slate-200/85 dark:bg-[#151a24] dark:hover:bg-[#1a202d] dark:border-white/[0.07]';
                 const badgeCls = unreadActive
                   ? IS_LITE_EDITION
@@ -749,36 +756,69 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <div className="flex items-center justify-between gap-1">
                       <ProviderBadge provider={acc.provider} />
                       <div className="flex items-center gap-0.5 shrink-0">
-                        <div className="hidden group-hover:flex items-center gap-0.5">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onSyncAccount(acc.id);
-                            }}
-                            title={tr('立即同步此邮箱', 'Sync this mailbox now')}
-                            className="p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-800 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
-                          >
-                            <RefreshCw
-                              className={`w-2.5 h-2.5 ${
-                                acc.status === 'syncing'
-                                  ? 'animate-spin text-blue-600 dark:text-blue-400'
-                                  : ''
-                              }`}
-                            />
-                          </button>
+                        {parsedErr ? (
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               onEditAccount(acc);
                             }}
-                            title={tr('修改账号配置', 'Edit mailbox settings')}
-                            className="p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-800 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+                            title={
+                              parsedErr.kind === 'auth'
+                                ? tr(
+                                    '查看认证失败原因并重新认证',
+                                    'View error details & re-authenticate'
+                                  )
+                                : tr(
+                                    '查看连接失败原因并修复',
+                                    'View error details & fix connection'
+                                  )
+                            }
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-semibold shadow-2xs cursor-pointer transition-colors"
                           >
-                            <SlidersHorizontal className="w-2.5 h-2.5" />
+                            {parsedErr.kind === 'auth' ? (
+                              <KeyRound className="w-2.5 h-2.5" />
+                            ) : (
+                              <SlidersHorizontal className="w-2.5 h-2.5" />
+                            )}
+                            <span>
+                              {parsedErr.kind === 'auth'
+                                ? tr('重认证', 'Re-auth')
+                                : tr('修复', 'Fix')}
+                            </span>
                           </button>
-                        </div>
+                        ) : (
+                          <div className="hidden group-hover:flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSyncAccount(acc.id);
+                              }}
+                              title={tr('立即同步此邮箱', 'Sync this mailbox now')}
+                              className="p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-800 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+                            >
+                              <RefreshCw
+                                className={`w-2.5 h-2.5 ${
+                                  acc.status === 'syncing'
+                                    ? 'animate-spin text-blue-600 dark:text-blue-400'
+                                    : ''
+                                }`}
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onEditAccount(acc);
+                              }}
+                              title={tr('修改账号配置', 'Edit mailbox settings')}
+                              className="p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-800 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+                            >
+                              <SlidersHorizontal className="w-2.5 h-2.5" />
+                            </button>
+                          </div>
+                        )}
 
                         {showUnreadBadge && (
                           <button
@@ -814,11 +854,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {acc.display_name || acc.email.split('@')[0]}
                         </span>
                       </div>
-                      <div className="truncate text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
-                        {acc.status === 'error' && acc.last_error
-                          ? acc.last_error
-                          : acc.email}
-                      </div>
+                      {parsedErr ? (
+                        <div className="text-[10px] leading-snug text-rose-600 dark:text-rose-400 mt-0.5 line-clamp-2 break-words">
+                          {parsedErr.summary}
+                        </div>
+                      ) : (
+                        <div className="truncate text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
+                          {acc.email}
+                        </div>
+                      )}
                     </div>
 
                     {acc.syncing_full && (
@@ -961,15 +1005,74 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {tr('排队等待全量回填 · 实时收信中', 'Queued for backfill · Live')}
                         </div>
                       ) : null}
-                      {acc.status === 'error' && acc.last_error && (
-                        <div
-                          title={acc.last_error}
-                          className="flex items-center gap-1 truncate text-[11px] text-rose-600 dark:text-rose-400 mt-0.5"
-                        >
-                          <AlertCircle className="w-3 h-3 shrink-0" />
-                          <span className="truncate">{acc.last_error}</span>
-                        </div>
-                      )}
+                      {acc.status === 'error' && acc.last_error && (() => {
+                        const parsedErr = parseAccountConnectionError(acc.last_error);
+                        return (
+                          <div className="mt-1 space-y-1.5">
+                            <div
+                              title={acc.last_error}
+                              className="flex items-start gap-1 text-[11px] leading-snug text-rose-600 dark:text-rose-400"
+                            >
+                              <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
+                              <span
+                                className={
+                                  active
+                                    ? 'whitespace-normal break-words'
+                                    : 'line-clamp-2 break-words'
+                                }
+                              >
+                                {parsedErr.summary}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 pl-4">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onEditAccount(acc);
+                                }}
+                                title={
+                                  parsedErr.kind === 'auth'
+                                    ? tr(
+                                        '打开重新认证引导并填写新授权码',
+                                        'Open re-authentication guide & enter new app password'
+                                      )
+                                    : tr(
+                                        '查看完整失败原因并修改连接配置',
+                                        'View full error reason & fix connection settings'
+                                      )
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10.5px] font-semibold shadow-2xs cursor-pointer transition-colors"
+                              >
+                                {parsedErr.kind === 'auth' ? (
+                                  <KeyRound className="w-2.5 h-2.5" />
+                                ) : (
+                                  <SlidersHorizontal className="w-2.5 h-2.5" />
+                                )}
+                                <span>
+                                  {parsedErr.kind === 'auth'
+                                    ? tr('重新认证', 'Re-auth')
+                                    : tr('查看并修复', 'Fix')}
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSyncAccount(acc.id);
+                                }}
+                                title={tr('立即重试连接此邮箱', 'Retry connecting this mailbox')}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-200/70 hover:bg-slate-300/80 text-slate-700 dark:bg-white/[0.08] dark:hover:bg-white/[0.15] dark:text-slate-200 text-[10.5px] font-medium cursor-pointer transition-colors"
+                              >
+                                <RefreshCw className="w-2.5 h-2.5" />
+                                <span>{tr('重试', 'Retry')}</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
 

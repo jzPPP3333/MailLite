@@ -1071,6 +1071,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             selectedAccountId > 0 && syncingAccountId === selectedAccountId
           }
           activeAccount={activeAccount}
+          accounts={accounts}
           selectedMessageId={selectedMessageId}
           highlightedMessageId={highlightedMessageId}
           searchQuery={searchInput}
@@ -1084,6 +1085,11 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
           onOpenCompose={!IS_LITE_EDITION ? handleOpenNewCompose : undefined}
+          onEditAccount={(acc) => {
+            setEditingAccount(acc);
+            setAccountModalOpen(true);
+          }}
+          onOpenSettings={() => setSettingsOpen(true)}
           onSearchChange={setSearchInput}
           onSelectFilter={handleSelectFilter}
           onSelectMessage={handleSelectMessage}

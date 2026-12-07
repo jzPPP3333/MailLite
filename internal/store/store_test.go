@@ -1860,3 +1860,62 @@ func TestBuildSQLiteDSNEscapesPercentHashAndQuestionMark(t *testing.T) {
 		t.Fatalf("读取特殊字符路径数据库配置失败: %v", err)
 	}
 }
+
+func TestUpdateAccountClearsStaleErrorOnReauthOrDisable(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "reauth.db"), mustTestVault(t, dir))
+	if err != nil {
+		t.Fatalf("初始化数据库失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:    "ilikegeminiai@gmail.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "old-wrong-password",
+	})
+	if err != nil {
+		t.Fatalf("创建测试账号失败: %v", err)
+	}
+
+	fusedErr := "Gmail 认证失败：请确认账号已开启两步验证，并填写 16 位「应用专用密码」而非普通登录密码（Invalid credentials） 【已触发鉴权熔断：暂停后台自动重试防锁号，修改密码或手动点刷新后恢复】"
+	if err := st.UpdateAccountStatus(acc.ID, "error", fusedErr, false); err != nil {
+		t.Fatalf("写入错误状态失败: %v", err)
+	}
+
+	updated, err := st.UpdateAccount(acc.ID, AccountInput{
+		Email:    acc.Email,
+		Provider: acc.Provider,
+		IMAPHost: acc.IMAPHost,
+		IMAPPort: acc.IMAPPort,
+		Password: "abcd efgh ijkl mnop",
+	})
+	if err != nil {
+		t.Fatalf("重新认证更新账号失败: %v", err)
+	}
+	if updated.Status != "idle" || updated.LastError != "" {
+		t.Fatalf("重新认证保存后应立即清除旧 error 状态与 last_error: status=%q, last_error=%q", updated.Status, updated.LastError)
+	}
+	dec, err := st.DecryptAccountPassword(updated)
+	if err != nil || dec != "abcdefghijklmnop" {
+		t.Fatalf("Gmail 新应用专用密码去空格解密不匹配: got=%q, err=%v", dec, err)
+	}
+
+	// 再次模拟报错后手动停用账号，也应清空残留 last_error
+	if err := st.UpdateAccountStatus(acc.ID, "error", "连接超时", false); err != nil {
+		t.Fatalf("二次写入错误状态失败: %v", err)
+	}
+	disabled := false
+	disabledAcc, err := st.UpdateAccount(acc.ID, AccountInput{
+		Email:   acc.Email,
+		Enabled: &disabled,
+	})
+	if err != nil {
+		t.Fatalf("停用账号失败: %v", err)
+	}
+	if disabledAcc.Status != "disabled" || disabledAcc.LastError != "" {
+		t.Fatalf("停用账号后应为 disabled 且清空 last_error: status=%q, last_error=%q", disabledAcc.Status, disabledAcc.LastError)
+	}
+}

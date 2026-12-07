@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { X, Layers, UserPlus, Server } from 'lucide-react';
+import { X, Layers, UserPlus, Server, KeyRound, AlertCircle } from 'lucide-react';
 import type { Account, ProviderPreset } from '../api/client';
 import { localizePreset, useI18n } from '../i18n';
+import { parseAccountConnectionError } from '../utils/accountError';
 import { BatchImportPanel } from './account/BatchImportPanel';
 import { ProviderPickerGrid } from './account/ProviderPickerGrid';
 import { SingleAccountForm } from './account/SingleAccountForm';
@@ -46,6 +47,14 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     [presets, isEn]
   );
 
+  const editingErr = useMemo(
+    () =>
+      editingAccount && editingAccount.status === 'error' && editingAccount.last_error
+        ? parseAccountConnectionError(editingAccount.last_error)
+        : null,
+    [editingAccount]
+  );
+
   if (!open) return null;
 
   const selectProviderCard = (p: ProviderPreset) => {
@@ -57,16 +66,42 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     <div className="fixed inset-0 z-50 bg-slate-900/50 dark:bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]">
         {/* 弹窗头部 */}
-        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
               {editingAccount
-                ? tr(
-                    `编辑邮箱 · ${editingAccount.email}`,
-                    `Edit Mailbox · ${editingAccount.email}`
-                  )
+                ? editingErr?.kind === 'auth'
+                  ? tr(
+                      `重新认证邮箱 · ${editingAccount.email}`,
+                      `Re-authenticate · ${editingAccount.email}`
+                    )
+                  : editingErr
+                  ? tr(
+                      `修复邮箱连接 · ${editingAccount.email}`,
+                      `Fix Connection · ${editingAccount.email}`
+                    )
+                  : tr(
+                      `编辑邮箱 · ${editingAccount.email}`,
+                      `Edit Mailbox · ${editingAccount.email}`
+                    )
                 : tr('添加邮箱账户', 'Add Mailbox')}
             </h3>
+            {editingErr && (
+              <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200/90 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30">
+                {editingErr.kind === 'auth' ? (
+                  <KeyRound className="w-3 h-3" />
+                ) : (
+                  <AlertCircle className="w-3 h-3" />
+                )}
+                <span>
+                  {editingErr.kind === 'auth'
+                    ? tr('需重新认证', 'Re-auth Needed')
+                    : editingErr.kind === 'proxy'
+                    ? tr('代理/网络超时', 'Proxy / Timeout')
+                    : tr('连接异常', 'Connection Error')}
+                </span>
+              </span>
+            )}
             {!editingAccount && (
               <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-100 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30">
                 {tr(
