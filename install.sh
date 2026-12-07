@@ -5,7 +5,7 @@
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh
 #   curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh -s -- --lite
-#   curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh -s -- --version v1.2.2 --dir ~/.local/bin
+#   curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh -s -- --version v1.2.3 --dir ~/.local/bin
 
 set -eu
 
@@ -40,7 +40,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --version|-v)
-      [ $# -ge 2 ] || { echo "Error: --version requires a value (e.g. v1.2.2)" >&2; exit 1; }
+      [ $# -ge 2 ] || { echo "Error: --version requires a value (e.g. v1.2.3)" >&2; exit 1; }
       VERSION="$2"
       shift 2
       ;;
@@ -160,7 +160,7 @@ if [ -z "$VERSION" ]; then
   fetch_url "https://api.github.com/repos/${REPO}/releases/latest" "$API_JSON"
   VERSION="$(tr -d '\r\n' < "$API_JSON" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
   if [ -z "$VERSION" ]; then
-    echo "Error: failed to resolve latest release tag from GitHub API. Pass --version v1.2.2 explicitly." >&2
+    echo "Error: failed to resolve latest release tag from GitHub API. Pass --version v1.2.3 explicitly." >&2
     exit 1
   fi
 fi
