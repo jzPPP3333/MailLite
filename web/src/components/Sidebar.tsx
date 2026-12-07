@@ -774,7 +774,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                     'View error details & fix connection'
                                   )
                             }
-                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-semibold shadow-2xs cursor-pointer transition-colors"
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-semibold whitespace-nowrap shrink-0 shadow-2xs cursor-pointer transition-colors"
                           >
                             {parsedErr.kind === 'auth' ? (
                               <KeyRound className="w-2.5 h-2.5" />
@@ -913,6 +913,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ? 'bg-emerald-500/15 text-emerald-700 hover:bg-emerald-600 hover:text-white dark:bg-emerald-500/20 dark:text-emerald-300 dark:hover:bg-emerald-500 dark:hover:text-white'
                 : 'bg-blue-500/15 text-blue-700 hover:bg-blue-600 hover:text-white dark:bg-blue-500/20 dark:text-blue-300 dark:hover:bg-blue-500 dark:hover:text-white';
 
+              const hasError = acc.status === 'error' && Boolean(acc.last_error);
+              const parsedErr = hasError
+                ? parseAccountConnectionError(acc.last_error)
+                : null;
+
               return (
                 <div
                   key={acc.id}
@@ -930,7 +935,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     onSelectFilter('all', acc.id);
                     onCloseMobile();
                   }}
-                  className={`group relative flex items-center justify-between px-2 py-2 rounded-lg text-sm transition-all ${
+                  className={`group relative flex flex-col gap-1.5 px-2 py-2 rounded-lg text-sm transition-all ${
                     anyDragging ? 'cursor-grabbing' : 'cursor-pointer'
                   } ${
                     isDragging
@@ -942,227 +947,230 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       : 'text-slate-700 hover:bg-slate-200/65 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/60 dark:hover:text-white'
                   }`}
                 >
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                    {canReorder && (
-                      <span
-                        data-drag-handle
-                        title={tr('按住上下拖动调整排序', 'Drag to reorder')}
-                        className={`-ml-0.5 p-0.5 rounded text-slate-400 dark:text-slate-500 touch-none shrink-0 transition-opacity ${
-                          isDragging
-                            ? 'opacity-100 text-blue-600 dark:text-blue-400 cursor-grabbing'
-                            : 'opacity-55 md:opacity-0 md:group-hover:opacity-70 hover:!opacity-100 hover:text-slate-700 dark:hover:text-slate-200 cursor-grab'
-                        }`}
-                      >
-                        <GripVertical className="w-3.5 h-3.5" />
-                      </span>
-                    )}
-                    <ProviderBadge provider={acc.provider} />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <AccountStatusDot status={acc.status} error={acc.last_error} />
-                        <span className="truncate text-xs font-medium">
-                          {acc.display_name || acc.email}
+                  {/* 顶部主行：拖拽手柄 + 服务商徽标 + 邮箱标题 + 悬停工具/未读数（水平对齐不随下方多行悬浮错位） */}
+                  <div className="flex items-center justify-between gap-1 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      {canReorder && (
+                        <span
+                          data-drag-handle
+                          title={tr('按住上下拖动调整排序', 'Drag to reorder')}
+                          className={`-ml-0.5 p-0.5 rounded text-slate-400 dark:text-slate-500 touch-none shrink-0 transition-opacity ${
+                            isDragging
+                              ? 'opacity-100 text-blue-600 dark:text-blue-400 cursor-grabbing'
+                              : 'opacity-55 md:opacity-0 md:group-hover:opacity-70 hover:!opacity-100 hover:text-slate-700 dark:hover:text-slate-200 cursor-grab'
+                          }`}
+                        >
+                          <GripVertical className="w-3.5 h-3.5" />
                         </span>
-                      </div>
-                      {acc.display_name && (
-                        <div className="truncate text-[11px] text-slate-400 dark:text-slate-500 pl-3">
-                          {acc.email}
-                        </div>
                       )}
-                      {acc.syncing_full ? (
-                        <div className="pl-3 mt-1 space-y-1">
-                          <div className="truncate text-[10px] font-medium text-blue-600 dark:text-blue-400">
-                            {tr(
-                              `全量回填 ${acc.sync_synced || 0} / ${acc.sync_total || '?'}`,
-                              `Backfill ${acc.sync_synced || 0} / ${acc.sync_total || '?'}`
-                            )}
-                          </div>
-                          <div className="w-full h-1 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
-                            <div
-                              className="h-full bg-blue-600 dark:bg-blue-400 rounded-full transition-all duration-300"
-                              style={{
-                                width: `${
-                                  acc.sync_total && acc.sync_total > 0
-                                    ? Math.min(
-                                        100,
-                                        Math.max(
-                                          6,
-                                          Math.round(
-                                            ((acc.sync_synced || 0) /
-                                              acc.sync_total) *
-                                              100
-                                          )
-                                        )
-                                      )
-                                    : 15
-                                }%`,
-                              }}
-                            />
-                          </div>
+                      <ProviderBadge provider={acc.provider} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <AccountStatusDot status={acc.status} error={acc.last_error} />
+                          <span className="truncate text-xs font-medium">
+                            {acc.display_name || acc.email}
+                          </span>
                         </div>
-                      ) : acc.sync_queued ? (
-                        <div className="pl-3 mt-0.5 truncate text-[10px] font-medium text-slate-400 dark:text-slate-500">
-                          {tr('排队等待全量回填 · 实时收信中', 'Queued for backfill · Live')}
-                        </div>
-                      ) : null}
-                      {acc.status === 'error' && acc.last_error && (() => {
-                        const parsedErr = parseAccountConnectionError(acc.last_error);
-                        return (
-                          <div className="mt-1 space-y-1.5">
-                            <div
-                              title={acc.last_error}
-                              className="flex items-start gap-1 text-[11px] leading-snug text-rose-600 dark:text-rose-400"
-                            >
-                              <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
-                              <span
-                                className={
-                                  active
-                                    ? 'whitespace-normal break-words'
-                                    : 'line-clamp-2 break-words'
-                                }
-                              >
-                                {parsedErr.summary}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center gap-1.5 pl-4">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onEditAccount(acc);
-                                }}
-                                title={
-                                  parsedErr.kind === 'auth'
-                                    ? tr(
-                                        '打开重新认证引导并填写新授权码',
-                                        'Open re-authentication guide & enter new app password'
-                                      )
-                                    : tr(
-                                        '查看完整失败原因并修改连接配置',
-                                        'View full error reason & fix connection settings'
-                                      )
-                                }
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10.5px] font-semibold shadow-2xs cursor-pointer transition-colors"
-                              >
-                                {parsedErr.kind === 'auth' ? (
-                                  <KeyRound className="w-2.5 h-2.5" />
-                                ) : (
-                                  <SlidersHorizontal className="w-2.5 h-2.5" />
-                                )}
-                                <span>
-                                  {parsedErr.kind === 'auth'
-                                    ? tr('重新认证', 'Re-auth')
-                                    : tr('查看并修复', 'Fix')}
-                                </span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onSyncAccount(acc.id);
-                                }}
-                                title={tr('立即重试连接此邮箱', 'Retry connecting this mailbox')}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-200/70 hover:bg-slate-300/80 text-slate-700 dark:bg-white/[0.08] dark:hover:bg-white/[0.15] dark:text-slate-200 text-[10.5px] font-medium cursor-pointer transition-colors"
-                              >
-                                <RefreshCw className="w-2.5 h-2.5" />
-                                <span>{tr('重试', 'Retry')}</span>
-                              </button>
-                            </div>
+                        {acc.display_name && (
+                          <div className="truncate text-[11px] text-slate-400 dark:text-slate-500 pl-3">
+                            {acc.email}
                           </div>
-                        );
-                      })()}
+                        )}
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="flex items-center gap-1 ml-1 shrink-0">
-                    {!anyDragging && (
-                      <div className="hidden group-hover:flex items-center gap-0.5">
-                        {onFullSyncAccount && !acc.syncing_full && !acc.sync_queued && acc.enabled && (
+                    <div className="flex items-center gap-1 ml-1 shrink-0">
+                      {!anyDragging && !hasError && (
+                        <div className="hidden group-hover:flex items-center gap-0.5">
+                          {onFullSyncAccount && !acc.syncing_full && !acc.sync_queued && acc.enabled && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onFullSyncAccount(acc.id);
+                              }}
+                              title={
+                                acc.full_sync_done
+                                  ? tr(
+                                      '重新扫描并补齐全部历史邮件',
+                                      'Re-scan & backfill all historical emails'
+                                    )
+                                  : tr(
+                                      '一键拉取此邮箱全部历史邮件',
+                                      'Pull all historical emails for this mailbox'
+                                    )
+                              }
+                              className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-blue-600 dark:hover:bg-slate-700 dark:text-slate-400 dark:hover:text-blue-400 cursor-pointer"
+                            >
+                              <Download className="w-3 h-3" />
+                            </button>
+                          )}
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              onFullSyncAccount(acc.id);
+                              onSyncAccount(acc.id);
                             }}
-                            title={
-                              acc.full_sync_done
-                                ? tr(
-                                    '重新扫描并补齐全部历史邮件',
-                                    'Re-scan & backfill all historical emails'
-                                  )
-                                : tr(
-                                    '一键拉取此邮箱全部历史邮件',
-                                    'Pull all historical emails for this mailbox'
-                                  )
-                            }
-                            className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-blue-600 dark:hover:bg-slate-700 dark:text-slate-400 dark:hover:text-blue-400 cursor-pointer"
+                            title={tr('立即同步此邮箱', 'Sync this mailbox now')}
+                            className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-900 dark:hover:bg-slate-700 dark:text-slate-400 dark:hover:text-white cursor-pointer"
                           >
-                            <Download className="w-3 h-3" />
+                            <RefreshCw
+                              className={`w-3 h-3 ${
+                                acc.status === 'syncing'
+                                  ? 'animate-spin text-blue-600 dark:text-blue-400'
+                                  : ''
+                              }`}
+                            />
                           </button>
-                        )}
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onEditAccount(acc);
+                            }}
+                            title={tr('修改账号配置', 'Edit mailbox settings')}
+                            className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-900 dark:hover:bg-slate-700 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                          >
+                            <SlidersHorizontal className="w-3 h-3" />
+                          </button>
+                        </div>
+                      )}
+
+                      {showUnreadBadge && (
                         <button
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onSyncAccount(acc.id);
+                            onSelectFilter(unreadActive ? 'all' : 'unread', acc.id);
+                            onCloseMobile();
                           }}
-                          title={tr('立即同步此邮箱', 'Sync this mailbox now')}
-                          className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-900 dark:hover:bg-slate-700 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                          title={
+                            unreadActive
+                              ? tr(
+                                  '当前仅看此邮箱未读邮件 · 点击切回全部邮件',
+                                  'Viewing unread only · Click to show all emails'
+                                )
+                              : tr(
+                                  `点击仅看此邮箱 ${acc.unread_count} 封未读邮件`,
+                                  `Click to view ${acc.unread_count} unread emails in this mailbox`
+                                )
+                          }
+                          aria-label={
+                            unreadActive
+                              ? tr('切回此邮箱全部邮件', 'Show all emails in this mailbox')
+                              : tr(
+                                  `查看此邮箱 ${acc.unread_count} 封未读邮件`,
+                                  `View ${acc.unread_count} unread emails`
+                                )
+                          }
+                          className={`text-[11px] min-w-[22px] px-1.5 py-0.5 rounded-full font-medium tabular-nums text-center transition-colors cursor-pointer ${unreadBadgeCls}`}
                         >
-                          <RefreshCw
-                            className={`w-3 h-3 ${
-                              acc.status === 'syncing'
-                                ? 'animate-spin text-blue-600 dark:text-blue-400'
-                                : ''
-                            }`}
-                          />
+                          {acc.unread_count}
                         </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 底部全宽扩展块：全量回填进度 或 异常原因与操作胶囊（独占整行宽度，绝不被右侧悬停按钮挤压成竖排） */}
+                  {acc.syncing_full ? (
+                    <div className="pl-6 space-y-1">
+                      <div className="truncate text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                        {tr(
+                          `全量回填 ${acc.sync_synced || 0} / ${acc.sync_total || '?'}`,
+                          `Backfill ${acc.sync_synced || 0} / ${acc.sync_total || '?'}`
+                        )}
+                      </div>
+                      <div className="w-full h-1 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                        <div
+                          className="h-full bg-blue-600 dark:bg-blue-400 rounded-full transition-all duration-300"
+                          style={{
+                            width: `${
+                              acc.sync_total && acc.sync_total > 0
+                                ? Math.min(
+                                    100,
+                                    Math.max(
+                                      6,
+                                      Math.round(
+                                        ((acc.sync_synced || 0) /
+                                          acc.sync_total) *
+                                          100
+                                      )
+                                    )
+                                  )
+                                : 15
+                            }%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ) : acc.sync_queued ? (
+                    <div className="pl-6 truncate text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                      {tr('排队等待全量回填 · 实时收信中', 'Queued for backfill · Live')}
+                    </div>
+                  ) : null}
+
+                  {parsedErr && (
+                    <div className="pl-6 space-y-1.5">
+                      <div
+                        title={acc.last_error}
+                        className="flex items-start gap-1 text-[11px] leading-snug text-rose-600 dark:text-rose-400"
+                      >
+                        <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
+                        <span
+                          className={
+                            active
+                              ? 'whitespace-normal break-words'
+                              : 'line-clamp-2 break-words'
+                          }
+                        >
+                          {parsedErr.summary}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 pl-4">
                         <button
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             onEditAccount(acc);
                           }}
-                          title={tr('修改账号配置', 'Edit mailbox settings')}
-                          className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-900 dark:hover:bg-slate-700 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                          title={
+                            parsedErr.kind === 'auth'
+                              ? tr(
+                                  '打开重新认证引导并填写新授权码',
+                                  'Open re-authentication guide & enter new app password'
+                                )
+                              : tr(
+                                  '查看完整失败原因并修改连接配置',
+                                  'View full error reason & fix connection settings'
+                                )
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10.5px] font-semibold whitespace-nowrap shrink-0 shadow-2xs cursor-pointer transition-colors"
                         >
-                          <SlidersHorizontal className="w-3 h-3" />
+                          {parsedErr.kind === 'auth' ? (
+                            <KeyRound className="w-2.5 h-2.5 shrink-0" />
+                          ) : (
+                            <SlidersHorizontal className="w-2.5 h-2.5 shrink-0" />
+                          )}
+                          <span>
+                            {parsedErr.kind === 'auth'
+                              ? tr('重新认证', 'Re-auth')
+                              : tr('查看并修复', 'Fix')}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSyncAccount(acc.id);
+                          }}
+                          title={tr('立即重试连接此邮箱', 'Retry connecting this mailbox')}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-200/70 hover:bg-slate-300/80 text-slate-700 dark:bg-white/[0.08] dark:hover:bg-white/[0.15] dark:text-slate-200 text-[10.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                        >
+                          <RefreshCw className="w-2.5 h-2.5 shrink-0" />
+                          <span>{tr('重试', 'Retry')}</span>
                         </button>
                       </div>
-                    )}
-
-                    {showUnreadBadge && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectFilter(unreadActive ? 'all' : 'unread', acc.id);
-                          onCloseMobile();
-                        }}
-                        title={
-                          unreadActive
-                            ? tr(
-                                '当前仅看此邮箱未读邮件 · 点击切回全部邮件',
-                                'Viewing unread only · Click to show all emails'
-                              )
-                            : tr(
-                                `点击仅看此邮箱 ${acc.unread_count} 封未读邮件`,
-                                `Click to view ${acc.unread_count} unread emails in this mailbox`
-                              )
-                        }
-                        aria-label={
-                          unreadActive
-                            ? tr('切回此邮箱全部邮件', 'Show all emails in this mailbox')
-                            : tr(
-                                `查看此邮箱 ${acc.unread_count} 封未读邮件`,
-                                `View ${acc.unread_count} unread emails`
-                              )
-                        }
-                        className={`text-[11px] min-w-[22px] px-1.5 py-0.5 rounded-full font-medium tabular-nums text-center transition-colors cursor-pointer ${unreadBadgeCls}`}
-                      >
-                        {acc.unread_count}
-                      </button>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
