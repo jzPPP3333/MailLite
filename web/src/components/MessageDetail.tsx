@@ -34,6 +34,7 @@ import {
   type DefaultMailBodyMode,
 } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
+import { MailSandboxFrame } from './MailSandboxFrame';
 
 interface MessageDetailProps {
   detail: MessageDetailType | null;
@@ -78,12 +79,39 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   const [showTranslated, setShowTranslated] = useState(false);
   const [transMode, setTransMode] = useState<'zh' | 'bilingual'>('zh');
   const [translating, setTranslating] = useState(false);
-  const [translatedSubject, setTranslatedSubject] = useState('');
-  const [translatedBody, setTranslatedBody] = useState('');
-  const [hasTranslatedHTML, setHasTranslatedHTML] = useState(false);
+  const [translatedSubject, setTranslatedSubject] = useState(
+    detail?.translated_subject || ''
+  );
+  const [translatedBody, setTranslatedBody] = useState(
+    detail?.translated_body || ''
+  );
+  const [hasTranslatedHTML, setHasTranslatedHTML] = useState(
+    Boolean(detail?.has_translated_html)
+  );
   const [transRev, setTransRev] = useState(0);
   const [translateErr, setTranslateErr] = useState('');
   const translateReqSeqRef = useRef(0);
+  const [trackedDetailId, setTrackedDetailId] = useState<number | null>(
+    detail?.id ?? null
+  );
+  const [showInitialLoading, setShowInitialLoading] = useState(false);
+
+  // 渲染期同步对齐新邮件状态，避免 useEffect 晚一帧重置造成 iframe 二次重建闪烁
+  if ((detail?.id ?? null) !== trackedDetailId) {
+    setTrackedDetailId(detail?.id ?? null);
+    setShowTranslated(false);
+    setTranslating(false);
+    setTranslateErr('');
+    setBodyMode(defaultBodyMode);
+    setForceLightMail(defaultBodyMode === 'original');
+    setAllowRemoteImages(defaultAllowRemoteImages);
+    setTranslatedSubject(detail?.translated_subject || '');
+    setTranslatedBody(detail?.translated_body || '');
+    setHasTranslatedHTML(Boolean(detail?.has_translated_html));
+    setTransRev(0);
+    setCopiedOTP(false);
+    setCopiedVerify(false);
+  }
 
   useEffect(() => {
     setBodyMode(defaultBodyMode);
@@ -96,19 +124,20 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
   useEffect(() => {
     translateReqSeqRef.current++;
-    setShowTranslated(false);
-    setTranslating(false);
-    setTranslateErr('');
-    setBodyMode(defaultBodyMode);
-    setForceLightMail(defaultBodyMode === 'original');
-    setAllowRemoteImages(defaultAllowRemoteImages);
-    setTranslatedSubject(detail?.translated_subject || '');
-    setTranslatedBody(detail?.translated_body || '');
-    setHasTranslatedHTML(Boolean(detail?.has_translated_html));
-    setTransRev(0);
   }, [detail?.id]);
 
-  if (loading && !detail) {
+  useEffect(() => {
+    if (!loading || detail) {
+      setShowInitialLoading(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setShowInitialLoading(true);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [loading, detail]);
+
+  if (loading && !detail && showInitialLoading) {
     return (
       <main className="flex-1 bg-slate-50 dark:bg-slate-950 flex items-center justify-center text-xs text-slate-400 dark:text-slate-500 h-full">
         {tr('正在读取邮件正文...', 'Loading message...')}
@@ -644,21 +673,16 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
         )}
       </div>
 
-      {/* 正文内容区：富文本模式在沙箱 iframe 中渲染原版或原位翻译版 HTML */}
+      {/* 正文内容区：富文本模式在双缓冲沙箱 iframe 中渲染原版或原位翻译版 HTML，切换邮件零闪白 */}
       <div className="flex-1 p-3 md:p-4 overflow-hidden flex flex-col">
         {viewMode === 'html' ? (
-          <iframe
-            key={`${detail.id}-${showTranslated ? transMode : 'orig'}-${transRev}-${
+          <MailSandboxFrame
+            frameKey={`${detail.id}-${showTranslated ? transMode : 'orig'}-${transRev}-${
               effectiveMailDark ? 'dark' : 'light'
             }-${allowRemoteImages ? 'img1' : 'img0'}`}
             title={`message-${detail.id}`}
             src={iframeSrc}
-            sandbox="allow-popups allow-popups-to-escape-sandbox"
-            className={`w-full flex-1 rounded-xl border shadow-2xs ${
-              effectiveMailDark
-                ? 'bg-slate-900 border-slate-800'
-                : 'bg-white border-slate-200 dark:border-slate-700'
-            }`}
+            dark={effectiveMailDark}
           />
         ) : (
           <div className="w-full flex-1 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 overflow-y-auto">

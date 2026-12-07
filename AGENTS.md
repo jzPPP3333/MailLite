@@ -28,7 +28,7 @@ cd web && VITE_DEV_PORT=5175 VITE_API_TARGET=http://127.0.0.1:18893 npm run dev
 2. **Bug 隔离修复 -> 主控审核 -> 合入主线**：
    - 开发过程中发现 Bug 时，立即交由 `/Users/user33/Projects/mailbox-fix`（`fix/hotfix`）隔离修改与自测，严禁与正在推进的 `dev` / `feat/*` 功能混改在同一分支。
    - 若采用跨平级顶层会话协同等待结果，等待方挂起前须调用带 `TimerCondition` 的 `schedule` 条件定时器保持自动唤醒。
-   - `fix/hotfix` 修改与单测通过后，统一交回**原主控会话**审核验证，审核通过后再 `--no-ff` 合入 `dev`（或热修直合 `main` 并同步回 `dev`）。
+   - `fix/hotfix` 修改与单测通过后，必须在 `fix/hotfix` 自动提交（`git commit`）并主动移交给 **`dev` 主控会话**（或原委派主控会话）统一审核验证，审核通过后再 `--no-ff` 合入 `dev`（或热修直合 `main` 并同步回 `dev`），严禁修完仅停留在 `fix/hotfix` 等用户手动搬运。
 
 ## 3. 双版本物理隔离红线（`Lite` vs `Full`）
 

@@ -138,8 +138,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const loadOverview = useCallback(async () => {
     try {
       const data = await api.getOverview();
-      setCounts(data.counts);
-      setAccounts(data.accounts);
+      if (data?.counts) setCounts(data.counts);
+      if (Array.isArray(data?.accounts)) setAccounts(data.accounts);
     } catch {
       // ignore
     }
@@ -186,7 +186,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           offset: 0,
         });
         if (seq !== threadsReqSeqRef.current) return;
-        setOtpBot(res.otp_bot);
+        setOtpBot(res.otp_bot || INITIAL_OTP_BOT);
         if (res.archived) setArchivedSummary(res.archived);
         if (res.category_counts) setCategoryCounts(res.category_counts);
         if (res.custom_folders) {

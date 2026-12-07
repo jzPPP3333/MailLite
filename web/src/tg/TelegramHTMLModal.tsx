@@ -22,6 +22,7 @@ import {
   type ChatBubbleMessage,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { MailSandboxFrame } from '../components/MailSandboxFrame';
 import { buildMailSandboxUrl } from '../hooks/useMailTranslation';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs } from '../mailPrefs';
@@ -407,20 +408,17 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
           </div>
         )}
 
-        {/* 安全隔离沙箱 iframe */}
+        {/* 安全隔离双缓冲沙箱 iframe */}
         <div className="flex-1 p-2 sm:p-3 bg-slate-100 dark:bg-tg-canvas overflow-hidden flex flex-col">
-          <iframe
-            key={`${message.id}-${mode}-${transRev}-${
+          <MailSandboxFrame
+            frameKey={`${message.id}-${mode}-${transRev}-${
               effectiveMailDark ? 'dark' : 'light'
             }-${allowRemoteImages ? 'img1' : 'img0'}`}
             title={`tg-html-${message.id}`}
             src={src}
-            sandbox="allow-popups allow-popups-to-escape-sandbox"
-            className={`w-full flex-1 rounded-xl border ${
-              effectiveMailDark
-                ? 'bg-slate-900 border-slate-800'
-                : 'bg-white border-slate-200'
-            }`}
+            dark={effectiveMailDark}
+            lightSurfaceClassName="bg-white border-slate-200"
+            darkSurfaceClassName="bg-slate-900 border-slate-800"
           />
         </div>
       </div>
