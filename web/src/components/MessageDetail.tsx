@@ -32,6 +32,7 @@ import {
   formatBytes,
   type Attachment,
   type MessageDetail as MessageDetailType,
+  type MessageSummary,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { buildMailSandboxUrl } from '../hooks/useMailTranslation';
@@ -97,22 +98,32 @@ function hasMultipleReplyRecipients(detail: MessageDetailType): boolean {
   return toAddrs.some((a) => a.toLowerCase() !== sender);
 }
 
+export interface MailTranslationPatch {
+  translated_subject: string;
+  translated_body: string;
+  translated_html?: string;
+  has_translated_html: boolean;
+}
+
 interface MessageDetailProps {
   detail: MessageDetailType | null;
+  pendingSummary?: MessageSummary | null;
   loading: boolean;
   resolvedTheme: ResolvedTheme;
   onBackMobile: () => void;
   onOpenPalette?: () => void;
-  onToggleRead: (detail: MessageDetailType) => void;
-  onToggleStar: (detail: MessageDetailType) => void;
-  onDelete: (detail: MessageDetailType) => void;
+  onToggleRead: (msg: MessageSummary | MessageDetailType) => void;
+  onToggleStar: (msg: MessageSummary | MessageDetailType) => void;
+  onDelete: (msg: MessageSummary | MessageDetailType) => void;
   onReply?: (detail: MessageDetailType) => void;
   onReplyAll?: (detail: MessageDetailType) => void;
   onForward?: (detail: MessageDetailType) => void;
+  onTranslationUpdated?: (messageId: number, patch: MailTranslationPatch) => void;
 }
 
 export const MessageDetail: React.FC<MessageDetailProps> = ({
   detail,
+  pendingSummary = null,
   loading,
   resolvedTheme,
   onBackMobile,
@@ -123,6 +134,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   onReply,
   onReplyAll,
   onForward,
+  onTranslationUpdated,
 }) => {
   const { isEn, tr } = useI18n();
   const hostApp = useIsHostApp();
@@ -166,29 +178,38 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   const translateReqSeqRef = useRef(0);
   const richScrollRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
-  const [trackedDetailId, setTrackedDetailId] = useState<number | null>(
-    detail?.id ?? null
-  );
+  const activeMail: MessageDetailType | MessageSummary | null =
+    detail || pendingSummary;
+  const activeMailKey = detail
+    ? `full-${detail.id}`
+    : pendingSummary
+    ? `pending-${pendingSummary.id}`
+    : 'none';
+  const [trackedMailKey, setTrackedMailKey] = useState<string>(activeMailKey);
   const [showInitialLoading, setShowInitialLoading] = useState(false);
 
-  // 渲染期同步对齐新邮件状态，避免 useEffect 晚一帧重置造成二次渲染闪烁
-  if ((detail?.id ?? null) !== trackedDetailId) {
-    setTrackedDetailId(detail?.id ?? null);
-    setShowTranslated(false);
-    setTranslating(false);
-    setTranslateErr('');
-    setBodyMode(defaultBodyMode);
-    setForceLightMail(false);
-    setAllowRemoteImages(defaultAllowRemoteImages);
+  // 渲染期同步对齐新邮件状态，避免 useEffect 晚一帧重置造成二次渲染闪烁或残留旧信译文状态
+  if (activeMailKey !== trackedMailKey) {
+    const prevId = trackedMailKey.replace(/^(?:full|pending)-/, '');
+    const nextId = activeMail ? String(activeMail.id) : 'none';
+    setTrackedMailKey(activeMailKey);
+    if (prevId !== nextId) {
+      setShowTranslated(false);
+      setTranslating(false);
+      setTranslateErr('');
+      setBodyMode(defaultBodyMode);
+      setForceLightMail(false);
+      setAllowRemoteImages(defaultAllowRemoteImages);
+      setTransRev(0);
+      setCopiedOTP(false);
+      setCopiedVerify(false);
+      setMoreMenuOpen(false);
+      setPreviewTarget(null);
+    }
     setTranslatedSubject(detail?.translated_subject || '');
     setTranslatedBody(detail?.translated_body || '');
     setTranslatedHTML(detail?.translated_html || '');
     setHasTranslatedHTML(Boolean(detail?.has_translated_html));
-    setTransRev(0);
-    setCopiedOTP(false);
-    setCopiedVerify(false);
-    setMoreMenuOpen(false);
-    setPreviewTarget(null);
   }
 
   // 面板切换日夜间主题时，立即归位单封邮件的临时白纸覆盖，确保邮件正文始终实时跟随面板日夜间切换
@@ -201,7 +222,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     if (richScrollRef.current) {
       richScrollRef.current.scrollTop = 0;
     }
-  }, [detail?.id, bodyMode]);
+  }, [activeMail?.id, bodyMode]);
 
   useEffect(() => {
     setBodyMode(defaultBodyMode);
@@ -214,7 +235,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
   useEffect(() => {
     translateReqSeqRef.current++;
-  }, [detail?.id]);
+  }, [activeMail?.id]);
 
   // 点击外部或按 Esc 关闭 ⋯ 更多浮层菜单（拦截 Esc 防止误退阅读视图）
   useEffect(() => {
@@ -251,32 +272,32 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     }
     const timer = window.setTimeout(() => {
       setShowInitialLoading(true);
-    }, 120);
+    }, 85);
     return () => window.clearTimeout(timer);
-  }, [loading, detail]);
+  }, [loading, detail, pendingSummary?.id]);
 
   const smartActionLink = useMemo(() => {
-    if (!detail) return null;
+    if (!activeMail) return null;
     return resolveSmartMailActionLink({
-      verifyUrl: detail.verify_url,
-      subject: detail.subject,
-      htmlBody: detail.html_body,
-      textBody: detail.text_body,
-      direction: detail.direction,
+      verifyUrl: activeMail.verify_url,
+      subject: activeMail.subject,
+      htmlBody: detail?.html_body || '',
+      textBody: detail?.text_body || '',
+      direction: activeMail.direction,
     });
   }, [
-    detail?.id,
-    detail?.verify_url,
-    detail?.subject,
+    activeMail?.id,
+    activeMail?.verify_url,
+    activeMail?.subject,
+    activeMail?.direction,
     detail?.html_body,
     detail?.text_body,
-    detail?.direction,
   ]);
 
   const islandShellCls =
     'flex-1 min-h-0 overflow-hidden bg-white dark:bg-[#12161f] md:rounded-2xl md:border md:border-[#dce1e9] md:dark:border-white/[0.08] md:shadow-2xs';
 
-  if (loading && !detail && showInitialLoading) {
+  if (loading && !activeMail && showInitialLoading) {
     return (
       <main className={`${islandShellCls} flex items-center justify-center text-xs text-slate-400 dark:text-slate-500 h-full`}>
         {tr('正在读取邮件正文...', 'Loading message...')}
@@ -284,7 +305,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     );
   }
 
-  if (!detail) {
+  if (!activeMail) {
     return (
       <main className={`${islandShellCls} flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 select-none h-full px-6 text-center relative`}>
         <div className="hidden md:block absolute inset-x-0 top-0 h-14 desktop-drag-region" />
@@ -329,25 +350,29 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     );
   }
 
-  const downloadableAttachments = detail.attachments.filter((a) => !a.is_inline);
+  const downloadableAttachments = detail
+    ? detail.attachments.filter((a) => !a.is_inline)
+    : [];
   const effectiveMailDark = resolvedTheme === 'dark' && !forceLightMail;
-  const showReplyAllItem = !IS_LITE_EDITION && hasMultipleReplyRecipients(detail);
+  const showReplyAllItem = Boolean(
+    !IS_LITE_EDITION && detail && hasMultipleReplyRecipients(detail)
+  );
 
   const handleCopyCode = async () => {
-    if (!detail.otp_code) return;
-    await copyText(detail.otp_code);
+    if (!activeMail.otp_code) return;
+    await copyText(activeMail.otp_code);
     setCopiedOTP(true);
     setTimeout(() => setCopiedOTP(false), 1800);
   };
 
   const targetTranslateLang = detectMailTargetLang(
-    detail.subject,
-    detail.text_body,
-    detail.html_body
+    activeMail.subject,
+    detail?.text_body || activeMail.snippet,
+    detail?.html_body || ''
   );
 
   const handleToggleTranslate = async (force = false) => {
-    if (IS_LITE_EDITION) return;
+    if (IS_LITE_EDITION || !detail) return;
     if (!force && showTranslated) {
       setShowTranslated(false);
       return;
@@ -370,18 +395,29 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       return;
     }
 
+    const targetId = detail.id;
     const reqSeq = ++translateReqSeqRef.current;
     setTranslating(true);
     setTranslateErr('');
     try {
-      const res = await api.translateMessage(detail.id, force);
+      const res = await api.translateMessage(targetId, force);
       if (reqSeq !== translateReqSeqRef.current) return;
-      setTranslatedSubject(res.translated_subject || '');
-      setTranslatedBody(res.translated_body || '');
-      setTranslatedHTML(res.translated_html || '');
-      setHasTranslatedHTML(Boolean(res.has_translated_html));
+      const nextSub = res.translated_subject || '';
+      const nextBody = res.translated_body || '';
+      const nextHTML = res.translated_html || '';
+      const nextHasHTML = Boolean(res.has_translated_html);
+      setTranslatedSubject(nextSub);
+      setTranslatedBody(nextBody);
+      setTranslatedHTML(nextHTML);
+      setHasTranslatedHTML(nextHasHTML);
       setTransRev((r) => r + 1);
       setShowTranslated(true);
+      onTranslationUpdated?.(targetId, {
+        translated_subject: nextSub,
+        translated_body: nextBody,
+        translated_html: nextHTML,
+        has_translated_html: nextHasHTML,
+      });
     } catch (e: unknown) {
       if (reqSeq !== translateReqSeqRef.current) return;
       setTranslateErr(
@@ -398,6 +434,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     e: React.MouseEvent,
     att: Attachment
   ) => {
+    if (!detail) return;
     const kind = getAttachmentPreviewKind(att);
     if (kind) {
       e.preventDefault();
@@ -407,14 +444,16 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     handleAttachmentLinkClick(e, detail.id, att.id, att.filename);
   };
 
-  const iframeSrc = buildMailSandboxUrl({
-    messageId: detail.id,
-    translatedMode: showTranslated ? transMode : 'off',
-    transRev,
-    dark: effectiveMailDark,
-    allowRemoteImages,
-    hostApp,
-  });
+  const iframeSrc = detail
+    ? buildMailSandboxUrl({
+        messageId: detail.id,
+        translatedMode: showTranslated ? transMode : 'off',
+        transRev,
+        dark: effectiveMailDark,
+        allowRemoteImages,
+        hostApp,
+      })
+    : '';
 
   const iconBtnCls =
     'p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer';
@@ -440,9 +479,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               {onReply && (
                 <button
                   type="button"
-                  onClick={() => onReply(detail)}
+                  disabled={!detail}
+                  onClick={() => detail && onReply(detail)}
                   title={tr('回复此邮件 (R)', 'Reply (R)')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white shadow-2xs transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-55 text-white shadow-2xs transition-colors cursor-pointer disabled:cursor-wait"
                 >
                   <Reply className="w-3.5 h-3.5" />
                   <span>{tr('回复', 'Reply')}</span>
@@ -451,7 +491,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
               <button
                 type="button"
-                disabled={translating}
+                disabled={translating || !detail}
                 onClick={() => handleToggleTranslate(false)}
                 title={
                   showTranslated
@@ -460,7 +500,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                     ? tr('一键保留排版译为英文', 'Translate to English')
                     : tr('一键保留排版译为中文', 'Translate to Chinese')
                 }
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-wait ${
                   showTranslated
                     ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-500/20 dark:text-blue-200 dark:border-blue-500/40'
                     : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900 dark:bg-slate-900 dark:text-slate-300 dark:border-slate-700 dark:hover:bg-slate-800'
@@ -478,38 +518,38 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
               <button
                 type="button"
-                onClick={() => onToggleStar(detail)}
+                onClick={() => onToggleStar(activeMail)}
                 title={
-                  detail.is_starred
+                  activeMail.is_starred
                     ? tr('取消星标 (S)', 'Unstar (S)')
                     : tr('加星标 (S)', 'Star (S)')
                 }
-                aria-label={detail.is_starred ? tr('取消星标', 'Unstar') : tr('加星标', 'Star')}
+                aria-label={activeMail.is_starred ? tr('取消星标', 'Unstar') : tr('加星标', 'Star')}
                 className={iconBtnCls}
               >
                 <Star
                   className={`w-4 h-4 ${
-                    detail.is_starred ? 'fill-amber-400 text-amber-400' : ''
+                    activeMail.is_starred ? 'fill-amber-400 text-amber-400' : ''
                   }`}
                 />
               </button>
 
               <button
                 type="button"
-                onClick={() => onToggleRead(detail)}
+                onClick={() => onToggleRead(activeMail)}
                 title={
-                  detail.is_read
+                  activeMail.is_read
                     ? tr('标为未读 (U)', 'Mark Unread (U)')
                     : tr('标为已读 (U)', 'Mark Read (U)')
                 }
                 aria-label={
-                  detail.is_read
+                  activeMail.is_read
                     ? tr('标为未读', 'Mark Unread')
                     : tr('标为已读', 'Mark Read')
                 }
                 className={iconBtnCls}
               >
-                {detail.is_read ? (
+                {activeMail.is_read ? (
                   <Mail className="w-4 h-4" />
                 ) : (
                   <MailOpen className="w-4 h-4 text-blue-600 dark:text-blue-400" />
@@ -518,7 +558,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
               <button
                 type="button"
-                onClick={() => onDelete(detail)}
+                onClick={() => onDelete(activeMail)}
                 title={tr('删除 (#)', 'Delete (#)')}
                 aria-label={tr('删除', 'Delete')}
                 className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors shrink-0 cursor-pointer"
@@ -530,20 +570,20 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             <>
               <button
                 type="button"
-                onClick={() => onToggleRead(detail)}
+                onClick={() => onToggleRead(activeMail)}
                 title={
-                  detail.is_read
+                  activeMail.is_read
                     ? tr('标为未读 (U)', 'Mark Unread (U)')
                     : tr('标为已读 (U)', 'Mark Read (U)')
                 }
                 aria-label={
-                  detail.is_read
+                  activeMail.is_read
                     ? tr('标为未读', 'Mark Unread')
                     : tr('标为已读', 'Mark Read')
                 }
                 className={iconBtnCls}
               >
-                {detail.is_read ? (
+                {activeMail.is_read ? (
                   <Mail className="w-4 h-4" />
                 ) : (
                   <MailOpen className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
@@ -552,25 +592,25 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
               <button
                 type="button"
-                onClick={() => onToggleStar(detail)}
+                onClick={() => onToggleStar(activeMail)}
                 title={
-                  detail.is_starred
+                  activeMail.is_starred
                     ? tr('取消星标 (S)', 'Unstar (S)')
                     : tr('加星标 (S)', 'Star (S)')
                 }
-                aria-label={detail.is_starred ? tr('取消星标', 'Unstar') : tr('加星标', 'Star')}
+                aria-label={activeMail.is_starred ? tr('取消星标', 'Unstar') : tr('加星标', 'Star')}
                 className={iconBtnCls}
               >
                 <Star
                   className={`w-4 h-4 ${
-                    detail.is_starred ? 'fill-amber-400 text-amber-400' : ''
+                    activeMail.is_starred ? 'fill-amber-400 text-amber-400' : ''
                   }`}
                 />
               </button>
 
               <button
                 type="button"
-                onClick={() => onDelete(detail)}
+                onClick={() => onDelete(activeMail)}
                 title={tr('删除 (#)', 'Delete (#)')}
                 aria-label={tr('删除', 'Delete')}
                 className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors shrink-0 cursor-pointer"
@@ -600,7 +640,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             {moreMenuOpen && (
               <div className="absolute right-0 top-full mt-1.5 w-64 rounded-2xl tg-mac-menu p-2 z-40 text-xs text-slate-700 dark:text-slate-200 space-y-1.5 select-none tg-pop-in">
                 {/* Full 版发信扩展项：回复全部 / 转发 */}
-                {!IS_LITE_EDITION && (showReplyAllItem || onForward) && (
+                {!IS_LITE_EDITION && detail && (showReplyAllItem || onForward) && (
                   <>
                     <div className="space-y-0.5">
                       {showReplyAllItem && onReplyAll && (
@@ -850,11 +890,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 {/* 底部通用基本功：导出 .eml 原信 */}
                 <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
                 <a
-                  href={api.getRawMessageUrl(detail.id)}
+                  href={api.getRawMessageUrl(activeMail.id)}
                   download
                   onClick={(e) => {
                     setMoreMenuOpen(false);
-                    handleRawMessageExportClick(e, detail.id, `maillite-${detail.id}.eml`);
+                    handleRawMessageExportClick(e, activeMail.id, `maillite-${activeMail.id}.eml`);
                   }}
                   className="w-full px-2.5 py-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200 transition-colors"
                 >
@@ -867,15 +907,16 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
         </div>
       </div>
 
-      {/* 邮件头部信息区（严格锁定 24px 垂直基准线 + 按需 36px 紧凑单行胶囊条） */}
+      {/* 邮件头部信息区（严格锁定 24px 垂直基准线 + 按需 36px 紧凑单行胶囊条；未命中缓存加载期亦以 0ms 瞬切渲染新邮件摘要表头） */}
       {(() => {
-        const isOutboundDetail = detail.direction === 'outbound';
-        const avatarAddr = isOutboundDetail ? detail.to_address : detail.from_address;
-        const avatarLabel = isOutboundDetail ? detail.to_address : detail.from_name;
-        const showBlockedImgHint =
-          viewMode === 'html' && detail.has_remote_images && !allowRemoteImages;
+        const isOutboundDetail = activeMail.direction === 'outbound';
+        const avatarAddr = isOutboundDetail ? activeMail.to_address : activeMail.from_address;
+        const avatarLabel = isOutboundDetail ? activeMail.to_address : activeMail.from_name;
+        const showBlockedImgHint = Boolean(
+          detail && viewMode === 'html' && detail.has_remote_images && !allowRemoteImages
+        );
         const showSmartStrip =
-          Boolean(detail.otp_code) || Boolean(smartActionLink) || showBlockedImgHint;
+          Boolean(activeMail.otp_code) || Boolean(smartActionLink) || showBlockedImgHint;
 
         return (
           <div className="px-4 md:px-6 pt-4 pb-3.5 bg-white dark:bg-[#12161f] border-b border-[#eef1f6] dark:border-white/[0.07] shrink-0 space-y-3">
@@ -890,10 +931,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex items-baseline justify-between gap-3">
                   <h1 className="text-[17px] font-bold text-slate-900 dark:text-slate-100 leading-snug break-words">
-                    {detail.subject || tr('（无主题）', '(No subject)')}
+                    {activeMail.subject || tr('（无主题）', '(No subject)')}
                   </h1>
                   <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
-                    {new Date(detail.received_at).toLocaleString(
+                    {new Date(activeMail.received_at).toLocaleString(
                       isEn ? 'en-US' : 'zh-CN',
                       { hour12: false }
                     )}
@@ -903,11 +944,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                   <span className="truncate max-w-full">
                     <strong className="font-semibold text-slate-800 dark:text-slate-200">
-                      {detail.from_name || detail.from_address}
+                      {activeMail.from_name || activeMail.from_address}
                     </strong>
-                    {detail.from_name && detail.from_address && (
+                    {activeMail.from_name && activeMail.from_address && (
                       <span className="text-slate-400 dark:text-slate-500 ml-1">
-                        &lt;{detail.from_address}&gt;
+                        &lt;{activeMail.from_address}&gt;
                       </span>
                     )}
                   </span>
@@ -917,36 +958,36 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   <span className="inline-flex flex-wrap items-center gap-1.5 text-[11.2px]">
                     <span>{tr('收件人:', 'To:')}</span>
                     <strong className="font-medium text-blue-700 bg-blue-50 dark:text-blue-300 dark:bg-blue-500/18 px-1.5 py-0.5 rounded-[5px]">
-                      {detail.account_email}
+                      {activeMail.account_email}
                     </strong>
-                    {detail.to_address &&
-                      detail.to_address.trim().toLowerCase() !==
-                        detail.account_email.trim().toLowerCase() && (
+                    {activeMail.to_address &&
+                      activeMail.to_address.trim().toLowerCase() !==
+                        activeMail.account_email.trim().toLowerCase() && (
                         <span className="text-slate-500 dark:text-slate-400">
-                          → {detail.to_address}
+                          → {activeMail.to_address}
                         </span>
                       )}
                   </span>
 
-                  {detail.mailbox && detail.mailbox.toUpperCase() !== 'INBOX' && (
+                  {activeMail.mailbox && activeMail.mailbox.toUpperCase() !== 'INBOX' && (
                     <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-medium">
-                      {detail.mailbox}
+                      {activeMail.mailbox}
                     </span>
                   )}
 
-                  {detail.raw_size > 0 && (
+                  {activeMail.raw_size > 0 && (
                     <span className="text-[11.2px] text-slate-400 dark:text-slate-500">
-                      · {tr(`大小 ${formatBytes(detail.raw_size)}`, `Size ${formatBytes(detail.raw_size)}`)}
+                      · {tr(`大小 ${formatBytes(activeMail.raw_size)}`, `Size ${formatBytes(activeMail.raw_size)}`)}
                     </span>
                   )}
                 </div>
 
-                {detail.cc_address && detail.cc_address.trim() && (
+                {activeMail.cc_address && activeMail.cc_address.trim() && (
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
                     <span className="font-medium text-slate-600 dark:text-slate-300">
                       {tr('抄送 (Cc):', 'Cc:')}
                     </span>{' '}
-                    <span>{detail.cc_address}</span>
+                    <span>{activeMail.cc_address}</span>
                   </div>
                 )}
               </div>
@@ -986,11 +1027,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             {/* 按需 36px 紧凑单行胶囊工具条（无验证码/激活链接/图片拦截时自动隐身） */}
             {showSmartStrip && (
               <div className="min-h-9 px-2.5 py-1 rounded-[9px] bg-[#f8fafc] dark:bg-[#0d1017] border border-slate-200/85 dark:border-white/[0.075] flex flex-wrap items-center gap-2 text-xs">
-                {detail.otp_code && (
+                {activeMail.otp_code && (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[6px] bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-900 dark:text-emerald-200 font-semibold">
                     <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     <span className="font-mono text-[13px] tracking-wider font-bold">
-                      {detail.otp_code}
+                      {activeMail.otp_code}
                     </span>
                     <button
                       type="button"
@@ -1066,7 +1107,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             )}
 
             {/* 附件卡片列表（图片/PDF 点击原生轻预览，右侧小图标支持一键直下） */}
-            {downloadableAttachments.length > 0 && (
+            {detail && downloadableAttachments.length > 0 && (
               <div className="pt-0.5 flex flex-wrap gap-2">
                 {downloadableAttachments.map((att) => {
                   const previewKind = getAttachmentPreviewKind(att);
@@ -1124,6 +1165,19 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       {/* 无套娃平铺信纸正文区（严格锁定 px-4 md:px-6 24px 垂直左对齐基准线） */}
       <div className="flex-1 min-h-0 overflow-hidden flex flex-col bg-white dark:bg-[#12161f] desktop-no-drag">
         {(() => {
+          if (!detail) {
+            return (
+              <div className="w-full flex-1 min-h-0 bg-white dark:bg-[#12161f] px-4 md:px-6 py-5 flex items-center justify-center text-xs text-slate-400 dark:text-slate-500">
+                {showInitialLoading ? (
+                  <span className="inline-flex items-center gap-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>{tr('正在读取邮件正文...', 'Loading message...')}</span>
+                  </span>
+                ) : null}
+              </div>
+            );
+          }
+
           const needsBilingualSandbox =
             bodyMode === 'rich' &&
             showTranslated &&
@@ -1139,6 +1193,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   frameKey={`${detail.id}-${showTranslated ? transMode : 'orig'}-${transRev}-${
                     effectiveMailDark ? 'dark' : 'light'
                   }-${allowRemoteImages ? 'img1' : 'img0'}-${hostApp ? 'host1' : 'host0'}`}
+                  contentIdentity={String(detail.id)}
                   title={`message-${detail.id}`}
                   src={iframeSrc}
                   dark={effectiveMailDark}

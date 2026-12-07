@@ -533,6 +533,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
             frameKey={`${message.id}-${mode}-${transRev}-${
               effectiveMailDark ? 'dark' : 'light'
             }-${allowRemoteImages ? 'img1' : 'img0'}-${hostApp ? 'host1' : 'host0'}`}
+            contentIdentity={String(message.id)}
             title={`tg-html-${message.id}`}
             src={iframeSrc}
             dark={effectiveMailDark}

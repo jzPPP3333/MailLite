@@ -69,6 +69,7 @@ interface MessageListProps {
   onSearchChange: (q: string) => void;
   onSelectFilter?: (filter: MailFilter, accountId?: number) => void;
   onSelectMessage: (msg: MessageSummary) => void;
+  onPrefetchMessage?: (msg: MessageSummary) => void;
   onToggleStar: (msg: MessageSummary) => void;
   onToggleRead?: (msg: MessageSummary) => void;
   onDeleteMessage?: (msg: MessageSummary) => void;
@@ -108,6 +109,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   onSearchChange,
   onSelectFilter,
   onSelectMessage,
+  onPrefetchMessage,
   onToggleStar,
   onToggleRead,
   onDeleteMessage,
@@ -661,6 +663,8 @@ export const MessageList: React.FC<MessageListProps> = ({
 
         {freshUnreadOTP && (
           <div
+            onMouseEnter={() => onPrefetchMessage?.(freshUnreadOTP)}
+            onPointerDown={() => onPrefetchMessage?.(freshUnreadOTP)}
             onClick={() => onSelectMessage(freshUnreadOTP)}
             className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] bg-emerald-50 dark:bg-emerald-500/12 border border-emerald-200/90 dark:border-emerald-500/28 cursor-pointer"
           >
@@ -765,8 +769,14 @@ export const MessageList: React.FC<MessageListProps> = ({
                   key={msg.id}
                   id={`classic-msg-${msg.id}`}
                   data-msg-card-id={msg.id}
+                  onMouseEnter={() => onPrefetchMessage?.(msg)}
+                  onPointerDown={() => onPrefetchMessage?.(msg)}
                   onClick={() => onSelectMessage(msg)}
-                  className={`group px-2.5 py-2.5 rounded-[11px] border transition-all duration-300 cursor-pointer relative flex items-start gap-2.5 ${
+                  className={`group px-2.5 py-2.5 rounded-[11px] border ${
+                    highlighted
+                      ? 'transition-all duration-300'
+                      : 'transition-colors duration-75'
+                  } cursor-pointer relative flex items-start gap-2.5 ${
                     highlighted
                       ? IS_LITE_EDITION
                         ? 'bg-emerald-50 border-emerald-400 ring-2 ring-emerald-500/70 shadow-sm dark:bg-emerald-950/50 dark:border-emerald-500/70'

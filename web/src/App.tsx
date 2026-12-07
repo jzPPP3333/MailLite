@@ -20,11 +20,18 @@ import {
 } from './api/client';
 import { Sidebar } from './components/Sidebar';
 import { MessageList } from './components/MessageList';
-import { MessageDetail } from './components/MessageDetail';
+import {
+  MessageDetail,
+  type MailTranslationPatch,
+} from './components/MessageDetail';
 import { AccountModal } from './components/AccountModal';
 import { CommandPalette } from './components/CommandPalette';
 import { SettingsModal } from './components/SettingsModal';
 import { IS_LITE_EDITION } from './edition';
+import {
+  createMessageDetailCache,
+  pickNeighborPrefetchIds,
+} from './utils/mailSwitchState';
 import {
   clearFocusMessageFromLocation,
   peekFocusMessageFromLocation,
@@ -210,6 +217,35 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const detailReqSeqRef = useRef(0);
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
+  const detailCacheRef = useRef(
+    createMessageDetailCache<MessageDetailType>(80)
+  );
+  const neighborPrefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+
+  useEffect(() => {
+    return () => {
+      if (neighborPrefetchTimerRef.current) {
+        clearTimeout(neighborPrefetchTimerRef.current);
+      }
+    };
+  }, []);
+
+  const prefetchMessageDetail = useCallback((id: number) => {
+    if (!id || id <= 0) return;
+    if (detailCacheRef.current.get(id)) return;
+    void detailCacheRef.current
+      .fetchOrReuse(id, (targetId) => api.getMessage(targetId, false))
+      .catch(() => null);
+  }, []);
+
+  const handlePrefetchSummary = useCallback(
+    (msg: MessageSummary) => {
+      prefetchMessageDetail(msg.id);
+    },
+    [prefetchMessageDetail]
+  );
 
   const loadMessages = useCallback(
     async (resetOffset = true, currentLen = 0, silent = false) => {
@@ -228,6 +264,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         setTotalMessages(res.total);
         if (resetOffset) {
           setMessages(res.items);
+          for (const topItem of res.items.slice(0, 3)) {
+            prefetchMessageDetail(topItem.id);
+          }
         } else {
           setMessages((prev) => [...prev, ...res.items]);
         }
@@ -237,7 +276,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         }
       }
     },
-    [selectedAccountId, selectedFilter, debouncedSearch]
+    [selectedAccountId, selectedFilter, debouncedSearch, prefetchMessageDetail]
   );
 
   const loadMessagesRef = useRef(loadMessages);
@@ -389,9 +428,17 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     const seq = ++detailReqSeqRef.current;
     setSelectedMessageId(msgId);
     setMobileReading(true);
-    setLoadingDetail(true);
+    const cachedFocus = detailCacheRef.current.get(msgId);
+    if (cachedFocus) {
+      setDetail(cachedFocus.is_read ? cachedFocus : { ...cachedFocus, is_read: true });
+      setLoadingDetail(false);
+    } else {
+      setDetail((prev) => (prev && prev.id === msgId ? prev : null));
+      setLoadingDetail(true);
+    }
     try {
       const full = await api.getMessage(msgId, true);
+      detailCacheRef.current.set(full);
       if (seq !== detailReqSeqRef.current) return;
       setDetail(full);
 
@@ -512,49 +559,97 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const sseConnectedRef = useRef(sseConnected);
   sseConnectedRef.current = sseConnected;
 
-  const handleSelectMessage = useCallback(async (msg: MessageSummary) => {
-    const seq = ++detailReqSeqRef.current;
-    setSelectedMessageId(msg.id);
-    if (
-      typeof window !== 'undefined' &&
-      window.innerWidth < 768 &&
-      window.history.state?.mhSubView !== 'detail'
-    ) {
-      window.history.pushState({ mhSubView: 'detail' }, '', window.location.href);
-    }
-    setMobileReading(true);
-    setLoadingDetail(true);
+  const handleSelectMessage = useCallback(
+    async (msg: MessageSummary) => {
+      const seq = ++detailReqSeqRef.current;
+      setSelectedMessageId(msg.id);
+      if (
+        typeof window !== 'undefined' &&
+        window.innerWidth < 768 &&
+        window.history.state?.mhSubView !== 'detail'
+      ) {
+        window.history.pushState({ mhSubView: 'detail' }, '', window.location.href);
+      }
+      setMobileReading(true);
 
-    if (typeof document !== 'undefined') {
-      window.requestAnimationFrame(() => {
-        document
-          .querySelector<HTMLElement>(`[data-msg-card-id="${msg.id}"]`)
-          ?.scrollIntoView({ block: 'nearest' });
-      });
-    }
+      if (typeof document !== 'undefined') {
+        window.requestAnimationFrame(() => {
+          document
+            .querySelector<HTMLElement>(`[data-msg-card-id="${msg.id}"]`)
+            ?.scrollIntoView({ block: 'nearest' });
+        });
+      }
 
-    try {
-      const full = await api.getMessage(msg.id, true);
-      if (seq !== detailReqSeqRef.current) return;
-      setDetail(full);
       if (!msg.is_read) {
         setMessages((prev) =>
           prev.map((m) => (m.id === msg.id ? { ...m, is_read: true } : m))
         );
-        if (!sseConnectedRef.current) {
-          loadOverview();
+        detailCacheRef.current.patch(msg.id, (d) => ({ ...d, is_read: true }));
+        api
+          .messageAction('mark_read', [msg.id])
+          .then(() => {
+            if (!sseConnectedRef.current) {
+              loadOverview();
+            }
+          })
+          .catch(() => null);
+      }
+
+      if (neighborPrefetchTimerRef.current) {
+        clearTimeout(neighborPrefetchTimerRef.current);
+      }
+      neighborPrefetchTimerRef.current = setTimeout(() => {
+        neighborPrefetchTimerRef.current = null;
+        for (const neighborId of pickNeighborPrefetchIds(
+          messagesRef.current,
+          msg.id
+        )) {
+          prefetchMessageDetail(neighborId);
+        }
+      }, 20);
+
+      const cached = detailCacheRef.current.get(msg.id);
+      if (cached) {
+        const normalized = cached.is_read ? cached : { ...cached, is_read: true };
+        if (!cached.is_read) {
+          detailCacheRef.current.set(normalized);
+        }
+        setDetail(normalized);
+        setLoadingDetail(false);
+        return;
+      }
+
+      // 未命中内存缓存时，立即清退上一封旧邮件详情（由 pendingSummary 0ms 瞬切渲染新邮件表头），并走纯只读通道拉取正文避免写锁阻塞
+      setDetail((prev) => (prev && prev.id === msg.id ? prev : null));
+      setLoadingDetail(true);
+      try {
+        const fetched = await detailCacheRef.current.fetchOrReuse(msg.id, (id) =>
+          api.getMessage(id, false)
+        );
+        const readyFull = fetched.is_read
+          ? fetched
+          : { ...fetched, is_read: true };
+        if (!fetched.is_read) {
+          detailCacheRef.current.set(readyFull);
+        }
+        if (seq !== detailReqSeqRef.current) return;
+        setDetail(readyFull);
+      } finally {
+        if (seq === detailReqSeqRef.current) {
+          setLoadingDetail(false);
         }
       }
-    } finally {
-      if (seq === detailReqSeqRef.current) {
-        setLoadingDetail(false);
-      }
-    }
-  }, [loadOverview]);
+    },
+    [loadOverview, prefetchMessageDetail]
+  );
 
   const handleToggleStarInList = useCallback(
-    async (msg: MessageSummary) => {
+    async (msg: MessageSummary | MessageDetailType) => {
       const nextStar = !msg.is_starred;
+      detailCacheRef.current.patch(msg.id, (d) => ({
+        ...d,
+        is_starred: nextStar,
+      }));
       setMessages((prev) =>
         prev.map((m) => (m.id === msg.id ? { ...m, is_starred: nextStar } : m))
       );
@@ -570,6 +665,10 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const handleToggleReadMessage = useCallback(
     async (msg: MessageSummary | MessageDetailType) => {
       const nextRead = !msg.is_read;
+      detailCacheRef.current.patch(msg.id, (d) => ({
+        ...d,
+        is_read: nextRead,
+      }));
       setDetail((prev) =>
         prev && prev.id === msg.id ? { ...prev, is_read: nextRead } : prev
       );
@@ -600,6 +699,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         idx >= 0 ? curList[idx] : targetMsg;
 
       // 乐观移除并平滑切走下一封（桌面端连续批处理）
+      detailCacheRef.current.delete(targetMsg.id);
       setMessages((prev) => prev.filter((m) => m.id !== targetMsg.id));
       setTotalMessages((t) => Math.max(0, t - 1));
 
@@ -673,6 +773,11 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     } else {
       setMessages((prev) => prev.map((m) => ({ ...m, is_read: true })));
     }
+    detailCacheRef.current.patchAll((d) =>
+      selectedAccountId === 0 || d.account_id === selectedAccountId
+        ? { ...d, is_read: true }
+        : d
+    );
     setDetail((prev) => (prev ? { ...prev, is_read: true } : prev));
     loadOverview();
   }, [selectedFilter, selectedAccountId, loadOverview]);
@@ -738,13 +843,22 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         handleOpenNewCompose();
       }
       if (payload.message_id && payload.message_id > 0) {
+        const targetId = payload.message_id;
         const seq = ++detailReqSeqRef.current;
-        setSelectedMessageId(payload.message_id);
+        setSelectedMessageId(targetId);
         setMobileReading(true);
-        setLoadingDetail(true);
+        const cachedNav = detailCacheRef.current.get(targetId);
+        if (cachedNav) {
+          setDetail(cachedNav.is_read ? cachedNav : { ...cachedNav, is_read: true });
+          setLoadingDetail(false);
+        } else {
+          setDetail((prev) => (prev && prev.id === targetId ? prev : null));
+          setLoadingDetail(true);
+        }
         api
-          .getMessage(payload.message_id, true)
+          .getMessage(targetId, true)
           .then((full) => {
+            detailCacheRef.current.set(full);
             if (seq !== detailReqSeqRef.current) return;
             setDetail(full);
           })
@@ -974,6 +1088,22 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     [selectedAccountId, accounts]
   );
 
+  const pendingDetailSummary = useMemo(() => {
+    if (selectedMessageId === null) return null;
+    if (detail && detail.id === selectedMessageId) return null;
+    return messages.find((m) => m.id === selectedMessageId) || null;
+  }, [selectedMessageId, detail, messages]);
+
+  const handleTranslationUpdated = useCallback(
+    (messageId: number, patch: MailTranslationPatch) => {
+      detailCacheRef.current.patch(messageId, (d) => ({ ...d, ...patch }));
+      setDetail((prev) =>
+        prev && prev.id === messageId ? { ...prev, ...patch } : prev
+      );
+    },
+    []
+  );
+
   const currentListTitle = useMemo(() => {
     const filterTitle = (() => {
       switch (selectedFilter) {
@@ -1093,6 +1223,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           onSearchChange={setSearchInput}
           onSelectFilter={handleSelectFilter}
           onSelectMessage={handleSelectMessage}
+          onPrefetchMessage={handlePrefetchSummary}
           onToggleStar={handleToggleStarInList}
           onToggleRead={handleToggleReadMessage}
           onDeleteMessage={handleDeleteMessage}
@@ -1125,6 +1256,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       >
         <MessageDetail
           detail={detail}
+          pendingSummary={pendingDetailSummary}
           loading={loadingDetail}
           resolvedTheme={resolvedTheme}
           onBackMobile={handleBackMobileFromDetail}
@@ -1132,6 +1264,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           onToggleRead={handleToggleReadMessage}
           onToggleStar={handleToggleStarInList}
           onDelete={handleDeleteMessage}
+          onTranslationUpdated={handleTranslationUpdated}
           onReply={
             !IS_LITE_EDITION
               ? (d) => void handleOpenDetailCompose(d, 'reply')
