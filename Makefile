@@ -1,4 +1,4 @@
-.PHONY: all web web-lite build build-full build-lite build-both reload release-lite release-full release-all test run run-lite bump version-check sync-formula
+.PHONY: all web web-lite build build-full build-lite build-both reload release-lite release-full release-all test run run-lite bump version-check sync-formula status release-preview wt-sync cockpit cockpit-tern cockpit-sidecar cockpit-pip cockpit-stop
 
 BINARY      := bin/mailbox-hub
 BINARY_LITE := bin/mailbox-hub-lite
@@ -95,3 +95,34 @@ version-check:
 
 sync-formula:
 	./scripts/bump-version.sh --sync-formula $(V)
+
+# 1秒巡检5大工作树未提交状态、领先/落后偏离度、端口探针与三栏版本篮子
+status:
+	@./scripts/release-radar.sh status
+
+# 自动按 feat / perf / fix / 模块热力 汇总待发版增量账单 (支持 RANGE=v1.2.2..v1.2.3 回顾历史)
+release-preview:
+	@./scripts/release-radar.sh preview $(RANGE)
+
+# 安全快进对齐所有无脏改动且无未合入提交的空闲子工作树至最新 dev
+wt-sync:
+	@./scripts/release-radar.sh sync
+
+# 启动并打开本地「新版本统筹可视化驾驶舱」面板 (http://127.0.0.1:18899)
+cockpit:
+	@python3 ./scripts/release-cockpit.py
+
+# 在 Tern 内作为独立常驻「发版工作台」标签页打开/聚焦
+cockpit-tern:
+	@python3 ./scripts/release-cockpit.py --tern
+
+# 在 Tern 当前终端右侧同屏分屏侧栏挂载发版工作台
+cockpit-sidecar:
+	@python3 ./scripts/release-cockpit.py --tern-split
+
+# 在 Tern 右上角以画中画悬浮小窗 (PiP) 挂载发版工作台
+cockpit-pip:
+	@python3 ./scripts/release-cockpit.py --tern-pip
+
+cockpit-stop:
+	@python3 ./scripts/release-cockpit.py --stop
