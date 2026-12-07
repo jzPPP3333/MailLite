@@ -84,10 +84,10 @@ export const MailSandboxFrame: React.FC<MailSandboxFrameProps> = ({
     const indicatorTimer = window.setTimeout(() => {
       setShowSlowIndicator(true);
     }, 150);
-    // 若邮件内包含慢速外部图片阻塞 window.onload，240ms 时本地 HTML 与底色早已完成排版，主动晋升避免切信卡顿
+    // 若邮件内包含极慢外部死链图片长期阻塞 window.onload，1200ms 兜底晋升避免永久挂起
     const fallbackPromoteTimer = window.setTimeout(() => {
       commitSlotReady(pendingKey);
-    }, 240);
+    }, 1200);
     return () => {
       window.clearTimeout(indicatorTimer);
       window.clearTimeout(fallbackPromoteTimer);

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   MailOpen,
   Mail,
@@ -34,6 +34,7 @@ import {
   type DefaultMailBodyMode,
 } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
+import { NativeRichMailBody } from '../tg/NativeRichMailBody';
 import { MailSandboxFrame } from './MailSandboxFrame';
 
 interface MessageDetailProps {
@@ -85,18 +86,22 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   const [translatedBody, setTranslatedBody] = useState(
     detail?.translated_body || ''
   );
+  const [translatedHTML, setTranslatedHTML] = useState(
+    detail?.translated_html || ''
+  );
   const [hasTranslatedHTML, setHasTranslatedHTML] = useState(
     Boolean(detail?.has_translated_html)
   );
   const [transRev, setTransRev] = useState(0);
   const [translateErr, setTranslateErr] = useState('');
   const translateReqSeqRef = useRef(0);
+  const richScrollRef = useRef<HTMLDivElement | null>(null);
   const [trackedDetailId, setTrackedDetailId] = useState<number | null>(
     detail?.id ?? null
   );
   const [showInitialLoading, setShowInitialLoading] = useState(false);
 
-  // 渲染期同步对齐新邮件状态，避免 useEffect 晚一帧重置造成 iframe 二次重建闪烁
+  // 渲染期同步对齐新邮件状态，避免 useEffect 晚一帧重置造成二次渲染闪烁
   if ((detail?.id ?? null) !== trackedDetailId) {
     setTrackedDetailId(detail?.id ?? null);
     setShowTranslated(false);
@@ -107,11 +112,18 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     setAllowRemoteImages(defaultAllowRemoteImages);
     setTranslatedSubject(detail?.translated_subject || '');
     setTranslatedBody(detail?.translated_body || '');
+    setTranslatedHTML(detail?.translated_html || '');
     setHasTranslatedHTML(Boolean(detail?.has_translated_html));
     setTransRev(0);
     setCopiedOTP(false);
     setCopiedVerify(false);
   }
+
+  useLayoutEffect(() => {
+    if (richScrollRef.current) {
+      richScrollRef.current.scrollTop = 0;
+    }
+  }, [detail?.id, bodyMode]);
 
   useEffect(() => {
     setBodyMode(defaultBodyMode);
@@ -217,6 +229,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       if (reqSeq !== translateReqSeqRef.current) return;
       setTranslatedSubject(res.translated_subject || '');
       setTranslatedBody(res.translated_body || '');
+      setTranslatedHTML(res.translated_html || '');
       setHasTranslatedHTML(Boolean(res.has_translated_html));
       setTransRev((r) => r + 1);
       setShowTranslated(true);
@@ -673,29 +686,69 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
         )}
       </div>
 
-      {/* 正文内容区：富文本模式在双缓冲沙箱 iframe 中渲染原版或原位翻译版 HTML，切换邮件零闪白 */}
+      {/* 正文内容区：「富文本」采用 Shadow DOM 原生同步直渲（零 iframe 零闪白），「原信排版」采用双缓冲隔离沙箱 iframe */}
       <div className="flex-1 p-3 md:p-4 overflow-hidden flex flex-col">
-        {viewMode === 'html' ? (
-          <MailSandboxFrame
-            frameKey={`${detail.id}-${showTranslated ? transMode : 'orig'}-${transRev}-${
-              effectiveMailDark ? 'dark' : 'light'
-            }-${allowRemoteImages ? 'img1' : 'img0'}`}
-            title={`message-${detail.id}`}
-            src={iframeSrc}
-            dark={effectiveMailDark}
-          />
-        ) : (
-          <div className="w-full flex-1 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 overflow-y-auto">
-            <pre className="whitespace-pre-wrap break-words font-sans text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
-              {showTranslated
-                ? transMode === 'bilingual' && detail.text_body
-                  ? `${detail.text_body}\n\n──────── ${tr('中文译文', 'Translation')} ────────\n\n${translatedBody}`
-                  : translatedBody || tr('（无纯文本译文）', '(No plain-text translation)')
-                : detail.text_body ||
-                  tr('（此邮件无纯文本内容）', '(No plain-text content in this message)')}
-            </pre>
-          </div>
-        )}
+        {(() => {
+          const needsBilingualSandbox =
+            bodyMode === 'rich' &&
+            showTranslated &&
+            transMode === 'bilingual' &&
+            Boolean(detail.html_body);
+          const useOriginalSandbox =
+            bodyMode === 'original' || needsBilingualSandbox;
+
+          if (useOriginalSandbox) {
+            return (
+              <MailSandboxFrame
+                frameKey={`${detail.id}-${showTranslated ? transMode : 'orig'}-${transRev}-${
+                  effectiveMailDark ? 'dark' : 'light'
+                }-${allowRemoteImages ? 'img1' : 'img0'}`}
+                title={`message-${detail.id}`}
+                src={iframeSrc}
+                dark={effectiveMailDark}
+              />
+            );
+          }
+
+          const activeRichHTML =
+            bodyMode === 'rich'
+              ? showTranslated
+                ? translatedHTML || (!translatedBody ? detail.html_body : '')
+                : detail.html_body
+              : '';
+
+          return (
+            <div
+              ref={richScrollRef}
+              className="w-full flex-1 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 overflow-y-auto"
+            >
+              {activeRichHTML ? (
+                <NativeRichMailBody
+                  messageId={detail.id}
+                  html={activeRichHTML}
+                  variant="rich"
+                  attachments={detail.attachments}
+                  resolvedTheme={resolvedTheme}
+                  allowRemoteImages={allowRemoteImages}
+                  collapsible={false}
+                />
+              ) : (
+                <pre className="whitespace-pre-wrap break-words font-sans text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
+                  {showTranslated
+                    ? transMode === 'bilingual' && detail.text_body
+                      ? `${detail.text_body}\n\n──────── ${tr('中文译文', 'Translation')} ────────\n\n${translatedBody}`
+                      : translatedBody ||
+                        tr('（无纯文本译文）', '(No plain-text translation)')
+                    : detail.text_body ||
+                      tr(
+                        '（此邮件无纯文本内容）',
+                        '(No plain-text content in this message)'
+                      )}
+                </pre>
+              )}
+            </div>
+          );
+        })()}
       </div>
     </main>
   );
