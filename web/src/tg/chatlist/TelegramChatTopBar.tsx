@@ -53,6 +53,7 @@ interface TelegramChatTopBarProps {
   onSearchEnterFirst: () => void;
   onOpenPalette: () => void;
   onOpenTriage: () => void;
+  onRefreshTriage?: () => void;
   onOpenCompose: () => void;
   onSyncAll: () => void;
   onOpenAddAccount: () => void;
@@ -70,7 +71,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
     themeMode, resolvedTheme, onToggleSidebar, onChangeViewMode, onChangeCategory,
     onChangeFolder, onChangeActiveFolder, onChangeGroupSortMode, onOpenCreateFolder,
     onEditFolder, onReorderFolders, onToggleArchivedView, onChangeAccountScope,
-    onSearchChange, onSearchEnterFirst, onOpenPalette, onOpenTriage, onOpenCompose,
+    onSearchChange, onSearchEnterFirst, onOpenPalette, onOpenTriage, onRefreshTriage, onOpenCompose,
     onSyncAll, onOpenAddAccount, onEditAccount, onOpenSettings, onToggleTheme, onSwitchClassic,
   } = props;
 
@@ -282,20 +283,21 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
             onClick={(e) => {
               e.stopPropagation();
               setFilterMenuOpen(false);
-              setAppMenuOpen((v) => !v);
+              setAppMenuOpen((prev) => {
+                const next = !prev;
+                if (next) onRefreshTriage?.();
+                return next;
+              });
             }}
             title={tr('App 与功能菜单', 'App & Features')}
             aria-label={tr('App 与功能菜单', 'App & Features')}
-            className={`relative w-7.5 h-7.5 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+            className={`w-7.5 h-7.5 rounded-full flex items-center justify-center transition-all cursor-pointer ${
               appMenuOpen
                 ? 'bg-tg-accent text-white shadow-xs'
                 : 'tg-mac-icon-btn'
             }`}
           >
             <LayoutGrid className="w-3.5 h-3.5" />
-            {triageBadgeCount > 0 && !appMenuOpen && (
-              <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-tg-accent ring-2 ring-tg-sidebar-light dark:ring-tg-panel" />
-            )}
           </button>
 
           {/* 2. 新邮件（Full 版）或 快速分拣（Lite 版） */}
@@ -315,14 +317,9 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
               onClick={onOpenTriage}
               title={tr('一分钟快速分拣', 'Quick Triage')}
               aria-label={tr('一分钟快速分拣', 'Quick Triage')}
-              className="relative w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer"
+              className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer"
             >
               <ListChecks className="w-3.5 h-3.5" />
-              {triageBadgeCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-1 rounded-full bg-tg-accent text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
-                  {triageBadgeCount > 99 ? '99+' : triageBadgeCount}
-                </span>
-              )}
             </button>
           )}
 
@@ -380,7 +377,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                   <span>{tr('一分钟快速分拣', 'Quick Triage')}</span>
                 </span>
                 {triageBadgeCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-tg-accent text-white text-[10px] font-semibold tabular-nums">
+                  <span className="px-1.5 py-0.5 rounded-full bg-tg-accent/14 text-tg-accent-ink dark:bg-white/[0.12] dark:text-tg-accent-soft text-[10px] font-semibold tabular-nums">
                     {triageBadgeCount}
                   </span>
                 )}

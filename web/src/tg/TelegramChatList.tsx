@@ -99,6 +99,7 @@ interface TelegramChatListProps {
   onSearchEnterFirst: () => void;
   onOpenPalette: () => void;
   onOpenTriage: () => void;
+  onRefreshTriage?: () => void;
   onSelectChat: (chat: ActiveChatTarget) => void;
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
   onMarkSenderRead: (senderKey: string) => void;
@@ -155,6 +156,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   onSearchEnterFirst,
   onOpenPalette,
   onOpenTriage,
+  onRefreshTriage,
   onSelectChat,
   onPrefAction,
   onMarkSenderRead,
@@ -384,6 +386,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         onSearchEnterFirst={onSearchEnterFirst}
         onOpenPalette={onOpenPalette}
         onOpenTriage={onOpenTriage}
+        onRefreshTriage={onRefreshTriage}
         onOpenCompose={onOpenCompose}
         onSyncAll={onSyncAll}
         onOpenAddAccount={onOpenAddAccount}

@@ -322,7 +322,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
               .messageAction('mark_read', unreadIds)
               .then(() => {
                 loadThreads(true);
-                refreshTriageBadge();
               })
               .catch(() => null);
           } else {
@@ -354,7 +353,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         }
       }
     },
-    [debouncedChatSearch, viewMode, accountScopeId, folder, loadThreads, refreshTriageBadge]
+    [debouncedChatSearch, viewMode, accountScopeId, folder, loadThreads]
   );
 
   useEffect(() => {
@@ -364,8 +363,11 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   useEffect(() => {
     loadThreads(false);
+  }, [loadThreads]);
+
+  useEffect(() => {
     refreshTriageBadge();
-  }, [loadThreads, refreshTriageBadge]);
+  }, [refreshTriageBadge]);
 
   const channelFilter = activeChat?.kind === 'channel' ? folder : 'all';
   useEffect(() => {
@@ -419,8 +421,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     onOpenCompose: !IS_LITE_EDITION ? () => handleOpenComposeModal('', undefined) : undefined,
   });
 
-  const runtimeRef = useRef({ activeChat, accountScopeId, debouncedChatSearch, loadThreads, loadChatMessages, refreshTriageBadge });
-  runtimeRef.current = { activeChat, accountScopeId, debouncedChatSearch, loadThreads, loadChatMessages, refreshTriageBadge };
+  const runtimeRef = useRef({ activeChat, accountScopeId, debouncedChatSearch, loadThreads, loadChatMessages });
+  runtimeRef.current = { activeChat, accountScopeId, debouncedChatSearch, loadThreads, loadChatMessages };
 
   useMailboxSSE({
     onConnectionChange: setSseConnected,
@@ -451,7 +453,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           historyRefreshTimerRef.current = null;
         }
         cur.loadThreads(true);
-        cur.refreshTriageBadge();
         const inRoom =
           cur.activeChat &&
           !cur.debouncedChatSearch &&
@@ -461,14 +462,12 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         historyRefreshTimerRef.current = setTimeout(() => {
           historyRefreshTimerRef.current = null;
           runtimeRef.current.loadThreads(true);
-          runtimeRef.current.refreshTriageBadge();
         }, 2500);
       }
     },
     onNewMessage: (incoming) => {
       const cur = runtimeRef.current;
       cur.loadThreads(true);
-      cur.refreshTriageBadge();
       const target = cur.activeChat;
       if (!target || cur.debouncedChatSearch) return;
 
@@ -608,7 +607,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         clearFocusMessageFromLocation();
         loadOverview();
         loadThreads(true);
-        refreshTriageBadge();
       } catch {
         clearFocusMessageFromLocation();
       }
@@ -620,7 +618,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       folder,
       loadOverview,
       loadThreads,
-      refreshTriageBadge,
       setDebouncedChatSearch,
       viewMode,
     ]
@@ -647,7 +644,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   useWakeAutoSync(() => {
     loadOverview();
     loadThreads(true);
-    refreshTriageBadge();
     const cur = runtimeRef.current;
     if (cur.activeChat && !cur.debouncedChatSearch) {
       cur.loadChatMessages(cur.activeChat, true, 0).catch(() => null);
@@ -678,7 +674,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       });
     }
     loadThreads(true);
-    refreshTriageBadge();
   };
 
   const handleOpenCreateFolder = useCallback((senderKey = '') => {
@@ -796,7 +791,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     }
     loadOverview();
     loadThreads(true);
-    refreshTriageBadge();
   };
 
   const handleSearchEnterFirst = () => {
@@ -852,10 +846,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       Promise.all([
         loadOverview(),
         loadThreads(true),
-        refreshTriageBadge(),
         activeChat ? loadChatMessages(activeChat, true, 0) : Promise.resolve(),
       ]),
-    [loadOverview, loadThreads, refreshTriageBadge, activeChat, loadChatMessages]
+    [loadOverview, loadThreads, activeChat, loadChatMessages]
   );
 
   useEffect(() => {
@@ -934,7 +927,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     setMessagesDesc((prev) => prev.map((m) => (m.id === msg.id ? { ...m, is_starred: nextStar } : m)));
     await api.messageAction(nextStar ? 'star' : 'unstar', [msg.id]);
     loadThreads(true);
-    refreshTriageBadge();
   };
 
   const handleToggleRead = async (msg: ChatBubbleMessage) => {
@@ -943,7 +935,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     await api.messageAction(nextRead ? 'mark_read' : 'mark_unread', [msg.id]);
     loadOverview();
     loadThreads(true);
-    refreshTriageBadge();
   };
 
   const handleDeleteMessage = async (msg: ChatBubbleMessage) => {
@@ -965,14 +956,12 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       await delPromise;
       loadOverview();
       loadThreads(true);
-      refreshTriageBadge();
     } catch {
       if (undoToastRef.current?.deletedMessageIds?.includes(msg.id)) {
         dismissUndoToast();
       }
       loadOverview();
       loadThreads(true);
-      refreshTriageBadge();
       if (activeChatRef.current) {
         loadChatMessages(activeChatRef.current, true, 0).catch(() => null);
       }
@@ -996,7 +985,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     setUnreadBanner(null);
     loadOverview();
     loadThreads(true);
-    refreshTriageBadge();
   };
 
   const handleUpdateCachedTranslation = useCallback(
@@ -1062,7 +1050,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onToggleArchivedView={(open) => { setViewingArchived(open); setActiveChat(null); setMobileInRoom(false); }}
           onChangeAccountScope={setAccountScopeId} onSearchChange={setSearchInput}
           onSearchEnterFirst={handleSearchEnterFirst} onOpenPalette={() => setPaletteOpen(true)}
-          onOpenTriage={() => setTriageOpen(true)} onSelectChat={handleSelectChat}
+          onOpenTriage={() => setTriageOpen(true)} onRefreshTriage={refreshTriageBadge} onSelectChat={handleSelectChat}
           onPrefAction={handlePrefAction} onMarkSenderRead={handleMarkSenderReadInList}
           onOpenCompose={() => handleOpenComposeModal('', undefined)}
           onSyncAll={handleSyncAll} onSyncAccount={handleSyncSingleAccount}
