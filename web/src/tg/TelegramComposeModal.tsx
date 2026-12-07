@@ -278,10 +278,15 @@ export async function fileToOutgoingAttachment(
 
 function getComposeDraftStorageKey(
   replyToMsgId?: number,
-  forwardFromMsgId?: number
+  forwardFromMsgId?: number,
+  defaultTo?: string
 ): string {
   const refId = replyToMsgId || forwardFromMsgId;
-  return refId ? `mh_compose_draft_msg_${refId}` : 'mh_compose_draft_new';
+  if (refId) {
+    return `mh_compose_draft_msg_${refId}`;
+  }
+  const cleanTo = (defaultTo || '').trim().toLowerCase();
+  return cleanTo ? `mh_compose_draft_to:${cleanTo}` : 'mh_compose_draft_new';
 }
 
 export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
@@ -326,7 +331,8 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
 
   const draftStorageKey = getComposeDraftStorageKey(
     replyToMsgId,
-    forwardFromMsgId
+    forwardFromMsgId,
+    defaultTo
   );
 
   // 打开弹窗时初始化预设或恢复本地草稿
@@ -375,20 +381,67 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         // ignore corrupted draft
       }
 
+      const explicitTo = defaultTo.trim();
+      const hasExplicitInlineDraft =
+        mode === 'compose' &&
+        !replyToMsgId &&
+        !forwardFromMsgId &&
+        Boolean(initialBody.trim() || initialSubject.trim());
+
       if (loadedDraft) {
         const draftAccId =
           (loadedDraft.accountId &&
             accounts.find((a) => a.id === loadedDraft!.accountId)?.id) ||
           preferred;
-        setFromAccountId(draftAccId);
-        setTo(loadedDraft.to || defaultTo);
+        const draftTo = (loadedDraft.to || '').trim();
+        const draftMatchesExplicitTo =
+          Boolean(explicitTo) &&
+          Boolean(draftTo) &&
+          (draftTo.toLowerCase() === explicitTo.toLowerCase() ||
+            (() => {
+              const expAddrs = extractEmailAddresses(explicitTo).map((a) =>
+                a.toLowerCase()
+              );
+              const dftAddrs = extractEmailAddresses(draftTo).map((a) =>
+                a.toLowerCase()
+              );
+              return (
+                expAddrs.length > 0 &&
+                expAddrs.every((addr) => dftAddrs.includes(addr))
+              );
+            })());
+        const resolvedTo = explicitTo
+          ? draftMatchesExplicitTo
+            ? draftTo
+            : explicitTo
+          : draftTo || defaultTo;
+
+        setFromAccountId(
+          hasExplicitInlineDraft && defaultAccountId ? preferred : draftAccId
+        );
+        setTo(resolvedTo);
         setCc(loadedDraft.cc || '');
         setBcc(loadedDraft.bcc || '');
         setShowCc(Boolean(loadedDraft.cc?.trim() || initialCc.trim()));
         setShowBcc(Boolean(loadedDraft.bcc?.trim()));
-        setSubject(loadedDraft.subject || '');
-        setBody(loadedDraft.body || '');
-        setRestoredDraft(true);
+        setSubject(
+          hasExplicitInlineDraft
+            ? initialSubject.trim()
+              ? initialSubject
+              : loadedDraft.subject || ''
+            : loadedDraft.subject || ''
+        );
+        setBody(
+          hasExplicitInlineDraft
+            ? initialBody.trim()
+              ? initialBody
+              : loadedDraft.body || ''
+            : loadedDraft.body || ''
+        );
+        if (hasExplicitInlineDraft) {
+          isDirtyRef.current = true;
+        }
+        setRestoredDraft(!hasExplicitInlineDraft);
       } else {
         setFromAccountId(preferred);
         setTo(defaultTo);
@@ -398,6 +451,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         setShowBcc(false);
         setSubject(initialSubject);
         setBody(initialBody);
+        if (hasExplicitInlineDraft) {
+          isDirtyRef.current = true;
+        }
         setRestoredDraft(false);
       }
 
@@ -409,7 +465,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             area.setSelectionRange(0, 0);
             area.scrollTop = 0;
           }
-        } else if (!defaultTo && !loadedDraft?.to) {
+        } else if (!explicitTo && !loadedDraft?.to?.trim()) {
           toInputRef.current?.focus();
         } else {
           bodyTextareaRef.current?.focus();
@@ -429,6 +485,8 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     initialCc,
     initialSubject,
     initialBody,
+    replyToMsgId,
+    forwardFromMsgId,
     draftStorageKey,
     accounts,
     fromAccountId,

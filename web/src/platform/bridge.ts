@@ -1,4 +1,5 @@
 // 极薄跨端原生宿主桥接层（纯标准同源 HTTP，零绑定 Wails/Tauri 私有 SDK，桌面端 Wails v3 与未来 gomobile 100% 共用）
+import { useSyncExternalStore } from 'react';
 
 export type HostPlatform = 'macos' | 'windows' | 'linux' | 'ios' | 'android' | 'web';
 
@@ -241,8 +242,20 @@ function setCachedState(next: HostState): void {
   });
 }
 
+function isEnLocale(): boolean {
+  try {
+    return localStorage.getItem('mh_lang') === 'en';
+  } catch {
+    return false;
+  }
+}
+
 export function isHostApp(): boolean {
   return Boolean(cachedState.is_host);
+}
+
+export function useIsHostApp(): boolean {
+  return useSyncExternalStore(subscribeHostState, isHostApp, () => false);
 }
 
 export function getHostPlatform(): HostPlatform {
@@ -302,6 +315,19 @@ export function initPlatformBridge(): Promise<HostState> {
             // ignore
           }
         }
+        // 随机端口模式下本地无主题记录时，从宿主持久化偏好回填并同步主题状态
+        if (st.theme === 'light' || st.theme === 'dark' || st.theme === 'system') {
+          try {
+            if (!localStorage.getItem('mh_theme_mode')) {
+              localStorage.setItem('mh_theme_mode', st.theme);
+              window.dispatchEvent(
+                new CustomEvent('maillite:sync-theme', { detail: st.theme })
+              );
+            }
+          } catch {
+            // ignore
+          }
+        }
       }
       return st;
     });
@@ -324,7 +350,21 @@ function isExternalHref(rawHref: string): boolean {
 
 export async function openExternalUrl(rawURL: string): Promise<boolean> {
   const cleaned = (rawURL || '').trim();
-  if (!cleaned) return false;
+  if (!cleaned || /[\u0000-\u001f\u007f-\u009f]/.test(cleaned)) {
+    return false;
+  }
+  try {
+    const u = new URL(cleaned);
+    if (
+      u.protocol !== 'http:' &&
+      u.protocol !== 'https:' &&
+      u.protocol !== 'mailto:'
+    ) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
   if (!isHostApp()) {
     window.open(cleaned, '_blank', 'noopener,noreferrer');
     return true;
@@ -361,8 +401,12 @@ export async function saveHostAttachment(
   filename: string,
   rawEml = false
 ): Promise<{ ok: boolean; cancelled?: boolean; saved_path?: string; error?: string }> {
+  const isEn = isEnLocale();
   if (!isHostApp()) {
-    return { ok: false, error: 'not in host mode' };
+    return {
+      ok: false,
+      error: isEn ? 'Not in desktop host mode' : '当前不在桌面宿主模式',
+    };
   }
   try {
     const res = await fetch('/api/host/save-attachment', {
@@ -377,7 +421,12 @@ export async function saveHostAttachment(
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      return { ok: false, error: data.error || `保存失败 (${res.status})` };
+      return {
+        ok: false,
+        error:
+          data.error ||
+          (isEn ? `Save failed (${res.status})` : `保存失败 (${res.status})`),
+      };
     }
     return {
       ok: true,
@@ -385,7 +434,11 @@ export async function saveHostAttachment(
       saved_path: data.saved_path || '',
     };
   } catch (err: any) {
-    return { ok: false, error: err?.message || '保存附件失败' };
+    return {
+      ok: false,
+      error:
+        err?.message || (isEn ? 'Failed to save attachment' : '保存附件失败'),
+    };
   }
 }
 
@@ -428,7 +481,13 @@ export async function pickAndMigrateDataDir(): Promise<{
   state?: HostState;
   error?: string;
 }> {
-  if (!isHostApp()) return { ok: false, error: 'not in host mode' };
+  const isEn = isEnLocale();
+  if (!isHostApp()) {
+    return {
+      ok: false,
+      error: isEn ? 'Not in desktop host mode' : '当前不在桌面宿主模式',
+    };
+  }
   try {
     const res = await fetch('/api/host/data-dir/pick', {
       method: 'POST',
@@ -437,7 +496,12 @@ export async function pickAndMigrateDataDir(): Promise<{
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      return { ok: false, error: data.error || `切换失败 (${res.status})` };
+      return {
+        ok: false,
+        error:
+          data.error ||
+          (isEn ? `Switch failed (${res.status})` : `切换失败 (${res.status})`),
+      };
     }
     if (data.state && data.state.is_host) {
       setCachedState(data.state);
@@ -448,7 +512,12 @@ export async function pickAndMigrateDataDir(): Promise<{
       state: data.state,
     };
   } catch (err: any) {
-    return { ok: false, error: err?.message || '切换目录失败' };
+    return {
+      ok: false,
+      error:
+        err?.message ||
+        (isEn ? 'Failed to switch data directory' : '切换目录失败'),
+    };
   }
 }
 
@@ -471,7 +540,13 @@ export async function switchHostConnectionMode(req: {
   remote_url?: string;
   local_port?: number;
 }): Promise<{ ok: boolean; state?: HostState; error?: string }> {
-  if (!isHostApp()) return { ok: false, error: 'not in host mode' };
+  const isEn = isEnLocale();
+  if (!isHostApp()) {
+    return {
+      ok: false,
+      error: isEn ? 'Not in desktop host mode' : '当前不在桌面宿主模式',
+    };
+  }
   try {
     const res = await fetch('/api/host/connection', {
       method: 'POST',
@@ -480,14 +555,26 @@ export async function switchHostConnectionMode(req: {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      return { ok: false, error: data.error || `切换连接失败 (${res.status})` };
+      return {
+        ok: false,
+        error:
+          data.error ||
+          (isEn
+            ? `Failed to switch connection (${res.status})`
+            : `切换连接失败 (${res.status})`),
+      };
     }
     if (data && data.is_host) {
       setCachedState(data);
     }
     return { ok: true, state: data };
   } catch (err: any) {
-    return { ok: false, error: err?.message || '切换连接失败' };
+    return {
+      ok: false,
+      error:
+        err?.message ||
+        (isEn ? 'Failed to switch connection' : '切换连接失败'),
+    };
   }
 }
 

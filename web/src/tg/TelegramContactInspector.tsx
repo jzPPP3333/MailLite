@@ -47,7 +47,7 @@ import {
 import { SenderAvatar } from '../components/SenderAvatar';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
-import { handleAttachmentLinkClick, isHostApp } from '../platform/bridge';
+import { handleAttachmentLinkClick } from '../platform/bridge';
 import { OTPBotConnectPanel } from './OTPBotConnectPanel';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { renderTGFolderIcon } from './TelegramFolderModal';
@@ -115,6 +115,18 @@ export const TelegramContactInspector: React.FC<
   const [previewTarget, setPreviewTarget] =
     useState<PreviewAttachmentTarget | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const activeChatKey = !activeChat
+    ? ''
+    : activeChat.kind === 'otp_bot'
+    ? 'otp_bot'
+    : activeChat.kind === 'channel'
+    ? `channel:${activeChat.accountId}`
+    : `sender:${activeChat.senderKey}`;
+
+  useEffect(() => {
+    setPreviewTarget(null);
+  }, [activeChatKey, open]);
 
   useEffect(() => {
     return () => {
@@ -914,54 +926,57 @@ export const TelegramContactInspector: React.FC<
                 return (
                   <div
                     key={`${msgId}-${att.id}`}
-                    onClick={(e) => {
-                      if (previewKind) {
-                        setPreviewTarget({ messageId: msgId, attachment: att });
-                      } else if (isHostApp()) {
-                        handleAttachmentLinkClick(e, msgId, att.id, att.filename);
-                      } else {
-                        window.open(downloadUrl, '_self');
-                      }
-                    }}
-                    title={
-                      previewKind
-                        ? `${att.filename} (${formatTGBytes(att.size)}) · ${tr('点击预览', 'Click to preview')}`
-                        : `${att.filename} (${formatTGBytes(att.size)})`
-                    }
-                    className={`group p-2.5 ${cardSurfaceCls} hover:bg-black/[0.03] dark:hover:bg-white/[0.06] flex flex-col justify-between gap-2 transition-colors cursor-pointer`}
+                    className={`group relative ${cardSurfaceCls} hover:bg-black/[0.03] dark:hover:bg-white/[0.06] transition-colors`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold tracking-tight ${badge.cls}`}
-                      >
-                        {badge.ext}
-                      </span>
-                      <div className="flex items-center gap-1">
+                    <a
+                      href={downloadUrl}
+                      download={previewKind ? undefined : att.filename}
+                      onClick={(e) => {
+                        if (previewKind) {
+                          e.preventDefault();
+                          setPreviewTarget({ messageId: msgId, attachment: att });
+                        } else {
+                          handleAttachmentLinkClick(e, msgId, att.id, att.filename);
+                        }
+                      }}
+                      title={
+                        previewKind
+                          ? `${att.filename} (${formatTGBytes(att.size)}) · ${tr('点击预览', 'Click to preview')}`
+                          : `${att.filename} (${formatTGBytes(att.size)})`
+                      }
+                      className="p-2.5 flex flex-col justify-between gap-2 h-full min-w-0 cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-1 pr-5.5">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold tracking-tight ${badge.cls}`}
+                        >
+                          {badge.ext}
+                        </span>
                         {previewKind && (
                           <Eye className="w-3.5 h-3.5 text-[#8e8e93] group-hover:text-tg-accent dark:group-hover:text-tg-accent-soft transition-colors" />
                         )}
-                        <a
-                          href={downloadUrl}
-                          download={att.filename}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleAttachmentLinkClick(e, msgId, att.id, att.filename);
-                          }}
-                          title={tr('直接下载原文件', 'Download original file')}
-                          className="p-0.5 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#8e8e93] hover:text-tg-accent dark:hover:text-tg-accent-soft transition-colors"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                        </a>
                       </div>
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-medium text-[#1d1d1f] dark:text-tg-text truncate">
-                        {att.filename}
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-medium text-[#1d1d1f] dark:text-tg-text truncate">
+                          {att.filename}
+                        </div>
+                        <div className="text-[10px] text-[#86868b] dark:text-tg-subtle tabular-nums">
+                          {formatTGBytes(att.size)}
+                        </div>
                       </div>
-                      <div className="text-[10px] text-[#86868b] dark:text-tg-subtle tabular-nums">
-                        {formatTGBytes(att.size)}
-                      </div>
-                    </div>
+                    </a>
+                    <a
+                      href={downloadUrl}
+                      download={att.filename}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleAttachmentLinkClick(e, msgId, att.id, att.filename);
+                      }}
+                      title={tr('直接下载原文件', 'Download original file')}
+                      className="absolute top-2.5 right-2.5 z-10 p-0.5 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#8e8e93] hover:text-tg-accent dark:hover:text-tg-accent-soft transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </a>
                   </div>
                 );
               })}

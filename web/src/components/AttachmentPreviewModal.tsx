@@ -15,20 +15,13 @@ export function getAttachmentPreviewKind(
   att: Pick<Attachment, 'filename' | 'content_type'>
 ): AttachmentPreviewKind | null {
   const ct = (att.content_type || '').trim().toLowerCase();
-  const fn = (att.filename || '').trim().toLowerCase();
+  const baseCt = ct.split(';')[0].trim();
 
-  if (
-    ct === 'application/pdf' ||
-    ct.includes('/pdf') ||
-    fn.endsWith('.pdf')
-  ) {
+  if (baseCt === 'application/pdf') {
     return 'pdf';
   }
 
-  if (
-    /^image\/(png|jpe?g|gif|webp|bmp|avif|svg\+xml)$/i.test(ct) ||
-    /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(fn)
-  ) {
+  if (/^image\/(png|jpe?g|gif|webp|bmp|avif)$/i.test(baseCt)) {
     return 'image';
   }
 

@@ -6,6 +6,7 @@ export interface MailSandboxUrlOptions {
   transRev?: number;
   dark?: boolean;
   allowRemoteImages?: boolean;
+  hostApp?: boolean;
 }
 
 // 统一构造隔离沙箱 HTML 邮件 iframe 地址（供 Classic MessageDetail 与 TeleMail HTMLModal 共享）
@@ -15,6 +16,7 @@ export function buildMailSandboxUrl({
   transRev = 0,
   dark = false,
   allowRemoteImages = false,
+  hostApp = isHostApp(),
 }: MailSandboxUrlOptions): string {
   const params = new URLSearchParams();
   if (translatedMode === 'zh') {
@@ -30,7 +32,7 @@ export function buildMailSandboxUrl({
   if (!allowRemoteImages) {
     params.set('remote_img', '0');
   }
-  if (isHostApp()) {
+  if (hostApp) {
     params.set('desktop_host', '1');
   }
   const qs = params.toString();

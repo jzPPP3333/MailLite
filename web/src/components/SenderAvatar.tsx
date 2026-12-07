@@ -357,7 +357,7 @@ export const SenderAvatar: React.FC<SenderAvatarProps> = ({
     );
   }
 
-  if (tgFallback) {
+  if (tgFallback !== undefined) {
     return <>{tgFallback}</>;
   }
 
