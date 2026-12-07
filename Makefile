@@ -1,4 +1,4 @@
-.PHONY: all web web-lite build build-full build-lite build-both reload release-lite release-full release-all test run run-lite bump version-check sync-formula status release-preview wt-sync cockpit cockpit-tern cockpit-sidecar cockpit-pip cockpit-stop
+.PHONY: all web web-lite build build-full build-lite build-both reload release-lite release-full release-all test run run-lite bump version-check sync-formula status release-preview wt-sync cockpit cockpit-tern cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build-full desktop-build-lite desktop-build-both desktop-dmg-both desktop-run
 
 BINARY      := bin/mailbox-hub
 BINARY_LITE := bin/mailbox-hub-lite
@@ -126,3 +126,25 @@ cockpit-pip:
 
 cockpit-stop:
 	@python3 ./scripts/release-cockpit.py --stop
+
+# ---------- 独立 Wails v3 桌面子模块（隔离于根模块，保持根模块 100% 纯 Go 无 CGO） ----------
+desktop-icons:
+	python3 ./scripts/generate-desktop-icons.py
+
+desktop-test:
+	cd desktop && go test -race -v ./... && go test -tags lite -race -v ./...
+
+desktop-build-full:
+	sh ./scripts/build-desktop-macos.sh full $(shell go env GOARCH) $(VERSION)
+
+desktop-build-lite:
+	sh ./scripts/build-desktop-macos.sh lite $(shell go env GOARCH) $(VERSION)
+
+desktop-build-both: desktop-build-lite desktop-build-full
+
+desktop-dmg-both:
+	sh ./scripts/build-desktop-macos.sh lite $(shell go env GOARCH) $(VERSION) --dmg
+	sh ./scripts/build-desktop-macos.sh full $(shell go env GOARCH) $(VERSION) --dmg
+
+desktop-run: desktop-build-full
+	open desktop/dist/MailLite.app

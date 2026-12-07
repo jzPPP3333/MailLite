@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Attachment } from '../api/client';
+import { installHostLinkInterceptor } from '../platform/bridge';
 import type { ResolvedTheme } from '../theme';
 
 const BLANK_PIXEL_URI =
@@ -1034,6 +1035,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     }
 
     scrollWrap.appendChild(bodyContainer);
+    installHostLinkInterceptor(shadow);
     shadow.replaceChildren(
       ...(mailStyleEl
         ? [baseStyle, mailStyleEl, scrollWrap]

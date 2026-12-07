@@ -436,14 +436,26 @@ func (s *Server) handleTestNotification(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "读取系统配置失败")
 		return
 	}
-	notify.SendDesktopNotifications([]store.MessageSummary{
+	sample := []store.MessageSummary{
 		{
 			AccountEmail: "demo@gmail.com",
 			FromName:     "MailLite",
-			Subject:      "macOS 原生桌面通知与验证码提醒已就绪",
+			Subject:      "原生桌面通知与验证码提醒已就绪",
 			OTPCode:      "884820",
 		},
-	}, cfg.NotifySound, false)
+	}
+	payloads := notify.BuildDesktopNotifyPayloads(sample, cfg.NotifySound, false)
+	for _, p := range payloads {
+		if s.hub != nil {
+			s.hub.Broadcast("desktop_notify", p)
+		}
+		if hb := s.HostBridge(); hb != nil {
+			hb.DispatchDesktopNotify(p)
+		}
+	}
+	if s.cfg == nil || !s.cfg.DesktopManaged {
+		notify.SendDesktopNotifications(sample, cfg.NotifySound, false)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

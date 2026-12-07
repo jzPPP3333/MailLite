@@ -16,6 +16,7 @@ type InstallMethod string
 const (
 	InstallDocker         InstallMethod = "docker"
 	InstallHomebrew       InstallMethod = "homebrew"
+	InstallDesktop        InstallMethod = "desktop"
 	InstallReadonlyBinary InstallMethod = "readonly_binary"
 	InstallStandalone     InstallMethod = "standalone"
 )
@@ -58,11 +59,17 @@ func DetectRuntimeEnv() RuntimeInfo {
 }
 
 func detectInstallMethod(exePath string) InstallMethod {
+	if strings.TrimSpace(os.Getenv("MAILLITE_DESKTOP_MANAGED")) == "1" {
+		return InstallDesktop
+	}
 	if isRunningInContainer() {
 		return InstallDocker
 	}
 	slashPath := filepath.ToSlash(exePath)
 	lowerPath := strings.ToLower(slashPath)
+	if strings.Contains(lowerPath, ".app/contents/macos/") {
+		return InstallDesktop
+	}
 	if strings.Contains(lowerPath, "/cellar/") ||
 		strings.Contains(lowerPath, "/caskroom/") ||
 		strings.Contains(lowerPath, "/linuxbrew/") {
@@ -102,6 +109,8 @@ func BuildUpgradeCommand(method InstallMethod, edition, goos string) string {
 			return "brew update && brew upgrade maillite-lite"
 		}
 		return "brew update && brew upgrade maillite"
+	case InstallDesktop:
+		return "https://github.com/jzPPP3333/MailLite/releases/latest"
 	default:
 		if goos == "windows" {
 			if isLite {

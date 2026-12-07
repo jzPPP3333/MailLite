@@ -47,6 +47,8 @@ import {
 import { SenderAvatar } from '../components/SenderAvatar';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
+import { handleAttachmentLinkClick, isHostApp } from '../platform/bridge';
+import { OTPBotConnectPanel } from './OTPBotConnectPanel';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { renderTGFolderIcon } from './TelegramFolderModal';
 import {
@@ -272,10 +274,10 @@ export const TelegramContactInspector: React.FC<
   const panelBody = (
     <aside
       aria-label={tr('联系人信息侧栏', 'Contact inspector')}
-      className="w-[296px] sm:w-[308px] h-full bg-tg-sidebar-light dark:bg-tg-panel border-l border-black/[0.08] dark:border-white/[0.09] flex flex-col shrink-0 select-none overflow-hidden safe-area-top"
+      className="w-[296px] sm:w-[308px] h-full bg-tg-sidebar-light dark:bg-tg-panel border-l border-black/[0.08] dark:border-white/[0.09] flex flex-col shrink-0 select-none overflow-hidden desktop-titlebar-pad"
     >
       {/* 极简顶栏（仅保留右侧轻巧收起按钮，让大头像成为视觉焦点，对标 ChatInbox 右栏） */}
-      <div className="h-11 px-3.5 pt-1 flex items-center justify-between shrink-0">
+      <div className="h-11 px-3.5 pt-1 flex items-center justify-between shrink-0 desktop-drag-region">
         <span className="text-[11.5px] font-semibold text-[#86868b] dark:text-tg-subtle">
           {isOTPBot
             ? tr('Bot 详情', 'Bot Info')
@@ -342,6 +344,12 @@ export const TelegramContactInspector: React.FC<
                 `${collectedAttachments.length} files`
               )}`}
           </div>
+
+          {isOTPBot && (
+            <div className="w-full text-left mt-3.5">
+              <OTPBotConnectPanel />
+            </div>
+          )}
         </div>
 
         {/* 对标 ChatInbox 右栏 4 颗苹果蓝圆角快捷操作瓦片 */}
@@ -906,9 +914,11 @@ export const TelegramContactInspector: React.FC<
                 return (
                   <div
                     key={`${msgId}-${att.id}`}
-                    onClick={() => {
+                    onClick={(e) => {
                       if (previewKind) {
                         setPreviewTarget({ messageId: msgId, attachment: att });
+                      } else if (isHostApp()) {
+                        handleAttachmentLinkClick(e, msgId, att.id, att.filename);
                       } else {
                         window.open(downloadUrl, '_self');
                       }
@@ -933,7 +943,10 @@ export const TelegramContactInspector: React.FC<
                         <a
                           href={downloadUrl}
                           download={att.filename}
-                          onClick={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleAttachmentLinkClick(e, msgId, att.id, att.filename);
+                          }}
                           title={tr('直接下载原文件', 'Download original file')}
                           className="p-0.5 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#8e8e93] hover:text-tg-accent dark:hover:text-tg-accent-soft transition-colors"
                         >

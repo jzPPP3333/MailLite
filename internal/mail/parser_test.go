@@ -325,3 +325,49 @@ func TestParseCcHeaderRecipientListAndBuildEMLRoundTrip(t *testing.T) {
 		t.Fatalf("Round-Trip 附件数异常: got=%d, want=2", len(roundTrip.Attachments))
 	}
 }
+
+func TestBuildSafeHTMLNoFOITAndZeroFilterDarkMode(t *testing.T) {
+	raw := `<!DOCTYPE html><html><head>
+<link href="https://fonts.googleapis.com/css?family=Roboto:400,700" rel="stylesheet"/>
+<style>
+@import url('https://fonts.googleapis.com/css?family=Open+Sans');
+@font-face { font-family: 'Google Sans'; src: url(https://fonts.gstatic.com/s/test.ttf); }
+.card { background-color: #ffffff; color: #3C4043; }
+.cta { background-color: #1a73e8; color: #ffffff; }
+</style>
+</head><body bgcolor="#FFFFFF">
+<div class="card" style="background:#f8f9fa; color:#202124;">Hello MailLite</div>
+<div class="rgb-box" style="background: rgb(255, 255, 255) !important; color: #111111 !important;">RGB Box</div>
+<a class="cta" style="background-color:#1a73e8; color:#ffffff;" href="https://example.com">Open</a>
+<img src="https://cdn.example.com/1.png"><img src="https://cdn.example.com/2.png">
+<img src="https://cdn.example.com/3.png"><img src="https://cdn.example.com/4.png">
+<img src="https://cdn.example.com/5.png">
+</body></html>`
+
+	detail := &store.MessageDetail{
+		MessageSummary: store.MessageSummary{ID: 99},
+		HTMLBody:       raw,
+	}
+	darkDoc := BuildSafeHTMLWithOptions(detail, true, true)
+	if strings.Contains(darkDoc, "fonts.googleapis.com") || strings.Contains(darkDoc, "fonts.gstatic.com") {
+		t.Fatalf("夜间 HTML 未剥离阻塞渲染的远程样式表或远程字体: %s", darkDoc)
+	}
+	if strings.Contains(darkDoc, "filter: invert(") {
+		t.Fatalf("夜间 HTML 不应再使用易致 WKWebView 黑屏的 GPU filter:invert")
+	}
+	if !strings.Contains(darkDoc, "background-color: #0f172a") || !strings.Contains(darkDoc, "color: #e2e8f0") {
+		t.Fatalf("夜间 HTML 未正确自适应浅背景与暗文字: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, "background: #0f172a !important") || !strings.Contains(darkDoc, "color: #e2e8f0 !important") {
+		t.Fatalf("夜间 HTML 未正确保留 !important 或未正确解析含空格的 rgb(...) 背景色: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, "#1a73e8") {
+		t.Fatalf("夜间 HTML 应保留彩色品牌按钮原色: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, `decoding="async"`) || !strings.Contains(darkDoc, `loading="lazy"`) {
+		t.Fatalf("多图邮件应自动补充 decoding=async 与靠后图片 loading=lazy: %s", darkDoc)
+	}
+	if strings.Count(strings.ToLower(darkDoc), "<body") != 1 {
+		t.Fatalf("嵌套邮件壳标签未剥离干净，出现多个 <body>: %s", darkDoc)
+	}
+}

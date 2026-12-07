@@ -67,14 +67,22 @@ func (s *Server) requireRemoteAdminAuth(w http.ResponseWriter, r *http.Request, 
 	return true
 }
 
-func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	resp := map[string]any{
 		"ok":      true,
+		"app":     "maillite",
 		"service": "mailbox-hub",
 		"edition": config.Edition,
 		"version": updater.NormalizeTag(config.Version),
 		"time":    time.Now(),
-	})
+	}
+	// 仅对本机回环请求暴露数据目录、端口与宿主状态，供桌面端启动前执行「同目录智能附着探测」
+	if isLoopbackRequest(r) && s.cfg != nil {
+		resp["port"] = s.cfg.Port
+		resp["data_dir"] = s.cfg.DataDir
+		resp["desktop_managed"] = s.cfg.DesktopManaged
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleSystemVersion(w http.ResponseWriter, _ *http.Request) {

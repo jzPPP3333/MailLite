@@ -2,12 +2,9 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"log"
-	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -18,11 +15,10 @@ import (
 	"syscall"
 	"time"
 
+	"mailbox-hub/internal/app"
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/crypto"
 	"mailbox-hub/internal/mail"
-	"mailbox-hub/internal/notify"
-	"mailbox-hub/internal/server"
 	"mailbox-hub/internal/service"
 	"mailbox-hub/internal/store"
 	"mailbox-hub/internal/updater"
@@ -53,6 +49,12 @@ func main() {
 		case "update", "upgrade":
 			runUpdateCmd(os.Args[2:])
 			return
+		default:
+			if !strings.HasPrefix(os.Args[1], "-") && os.Args[1] != "serve" {
+				if runCustomSubcommand(os.Args[1], os.Args[2:]) {
+					return
+				}
+			}
 		}
 	}
 
@@ -69,71 +71,45 @@ func runServeCmd(args []string) {
 		log.Fatalf("加载默认配置失败: %v", err)
 	}
 
+	if strings.TrimSpace(os.Getenv("MAILBOX_DISABLE_KEYCHAIN")) == "1" {
+		cfg.DisableKey = true
+	}
+	if strings.TrimSpace(os.Getenv("MAILLITE_PREFER_KEYFILE")) == "1" {
+		cfg.PreferKeyfile = true
+	}
+	if strings.TrimSpace(os.Getenv("MAILLITE_DESKTOP_MANAGED")) == "1" {
+		cfg.DesktopManaged = true
+	}
+
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	fs.StringVar(&cfg.Host, "host", cfg.Host, "HTTP 监听主机")
-	fs.IntVar(&cfg.Port, "port", cfg.Port, "HTTP 监听端口")
+	fs.IntVar(&cfg.Port, "port", cfg.Port, "HTTP 监听端口（传 0 表示自动分配空闲端口）")
 	fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "加密数据库与附件缓存目录")
 	fs.BoolVar(&cfg.OpenWeb, "open", false, "启动后自动在默认浏览器打开聚合面板")
 	fs.BoolVar(&cfg.RequireAuth, "require-auth", false, "公网云端模式：强制全部请求校验访问口令")
+	fs.BoolVar(&cfg.DisableKey, "disable-keychain", cfg.DisableKey, "跳过 macOS 系统钥匙串，仅使用数据目录 0600 密钥文件")
+	fs.BoolVar(&cfg.AutoPortFallback, "auto-port-fallback", cfg.AutoPortFallback, "默认端口被占用时自动回退至空闲端口")
 	_ = fs.Parse(args)
-
-	if err := cfg.EnsureDirs(); err != nil {
-		log.Fatalf("初始化数据目录失败: %v", err)
-	}
-
-	vault, err := crypto.NewVaultFromDir(cfg.DataDir, cfg.DisableKey)
-	if err != nil {
-		log.Fatalf("初始化密钥保险箱失败: %v", err)
-	}
-
-	st, err := store.Open(cfg.DBPath(), vault)
-	if err != nil {
-		log.Fatalf("初始化 SQLite 存储失败: %v", err)
-	}
-
-	hub := notify.NewHub()
-	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
-	if err := mgr.Start(); err != nil {
-		log.Printf("启动邮箱监听协程警告: %v", err)
-	}
-
-	srv := server.New(cfg, st, mgr, hub)
-	var tgPoller *notify.TGBotPoller
-	if !config.IsLite {
-		tgPoller = notify.NewTGBotPoller(st, func(globalProxy string) string {
-			return mail.ResolveEffectiveProxy("auto_proxy", "", globalProxy)
-		})
-		tgPoller.Reload()
-		srv.SetTGBotPoller(tgPoller)
-	}
-
-	ln, err := net.Listen("tcp", cfg.ListenAddr())
-	if err != nil {
-		if tgPoller != nil {
-			tgPoller.Stop()
-		}
-		mgr.Stop()
-		_ = st.Close()
-		log.Fatalf("无法监听 %s（端口可能已被后台常驻服务或另一实例占用，请改用 --port 指定其它端口）: %v", cfg.ListenAddr(), err)
-	}
-
-	httpServer := &http.Server{
-		Addr:              cfg.ListenAddr(),
-		Handler:           srv.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
 
 	var restartRequested atomic.Bool
 	restartCh := make(chan struct{}, 1)
-	srv.SetRestartTrigger(func() {
-		select {
-		case restartCh <- struct{}{}:
-		default:
-		}
-	})
 
-	localURL := fmt.Sprintf("http://127.0.0.1:%d", cfg.Port)
-	log.Printf("MailLite [%s · %s] %s 已启动 -> %s （数据目录: %s）", config.Edition, config.EditionLabel, version, localURL, cfg.DataDir)
+	eng, err := app.Start(app.Options{
+		Config:           cfg,
+		AutoPortFallback: cfg.AutoPortFallback,
+		OnRestartRequest: func() {
+			select {
+			case restartCh <- struct{}{}:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		log.Fatalf("启动 MailLite 服务失败: %v", err)
+	}
+
+	localURL := eng.BaseURL()
+	log.Printf("MailLite [%s · %s] %s 已启动 -> %s （数据目录: %s）", config.Edition, config.EditionLabel, version, localURL, eng.DataDir())
 
 	if cfg.OpenWeb {
 		go func() {
@@ -154,20 +130,15 @@ func runServeCmd(args []string) {
 			time.Sleep(350 * time.Millisecond)
 			log.Println("新版本校验安装完毕，正在平滑释放句柄并热重启至新版本...")
 		}
-		hub.CloseAll()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
-		_ = httpServer.Shutdown(shutdownCtx)
+		_ = eng.Close(shutdownCtx)
 	}()
 
-	serveErr := httpServer.Serve(ln)
-	if tgPoller != nil {
-		tgPoller.Stop()
-	}
-	mgr.Stop()
-	_ = st.Close()
+	serveErr := eng.WaitServe()
+	_ = eng.Close(context.Background())
 
-	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+	if serveErr != nil {
 		log.Fatalf("HTTP 服务异常退出: %v", serveErr)
 	}
 

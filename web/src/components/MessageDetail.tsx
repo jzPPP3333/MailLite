@@ -37,6 +37,10 @@ import { IS_LITE_EDITION } from '../edition';
 import { buildMailSandboxUrl } from '../hooks/useMailTranslation';
 import { useI18n } from '../i18n';
 import {
+  handleAttachmentLinkClick,
+  handleRawMessageExportClick,
+} from '../platform/bridge';
+import {
   useMailDisplayPrefs,
   type DefaultMailBodyMode,
 } from '../mailPrefs';
@@ -246,7 +250,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
   if (!detail) {
     return (
-      <main className={`${islandShellCls} flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 select-none h-full px-6 text-center`}>
+      <main className={`${islandShellCls} flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 select-none h-full px-6 text-center relative`}>
+        <div className="hidden md:block absolute inset-x-0 top-0 h-14 desktop-drag-region" />
         <MailOpen className="w-12 h-12 text-slate-300 dark:text-slate-700 mb-3 stroke-[1.2]" />
         <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
           {tr('选择一封邮件查看详情', 'Select a message to read')}
@@ -346,7 +351,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     if (kind) {
       e.preventDefault();
       setPreviewTarget({ messageId: detail.id, attachment: att });
+      return;
     }
+    handleAttachmentLinkClick(e, detail.id, att.id, att.filename);
   };
 
   const iframeSrc = buildMailSandboxUrl({
@@ -363,7 +370,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   return (
     <main className={`${islandShellCls} flex flex-col min-w-0 h-full safe-area-top safe-area-bottom`}>
       {/* 极简瘦身顶部工具栏：仅常驻高频操作 + ⋯ 更多渐进式披露菜单（严格 h-14 与左中两岛水平贯通） */}
-      <div className="h-14 px-4 md:px-6 bg-white dark:bg-[#12161f] border-b border-[#eef1f6] dark:border-white/[0.07] flex items-center justify-between gap-2 shrink-0">
+      <div className="h-14 px-4 md:px-6 bg-white dark:bg-[#12161f] border-b border-[#eef1f6] dark:border-white/[0.07] flex items-center justify-between gap-2 shrink-0 desktop-drag-region">
         <div className="flex items-center gap-1 min-w-0">
           <button
             type="button"
@@ -791,7 +798,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 <a
                   href={api.getRawMessageUrl(detail.id)}
                   download
-                  onClick={() => setMoreMenuOpen(false)}
+                  onClick={(e) => {
+                    setMoreMenuOpen(false);
+                    handleRawMessageExportClick(e, detail.id, `maillite-${detail.id}.eml`);
+                  }}
                   className="w-full px-2.5 py-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200 transition-colors"
                 >
                   <Download className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
@@ -1039,7 +1049,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                       <a
                         href={downloadUrl}
                         download={att.filename}
-                        onClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleAttachmentLinkClick(e, detail.id, att.id, att.filename);
+                        }}
                         title={tr('下载原文件', 'Download original file')}
                         aria-label={tr('下载原文件', 'Download original file')}
                         className="px-2 py-1.5 border-l border-slate-200/80 dark:border-white/10 hover:bg-slate-200 dark:hover:bg-white/15 text-blue-600 dark:text-blue-400 transition-colors"

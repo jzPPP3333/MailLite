@@ -176,7 +176,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
 
   return (
     <>
-      <header className="h-13.5 px-3.5 sm:px-5 bg-white/95 dark:bg-tg-canvas/95 backdrop-blur-md border-b border-black/[0.08] dark:border-white/[0.09] flex items-center justify-between gap-2.5 shrink-0 z-20">
+      <header className="h-13.5 px-3.5 sm:px-5 bg-white/95 dark:bg-tg-canvas/95 backdrop-blur-md border-b border-black/[0.08] dark:border-white/[0.09] flex items-center justify-between gap-2.5 shrink-0 z-20 desktop-drag-region">
         {/* 左侧：展开边栏按钮（边栏收起时同步露出三栏切换胶囊）+ 移动端返回 + 联系人标题与邮箱副标题 */}
         <div className="flex items-center gap-2 min-w-0">
           {sidebarCollapsed && onExpandSidebar && (

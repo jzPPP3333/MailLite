@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Download, ExternalLink, FileText, Image as ImageIcon, Loader2, X } from 'lucide-react';
 import { api, formatBytes, type Attachment } from '../api/client';
 import { useI18n } from '../i18n';
+import { handleAttachmentLinkClick } from '../platform/bridge';
 
 export type AttachmentPreviewKind = 'image' | 'pdf';
 
@@ -90,7 +91,7 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
       {/* 顶部极简控制栏 */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className="h-14 px-4 sm:px-6 flex items-center justify-between gap-3 border-b border-white/10 bg-slate-950/50 text-white shrink-0"
+        className="h-14 px-4 sm:px-6 flex items-center justify-between gap-3 border-b border-white/10 bg-slate-950/50 text-white shrink-0 desktop-modal-topbar desktop-drag-region"
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-white/10 flex items-center justify-center shrink-0">
@@ -127,6 +128,7 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
           <a
             href={downloadUrl}
             download={att.filename}
+            onClick={(e) => handleAttachmentLinkClick(e, msgId, att.id, att.filename)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/14 hover:bg-white/22 text-white text-xs font-medium transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
@@ -165,6 +167,7 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
                 <a
                   href={downloadUrl}
                   download={att.filename}
+                  onClick={(e) => handleAttachmentLinkClick(e, msgId, att.id, att.filename)}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium"
                 >
                   <Download className="w-3.5 h-3.5" />

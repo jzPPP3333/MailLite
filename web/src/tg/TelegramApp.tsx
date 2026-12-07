@@ -14,6 +14,7 @@ import {
   applyAccountOrder, upsertAccountInList, useMailboxSSE, useWakeAutoSync,
 } from '../hooks/useMailboxSSE';
 import { useI18n } from '../i18n';
+import { onHostNavigate } from '../platform/bridge';
 import { useTheme } from '../theme';
 import { TelegramBubbleStream, type UnreadBannerSnapshot } from './TelegramBubbleStream';
 import {
@@ -674,6 +675,38 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       ]),
     [loadOverview, loadThreads, refreshTriageBadge, activeChat, loadChatMessages]
   );
+
+  useEffect(() => {
+    return onHostNavigate((payload) => {
+      if (payload.open_settings) {
+        setSettingsOpen(true);
+      }
+      if (payload.open_palette) {
+        setPaletteOpen(true);
+      }
+      if (payload.compose && !IS_LITE_EDITION) {
+        setComposeDefaultTo('');
+        setComposeDefaultAccountId(accountScopeId > 0 ? accountScopeId : undefined);
+        setComposeOpen(true);
+      }
+      if (payload.chat === 'otp_bot') {
+        setActiveChat({ kind: 'otp_bot' });
+        setMobileInRoom(true);
+      } else if (payload.sender_key) {
+        const hit =
+          senders.find((s) => s.sender_key === payload.sender_key) ||
+          pinnedSenders.find((s) => s.sender_key === payload.sender_key) ||
+          allKnownSenders.find((s) => s.sender_key === payload.sender_key);
+        setActiveChat({
+          kind: 'sender',
+          senderKey: payload.sender_key,
+          senderName: hit?.sender_name || payload.sender_key,
+          senderAddress: hit?.sender_address || payload.sender_key,
+        });
+        setMobileInRoom(true);
+      }
+    });
+  }, [accountScopeId, senders, pinnedSenders, allKnownSenders]);
 
   const handleSyncAll = useCallback(async () => {
     setSyncingAll(true);

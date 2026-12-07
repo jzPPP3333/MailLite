@@ -7,6 +7,7 @@ import React, {
   useState,
 } from 'react';
 import { Languages } from 'lucide-react';
+import { isHostApp, updateHostPrefs } from './platform/bridge';
 
 export type Locale = 'zh' | 'en';
 
@@ -74,6 +75,21 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({
     } catch {
       // ignore
     }
+    if (isHostApp()) {
+      void updateHostPrefs({ language: next });
+    }
+  }, []);
+
+  useEffect(() => {
+    const onSyncLang = (ev: Event) => {
+      const next = (ev as CustomEvent<Locale>).detail;
+      if (next === 'zh' || next === 'en') {
+        currentLocaleSnapshot = next;
+        setLangState(next);
+      }
+    };
+    window.addEventListener('maillite:sync-lang', onSyncLang);
+    return () => window.removeEventListener('maillite:sync-lang', onSyncLang);
   }, []);
 
   const toggleLang = useCallback(() => {

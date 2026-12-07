@@ -424,7 +424,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const content = (
     <aside className="w-64 h-full shrink-0 bg-[#fafbfd] dark:bg-[#0f131b] text-slate-700 dark:text-slate-200 flex flex-col border-r border-slate-200/90 dark:border-slate-800/90 md:border md:border-[#dce1e9] md:dark:border-white/[0.08] md:rounded-2xl md:shadow-2xs md:overflow-hidden select-none safe-area-top safe-area-bottom">
       {/* 顶部标题栏（严格 h-14 px-3 与中岛、右岛顶栏水平贯通对齐） */}
-      <div className="h-14 px-3 flex items-center justify-between gap-1 border-b border-[#eef1f6] dark:border-white/[0.07] shrink-0">
+      <div className="h-14 px-3 flex items-center justify-between gap-1 border-b border-[#eef1f6] dark:border-white/[0.07] shrink-0 desktop-drag-region">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <img
             src="/icon.svg?v=2"
