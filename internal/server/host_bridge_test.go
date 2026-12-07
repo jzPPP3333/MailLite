@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/crypto"
@@ -19,23 +20,28 @@ import (
 )
 
 type fakeHostBridge struct {
-	mu           sync.Mutex
-	mode         string
-	openedURLs   []string
-	copiedText   string
-	allowedPaths map[string]bool
-	dataDirOpen  int
-	dataDirPick  int
+	mu               sync.Mutex
+	mode             string
+	autostart        bool
+	openedURLs       []string
+	copiedText       string
+	allowedPaths     map[string]bool
+	dataDirOpen      int
+	dataDirPick      int
+	lastPrefsUpdate  *HostPrefsUpdate
+	lastSwitchInHTTP bool
+	lastPickInHTTP   bool
 }
 
 func (f *fakeHostBridge) GetHostState(_ context.Context) (HostState, error) {
 	f.mu.Lock()
 	mode := f.mode
+	auto := f.autostart
 	f.mu.Unlock()
 	if mode == "" {
 		mode = "local"
 	}
-	return HostState{IsHost: true, Platform: "macos", Mode: mode}, nil
+	return HostState{IsHost: true, Platform: "macos", Mode: mode, Autostart: auto}, nil
 }
 func (f *fakeHostBridge) OpenExternal(rawURL string) error {
 	f.mu.Lock()
@@ -68,12 +74,23 @@ func (f *fakeHostBridge) RevealPath(p string) error {
 	}
 	return nil
 }
-func (f *fakeHostBridge) UpdateHostPrefs(_ context.Context, _ HostPrefsUpdate) (HostState, error) {
-	return HostState{IsHost: true, Platform: "macos"}, nil
+func (f *fakeHostBridge) UpdateHostPrefs(_ context.Context, req HostPrefsUpdate) (HostState, error) {
+	f.mu.Lock()
+	cp := req
+	f.lastPrefsUpdate = &cp
+	auto := f.autostart
+	if req.Autostart != nil {
+		auto = *req.Autostart
+		f.autostart = auto
+	}
+	mode := f.mode
+	f.mu.Unlock()
+	return HostState{IsHost: true, Platform: "macos", Mode: mode, Autostart: auto}, nil
 }
-func (f *fakeHostBridge) PickAndMigrateDataDir(_ context.Context) (HostState, bool, error) {
+func (f *fakeHostBridge) PickAndMigrateDataDir(ctx context.Context) (HostState, bool, error) {
 	f.mu.Lock()
 	f.dataDirPick++
+	f.lastPickInHTTP = IsHostHTTPInFlight(ctx)
 	f.mu.Unlock()
 	return HostState{IsHost: true, Platform: "macos"}, true, nil
 }
@@ -83,8 +100,13 @@ func (f *fakeHostBridge) OpenDataDir() error {
 	f.mu.Unlock()
 	return nil
 }
-func (f *fakeHostBridge) SwitchConnectionMode(_ context.Context, _ ConnectionSwitchReq) (HostState, error) {
-	return HostState{IsHost: true, Platform: "macos"}, nil
+func (f *fakeHostBridge) SwitchConnectionMode(ctx context.Context, req ConnectionSwitchReq) (HostState, error) {
+	f.mu.Lock()
+	f.lastSwitchInHTTP = IsHostHTTPInFlight(ctx)
+	f.mode = strings.ToLower(strings.TrimSpace(req.Mode))
+	mode := f.mode
+	f.mu.Unlock()
+	return HostState{IsHost: true, Platform: "macos", Mode: mode}, nil
 }
 func (f *fakeHostBridge) DispatchDesktopNotify(_ notify.DesktopNotifyPayload) {}
 
@@ -401,4 +423,177 @@ func TestServerHostBridgeConcurrentAccessRaceSafe(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestSanitizeExternalURLControlCharsAndWindowsQuoteEscaping(t *testing.T) {
+	// 1. 任何控制字符（C0 <0x20, DEL 0x7f, C1 0x80..0x9f）均必须被直接拒绝
+	rejected := []string{
+		"https://example.com/ok\x00evil",
+		"https://example.com/\r\nSet-Header:1",
+		"https://example.com/\tpath",
+		"https://example.com/\x1fpath",
+		"https://example.com/\x7fpath",
+		"https://example.com/\u0085path",
+		"https://example.com/\u009fpath",
+		"mailto:user@example.com\n--flag",
+	}
+	for _, raw := range rejected {
+		if got, ok := SanitizeExternalURL(raw); ok {
+			t.Fatalf("含控制字符的 URL %q 必须被拒绝，实际放行=%q", raw, got)
+		}
+	}
+
+	// 2. Windows 协议处理器参数逃逸字符（空格、"、'、\、`、<、>）统一替换为标准百分号编码
+	rawMailto := "mailto:sec@example.com?subject=\" --calc ' \\ ` <tag>"
+	cleanedMailto, ok := SanitizeExternalURL(rawMailto)
+	if !ok {
+		t.Fatalf("合法 mailto 应通过清洗: %q", rawMailto)
+	}
+	for _, forbidden := range []string{" ", `"`, `'`, `\`, "`", "<", ">"} {
+		if strings.Contains(cleanedMailto, forbidden) {
+			t.Fatalf("清洗后的 mailto 仍残留未编码危险字符 %q: %s", forbidden, cleanedMailto)
+		}
+	}
+	for _, expectedEnc := range []string{"%20", "%22", "%27", "%5C", "%60", "%3C", "%3E"} {
+		if !strings.Contains(cleanedMailto, expectedEnc) {
+			t.Fatalf("清洗后的 mailto 缺少预期百分号编码 %s: %s", expectedEnc, cleanedMailto)
+		}
+	}
+
+	// 3. 经 RedirectSigner 签名与 VerifyQuery 二次校验保持幂等，不发生双重编码
+	signer := NewRedirectSigner()
+	signed := signer.SignURL(rawMailto)
+	u, err := url.Parse(signed)
+	if err != nil {
+		t.Fatalf("解析签名跳转 URL 失败: %v", err)
+	}
+	verified, ok := signer.VerifyQuery(u.Query().Get("u"), u.Query().Get("sig"))
+	if !ok || verified != cleanedMailto {
+		t.Fatalf("SignURL/VerifyQuery 往返不一致: ok=%v got=%q want=%q", ok, verified, cleanedMailto)
+	}
+}
+
+func TestRemoteModeHostPrefsAutostartLockConnectionGuardAndAutomationAudit(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("init vault: %v", err)
+	}
+	st, err := store.Open(dir+"/audit.db", vault)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	cfg := &config.Config{Host: "127.0.0.1", Port: 18888, DataDir: dir, DesktopManaged: true}
+	hub := notify.NewHub()
+	srv := New(cfg, st, nil, hub)
+	fb := &fakeHostBridge{mode: "remote", autostart: false}
+	srv.SetHostBridge(fb)
+
+	// 1. remote 模式下 PUT /api/host/prefs 试图开启 Autostart 必须被强制锁定为原值 false
+	prefsReq := httptest.NewRequest(http.MethodPut, "/api/host/prefs", strings.NewReader(`{"autostart":true,"theme":"dark"}`))
+	prefsReq.RemoteAddr = "127.0.0.1:53001"
+	prefsReq.Host = "127.0.0.1:18888"
+	prefsReq.Header.Set("Content-Type", "application/json")
+	prefsReq.Header.Set("Origin", "http://127.0.0.1:18888")
+	prefsReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	prefsRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(prefsRR, prefsReq)
+	if prefsRR.Code != http.StatusOK {
+		t.Fatalf("PUT /api/host/prefs 预期 200，实际=%d body=%s", prefsRR.Code, prefsRR.Body.String())
+	}
+	fb.mu.Lock()
+	gotAuto := fb.autostart
+	lastPrefs := fb.lastPrefsUpdate
+	fb.mu.Unlock()
+	if gotAuto || lastPrefs == nil || lastPrefs.Autostart == nil || *lastPrefs.Autostart {
+		t.Fatalf("remote 模式下必须锁定 Autostart=false 防止远程网页篡改自启: gotAuto=%v lastPrefs=%+v", gotAuto, lastPrefs)
+	}
+
+	// 2. remote 模式下 POST /api/host/connection 禁止切向另一远程服务器 (403)，仅允许切回 local (200) 且携带 in-flight 标记
+	hijackReq := httptest.NewRequest(http.MethodPost, "/api/host/connection", strings.NewReader(`{"mode":"remote","remote_url":"https://evil.example"}`))
+	hijackReq.RemoteAddr = "127.0.0.1:53002"
+	hijackReq.Host = "127.0.0.1:18888"
+	hijackReq.Header.Set("Content-Type", "application/json")
+	hijackReq.Header.Set("Origin", "http://127.0.0.1:18888")
+	hijackReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	hijackRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(hijackRR, hijackReq)
+	if hijackRR.Code != http.StatusForbidden {
+		t.Fatalf("remote 模式下篡改其他远程地址必须返回 403，实际=%d", hijackRR.Code)
+	}
+
+	backLocalReq := httptest.NewRequest(http.MethodPost, "/api/host/connection", strings.NewReader(`{"mode":"local"}`))
+	backLocalReq.RemoteAddr = "127.0.0.1:53003"
+	backLocalReq.Host = "127.0.0.1:18888"
+	backLocalReq.Header.Set("Content-Type", "application/json")
+	backLocalReq.Header.Set("Origin", "http://127.0.0.1:18888")
+	backLocalReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	backLocalRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(backLocalRR, backLocalReq)
+	if backLocalRR.Code != http.StatusOK || !fb.lastSwitchInHTTP {
+		t.Fatalf("remote 模式切回 local 预期 200 且标记 WithHostHTTPInFlight: code=%d inFlight=%v", backLocalRR.Code, fb.lastSwitchInHTTP)
+	}
+
+	// 3. 验证 /api/v1/messages 同样记录审计日志，且超长中文 User-Agent 按 80 rune 安全截断不破坏 UTF-8
+	settings, _ := st.GetSettings()
+	settings.APIToken = "mht_list_audit_token"
+	_ = st.SaveSettings(settings)
+
+	longChineseUA := strings.Repeat("接码客户端测试", 20) // 140 runes
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/messages?to=dev@example.com&limit=5", nil)
+	listReq.Header.Set("Authorization", "Bearer mht_list_audit_token")
+	listReq.Header.Set("User-Agent", longChineseUA)
+	listReq.RemoteAddr = "127.0.0.1:53004"
+	listRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(listRR, listReq)
+	if listRR.Code != http.StatusOK {
+		t.Fatalf("/api/v1/messages 预期 200，实际=%d", listRR.Code)
+	}
+
+	auditReq := httptest.NewRequest(http.MethodGet, "/api/tg/otp-bot/audit", nil)
+	auditReq.RemoteAddr = "127.0.0.1:53005"
+	auditReq.Host = "127.0.0.1:18888"
+	auditRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(auditRR, auditReq)
+	var auditResp struct {
+		Count int             `json:"count"`
+		Items []OTPAuditEntry `json:"items"`
+	}
+	if err := json.Unmarshal(auditRR.Body.Bytes(), &auditResp); err != nil {
+		t.Fatalf("解析审计响应失败: %v", err)
+	}
+	if auditResp.Count != 1 {
+		t.Fatalf("/api/v1/messages 应记录 1 条接码审计，实际=%d", auditResp.Count)
+	}
+	gotUA := auditResp.Items[0].UserAgent
+	if !utf8.ValidString(gotUA) || len([]rune(gotUA)) != 80 {
+		t.Fatalf("User-Agent 应按 80 rune 安全截断且保持合法 UTF-8: valid=%v runes=%d ua=%q", utf8.ValidString(gotUA), len([]rune(gotUA)), gotUA)
+	}
+
+	// 4. 验证 /api/events?client=desktop_host 仅在回环请求时登记 Hub.HasDesktopClient()
+	sseCtx, cancelSSE := context.WithCancel(context.Background())
+	sseReq := httptest.NewRequest(http.MethodGet, "/api/events?client=desktop_host", nil).WithContext(sseCtx)
+	sseReq.RemoteAddr = "127.0.0.1:53006"
+	sseReq.Host = "127.0.0.1:18888"
+	sseDone := make(chan struct{})
+	go func() {
+		defer close(sseDone)
+		srv.Handler().ServeHTTP(httptest.NewRecorder(), sseReq)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for !hub.HasDesktopClient() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !hub.HasDesktopClient() {
+		cancelSSE()
+		<-sseDone
+		t.Fatal("回环 desktop_host SSE 连接建立后 hub.HasDesktopClient() 应为 true")
+	}
+	cancelSSE()
+	<-sseDone
+	if hub.HasDesktopClient() {
+		t.Fatal("desktop_host SSE 断开后 hub.HasDesktopClient() 应立即归零为 false")
+	}
 }

@@ -103,6 +103,12 @@ type OTPAuditEntry struct {
 }
 
 func (s *Server) recordOTPAudit(entry OTPAuditEntry) {
+	ua := strings.TrimSpace(entry.UserAgent)
+	if runes := []rune(ua); len(runes) > 80 {
+		ua = string(runes[:80])
+	}
+	entry.UserAgent = ua
+
 	s.otpAuditMu.Lock()
 	defer s.otpAuditMu.Unlock()
 	const maxAuditEntries = 50
@@ -201,10 +207,7 @@ func (s *Server) handleAutomationLatestOTP(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	ua := strings.TrimSpace(r.UserAgent())
-	if len(ua) > 80 {
-		ua = ua[:80]
-	}
+	ua := r.UserAgent()
 
 	if len(items) == 0 {
 		s.recordOTPAudit(OTPAuditEntry{
@@ -284,9 +287,34 @@ func (s *Server) handleAutomationListMessages(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	hasOTP := false
+	hasVerify := false
 	for i := range items {
 		items[i].ToAddress = resolveAutomationToAddress(items[i].ToAddress, items[i].AccountEmail, toEmail)
+		if items[i].OTPCode != "" {
+			hasOTP = true
+		}
+		if items[i].VerifyURL != "" {
+			hasVerify = true
+		}
 	}
+	auditEntry := OTPAuditEntry{
+		Time:      time.Now(),
+		ClientIP:  s.clientIP(r),
+		UserAgent: r.UserAgent(),
+		ToFilter:  toEmail,
+		Sender:    sender,
+		Redacted:  false,
+		Found:     len(items) > 0,
+		HasOTP:    hasOTP,
+		HasVerify: hasVerify,
+	}
+	if len(items) > 0 {
+		auditEntry.MessageID = items[0].ID
+		auditEntry.MatchedTo = items[0].ToAddress
+	}
+	s.recordOTPAudit(auditEntry)
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":    true,
 		"count": len(items),

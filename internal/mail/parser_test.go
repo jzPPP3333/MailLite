@@ -371,3 +371,27 @@ func TestBuildSafeHTMLNoFOITAndZeroFilterDarkMode(t *testing.T) {
 		t.Fatalf("嵌套邮件壳标签未剥离干净，出现多个 <body>: %s", darkDoc)
 	}
 }
+
+func TestImgQuoteAwareRegexAndDataAttrDarkModePreservation(t *testing.T) {
+	raw := `<html><body>` +
+		`<div data-bgcolor="#ffffff" data-style="background:#ffffff;color:#000000" bgcolor="#ffffff" style="background:#ffffff; color:#111111;">Box</div>` +
+		`<img alt="score 5 > 3" src="https://cdn.example.com/chart.png">` +
+		`</body></html>`
+	detail := &store.MessageDetail{
+		MessageSummary: store.MessageSummary{ID: 105},
+		HTMLBody:       raw,
+	}
+	darkDoc := BuildSafeHTMLWithOptions(detail, true, true)
+	if !strings.Contains(darkDoc, `data-bgcolor="#ffffff"`) {
+		t.Fatalf("data-bgcolor 不应被误当作 HTML bgcolor 属性重映射: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, `data-style="background:#ffffff;color:#000000"`) {
+		t.Fatalf("data-style 不应被误当作内联 style 属性重映射: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, ` bgcolor="#0f172a"`) || !strings.Contains(darkDoc, ` style="background: #0f172a; color: #e2e8f0;"`) {
+		t.Fatalf("真实 bgcolor 与 style 应正常完成夜间重映射且保留前导空白: %s", darkDoc)
+	}
+	if !strings.Contains(darkDoc, `<img alt="score 5 > 3" src="https://cdn.example.com/chart.png" decoding="async">`) {
+		t.Fatalf("引号内含 > 的 <img> 不应被提前截断: %s", darkDoc)
+	}
+}

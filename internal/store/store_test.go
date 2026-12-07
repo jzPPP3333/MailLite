@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1596,5 +1597,30 @@ func TestMailboxIsolationSentSpamCountsRestoreAndAccountSMTP(t *testing.T) {
 	countsAfterRestore, _ := st.GetOverviewCounts()
 	if countsAfterRestore.Total != 2 || countsAfterRestore.Sent != 1 {
 		t.Fatalf("RestoreMessages 恢复后统计未无损还原: %+v", countsAfterRestore)
+	}
+}
+
+func TestBuildSQLiteDSNEscapesPercentHashAndQuestionMark(t *testing.T) {
+	dsn := buildSQLiteDSN("/tmp/dir%1#2?3/mailbox.db")
+	if !strings.HasPrefix(dsn, "file:/tmp/dir%251%232%3F3/mailbox.db?") {
+		t.Fatalf("buildSQLiteDSN 未正确转义 %% / # / ?: got=%s", dsn)
+	}
+
+	specialDir := filepath.Join(t.TempDir(), "acct%20#tag?v1")
+	if err := os.MkdirAll(specialDir, 0o700); err != nil {
+		t.Fatalf("创建特殊字符目录失败: %v", err)
+	}
+	dbFile := filepath.Join(specialDir, "mailbox.db")
+	st, err := Open(dbFile, mustTestVault(t, specialDir))
+	if err != nil {
+		t.Fatalf("在含 %%/#/？ 路径下打开 SQLite 失败: %v", err)
+	}
+	defer st.Close()
+
+	if _, err := os.Stat(dbFile); err != nil {
+		t.Fatalf("SQLite 数据库未在预期特殊字符路径落盘（可能被 URI #/? 截断）: %v", err)
+	}
+	if _, err := st.GetSettings(); err != nil {
+		t.Fatalf("读取特殊字符路径数据库配置失败: %v", err)
 	}
 }

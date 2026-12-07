@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"mailbox-hub/internal/config"
@@ -46,6 +47,7 @@ type Engine struct {
 	runtimeFile  string
 
 	serveDone chan error
+	closing   atomic.Bool
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -158,7 +160,7 @@ func Start(opts Options) (*Engine, error) {
 
 	go func() {
 		err := httpServer.Serve(ln)
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err != nil && !errors.Is(err, http.ErrServerClosed) && !(eng.closing.Load() && errors.Is(err, net.ErrClosed)) {
 			eng.serveDone <- err
 		} else {
 			eng.serveDone <- nil
@@ -291,17 +293,40 @@ func (e *Engine) Close(ctx context.Context) error {
 		return nil
 	}
 	e.closeOnce.Do(func() {
-		if ctx == nil {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(context.Background(), 6*time.Second)
-			defer cancel()
+		e.closing.Store(true)
+		inFlightHTTP := server.IsHostHTTPInFlight(ctx)
+		if inFlightHTTP {
+			// 由当前 httpServer 活跃 Handler 内部触发切换/迁移：先立即关闭监听套接字释放端口，
+			// 再于独立后台协程等待当前 Handler 写完 200 JSON 响应后优雅收敛，杜绝自锁。
+			if e.ln != nil {
+				_ = e.ln.Close()
+			}
 		}
 		if e.hub != nil {
 			e.hub.CloseAll()
 		}
 		if e.httpServer != nil {
-			if err := e.httpServer.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				e.closeErr = err
+			if inFlightHTTP {
+				srv := e.httpServer
+				go func() {
+					shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer cancel()
+					_ = srv.Shutdown(shutCtx)
+				}()
+			} else {
+				shutdownCtx := ctx
+				var cancel context.CancelFunc
+				if shutdownCtx == nil {
+					shutdownCtx, cancel = context.WithTimeout(context.Background(), 6*time.Second)
+				} else if _, hasDeadline := shutdownCtx.Deadline(); !hasDeadline {
+					shutdownCtx, cancel = context.WithTimeout(shutdownCtx, 6*time.Second)
+				}
+				if cancel != nil {
+					defer cancel()
+				}
+				if err := e.httpServer.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					e.closeErr = err
+				}
 			}
 		}
 		if e.tgPoller != nil {

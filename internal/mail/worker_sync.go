@@ -356,7 +356,7 @@ func (w *AccountWorker) dispatchNewlyArrived(ctx context.Context, newlyArrived [
 						notifyFn(p)
 					}
 				}
-				if !desktopManaged {
+				if !desktopManaged && (w.hub == nil || !w.hub.HasDesktopClient()) {
 					notify.SendDesktopNotifications(unmuted, settings.NotifySound, settings.AutoCopyOTP)
 				}
 			}
