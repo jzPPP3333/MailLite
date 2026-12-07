@@ -1,6 +1,6 @@
 import React, { useMemo, useRef } from 'react';
 import {
-  AlertCircle, Archive, ArchiveRestore, Bell, BellOff, Check, CheckCheck,
+  AlertCircle, Archive, ArchiveRestore, ArrowUp, Bell, BellOff, Check, CheckCheck,
   Download, FolderPlus, Link2, MoreVertical, Paperclip, Pin, PinOff,
   Radio, RefreshCw, RotateCcw, Rss, SlidersHorizontal, Star, Users,
 } from 'lucide-react';
@@ -85,12 +85,13 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
       item.outbound_count || 0
     );
 
-  const hoverBtnCls = selected
-    ? 'hover:bg-white/20 text-white'
-    : 'hover:bg-slate-200/90 dark:hover:bg-tg-hover text-slate-500 hover:text-slate-900 dark:text-tg-muted dark:hover:text-white';
+  // 对标 ChatInbox：仅真人往来未静音会话采用苹果蓝高亮时间与角标；订阅/通知采用克制中性灰角标
+  const isPeopleUnread = item.unread_count > 0 && cat === 'people' && !item.is_muted;
+  const hoverBtnCls =
+    'hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white';
 
   return (
-    <div className="relative overflow-hidden rounded-xl">
+    <div className="relative overflow-hidden rounded-[10px]">
       {/* 移动端左滑露出的快捷动作底栏 */}
       {isSwiped && (
         <div className="absolute inset-y-0 right-0 flex items-center gap-1 pr-1 z-10 md:hidden">
@@ -127,7 +128,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
               onPrefAction(item.sender_key, item.is_archived ? 'unarchive' : 'archive');
               onSwipeChange(null);
             }}
-            className="h-11 px-2.5 rounded-lg bg-slate-600 text-white text-[11px] font-semibold flex flex-col items-center justify-center cursor-pointer"
+            className="h-11 px-2.5 rounded-lg bg-neutral-600 text-white text-[11px] font-semibold flex flex-col items-center justify-center cursor-pointer"
           >
             <Archive className="w-3.5 h-3.5" />
             <span>{item.is_archived ? tr('还原', 'Restore') : tr('归档', 'Archive')}</span>
@@ -163,37 +164,38 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
             senderAddress: item.sender_address,
           });
         }}
-        className={`group flex items-center gap-3 px-2.5 py-2 rounded-xl cursor-pointer transition-all ${
+        className={`group flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer transition-colors ${
           isSwiped ? '-translate-x-36 md:translate-x-0' : ''
         } ${
           selected
-            ? 'bg-tg-accent dark:bg-tg-selected text-white'
-            : 'hover:bg-slate-100/90 dark:hover:bg-tg-surface'
+            ? 'bg-black/[0.075] dark:bg-white/[0.10]'
+            : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.055]'
         }`}
       >
+        {/* 人物纯圆头像 vs 订阅/通知圆角方形 App 图标头像 */}
         <div
-          className={`w-11 h-11 ${
-            cat === 'feeds' ? 'rounded-2xl' : 'rounded-full'
-          } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-sm shadow-2xs shrink-0`}
+          className={`w-10.5 h-10.5 ${
+            cat === 'feeds' ? 'rounded-[10px]' : 'rounded-full'
+          } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-[13px] shadow-2xs shrink-0`}
         >
           {initials}
         </div>
 
         <div className="min-w-0 flex-1">
-          {/* 第一行：联系人名 + 文件夹徽标/状态图标 + 时间 / 悬停即刻操作条 */}
+          {/* 第一行：联系人名 + 文件夹微标/状态图标 + 时间 / 悬停快捷操作条 */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1 min-w-0">
               <span
-                className={`text-[13.5px] truncate ${
+                className={`text-[13.5px] truncate text-[#1d1d1f] dark:text-tg-text ${
                   item.unread_count > 0 ? 'font-bold' : 'font-semibold'
-                } ${selected ? 'text-white' : 'text-slate-900 dark:text-tg-text'}`}
+                }`}
               >
                 {item.sender_name}
               </span>
               {primaryFolder && (
                 <span
                   className={`shrink-0 inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full text-[9.5px] font-medium max-w-[78px] ${
-                    selected ? 'bg-white/20 text-white' : getFolderColorStyles(primaryFolder.color).miniTag
+                    getFolderColorStyles(primaryFolder.color).miniTag
                   }`}
                 >
                   {renderTGFolderIcon(primaryFolder.icon, 'w-2.5 h-2.5')}
@@ -201,25 +203,23 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
                 </span>
               )}
               {item.is_muted && (
-                <BellOff className={`w-3 h-3 shrink-0 ${selected ? 'text-white/75' : 'text-slate-400 dark:text-tg-faint'}`} />
+                <BellOff className="w-3 h-3 shrink-0 text-[#8e8e93] dark:text-tg-faint" />
               )}
               {item.starred_count > 0 && (
-                <Star className={`w-3 h-3 shrink-0 ${selected ? 'fill-amber-200 text-amber-200' : 'fill-amber-400 text-amber-400'}`} />
+                <Star className="w-3 h-3 shrink-0 fill-amber-400 text-amber-400" />
               )}
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
               <div className="flex group-hover:hidden items-center gap-1">
                 {item.is_pinned && (
-                  <Pin className={`w-3 h-3 rotate-45 ${selected ? 'text-white/85' : 'text-tg-accent dark:text-tg-accent-soft'}`} />
+                  <Pin className="w-2.5 h-2.5 rotate-45 text-[#8e8e93] dark:text-tg-subtle" />
                 )}
                 <span
                   className={`text-[11px] tabular-nums ${
-                    selected
-                      ? 'text-white/90'
-                      : item.unread_count > 0
+                    isPeopleUnread
                       ? 'text-tg-accent dark:text-tg-accent-soft font-semibold'
-                      : 'text-slate-400 dark:text-tg-faint'
+                      : 'text-[#86868b] dark:text-tg-subtle'
                   }`}
                 >
                   {formatTGChatListTime(item.last_received_at)}
@@ -235,11 +235,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
                       onMarkSenderRead(item.sender_key);
                     }}
                     title={tr('标为已读', 'Mark as read')}
-                    className={`p-1 rounded-md transition-colors cursor-pointer ${
-                      selected
-                        ? 'hover:bg-white/20 text-white'
-                        : 'hover:bg-slate-200/90 dark:hover:bg-tg-hover text-tg-accent dark:text-tg-accent-soft'
-                    }`}
+                    className="p-1 rounded-md hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-tg-accent dark:text-tg-accent-soft transition-colors cursor-pointer"
                   >
                     <CheckCheck className="w-3.5 h-3.5" />
                   </button>
@@ -284,26 +280,27 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
           {/* 第二行：消息摘要 + 频次徽标 / 跨邮箱徽标 / 未读角标 */}
           <div className="mt-0.5 flex items-center justify-between gap-2">
             <div
-              className={`text-xs truncate flex items-center gap-1 min-w-0 ${
-                selected
-                  ? 'text-white/90'
-                  : item.unread_count > 0
-                  ? 'text-slate-700 dark:text-tg-text'
-                  : 'text-slate-500 dark:text-tg-subtle'
+              className={`text-[12.5px] truncate flex items-center gap-1 min-w-0 ${
+                item.unread_count > 0
+                  ? 'text-[#3a3a3c] dark:text-[#d1d1d6]'
+                  : 'text-[#86868b] dark:text-tg-subtle'
               }`}
             >
               {item.last_direction === 'outbound' && (
-                <span className={`font-medium shrink-0 ${selected ? 'text-white' : 'text-tg-accent dark:text-tg-accent-soft'}`}>
-                  {tr('你:', 'You:')}
+                <span
+                  title={tr('你是最后写信的人', 'You sent the last message')}
+                  className="inline-flex items-center shrink-0 text-[#86868b] dark:text-tg-subtle"
+                >
+                  <ArrowUp className="w-3 h-3 stroke-[2.2]" />
                 </span>
               )}
               {item.last_otp_code && (
-                <span className={`font-mono font-semibold shrink-0 tabular-nums ${selected ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                <span className="font-mono font-semibold shrink-0 tabular-nums text-emerald-600 dark:text-emerald-400">
                   [{item.last_otp_code}]
                 </span>
               )}
               {!item.last_otp_code && item.last_verify_url && (
-                <Link2 className={`w-3.5 h-3.5 shrink-0 ${selected ? 'text-white' : 'text-tg-accent dark:text-tg-accent-soft'}`} />
+                <Link2 className="w-3.5 h-3.5 shrink-0 text-tg-accent dark:text-tg-accent-soft" />
               )}
               {item.last_has_attachments && <Paperclip className="w-3 h-3 shrink-0 opacity-75" />}
               <span className="truncate">
@@ -315,9 +312,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
               {groupSortMode === 'volume' && (
                 <span
                   title={tr(`历史往来邮件共 ${item.total_count} 封`, `${item.total_count} total messages`)}
-                  className={`shrink-0 text-[10px] px-1.5 py-[1px] rounded-full font-semibold tabular-nums ${
-                    selected ? 'bg-white/20 text-white' : 'bg-slate-100 dark:bg-tg-elevated text-slate-600 dark:text-tg-muted'
-                  }`}
+                  className="shrink-0 text-[10px] px-1.5 py-[1px] rounded-full font-semibold tabular-nums bg-black/[0.06] dark:bg-white/[0.1] text-[#6e6e73] dark:text-tg-muted"
                 >
                   {tr(`${item.total_count} 封`, `${item.total_count} msgs`)}
                 </span>
@@ -329,24 +324,18 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
                     `此发件人横跨你的 ${item.account_count} 个收件邮箱 · 最近收件: ${item.last_account_email}`,
                     `Across ${item.account_count} of your mailboxes · Latest: ${item.last_account_email}`
                   )}
-                  className={`shrink-0 text-[10px] px-1.5 py-[1px] rounded font-medium tabular-nums ${
-                    selected
-                      ? 'bg-white/20 text-white'
-                      : 'bg-tg-accent/10 dark:bg-tg-elevated text-tg-accent-ink dark:text-tg-accent-bright'
-                  }`}
+                  className="shrink-0 text-[10px] px-1.5 py-[1px] rounded font-medium tabular-nums bg-tg-accent/10 dark:bg-white/[0.1] text-tg-accent-ink dark:text-tg-accent-soft"
                 >
-                  {tr(`跨 ${item.account_count} 邮箱`, `${item.account_count} mailboxes`)}
+                  {tr(`跨 ${item.account_count} 邮箱`, `${item.account_count} boxes`)}
                 </span>
               )}
 
               {item.unread_count > 0 ? (
                 <span
-                  className={`shrink-0 min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center tabular-nums ${
-                    selected
-                      ? 'bg-white text-tg-accent dark:text-tg-selected'
-                      : item.is_muted
-                      ? 'bg-slate-300 dark:bg-tg-hover text-slate-700 dark:text-slate-200'
-                      : 'bg-tg-accent text-white'
+                  className={`shrink-0 min-w-[18px] h-[18px] px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center tabular-nums ${
+                    isPeopleUnread
+                      ? 'bg-tg-accent text-white'
+                      : 'bg-black/26 text-white dark:bg-white/24 dark:text-tg-text'
                   }`}
                 >
                   {item.unread_count > 99 ? '99+' : item.unread_count}
@@ -357,9 +346,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
                   <span
                     data-allhub-sender-account={item.last_account_email}
                     title={tr(`关联收件邮箱: ${item.last_account_email}`, `Received by: ${item.last_account_email}`)}
-                    className={`shrink-0 text-[10px] px-1.5 py-[1px] rounded max-w-[92px] truncate ${
-                      selected ? 'bg-white/15 text-white/85' : 'bg-slate-100 dark:bg-tg-input text-slate-400 dark:text-tg-faint'
-                    }`}
+                    className="shrink-0 text-[10px] px-1.5 py-[1px] rounded max-w-[92px] truncate bg-black/[0.05] dark:bg-white/[0.07] text-[#86868b] dark:text-tg-faint"
                   >
                     {item.last_account_name || item.last_account_email.split('@')[0]}
                   </span>
@@ -401,28 +388,26 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
     <div
       data-tg-selected={selected ? '1' : undefined}
       onClick={() => onSelectChat({ kind: 'channel', accountId: ch.account_id })}
-      className={`group flex items-center gap-3 px-2.5 py-2.5 rounded-xl cursor-pointer transition-colors ${
+      className={`group flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer transition-colors ${
         selected
-          ? 'bg-tg-accent dark:bg-tg-selected text-white'
-          : 'hover:bg-slate-100/90 dark:hover:bg-tg-surface'
+          ? 'bg-black/[0.075] dark:bg-white/[0.10]'
+          : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.055]'
       }`}
     >
       <div className="relative shrink-0">
-        <div className={`w-11 h-11 rounded-full bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-sm shadow-2xs`}>
+        <div className={`w-10.5 h-10.5 rounded-full bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-[13px] shadow-2xs`}>
           {initials}
         </div>
         <span
           title={ch.status === 'listening' ? tr('IMAP IDLE 实时监听中', 'IMAP IDLE live listening') : ch.last_error || ch.status}
-          className={`absolute right-0 bottom-0 w-3.5 h-3.5 rounded-full border-2 ${
-            selected ? 'border-tg-accent dark:border-tg-selected' : 'border-white dark:border-tg-panel'
-          } ${
+          className={`absolute right-0 bottom-0 w-3 h-3 rounded-full border-2 border-tg-sidebar-light dark:border-tg-panel ${
             ch.status === 'listening'
-              ? 'bg-emerald-400'
+              ? 'bg-emerald-500'
               : ch.status === 'syncing' || ch.status === 'connecting'
-              ? 'bg-sky-400 animate-pulse'
+              ? 'bg-tg-accent animate-pulse'
               : ch.status === 'error'
               ? 'bg-rose-500'
-              : 'bg-slate-400'
+              : 'bg-neutral-400'
           }`}
         />
       </div>
@@ -430,8 +415,8 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-2">
           <div data-allhub-channel-email={ch.email} className="flex items-center gap-1.5 min-w-0">
-            <Radio className={`w-3.5 h-3.5 shrink-0 ${selected ? 'text-white/85' : 'text-tg-accent dark:text-tg-accent-soft'}`} />
-            <span className={`text-[13.5px] font-semibold truncate ${selected ? 'text-white' : 'text-slate-900 dark:text-tg-text'}`}>
+            <Radio className="w-3.5 h-3.5 shrink-0 text-tg-accent dark:text-tg-accent-soft" />
+            <span className="text-[13.5px] font-semibold truncate text-[#1d1d1f] dark:text-tg-text">
               {title}
             </span>
           </div>
@@ -450,11 +435,7 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
                       ? tr('重新扫描并补齐全部历史邮件', 'Re-scan & backfill all historical emails')
                       : tr('一键拉取此频道全部历史邮件', 'Pull all historical emails for this channel')
                   }
-                  className={`p-1 rounded ${
-                    selected
-                      ? 'hover:bg-white/20 text-white'
-                      : 'hover:bg-slate-200 dark:hover:bg-tg-hover text-slate-500 hover:text-tg-accent dark:text-tg-muted dark:hover:text-tg-accent-soft'
-                  } cursor-pointer`}
+                  className="p-1 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] hover:text-tg-accent dark:text-tg-muted dark:hover:text-tg-accent-soft cursor-pointer"
                 >
                   <Download className="w-3 h-3" />
                 </button>
@@ -466,11 +447,9 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
                   onSyncAccount(ch.account_id);
                 }}
                 title={tr('同步此邮箱频道', 'Sync this mailbox channel')}
-                className={`p-1 rounded ${
-                  selected ? 'hover:bg-white/20 text-white' : 'hover:bg-slate-200 dark:hover:bg-tg-hover text-slate-500 dark:text-tg-muted'
-                } cursor-pointer`}
+                className="p-1 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] dark:text-tg-muted cursor-pointer"
               >
-                <RefreshCw className={`w-3 h-3 ${ch.status === 'syncing' ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-3 h-3 ${ch.status === 'syncing' ? 'animate-spin text-tg-accent' : ''}`} />
               </button>
               {rawAccount && (
                 <button
@@ -480,9 +459,7 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
                     onEditAccount(rawAccount);
                   }}
                   title={tr('编辑频道邮箱配置', 'Edit mailbox settings')}
-                  className={`p-1 rounded ${
-                    selected ? 'hover:bg-white/20 text-white' : 'hover:bg-slate-200 dark:hover:bg-tg-hover text-slate-500 dark:text-tg-muted'
-                  } cursor-pointer`}
+                  className="p-1 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] dark:text-tg-muted cursor-pointer"
                 >
                   <SlidersHorizontal className="w-3 h-3" />
                 </button>
@@ -491,11 +468,9 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
 
             <span
               className={`group-hover:hidden text-[11px] tabular-nums ${
-                selected
-                  ? 'text-white/90'
-                  : ch.unread_count > 0
-                  ? 'text-tg-accent dark:text-tg-accent-soft font-medium'
-                  : 'text-slate-400 dark:text-tg-faint'
+                ch.unread_count > 0
+                  ? 'text-tg-accent dark:text-tg-accent-soft font-semibold'
+                  : 'text-[#86868b] dark:text-tg-subtle'
               }`}
             >
               {formatTGChatListTime(ch.last_received_at)}
@@ -506,52 +481,48 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
         <div className="mt-0.5 flex items-center justify-between gap-2">
           {rawAccount?.syncing_full ? (
             <div className="min-w-0 flex-1 space-y-1 py-0.5">
-              <div className={`text-xs truncate font-medium ${selected ? 'text-white' : 'text-tg-accent dark:text-tg-accent-soft'}`}>
+              <div className="text-xs truncate font-medium text-tg-accent dark:text-tg-accent-soft">
                 {tr(
                   `正在按批回填历史邮件 · ${rawAccount.sync_synced || 0} / ${rawAccount.sync_total || '?'}`,
                   `Backfilling history · ${rawAccount.sync_synced || 0} / ${rawAccount.sync_total || '?'}`
                 )}
               </div>
-              <div className={`w-full h-1 rounded-full overflow-hidden ${selected ? 'bg-white/25' : 'bg-slate-200 dark:bg-tg-input'}`}>
+              <div className="w-full h-1 rounded-full overflow-hidden bg-black/[0.08] dark:bg-white/[0.12]">
                 <div
-                  className={`h-full rounded-full transition-all duration-300 ${selected ? 'bg-white' : 'bg-tg-accent dark:bg-tg-accent-soft'}`}
+                  className="h-full rounded-full transition-all duration-300 bg-tg-accent dark:bg-tg-accent-soft"
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
             </div>
           ) : rawAccount?.sync_queued ? (
-            <div className={`text-xs truncate font-medium ${selected ? 'text-white/90' : 'text-slate-500 dark:text-tg-muted'}`}>
+            <div className="text-xs truncate font-medium text-[#6e6e73] dark:text-tg-muted">
               {tr('排队等待全量回填 · 实时收信正常', 'Queued for history backfill · Live sync active')}
             </div>
           ) : ch.status === 'error' && ch.last_error ? (
-            <div title={ch.last_error} className={`text-xs truncate flex items-center gap-1 ${selected ? 'text-rose-100' : 'text-rose-500 dark:text-rose-400'}`}>
+            <div title={ch.last_error} className="text-xs truncate flex items-center gap-1 text-rose-500 dark:text-rose-400">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">{ch.last_error}</span>
             </div>
           ) : ch.last_message_id > 0 ? (
-            <div className={`text-xs truncate ${selected ? 'text-white/90' : 'text-slate-500 dark:text-tg-subtle'}`}>
+            <div className="text-[12.5px] truncate text-[#86868b] dark:text-tg-subtle">
               {ch.last_otp_code && (
-                <span className={`font-mono font-semibold mr-1 tabular-nums ${selected ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                <span className="font-mono font-semibold mr-1 tabular-nums text-emerald-600 dark:text-emerald-400">
                   [{ch.last_otp_code}]
                 </span>
               )}
-              <span className={selected ? 'text-white font-medium' : 'text-tg-accent-ink dark:text-tg-accent-soft font-medium'}>
-                {ch.last_direction === 'outbound' ? tr('你: ', 'You: ') : `${ch.last_from_name || ch.last_from_address}: `}
+              <span className="text-[#3a3a3c] dark:text-[#d1d1d6] font-medium">
+                {ch.last_direction === 'outbound' ? tr('↑ ', '↑ ') : `${ch.last_from_name || ch.last_from_address}: `}
               </span>
               <span>{cleanPreviewText(ch.last_subject) || cleanPreviewText(ch.last_snippet)}</span>
             </div>
           ) : (
-            <div className={`text-xs truncate ${selected ? 'text-white/75' : 'text-slate-400 dark:text-tg-faint'}`}>
+            <div className="text-xs truncate text-[#8e8e93] dark:text-tg-faint">
               {ch.status === 'listening' ? tr('频道监听就绪 · 暂无邮件', 'Listening · No messages yet') : tr('暂无收件记录', 'No messages yet')}
             </div>
           )}
 
           {ch.unread_count > 0 && (
-            <span
-              className={`shrink-0 min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center tabular-nums ${
-                selected ? 'bg-white text-tg-accent dark:text-tg-selected' : 'bg-tg-accent text-white'
-              }`}
-            >
+            <span className="shrink-0 min-w-[18px] h-[18px] px-1.5 rounded-full bg-tg-accent text-white text-[11px] font-semibold flex items-center justify-center tabular-nums">
               {ch.unread_count > 99 ? '99+' : ch.unread_count}
             </span>
           )}
@@ -594,12 +565,14 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
   );
 
   const ctxResolvedScene = useMemo<TGSceneKey>(() => resolveThreadScene(thread), [thread]);
+  const menuItemCls =
+    'w-full px-3 py-1.5 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer';
 
   return (
     <div
       style={{ left: ctxMenu.x, top: ctxMenu.y }}
       onClick={(e) => e.stopPropagation()}
-      className="fixed z-50 w-58 max-h-[82vh] overflow-y-auto p-1.5 rounded-2xl bg-white/98 dark:bg-tg-panel-alt/98 backdrop-blur-xl shadow-xl border border-slate-200/80 dark:border-tg-border-strong text-xs text-slate-800 dark:text-slate-100 tg-pop-in"
+      className="fixed z-50 w-58 max-h-[82vh] overflow-y-auto p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in"
     >
       <button
         type="button"
@@ -607,11 +580,11 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
           onPrefAction(thread.sender_key, thread.is_pinned ? 'unpin' : 'pin');
           onClose();
         }}
-        className="w-full px-3 py-1.5 rounded-xl flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-tg-hover cursor-pointer"
+        className={menuItemCls}
       >
         {thread.is_pinned ? (
           <>
-            <PinOff className="w-3.5 h-3.5 text-slate-500 dark:text-tg-muted" />
+            <PinOff className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted" />
             <span>{tr('取消置顶', 'Unpin chat')}</span>
           </>
         ) : (
@@ -628,7 +601,7 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
           onPrefAction(thread.sender_key, thread.is_muted ? 'unmute' : 'mute');
           onClose();
         }}
-        className="w-full px-3 py-1.5 rounded-xl flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-tg-hover cursor-pointer"
+        className={menuItemCls}
       >
         {thread.is_muted ? (
           <>
@@ -649,7 +622,7 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
           onPrefAction(thread.sender_key, thread.is_archived ? 'unarchive' : 'archive');
           onClose();
         }}
-        className="w-full px-3 py-1.5 rounded-xl flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-tg-hover cursor-pointer"
+        className={menuItemCls}
       >
         {thread.is_archived ? (
           <>
@@ -658,14 +631,14 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
           </>
         ) : (
           <>
-            <Archive className="w-3.5 h-3.5 text-slate-500 dark:text-tg-muted" />
+            <Archive className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted" />
             <span>{tr('归档折叠会话', 'Archive chat')}</span>
           </>
         )}
       </button>
 
-      <div className="my-1 border-t border-slate-100 dark:border-tg-border-strong" />
-      <div className="px-2.5 py-1 text-[10.5px] font-semibold text-slate-400 dark:text-tg-subtle">
+      <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
+      <div className="px-2.5 py-1 text-[10.5px] font-semibold text-[#8e8e93]">
         {tr('会话文件夹归属', 'Chat Folders')}
       </div>
 
@@ -684,7 +657,7 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
               else onToggleFolderMembership(cf.id, thread.sender_key);
               onClose();
             }}
-            className="w-full px-3 py-1.5 rounded-xl flex items-center justify-between gap-2 hover:bg-slate-100 dark:hover:bg-tg-hover cursor-pointer"
+            className="w-full px-3 py-1.5 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
           >
             <span className="inline-flex items-center gap-2 min-w-0">
               {renderTGFolderIcon(cf.icon, `w-3.5 h-3.5 ${st.idleIcon}`)}
@@ -708,16 +681,16 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
           onClose();
           onOpenCreateFolder(sk);
         }}
-        className="w-full px-3 py-1.5 rounded-xl flex items-center gap-2 text-tg-accent-ink dark:text-tg-accent-soft hover:bg-slate-100 dark:hover:bg-tg-hover cursor-pointer"
+        className="w-full px-3 py-1.5 rounded-xl flex items-center gap-2 text-tg-accent-ink dark:text-tg-accent-soft hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
       >
         <FolderPlus className="w-3.5 h-3.5 shrink-0" />
         <span>{tr('+ 新建文件夹并归入', '+ New folder with contact')}</span>
       </button>
 
-      <div className="my-1 border-t border-slate-100 dark:border-tg-border-strong" />
+      <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
       <div className="px-2.5 pt-1 pb-1.5">
         <div className="flex items-center justify-between mb-1">
-          <span className="text-[10.5px] font-semibold text-slate-400 dark:text-tg-subtle">
+          <span className="text-[10.5px] font-semibold text-[#8e8e93]">
             {tr('智能场景分类', 'Smart Scene')}
           </span>
           {(thread.scene_override || thread.category_override) && (
@@ -727,7 +700,7 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
                 onPrefAction(thread.sender_key, 'clear_category');
                 onClose();
               }}
-              className="inline-flex items-center gap-0.5 text-[10px] text-slate-400 hover:text-tg-accent cursor-pointer"
+              className="inline-flex items-center gap-0.5 text-[10px] text-[#8e8e93] hover:text-tg-accent cursor-pointer"
             >
               <RotateCcw className="w-2.5 h-2.5" />
               <span>{tr('自动', 'Auto')}</span>
@@ -748,7 +721,7 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
                 className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium transition-colors cursor-pointer ${
                   active
                     ? 'bg-tg-accent text-white'
-                    : 'bg-slate-100 hover:bg-slate-200 dark:bg-tg-elevated-alt dark:hover:bg-tg-hover text-slate-600 dark:text-tg-muted'
+                    : 'bg-black/[0.06] hover:bg-black/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#6e6e73] dark:text-tg-muted'
                 }`}
               >
                 {formatSceneShortLabel(sc, tr)}
@@ -765,10 +738,10 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
             onPrefAction(thread.sender_key, 'set_feeds');
             onClose();
           }}
-          className="w-full px-3 py-1.5 rounded-xl flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-tg-hover cursor-pointer"
+          className={menuItemCls}
         >
           <Rss className="w-3.5 h-3.5 text-tg-accent" />
-          <span>{tr('移至「通知与订阅」', 'Move to Feeds')}</span>
+          <span>{tr('移至「订阅与通知」', 'Move to Feeds')}</span>
         </button>
       ) : (
         <button
@@ -777,7 +750,7 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
             onPrefAction(thread.sender_key, 'set_people');
             onClose();
           }}
-          className="w-full px-3 py-1.5 rounded-xl flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-tg-hover cursor-pointer"
+          className={menuItemCls}
         >
           <Users className="w-3.5 h-3.5 text-tg-accent" />
           <span>{tr('移至「人物」对话', 'Move to People')}</span>
@@ -786,14 +759,14 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
 
       {thread.unread_count > 0 && (
         <>
-          <div className="my-1 border-t border-slate-100 dark:border-tg-border-strong" />
+          <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
           <button
             type="button"
             onClick={() => {
               onMarkSenderRead(thread.sender_key);
               onClose();
             }}
-            className="w-full px-3 py-1.5 rounded-xl flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-tg-hover cursor-pointer"
+            className={menuItemCls}
           >
             <CheckCheck className="w-3.5 h-3.5 text-tg-accent" />
             <span>{tr('标为全部已读', 'Mark all as read')}</span>

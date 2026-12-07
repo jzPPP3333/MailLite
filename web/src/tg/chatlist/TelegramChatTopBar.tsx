@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle, Archive, ArrowLeft, ArrowUpDown, Check, ChevronDown, Clock,
-  Folder, FolderPlus, Inbox, KeyRound, Layers, LayoutPanelLeft, ListChecks,
-  Mail, Moon, MoreHorizontal, Plus, Radio, RefreshCw, Rss, Search, Settings,
-  SlidersHorizontal, Sparkles, SquarePen, Star, Sun, Users, X,
+  Folder, FolderPlus, Inbox, KeyRound, Layers, LayoutGrid, LayoutPanelLeft,
+  ListChecks, Mail, Moon, PanelLeft, Plus, Radio, RefreshCw, Rss, Search,
+  Settings, SlidersHorizontal, Sparkles, SquarePen, Star, Sun, Users, X,
 } from 'lucide-react';
 import type {
   Account, ArchivedSummary, OverviewCounts, TGCategoryCounts, TGCustomFolder,
@@ -38,6 +38,7 @@ interface TelegramChatTopBarProps {
   sseConnected: boolean;
   themeMode: ThemeMode;
   resolvedTheme: ResolvedTheme;
+  onToggleSidebar?: () => void;
   onChangeViewMode: (mode: TGViewMode) => void;
   onChangeCategory: (cat: TGSenderCategoryFilter) => void;
   onChangeFolder: (folder: TGFolderFilter) => void;
@@ -65,27 +66,26 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
     viewMode, category, categoryCounts, folder, customFolders, activeFolderId,
     groupSortMode, viewingArchived, archived, accountScopeId, accounts, counts,
     triageBadgeCount, searchQuery, searchInputRef, syncingAll, sseConnected,
-    themeMode, resolvedTheme, onChangeViewMode, onChangeCategory, onChangeFolder,
-    onChangeActiveFolder, onChangeGroupSortMode, onOpenCreateFolder, onEditFolder,
-    onReorderFolders, onToggleArchivedView, onChangeAccountScope, onSearchChange,
-    onSearchEnterFirst, onOpenPalette, onOpenTriage, onOpenCompose, onSyncAll,
-    onOpenAddAccount, onOpenSettings, onToggleTheme, onSwitchClassic,
+    themeMode, resolvedTheme, onToggleSidebar, onChangeViewMode, onChangeCategory,
+    onChangeFolder, onChangeActiveFolder, onChangeGroupSortMode, onOpenCreateFolder,
+    onEditFolder, onReorderFolders, onToggleArchivedView, onChangeAccountScope,
+    onSearchChange, onSearchEnterFirst, onOpenPalette, onOpenTriage, onOpenCompose,
+    onSyncAll, onOpenAddAccount, onOpenSettings, onToggleTheme, onSwitchClassic,
   } = props;
 
   const { tr, isEn, toggleLang } = useI18n();
-  const [viewMenuOpen, setViewMenuOpen] = useState(false);
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const [appMenuOpen, setAppMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [draggingFolderId, setDraggingFolderId] = useState<number | null>(null);
   const [dragOverFolderId, setDragOverFolderId] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!viewMenuOpen && !moreMenuOpen && !sortMenuOpen) return;
+    if (!filterMenuOpen && !appMenuOpen) return;
     const closeMenus = () => {
-      setViewMenuOpen(false);
-      setMoreMenuOpen(false);
-      setSortMenuOpen(false);
+      setFilterMenuOpen(false);
+      setAppMenuOpen(false);
     };
     window.addEventListener('click', closeMenus);
     window.addEventListener('contextmenu', closeMenus);
@@ -95,10 +95,16 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
       window.removeEventListener('contextmenu', closeMenus);
       window.removeEventListener('scroll', closeMenus, true);
     };
-  }, [viewMenuOpen, moreMenuOpen, sortMenuOpen]);
+  }, [filterMenuOpen, appMenuOpen]);
 
   const sysFollowHint = themeMode === 'system' ? tr('（跟随系统）', ' (System)') : '';
   const fullSyncingAcc = accounts.find((a) => a.syncing_full);
+  const scopedAccount =
+    viewMode === 'sender' && accountScopeId > 0
+      ? accounts.find((a) => a.id === accountScopeId)
+      : undefined;
+  const activeCustomFolder =
+    activeFolderId > 0 ? customFolders.find((f) => f.id === activeFolderId) : undefined;
 
   const quickFilters: Array<{
     key: TGFolderFilter;
@@ -106,40 +112,60 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
     badge: number;
     icon: React.ReactNode;
   }> = [
-    { key: 'all', label: tr('全部', 'All'), badge: 0, icon: <Inbox className="w-3 h-3" /> },
-    { key: 'unread', label: tr('未读', 'Unread'), badge: counts.unread, icon: <Mail className="w-3 h-3" /> },
-    { key: 'otp', label: tr('验证码', 'OTP'), badge: counts.otp, icon: <KeyRound className="w-3 h-3" /> },
-    { key: 'starred', label: tr('星标', 'Starred'), badge: counts.starred, icon: <Star className="w-3 h-3" /> },
+    {
+      key: 'all',
+      label: tr('所有聊天', 'All Chats'),
+      badge: scopedAccount ? scopedAccount.total_count : categoryCounts.all,
+      icon: <Inbox className="w-3.5 h-3.5" />,
+    },
+    {
+      key: 'unread',
+      label: tr('未读', 'Unread'),
+      badge: scopedAccount ? scopedAccount.unread_count : counts.unread,
+      icon: <Mail className="w-3.5 h-3.5" />,
+    },
+    {
+      key: 'otp',
+      label: tr('验证码', 'OTP Codes'),
+      badge: scopedAccount ? 0 : counts.otp,
+      icon: <KeyRound className="w-3.5 h-3.5" />,
+    },
+    {
+      key: 'starred',
+      label: tr('已加星标', 'Starred'),
+      badge: scopedAccount ? 0 : counts.starred,
+      icon: <Star className="w-3.5 h-3.5" />,
+    },
   ];
 
   const sortOptions: Array<{
     mode: TGListGroupSortMode;
+    shortLabel: string;
     title: string;
-    desc: string;
     icon: React.ReactNode;
   }> = [
     {
       mode: 'time',
+      shortLabel: tr('时间', 'Time'),
       title: tr('按时间自然分段', 'Time Buckets'),
-      desc: tr('置顶在先 · 今天 / 昨天 / 本周 / 更早', 'Pinned top · Today / Yesterday / Earlier'),
       icon: <Clock className="w-3.5 h-3.5" />,
     },
     {
       mode: 'scene',
+      shortLabel: tr('场景', 'Scenes'),
       title: tr('按智能场景折叠分组', 'Smart Scene Groups'),
-      desc: tr('自动归为安全接码 / 真人 / 账单 / 开发 / 订阅', 'Collapsible Security, People, Billing, Dev & Promo'),
       icon: <Layers className="w-3.5 h-3.5" />,
     },
     {
       mode: 'unread_first',
-      title: tr('未读与星标优先', 'Unread & Starred First'),
-      desc: tr('未读待办与星标跟进置顶聚合', 'Keep unread and starred threads on top'),
+      shortLabel: tr('未读优先', 'Unread First'),
+      title: tr('未读与星标优先置顶', 'Unread & Starred First'),
       icon: <Mail className="w-3.5 h-3.5" />,
     },
     {
       mode: 'volume',
+      shortLabel: tr('频次', 'Volume'),
       title: tr('按往来频次排序', 'Message Volume'),
-      desc: tr('按总邮件封数从高到低排列，显示封数', 'Rank by total email count descending'),
       icon: <ArrowUpDown className="w-3.5 h-3.5" />,
     },
   ];
@@ -159,229 +185,240 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
     onReorderFolders(ids);
   };
 
+  // 计算 ChatInbox 风格左栏主筛选标题（默认「聊天 ▾」，激活筛选或文件夹时实时反映当前上下文）
+  const activeFilterHeading = (() => {
+    if (viewMode === 'channel') return tr('邮箱频道', 'Channels');
+    if (activeCustomFolder) return activeCustomFolder.name;
+    if (folder === 'unread') return tr('未读', 'Unread');
+    if (folder === 'otp') return tr('验证码', 'OTP');
+    if (folder === 'starred') return tr('已加星标', 'Starred');
+    if (groupSortMode === 'scene') return tr('智能场景', 'Scenes');
+    if (groupSortMode === 'volume') return tr('往来频次', 'Top Volume');
+    if (groupSortMode === 'unread_first') return tr('未读优先', 'Unread First');
+    return tr('聊天', 'Chats');
+  })();
+
+  const hasNonDefaultListFilter =
+    viewMode === 'channel' ||
+    activeFolderId > 0 ||
+    folder !== 'all' ||
+    accountScopeId > 0 ||
+    groupSortMode !== 'time';
+
+  const showInlineSearch = searchOpen || Boolean(searchQuery);
+
   return (
     <>
-      {/* 第一行：紧凑顶栏（左上视图切换器 + 右上核心快捷图标） */}
-      <div className="h-13 px-3 flex items-center justify-between gap-2 shrink-0">
+      {/* 第一行：对标 ChatInbox Mac 顶栏（左侧轻量连接态势 + 右侧 4 颗微凸圆形动作胶囊按钮） */}
+      <div className="h-12 px-3 pt-1 flex items-center justify-between gap-2 shrink-0">
         {viewingArchived ? (
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => onToggleArchivedView(false)}
-              title={tr('返回会话列表', 'Back to chats')}
-              className="p-1.5 -ml-1 rounded-full text-slate-600 dark:text-tg-muted hover:bg-slate-100 dark:hover:bg-tg-hover cursor-pointer"
+              title={tr('返回聊天列表', 'Back to chats')}
+              className="w-7 h-7 rounded-full tg-mac-icon-btn flex items-center justify-center transition-colors cursor-pointer shrink-0"
             >
-              <ArrowLeft className="w-4 h-4" />
+              <ArrowLeft className="w-3.5 h-3.5" />
             </button>
             <div className="min-w-0">
-              <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                {tr('归档会话夹', 'Archived Chats')}
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-tg-subtle tabular-nums">
-                {tr(
-                  `共 ${archived.thread_count} 个已折叠发件人`,
-                  `${archived.thread_count} archived ${archived.thread_count === 1 ? 'sender' : 'senders'}`
-                )}
+              <div className="text-[13.5px] font-bold text-[#1d1d1f] dark:text-tg-text truncate">
+                {tr('归档聊天', 'Archived')}
               </div>
             </div>
           </div>
         ) : (
-          <div className="relative min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setMoreMenuOpen(false);
-                setSortMenuOpen(false);
-                setViewMenuOpen((v) => !v);
-              }}
-              title={tr('点击切换「发件人对话」或「邮箱频道」视图', 'Switch between Sender Chats and Mailbox Channels')}
-              className="flex items-center gap-2.5 py-1 px-1.5 -ml-1.5 rounded-xl hover:bg-slate-100/90 dark:hover:bg-tg-hover transition-colors cursor-pointer min-w-0"
+              onClick={onSyncAll}
+              title={
+                !sseConnected
+                  ? tr('实时通道重连中 · 点击同步', 'Reconnecting · Click to sync')
+                  : tr(`${accounts.length} 个邮箱在线 · 点击立即同步全部`, `${accounts.length} mailboxes online · Click to sync all`)
+              }
+              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.07] text-[11px] font-medium text-[#6e6e73] dark:text-tg-muted transition-colors cursor-pointer min-w-0 tabular-nums"
             >
-              <div className="w-8 h-8 rounded-full bg-gradient-to-br from-sky-400 to-tg-accent flex items-center justify-center text-white shadow-xs shrink-0">
-                <SendBrandIcon />
-              </div>
-              <div className="min-w-0 text-left">
-                <div className="flex items-center gap-1">
-                  <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                    {viewMode === 'channel' ? tr('邮箱频道', 'Channels') : 'TeleMail'}
-                  </span>
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 dark:text-tg-subtle shrink-0" />
-                </div>
-                <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-tg-subtle tabular-nums">
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                      sseConnected ? 'bg-emerald-500' : 'bg-amber-400 animate-pulse'
-                    }`}
-                  />
-                  <span className="truncate">
-                    {!sseConnected
-                      ? tr('重连中...', 'Reconnecting...')
-                      : fullSyncingAcc
-                      ? tr(
-                          `全量回填 ${fullSyncingAcc.sync_synced || 0}/${fullSyncingAcc.sync_total || '?'}`,
-                          `Backfill ${fullSyncingAcc.sync_synced || 0}/${fullSyncingAcc.sync_total || '?'}`
-                        )
-                      : tr(`${accounts.length} 邮箱在线`, `${accounts.length} online`)}
-                  </span>
-                </div>
-              </div>
+              {syncingAll ? (
+                <RefreshCw className="w-3 h-3 animate-spin text-tg-accent shrink-0" />
+              ) : (
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    sseConnected ? 'bg-emerald-500' : 'bg-amber-400 animate-pulse'
+                  }`}
+                />
+              )}
+              <span className="truncate">
+                {!sseConnected
+                  ? tr('重连中', 'Reconnecting')
+                  : fullSyncingAcc
+                  ? tr(
+                      `回填 ${fullSyncingAcc.sync_synced || 0}/${fullSyncingAcc.sync_total || '?'}`,
+                      `Sync ${fullSyncingAcc.sync_synced || 0}/${fullSyncingAcc.sync_total || '?'}`
+                    )
+                  : tr(`${accounts.length} 邮箱`, `${accounts.length} boxes`)}
+              </span>
             </button>
-
-            {viewMenuOpen && (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="absolute left-0 top-12 z-40 w-52 p-1.5 rounded-2xl bg-white/98 dark:bg-tg-panel-alt/98 backdrop-blur-xl shadow-xl border border-slate-200/80 dark:border-tg-border-strong text-xs tg-pop-in"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChangeViewMode('sender');
-                    setViewMenuOpen(false);
-                  }}
-                  className={`w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                    viewMode === 'sender' && !viewingArchived
-                      ? 'bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-selected dark:text-white font-semibold'
-                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-tg-elevated-alt'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Users className="w-3.5 h-3.5" />
-                    <span>{tr('发件人聚合对话', 'Sender Conversations')}</span>
-                  </span>
-                  <span className="text-[11px] opacity-75 tabular-nums">{categoryCounts.all}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChangeViewMode('channel');
-                    setViewMenuOpen(false);
-                  }}
-                  className={`w-full mt-0.5 px-3 py-2 rounded-xl flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                    viewMode === 'channel'
-                      ? 'bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-selected dark:text-white font-semibold'
-                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-tg-elevated-alt'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Radio className="w-3.5 h-3.5" />
-                    <span>{tr('按收件邮箱频道', 'Mailbox Channels')}</span>
-                  </span>
-                  <span className="text-[11px] opacity-75 tabular-nums">{accounts.length}</span>
-                </button>
-
-                {archived.thread_count > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onChangeViewMode('sender');
-                      onToggleArchivedView(true);
-                      setViewMenuOpen(false);
-                    }}
-                    className="w-full mt-1 pt-1.5 border-t border-slate-100 dark:border-tg-border-strong px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-slate-600 dark:text-tg-muted hover:bg-slate-100 dark:hover:bg-tg-elevated-alt cursor-pointer"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <Archive className="w-3.5 h-3.5" />
-                      <span>{tr('归档会话夹', 'Archived Chats')}</span>
-                    </span>
-                    <span className="text-[11px] tabular-nums">{archived.thread_count}</span>
-                  </button>
-                )}
-              </div>
-            )}
           </div>
         )}
 
-        {/* 右上精简动作组 */}
-        <div className="flex items-center gap-0.5 shrink-0 relative">
-          <a
-            href="/"
-            onClick={onSwitchClassic}
-            title={tr('切换到传统三栏邮箱视图', 'Switch to classic 3-pane mail view')}
-            aria-label={tr('切换到传统三栏邮箱视图', 'Switch to classic 3-pane mail view')}
-            className="p-2 rounded-full text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover transition-colors shrink-0"
-          >
-            <LayoutPanelLeft className="w-4 h-4" />
-          </a>
-
-          <button
-            type="button"
-            onClick={onOpenTriage}
-            title={tr('一分钟快速分拣：清理未读验证码与折叠机器通知', 'One-Minute Quick Triage')}
-            className="relative p-2 rounded-full text-slate-500 hover:text-tg-accent-ink hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover transition-colors cursor-pointer"
-          >
-            <ListChecks className="w-4 h-4" />
-            {triageBadgeCount > 0 && (
-              <span className="absolute top-1 right-1 min-w-[14px] h-[14px] px-1 rounded-full bg-tg-accent text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
-                {triageBadgeCount > 99 ? '99+' : triageBadgeCount}
-              </span>
-            )}
-          </button>
-
-          {!IS_LITE_EDITION && (
-            <button
-              type="button"
-              onClick={onOpenCompose}
-              title={tr('通过 SMTP 发起新邮件对话', 'New email message (SMTP)')}
-              className="p-2 rounded-full text-tg-accent-ink hover:bg-sky-50 dark:text-tg-accent-soft dark:hover:bg-tg-hover transition-colors cursor-pointer"
-            >
-              <SquarePen className="w-4 h-4" />
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onSyncAll}
-            title={tr('立即同步全部邮箱', 'Sync all mailboxes now')}
-            className="p-2 rounded-full text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover transition-colors cursor-pointer"
-          >
-            <RefreshCw className={`w-4 h-4 ${syncingAll ? 'animate-spin text-tg-accent' : ''}`} />
-          </button>
-
+        {/* 右侧 4 颗 ChatInbox 标志性圆形胶囊动作按钮 */}
+        <div className="flex items-center gap-1.5 shrink-0 relative">
+          {/* 1. App 与功能菜单 */}
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              setViewMenuOpen(false);
-              setSortMenuOpen(false);
-              setMoreMenuOpen((v) => !v);
+              setFilterMenuOpen(false);
+              setAppMenuOpen((v) => !v);
             }}
-            title={tr('更多工具与设置', 'More tools & settings')}
-            aria-label={tr('更多工具与设置', 'More tools & settings')}
-            className={`p-2 rounded-full transition-colors cursor-pointer ${
-              moreMenuOpen
-                ? 'bg-tg-accent/15 text-tg-accent-ink dark:text-tg-accent-soft'
-                : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover'
+            title={tr('App 与功能菜单', 'App & Features')}
+            aria-label={tr('App 与功能菜单', 'App & Features')}
+            className={`relative w-7.5 h-7.5 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+              appMenuOpen
+                ? 'bg-tg-accent text-white shadow-xs'
+                : 'tg-mac-icon-btn'
             }`}
           >
-            <MoreHorizontal className="w-4 h-4" />
+            <LayoutGrid className="w-3.5 h-3.5" />
+            {triageBadgeCount > 0 && !appMenuOpen && (
+              <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-tg-accent ring-2 ring-tg-sidebar-light dark:ring-tg-panel" />
+            )}
           </button>
 
-          {moreMenuOpen && (
+          {/* 2. 新邮件（Full 版）或 快速分拣（Lite 版） */}
+          {!IS_LITE_EDITION ? (
+            <button
+              type="button"
+              onClick={onOpenCompose}
+              title={tr('撰写新邮件', 'New email')}
+              aria-label={tr('撰写新邮件', 'New email')}
+              className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer"
+            >
+              <SquarePen className="w-3.5 h-3.5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenTriage}
+              title={tr('一分钟快速分拣', 'Quick Triage')}
+              aria-label={tr('一分钟快速分拣', 'Quick Triage')}
+              className="relative w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer"
+            >
+              <ListChecks className="w-3.5 h-3.5" />
+              {triageBadgeCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-1 rounded-full bg-tg-accent text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                  {triageBadgeCount > 99 ? '99+' : triageBadgeCount}
+                </span>
+              )}
+            </button>
+          )}
+
+          {/* 3. 搜索过滤触发按钮 */}
+          <button
+            type="button"
+            onClick={() => {
+              if (showInlineSearch && !searchQuery) {
+                setSearchOpen(false);
+              } else {
+                setSearchOpen(true);
+                setTimeout(() => searchInputRef?.current?.focus(), 20);
+              }
+            }}
+            title={tr('过滤聊天列表（按 ⌘K 全文搜索）', 'Filter chat list (⌘K for Spotlight)')}
+            aria-label={tr('搜索', 'Search')}
+            className={`w-7.5 h-7.5 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+              showInlineSearch
+                ? 'bg-tg-accent text-white shadow-xs'
+                : 'tg-mac-icon-btn'
+            }`}
+          >
+            <Search className="w-3.5 h-3.5" />
+          </button>
+
+          {/* 4. 隐藏边栏（桌面端对标 ChatInbox 右上角收折图标） */}
+          {onToggleSidebar && (
+            <button
+              type="button"
+              onClick={onToggleSidebar}
+              title={tr('隐藏边栏', 'Hide sidebar')}
+              aria-label={tr('隐藏边栏', 'Hide sidebar')}
+              className="hidden md:flex w-7.5 h-7.5 rounded-full tg-mac-icon-btn items-center justify-center transition-all cursor-pointer"
+            >
+              <PanelLeft className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {/* App 与功能下拉面板 */}
+          {appMenuOpen && (
             <div
               onClick={(e) => e.stopPropagation()}
-              className="absolute right-0 top-11 z-40 w-56 p-1.5 rounded-2xl bg-white/98 dark:bg-tg-panel-alt/98 backdrop-blur-xl shadow-xl border border-slate-200/80 dark:border-tg-border-strong text-xs text-slate-800 dark:text-slate-100 tg-pop-in"
+              className="absolute right-0 top-9 z-40 w-58 p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in"
             >
               <button
                 type="button"
                 onClick={() => {
-                  setMoreMenuOpen(false);
-                  onOpenAddAccount();
+                  setAppMenuOpen(false);
+                  onOpenTriage();
                 }}
-                className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-tg-elevated-alt cursor-pointer"
+                className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5 text-tg-accent" />
-                <span>{tr('添加或批量导入邮箱', 'Add / Batch-Import Mailboxes')}</span>
+                <span className="inline-flex items-center gap-2.5">
+                  <ListChecks className="w-3.5 h-3.5 text-tg-accent" />
+                  <span>{tr('一分钟快速分拣', 'Quick Triage')}</span>
+                </span>
+                {triageBadgeCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-tg-accent text-white text-[10px] font-semibold tabular-nums">
+                    {triageBadgeCount}
+                  </span>
+                )}
               </button>
 
               <button
                 type="button"
                 onClick={() => {
-                  onToggleTheme();
-                  setMoreMenuOpen(false);
+                  setAppMenuOpen(false);
+                  onSyncAll();
                 }}
-                className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-slate-100 dark:hover:bg-tg-elevated-alt cursor-pointer"
+                className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-tg-accent ${syncingAll ? 'animate-spin' : ''}`} />
+                <span>{tr('立即同步全部邮箱', 'Sync All Mailboxes')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAppMenuOpen(false);
+                  onOpenAddAccount();
+                }}
+                className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 text-tg-accent" />
+                <span>{tr('添加或批量导入邮箱', 'Add / Import Mailboxes')}</span>
+              </button>
+
+              <a
+                href="/"
+                onClick={(e) => {
+                  setAppMenuOpen(false);
+                  onSwitchClassic(e);
+                }}
+                className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
+              >
+                <LayoutPanelLeft className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted" />
+                <span>{tr('切换到经典三栏视图', 'Classic 3-Pane View')}</span>
+              </a>
+
+              <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
+
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleTheme();
+                  setAppMenuOpen(false);
+                }}
+                className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
               >
                 <span className="inline-flex items-center gap-2.5">
                   {resolvedTheme === 'dark' ? (
@@ -394,7 +431,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                   </span>
                 </span>
                 {sysFollowHint && (
-                  <span className="text-[10px] text-slate-400 dark:text-tg-subtle">{tr('自动', 'Auto')}</span>
+                  <span className="text-[10px] text-[#8e8e93]">{tr('自动', 'Auto')}</span>
                 )}
               </button>
 
@@ -402,27 +439,27 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                 type="button"
                 onClick={() => {
                   toggleLang();
-                  setMoreMenuOpen(false);
+                  setAppMenuOpen(false);
                 }}
-                className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-slate-100 dark:hover:bg-tg-elevated-alt cursor-pointer"
+                className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
               >
                 <span>{tr('界面语言 (Language)', 'Language (界面语言)')}</span>
-                <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-tg-input text-[10px] font-semibold">
+                <span className="px-1.5 py-0.5 rounded-md bg-black/[0.06] dark:bg-white/[0.1] text-[10px] font-semibold">
                   {isEn ? '中文' : 'EN'}
                 </span>
               </button>
 
-              <div className="my-1 border-t border-slate-100 dark:border-tg-border-strong" />
+              <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
 
               <button
                 type="button"
                 onClick={() => {
-                  setMoreMenuOpen(false);
+                  setAppMenuOpen(false);
                   onOpenSettings();
                 }}
-                className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-tg-elevated-alt cursor-pointer"
+                className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
               >
-                <Settings className="w-3.5 h-3.5 text-slate-500 dark:text-tg-muted" />
+                <Settings className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted" />
                 <span>
                   {IS_LITE_EDITION
                     ? tr('系统设置', 'System Settings')
@@ -433,10 +470,10 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
               <button
                 type="button"
                 onClick={() => {
-                  setMoreMenuOpen(false);
+                  setAppMenuOpen(false);
                   setUpdateModalOpen(true);
                 }}
-                className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-tg-elevated-alt cursor-pointer"
+                className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5 text-tg-accent" />
                 <span>{tr('检查版本更新', 'Check for Updates')}</span>
@@ -446,58 +483,116 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
         </div>
       </div>
 
-      {/* 第二行：圆角胶囊搜索框（即时过滤 + 右侧 ⌘K 聚光灯入口） */}
-      <div className="px-3 pb-2 shrink-0">
-        <div className="relative flex items-center">
-          <Search className="w-3.5 h-3.5 text-slate-400 dark:text-tg-faint absolute left-3.5 pointer-events-none" />
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                onSearchEnterFirst();
-              }
-            }}
-            placeholder={tr('过滤会话，或按 ⌘K 全文检索...', 'Filter chats, or press ⌘K to search...')}
-            className="w-full pl-9 pr-14 py-1.5 text-xs rounded-full bg-slate-100 dark:bg-tg-input text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-tg-faint border border-transparent focus:bg-white dark:focus:bg-tg-panel focus:border-tg-accent outline-none transition-all"
-          />
-          {searchQuery ? (
-            <button
-              type="button"
-              onClick={() => onSearchChange('')}
-              title={tr('清空搜索', 'Clear search')}
-              className="absolute right-2.5 text-slate-400 hover:text-slate-600 dark:text-tg-faint dark:hover:text-slate-200 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onOpenPalette}
-              title={tr('打开聚光灯全文搜索与快捷跳转面板 (⌘K)', 'Open Spotlight Command & Search Palette (⌘K)')}
-              className="absolute right-2 px-1.5 py-0.5 rounded-full bg-white/85 hover:bg-white dark:bg-tg-panel/80 dark:hover:bg-tg-panel text-[10px] font-mono text-slate-500 dark:text-tg-muted shadow-2xs cursor-pointer transition-colors"
-            >
-              ⌘K
-            </button>
-          )}
+      {/* 按需滑出的内联过滤框（默认折叠保持 ChatInbox 纯净呼吸感，点击右上放大镜或有词时展开） */}
+      {showInlineSearch && (
+        <div className="px-3 pb-2 shrink-0 tg-pop-in">
+          <div className="relative flex items-center">
+            <Search className="w-3.5 h-3.5 text-[#8e8e93] absolute left-3 pointer-events-none" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onChange={(e) => onSearchChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  onSearchEnterFirst();
+                } else if (e.key === 'Escape') {
+                  onSearchChange('');
+                  setSearchOpen(false);
+                }
+              }}
+              placeholder={tr('过滤列表，或点 ⌘K 全文搜索...', 'Filter list, or click ⌘K...')}
+              className="w-full pl-8.5 pr-16 py-1.5 text-xs rounded-xl bg-black/[0.055] dark:bg-tg-input text-[#1d1d1f] dark:text-tg-text placeholder:text-[#8e8e93] border border-transparent focus:bg-white dark:focus:bg-tg-input focus:border-tg-accent outline-none transition-all"
+            />
+            <div className="absolute right-1.5 flex items-center gap-1">
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => onSearchChange('')}
+                  title={tr('清空关键词', 'Clear')}
+                  className="p-0.5 text-[#8e8e93] hover:text-[#1d1d1f] dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onOpenPalette}
+                title={tr('打开聚光灯全文搜索面板 (⌘K)', 'Open Spotlight Search (⌘K)')}
+                className="px-1.5 py-0.5 rounded-md bg-white/90 dark:bg-white/[0.1] text-[10px] font-mono text-[#6e6e73] dark:text-tg-muted shadow-2xs cursor-pointer"
+              >
+                ⌘K
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* 第三行：分类切换 + 分组排序菜单 + 自定义文件夹拖拽轨道 + 状态与多邮箱筛选轨道 */}
+      {/* 第二行：对标 ChatInbox「聊天 ▾」筛选菜单 + 右侧三段图标胶囊切换器 */}
       {!viewingArchived && (
-        <div className="px-3 pb-2 space-y-1.5 border-b border-slate-200/80 dark:border-tg-canvas shrink-0">
-          {viewMode === 'sender' && (
-            <div className="flex items-center gap-1.5">
-              <div className="flex-1 grid grid-cols-3 p-0.5 rounded-full bg-slate-100 dark:bg-tg-canvas text-xs min-w-0">
+        <div className="px-3 pb-2 space-y-2 border-b border-black/[0.07] dark:border-white/[0.08] shrink-0">
+          <div className="flex items-center justify-between gap-2 relative">
+            <div className="flex items-center gap-1 min-w-0">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setAppMenuOpen(false);
+                  setFilterMenuOpen((v) => !v);
+                }}
+                aria-label={tr('筛选列表', 'Filter list')}
+                className="inline-flex items-center gap-1 py-0.5 px-1 -ml-1 rounded-lg hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors cursor-pointer min-w-0"
+              >
+                <span className="text-[16px] font-bold tracking-tight text-[#1d1d1f] dark:text-tg-text truncate">
+                  {activeFilterHeading}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-[#8e8e93] shrink-0 translate-y-[0.5px]" />
+              </button>
+
+              {hasNonDefaultListFilter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeViewMode('sender');
+                    onChangeFolder('all');
+                    onChangeActiveFolder(0);
+                    onChangeAccountScope(0);
+                    onChangeGroupSortMode('time');
+                  }}
+                  title={tr('清除筛选，恢复全部聊天', 'Reset list filters')}
+                  className="w-5 h-5 rounded-full bg-black/[0.06] hover:bg-black/[0.12] dark:bg-white/[0.1] dark:hover:bg-white/[0.18] text-[#6e6e73] dark:text-tg-muted flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+
+            {/* 右侧三段纯图标切换胶囊（全部 | 人物 | 订阅） */}
+            {viewMode === 'sender' && (
+              <div
+                role="tablist"
+                aria-label={tr('发件人类型分段', 'Sender category')}
+                className="inline-flex items-center p-[3px] rounded-full bg-black/[0.06] dark:bg-white/[0.07] shrink-0"
+              >
                 {(
                   [
-                    { key: 'all', label: tr('全部', 'All'), count: categoryCounts.all, icon: null },
-                    { key: 'people', label: tr('人物', 'People'), count: categoryCounts.people, icon: <Users className="w-3 h-3 shrink-0" /> },
-                    { key: 'feeds', label: tr('通知', 'Feeds'), count: categoryCounts.feeds, icon: <Rss className="w-3 h-3 shrink-0" /> },
+                    {
+                      key: 'all',
+                      title: tr(`全部会话 (${categoryCounts.all})`, `All (${categoryCounts.all})`),
+                      icon: <Inbox className="w-3.5 h-3.5" />,
+                    },
+                    {
+                      key: 'people',
+                      title: tr(`人物往来 (${categoryCounts.people})`, `People (${categoryCounts.people})`),
+                      icon: <Users className="w-3.5 h-3.5" />,
+                    },
+                    {
+                      key: 'feeds',
+                      title: tr(`订阅与通知 (${categoryCounts.feeds})`, `Feeds (${categoryCounts.feeds})`),
+                      icon: <Rss className="w-3.5 h-3.5" />,
+                    },
                   ] as const
                 ).map((tab) => {
                   const active = category === tab.key;
@@ -505,295 +600,436 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                     <button
                       key={tab.key}
                       type="button"
+                      role="tab"
+                      aria-selected={active}
+                      title={tab.title}
                       onClick={() => onChangeCategory(tab.key)}
-                      className={`py-1 px-1.5 rounded-full font-medium flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                      className={`w-8 h-6.5 rounded-full flex items-center justify-center transition-all cursor-pointer ${
                         active
-                          ? 'bg-white dark:bg-tg-selected text-tg-accent-ink dark:text-white shadow-2xs'
-                          : 'text-slate-500 dark:text-tg-subtle hover:text-slate-800 dark:hover:text-slate-200'
+                          ? 'bg-white dark:bg-tg-selected text-[#1d1d1f] dark:text-tg-text shadow-[0_1px_2.5px_rgba(0,0,0,0.13)]'
+                          : 'text-[#6e6e73] dark:text-tg-subtle hover:text-[#1d1d1f] dark:hover:text-tg-text'
                       }`}
                     >
                       {tab.icon}
-                      <span className="truncate">{tab.label}</span>
-                      {tab.count > 0 && (
-                        <span className="text-[10.5px] opacity-80 tabular-nums">{tab.count}</span>
-                      )}
                     </button>
                   );
                 })}
               </div>
+            )}
 
-              <div className="relative shrink-0">
+            {/* ChatInbox 风格「聊天 ▾」半透明毛玻璃综合筛选浮层 */}
+            {filterMenuOpen && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute left-0 top-8 z-40 w-64 max-h-[76vh] overflow-y-auto p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in"
+              >
+                {quickFilters.map((f) => {
+                  const active = viewMode === 'sender' && activeFolderId === 0 && folder === f.key;
+                  return (
+                    <button
+                      key={f.key}
+                      type="button"
+                      onClick={() => {
+                        onChangeViewMode('sender');
+                        onChangeActiveFolder(0);
+                        onChangeFolder(f.key);
+                        setFilterMenuOpen(false);
+                      }}
+                      className={`w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-tg-accent text-white font-semibold'
+                          : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.09]'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2 min-w-0">
+                        <span className={active ? 'text-white' : 'text-[#6e6e73] dark:text-tg-muted'}>
+                          {f.icon}
+                        </span>
+                        <span className="truncate">{f.label}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 shrink-0 tabular-nums">
+                        {f.badge > 0 && (
+                          <span className={`text-[11px] ${active ? 'text-white/90' : 'text-[#8e8e93]'}`}>
+                            {f.badge}
+                          </span>
+                        )}
+                        {active && <Check className="w-3.5 h-3.5" />}
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {archived.thread_count > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChangeViewMode('sender');
+                      onToggleArchivedView(true);
+                      setFilterMenuOpen(false);
+                    }}
+                    className="w-full mt-0.5 px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Archive className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted" />
+                      <span>{tr('已归档', 'Archived')}</span>
+                    </span>
+                    <span className="text-[11px] text-[#8e8e93] tabular-nums">{archived.thread_count}</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setViewMenuOpen(false);
-                    setMoreMenuOpen(false);
-                    setSortMenuOpen((v) => !v);
+                  onClick={() => {
+                    onChangeViewMode(viewMode === 'channel' ? 'sender' : 'channel');
+                    setFilterMenuOpen(false);
                   }}
-                  title={tr(
-                    '切换会话列表分组与排序维度（时间 / 智能场景 / 未读优先 / 往来封数）',
-                    'Switch chat list grouping & sorting'
-                  )}
-                  className={`h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                    groupSortMode !== 'time'
-                      ? 'bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-selected dark:text-white'
-                      : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-tg-canvas dark:hover:bg-tg-surface text-slate-600 dark:text-tg-muted'
+                  className={`w-full mt-0.5 px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                    viewMode === 'channel'
+                      ? 'bg-tg-accent text-white font-semibold'
+                      : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.09]'
                   }`}
                 >
-                  {groupSortMode === 'scene' ? (
-                    <Layers className="w-3 h-3 shrink-0" />
-                  ) : (
-                    <ArrowUpDown className="w-3 h-3 shrink-0" />
-                  )}
-                  <span>
-                    {groupSortMode === 'scene'
-                      ? tr('场景', 'Scenes')
-                      : groupSortMode === 'unread_first'
-                      ? tr('未读', 'Unread')
-                      : groupSortMode === 'volume'
-                      ? tr('频次', 'Volume')
-                      : tr('时间', 'Time')}
+                  <span className="inline-flex items-center gap-2">
+                    <Radio className={`w-3.5 h-3.5 ${viewMode === 'channel' ? 'text-white' : 'text-[#6e6e73] dark:text-tg-muted'}`} />
+                    <span>{tr('按邮箱频道查看', 'Mailbox Channels')}</span>
+                  </span>
+                  <span className={`text-[11px] tabular-nums ${viewMode === 'channel' ? 'text-white/90' : 'text-[#8e8e93]'}`}>
+                    {accounts.length}
                   </span>
                 </button>
 
-                {sortMenuOpen && (
-                  <div
-                    onClick={(e) => e.stopPropagation()}
-                    className="absolute right-0 top-8 z-40 w-60 p-1.5 rounded-2xl bg-white/98 dark:bg-tg-panel-alt/98 backdrop-blur-xl shadow-xl border border-slate-200/80 dark:border-tg-border-strong text-xs tg-pop-in"
-                  >
-                    <div className="px-2.5 py-1 text-[10.5px] font-semibold text-slate-400 dark:text-tg-subtle">
-                      {tr('列表组织与排序维度', 'Group & Sort Chats By')}
-                    </div>
-                    {sortOptions.map((opt) => {
-                      const active = groupSortMode === opt.mode;
-                      return (
-                        <button
-                          key={opt.mode}
-                          type="button"
-                          onClick={() => {
-                            onChangeGroupSortMode(opt.mode);
-                            setSortMenuOpen(false);
-                          }}
-                          className={`w-full mt-0.5 px-2.5 py-2 rounded-xl flex items-start gap-2.5 text-left transition-colors cursor-pointer ${
-                            active
-                              ? 'bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-selected dark:text-white'
-                              : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-tg-elevated-alt'
-                          }`}
-                        >
-                          <span className="mt-0.5 shrink-0">{opt.icon}</span>
-                          <span className="min-w-0 flex-1">
-                            <span className="flex items-center justify-between gap-1 font-semibold">
-                              <span>{opt.title}</span>
-                              {active && <Check className="w-3.5 h-3.5 shrink-0" />}
-                            </span>
-                            <span className="block text-[10.5px] opacity-75 mt-0.5 leading-snug">{opt.desc}</span>
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
+                {/* 分组与排序维度 */}
+                <div className="my-1.5 border-t border-black/[0.07] dark:border-white/[0.09]" />
+                <div className="px-2.5 py-0.5 text-[10.5px] font-semibold text-[#8e8e93]">
+                  {tr('排列与场景分组', 'Sort & Group By')}
+                </div>
+                <div className="grid grid-cols-2 gap-1 p-1">
+                  {sortOptions.map((opt) => {
+                    const active = groupSortMode === opt.mode;
+                    return (
+                      <button
+                        key={opt.mode}
+                        type="button"
+                        title={opt.title}
+                        onClick={() => {
+                          onChangeViewMode('sender');
+                          onChangeGroupSortMode(opt.mode);
+                          setFilterMenuOpen(false);
+                        }}
+                        className={`px-2 py-1.5 rounded-lg flex items-center gap-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-tg-accent/14 text-tg-accent-ink dark:bg-white/[0.13] dark:text-white font-semibold'
+                            : 'text-[#6e6e73] dark:text-tg-muted hover:bg-black/[0.05] dark:hover:bg-white/[0.07]'
+                        }`}
+                      >
+                        {opt.icon}
+                        <span className="truncate">{opt.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
 
-          {/* 原生 TG 自定义会话文件夹拖拽轨道（右侧柔和渐隐） */}
-          {viewMode === 'sender' && customFolders.length > 0 && (
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar tg-scroll-fade-right pt-0.5 pr-3">
-              <button
-                type="button"
-                onClick={() => onChangeActiveFolder(0)}
-                className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-                  activeFolderId === 0
-                    ? 'bg-tg-accent text-white shadow-2xs'
-                    : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-tg-canvas dark:hover:bg-tg-surface text-slate-600 dark:text-tg-muted'
-                }`}
-              >
-                <Folder className="w-3 h-3" />
-                <span>{tr('全部会话', 'All Chats')}</span>
-              </button>
-
-              {customFolders.map((cf) => {
-                const isActive = activeFolderId === cf.id;
-                const isDragging = draggingFolderId === cf.id;
-                const isDragOver =
-                  dragOverFolderId === cf.id && draggingFolderId !== null && draggingFolderId !== cf.id;
-                const st = getFolderColorStyles(cf.color);
-                return (
-                  <div
-                    key={cf.id}
-                    draggable={customFolders.length > 1}
-                    onDragStart={(e) => {
-                      setDraggingFolderId(cf.id);
-                      e.dataTransfer.effectAllowed = 'move';
-                      try {
-                        e.dataTransfer.setData('text/plain', String(cf.id));
-                      } catch {
-                        // ignore
-                      }
+                {/* 自定义会话文件夹 / 标签（对标 ChatInbox 菜单底部彩色标签） */}
+                <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
+                <div className="px-2.5 py-0.5 flex items-center justify-between text-[10.5px] font-semibold text-[#8e8e93]">
+                  <span>{tr('自定义文件夹', 'Chat Folders')}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterMenuOpen(false);
+                      onOpenCreateFolder();
                     }}
-                    onDragOver={(e) => {
-                      if (draggingFolderId === null) return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = 'move';
-                      if (dragOverFolderId !== cf.id) setDragOverFolderId(cf.id);
-                    }}
-                    onDragLeave={() => {
-                      if (dragOverFolderId === cf.id) setDragOverFolderId(null);
-                    }}
-                    onDrop={(e) => handleFolderDrop(e, cf.id)}
-                    onDragEnd={() => {
-                      setDraggingFolderId(null);
-                      setDragOverFolderId(null);
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onEditFolder(cf);
-                    }}
-                    title={
-                      customFolders.length > 1
-                        ? tr(`${cf.name} · 按住拖拽可调整标签顺序，右键可编辑规则`, `${cf.name} · Drag to reorder, right-click to edit`)
-                        : tr(`${cf.name} · 右键可编辑规则`, `${cf.name} · Right-click to edit`)
-                    }
-                    className={`shrink-0 inline-flex items-center rounded-full text-[11px] font-medium transition-all ${
-                      isDragging ? 'opacity-55 scale-95' : ''
-                    } ${
-                      isDragOver
-                        ? 'ring-2 ring-tg-accent ring-offset-1 ring-offset-white dark:ring-offset-tg-panel'
-                        : ''
-                    } ${
-                      isActive
-                        ? st.activePill
-                        : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-tg-canvas dark:hover:bg-tg-surface text-slate-700 dark:text-tg-muted'
-                    }`}
+                    className="text-tg-accent-ink dark:text-tg-accent-soft hover:underline cursor-pointer"
                   >
-                    <button
-                      type="button"
-                      onClick={() => onChangeActiveFolder(isActive ? 0 : cf.id)}
-                      className="inline-flex items-center gap-1 pl-2.5 pr-2 py-1 cursor-pointer"
+                    {tr('+ 新建', '+ New')}
+                  </button>
+                </div>
+
+                {customFolders.map((cf) => {
+                  const active = viewMode === 'sender' && activeFolderId === cf.id;
+                  const st = getFolderColorStyles(cf.color);
+                  return (
+                    <div
+                      key={cf.id}
+                      className={`mt-0.5 rounded-xl flex items-center justify-between transition-colors ${
+                        active ? 'bg-tg-accent text-white' : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.09]'
+                      }`}
                     >
-                      {renderTGFolderIcon(cf.icon, `w-3 h-3 ${isActive ? 'text-white' : st.idleIcon}`)}
-                      <span className="max-w-[104px] truncate">{cf.name}</span>
-                      {cf.unread_count > 0 ? (
-                        <span
-                          className={`px-1 rounded-full text-[10px] font-semibold leading-3.5 tabular-nums ${
-                            isActive ? 'bg-white/25 text-white' : 'bg-tg-accent text-white'
-                          }`}
-                        >
-                          {cf.unread_count > 99 ? '99+' : cf.unread_count}
-                        </span>
-                      ) : (
-                        cf.thread_count > 0 && (
-                          <span className="text-[10px] opacity-70 tabular-nums">{cf.thread_count}</span>
-                        )
-                      )}
-                    </button>
-
-                    {isActive && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChangeViewMode('sender');
+                          onChangeActiveFolder(active ? 0 : cf.id);
+                          setFilterMenuOpen(false);
+                        }}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 flex items-center gap-2 text-left cursor-pointer"
+                      >
+                        {renderTGFolderIcon(cf.icon, `w-3.5 h-3.5 shrink-0 ${active ? 'text-white' : st.idleIcon}`)}
+                        <span className="truncate font-medium">{cf.name}</span>
+                        {(cf.unread_count > 0 || cf.thread_count > 0) && (
+                          <span className={`ml-auto text-[11px] tabular-nums ${active ? 'text-white/90' : 'text-[#8e8e93]'}`}>
+                            {cf.unread_count > 0 ? cf.unread_count : cf.thread_count}
+                          </span>
+                        )}
+                      </button>
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
+                          setFilterMenuOpen(false);
                           onEditFolder(cf);
                         }}
-                        title={tr('编辑或删除此文件夹（右键任意文件夹也可编辑）', 'Edit or delete folder')}
-                        className="pr-2 pl-0.5 py-1 text-white/80 hover:text-white cursor-pointer"
+                        title={tr('编辑文件夹规则', 'Edit folder rules')}
+                        className={`px-2 py-1.5 cursor-pointer ${active ? 'text-white/80 hover:text-white' : 'text-[#8e8e93] hover:text-[#1d1d1f] dark:hover:text-white'}`}
                       >
                         <SlidersHorizontal className="w-3 h-3" />
                       </button>
-                    )}
-                  </div>
-                );
-              })}
+                    </div>
+                  );
+                })}
 
-              <button
-                type="button"
-                onClick={() => onOpenCreateFolder()}
-                title={tr('新建自定义会话文件夹', 'New custom chat folder')}
-                className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium border border-dashed border-slate-300 hover:border-tg-accent text-slate-500 hover:text-tg-accent-ink dark:border-tg-border-strong dark:text-tg-muted dark:hover:text-tg-accent-soft transition-colors cursor-pointer"
-              >
-                <Plus className="w-3 h-3" />
-                <span>{tr('文件夹', 'Folder')}</span>
-              </button>
-            </div>
-          )}
-
-          {/* 状态筛选 + 多邮箱胶囊轨道（右侧柔和渐隐 + 复用 getProviderDotColor） */}
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar tg-scroll-fade-right py-0.5 pr-3">
-            {quickFilters.map((f) => {
-              const active = folder === f.key;
-              return (
-                <button
-                  key={f.key}
-                  type="button"
-                  onClick={() => onChangeFolder(f.key)}
-                  className={`shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-tg-accent text-white shadow-2xs'
-                      : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-tg-canvas dark:hover:bg-tg-surface text-slate-600 dark:text-tg-muted'
-                  }`}
-                >
-                  {f.icon}
-                  <span>{f.label}</span>
-                  {f.badge > 0 && (
-                    <span
-                      className={`px-1 rounded-full text-[10px] font-semibold leading-3.5 tabular-nums ${
-                        active
-                          ? 'bg-white/25 text-white'
-                          : 'bg-tg-accent/15 text-tg-accent-ink dark:bg-tg-elevated dark:text-tg-accent-soft'
-                      }`}
-                    >
-                      {f.badge > 99 ? '99+' : f.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-
-            {viewMode === 'sender' && customFolders.length === 0 && (
-              <button
-                type="button"
-                onClick={() => onOpenCreateFolder()}
-                title={tr('创建 Telegram 自定义会话文件夹（如工作客户 / 财务发票）', 'Create custom Telegram chat folder')}
-                className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium border border-dashed border-slate-300/90 hover:border-tg-accent text-slate-500 hover:text-tg-accent-ink dark:border-tg-border-strong dark:text-tg-muted dark:hover:text-tg-accent-soft transition-colors cursor-pointer"
-              >
-                <FolderPlus className="w-3 h-3" />
-                <span>{tr('文件夹', 'Folder')}</span>
-              </button>
+                {customFolders.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterMenuOpen(false);
+                      onOpenCreateFolder();
+                    }}
+                    className="w-full mt-0.5 px-2.5 py-1.5 rounded-xl flex items-center gap-2 text-[#6e6e73] dark:text-tg-muted hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5 text-tg-accent" />
+                    <span>{tr('创建文件夹或域名分流规则...', 'Create folder or domain rule...')}</span>
+                  </button>
+                )}
+              </div>
             )}
+          </div>
 
-            {viewMode === 'sender' && accounts.length > 1 && (
-              <>
-                <span className="w-px h-3.5 bg-slate-200 dark:bg-tg-elevated mx-0.5 shrink-0" />
-                {accounts.map((acc) => {
+          {/* 存在自定义文件夹或多邮箱时保留的一行超紧凑柔和胶囊条（支持拖拽排序与单邮箱未读一键筛选） */}
+          {viewMode === 'sender' && (customFolders.length > 0 || accounts.length > 1) && (
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar tg-scroll-fade-right pr-3">
+              {customFolders.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onChangeActiveFolder(0)}
+                    className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                      activeFolderId === 0
+                        ? 'bg-white dark:bg-tg-selected text-[#1d1d1f] dark:text-tg-text shadow-[0_1px_2px_rgba(0,0,0,0.1)]'
+                        : 'bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] text-[#6e6e73] dark:text-tg-muted'
+                    }`}
+                  >
+                    <Folder className="w-3 h-3" />
+                    <span>{tr('全部', 'All')}</span>
+                  </button>
+
+                  {customFolders.map((cf) => {
+                    const isActive = activeFolderId === cf.id;
+                    const isDragging = draggingFolderId === cf.id;
+                    const isDragOver =
+                      dragOverFolderId === cf.id && draggingFolderId !== null && draggingFolderId !== cf.id;
+                    const st = getFolderColorStyles(cf.color);
+                    return (
+                      <div
+                        key={cf.id}
+                        draggable={customFolders.length > 1}
+                        onDragStart={(e) => {
+                          setDraggingFolderId(cf.id);
+                          e.dataTransfer.effectAllowed = 'move';
+                          try {
+                            e.dataTransfer.setData('text/plain', String(cf.id));
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                        onDragOver={(e) => {
+                          if (draggingFolderId === null) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (dragOverFolderId !== cf.id) setDragOverFolderId(cf.id);
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverFolderId === cf.id) setDragOverFolderId(null);
+                        }}
+                        onDrop={(e) => handleFolderDrop(e, cf.id)}
+                        onDragEnd={() => {
+                          setDraggingFolderId(null);
+                          setDragOverFolderId(null);
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onEditFolder(cf);
+                        }}
+                        title={
+                          customFolders.length > 1
+                            ? tr(`${cf.name} · 拖拽排序，右键编辑规则`, `${cf.name} · Drag to reorder, right-click to edit`)
+                            : tr(`${cf.name} · 右键编辑规则`, `${cf.name} · Right-click to edit`)
+                        }
+                        className={`shrink-0 inline-flex items-center rounded-full text-[11px] font-medium transition-all ${
+                          isDragging ? 'opacity-55 scale-95' : ''
+                        } ${
+                          isDragOver
+                            ? 'ring-2 ring-tg-accent ring-offset-1 ring-offset-tg-sidebar-light dark:ring-offset-tg-panel'
+                            : ''
+                        } ${
+                          isActive
+                            ? st.activePill
+                            : 'bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] text-[#3a3a3c] dark:text-tg-muted'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onChangeActiveFolder(isActive ? 0 : cf.id)}
+                          className="inline-flex items-center gap-1 pl-2.5 pr-2 py-0.5 cursor-pointer"
+                        >
+                          {renderTGFolderIcon(cf.icon, `w-3 h-3 ${isActive ? 'text-white' : st.idleIcon}`)}
+                          <span className="max-w-[96px] truncate">{cf.name}</span>
+                          {cf.unread_count > 0 ? (
+                            <span
+                              className={`px-1 rounded-full text-[10px] font-semibold leading-3.5 tabular-nums ${
+                                isActive ? 'bg-white/25 text-white' : 'bg-tg-accent text-white'
+                              }`}
+                            >
+                              {cf.unread_count > 99 ? '99+' : cf.unread_count}
+                            </span>
+                          ) : (
+                            cf.thread_count > 0 && (
+                              <span className="text-[10px] opacity-70 tabular-nums">{cf.thread_count}</span>
+                            )
+                          )}
+                        </button>
+
+                        {isActive && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onEditFolder(cf);
+                            }}
+                            title={tr('编辑此文件夹', 'Edit folder')}
+                            className="pr-2 pl-0.5 py-0.5 text-white/80 hover:text-white cursor-pointer"
+                          >
+                            <SlidersHorizontal className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    onClick={() => onOpenCreateFolder()}
+                    title={tr('新建自定义会话文件夹', 'New custom folder')}
+                    className="shrink-0 w-6 h-5.5 rounded-full bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] text-[#6e6e73] dark:text-tg-muted flex items-center justify-center transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                </>
+              )}
+
+              {customFolders.length > 0 && accounts.length > 1 && (
+                <span className="w-px h-3.5 bg-black/[0.1] dark:bg-white/[0.12] mx-0.5 shrink-0" />
+              )}
+
+              {accounts.length > 1 &&
+                accounts.map((acc) => {
                   const isScoped = accountScopeId === acc.id;
+                  const isScopedUnread = isScoped && folder === 'unread';
+                  const showUnreadPill = acc.unread_count > 0 || isScopedUnread;
                   const shortLabel = acc.display_name || acc.email.split('@')[0] || acc.email;
                   const dotCls = acc.status === 'error' ? 'bg-rose-500' : getProviderDotColor(acc.provider);
                   return (
-                    <button
+                    <div
                       key={acc.id}
-                      type="button"
-                      onClick={() => onChangeAccountScope(isScoped ? 0 : acc.id)}
-                      title={`${acc.email}${acc.status === 'error' && acc.last_error ? ` · ${acc.last_error}` : ''}`}
-                      className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer max-w-[148px] ${
+                      className={`shrink-0 inline-flex items-center rounded-full text-[11px] font-medium transition-colors ${
                         isScoped
                           ? 'bg-tg-accent text-white shadow-2xs'
-                          : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-tg-canvas dark:hover:bg-tg-surface text-slate-600 dark:text-tg-muted'
+                          : 'bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] text-[#6e6e73] dark:text-tg-muted'
                       }`}
                     >
-                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isScoped ? 'bg-white' : dotCls}`} />
-                      <span className="truncate">{shortLabel}</span>
-                      {acc.status === 'error' && !isScoped && (
-                        <AlertCircle className="w-3 h-3 text-rose-500 shrink-0" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!isScoped) {
+                            onChangeAccountScope(acc.id);
+                            onChangeFolder('all');
+                          } else if (folder !== 'all') {
+                            onChangeFolder('all');
+                          } else {
+                            onChangeAccountScope(0);
+                          }
+                        }}
+                        title={
+                          isScoped && folder === 'all'
+                            ? tr(
+                                `${acc.email} · 当前查看全部会话（再次点击返回全部邮箱）`,
+                                `${acc.email} · Viewing all chats (click again for all mailboxes)`
+                              )
+                            : `${acc.email}${
+                                acc.status === 'error' && acc.last_error
+                                  ? ` · ${acc.last_error}`
+                                  : ''
+                              }`
+                        }
+                        className={`inline-flex items-center gap-1.5 pl-2 ${
+                          showUnreadPill ? 'pr-1' : 'pr-2'
+                        } py-0.5 max-w-[136px] cursor-pointer`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            isScoped ? 'bg-white' : dotCls
+                          }`}
+                        />
+                        <span className="truncate">{shortLabel}</span>
+                        {acc.status === 'error' && !isScoped && (
+                          <AlertCircle className="w-3 h-3 text-rose-500 shrink-0" />
+                        )}
+                      </button>
+
+                      {showUnreadPill && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!isScoped) {
+                              onChangeAccountScope(acc.id);
+                              onChangeFolder('unread');
+                            } else {
+                              onChangeFolder(folder === 'unread' ? 'all' : 'unread');
+                            }
+                          }}
+                          title={
+                            isScopedUnread
+                              ? tr(
+                                  '当前仅看此邮箱未读 · 点击切回此邮箱全部',
+                                  'Viewing unread only · Click to show all in this mailbox'
+                                )
+                              : tr(
+                                  `点击仅看此邮箱未读 (${acc.unread_count})`,
+                                  `Click to view unread in this mailbox (${acc.unread_count})`
+                                )
+                          }
+                          className="pr-1.5 pl-0.5 py-0.5 inline-flex items-center cursor-pointer"
+                        >
+                          <span
+                            className={`px-1 rounded-full text-[10px] font-semibold leading-3.5 tabular-nums transition-colors ${
+                              isScopedUnread
+                                ? 'bg-white text-tg-accent-ink shadow-2xs'
+                                : isScoped
+                                ? 'bg-white/25 hover:bg-white/40 text-white'
+                                : 'bg-tg-accent/15 hover:bg-tg-accent hover:text-white text-tg-accent-ink dark:bg-white/[0.12] dark:text-tg-accent-soft dark:hover:bg-tg-accent dark:hover:text-white'
+                            }`}
+                          >
+                            {acc.unread_count > 99 ? '99+' : acc.unread_count}
+                          </span>
+                        </button>
                       )}
-                    </button>
+                    </div>
                   );
                 })}
-              </>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -801,18 +1037,3 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
     </>
   );
 };
-
-const SendBrandIcon: React.FC = () => (
-  <svg
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    className="w-4 h-4 -ml-0.5 translate-y-[0.5px]"
-  >
-    <path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z" />
-    <path d="m21.854 2.147-10.94 10.939" />
-  </svg>
-);

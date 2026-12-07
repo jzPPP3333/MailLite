@@ -75,6 +75,11 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     (raw) => raw === '1',
     (val) => (val ? '1' : '0')
   );
+  const [sidebarCollapsed, setSidebarCollapsed] = usePersistedState<boolean>(
+    'mh_tg_sidebar_collapsed',
+    (raw) => raw === '1',
+    (val) => (val ? '1' : '0')
+  );
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch] = useDebouncedTrimmed(searchInput, 200);
@@ -353,9 +358,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const { handleOpenHTMLModal, handleCloseHTMLModal, handleBackMobileRoom } = useTelegramShortcuts({
     viewMode, senders, channels, activeChat, paletteOpen, triageOpen,
     htmlModalMessage, composeOpen, accountModalOpen, settingsOpen,
-    folderModalOpen, chatSearchInput, inspectorOpen, setPaletteOpen,
-    setTriageOpen, setHtmlModalMessage, setComposeOpen, setChatSearchInput,
-    setInspectorOpen, setActiveChat, setMobileInRoom, onSelectChat: handleSelectChat,
+    folderModalOpen, chatSearchInput, inspectorOpen, sidebarCollapsed,
+    setPaletteOpen, setTriageOpen, setHtmlModalMessage, setComposeOpen,
+    setChatSearchInput, setInspectorOpen, setSidebarCollapsed, setActiveChat,
+    setMobileInRoom, onSelectChat: handleSelectChat,
   });
 
   const runtimeRef = useRef({ activeChat, accountScopeId, debouncedChatSearch, loadThreads, loadChatMessages, refreshTriageBadge });
@@ -760,8 +766,12 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   }, []);
 
   return (
-    <div className="h-dvh w-screen flex overflow-hidden bg-white dark:bg-tg-canvas text-slate-900 dark:text-slate-100 relative">
-      <div className={`${mobileInRoom && activeChat ? 'hidden md:flex' : 'flex'} w-full md:w-auto h-full shrink-0`}>
+    <div className="h-dvh w-screen flex overflow-hidden bg-white dark:bg-tg-canvas text-[#1d1d1f] dark:text-tg-text relative">
+      <div
+        className={`${mobileInRoom && activeChat ? 'hidden' : 'flex'} ${
+          sidebarCollapsed ? 'md:hidden' : 'md:flex'
+        } w-full md:w-auto h-full shrink-0`}
+      >
         <TelegramChatList
           viewMode={viewMode} category={category} categoryCounts={categoryCounts}
           folder={folder} customFolders={customFolders} activeFolderId={activeFolderId}
@@ -772,6 +782,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           searchQuery={searchInput} searchInputRef={searchInputRef} loading={loadingThreads}
           syncingAll={syncingAll} sseConnected={sseConnected}
           themeMode={themeMode} resolvedTheme={resolvedTheme}
+          onToggleSidebar={() => setSidebarCollapsed(true)}
           onChangeViewMode={(m) => { setViewMode(m); setMobileInRoom(false); }}
           onChangeCategory={setCategory} onChangeFolder={setFolder}
           onChangeActiveFolder={setActiveFolderId} onChangeGroupSortMode={setGroupSortMode}
@@ -804,6 +815,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           loading={loadingChat} loadingOlder={loadingOlder} unreadBanner={unreadBanner}
           chatDisplayMode={chatDisplayMode} onChangeChatDisplayMode={setChatDisplayMode}
           inspectorOpen={Boolean(activeChat && inspectorOpen)}
+          sidebarCollapsed={sidebarCollapsed}
+          onExpandSidebar={() => setSidebarCollapsed(false)}
+          onOpenPalette={() => setPaletteOpen(true)}
           onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
           resolvedTheme={resolvedTheme} chatSearch={chatSearchInput} onChatSearchChange={setChatSearchInput}
           onBackMobile={handleBackMobileRoom}

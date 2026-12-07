@@ -143,12 +143,14 @@ interface UseTelegramShortcutsParams {
   folderModalOpen: boolean;
   chatSearchInput: string;
   inspectorOpen: boolean;
+  sidebarCollapsed?: boolean;
   setPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setTriageOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setHtmlModalMessage: React.Dispatch<React.SetStateAction<ChatBubbleMessage | null>>;
   setComposeOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setChatSearchInput: React.Dispatch<React.SetStateAction<string>>;
   setInspectorOpen: (next: boolean) => void;
+  setSidebarCollapsed?: (next: boolean) => void;
   setActiveChat: React.Dispatch<React.SetStateAction<ActiveChatTarget | null>>;
   setMobileInRoom: React.Dispatch<React.SetStateAction<boolean>>;
   onSelectChat: (target: ActiveChatTarget) => void;
@@ -158,9 +160,10 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
   const {
     viewMode, senders, channels, activeChat, paletteOpen, triageOpen,
     htmlModalMessage, composeOpen, accountModalOpen, settingsOpen,
-    folderModalOpen, chatSearchInput, inspectorOpen, setPaletteOpen,
-    setTriageOpen, setHtmlModalMessage, setComposeOpen, setChatSearchInput,
-    setInspectorOpen, setActiveChat, setMobileInRoom, onSelectChat,
+    folderModalOpen, chatSearchInput, inspectorOpen, sidebarCollapsed = false,
+    setPaletteOpen, setTriageOpen, setHtmlModalMessage, setComposeOpen,
+    setChatSearchInput, setInspectorOpen, setSidebarCollapsed, setActiveChat,
+    setMobileInRoom, onSelectChat,
   } = params;
 
   const handleOpenHTMLModal = useCallback(
@@ -222,9 +225,28 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
             target.isContentEditable)
       );
 
-      if (ev.altKey && !anyModalOpen && !paletteOpen && !isEditable && ev.key.toLowerCase() === 'i') {
+      if (
+        ev.altKey &&
+        !anyModalOpen &&
+        !paletteOpen &&
+        !isEditable &&
+        (ev.key.toLowerCase() === 'i' || ev.code === 'KeyI')
+      ) {
         ev.preventDefault();
         if (activeChat) setInspectorOpen(!inspectorOpen);
+        return;
+      }
+
+      if (
+        ev.altKey &&
+        !anyModalOpen &&
+        !paletteOpen &&
+        !isEditable &&
+        setSidebarCollapsed &&
+        (ev.key.toLowerCase() === 'b' || ev.code === 'KeyB')
+      ) {
+        ev.preventDefault();
+        setSidebarCollapsed(!sidebarCollapsed);
         return;
       }
 
@@ -298,9 +320,10 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
   }, [
     viewMode, senders, channels, activeChat, paletteOpen, triageOpen,
     htmlModalMessage, composeOpen, accountModalOpen, settingsOpen,
-    folderModalOpen, chatSearchInput, inspectorOpen, setPaletteOpen,
-    setTriageOpen, setComposeOpen, setChatSearchInput, setInspectorOpen,
-    setActiveChat, setMobileInRoom, onSelectChat, handleCloseHTMLModal,
+    folderModalOpen, chatSearchInput, inspectorOpen, sidebarCollapsed,
+    setPaletteOpen, setTriageOpen, setComposeOpen, setChatSearchInput,
+    setInspectorOpen, setSidebarCollapsed, setActiveChat, setMobileInRoom,
+    onSelectChat, handleCloseHTMLModal,
   ]);
 
   return { handleOpenHTMLModal, handleCloseHTMLModal, handleBackMobileRoom };

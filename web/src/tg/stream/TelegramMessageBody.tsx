@@ -113,7 +113,7 @@ export const TelegramMessageActions: React.FC<{
   return (
     <div
       onClick={(e) => e.stopPropagation()}
-      className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-white dark:bg-tg-panel-alt shadow-md border border-slate-200/80 dark:border-tg-border-strong"
+      className="inline-flex items-center gap-0.5 p-0.5 rounded-full tg-mac-menu"
     >
       {!IS_LITE_EDITION && !isOutbound && (
         <button type="button" onClick={onQuoteReply} title={tr('引用回复此邮件', 'Reply to this email')} className={btnCls}>
@@ -311,6 +311,7 @@ export const TelegramBodyModeSwitcher: React.FC<{
 
 interface TelegramMessageBodyProps {
   variant: 'card' | 'bubble';
+  isOutbound?: boolean;
   msg: ChatBubbleMessage;
   bodyState: ResolvedMessageBodyState;
   expanded: boolean;
@@ -328,7 +329,7 @@ interface TelegramMessageBodyProps {
 }
 
 export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
-  variant, msg, bodyState, expanded, hasCachedFullHTML, loadingFullContent,
+  variant, isOutbound = false, msg, bodyState, expanded, hasCachedFullHTML, loadingFullContent,
   resolvedTheme, allowRemoteImages, transErr, copiedId, onToggleExpand,
   onContentResize, onCopyTextWithKey, onChangeModeOverride, onOpenHTMLModal,
 }) => {
@@ -372,8 +373,12 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
           {displayedText && (
             <div
               className={`${
-                isCard ? 'mt-3 text-slate-700 dark:text-tg-text' : 'text-slate-800 dark:text-tg-text'
-              } text-[13.5px] leading-relaxed whitespace-pre-wrap break-words ${
+                isCard
+                  ? 'mt-3 text-[#1d1d1f] dark:text-tg-text'
+                  : isOutbound
+                  ? 'text-[#14263b] dark:text-[#eef5ff]'
+                  : 'text-[#1d1d1f] dark:text-tg-text'
+              } text-[14px] leading-[1.55] whitespace-pre-wrap break-words ${
                 isLongText && !expanded ? 'tg-fade-mask pb-2' : ''
               }`}
             >
@@ -475,7 +480,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
       )}
 
       {msg.attachments.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-1.5">
+        <div className="mt-2.5 flex flex-wrap gap-2">
           {msg.attachments.map((att) => {
             const badge = getAttachmentKindBadge(att.filename, att.content_type);
             return (
@@ -483,14 +488,16 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                 key={att.id}
                 href={`/api/messages/${msg.id}/attachments/${att.id}`}
                 download={att.filename}
-                className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-black/4 hover:bg-black/8 dark:bg-black/22 dark:hover:bg-black/32 border border-black/5 dark:border-white/8 transition-colors max-w-full"
+                className="inline-flex items-center gap-2.5 px-3 py-2 rounded-[12px] bg-white/80 hover:bg-white dark:bg-black/24 dark:hover:bg-black/34 border border-black/[0.07] dark:border-white/[0.09] transition-colors max-w-full shadow-2xs"
               >
-                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${badge.cls}`}>{badge.ext}</span>
+                <span className={`px-1.5 py-1 rounded-md text-[10px] font-bold shrink-0 ${badge.cls}`}>{badge.ext}</span>
                 <div className="min-w-0">
-                  <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate max-w-[180px]">{att.filename}</div>
-                  <div className="text-[10.5px] text-slate-500 dark:text-tg-muted tabular-nums">{formatTGBytes(att.size)}</div>
+                  <div className="text-xs font-semibold text-[#1d1d1f] dark:text-tg-text truncate max-w-[190px]">{att.filename}</div>
+                  <div className="text-[10.5px] text-[#86868b] dark:text-tg-muted tabular-nums">
+                    {badge.ext} · {formatTGBytes(att.size)}
+                  </div>
                 </div>
-                <Download className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0" />
+                <Download className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0 ml-0.5" />
               </a>
             );
           })}

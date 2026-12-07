@@ -38,7 +38,6 @@ import { TelegramPinnedStrip } from './chatlist/TelegramPinnedStrip';
 import {
   TG_SCENE_ORDER,
   formatSceneLabel,
-  formatTimeBucketLabel,
   getThreadTimeBucket,
 } from './tgUtils';
 
@@ -81,6 +80,7 @@ interface TelegramChatListProps {
   sseConnected: boolean;
   themeMode: ThemeMode;
   resolvedTheme: ResolvedTheme;
+  onToggleSidebar?: () => void;
   onChangeViewMode: (mode: TGViewMode) => void;
   onChangeCategory: (cat: TGSenderCategoryFilter) => void;
   onChangeFolder: (folder: TGFolderFilter) => void;
@@ -136,6 +136,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   sseConnected,
   themeMode,
   resolvedTheme,
+  onToggleSidebar,
   onChangeViewMode,
   onChangeCategory,
   onChangeFolder,
@@ -344,7 +345,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   };
 
   return (
-    <aside className="w-full md:w-[356px] lg:w-[384px] shrink-0 h-full bg-white dark:bg-tg-panel border-r border-slate-200 dark:border-tg-canvas flex flex-col select-none relative safe-area-top">
+    <aside className="w-full md:w-[336px] lg:w-[356px] shrink-0 h-full bg-tg-sidebar-light dark:bg-tg-panel border-r border-black/[0.08] dark:border-white/[0.09] flex flex-col select-none relative safe-area-top">
       <TelegramChatTopBar
         viewMode={viewMode}
         category={category}
@@ -365,6 +366,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         sseConnected={sseConnected}
         themeMode={themeMode}
         resolvedTheme={resolvedTheme}
+        onToggleSidebar={onToggleSidebar}
         onChangeViewMode={onChangeViewMode}
         onChangeCategory={onChangeCategory}
         onChangeFolder={onChangeFolder}
@@ -399,22 +401,22 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
       )}
 
       {/* 会话主滚动列表 */}
-      <div className="flex-1 overflow-y-auto px-1.5 py-1.5 space-y-0.5 safe-area-bottom">
+      <div className="flex-1 overflow-y-auto px-2 py-1.5 space-y-0.5 safe-area-bottom">
         {/* 顶部折叠「归档会话夹 (Archived Chats)」入口 */}
         {showArchiveBanner && (
           <div
             onClick={() => onToggleArchivedView(true)}
-            className="flex items-center gap-3 px-2.5 py-2 rounded-xl hover:bg-slate-100/90 dark:hover:bg-tg-surface cursor-pointer transition-colors"
+            className="flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] hover:bg-black/[0.045] dark:hover:bg-white/[0.055] cursor-pointer transition-colors"
           >
-            <div className="w-10 h-10 rounded-full bg-slate-200 dark:bg-tg-hover text-slate-600 dark:text-tg-muted flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-full bg-black/[0.06] dark:bg-white/[0.08] text-[#6e6e73] dark:text-tg-muted flex items-center justify-center shrink-0">
               <Archive className="w-4 h-4" />
             </div>
             <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-[13px] font-semibold text-slate-800 dark:text-tg-text">
+                <div className="text-[13px] font-semibold text-[#1d1d1f] dark:text-tg-text">
                   {tr('归档聊天', 'Archived Chats')}
                 </div>
-                <div className="text-[11px] text-slate-400 dark:text-tg-subtle truncate">
+                <div className="text-[11.5px] text-[#86868b] dark:text-tg-subtle truncate">
                   {tr(
                     `已折叠 ${archived.thread_count} 个通知或低频发件人`,
                     `${archived.thread_count} low-priority ${
@@ -424,7 +426,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                 </div>
               </div>
               {archived.unread_count > 0 && (
-                <span className="shrink-0 min-w-[20px] h-5 px-1.5 rounded-full bg-slate-300 dark:bg-tg-hover text-slate-700 dark:text-slate-200 text-[11px] font-semibold flex items-center justify-center tabular-nums">
+                <span className="shrink-0 min-w-[18px] h-[18px] px-1.5 rounded-full bg-black/24 text-white dark:bg-white/22 dark:text-tg-text text-[11px] font-semibold flex items-center justify-center tabular-nums">
                   {archived.unread_count > 99 ? '99+' : archived.unread_count}
                 </span>
               )}
@@ -434,16 +436,16 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
 
         {/* 空状态引导 */}
         {accounts.length === 0 ? (
-          <div className="m-3 p-5 rounded-2xl bg-slate-50 dark:bg-tg-surface border border-slate-200/70 dark:border-tg-border text-center">
-            <p className="text-xs text-slate-500 dark:text-tg-muted leading-relaxed mb-3">
+          <div className="m-2.5 p-5 rounded-2xl bg-white dark:bg-tg-input border border-black/[0.07] dark:border-white/[0.08] text-center shadow-2xs">
+            <p className="text-xs text-[#6e6e73] dark:text-tg-muted leading-relaxed mb-3">
               {IS_LITE_EDITION
                 ? tr(
-                    '尚未添加任何邮箱账号。添加后即可像刷 Telegram 聊天一样实时收信与接码。',
-                    'No mailbox connected yet. Add one to receive emails and OTP codes in a real-time Telegram-style feed.'
+                    '尚未添加任何邮箱账号。添加后即可像对话一样实时收信与接码。',
+                    'No mailbox connected yet. Add one to receive emails and OTP codes in a clean chat feed.'
                   )
                 : tr(
-                    '尚未添加任何邮箱账号。添加后即可像刷 Telegram 聊天一样实时收信、接码与回信。',
-                    'No mailbox connected yet. Add one to read, grab OTPs, and reply in a real-time Telegram-style chat.'
+                    '尚未添加任何邮箱账号。添加后即可像对话一样实时收信、接码与回信。',
+                    'No mailbox connected yet. Add one to read, grab OTPs, and reply in a clean chat feed.'
                   )}
             </p>
             <button
@@ -451,7 +453,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
               onClick={onOpenAddAccount}
               className="w-full py-2 px-3 rounded-xl bg-tg-accent hover:bg-tg-accent-hover text-white text-xs font-semibold transition-colors cursor-pointer"
             >
-              {tr('+ 立即添加或批量导入邮箱', '+ Add or Batch-Import Mailboxes')}
+              {tr('+ 添加或批量导入邮箱', '+ Add or Batch-Import Mailboxes')}
             </button>
           </div>
         ) : loading &&
@@ -569,16 +571,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
           ) : groupSortMode === 'volume' ? (
             senders.map((item) => renderSenderRowItem(item))
           ) : (
-            senderRowsWithBuckets.map(({ item, bucket, showBucketHeader }) => (
-              <React.Fragment key={item.sender_key}>
-                {showBucketHeader && (
-                  <div className="px-2.5 pt-2.5 pb-1 text-[11px] font-semibold text-slate-400 dark:text-tg-faint select-none">
-                    {formatTimeBucketLabel(bucket, tr)}
-                  </div>
-                )}
-                {renderSenderRowItem(item)}
-              </React.Fragment>
-            ))
+            senderRowsWithBuckets.map(({ item }) => renderSenderRowItem(item))
           )
         ) : channels.length === 0 ? (
           <div className="py-12 text-center text-xs text-slate-400 dark:text-tg-faint">

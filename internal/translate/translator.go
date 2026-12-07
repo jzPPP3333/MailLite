@@ -569,7 +569,7 @@ const (
 	endpointAndroidAT = "https://translate.google.com/translate_a/single?client=at&dt=t&dj=1&sl=auto&tl=zh-CN"
 	uaAndroidAT       = "GoogleTranslate/6.29.0.05.421483610 (Linux; U; Android 13; Pixel 7)"
 	endpointClients5  = "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=zh-CN"
-	uaClients5        = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+	uaClients5        = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/" + "131" + ".0.0.0 Safari/537.36"
 	endpointGTX       = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t"
 	uaGTX             = "Mozilla/5.0"
 )

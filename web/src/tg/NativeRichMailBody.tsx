@@ -604,18 +604,18 @@ function remapColorForDark(
   const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
 
   if (isBackground) {
-    // 仅将高亮度浅灰白背景平滑压暗，保留邮件自带的暗黑模式深色（如 Google One #3c4043）与彩色按钮
+    // 仅将高亮度浅灰白背景平滑压暗为中性石墨灰，与 ChatInbox 暗色气泡融为一体
     if (lum >= 0.78 && sat <= 0.25) {
-      return lum >= 0.93 ? '#0f172a' : '#162032';
+      return lum >= 0.93 ? '#1e1e20' : '#262628';
     }
     return null;
   }
   if (lum <= 0.48) {
     if (sat <= 0.24) {
-      return lum <= 0.28 ? '#e2e8f0' : '#cbd5e1';
+      return lum <= 0.28 ? '#f2f2f7' : '#d1d1d6';
     }
     if (b > r + 25 && b > g + 10 && lum <= 0.45) {
-      return '#60a5fa';
+      return '#4da3ff';
     }
   }
   return null;
@@ -911,10 +911,10 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         line-height: 1.62;
         color: ${
           isOriginalPaper
-            ? '#1e293b'
+            ? '#1d1d1f'
             : resolvedTheme === 'dark'
-            ? '#e9f1f8'
-            : '#1e293b'
+            ? '#f2f2f7'
+            : '#1d1d1f'
         };
       }
       .mh-rich-scroll {
@@ -1111,7 +1111,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
           <button
             type="button"
             onClick={onToggleExpand}
-            className="px-3 py-0.5 rounded-full bg-slate-100/90 hover:bg-slate-200/80 dark:bg-[#243447] dark:hover:bg-[#2e4259] text-[11px] font-semibold text-[#2481cc] dark:text-[#7cc4ff] shadow-2xs transition-colors cursor-pointer select-none"
+            className="px-3 py-0.5 rounded-full bg-black/[0.05] hover:bg-black/[0.09] dark:bg-tg-elevated dark:hover:bg-tg-hover text-[11px] font-semibold text-tg-accent-ink dark:text-tg-accent-soft shadow-2xs transition-colors cursor-pointer select-none"
           >
             {loadingFullContent && loadingLabel
               ? loadingLabel
