@@ -1,0 +1,34 @@
+{
+  "rules": [
+    {
+      "path": "desktop/**",
+      "rule": "MailLite 桌面端专项红线：(1) 核查 WebView 与原生宿主 IPC/Bridge 鉴权与同源边界，严禁不可信邮件内容或外部页面触发本地 Shell、任意文件读写或 Keychain 读取；(2) 检查内嵌后端进程生命周期、信号退出清理、端口动态分配及数据目录隔离（调试态严禁污染生产 ~/.mailbox-hub 与 18888 端口）；(3) 跨平台（macOS/Windows/Linux）路径与权限兼容性。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "internal/server/host_bridge*.go",
+      "rule": "MailLite 桌面宿主桥接红线：核查宿主桥接接口的 Token/Loopback/Origin 鉴权边界、并发锁安全与跨平台降级行为，确保 Lite/Web 模式下零权限泄露。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*.go",
+      "rule": "MailLite Go 服务端红线：(1) 双版本物理隔离：未标注 //go:build !lite 的文件严禁引入 net/smtp、在线翻译、Bark、TG Bot 或后端自更新外联代码；(2) IMAP 与并发安全：网络 I/O 须受超时/看门狗或 context 约束防半开挂死，锁顺序单向无环，Goroutine 退出须可收敛；(3) Web 与存储安全：状态变更路由须受同源 CSRF 与认证守卫保护（安全配置读取异常须 Fail-Closed），反代真实 IP 提取防 X-Real-IP 伪造，SQLite 批量 IN 参数超 500 须分片。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "web/src/**/*.tsx",
+      "rule": "MailLite 前端组件红线：(1) 邮件富文本与外链防 XSS/反追踪：严禁对不可信邮件内容直接 dangerouslySetInnerHTML；Shadow DOM 须封闭 :host (contain: content) 并拦截屏蔽态下的外部图片与 CSS url()/image-set()；外链须校验 https?:// 白名单并设 rel=\"noopener noreferrer\"；(2) 双版本裁剪：SMTP 发信、翻译、Bark/TG 与后端自更新入口须受 !IS_LITE_EDITION 门控；(3) 交互与双语：用户可见文案须经 tr(zh, en) 双语化，Enter/上下键监听须守卫 isComposing || keyCode === 229 防中文输入法误触。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "web/src/**/*.ts",
+      "rule": "MailLite 前端逻辑红线：核查异步请求竞态取消、跨标签页/组件状态同步清理、URL 协议白名单校验以及 IS_LITE_EDITION 双版本编译期常量裁剪边界。",
+      "merge_system_rule": true
+    },
+    {
+      "path": "scripts/**",
+      "rule": "MailLite 脚本与发版红线：保持 cmd/mailbox-hub/main.go 为唯一版本真源并兼容 bump-version.sh --check 锚点校验；下载安装须强制核对 SHA256SUMS.txt；严禁无保护 rm -rf 用户目录。",
+      "merge_system_rule": true
+    }
+  ]
+}
