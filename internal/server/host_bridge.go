@@ -26,6 +26,36 @@ import (
 // ErrHostPermissionDenied 表示原生宿主桥接拒绝未授权路径或跨信任域操作
 var ErrHostPermissionDenied = errors.New("宿主权限拒绝")
 
+type hostHTTPInFlightKey struct{}
+
+// WithHostHTTPInFlight 标记当前上下文正处于宿主 HTTP Handler 请求处理协程内，
+// 供后端引擎或本地反代在热切换停机时异步收敛当前 httpServer，避免 Shutdown 等待自身结束永久自锁。
+func WithHostHTTPInFlight(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, hostHTTPInFlightKey{}, true)
+}
+
+// IsHostHTTPInFlight 判断当前关闭或切换调用是否由活跃的宿主 HTTP 请求自身触发。
+func IsHostHTTPInFlight(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, ok := ctx.Value(hostHTTPInFlightKey{}).(bool)
+	return ok && v
+}
+
+var externalURLSafeReplacer = strings.NewReplacer(
+	" ", "%20",
+	`"`, "%22",
+	"'", "%27",
+	`\`, "%5C",
+	"`", "%60",
+	"<", "%3C",
+	">", "%3E",
+)
+
 // HostState 描述当前桌面/移动端原生宿主运行态与用户偏好（仅回环本地可见）
 type HostState struct {
 	IsHost           bool   `json:"is_host"`
@@ -123,8 +153,14 @@ func (rs *RedirectSigner) computeMAC(encoded string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// SanitizeExternalURL 严格校验外链协议白名单（仅允许 http / https / mailto），拒绝 javascript:/file:/data: 等危险协议
+// SanitizeExternalURL 严格校验外链协议白名单（仅允许 http / https / mailto），拒绝控制字符与 javascript:/file:/data: 等危险协议，
+// 并将可能引发外部协议处理器引号逃逸的特殊字符统一转为百分号编码。
 func SanitizeExternalURL(raw string) (string, bool) {
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return "", false
+		}
+	}
 	s := strings.TrimSpace(raw)
 	if s == "" || len(s) > 8192 {
 		return "", false
@@ -138,12 +174,12 @@ func SanitizeExternalURL(raw string) (string, bool) {
 		if strings.TrimSpace(u.Host) == "" {
 			return "", false
 		}
-		return u.String(), true
+		return externalURLSafeReplacer.Replace(u.String()), true
 	case "mailto":
 		if strings.TrimSpace(u.Opaque) == "" && strings.TrimSpace(u.Path) == "" {
 			return "", false
 		}
-		return u.String(), true
+		return externalURLSafeReplacer.Replace(u.String()), true
 	default:
 		return "", false
 	}
@@ -439,6 +475,11 @@ func ServeHostBridgeRoutes(
 			writeError(w, http.StatusBadRequest, "无效的偏好设置参数")
 			return
 		}
+		if isRemoteMode(r.Context()) {
+			curSt, _ := bridge.GetHostState(r.Context())
+			curAuto := curSt.Autostart
+			req.Autostart = &curAuto
+		}
 		st, err := bridge.UpdateHostPrefs(r.Context(), req)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -455,7 +496,7 @@ func ServeHostBridgeRoutes(
 			writeError(w, http.StatusForbidden, "远程连接模式下禁止通过网页端修改或迁移本机数据目录")
 			return
 		}
-		st, cancelled, err := bridge.PickAndMigrateDataDir(r.Context())
+		st, cancelled, err := bridge.PickAndMigrateDataDir(WithHostHTTPInFlight(r.Context()))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -506,7 +547,11 @@ func ServeHostBridgeRoutes(
 			writeError(w, http.StatusBadRequest, "无效的连接模式参数")
 			return
 		}
-		st, err := bridge.SwitchConnectionMode(r.Context(), req)
+		if isRemoteMode(r.Context()) && strings.ToLower(strings.TrimSpace(req.Mode)) != "local" {
+			writeError(w, http.StatusForbidden, "远程连接模式下仅允许切回本机内置内核")
+			return
+		}
+		st, err := bridge.SwitchConnectionMode(WithHostHTTPInFlight(r.Context()), req)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return

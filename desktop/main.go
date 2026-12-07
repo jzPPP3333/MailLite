@@ -42,6 +42,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("初始化桌面配置路径失败: %v", err)
 	}
+	singleInstID := desktopSingleInstID
+	if strings.TrimSpace(cliDataDir) != "" {
+		paths, singleInstID = applyCLIDataDirIsolation(paths, desktopSingleInstID, cliDataDir)
+	}
 
 	ctrl := newDesktopController(paths, cliDataDir)
 	if cliPort > 0 && cliPort <= 65535 {
@@ -62,7 +66,7 @@ func main() {
 			application.NewService(notifySvc),
 		},
 		SingleInstance: &application.SingleInstanceOptions{
-			UniqueID: desktopSingleInstID,
+			UniqueID: singleInstID,
 			OnSecondInstanceLaunch: func(_ application.SecondInstanceData) {
 				ctrl.ensureMainWindow("")
 			},

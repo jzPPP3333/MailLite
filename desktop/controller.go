@@ -64,6 +64,8 @@ type DesktopController struct {
 	activeDataDir  string
 	attachedNotice string
 	cancelWatcher  context.CancelFunc
+	sseWakeCh      chan struct{}
+	sseIdleTimeout time.Duration
 
 	// 实时状态（供托盘红点、Dock 角标与托盘一键拷码使用）
 	appStarted  bool
@@ -93,10 +95,18 @@ func newDesktopController(paths DesktopPaths, cliDataDir string) *DesktopControl
 		paths:              paths,
 		cliDataDir:         cliDataDir,
 		cfg:                cfg,
+		sseWakeCh:          make(chan struct{}, 1),
 		notifTargets:       make(map[string]notify.DesktopNotifyPayload),
 		allowedRevealPaths: make(map[string]struct{}),
 		execStarter:        startAndReap,
 	}
+}
+
+// CurrentBaseURL 返回当前前端 WebView 与本机回环调用的同源基准 URL
+func (c *DesktopController) CurrentBaseURL() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.uiBaseURL
 }
 
 func (c *DesktopController) attachWailsServices(wailsApp *application.App, dockSvc *dock.DockService, notifySvc *notifications.NotificationService) {
@@ -383,10 +393,20 @@ func (c *DesktopController) Pause() {
 func (c *DesktopController) Resume() {
 	c.mu.RLock()
 	eng := c.engine
+	mode := c.activeMode
+	wakeCh := c.sseWakeCh
 	c.mu.RUnlock()
 	if eng != nil {
 		log.Println("[desktop] 系统唤醒，立即重建新鲜 IMAP 连接并同步新邮件")
 		eng.Resume()
+		return
+	}
+	if (mode == "attach" || mode == "remote" || wakeCh != nil) && wakeCh != nil {
+		log.Println("[desktop] 系统唤醒，立即唤醒重连后台 SSE 事件监听")
+		select {
+		case wakeCh <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -746,16 +766,19 @@ func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.Host
 	}
 
 	if req.Autostart != nil && wailsApp != nil && wailsApp.Autostart != nil {
-		if *req.Autostart {
-			if err := wailsApp.Autostart.Enable(); err != nil {
-				return server.HostState{}, fmt.Errorf("启用开机自启失败: %w", err)
+		curEnabled, curErr := wailsApp.Autostart.IsEnabled()
+		if curErr != nil || curEnabled != *req.Autostart {
+			if *req.Autostart {
+				if err := wailsApp.Autostart.Enable(); err != nil {
+					return server.HostState{}, fmt.Errorf("启用开机自启失败: %w", err)
+				}
+			} else if curErr == nil {
+				if err := wailsApp.Autostart.Disable(); err != nil {
+					return server.HostState{}, fmt.Errorf("关闭开机自启失败: %w", err)
+				}
 			}
-		} else {
-			if err := wailsApp.Autostart.Disable(); err != nil {
-				return server.HostState{}, fmt.Errorf("关闭开机自启失败: %w", err)
-			}
+			c.refreshTrayMenu()
 		}
-		c.refreshTrayMenu()
 	}
 
 	if langChanged {
@@ -821,8 +844,8 @@ func (c *DesktopController) PickAndMigrateDataDir(ctx context.Context) (server.H
 		return st, true, nil
 	}
 
-	// 先暂停并安全关闭当前内核（确保 SQLite WAL 完全刷盘再复制，防损坏）
-	c.stopBackendLocked(context.Background())
+	// 先暂停并安全关闭当前内核（确保 SQLite WAL 完全刷盘再复制，防损坏；透传 ctx 以支持 HTTP Handler 内触发）
+	c.stopBackendLocked(ctx)
 
 	if err := copyDataDirSafely(curDir, selected); err != nil {
 		// 迁移失败立即恢复原目录内核
@@ -833,6 +856,7 @@ func (c *DesktopController) PickAndMigrateDataDir(ctx context.Context) (server.H
 	c.mu.Lock()
 	c.cfg.DataDir = cleanAbsPath(selected)
 	c.cfg.Mode = connModeLocal
+	c.cliDataDir = ""
 	cfgCopy := c.cfg
 	c.mu.Unlock()
 
@@ -895,7 +919,7 @@ func (c *DesktopController) SwitchConnectionMode(ctx context.Context, req server
 		return server.HostState{}, err
 	}
 
-	c.stopBackendLocked(context.Background())
+	c.stopBackendLocked(ctx)
 	if err := c.startBackendLocked(); err != nil {
 		return server.HostState{}, err
 	}

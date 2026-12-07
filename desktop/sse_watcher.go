@@ -12,15 +12,27 @@ import (
 	"mailbox-hub/internal/store"
 )
 
-// startBackgroundSSEWatcher 在附着模式或远程模式下作为常驻 Go 协程订阅 /api/events，
+// startBackgroundSSEWatcher 在附着模式或远程模式下作为常驻 Go 协程订阅 /api/events?client=desktop_host，
 // 确保即使关闭窗口销毁 WebView，托盘红点、Dock 未读角标、托盘最新验证码与原生通知依然实时工作。
 func (c *DesktopController) startBackgroundSSEWatcher(baseURL string, px *localHostProxy) context.CancelFunc {
 	ctx, cancel := context.WithCancel(context.Background())
-	target := strings.TrimRight(baseURL, "/") + "/api/events"
+	target := strings.TrimRight(baseURL, "/") + "/api/events?client=desktop_host"
 	authReady := px.AuthReadyNotify()
+	var wakeCh <-chan struct{}
+	if c != nil {
+		wakeCh = c.sseWakeCh
+	}
 
 	go func() {
-		client := &http.Client{Timeout: 0}
+		transport := &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			ResponseHeaderTimeout: 15 * time.Second,
+		}
+		defer transport.CloseIdleConnections()
+		client := &http.Client{
+			Timeout:   0,
+			Transport: transport,
+		}
 		backoff := time.Second
 		for {
 			if ctx.Err() != nil {
@@ -41,6 +53,9 @@ func (c *DesktopController) startBackgroundSSEWatcher(baseURL string, px *localH
 			case <-authReady:
 				timer.Stop()
 				backoff = time.Second
+			case <-wakeCh:
+				timer.Stop()
+				backoff = time.Second
 			case <-timer.C:
 				backoff *= 2
 				if backoff > 15*time.Second {
@@ -54,7 +69,10 @@ func (c *DesktopController) startBackgroundSSEWatcher(baseURL string, px *localH
 }
 
 func (c *DesktopController) consumeSSEOnce(ctx context.Context, client *http.Client, target string, px *localHostProxy) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	defer cancelReq()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
 	if err != nil {
 		return false
 	}
@@ -71,9 +89,51 @@ func (c *DesktopController) consumeSSEOnce(ctx context.Context, client *http.Cli
 		return false
 	}
 
+	idleTimeout := 65 * time.Second
+	var wakeCh <-chan struct{}
+	if c != nil {
+		if c.sseIdleTimeout > 0 {
+			idleTimeout = c.sseIdleTimeout
+		}
+		wakeCh = c.sseWakeCh
+	}
+	activityCh := make(chan struct{}, 1)
+	watchdogDone := make(chan struct{})
+	defer close(watchdogDone)
+	go func() {
+		timer := time.NewTimer(idleTimeout)
+		defer timer.Stop()
+		for {
+			select {
+			case <-watchdogDone:
+				return
+			case <-reqCtx.Done():
+				return
+			case <-wakeCh:
+				cancelReq()
+				return
+			case <-activityCh:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(idleTimeout)
+			case <-timer.C:
+				cancelReq()
+				return
+			}
+		}
+	}()
+
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
+		select {
+		case activityCh <- struct{}{}:
+		default:
+		}
 		if ctx.Err() != nil {
 			return true
 		}

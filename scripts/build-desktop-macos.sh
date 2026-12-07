@@ -40,13 +40,15 @@ else
   (cd web && npm run build)
 fi
 
+TRASH_SEQ=0
 move_to_trash() {
   for p in "$@"; do
     if [ -e "$p" ] || [ -L "$p" ]; then
       trash_dir="${HOME:-/tmp}/.Trash"
       mkdir -p "$trash_dir"
       base="$(basename -- "$p")"
-      mv "$p" "${trash_dir}/maillite_build_${base}_$$_$(date +%s)"
+      TRASH_SEQ=$((TRASH_SEQ + 1))
+      mv "$p" "${trash_dir}/maillite_build_${base}_$$_$(date +%s)_${TRASH_SEQ}"
     fi
   done
 }
