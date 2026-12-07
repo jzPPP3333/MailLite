@@ -80,7 +80,8 @@ interface TelegramBubbleStreamProps {
     presetTo?: string,
     defaultAccountId?: number,
     draftBody?: string,
-    draftSubject?: string
+    draftSubject?: string,
+    draftFiles?: File[]
   ) => void;
   onToggleStar: (msg: ChatBubbleMessage) => void;
   onToggleRead: (msg: ChatBubbleMessage) => void;

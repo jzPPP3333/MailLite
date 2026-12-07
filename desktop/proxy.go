@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -155,7 +156,9 @@ func startLocalHostProxy(upstreamRaw string, bridge server.HostBridge, isRemote 
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(http.StatusBadGateway)
-			_, _ = fmt.Fprintf(w, `{"error":"无法连接到上游 MailLite 服务: %s"}`, strings.ReplaceAll(proxyErr.Error(), `"`, `\"`))
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error": "无法连接到上游 MailLite 服务: " + proxyErr.Error(),
+			})
 			return
 		}
 		serveProxyFallbackPage(w, parsed.String(), proxyErr.Error(), isRemote)

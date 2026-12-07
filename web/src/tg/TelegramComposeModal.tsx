@@ -33,6 +33,7 @@ export interface TelegramComposeModalProps {
   initialCc?: string;
   initialSubject?: string;
   initialBody?: string;
+  initialFiles?: File[];
   replyToMsgId?: number;
   forwardFromMsgId?: number;
   forwardedAttachmentsHint?: Attachment[];
@@ -298,6 +299,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   initialCc = '',
   initialSubject = '',
   initialBody = '',
+  initialFiles,
   replyToMsgId,
   forwardFromMsgId,
   forwardedAttachmentsHint,
@@ -354,8 +356,10 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       0;
 
     if (justOpened) {
-      isDirtyRef.current = false;
-      setFiles([]);
+      const incomingFiles =
+        initialFiles && initialFiles.length > 0 ? [...initialFiles] : [];
+      isDirtyRef.current = incomingFiles.length > 0;
+      setFiles(incomingFiles);
       setErrMsg('');
 
       let loadedDraft: StoredComposeDraft | null = null;
@@ -386,7 +390,11 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         mode === 'compose' &&
         !replyToMsgId &&
         !forwardFromMsgId &&
-        Boolean(initialBody.trim() || initialSubject.trim());
+        Boolean(
+          initialBody.trim() ||
+            initialSubject.trim() ||
+            incomingFiles.length > 0
+        );
 
       if (loadedDraft) {
         const draftAccId =

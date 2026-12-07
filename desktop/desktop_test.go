@@ -898,3 +898,60 @@ func TestProxyGzipHTMLRewriteCookieIsolationPortableGuardAndSSEWatchdog(t *testi
 		t.Fatalf("DesktopController.Resume() 未能唤醒重连后台 SSE: before=%d after=%d", beforeResume, sseConnects.Load())
 	}
 }
+
+func TestSwitchConnectionModeRollbackOnFailure(t *testing.T) {
+	tmp := t.TempDir()
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/health" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"app":"maillite"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer remoteSrv.Close()
+
+	// 创建一个普通文件充当非法 DataDir，使切换到 local 模式时 EnsureDirs 必然失败
+	badDataFile := filepath.Join(tmp, "not-a-dir")
+	if err := os.WriteFile(badDataFile, []byte("block"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	paths := DesktopPaths{
+		ConfigFile:     filepath.Join(tmp, "desktop.json"),
+		DefaultDataDir: badDataFile,
+	}
+	ctrl := newDesktopController(paths, "")
+	ctrl.cfg.Mode = connModeRemote
+	ctrl.cfg.RemoteURL = remoteSrv.URL
+	ctrl.cfg.DataDir = badDataFile
+	if err := saveDesktopConfig(paths, ctrl.cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctrl.startBackend(); err != nil {
+		t.Fatalf("初始 remote 模式启动失败: %v", err)
+	}
+	defer ctrl.stopBackend(context.Background())
+
+	// 切换到 local 模式预期因非法 DataDir 失败并自动回滚至原 remote 模式
+	_, err := ctrl.SwitchConnectionMode(context.Background(), server.ConnectionSwitchReq{
+		Mode:      connModeLocal,
+		LocalPort: reserveEphemeralPort(t),
+	})
+	if err == nil {
+		t.Fatal("切换到损坏 DataDir 的 local 模式预期报错，实际成功")
+	}
+
+	st, stErr := ctrl.GetHostState(context.Background())
+	if stErr != nil {
+		t.Fatalf("回滚后读取 HostState 失败: %v", stErr)
+	}
+	if st.Mode != connModeRemote || ctrl.cfg.Mode != connModeRemote {
+		t.Fatalf("切换失败后未回滚至 remote 模式: active=%s configured=%s", st.Mode, ctrl.cfg.Mode)
+	}
+
+	persisted := loadDesktopConfig(paths)
+	if persisted.Mode != connModeRemote {
+		t.Fatalf("切换失败不应污染持久化 desktop.json: got=%s want=%s", persisted.Mode, connModeRemote)
+	}
+}

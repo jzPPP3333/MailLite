@@ -10,6 +10,9 @@ import (
 )
 
 func (c *DesktopController) ensureMainWindow(initialRoute string) *application.WebviewWindow {
+	c.windowMu.Lock()
+	defer c.windowMu.Unlock()
+
 	c.mu.Lock()
 	existing := c.mainWin
 	wailsApp := c.wailsApp

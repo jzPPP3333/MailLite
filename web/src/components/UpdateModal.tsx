@@ -280,6 +280,23 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     void runCheck();
   }, [open, clearAllTimers]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation();
+        if (!applying && !restarting) {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, applying, restarting, onClose]);
+
   const handleCopyCommand = async (cmd: string) => {
     if (!cmd) return;
     await copyText(cmd);
@@ -443,6 +460,9 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
   return (
     <div
+      data-mh-modal-open="1"
+      role="dialog"
+      aria-modal="true"
       onClick={() => {
         if (!applying && !restarting) onClose();
       }}

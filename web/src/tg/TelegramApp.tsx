@@ -125,6 +125,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [composeDefaultAccountId, setComposeDefaultAccountId] = useState<number | undefined>(undefined);
   const [composeInitialSubject, setComposeInitialSubject] = useState('');
   const [composeInitialBody, setComposeInitialBody] = useState('');
+  const [composeInitialFiles, setComposeInitialFiles] = useState<File[]>([]);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [triageOpen, setTriageOpen] = useState(false);
@@ -386,7 +387,13 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   );
 
   const handleOpenComposeModal = useCallback(
-    (toEmail = '', accId?: number, draftBody = '', draftSubject = '') => {
+    (
+      toEmail = '',
+      accId?: number,
+      draftBody = '',
+      draftSubject = '',
+      draftFiles: File[] = []
+    ) => {
       setComposeDefaultTo(toEmail);
       setComposeDefaultAccountId(
         accId ||
@@ -396,6 +403,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       );
       setComposeInitialBody(draftBody);
       setComposeInitialSubject(draftSubject);
+      setComposeInitialFiles(draftFiles);
       setComposeOpen(true);
     },
     [activeChat, accountScopeId]
@@ -863,11 +871,17 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         setComposeDefaultAccountId(accountScopeId > 0 ? accountScopeId : undefined);
         setComposeInitialBody('');
         setComposeInitialSubject('');
+        setComposeInitialFiles([]);
         setComposeOpen(true);
       }
       if (payload.chat === 'otp_bot') {
         setActiveChat({ kind: 'otp_bot' });
         setMobileInRoom(true);
+        if (payload.message_id && payload.message_id > 0) {
+          setFocusedMessageTarget({ id: payload.message_id, nonce: Date.now() });
+        }
+      } else if (payload.message_id && payload.message_id > 0) {
+        void focusMessageByIdRef.current(payload.message_id);
       } else if (payload.sender_key) {
         const hit =
           senders.find((s) => s.sender_key === payload.sender_key) ||
@@ -1167,10 +1181,12 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             defaultTo={composeDefaultTo}
             initialSubject={composeInitialSubject}
             initialBody={composeInitialBody}
+            initialFiles={composeInitialFiles}
             onClose={() => {
               setComposeOpen(false);
               setComposeInitialSubject('');
               setComposeInitialBody('');
+              setComposeInitialFiles([]);
             }}
             onSent={handleSentMessage}
           />

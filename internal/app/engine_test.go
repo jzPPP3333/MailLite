@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mailbox-hub/internal/config"
+	"mailbox-hub/internal/notify"
 )
 
 func TestEngineStartRandomPortAndRuntimeFile(t *testing.T) {
@@ -29,6 +30,9 @@ func TestEngineStartRandomPortAndRuntimeFile(t *testing.T) {
 	}
 	if eng.Port() <= 0 {
 		t.Fatalf("预期随机分配有效端口，得到 %d", eng.Port())
+	}
+	if notify.LocalServerPort() != eng.Port() {
+		t.Fatalf("动态端口未同步至 notify.LocalServerPort: got=%d want=%d", notify.LocalServerPort(), eng.Port())
 	}
 
 	rtPath := filepath.Join(dir, "runtime.json")
@@ -109,5 +113,8 @@ func TestEngineAutoPortFallback(t *testing.T) {
 	}
 	if eng.Port() == busyPort || eng.Port() <= 0 {
 		t.Fatalf("预期分配新端口而非 %d，实际=%d", busyPort, eng.Port())
+	}
+	if notify.LocalServerPort() != eng.Port() {
+		t.Fatalf("回退端口未同步至 notify.LocalServerPort: got=%d want=%d", notify.LocalServerPort(), eng.Port())
 	}
 }

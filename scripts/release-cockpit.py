@@ -2678,11 +2678,15 @@ def compute_source_signature() -> dict[str, Any]:
     tree_targets = [
         "HEAD:cmd",
         "HEAD:internal",
+        "HEAD:desktop",
         "HEAD:web",
         "HEAD:Makefile",
         "HEAD:Dockerfile",
         "HEAD:install.sh",
         "HEAD:scripts/bump-version.sh",
+        "HEAD:scripts/build-desktop-macos.sh",
+        "HEAD:scripts/package-desktop-linux.sh",
+        "HEAD:scripts/package-desktop-windows.ps1",
     ]
     fut_rev = _GIT_POOL.submit(run_git, ["rev-parse", "--abbrev-ref", "HEAD", "HEAD", *tree_targets])
     fut_st = _GIT_POOL.submit(run_git, ["status", "--porcelain", "-uall"])
@@ -9140,11 +9144,29 @@ class CockpitHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _verify_loopback_host(self) -> bool:
+        raw_host = (self.headers.get("Host") or "").strip().lower()
+        if not raw_host:
+            return False
+        if raw_host.startswith("["):
+            end_bracket = raw_host.find("]")
+            if end_bracket == -1:
+                return False
+            hostname = raw_host[: end_bracket + 1]
+        else:
+            hostname = raw_host.split(":", 1)[0]
+        return hostname in ("127.0.0.1", "localhost", "[::1]", "::1")
+
     def _verify_same_origin(self) -> bool:
+        if not self._verify_loopback_host():
+            return False
         if self.headers.get("X-Cockpit-Action") != "1":
             return False
-        origin = self.headers.get("Origin", "")
-        if origin and not (
+        sec_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_site == "cross-site":
+            return False
+        origin = (self.headers.get("Origin") or "").strip().lower()
+        if not origin or not (
             origin.startswith("http://127.0.0.1:")
             or origin.startswith("http://localhost:")
             or origin.startswith("http://[::1]:")
@@ -9153,6 +9175,9 @@ class CockpitHandler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self) -> None:
+        if not self._verify_loopback_host():
+            self._send_json({"error": "Forbidden (DNS rebinding guard)"}, status=403)
+            return
         parsed = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(parsed.query)
         if parsed.path in ("/", "/index.html"):

@@ -42,6 +42,8 @@ type latestOTPCache struct {
 type DesktopController struct {
 	// lifecycleMu 严格串行化后端启动、关闭、连接模式切换与数据目录停机迁移（禁止在已持 mu 时重入获取 lifecycleMu）
 	lifecycleMu sync.Mutex
+	// windowMu 串行化主窗口延迟创建与唤醒，防止托盘/通知/Activate 并发触发重复建窗（禁止在已持 mu 时获取 windowMu）
+	windowMu sync.Mutex
 
 	mu          sync.RWMutex
 	wailsApp    *application.App
@@ -904,6 +906,7 @@ func (c *DesktopController) SwitchConnectionMode(ctx context.Context, req server
 	defer c.lifecycleMu.Unlock()
 
 	c.mu.Lock()
+	prevCfg := c.cfg
 	c.cfg.Mode = mode
 	if mode == connModeRemote {
 		c.cfg.RemoteURL = remoteURL
@@ -915,13 +918,22 @@ func (c *DesktopController) SwitchConnectionMode(ctx context.Context, req server
 	paths := c.paths
 	c.mu.Unlock()
 
-	if err := saveDesktopConfig(paths, cfgCopy); err != nil {
+	c.stopBackendLocked(ctx)
+	if err := c.startBackendLocked(); err != nil {
+		c.mu.Lock()
+		c.cfg = prevCfg
+		c.mu.Unlock()
+		if rbErr := c.startBackendLocked(); rbErr != nil {
+			log.Printf("[desktop] 切换连接模式失败且回滚原模式启动异常: %v", rbErr)
+			return server.HostState{}, fmt.Errorf("%w（回滚原模式亦失败: %v）", err, rbErr)
+		}
+		c.reloadMainWindowToCurrentBaseURL()
+		c.refreshTrayMenu()
 		return server.HostState{}, err
 	}
 
-	c.stopBackendLocked(ctx)
-	if err := c.startBackendLocked(); err != nil {
-		return server.HostState{}, err
+	if err := saveDesktopConfig(paths, cfgCopy); err != nil {
+		log.Printf("[desktop] 连接模式已切换但持久化配置写入失败: %v", err)
 	}
 	c.reloadMainWindowToCurrentBaseURL()
 	c.refreshTrayMenu()

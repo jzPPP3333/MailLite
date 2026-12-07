@@ -487,6 +487,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                 value={chatSearch}
                 onChange={(e) => onChatSearchChange(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === 'Escape') onCloseSearchBar();
                 }}
                 placeholder={tr('搜索本对话...', 'Search chat...')}

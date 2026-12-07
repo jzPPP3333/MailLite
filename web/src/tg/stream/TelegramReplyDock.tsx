@@ -147,7 +147,8 @@ interface TelegramReplyDockProps {
     presetTo?: string,
     defaultAccountId?: number,
     draftBody?: string,
-    draftSubject?: string
+    draftSubject?: string,
+    draftFiles?: File[]
   ) => void;
   onSentMessage: (
     sent: MessageSummary,
@@ -647,14 +648,20 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             {onOpenComposeWithDraft && (
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const carriedFiles =
+                    replyFiles.length > 0 ? [...replyFiles] : [];
+                  if (carriedFiles.length > 0) {
+                    setReplyFiles([]);
+                  }
                   onOpenComposeWithDraft(
                     replyToEmail,
                     replyFromAccountId,
                     replyText,
-                    replySubject
-                  )
-                }
+                    replySubject,
+                    carriedFiles
+                  );
+                }}
                 title={tr('在窗口中打开完整写信器', 'Open in compose window')}
                 className="p-1 rounded-full text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white cursor-pointer"
               >
