@@ -865,7 +865,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                               <div className="flex items-center gap-1.5 min-w-0">
                                 <Mail className="w-3.5 h-3.5 text-tg-accent-ink dark:text-tg-accent-soft shrink-0" />
                                 <span className="text-[13px] font-semibold text-[#14263b] dark:text-white leading-snug break-words">
-                                  {msg.subject}
+                                  {isTranslatedOpen && msg.translated_subject
+                                    ? msg.translated_subject
+                                    : msg.subject}
                                 </span>
                               </div>
                             </div>
@@ -919,6 +921,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                               onOpenHTMLModal={() => onOpenHTMLModal(msg)}
                             />
                           </span>
+                        )}
+                        {isTranslatedOpen && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleBubbleTranslate(msg)}
+                            className="text-[10.5px] leading-[1.35] font-medium text-tg-accent-ink dark:text-tg-accent-soft hover:underline cursor-pointer"
+                          >
+                            {tr('已译 · 原文', 'Translated · Orig')}
+                          </button>
                         )}
                         {msg.is_starred && <Star className="w-3 h-3 fill-amber-400 text-amber-400" />}
                         <span>

@@ -131,13 +131,47 @@ await (async () => {
   assert(cache.get(10) !== undefined, '访问 10 刷新 LRU');
   await cache.fetchOrReuse(13, loader);
   assert(cache.get(11) === undefined, '最久未访问的 11 应被 LRU 淘汰');
-  assert(
-    cache.get(10) !== undefined &&
-      cache.get(12) !== undefined &&
-      cache.get(13) !== undefined,
-    '近期活跃邮件 10/12/13 应保留在缓存中'
-  );
-})();
+    assert(
+      cache.get(10) !== undefined &&
+        cache.get(12) !== undefined &&
+        cache.get(13) !== undefined,
+      '近期活跃邮件 10/12/13 应保留在缓存中'
+    );
+
+    // 验证在途预取 (inflight) 期间触发乐观 patch / delete 不会被延迟返回的旧响应覆盖或复活
+    let resolveSlow!: (v: MockDetail) => void;
+    const pSlow = cache.fetchOrReuse(
+      99,
+      () =>
+        new Promise<MockDetail>((resolve) => {
+          resolveSlow = resolve;
+        })
+    );
+    cache.patch(99, (d) => ({ ...d, is_starred: true }));
+    cache.patchAll((d) => (d.id === 99 ? { ...d, is_read: true } : d));
+    resolveSlow({ id: 99, subject: 'Mail #99', is_read: false, is_starred: false });
+    const settled99 = await pSlow;
+    assert(
+      settled99.is_starred === true &&
+        settled99.is_read === true &&
+        cache.get(99)?.is_starred === true &&
+        cache.get(99)?.is_read === true,
+      '在途预取期间触发的乐观 patch / patchAll 必须在响应到达时按序重放生效'
+    );
+
+    let resolveDeleted!: (v: MockDetail) => void;
+    const pDeleted = cache.fetchOrReuse(
+      100,
+      () =>
+        new Promise<MockDetail>((resolve) => {
+          resolveDeleted = resolve;
+        })
+    );
+    cache.delete(100);
+    resolveDeleted({ id: 100, subject: 'Deleted', is_read: false, is_starred: false });
+    await pDeleted;
+    assert(cache.get(100) === undefined, '在途预取期间已删除的邮件响应到达后不得复活写入缓存');
+  })();
 
 // 4. 相邻邮件预取候选顺序（优先下一封、其次上一封）
 {

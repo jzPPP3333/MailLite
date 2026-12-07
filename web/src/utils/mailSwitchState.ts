@@ -117,6 +117,16 @@ export function createMessageDetailCache<T extends { id: number }>(
   const limit = Math.max(1, maxEntries);
   const store = new Map<number, T>();
   const inflight = new Map<number, Promise<T>>();
+  const pendingPatches = new Map<number, Array<(prev: T) => T>>();
+
+  const enqueuePendingPatch = (id: number, updater: (prev: T) => T): void => {
+    const list = pendingPatches.get(id);
+    if (list) {
+      list.push(updater);
+    } else {
+      pendingPatches.set(id, [updater]);
+    }
+  };
 
   const get = (id: number): T | undefined => {
     const hit = store.get(id);
@@ -142,24 +152,33 @@ export function createMessageDetailCache<T extends { id: number }>(
 
   const patch = (id: number, updater: (prev: T) => T): void => {
     const cur = store.get(id);
-    if (!cur) return;
-    store.set(id, updater(cur));
+    if (cur) {
+      store.set(id, updater(cur));
+    }
+    if (inflight.has(id)) {
+      enqueuePendingPatch(id, updater);
+    }
   };
 
   const patchAll = (updater: (prev: T) => T): void => {
     for (const [id, val] of store.entries()) {
       store.set(id, updater(val));
     }
+    for (const id of inflight.keys()) {
+      enqueuePendingPatch(id, updater);
+    }
   };
 
   const remove = (id: number): void => {
     store.delete(id);
     inflight.delete(id);
+    pendingPatches.delete(id);
   };
 
   const clear = (): void => {
     store.clear();
     inflight.clear();
+    pendingPatches.clear();
   };
 
   const fetchOrReuse = (
@@ -178,14 +197,27 @@ export function createMessageDetailCache<T extends { id: number }>(
       }
     }
 
+    pendingPatches.delete(id);
     const req = loader(id)
       .then((res) => {
-        set(res);
-        return res;
+        if (inflight.get(id) !== req) {
+          return res;
+        }
+        const queued = pendingPatches.get(id);
+        let finalRes = res;
+        if (queued && queued.length > 0) {
+          for (const fn of queued) {
+            finalRes = fn(finalRes);
+          }
+        }
+        pendingPatches.delete(id);
+        set(finalRes);
+        return finalRes;
       })
       .finally(() => {
         if (inflight.get(id) === req) {
           inflight.delete(id);
+          pendingPatches.delete(id);
         }
       });
 

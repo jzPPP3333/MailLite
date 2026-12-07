@@ -883,10 +883,9 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       :host {
         display: block !important;
         position: relative !important;
-        contain: layout style !important;
+        contain: content !important;
         isolation: isolate !important;
-        overflow-x: clip !important;
-        overflow-y: visible !important;
+        overflow: clip !important;
         max-width: 100% !important;
         color-scheme: ${adaptDarkColors ? 'dark' : 'light'};
         font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;

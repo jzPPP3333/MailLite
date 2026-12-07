@@ -446,8 +446,32 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       if (cur.selectedAccountId !== 0 && cur.selectedAccountId !== full.account_id) {
         setSelectedAccountId(0);
       }
-      if (
+      const targetIsOutbound = full.direction === 'outbound';
+      const targetMailboxUpper = (full.mailbox || '').trim().toUpperCase();
+      const targetIsSpam =
+        !targetIsOutbound &&
+        targetMailboxUpper !== '' &&
+        targetMailboxUpper !== 'INBOX';
+      if (targetIsOutbound) {
+        if (
+          cur.selectedFilter !== 'sent' &&
+          !(cur.selectedFilter === 'starred' && full.is_starred) &&
+          !(cur.selectedFilter === 'otp' && full.otp_code)
+        ) {
+          setSelectedFilter('sent');
+        }
+      } else if (targetIsSpam) {
+        if (
+          cur.selectedFilter !== 'spam' &&
+          !(cur.selectedFilter === 'starred' && full.is_starred) &&
+          !(cur.selectedFilter === 'otp' && full.otp_code)
+        ) {
+          setSelectedFilter('spam');
+        }
+      } else if (
         cur.selectedFilter === 'unread' ||
+        cur.selectedFilter === 'sent' ||
+        cur.selectedFilter === 'spam' ||
         (cur.selectedFilter === 'otp' && !full.otp_code) ||
         (cur.selectedFilter === 'starred' && !full.is_starred)
       ) {
@@ -773,12 +797,27 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     } else {
       setMessages((prev) => prev.map((m) => ({ ...m, is_read: true })));
     }
+    const matchesMarkScope = (item: {
+      account_id: number;
+      direction?: string;
+      mailbox?: string;
+    }) => {
+      if (selectedAccountId !== 0 && item.account_id !== selectedAccountId) {
+        return false;
+      }
+      if (item.direction === 'outbound') {
+        return false;
+      }
+      const mbUpper = (item.mailbox || '').trim().toUpperCase();
+      const isSpam = mbUpper !== '' && mbUpper !== 'INBOX';
+      return selectedFilter === 'spam' ? isSpam : !isSpam;
+    };
     detailCacheRef.current.patchAll((d) =>
-      selectedAccountId === 0 || d.account_id === selectedAccountId
-        ? { ...d, is_read: true }
-        : d
+      matchesMarkScope(d) ? { ...d, is_read: true } : d
     );
-    setDetail((prev) => (prev ? { ...prev, is_read: true } : prev));
+    setDetail((prev) =>
+      prev && matchesMarkScope(prev) ? { ...prev, is_read: true } : prev
+    );
     loadOverview();
   }, [selectedFilter, selectedAccountId, loadOverview]);
 
