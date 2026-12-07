@@ -3,6 +3,7 @@ import {
   ArrowUpDown,
   Check,
   Code2,
+  Columns3,
   Copy,
   FolderPlus,
   Image as ImageIcon,
@@ -10,7 +11,6 @@ import {
   Languages,
   Layers,
   LayoutList,
-  LayoutPanelLeft,
   ListChecks,
   Loader2,
   Mail,
@@ -691,7 +691,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
           'Open classic 3-column inbox workbench (/)'
         ),
         icon: (
-          <LayoutPanelLeft className="w-4 h-4 text-slate-500 dark:text-tg-muted" />
+          <Columns3 className="w-4 h-4 text-tg-accent dark:text-tg-accent-soft" />
         ),
         run: () => {
           onClose();

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle, Archive, ArrowLeft, ArrowUpDown, Check, ChevronDown, Clock,
-  Folder, FolderPlus, Inbox, KeyRound, Layers, LayoutGrid, LayoutPanelLeft,
+  Columns3, Folder, FolderPlus, Inbox, KeyRound, Layers, LayoutGrid,
   ListChecks, Mail, Moon, PanelLeft, Plus, Radio, RefreshCw, Rss, Search,
   Settings, SlidersHorizontal, Sparkles, SquarePen, Star, Sun, Users, X,
 } from 'lucide-react';
@@ -262,8 +262,19 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
           </div>
         )}
 
-        {/* 右侧 4 颗 ChatInbox 标志性圆形胶囊动作按钮 */}
+        {/* 右侧 ChatInbox 标志性胶囊与圆形动作按钮组（含一键切换经典三栏按钮） */}
         <div className="flex items-center gap-1.5 shrink-0 relative">
+          {/* 0. 直接切换到经典三栏视图 */}
+          <a
+            href="/"
+            onClick={onSwitchClassic}
+            title={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
+            aria-label={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
+            className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer shrink-0"
+          >
+            <Columns3 className="w-3.5 h-3.5" />
+          </a>
+
           {/* 1. App 与功能菜单 */}
           <button
             type="button"
@@ -406,7 +417,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                 }}
                 className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
               >
-                <LayoutPanelLeft className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted" />
+                <Columns3 className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
                 <span>{tr('切换到经典三栏视图', 'Classic 3-Pane View')}</span>
               </a>
 

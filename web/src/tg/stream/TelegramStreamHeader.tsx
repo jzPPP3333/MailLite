@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowDown, ArrowLeft, BellOff, Check, CheckCheck, ChevronDown, Code2,
-  FileText, Filter, Image as ImageIcon, KeyRound, LayoutList, ListFilter,
+  Columns3, FileText, Filter, Image as ImageIcon, KeyRound, LayoutList, ListFilter,
   MailOpen, MessageSquare, PanelLeft, PanelRight, RefreshCw, Search,
   ShieldCheck, SlidersHorizontal, X,
 } from 'lucide-react';
@@ -130,6 +130,7 @@ interface TelegramStreamHeaderProps {
   showUnreadJumpBar: boolean;
   onBackMobile: () => void;
   onExpandSidebar?: () => void;
+  onSwitchClassic?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
   onOpenPalette?: () => void;
   onToggleInspector: () => void;
   onChangeAccountScope?: (accountId: number) => void;
@@ -152,7 +153,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
     latestOTPMessage, copiedId, chatDisplayMode, defaultBodyMode,
     allowRemoteImages, searchBarOpen, chatSearch, inspectorOpen,
     sidebarCollapsed, activeUnreadBanner, showUnreadJumpBar, onBackMobile,
-    onExpandSidebar, onOpenPalette, onToggleInspector, onChangeAccountScope,
+    onExpandSidebar, onSwitchClassic, onOpenPalette, onToggleInspector, onChangeAccountScope,
     onCopyHeaderOTP, onChangeChatDisplayMode, onChangeDefaultBodyMode,
     onToggleAllowRemoteImages, onToggleSearchBar, onCloseSearchBar,
     onChatSearchChange, onMarkChatAllRead, onSyncAccount, onEditAccount,
@@ -175,18 +176,31 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
   return (
     <>
       <header className="h-13.5 px-3.5 sm:px-5 bg-white/95 dark:bg-tg-canvas/95 backdrop-blur-md border-b border-black/[0.08] dark:border-white/[0.09] flex items-center justify-between gap-2.5 shrink-0 z-20">
-        {/* 左侧：展开边栏按钮（边栏收起时）+ 移动端返回 + 联系人标题与邮箱副标题 */}
+        {/* 左侧：展开边栏按钮（边栏收起时同步露出三栏切换胶囊）+ 移动端返回 + 联系人标题与邮箱副标题 */}
         <div className="flex items-center gap-2 min-w-0">
           {sidebarCollapsed && onExpandSidebar && (
-            <button
-              type="button"
-              onClick={onExpandSidebar}
-              title={tr('显示边栏', 'Show sidebar')}
-              aria-label={tr('显示边栏', 'Show sidebar')}
-              className="hidden md:flex w-7.5 h-7.5 rounded-full tg-mac-icon-btn items-center justify-center shrink-0 cursor-pointer"
-            >
-              <PanelLeft className="w-3.5 h-3.5" />
-            </button>
+            <div className="hidden md:flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={onExpandSidebar}
+                title={tr('显示边栏', 'Show sidebar')}
+                aria-label={tr('显示边栏', 'Show sidebar')}
+                className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <PanelLeft className="w-3.5 h-3.5" />
+              </button>
+              {onSwitchClassic && (
+                <a
+                  href="/"
+                  onClick={onSwitchClassic}
+                  title={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
+                  aria-label={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
+                  className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer shrink-0"
+                >
+                  <Columns3 className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
           )}
 
           <button

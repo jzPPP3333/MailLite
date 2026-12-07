@@ -765,6 +765,15 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     setAccountModalOpen(true);
   }, []);
 
+  const handleSwitchClassicLink = useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+      onNavigateClassic();
+    },
+    [onNavigateClassic]
+  );
+
   return (
     <div className="h-dvh w-screen flex overflow-hidden bg-white dark:bg-tg-canvas text-[#1d1d1f] dark:text-tg-text relative">
       <div
@@ -798,11 +807,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onFullSyncAccount={handleFullSyncSingleAccount} onOpenAddAccount={openAddAccountModal}
           onEditAccount={openEditAccountModal} onOpenSettings={() => setSettingsOpen(true)}
           onToggleTheme={toggleQuickTheme}
-          onSwitchClassic={(e) => {
-            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-            e.preventDefault();
-            onNavigateClassic();
-          }}
+          onSwitchClassic={handleSwitchClassicLink}
         />
       </div>
 
@@ -817,6 +822,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           inspectorOpen={Boolean(activeChat && inspectorOpen)}
           sidebarCollapsed={sidebarCollapsed}
           onExpandSidebar={() => setSidebarCollapsed(false)}
+          onSwitchClassic={handleSwitchClassicLink}
           onOpenPalette={() => setPaletteOpen(true)}
           onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
           resolvedTheme={resolvedTheme} chatSearch={chatSearchInput} onChatSearchChange={setChatSearchInput}
