@@ -363,7 +363,7 @@ function sanitizeMailStyleSheet(
 }
 
 function hasExplicitPaperColors(html: string): boolean {
-  return /(?:bgcolor\s*=|background(?:-color)?\s*:\s*(?:#[0-9a-f]{3,8}|white|rgba?\()|color\s*:\s*(?:#[0-5][0-9a-f]{2,5}|rgba?\(\s*[0-8]?\d\b|black)|border[^;]*#[c-f][0-9a-f]{2,5}|<style\b)/i.test(
+  return /(?:bgcolor\s*=|background(?:-color)?\s*:\s*(?:#[0-9a-f]{3,8}|white|rgba?\()|color\s*:\s*(?:#[0-5][0-9a-f]{2,5}|rgba?\(\s*[0-8]?\d\b|black)|border[^;]*#[c-f][0-9a-f]{2,5})/i.test(
     html
   );
 }
@@ -375,15 +375,16 @@ export interface NativeRichMailBodyProps {
   attachments?: Attachment[];
   resolvedTheme: ResolvedTheme;
   allowRemoteImages: boolean;
-  expanded: boolean;
+  collapsible?: boolean;
+  expanded?: boolean;
   forceCollapsible?: boolean;
   loadingFullContent?: boolean;
   collapseMaxHeight?: number;
   collapseTriggerHeight?: number;
-  onToggleExpand: () => void;
+  onToggleExpand?: () => void;
   onContentResize?: () => void;
-  expandLabel: string;
-  collapseLabel: string;
+  expandLabel?: string;
+  collapseLabel?: string;
   loadingLabel?: string;
 }
 
@@ -394,15 +395,16 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
   attachments,
   resolvedTheme,
   allowRemoteImages,
-  expanded,
+  collapsible = true,
+  expanded = true,
   forceCollapsible = false,
   loadingFullContent = false,
   collapseMaxHeight = 480,
   collapseTriggerHeight = 620,
   onToggleExpand,
   onContentResize,
-  expandLabel,
-  collapseLabel,
+  expandLabel = '',
+  collapseLabel = '',
   loadingLabel,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -654,6 +656,8 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         background: #eef3fa;
         color: #0f172a;
         filter: invert(0.92) hue-rotate(180deg);
+        transform: translateZ(0);
+        backface-visibility: hidden;
       }
       .mh-dark-canvas img,
       .mh-dark-canvas picture {
@@ -754,9 +758,9 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     needsDarkPaperCanvas,
   ]);
 
-  // 仅当正文真实高度显著超过触发阈值（或巨型邮件分片截断）时才折叠，杜绝短文误折叠
+  // 仅在启用折叠模式且正文真实高度显著超过触发阈值时才折叠；三栏阅读器传 collapsible=false 全量直出
   const isLongRichBody =
-    forceCollapsible || contentHeight > collapseTriggerHeight;
+    collapsible && (forceCollapsible || contentHeight > collapseTriggerHeight);
   const shouldClamp = isLongRichBody && !expanded;
 
   return (
@@ -772,7 +776,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         <div ref={hostRef} className="w-full min-w-0" />
       </div>
 
-      {isLongRichBody && (
+      {isLongRichBody && onToggleExpand && (
         <div className="mt-1.5 flex items-center justify-center">
           <button
             type="button"

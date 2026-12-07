@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1302,5 +1303,87 @@ func TestServerHardeningAuthLimitsAndMasking(t *testing.T) {
 	srv.handleUpdateSettings(errUpdRec, errUpdReq)
 	if errUpdRec.Code != http.StatusInternalServerError {
 		t.Fatalf("handleUpdateSettings when GetSettings fails must return 500, got %d: %s", errUpdRec.Code, errUpdRec.Body.String())
+	}
+}
+
+func TestStaticSPARoutesAndCacheControl(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:       "127.0.0.1",
+		Port:       18892,
+		DataDir:    dir,
+		DisableKey: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "mailbox.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	srv := New(cfg, st, nil, notify.NewHub())
+	handler := srv.Handler()
+
+	// 1. / 与 /tg SPA 入口必须返回 200 HTML 且携带 Cache-Control: no-cache, must-revalidate
+	for _, route := range []string{"/", "/tg", "/?ui=classic"} {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18892"+route, nil)
+		req.RemoteAddr = "127.0.0.1:51001"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s expected 200, got %d", route, rec.Code)
+		}
+		if gotCC := rec.Header().Get("Cache-Control"); gotCC != "no-cache, must-revalidate" {
+			t.Fatalf("GET %s expected Cache-Control no-cache, must-revalidate, got %q", route, gotCC)
+		}
+	}
+
+	// 2. 过期哈希分包 /assets/TelegramApp-stalehash.js 必须严格返回 404，不能误回退 HTML
+	staleReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18892/assets/TelegramApp-stalehash.js", nil)
+	staleReq.RemoteAddr = "127.0.0.1:51002"
+	staleRec := httptest.NewRecorder()
+	handler.ServeHTTP(staleRec, staleReq)
+	if staleRec.Code != http.StatusNotFound {
+		t.Fatalf("GET stale asset expected 404, got %d", staleRec.Code)
+	}
+
+	// 3. 若已内嵌前端构建产物，/assets/* 应返回 immutable 强缓存头，*.webmanifest 返回 no-cache
+	if distFS, fsErr := distSubFS(); fsErr == nil {
+		if entries, readErr := fs.ReadDir(distFS, "assets"); readErr == nil {
+			for _, ent := range entries {
+				if ent.IsDir() {
+					continue
+				}
+				assetPath := "/assets/" + ent.Name()
+				req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18892"+assetPath, nil)
+				req.RemoteAddr = "127.0.0.1:51003"
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("GET %s expected 200, got %d", assetPath, rec.Code)
+				}
+				if gotCC := rec.Header().Get("Cache-Control"); gotCC != "public, max-age=31536000, immutable" {
+					t.Fatalf("GET %s expected immutable Cache-Control, got %q", assetPath, gotCC)
+				}
+				break
+			}
+		}
+		if _, mfErr := fs.Stat(distFS, "manifest.webmanifest"); mfErr == nil {
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18892/manifest.webmanifest", nil)
+			req.RemoteAddr = "127.0.0.1:51004"
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /manifest.webmanifest expected 200, got %d", rec.Code)
+			}
+			if gotCC := rec.Header().Get("Cache-Control"); gotCC != "no-cache, must-revalidate" {
+				t.Fatalf("GET /manifest.webmanifest expected no-cache Cache-Control, got %q", gotCC)
+			}
+		}
 	}
 }

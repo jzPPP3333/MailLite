@@ -792,6 +792,11 @@ func (s *Server) registerRoutes() {
 			cleanPath := strings.TrimPrefix(r.URL.Path, "/")
 			if cleanPath != "" {
 				if info, statErr := fs.Stat(distFS, cleanPath); statErr == nil && !info.IsDir() && !strings.HasPrefix(cleanPath, ".") {
+					if strings.HasPrefix(cleanPath, "assets/") {
+						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					} else if cleanPath == "index.html" || strings.HasSuffix(cleanPath, ".webmanifest") {
+						w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+					}
 					fileServer.ServeHTTP(w, r)
 					return
 				}
@@ -802,11 +807,13 @@ func (s *Server) registerRoutes() {
 			}
 			if !hasIndex {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache, must-revalidate")
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write([]byte("<!doctype html><html><head><meta charset=\"utf-8\"><title>MailLite</title></head><body><p>Frontend bundle not built yet. Run <code>make build</code> first.</p></body></html>"))
 				return
 			}
-			// SPA 前端路由（如 /tg）回退至 index.html
+			// SPA 前端路由（如 / 与 /tg）回退至 index.html，禁止 WebKit/浏览器启发式强缓存旧入口 HTML
+			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
 			r2 := r.Clone(r.Context())
 			r2.URL.Path = "/"
 			r2.URL.RawPath = ""
