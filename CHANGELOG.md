@@ -8,6 +8,40 @@ All notable changes to **MailLite** are documented in this file in both Simplifi
 
 ---
 
+## [v1.3.0] - 2026-12-07
+
+### 🇨🇳 更新说明（简体中文）
+
+#### ✨ 新增功能与界面重构
+- **原生 Wails v3 跨平台桌面客户端首发（Full / Lite 双版本）**：新增 macOS（Apple Silicon & Intel `.app / .dmg`）、Windows（NSIS 安装包与绿色便携版 `.zip`）及 Linux（`.deb` 与便携 `.tar.gz`）原生桌面客户端；支持「进程内单核托管（Local） / 自动附着本机服务（Attach） / 远程 NAS·Docker 同源反代（Remote）」三态热切换（切换异常自动无损回滚）、菜单栏托盘未读红点与一键复制最新验证码、Dock 未读角标、关闭窗口三态策略（隐藏秒开 / 销毁 WebView 仅留后台内核省内存挂机 / 直接退出）、原生文件保存对话框白名单防越权以及系统休眠唤醒 SSE 看门狗自愈。
+- **对齐式悬浮三岛工作台、ChatInbox `/tg` 视觉升级与离线品牌矢量头像**：将经典三栏（`/`）升级为等高圆角悬浮三岛工作台（支持拖拽无级调宽与双击复位、单账号「全部 / 未读」切换及点击未读数字直筛），重构 TeleMail（`/tg`）为 ChatInbox 原生质感并在顶栏提供一键切回三栏的圆形快捷按钮与 GitHub 仓库/反馈/版本入口；内置 **26+ 主流互联网与邮局品牌纯离线矢量 SVG 头像**（`SenderAvatar` / `ProviderBadge`，零外部 Favicon / Gravatar / CDN 请求），并将阅读页验证码、认证跳转与智能摘要浓缩为 **36px 单行胶囊条**（自动提取 HTML 邮件主 CTA 按钮链接并为纯文本 URL 自动上链）。
+- **极简渐进式披露（Progressive Disclosure）与两步零门槛配号**：阅读顶栏与列表顶栏仅常驻高频核心操作，将排版切换（富文本 / 原信 / 纯文本）、原色纸张、外链图策略与导出 `.eml` 原信统一收纳进 **`⋯` 更多菜单**与 **`⌘K` 命令面板**；添加邮箱首屏默认仅展示「邮箱地址 + 授权码/密码」，服务器主机端口、自定义 SMTP、代理策略与初始拉取封数默认折叠进「高级选项」。
+- **Full 版三栏 + TeleMail 统一收发闭环与远端 `Sent` 双向同步**：经典三栏（`/`）全面接入写信、回复、全部回复、转发、按需展开 `Cc / Bcc`（全链路物理剥离 `Bcc` 密送头零泄露）、本地草稿自动防丢及 `⌘V` 粘贴截图/拖拽附件（底部快捷回信栏放大至完整写信窗时自动无缝移交已挂附件）；新增远端 IMAP `Sent` 已发送文件夹自动拉取、SMTP 发信后自动 `APPEND` 回写远端已发送副本及基于 `Message-ID` 的跨端无重复归并。
+- **双版本三分划信箱隔离、5 秒 `Undo` 无损恢复与原生附件轻预览**：主收件箱默认隔离垃圾箱并提供独立「收件箱 / 已发送 / 垃圾邮件」视图（验证码箱跨箱兜底防漏码）；删除邮件标配底部居中 5 秒 `Undo` 数据库级无损恢复；内置零第三方重依赖的图片 / PDF 原生全屏轻预览、标准 `.eml` 原信下载导出及 `J / K / C / R / A / F / S / U / #` 全键盘单键操作流。
+- **自动化 API `?redact=1` 零摘要最小脱敏模式**：继 `/api/v1/otp/latest?redact=1` 后，`GET /api/v1/messages?redact=1` 同样支持服务端物理剥离 `snippet` 正文摘要（仅返回邮件元数据与提码结果），配合设置中心最近 50 条内存级 Token 调用审计，满足自动化接码流水线的最小权限合规需求。
+
+#### 🐛 问题修复与安全加固
+- **邮件日夜间主题无缝跟随、深色透明 Logo 抢救与切信零滞后**：动态评估邮件内 `@media (prefers-color-scheme)` 媒体查询跟随当前面板明暗主题，保护高饱和彩色 CTA 按钮对比度、为深色透明 PNG/SVG Logo 自动添加柔和亮色衬底并自动缩放超宽表格防横向撑破；引入相邻邮件 LRU 预取与切信瞬时清退旧帧，消除三栏快速切信时的正文滞后，修复翻译后滚轮无法上下滑动问题并支持中英互译方向自动识别。
+- **多账号连接异常引导重认证与 macOS 原生通知点击深链定位**：完整展示 IMAP/SMTP 认证与网络错误详情，支持在多个连接异常邮箱间切换并一键进入引导式重新认证；采用带 MailLite 图标的可点击原生系统通知替代旧版 Script Editor `osascript` 弹窗，点击通知直达目标邮件或聊天气泡（含 `--port 0` 与端口冲突自动回退时的本地桥接端口实时同步）。
+- **沙箱外链签名、弹窗防穿透与零隐私脱敏加固**：收紧外部 URL 协议白名单、主机回环校验与桌面同源反代 JSON 错误编码，为更新弹窗补齐 `data-mh-modal-open` 全局快捷键防穿透与 `Esc` 捕获关闭，修复底部毛玻璃 Toast 动画结束偏移及会话内搜索框 macOS 中文输入法 `Esc` 组词守卫。
+
+### 🌐 What's New (English)
+
+#### ✨ New Features & UI Redesign
+- **Native Wails v3 Cross-Platform Desktop App (Full & Lite Editions)**: Debuted native desktop apps for macOS (Apple Silicon & Intel `.app / .dmg`), Windows (NSIS installer & portable `.zip`), and Linux (`.deb` & portable `.tar.gz`); supports live switching across **In-Process Local Engine (`local`)**, **Existing Daemon Attach (`attach`)**, and **Remote NAS/Docker Same-Origin Proxy (`remote`)** with automatic rollback on failure, menu-bar tray unread badge & 1-click latest OTP copy, Dock badge counts, 3 window-close policies (Hide / Destroy WebView for ultra-low idle RAM / Quit), native save-dialog path allowlisting, and sleep/wake SSE watchdog recovery.
+- **Aligned 3-Island Workbench, ChatInbox `/tg` Aesthetic & Offline Brand Avatars**: Redesigned Classic 3-Pane (`/`) into an aligned floating 3-island workbench (with resizable panes + double-click reset, per-account `All / Unread` filtering, and clickable unread badges) and upgraded TeleMail (`/tg`) with a ChatInbox native aesthetic, 1-click circular 3-pane switcher, and GitHub repo/issues/releases quick links; built in **26+ 100% offline vector SVG brand & provider avatars** (zero external Favicon/Gravatar/CDN requests) and condensed OTPs, verification actions, and smart summaries into a **36px single-line pill strip** (extracting primary HTML CTA links and auto-linkifying plain-text URLs).
+- **Minimalist Progressive Disclosure & 2-Step Zero-Friction Account Setup**: Kept only high-frequency actions on reading and list headers while folding body-mode toggles (`Rich / Original / Plain`), paper background, remote image policy, and `.eml` export into the **`⋯` More menu** and **`⌘K` Command Palette**; simplified Add Account to show only Email + App Password up front with host/port, custom SMTP, proxy, and initial sync depth tucked under Advanced Options.
+- **Unified Full-Edition Compose Loop & Remote IMAP `Sent` Sync**: Brought full compose, Reply, Reply All, Forward, on-demand `Cc / Bcc` (with physical `Bcc` header stripping across SMTP, SQLite, IMAP `APPEND`, and `.eml` export), local auto-saved drafts, and `⌘V` screenshot paste / drag-and-drop attachments (seamlessly carrying queued attachments when expanding from the inline reply dock) to both Classic 3-Pane (`/`) and TeleMail (`/tg`); added remote IMAP `Sent` folder sync, automatic post-SMTP `Sent` `APPEND`, and `Message-ID` deduplication.
+- **Inbox / Sent / Spam Isolation, 5s Lossless `Undo` & Zero-Dependency Previews**: Isolated Spam/Junk from the main inbox with dedicated `Inbox / Sent / Spam` views (keeping OTP Box cross-folder so codes are never missed); added centered 5-second database-backed `Undo` toast on delete, zero-heavy-library native full-screen Image/PDF preview, standard `.eml` download, and single-key keyboard navigation (`J / K / C / R / A / F / S / U / #`).
+- **Automation API `?redact=1` Zero-Snippet Redaction Mode**: Extended `redact=1` physical server-side redaction to `GET /api/v1/messages?redact=1` (stripping message `snippet` previews in addition to `/api/v1/otp/latest?redact=1`), paired with the 50-entry in-memory API token audit ring buffer for least-privilege CI/agent pipelines.
+
+#### 🐛 Bug Fixes & Security Hardening
+- **Seamless Light/Dark Mail Theme Sync, Dark Transparent Logo Rescue & Zero-Lag Switching**: Evaluated embedded `@media (prefers-color-scheme)` rules against the active UI theme, preserved vivid CTA button contrast, rescued dark transparent logos on dark canvases, and auto-fitted wide tables; added neighbor LRU prefetching and instant frame clearing to eliminate body lag when switching messages, restored wheel scrolling on translated mail, and auto-detected Chinese ⇄ English translation direction.
+- **Guided Multi-Account Re-Authentication & Clickable macOS Deep-Link Notifications**: Exposed detailed IMAP/SMTP error diagnostics with multi-failed-account switching and guided re-authentication; replaced legacy Script Editor `osascript` alerts with clickable MailLite-branded native notifications that deep-link directly to the target message or chat bubble (including dynamic `--port 0` / fallback port synchronization).
+- **Signed Sandbox Redirects, Modal Shortcut Isolation & Privacy Hardening**: Tightened external URL scheme allowlists, loopback `Host` DNS-rebinding guards, and desktop proxy JSON error encoding; added `data-mh-modal-open` shortcut isolation and capture-phase `Escape` handling to `UpdateModal`, fixed centered Toast resting transforms, and guarded macOS IME `Escape` composition in inline chat search.
+
+---
+
 ## [v1.2.3] - 2026-12-07
 
 ### 🇨🇳 更新说明（简体中文）

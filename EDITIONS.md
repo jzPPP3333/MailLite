@@ -51,7 +51,7 @@ MailLite 采用同源单仓库与编译期物理裁剪架构（Go Build Tag `-ta
 ```bash
 make build-lite
 ./bin/mailbox-hub-lite version
-# 输出: mailbox-hub v1.2.3 [lite] (darwin/arm64)
+# 输出: mailbox-hub v1.3.0 [lite] (darwin/arm64)
 
 strings ./bin/mailbox-hub-lite | grep -E "(translate\.google|api\.telegram\.org|api\.day\.app|net/smtp)" || echo "CLEAN: 零外发模块残留"
 ```

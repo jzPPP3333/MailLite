@@ -84,7 +84,7 @@ brew services start maillite
 
 从 [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest) 下载预编译包运行（Windows / macOS / Linux）：
 ```bash
-tar -xzf maillite-full-v1.2.3-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.0-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # 默认绑定 0.0.0.0:18888（回环守卫保护），打开 http://127.0.0.1:18888
 ./maillite-full-darwin-arm64 service install     # macOS LaunchAgent 服务：install | status | uninstall

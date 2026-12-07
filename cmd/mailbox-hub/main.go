@@ -24,7 +24,7 @@ import (
 	"mailbox-hub/internal/updater"
 )
 
-var version = "v1.2.3"
+var version = "v1.3.0"
 
 var startupExePath string
 
