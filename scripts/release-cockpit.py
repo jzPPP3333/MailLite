@@ -53,6 +53,8 @@ SENSITIVE_PATTERNS = (
     "*.db-shm",
 )
 
+PROJECTS_DIR = ROOT_DIR.parent
+
 # 五大工位元数据（按角色清晰命名，方便指派给对应 AI 会话）
 STATIONS: list[dict[str, Any]] = [
     {
@@ -60,7 +62,7 @@ STATIONS: list[dict[str, Any]] = [
         "branch": "dev",
         "title": "主线发版候车室",
         "aiLabel": "主线统筹 AI (mailbox)",
-        "path": "<PROJECTS_DIR>/mailbox",
+        "path": str(ROOT_DIR),
         "usage": "主线集成、审核合入与一键发版（小改可直做，大功能别在这混改）",
         "ports": [("18888", "生产服务"), ("18891", "调试后端"), ("5173", "前端预览")],
         "order": 1,
@@ -70,7 +72,7 @@ STATIONS: list[dict[str, Any]] = [
         "branch": "fix/hotfix",
         "title": "Bug 隔离快修工位",
         "aiLabel": "Bug快修 AI (mailbox-fix)",
-        "path": "<PROJECTS_DIR>/mailbox-fix",
+        "path": str(PROJECTS_DIR / "mailbox-fix"),
         "usage": "专门修各类 Bug，修完自测通过立刻合入主线，绝不跟半成品新功能混在一起",
         "ports": [("18892", "隔离后端"), ("5174", "前端预览")],
         "order": 2,
@@ -80,7 +82,7 @@ STATIONS: list[dict[str, Any]] = [
         "branch": "feat/ui-polish",
         "title": "界面视觉美化工位",
         "aiLabel": "界面美化 AI (MailLite-ui)",
-        "path": "<PROJECTS_DIR>/MailLite-ui",
+        "path": str(PROJECTS_DIR / "MailLite-ui"),
         "usage": "专门改前端界面、动画与交互体验，整块改满意了再合入主线",
         "ports": [("18893", "隔离后端"), ("5175", "前端预览")],
         "order": 3,
@@ -90,7 +92,7 @@ STATIONS: list[dict[str, Any]] = [
         "branch": "feat/desktop-app",
         "title": "桌面客户端工位",
         "aiLabel": "桌面端 AI (MailLite-desktop)",
-        "path": "<PROJECTS_DIR>/MailLite-desktop",
+        "path": str(PROJECTS_DIR / "MailLite-desktop"),
         "usage": "开发 macOS / Windows 桌面客户端，未完工前不进主线、不卡发版",
         "ports": [("18894", "隔离后端")],
         "order": 4,
@@ -100,7 +102,7 @@ STATIONS: list[dict[str, Any]] = [
         "branch": "feat/mobile-app",
         "title": "手机客户端工位",
         "aiLabel": "手机端 AI (MailLite-mobile)",
-        "path": "<PROJECTS_DIR>/MailLite-mobile",
+        "path": str(PROJECTS_DIR / "MailLite-mobile"),
         "usage": "开发 iOS / Android 手机端，独立推进互不干扰",
         "ports": [("18895", "隔离后端"), ("5176", "前端预览")],
         "order": 5,
@@ -135,11 +137,40 @@ SCOPE_CN_MAP: dict[str, str] = {
 
 COMMIT_RE = re.compile(r"^(?P<type>[a-zA-Z]+)(?:\((?P<scope>[^)]+)\))?(?P<breaking>!)?:\s*(?P<title>.+)$")
 
-# 内存缓存：会话ID -> 工作树名称；会话列表 5s 短缓存（让勾选/删除/新增达到毫秒级瞬发响应）；最近删除撤销栈
+# 内存缓存与并发加速池：工作树 Git 并发池 + 会话列表 SWR 非阻塞后台热缓存 + 接口毫秒级微缓存
+_GIT_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=6, thread_name_prefix="cockpit-git")
 _CONV_WT_CACHE: dict[str, str] = {}
-_CONV_LIST_CACHE: dict[str, Any] = {"ts": 0.0, "data": []}
+_CONV_REFRESH_LOCK = threading.Lock()
+_CONV_LIST_CACHE: dict[str, Any] = {"ts": 0.0, "data": [], "refreshing": False}
+_FAST_CACHE_LOCK = threading.Lock()
+_SRC_SIG_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_DASH_PAYLOAD_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_REL_GATE_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 _UNDO_LOCK = threading.Lock()
 _UNDO_STACK: list[dict[str, Any]] = []
+_GH_HUB_LOCK = threading.Lock()
+_GH_HUB_CACHE: dict[str, Any] = {
+    "ts": 0.0,
+    "refreshing": False,
+    "slug": "",
+    "ghCliReady": False,
+    "ciStatus": "unknown",
+    "ciLabel": "检测中",
+    "ciUrl": "",
+    "ciBranch": "",
+    "openIssues": [],
+    "lastSyncAt": "",
+    "error": "",
+}
+
+
+def invalidate_fast_caches() -> None:
+    with _FAST_CACHE_LOCK:
+        _SRC_SIG_CACHE["ts"] = 0.0
+        _SRC_SIG_CACHE["data"] = None
+        _DASH_PAYLOAD_CACHE.clear()
+        _REL_GATE_CACHE["ts"] = 0.0
+        _REL_GATE_CACHE["data"] = None
 
 
 def _default_review_suites() -> list[dict[str, Any]]:
@@ -175,6 +206,15 @@ def _default_review_suites() -> list[dict[str, Any]]:
             "status": "idle",
             "durationSec": 0.0,
             "output": "",
+        },
+        {
+            "id": "ocr_review",
+            "title": "OpenCodeReview 代码红线与缺陷审查 (.opencodereview/rule.json)",
+            "cmdDesc": "ocr delegate preview/rule --from <latestTag> --to dev + AI 增量代码红线审查",
+            "status": "idle",
+            "durationSec": 0.0,
+            "output": "",
+            "ocrReport": None,
         },
     ]
 
@@ -213,6 +253,13 @@ _PUBLISH_STATE: dict[str, Any] = {
     "error": "",
     "steps": _default_publish_steps(),
 }
+
+OCR_RULE_PATH = ROOT_DIR / ".opencodereview" / "rule.json"
+OCR_CACHE_DIR = Path.home() / ".cache" / "maillite-cockpit-ocr"
+_OCR_LOCK = threading.Lock()
+_AGY_EXEC_SEMAPHORE = threading.Semaphore(1)
+_OCR_CAP_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_BRANCH_OCR_CACHE: dict[str, dict[str, Any]] = {}
 
 
 def run_git(args: list[str], cwd: Path = ROOT_DIR, timeout: float = 6.0) -> str:
@@ -436,15 +483,8 @@ def scan_live_tern_agy_panes() -> tuple[dict[str, dict[str, Any]], list[dict[str
     return (pane_map, extra_panes)
 
 
-def list_maillite_conversations() -> list[dict[str, Any]]:
-    """
-    获取关联到 MailLite 5 个工位的本机 Antigravity 会话与活跃 Tern 标签页列表（2 秒实时短缓存）。
-    融合 ConversationService 元数据 + Tern 真实存活窗格探针 + transcript 尾部运行态。
-    """
+def _compute_maillite_conversations() -> list[dict[str, Any]]:
     now = time.time()
-    if now - float(_CONV_LIST_CACHE["ts"]) < 2.0 and _CONV_LIST_CACHE["data"]:
-        return _CONV_LIST_CACHE["data"]
-
     valid_wts = set(STATION_BY_NAME.keys())
     pane_map, extra_panes = scan_live_tern_agy_panes()
     ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
@@ -586,9 +626,39 @@ def list_maillite_conversations() -> list[dict[str, Any]]:
 
     # 正在运行优先 -> 在 Tern 打开着标签页的次之 -> 其余按近期顺序
     results.sort(key=lambda x: (0 if x["running"] else 1, 0 if x.get("blockId") else 1))
-    _CONV_LIST_CACHE["ts"] = now
-    _CONV_LIST_CACHE["data"] = results
+    with _CONV_REFRESH_LOCK:
+        _CONV_LIST_CACHE["ts"] = time.time()
+        _CONV_LIST_CACHE["data"] = results
     return results
+
+
+def list_maillite_conversations() -> list[dict[str, Any]]:
+    """
+    SWR (Stale-While-Revalidate) 非阻塞会话列表读取：
+    - 已有缓存时始终 0.0ms 瞬时返回，若超过 3.5s 自动在后台单飞刷新，彻底消除切换页面时的 500ms+ 子进程阻塞。
+    """
+    now = time.time()
+    with _CONV_REFRESH_LOCK:
+        cached_data = list(_CONV_LIST_CACHE["data"])
+        age = now - float(_CONV_LIST_CACHE["ts"] or 0.0)
+        is_refreshing = bool(_CONV_LIST_CACHE.get("refreshing"))
+        if cached_data and age < 3.5:
+            return cached_data
+        if cached_data:
+            if not is_refreshing:
+                _CONV_LIST_CACHE["refreshing"] = True
+
+                def _bg_refresh() -> None:
+                    try:
+                        _compute_maillite_conversations()
+                    finally:
+                        with _CONV_REFRESH_LOCK:
+                            _CONV_LIST_CACHE["refreshing"] = False
+
+                threading.Thread(target=_bg_refresh, daemon=True).start()
+            return cached_data
+
+    return _compute_maillite_conversations()
 
 
 def describe_area_and_file(rel_path: str) -> tuple[str, str, str]:
@@ -845,8 +915,7 @@ def list_worktrees(convs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for c in convs:
         convs_by_wt.setdefault(c["wtName"], []).append(c)
 
-    results: list[dict[str, Any]] = []
-    for item in raw_blocks:
+    def _probe_one_wt(item: dict[str, str]) -> dict[str, Any]:
         wt_path = Path(item["path"])
         branch = item.get("branch", "detached")
         dirty_files = scan_worktree_dirty_files(wt_path)
@@ -929,28 +998,28 @@ def list_worktrees(convs: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 state_text = "独立开发中（" + "，".join(parts_txt) + "）"
                 plain_advice = f"正在开发「{'、'.join(top_areas)}」。未合入主线前完全隔离，不影响主线发其他小版本。"
 
-        results.append(
-            {
-                "name": wt_path.name,
-                "path": str(wt_path),
-                "branch": branch,
-                "title": meta["title"],
-                "aiLabel": meta["aiLabel"],
-                "usage": meta["usage"],
-                "order": meta["order"],
-                "modified": modified,
-                "untracked": untracked,
-                "dirtyTotal": len(dirty_files),
-                "dirtyFiles": dirty_files,
-                "ahead": ahead,
-                "behind": behind,
-                "ports": ports,
-                "conversations": wt_convs,
-                "stateLevel": state_level,
-                "stateText": state_text,
-                "plainAdvice": plain_advice,
-            }
-        )
+        return {
+            "name": wt_path.name,
+            "path": str(wt_path),
+            "branch": branch,
+            "title": meta["title"],
+            "aiLabel": meta["aiLabel"],
+            "usage": meta["usage"],
+            "order": meta["order"],
+            "modified": modified,
+            "untracked": untracked,
+            "dirtyTotal": len(dirty_files),
+            "dirtyFiles": dirty_files,
+            "ahead": ahead,
+            "behind": behind,
+            "ports": ports,
+            "conversations": wt_convs,
+            "stateLevel": state_level,
+            "stateText": state_text,
+            "plainAdvice": plain_advice,
+        }
+
+    results = list(_GIT_POOL.map(_probe_one_wt, raw_blocks)) if raw_blocks else []
     results.sort(key=lambda x: x["order"])
     return results
 
@@ -1488,7 +1557,7 @@ def build_dispatch_prompt_text(
             "- 执行与闭环要求：",
             f"  1. 先确认当前工作区为 {st['path']} 且分支为 {st['branch']}（严禁跨分支混改或覆盖 18888 生产服务）。",
             "  2. 完成修改、必要验证及本工位专属预览热更新。",
-            "  3. 完成后将主仓库 <PROJECTS_DIR>/mailbox/TODO.md 中对应本条任务更新为 [x]。",
+            f"  3. 完成后将主仓库 {TODO_PATH} 中对应本条任务更新为 [x]。",
             (
                 "  4. 主线测试通过后执行 make reload 平滑热更新本机常驻服务。"
                 if st["branch"] == "dev"
@@ -1887,6 +1956,13 @@ def group_files_by_product_area(files: list[dict[str, Any]]) -> list[dict[str, A
 
 
 def build_dashboard_payload(view_mode: str, filter_wt: str) -> dict[str, Any]:
+    cache_key = (view_mode or "current", filter_wt or "all")
+    now_m = time.monotonic()
+    with _FAST_CACHE_LOCK:
+        hit = _DASH_PAYLOAD_CACHE.get(cache_key)
+        if hit is not None and (now_m - hit[0]) < 1.5:
+            return hit[1]
+
     tags = get_tags()
     latest_tag = tags[0] if tags else "v1.2.2"
     code_ver = get_code_version()
@@ -2151,7 +2227,7 @@ def build_dashboard_payload(view_mode: str, filter_wt: str) -> dict[str, Any]:
         can_undo = len(_UNDO_STACK) > 0
         last_undo_label = _UNDO_STACK[-1]["summary"] if _UNDO_STACK else ""
 
-    return {
+    payload = {
         "generatedAt": time.strftime("%H:%M:%S"),
         "mediaDir": str(MEDIA_DIR),
         "latestTag": latest_tag,
@@ -2173,8 +2249,349 @@ def build_dashboard_payload(view_mode: str, filter_wt: str) -> dict[str, Any]:
         "releaseGateSummary": get_quick_release_gate_summary(
             latest_tag, open_next_todos, unreleased["commits"], worktrees
         ),
+        "githubHub": get_github_hub_snapshot(force=False),
         "view": active_view_info,
     }
+    with _FAST_CACHE_LOCK:
+        _DASH_PAYLOAD_CACHE[cache_key] = (time.monotonic(), payload)
+    return payload
+
+
+# ================= GitHub 仓库实时直连引擎（Issues 同步派单 & Actions CI 状态） =================
+_GH_ISSUE_URL_RE = re.compile(r"https?://github\.com/[^/\s]+/[^/\s]+/issues/([0-9]+)\b", re.IGNORECASE)
+_GH_ISSUE_TAG_RE = re.compile(r"\bIssue\s*#\s*([0-9]+)\b", re.IGNORECASE)
+
+
+def resolve_github_repo_slug() -> str:
+    url = run_git(["remote", "get-url", "origin"]).strip()
+    m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?$", url, re.IGNORECASE)
+    if m:
+        return m.group(1)
+    return "jzPPP3333/MailLite"
+
+
+def _extract_todo_issue_map() -> dict[int, dict[str, Any]]:
+    mapping: dict[int, dict[str, Any]] = {}
+    for basket in parse_todo():
+        for it in basket.get("items", []):
+            raw = f"{it.get('rawLine', '')} {it.get('text', '')}"
+            nums: set[int] = set()
+            for m in _GH_ISSUE_URL_RE.finditer(raw):
+                nums.add(int(m.group(1)))
+            for m in _GH_ISSUE_TAG_RE.finditer(raw):
+                nums.add(int(m.group(1)))
+            for num in nums:
+                prev = mapping.get(num)
+                if prev is None or (it.get("done") and not prev.get("todoDone")):
+                    mapping[num] = {
+                        "todoRecorded": True,
+                        "todoDone": bool(it.get("done")),
+                        "todoLine": it.get("lineIndex"),
+                        "todoBasket": it.get("basket"),
+                        "todoAssignee": it.get("assignee") or "",
+                        "todoAssigneeLabel": it.get("assigneeLabel") or "",
+                    }
+    return mapping
+
+
+def _http_get_github_json(api_url: str, timeout: float = 5.0) -> Any:
+    req = urllib.request.Request(
+        api_url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "MailLite-Release-Cockpit/3.0",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+def _refresh_github_hub_remote() -> None:
+    slug = resolve_github_repo_slug()
+    gh_bin = shutil.which("gh")
+    gh_ready = False
+    open_issues: list[dict[str, Any]] = []
+    ci_status = "unknown"
+    ci_label = "未检测"
+    ci_url = f"https://github.com/{slug}/actions"
+    ci_branch = ""
+    err_msg = ""
+
+    if gh_bin:
+        try:
+            proc = subprocess.run(
+                [
+                    gh_bin,
+                    "issue",
+                    "list",
+                    "--repo",
+                    slug,
+                    "--state",
+                    "open",
+                    "--limit",
+                    "25",
+                    "--json",
+                    "number,title,url,labels,createdAt,updatedAt,author",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=6.0,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                gh_ready = True
+                raw_list = json.loads(proc.stdout)
+                for row in raw_list:
+                    author = (row.get("author") or {}).get("login") or ""
+                    labels = [str(lb.get("name") or "") for lb in (row.get("labels") or []) if lb.get("name")]
+                    open_issues.append(
+                        {
+                            "number": int(row.get("number") or 0),
+                            "title": str(row.get("title") or "").strip(),
+                            "url": str(row.get("url") or f"https://github.com/{slug}/issues/{row.get('number')}"),
+                            "labels": labels,
+                            "author": author,
+                            "updatedAt": str(row.get("updatedAt") or row.get("createdAt") or ""),
+                        }
+                    )
+        except Exception as exc:
+            err_msg = f"gh CLI 读取 Issues 异常: {exc}"
+
+        if gh_ready:
+            try:
+                rproc = subprocess.run(
+                    [
+                        gh_bin,
+                        "run",
+                        "list",
+                        "--repo",
+                        slug,
+                        "--limit",
+                        "3",
+                        "--json",
+                        "name,status,conclusion,headBranch,url",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=6.0,
+                    check=False,
+                )
+                if rproc.returncode == 0 and rproc.stdout.strip():
+                    runs = json.loads(rproc.stdout)
+                    if runs:
+                        top = runs[0]
+                        st = str(top.get("status") or "").lower()
+                        conc = str(top.get("conclusion") or "").lower()
+                        ci_url = str(top.get("url") or ci_url)
+                        ci_branch = str(top.get("headBranch") or "")
+                        if st in ("in_progress", "queued", "waiting", "pending"):
+                            ci_status = "running"
+                            ci_label = "CI 构建中"
+                        elif conc == "success":
+                            ci_status = "pass"
+                            ci_label = "CI 通过"
+                        elif conc in ("failure", "timed_out", "cancelled"):
+                            ci_status = "fail"
+                            ci_label = "CI 失败"
+                        else:
+                            ci_status = "unknown"
+                            ci_label = conc or st or "暂无记录"
+                    else:
+                        ci_label = "暂无构建"
+            except Exception:
+                pass
+
+    # 若本机未装 gh 或未登录，平滑回退 GitHub 公共只读 REST API
+    if not gh_ready:
+        try:
+            raw_issues = _http_get_github_json(
+                f"https://api.github.com/repos/{slug}/issues?state=open&per_page=25"
+            )
+            if isinstance(raw_issues, list):
+                err_msg = ""
+                for row in raw_issues:
+                    if "pull_request" in row:
+                        continue
+                    labels = [str(lb.get("name") or "") for lb in (row.get("labels") or []) if isinstance(lb, dict) and lb.get("name")]
+                    open_issues.append(
+                        {
+                            "number": int(row.get("number") or 0),
+                            "title": str(row.get("title") or "").strip(),
+                            "url": str(row.get("html_url") or f"https://github.com/{slug}/issues/{row.get('number')}"),
+                            "labels": labels,
+                            "author": str((row.get("user") or {}).get("login") or ""),
+                            "updatedAt": str(row.get("updated_at") or row.get("created_at") or ""),
+                        }
+                    )
+            raw_runs = _http_get_github_json(
+                f"https://api.github.com/repos/{slug}/actions/runs?per_page=2"
+            )
+            runs = (raw_runs or {}).get("workflow_runs") if isinstance(raw_runs, dict) else []
+            if runs:
+                top = runs[0]
+                st = str(top.get("status") or "").lower()
+                conc = str(top.get("conclusion") or "").lower()
+                ci_url = str(top.get("html_url") or ci_url)
+                ci_branch = str(top.get("head_branch") or "")
+                if st in ("in_progress", "queued", "waiting", "pending"):
+                    ci_status = "running"
+                    ci_label = "CI 构建中"
+                elif conc == "success":
+                    ci_status = "pass"
+                    ci_label = "CI 通过"
+                elif conc in ("failure", "timed_out", "cancelled"):
+                    ci_status = "fail"
+                    ci_label = "CI 失败"
+        except Exception as exc:
+            if not err_msg:
+                err_msg = f"连接 GitHub API 失败: {exc}"
+
+    with _GH_HUB_LOCK:
+        _GH_HUB_CACHE.update(
+            {
+                "ts": time.time(),
+                "refreshing": False,
+                "slug": slug,
+                "ghCliReady": gh_ready,
+                "ciStatus": ci_status,
+                "ciLabel": ci_label,
+                "ciUrl": ci_url,
+                "ciBranch": ci_branch,
+                "openIssues": open_issues,
+                "lastSyncAt": time.strftime("%H:%M:%S"),
+                "error": err_msg,
+            }
+        )
+    invalidate_fast_caches()
+
+
+def get_github_hub_snapshot(force: bool = False) -> dict[str, Any]:
+    now = time.time()
+    need_bg = False
+    if force:
+        with _GH_HUB_LOCK:
+            _GH_HUB_CACHE["refreshing"] = True
+        _refresh_github_hub_remote()
+    else:
+        with _GH_HUB_LOCK:
+            age = now - float(_GH_HUB_CACHE.get("ts") or 0.0)
+            if age > 45.0 and not _GH_HUB_CACHE.get("refreshing"):
+                _GH_HUB_CACHE["refreshing"] = True
+                need_bg = True
+        if need_bg:
+            threading.Thread(target=_refresh_github_hub_remote, daemon=True).start()
+
+    with _GH_HUB_LOCK:
+        slug = str(_GH_HUB_CACHE.get("slug") or "") or resolve_github_repo_slug()
+        cached_issues = [dict(x) for x in (_GH_HUB_CACHE.get("openIssues") or [])]
+        refreshing = bool(_GH_HUB_CACHE.get("refreshing"))
+        gh_ready = bool(_GH_HUB_CACHE.get("ghCliReady"))
+        ci_status = str(_GH_HUB_CACHE.get("ciStatus") or "unknown")
+        ci_label = str(_GH_HUB_CACHE.get("ciLabel") or "检测中")
+        ci_url = str(_GH_HUB_CACHE.get("ciUrl") or f"https://github.com/{slug}/actions")
+        ci_branch = str(_GH_HUB_CACHE.get("ciBranch") or "")
+        last_sync = str(_GH_HUB_CACHE.get("lastSyncAt") or "")
+        err_msg = str(_GH_HUB_CACHE.get("error") or "")
+
+    # 实时与本地 TODO.md 对账，确保勾选 [x] 或新增任务后 0ms 反映最新关联状态
+    todo_map = _extract_todo_issue_map()
+    enriched_issues: list[dict[str, Any]] = []
+    unrecorded_cnt = 0
+    closable_cnt = 0
+    for it in cached_issues:
+        num = int(it.get("number") or 0)
+        bind = todo_map.get(num)
+        rec = bool(bind and bind.get("todoRecorded"))
+        done = bool(bind and bind.get("todoDone"))
+        if not rec:
+            unrecorded_cnt += 1
+        elif done:
+            closable_cnt += 1
+        enriched_issues.append(
+            {
+                **it,
+                "todoRecorded": rec,
+                "todoDone": done,
+                "todoLine": bind.get("todoLine") if bind else None,
+                "todoAssignee": bind.get("todoAssignee") if bind else "",
+                "todoAssigneeLabel": bind.get("todoAssigneeLabel") if bind else "",
+            }
+        )
+
+    return {
+        "slug": slug,
+        "repoUrl": f"https://github.com/{slug}",
+        "issuesUrl": f"https://github.com/{slug}/issues",
+        "actionsUrl": f"https://github.com/{slug}/actions",
+        "releasesUrl": f"https://github.com/{slug}/releases",
+        "ghCliReady": gh_ready,
+        "refreshing": refreshing,
+        "ciStatus": ci_status,
+        "ciLabel": ci_label,
+        "ciUrl": ci_url,
+        "ciBranch": ci_branch,
+        "openIssues": enriched_issues,
+        "openCount": len(enriched_issues),
+        "unrecordedCount": unrecorded_cnt,
+        "closableCount": closable_cnt,
+        "lastSyncAt": last_sync,
+        "error": err_msg,
+    }
+
+
+def import_github_issue_to_todo(
+    number: int,
+    title: str,
+    url: str,
+    kind: str = "fix",
+    assignee: str = "",
+    dispatch_now: bool = False,
+) -> dict[str, Any]:
+    if number <= 0:
+        return {"ok": False, "error": "无效的 GitHub Issue 编号"}
+    slug = resolve_github_repo_slug()
+    clean_url = url.strip() if url.strip().startswith("https://github.com/") else f"https://github.com/{slug}/issues/{number}"
+    clean_title = re.sub(r"\s+", " ", (title or "").strip()) or f"处理 GitHub Issue #{number}"
+    todo_map = _extract_todo_issue_map()
+    if number in todo_map:
+        existing_line = int(todo_map[number]["todoLine"])
+        if dispatch_now:
+            return dispatch_todo_to_ai(existing_line, focus_now=True)
+        return {"ok": True, "alreadyRecorded": True, "lineIndex": existing_line}
+
+    clean_kind = "fix" if kind == "fix" else "feat"
+    target_station = assignee.strip() or ("mailbox-fix" if clean_kind == "fix" else "mailbox")
+    line_idx = add_todo_item("next", f"{clean_url} {clean_title}", clean_kind, target_station, "", [])
+    invalidate_fast_caches()
+    if line_idx < 0:
+        return {"ok": False, "error": "写入 TODO.md 失败"}
+    if dispatch_now:
+        res = dispatch_todo_to_ai(line_idx, focus_now=True)
+        invalidate_fast_caches()
+        return {**res, "lineIndex": line_idx, "imported": True}
+    return {"ok": True, "imported": True, "lineIndex": line_idx, "assignee": target_station}
+
+
+def close_github_issue_remote(number: int, comment: str = "") -> dict[str, Any]:
+    if number <= 0:
+        return {"ok": False, "error": "无效的 Issue 编号"}
+    gh_bin = shutil.which("gh")
+    if not gh_bin:
+        return {"ok": False, "error": "本机未检测到 gh CLI，请在浏览器打开 GitHub 手动关闭"}
+    slug = resolve_github_repo_slug()
+    cmd = [gh_bin, "issue", "close", str(number), "--repo", slug]
+    clean_comment = (comment or "").strip()
+    if clean_comment:
+        cmd.extend(["--comment", clean_comment])
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10.0, check=False)
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "gh issue close 执行失败").strip()
+            return {"ok": False, "error": err}
+    except Exception as exc:
+        return {"ok": False, "error": f"执行 gh issue close 异常: {exc}"}
+    snap = get_github_hub_snapshot(force=True)
+    return {"ok": True, "number": number, "githubHub": snap}
 
 
 def get_commit_detail(wt_name: str, sha: str) -> dict[str, Any]:
@@ -2249,15 +2666,40 @@ def _strip_porcelain_path(raw_path: str) -> str:
 
 def compute_source_signature() -> dict[str, Any]:
     """
-    计算主线工作区 (<PROJECTS_DIR>/mailbox) 的核心源码树防篡改签名与未保存文件分类。
-    特别设计：编辑 CHANGELOG.md 或勾选 TODO.md 归入 docDirtyFiles，不会使已通过的代码编译单测锁失效；
-    任何源码、脚本或构建配置的改动（或 HEAD 变动）都会立即改变状态并要求重新通过审查。
+    计算主线工作区 (ROOT_DIR) 的核心源码树防篡改签名与未保存文件分类。
+    单次合并 git rev-parse + 1.2s 微缓存，将 9 次串行子进程开销从 ~90ms 降至 ~15ms。
     """
-    branch = run_git(["rev-parse", "--abbrev-ref", "HEAD"]).strip() or "unknown"
-    head_sha = run_git(["rev-parse", "HEAD"]).strip()
+    now_m = time.monotonic()
+    with _FAST_CACHE_LOCK:
+        cached = _SRC_SIG_CACHE.get("data")
+        if cached is not None and (now_m - float(_SRC_SIG_CACHE.get("ts") or 0.0)) < 1.2:
+            return dict(cached)
+
+    tree_targets = [
+        "HEAD:cmd",
+        "HEAD:internal",
+        "HEAD:web",
+        "HEAD:Makefile",
+        "HEAD:Dockerfile",
+        "HEAD:install.sh",
+        "HEAD:scripts/bump-version.sh",
+    ]
+    fut_rev = _GIT_POOL.submit(run_git, ["rev-parse", "--abbrev-ref", "HEAD", "HEAD", *tree_targets])
+    fut_st = _GIT_POOL.submit(run_git, ["status", "--porcelain", "-uall"])
+    rev_lines = [ln.strip() for ln in fut_rev.result().splitlines() if ln.strip()]
+    porcelain = fut_st.result()
+
+    if len(rev_lines) >= 2 + len(tree_targets):
+        branch = rev_lines[0] or "unknown"
+        head_sha = rev_lines[1]
+        tree_hashes = rev_lines[2 : 2 + len(tree_targets)]
+    else:
+        branch = run_git(["rev-parse", "--abbrev-ref", "HEAD"]).strip() or "unknown"
+        head_sha = run_git(["rev-parse", "HEAD"]).strip()
+        tree_hashes = [run_git(["rev-parse", t]).strip() for t in tree_targets]
+
     short_head = head_sha[:7] if head_sha else "unknown"
 
-    porcelain = run_git(["status", "--porcelain", "-uall"])
     code_dirty: list[dict[str, str]] = []
     doc_dirty: list[str] = []
     for raw_ln in porcelain.splitlines():
@@ -2273,20 +2715,10 @@ def compute_source_signature() -> dict[str, Any]:
             st_cn = "未跟踪新文件" if xy == "??" else ("已删除" if "D" in xy else "修改未提交")
             code_dirty.append({"status": xy, "statusCn": st_cn, "path": rel})
 
-    tree_targets = [
-        "HEAD:cmd",
-        "HEAD:internal",
-        "HEAD:web",
-        "HEAD:Makefile",
-        "HEAD:Dockerfile",
-        "HEAD:install.sh",
-        "HEAD:scripts/bump-version.sh",
-    ]
-    tree_hashes = [run_git(["rev-parse", t]).strip() for t in tree_targets]
     sig_material = f"{branch}|" + "|".join(tree_hashes)
     source_sig = hashlib.sha256(sig_material.encode("utf-8")).hexdigest()[:16]
 
-    return {
+    res = {
         "branch": branch,
         "headSha": head_sha,
         "shortHead": short_head,
@@ -2294,6 +2726,10 @@ def compute_source_signature() -> dict[str, Any]:
         "codeDirtyFiles": code_dirty,
         "docDirtyFiles": doc_dirty,
     }
+    with _FAST_CACHE_LOCK:
+        _SRC_SIG_CACHE["ts"] = time.monotonic()
+        _SRC_SIG_CACHE["data"] = dict(res)
+    return res
 
 
 def get_quick_release_gate_summary(
@@ -2322,6 +2758,9 @@ def get_quick_release_gate_summary(
     with _PUBLISH_LOCK:
         pub_running = bool(_PUBLISH_STATE["running"])
 
+    with _OCR_LOCK:
+        branch_ocr_running = any(bool(v.get("running")) for v in _BRANCH_OCR_CACHE.values())
+
     approved = prereq_ok and suites_ok and sig_ok
     return {
         "approved": approved,
@@ -2332,6 +2771,7 @@ def get_quick_release_gate_summary(
         "codeDirtyCount": len(src["codeDirtyFiles"]),
         "openTodoCount": len(open_next_todos),
         "reviewRunning": review_running,
+        "branchOcrRunning": branch_ocr_running,
         "publishRunning": pub_running,
         "latestTag": latest_tag,
     }
@@ -2352,17 +2792,11 @@ def _is_git_ancestor(anc_ref: str, desc_ref: str) -> bool:
 
 
 def collect_pending_sub_branches() -> list[dict[str, Any]]:
-    """盘点 4 个子开发工位领先主线 dev 的待合入分支成果、未保存状态与线性拓扑前置依赖"""
-    raw_items: list[dict[str, Any]] = []
-    ahead_branches: list[str] = []
+    """并发盘点 4 个子开发工位领先主线 dev 的待合入分支成果、未保存状态与线性拓扑前置依赖"""
+    sub_stations = [st for st in STATIONS if st["branch"] != "dev" and Path(st["path"]).is_dir()]
 
-    for st in STATIONS:
-        if st["branch"] == "dev":
-            continue
+    def _scan_sub_st(st: dict[str, Any]) -> dict[str, Any]:
         wt_path = Path(st["path"])
-        exists = wt_path.is_dir()
-        if not exists:
-            continue
         dirty_lines = [
             ln for ln in run_git(["status", "--porcelain"], cwd=wt_path).splitlines() if ln.strip()
         ]
@@ -2400,25 +2834,44 @@ def collect_pending_sub_branches() -> list[dict[str, Any]]:
                 }
             )
 
-        if commits:
-            ahead_branches.append(st["branch"])
+        head_sha = commits[0]["sha"] if commits else ""
+        range_key = f"dev..{st['branch']}"
+        with _OCR_LOCK:
+            ocr_entry = dict(_BRANCH_OCR_CACHE.get(range_key) or {})
+        if not ocr_entry and head_sha:
+            persisted = _load_persisted_ocr_report(range_key, head_sha)
+            if persisted is not None:
+                ocr_entry = {"running": False, "headSha": head_sha, "report": persisted, "error": ""}
+                with _OCR_LOCK:
+                    _BRANCH_OCR_CACHE.setdefault(range_key, ocr_entry)
 
-        raw_items.append(
-            {
-                "wtName": st["wtName"],
-                "title": st["title"],
-                "aiLabel": st["aiLabel"],
-                "branch": st["branch"],
-                "path": st["path"],
-                "aheadCount": len(commits),
-                "behindCount": behind_cnt,
-                "dirtyCount": len(dirty_lines),
-                "readyToMerge": len(commits) > 0 and len(dirty_lines) == 0,
-                "commits": commits,
-                "dependsOnBranch": "",
-            }
-        )
+        ocr_running = bool(ocr_entry.get("running"))
+        ocr_rep = ocr_entry.get("report")
+        ocr_err = str(ocr_entry.get("error") or "")
+        ocr_cached_sha = str(ocr_entry.get("headSha") or "")
+        ocr_stale = bool(ocr_rep and head_sha and ocr_cached_sha and ocr_cached_sha != head_sha)
 
+        return {
+            "wtName": st["wtName"],
+            "title": st["title"],
+            "aiLabel": st["aiLabel"],
+            "branch": st["branch"],
+            "path": st["path"],
+            "headSha": head_sha,
+            "aheadCount": len(commits),
+            "behindCount": behind_cnt,
+            "dirtyCount": len(dirty_lines),
+            "readyToMerge": len(commits) > 0 and len(dirty_lines) == 0,
+            "commits": commits,
+            "dependsOnBranch": "",
+            "ocrRunning": ocr_running,
+            "ocrStale": ocr_stale,
+            "ocrReport": ocr_rep,
+            "ocrError": ocr_err,
+        }
+
+    raw_items = list(_GIT_POOL.map(_scan_sub_st, sub_stations)) if sub_stations else []
+    ahead_branches = [it["branch"] for it in raw_items if it["aheadCount"] > 0]
     # 检测子分支之间的线性前置包含关系（例如 feat/desktop-app 基于尚未合入 dev 的 feat/ui-polish）
     for item in raw_items:
         if item["aheadCount"] == 0:
@@ -2438,7 +2891,7 @@ def collect_pending_sub_branches() -> list[dict[str, Any]]:
         )
         item["mergePrompt"] = "\n".join(
             [
-                f"请按 AGENTS.md 主线合入准入规范，在主线 `<PROJECTS_DIR>/mailbox` (`dev`) 审查并合入子工位 `{item['wtName']}` 的 `{item['branch']}` 分支（共 {item['aheadCount']} 个提交）：",
+                f"请按 AGENTS.md 主线合入准入规范，在主线 `{ROOT_DIR}` (`dev`) 审查并合入子工位 `{item['wtName']}` 的 `{item['branch']}` 分支（共 {item['aheadCount']} 个提交）：",
                 "1. 先核查主线当前工作区是否干净（如有未提交的独立改动请先妥善隔离或提交，严禁混改丢失）。" + dep_tip,
                 f"2. 运行增量代码审查（如已配置 OCR：`ocr delegate preview --from dev --to {item['branch']}`）并检视 `git diff dev...{item['branch']}`。",
                 "3. 执行双版本构建、Go `-race` 单测与 `Lite` 二进制零非 IMAP 外联红线校验。",
@@ -2565,7 +3018,363 @@ def get_formula_sync_status(latest_tag: str) -> dict[str, Any]:
     }
 
 
+def build_release_report_digest(
+    latest_tag: str,
+    target_tag: str,
+    unreleased: dict[str, Any],
+    next_basket: dict[str, Any],
+    src: dict[str, Any],
+    pending_branches: list[dict[str, Any]],
+    prereq_gates: list[dict[str, Any]],
+    suites: list[dict[str, Any]],
+    review_approved: bool,
+) -> dict[str, Any]:
+    """
+    构建通俗易读、结构化的「本次版本变更与审查总览报告」，明确回答三大核心问题：
+    1) 本次更新了什么（新功能与体验升级）
+    2) 本次修复了什么（Bug 修复与安全稳定性加固）
+    3) 本次修改了什么（涉及的产品功能模块、具体文件清单与代码增删行数）
+    同时提供「主线已装车实发 (dev)」与「含各工位待合入成果全貌预览」双视角及完整 Markdown 文档导出。
+    """
+    main_commits: list[dict[str, Any]] = unreleased.get("commits") or []
+    cn_notes: dict[str, Any] = unreleased.get("cnNotes") or {"feat": [], "fix": []}
+    committed_files: list[dict[str, Any]] = unreleased.get("files") or []
+    committed_areas = group_files_by_product_area(committed_files)
+    total_add = sum(int(f.get("additions") or 0) for f in committed_files)
+    total_del = sum(int(f.get("deletions") or 0) for f in committed_files)
+
+    dirty_enriched: list[dict[str, str]] = []
+    for df in src.get("codeDirtyFiles") or []:
+        _, area_nm, f_desc = describe_area_and_file(df["path"])
+        dirty_enriched.append(
+            {
+                "status": df["status"],
+                "statusCn": df["statusCn"],
+                "path": df["path"],
+                "areaName": area_nm,
+                "desc": f_desc,
+            }
+        )
+
+    done_todos = [it for it in (next_basket.get("items") or []) if it.get("done")]
+
+    def _assemble_change_lists(
+        commit_list: list[dict[str, Any]], include_notes_and_todos: bool
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        updates: list[dict[str, Any]] = []
+        fixes: list[dict[str, Any]] = []
+        others: list[dict[str, Any]] = []
+        seen_titles: set[str] = set()
+
+        if include_notes_and_todos:
+            for n in cn_notes.get("feat") or []:
+                t_key = n["headline"].strip().lower()
+                seen_titles.add(t_key)
+                updates.append(
+                    {
+                        "source": "更新日志",
+                        "scopeCn": "正式说明",
+                        "title": n["headline"],
+                        "detail": n.get("detail") or "",
+                        "sha": "",
+                        "shortSha": "",
+                        "wtName": "mailbox",
+                        "branch": "dev",
+                    }
+                )
+            for n in cn_notes.get("fix") or []:
+                t_key = n["headline"].strip().lower()
+                seen_titles.add(t_key)
+                fixes.append(
+                    {
+                        "source": "更新日志",
+                        "scopeCn": "正式说明",
+                        "title": n["headline"],
+                        "detail": n.get("detail") or "",
+                        "sha": "",
+                        "shortSha": "",
+                        "wtName": "mailbox",
+                        "branch": "dev",
+                    }
+                )
+
+        for c in commit_list:
+            br = c.get("branch") or "dev"
+            wt = c.get("wtName") or "mailbox"
+            src_label = "主线已装车" if br == "dev" else f"待合入 ({br})"
+            entry = {
+                "source": src_label,
+                "scopeCn": c.get("scopeCn") or "综合",
+                "title": c["title"],
+                "rawSubject": c.get("rawSubject") or c["title"],
+                "detail": f"{src_label} · #{c['shortSha']} · {c['date']}",
+                "sha": c["sha"],
+                "shortSha": c["shortSha"],
+                "date": c["date"],
+                "wtName": wt,
+                "branch": br,
+            }
+            cat = c.get("category") or "other"
+            if cat in ("feat", "perf"):
+                updates.append(entry)
+            elif cat == "fix":
+                fixes.append(entry)
+            else:
+                others.append(entry)
+
+        if include_notes_and_todos:
+            for td in done_todos:
+                raw_td_txt = td["text"].strip()
+                stripped_path_txt = re.sub(
+                    r"(?:/Users/[^\s]+\.(?:png|jpg|jpeg|webp|gif))\s*", "", raw_td_txt, flags=re.IGNORECASE
+                ).strip()
+                t_clean = stripped_path_txt or raw_td_txt
+                if t_clean.lower() in seen_titles:
+                    continue
+                td_entry = {
+                    "source": "本版已完成待办",
+                    "scopeCn": td.get("assigneeLabel") or "主线",
+                    "title": t_clean,
+                    "detail": "TODO.md 本趟班车已勾选完成 [x]",
+                    "sha": "",
+                    "shortSha": "",
+                    "wtName": td.get("assignee") or "mailbox",
+                    "branch": "dev",
+                }
+                if td.get("kind") == "fix":
+                    fixes.append(td_entry)
+                else:
+                    updates.append(td_entry)
+
+        return (updates, fixes, others)
+
+    main_updates, main_fixes, main_others = _assemble_change_lists(
+        [{**c, "wtName": "mailbox", "branch": "dev"} for c in main_commits],
+        include_notes_and_todos=True,
+    )
+
+    # 汇总「主线 + 各子工位待合入分支」去重全貌预览（按 commit SHA 严格去重，消除线性子分支重叠）
+    combined_commits: list[dict[str, Any]] = []
+    seen_shas: set[str] = set()
+    for c in main_commits:
+        seen_shas.add(c["sha"])
+        combined_commits.append({**c, "wtName": "mailbox", "branch": "dev"})
+
+    unmerged_branches: list[dict[str, Any]] = []
+    for pb in pending_branches:
+        if pb["aheadCount"] <= 0:
+            continue
+        unmerged_branches.append(
+            {
+                "wtName": pb["wtName"],
+                "title": pb["title"],
+                "branch": pb["branch"],
+                "aheadCount": pb["aheadCount"],
+                "readyToMerge": pb["readyToMerge"],
+                "dependsOnBranch": pb.get("dependsOnBranch") or "",
+            }
+        )
+        for c in pb.get("commits") or []:
+            if c["sha"] in seen_shas:
+                continue
+            seen_shas.add(c["sha"])
+            combined_commits.append({**c, "wtName": pb["wtName"], "branch": pb["branch"]})
+
+    all_updates, all_fixes, all_others = _assemble_change_lists(
+        combined_commits, include_notes_and_todos=True
+    )
+
+    passed_cnt = sum(1 for g in prereq_gates if g["ok"]) + sum(
+        1 for s in suites if s["status"] == "pass"
+    )
+    total_cnt = len(prereq_gates) + len(suites)
+    ocr_suite = next((s for s in suites if s.get("id") == "ocr_review"), None)
+    main_ocr_report = ocr_suite.get("ocrReport") if isinstance(ocr_suite, dict) else None
+    def _render_report_markdown(
+        scope_title: str,
+        upd_list: list[dict[str, Any]],
+        fix_list: list[dict[str, Any]],
+        oth_list: list[dict[str, Any]],
+        commit_total: int,
+    ) -> str:
+        gate_verdict = (
+            f"已通过全部发版前审查 ({passed_cnt}/{total_cnt}) · 准发签名 #{src['shortHead']} ({src['sourceSig']})"
+            if review_approved
+            else f"发版前审查进行中/待清零 (已通过 {passed_cnt}/{total_cnt} 项)"
+        )
+        md: list[str] = [
+            f"# MailLite {target_tag} 版本变更与发版审查报告",
+            "",
+            f"- **版本演进**：`{latest_tag}` ➔ `{target_tag}`（{scope_title}）",
+            f"- **生成时间**：{time.strftime('%Y-%m-%d %H:%M:%S')}",
+            f"- **审查结论**：{gate_verdict}",
+            f"- **变更规模**：累计 {commit_total} 个提交 · 涉及 {len(committed_areas)} 个产品板块 / {len(committed_files)} 个已入库文件（`+{total_add}` / `-{total_del}` 行）",
+            "",
+            "## 一、本次更新了什么（新功能与体验优化）",
+        ]
+        if upd_list:
+            for u in upd_list:
+                sha_note = f" (`{u['shortSha']}`)" if u.get("shortSha") else ""
+                br_note = f" [{u['source']}]" if u["source"] != "主线已装车" else ""
+                md.append(f"- **[{u['scopeCn']}]** {u['title']}{sha_note}{br_note}")
+        else:
+            md.append("- 本范围内暂无新功能提交（纯修复或维护版本）。")
+
+        md.extend(["", "## 二、本次修复了什么（Bug 修复与稳定性加固）"])
+        if fix_list:
+            for fx in fix_list:
+                sha_note = f" (`{fx['shortSha']}`)" if fx.get("shortSha") else ""
+                br_note = f" [{fx['source']}]" if fx["source"] != "主线已装车" else ""
+                md.append(f"- **[{fx['scopeCn']}]** {fx['title']}{sha_note}{br_note}")
+        else:
+            md.append("- 本范围内暂无单独登记的 Bug 修复提交。")
+
+        if oth_list:
+            md.extend(["", "## 三、工程规范、文档与架构维护"])
+            for ot in oth_list:
+                sha_note = f" (`{ot['shortSha']}`)" if ot.get("shortSha") else ""
+                br_note = f" [{ot['source']}]" if ot["source"] != "主线已装车" else ""
+                md.append(f"- **[{ot['scopeCn']}]** {ot['title']}{sha_note}{br_note}")
+
+        sec_num = "四" if oth_list else "三"
+        md.extend(["", f"## {sec_num}、本次修改了软件哪些模块与文件（主线 {latest_tag}..dev）"])
+        if committed_areas:
+            for ar in committed_areas:
+                md.append(
+                    f"### {ar['areaName']}（{len(ar['files'])} 个文件 · `+{ar['additions']}` / `-{ar['deletions']}`）"
+                )
+                for f in ar["files"]:
+                    md.append(
+                        f"- [{f['status']}] `{f['path']}` — {f['desc']} (`+{f['additions']}` / `-{f['deletions']}`)"
+                    )
+        else:
+            md.append("- 当前主线 `dev` 相对线上标签暂无已提交的文件差异。")
+
+        if dirty_enriched:
+            md.extend(["", f"### 附：主线当前尚未提交的本地修改（共 {len(dirty_enriched)} 个文件，发版前需先提交或隔离）"])
+            for df in dirty_enriched:
+                md.append(f"- [{df['statusCn']}] `{df['path']}` — {df['areaName']} · {df['desc']}")
+
+        if unmerged_branches:
+            md.extend(["", "## 附：子工位待合入分支防漏核对"])
+            for ub in unmerged_branches:
+                dep_txt = f"（前置依赖 `{ub['dependsOnBranch']}`）" if ub["dependsOnBranch"] else ""
+                md.append(
+                    f"- **{ub['title']}** (`{ub['branch']}`)：领先主线 `dev` **{ub['aheadCount']}** 个提交{dep_txt}"
+                )
+
+        md.extend(["", f"## 附：{total_cnt} 项发版前质量门禁核验明细"])
+        for g in prereq_gates:
+            mark = "PASS" if g["ok"] else "WAIT"
+            md.append(f"- [{mark}] {g['title']}：{g['summary']}")
+        for s in suites:
+            mark = s["status"].upper()
+            dur = f" ({s['durationSec']:.1f}s)" if s.get("durationSec") else ""
+            md.append(f"- [{mark}] {s['title']}{dur}")
+
+        if isinstance(main_ocr_report, dict):
+            cov = main_ocr_report.get("coverage") or {}
+            cnts = main_ocr_report.get("counts") or {}
+            md.extend(
+                [
+                    "",
+                    f"## 附：OpenCodeReview 增量代码审查报告（`{main_ocr_report.get('fromRef', latest_tag)}..{main_ocr_report.get('toRef', 'dev')}`）",
+                    f"- **执行引擎**：{main_ocr_report.get('modeLabel', 'OpenCodeReview')}",
+                    f"- **文件与规则覆盖**：已审 {cov.get('reviewedFiles', 0)}/{cov.get('totalReviewable', 0)} 个可审源码文件 · 命中 {cov.get('ruleGroupCount', 0)} 组红线规则",
+                    f"- **严重度统计**：Critical `{cnts.get('critical', 0)}` · High `{cnts.get('high', 0)}` · Medium `{cnts.get('medium', 0)}` · Low `{cnts.get('low', 0)}`",
+                    f"- **总体结论**：{main_ocr_report.get('summary') or '审查完成'}",
+                ]
+            )
+            for bi in main_ocr_report.get("behaviorImpact") or []:
+                md.append(f"  - 行为与兼容性影响：{bi}")
+            findings = main_ocr_report.get("findings") or []
+            if findings:
+                md.extend(["", "### OpenCodeReview 行级发现明细"])
+                for fd in findings:
+                    ln_span = (
+                        f"L{fd['startLine']}-L{fd['endLine']}"
+                        if fd.get("endLine") and fd.get("endLine") != fd.get("startLine")
+                        else f"L{fd.get('startLine', 1)}"
+                    )
+                    md.append(
+                        f"- **[{str(fd.get('severity', 'low')).upper()} · {fd.get('category', 'other')}]** `{fd.get('path', '')}` ({ln_span})：{fd.get('content', '')}"
+                    )
+            else:
+                md.append("- **行级缺陷**：未检出代码缺陷或项目红线违规（0 findings）。")
+
+        return "\n".join(md) + "\n"
+
+    main_scope = {
+        "updates": main_updates,
+        "fixes": main_fixes,
+        "others": main_others,
+        "stats": {
+            "commitCount": len(main_commits),
+            "updateCount": len(main_updates),
+            "fixCount": len(main_fixes),
+            "otherCount": len(main_others),
+            "areaCount": len(committed_areas),
+            "fileCount": len(committed_files),
+            "additions": total_add,
+            "deletions": total_del,
+            "dirtyCount": len(dirty_enriched),
+        },
+        "markdown": _render_report_markdown(
+            "主线 dev 已装车实发范围", main_updates, main_fixes, main_others, len(main_commits)
+        ),
+    }
+
+    preview_scope = {
+        "updates": all_updates,
+        "fixes": all_fixes,
+        "others": all_others,
+        "stats": {
+            "commitCount": len(combined_commits),
+            "updateCount": len(all_updates),
+            "fixCount": len(all_fixes),
+            "otherCount": len(all_others),
+            "areaCount": len(committed_areas),
+            "fileCount": len(committed_files),
+            "additions": total_add,
+            "deletions": total_del,
+            "dirtyCount": len(dirty_enriched),
+        },
+        "markdown": _render_report_markdown(
+            "主线 dev + 各工位待合入分支全貌预演",
+            all_updates,
+            all_fixes,
+            all_others,
+            len(combined_commits),
+        ),
+    }
+
+    return {
+        "latestTag": latest_tag,
+        "targetTag": target_tag,
+        "generatedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "committedAreas": committed_areas,
+        "dirtyFiles": dirty_enriched,
+        "unmergedBranches": unmerged_branches,
+        "ocrReport": main_ocr_report,
+        "mainline": main_scope,
+        "combinedPreview": preview_scope,
+    }
+
+
 def build_release_gate_payload() -> dict[str, Any]:
+    with _REVIEW_LOCK:
+        is_rev_running = bool(_REVIEW_STATE["running"])
+    with _PUBLISH_LOCK:
+        is_pub_running = bool(_PUBLISH_STATE["running"])
+    with _OCR_LOCK:
+        is_br_ocr_running = any(bool(v.get("running")) for v in _BRANCH_OCR_CACHE.values())
+    ttl = 0.45 if (is_rev_running or is_pub_running or is_br_ocr_running) else 1.5
+    now_m = time.monotonic()
+    with _FAST_CACHE_LOCK:
+        cached_gate = _REL_GATE_CACHE.get("data")
+        if cached_gate is not None and (now_m - float(_REL_GATE_CACHE.get("ts") or 0.0)) < ttl:
+            return cached_gate
+
     tags = get_tags()
     latest_tag = tags[0] if tags else "v1.2.3"
     code_ver = get_code_version()
@@ -2639,6 +3448,17 @@ def build_release_gate_payload() -> dict[str, Any]:
         },
     ]
 
+    # 若当前主线 HEAD 已在磁盘缓存过 OpenCodeReview 报告，进程重启后自动无损恢复该项门禁结果
+    if src["headSha"]:
+        with _REVIEW_LOCK:
+            for s in _REVIEW_STATE["suites"]:
+                if s["id"] == "ocr_review" and s["status"] == "idle" and s.get("ocrReport") is None:
+                    persisted_main_ocr = _load_persisted_ocr_report(f"{latest_tag}..dev", src["headSha"])
+                    if isinstance(persisted_main_ocr, dict):
+                        s["ocrReport"] = persisted_main_ocr
+                        s["status"] = "pass" if persisted_main_ocr.get("verdict") == "pass" else "fail"
+                        s["output"] = _format_ocr_console_log(persisted_main_ocr)
+
     with _REVIEW_LOCK:
         suites_copy = [dict(s) for s in _REVIEW_STATE["suites"]]
         review_running = bool(_REVIEW_STATE["running"])
@@ -2649,7 +3469,6 @@ def build_release_gate_payload() -> dict[str, Any]:
         approved_head = str(_REVIEW_STATE["approvedHead"])
         approved_at = str(_REVIEW_STATE["approvedAt"])
         review_note = str(_REVIEW_STATE["note"])
-
     all_prereqs_ok = clean_ok and todo_ok and commits_ok
     all_suites_ok = all(s["status"] == "pass" for s in suites_copy)
     sig_matched = bool(approved_sig) and approved_sig == src["sourceSig"]
@@ -2711,7 +3530,7 @@ def build_release_gate_payload() -> dict[str, Any]:
 
     passed_total = sum(1 for g in prereq_gates if g["ok"]) + sum(1 for s in suites_copy if s["status"] == "pass")
 
-    return {
+    gate_payload = {
         "generatedAt": time.strftime("%H:%M:%S"),
         "latestTag": latest_tag,
         "codeVersion": code_ver,
@@ -2719,6 +3538,7 @@ def build_release_gate_payload() -> dict[str, Any]:
         "pendingBranches": pending_branches,
         "prereqGates": prereq_gates,
         "suites": suites_copy,
+        "ocrCapability": detect_ocr_capability(),
         "passedCount": passed_total,
         "totalChecks": len(prereq_gates) + len(suites_copy),
         "allPrereqsOk": all_prereqs_ok,
@@ -2745,7 +3565,22 @@ def build_release_gate_payload() -> dict[str, Any]:
         },
         "formula": get_formula_sync_status(latest_tag),
         "publishRun": pub_snapshot,
+        "releaseReport": build_release_report_digest(
+            latest_tag=latest_tag,
+            target_tag=next_semver(latest_tag, rec_bump),
+            unreleased=unreleased,
+            next_basket=next_basket,
+            src=src,
+            pending_branches=pending_branches,
+            prereq_gates=prereq_gates,
+            suites=suites_copy,
+            review_approved=review_approved,
+        ),
     }
+    with _FAST_CACHE_LOCK:
+        _REL_GATE_CACHE["ts"] = time.monotonic()
+        _REL_GATE_CACHE["data"] = gate_payload
+    return gate_payload
 
 
 def _run_shell_step(cmd_str: str, timeout: float = 420.0) -> tuple[bool, str]:
@@ -2798,23 +3633,910 @@ def _audit_lite_binary_zero_outbound() -> tuple[bool, str]:
     return (True, summary.strip())
 
 
-def _execute_single_review_suite(suite_id: str) -> tuple[bool, str]:
+def _is_safe_git_ref(ref: str) -> bool:
+    return (
+        bool(ref)
+        and not ref.startswith("-")
+        and ".." not in ref
+        and bool(re.fullmatch(r"[A-Za-z0-9_./\-~^]+", ref))
+    )
+
+
+def _find_ocr_bin() -> str:
+    for cand in ("/opt/homebrew/bin/ocr", "/usr/local/bin/ocr"):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return shutil.which("ocr") or ""
+
+
+def _find_agy_bin() -> str:
+    home_agy = str(Path.home() / ".local" / "bin" / "agy")
+    for cand in (home_agy, "/opt/homebrew/bin/agy", "/usr/local/bin/agy"):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return shutil.which("agy") or ""
+
+
+def detect_ocr_capability(force: bool = False) -> dict[str, Any]:
+    now = time.monotonic()
+    with _OCR_LOCK:
+        cached = _OCR_CAP_CACHE.get("data")
+        if not force and cached is not None and (now - float(_OCR_CAP_CACHE.get("ts") or 0.0)) < 45.0:
+            return dict(cached)
+
+    ocr_bin = _find_ocr_bin()
+    agy_bin = _find_agy_bin()
+    rule_count = 0
+    if OCR_RULE_PATH.is_file():
+        try:
+            rule_json = json.loads(OCR_RULE_PATH.read_text(encoding="utf-8"))
+            if isinstance(rule_json, list):
+                rule_count = len(rule_json)
+            elif isinstance(rule_json, dict) and isinstance(rule_json.get("rules"), list):
+                rule_count = len(rule_json["rules"])
+        except Exception:
+            rule_count = 0
+
+    ocr_version = ""
+    native_ready = False
+    native_reason = ""
+    env = _clean_user_env()
+    env["PATH"] = f"/opt/homebrew/bin:/usr/local/bin:{Path.home() / '.local/bin'}:{env.get('PATH', '/usr/bin:/bin')}"
+
+    if ocr_bin:
+        try:
+            ver_proc = subprocess.run(
+                [ocr_bin, "--version"],
+                cwd=str(ROOT_DIR),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                check=False,
+            )
+            ocr_version = (ver_proc.stdout or ver_proc.stderr or "").strip().splitlines()[0][:64]
+        except Exception:
+            ocr_version = "ocr"
+
+        try:
+            llm_proc = subprocess.run(
+                [ocr_bin, "llm", "test"],
+                cwd=str(ROOT_DIR),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=3.5,
+                check=False,
+            )
+            if llm_proc.returncode == 0:
+                native_ready = True
+            else:
+                native_reason = ((llm_proc.stderr or llm_proc.stdout or "").strip().splitlines() or ["未配置独立 OCR API Key"])[0]
+        except Exception as exc:
+            native_reason = str(exc)
+
+    if ocr_bin and native_ready:
+        mode = "native"
+        mode_label = f"Native 原生管道 ({ocr_version or 'ocr'} + .opencodereview/rule.json)"
+    elif ocr_bin and agy_bin:
+        mode = "delegate"
+        mode_label = f"Delegate 宿主委派 ({ocr_version or 'ocr'} 规则筛选 + 宿主 agy 模型)"
+    elif agy_bin:
+        mode = "agy_fallback"
+        mode_label = "宿主 agy 模型直审 (.opencodereview/rule.json)"
+    else:
+        mode = "unavailable"
+        mode_label = "未检测到 ocr 或 agy 可执行文件"
+
+    cap = {
+        "available": mode != "unavailable",
+        "mode": mode,
+        "modeLabel": mode_label,
+        "ocrBin": ocr_bin,
+        "ocrVersion": ocr_version,
+        "agyBin": agy_bin,
+        "nativeReady": native_ready,
+        "nativeNote": native_reason,
+        "ruleFileExists": OCR_RULE_PATH.is_file(),
+        "ruleCount": rule_count,
+    }
+    with _OCR_LOCK:
+        _OCR_CAP_CACHE["ts"] = now
+        _OCR_CAP_CACHE["data"] = dict(cap)
+    return cap
+
+
+def _extract_json_object_from_text(raw_text: str) -> dict[str, Any] | None:
+    txt = (raw_text or "").strip()
+    if not txt:
+        return None
+    try:
+        parsed = json.loads(txt)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+
+    for m in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", txt, flags=re.DOTALL | re.IGNORECASE):
+        try:
+            parsed = json.loads(m.group(1))
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            continue
+
+    decoder = json.JSONDecoder()
+    best_candidate: dict[str, Any] | None = None
+    idx = 0
+    while True:
+        brace_pos = txt.find("{", idx)
+        if brace_pos < 0:
+            break
+        try:
+            obj, _ = decoder.raw_decode(txt, brace_pos)
+            if isinstance(obj, dict):
+                if "findings" in obj or "summary" in obj or "comments" in obj or "issues" in obj:
+                    return obj
+                if best_candidate is None:
+                    best_candidate = obj
+        except Exception:
+            pass
+        idx = brace_pos + 1
+    return best_candidate
+
+
+def _normalize_ocr_findings(
+    raw_findings: Any,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    valid_cats = {
+        "bug",
+        "security",
+        "performance",
+        "maintainability",
+        "test",
+        "style",
+        "documentation",
+        "other",
+    }
+    counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+    normalized: list[dict[str, Any]] = []
+
+    if not isinstance(raw_findings, list):
+        return (normalized, counts)
+
+    for item in raw_findings:
+        if not isinstance(item, dict):
+            continue
+        path_val = str(item.get("path") or item.get("file") or item.get("file_path") or "").strip()
+        content_val = str(
+            item.get("content") or item.get("message") or item.get("description") or item.get("body") or ""
+        ).strip()
+        if not path_val and not content_val:
+            continue
+
+        sev_raw = str(item.get("severity") or item.get("level") or "low").strip().lower()
+        if sev_raw in ("blocker", "fatal", "p0"):
+            sev = "critical"
+        elif sev_raw in ("error", "major", "p1"):
+            sev = "high"
+        elif sev_raw in ("warning", "warn", "moderate", "p2"):
+            sev = "medium"
+        elif sev_raw in sev_order:
+            sev = sev_raw
+        else:
+            sev = "low"
+
+        cat_raw = str(item.get("category") or item.get("type") or "other").strip().lower()
+        cat = cat_raw if cat_raw in valid_cats else "other"
+
+        try:
+            start_ln = max(1, int(item.get("start_line") or item.get("startLine") or item.get("line") or 1))
+        except Exception:
+            start_ln = 1
+        try:
+            end_ln = max(start_ln, int(item.get("end_line") or item.get("endLine") or start_ln))
+        except Exception:
+            end_ln = start_ln
+
+        rule_ref = str(item.get("rule_ref") or item.get("ruleRef") or item.get("rule") or "").strip()
+        _, area_nm, file_desc = describe_area_and_file(path_val) if path_val else ("core", "综合", "")
+
+        counts[sev] += 1
+        normalized.append(
+            {
+                "path": path_val or "(全局变更)",
+                "areaName": area_nm,
+                "fileDesc": file_desc,
+                "startLine": start_ln,
+                "endLine": end_ln,
+                "severity": sev,
+                "category": cat,
+                "ruleRef": rule_ref,
+                "content": content_val or "请核查该处代码变更是否符合红线约定。",
+            }
+        )
+
+    normalized.sort(key=lambda x: (sev_order.get(x["severity"], 9), x["path"], x["startLine"]))
+    return (normalized, counts)
+
+
+def _format_ocr_console_log(report: dict[str, Any]) -> str:
+    cov = report.get("coverage") or {}
+    cnts = report.get("counts") or {}
+    verdict = "PASS (零阻断级缺陷)" if report.get("verdict") == "pass" else "FAIL (检出阻断级缺陷，需修复后重审)"
+    lines = [
+        f"[OpenCodeReview] 审查区间: {report.get('fromRef')}..{report.get('toRef')} (HEAD #{report.get('shortHead', '')})",
+        f"[执行引擎] {report.get('modeLabel')}",
+        f"[规则与覆盖] 可审源码 {cov.get('reviewedFiles', 0)}/{cov.get('totalReviewable', 0)} 个文件 (排除非源码/日志 {cov.get('excludedFiles', 0)} 个) · 命中 {cov.get('ruleGroupCount', 0)} 组规则",
+        f"[严重度统计] Critical={cnts.get('critical', 0)} | High={cnts.get('high', 0)} | Medium={cnts.get('medium', 0)} | Low={cnts.get('low', 0)}",
+        f"[门禁判定] {verdict}",
+        f"[总体结论] {report.get('summary') or '已完成增量代码审查'}",
+    ]
+    impacts = report.get("behaviorImpact") or []
+    if impacts:
+        lines.append("")
+        lines.append("--- 变更行为与兼容性影响 ---")
+        for imp in impacts:
+            lines.append(f"  * {imp}")
+
+    findings = report.get("findings") or []
+    if findings:
+        lines.append("")
+        lines.append(f"--- 行级审查发现 ({len(findings)} 项) ---")
+        for idx, fd in enumerate(findings, 1):
+            span = (
+                f"L{fd['startLine']}-L{fd['endLine']}"
+                if fd["endLine"] != fd["startLine"]
+                else f"L{fd['startLine']}"
+            )
+            r_tag = f" [{fd['ruleRef']}]" if fd.get("ruleRef") else ""
+            lines.append(
+                f"  {idx}. [{fd['severity'].upper()}/{fd['category']}]{r_tag} {fd['path']}:{span} — {fd['content']}"
+            )
+    else:
+        lines.append("")
+        lines.append("[OK] 未检出任何代码缺陷或 .opencodereview/rule.json 红线违例。")
+
+    skipped = cov.get("skippedFiles") or []
+    if skipped:
+        lines.append("")
+        lines.append("--- 单轮体积预算折叠/跳过说明 ---")
+        for sk in skipped:
+            lines.append(f"  - {sk}")
+    return "\n".join(lines)
+
+
+def _persist_ocr_report_cache(range_key: str, head_sha: str, report: dict[str, Any]) -> None:
+    try:
+        OCR_CACHE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "__", range_key)
+        out_file = OCR_CACHE_DIR / f"{safe_name}__{head_sha[:8] or 'head'}.json"
+        tmp_file = OCR_CACHE_DIR / f".{safe_name}.{secrets.token_hex(4)}.tmp"
+        fd = os.open(str(tmp_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_file, out_file)
+    except Exception:
+        pass
+
+
+def _load_persisted_ocr_report(range_key: str, head_sha: str) -> dict[str, Any] | None:
+    if not head_sha:
+        return None
+    try:
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "__", range_key)
+        cand = OCR_CACHE_DIR / f"{safe_name}__{head_sha[:8]}.json"
+        if not cand.is_file():
+            return None
+        obj = json.loads(cand.read_text(encoding="utf-8", errors="replace"))
+        if isinstance(obj, dict) and str(obj.get("headSha") or "").startswith(head_sha[:8]):
+            return obj
+    except Exception:
+        return None
+    return None
+
+def run_open_code_review_range(from_ref: str, to_ref: str) -> tuple[bool, str, dict[str, Any] | None]:
+    """
+    严格按 AGENTS.md 第 3.3 节与 .opencodereview/rule.json 执行增量代码红线审查：
+    - 若本机已配置独立 OCR 模型凭据 (`ocr llm test` 通过)，优先运行原生 `ocr review --audience agent --format json`；
+    - 否则无缝启用 `open-code-review-delegate` 管道：由 `ocr delegate preview/rule` 筛选文件并合并项目红线规则，
+      交由宿主 `agy` 模型在只读沙箱中单轮完成结构化行级缺陷审查（零额外 API Key 要求，100% 继承宿主模型与思考强度）。
+    """
+    if not _is_safe_git_ref(from_ref) or not _is_safe_git_ref(to_ref):
+        return (False, f"[FAIL] 非法的 Git 引用区间: {from_ref}..{to_ref}", None)
+
+    to_sha = run_git(["rev-parse", "--verify", to_ref]).strip()
+    from_sha = run_git(["rev-parse", "--verify", from_ref]).strip()
+    if not to_sha or not from_sha:
+        return (False, f"[FAIL] 无法解析 Git 引用: {from_ref} 或 {to_ref}", None)
+    short_head = to_sha[:7]
+
+    cap = detect_ocr_capability(force=False)
+    if not cap["available"]:
+        return (False, "[FAIL] 本机未检测到 ocr 或 agy CLI，无法执行 OpenCodeReview 自动化审查。", None)
+
+    env = _clean_user_env()
+    env["PATH"] = f"/opt/homebrew/bin:/usr/local/bin:{Path.home() / '.local/bin'}:{env.get('PATH', '/usr/bin:/bin')}"
+    exclude_csv = "web/package-lock.json,go.sum,Formula/*.rb,CHANGELOG.md,TODO.md"
+
+    # 路径 A：若独立 OCR Provider 已就绪，优先跑原生 ocr review JSON 管道
+    if cap["mode"] == "native" and cap["ocrBin"]:
+        try:
+            OCR_CACHE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+            native_out_path = OCR_CACHE_DIR / f"native_{secrets.token_hex(6)}.json"
+            proc = subprocess.run(
+                [
+                    cap["ocrBin"],
+                    "review",
+                    "--audience",
+                    "agent",
+                    "--from",
+                    from_ref,
+                    "--to",
+                    to_ref,
+                    "--exclude",
+                    exclude_csv,
+                    "--analysis",
+                    "--format",
+                    "json",
+                    "--output",
+                    str(native_out_path),
+                ],
+                cwd=str(ROOT_DIR),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=300.0,
+                check=False,
+            )
+            raw_json_str = ""
+            if native_out_path.is_file():
+                raw_json_str = native_out_path.read_text(encoding="utf-8", errors="replace")
+                native_out_path.unlink(missing_ok=True)
+            else:
+                raw_json_str = proc.stdout or ""
+
+            parsed_native = _extract_json_object_from_text(raw_json_str)
+            if proc.returncode == 0 and isinstance(parsed_native, dict):
+                raw_list = (
+                    parsed_native.get("findings")
+                    or parsed_native.get("comments")
+                    or parsed_native.get("issues")
+                    or []
+                )
+                findings, counts = _normalize_ocr_findings(raw_list)
+                blocking = counts["critical"] + counts["high"]
+                verdict = "pass" if blocking == 0 else "fail"
+                summary_txt = str(
+                    parsed_native.get("summary")
+                    or parsed_native.get("overview")
+                    or (
+                        f"原生 OpenCodeReview 审查通过（检出 {len(findings)} 条中低风险建议，0 阻断缺陷）"
+                        if blocking == 0
+                        else f"原生 OpenCodeReview 检出 {blocking} 个高危/阻断级缺陷，需修复后再发布"
+                    )
+                ).strip()
+                report = {
+                    "mode": "native",
+                    "modeLabel": cap["modeLabel"],
+                    "fromRef": from_ref,
+                    "toRef": to_ref,
+                    "headSha": to_sha,
+                    "shortHead": short_head,
+                    "reviewedAt": time.strftime("%H:%M:%S"),
+                    "verdict": verdict,
+                    "summary": summary_txt,
+                    "behaviorImpact": [],
+                    "counts": counts,
+                    "findings": findings,
+                    "coverage": {
+                        "totalFiles": int(parsed_native.get("total_files") or len(findings)),
+                        "totalReviewable": int(parsed_native.get("reviewable_count") or len(findings)),
+                        "reviewedFiles": int(parsed_native.get("reviewed_files") or len(findings)),
+                        "excludedFiles": int(parsed_native.get("excluded_count") or 0),
+                        "ruleGroupCount": cap["ruleCount"],
+                        "skippedFiles": [],
+                    },
+                }
+                _persist_ocr_report_cache(f"{from_ref}..{to_ref}", to_sha, report)
+                return (blocking == 0, _format_ocr_console_log(report), report)
+        except Exception:
+            pass
+        # 若原生模式因临时凭证失效失败且本机有 agy，自动回退到 delegate 模式继续完成审查
+        if not cap["agyBin"]:
+            return (False, "[FAIL] 原生 ocr review 执行失败，且未找到 agy 宿主委派回退。", None)
+
+    # 路径 B：open-code-review-delegate 标准委派管道（ocr delegate preview + rule + agy 只读沙箱单轮审查）
+    ocr_bin = cap["ocrBin"]
+    agy_bin = cap["agyBin"]
+    if not agy_bin:
+        return (False, "[FAIL] 未找到宿主 agy CLI，无法运行 open-code-review-delegate 审查。", None)
+
+    merge_base = run_git(["merge-base", from_ref, to_ref]).strip() or from_sha
+    total_files = 0
+    excluded_count = 0
+    reviewable_files: list[dict[str, Any]] = []
+    rule_groups: list[dict[str, Any]] = []
+
+    if ocr_bin:
+        prev_proc = subprocess.run(
+            [
+                ocr_bin,
+                "delegate",
+                "preview",
+                "--format",
+                "json",
+                "--from",
+                from_ref,
+                "--to",
+                to_ref,
+                "--exclude",
+                exclude_csv,
+            ],
+            cwd=str(ROOT_DIR),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20.0,
+            check=False,
+        )
+        if prev_proc.returncode != 0:
+            err_msg = (prev_proc.stderr or prev_proc.stdout or "ocr delegate preview 执行失败").strip()
+            return (False, f"[FAIL] ocr delegate preview 失败: {err_msg}", None)
+        try:
+            prev_data = json.loads(prev_proc.stdout)
+        except Exception as exc:
+            return (False, f"[FAIL] 解析 ocr delegate preview JSON 失败: {exc}", None)
+
+        merge_base = str(prev_data.get("merge_base") or merge_base).strip()
+        total_files = int(prev_data.get("total_files") or 0)
+        excluded_count = int(prev_data.get("excluded_count") or 0)
+        for rf in prev_data.get("reviewable_files") or []:
+            p = str(rf.get("path") or "").strip()
+            if p and not p.startswith("-") and ".." not in Path(p).parts:
+                reviewable_files.append(
+                    {
+                        "path": p,
+                        "status": str(rf.get("status") or "modified"),
+                        "insertions": int(rf.get("insertions") or 0),
+                        "deletions": int(rf.get("deletions") or 0),
+                    }
+                )
+
+        if reviewable_files:
+            rule_proc = subprocess.run(
+                [
+                    ocr_bin,
+                    "delegate",
+                    "rule",
+                    "--format",
+                    "json",
+                    "--from",
+                    from_ref,
+                    "--to",
+                    to_ref,
+                    *[rf["path"] for rf in reviewable_files],
+                ],
+                cwd=str(ROOT_DIR),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=20.0,
+                check=False,
+            )
+            if rule_proc.returncode == 0:
+                try:
+                    rule_data = json.loads(rule_proc.stdout)
+                    rule_groups = list(rule_data.get("groups") or [])
+                except Exception:
+                    rule_groups = []
+    else:
+        numstat_out = run_git(["diff", "--numstat", f"{merge_base}..{to_ref}"])
+        for ln in numstat_out.splitlines():
+            parts = ln.split("\t")
+            if len(parts) < 3:
+                continue
+            p = parts[2].strip()
+            total_files += 1
+            if p in ("web/package-lock.json", "go.sum", "CHANGELOG.md", "TODO.md") or p.startswith("Formula/"):
+                excluded_count += 1
+                continue
+            if p and not p.startswith("-") and ".." not in Path(p).parts:
+                reviewable_files.append(
+                    {
+                        "path": p,
+                        "status": "modified",
+                        "insertions": int(parts[0]) if parts[0].isdigit() else 0,
+                        "deletions": int(parts[1]) if parts[1].isdigit() else 0,
+                    }
+                )
+
+    if not reviewable_files:
+        empty_report = {
+            "mode": "delegate",
+            "modeLabel": cap["modeLabel"],
+            "fromRef": from_ref,
+            "toRef": to_ref,
+            "headSha": to_sha,
+            "shortHead": short_head,
+            "reviewedAt": time.strftime("%H:%M:%S"),
+            "verdict": "pass",
+            "summary": (
+                f"区间 {from_ref}..{to_ref} 当前无可审查源码变更"
+                + (f"（已自动排除 {excluded_count} 个文档/锁文件）" if excluded_count else "（两个引用指向相同源码树）")
+            ),
+            "behaviorImpact": [],
+            "counts": {"critical": 0, "high": 0, "medium": 0, "low": 0},
+            "findings": [],
+            "coverage": {
+                "totalFiles": total_files,
+                "totalReviewable": 0,
+                "reviewedFiles": 0,
+                "excludedFiles": excluded_count,
+                "ruleGroupCount": len(rule_groups) or cap["ruleCount"],
+                "skippedFiles": [],
+            },
+        }
+        return (True, _format_ocr_console_log(empty_report), empty_report)
+
+    # 核心产品代码优先分配完整 Diff 预算，超长辅助脚本智能保留首尾关键 Hunk 并如实记录覆盖率
+    def _file_priority(item: dict[str, Any]) -> tuple[int, int]:
+        p = item["path"]
+        if p.startswith(("cmd/", "internal/", "desktop/", "web/src/")) or p in (
+            "Makefile",
+            "Dockerfile",
+            "install.sh",
+        ):
+            return (0, item["insertions"] + item["deletions"])
+        return (1, item["insertions"] + item["deletions"])
+
+    ordered_files = sorted(reviewable_files, key=_file_priority)
+    max_total_chars = 82_000
+    used_chars = 0
+    reviewed_count = 0
+    skipped_notes: list[str] = []
+    diff_sections: list[str] = []
+
+    for rf in ordered_files:
+        rel_p = rf["path"]
+        if is_sensitive_path(rel_p):
+            skipped_notes.append(f"{rel_p} (命中敏感凭据保护护栏，已屏蔽内容)")
+            continue
+        raw_diff = run_git(
+            [
+                "--no-pager",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--unified=3",
+                f"{merge_base}..{to_ref}",
+                "--",
+                rel_p,
+            ],
+            timeout=10.0,
+        )
+        if not raw_diff.strip():
+            reviewed_count += 1
+            continue
+
+        is_core = _file_priority(rf)[0] == 0
+        per_file_cap = 36_000 if is_core else 18_000
+        remaining = max_total_chars - used_chars
+        if remaining < 1200:
+            skipped_notes.append(f"{rel_p} (+{rf['insertions']}/-{rf['deletions']}，超出单轮总上下文预算，可点「在 Tern 交互深度审查」补审)")
+            continue
+
+        cap_here = min(per_file_cap, remaining)
+        if len(raw_diff) > cap_here:
+            head_part = raw_diff[: int(cap_here * 0.72)]
+            tail_part = raw_diff[-int(cap_here * 0.24) :]
+            omitted_chars = len(raw_diff) - len(head_part) - len(tail_part)
+            chunk = (
+                f"{head_part}\n"
+                f"... [单文件 Diff 超长，中间约 {omitted_chars} 字符已折叠；重点已保留首尾 Hunk] ...\n"
+                f"{tail_part}"
+            )
+            skipped_notes.append(f"{rel_p} (超大文件 +{rf['insertions']}/-{rf['deletions']}，已抽样首尾 {cap_here} 字符审查)")
+        else:
+            chunk = raw_diff
+
+        diff_sections.append(f"### FILE: {rel_p} ({rf['status']}, +{rf['insertions']}/-{rf['deletions']})\n```diff\n{chunk}\n```")
+        used_chars += len(chunk)
+        reviewed_count += 1
+
+    rules_text_blocks: list[str] = []
+    if rule_groups:
+        for grp in rule_groups:
+            g_files = ", ".join(grp.get("files") or [])
+            rules_text_blocks.append(
+                f"- 规则组 #{grp.get('group_id')} (来源: {grp.get('source')}, 匹配: `{grp.get('pattern')}`, 涉及文件: {g_files}):\n{grp.get('rule', '').strip()}"
+            )
+    elif OCR_RULE_PATH.is_file():
+        rules_text_blocks.append(OCR_RULE_PATH.read_text(encoding="utf-8", errors="replace"))
+
+    commit_subjects = run_git(["log", "--no-merges", "--format=- %h %s", f"{merge_base}..{to_ref}"]).strip()
+
+    prompt_parts = [
+        "你是 MailLite 项目的 OpenCodeReview (open-code-review-delegate) 发版门禁代码审查引擎。",
+        "【硬性执行约束】下方已完整内联本次增量区间的提交记录、ocr delegate rule 合并红线规则以及 git diff 补丁。请勿调用任何工具、终端命令或文件读取工具，直接在单轮内完成推理并仅输出一个 JSON 对象！",
+        "",
+        f"## 审查范围：`{from_ref}..{to_ref}` (merge_base: `{merge_base[:8]}`, target HEAD: `{short_head}`)",
+        commit_subjects or "(无提交说明)",
+        "",
+        "## 必须严格执行的项目红线与系统审查规则（来自 `.opencodereview/rule.json` 与 OCR Delegate）",
+        "\n\n".join(rules_text_blocks) if rules_text_blocks else "重点审查并发安全、资源泄漏、命令/路径注入、XSS 以及 Lite 纯收件版零非 IMAP 外联隔离。",
+        "",
+        "## 审查判定准则",
+        "1. 仅报告本次增量变更引入或直接暴露的真实缺陷：安全漏洞（XSS/CSRF/命令注入/路径穿越/明文密钥）、并发竞态与死锁、连接/句柄/定时器泄漏、关键错误处理遗漏、前端状态错乱，或违反 MailLite 双版本隔离红线（Lite 版混入 translate.google / api.telegram.org / api.day.app / net/smtp）。",
+        "2. 严禁凑数：忽略纯主观命名、代码格式化或无实质风险的风格偏好；若代码质量合格、无真实缺陷，`findings` 必须返回空数组 `[]`。",
+        "3. `start_line` 与 `end_line` 必须对应变更后新文件（Diff `+` 侧）的真实整数行号（>= 1）。",
+        "4. `severity` 仅限 `critical` | `high` | `medium` | `low`（其中 critical/high 代表必须阻断发版的真实 Bug、安全漏洞或红线违规；medium/low 代表非阻断改进建议）。",
+        "5. `category` 仅限 `bug` | `security` | `performance` | `maintainability` | `test` | `style` | `documentation` | `other`。",
+        "6. 所有文字（`summary`、`behavior_impact`、`findings[].content`）必须使用简明、准确、可落地的简体中文。",
+        "",
+        "## 输出 JSON 格式（仅输出此 JSON，不要附加多余寒暄）",
+        '```json\n{\n  "summary": "一句话总结本次增量代码质量与红线合规结论",\n  "behavior_impact": [\n    "简要说明本次已提交代码对用户交互、接口契约或双版本构建的实际影响（1~3条）"\n  ],\n  "findings": [\n    {\n      "path": "相对路径",\n      "start_line": 1,\n      "end_line": 1,\n      "severity": "high",\n      "category": "bug",\n      "rule_ref": "命中的规则域简述",\n      "content": "具体问题根因、触发条件与修复方式"\n    }\n  ]\n}\n```',
+        "",
+        "## 待审查增量 Git Diff 补丁",
+        "\n\n".join(diff_sections) if diff_sections else "(无可见文本行级差异)",
+    ]
+    full_prompt = "\n".join(prompt_parts)
+
+    try:
+        with _AGY_EXEC_SEMAPHORE:
+            agy_proc = subprocess.run(
+                [
+                    agy_bin,
+                    "-p",
+                    full_prompt,
+                    "--disable-slash-commands",
+                    "--sandbox",
+                    "--output-format",
+                    "json",
+                    "--print-timeout",
+                    "300s",
+                ],
+                cwd=str(ROOT_DIR),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=315.0,
+                check=False,
+            )
+    except subprocess.TimeoutExpired:
+        return (False, "[FAIL] OpenCodeReview (agy delegate) 单轮审查超时 (>315s)，请点击「在 Tern 交互深审」分批审阅。", None)
+    except Exception as exc:
+        return (False, f"[FAIL] 调用宿主 agy 执行 OpenCodeReview 异常: {exc}", None)
+
+    outer_obj = _extract_json_object_from_text(agy_proc.stdout or "")
+    response_text = ""
+    if isinstance(outer_obj, dict) and "response" in outer_obj:
+        response_text = str(outer_obj.get("response") or "")
+        if outer_obj.get("status") == "ERROR" and not response_text.strip():
+            err_detail = str(outer_obj.get("error") or agy_proc.stderr or "未知 CLI 错误").strip()
+            return (False, f"[FAIL] OpenCodeReview 宿主模型返回错误: {err_detail}", None)
+    else:
+        response_text = (agy_proc.stdout or "").strip()
+
+    review_obj = _extract_json_object_from_text(response_text)
+    if not isinstance(review_obj, dict):
+        preview_tail = (response_text or agy_proc.stderr or "")[-800:].strip()
+        return (
+            False,
+            f"[FAIL] OpenCodeReview 未能解析出结构化 JSON 结果（原始输出尾部）：\n{preview_tail}",
+            None,
+        )
+
+    findings, counts = _normalize_ocr_findings(review_obj.get("findings") or [])
+    blocking = counts["critical"] + counts["high"]
+    verdict = "pass" if blocking == 0 else "fail"
+    raw_impacts = review_obj.get("behavior_impact") or review_obj.get("behaviorImpact") or []
+    impacts = [str(x).strip() for x in raw_impacts if str(x).strip()][:5] if isinstance(raw_impacts, list) else []
+    summary_txt = str(review_obj.get("summary") or "").strip() or (
+        f"OpenCodeReview 增量审查通过（已审 {reviewed_count}/{len(reviewable_files)} 个文件，0 个阻断级缺陷）"
+        if blocking == 0
+        else f"OpenCodeReview 检出 {blocking} 个高危/阻断级缺陷，请修复后再解锁发布"
+    )
+
+    report = {
+        "mode": "delegate",
+        "modeLabel": cap["modeLabel"],
+        "fromRef": from_ref,
+        "toRef": to_ref,
+        "mergeBase": merge_base[:8],
+        "headSha": to_sha,
+        "shortHead": short_head,
+        "reviewedAt": time.strftime("%H:%M:%S"),
+        "verdict": verdict,
+        "summary": summary_txt,
+        "behaviorImpact": impacts,
+        "counts": counts,
+        "findings": findings,
+        "coverage": {
+            "totalFiles": total_files,
+            "totalReviewable": len(reviewable_files),
+            "reviewedFiles": reviewed_count,
+            "excludedFiles": excluded_count,
+            "ruleGroupCount": len(rule_groups) or cap["ruleCount"],
+            "skippedFiles": skipped_notes,
+        },
+    }
+    _persist_ocr_report_cache(f"{from_ref}..{to_ref}", to_sha, report)
+    return (blocking == 0, _format_ocr_console_log(report), report)
+
+
+def start_branch_ocr_run(from_ref: str, to_ref: str) -> dict[str, Any]:
+    """在后台对子工位待合入分支 (如 dev..fix/hotfix) 执行独立 OpenCodeReview 增量准入审查"""
+    clean_from = (from_ref or "dev").strip()
+    clean_to = (to_ref or "").strip()
+    if not _is_safe_git_ref(clean_from) or not _is_safe_git_ref(clean_to):
+        return {"ok": False, "error": "非法的分支名称"}
+
+    range_key = f"{clean_from}..{clean_to}"
+    head_sha = run_git(["rev-parse", "--verify", clean_to]).strip()
+    if not head_sha:
+        return {"ok": False, "error": f"未找到目标分支 {clean_to}"}
+
+    with _OCR_LOCK:
+        cur = _BRANCH_OCR_CACHE.get(range_key)
+        if cur and cur.get("running"):
+            return {"ok": False, "error": f"分支 {clean_to} 的 OpenCodeReview 审查正在进行中..."}
+        _BRANCH_OCR_CACHE[range_key] = {
+            "running": True,
+            "startedAt": time.strftime("%H:%M:%S"),
+            "finishedAt": "",
+            "headSha": head_sha,
+            "report": cur.get("report") if cur else None,
+            "error": "",
+        }
+
+    def _branch_worker() -> None:
+        ok, out_log, rep = run_open_code_review_range(clean_from, clean_to)
+        with _OCR_LOCK:
+            _BRANCH_OCR_CACHE[range_key] = {
+                "running": False,
+                "startedAt": _BRANCH_OCR_CACHE.get(range_key, {}).get("startedAt", ""),
+                "finishedAt": time.strftime("%H:%M:%S"),
+                "headSha": head_sha,
+                "report": rep,
+                "error": "" if rep is not None else (out_log or "OpenCodeReview 执行失败"),
+                "ok": ok,
+            }
+
+    threading.Thread(target=_branch_worker, daemon=True).start()
+    return {"ok": True, "range": range_key}
+
+
+def dispatch_interactive_ocr_in_tern(from_ref: str, to_ref: str, focus_now: bool = True) -> dict[str, Any]:
+    """在 Tern 的 mailbox 主线工位拉起交互式 agy 会话，运行完整 open-code-review-delegate 技能支持深度问答与追查"""
+    tags = get_tags()
+    latest_tag = tags[0] if tags else "v1.2.3"
+    clean_from = (from_ref or latest_tag).strip()
+    clean_to = (to_ref or "dev").strip()
+    if not _is_safe_git_ref(clean_from) or not _is_safe_git_ref(clean_to):
+        return {"ok": False, "error": "非法的版本或分支区间"}
+
+    tern_bin = _find_tern_bin()
+    if not tern_bin:
+        return {"ok": False, "error": "未找到 Tern 客户端"}
+
+    clean_env = _clean_user_env()
+    wt_path = STATIONS[0]["path"]
+    prompt = "\n".join(
+        [
+            f"请使用 `open-code-review-delegate` 技能（读取 `.opencodereview/rule.json` 全部项目红线），对增量区间 `--from {clean_from} --to {clean_to}` 执行完整的 OpenCodeReview 代码审查：",
+            f"1. 运行 `ocr delegate preview --format json --from {clean_from} --to {clean_to}` 与 `ocr delegate rule --format json --from {clean_from} --to {clean_to} <files...>`。",
+            "2. 逐文件审阅增量 Git Diff，重点核查并发竞态、安全边界（XSS/CSRF/命令与路径注入/零明文凭据）、资源释放以及 Lite 纯收件版零非 IMAP 外联物理隔离。",
+            "3. 输出清晰的行级缺陷清单（Critical/High/Medium/Low）与行为影响说明；若发现 Bug，请按 AGENTS.md 规范提示隔离派发给 `mailbox-fix` 修复。",
+        ]
+    )
+
+    shell_boot = (
+        'source "$HOME/.zshrc" >/dev/null 2>&1 || true; '
+        'export PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH"; '
+        'exec agy -i "$1"'
+    )
+
+    existing_sess_name = ""
+    ls_proc = subprocess.run(
+        [tern_bin, "ls", "--json"],
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        timeout=3.0,
+        check=False,
+    )
+    if ls_proc.returncode == 0:
+        try:
+            ls_data = json.loads(ls_proc.stdout)
+            for s in ls_data.get("sessions", []):
+                sname = str(s.get("name") or "")
+                if sname.lower() == "mailbox":
+                    existing_sess_name = sname
+                    break
+        except Exception:
+            existing_sess_name = ""
+
+    target_sess_name = existing_sess_name or "mailbox"
+    sub_cmd = "tab" if existing_sess_name else "session"
+    cmd = [
+        tern_bin,
+        "new",
+        sub_cmd,
+        target_sess_name,
+        "--json",
+        "--cwd",
+        wt_path,
+        "--keep-open",
+        "--",
+        "/bin/zsh",
+        "-c",
+        shell_boot,
+        "agy-ocr-review",
+        prompt,
+    ]
+    launch = subprocess.run(cmd, env=clean_env, capture_output=True, text=True, timeout=6.0, check=False)
+    if launch.returncode != 0:
+        return {"ok": False, "error": f"拉起 Tern OCR 会话失败: {launch.stderr.strip() or launch.stdout.strip()}"}
+
+    block_id = ""
+    try:
+        block_id = str(json.loads(launch.stdout.strip()).get("block", ""))
+    except Exception:
+        block_id = ""
+
+    short_target = clean_to.split("/")[-1][:14]
+    tab_title = f"OCR审查:{short_target}"
+    if block_id:
+        rename_tern_tab_by_block(block_id, tab_title, target_sess_name, only_if_unnamed=False)
+        timer = threading.Timer(0.65, rename_tern_tab_by_block, args=(block_id, tab_title, target_sess_name, False))
+        timer.daemon = True
+        timer.start()
+        if focus_now:
+            focus_tern_pane(block_id)
+
+    return {"ok": True, "blockId": block_id, "tabTitle": tab_title, "range": f"{clean_from}..{clean_to}"}
+
+
+def _execute_single_review_suite(suite_id: str) -> tuple[bool, str, dict[str, Any] | None]:
     if suite_id == "anchors":
-        return _run_shell_step("sh ./scripts/bump-version.sh --check", timeout=30.0)
+        ok, out = _run_shell_step("sh ./scripts/bump-version.sh --check", timeout=30.0)
+        return (ok, out, None)
     if suite_id == "web_build":
-        return _run_shell_step("cd web && npm run build:lite && npm run build", timeout=240.0)
+        ok, out = _run_shell_step("cd web && npm run build:lite && npm run build", timeout=240.0)
+        return (ok, out, None)
     if suite_id == "go_test":
-        return _run_shell_step(
+        ok, out = _run_shell_step(
             "go test -tags lite -race ./cmd/... ./internal/... && go test -race ./cmd/... ./internal/...",
             timeout=420.0,
         )
+        return (ok, out, None)
     if suite_id == "lite_isolation":
-        return _audit_lite_binary_zero_outbound()
-    return (False, f"未知审查项: {suite_id}")
+        ok, out = _audit_lite_binary_zero_outbound()
+        return (ok, out, None)
+    if suite_id == "ocr_review":
+        tags = get_tags()
+        latest_tag = tags[0] if tags else "v1.2.3"
+        return run_open_code_review_range(latest_tag, "dev")
+    return (False, f"未知审查项: {suite_id}", None)
 
 
 def start_automated_review_run(target_suite: str = "all") -> dict[str, Any]:
-    valid_ids = {"anchors", "web_build", "go_test", "lite_isolation"}
+    valid_ids = {"anchors", "web_build", "go_test", "lite_isolation", "ocr_review"}
     if target_suite != "all" and target_suite not in valid_ids:
         return {"ok": False, "error": "无效的审查套件编号"}
 
@@ -2830,10 +4552,12 @@ def start_automated_review_run(target_suite: str = "all") -> dict[str, Any]:
                 s["status"] = "idle"
                 s["durationSec"] = 0.0
                 s["output"] = ""
+                if s["id"] == "ocr_review":
+                    s["ocrReport"] = None
 
     def _worker() -> None:
         src_before = compute_source_signature()
-        suite_order = ["anchors", "web_build", "go_test", "lite_isolation"]
+        suite_order = ["anchors", "web_build", "go_test", "lite_isolation", "ocr_review"]
         run_list = suite_order if target_suite == "all" else [target_suite]
 
         for sid in run_list:
@@ -2842,9 +4566,13 @@ def start_automated_review_run(target_suite: str = "all") -> dict[str, Any]:
                 for s in _REVIEW_STATE["suites"]:
                     if s["id"] == sid:
                         s["status"] = "running"
-                        s["output"] = "正在执行中，请稍候..."
+                        s["output"] = (
+                            "正在运行 OpenCodeReview 规则匹配与 AI 增量代码红线审查（约需 15~45 秒）..."
+                            if sid == "ocr_review"
+                            else "正在执行中，请稍候..."
+                        )
             t0 = time.monotonic()
-            ok, out_log = _execute_single_review_suite(sid)
+            ok, out_log, ocr_rep = _execute_single_review_suite(sid)
             elapsed = round(time.monotonic() - t0, 1)
             with _REVIEW_LOCK:
                 for s in _REVIEW_STATE["suites"]:
@@ -2852,6 +4580,8 @@ def start_automated_review_run(target_suite: str = "all") -> dict[str, Any]:
                         s["status"] = "pass" if ok else "fail"
                         s["durationSec"] = elapsed
                         s["output"] = out_log or ("校验通过 (exit 0)" if ok else "校验失败")
+                        if sid == "ocr_review":
+                            s["ocrReport"] = ocr_rep
             if not ok and target_suite == "all":
                 break
 
@@ -2872,13 +4602,13 @@ def start_automated_review_run(target_suite: str = "all") -> dict[str, Any]:
                 _REVIEW_STATE["approvedSourceSig"] = src_after["sourceSig"]
                 _REVIEW_STATE["approvedHead"] = src_after["shortHead"]
                 _REVIEW_STATE["approvedAt"] = time.strftime("%H:%M:%S")
-                _REVIEW_STATE["note"] = f"已签发纯净代码准发锁（绑定提交 #{src_after['shortHead']} · 签名 {src_after['sourceSig'][:8]}）"
+                _REVIEW_STATE["note"] = f"已签发纯净代码准发锁（含 OpenCodeReview 绿灯 · 绑定提交 #{src_after['shortHead']} · 签名 {src_after['sourceSig'][:8]}）"
             elif all_passed and not clean_both:
                 _REVIEW_STATE["approvedSourceSig"] = ""
-                _REVIEW_STATE["note"] = "4 项编译/单测/红线体检均已跑通！因当前主线含未提交文件，待主线提交干净后再点一次审查即可正式签发发布锁。"
+                _REVIEW_STATE["note"] = "5 项编译/单测/红线与 OpenCodeReview 代码审查均已跑通！因当前主线含未提交文件，待主线提交干净后再点一次审查即可正式签发发布锁。"
             else:
                 _REVIEW_STATE["approvedSourceSig"] = ""
-                _REVIEW_STATE["note"] = "存在未通过的质量门禁项，请展开对应步骤日志排查修复。"
+                _REVIEW_STATE["note"] = "存在未通过的质量门禁或 OpenCodeReview 阻断级代码缺陷，请展开对应步骤排查修复。"
 
     threading.Thread(target=_worker, daemon=True).start()
     return {"ok": True}
@@ -3224,6 +4954,63 @@ html, body {
 .tab-btn.active {
   background: var(--text-main); color: var(--bg-surface); border-color: var(--text-main); font-weight: 600;
 }
+.circle-icon-btn {
+  width: 32px; height: 32px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--bg-surface);
+  color: var(--text-sec); display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; text-decoration: none; flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+.circle-icon-btn:hover { background: var(--bg-hover); color: var(--text-main); border-color: var(--border-strong); }
+.gh-top-pill {
+  height: 32px; padding: 0 11px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--bg-surface);
+  color: var(--text-sec); font-family: inherit; font-size: 12.5px; font-weight: 600;
+  cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  transition: all 0.14s ease;
+}
+.gh-top-pill:hover, .gh-top-pill.active {
+  border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent);
+}
+.gh-issue-count {
+  padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  background: var(--bg-subtle); color: var(--text-sec);
+}
+.gh-issue-count.alert { background: var(--accent); color: #fff; }
+.gh-hub-panel {
+  display: none; margin-bottom: 14px; padding: 13px 16px; border-radius: 10px;
+  border: 1px solid var(--accent-border); background: var(--bg-surface);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
+}
+.gh-hub-panel.show { display: block; }
+.gh-hub-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  flex-wrap: wrap; margin-bottom: 10px;
+}
+.gh-hub-title {
+  display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 700; color: var(--text-main);
+}
+.gh-hub-links { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.gh-issue-list { display: flex; flex-direction: column; gap: 7px; }
+.gh-issue-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 11px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--bg-subtle); flex-wrap: wrap;
+}
+.gh-issue-main { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; flex-wrap: wrap; }
+.gh-issue-num {
+  padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  background: var(--green-bg); color: var(--green); border: 1px solid var(--green-border);
+  text-decoration: none; white-space: nowrap;
+}
+.gh-issue-num:hover { filter: brightness(0.96); }
+.tag-gh-link {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border);
+  text-decoration: none;
+}
+.tag-gh-link:hover { filter: brightness(0.95); }
 
 .container { max-width: 1240px; margin: 0 auto; padding: 22px 24px 72px; }
 
@@ -3739,6 +5526,227 @@ html, body {
   .semver-grid { grid-template-columns: 1fr; }
   .suite-log-box { margin-left: 0; }
 }
+
+/* 本次版本变更与审查总览报告（居中文档大弹窗 + 审查页内联三栏速览卡） */
+.digest-overview-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0;
+}
+.digest-col {
+  padding: 14px 18px; border-right: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 8px; min-width: 0;
+}
+.digest-col:last-child { border-right: none; }
+.digest-col-hdr {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 13.5px; font-weight: 700; color: var(--text-main);
+}
+.digest-mini-list {
+  display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none;
+}
+.digest-mini-item {
+  font-size: 12.5px; color: var(--text-sec); line-height: 1.45;
+  padding: 5px 8px; border-radius: 6px; background: var(--bg-subtle); border: 1px solid var(--border);
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+}
+.digest-mini-item.clickable { cursor: pointer; }
+.digest-mini-item.clickable:hover { border-color: var(--accent); color: var(--accent); background: var(--bg-surface); }
+
+.report-modal-backdrop {
+  position: fixed; inset: 0; z-index: 35;
+  background: rgba(12, 13, 16, 0.52); backdrop-filter: blur(3px);
+  display: none; align-items: center; justify-content: center; padding: 22px;
+}
+.report-modal-backdrop.open { display: flex; }
+.report-modal {
+  width: min(940px, 96vw); max-height: 88vh;
+  background: var(--bg-surface); border: 1px solid var(--border-strong);
+  border-radius: 12px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.report-modal-hdr {
+  padding: 16px 22px; border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+}
+.report-modal-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 18px 22px 26px;
+  display: flex; flex-direction: column; gap: 16px;
+}
+.report-modal-body > * { flex-shrink: 0; }
+.report-modal-ftr {
+  flex-shrink: 0; padding: 13px 22px; border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.report-stat-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+}
+.report-stat-box {
+  padding: 11px 14px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg-page);
+  display: flex; flex-direction: column; gap: 3px;
+}
+.report-stat-val { font-size: 18px; font-weight: 700; color: var(--text-main); }
+.report-stat-lbl { font-size: 12px; color: var(--text-muted); }
+
+.report-sec {
+  border: 1px solid var(--border); border-radius: 9px; background: var(--bg-surface);
+}
+.report-sec-hdr {
+  padding: 10px 15px; background: var(--bg-subtle); border-bottom: 1px solid var(--border);
+  border-radius: 8px 8px 0 0;
+  font-size: 13.5px; font-weight: 700; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.report-row {
+  padding: 10px 15px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; font-size: 13px;
+}
+.report-row:last-child { border-bottom: none; }
+.report-row.clickable { cursor: pointer; }
+.report-row.clickable:hover { background: var(--bg-hover); }
+
+.scope-switch {
+  display: inline-flex; padding: 2px; border-radius: 7px;
+  background: var(--bg-surface); border: 1px solid var(--border-strong); gap: 2px;
+}
+.scope-switch-btn {
+  height: 27px; padding: 0 10px; border-radius: 5px; border: none;
+  background: transparent; color: var(--text-sec); font-family: inherit; font-size: 12px; font-weight: 600;
+  cursor: pointer;
+}
+.scope-switch-btn.active { background: var(--text-main); color: var(--bg-surface); }
+
+@media (max-width: 820px) {
+  .digest-overview-grid { grid-template-columns: 1fr; }
+  .digest-col { border-right: none; border-bottom: 1px solid var(--border); }
+  .digest-col:last-child { border-bottom: none; }
+  .report-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.ocr-panel {
+  margin: 10px 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+.ocr-panel.pass { border-color: var(--green-border); }
+.ocr-panel.fail { border-color: #fecaca; }
+[data-theme="dark"] .ocr-panel.fail { border-color: #7f1d1d; }
+
+.ocr-panel-hdr {
+  padding: 9px 13px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ocr-sev-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.ocr-sev-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+.ocr-sev-pill.active-critical {
+  background: #fef2f2;
+  color: #dc2626;
+  border-color: #fca5a5;
+}
+.ocr-sev-pill.active-high {
+  background: #fff1f2;
+  color: #e11d48;
+  border-color: #fda4af;
+}
+.ocr-sev-pill.active-medium {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-color: var(--amber-border);
+}
+.ocr-sev-pill.active-low {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+[data-theme="dark"] .ocr-sev-pill.active-critical,
+[data-theme="dark"] .ocr-sev-pill.active-high {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.42);
+}
+
+.ocr-summary-line {
+  padding: 9px 13px;
+  font-size: 12.8px;
+  color: var(--text-main);
+  line-height: 1.55;
+  border-bottom: 1px solid var(--border);
+}
+.ocr-summary-line:last-child { border-bottom: none; }
+
+.ocr-impact-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--text-sec);
+  font-size: 12.2px;
+  line-height: 1.55;
+}
+.ocr-finding-list {
+  display: flex;
+  flex-direction: column;
+}
+.ocr-finding-card {
+  padding: 10px 13px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: background 0.14s ease;
+}
+.ocr-finding-card:last-child { border-bottom: none; }
+.ocr-finding-card.clickable { cursor: pointer; }
+.ocr-finding-card.clickable:hover { background: var(--bg-hover); }
+.ocr-finding-card.sev-critical,
+.ocr-finding-card.sev-high { border-left-color: var(--red); }
+.ocr-finding-card.sev-medium { border-left-color: var(--amber); }
+.ocr-finding-card.sev-low { border-left-color: var(--accent); }
+
+.ocr-finding-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ocr-finding-loc {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 1px 7px;
+}
+.ocr-finding-body {
+  font-size: 12.6px;
+  color: var(--text-sec);
+  line-height: 1.58;
+}
 </style>
 </head>
 <body>
@@ -3752,6 +5760,14 @@ html, body {
     <div class="nav-tabs" id="viewTabs"></div>
     <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
       <button class="action-btn" id="btnUndoTop" style="display:none;color:var(--amber);border-color:var(--amber-border);">撤销上次删除</button>
+      <a class="circle-icon-btn" id="linkGithubRepoCircle" href="https://github.com/jzPPP3333/MailLite" target="_blank" rel="noopener noreferrer" title="在新标签页打开 GitHub 开源仓库 (jzPPP3333/MailLite)">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.93.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.68-1.28-1.68-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.24 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+      </a>
+      <button class="gh-top-pill" id="btnGithubHub" type="button" title="展开 / 收起 GitHub Issues 同步派单与 Actions CI 状态面板">
+        <span class="dot dot-info" id="ghTopCiDot" style="width:7px;height:7px;margin:0;"></span>
+        <span id="ghTopCiText">GitHub</span>
+        <span class="gh-issue-count tabular" id="ghTopIssueBadge">0</span>
+      </button>
       <div class="mount-dropdown" id="ternMountWrap">
         <button class="action-btn" id="btnTernMount" type="button" style="color:var(--accent);border-color:var(--accent-border);background:var(--accent-soft);font-weight:600;" title="将本工作台原生嵌入 Tern 终端内显示">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M14 3v18"/></svg>
@@ -3801,6 +5817,9 @@ html, body {
       <h2 class="section-title" id="ledgerMainTitle">本版任务派单与成果总账</h2>
       <div class="section-desc" id="wtFilterBar"></div>
     </div>
+
+    <!-- GitHub 仓库 Issues & Actions 实时连接与一键入账/关单面板 -->
+    <div id="githubHubPanel" class="gh-hub-panel"></div>
 
     <!-- 自动探测到已在运行但尚未记入看板的 AI 会话时，浮现一键补记入账条 -->
     <div id="unrecordedBanner" class="unrecorded-bar"></div>
@@ -3950,6 +5969,15 @@ html, body {
   </div>
 </div>
 
+<!-- 审查后弹出的「本次版本更新 / 修复 / 修改模块总览报告」居中文档大弹窗 -->
+<div id="releaseReportModal" class="report-modal-backdrop" aria-hidden="true">
+  <div class="report-modal" id="releaseReportDialog" role="dialog" aria-modal="true">
+    <div class="report-modal-hdr" id="repModalHdr"></div>
+    <div class="report-modal-body" id="repModalBody"></div>
+    <div class="report-modal-ftr" id="repModalFtr"></div>
+  </div>
+</div>
+
 <script>
 const state = {
   data: null,
@@ -3962,6 +5990,9 @@ const state = {
   changelogDirty: false,
   changelogDraftText: "",
   showPublishConfirm: false,
+  reportModalOpen: false,
+  reportScope: "mainline",
+  autoOpenReportAfterReview: false,
   formulaSyncing: false,
   formulaOutput: "",
   fastPollTimer: null,
@@ -3977,6 +6008,10 @@ const state = {
   lightboxIdx: 0,
   toastTimer: null,
   selectorsInitialized: false,
+  navReqSeq: 0,
+  prewarmedRelease: false,
+  ghPanelToggled: null,
+  ghSyncing: false,
 };
 
 function esc(s) {
@@ -4030,23 +6065,44 @@ async function apiPost(url, payload) {
   return r.json();
 }
 
-async function refresh() {
-  const dashMode = (state.viewMode === "review" || state.viewMode === "publish") ? "current" : state.viewMode;
-  const qs = `?mode=${encodeURIComponent(dashMode)}&wt=${encodeURIComponent(state.filterWt)}`;
-  if (state.viewMode === "review" || state.viewMode === "publish") {
-    const [dashData, relData] = await Promise.all([
-      apiGet(`/api/dashboard${qs}`),
-      apiGet("/api/release/state"),
-    ]);
-    state.data = dashData;
-    syncReleaseStateModel(relData);
-  } else {
-    state.data = await apiGet(`/api/dashboard${qs}`);
-  }
-  renderAll();
-  syncFastPollTimer();
+function scheduleIdleReleasePrewarm() {
+  if (state.prewarmedRelease || state.releaseState) return;
+  state.prewarmedRelease = true;
+  setTimeout(async () => {
+    if (state.releaseState) return;
+    try {
+      const relData = await apiGet("/api/release/state");
+      syncReleaseStateModel(relData);
+      if (state.viewMode === "review" || state.viewMode === "publish") {
+        renderAll();
+      }
+    } catch (_) {}
+  }, 100);
 }
 
+async function revalidateActiveView() {
+  const seq = ++state.navReqSeq;
+  const mode = state.viewMode;
+  if (mode === "review" || mode === "publish") {
+    const relData = await apiGet("/api/release/state");
+    if (seq !== state.navReqSeq) return;
+    syncReleaseStateModel(relData);
+    renderAll();
+    syncFastPollTimer();
+    return;
+  }
+  const qs = `?mode=${encodeURIComponent(mode)}&wt=${encodeURIComponent(state.filterWt)}`;
+  const dashData = await apiGet(`/api/dashboard${qs}`);
+  if (seq !== state.navReqSeq) return;
+  state.data = dashData;
+  renderAll();
+  syncFastPollTimer();
+  scheduleIdleReleasePrewarm();
+}
+
+async function refresh() {
+  await revalidateActiveView();
+}
 function syncReleaseStateModel(relData) {
   state.releaseState = relData;
   if (!relData) return;
@@ -4064,21 +6120,34 @@ function syncReleaseStateModel(relData) {
   });
 }
 
+function hasBranchOcrRunning(relObj) {
+  return Boolean(relObj && (relObj.pendingBranches || []).some(b => Boolean(b.ocrRunning)));
+}
+
 async function refreshReleaseStateOnly() {
   const relData = await apiGet("/api/release/state");
-  const wasRunning = Boolean(
-    state.releaseState && (state.releaseState.reviewRun.running || state.releaseState.publishRun.running)
+  const prevRel = state.releaseState;
+  const wasReviewRunning = Boolean(prevRel && prevRel.reviewRun && prevRel.reviewRun.running);
+  const wasAnyRunning = Boolean(
+    prevRel && (prevRel.reviewRun.running || prevRel.publishRun.running || hasBranchOcrRunning(prevRel))
   );
   syncReleaseStateModel(relData);
-  const nowRunning = Boolean(
-    relData && (relData.reviewRun.running || relData.publishRun.running)
+  const nowReviewRunning = Boolean(relData && relData.reviewRun && relData.reviewRun.running);
+  const nowAnyRunning = Boolean(
+    relData && (relData.reviewRun.running || relData.publishRun.running || hasBranchOcrRunning(relData))
   );
-  if (wasRunning && !nowRunning) {
+  if (wasAnyRunning && !nowAnyRunning) {
+    const shouldAutoPopReport = wasReviewRunning && !nowReviewRunning && state.autoOpenReportAfterReview;
+    state.autoOpenReportAfterReview = false;
     await refresh();
+    if (shouldAutoPopReport) {
+      openReleaseReportModal();
+    }
     return;
   }
   if (state.viewMode === "review") renderReviewView();
   else if (state.viewMode === "publish") renderPublishView();
+  if (state.reportModalOpen) renderReleaseReportModal();
   syncFastPollTimer();
 }
 
@@ -4086,8 +6155,9 @@ function syncFastPollTimer() {
   const rel = state.releaseState;
   const sum = (state.data && state.data.releaseGateSummary) || {};
   const needFast = Boolean(
-    (rel && (rel.reviewRun.running || rel.publishRun.running)) ||
+    (rel && (rel.reviewRun.running || rel.publishRun.running || hasBranchOcrRunning(rel))) ||
     sum.reviewRunning ||
+    sum.branchOcrRunning ||
     sum.publishRunning
   );
   if (needFast && !state.fastPollTimer) {
@@ -4484,7 +6554,8 @@ function buildDispatchPrompt(item) {
   const ports = (st.ports || []).map(p => `${p[0]}(${p[1]})`).join(" / ");
   const typeCn = item.kind === "fix" ? "Bug 修复" : "新功能 / 体验优化";
   const convHint = item.sessionNote ? `\n- 关联会话备注：${item.sessionNote}` : "";
-  const mediaDir = (state.data && state.data.mediaDir) || "<PROJECTS_DIR>/mailbox/private_cockpit_media";
+  const rootPath = (state.data && state.data.stations && state.data.stations[0] && state.data.stations[0].path) || "";
+  const mediaDir = (state.data && state.data.mediaDir) || (rootPath ? `${rootPath}/private_cockpit_media` : "private_cockpit_media");
   const imgHint = (item.images && item.images.length > 0)
     ? `\n- 附带参考截图（请务必在开工第一步调用 read_file 查看以下截图还原现场）：\n` +
       item.images.map((nm, idx) => `  ${idx + 1}. ${mediaDir}/${nm}`).join("\n")
@@ -4495,7 +6566,7 @@ function buildDispatchPrompt(item) {
     `- 指定工位目录：${st.path}（常驻分支 ${st.branch}${ports ? "，专属端口 " + ports : ""}）${convHint}${imgHint}`,
     `- 执行要求：`,
     `  1. 开工前请先检查当前会话的工作区目录是否为 ${st.path}；如果不是，请立即提醒我切换到 ${st.wtName} 工作区会话再执行，严禁在其他分支顺手混改。`,
-    `  2. 修改完成并通过必要验证及本工位热更新后，请将 <PROJECTS_DIR>/mailbox/TODO.md 中对应条目勾选为 [x]。`,
+    `  2. 修改完成并通过必要验证及本工位热更新后，请将 ${rootPath ? rootPath + "/TODO.md" : "TODO.md"} 中对应条目勾选为 [x]。`,
     st.branch === "dev"
       ? `  3. 确认主线测试通过并执行 make reload 热更新。`
       : `  3. 在 ${st.branch} 分支完成 git commit，并按 AGENTS.md 规范移交主线 dev 会话审核合入。`,
@@ -4503,12 +6574,15 @@ function buildDispatchPrompt(item) {
 }
 
 function switchViewMode(mode) {
+  if (!mode || mode === state.viewMode) return;
   state.viewMode = mode;
   state.editingLine = null;
   state.showPublishConfirm = false;
   state.openAreas.clear();
-  refresh();
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  // 0ms 乐观瞬切：同一帧立即切换顶部标签选中态与视图面板，随后后台单接口无感校验最新数据
+  renderAll();
+  window.scrollTo(0, 0);
+  revalidateActiveView();
 }
 
 const LOCK_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
@@ -4655,6 +6729,9 @@ function renderAll() {
     filterBox.textContent = "下方展示该版本正式发布的功能、Bug 修复与代码修改区域";
   }
 
+  // GitHub 仓库 Issues & Actions 实时连接面板与顶栏状态更新
+  renderGithubTopAndPanel(d.githubHub || null, isCurrent);
+
   // 自动渲染“已在运行但尚未记入看板”的一键补记条
   renderUnrecordedRunningBanner(isCurrent ? (d.unrecordedRunning || []) : []);
 
@@ -4669,6 +6746,216 @@ function renderAll() {
 
   // 5. 随手暂存箱
   renderInbox(d.inboxItems);
+}
+
+function renderGithubTopAndPanel(gh, isCurrentView) {
+  const topBtn = document.getElementById("btnGithubHub");
+  const topCircle = document.getElementById("linkGithubRepoCircle");
+  const ciDot = document.getElementById("ghTopCiDot");
+  const ciTxt = document.getElementById("ghTopCiText");
+  const badge = document.getElementById("ghTopIssueBadge");
+  const panel = document.getElementById("githubHubPanel");
+  if (!topBtn || !panel) return;
+
+  if (!gh) {
+    panel.classList.remove("show");
+    panel.innerHTML = "";
+    return;
+  }
+
+  if (topCircle && gh.repoUrl) {
+    topCircle.href = gh.repoUrl;
+    topCircle.title = `在新标签页打开 GitHub 开源仓库 (${gh.slug})`;
+  }
+
+  const dotCls = gh.ciStatus === "pass"
+    ? "dot dot-ok"
+    : (gh.ciStatus === "running" ? "dot dot-running" : (gh.ciStatus === "fail" ? "dot dot-danger" : "dot dot-info"));
+  if (ciDot) ciDot.className = dotCls;
+  if (ciTxt) ciTxt.textContent = gh.ciLabel && gh.ciLabel !== "检测中" ? gh.ciLabel : "GitHub";
+
+  const openCnt = Number(gh.openCount || 0);
+  const actionNeededCnt = Number(gh.unrecordedCount || 0) + Number(gh.closableCount || 0);
+  if (badge) {
+    badge.textContent = `Issues ${openCnt}`;
+    badge.className = `gh-issue-count tabular ${actionNeededCnt > 0 ? "alert" : ""}`;
+  }
+
+  // 若首次异步预热尚未返回且正在后台拉取，1.5s 后自动静默补拉一次最新快照
+  if (gh.refreshing && !gh.lastSyncAt && !state._ghPrewarmTimer) {
+    state._ghPrewarmTimer = setTimeout(async () => {
+      state._ghPrewarmTimer = null;
+      try {
+        const latestGh = await apiGet("/api/github/status");
+        if (state.data && latestGh && latestGh.slug) {
+          state.data.githubHub = latestGh;
+          renderGithubTopAndPanel(latestGh, state.viewMode === "current");
+        }
+      } catch (_) {}
+    }, 1400);
+  }
+
+  const shouldShow = isCurrentView && (
+    state.ghPanelToggled === true ||
+    (state.ghPanelToggled === null && actionNeededCnt > 0)
+  );
+  topBtn.classList.toggle("active", shouldShow);
+
+  if (!shouldShow) {
+    panel.classList.remove("show");
+    panel.innerHTML = "";
+    return;
+  }
+
+  panel.classList.add("show");
+  const issues = gh.openIssues || [];
+  let rowsHtml = "";
+  if (issues.length === 0) {
+    rowsHtml = `<div style="font-size:12.5px;color:var(--text-muted);padding:6px 2px;">
+      ${gh.error ? `暂无法连接 GitHub：${esc(gh.error)}` : "当前远端仓库没有待处理的 Open Issues，一切清爽！"}
+    </div>`;
+  } else {
+    rowsHtml = `<div class="gh-issue-list">` + issues.map((iss, idx) => {
+      let statusChip = `<span class="tag tag-plan">尚未入账 TODO.md</span>`;
+      let actBtns = `
+        <button type="button" class="mini-btn dispatch" data-gh-imp-idx="${idx}" data-gh-kind="fix" data-gh-dispatch="0">+ 导入 Bug (@mailbox-fix)</button>
+        <button type="button" class="mini-btn dispatch" data-gh-imp-idx="${idx}" data-gh-kind="fix" data-gh-dispatch="1" title="导入 TODO.md 并立即在 Tern 的 mailbox-fix 工位拉起 AI 会话开始修复">⚡ 导入并派 AI 修</button>
+        <button type="button" class="mini-btn" data-gh-imp-idx="${idx}" data-gh-kind="feat" data-gh-dispatch="0">+ 导入新功能</button>
+      `;
+      if (iss.todoRecorded && iss.todoDone) {
+        statusChip = `<span class="tag tag-done">✓ 本地已标 [x] 完成</span>`;
+        actBtns = gh.ghCliReady
+          ? `<button type="button" class="mini-btn" style="color:var(--green);border-color:var(--green-border);background:var(--green-bg);font-weight:600;" data-gh-close-num="${iss.number}" data-gh-close-title="${esc(iss.title)}">✓ 在 GitHub 关闭 Issue #${iss.number}</button>`
+          : `<a class="mini-btn" href="${esc(iss.url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">前往 GitHub 关闭 #${iss.number} ↗</a>`;
+      } else if (iss.todoRecorded) {
+        statusChip = `<span class="tag tag-inflight">已入账看板${iss.todoAssigneeLabel ? " · " + esc(iss.todoAssigneeLabel) : ""}</span>`;
+        actBtns = `<a class="mini-btn" href="${esc(iss.url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">查看原帖 ↗</a>`;
+      }
+      const labelTags = (iss.labels || []).slice(0, 3).map(lb => `<span class="tag tag-scope">${esc(lb)}</span>`).join("");
+      return `<div class="gh-issue-row">
+        <div class="gh-issue-main">
+          <a class="gh-issue-num" href="${esc(iss.url)}" target="_blank" rel="noopener noreferrer">● Open #${iss.number} ↗</a>
+          <strong style="font-size:13px;color:var(--text-main);">${esc(iss.title)}</strong>
+          ${labelTags}
+          ${statusChip}
+          ${iss.author ? `<span style="font-size:11.5px;color:var(--text-muted);">@${esc(iss.author)}</span>` : ""}
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${actBtns}</div>
+      </div>`;
+    }).join("") + `</div>`;
+  }
+
+  panel.innerHTML = `
+    <div class="gh-hub-head">
+      <div class="gh-hub-title">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.93.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.68-1.28-1.68-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.24 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+        <span>GitHub 仓库实时连接 · <span class="mono">${esc(gh.slug)}</span></span>
+        ${gh.lastSyncAt ? `<span style="font-size:11.5px;font-weight:400;color:var(--text-muted);">同步于 ${esc(gh.lastSyncAt)}</span>` : ""}
+      </div>
+      <div class="gh-hub-links">
+        <button type="button" class="mini-btn" id="btnGhForceSync">${state.ghSyncing ? "同步中…" : "↻ 同步 Issues & CI"}</button>
+        <a class="mini-btn" href="${esc(gh.repoUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">仓库主页 ↗</a>
+        <a class="mini-btn" href="${esc(gh.issuesUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Issues (${openCnt}) ↗</a>
+        <a class="mini-btn" href="${esc(gh.ciUrl || gh.actionsUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Actions (${esc(gh.ciLabel)}) ↗</a>
+        <a class="mini-btn" href="${esc(gh.releasesUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Releases ↗</a>
+        <button type="button" class="mini-btn" id="btnGhHidePanel">收起</button>
+      </div>
+    </div>
+    ${rowsHtml}
+  `;
+
+  const syncBtn = document.getElementById("btnGhForceSync");
+  if (syncBtn) {
+    syncBtn.addEventListener("click", async () => {
+      if (state.ghSyncing) return;
+      state.ghSyncing = true;
+      renderGithubTopAndPanel(gh, isCurrentView);
+      try {
+        const latest = await apiGet("/api/github/status?force=1");
+        state.ghSyncing = false;
+        if (state.data && latest && latest.slug) {
+          state.data.githubHub = latest;
+        }
+        renderAll();
+        showToast(`已同步 ${latest.slug} 最新 Issues (${latest.openCount}) 与 CI 状态`, false, 3200);
+      } catch (err) {
+        state.ghSyncing = false;
+        renderAll();
+        showToast("同步 GitHub 状态失败，请检查网络", false, 3500);
+      }
+    });
+  }
+
+  const hideBtn = document.getElementById("btnGhHidePanel");
+  if (hideBtn) {
+    hideBtn.addEventListener("click", () => {
+      state.ghPanelToggled = false;
+      renderGithubTopAndPanel(gh, isCurrentView);
+    });
+  }
+
+  panel.querySelectorAll("[data-gh-imp-idx]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const iss = issues[Number(btn.getAttribute("data-gh-imp-idx"))];
+      if (!iss) return;
+      const kind = btn.getAttribute("data-gh-kind") || "fix";
+      const dispatchNow = btn.getAttribute("data-gh-dispatch") === "1";
+      btn.disabled = true;
+      const orig = btn.textContent;
+      btn.textContent = dispatchNow ? "正在导入并派单…" : "导入中…";
+      const res = await apiPost("/api/github/import-issue", {
+        number: iss.number,
+        title: iss.title,
+        url: iss.url,
+        kind,
+        dispatchNow,
+      });
+      btn.disabled = false;
+      btn.textContent = orig;
+      if (res.ok) {
+        showToast(
+          dispatchNow
+            ? `已导入 Issue #${iss.number} 并拉起 Tern「${res.wtName || "mailbox-fix"}」会话执行！`
+            : `已将 GitHub Issue #${iss.number} 导入本版${kind === "fix" ? " Bug 栏 (@mailbox-fix)" : "新功能栏"}！`,
+          false,
+          5500,
+          res.blockId || ""
+        );
+        refresh();
+      } else {
+        showToast(res.error || "导入 Issue 失败", false, 4000);
+      }
+    });
+  });
+
+  panel.querySelectorAll("[data-gh-close-num]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const num = Number(btn.getAttribute("data-gh-close-num"));
+      const defaultMsg = `已在 MailLite 主线完成修复并验证通过（随 ${state.data ? state.data.targetVersion : "下一版本"} 发布），感谢反馈！`;
+      const comment = window.prompt(`确认在 GitHub 关闭 Issue #${num}？\n（可输入附带回复说明，留空则直接关闭，点取消则不操作）`, defaultMsg);
+      if (comment === null) return;
+      btn.disabled = true;
+      btn.textContent = "正在关闭…";
+      const res = await apiPost("/api/github/close-issue", { number: num, comment });
+      btn.disabled = false;
+      if (res.ok) {
+        if (state.data && res.githubHub) state.data.githubHub = res.githubHub;
+        showToast(`已在 GitHub 成功关闭 Issue #${num}！`, false, 4200);
+        refresh();
+      } else {
+        btn.textContent = `✓ 在 GitHub 关闭 Issue #${num}`;
+        showToast(res.error || "关闭远端 Issue 失败", false, 4500);
+      }
+    });
+  });
+}
+
+function extractGithubIssueBadgeHtml(text) {
+  const s = String(text || "");
+  const m = s.match(/https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/(issues|pull)\/([0-9]+)\b/i);
+  if (!m) return "";
+  const kindLabel = m[2].toLowerCase() === "pull" ? "PR" : "Issue";
+  return `<a class="tag-gh-link" href="${esc(m[0])}" target="_blank" rel="noopener noreferrer" data-stop-row-click="1" title="在 GitHub 打开 ${esc(m[1])} ${kindLabel} #${esc(m[3])}">GitHub ${kindLabel} #${esc(m[3])} ↗</a>`;
 }
 
 function renderUnrecordedRunningBanner(list) {
@@ -5003,6 +7290,9 @@ function bindTodoCardActions(container, items) {
       }
     });
   });
+  container.querySelectorAll("[data-stop-row-click]").forEach(lnk => {
+    lnk.addEventListener("click", e => e.stopPropagation());
+  });
 }
 
 function resolveConvForToken(tok) {
@@ -5077,8 +7367,10 @@ function renderLedgerColumn(listId, countId, items, emptyText) {
     if (isTodo) {
       tagsHtml += `<span class="tag tag-ai">交给：${esc(it.assigneeLabel)}</span>`;
       tagsHtml += renderBoundSessionTagsHtml(it);
+      tagsHtml += extractGithubIssueBadgeHtml(it.title || it.text);
     } else if (it.scope) {
       tagsHtml += `<span class="tag tag-scope">${esc(it.scope)}</span>`;
+      tagsHtml += extractGithubIssueBadgeHtml(it.title || it.detail);
     }
     let actionsHtml = "";
     if (isTodo) {
@@ -5506,6 +7798,16 @@ document.getElementById("btnClearFixDone").addEventListener("click", async () =>
 });
 
 document.getElementById("btnRefresh").addEventListener("click", () => refresh());
+document.getElementById("btnGithubHub").addEventListener("click", () => {
+  const gh = state.data && state.data.githubHub;
+  const actionNeeded = gh ? (Number(gh.unrecordedCount || 0) + Number(gh.closableCount || 0)) : 0;
+  const currentlyOpen = state.ghPanelToggled === true || (state.ghPanelToggled === null && actionNeeded > 0);
+  if (!currentlyOpen && state.viewMode !== "current") {
+    state.viewMode = "current";
+  }
+  state.ghPanelToggled = !currentlyOpen;
+  renderAll();
+});
 document.getElementById("btnTheme").addEventListener("click", () => {
   const cur = document.documentElement.getAttribute("data-theme") || "light";
   document.documentElement.setAttribute("data-theme", cur === "light" ? "dark" : "light");
@@ -5543,9 +7845,11 @@ document.getElementById("lightbox").addEventListener("click", e => {
 
 window.addEventListener("keydown", e => {
   const lbOpen = document.getElementById("lightbox").classList.contains("open");
+  const drOpen = document.getElementById("codeDrawer").classList.contains("open");
   if (e.key === "Escape") {
     if (lbOpen) closeLightbox();
-    else closeDrawer();
+    else if (drOpen) closeDrawer();
+    else if (state.reportModalOpen) closeReleaseReportModal();
   } else if (lbOpen && e.key === "ArrowLeft") {
     stepLightbox(-1);
   } else if (lbOpen && e.key === "ArrowRight") {
@@ -5593,6 +7897,105 @@ function renderCheckIconHtml(status) {
   return `<span class="check-icon"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="12" cy="12" r="6"/></svg></span>`;
 }
 
+function renderOcrReportBoxHtml(ocrRep, isStale = false) {
+  if (!ocrRep) return "";
+  const cov = ocrRep.coverage || {};
+  const cnts = ocrRep.counts || {};
+  const findings = ocrRep.findings || [];
+  const impacts = ocrRep.behaviorImpact || [];
+  const passed = ocrRep.verdict === "pass";
+  const rangeStr = `${ocrRep.fromRef || ""}..${ocrRep.toRef || "dev"}`;
+
+  const sevBadge = (key, label) => {
+    const val = Number(cnts[key] || 0);
+    const cls = val > 0 ? `active-${key}` : "";
+    return `<span class="ocr-sev-pill tabular ${cls}">${label} ${val}</span>`;
+  };
+
+  const impactsHtml = impacts.length > 0
+    ? `<ul class="ocr-impact-list">${impacts.map(im => `<li>${fmtRich(im)}</li>`).join("")}</ul>`
+    : "";
+
+  const skippedHtml = (cov.skippedFiles && cov.skippedFiles.length > 0)
+    ? `<div style="margin-top:6px;font-size:11.5px;color:var(--text-muted);">覆盖附注：${esc(cov.skippedFiles.join("；"))}</div>`
+    : "";
+
+  const findingsHtml = findings.length === 0
+    ? `<div style="padding:9px 13px;font-size:12.4px;color:var(--green);background:var(--bg-surface);display:flex;align-items:center;gap:6px;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+        <span>零代码缺陷与红线违规：所有已审文件均符合 <code class="inline-code">.opencodereview/rule.json</code> 规范。</span>
+      </div>`
+    : `<div class="ocr-finding-list">` + findings.map(fd => {
+        const sev = String(fd.severity || "low").toLowerCase();
+        const lineSpan = (fd.endLine && fd.endLine !== fd.startLine)
+          ? `L${fd.startLine}-L${fd.endLine}`
+          : `L${fd.startLine || 1}`;
+        const canOpenDiff = Boolean(fd.path && fd.path !== "(全局变更)");
+        const sevTagCls = (sev === "critical" || sev === "high")
+          ? "tag-wip"
+          : (sev === "medium" ? "tag-inflight" : "tag-scope");
+        return `<div class="ocr-finding-card sev-${esc(sev)} ${canOpenDiff ? "clickable" : ""}"
+          ${canOpenDiff ? `data-ocr-path="${esc(fd.path)}" data-ocr-range="${esc(rangeStr)}" data-ocr-area="${esc(fd.areaName || "OpenCodeReview")}" data-ocr-desc="${esc(fd.fileDesc || fd.path)}"` : ""}
+          title="${canOpenDiff ? "点击在右侧抽屉打开该文件的增量代码 Diff 核对行号" : ""}">
+          <div class="ocr-finding-top">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="tag ${sevTagCls}" style="text-transform:uppercase;font-weight:700;">${esc(sev)}</span>
+              <span class="tag tag-plan">${esc(fd.category || "other")}</span>
+              <span class="ocr-finding-loc mono">${esc(fd.path)}:${esc(lineSpan)}</span>
+              ${fd.ruleRef ? `<span style="font-size:11.5px;color:var(--text-muted);">规则: ${esc(fd.ruleRef)}</span>` : ""}
+            </div>
+            ${canOpenDiff ? `<span class="mono" style="font-size:11.5px;color:var(--accent);font-weight:600;">查看 Diff ➔</span>` : ""}
+          </div>
+          <div class="ocr-finding-body">${fmtRich(fd.content)}</div>
+        </div>`;
+      }).join("") + `</div>`;
+
+  return `<div class="ocr-panel ${passed ? "pass" : "fail"}">
+    <div class="ocr-panel-hdr">
+      <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+        <span class="tag ${passed ? "tag-done" : "tag-wip"}">${passed ? "OCR 准入通过" : "OCR 检出阻断项"}</span>
+        <span class="mono" style="font-size:11.8px;color:var(--text-sec);">${esc(rangeStr)} @ #${esc(ocrRep.shortHead || "")}</span>
+        <span class="tag tag-scope" title="${esc(ocrRep.modeLabel || "")}">已审 ${cov.reviewedFiles ?? 0}/${cov.totalReviewable ?? 0} 文件 · ${cov.ruleGroupCount ?? 0} 组规则</span>
+        ${isStale ? `<span class="tag tag-wip">分支已有新提交 · 建议重审</span>` : ""}
+      </div>
+      <div class="ocr-sev-strip">
+        ${sevBadge("critical", "Critical")}
+        ${sevBadge("high", "High")}
+        ${sevBadge("medium", "Medium")}
+        ${sevBadge("low", "Low")}
+      </div>
+    </div>
+    <div class="ocr-summary-line">
+      <div><strong>审查结论：</strong>${fmtRich(ocrRep.summary || "已完成增量代码审查")} <span style="color:var(--text-muted);font-size:11.5px;">（${esc(ocrRep.modeLabel || "OpenCodeReview")} · ${esc(ocrRep.reviewedAt || "")}）</span></div>
+      ${impactsHtml}
+      ${skippedHtml}
+    </div>
+    ${findingsHtml}
+  </div>`;
+}
+
+function bindOcrFindingCardClicks(containerEl) {
+  if (!containerEl) return;
+  containerEl.querySelectorAll("[data-ocr-path]").forEach(card => {
+    card.addEventListener("click", e => {
+      e.stopPropagation();
+      const relPath = card.getAttribute("data-ocr-path");
+      const gitRange = card.getAttribute("data-ocr-range") || "HEAD";
+      if (!relPath) return;
+      openFileDrawer(
+        {
+          path: relPath,
+          desc: card.getAttribute("data-ocr-desc") || relPath,
+          areaName: card.getAttribute("data-ocr-area") || "OpenCodeReview",
+          source: `OCR (${gitRange})`,
+          wtName: "mailbox",
+        },
+        `range:${gitRange}`
+      );
+    });
+  });
+}
+
 function renderReviewView() {
   const wrap = document.getElementById("reviewViewWrap");
   const rel = state.releaseState;
@@ -5605,21 +8008,22 @@ function renderReviewView() {
   const approved = Boolean(rel.reviewApproved);
   const pct = Math.round((rel.passedCount / Math.max(1, rel.totalChecks)) * 100);
   const heroCls = running ? "running" : (approved ? "pass" : "blocked");
+  const ocrCap = rel.ocrCapability || {};
 
   let heroBadge = "";
   let heroTitle = "";
   let heroDesc = "";
   if (running) {
-    heroBadge = "正在执行自动化质量体检...";
-    heroTitle = `自动化编译、-race 竞态单测与 Lite 零外联红线审计运行中（已完成 ${rel.passedCount} / ${rel.totalChecks} 项）`;
-    heroDesc = "实时控制台输出将在下方自动刷新，无需手动刷新页面。";
+    heroBadge = "正在执行自动化质量体检与 OpenCodeReview 审查...";
+    heroTitle = `双版本构建、-race 竞态单测、Lite 零外联与 OpenCodeReview 运行中（已完成 ${rel.passedCount} / ${rel.totalChecks} 项）`;
+    heroDesc = "实时控制台输出与行级代码审查结论将在下方自动刷新，无需手动刷新页面。";
   } else if (approved) {
     heroBadge = `全部 ${rel.totalChecks} 项审查已通过 · 发布界面已解锁`;
-    heroTitle = `已通过全部发版前门禁！准发签名已锁定在主线 dev (#${rel.source.shortHead} · ${rel.source.sourceSig.slice(0, 8)})`;
+    heroTitle = `已通过全部发版前门禁（含 OpenCodeReview 绿灯）！准发签名已锁定在主线 dev (#${rel.source.shortHead} · ${rel.source.sourceSig.slice(0, 8)})`;
     heroDesc = "后续若修改任何源码或合入新提交，准发锁会自动失效防止漏测；编辑 CHANGELOG.md 更新日志不会影响准发锁。";
   } else {
     heroBadge = `发版门禁未全部通过（已就绪 ${rel.passedCount} / ${rel.totalChecks} 项）`;
-    heroTitle = "通过下方「前置准入 + 双版本自动化红线体检」全部 7 项后，将自动解锁「3. 发布新版本」界面";
+    heroTitle = `通过下方「前置准入 + 双版本红线体检 + OpenCodeReview 代码审查」全部 ${rel.totalChecks} 项后，将自动解锁「3. 发布新版本」界面`;
     heroDesc = rel.reviewRun.note || (rel.blockingReasons || []).join("；");
   }
 
@@ -5635,12 +8039,27 @@ function renderReviewView() {
               ? `<span class="tag tag-wip">领先 dev ${b.aheadCount} 个提交 · 另有 ${b.dirtyCount} 个未保存文件</span>`
               : `<span class="tag tag-inflight">正在修改 ${b.dirtyCount} 个未提交文件（尚无新 commit）</span>`);
 
+        const branchOcrBadge = b.ocrRunning
+          ? `<span class="tag tag-inflight">OCR 增量审查中…</span>`
+          : (b.ocrReport
+              ? `<span class="tag ${b.ocrReport.verdict === "pass" ? "tag-done" : "tag-wip"}">${b.ocrReport.verdict === "pass" ? "OCR 已通过" : "OCR 有阻断项"}${b.ocrStale ? " (旧提交)" : ""}</span>`
+              : "");
+
         const depHtml = b.dependsOnBranch
           ? `<div class="dep-notice">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>
               <span>拓扑顺序提示：<code class="inline-code">${esc(b.branch)}</code> 建立在尚未合入主线的 <code class="inline-code">${esc(b.dependsOnBranch)}</code> 之上，建议先合入 <code class="inline-code">${esc(b.dependsOnBranch)}</code>，再 <code class="inline-code">--no-ff</code> 合入本分支。</span>
             </div>`
           : "";
+
+        const branchOcrStatusHtml = b.ocrRunning
+          ? `<div class="dep-notice" style="margin-top:8px;color:var(--accent);border-color:var(--accent-border);background:var(--accent-soft);">
+              ${renderCheckIconHtml("running")}
+              <span>正在按 <code class="inline-code">.opencodereview/rule.json</code> 对 <code class="inline-code">dev..${esc(b.branch)}</code> 执行 OpenCodeReview 增量代码审查（约 15~40 秒），完成后将在此自动展开行级报告...</span>
+            </div>`
+          : (b.ocrError
+              ? `<pre class="suite-log-box mono" style="margin-top:8px;">${esc(b.ocrError)}</pre>`
+              : (b.ocrReport ? renderOcrReportBoxHtml(b.ocrReport, Boolean(b.ocrStale)) : ""));
 
         const commitsHtml = (b.commits && b.commits.length > 0)
           ? `<div class="branch-commit-list">` + b.commits.map(c => `
@@ -5657,6 +8076,8 @@ function renderReviewView() {
 
         const mergeBtns = b.aheadCount > 0
           ? `<div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="mini-btn" data-run-branch-ocr="${esc(b.branch)}" ${b.ocrRunning ? "disabled" : ""} title="直接在本页调用 OpenCodeReview (ocr delegate + .opencodereview/rule.json) 审查 dev..${esc(b.branch)} 的增量代码缺陷">${b.ocrRunning ? "OCR 审查中…" : (b.ocrReport ? "重跑 OCR 审查" : "OCR 增量审查")}</button>
+              <button type="button" class="mini-btn" data-tern-ocr-from="dev" data-tern-ocr-to="${esc(b.branch)}" title="在 Tern 终端新开交互式 agy 标签页深度运行 open-code-review-delegate 技能">Tern 交互深审</button>
               <button type="button" class="mini-btn" data-copy-merge-idx="${bIdx}" title="复制包含 OCR 代码审查与 git merge --no-ff 的主线合入指令">复制合入指令</button>
               <button type="button" class="mini-btn dispatch" data-dispatch-merge-br="${esc(b.branch)}" title="在 Tern 的 mailbox 主线工位自动新开 agy 会话执行 OCR 审查并合入 dev">派主线 AI 审查合入</button>
             </div>`
@@ -5668,11 +8089,13 @@ function renderReviewView() {
               <strong style="font-size:14px;">${esc(b.title)}</strong>
               <code class="inline-code">${esc(b.branch)}</code>
               ${stTag}
+              ${branchOcrBadge}
               ${b.behindCount > 0 ? `<span class="tag tag-plan">落后 dev ${b.behindCount} 提交</span>` : ""}
             </div>
             ${mergeBtns}
           </div>
           ${depHtml}
+          ${branchOcrStatusHtml}
           ${commitsHtml}
         </div>`;
       }).join("");
@@ -5728,6 +8151,7 @@ function renderReviewView() {
 
   const suiteRowsHtml = (rel.suites || []).map(s => {
     const isLogOpen = state.openSuiteLogs.has(s.id);
+    const isOcr = s.id === "ocr_review";
     const stLabelMap = {
       idle: ["未运行", "tag-plan"],
       running: ["执行中…", "tag-inflight"],
@@ -5736,6 +8160,10 @@ function renderReviewView() {
     };
     const [stTxt, stCls] = stLabelMap[s.status] || ["未运行", "tag-plan"];
     const durHtml = s.durationSec > 0 ? `<span class="mono tabular" style="color:var(--text-muted);font-size:12px;">${s.durationSec.toFixed(1)}s</span>` : "";
+    const resolvedCmd = String(s.cmdDesc || "").replace("<latestTag>", rel.latestTag || "v1.2.3");
+    const ocrCapBadge = (isOcr && ocrCap.modeLabel)
+      ? `<span class="tag tag-ai" title="已自动加载仓库 .opencodereview/rule.json (${ocrCap.ruleCount || 6} 组项目红线)">${esc(ocrCap.mode === "native" ? "OCR Native 原生模式" : "OCR Delegate 宿主模型模式")} · ${ocrCap.ruleCount || 6} 组红线</span>`
+      : "";
 
     return `<div class="check-row">
       <div class="check-row-main">
@@ -5745,16 +8173,19 @@ function renderReviewView() {
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <strong style="font-size:13.8px;">${esc(s.title)}</strong>
               <span class="tag ${stCls}">${stTxt}</span>
+              ${ocrCapBadge}
               ${durHtml}
             </div>
-            <div class="mono" style="color:var(--text-muted);margin-top:2px;">$ ${esc(s.cmdDesc)}</div>
+            <div class="mono" style="color:var(--text-muted);margin-top:2px;">$ ${esc(resolvedCmd)}</div>
           </div>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;">
+          ${isOcr ? `<button type="button" class="mini-btn" data-tern-ocr-from="${esc(rel.latestTag)}" data-tern-ocr-to="dev" title="在 Tern 终端新开交互式 agy 会话运行完整 open-code-review-delegate 技能">在 Tern 交互深审</button>` : ""}
           ${s.output ? `<button type="button" class="mini-btn" data-toggle-suite-log="${esc(s.id)}">${isLogOpen ? "收起日志" : "查看日志"}</button>` : ""}
           <button type="button" class="mini-btn" data-run-single-suite="${esc(s.id)}" ${running ? "disabled" : ""}>单独运行</button>
         </div>
       </div>
+      ${isOcr && s.ocrReport ? renderOcrReportBoxHtml(s.ocrReport, false) : ""}
       ${isLogOpen && s.output ? `<pre class="suite-log-box mono">${esc(s.output)}</pre>` : ""}
     </div>`;
   }).join("");
@@ -5771,6 +8202,10 @@ function renderReviewView() {
       </div>
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px;flex-shrink:0;">
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="action-btn" style="height:36px;padding:0 13px;font-weight:600;color:var(--accent);border-color:var(--accent-border);background:var(--bg-surface);" id="btnOpenReleaseReport">
+            ${DOC_REPORT_SVG}
+            <span>查看本版变更报告</span>
+          </button>
           <button type="button" class="btn-primary" style="height:36px;padding:0 16px;" id="btnRunAllReview" ${running ? "disabled" : ""}>
             ${running ? "正在执行全面审查..." : (rel.allSuitesOk ? "重新运行全面发版审查" : "一键运行全面发版审查")}
           </button>
@@ -5782,11 +8217,12 @@ function renderReviewView() {
       </div>
     </section>
 
+    ${renderInlineReleaseDigestCardHtml(rel)}
     <section class="gate-card">
       <div class="gate-card-hdr">
         <div class="gate-card-title">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>
-          <span>第一步：各工位待合入主线子分支盘点</span>
+          <span>第一步：各工位待合入主线子分支盘点（支持单分支 OpenCodeReview 增量准入审查）</span>
         </div>
         <span class="gate-card-sub">${aheadBranches.length > 0 ? `${aheadBranches.length} 个工位有未合入成果` : "全部子工位已对齐"}${cleanAlignedCount > 0 ? `（另有 ${cleanAlignedCount} 个空闲对齐工位已折叠）` : ""}</span>
       </div>
@@ -5808,22 +8244,33 @@ function renderReviewView() {
       <div class="gate-card-hdr">
         <div class="gate-card-title">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-          <span>第三步：双版本自动化构建、竞态单测与 Lite 零外联红线体检（4 项实机校验）</span>
+          <span>第三步：双版本构建、竞态单测、Lite 零外联与 OpenCodeReview 代码红线审查（${(rel.suites || []).length} 项实机校验）</span>
         </div>
-        <span class="gate-card-sub">可随时先跑体检预查错误；主线干净且全部 7 项绿灯时自动签发发布通行证</span>
+        <span class="gate-card-sub">主线干净且全部 ${rel.totalChecks} 项绿灯（OCR 零 Critical/High 阻断缺陷）时自动签发发布通行证</span>
       </div>
       <div>${suiteRowsHtml}</div>
     </section>
   `;
 
+  bindOcrFindingCardClicks(wrap);
+
+  const openRepBtn = document.getElementById("btnOpenReleaseReport");
+  if (openRepBtn) openRepBtn.addEventListener("click", () => openReleaseReportModal());
+  const openRepInlineBtn = document.getElementById("btnInlineOpenReportModal");
+  if (openRepInlineBtn) openRepInlineBtn.addEventListener("click", () => openReleaseReportModal());
+  const dlRepInlineBtn = document.getElementById("btnInlineDownloadReportMd");
+  if (dlRepInlineBtn) dlRepInlineBtn.addEventListener("click", () => downloadReleaseReportMarkdown());
+
   const runAllBtn = document.getElementById("btnRunAllReview");
   if (runAllBtn) {
     runAllBtn.addEventListener("click", async () => {
+      state.autoOpenReportAfterReview = true;
       const res = await apiPost("/api/release/run-review", { suiteId: "all" });
       if (res.ok) {
-        showToast("已启动 4 项双版本构建、竞态单测与 Lite 零外联体检...", false, 3800);
+        showToast("已启动全面发版审查（含 OpenCodeReview），体检完成后将自动弹出「本次版本变更总览报告」！", false, 4500);
         await refreshReleaseStateOnly();
       } else {
+        state.autoOpenReportAfterReview = false;
         showToast(res.error || "无法启动审查", false, 4000);
       }
     });
@@ -5836,13 +8283,56 @@ function renderReviewView() {
   wrap.querySelectorAll("[data-run-single-suite]").forEach(btn => {
     btn.addEventListener("click", async () => {
       const sid = btn.getAttribute("data-run-single-suite");
-      state.openSuiteLogs.add(sid);
+      if (sid !== "ocr_review") {
+        state.openSuiteLogs.add(sid);
+      }
       const res = await apiPost("/api/release/run-review", { suiteId: sid });
       if (res.ok) {
-        showToast("已启动单项体检，正在实时捕获终端输出...", false, 3000);
+        showToast(
+          sid === "ocr_review"
+            ? "已启动 OpenCodeReview 增量代码审查（约 15~40 秒），完成后将自动渲染行级发现卡片..."
+            : "已启动单项体检，正在实时捕获终端输出...",
+          false,
+          3800
+        );
         await refreshReleaseStateOnly();
       } else {
         showToast(res.error || "运行失败", false, 3500);
+      }
+    });
+  });
+
+  wrap.querySelectorAll("[data-run-branch-ocr]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const br = btn.getAttribute("data-run-branch-ocr");
+      btn.disabled = true;
+      btn.textContent = "启动中…";
+      const res = await apiPost("/api/release/run-branch-ocr", { fromRef: "dev", toRef: br });
+      if (res.ok) {
+        showToast(`已启动子分支 dev..${br} 的 OpenCodeReview 增量代码审查！`, false, 3800);
+        await refreshReleaseStateOnly();
+      } else {
+        btn.disabled = false;
+        btn.textContent = "OCR 增量审查";
+        showToast(res.error || "无法启动子分支 OCR 审查", false, 3800);
+      }
+    });
+  });
+
+  wrap.querySelectorAll("[data-tern-ocr-from]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const fromRef = btn.getAttribute("data-tern-ocr-from");
+      const toRef = btn.getAttribute("data-tern-ocr-to") || "dev";
+      const origTxt = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "正在拉起 Tern...";
+      const res = await apiPost("/api/release/dispatch-ocr-tern", { fromRef, toRef, focusNow: true });
+      btn.disabled = false;
+      btn.textContent = origTxt;
+      if (res.ok) {
+        showToast(`已在 Tern 拉起「${res.tabTitle}」交互式 OpenCodeReview 深度审查会话！`, false, 6000, res.blockId || "");
+      } else {
+        showToast(res.error || "拉起 Tern 交互会话失败", false, 4200);
       }
     });
   });
@@ -5944,15 +8434,21 @@ function renderPublishView() {
               <h1 class="status-headline">准发通行证有效：当前线上 ${esc(rel.latestTag)} ➔ 准备发布 ${esc(chosenTag)}</h1>
               <p class="status-sub">已绑定纯净代码签名 <code class="inline-code">${esc(rel.source.sourceSig)}</code> (提交 <code class="inline-code">#${esc(rel.source.shortHead)}</code>)。请确认下方版本号与双语更新日志后执行发布。</p>
             </div>
-            <button type="button" class="action-btn" id="btnBackToReviewFromPub">回看审查报告</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="action-btn" id="btnPubViewReport">${DOC_REPORT_SVG}<span>查看本版变更报告</span></button>
+              <button type="button" class="action-btn" id="btnBackToReviewFromPub">返回审查页</button>
+            </div>
           </section>`
         : `<section class="gate-hero blocked">
             <div style="flex:1;min-width:260px;">
               <div class="status-badge" style="background:var(--bg-surface);border:1px solid var(--amber-border);color:var(--amber);">${LOCK_SVG}<span style="margin-left:4px;">发布门禁锁定中 · 需先通过发版前审查</span></div>
               <h1 class="status-headline">为保障线上主干与双版本物理隔离安全，未通过「发版前审查」前禁止触发正式发布</h1>
-              <p class="status-sub">你可以先在此提前起草保存 <code class="inline-code">CHANGELOG.md</code> 双语日志，但最终发布按钮需待全部 7 项审查绿灯后才会解锁。</p>
+              <p class="status-sub">你可以先在此点开「本版变更报告」或提前起草保存 <code class="inline-code">CHANGELOG.md</code> 双语日志，最终发布按钮待全部 ${rel.totalChecks} 项审查绿灯后自动解锁。</p>
             </div>
-            <button type="button" class="btn-primary" style="height:36px;padding:0 16px;" id="btnGoUnlockReview">前往「2. 发版前审查」解锁 ➔</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="action-btn" style="height:36px;" id="btnPubLockedViewReport">${DOC_REPORT_SVG}<span>查看本版变更报告</span></button>
+              <button type="button" class="btn-primary" style="height:36px;padding:0 16px;" id="btnGoUnlockReview">前往「2. 发版前审查」解锁 ➔</button>
+            </div>
           </section>`);
 
   const semverCardsHtml = (rel.versionOptions || []).map(opt => {
@@ -6088,7 +8584,10 @@ function renderPublishView() {
   if (goRev2) goRev2.addEventListener("click", () => switchViewMode("review"));
   const backRev = document.getElementById("btnBackToReviewFromPub");
   if (backRev) backRev.addEventListener("click", () => switchViewMode("review"));
-
+  const pubRep1 = document.getElementById("btnPubViewReport");
+  if (pubRep1) pubRep1.addEventListener("click", () => openReleaseReportModal());
+  const pubRep2 = document.getElementById("btnPubLockedViewReport");
+  if (pubRep2) pubRep2.addEventListener("click", () => openReleaseReportModal());
   wrap.querySelectorAll("[data-pick-semver]").forEach(card => {
     card.addEventListener("click", () => {
       state.selectedReleaseTag = card.getAttribute("data-pick-semver");
@@ -6201,13 +8700,417 @@ function renderPublishView() {
   }
 }
 
+const DOC_REPORT_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>';
+
+function renderInlineReleaseDigestCardHtml(rel) {
+  const rep = rel && rel.releaseReport;
+  if (!rep) return "";
+  const ml = rep.mainline || { updates: [], fixes: [], others: [], stats: {} };
+  const areas = rep.committedAreas || [];
+  const unmerged = rep.unmergedBranches || [];
+  const targetVer = state.selectedReleaseTag || rep.targetTag || rel.recommendedTag;
+
+  const renderMiniRows = (items, emptyHint) => {
+    if (!items || items.length === 0) {
+      return `<div style="font-size:12.5px;color:var(--text-muted);padding:6px 2px;">${esc(emptyHint)}</div>`;
+    }
+    return `<ul class="digest-mini-list">` + items.slice(0, 4).map(it => `
+      <li class="digest-mini-item ${it.sha ? "clickable" : ""}" ${it.sha ? `data-rev-wt="${esc(it.wtName || "mailbox")}" data-rev-sha="${esc(it.sha)}" data-rev-title="${esc(it.rawSubject || it.title)}"` : ""} title="${it.sha ? "点击查看此项提交的代码 Diff" : esc(it.detail || "")}">
+        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;"><strong>[${esc(it.scopeCn)}]</strong> ${esc(it.title)}</span>
+        ${it.shortSha ? `<span class="mono" style="color:var(--text-muted);flex-shrink:0;">#${esc(it.shortSha)}</span>` : ""}
+      </li>
+    `).join("") + (items.length > 4 ? `<li style="font-size:12px;color:var(--accent);padding-left:4px;">还有 ${items.length - 4} 项，点右上角展开完整报告查看…</li>` : "") + `</ul>`;
+  };
+
+  const areasMiniHtml = areas.length === 0
+    ? `<div style="font-size:12.5px;color:var(--text-muted);padding:6px 2px;">主线暂无已入库文件变更${rep.dirtyFiles && rep.dirtyFiles.length ? `（另有 ${rep.dirtyFiles.length} 个未提交本地文件）` : ""}</div>`
+    : `<ul class="digest-mini-list">` + areas.slice(0, 4).map(ar => `
+        <li class="digest-mini-item">
+          <span style="font-weight:500;">${esc(ar.areaName)}（${ar.files.length} 个文件）</span>
+          <span class="mono tabular" style="flex-shrink:0;"><span style="color:var(--green);">+${ar.additions}</span> / <span style="color:var(--red);">-${ar.deletions}</span></span>
+        </li>
+      `).join("") + `</ul>`;
+
+  return `<section class="gate-card">
+    <div class="gate-card-hdr">
+      <div class="gate-card-title">
+        ${DOC_REPORT_SVG}
+        <span>本次版本变更速览（${esc(rep.latestTag)} ➔ 预计 ${esc(targetVer)}：更新了什么 / 修复了什么 / 修改了什么）</span>
+        ${unmerged.length > 0 ? `<span class="tag tag-wip">另有 ${unmerged.length} 个子工位分支待合入</span>` : `<span class="tag tag-done">全工位成果已齐备</span>`}
+      </div>
+      <div style="display:flex;gap:7px;flex-wrap:wrap;">
+        <button type="button" class="mini-btn" id="btnInlineDownloadReportMd">下载报告 (.md)</button>
+        <button type="button" class="mini-btn dispatch" id="btnInlineOpenReportModal">打开完整变更报告弹窗</button>
+      </div>
+    </div>
+    <div class="digest-overview-grid">
+      <div class="digest-col">
+        <div class="digest-col-hdr">
+          <span>本次更新了什么（新功能与优化）</span>
+          <span class="count-chip tabular">${ml.updates.length}</span>
+        </div>
+        ${renderMiniRows(ml.updates, "当前主线暂无新功能提交")}
+      </div>
+      <div class="digest-col">
+        <div class="digest-col-hdr">
+          <span>本次修复了什么（Bug 与加固）</span>
+          <span class="count-chip tabular">${ml.fixes.length}</span>
+        </div>
+        ${renderMiniRows(ml.fixes, "当前主线暂无已入库 Bug 修复（若在 fix/hotfix 请先合入）")}
+      </div>
+      <div class="digest-col">
+        <div class="digest-col-hdr">
+          <span>本次修改了哪些模块</span>
+          <span class="mono tabular" style="font-size:12px;"><span style="color:var(--green);">+${ml.stats.additions || 0}</span> / <span style="color:var(--red);">-${ml.stats.deletions || 0}</span></span>
+        </div>
+        ${areasMiniHtml}
+      </div>
+    </div>
+  </section>`;
+}
+
+async function openReleaseReportModal(defaultScope = "") {
+  if (!state.releaseState) {
+    const relData = await apiGet("/api/release/state");
+    syncReleaseStateModel(relData);
+  }
+  const rep = state.releaseState && state.releaseState.releaseReport;
+  if (defaultScope) {
+    state.reportScope = defaultScope;
+  } else if (rep && rep.mainline.stats.commitCount === 0 && (rep.unmergedBranches || []).length > 0) {
+    state.reportScope = "combinedPreview";
+  } else if (!state.reportScope) {
+    state.reportScope = "mainline";
+  }
+  state.reportModalOpen = true;
+  renderReleaseReportModal();
+  document.getElementById("releaseReportModal").classList.add("open");
+}
+
+function closeReleaseReportModal() {
+  state.reportModalOpen = false;
+  document.getElementById("releaseReportModal").classList.remove("open");
+}
+
+function getActiveReportScopeObj() {
+  const rel = state.releaseState;
+  const rep = rel && rel.releaseReport;
+  if (!rep) return null;
+  return state.reportScope === "combinedPreview" ? rep.combinedPreview : rep.mainline;
+}
+
+function downloadReleaseReportMarkdown() {
+  const rel = state.releaseState;
+  const rep = rel && rel.releaseReport;
+  const sc = getActiveReportScopeObj();
+  if (!rep || !sc) return;
+  const targetVer = state.selectedReleaseTag || rep.targetTag || "next";
+  const suffix = state.reportScope === "combinedPreview" ? "-全工位预演" : "";
+  const filename = `MailLite-${targetVer}-版本变更审查报告${suffix}.md`;
+  const blob = new Blob([sc.markdown || ""], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast(`已导出版本审查文档：${filename}`, false, 3500);
+}
+
+function renderReleaseReportModal() {
+  const rel = state.releaseState;
+  const rep = rel && rel.releaseReport;
+  if (!rel || !rep) return;
+
+  const isPreviewAll = state.reportScope === "combinedPreview";
+  const sc = isPreviewAll ? rep.combinedPreview : rep.mainline;
+  const st = sc.stats || {};
+  const targetVer = state.selectedReleaseTag || rep.targetTag || rel.recommendedTag;
+  const approved = Boolean(rel.reviewApproved);
+  const unmerged = rep.unmergedBranches || [];
+
+  const hdrEl = document.getElementById("repModalHdr");
+  const bodyEl = document.getElementById("repModalBody");
+  const ftrEl = document.getElementById("repModalFtr");
+
+  hdrEl.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:6px;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span style="font-size:16px;font-weight:700;">MailLite ${esc(targetVer)} 本次版本变更与审查总览报告</span>
+        <span class="tag ${approved ? "tag-done" : "tag-wip"}">${approved ? `审查已通过 (${rel.passedCount}/${rel.totalChecks}) · 可直接发布` : `审查进度 ${rel.passedCount}/${rel.totalChecks} 项`}</span>
+      </div>
+      <div style="font-size:12.5px;color:var(--text-sec);">
+        对比基线：<code class="inline-code">${esc(rep.latestTag)}</code> ➔ <code class="inline-code">${esc(targetVer)}</code> · 主线 HEAD <code class="inline-code">#${esc(rel.source.shortHead)}</code> · 点击下方任意条目或文件可直接滑出代码 Diff 审阅
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      ${unmerged.length > 0 ? `
+        <div class="scope-switch" title="切换仅看已合入主线 dev 的实发内容，或预演合并各子工位分支后的完整变更清单">
+          <button type="button" class="scope-switch-btn ${!isPreviewAll ? "active" : ""}" data-rep-scope="mainline">主线已装车实发 (${rep.mainline.stats.commitCount})</button>
+          <button type="button" class="scope-switch-btn ${isPreviewAll ? "active" : ""}" data-rep-scope="combinedPreview">含待合入工位全貌 (${rep.combinedPreview.stats.commitCount})</button>
+        </div>
+      ` : ""}
+      <button type="button" class="action-btn" id="btnCloseReportTop">关闭 (Esc)</button>
+    </div>
+  `;
+
+  const renderChangeRowsHtml = (list, emptyText, accentTagCls) => {
+    if (!list || list.length === 0) {
+      return `<div class="report-row" style="color:var(--text-muted);">${esc(emptyText)}</div>`;
+    }
+    return list.map(it => `
+      <div class="report-row ${it.sha ? "clickable" : ""}" ${it.sha ? `data-rep-wt="${esc(it.wtName || "mailbox")}" data-rep-sha="${esc(it.sha)}" data-rep-title="${esc(it.rawSubject || it.title)}"` : ""}>
+        <div style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1;">
+          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+            <span class="tag ${accentTagCls}">${esc(it.scopeCn)}</span>
+            <span class="tag ${it.branch === "dev" ? "tag-done" : "tag-wip"}">${esc(it.source)}</span>
+            <strong style="font-size:13.5px;color:var(--text-main);">${fmtRich(it.title)}</strong>
+          </div>
+          ${it.detail ? `<div style="font-size:12px;color:var(--text-muted);">${esc(it.detail)}</div>` : ""}
+        </div>
+        ${it.shortSha ? `<span class="mono" style="color:var(--accent);flex-shrink:0;font-weight:600;">#${esc(it.shortSha)} · 看代码 ➔</span>` : ""}
+      </div>
+    `).join("");
+  };
+
+  const areasDetailHtml = (rep.committedAreas || []).length === 0
+    ? `<div class="report-row" style="color:var(--text-muted);">当前主线 <code class="inline-code">dev</code> 相对 <code class="inline-code">${esc(rep.latestTag)}</code> 暂无已入库的文件差异。</div>`
+    : (rep.committedAreas || []).map(ar => `
+        <div class="report-row" style="flex-direction:column;gap:8px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;width:100%;flex-wrap:wrap;gap:8px;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <strong style="font-size:13.5px;">${esc(ar.areaName)}</strong>
+              <span class="tag tag-scope">${ar.files.length} 个已入库文件</span>
+            </div>
+            <span class="mono tabular"><span style="color:var(--green);">+${ar.additions}</span> / <span style="color:var(--red);">-${ar.deletions}</span> 行</span>
+          </div>
+          <div class="dirty-chip-list" style="margin-top:0;">
+            ${ar.files.map(f => `
+              <span class="dirty-file-chip" data-rep-file-path="${esc(f.path)}" data-rep-file-desc="${esc(f.desc)}" data-rep-file-area="${esc(ar.areaName)}" title="${esc(f.desc)} — 点击查看具体修改代码">
+                <span class="tag tag-done" style="padding:0 5px;font-size:10.5px;">${esc(f.status)}</span>
+                <span>${esc(f.desc)}</span>
+                <span class="mono" style="color:var(--text-muted);">${esc(f.path)}</span>
+              </span>
+            `).join("")}
+          </div>
+        </div>
+      `).join("");
+
+  const dirtyWarnHtml = (rep.dirtyFiles && rep.dirtyFiles.length > 0)
+    ? `<div class="report-sec">
+        <div class="report-sec-hdr">
+          <span style="color:var(--amber);">附：主线当前尚未提交的本地改动（共 ${rep.dirtyFiles.length} 个文件 · 未提交前不会打入正式发版包）</span>
+        </div>
+        <div class="report-row">
+          <div class="dirty-chip-list" style="margin-top:0;">
+            ${rep.dirtyFiles.map(df => `
+              <span class="dirty-file-chip" data-rep-dirty-path="${esc(df.path)}" title="${esc(df.areaName)} · ${esc(df.desc)} — 点击查看未保存代码对比">
+                <span class="tag tag-wip" style="padding:0 5px;font-size:10.5px;">${esc(df.status)}</span>
+                <span>${esc(df.areaName)}</span>
+                <span class="mono" style="color:var(--text-muted);">${esc(df.path)}</span>
+              </span>
+            `).join("")}
+          </div>
+        </div>
+      </div>`
+    : "";
+
+  const unmergedAlertHtml = (!isPreviewAll && unmerged.length > 0)
+    ? `<div class="dep-notice" style="justify-content:space-between;flex-wrap:wrap;">
+        <span>防漏提示：检测到 <strong>${unmerged.map(u => `${u.branch}(${u.aheadCount}提交)`).join("、")}</strong> 还在子工位尚未合入主线 <code class="inline-code">dev</code>。若本版需要带上这些修复或功能，请先合入主线再发版。</span>
+        <button type="button" class="mini-btn dispatch" id="btnSwitchPreviewAllInBody">切换预演合并后的全貌</button>
+      </div>`
+    : "";
+
+  bodyEl.innerHTML = `
+    <div class="report-stat-grid tabular">
+      <div class="report-stat-box">
+        <span class="report-stat-val" style="color:var(--green);">${st.updateCount || 0} 项</span>
+        <span class="report-stat-lbl">本次更新（新功能与优化）</span>
+      </div>
+      <div class="report-stat-box">
+        <span class="report-stat-val" style="color:var(--amber);">${st.fixCount || 0} 项</span>
+        <span class="report-stat-lbl">本次修复（Bug 与稳定性）</span>
+      </div>
+      <div class="report-stat-box">
+        <span class="report-stat-val">${st.areaCount || 0} 个模块 / ${st.fileCount || 0} 文件</span>
+        <span class="report-stat-lbl">主线已入库修改范围</span>
+      </div>
+      <div class="report-stat-box">
+        <span class="report-stat-val mono"><span style="color:var(--green);">+${st.additions || 0}</span> / <span style="color:var(--red);">-${st.deletions || 0}</span></span>
+        <span class="report-stat-lbl">净增删代码行数（共 ${st.commitCount || 0} 提交）</span>
+      </div>
+    </div>
+
+    ${unmergedAlertHtml}
+
+    <div class="report-sec">
+      <div class="report-sec-hdr">
+        <span>一、本次更新了什么（新功能与体验升级）</span>
+        <span class="count-chip tabular">${(sc.updates || []).length}</span>
+      </div>
+      <div>${renderChangeRowsHtml(sc.updates, "本范围内没有新功能提交（纯修复或维护小版本）", "tag-scope")}</div>
+    </div>
+
+    <div class="report-sec">
+      <div class="report-sec-hdr">
+        <span>二、本次修复了什么（Bug 修复与问题清零）</span>
+        <span class="count-chip tabular">${(sc.fixes || []).length}</span>
+      </div>
+      <div>${renderChangeRowsHtml(sc.fixes, isPreviewAll ? "本范围内暂无单独的 Bug 修复记录" : "当前主线 dev 暂无已入库 Bug 修复（若已在 fix/hotfix 修好，可点右上角「含待合入工位全貌」预览或先合入主线）", "tag-wip")}</div>
+    </div>
+
+    ${(sc.others && sc.others.length > 0) ? `
+      <div class="report-sec">
+        <div class="report-sec-hdr">
+          <span>三、工程构建、文档与协同规范更新</span>
+          <span class="count-chip tabular">${sc.others.length}</span>
+        </div>
+        <div>${renderChangeRowsHtml(sc.others, "", "tag-plan")}</div>
+      </div>
+    ` : ""}
+
+    <div class="report-sec">
+      <div class="report-sec-hdr">
+        <span>${(sc.others && sc.others.length > 0) ? "四" : "三"}、本次修改了软件的哪些模块与文件（主线 ${esc(rep.latestTag)}..dev 已入库对比）</span>
+        <span class="mono" style="font-size:12px;color:var(--text-muted);">点击任意文件芯片可对照查看修改代码</span>
+      </div>
+      <div>${areasDetailHtml}</div>
+    </div>
+
+    <div class="report-sec">
+      <div class="report-sec-hdr">
+        <span>${(sc.others && sc.others.length > 0) ? "五" : "四"}、OpenCodeReview 代码红线与缺陷审查结论（.opencodereview/rule.json）</span>
+        <span class="mono" style="font-size:12px;color:var(--text-muted);">${rep.ocrReport ? `已审 ${rep.ocrReport.coverage?.reviewedFiles ?? 0}/${rep.ocrReport.coverage?.totalReviewable ?? 0} 文件` : "增量代码质量门禁"}</span>
+      </div>
+      <div style="padding:${rep.ocrReport ? "8px 12px" : "0"};">
+        ${rep.ocrReport
+          ? renderOcrReportBoxHtml(rep.ocrReport, false)
+          : `<div class="report-row" style="align-items:center;">
+              <span style="color:var(--text-sec);">当前尚未运行主线 <code class="inline-code">${esc(rep.latestTag)}..dev</code> 的 OpenCodeReview 自动化审查。</span>
+              <button type="button" class="mini-btn dispatch" id="btnModalRunMainOcr" ${rel.reviewRun && rel.reviewRun.running ? "disabled" : ""}>${rel.reviewRun && rel.reviewRun.runningSuite === "ocr_review" ? "OCR 正在审查中…" : "立即运行 OpenCodeReview 审查"}</button>
+            </div>`}
+      </div>
+    </div>
+
+    ${dirtyWarnHtml}
+  `;
+  ftrEl.innerHTML = `
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="action-btn" id="btnCopyReportMd">复制 Markdown 报告文档</button>
+      <button type="button" class="action-btn" id="btnDownloadReportMd">下载报告 (.md)</button>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="action-btn" id="btnCloseReportFtr">继续留在审查页</button>
+      <button type="button" class="${approved ? "btn-success" : "btn-primary"}" style="height:34px;padding:0 15px;" id="btnReportGoPublish">
+        <span>${approved ? `核对无误 · 带入日志去发布 ${esc(targetVer)} ➔` : `带入双语日志草稿 · 前往发布界面 ➔`}</span>
+      </button>
+    </div>
+  `;
+
+  document.getElementById("btnCloseReportTop").addEventListener("click", closeReleaseReportModal);
+  document.getElementById("btnCloseReportFtr").addEventListener("click", closeReleaseReportModal);
+
+  hdrEl.querySelectorAll("[data-rep-scope]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.reportScope = btn.getAttribute("data-rep-scope");
+      renderReleaseReportModal();
+    });
+  });
+
+  const swAllBtn = document.getElementById("btnSwitchPreviewAllInBody");
+  if (swAllBtn) {
+    swAllBtn.addEventListener("click", () => {
+      state.reportScope = "combinedPreview";
+      renderReleaseReportModal();
+    });
+  }
+
+  bodyEl.querySelectorAll("[data-rep-sha]").forEach(row => {
+    row.addEventListener("click", () => {
+      openCommitDrawer(
+        row.getAttribute("data-rep-wt") || "mailbox",
+        row.getAttribute("data-rep-sha"),
+        row.getAttribute("data-rep-title") || "提交详情"
+      );
+    });
+  });
+
+  bodyEl.querySelectorAll("[data-rep-file-path]").forEach(chip => {
+    chip.addEventListener("click", () => {
+      openFileDrawer(
+        {
+          path: chip.getAttribute("data-rep-file-path"),
+          desc: chip.getAttribute("data-rep-file-desc"),
+          areaName: chip.getAttribute("data-rep-file-area"),
+          source: "已提交入库",
+          wtName: "mailbox",
+        },
+        `range:${rep.latestTag}..dev`
+      );
+    });
+  });
+
+  bodyEl.querySelectorAll("[data-rep-dirty-path]").forEach(chip => {
+    chip.addEventListener("click", () => {
+      const p = chip.getAttribute("data-rep-dirty-path");
+      openFileDrawer({ path: p, desc: p, areaName: "主线未提交改动", source: "工作区未提交", wtName: "mailbox" }, "current");
+    });
+  });
+
+  bindOcrFindingCardClicks(bodyEl);
+
+  const modalOcrBtn = document.getElementById("btnModalRunMainOcr");
+  if (modalOcrBtn) {
+    modalOcrBtn.addEventListener("click", async () => {
+      modalOcrBtn.disabled = true;
+      modalOcrBtn.textContent = "启动中…";
+      const res = await apiPost("/api/release/run-review", { suiteId: "ocr_review" });
+      if (res.ok) {
+        showToast("已在后台启动主线 OpenCodeReview 代码审查，完成后本报告将自动刷新！", false, 4000);
+        await refreshReleaseStateOnly();
+      } else {
+        modalOcrBtn.disabled = false;
+        modalOcrBtn.textContent = "立即运行 OpenCodeReview 审查";
+        showToast(res.error || "无法启动 OCR 审查", false, 3800);
+      }
+    });
+  }
+  document.getElementById("btnCopyReportMd").addEventListener("click", async () => {
+    await copyToClipboard(sc.markdown || "");
+    showToast("已复制完整 Markdown 版本变更审查报告到剪贴板！", false, 3200);
+  });
+
+  document.getElementById("btnDownloadReportMd").addEventListener("click", () => {
+    downloadReleaseReportMarkdown();
+  });
+
+  document.getElementById("btnReportGoPublish").addEventListener("click", () => {
+    if (!state.changelogDraftText.trim() && rel.changelog && rel.changelog.draft) {
+      state.changelogDraftText = rel.changelog.draft;
+      state.changelogDirty = true;
+    }
+    closeReleaseReportModal();
+    switchViewMode("publish");
+  });
+}
+
+document.getElementById("releaseReportModal").addEventListener("click", e => {
+  if (e.target && e.target.id === "releaseReportModal") {
+    closeReleaseReportModal();
+  }
+});
+
 refresh();
 
-// 每 4 秒无感自动同步外部 Tern AI 会话运行状态与文件变更（正在输入、传图、看大图、编辑或查看代码抽屉时自动避让）
+// 每 4 秒无感自动同步外部 Tern AI 会话运行状态与文件变更（正在输入、传图、看大图、编辑、查看报告弹窗或查看代码抽屉时自动避让）
 setInterval(() => {
   if (document.hidden) return;
   if (state.editingLine !== null) return;
   if (state.uploadingCount > 0) return;
+  if (state.reportModalOpen) return;
   if (document.getElementById("lightbox").classList.contains("open")) return;
   if (document.getElementById("codeDrawer").classList.contains("open")) return;
   const act = document.activeElement;
@@ -6227,6 +9130,8 @@ class CockpitHandler(BaseHTTPRequestHandler):
         return
 
     def _send_json(self, payload: Any, status: int = 200) -> None:
+        if getattr(self, "command", "") == "POST":
+            invalidate_fast_caches()
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -6280,6 +9185,10 @@ class CockpitHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/release/state":
             self._send_json(build_release_gate_payload())
+            return
+        if parsed.path == "/api/github/status":
+            force = qs.get("force", ["0"])[0] in ("1", "true", "yes")
+            self._send_json(get_github_hub_snapshot(force=force))
             return
         if parsed.path.startswith("/api/media/"):
             fname = parsed.path[len("/api/media/") :]
@@ -6378,6 +9287,26 @@ class CockpitHandler(BaseHTTPRequestHandler):
             port = self.server.server_address[1] if hasattr(self.server, "server_address") else DEFAULT_PORT
             self._send_json(mount_cockpit_in_tern(str(body.get("mode", "beside")), int(port)))
             return
+        if self.path == "/api/github/import-issue":
+            self._send_json(
+                import_github_issue_to_todo(
+                    int(body.get("number", 0)),
+                    str(body.get("title", "")),
+                    str(body.get("url", "")),
+                    str(body.get("kind", "fix")),
+                    str(body.get("assignee", "")),
+                    bool(body.get("dispatchNow", False)),
+                )
+            )
+            return
+        if self.path == "/api/github/close-issue":
+            self._send_json(
+                close_github_issue_remote(
+                    int(body.get("number", 0)),
+                    str(body.get("comment", "")),
+                )
+            )
+            return
         if self.path == "/api/release/run-review":
             self._send_json(start_automated_review_run(str(body.get("suiteId", "all"))))
             return
@@ -6385,6 +9314,22 @@ class CockpitHandler(BaseHTTPRequestHandler):
             self._send_json(
                 dispatch_branch_merge_to_mainline(
                     str(body.get("branch", "")), bool(body.get("focusNow", True))
+                )
+            )
+            return
+        if self.path == "/api/release/run-branch-ocr":
+            self._send_json(
+                start_branch_ocr_run(
+                    str(body.get("fromRef", "dev")), str(body.get("toRef", ""))
+                )
+            )
+            return
+        if self.path == "/api/release/dispatch-ocr-tern":
+            self._send_json(
+                dispatch_interactive_ocr_in_tern(
+                    str(body.get("fromRef", "")),
+                    str(body.get("toRef", "dev")),
+                    bool(body.get("focusNow", True)),
                 )
             )
             return
@@ -6461,6 +9406,18 @@ def start_daemon_if_needed(port: int, open_browser: bool) -> int:
 
 
 def main() -> int:
+    standalone_pkg = ROOT_DIR.parent / "release-cockpit"
+    standalone_preset = standalone_pkg / "presets" / "maillite.cockpit.json"
+    if (standalone_pkg / "release_cockpit" / "cli.py").is_file() and standalone_preset.is_file():
+        if PID_FILE.exists():
+            stop_daemon()
+        if str(standalone_pkg) not in sys.path:
+            sys.path.insert(0, str(standalone_pkg))
+        from release_cockpit.cli import main as standalone_main  # type: ignore
+
+        forwarded = ["--repo", str(ROOT_DIR), "--config", str(standalone_preset), *sys.argv[1:]]
+        return int(standalone_main(forwarded))
+
     parser = argparse.ArgumentParser(description="MailLite 新版本发版统筹看板")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"本地监听端口 (默认 {DEFAULT_PORT})")
     parser.add_argument("--serve", action="store_true", help="前台直接运行 HTTP 服务")
@@ -6484,6 +9441,15 @@ def main() -> int:
             threading.Thread(target=server_v6.serve_forever, daemon=True).start()
         except Exception:
             server_v6 = None
+        def _warmup_caches_on_boot() -> None:
+            try:
+                list_maillite_conversations()
+                build_dashboard_payload("current", "all")
+                build_release_gate_payload()
+            except Exception:
+                pass
+
+        threading.Thread(target=_warmup_caches_on_boot, daemon=True).start()
         try:
             server_v4.serve_forever()
         except KeyboardInterrupt:

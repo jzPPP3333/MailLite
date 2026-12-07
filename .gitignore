@@ -33,6 +33,8 @@ data/
 private_*/
 
 # 系统与编辑器文件
+__pycache__/
+*.py[cod]
 .DS_Store
 **/.DS_Store
 Thumbs.db
