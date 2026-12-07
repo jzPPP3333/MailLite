@@ -44,6 +44,7 @@ import {
   getAttachmentPreviewKind,
   type PreviewAttachmentTarget,
 } from '../components/AttachmentPreviewModal';
+import { SenderAvatar } from '../components/SenderAvatar';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import type { ActiveChatTarget } from './TelegramChatList';
@@ -299,13 +300,25 @@ export const TelegramContactInspector: React.FC<
             <div className="w-16 h-16 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white shadow-xs">
               <KeyRound className="w-7 h-7" />
             </div>
+          ) : !isChannel ? (
+            <SenderAvatar
+              address={emailAddr || avatarSeed}
+              name={title}
+              sizeClass="w-16 h-16 shadow-xs"
+              roundedClass={resolvedCat === 'feeds' ? 'rounded-2xl' : 'rounded-full'}
+              tgFallback={
+                <div
+                  className={`w-16 h-16 ${
+                    resolvedCat === 'feeds' ? 'rounded-2xl' : 'rounded-full'
+                  } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-lg shadow-xs`}
+                >
+                  {initials}
+                </div>
+              }
+            />
           ) : (
             <div
-              className={`w-16 h-16 ${
-                !isChannel && resolvedCat === 'feeds'
-                  ? 'rounded-2xl'
-                  : 'rounded-full'
-              } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-lg shadow-xs`}
+              className={`w-16 h-16 rounded-full bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-lg shadow-xs`}
             >
               {initials}
             </div>

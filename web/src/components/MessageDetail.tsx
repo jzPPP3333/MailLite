@@ -17,7 +17,6 @@ import {
   RefreshCw,
   Image as ImageIcon,
   ShieldCheck,
-  Link2,
   ExternalLink,
   MoreHorizontal,
   Reply,
@@ -49,6 +48,7 @@ import {
   type PreviewAttachmentTarget,
 } from './AttachmentPreviewModal';
 import { MailSandboxFrame } from './MailSandboxFrame';
+import { SenderAvatar } from './SenderAvatar';
 
 function parseRecipientEmails(raw?: string): string[] {
   if (!raw) return [];
@@ -233,9 +233,12 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     return () => window.clearTimeout(timer);
   }, [loading, detail]);
 
+  const islandShellCls =
+    'flex-1 bg-white dark:bg-[#12161f] md:rounded-2xl md:border md:border-[#dce1e9] md:dark:border-white/[0.08] md:shadow-2xs md:overflow-hidden';
+
   if (loading && !detail && showInitialLoading) {
     return (
-      <main className="flex-1 bg-slate-50 dark:bg-slate-950 flex items-center justify-center text-xs text-slate-400 dark:text-slate-500 h-full">
+      <main className={`${islandShellCls} flex items-center justify-center text-xs text-slate-400 dark:text-slate-500 h-full`}>
         {tr('正在读取邮件正文...', 'Loading message...')}
       </main>
     );
@@ -243,7 +246,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
   if (!detail) {
     return (
-      <main className="flex-1 bg-slate-50 dark:bg-slate-950 flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 select-none h-full px-6 text-center">
+      <main className={`${islandShellCls} flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 select-none h-full px-6 text-center`}>
         <MailOpen className="w-12 h-12 text-slate-300 dark:text-slate-700 mb-3 stroke-[1.2]" />
         <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
           {tr('选择一封邮件查看详情', 'Select a message to read')}
@@ -358,9 +361,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     'p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer';
 
   return (
-    <main className="flex-1 bg-slate-50 dark:bg-slate-950 flex flex-col min-w-0 h-full safe-area-top safe-area-bottom">
-      {/* 极简瘦身顶部工具栏：仅常驻高频操作 + ⋯ 更多渐进式披露菜单 */}
-      <div className="h-14 px-3 md:px-6 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+    <main className={`${islandShellCls} flex flex-col min-w-0 h-full safe-area-top safe-area-bottom`}>
+      {/* 极简瘦身顶部工具栏：仅常驻高频操作 + ⋯ 更多渐进式披露菜单（严格 h-14 与左中两岛水平贯通） */}
+      <div className="h-14 px-4 md:px-6 bg-white dark:bg-[#12161f] border-b border-[#eef1f6] dark:border-white/[0.07] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-1 min-w-0">
           <button
             type="button"
@@ -800,261 +803,260 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
         </div>
       </div>
 
-      {/* 邮件头部信息卡 */}
-      <div className="px-4 md:px-6 py-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0 space-y-3">
-        <div>
-          <h1 className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug break-words">
-            {detail.subject || tr('（无主题）', '(No subject)')}
-          </h1>
-          {showTranslated && translatedSubject && (
-            <div className="mt-1.5 flex items-start justify-between gap-2 text-sm text-blue-900 dark:text-blue-200 bg-blue-50/80 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-800/60 px-3 py-1.5 rounded-lg">
-              <div className="flex items-start gap-2 min-w-0">
-                <Languages className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-                <span className="font-medium break-words">
-                  {translatedSubject}
-                </span>
-              </div>
+      {/* 邮件头部信息区（严格锁定 24px 垂直基准线 + 按需 36px 紧凑单行胶囊条） */}
+      {(() => {
+        const isOutboundDetail = detail.direction === 'outbound';
+        const avatarAddr = isOutboundDetail ? detail.to_address : detail.from_address;
+        const avatarLabel = isOutboundDetail ? detail.to_address : detail.from_name;
+        const validVerifyUrl =
+          detail.verify_url && /^https?:\/\//i.test(detail.verify_url.trim())
+            ? detail.verify_url.trim()
+            : '';
+        const showBlockedImgHint =
+          viewMode === 'html' && detail.has_remote_images && !allowRemoteImages;
+        const showSmartStrip =
+          Boolean(detail.otp_code) || Boolean(validVerifyUrl) || showBlockedImgHint;
 
-              <div className="flex items-center gap-2 shrink-0 text-xs pt-0.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setTransMode((m) => (m === 'zh' ? 'bilingual' : 'zh'))
-                  }
-                  className="text-blue-700/80 hover:text-blue-900 dark:text-blue-300 dark:hover:text-blue-100 font-medium cursor-pointer"
-                >
-                  {transMode === 'bilingual'
-                    ? tr('双语', 'Bilingual')
-                    : tr('译文', 'Translated')}
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
+        return (
+          <div className="px-4 md:px-6 pt-4 pb-3.5 bg-white dark:bg-[#12161f] border-b border-[#eef1f6] dark:border-white/[0.07] shrink-0 space-y-3">
+            <div className="flex items-start gap-3">
+              <SenderAvatar
+                address={avatarAddr}
+                name={avatarLabel}
+                sizeClass="w-10 h-10 mt-0.5"
+                roundedClass="rounded-[10px]"
+              />
 
-        {translateErr && (
-          <div className="px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-700 dark:text-rose-300">
-            {translateErr}
-          </div>
-        )}
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex items-baseline justify-between gap-3">
+                  <h1 className="text-[17px] font-bold text-slate-900 dark:text-slate-100 leading-snug break-words">
+                    {detail.subject || tr('（无主题）', '(No subject)')}
+                  </h1>
+                  <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                    {new Date(detail.received_at).toLocaleString(
+                      isEn ? 'en-US' : 'zh-CN',
+                      { hour12: false }
+                    )}
+                  </span>
+                </div>
 
-        <div className="flex flex-wrap items-start justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <div className="space-y-0.5 min-w-0">
-            <div className="truncate">
-              <span className="font-semibold text-slate-800 dark:text-slate-200">
-                {detail.from_name || detail.from_address}
-              </span>
-              {detail.from_name && detail.from_address && (
-                <span className="text-slate-400 dark:text-slate-500 ml-1.5">
-                  &lt;{detail.from_address}&gt;
-                </span>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-              <span>
-                {tr('收件人:', 'To:')}{' '}
-                <strong className="font-medium text-blue-700 bg-blue-50 dark:text-blue-300 dark:bg-blue-500/15 px-1.5 py-0.5 rounded">
-                  {detail.account_email}
-                </strong>
-                {detail.to_address &&
-                  detail.to_address.trim().toLowerCase() !==
-                    detail.account_email.trim().toLowerCase() && (
-                    <span className="ml-1 text-slate-500 dark:text-slate-400">
-                      → {detail.to_address}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                  <span className="truncate max-w-full">
+                    <strong className="font-semibold text-slate-800 dark:text-slate-200">
+                      {detail.from_name || detail.from_address}
+                    </strong>
+                    {detail.from_name && detail.from_address && (
+                      <span className="text-slate-400 dark:text-slate-500 ml-1">
+                        &lt;{detail.from_address}&gt;
+                      </span>
+                    )}
+                  </span>
+
+                  <span className="text-slate-300 dark:text-slate-600">·</span>
+
+                  <span className="inline-flex flex-wrap items-center gap-1.5 text-[11.2px]">
+                    <span>{tr('收件人:', 'To:')}</span>
+                    <strong className="font-medium text-blue-700 bg-blue-50 dark:text-blue-300 dark:bg-blue-500/18 px-1.5 py-0.5 rounded-[5px]">
+                      {detail.account_email}
+                    </strong>
+                    {detail.to_address &&
+                      detail.to_address.trim().toLowerCase() !==
+                        detail.account_email.trim().toLowerCase() && (
+                        <span className="text-slate-500 dark:text-slate-400">
+                          → {detail.to_address}
+                        </span>
+                      )}
+                  </span>
+
+                  {detail.mailbox && detail.mailbox.toUpperCase() !== 'INBOX' && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-medium">
+                      {detail.mailbox}
                     </span>
                   )}
-              </span>
-              {detail.mailbox && detail.mailbox.toUpperCase() !== 'INBOX' && (
-                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium">
-                  {detail.mailbox}
-                </span>
-              )}
-              {detail.raw_size > 0 && (
-                <span className="text-slate-400 dark:text-slate-500">
-                  · {tr(`大小 ${formatBytes(detail.raw_size)}`, `Size ${formatBytes(detail.raw_size)}`)}
-                </span>
-              )}
-            </div>
-            {detail.cc_address && detail.cc_address.trim() && (
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
-                <span className="font-medium text-slate-600 dark:text-slate-300">
-                  {tr('抄送 (Cc):', 'Cc:')}
-                </span>{' '}
-                <span>{detail.cc_address}</span>
-              </div>
-            )}
-          </div>
 
-          <div className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
-            {new Date(detail.received_at).toLocaleString(
-              isEn ? 'en-US' : 'zh-CN',
-              {
-                hour12: false,
-              }
-            )}
-          </div>
-        </div>
-
-        {/* 醒目的验证码复制横幅 */}
-        {detail.otp_code && (
-          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/45 border border-emerald-200 dark:border-emerald-800/60">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                <KeyRound className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
-                  {tr('自动识别到验证码', 'Verification Code Detected')}
+                  {detail.raw_size > 0 && (
+                    <span className="text-[11.2px] text-slate-400 dark:text-slate-500">
+                      · {tr(`大小 ${formatBytes(detail.raw_size)}`, `Size ${formatBytes(detail.raw_size)}`)}
+                    </span>
+                  )}
                 </div>
-                <div className="text-base font-mono font-bold text-emerald-950 dark:text-emerald-100 tracking-wider truncate">
-                  {detail.otp_code}
-                </div>
+
+                {detail.cc_address && detail.cc_address.trim() && (
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
+                    <span className="font-medium text-slate-600 dark:text-slate-300">
+                      {tr('抄送 (Cc):', 'Cc:')}
+                    </span>{' '}
+                    <span>{detail.cc_address}</span>
+                  </div>
+                )}
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={handleCopyCode}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors shrink-0 cursor-pointer"
-            >
-              {copiedOTP ? (
-                <>
-                  <Check className="w-3.5 h-3.5" />
-                  <span>{tr('已复制', 'Copied')}</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>{tr('一键复制', 'Copy Code')}</span>
-                </>
-              )}
-            </button>
-          </div>
-        )}
+            {showTranslated && translatedSubject && (
+              <div className="flex items-start justify-between gap-2 text-sm text-blue-900 dark:text-blue-200 bg-blue-50/80 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-800/60 px-3 py-1.5 rounded-lg">
+                <div className="flex items-start gap-2 min-w-0">
+                  <Languages className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                  <span className="font-medium break-words">
+                    {translatedSubject}
+                  </span>
+                </div>
 
-        {/* 识别到确认/激活链接快捷条 */}
-        {detail.verify_url && /^https?:\/\//i.test(detail.verify_url.trim()) && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200/80 dark:border-blue-800/60">
-            <div className="flex items-center gap-2 min-w-0 text-xs text-blue-800 dark:text-blue-200 font-medium">
-              <Link2 className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-              <span className="truncate">
-                {tr(
-                  '自动识别到验证 / 激活确认链接',
-                  'Verification / Activation Link Detected'
-                )}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <a
-                href={detail.verify_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium"
-              >
-                <span>{tr('打开确认链接', 'Open Link')}</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
-              <button
-                type="button"
-                onClick={async () => {
-                  await copyText(detail.verify_url!);
-                  setCopiedVerify(true);
-                  setTimeout(() => setCopiedVerify(false), 1800);
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-medium cursor-pointer"
-              >
-                {copiedVerify ? (
-                  <>
-                    <Check className="w-3 h-3" />
-                    <span>{tr('已复制', 'Copied')}</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3 h-3" />
-                    <span>{tr('复制链接', 'Copy Link')}</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* 附件卡片列表（图片/PDF 点击原生轻预览，右侧小图标支持一键直下） */}
-        {downloadableAttachments.length > 0 && (
-          <div className="pt-1 flex flex-wrap gap-2">
-            {downloadableAttachments.map((att) => {
-              const previewKind = getAttachmentPreviewKind(att);
-              const downloadUrl = api.getAttachmentUrl(detail.id, att.id, false);
-              return (
-                <div
-                  key={att.id}
-                  className="inline-flex items-center rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 transition-colors overflow-hidden"
-                >
-                  <a
-                    href={downloadUrl}
-                    download={previewKind ? undefined : att.filename}
-                    onClick={(e) => handleAttachmentClick(e, att)}
-                    title={
-                      previewKind
-                        ? tr('点击预览附件', 'Click to preview')
-                        : tr('点击下载附件', 'Click to download')
+                <div className="flex items-center gap-2 shrink-0 text-xs pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTransMode((m) => (m === 'zh' ? 'bilingual' : 'zh'))
                     }
-                    className="inline-flex items-center gap-2 pl-3 pr-2 py-1.5 cursor-pointer"
+                    className="text-blue-700/80 hover:text-blue-900 dark:text-blue-300 dark:hover:text-blue-100 font-medium cursor-pointer"
                   >
-                    {previewKind ? (
-                      <Eye className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                    ) : (
-                      <Paperclip className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
-                    )}
-                    <span className="max-w-[180px] truncate font-medium">
-                      {att.filename}
-                    </span>
-                    <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                      ({att.size > 0 ? formatBytes(att.size) : tr('未知大小', 'Unknown size')})
-                    </span>
-                  </a>
-                  <a
-                    href={downloadUrl}
-                    download={att.filename}
-                    onClick={(e) => e.stopPropagation()}
-                    title={tr('下载原文件', 'Download original file')}
-                    aria-label={tr('下载原文件', 'Download original file')}
-                    className="px-2 py-1.5 border-l border-slate-200/80 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-blue-600 dark:text-blue-400 transition-colors"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                  </a>
+                    {transMode === 'bilingual'
+                      ? tr('双语', 'Bilingual')
+                      : tr('译文', 'Translated')}
+                  </button>
                 </div>
-              );
-            })}
-          </div>
-        )}
+              </div>
+            )}
 
-        {/* 仅在当前屏蔽外链图片时展示恢复加载提示条 */}
-        {viewMode === 'html' && detail.has_remote_images && !allowRemoteImages && (
-          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-100/80 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 text-xs">
-            <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 min-w-0">
-              <ShieldCheck className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-              <span className="truncate">
-                {tr(
-                  '已屏蔽本封邮件的外部图片，点击右侧可恢复显示',
-                  'External images are blocked for this email'
+            {translateErr && (
+              <div className="px-3 py-2 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-700 dark:text-rose-300">
+                {translateErr}
+              </div>
+            )}
+
+            {/* 按需 36px 紧凑单行胶囊工具条（无验证码/激活链接/图片拦截时自动隐身） */}
+            {showSmartStrip && (
+              <div className="min-h-9 px-2.5 py-1 rounded-[9px] bg-[#f8fafc] dark:bg-[#0d1017] border border-slate-200/85 dark:border-white/[0.075] flex flex-wrap items-center gap-2 text-xs">
+                {detail.otp_code && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[6px] bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-900 dark:text-emerald-200 font-semibold">
+                    <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span className="font-mono text-[13px] tracking-wider font-bold">
+                      {detail.otp_code}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyCode}
+                      className="ml-0.5 inline-flex items-center gap-1 px-1.5 py-[1.5px] rounded-[4px] bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-semibold transition-colors cursor-pointer"
+                    >
+                      {copiedOTP ? (
+                        <>
+                          <Check className="w-2.5 h-2.5" />
+                          <span>{tr('已复制', 'Copied')}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-2.5 h-2.5" />
+                          <span>{tr('一键复制', 'Copy')}</span>
+                        </>
+                      )}
+                    </button>
+                  </span>
                 )}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setAllowRemoteImages(true)}
-              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500 font-medium cursor-pointer"
-            >
-              <ImageIcon className="w-3 h-3" />
-              <span>{tr('显示图片', 'Load Images')}</span>
-            </button>
-          </div>
-        )}
-      </div>
 
-      {/* 正文内容区 */}
-      <div className="flex-1 p-3 md:p-4 overflow-hidden flex flex-col">
+                {validVerifyUrl && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <a
+                      href={validVerifyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] bg-blue-50 hover:bg-blue-100/80 dark:bg-blue-500/16 dark:hover:bg-blue-500/24 border border-blue-200/90 dark:border-blue-500/30 text-blue-700 dark:text-blue-300 font-medium transition-colors"
+                    >
+                      <ExternalLink className="w-3 h-3 shrink-0" />
+                      <span>{tr('打开确认链接', 'Open Link')}</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await copyText(validVerifyUrl);
+                        setCopiedVerify(true);
+                        setTimeout(() => setCopiedVerify(false), 1800);
+                      }}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11.3px] text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-200 font-medium cursor-pointer"
+                    >
+                      {copiedVerify ? (
+                        <>
+                          <Check className="w-3 h-3" />
+                          <span>{tr('已复制', 'Copied')}</span>
+                        </>
+                      ) : (
+                        <span>{tr('复制链接', 'Copy Link')}</span>
+                      )}
+                    </button>
+                  </div>
+                )}
+
+                {showBlockedImgHint && (
+                  <div className="ml-auto inline-flex items-center gap-1.5 text-[11.3px] text-slate-500 dark:text-slate-400">
+                    <ShieldCheck className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span className="hidden sm:inline">
+                      {tr('已屏蔽外链图片 ·', 'Images blocked ·')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAllowRemoteImages(true)}
+                      className="text-slate-700 hover:text-blue-600 dark:text-slate-200 dark:hover:text-blue-300 font-semibold underline underline-offset-2 cursor-pointer"
+                    >
+                      {tr('显示图片', 'Show Images')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 附件卡片列表（图片/PDF 点击原生轻预览，右侧小图标支持一键直下） */}
+            {downloadableAttachments.length > 0 && (
+              <div className="pt-0.5 flex flex-wrap gap-2">
+                {downloadableAttachments.map((att) => {
+                  const previewKind = getAttachmentPreviewKind(att);
+                  const downloadUrl = api.getAttachmentUrl(detail.id, att.id, false);
+                  return (
+                    <div
+                      key={att.id}
+                      className="inline-flex items-center rounded-lg bg-slate-100/90 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:hover:bg-white/[0.1] border border-slate-200/90 dark:border-white/10 text-xs text-slate-700 dark:text-slate-200 transition-colors overflow-hidden"
+                    >
+                      <a
+                        href={downloadUrl}
+                        download={previewKind ? undefined : att.filename}
+                        onClick={(e) => handleAttachmentClick(e, att)}
+                        title={
+                          previewKind
+                            ? tr('点击预览附件', 'Click to preview')
+                            : tr('点击下载附件', 'Click to download')
+                        }
+                        className="inline-flex items-center gap-2 pl-2.5 pr-2 py-1.5 cursor-pointer"
+                      >
+                        {previewKind ? (
+                          <Eye className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                        ) : (
+                          <Paperclip className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                        )}
+                        <span className="max-w-[180px] truncate font-medium">
+                          {att.filename}
+                        </span>
+                        <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                          ({att.size > 0 ? formatBytes(att.size) : tr('未知大小', 'Unknown size')})
+                        </span>
+                      </a>
+                      <a
+                        href={downloadUrl}
+                        download={att.filename}
+                        onClick={(e) => e.stopPropagation()}
+                        title={tr('下载原文件', 'Download original file')}
+                        aria-label={tr('下载原文件', 'Download original file')}
+                        className="px-2 py-1.5 border-l border-slate-200/80 dark:border-white/10 hover:bg-slate-200 dark:hover:bg-white/15 text-blue-600 dark:text-blue-400 transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </a>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* 无套娃平铺信纸正文区（严格锁定 px-4 md:px-6 24px 垂直左对齐基准线） */}
+      <div className="flex-1 overflow-hidden flex flex-col bg-white dark:bg-[#12161f]">
         {(() => {
           const needsBilingualSandbox =
             bodyMode === 'rich' &&
@@ -1066,14 +1068,16 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
           if (useOriginalSandbox) {
             return (
-              <MailSandboxFrame
-                frameKey={`${detail.id}-${showTranslated ? transMode : 'orig'}-${transRev}-${
-                  effectiveMailDark ? 'dark' : 'light'
-                }-${allowRemoteImages ? 'img1' : 'img0'}`}
-                title={`message-${detail.id}`}
-                src={iframeSrc}
-                dark={effectiveMailDark}
-              />
+              <div className="flex-1 px-3 md:px-5 py-3 overflow-hidden flex flex-col">
+                <MailSandboxFrame
+                  frameKey={`${detail.id}-${showTranslated ? transMode : 'orig'}-${transRev}-${
+                    effectiveMailDark ? 'dark' : 'light'
+                  }-${allowRemoteImages ? 'img1' : 'img0'}`}
+                  title={`message-${detail.id}`}
+                  src={iframeSrc}
+                  dark={effectiveMailDark}
+                />
+              </div>
             );
           }
 
@@ -1087,7 +1091,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
           return (
             <div
               ref={richScrollRef}
-              className="w-full flex-1 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 overflow-y-auto"
+              className="w-full flex-1 bg-white dark:bg-[#12161f] px-4 md:px-6 py-5 overflow-y-auto"
             >
               {activeRichHTML ? (
                 <NativeRichMailBody

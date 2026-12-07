@@ -99,6 +99,52 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       return false;
     }
   });
+  const [listWidth, setListWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('mh_list_width'));
+      if (Number.isFinite(saved) && saved >= 320 && saved <= 560) return saved;
+    } catch {
+      // ignore
+    }
+    return 388;
+  });
+  const [resizingList, setResizingList] = useState(false);
+
+  const handleStartListResize = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = listWidth;
+      setResizingList(true);
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      let latestW = startW;
+      const onMove = (ev: PointerEvent) => {
+        const next = Math.max(320, Math.min(560, Math.round(startW + ev.clientX - startX)));
+        latestW = next;
+        setListWidth(next);
+      };
+      const onEnd = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onEnd);
+        window.removeEventListener('pointercancel', onEnd);
+        setResizingList(false);
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        try {
+          localStorage.setItem('mh_list_width', String(latestW));
+        } catch {
+          // ignore
+        }
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onEnd);
+      window.addEventListener('pointercancel', onEnd);
+    },
+    [listWidth]
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileReading, setMobileReading] = useState(false);
 
@@ -764,7 +810,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   };
 
   return (
-    <div className="h-dvh w-screen flex overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 relative">
+    <div className="h-dvh w-screen flex overflow-hidden bg-slate-50 md:bg-[#ebeef3] text-slate-900 dark:bg-slate-950 md:dark:bg-[#090c11] dark:text-slate-100 md:p-2.5 md:gap-2.5 relative">
       <Sidebar
         counts={counts}
         accounts={accounts}
@@ -803,11 +849,15 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       <div
         className={`${
           mobileReading ? 'hidden md:flex' : 'flex'
-        } w-full md:w-auto h-full shrink-0`}
+        } w-full md:w-auto h-full shrink-0 relative`}
       >
         <MessageList
           messages={messages}
           total={totalMessages}
+          counts={counts}
+          selectedFilter={selectedFilter}
+          selectedAccountId={selectedAccountId}
+          listWidth={listWidth}
           loading={loadingList}
           syncingAll={syncingAll}
           selectedMessageId={selectedMessageId}
@@ -823,12 +873,29 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           onOpenPalette={() => setPaletteOpen(true)}
           onOpenCompose={!IS_LITE_EDITION ? handleOpenNewCompose : undefined}
           onSearchChange={setSearchInput}
+          onSelectFilter={handleSelectFilter}
           onSelectMessage={handleSelectMessage}
           onToggleStar={handleToggleStarInList}
+          onToggleRead={handleToggleReadMessage}
+          onDeleteMessage={handleDeleteMessage}
           onMarkAllRead={handleMarkAllRead}
           onSyncAll={handleSyncAll}
           onLoadMore={() => loadMessages(false, messages.length)}
         />
+        {/* 桌面端中岛与右岛间隙隐形拖拽调宽热区（平时完全透明零残留条，悬停或拖拽时轻柔提示） */}
+        <div
+          onPointerDown={handleStartListResize}
+          title={tr('拖动调整邮件列表宽度', 'Drag to resize list width')}
+          className="hidden md:flex items-center justify-center absolute -right-2.5 inset-y-4 w-2.5 cursor-col-resize z-20 group"
+        >
+          <span
+            className={`w-[3px] h-10 rounded-full transition-colors ${
+              resizingList
+                ? 'bg-blue-500'
+                : 'bg-transparent group-hover:bg-blue-500/35'
+            }`}
+          />
+        </div>
       </div>
 
       <div

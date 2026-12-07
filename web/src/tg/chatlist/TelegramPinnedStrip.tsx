@@ -7,6 +7,7 @@ import {
 } from '../../api/client';
 import { useI18n } from '../../i18n';
 import type { ActiveChatTarget, TGViewMode } from '../TelegramChatList';
+import { SenderAvatar } from '../../components/SenderAvatar';
 import {
   cleanPreviewText,
   getAvatarGradient,
@@ -156,15 +157,29 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
               className="relative shrink-0 cursor-pointer group"
             >
               <div
-                className={`w-10.5 h-10.5 ${
+                className={`${
                   cat === 'feeds' ? 'rounded-[11px]' : 'rounded-full'
-                } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-xs transition-all ${
+                } transition-all ${
                   selected
                     ? 'ring-2 ring-tg-accent ring-offset-2 ring-offset-tg-sidebar-light dark:ring-offset-tg-panel'
                     : 'shadow-2xs group-hover:brightness-105'
                 }`}
               >
-                {ini}
+                <SenderAvatar
+                  address={p.sender_address || p.sender_key}
+                  name={p.sender_name}
+                  sizeClass="w-10.5 h-10.5"
+                  roundedClass={cat === 'feeds' ? 'rounded-[11px]' : 'rounded-full'}
+                  tgFallback={
+                    <div
+                      className={`w-10.5 h-10.5 ${
+                        cat === 'feeds' ? 'rounded-[11px]' : 'rounded-full'
+                      } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-xs`}
+                    >
+                      {ini}
+                    </div>
+                  }
+                />
               </div>
               {p.unread_count > 0 && (
                 <span className="absolute -top-0.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent border-2 border-tg-sidebar-light dark:border-tg-panel text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
