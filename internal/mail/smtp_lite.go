@@ -5,9 +5,29 @@ package mail
 import (
 	"context"
 	"errors"
+	"net"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
 
 	"mailbox-hub/internal/store"
 )
+
+type sentAppendOp struct{}
+
+func (w *AccountWorker) hasPendingSentAppends() bool {
+	return false
+}
+
+func (w *AccountWorker) flushSentAppendOps(
+	_ context.Context,
+	_ *imapclient.Client,
+	_ net.Conn,
+	_ *store.Account,
+	sentMailbox string,
+) (*imap.SelectData, string, error) {
+	return nil, sentMailbox, nil
+}
 
 // OutgoingAttachment 保持结构体类型兼容（Lite 版不编译 net/smtp 发信实现）
 type OutgoingAttachment struct {

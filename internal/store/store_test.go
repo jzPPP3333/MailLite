@@ -1600,6 +1600,242 @@ func TestMailboxIsolationSentSpamCountsRestoreAndAccountSMTP(t *testing.T) {
 	}
 }
 
+func TestSentSyncConversationMergeAndMessageIDDedupe(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "sent_merge.db"), mustTestVault(t, dir))
+	if err != nil {
+		t.Fatalf("打开测试数据库失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:       "hadeweix@foxmail.com",
+		DisplayName: "Peace",
+		Provider:    "qq",
+		IMAPHost:    "imap.qq.com",
+		IMAPPort:    993,
+		Password:    "qq-auth-code-1234",
+		ProxyMode:   "direct",
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+
+	sentTime := time.Date(2026, 8, 1, 15, 58, 0, 0, time.UTC)
+	replyTime := time.Date(2026, 8, 3, 2, 15, 0, 0, time.UTC)
+
+	// 1. 复刻用户反馈：远端 QQ 邮箱 "Sent Messages" 同步下来的 8/1 发件（故意与 INBOX 使用相同文件夹内 UID=12 验证零碰撞）
+	remoteSentID, insertedSent, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "Sent Messages",
+		UID:         12,
+		MessageID:   "<sent-aug01@foxmail.com>",
+		Subject:     "【功能建议】希望标注工具支持带引线/指针的卡片文本框",
+		FromName:    "",
+		FromAddress: "hadeweix@foxmail.com",
+		ToAddress:   `"feedback" <feedback@pixpin.cn>`,
+		ReceivedAt:  sentTime,
+		Snippet:     "在做软件教程、产品需求文档、UI 设计反馈时用的引线卡片标注",
+		TextBody:    "在做软件教程、产品需求文档、UI 设计反馈时用的引线卡片标注",
+		Direction:   "outbound",
+		IsRead:      true,
+	})
+	if err != nil || !insertedSent || remoteSentID <= 0 {
+		t.Fatalf("同步远端 Sent Messages 邮件入库失败: id=%d, inserted=%v, err=%v", remoteSentID, insertedSent, err)
+	}
+
+	// 2. 远端 INBOX 同步下来的 8/3 对方回复邮件（同样 UID=12）
+	inboxReplyID, insertedReply, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         12,
+		MessageID:   "<reply-aug03@pixpin.cn>",
+		Subject:     "回复：【功能建议】希望标注工具支持带引线/指针的卡片文本框",
+		FromName:    "PixPin反馈与建议",
+		FromAddress: "feedback@pixpin.cn",
+		ToAddress:   "hadeweix@foxmail.com",
+		ReceivedAt:  replyTime,
+		Snippet:     "感谢反馈，这个功能需求我们已经记录下来",
+		TextBody:    "感谢反馈，这个功能需求我们已经记录下来，后续会结合整体规划持续评估。",
+		Direction:   "inbound",
+		IsRead:      true,
+	})
+	if err != nil || !insertedReply || inboxReplyID <= 0 || inboxReplyID == remoteSentID {
+		t.Fatalf("同步 INBOX 回复入库异常: id=%d, inserted=%v, err=%v", inboxReplyID, insertedReply, err)
+	}
+
+	// 验证 TeleMail 对话视图：自动合并为同一个 feedback@pixpin.cn 会话，共 2 封往来，且联系人显示对方名字而非自己
+	bundle, err := st.QueryTGThreadsView("sender", ThreadQuery{AccountID: acc.ID})
+	if err != nil {
+		t.Fatalf("QueryTGThreadsView 失败: %v", err)
+	}
+	if len(bundle.Senders) != 1 {
+		t.Fatalf("期望收发合并为 1 个联系人对话，实际 got=%d (%+v)", len(bundle.Senders), bundle.Senders)
+	}
+	th := bundle.Senders[0]
+	if th.SenderKey != "feedback@pixpin.cn" || th.SenderName != "PixPin反馈与建议" || th.TotalCount != 2 || th.OutboundCount != 1 {
+		t.Fatalf("会话聚合元数据不预期: %+v", th)
+	}
+
+	bubbles, chatTotal, err := st.ListChatMessages(ChatMessageQuery{
+		AccountID: acc.ID,
+		SenderKey: "feedback@pixpin.cn",
+	})
+	if err != nil || chatTotal != 2 || len(bubbles) != 2 {
+		t.Fatalf("ListChatMessages 往来气泡数量不符: total=%d, len=%d, err=%v", chatTotal, len(bubbles), err)
+	}
+	if bubbles[0].Direction != "inbound" || bubbles[1].Direction != "outbound" {
+		t.Fatalf("往来消息方向不符: [0]=%s, [1]=%s", bubbles[0].Direction, bubbles[1].Direction)
+	}
+
+	// 验证经典三栏视图隔离：Sent Messages 的 outbound 邮件进入 sent 视图，不污染主收件箱，更绝不误入 spam 垃圾箱
+	_, inboxTotal, _ := st.ListMessages(MessageQuery{AccountID: acc.ID, Filter: "all"})
+	_, sentTotal, _ := st.ListMessages(MessageQuery{AccountID: acc.ID, Filter: "sent"})
+	_, spamTotal, _ := st.ListMessages(MessageQuery{AccountID: acc.ID, Filter: "spam"})
+	if inboxTotal != 1 || sentTotal != 1 || spamTotal != 0 {
+		t.Fatalf("三栏视图隔离计数异常: inbox=%d(want 1), sent=%d(want 1), spam=%d(want 0)", inboxTotal, sentTotal, spamTotal)
+	}
+
+	// 3. 验证本地通过 SMTP 发信（多收件人）后，远端 Sent 同步拉回同 Message-ID 时原地升级绑定 UID 而绝不产生双份
+	localSent, err := st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		MessageID:   "smtp-local-99@foxmail.com",
+		Subject:     "追加补充使用场景",
+		FromName:    "Peace",
+		FromAddress: "hadeweix@foxmail.com",
+		ToAddress:   "feedback@pixpin.cn, pm@pixpin.cn",
+		ReceivedAt:  replyTime.Add(10 * time.Minute),
+		Snippet:     "补充一张示意图",
+		TextBody:    "补充一张示意图",
+	})
+	if err != nil {
+		t.Fatalf("SaveOutboundMessage 失败: %v", err)
+	}
+	if st.HasRemoteOutboundByMessageID(acc.ID, "smtp-local-99@foxmail.com") {
+		t.Fatalf("尚未同步远端 UID 时 HasRemoteOutboundByMessageID 应为 false")
+	}
+
+	mergedID, insertedDup, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "Sent Messages",
+		UID:         89,
+		MessageID:   "<smtp-local-99@foxmail.com>",
+		Subject:     "追加补充使用场景",
+		FromName:    "Peace",
+		FromAddress: "hadeweix@foxmail.com",
+		ToAddress:   "feedback@pixpin.cn, pm@pixpin.cn",
+		ReceivedAt:  replyTime.Add(10 * time.Minute),
+		Snippet:     "补充一张示意图",
+		TextBody:    "补充一张示意图",
+		Direction:   "outbound",
+		IsRead:      true,
+	})
+	if err != nil || insertedDup || mergedID != localSent.ID {
+		t.Fatalf("远端 Sent 拉回同 Message-ID 应原地合并: mergedID=%d(want %d), insertedDup=%v, err=%v", mergedID, localSent.ID, insertedDup, err)
+	}
+	if !st.HasRemoteOutboundByMessageID(acc.ID, "<smtp-local-99@foxmail.com>") {
+		t.Fatalf("原地升级绑定后 HasRemoteOutboundByMessageID 应为 true")
+	}
+	upgradedDetail, err := st.GetMessage(localSent.ID)
+	if err != nil || upgradedDetail.Mailbox != "Sent Messages" || upgradedDetail.UID != 89 {
+		t.Fatalf("原地升级后的 Mailbox/UID 不符: %+v, err=%v", upgradedDetail, err)
+	}
+	_, sentAfterMerge, _ := st.ListMessages(MessageQuery{AccountID: acc.ID, Filter: "sent"})
+	if sentAfterMerge != 2 {
+		t.Fatalf("合并后已发送总数应为 2（无重复双份），实际 got=%d", sentAfterMerge)
+	}
+
+	// 多收件人发信同样提取主收件人 feedback@pixpin.cn 并入原会话，此时往来总数升至 3
+	_, chatTotalAfter, _ := st.ListChatMessages(ChatMessageQuery{
+		AccountID: acc.ID,
+		SenderKey: "feedback@pixpin.cn",
+	})
+	if chatTotalAfter != 3 {
+		t.Fatalf("多收件人已发邮件应并入主收件人对话 (want 3), got=%d", chatTotalAfter)
+	}
+
+	// 4. 边界保护：自己给自己发信时，INBOX 收件副本（同 Message-ID 但 direction='inbound'）绝不能被 outbound 去重误吞
+	selfOut, err := st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		MessageID:   "self-note-1@foxmail.com",
+		Subject:     "备忘录",
+		FromAddress: "hadeweix@foxmail.com",
+		ToAddress:   "hadeweix@foxmail.com",
+		ReceivedAt:  replyTime.Add(20 * time.Minute),
+		TextBody:    "发给自己的备忘",
+	})
+	if err != nil {
+		t.Fatalf("保存自发邮件失败: %v", err)
+	}
+	selfInID, selfInInserted, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         99,
+		MessageID:   "self-note-1@foxmail.com",
+		Subject:     "备忘录",
+		FromAddress: "hadeweix@foxmail.com",
+		ToAddress:   "hadeweix@foxmail.com",
+		ReceivedAt:  replyTime.Add(20 * time.Minute),
+		TextBody:    "发给自己的备忘",
+		Direction:   "inbound",
+		IsRead:      false,
+	})
+	if err != nil || !selfInInserted || selfInID == selfOut.ID {
+		t.Fatalf("自发自收的 INBOX 收件副本不应被误吞: id=%d, inserted=%v, err=%v", selfInID, selfInInserted, err)
+	}
+
+	// 5. 边界保护：发信后用户在后台回写完成前立即软删除，后续远端 Sent 拉回同 Message-ID 时原地对齐 UID 且绝不“复活”已删邮件
+	deletedOut, err := st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		MessageID:   "quick-delete-1@foxmail.com",
+		Subject:     "发错秒删测试",
+		FromAddress: "hadeweix@foxmail.com",
+		ToAddress:   "feedback@pixpin.cn",
+		ReceivedAt:  replyTime.Add(25 * time.Minute),
+		TextBody:    "秒删不应复活",
+		Attachments: []Attachment{
+			{PartID: "2", Filename: "shared.pdf", ContentType: "application/pdf", Size: 12, LocalPath: "/tmp/shared_uid1.pdf"},
+		},
+		HasAttachments: true,
+	})
+	if err != nil {
+		t.Fatalf("保存待秒删邮件失败: %v", err)
+	}
+	if _, err := st.SoftDeleteMessages([]int64{deletedOut.ID}); err != nil {
+		t.Fatalf("软删除已发邮件失败: %v", err)
+	}
+	resyncedID, resyncedInserted, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "Sent Messages",
+		UID:         105,
+		MessageID:   "quick-delete-1@foxmail.com",
+		Subject:     "发错秒删测试",
+		FromAddress: "hadeweix@foxmail.com",
+		ToAddress:   "feedback@pixpin.cn",
+		ReceivedAt:  replyTime.Add(25 * time.Minute),
+		TextBody:    "秒删不应复活",
+		Direction:   "outbound",
+		IsRead:      true,
+	})
+	if err != nil || resyncedInserted || resyncedID != deletedOut.ID {
+		t.Fatalf("已软删的出站邮件同 Message-ID 回拉应静默合并而不新增: id=%d(want %d), inserted=%v, err=%v", resyncedID, deletedOut.ID, resyncedInserted, err)
+	}
+	if _, err := st.GetMessage(deletedOut.ID); err == nil {
+		t.Fatalf("已软删的出站邮件在远端 UID 对齐后不应复活")
+	}
+	if !st.HasRemoteOutboundByMessageID(acc.ID, "quick-delete-1@foxmail.com") {
+		t.Fatalf("已软删且完成远端 UID 绑定的出站邮件仍应被 HasRemoteOutboundByMessageID 命中以防重复 APPEND")
+	}
+
+	// 6. 验证全局附件路径引用检查 IsAttachmentPathReferenced（防跨文件夹同 UID 附件误删）
+	if used, err := st.IsAttachmentPathReferenced("/tmp/shared_uid1.pdf"); err != nil || !used {
+		t.Fatalf("被记录引用的本地附件路径应返回 used=true: used=%v, err=%v", used, err)
+	}
+	if used, err := st.IsAttachmentPathReferenced("/tmp/non_existent_orphan.pdf"); err != nil || used {
+		t.Fatalf("未被引用的孤儿附件路径应返回 used=false: used=%v, err=%v", used, err)
+	}
+}
+
 func TestBuildSQLiteDSNEscapesPercentHashAndQuestionMark(t *testing.T) {
 	dsn := buildSQLiteDSN("/tmp/dir%1#2?3/mailbox.db")
 	if !strings.HasPrefix(dsn, "file:/tmp/dir%251%232%3F3/mailbox.db?") {
@@ -1622,5 +1858,64 @@ func TestBuildSQLiteDSNEscapesPercentHashAndQuestionMark(t *testing.T) {
 	}
 	if _, err := st.GetSettings(); err != nil {
 		t.Fatalf("读取特殊字符路径数据库配置失败: %v", err)
+	}
+}
+
+func TestUpdateAccountClearsStaleErrorOnReauthOrDisable(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "reauth.db"), mustTestVault(t, dir))
+	if err != nil {
+		t.Fatalf("初始化数据库失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:    "ilikegeminiai@gmail.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "old-wrong-password",
+	})
+	if err != nil {
+		t.Fatalf("创建测试账号失败: %v", err)
+	}
+
+	fusedErr := "Gmail 认证失败：请确认账号已开启两步验证，并填写 16 位「应用专用密码」而非普通登录密码（Invalid credentials） 【已触发鉴权熔断：暂停后台自动重试防锁号，修改密码或手动点刷新后恢复】"
+	if err := st.UpdateAccountStatus(acc.ID, "error", fusedErr, false); err != nil {
+		t.Fatalf("写入错误状态失败: %v", err)
+	}
+
+	updated, err := st.UpdateAccount(acc.ID, AccountInput{
+		Email:    acc.Email,
+		Provider: acc.Provider,
+		IMAPHost: acc.IMAPHost,
+		IMAPPort: acc.IMAPPort,
+		Password: "abcd efgh ijkl mnop",
+	})
+	if err != nil {
+		t.Fatalf("重新认证更新账号失败: %v", err)
+	}
+	if updated.Status != "idle" || updated.LastError != "" {
+		t.Fatalf("重新认证保存后应立即清除旧 error 状态与 last_error: status=%q, last_error=%q", updated.Status, updated.LastError)
+	}
+	dec, err := st.DecryptAccountPassword(updated)
+	if err != nil || dec != "abcdefghijklmnop" {
+		t.Fatalf("Gmail 新应用专用密码去空格解密不匹配: got=%q, err=%v", dec, err)
+	}
+
+	// 再次模拟报错后手动停用账号，也应清空残留 last_error
+	if err := st.UpdateAccountStatus(acc.ID, "error", "连接超时", false); err != nil {
+		t.Fatalf("二次写入错误状态失败: %v", err)
+	}
+	disabled := false
+	disabledAcc, err := st.UpdateAccount(acc.ID, AccountInput{
+		Email:   acc.Email,
+		Enabled: &disabled,
+	})
+	if err != nil {
+		t.Fatalf("停用账号失败: %v", err)
+	}
+	if disabledAcc.Status != "disabled" || disabledAcc.LastError != "" {
+		t.Fatalf("停用账号后应为 disabled 且清空 last_error: status=%q, last_error=%q", disabledAcc.Status, disabledAcc.LastError)
 	}
 }

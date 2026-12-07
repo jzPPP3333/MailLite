@@ -11,12 +11,21 @@ import { AccountModal } from '../components/AccountModal';
 import { SettingsModal } from '../components/SettingsModal';
 import { IS_LITE_EDITION } from '../edition';
 import {
-  applyAccountOrder, upsertAccountInList, useMailboxSSE, useWakeAutoSync,
+  applyAccountOrder,
+  clearFocusMessageFromLocation,
+  peekFocusMessageFromLocation,
+  upsertAccountInList,
+  useMailboxSSE,
+  useWakeAutoSync,
 } from '../hooks/useMailboxSSE';
 import { useI18n } from '../i18n';
 import { onHostNavigate } from '../platform/bridge';
 import { useTheme } from '../theme';
-import { TelegramBubbleStream, type UnreadBannerSnapshot } from './TelegramBubbleStream';
+import {
+  TelegramBubbleStream,
+  type FocusedMessageTarget,
+  type UnreadBannerSnapshot,
+} from './TelegramBubbleStream';
 import {
   TelegramChatList, type ActiveChatTarget, type TGFolderFilter, type TGViewMode,
 } from './TelegramChatList';
@@ -133,6 +142,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
+  const [focusedMessageTarget, setFocusedMessageTarget] = useState<FocusedMessageTarget | null>(null);
+  const pendingFocusBubbleRef = useRef<{ chatKey: string; bubble: ChatBubbleMessage } | null>(null);
+  const focusReqSeqRef = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -315,6 +327,18 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           } else {
             setUnreadBanner((prev) => (prev && prev.chatKey === targetIdentity ? prev : null));
           }
+          const pendingFocus = pendingFocusBubbleRef.current;
+          if (pendingFocus && pendingFocus.chatKey === targetIdentity) {
+            if (!normalizedItems.some((m) => m.id === pendingFocus.bubble.id)) {
+              normalizedItems = [pendingFocus.bubble, ...normalizedItems].sort((a, b) => {
+                const diff =
+                  (new Date(b.received_at).getTime() || 0) -
+                  (new Date(a.received_at).getTime() || 0);
+                return diff !== 0 ? diff : b.id - a.id;
+              });
+            }
+            pendingFocusBubbleRef.current = null;
+          }
           setMessagesDesc(normalizedItems);
         } else {
           setMessagesDesc((prev) => {
@@ -473,7 +497,144 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         })
         .catch(() => null);
     },
+    onFocusMessage: ({ message_id }) => {
+      focusMessageByIdRef.current(message_id);
+    },
   });
+
+  const focusMessageById = useCallback(
+    async (target: number | 'latest') => {
+      setSettingsOpen(false);
+      setPaletteOpen(false);
+      setTriageOpen(false);
+      setFolderModalOpen(false);
+      setAccountModalOpen(false);
+      setHtmlModalMessage(null);
+
+      let msgId = typeof target === 'number' ? target : 0;
+      if (target === 'latest') {
+        try {
+          const latestRes = await api.listMessages({ limit: 1, offset: 0 });
+          msgId = latestRes.items[0]?.id || 0;
+        } catch {
+          msgId = 0;
+        }
+      }
+      if (msgId <= 0) {
+        clearFocusMessageFromLocation();
+        return;
+      }
+
+      const fSeq = ++focusReqSeqRef.current;
+      try {
+        const detail = await api.getMessage(msgId, false);
+        if (fSeq !== focusReqSeqRef.current) return;
+
+        if (!detail.is_read && detail.direction !== 'outbound') {
+          detail.is_read = true;
+          api.messageAction('mark_read', [detail.id]).catch(() => null);
+        }
+
+        const convKey = computeConversationKey(
+          detail.direction,
+          detail.from_address,
+          detail.from_name,
+          detail.to_address
+        );
+        const bubble: ChatBubbleMessage = {
+          ...detail,
+          sender_key: convKey,
+          text_truncated: false,
+          has_html: Boolean(detail.html_body?.trim()),
+          attachments: (detail.attachments || []).filter((a) => !a.is_inline),
+        };
+
+        setChatSearchInput('');
+        setDebouncedChatSearch('');
+        if (accountScopeId !== 0 && accountScopeId !== detail.account_id) {
+          setAccountScopeId(0);
+        }
+        if (folder !== 'all') setFolder('all');
+        if (category !== 'all') setCategory('all');
+        if (activeFolderId !== 0) setActiveFolderId(0);
+
+        const peerName =
+          detail.direction === 'outbound'
+            ? detail.to_address
+            : detail.from_name || detail.from_address;
+        const peerAddr =
+          detail.direction === 'outbound' ? detail.to_address : detail.from_address;
+
+        const nextChat: ActiveChatTarget =
+          viewMode === 'channel'
+            ? { kind: 'channel', accountId: detail.account_id }
+            : {
+                kind: 'sender',
+                senderKey: convKey,
+                senderName: peerName,
+                senderAddress: peerAddr,
+              };
+
+        const nextChatKey = getChatIdentity(nextChat);
+        pendingFocusBubbleRef.current = { chatKey: nextChatKey, bubble };
+
+        if (getChatIdentity(activeChatRef.current) === nextChatKey) {
+          setMessagesDesc((prev) => {
+            if (prev.some((m) => m.id === bubble.id)) {
+              return prev.map((m) => (m.id === bubble.id ? { ...m, is_read: bubble.is_read } : m));
+            }
+            return [bubble, ...prev].sort((a, b) => {
+              const diff =
+                (new Date(b.received_at).getTime() || 0) -
+                (new Date(a.received_at).getTime() || 0);
+              return diff !== 0 ? diff : b.id - a.id;
+            });
+          });
+        } else {
+          setUnreadBanner(null);
+        }
+
+        setActiveChat(nextChat);
+        setMobileInRoom(true);
+        setFocusedMessageTarget({ id: detail.id, nonce: Date.now() + fSeq });
+        clearFocusMessageFromLocation();
+        loadOverview();
+        loadThreads(true);
+        refreshTriageBadge();
+      } catch {
+        clearFocusMessageFromLocation();
+      }
+    },
+    [
+      accountScopeId,
+      activeFolderId,
+      category,
+      folder,
+      loadOverview,
+      loadThreads,
+      refreshTriageBadge,
+      setDebouncedChatSearch,
+      viewMode,
+    ]
+  );
+
+  const focusMessageByIdRef = useRef(focusMessageById);
+  focusMessageByIdRef.current = focusMessageById;
+
+  useEffect(() => {
+    const initialTarget = peekFocusMessageFromLocation();
+    if (initialTarget !== null) {
+      focusMessageByIdRef.current(initialTarget);
+    }
+    const onPopState = () => {
+      const popTarget = peekFocusMessageFromLocation();
+      if (popTarget !== null) {
+        focusMessageByIdRef.current(popTarget);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   useWakeAutoSync(() => {
     loadOverview();
@@ -905,6 +1066,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onChangeAccountScope={(id) => { if (viewMode === 'sender') setAccountScopeId(id); }}
           messagesDesc={messagesDesc} total={totalChatMessages}
           loading={loadingChat} loadingOlder={loadingOlder} unreadBanner={unreadBanner}
+          focusedMessageTarget={focusedMessageTarget}
           chatDisplayMode={chatDisplayMode} onChangeChatDisplayMode={setChatDisplayMode}
           inspectorOpen={Boolean(activeChat && inspectorOpen)}
           sidebarCollapsed={sidebarCollapsed}
@@ -966,6 +1128,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         accounts={accounts} otpBot={otpBot} accountScopeId={accountScopeId}
         resolvedTheme={resolvedTheme} chatDisplayMode={chatDisplayMode}
         onClose={() => setPaletteOpen(false)} onSelectChat={handleSelectChat}
+        onFocusMessage={(mid) => focusMessageById(mid)}
         onSelectCustomFolder={(fid) => { setViewMode('sender'); setActiveFolderId(fid); setMobileInRoom(false); }}
         onOpenCreateFolder={() => handleOpenCreateFolder('')}
         onChangeGroupSortMode={setGroupSortMode} onOpenTriage={() => setTriageOpen(true)}
@@ -1015,7 +1178,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       )}
 
       <AccountModal
-        open={accountModalOpen} editingAccount={liveEditingAccount} presets={presets}
+        open={accountModalOpen} editingAccount={liveEditingAccount}
+        accounts={accounts} onSelectAccount={setEditingAccount} presets={presets}
         onClose={() => setAccountModalOpen(false)}
         onSaved={() => {
           loadOverview();

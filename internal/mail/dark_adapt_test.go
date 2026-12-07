@@ -1,0 +1,66 @@
+package mail
+
+import (
+	"strings"
+	"testing"
+
+	"mailbox-hub/internal/store"
+)
+
+func TestAdaptHTMLColorsWithBgContextPreservesBrightButtonDarkText(t *testing.T) {
+	// 还原真实用户反馈邮件（box by Simular）：
+	// 外层 table 声明深色正文文字 color:#141414，内层 CTA 按钮为高亮度荧光绿 background:#c6ff00 配深黑字 color:#0b0d0a，
+	// 页脚含 #e6e6e6 分割线与 #6b6b6b 次级灰字。
+	simularHTML := `<!DOCTYPE html><html><head><style>@media (prefers-color-scheme: dark){li::marker{color:#c4c4c4}} .cta-cls{background:#c6ff00;color:#0b0d0a}</style></head><body style="margin:0;padding:0"><table width="100%"><tbody><tr><td><table style="max-width:600px;color:#141414"><tbody><tr><td><img alt="box by Simular" height="24" src="https://resend-attachments.s3.amazonaws.com/dBgkJJVIsiy4mZZ_21Vds6/6e215d1a-ee7e-42b6-96e1-b4a54f577820" style="display:block;height:24px;width:153px" width="153"/><img alt="ChatGPT" width="103" src="https://persistent.oaistatic.com/chatgpt/icons/chatgpt_logo.png" style="display:block;width:103px;background-color:#ffffff"/><p>Hi 太阳,</p><p>Your box “main” was deleted today.</p><table><tbody><tr><td style="background:#c6ff00;border-radius:8px"><p style="margin:0"><a href="https://box.simular.ai/box" style="color:#0b0d0a;font-weight:700">Create a new box</a></p></td></tr></tbody></table><table><tbody><tr><td style="background:#fbbf24;border-radius:8px"><a href="https://box.simular.ai/upgrade" style="text-decoration:none">Inherited Dark Button Text</a></td></tr></tbody></table><hr style="border-top:1px solid #e6e6e6"/><p style="color:#6b6b6b"><a href="https://box.simular.ai/docs" style="color:#6b6b6b">Docs</a></p></td></tr></tbody></table></td></tr></tbody></table></body></html>`
+
+	adapted := adaptHTMLColorsWithBgContext(simularHTML)
+
+	// 0. 透明底黑字品牌横幅 Logo (box by Simular 153x24) 应标记 mh-dark-logo 提亮暗墨；自备白底的 ChatGPT Logo 应保留 background-color:#ffffff 不压暗
+	if !strings.Contains(adapted, `class="mh-dark-logo"`) {
+		t.Fatalf("暗色背景上的透明横幅品牌 Logo 应自动注入 mh-dark-logo 暗墨提亮类:\n%s", adapted)
+	}
+	if !strings.Contains(adapted, `background-color:#ffffff`) {
+		t.Fatalf("自备浅白衬底的 <img> Logo 不应将 background-color:#ffffff 压暗:\n%s", adapted)
+	}
+
+	// 1. 暗底上的主文本 #141414 应提亮为 #e2e8f0，次级文本 #6b6b6b 应提亮为 #cbd5e1
+	if !strings.Contains(adapted, "color: #e2e8f0") {
+		t.Fatalf("暗色画布上的主正文颜色 #141414 应被提亮为 #e2e8f0:\n%s", adapted)
+	}
+	if !strings.Contains(adapted, "color: #cbd5e1") {
+		t.Fatalf("暗色画布上的页脚颜色 #6b6b6b 应被提亮为 #cbd5e1:\n%s", adapted)
+	}
+
+	// 2. 高亮度荧光黄绿按钮 (#c6ff00) 应保留品牌背景色，且内部显式深黑文字 #0b0d0a 绝不能被误翻成白字
+	if !strings.Contains(adapted, "background:#c6ff00") {
+		t.Fatalf("应保留高饱和品牌按钮背景色 #c6ff00:\n%s", adapted)
+	}
+	if !strings.Contains(adapted, "color:#0b0d0a") {
+		t.Fatalf("高亮荧光绿按钮内的深色文字 #0b0d0a 必须原样保留以维持高对比度，不应被误改成浅白字:\n%s", adapted)
+	}
+
+	// 3. <style> 同规则块中的亮色按钮 (.cta-cls) 同样应保留深色文字 #0b0d0a
+	if !strings.Contains(adapted, ".cta-cls{background:#c6ff00;color:#0b0d0a}") {
+		t.Fatalf("<style> 块中声明了高亮背景的规则应同步保留深色前景文字:\n%s", adapted)
+	}
+
+	// 4. 未显式声明 color 的亮色琥珀按钮 (#fbbf24) 应自动注入深色文字兜底，阻止继承外层被翻白的 #e2e8f0
+	if !strings.Contains(adapted, "background:#fbbf24;border-radius:8px; color: #0f172a") {
+		t.Fatalf("无显式 color 的亮色按钮容器应自动注入深色文字兜底防止继承外层白字:\n%s", adapted)
+	}
+
+	// 5. 高亮浅灰白分割线 #e6e6e6 应柔和化为半透明暗色分割线
+	if !strings.Contains(adapted, "rgba(148, 163, 184, 0.24)") {
+		t.Fatalf("浅白分割线 #e6e6e6 应柔和重映射为半透明暗色分割线:\n%s", adapted)
+	}
+
+	// 6. 验证端到端 BuildSafeHTMLWithOptions(darkMode=true) 行为一致
+	detail := &store.MessageDetail{
+		MessageSummary: store.MessageSummary{ID: 1806},
+		HTMLBody:       simularHTML,
+	}
+	fullDoc := BuildSafeHTMLWithOptions(detail, true, true)
+	if !strings.Contains(fullDoc, "color-scheme: dark") {
+		t.Fatalf("暗色沙箱文档应声明 color-scheme: dark")
+	}
+}

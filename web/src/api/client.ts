@@ -419,6 +419,7 @@ export const api = {
           translated_html?: string;
           has_translated_html: boolean;
           source_lang: string;
+          target_lang?: string;
         }>(`/api/messages/${id}/translate?force=${force ? '1' : '0'}`, {
           method: 'POST',
         }),

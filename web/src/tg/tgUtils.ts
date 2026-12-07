@@ -21,6 +21,29 @@ const TG_AVATAR_GRADIENTS = [
 
 export type TGTimeBucket = 'today' | 'yesterday' | 'this_week' | 'earlier';
 
+export function extractPrimaryEmail(raw?: string): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  const parts = s.split(/[,;；]+/);
+  for (const part of parts) {
+    const p = part.trim();
+    if (!p) continue;
+    const lt = p.lastIndexOf('<');
+    if (lt >= 0) {
+      const gt = p.indexOf('>', lt + 1);
+      if (gt >= 0) {
+        const candidate = p.slice(lt + 1, gt).trim().toLowerCase();
+        if (candidate.includes('@')) return candidate;
+      }
+    }
+    const cleaned = p.replace(/^[\s"'<>]+|[\s"'<>]+$/g, '').toLowerCase();
+    if (cleaned.includes('@') && !/\s/.test(cleaned)) {
+      return cleaned;
+    }
+  }
+  return '';
+}
+
 export function computeConversationKey(
   direction?: string,
   fromAddress?: string,
@@ -28,9 +51,13 @@ export function computeConversationKey(
   toAddress?: string
 ): string {
   if ((direction || '').trim().toLowerCase() === 'outbound') {
+    const primaryTo = extractPrimaryEmail(toAddress);
+    if (primaryTo) return primaryTo;
     const to = (toAddress || '').trim().toLowerCase();
     if (to) return to;
   }
+  const primaryFrom = extractPrimaryEmail(fromAddress);
+  if (primaryFrom) return primaryFrom;
   const addr = (fromAddress || '').trim().toLowerCase();
   if (addr) return addr;
   const name = (fromName || '').trim().toLowerCase();

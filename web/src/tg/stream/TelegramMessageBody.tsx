@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   Check, Copy, Download, ExternalLink, Eye, FileText, KeyRound, Languages, Link2,
   Loader2, Mail, MailOpen, Reply, Star, Trash2,
@@ -11,10 +11,16 @@ import { useI18n } from '../../i18n';
 import { handleAttachmentLinkClick } from '../../platform/bridge';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
 import type { ResolvedTheme } from '../../theme';
+import {
+  formatSmartActionButtonLabel,
+  resolveSmartMailActionLink,
+  type SmartMailActionLink,
+} from '../../utils/mailActionLink';
+import { detectMailTargetLang } from '../../utils/mailLanguage';
 import { NativeRichMailBody } from '../NativeRichMailBody';
 import {
   estimateBubbleVisualLength, extractDistinctToAddress, formatTGBytes,
-  getAttachmentKindBadge, isSafeHttpUrl, normalizeBubbleText, renderLinkedText,
+  getAttachmentKindBadge, normalizeBubbleText, renderLinkedText,
 } from '../tgUtils';
 
 const COLLAPSE_CHAR_LIMIT = 900;
@@ -35,6 +41,7 @@ export interface ResolvedMessageBodyState {
   isLongText: boolean;
   displayedText: string;
   hasRichExtras: boolean;
+  smartActionLink?: SmartMailActionLink | null;
 }
 
 export function resolveMessageBodyState(params: {
@@ -79,7 +86,17 @@ export function resolveMessageBodyState(params: {
       ? rawBody.split('\n').slice(0, COLLAPSE_LINE_LIMIT).join('\n').slice(0, COLLAPSE_CHAR_LIMIT).trimEnd()
       : rawBody;
 
-  const hasRichExtras = Boolean(msg.otp_code || msg.verify_url || msg.attachments.length > 0);
+  const smartActionLink = resolveSmartMailActionLink({
+    verifyUrl: msg.verify_url,
+    subject: msg.subject,
+    htmlBody: msg.html_body,
+    textBody: msg.text_body,
+    direction: msg.direction,
+  });
+
+  const hasRichExtras = Boolean(
+    msg.otp_code || smartActionLink || msg.attachments.length > 0
+  );
 
   return {
     effectiveBodyMode,
@@ -90,6 +107,7 @@ export function resolveMessageBodyState(params: {
     isLongText,
     displayedText,
     hasRichExtras,
+    smartActionLink,
   };
 }
 
@@ -123,12 +141,18 @@ export const TelegramMessageActions: React.FC<{
         </button>
       )}
 
-      {!IS_LITE_EDITION && !isOutbound && (
+      {!IS_LITE_EDITION && (
         <button
           type="button"
           disabled={isTranslating}
           onClick={onToggleTranslate}
-          title={isTranslatedOpen ? tr('切回原文', 'Show original') : tr('原位译为中文', 'Translate inline')}
+          title={
+            isTranslatedOpen
+              ? tr('切回原文', 'Show original')
+              : detectMailTargetLang(msg.subject, msg.text_body, msg.html_body) === 'en'
+              ? tr('原位译为英文', 'Translate to English')
+              : tr('原位译为中文', 'Translate to Chinese')
+          }
           className={`p-1.5 rounded-full transition-colors cursor-pointer ${
             isTranslatedOpen
               ? 'bg-tg-accent text-white'
@@ -204,7 +228,7 @@ export const TelegramMessageAccountBadge: React.FC<{
         data-allhub-bubble-account={msg.account_email}
         onClick={onCopy}
         title={tr(`收件邮箱: ${routeLabel}（点击复制）`, `Recipient mailbox: ${routeLabel} (Click to copy)`)}
-        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium max-w-[175px] truncate transition-colors cursor-pointer ${
+        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] leading-[1.35] font-medium min-w-0 max-w-[185px] transition-colors cursor-pointer ${
           copied
             ? 'bg-emerald-600 text-white'
             : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-tg-elevated dark:hover:bg-tg-hover text-slate-600 dark:text-tg-muted'
@@ -213,12 +237,12 @@ export const TelegramMessageAccountBadge: React.FC<{
         {copied ? (
           <>
             <Check className="w-2.5 h-2.5 shrink-0" />
-            <span className="truncate">{msg.account_email}</span>
+            <span className="truncate leading-[1.35]">{msg.account_email}</span>
           </>
         ) : (
           <>
             <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${getProviderDotColor(msg.account_provider)}`} />
-            <span className="truncate">{msg.account_name || msg.account_email.split('@')[0]}</span>
+            <span className="truncate leading-[1.35]">{msg.account_name || msg.account_email.split('@')[0]}</span>
           </>
         )}
       </button>
@@ -289,7 +313,7 @@ export const TelegramBodyModeSwitcher: React.FC<{
             key={opt.key}
             type="button"
             onClick={() => onChangeMode(opt.key)}
-            className={`text-[11px] transition-colors cursor-pointer ${
+            className={`text-[11px] leading-[1.35] transition-colors cursor-pointer ${
               active
                 ? 'font-semibold text-tg-accent-ink dark:text-tg-accent-bright'
                 : 'font-medium text-slate-400 hover:text-tg-accent-ink dark:text-tg-subtle dark:hover:text-tg-accent-bright hover:underline'
@@ -337,8 +361,36 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
   onContentResize, onCopyTextWithKey, onChangeModeOverride, onOpenHTMLModal,
   onPreviewAttachment,
 }) => {
-  const { tr } = useI18n();
-  const { effectiveBodyMode, isOriginalMode, activeRichHTML, showNativeRich, isLongText, displayedText } = bodyState;
+  const { isEn, tr } = useI18n();
+  const {
+    effectiveBodyMode,
+    isOriginalMode,
+    activeRichHTML,
+    showNativeRich,
+    isLongText,
+    displayedText,
+    smartActionLink: stateActionLink,
+  } = bodyState;
+  const smartActionLink = useMemo(
+    () =>
+      stateActionLink !== undefined
+        ? stateActionLink
+        : resolveSmartMailActionLink({
+            verifyUrl: msg.verify_url,
+            subject: msg.subject,
+            htmlBody: msg.html_body,
+            textBody: msg.text_body,
+            direction: msg.direction,
+          }),
+    [
+      stateActionLink,
+      msg.verify_url,
+      msg.subject,
+      msg.html_body,
+      msg.text_body,
+      msg.direction,
+    ]
+  );
   const isCard = variant === 'card';
   const isCopiedOTP = copiedId === msg.id;
   const isCopiedVerify = copiedId === `verify:${msg.id}`;
@@ -455,22 +507,27 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
         </div>
       )}
 
-      {isSafeHttpUrl(msg.verify_url) && (
+      {smartActionLink && (
         <div className="mt-2 grid grid-cols-5 gap-1.5">
           <a
-            href={msg.verify_url}
+            href={smartActionLink.url}
             target="_blank"
             rel="noopener noreferrer"
-            className="col-span-3 py-1.5 px-2.5 rounded-xl bg-tg-accent/12 hover:bg-tg-accent/20 dark:bg-tg-accent/25 dark:hover:bg-tg-accent/35 text-tg-accent-ink dark:text-tg-accent-bright text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+            title={smartActionLink.url}
+            className="col-span-3 py-1.5 px-2.5 rounded-xl bg-tg-accent/12 hover:bg-tg-accent/20 dark:bg-tg-accent/25 dark:hover:bg-tg-accent/35 text-tg-accent-ink dark:text-tg-accent-bright text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors min-w-0"
           >
             <Link2 className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{tr('打开确认链接', 'Verify Link')}</span>
+            <span className="truncate">
+              {smartActionLink.isVerify
+                ? tr('打开确认链接', 'Verify Link')
+                : formatSmartActionButtonLabel(smartActionLink, isEn)}
+            </span>
             <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
           </a>
 
           <button
             type="button"
-            onClick={() => onCopyTextWithKey(msg.verify_url!, `verify:${msg.id}`)}
+            onClick={() => onCopyTextWithKey(smartActionLink.url, `verify:${msg.id}`)}
             className={`col-span-2 py-1.5 px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
               isCopiedVerify
                 ? 'bg-emerald-600 text-white'

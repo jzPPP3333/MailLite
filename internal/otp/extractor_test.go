@@ -209,6 +209,16 @@ func TestExtractVerifyURL(t *testing.T) {
 			text:    "您的账户已到期。登录续费：https://portal.example.com 隐私政策 https://www.apple.com/legal/privacy",
 			want:    "",
 		},
+		{
+			name:    "账号安全告警邮件中的恢复账号与检查活动按钮提取",
+			subject: "安全提醒",
+			html: `<div>
+				<p>我们检测到您的 Google 账号有新的登录活动。</p>
+				<a href="https://accounts.google.com/RecoverAccount?fpOnly=1&amp;continue=https://myaccount.google.com">恢复账号</a>
+				<a href="https://myaccount.google.com/privacy">隐私权</a>
+			</div>`,
+			want: "https://accounts.google.com/RecoverAccount?fpOnly=1&continue=https://myaccount.google.com",
+		},
 	}
 
 	for _, tc := range cases {

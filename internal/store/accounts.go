@@ -201,13 +201,26 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 	if in.Enabled != nil {
 		enabledBool = *in.Enabled
 	}
+	customProxy := strings.TrimSpace(in.CustomProxy)
+	passwordChanged := strings.TrimSpace(in.Password) != ""
+	connChanged := passwordChanged ||
+		email != existing.Email ||
+		provider != existing.Provider ||
+		host != existing.IMAPHost ||
+		port != existing.IMAPPort ||
+		proxyMode != existing.ProxyMode ||
+		customProxy != existing.CustomProxy
+
 	enabledInt := 0
 	status := "disabled"
+	lastError := ""
 	if enabledBool {
 		enabledInt = 1
 		status = existing.Status
-		if status == "disabled" {
+		lastError = existing.LastError
+		if status == "disabled" || status == "error" || connChanged {
 			status = "idle"
+			lastError = ""
 		}
 	}
 
@@ -217,7 +230,7 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 			email = ?, display_name = ?, provider = ?, imap_host = ?, imap_port = ?,
 			smtp_host = ?, smtp_port = ?,
 			encrypted_password = ?, proxy_mode = ?, custom_proxy = ?,
-			initial_fetch_limit = ?, full_sync_done = ?, enabled = ?, status = ?
+			initial_fetch_limit = ?, full_sync_done = ?, enabled = ?, status = ?, last_error = ?
 		WHERE id = ?
 	`,
 		email,
@@ -229,13 +242,17 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 		smtpPort,
 		encrypted,
 		proxyMode,
-		strings.TrimSpace(in.CustomProxy),
+		customProxy,
 		fetchLimit,
 		fullSyncDoneInt,
 		enabledInt,
 		status,
+		lastError,
 		id,
 	)
+	if err == nil && fullSyncDoneInt == 0 {
+		_, _ = s.writeDB.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0 WHERE account_id = ?`, id)
+	}
 	s.writeMu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("更新邮箱账号失败: %w", err)
@@ -442,6 +459,9 @@ func (s *Store) RequestAccountFullSync(id int64) (*Account, error) {
 		SET initial_fetch_limit = ?, full_sync_done = 0
 		WHERE id = ?
 	`, FullSyncFetchLimit, id)
+	if err == nil {
+		_, _ = s.writeDB.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0 WHERE account_id = ?`, id)
+	}
 	s.writeMu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("标记全量同步失败: %w", err)

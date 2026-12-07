@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
-  ArrowDown, ArrowLeft, BellOff, Check, CheckCheck, ChevronDown, Code2,
+  AlertCircle, ArrowDown, ArrowLeft, BellOff, Check, CheckCheck, ChevronDown, Code2,
   Columns3, FileText, Filter, Image as ImageIcon, KeyRound, LayoutList, ListFilter,
   MailOpen, MessageSquare, PanelLeft, PanelRight, RefreshCw, Search,
   ShieldCheck, SlidersHorizontal, X,
@@ -8,6 +8,7 @@ import {
 import type { Account, ChatBubbleMessage, SenderThread } from '../../api/client';
 import { useI18n } from '../../i18n';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
+import { parseAccountConnectionError } from '../../utils/accountError';
 import type { ActiveChatTarget } from '../TelegramChatList';
 import { getAvatarGradient, getAvatarInitials, inferLocalSenderCategory } from '../tgUtils';
 import { SenderAvatar } from '../../components/SenderAvatar';
@@ -286,6 +287,33 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
 
         {/* 右侧：对标 ChatInbox 右上角黄金三控件（筛选对话浮层胶囊 + 搜索胶囊 ⌘K + 联系人信息栏开关） */}
         <div className="flex items-center gap-2 shrink-0">
+          {channelAccount && channelAccount.status === 'error' && channelAccount.last_error && (() => {
+            const parsedErr = parseAccountConnectionError(channelAccount.last_error);
+            return (
+              <button
+                type="button"
+                onClick={() => onEditAccount(channelAccount)}
+                title={
+                  parsedErr.kind === 'auth'
+                    ? tr('查看认证失败原因并重新认证', 'View error details & re-authenticate')
+                    : tr('查看连接失败原因并修复', 'View error details & fix connection')
+                }
+                className="h-7.5 px-2.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold inline-flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
+              >
+                {parsedErr.kind === 'auth' ? (
+                  <KeyRound className="w-3.5 h-3.5" />
+                ) : (
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {parsedErr.kind === 'auth'
+                    ? tr('重新认证', 'Re-auth')
+                    : tr('修复连接', 'Fix')}
+                </span>
+              </button>
+            );
+          })()}
+
           {channelAccount && (
             <button
               type="button"
@@ -514,6 +542,53 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
           </button>
         </div>
       </header>
+
+      {channelAccount && channelAccount.status === 'error' && channelAccount.last_error && (() => {
+        const parsedErr = parseAccountConnectionError(channelAccount.last_error);
+        return (
+          <div className="px-4 py-2.5 bg-rose-50/95 dark:bg-rose-950/40 border-b border-rose-200/85 dark:border-rose-500/30 flex flex-wrap items-start justify-between gap-2.5 shrink-0 z-10 text-xs">
+            <div className="min-w-0 flex-1 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 space-y-1">
+                <div className="text-rose-900 dark:text-rose-100 leading-relaxed whitespace-pre-wrap break-words">
+                  {parsedErr.summary}
+                </div>
+                {parsedErr.rawDetail && (
+                  <div className="font-mono text-[11px] text-rose-700 dark:text-rose-300/90 break-all select-text">
+                    {parsedErr.rawDetail}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onEditAccount(channelAccount)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11.5px] font-semibold shadow-2xs cursor-pointer transition-colors"
+              >
+                {parsedErr.kind === 'auth' ? (
+                  <KeyRound className="w-3 h-3" />
+                ) : (
+                  <SlidersHorizontal className="w-3 h-3" />
+                )}
+                <span>
+                  {parsedErr.kind === 'auth'
+                    ? tr('重新认证', 'Re-authenticate')
+                    : tr('修改连接配置', 'Fix Settings')}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSyncAccount(channelAccount.id)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/85 hover:bg-white dark:bg-white/10 dark:hover:bg-white/15 border border-rose-200 dark:border-white/10 text-rose-900 dark:text-rose-100 text-[11.5px] font-medium cursor-pointer transition-colors"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>{tr('重试', 'Retry')}</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {activeUnreadBanner && showUnreadJumpBar && (
         <div className="px-4 py-1.5 bg-white/95 dark:bg-tg-canvas/95 border-b border-black/[0.07] dark:border-white/[0.08] flex items-center justify-between gap-2 shrink-0 z-10 text-xs">

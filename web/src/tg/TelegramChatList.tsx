@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Archive,
   ChevronRight,
   Code2,
+  KeyRound,
   Receipt,
   ShieldCheck,
   SlidersHorizontal,
@@ -26,6 +28,7 @@ import type {
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
+import { parseAccountConnectionError } from '../utils/accountError';
 import {
   TelegramChannelRow,
   TelegramChatContextMenu,
@@ -384,6 +387,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         onOpenCompose={onOpenCompose}
         onSyncAll={onSyncAll}
         onOpenAddAccount={onOpenAddAccount}
+        onEditAccount={onEditAccount}
         onOpenSettings={onOpenSettings}
         onToggleTheme={onToggleTheme}
         onSwitchClassic={onSwitchClassic}
@@ -402,6 +406,127 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
 
       {/* 会话主滚动列表 */}
       <div className="flex-1 overflow-y-auto px-2 py-1.5 space-y-0.5 safe-area-bottom">
+        {/* 联系人视图下的邮箱连接异常提示与逐项一键重认证入口 */}
+        {viewMode === 'sender' && (() => {
+          const targetErrors =
+            accountScopeId > 0
+              ? accounts.filter(
+                  (a) =>
+                    a.id === accountScopeId &&
+                    a.status === 'error' &&
+                    Boolean(a.last_error)
+                )
+              : accounts.filter(
+                  (a) => a.status === 'error' && Boolean(a.last_error)
+                );
+          if (targetErrors.length === 0) return null;
+
+          if (targetErrors.length === 1) {
+            const primaryAcc = targetErrors[0];
+            const parsedErr = parseAccountConnectionError(primaryAcc.last_error);
+            return (
+              <div
+                onClick={() => onEditAccount(primaryAcc)}
+                className="mx-0.5 mb-1.5 p-2.5 rounded-xl bg-rose-50/90 hover:bg-rose-100/70 dark:bg-rose-950/35 dark:hover:bg-rose-950/50 border border-rose-200/90 dark:border-rose-500/35 cursor-pointer transition-colors space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex items-center gap-1.5 text-xs font-semibold text-rose-800 dark:text-rose-200">
+                    <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                    <span className="truncate">
+                      {primaryAcc.display_name || primaryAcc.email}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onEditAccount(primaryAcc);
+                    }}
+                    className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold shadow-2xs cursor-pointer transition-colors"
+                  >
+                    {parsedErr.kind === 'auth' ? (
+                      <KeyRound className="w-3 h-3" />
+                    ) : (
+                      <SlidersHorizontal className="w-3 h-3" />
+                    )}
+                    <span>
+                      {parsedErr.kind === 'auth'
+                        ? tr('重新认证', 'Re-auth')
+                        : tr('立即修复', 'Fix')}
+                    </span>
+                  </button>
+                </div>
+                <div className="text-[11px] leading-snug text-rose-800/95 dark:text-rose-200/90 line-clamp-2 break-words pl-5">
+                  {parsedErr.summary}
+                </div>
+              </div>
+            );
+          }
+
+          return (
+            <div className="mx-0.5 mb-1.5 p-2 rounded-xl bg-rose-50/90 dark:bg-rose-950/35 border border-rose-200/90 dark:border-rose-500/35 space-y-1.5">
+              <div className="px-1 flex items-center justify-between gap-2 text-[11.5px] font-semibold text-rose-800 dark:text-rose-200">
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                  <span>
+                    {tr(
+                      `${targetErrors.length} 个邮箱连接异常`,
+                      `${targetErrors.length} Mailboxes Failed`
+                    )}
+                  </span>
+                </span>
+                <span className="text-[10.5px] font-normal text-rose-700/80 dark:text-rose-300/80">
+                  {tr('点击对应邮箱修复', 'Select to fix')}
+                </span>
+              </div>
+
+              <div className="space-y-1 max-h-44 overflow-y-auto pr-0.5">
+                {targetErrors.map((errAcc) => {
+                  const errParsed = parseAccountConnectionError(errAcc.last_error);
+                  return (
+                    <div
+                      key={errAcc.id}
+                      onClick={() => onEditAccount(errAcc)}
+                      title={`${errAcc.email} · ${errParsed.summary}`}
+                      className="px-2 py-1.5 rounded-lg bg-white/80 hover:bg-white dark:bg-black/25 dark:hover:bg-black/40 border border-rose-200/70 dark:border-rose-500/25 cursor-pointer transition-colors space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-semibold text-rose-900 dark:text-rose-100 truncate">
+                          {errAcc.display_name
+                            ? `${errAcc.display_name} (${errAcc.email})`
+                            : errAcc.email}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditAccount(errAcc);
+                          }}
+                          className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10.5px] font-semibold shadow-2xs cursor-pointer transition-colors"
+                        >
+                          {errParsed.kind === 'auth' ? (
+                            <KeyRound className="w-2.5 h-2.5" />
+                          ) : (
+                            <SlidersHorizontal className="w-2.5 h-2.5" />
+                          )}
+                          <span>
+                            {errParsed.kind === 'auth'
+                              ? tr('重新认证', 'Re-auth')
+                              : tr('修复', 'Fix')}
+                          </span>
+                        </button>
+                      </div>
+                      <div className="text-[10.5px] leading-snug text-rose-700 dark:text-rose-300/90 truncate">
+                        {errParsed.summary}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
         {/* 顶部折叠「归档会话夹 (Archived Chats)」入口 */}
         {showArchiveBanner && (
           <div

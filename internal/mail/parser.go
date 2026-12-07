@@ -127,9 +127,12 @@ var (
 	reRemoteImgBare   = regexp.MustCompile(`(?i)(\b(?:src|poster)\s*=\s*)(?:https?:)?//[^\s>]+`)
 	reRemoteCSSURL    = regexp.MustCompile(`(?is)(?:url|(?:-webkit-)?image-set)\s*\(\s*["']?\s*(?:https?:)?//[^)]*\)`)
 	reAttrBgColor     = regexp.MustCompile(`(?i)(\s+bgcolor\s*=\s*["']?)(#[0-9a-f]{3,8}|rgb\([^)]*\)|rgba\([^)]*\)|[a-z]+)(["']?)`)
+	reFontTagAttr     = regexp.MustCompile(`(?is)<font\b[^>]*>`)
+	reAttrFontColor   = regexp.MustCompile(`(?i)(\s+color\s*=\s*["']?)(#[0-9a-f]{3,8}|rgb\([^)]*\)|rgba\([^)]*\)|[a-z]+)(["']?)`)
 	reStyleBlock      = regexp.MustCompile(`(?is)(<style\b[^>]*>)(.*?)(</style>)`)
 	reInlineStyleAttr = regexp.MustCompile(`(?is)(\s+style\s*=\s*)(?:"([^"]*)"|'([^']*)')`)
-	reCSSColorProp    = regexp.MustCompile(`(?i)(^|[;{\s])(background-color|background|color)\s*:\s*([^;}"']+)`)
+	reCSSColorProp    = regexp.MustCompile(`(?i)(^|[;{\s])(background-color|background-image|background|color|border(?:-(?:top|right|bottom|left))?(?:-color)?)\s*:\s*([^;}"']+)`)
+	reCSSColorToken   = regexp.MustCompile(`(?i)#[0-9a-f]{3,8}\b|rgba?\(\s*[^)]+\)|\b[a-z]{3,20}\b`)
 )
 
 const blankPixelDataURI = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
@@ -681,6 +684,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 		// 剥离内层多余文档壳标签，避免 html.Parse 合并内层 <body> 样式破坏外层布局
 		rawHTML = reNestedDocShell.ReplaceAllString(rawHTML, "")
 		rawHTML = store.RewriteCIDReferences(detail.ID, rawHTML, detail.Attachments)
+		rawHTML = normalizeHTMLStyleBlocksForLightBase(rawHTML)
 
 		if !allowRemoteImages {
 			rawHTML = reRemoteCSSURL.ReplaceAllString(rawHTML, "none")
@@ -702,16 +706,27 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 <meta name="referrer" content="no-referrer">
 <base target="_blank">
 <style>
-  html, body {
+  html {
+    margin: 0;
+    padding: 0;
+    height: auto !important;
+    background: #0f172a;
+    overflow-x: auto;
+    overflow-y: auto;
+  }
+  body {
     margin: 0;
     padding: 16px 20px;
+    height: auto !important;
+    min-height: 100%;
+    box-sizing: border-box;
     background: #0f172a;
     color: #e2e8f0;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
     font-size: 14px;
     line-height: 1.65;
     word-wrap: break-word;
-    overflow-x: auto;
+    overflow: visible !important;
   }
   a { color: #60a5fa; }
   pre, code { white-space: pre-wrap; word-break: break-word; }
@@ -736,13 +751,23 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 <meta name="referrer" content="no-referrer">
 <base target="_blank">
 <style>
-  html, body {
+  html {
     margin: 0;
     padding: 0;
-    min-height: 100%;
+    height: auto !important;
     background: #0f172a !important;
     color: #e2e8f0 !important;
     overflow-x: auto;
+    overflow-y: auto;
+  }
+  body {
+    margin: 0;
+    padding: 0;
+    height: auto !important;
+    min-height: 100%;
+    background: #0f172a !important;
+    color: #e2e8f0 !important;
+    overflow: visible !important;
   }
   .mh-mail-canvas {
     min-height: 100vh;
@@ -762,6 +787,11 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
     max-width: 100%;
     height: auto;
   }
+  .mh-mail-canvas tr > td:not(:only-child) img,
+  .mh-mail-canvas tr > th:not(:only-child) img {
+    max-width: none;
+  }
+  .mh-mail-canvas img.mh-dark-logo { filter: url(#mh-dark-logo-lift); }
   .mh-mail-canvas a { color: #60a5fa; }
   .mh-mail-canvas hr { border-color: rgba(148, 163, 184, 0.25); }
   .mh-mail-canvas blockquote { border-left: 3px solid rgba(148, 163, 184, 0.35); color: #cbd5e1; }
@@ -771,7 +801,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
   ::-webkit-scrollbar-thumb { background: rgba(71, 85, 105, 0.65); border-radius: 9999px; }
 </style>
 </head>
-<body><div class="mh-mail-canvas">` + darkAdapted + `</div></body>
+<body><svg aria-hidden="true" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none"><defs><filter id="mh-dark-logo-lift" color-interpolation-filters="sRGB"><feColorMatrix in="SourceGraphic" type="matrix" values="-1.15 -1.15 -1.15 0 0.95 -1.16 -1.16 -1.16 0 0.96 -1.18 -1.18 -1.18 0 0.98 0 0 0 0 1" result="darkLift"/><feComponentTransfer in="SourceGraphic" result="opaqueSrc"><feFuncA type="discrete" tableValues="1"/></feComponentTransfer><feComposite in="opaqueSrc" in2="darkLift" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="liftedRgb"/><feComposite in="liftedRgb" in2="SourceGraphic" operator="in"/></filter></defs></svg><div class="mh-mail-canvas">` + darkAdapted + `</div></body>
 </html>`
 	}
 
@@ -784,18 +814,30 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 <meta name="referrer" content="no-referrer">
 <base target="_blank">
 <style>
-  html, body {
+  html {
+    margin: 0;
+    padding: 0;
+    height: auto !important;
+    background: #ffffff;
+    overflow-x: auto;
+    overflow-y: auto;
+  }
+  body {
     margin: 0;
     padding: 16px 20px;
+    height: auto !important;
+    min-height: 100%;
+    box-sizing: border-box;
     background: #ffffff;
     color: #1e293b;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
     font-size: 14px;
     line-height: 1.6;
     word-wrap: break-word;
-    overflow-x: auto;
+    overflow: visible !important;
   }
   img { max-width: 100%; height: auto; }
+  tr > td:not(:only-child) img, tr > th:not(:only-child) img { max-width: none; }
   a { color: #2563eb; }
   pre, code { white-space: pre-wrap; word-break: break-word; }
   ::-webkit-scrollbar { width: 6px; height: 6px; }
@@ -1150,6 +1192,10 @@ func enhanceImgAsyncLoading(rawHTML string) string {
 // adaptHTMLColorsForDarkMode 在不引入 GPU filter:invert 的前提下，仅对 <style>、内联 style 与 bgcolor 做语义亮度重映射，
 // 既根治 macOS WKWebView 大面积滤镜纹理超限黑屏，又完整保留图片与品牌按钮原色。
 func adaptHTMLColorsForDarkMode(rawHTML string) string {
+	return adaptHTMLColorsWithBgContext(rawHTML)
+}
+
+func adaptHTMLColorsRegexFallback(rawHTML string) string {
 	out := reAttrBgColor.ReplaceAllStringFunc(rawHTML, func(match string) string {
 		sub := reAttrBgColor.FindStringSubmatch(match)
 		if len(sub) < 4 {
@@ -1159,6 +1205,19 @@ func adaptHTMLColorsForDarkMode(rawHTML string) string {
 			return sub[1] + mapped + sub[3]
 		}
 		return match
+	})
+
+	out = reFontTagAttr.ReplaceAllStringFunc(out, func(fontTag string) string {
+		return reAttrFontColor.ReplaceAllStringFunc(fontTag, func(attrMatch string) string {
+			sub := reAttrFontColor.FindStringSubmatch(attrMatch)
+			if len(sub) < 4 {
+				return attrMatch
+			}
+			if mapped, ok := remapColorForDark(sub[2], false); ok {
+				return sub[1] + mapped + sub[3]
+			}
+			return attrMatch
+		})
 	})
 
 	out = reStyleBlock.ReplaceAllStringFunc(out, func(match string) string {
@@ -1183,6 +1242,48 @@ func adaptHTMLColorsForDarkMode(rawHTML string) string {
 	return out
 }
 
+func remapBorderColorForDark(raw string) (string, bool) {
+	r, g, b, a, ok := parseSimpleCSSColor(raw)
+	if !ok || a < 0.18 {
+		return "", false
+	}
+	maxC := maxInt(r, maxInt(g, b))
+	minC := minInt(r, minInt(g, b))
+	sat := 0.0
+	if maxC > 0 {
+		sat = float64(maxC-minC) / float64(maxC)
+	}
+	lum := (0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)) / 255.0
+	if lum >= 0.75 && sat <= 0.25 {
+		return "rgba(148, 163, 184, 0.24)", true
+	}
+	return "", false
+}
+
+func remapPureLightGradientForDark(val string) (string, bool) {
+	lower := strings.ToLower(val)
+	if !strings.Contains(lower, "gradient(") || strings.Contains(lower, "url(") {
+		return "", false
+	}
+	colorCount := 0
+	allLightBg := true
+	replaced := reCSSColorToken.ReplaceAllStringFunc(val, func(tok string) string {
+		if _, _, _, _, ok := parseSimpleCSSColor(tok); !ok {
+			return tok
+		}
+		colorCount++
+		if mapped, ok := remapColorForDark(tok, true); ok {
+			return mapped
+		}
+		allLightBg = false
+		return tok
+	})
+	if colorCount > 0 && allLightBg {
+		return replaced, true
+	}
+	return "", false
+}
+
 func remapCSSDeclarationsForDark(cssText string) string {
 	return reCSSColorProp.ReplaceAllStringFunc(cssText, func(match string) string {
 		sub := reCSSColorProp.FindStringSubmatch(match)
@@ -1198,7 +1299,35 @@ func remapCSSDeclarationsForDark(cssText string) string {
 			rawVal = strings.TrimSpace(rawVal[:len(rawVal)-len("!important")])
 		}
 		lowerVal := strings.ToLower(rawVal)
-		if rawVal == "" || strings.Contains(lowerVal, "url(") || strings.Contains(lowerVal, "gradient(") {
+		if rawVal == "" || strings.Contains(lowerVal, "url(") {
+			return match
+		}
+		if strings.Contains(lowerVal, "gradient(") {
+			if prop == "background" || prop == "background-image" {
+				if mappedGrad, ok := remapPureLightGradientForDark(rawVal); ok {
+					return prefix + sub[2] + ": " + mappedGrad + imp
+				}
+			}
+			return match
+		}
+		if strings.HasPrefix(prop, "border") {
+			if mappedBorder, ok := remapBorderColorForDark(rawVal); ok {
+				return prefix + sub[2] + ": " + mappedBorder + imp
+			}
+			changed := false
+			rebuilt := reCSSColorToken.ReplaceAllStringFunc(rawVal, func(tok string) string {
+				if m, ok := remapBorderColorForDark(tok); ok {
+					changed = true
+					return m
+				}
+				return tok
+			})
+			if changed {
+				return prefix + sub[2] + ": " + rebuilt + imp
+			}
+			return match
+		}
+		if prop == "background-image" {
 			return match
 		}
 		isBg := prop == "background" || prop == "background-color"
@@ -1207,19 +1336,18 @@ func remapCSSDeclarationsForDark(cssText string) string {
 			return prefix + sub[2] + ": " + mapped + imp
 		}
 		// 对于 background 复合简写（如 "#fff no-repeat"），仅替换其中独立的色值 token
-		if prop == "background" && strings.ContainsAny(rawVal, " \t") {
-			fields := strings.Fields(rawVal)
+		if prop == "background" {
 			changed := false
-			for i, f := range fields {
-				if mapped, ok := remapColorForDark(f, true); ok {
-					fields[i] = mapped
+			rebuilt := reCSSColorToken.ReplaceAllStringFunc(rawVal, func(tok string) string {
+				if m, ok := remapColorForDark(tok, true); ok {
 					changed = true
+					return m
 				}
+				return tok
+			})
+			if changed {
+				return prefix + sub[2] + ": " + rebuilt + imp
 			}
-			if !changed {
-				return match
-			}
-			return prefix + sub[2] + ": " + strings.Join(fields, " ") + imp
 		}
 		return match
 	})

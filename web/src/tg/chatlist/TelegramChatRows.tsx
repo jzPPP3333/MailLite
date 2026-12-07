@@ -1,7 +1,7 @@
 import React, { useMemo, useRef } from 'react';
 import {
   AlertCircle, Archive, ArchiveRestore, ArrowUp, Bell, BellOff, Check, CheckCheck,
-  Download, FolderPlus, Link2, MoreVertical, Paperclip, Pin, PinOff,
+  Download, FolderPlus, KeyRound, Link2, MoreVertical, Paperclip, Pin, PinOff,
   Radio, RefreshCw, RotateCcw, Rss, SlidersHorizontal, Star, Users,
 } from 'lucide-react';
 import type {
@@ -9,6 +9,7 @@ import type {
   TGListGroupSortMode, TGPrefAction, TGSceneKey,
 } from '../../api/client';
 import { useI18n } from '../../i18n';
+import { parseAccountConnectionError } from '../../utils/accountError';
 import type { ActiveChatTarget } from '../TelegramChatList';
 import { renderTGFolderIcon } from '../TelegramFolderModal';
 import { SenderAvatar } from '../../components/SenderAvatar';
@@ -431,52 +432,56 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            <div className="hidden group-hover:flex items-center gap-0.5">
-              {onFullSyncAccount && rawAccount && rawAccount.enabled && !rawAccount.syncing_full && !rawAccount.sync_queued && (
+            {!(ch.status === 'error' && ch.last_error) && (
+              <div className="hidden group-hover:flex items-center gap-0.5">
+                {onFullSyncAccount && rawAccount && rawAccount.enabled && !rawAccount.syncing_full && !rawAccount.sync_queued && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onFullSyncAccount(ch.account_id);
+                    }}
+                    title={
+                      rawAccount.full_sync_done
+                        ? tr('重新扫描并补齐全部历史邮件', 'Re-scan & backfill all historical emails')
+                        : tr('一键拉取此频道全部历史邮件', 'Pull all historical emails for this channel')
+                    }
+                    className="p-1 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] hover:text-tg-accent dark:text-tg-muted dark:hover:text-tg-accent-soft cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    onFullSyncAccount(ch.account_id);
+                    onSyncAccount(ch.account_id);
                   }}
-                  title={
-                    rawAccount.full_sync_done
-                      ? tr('重新扫描并补齐全部历史邮件', 'Re-scan & backfill all historical emails')
-                      : tr('一键拉取此频道全部历史邮件', 'Pull all historical emails for this channel')
-                  }
-                  className="p-1 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] hover:text-tg-accent dark:text-tg-muted dark:hover:text-tg-accent-soft cursor-pointer"
-                >
-                  <Download className="w-3 h-3" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSyncAccount(ch.account_id);
-                }}
-                title={tr('同步此邮箱频道', 'Sync this mailbox channel')}
-                className="p-1 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] dark:text-tg-muted cursor-pointer"
-              >
-                <RefreshCw className={`w-3 h-3 ${ch.status === 'syncing' ? 'animate-spin text-tg-accent' : ''}`} />
-              </button>
-              {rawAccount && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onEditAccount(rawAccount);
-                  }}
-                  title={tr('编辑频道邮箱配置', 'Edit mailbox settings')}
+                  title={tr('同步此邮箱频道', 'Sync this mailbox channel')}
                   className="p-1 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] dark:text-tg-muted cursor-pointer"
                 >
-                  <SlidersHorizontal className="w-3 h-3" />
+                  <RefreshCw className={`w-3 h-3 ${ch.status === 'syncing' ? 'animate-spin text-tg-accent' : ''}`} />
                 </button>
-              )}
-            </div>
+                {rawAccount && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onEditAccount(rawAccount);
+                    }}
+                    title={tr('编辑频道邮箱配置', 'Edit mailbox settings')}
+                    className="p-1 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] dark:text-tg-muted cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            )}
 
             <span
-              className={`group-hover:hidden text-[11px] tabular-nums ${
+              className={`${
+                ch.status === 'error' && ch.last_error ? '' : 'group-hover:hidden'
+              } text-[11px] tabular-nums ${
                 ch.unread_count > 0
                   ? 'text-tg-accent dark:text-tg-accent-soft font-semibold'
                   : 'text-[#86868b] dark:text-tg-subtle'
@@ -507,12 +512,56 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
             <div className="text-xs truncate font-medium text-[#6e6e73] dark:text-tg-muted">
               {tr('排队等待全量回填 · 实时收信正常', 'Queued for history backfill · Live sync active')}
             </div>
-          ) : ch.status === 'error' && ch.last_error ? (
-            <div title={ch.last_error} className="text-xs truncate flex items-center gap-1 text-rose-500 dark:text-rose-400">
-              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{ch.last_error}</span>
-            </div>
-          ) : ch.last_message_id > 0 ? (
+          ) : ch.status === 'error' && ch.last_error ? (() => {
+            const parsedErr = parseAccountConnectionError(ch.last_error);
+            return (
+              <div className="min-w-0 flex-1 space-y-1.5 py-0.5">
+                <div
+                  title={ch.last_error}
+                  className="text-xs leading-snug flex items-start gap-1 text-rose-500 dark:text-rose-400"
+                >
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span className={selected ? 'whitespace-normal break-words' : 'line-clamp-2 break-words'}>
+                    {parsedErr.summary}
+                  </span>
+                </div>
+                {rawAccount && (
+                  <div className="flex flex-wrap items-center gap-1.5 pl-4.5">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onEditAccount(rawAccount);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10.5px] font-semibold whitespace-nowrap shrink-0 shadow-2xs cursor-pointer transition-colors"
+                    >
+                      {parsedErr.kind === 'auth' ? (
+                        <KeyRound className="w-2.5 h-2.5 shrink-0" />
+                      ) : (
+                        <SlidersHorizontal className="w-2.5 h-2.5 shrink-0" />
+                      )}
+                      <span>
+                        {parsedErr.kind === 'auth'
+                          ? tr('重新认证', 'Re-auth')
+                          : tr('查看并修复', 'Fix')}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSyncAccount(ch.account_id);
+                      }}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-black/[0.06] hover:bg-black/[0.1] dark:bg-white/[0.09] dark:hover:bg-white/[0.16] text-[#3a3a3c] dark:text-tg-text text-[10.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                    >
+                      <RefreshCw className="w-2.5 h-2.5 shrink-0" />
+                      <span>{tr('重试', 'Retry')}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })() : ch.last_message_id > 0 ? (
             <div className="text-[12.5px] truncate text-[#86868b] dark:text-tg-subtle">
               {ch.last_otp_code && (
                 <span className="font-mono font-semibold mr-1 tabular-nums text-emerald-600 dark:text-emerald-400">

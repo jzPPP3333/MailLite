@@ -3,8 +3,10 @@
 package mail
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net"
 	"net/textproto"
@@ -451,4 +453,181 @@ func TestSendMailCcBccNoHeaderLeakCustomSMTPAndForwardAttachmentReuse(t *testing
 	if err != nil || counts.Sent != 1 || counts.Total != 1 {
 		t.Fatalf("发送后 OverviewCounts 异常（期望 Total=1 仅算原信，Sent=1 独立统计）: %+v, err=%v", counts, err)
 	}
+}
+
+func TestFlushSentAppendOpsIdempotentWithServerAutoSaveAndUIDPlus(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "sent_append.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:     "hadeweix@foxmail.com",
+		Provider:  "qq",
+		IMAPHost:  "imap.qq.com",
+		IMAPPort:  993,
+		Password:  "secret-pass",
+		ProxyMode: "direct",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 场景 1：服务端未自动保存（如未勾选“SMTP 发信后保存到服务器”或 163/iCloud/自建邮局） -> 执行 APPEND \Seen 并通过 UIDPLUS 原地绑定远端 UID
+	local1, err := st.SaveOutboundMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		MessageID:   "msg-append-1@foxmail.com",
+		Subject:     "Need client APPEND",
+		FromAddress: acc.Email,
+		ToAddress:   "feedback@pixpin.cn",
+		ReceivedAt:  time.Now(),
+		TextBody:    "Hello via TeleMail",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw1, err := buildOutgoingMIME("Peace", acc.Email, "feedback@pixpin.cn", "", "Need client APPEND", "Hello via TeleMail", "<msg-append-1@foxmail.com>", "", "", time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 场景 2：服务端已在 SMTP 阶段自动保存了副本到 "Sent Messages" -> 前置增量同步识别同 Message-ID 后自动跳过 APPEND，零双份
+	local2, err := st.SaveOutboundMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		MessageID:   "msg-autosaved-2@foxmail.com",
+		Subject:     "Already saved by QQ SMTP",
+		FromAddress: acc.Email,
+		ToAddress:   "feedback@pixpin.cn",
+		ReceivedAt:  time.Now(),
+		TextBody:    "Server saved copy",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw2, err := buildOutgoingMIME("Peace", acc.Email, "feedback@pixpin.cn", "", "Already saved by QQ SMTP", "Server saved copy", "<msg-autosaved-2@foxmail.com>", "", "", time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var appendCalls int
+	var appendedBytes []byte
+
+	serveAppendIMAP := func(conn net.Conn) {
+		_, _ = conn.Write([]byte("* OK [CAPABILITY IMAP4rev1 UIDPLUS SPECIAL-USE] Mock ready\r\n"))
+		br := textproto.NewReader(newBufioReader(conn))
+		for {
+			line, rErr := br.ReadLine()
+			if rErr != nil {
+				return
+			}
+			parts := strings.SplitN(line, " ", 2)
+			if len(parts) < 2 {
+				continue
+			}
+			tag, rest := parts[0], parts[1]
+			upper := strings.ToUpper(rest)
+			switch {
+			case (strings.HasPrefix(upper, "SELECT ") || strings.HasPrefix(upper, "EXAMINE ")) && strings.Contains(upper, "SENT MESSAGES"):
+				// 远端 Sent Messages 中已预置了服务端自动保存的 raw2 (UID=702)
+				_, _ = conn.Write([]byte("* 1 EXISTS\r\n* OK [UIDVALIDITY 55] ok\r\n* OK [UIDNEXT 703] ok\r\n" + tag + " OK [READ-ONLY] SELECT completed\r\n"))
+			case (strings.HasPrefix(upper, "SELECT ") || strings.HasPrefix(upper, "EXAMINE ")) && strings.Contains(upper, "INBOX"):
+				_, _ = conn.Write([]byte("* 0 EXISTS\r\n* OK [UIDVALIDITY 11] ok\r\n* OK [UIDNEXT 1] ok\r\n" + tag + " OK [READ-WRITE] SELECT completed\r\n"))
+			case strings.HasPrefix(upper, "FETCH "):
+				if strings.Contains(upper, "BODY.PEEK[]") {
+					_, _ = conn.Write([]byte(
+						"* 1 FETCH (UID 702 FLAGS (\\Seen) RFC822.SIZE " + itoaInt(len(raw2)) + " BODY[] {" + itoaInt(len(raw2)) + "}\r\n" +
+							string(raw2) + ")\r\n" + tag + " OK FETCH completed\r\n",
+					))
+				} else {
+					_, _ = conn.Write([]byte("* 1 FETCH (UID 702)\r\n" + tag + " OK FETCH completed\r\n"))
+				}
+			case strings.HasPrefix(upper, "UID FETCH ") && strings.Contains(upper, "RFC822.SIZE"):
+				if strings.Contains(upper, "702") {
+					_, _ = conn.Write([]byte(itoaFetchSizeLine(1, 702, len(raw2)) + tag + " OK UID FETCH completed\r\n"))
+				} else {
+					_, _ = conn.Write([]byte(tag + " OK UID FETCH completed\r\n"))
+				}
+			case strings.HasPrefix(upper, "APPEND \"SENT MESSAGES\""):
+				appendCalls++
+				// 解析末尾 {N} literal 长度并读取客户端上传的 MIME 正文
+				lb := strings.LastIndexByte(rest, '{')
+				rb := strings.LastIndexByte(rest, '}')
+				litLen := parseDecInt(rest[lb+1 : rb])
+				_, _ = conn.Write([]byte("+ Ready for literal data\r\n"))
+				buf := make([]byte, litLen+2) // +2 吸收命令结尾 CRLF
+				_, _ = io.ReadFull(br.R, buf)
+				appendedBytes = append([]byte(nil), buf[:litLen]...)
+				_, _ = conn.Write([]byte(tag + " OK [APPENDUID 55 703] APPEND completed\r\n"))
+			default:
+				_, _ = conn.Write([]byte(tag + " OK completed\r\n"))
+			}
+		}
+	}
+
+	wk := newAccountWorker(acc.ID, st, notify.NewHub(), dir, nil)
+	wk.enqueueSentAppend(sentAppendOp{
+		localMsgID: local1.ID,
+		messageID:  local1.MessageID,
+		rawMIME:    raw1,
+		sentAt:     time.Now(),
+	})
+	wk.enqueueSentAppend(sentAppendOp{
+		localMsgID: local2.ID,
+		messageID:  local2.MessageID,
+		rawMIME:    raw2,
+		sentAt:     time.Now(),
+	})
+
+	cli, rawConn := dialMockIMAPSession(t, serveAppendIMAP)
+	defer cli.Close()
+
+	if _, _, err := wk.flushSentAppendOps(context.Background(), cli, rawConn, acc, "Sent Messages"); err != nil {
+		t.Fatalf("flushSentAppendOps 失败: %v", err)
+	}
+
+	// 验证：仅对未保存的 raw1 执行了 1 次 APPEND，服务端已代存的 raw2 被前置同步精准识别并跳过 APPEND！
+	if appendCalls != 1 {
+		t.Fatalf("期望仅对未代存邮件执行 1 次 APPEND，实际 appendCalls=%d", appendCalls)
+	}
+	if !strings.Contains(string(appendedBytes), "msg-append-1@foxmail.com") {
+		t.Fatalf("APPEND 上传的邮件内容不符: %s", string(appendedBytes))
+	}
+
+	// 验证两封本地记录均已原地升级绑定远端真实 UID（703 与 702），且数据库已发送总数严格为 2 零重复
+	d1, err := st.GetMessage(local1.ID)
+	if err != nil || d1.Mailbox != "Sent Messages" || d1.UID != 703 {
+		t.Fatalf("APPEND UIDPLUS 绑定结果不符: %+v, err=%v", d1, err)
+	}
+	d2, err := st.GetMessage(local2.ID)
+	if err != nil || d2.Mailbox != "Sent Messages" || d2.UID != 702 {
+		t.Fatalf("服务端代存邮件原地合并绑定结果不符: %+v, err=%v", d2, err)
+	}
+	_, sentTotal, err := st.ListMessages(store.MessageQuery{AccountID: acc.ID, Filter: "sent"})
+	if err != nil || sentTotal != 2 {
+		t.Fatalf("已发送邮件总数应严格为 2（零重复），实际 got=%d, err=%v", sentTotal, err)
+	}
+}
+
+func newBufioReader(r io.Reader) *bufio.Reader {
+	return bufio.NewReader(r)
+}
+
+func itoaInt(n int) string {
+	return fmt.Sprintf("%d", n)
+}
+
+func itoaFetchSizeLine(seq, uid, sz int) string {
+	return fmt.Sprintf("* %d FETCH (UID %d RFC822.SIZE %d)\r\n", seq, uid, sz)
+}
+
+func parseDecInt(s string) int {
+	var n int
+	_, _ = fmt.Sscanf(strings.TrimSpace(s), "%d", &n)
+	return n
 }

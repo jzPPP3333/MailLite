@@ -13,13 +13,49 @@ func ComputeSenderKey(fromAddress, fromName string) string {
 	return ComputeConversationKey("inbound", fromAddress, fromName, "")
 }
 
+// ExtractPrimaryEmail 从可能包含多个收件人或 "显示名 <addr>" 的邮件地址串中提取首个规范化小写邮箱
+func ExtractPrimaryEmail(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	parts := strings.FieldsFunc(s, func(r rune) bool {
+		return r == ',' || r == ';' || r == '；'
+	})
+	for _, part := range parts {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		if lt := strings.LastIndexByte(p, '<'); lt >= 0 {
+			if gt := strings.IndexByte(p[lt+1:], '>'); gt >= 0 {
+				candidate := strings.ToLower(strings.TrimSpace(p[lt+1 : lt+1+gt]))
+				if strings.Contains(candidate, "@") {
+					return candidate
+				}
+			}
+		}
+		cleaned := strings.ToLower(strings.Trim(p, " \t\r\n\"'<>"))
+		if strings.Contains(cleaned, "@") && !strings.ContainsAny(cleaned, " \t") {
+			return cleaned
+		}
+	}
+	return ""
+}
+
 // ComputeConversationKey 计算与 SQL 表达式严格一致的双向对话唯一标识
 func ComputeConversationKey(direction, fromAddress, fromName, toAddress string) string {
 	if strings.EqualFold(strings.TrimSpace(direction), "outbound") {
+		if primary := ExtractPrimaryEmail(toAddress); primary != "" {
+			return primary
+		}
 		to := strings.ToLower(strings.TrimSpace(toAddress))
 		if to != "" {
 			return to
 		}
+	}
+	if primary := ExtractPrimaryEmail(fromAddress); primary != "" {
+		return primary
 	}
 	addr := strings.ToLower(strings.TrimSpace(fromAddress))
 	if addr != "" {

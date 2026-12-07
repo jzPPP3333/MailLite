@@ -8,6 +8,7 @@ import (
 	"log"
 	"math"
 	"net"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -328,9 +329,14 @@ func (w *AccountWorker) dispatchNewlyArrived(ctx context.Context, newlyArrived [
 		w.hub.Broadcast("new_message", item)
 	}
 	if !isInitial && ctx.Err() == nil {
-		// 过滤已被用户设为静音（Mute）的联系人会话，静默入库不触发弹窗与手机推送
+		// 仅对真正的入站新收件触发系统桌面/手机推送与自动预翻译（跨端同步回来的已发送邮件仅推 SSE 刷新气泡，绝不误弹通知）
+		var inboundArrived []store.MessageSummary
 		var unmuted []store.MessageSummary
 		for _, m := range newlyArrived {
+			if strings.EqualFold(m.Direction, "outbound") {
+				continue
+			}
+			inboundArrived = append(inboundArrived, m)
 			sKey := store.ComputeSenderKey(m.FromAddress, m.FromName)
 			if !w.store.IsSenderMuted(sKey) {
 				unmuted = append(unmuted, m)
@@ -401,12 +407,12 @@ func (w *AccountWorker) dispatchNewlyArrived(ctx context.Context, newlyArrived [
 				}()
 			}
 		}
-		if settings.AutoPretranslate && !settings.DisableOnlineTranslate {
-			limit := len(newlyArrived)
+		if len(inboundArrived) > 0 && settings.AutoPretranslate && !settings.DisableOnlineTranslate {
+			limit := len(inboundArrived)
 			if limit > 3 {
 				limit = 3
 			}
-			targets := append([]store.MessageSummary(nil), newlyArrived[:limit]...)
+			targets := append([]store.MessageSummary(nil), inboundArrived[:limit]...)
 			w.bgWG.Add(1)
 			go func() {
 				defer w.bgWG.Done()
@@ -1135,8 +1141,18 @@ func (w *AccountWorker) persistParsedMessage(
 	if strings.TrimSpace(mailbox) == "" {
 		mailbox = "INBOX"
 	}
+	isSent := w.isSentMailbox(mailbox)
+	direction := "inbound"
 	isRead := hasFlag(flags, imap.FlagSeen)
 	isStarred := hasFlag(flags, imap.FlagFlagged)
+	otpCode := parsed.OTPCode
+	verifyURL := parsed.VerifyURL
+	if isSent {
+		direction = "outbound"
+		isRead = true
+		otpCode = ""
+		verifyURL = ""
+	}
 
 	if silentHistory && w.hub != nil {
 		w.hub.BeginSilentIngest()
@@ -1157,9 +1173,9 @@ func (w *AccountWorker) persistParsedMessage(
 		Snippet:        parsed.Snippet,
 		TextBody:       parsed.TextBody,
 		HTMLBody:       parsed.HTMLBody,
-		OTPCode:        parsed.OTPCode,
-		VerifyURL:      parsed.VerifyURL,
-		Direction:      "inbound",
+		OTPCode:        otpCode,
+		VerifyURL:      verifyURL,
+		Direction:      direction,
 		IsRead:         isRead,
 		IsStarred:      isStarred,
 		HasAttachments: parsed.HasAttachments,
@@ -1170,6 +1186,16 @@ func (w *AccountWorker) persistParsedMessage(
 		return nil, false, err
 	}
 	if !inserted {
+		// 若命中本地已发邮件按 Message-ID 原地合并且原记录已有缓存附件，仅在确认全库零任何邮件引用该路径时清理冗余临时附件文件
+		if len(parsed.Attachments) > 0 {
+			for _, att := range parsed.Attachments {
+				if att.LocalPath != "" {
+					if used, rErr := w.store.IsAttachmentPathReferenced(att.LocalPath); rErr == nil && !used {
+						_ = os.Remove(att.LocalPath)
+					}
+				}
+			}
+		}
 		return nil, false, nil
 	}
 	if silentHistory && w.hub != nil {
@@ -1192,8 +1218,9 @@ func (w *AccountWorker) persistParsedMessage(
 		CcAddress:       parsed.CcAddress,
 		ReceivedAt:      parsed.ReceivedAt,
 		Snippet:         parsed.Snippet,
-		OTPCode:         parsed.OTPCode,
-		VerifyURL:       parsed.VerifyURL,
+		OTPCode:         otpCode,
+		VerifyURL:       verifyURL,
+		Direction:       direction,
 		IsRead:          isRead,
 		IsStarred:       isStarred,
 		HasAttachments:  parsed.HasAttachments,

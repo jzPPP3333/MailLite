@@ -185,7 +185,11 @@ func normalizeSenderPeerFields(t *SenderThread, peerName, peerAddr, latestFromNa
 	if t.LastDirection == "outbound" {
 		t.SenderAddress = strings.TrimSpace(peerAddr)
 		if t.SenderAddress == "" {
-			t.SenderAddress = strings.TrimSpace(latestToAddr)
+			if primary := ExtractPrimaryEmail(latestToAddr); primary != "" {
+				t.SenderAddress = primary
+			} else {
+				t.SenderAddress = strings.TrimSpace(latestToAddr)
+			}
 		}
 		t.SenderName = strings.TrimSpace(peerName)
 		if t.SenderName == "" {

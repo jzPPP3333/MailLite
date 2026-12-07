@@ -56,6 +56,7 @@ interface TelegramChatTopBarProps {
   onOpenCompose: () => void;
   onSyncAll: () => void;
   onOpenAddAccount: () => void;
+  onEditAccount?: (acc: Account) => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
   onSwitchClassic: (e: React.MouseEvent<HTMLAnchorElement>) => void;
@@ -70,7 +71,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
     onChangeFolder, onChangeActiveFolder, onChangeGroupSortMode, onOpenCreateFolder,
     onEditFolder, onReorderFolders, onToggleArchivedView, onChangeAccountScope,
     onSearchChange, onSearchEnterFirst, onOpenPalette, onOpenTriage, onOpenCompose,
-    onSyncAll, onOpenAddAccount, onOpenSettings, onToggleTheme, onSwitchClassic,
+    onSyncAll, onOpenAddAccount, onEditAccount, onOpenSettings, onToggleTheme, onSwitchClassic,
   } = props;
 
   const { tr, isEn, toggleLang } = useI18n();
@@ -984,7 +985,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                               }`
                         }
                         className={`inline-flex items-center gap-1.5 pl-2 ${
-                          showUnreadPill ? 'pr-1' : 'pr-2'
+                          acc.status === 'error' || showUnreadPill ? 'pr-1' : 'pr-2'
                         } py-0.5 max-w-[136px] cursor-pointer`}
                       >
                         <span
@@ -993,10 +994,37 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                           }`}
                         />
                         <span className="truncate">{shortLabel}</span>
-                        {acc.status === 'error' && !isScoped && (
-                          <AlertCircle className="w-3 h-3 text-rose-500 shrink-0" />
-                        )}
                       </button>
+
+                      {acc.status === 'error' && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (onEditAccount) {
+                              onEditAccount(acc);
+                            } else {
+                              onChangeAccountScope(acc.id);
+                            }
+                          }}
+                          title={tr(
+                            `点击修复 ${acc.email} 连接异常${acc.last_error ? ` · ${acc.last_error}` : ''}`,
+                            `Click to fix ${acc.email}${acc.last_error ? ` · ${acc.last_error}` : ''}`
+                          )}
+                          aria-label={tr(`修复 ${acc.email}`, `Fix ${acc.email}`)}
+                          className={`${
+                            showUnreadPill ? 'px-0.5' : 'pr-1.5 pl-0.5'
+                          } py-0.5 inline-flex items-center cursor-pointer`}
+                        >
+                          <AlertCircle
+                            className={`w-3 h-3 shrink-0 ${
+                              isScoped
+                                ? 'text-rose-200 hover:text-white'
+                                : 'text-rose-500 hover:text-rose-600'
+                            }`}
+                          />
+                        </button>
+                      )}
 
                       {showUnreadPill && (
                         <button

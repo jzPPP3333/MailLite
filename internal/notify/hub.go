@@ -138,6 +138,17 @@ func (h *Hub) Subscribe() (<-chan []byte, func()) {
 	return ch, unsubscribe
 }
 
+// ClientCount 返回当前在线订阅 SSE 事件流的浏览器客户端数量
+func (h *Hub) ClientCount() int {
+	if h == nil {
+		return 0
+	}
+	h.mu.RLock()
+	n := len(h.clients)
+	h.mu.RUnlock()
+	return n
+}
+
 // CloseAll 主动关闭全部在线 SSE 客户端订阅通道，供服务优雅退出或自更新热重启时秒级释放长连接
 func (h *Hub) CloseAll() {
 	if h == nil {

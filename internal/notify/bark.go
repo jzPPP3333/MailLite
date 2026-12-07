@@ -253,7 +253,7 @@ func SendBarkNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 			Group:     "MailLite",
 			Copy:      latestOTP,
 			IsArchive: "1",
-			URL:       strings.TrimSpace(cfg.PublicURL),
+			URL:       AppendMessageQueryParam(cfg.PublicURL, latestMsg.ID),
 		}
 		if latestOTP != "" && cfg.AutoCopy {
 			payload.AutoCopy = "1"
@@ -299,7 +299,7 @@ func SendBarkNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 			Group:     "MailLite",
 			Copy:      m.OTPCode,
 			IsArchive: "1",
-			URL:       strings.TrimSpace(cfg.PublicURL),
+			URL:       AppendMessageQueryParam(cfg.PublicURL, m.ID),
 		}
 		if m.OTPCode != "" && cfg.AutoCopy {
 			payload.AutoCopy = "1"
