@@ -9,6 +9,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   Filter,
   FolderPlus,
   KeyRound,
@@ -27,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  api,
   copyText,
   type Account,
   type Attachment,
@@ -37,6 +39,11 @@ import {
   type TGSceneKey,
   type TGSenderCategory,
 } from '../api/client';
+import {
+  AttachmentPreviewModal,
+  getAttachmentPreviewKind,
+  type PreviewAttachmentTarget,
+} from '../components/AttachmentPreviewModal';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import type { ActiveChatTarget } from './TelegramChatList';
@@ -102,6 +109,8 @@ export const TelegramContactInspector: React.FC<
 }) => {
   const { tr } = useI18n();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] =
+    useState<PreviewAttachmentTarget | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -879,13 +888,24 @@ export const TelegramContactInspector: React.FC<
                   att.filename,
                   att.content_type
                 );
+                const previewKind = getAttachmentPreviewKind(att);
+                const downloadUrl = api.getAttachmentUrl(msgId, att.id, false);
                 return (
-                  <a
+                  <div
                     key={`${msgId}-${att.id}`}
-                    href={`/api/messages/${msgId}/attachments/${att.id}`}
-                    download={att.filename}
-                    title={`${att.filename} (${formatTGBytes(att.size)})`}
-                    className={`group p-2.5 ${cardSurfaceCls} hover:bg-black/[0.03] dark:hover:bg-white/[0.06] flex flex-col justify-between gap-2 transition-colors`}
+                    onClick={() => {
+                      if (previewKind) {
+                        setPreviewTarget({ messageId: msgId, attachment: att });
+                      } else {
+                        window.open(downloadUrl, '_self');
+                      }
+                    }}
+                    title={
+                      previewKind
+                        ? `${att.filename} (${formatTGBytes(att.size)}) · ${tr('点击预览', 'Click to preview')}`
+                        : `${att.filename} (${formatTGBytes(att.size)})`
+                    }
+                    className={`group p-2.5 ${cardSurfaceCls} hover:bg-black/[0.03] dark:hover:bg-white/[0.06] flex flex-col justify-between gap-2 transition-colors cursor-pointer`}
                   >
                     <div className="flex items-center justify-between gap-1">
                       <span
@@ -893,7 +913,20 @@ export const TelegramContactInspector: React.FC<
                       >
                         {badge.ext}
                       </span>
-                      <Download className="w-3.5 h-3.5 text-[#8e8e93] group-hover:text-tg-accent dark:group-hover:text-tg-accent-soft transition-colors" />
+                      <div className="flex items-center gap-1">
+                        {previewKind && (
+                          <Eye className="w-3.5 h-3.5 text-[#8e8e93] group-hover:text-tg-accent dark:group-hover:text-tg-accent-soft transition-colors" />
+                        )}
+                        <a
+                          href={downloadUrl}
+                          download={att.filename}
+                          onClick={(e) => e.stopPropagation()}
+                          title={tr('直接下载原文件', 'Download original file')}
+                          className="p-0.5 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#8e8e93] hover:text-tg-accent dark:hover:text-tg-accent-soft transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
                     </div>
                     <div className="min-w-0">
                       <div className="text-[11px] font-medium text-[#1d1d1f] dark:text-tg-text truncate">
@@ -903,7 +936,7 @@ export const TelegramContactInspector: React.FC<
                         {formatTGBytes(att.size)}
                       </div>
                     </div>
-                  </a>
+                  </div>
                 );
               })}
             </div>
@@ -930,6 +963,11 @@ export const TelegramContactInspector: React.FC<
           {panelBody}
         </div>
       </div>
+
+      <AttachmentPreviewModal
+        target={previewTarget}
+        onClose={() => setPreviewTarget(null)}
+      />
     </>
   );
 };

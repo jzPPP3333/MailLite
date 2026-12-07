@@ -60,7 +60,23 @@ make build-both
 ! (strings ./bin/mailbox-hub-lite | grep -E "(translate\.google|api\.telegram\.org|api\.day\.app|net/smtp)")
 ```
 
-## 5. 版本锚点与双语发版规范
+## 5. 版本班车统筹（Release Train）、可视化驾驶舱与双语发版规范
 
-- 版本号唯一真源为 `cmd/mailbox-hub/main.go` 中的 `var version = "vX.Y.Z"`，禁止手动散改各处版本号。
-- 发版前先在 `CHANGELOG.md` 的 `## [Unreleased]` 补齐中英双语（`### 🇨🇳` / `### 🌐`）分类说明，再运行 `./scripts/bump-version.sh <patch|minor|major>` 自动更新全仓 12 处锚点并盖章日期；GitHub Release 构建完成后运行 `./scripts/bump-version.sh --sync-formula vX.Y.Z` 同步 Homebrew Formulae。
+1. **版本班车铁律（防发版混乱与多分支 `CHANGELOG` 冲突）**：
+   - **`dev` 为准发版候车室**：半成品长线功能一律在 `feat/*` 子工作树小步 `commit` 孵化，100% 闭环后再 `--no-ff` 合入 `dev`，确保 `dev` 随时可发干净的 `patch` 小版本。
+   - **三栏版本篮子（`TODO.md`）防混改与 AI 工位认领**：开发中途遇到的无关小瑕疵或新功能灵感，先记入 `TODO.md` 的 `📥 随手暂存箱`（或委派 `mailbox-fix` 隔离处理），严禁在当前分支顺手混改。`TODO.md` 条目支持 `[@工位目录名]` 与 `[会话:xxx]` 指派标签（如 `- [ ] [Bug] [@mailbox-fix] [会话:fe6a48a4] ...`）；各工作树 AI 会话仅认领指派给本工作树的条目（发现工作区不匹配时先提醒切换会话），完工自测后将主仓库 `<PROJECTS_DIR>/mailbox/TODO.md` 对应条目更新为 `[x]`。
+   - **提交即记账、发版再写日志**：开发期各子工作树**不直接修改 `CHANGELOG.md`**；提交统一采用 Conventional Commits 前缀（`feat(模块):` / `fix(模块):` / `perf(模块):` / `chore:`），合入 `dev` 或发版后运行 `make wt-sync` 快进对齐空闲子工作树。
+   - **全局雷达与可视化发版驾驶舱**：日常开工或发版前运行 `make status`（5 工作树全局雷达）、`make release-preview`（待发版 `feat/fix`/模块变更自动分拣账单），或执行 `make cockpit` 打开本地可视化驾驶舱（固定端口 `127.0.0.1:18899`，直观审查本版已修 Bug、新增功能、已修改模块/文件 Diff 及三栏待办）。
+2. **版本锚点与发版步骤**：
+   - 版本号唯一真源为 `cmd/mailbox-hub/main.go` 中的 `var version = "vX.Y.Z"`，禁止手动散改各处版本号。
+   - 发版前先结合 `make release-preview` / `make cockpit` 账单在 `CHANGELOG.md` 的 `## [Unreleased]` 补齐中英双语（`### 🇨🇳` / `### 🌐`）分类说明，再运行 `./scripts/bump-version.sh <patch|minor|major>` 自动更新全仓 12 处锚点并盖章日期；GitHub Release 构建完成后运行 `./scripts/bump-version.sh --sync-formula vX.Y.Z` 同步 Homebrew Formulae。
+
+## 6. 极简 × 完备产品设计铁律（Minimalist Yet Complete）
+
+1. **视觉减法与渐进式披露（Progressive Disclosure）**：
+   - **默认只露高频，低频收进二级**：阅读顶栏与列表顶栏仅常驻 3～4 个最高频核心操作（如回复、星标、删除）；排版切换（富文本/原信/纯文本）、原色纸张、外链图策略、导出 `.eml` 原信等低频工具统一收纳进 **`⋯` 更多菜单**或 **`⌘K` 命令面板**。
+   - **零门槛配号与表单折叠**：添加邮箱首屏默认仅展示「邮箱地址 + 授权码/密码」，服务器主机/端口、自定义 SMTP、代理策略与初始拉取封数默认折叠进「高级选项」；写信窗口默认仅露 `To`，按需点击才展开 `Cc / Bcc`。
+   - **按钮预算硬约束**：新增任何功能前优先接入 `⌘K`、快捷键或 `⋯` 菜单，原则上**不增加首屏常驻按钮数量**。
+2. **核心刚需零缺席与零臃肿依赖**：
+   - **收发与防丢闭环（Full 版）**：经典三栏（`/`）与 TeleMail（`/tg`）共享统一的写信/回复/转发、`Cc / Bcc`、本地草稿自动防丢及粘贴截图/拖拽附件能力。
+   - **信箱隔离与邮件基本功（双版本通用）**：主收件箱默认隔离 `Spam/Junk` 垃圾箱并提供独立「已发送 / 垃圾邮件」视图（验证码箱跨箱兜底防漏码）；删除标配 5 秒底部 `Undo` 数据库级无损恢复；附件支持零第三方重库的图片/PDF 原生轻预览与标准 `.eml` 原信导出。

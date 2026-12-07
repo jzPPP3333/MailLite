@@ -782,6 +782,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/messages/actions", s.handleMessageActions)
 	s.mux.HandleFunc("GET /api/messages/{id}", s.handleGetMessage)
 	s.mux.HandleFunc("GET /api/messages/{id}/html", s.handleGetMessageHTML)
+	s.mux.HandleFunc("GET /api/messages/{id}/raw", s.handleExportMessageEML)
 	s.mux.HandleFunc("GET /api/messages/{id}/attachments/{attId}", s.handleDownloadAttachment)
 
 	// 类 TG 对话/频道聚合只读看信接口（Lite 与 Full 双版本内置核心特色）

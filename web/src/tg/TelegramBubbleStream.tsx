@@ -7,6 +7,10 @@ import {
   api, copyText, type Account, type ChatBubbleMessage, type MessageSummary,
   type SenderThread, type TGPrefAction,
 } from '../api/client';
+import {
+  AttachmentPreviewModal,
+  type PreviewAttachmentTarget,
+} from '../components/AttachmentPreviewModal';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs, type DefaultMailBodyMode } from '../mailPrefs';
@@ -110,6 +114,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const [mobileMenuMsgId, setMobileMenuMsgId] = useState<number | null>(null);
   const [quotedMsg, setQuotedMsg] = useState<ChatBubbleMessage | null>(null);
   const [richModeOverrideIds, setRichModeOverrideIds] = useState<Record<number, DefaultMailBodyMode>>({});
+  const [previewTarget, setPreviewTarget] = useState<PreviewAttachmentTarget | null>(null);
 
   const [copiedId, setCopiedId] = useState<string | number | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
@@ -672,6 +677,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         onCopyTextWithKey={handleCopyTextWithKey}
                         onChangeModeOverride={changeModeOverride}
                         onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                        onPreviewAttachment={(att) =>
+                          setPreviewTarget({ messageId: msg.id, attachment: att })
+                        }
                       />
                     </div>
                   ) : isOutbound ? (
@@ -734,6 +742,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                             onCopyTextWithKey={handleCopyTextWithKey}
                             onChangeModeOverride={changeModeOverride}
                             onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                            onPreviewAttachment={(att) =>
+                              setPreviewTarget({ messageId: msg.id, attachment: att })
+                            }
                           />
                         </div>
 
@@ -832,6 +843,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                             onCopyTextWithKey={handleCopyTextWithKey}
                             onChangeModeOverride={changeModeOverride}
                             onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                            onPreviewAttachment={(att) =>
+                              setPreviewTarget({ messageId: msg.id, attachment: att })
+                            }
                           />
                         </div>
                       </div>
@@ -979,6 +993,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         onPrefAction={onPrefAction} onMarkChatAllRead={onMarkChatAllRead}
         onOpenComposeWithDraft={onOpenComposeWithDraft} onSentMessage={onSentMessage}
         onScrollToBottom={scrollToBottom}
+      />
+
+      <AttachmentPreviewModal
+        target={previewTarget}
+        onClose={() => setPreviewTarget(null)}
       />
     </main>
   );

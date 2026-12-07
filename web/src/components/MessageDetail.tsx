@@ -19,11 +19,19 @@ import {
   ShieldCheck,
   Link2,
   ExternalLink,
+  MoreHorizontal,
+  Reply,
+  ReplyAll,
+  Forward,
+  Eye,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import {
   api,
   copyText,
   formatBytes,
+  type Attachment,
   type MessageDetail as MessageDetailType,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
@@ -35,7 +43,45 @@ import {
 } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
 import { NativeRichMailBody } from '../tg/NativeRichMailBody';
+import {
+  AttachmentPreviewModal,
+  getAttachmentPreviewKind,
+  type PreviewAttachmentTarget,
+} from './AttachmentPreviewModal';
 import { MailSandboxFrame } from './MailSandboxFrame';
+
+function parseRecipientEmails(raw?: string): string[] {
+  if (!raw) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const part of raw.split(/[,;]+/)) {
+    const t = part.trim();
+    if (!t) continue;
+    const m = t.match(/<([^<>@\s]+@[^<>@\s]+)>/);
+    const addr = (m ? m[1] : t.replace(/^["']+|["']+$/g, '')).trim();
+    if (addr.includes('@')) {
+      const low = addr.toLowerCase();
+      if (!seen.has(low)) {
+        seen.add(low);
+        out.push(addr);
+      }
+    }
+  }
+  return out;
+}
+
+function hasMultipleReplyRecipients(detail: MessageDetailType): boolean {
+  if (Boolean(detail.cc_address && detail.cc_address.trim())) return true;
+  const self = (detail.account_email || '').trim().toLowerCase();
+  const toAddrs = parseRecipientEmails(detail.to_address).filter(
+    (a) => a.toLowerCase() !== self
+  );
+  if (detail.direction === 'outbound') {
+    return toAddrs.length > 1;
+  }
+  const sender = (detail.from_address || '').trim().toLowerCase();
+  return toAddrs.some((a) => a.toLowerCase() !== sender);
+}
 
 interface MessageDetailProps {
   detail: MessageDetailType | null;
@@ -46,6 +92,9 @@ interface MessageDetailProps {
   onToggleRead: (detail: MessageDetailType) => void;
   onToggleStar: (detail: MessageDetailType) => void;
   onDelete: (detail: MessageDetailType) => void;
+  onReply?: (detail: MessageDetailType) => void;
+  onReplyAll?: (detail: MessageDetailType) => void;
+  onForward?: (detail: MessageDetailType) => void;
 }
 
 export const MessageDetail: React.FC<MessageDetailProps> = ({
@@ -57,6 +106,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   onToggleRead,
   onToggleStar,
   onDelete,
+  onReply,
+  onReplyAll,
+  onForward,
 }) => {
   const { isEn, tr } = useI18n();
   const {
@@ -69,13 +121,15 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   const viewMode: 'html' | 'text' = bodyMode === 'plain' ? 'text' : 'html';
   const [copiedOTP, setCopiedOTP] = useState(false);
   const [copiedVerify, setCopiedVerify] = useState(false);
-  // 夜间模式下若选「原信排版」或手动切原色纸张，则保持原版白底渲染
   const [forceLightMail, setForceLightMail] = useState(
     defaultBodyMode === 'original'
   );
   const [allowRemoteImages, setAllowRemoteImages] = useState<boolean>(
     defaultAllowRemoteImages
   );
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [previewTarget, setPreviewTarget] =
+    useState<PreviewAttachmentTarget | null>(null);
 
   const [showTranslated, setShowTranslated] = useState(false);
   const [transMode, setTransMode] = useState<'zh' | 'bilingual'>('zh');
@@ -96,6 +150,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   const [translateErr, setTranslateErr] = useState('');
   const translateReqSeqRef = useRef(0);
   const richScrollRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [trackedDetailId, setTrackedDetailId] = useState<number | null>(
     detail?.id ?? null
   );
@@ -117,6 +172,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     setTransRev(0);
     setCopiedOTP(false);
     setCopiedVerify(false);
+    setMoreMenuOpen(false);
   }
 
   useLayoutEffect(() => {
@@ -137,6 +193,34 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   useEffect(() => {
     translateReqSeqRef.current++;
   }, [detail?.id]);
+
+  // 点击外部或按 Esc 关闭 ⋯ 更多浮层菜单（拦截 Esc 防止误退阅读视图）
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (
+        moreMenuRef.current &&
+        !moreMenuRef.current.contains(ev.target as Node)
+      ) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation();
+        setMoreMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [moreMenuOpen]);
 
   useEffect(() => {
     if (!loading || detail) {
@@ -167,12 +251,12 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
         <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">
           {IS_LITE_EDITION
             ? tr(
-                '支持富文本排版渲染、验证码提取与附件下载',
-                'Rich HTML rendering, instant OTP extraction & attachments'
+                '支持富文本排版渲染、验证码提取、附件轻预览与原信导出',
+                'Rich HTML rendering, instant OTP extraction, attachment preview & .eml export'
               )
             : tr(
-                '支持富文本安全渲染、原位保留排版翻译中文、验证码提取与附件下载',
-                'Safe HTML rendering, layout-preserving translation, OTP extraction & attachments'
+                '支持富文本安全渲染、原位保留排版翻译、收发回信与附件轻预览',
+                'Safe HTML rendering, layout-preserving translation, quick reply & attachment preview'
               )}
         </p>
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-400 dark:text-slate-500">
@@ -189,7 +273,12 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             </button>
           ) : null}
           <span className="hidden sm:inline">
-            {tr('Alt+↑/↓ 切换邮件 · Esc 退出', 'Alt+↑/↓ Switch mail · Esc Clear')}
+            {IS_LITE_EDITION
+              ? tr('J/K 切换 · S 星标 · # 删除', 'J/K Navigate · S Star · # Delete')
+              : tr(
+                  'C 写信 · R 回复 · J/K 切换 · # 删除',
+                  'C Compose · R Reply · J/K Navigate · # Delete'
+                )}
           </span>
         </div>
       </main>
@@ -198,6 +287,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
   const downloadableAttachments = detail.attachments.filter((a) => !a.is_inline);
   const effectiveMailDark = resolvedTheme === 'dark' && !forceLightMail;
+  const showReplyAllItem = !IS_LITE_EDITION && hasMultipleReplyRecipients(detail);
 
   const handleCopyCode = async () => {
     if (!detail.otp_code) return;
@@ -233,13 +323,26 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       setHasTranslatedHTML(Boolean(res.has_translated_html));
       setTransRev((r) => r + 1);
       setShowTranslated(true);
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (reqSeq !== translateReqSeqRef.current) return;
-      setTranslateErr(e.message || tr('翻译失败', 'Translation failed'));
+      setTranslateErr(
+        e instanceof Error ? e.message : tr('翻译失败', 'Translation failed')
+      );
     } finally {
       if (reqSeq === translateReqSeqRef.current) {
         setTranslating(false);
       }
+    }
+  };
+
+  const handleAttachmentClick = (
+    e: React.MouseEvent,
+    att: Attachment
+  ) => {
+    const kind = getAttachmentPreviewKind(att);
+    if (kind) {
+      e.preventDefault();
+      setPreviewTarget({ messageId: detail.id, attachment: att });
     }
   };
 
@@ -251,75 +354,52 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     allowRemoteImages,
   });
 
+  const iconBtnCls =
+    'p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer';
+
   return (
     <main className="flex-1 bg-slate-50 dark:bg-slate-950 flex flex-col min-w-0 h-full safe-area-top safe-area-bottom">
-      {/* 顶部工具栏 */}
+      {/* 极简瘦身顶部工具栏：仅常驻高频操作 + ⋯ 更多渐进式披露菜单 */}
       <div className="h-14 px-3 md:px-6 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-1 overflow-x-auto">
+        <div className="flex items-center gap-1 min-w-0">
           <button
+            type="button"
             onClick={onBackMobile}
             className="md:hidden inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{tr('返回', 'Back')}</span>
           </button>
+        </div>
 
-          <button
-            onClick={() => onToggleRead(detail)}
-            title={
-              detail.is_read
-                ? tr('标为未读', 'Mark Unread')
-                : tr('标为已读', 'Mark Read')
-            }
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
-          >
-            {detail.is_read ? (
-              <>
-                <Mail className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{tr('标为未读', 'Mark Unread')}</span>
-              </>
-            ) : (
-              <>
-                <MailOpen className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{tr('标为已读', 'Mark Read')}</span>
-              </>
-            )}
-          </button>
-
-          <button
-            onClick={() => onToggleStar(detail)}
-            title={detail.is_starred ? tr('已星标', 'Starred') : tr('加星标', 'Star')}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
-          >
-            <Star
-              className={`w-3.5 h-3.5 ${
-                detail.is_starred ? 'fill-amber-400 text-amber-400' : ''
-              }`}
-            />
-            <span className="hidden sm:inline">
-              {detail.is_starred ? tr('已星标', 'Starred') : tr('加星标', 'Star')}
-            </span>
-          </button>
-
-          <button
-            onClick={() => onDelete(detail)}
-            title={tr('删除', 'Delete')}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors shrink-0 cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{tr('删除', 'Delete')}</span>
-          </button>
-
-          {/* 一键原位富文本翻译切换按钮（仅完整版挂载） */}
-          {!IS_LITE_EDITION && (
+        <div className="flex items-center gap-1 ml-auto shrink-0">
+          {!IS_LITE_EDITION ? (
             <>
+              {onReply && (
+                <button
+                  type="button"
+                  onClick={() => onReply(detail)}
+                  title={tr('回复此邮件 (R)', 'Reply (R)')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white shadow-2xs transition-colors cursor-pointer"
+                >
+                  <Reply className="w-3.5 h-3.5" />
+                  <span>{tr('回复', 'Reply')}</span>
+                </button>
+              )}
+
               <button
+                type="button"
                 disabled={translating}
                 onClick={() => handleToggleTranslate(false)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors shrink-0 cursor-pointer ${
+                title={
                   showTranslated
-                    ? 'bg-blue-600 text-white border-blue-600'
-                    : 'bg-blue-50/70 text-blue-700 border-blue-200 hover:bg-blue-100 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30 dark:hover:bg-blue-500/25'
+                    ? tr('切回原文（在 ⋯ 菜单可切双语对照）', 'Show original (Bilingual mode in ⋯ menu)')
+                    : tr('一键保留排版译为中文', 'Translate to Chinese')
+                }
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                  showTranslated
+                    ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-500/20 dark:text-blue-200 dark:border-blue-500/40'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900 dark:bg-slate-900 dark:text-slate-300 dark:border-slate-700 dark:hover:bg-slate-800'
                 }`}
               >
                 {translating ? (
@@ -327,141 +407,395 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 ) : (
                   <Languages className="w-3.5 h-3.5" />
                 )}
-                <span>
-                  {translating
-                    ? tr('正在保留排版翻译...', 'Translating...')
-                    : showTranslated
-                    ? tr('查看原文', 'Original')
-                    : hasTranslatedHTML
-                    ? tr('秒看中文', 'Quick Chinese')
-                    : tr('译为中文', 'Translate')}
-                </span>
+                <span>{tr('译', 'Translate')}</span>
               </button>
 
-              {showTranslated && (
-                <div className="flex items-center bg-blue-50 dark:bg-blue-950/60 p-0.5 rounded-lg border border-blue-100 dark:border-blue-800/60 shrink-0">
-                  <button
-                    onClick={() => setTransMode('zh')}
-                    className={`px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                      transMode === 'zh'
-                        ? 'bg-white text-blue-700 dark:bg-blue-600 dark:text-white shadow-2xs'
-                        : 'text-blue-600/70 hover:text-blue-800 dark:text-blue-300/80 dark:hover:text-blue-200'
-                    }`}
-                  >
-                    {tr('纯译文', 'Translated')}
-                  </button>
-                  <button
-                    onClick={() => setTransMode('bilingual')}
-                    className={`px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                      transMode === 'bilingual'
-                        ? 'bg-white text-blue-700 dark:bg-blue-600 dark:text-white shadow-2xs'
-                        : 'text-blue-600/70 hover:text-blue-800 dark:text-blue-300/80 dark:hover:text-blue-200'
-                    }`}
-                  >
-                    {tr('双语对照', 'Bilingual')}
-                  </button>
-                </div>
-              )}
+              <div className="w-px h-4 bg-slate-200 dark:bg-slate-800 mx-0.5" />
+
+              <button
+                type="button"
+                onClick={() => onToggleStar(detail)}
+                title={
+                  detail.is_starred
+                    ? tr('取消星标 (S)', 'Unstar (S)')
+                    : tr('加星标 (S)', 'Star (S)')
+                }
+                aria-label={detail.is_starred ? tr('取消星标', 'Unstar') : tr('加星标', 'Star')}
+                className={iconBtnCls}
+              >
+                <Star
+                  className={`w-4 h-4 ${
+                    detail.is_starred ? 'fill-amber-400 text-amber-400' : ''
+                  }`}
+                />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onToggleRead(detail)}
+                title={
+                  detail.is_read
+                    ? tr('标为未读 (U)', 'Mark Unread (U)')
+                    : tr('标为已读 (U)', 'Mark Read (U)')
+                }
+                aria-label={
+                  detail.is_read
+                    ? tr('标为未读', 'Mark Unread')
+                    : tr('标为已读', 'Mark Read')
+                }
+                className={iconBtnCls}
+              >
+                {detail.is_read ? (
+                  <Mail className="w-4 h-4" />
+                ) : (
+                  <MailOpen className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onDelete(detail)}
+                title={tr('删除 (#)', 'Delete (#)')}
+                aria-label={tr('删除', 'Delete')}
+                className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors shrink-0 cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => onToggleRead(detail)}
+                title={
+                  detail.is_read
+                    ? tr('标为未读 (U)', 'Mark Unread (U)')
+                    : tr('标为已读 (U)', 'Mark Read (U)')
+                }
+                aria-label={
+                  detail.is_read
+                    ? tr('标为未读', 'Mark Unread')
+                    : tr('标为已读', 'Mark Read')
+                }
+                className={iconBtnCls}
+              >
+                {detail.is_read ? (
+                  <Mail className="w-4 h-4" />
+                ) : (
+                  <MailOpen className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onToggleStar(detail)}
+                title={
+                  detail.is_starred
+                    ? tr('取消星标 (S)', 'Unstar (S)')
+                    : tr('加星标 (S)', 'Star (S)')
+                }
+                aria-label={detail.is_starred ? tr('取消星标', 'Unstar') : tr('加星标', 'Star')}
+                className={iconBtnCls}
+              >
+                <Star
+                  className={`w-4 h-4 ${
+                    detail.is_starred ? 'fill-amber-400 text-amber-400' : ''
+                  }`}
+                />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onDelete(detail)}
+                title={tr('删除 (#)', 'Delete (#)')}
+                aria-label={tr('删除', 'Delete')}
+                className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors shrink-0 cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
             </>
           )}
-        </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {viewMode === 'html' && (
+          {/* ⋯ 更多浮层菜单 */}
+          <div ref={moreMenuRef} className="relative">
             <button
               type="button"
-              onClick={() => {
-                const next = !allowRemoteImages;
-                setAllowRemoteImages(next);
-                setGlobalAllowRemoteImages(next);
-              }}
-              title={
-                allowRemoteImages
-                  ? tr(
-                      '当前默认展示图片（点击切换为默认屏蔽图片）',
-                      'Default: Show remote images (click to block by default)'
-                    )
-                  : tr(
-                      '当前默认屏蔽图片（点击切换为默认展示图片）',
-                      'Default: Block remote images (click to show by default)'
-                    )
-              }
-              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                allowRemoteImages
-                  ? 'text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-50 border-slate-200 dark:text-slate-300 dark:hover:text-white dark:bg-slate-900 dark:hover:bg-slate-800 dark:border-slate-700'
-                  : 'text-amber-700 bg-amber-50 border-amber-200 dark:text-amber-300 dark:bg-amber-950/40 dark:border-amber-800/60'
+              onClick={() => setMoreMenuOpen((v) => !v)}
+              title={tr('更多阅读与排版选项', 'More options')}
+              aria-label={tr('更多选项', 'More options')}
+              aria-expanded={moreMenuOpen}
+              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                moreMenuOpen
+                  ? 'bg-slate-200/80 text-slate-900 dark:bg-slate-800 dark:text-white'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
             >
-              {allowRemoteImages ? (
-                <ImageIcon className="w-3.5 h-3.5 text-blue-500" />
-              ) : (
-                <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
-              )}
-              <span className="hidden lg:inline">
-                {allowRemoteImages
-                  ? tr('展示图片', 'Images On')
-                  : tr('屏蔽图片', 'Images Off')}
-              </span>
+              <MoreHorizontal className="w-4 h-4" />
             </button>
-          )}
 
-          {/* 原信排版 / 富文本 / 纯文本 三态切换（同步保存为默认偏好） */}
-          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg">
-            <button
-              onClick={() => {
-                setBodyMode('original');
-                setForceLightMail(true);
-                setDefaultBodyMode('original');
-              }}
-              title={tr(
-                '原信排版（设为默认原色独立信纸展示）',
-                'Original Layout (set as default light paper HTML)'
-              )}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                bodyMode === 'original'
-                  ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-xs'
-                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
-            >
-              <MailOpen className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">
-                {tr('原信排版', 'Original')}
-              </span>
-            </button>
-            <button
-              onClick={() => {
-                setBodyMode('rich');
-                setForceLightMail(false);
-                setDefaultBodyMode('rich');
-              }}
-              title={tr(
-                '富文本（设为默认自适应深浅色主题富文本）',
-                'Rich HTML (set as default theme-adaptive HTML)'
-              )}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                bodyMode === 'rich'
-                  ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-xs'
-                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
-            >
-              <Code2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{tr('富文本', 'Rich')}</span>
-            </button>
-            <button
-              onClick={() => {
-                setBodyMode('plain');
-                setDefaultBodyMode('plain');
-              }}
-              title={tr('纯文本（设为默认纯文本展示）', 'Plain Text (set as default)')}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                bodyMode === 'plain'
-                  ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-xs'
-                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
-            >
-              <FileText className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{tr('纯文本', 'Plain Text')}</span>
-            </button>
+            {moreMenuOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-64 rounded-2xl tg-mac-menu p-2 z-40 text-xs text-slate-700 dark:text-slate-200 space-y-1.5 select-none tg-pop-in">
+                {/* Full 版发信扩展项：回复全部 / 转发 */}
+                {!IS_LITE_EDITION && (showReplyAllItem || onForward) && (
+                  <>
+                    <div className="space-y-0.5">
+                      {showReplyAllItem && onReplyAll && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            onReplyAll(detail);
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2 font-medium">
+                            <ReplyAll className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                            <span>{tr('回复全部', 'Reply All')}</span>
+                          </span>
+                          <kbd className="text-[10px] font-mono text-slate-400">
+                            A
+                          </kbd>
+                        </button>
+                      )}
+
+                      {onForward && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            onForward(detail);
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2 font-medium">
+                            <Forward className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                            <span>{tr('转发邮件', 'Forward')}</span>
+                          </span>
+                          <kbd className="text-[10px] font-mono text-slate-400">
+                            F
+                          </kbd>
+                        </button>
+                      )}
+                    </div>
+                    <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
+                  </>
+                )}
+
+                {/* 阅读排版单选组 + 设为默认勾选 */}
+                <div className="px-1.5 py-1 space-y-1.5">
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-1">
+                    {tr('阅读排版', 'Reading Layout')}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-white/8">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBodyMode('rich');
+                        setForceLightMail(false);
+                      }}
+                      className={`py-1 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                        bodyMode === 'rich'
+                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <Code2 className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{tr('富文本', 'Rich')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBodyMode('original');
+                        setForceLightMail(true);
+                      }}
+                      className={`py-1 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                        bodyMode === 'original'
+                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <MailOpen className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{tr('原信', 'Original')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBodyMode('plain');
+                      }}
+                      className={`py-1 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                        bodyMode === 'plain'
+                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <FileText className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{tr('纯文本', 'Plain')}</span>
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setDefaultBodyMode(bodyMode)}
+                    className="w-full px-1.5 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+                  >
+                    <span>{tr('设为默认排版', 'Set as default layout')}</span>
+                    <span
+                      className={`w-4 h-4 rounded flex items-center justify-center border ${
+                        defaultBodyMode === bodyMode
+                          ? 'bg-blue-600 border-blue-600 text-white'
+                          : 'border-slate-300 dark:border-slate-600'
+                      }`}
+                    >
+                      {defaultBodyMode === bodyMode && (
+                        <Check className="w-3 h-3" />
+                      )}
+                    </span>
+                  </button>
+
+                  {/* 暗色模式且为原信排版时：自适应暗色 / 原色白纸切换 */}
+                  {resolvedTheme === 'dark' && bodyMode === 'original' && (
+                    <div className="pt-0.5">
+                      <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-white/8">
+                        <button
+                          type="button"
+                          onClick={() => setForceLightMail(false)}
+                          className={`py-1 px-2 rounded-lg text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer ${
+                            !forceLightMail
+                              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          <Moon className="w-3 h-3" />
+                          <span>{tr('自适应暗色', 'Adaptive Dark')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setForceLightMail(true)}
+                          className={`py-1 px-2 rounded-lg text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer ${
+                            forceLightMail
+                              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          <Sun className="w-3 h-3 text-amber-400" />
+                          <span>{tr('原色白纸', 'Light Paper')}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 隐私图片开关 */}
+                <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
+                <div className="space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setAllowRemoteImages((v) => !v)}
+                    className="w-full px-2.5 py-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      {allowRemoteImages ? (
+                        <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+                      ) : (
+                        <ImageIcon className="w-3.5 h-3.5 text-blue-500" />
+                      )}
+                      <span>
+                        {allowRemoteImages
+                          ? tr('屏蔽本封外链图片', 'Block images in this mail')
+                          : tr('显示本封外链图片', 'Show images in this mail')}
+                      </span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !defaultAllowRemoteImages;
+                      setGlobalAllowRemoteImages(next);
+                      setAllowRemoteImages(next);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+                  >
+                    <span>
+                      {tr('默认自动加载外链图片', 'Auto-load remote images')}
+                    </span>
+                    <span
+                      className={`w-4 h-4 rounded flex items-center justify-center border ${
+                        defaultAllowRemoteImages
+                          ? 'bg-blue-600 border-blue-600 text-white'
+                          : 'border-slate-300 dark:border-slate-600'
+                      }`}
+                    >
+                      {defaultAllowRemoteImages && (
+                        <Check className="w-3 h-3" />
+                      )}
+                    </span>
+                  </button>
+                </div>
+
+                {/* 翻译开启时的子项控制 */}
+                {!IS_LITE_EDITION && showTranslated && (
+                  <>
+                    <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
+                    <div className="px-1.5 py-1 space-y-1.5">
+                      <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-1">
+                        {tr('翻译模式', 'Translation View')}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-white/8">
+                        <button
+                          type="button"
+                          onClick={() => setTransMode('zh')}
+                          className={`py-1 px-2 rounded-lg text-[11px] font-medium cursor-pointer ${
+                            transMode === 'zh'
+                              ? 'bg-white dark:bg-slate-700 text-blue-700 dark:text-white shadow-2xs'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {tr('仅看译文', 'Translated')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTransMode('bilingual')}
+                          className={`py-1 px-2 rounded-lg text-[11px] font-medium cursor-pointer ${
+                            transMode === 'bilingual'
+                              ? 'bg-white dark:bg-slate-700 text-blue-700 dark:text-white shadow-2xs'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {tr('双语对照', 'Bilingual')}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={translating}
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          void handleToggleTranslate(true);
+                        }}
+                        className="w-full px-2 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 flex items-center gap-2 text-[11px] text-blue-600 dark:text-blue-400 cursor-pointer"
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 ${translating ? 'animate-spin' : ''}`}
+                        />
+                        <span>{tr('重新翻译此邮件', 'Re-translate email')}</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {/* 底部通用基本功：导出 .eml 原信 */}
+                <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
+                <a
+                  href={api.getRawMessageUrl(detail.id)}
+                  download
+                  onClick={() => setMoreMenuOpen(false)}
+                  className="w-full px-2.5 py-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                  <span>{tr('导出原信 (.eml)', 'Export Original (.eml)')}</span>
+                </a>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -483,15 +817,15 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
               <div className="flex items-center gap-2 shrink-0 text-xs pt-0.5">
                 <button
-                  disabled={translating}
-                  onClick={() => handleToggleTranslate(true)}
-                  title={tr('强制重新翻译', 'Force re-translate')}
-                  className="inline-flex items-center gap-1 text-blue-700/80 hover:text-blue-800 dark:text-blue-300 dark:hover:text-blue-200 cursor-pointer"
+                  type="button"
+                  onClick={() =>
+                    setTransMode((m) => (m === 'zh' ? 'bilingual' : 'zh'))
+                  }
+                  className="text-blue-700/80 hover:text-blue-900 dark:text-blue-300 dark:hover:text-blue-100 font-medium cursor-pointer"
                 >
-                  <RefreshCw
-                    className={`w-3 h-3 ${translating ? 'animate-spin' : ''}`}
-                  />
-                  <span className="hidden sm:inline">{tr('重译', 'Retry')}</span>
+                  {transMode === 'bilingual'
+                    ? tr('双语', 'Bilingual')
+                    : tr('译文', 'Translated')}
                 </button>
               </div>
             </div>
@@ -504,7 +838,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+        <div className="flex flex-wrap items-start justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
           <div className="space-y-0.5 min-w-0">
             <div className="truncate">
               <span className="font-semibold text-slate-800 dark:text-slate-200">
@@ -518,7 +852,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             </div>
             <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
               <span>
-                {tr('收件账号:', 'To:')}{' '}
+                {tr('收件人:', 'To:')}{' '}
                 <strong className="font-medium text-blue-700 bg-blue-50 dark:text-blue-300 dark:bg-blue-500/15 px-1.5 py-0.5 rounded">
                   {detail.account_email}
                 </strong>
@@ -532,10 +866,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               </span>
               {detail.mailbox && detail.mailbox.toUpperCase() !== 'INBOX' && (
                 <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium">
-                  {tr(
-                    `垃圾箱巡检挽回 (${detail.mailbox})`,
-                    `Rescued from Spam (${detail.mailbox})`
-                  )}
+                  {detail.mailbox}
                 </span>
               )}
               {detail.raw_size > 0 && (
@@ -544,9 +875,17 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 </span>
               )}
             </div>
+            {detail.cc_address && detail.cc_address.trim() && (
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
+                <span className="font-medium text-slate-600 dark:text-slate-300">
+                  {tr('抄送 (Cc):', 'Cc:')}
+                </span>{' '}
+                <span>{detail.cc_address}</span>
+              </div>
+            )}
           </div>
 
-          <div className="text-xs text-slate-400 dark:text-slate-500">
+          <div className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
             {new Date(detail.received_at).toLocaleString(
               isEn ? 'en-US' : 'zh-CN',
               {
@@ -574,6 +913,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             </div>
 
             <button
+              type="button"
               onClick={handleCopyCode}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors shrink-0 cursor-pointer"
             >
@@ -639,26 +979,53 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
           </div>
         )}
 
-        {/* 附件下载列表 */}
+        {/* 附件卡片列表（图片/PDF 点击原生轻预览，右侧小图标支持一键直下） */}
         {downloadableAttachments.length > 0 && (
           <div className="pt-1 flex flex-wrap gap-2">
-            {downloadableAttachments.map((att) => (
-              <a
-                key={att.id}
-                href={`/api/messages/${detail.id}/attachments/${att.id}`}
-                download={att.filename}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 transition-colors"
-              >
-                <Paperclip className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
-                <span className="max-w-[180px] truncate font-medium">
-                  {att.filename}
-                </span>
-                <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                  ({att.size > 0 ? formatBytes(att.size) : tr('未知大小', 'Unknown size')})
-                </span>
-                <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-              </a>
-            ))}
+            {downloadableAttachments.map((att) => {
+              const previewKind = getAttachmentPreviewKind(att);
+              const downloadUrl = api.getAttachmentUrl(detail.id, att.id, false);
+              return (
+                <div
+                  key={att.id}
+                  className="inline-flex items-center rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 transition-colors overflow-hidden"
+                >
+                  <a
+                    href={downloadUrl}
+                    download={previewKind ? undefined : att.filename}
+                    onClick={(e) => handleAttachmentClick(e, att)}
+                    title={
+                      previewKind
+                        ? tr('点击预览附件', 'Click to preview')
+                        : tr('点击下载附件', 'Click to download')
+                    }
+                    className="inline-flex items-center gap-2 pl-3 pr-2 py-1.5 cursor-pointer"
+                  >
+                    {previewKind ? (
+                      <Eye className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                    ) : (
+                      <Paperclip className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                    )}
+                    <span className="max-w-[180px] truncate font-medium">
+                      {att.filename}
+                    </span>
+                    <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                      ({att.size > 0 ? formatBytes(att.size) : tr('未知大小', 'Unknown size')})
+                    </span>
+                  </a>
+                  <a
+                    href={downloadUrl}
+                    download={att.filename}
+                    onClick={(e) => e.stopPropagation()}
+                    title={tr('下载原文件', 'Download original file')}
+                    aria-label={tr('下载原文件', 'Download original file')}
+                    className="px-2 py-1.5 border-l border-slate-200/80 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-blue-600 dark:text-blue-400 transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -686,7 +1053,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
         )}
       </div>
 
-      {/* 正文内容区：「富文本」采用 Shadow DOM 原生同步直渲（零 iframe 零闪白），「原信排版」采用双缓冲隔离沙箱 iframe */}
+      {/* 正文内容区 */}
       <div className="flex-1 p-3 md:p-4 overflow-hidden flex flex-col">
         {(() => {
           const needsBilingualSandbox =
@@ -750,6 +1117,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
           );
         })()}
       </div>
+
+      <AttachmentPreviewModal
+        target={previewTarget}
+        onClose={() => setPreviewTarget(null)}
+      />
     </main>
   );
 };

@@ -355,6 +355,20 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     [setDebouncedChatSearch]
   );
 
+  const handleOpenComposeModal = useCallback(
+    (toEmail = '', accId?: number) => {
+      setComposeDefaultTo(toEmail);
+      setComposeDefaultAccountId(
+        accId ||
+          (activeChat?.kind === 'channel'
+            ? activeChat.accountId
+            : accountScopeId || undefined)
+      );
+      setComposeOpen(true);
+    },
+    [activeChat, accountScopeId]
+  );
+
   const { handleOpenHTMLModal, handleCloseHTMLModal, handleBackMobileRoom } = useTelegramShortcuts({
     viewMode, senders, channels, activeChat, paletteOpen, triageOpen,
     htmlModalMessage, composeOpen, accountModalOpen, settingsOpen,
@@ -362,6 +376,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     setPaletteOpen, setTriageOpen, setHtmlModalMessage, setComposeOpen,
     setChatSearchInput, setInspectorOpen, setSidebarCollapsed, setActiveChat,
     setMobileInRoom, onSelectChat: handleSelectChat,
+    onOpenCompose: !IS_LITE_EDITION ? () => handleOpenComposeModal('', undefined) : undefined,
   });
 
   const runtimeRef = useRef({ activeChat, accountScopeId, debouncedChatSearch, loadThreads, loadChatMessages, refreshTriageBadge });
@@ -577,6 +592,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     const snap = undoToast;
     dismissUndoToast();
     try {
+      if (snap.deletedMessageIds && snap.deletedMessageIds.length > 0) {
+        await api.messageAction('restore', snap.deletedMessageIds);
+      }
       if (snap.markedReadOTPIDs.length > 0) await api.messageAction('mark_unread', snap.markedReadOTPIDs);
       if (snap.archivedSenderKeys.length > 0) await api.updateTGPrefsBatch(snap.archivedSenderKeys, 'unarchive');
       loadOverview();
@@ -612,12 +630,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       handleSelectChat({ kind: 'channel', accountId: channels[0].account_id });
       searchInputRef.current?.blur();
     }
-  };
-
-  const handleOpenComposeModal = (toEmail = '', accId?: number) => {
-    setComposeDefaultTo(toEmail);
-    setComposeDefaultAccountId(accId || (activeChat?.kind === 'channel' ? activeChat.accountId : accountScopeId || undefined));
-    setComposeOpen(true);
   };
 
   const handleSentMessage = async (
@@ -712,10 +724,19 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   };
 
   const handleDeleteMessage = async (msg: ChatBubbleMessage) => {
-    await api.messageAction('delete', [msg.id]);
     setMessagesDesc((prev) => prev.filter((m) => m.id !== msg.id));
     setTotalChatMessages((t) => Math.max(0, t - 1));
     if (htmlModalMessage?.id === msg.id) handleCloseHTMLModal();
+    showUndoToast(
+      {
+        message: tr('已移至删除', 'Moved to Trash'),
+        markedReadOTPIDs: [],
+        archivedSenderKeys: [],
+        deletedMessageIds: [msg.id],
+      },
+      5000
+    );
+    await api.messageAction('delete', [msg.id]);
     loadOverview();
     loadThreads(true);
     refreshTriageBadge();
@@ -878,7 +899,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         onChangeGroupSortMode={setGroupSortMode} onOpenTriage={() => setTriageOpen(true)}
         onSyncAll={handleSyncAll}
         onToggleChatDisplayMode={() => setChatDisplayMode(chatDisplayMode === 'bubble' ? 'card' : 'bubble')}
-        onToggleTheme={toggleQuickTheme} onOpenAddAccount={openAddAccountModal}
+        onToggleTheme={toggleQuickTheme}
+        onOpenCompose={!IS_LITE_EDITION ? () => handleOpenComposeModal('', undefined) : undefined}
+        onOpenAddAccount={openAddAccountModal}
         onOpenSettings={() => setSettingsOpen(true)} onSwitchClassic={onNavigateClassic}
       />
 

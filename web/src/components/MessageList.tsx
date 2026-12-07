@@ -11,6 +11,7 @@ import {
   Inbox,
   PanelLeftOpen,
   Send,
+  SquarePen,
   Sun,
   Moon,
   Menu,
@@ -37,6 +38,7 @@ interface MessageListProps {
   onExpandSidebar: () => void;
   onOpenMobileMenu: () => void;
   onOpenPalette?: () => void;
+  onOpenCompose?: () => void;
   onSearchChange: (q: string) => void;
   onSelectMessage: (msg: MessageSummary) => void;
   onToggleStar: (msg: MessageSummary) => void;
@@ -61,6 +63,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   onExpandSidebar,
   onOpenMobileMenu,
   onOpenPalette,
+  onOpenCompose,
   onSearchChange,
   onSelectMessage,
   onToggleStar,
@@ -72,7 +75,6 @@ export const MessageList: React.FC<MessageListProps> = ({
   const [copiedId, setCopiedId] = useState<number | null>(null);
 
   const freshUnreadOTP = React.useMemo(() => {
-    // 仅检查时间轴上最新的一封验证码邮件；若最新验证码已读，绝不回退展示更早未读的旧验证码
     const latestOTP = messages.find((m) => Boolean(m.otp_code));
     if (!latestOTP || latestOTP.is_read) return undefined;
     const ts = new Date(latestOTP.received_at).getTime();
@@ -106,7 +108,6 @@ export const MessageList: React.FC<MessageListProps> = ({
       {/* 顶部标题与全局动作栏 */}
       <div className="h-14 px-4 flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80">
         <div className="flex items-center gap-2 min-w-0">
-          {/* 手机端菜单按钮 */}
           <button
             onClick={onOpenMobileMenu}
             title={tr('打开邮箱导航', 'Open mailbox menu')}
@@ -116,7 +117,6 @@ export const MessageList: React.FC<MessageListProps> = ({
             <Menu className="w-4 h-4" />
           </button>
 
-          {/* 桌面端侧栏收起时的展开按钮 */}
           {sidebarCollapsed && (
             <button
               onClick={onExpandSidebar}
@@ -131,12 +131,27 @@ export const MessageList: React.FC<MessageListProps> = ({
           <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
             {title}
           </h2>
-          <span className="text-xs text-slate-400 dark:text-slate-500 shrink-0">
+          <span className="text-xs text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
             ({total})
           </span>
         </div>
 
         <div className="flex items-center gap-1">
+          {/* 折叠窄栏态 / 移动端：仅展示精致图标写信按钮（Full 版门控） */}
+          {!IS_LITE_EDITION && onOpenCompose && (
+            <button
+              type="button"
+              onClick={onOpenCompose}
+              title={tr('撰写新邮件 (C)', 'Compose new email (C)')}
+              aria-label={tr('写信', 'Compose')}
+              className={`${
+                sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'
+              } p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-slate-800 transition-colors cursor-pointer`}
+            >
+              <SquarePen className="w-4 h-4" />
+            </button>
+          )}
+
           {onSwitchTelegram && (
             <a
               href="/tg"
@@ -150,7 +165,6 @@ export const MessageList: React.FC<MessageListProps> = ({
             </a>
           )}
 
-          {/* 当左侧栏在桌面端收起或处于移动端时，在列表顶栏保留语言与日/夜切换入口 */}
           <span className={sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'}>
             <LangSwitchButton
               compact
@@ -289,13 +303,20 @@ export const MessageList: React.FC<MessageListProps> = ({
           <>
             {messages.map((msg) => {
               const selected = selectedMessageId === msg.id;
-              const sender =
-                msg.from_name || msg.from_address || tr('未知发件人', 'Unknown Sender');
+              const isOutbound = msg.direction === 'outbound';
+              const sender = isOutbound
+                ? `${tr('发至: ', 'To: ')}${
+                    msg.to_address || tr('未知收件人', 'Unknown')
+                  }`
+                : msg.from_name ||
+                  msg.from_address ||
+                  tr('未知发件人', 'Unknown Sender');
               const isCopied = copiedId === msg.id;
 
               return (
                 <div
                   key={msg.id}
+                  data-msg-card-id={msg.id}
                   onClick={() => onSelectMessage(msg)}
                   className={`px-4 py-3 transition-colors cursor-pointer relative ${
                     selected
@@ -307,7 +328,6 @@ export const MessageList: React.FC<MessageListProps> = ({
                       : 'bg-slate-50/35 hover:bg-slate-50 dark:bg-slate-900/40 dark:hover:bg-slate-800/50'
                   }`}
                 >
-
                   {/* 第一行：所属收件小号标签 + 时间 */}
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <div className="flex items-center gap-1 min-w-0">
@@ -325,17 +345,16 @@ export const MessageList: React.FC<MessageListProps> = ({
                           {msg.account_name || msg.account_email}
                         </span>
                       </span>
-                      {msg.mailbox && msg.mailbox.toUpperCase() !== 'INBOX' && (
-                        <span
-                          title={tr(
-                            `来自垃圾邮件箱巡检 (${msg.mailbox})`,
-                            `Rescued from Spam/Junk (${msg.mailbox})`
-                          )}
-                          className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium shrink-0"
-                        >
-                          {tr('垃圾箱', 'Spam')}
-                        </span>
-                      )}
+                      {!isOutbound &&
+                        msg.mailbox &&
+                        msg.mailbox.toUpperCase() !== 'INBOX' && (
+                          <span
+                            title={msg.mailbox}
+                            className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium shrink-0"
+                          >
+                            {tr('垃圾箱', 'Spam')}
+                          </span>
+                        )}
                     </div>
 
                     <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0">
@@ -343,7 +362,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                     </span>
                   </div>
 
-                  {/* 第二行：未读蓝点 + 发件人 + 星标/附件 */}
+                  {/* 第二行：未读蓝点 + 发件人/收件人 + 星标/附件 */}
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       {!msg.is_read && (

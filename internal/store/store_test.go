@@ -1372,3 +1372,229 @@ func TestListChannelThreadsSorting(t *testing.T) {
 			accC.ID, accB.ID, accA.ID, accD.ID)
 	}
 }
+
+func TestMailboxIsolationSentSpamCountsRestoreAndAccountSMTP(t *testing.T) {
+	dir := t.TempDir()
+	dbFile := filepath.Join(dir, "isolation.db")
+	vault := mustTestVault(t, dir)
+
+	// 1. 验证自定义 SMTPHost / SMTPPort 持久化、修改与清空重置
+	st, err := Open(dbFile, vault)
+	if err != nil {
+		t.Fatalf("初始化库失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:       "owner@custom.dev",
+		DisplayName: "Owner",
+		Provider:    "custom",
+		IMAPHost:    "imap.custom.dev",
+		IMAPPort:    993,
+		SMTPHost:    "smtp.relay.dev",
+		SMTPPort:    587,
+		Password:    "pass123456",
+	})
+	if err != nil {
+		t.Fatalf("创建带自定义 SMTP 的账号失败: %v", err)
+	}
+	if acc.SMTPHost != "smtp.relay.dev" || acc.SMTPPort != 587 {
+		t.Fatalf("账号自定义 SMTP 字段读取不符: host=%q, port=%d", acc.SMTPHost, acc.SMTPPort)
+	}
+	accCleared, err := st.UpdateAccount(acc.ID, AccountInput{
+		DisplayName: "Owner",
+		SMTPHost:    "",
+		SMTPPort:    0,
+	})
+	if err != nil || accCleared.SMTPHost != "" || accCleared.SMTPPort != 0 {
+		t.Fatalf("清空自定义 SMTP 恢复默认推导失败: %+v, err=%v", accCleared, err)
+	}
+
+	now := time.Now()
+	// 主收件箱邮件 #1：未读
+	inboxUnreadID, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         11,
+		Subject:     "Project Milestone Review",
+		FromName:    "PM",
+		FromAddress: "pm@company.com",
+		ToAddress:   "owner@custom.dev",
+		CcAddress:   "lead@company.com, qa@company.com",
+		TextBody:    "Please review the milestone doc.",
+		ReceivedAt:  now.Add(-4 * time.Minute),
+		IsRead:      false,
+	})
+	if err != nil {
+		t.Fatalf("插入主收件箱未读邮件失败: %v", err)
+	}
+	// 主收件箱邮件 #2：已读 + 星标（空 mailbox 兼容为 INBOX）
+	_, _, err = st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "",
+		UID:         12,
+		Subject:     "Starred Architecture Note",
+		FromAddress: "arch@company.com",
+		ToAddress:   "owner@custom.dev",
+		TextBody:    "Key design decisions.",
+		ReceivedAt:  now.Add(-3 * time.Minute),
+		IsRead:      true,
+		IsStarred:   true,
+	})
+	if err != nil {
+		t.Fatalf("插入主收件箱已读星标邮件失败: %v", err)
+	}
+	// 垃圾箱邮件 #1：误入垃圾箱的未读验证码邮件
+	spamOTPID, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "[Gmail]/Spam",
+		UID:         21,
+		Subject:     "Your emergency login code",
+		FromAddress: "auth@service.io",
+		ToAddress:   "owner@custom.dev",
+		TextBody:    "Your code is 739182",
+		OTPCode:     "739182",
+		ReceivedAt:  now.Add(-2 * time.Minute),
+		IsRead:      false,
+	})
+	if err != nil {
+		t.Fatalf("插入垃圾箱 OTP 邮件失败: %v", err)
+	}
+	// 垃圾箱邮件 #2：未读营销垃圾广告
+	_, _, err = st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "Junk",
+		UID:         22,
+		Subject:     "Win a free yacht!",
+		FromAddress: "promo@spammer.biz",
+		ToAddress:   "owner@custom.dev",
+		TextBody:    "Click now for prize",
+		ReceivedAt:  now.Add(-1 * time.Minute),
+		IsRead:      false,
+	})
+	if err != nil {
+		t.Fatalf("插入垃圾箱广告邮件失败: %v", err)
+	}
+	// 本地已发送邮件：outbound + CcAddress
+	sentSummary, err := st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Subject:     "Re: Project Milestone Review",
+		FromName:    "Owner",
+		FromAddress: "owner@custom.dev",
+		ToAddress:   "pm@company.com",
+		CcAddress:   "cto@company.com",
+		TextBody:    "Approved and shipped.",
+		ReceivedAt:  now,
+	})
+	if err != nil {
+		t.Fatalf("保存已发送邮件失败: %v", err)
+	}
+	if sentSummary.CcAddress != "cto@company.com" {
+		t.Fatalf("SaveOutboundMessage 未回显 CcAddress: got=%q", sentSummary.CcAddress)
+	}
+
+	// 2. 验证 OverviewCounts 与单账号统计严格一致（主收件箱隔离 Spam 与 Sent，OTP 跨箱兜底）
+	counts, err := st.GetOverviewCounts()
+	if err != nil {
+		t.Fatalf("GetOverviewCounts 失败: %v", err)
+	}
+	wantCounts := OverviewCounts{
+		Total:      2,
+		Unread:     1,
+		OTP:        1,
+		Starred:    1,
+		Sent:       1,
+		Spam:       2,
+		SpamUnread: 2,
+	}
+	if counts != wantCounts {
+		t.Fatalf("OverviewCounts 不符: got=%+v, want=%+v", counts, wantCounts)
+	}
+
+	accReload, err := st.GetAccount(acc.ID)
+	if err != nil {
+		t.Fatalf("GetAccount 失败: %v", err)
+	}
+	if accReload.TotalCount != counts.Total || accReload.UnreadCount != counts.Unread {
+		t.Fatalf("单账号统计未与主收件箱口径对齐: acc=(total=%d, unread=%d), overview=(total=%d, unread=%d)",
+			accReload.TotalCount, accReload.UnreadCount, counts.Total, counts.Unread)
+	}
+
+	// 3. 验证 ListMessages 各 filter 与关键词搜索穿透语义
+	inboxList, inboxTotal, err := st.ListMessages(MessageQuery{Filter: "all"})
+	if err != nil || inboxTotal != 2 || len(inboxList) != 2 {
+		t.Fatalf("默认 all 浏览应仅返回 2 封主收件箱邮件: total=%d, list=%+v, err=%v", inboxTotal, inboxList, err)
+	}
+	unreadList, unreadTotal, err := st.ListMessages(MessageQuery{Filter: "unread"})
+	if err != nil || unreadTotal != 1 || len(unreadList) != 1 || unreadList[0].ID != inboxUnreadID {
+		t.Fatalf("unread 过滤不应混入垃圾箱未读广告: total=%d, list=%+v, err=%v", unreadTotal, unreadList, err)
+	}
+	if unreadList[0].CcAddress != "lead@company.com, qa@company.com" {
+		t.Fatalf("入站邮件 CcAddress 回显不符: got=%q", unreadList[0].CcAddress)
+	}
+	spamList, spamTotal, err := st.ListMessages(MessageQuery{Filter: "spam"})
+	if err != nil || spamTotal != 2 || len(spamList) != 2 {
+		t.Fatalf("spam 过滤异常: total=%d, err=%v", spamTotal, err)
+	}
+	sentList, sentTotal, err := st.ListMessages(MessageQuery{Filter: "sent"})
+	if err != nil || sentTotal != 1 || len(sentList) != 1 || sentList[0].ID != sentSummary.ID {
+		t.Fatalf("sent 过滤异常: total=%d, err=%v", sentTotal, err)
+	}
+	otpList, otpTotal, err := st.ListMessages(MessageQuery{Filter: "otp"})
+	if err != nil || otpTotal != 1 || len(otpList) != 1 || otpList[0].ID != spamOTPID {
+		t.Fatalf("otp 过滤必须跨 INBOX+Spam 兜底命中垃圾箱验证码: total=%d, list=%+v, err=%v", otpTotal, otpList, err)
+	}
+
+	// 主动搜索关键词时（Filter="all", Search!=""）跨全库检索已发送、垃圾箱及抄送地址
+	if _, yachtTotal, err := st.ListMessages(MessageQuery{Filter: "all", Search: "yacht"}); err != nil || yachtTotal != 1 {
+		t.Fatalf("主动搜索应能命中垃圾箱邮件: total=%d, err=%v", yachtTotal, err)
+	}
+	if _, shippedTotal, err := st.ListMessages(MessageQuery{Filter: "all", Search: "shipped"}); err != nil || shippedTotal != 1 {
+		t.Fatalf("主动搜索应能命中已发送邮件: total=%d, err=%v", shippedTotal, err)
+	}
+	if _, ccSearchTotal, err := st.ListMessages(MessageQuery{Filter: "all", Search: "cto@company.com"}); err != nil || ccSearchTotal != 1 {
+		t.Fatalf("主动搜索应能命中 Cc 抄送邮箱: total=%d, err=%v", ccSearchTotal, err)
+	}
+
+	// 4. 验证 MarkAllRead 仅清理主收件箱未读，MarkSpamRead 独立清理垃圾箱未读
+	if targets, err := st.MarkAllRead(acc.ID); err != nil || len(targets) != 1 {
+		t.Fatalf("MarkAllRead 应仅标记 1 封主收件箱未读: targets=%+v, err=%v", targets, err)
+	}
+	countsAfterInboxRead, _ := st.GetOverviewCounts()
+	if countsAfterInboxRead.Unread != 0 || countsAfterInboxRead.SpamUnread != 2 {
+		t.Fatalf("MarkAllRead 后统计异常（不应误清垃圾箱未读）: %+v", countsAfterInboxRead)
+	}
+	if spamTargets, err := st.MarkSpamRead(acc.ID); err != nil || len(spamTargets) != 2 {
+		t.Fatalf("MarkSpamRead 应标记 2 封垃圾箱未读: targets=%+v, err=%v", spamTargets, err)
+	}
+	countsAfterSpamRead, _ := st.GetOverviewCounts()
+	if countsAfterSpamRead.SpamUnread != 0 {
+		t.Fatalf("MarkSpamRead 后 SpamUnread 应清零: %+v", countsAfterSpamRead)
+	}
+
+	// 5. 验证删除与 5 秒 Undo 数据库级无损恢复（RestoreMessages）
+	delTargets, err := st.SoftDeleteMessages([]int64{inboxUnreadID, sentSummary.ID})
+	if err != nil || len(delTargets) != 1 || delTargets[0].UID != 11 {
+		t.Fatalf("SoftDeleteMessages 返回异常: targets=%+v, err=%v", delTargets, err)
+	}
+	if _, err := st.GetMessage(inboxUnreadID); err == nil {
+		t.Fatalf("软删除后的邮件不应被 GetMessage 返回")
+	}
+	countsAfterDel, _ := st.GetOverviewCounts()
+	if countsAfterDel.Total != 1 || countsAfterDel.Sent != 0 {
+		t.Fatalf("删除后计数未扣减: %+v", countsAfterDel)
+	}
+
+	resTargets, err := st.RestoreMessages([]int64{inboxUnreadID, sentSummary.ID})
+	if err != nil || len(resTargets) != 1 || resTargets[0].UID != 11 || resTargets[0].Mailbox != "INBOX" {
+		t.Fatalf("RestoreMessages 返回远端回撤目标异常: targets=%+v, err=%v", resTargets, err)
+	}
+	restoredDetail, err := st.GetMessage(inboxUnreadID)
+	if err != nil || restoredDetail.CcAddress != "lead@company.com, qa@company.com" {
+		t.Fatalf("RestoreMessages 恢复后详情异常: detail=%+v, err=%v", restoredDetail, err)
+	}
+	countsAfterRestore, _ := st.GetOverviewCounts()
+	if countsAfterRestore.Total != 2 || countsAfterRestore.Sent != 1 {
+		t.Fatalf("RestoreMessages 恢复后统计未无损还原: %+v", countsAfterRestore)
+	}
+}

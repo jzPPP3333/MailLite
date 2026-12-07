@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChannelThread, ChatBubbleMessage, MessageSummary, SenderThread } from '../api/client';
+import { IS_LITE_EDITION } from '../edition';
 import type { ActiveChatTarget, TGViewMode } from './TelegramChatList';
 
 export function doesMessageMatchActiveRoom(
@@ -25,6 +26,7 @@ export interface UndoToastState {
   message: string;
   markedReadOTPIDs: number[];
   archivedSenderKeys: string[];
+  deletedMessageIds?: number[];
 }
 
 export function useTelegramUndoToast(durationMs = 8500) {
@@ -38,10 +40,13 @@ export function useTelegramUndoToast(durationMs = 8500) {
   }, []);
 
   const showUndoToast = useCallback(
-    (nextToast: UndoToastState) => {
+    (nextToast: UndoToastState, customDurationMs?: number) => {
       if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
       setUndoToast(nextToast);
-      undoTimerRef.current = setTimeout(() => setUndoToast(null), durationMs);
+      undoTimerRef.current = setTimeout(
+        () => setUndoToast(null),
+        customDurationMs ?? durationMs
+      );
     },
     [durationMs]
   );
@@ -154,6 +159,7 @@ interface UseTelegramShortcutsParams {
   setActiveChat: React.Dispatch<React.SetStateAction<ActiveChatTarget | null>>;
   setMobileInRoom: React.Dispatch<React.SetStateAction<boolean>>;
   onSelectChat: (target: ActiveChatTarget) => void;
+  onOpenCompose?: () => void;
 }
 
 export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
@@ -163,7 +169,7 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
     folderModalOpen, chatSearchInput, inspectorOpen, sidebarCollapsed = false,
     setPaletteOpen, setTriageOpen, setHtmlModalMessage, setComposeOpen,
     setChatSearchInput, setInspectorOpen, setSidebarCollapsed, setActiveChat,
-    setMobileInRoom, onSelectChat,
+    setMobileInRoom, onSelectChat, onOpenCompose,
   } = params;
 
   const handleOpenHTMLModal = useCallback(
@@ -209,12 +215,18 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.isComposing || ev.keyCode === 229) return;
 
+      const hasExternalOverlay =
+        typeof document !== 'undefined' &&
+        Boolean(document.querySelector('[data-mh-modal-open="1"]'));
+
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
-        if (anyModalOpen && !paletteOpen) return;
+        if ((anyModalOpen || hasExternalOverlay) && !paletteOpen) return;
         ev.preventDefault();
         setPaletteOpen((v) => !v);
         return;
       }
+
+      if (hasExternalOverlay) return;
 
       const target = ev.target as HTMLElement | null;
       const isEditable = Boolean(
@@ -222,8 +234,40 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
           (target.tagName === 'INPUT' ||
             target.tagName === 'TEXTAREA' ||
             target.tagName === 'SELECT' ||
-            target.isContentEditable)
+            target.isContentEditable ||
+            target.closest('[contenteditable="true"]'))
       );
+
+      const stepSelectChat = (delta: 1 | -1) => {
+        if (viewMode === 'sender' && senders.length > 0) {
+          const curIdx =
+            activeChat?.kind === 'sender'
+              ? senders.findIndex((s) => s.sender_key === activeChat.senderKey)
+              : -1;
+          const next =
+            senders[
+              curIdx < 0 ? 0 : (curIdx + delta + senders.length) % senders.length
+            ];
+          onSelectChat({
+            kind: 'sender',
+            senderKey: next.sender_key,
+            senderName: next.sender_name,
+            senderAddress: next.sender_address,
+          });
+        } else if (viewMode === 'channel' && channels.length > 0) {
+          const curIdx =
+            activeChat?.kind === 'channel'
+              ? channels.findIndex((c) => c.account_id === activeChat.accountId)
+              : -1;
+          const next =
+            channels[
+              curIdx < 0
+                ? 0
+                : (curIdx + delta + channels.length) % channels.length
+            ];
+          onSelectChat({ kind: 'channel', accountId: next.account_id });
+        }
+      };
 
       if (
         ev.altKey &&
@@ -258,22 +302,39 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
         (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')
       ) {
         ev.preventDefault();
-        const delta = ev.key === 'ArrowDown' ? 1 : -1;
-        if (viewMode === 'sender' && senders.length > 0) {
-          const curIdx = activeChat?.kind === 'sender' ? senders.findIndex((s) => s.sender_key === activeChat.senderKey) : -1;
-          const next = senders[curIdx < 0 ? 0 : (curIdx + delta + senders.length) % senders.length];
-          onSelectChat({
-            kind: 'sender',
-            senderKey: next.sender_key,
-            senderName: next.sender_name,
-            senderAddress: next.sender_address,
-          });
-        } else if (viewMode === 'channel' && channels.length > 0) {
-          const curIdx = activeChat?.kind === 'channel' ? channels.findIndex((c) => c.account_id === activeChat.accountId) : -1;
-          const next = channels[curIdx < 0 ? 0 : (curIdx + delta + channels.length) % channels.length];
-          onSelectChat({ kind: 'channel', accountId: next.account_id });
-        }
+        stepSelectChat(ev.key === 'ArrowDown' ? 1 : -1);
         return;
+      }
+
+      if (
+        !anyModalOpen &&
+        !paletteOpen &&
+        !isEditable &&
+        !ev.metaKey &&
+        !ev.ctrlKey &&
+        !ev.altKey &&
+        !ev.shiftKey
+      ) {
+        const lowKey = ev.key.toLowerCase();
+        if (lowKey === 'j') {
+          ev.preventDefault();
+          stepSelectChat(1);
+          return;
+        }
+        if (lowKey === 'k') {
+          ev.preventDefault();
+          stepSelectChat(-1);
+          return;
+        }
+        if (!IS_LITE_EDITION && lowKey === 'c') {
+          ev.preventDefault();
+          if (onOpenCompose) {
+            onOpenCompose();
+          } else {
+            setComposeOpen(true);
+          }
+          return;
+        }
       }
 
       if (ev.key === 'Escape') {
@@ -323,7 +384,7 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
     folderModalOpen, chatSearchInput, inspectorOpen, sidebarCollapsed,
     setPaletteOpen, setTriageOpen, setComposeOpen, setChatSearchInput,
     setInspectorOpen, setSidebarCollapsed, setActiveChat, setMobileInRoom,
-    onSelectChat, handleCloseHTMLModal,
+    onSelectChat, onOpenCompose, handleCloseHTMLModal,
   ]);
 
   return { handleOpenHTMLModal, handleCloseHTMLModal, handleBackMobileRoom };

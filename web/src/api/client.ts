@@ -1,10 +1,15 @@
 import { IS_LITE_EDITION } from '../edition';
 
+export type MailFilter = 'all' | 'unread' | 'otp' | 'starred' | 'sent' | 'spam';
+
 export interface OverviewCounts {
   total: number;
   unread: number;
   otp: number;
   starred: number;
+  sent?: number;
+  spam?: number;
+  spam_unread?: number;
 }
 
 export interface Account {
@@ -14,6 +19,8 @@ export interface Account {
   provider: string;
   imap_host: string;
   imap_port: number;
+  smtp_host?: string;
+  smtp_port?: number;
   proxy_mode: 'auto_proxy' | 'direct' | 'custom' | string;
   custom_proxy: string;
   initial_fetch_limit: number;
@@ -41,6 +48,8 @@ export interface AccountInput {
   provider?: string;
   imap_host?: string;
   imap_port?: number;
+  smtp_host?: string;
+  smtp_port?: number;
   password?: string;
   proxy_mode?: string;
   custom_proxy?: string;
@@ -90,6 +99,7 @@ export interface MessageSummary {
   from_name: string;
   from_address: string;
   to_address: string;
+  cc_address?: string;
   received_at: string;
   snippet: string;
   otp_code: string;
@@ -294,9 +304,12 @@ export interface OutgoingAttachmentInput {
 export interface SendMailPayload {
   account_id: number;
   to: string;
+  cc?: string;
+  bcc?: string;
   subject?: string;
   text_body: string;
   reply_to_msg_id?: number;
+  forward_from_msg_id?: number;
   attachments?: OutgoingAttachmentInput[];
 }
 
@@ -370,7 +383,7 @@ export const api = {
 
   listMessages: (params: {
     account_id?: number;
-    filter?: string;
+    filter?: MailFilter | string;
     search?: string;
     limit?: number;
     offset?: number;
@@ -388,6 +401,11 @@ export const api = {
 
   getMessage: (id: number, markRead = true) =>
     request<MessageDetail>(`/api/messages/${id}?mark_read=${markRead ? '1' : '0'}`),
+
+  getRawMessageUrl: (id: number) => `/api/messages/${id}/raw`,
+
+  getAttachmentUrl: (messageId: number, attId: number, inline = false) =>
+    `/api/messages/${messageId}/attachments/${attId}${inline ? '?inline=1' : ''}`,
 
   translateMessage: IS_LITE_EDITION
     ? (async () => {
@@ -411,9 +429,11 @@ export const api = {
       | 'star'
       | 'unstar'
       | 'delete'
+      | 'restore'
       | 'mark_all_read'
       | 'mark_sender_read'
-      | 'mark_otp_read',
+      | 'mark_otp_read'
+      | 'mark_spam_read',
     ids: number[] = [],
     accountId = 0,
     senderKey = ''
@@ -519,6 +539,16 @@ export const api = {
   },
 
   sendTGMail: IS_LITE_EDITION
+    ? (async () => {
+        throw new Error('Lite edition');
+      })
+    : (payload: SendMailPayload) =>
+        request<MessageSummary>('/api/tg/send', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
+
+  sendMail: IS_LITE_EDITION
     ? (async () => {
         throw new Error('Lite edition');
       })
