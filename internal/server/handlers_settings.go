@@ -461,7 +461,7 @@ func (s *Server) handleTestNotification(w http.ResponseWriter, r *http.Request) 
 			hb.DispatchDesktopNotify(p)
 		}
 	}
-	if s.cfg == nil || !s.cfg.DesktopManaged {
+	if (s.cfg == nil || !s.cfg.DesktopManaged) && (s.hub == nil || !s.hub.HasDesktopClient()) {
 		notify.SendDesktopNotifications(sample, cfg.NotifySound, false)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

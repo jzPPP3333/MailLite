@@ -123,6 +123,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [composeOpen, setComposeOpen] = useState(false);
   const [composeDefaultTo, setComposeDefaultTo] = useState('');
   const [composeDefaultAccountId, setComposeDefaultAccountId] = useState<number | undefined>(undefined);
+  const [composeInitialSubject, setComposeInitialSubject] = useState('');
+  const [composeInitialBody, setComposeInitialBody] = useState('');
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [triageOpen, setTriageOpen] = useState(false);
@@ -131,6 +133,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [initialFolderSenderKey, setInitialFolderSenderKey] = useState('');
   const [allKnownSenders, setAllKnownSenders] = useState<SenderThread[]>([]);
   const { undoToast, showUndoToast, dismissUndoToast } = useTelegramUndoToast();
+  const undoToastRef = useRef(undoToast);
+  undoToastRef.current = undoToast;
+  const pendingDeletesRef = useRef<Map<number, Promise<unknown>>>(new Map());
   const historyRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -381,7 +386,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   );
 
   const handleOpenComposeModal = useCallback(
-    (toEmail = '', accId?: number) => {
+    (toEmail = '', accId?: number, draftBody = '', draftSubject = '') => {
       setComposeDefaultTo(toEmail);
       setComposeDefaultAccountId(
         accId ||
@@ -389,6 +394,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             ? activeChat.accountId
             : accountScopeId || undefined)
       );
+      setComposeInitialBody(draftBody);
+      setComposeInitialSubject(draftSubject);
       setComposeOpen(true);
     },
     [activeChat, accountScopeId]
@@ -755,6 +762,12 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     dismissUndoToast();
     try {
       if (snap.deletedMessageIds && snap.deletedMessageIds.length > 0) {
+        const inflight = snap.deletedMessageIds
+          .map((id) => pendingDeletesRef.current.get(id))
+          .filter((p): p is Promise<unknown> => Boolean(p));
+        if (inflight.length > 0) {
+          await Promise.allSettled(inflight);
+        }
         await api.messageAction('restore', snap.deletedMessageIds);
       }
       if (snap.markedReadOTPIDs.length > 0) await api.messageAction('mark_unread', snap.markedReadOTPIDs);
@@ -762,7 +775,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       loadOverview();
       loadThreads(true);
       refreshTriageBadge();
-      if (activeChat) loadChatMessages(activeChat, true, 0);
+      if (activeChatRef.current) loadChatMessages(activeChatRef.current, true, 0);
     } catch {
       // ignore
     }
@@ -848,6 +861,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       if (payload.compose && !IS_LITE_EDITION) {
         setComposeDefaultTo('');
         setComposeDefaultAccountId(accountScopeId > 0 ? accountScopeId : undefined);
+        setComposeInitialBody('');
+        setComposeInitialSubject('');
         setComposeOpen(true);
       }
       if (payload.chat === 'otp_bot') {
@@ -930,10 +945,28 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       },
       5000
     );
-    await api.messageAction('delete', [msg.id]);
-    loadOverview();
-    loadThreads(true);
-    refreshTriageBadge();
+    const delPromise = api.messageAction('delete', [msg.id]);
+    pendingDeletesRef.current.set(msg.id, delPromise);
+    try {
+      await delPromise;
+      loadOverview();
+      loadThreads(true);
+      refreshTriageBadge();
+    } catch {
+      if (undoToastRef.current?.deletedMessageIds?.includes(msg.id)) {
+        dismissUndoToast();
+      }
+      loadOverview();
+      loadThreads(true);
+      refreshTriageBadge();
+      if (activeChatRef.current) {
+        loadChatMessages(activeChatRef.current, true, 0).catch(() => null);
+      }
+    } finally {
+      if (pendingDeletesRef.current.get(msg.id) === delPromise) {
+        pendingDeletesRef.current.delete(msg.id);
+      }
+    }
   };
 
   const handleMarkChatAllRead = async () => {
@@ -1128,8 +1161,18 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       {!IS_LITE_EDITION && LazyTelegramComposeModal && composeOpen && (
         <Suspense fallback={null}>
           <LazyTelegramComposeModal
-            open={composeOpen} accounts={accounts} defaultAccountId={composeDefaultAccountId}
-            defaultTo={composeDefaultTo} onClose={() => setComposeOpen(false)} onSent={handleSentMessage}
+            open={composeOpen}
+            accounts={accounts}
+            defaultAccountId={composeDefaultAccountId}
+            defaultTo={composeDefaultTo}
+            initialSubject={composeInitialSubject}
+            initialBody={composeInitialBody}
+            onClose={() => {
+              setComposeOpen(false);
+              setComposeInitialSubject('');
+              setComposeInitialBody('');
+            }}
+            onSent={handleSentMessage}
           />
         </Suspense>
       )}

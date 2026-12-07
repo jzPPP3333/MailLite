@@ -75,6 +75,10 @@ func startLocalHostProxy(upstreamRaw string, bridge server.HostBridge, isRemote 
 			req.Header.Del("X-Forwarded-Host")
 			req.Header.Del("X-Forwarded-Proto")
 		}
+		// 桌面沙箱邮件 HTML 响应需在 ModifyResponse 重写外链，删除入站 Accept-Encoding 交由 Go Transport 自动协商并透明解压 gzip
+		if strings.HasSuffix(req.URL.Path, "/html") && req.URL.Query().Get("desktop_host") == "1" {
+			req.Header.Del("Accept-Encoding")
+		}
 		// 若 WebView 未在 http://127.0.0.1 回传上游 Secure Cookie，由本代理安全补齐已捕获的 mh_lan_auth
 		if _, cErr := req.Cookie("mh_lan_auth"); cErr != nil {
 			if cached := p.UpstreamAuthCookie(); cached != nil {
@@ -96,17 +100,30 @@ func startLocalHostProxy(upstreamRaw string, bridge server.HostBridge, isRemote 
 		}
 	}
 
-	// 捕获上游下发的 mh_lan_auth 会话 Cookie，并拦截沙箱 iframe HTML 响应将外部链接重写为 /api/host/redirect
+	// 捕获经上游确认的 mh_lan_auth 会话 Cookie，并拦截沙箱 iframe HTML 响应将外部链接重写为 /api/host/redirect
 	rp.ModifyResponse = func(resp *http.Response) error {
 		if resp == nil || resp.Request == nil {
 			return nil
 		}
+		setCookieHandled := false
 		for _, ck := range resp.Cookies() {
 			if ck.Name == "mh_lan_auth" {
+				setCookieHandled = true
 				if ck.MaxAge < 0 || strings.TrimSpace(ck.Value) == "" {
 					p.clearAuthCookie()
 				} else {
 					p.setAuthCookie(ck)
+				}
+			}
+		}
+		if !setCookieHandled {
+			if resp.StatusCode == http.StatusUnauthorized {
+				p.clearAuthCookie()
+			} else if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+				if reqCk, cErr := resp.Request.Cookie("mh_lan_auth"); cErr == nil && strings.TrimSpace(reqCk.Value) != "" {
+					if cur := p.UpstreamAuthCookie(); cur == nil || cur.Value != strings.TrimSpace(reqCk.Value) {
+						p.setAuthCookie(reqCk)
+					}
 				}
 			}
 		}
@@ -165,9 +182,6 @@ func startLocalHostProxy(upstreamRaw string, bridge server.HostBridge, isRemote 
 				_, _ = w.Write([]byte(`{"error":"拒绝跨站状态变更请求"}`))
 				return
 			}
-		}
-		if ck, cErr := r.Cookie("mh_lan_auth"); cErr == nil && strings.TrimSpace(ck.Value) != "" {
-			p.setAuthCookie(ck)
 		}
 		mux.ServeHTTP(w, r)
 	})
@@ -272,13 +286,33 @@ func (p *localHostProxy) Close(ctx context.Context) error {
 	}
 	var err error
 	p.closeOnce.Do(func() {
-		if ctx == nil {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+		if server.IsHostHTTPInFlight(ctx) {
+			if p.ln != nil {
+				_ = p.ln.Close()
+			}
+			if srv := p.httpServer; srv != nil {
+				go func() {
+					shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer cancel()
+					_ = srv.Shutdown(shutCtx)
+				}()
+			}
+			return
+		}
+		shutdownCtx := ctx
+		var cancel context.CancelFunc
+		if shutdownCtx == nil {
+			shutdownCtx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+		} else if _, hasDeadline := shutdownCtx.Deadline(); !hasDeadline {
+			shutdownCtx, cancel = context.WithTimeout(shutdownCtx, 3*time.Second)
+		}
+		if cancel != nil {
 			defer cancel()
 		}
 		if p.httpServer != nil {
-			err = p.httpServer.Shutdown(ctx)
+			if sErr := p.httpServer.Shutdown(shutdownCtx); sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
+				err = sErr
+			}
 		}
 	})
 	return err
@@ -300,7 +334,6 @@ func (p *localHostProxy) fetchUpstreamAttachment(ctx context.Context, srcReq *ht
 		}
 		if ck, cErr := srcReq.Cookie("mh_lan_auth"); cErr == nil && strings.TrimSpace(ck.Value) != "" {
 			hasAuthCookie = true
-			p.setAuthCookie(ck)
 		}
 	}
 	if !hasAuthCookie {

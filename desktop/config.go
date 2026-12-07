@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,7 +104,7 @@ func detectDesktopPaths(exePath string) (DesktopPaths, error) {
 	if exeDir := resolvePortableBaseDir(exePath); exeDir != "" {
 		marker := filepath.Join(exeDir, "maillite.portable")
 		portableData := filepath.Join(exeDir, "data")
-		if fileExists(marker) || dirExists(portableData) {
+		if fileExists(marker) || hasPortableDataSignature(portableData) {
 			_ = os.MkdirAll(portableData, 0o700)
 			return DesktopPaths{
 				ConfigFile:      filepath.Join(portableData, desktopConfigName),
@@ -127,6 +128,36 @@ func detectDesktopPaths(exePath string) (DesktopPaths, error) {
 		Portable:       false,
 		DefaultDataDir: defaultDataDir,
 	}, nil
+}
+
+func hasPortableDataSignature(portableData string) bool {
+	if !dirExists(portableData) {
+		return false
+	}
+	for _, sig := range []string{"desktop.json", "desktop-lite.json", "mailbox.db"} {
+		if fileExists(filepath.Join(portableData, sig)) {
+			return true
+		}
+	}
+	return false
+}
+
+// applyCLIDataDirIsolation 在显式传入 --data-dir 时隔离桌面配置文件路径与单实例互斥锁 ID，
+// 防止开发调试实例污染宿主机生产 desktop.json 或与正式实例撞锁。
+func applyCLIDataDirIsolation(paths DesktopPaths, baseSingleInstID, cliDataDir string) (DesktopPaths, string) {
+	trimmed := strings.TrimSpace(cliDataDir)
+	if trimmed == "" {
+		return paths, baseSingleInstID
+	}
+	cleanDir := cleanAbsPath(trimmed)
+	if cleanDir == "" {
+		return paths, baseSingleInstID
+	}
+	paths.ConfigFile = filepath.Join(cleanDir, desktopConfigName)
+	paths.Portable = false
+	paths.PortableDataDir = ""
+	sum := sha256.Sum256([]byte(cleanDir))
+	return paths, fmt.Sprintf("%s.d%x", baseSingleInstID, sum[:6])
 }
 
 // resolvePortableBaseDir 兼容 macOS .app/Contents/MacOS 与 Windows/Linux 同目录便携检测

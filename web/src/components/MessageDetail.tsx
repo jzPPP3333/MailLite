@@ -39,6 +39,7 @@ import { useI18n } from '../i18n';
 import {
   handleAttachmentLinkClick,
   handleRawMessageExportClick,
+  useIsHostApp,
 } from '../platform/bridge';
 import {
   useMailDisplayPrefs,
@@ -115,6 +116,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   onForward,
 }) => {
   const { isEn, tr } = useI18n();
+  const hostApp = useIsHostApp();
   const {
     defaultBodyMode,
     allowRemoteImages: defaultAllowRemoteImages,
@@ -177,6 +179,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     setCopiedOTP(false);
     setCopiedVerify(false);
     setMoreMenuOpen(false);
+    setPreviewTarget(null);
   }
 
   useLayoutEffect(() => {
@@ -362,6 +365,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     transRev,
     dark: effectiveMailDark,
     allowRemoteImages,
+    hostApp,
   });
 
   const iconBtnCls =
@@ -1085,7 +1089,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 <MailSandboxFrame
                   frameKey={`${detail.id}-${showTranslated ? transMode : 'orig'}-${transRev}-${
                     effectiveMailDark ? 'dark' : 'light'
-                  }-${allowRemoteImages ? 'img1' : 'img0'}`}
+                  }-${allowRemoteImages ? 'img1' : 'img0'}-${hostApp ? 'host1' : 'host0'}`}
                   title={`message-${detail.id}`}
                   src={iframeSrc}
                   dark={effectiveMailDark}

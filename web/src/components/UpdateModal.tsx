@@ -757,7 +757,9 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   <div className="pt-1 flex items-center justify-end">
                     <a
                       href={safeHttpsUrl(
-                        checkResult.asset_url || checkResult.release_url
+                        info.install_method === 'desktop'
+                          ? checkResult.release_url
+                          : checkResult.asset_url || checkResult.release_url
                       )}
                       target="_blank"
                       rel="noopener noreferrer"
@@ -766,7 +768,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                       <span>
                         {info.install_method === 'desktop'
                           ? tr(
-                              '前往 GitHub Releases 下载最新桌面安装包 (.dmg / .exe / .AppImage)',
+                              '前往 GitHub Releases 下载最新桌面安装包 (.dmg / .exe / .deb)',
                               'Download desktop installer from GitHub Releases'
                             )
                           : tr(

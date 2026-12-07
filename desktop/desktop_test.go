@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -603,4 +605,296 @@ func reserveEphemeralPort(t *testing.T) int {
 	var p int
 	_, _ = fmt.Sscanf(u.Port(), "%d", &p)
 	return p
+}
+
+func TestHTTPConnectionModeSwitchRoundTripNoDeadlock(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "local-data")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/events" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(": ping\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer remoteSrv.Close()
+
+	localPort := reserveEphemeralPort(t)
+	paths := DesktopPaths{
+		ConfigFile:     filepath.Join(tmp, "desktop.json"),
+		DefaultDataDir: dataDir,
+	}
+	ctrl := newDesktopController(paths, dataDir)
+	ctrl.cfg.LocalPort = localPort
+
+	if err := ctrl.startBackend(); err != nil {
+		t.Fatalf("启动本地桌面内核失败: %v", err)
+	}
+	defer ctrl.stopBackend(context.Background())
+
+	initialBase := ctrl.CurrentBaseURL()
+	if initialBase == "" || ctrl.activeMode != "local" {
+		t.Fatalf("初始应处于 local 模式: mode=%s base=%s", ctrl.activeMode, initialBase)
+	}
+
+	postConnectionSwitch := func(baseURL, bodyJSON string) (*http.Response, []byte) {
+		t.Helper()
+		type resPair struct {
+			resp *http.Response
+			body []byte
+			err  error
+		}
+		done := make(chan resPair, 1)
+		go func() {
+			client := &http.Client{Timeout: 3 * time.Second}
+			req, err := http.NewRequest(http.MethodPost, baseURL+"/api/host/connection", strings.NewReader(bodyJSON))
+			if err != nil {
+				done <- resPair{err: err}
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", baseURL)
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			resp, err := client.Do(req)
+			if err != nil {
+				done <- resPair{err: err}
+				return
+			}
+			raw, rErr := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			done <- resPair{resp: resp, body: raw, err: rErr}
+		}()
+
+		select {
+		case out := <-done:
+			if out.err != nil {
+				t.Fatalf("POST %s/api/host/connection 请求失败: %v", baseURL, out.err)
+			}
+			return out.resp, out.body
+		case <-time.After(3 * time.Second):
+			t.Fatalf("死锁回归失败：POST %s/api/host/connection 超过 3 秒未返回（httpServer.Shutdown 自锁）", baseURL)
+			return nil, nil
+		}
+	}
+
+	// 1. 通过真实 HTTP POST 从 local 切换到 remote（在 Engine 的 httpServer Handler 内触发 Engine.Close）
+	resp1, body1 := postConnectionSwitch(initialBase, fmt.Sprintf(`{"mode":"remote","remote_url":%q}`, remoteSrv.URL))
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("local -> remote 预期 200，实际=%d body=%s", resp1.StatusCode, string(body1))
+	}
+	var st1 server.HostState
+	if err := json.Unmarshal(body1, &st1); err != nil || st1.Mode != "remote" {
+		t.Fatalf("切换至 remote 返回状态异常: st=%+v err=%v body=%s", st1, err, string(body1))
+	}
+
+	remoteProxyBase := ctrl.CurrentBaseURL()
+	if remoteProxyBase == "" || remoteProxyBase == initialBase {
+		t.Fatalf("切换 remote 后 CurrentBaseURL 应更新为本地反代地址: initial=%s now=%s", initialBase, remoteProxyBase)
+	}
+
+	// 2. remote 模式下拒绝经 HTTP 切往其他恶意远程地址（403）
+	respHijack, _ := postConnectionSwitch(remoteProxyBase, `{"mode":"remote","remote_url":"https://evil.example"}`)
+	if respHijack.StatusCode != http.StatusForbidden {
+		t.Fatalf("remote 模式下重定向至其他远程服务器必须返回 403，实际=%d", respHijack.StatusCode)
+	}
+
+	// 3. 通过真实 HTTP POST 从 remote 切回 local（在 localHostProxy 的 httpServer Handler 内触发 px.Close 并重绑原端口）
+	resp2, body2 := postConnectionSwitch(remoteProxyBase, fmt.Sprintf(`{"mode":"local","local_port":%d}`, localPort))
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("remote -> local 预期 200，实际=%d body=%s", resp2.StatusCode, string(body2))
+	}
+	var st2 server.HostState
+	if err := json.Unmarshal(body2, &st2); err != nil || st2.Mode != "local" {
+		t.Fatalf("切回 local 返回状态异常: st=%+v err=%v body=%s", st2, err, string(body2))
+	}
+
+	backLocalBase := ctrl.CurrentBaseURL()
+	healthClient := &http.Client{Timeout: 2 * time.Second}
+	hResp, err := healthClient.Get(backLocalBase + "/api/health")
+	if err != nil {
+		t.Fatalf("切回 local 后请求新内核 /api/health 失败: %v", err)
+	}
+	_ = hResp.Body.Close()
+	if hResp.StatusCode != http.StatusOK {
+		t.Fatalf("切回 local 后 /api/health 状态异常: %d", hResp.StatusCode)
+	}
+}
+
+func TestProxyGzipHTMLRewriteCookieIsolationPortableGuardAndSSEWatchdog(t *testing.T) {
+	// 1. 验证上游启用 gzip 压缩时，反代对 /html?desktop_host=1 自动解压并正常重写外链不乱码，且拒绝入站未验证 Cookie 污染缓存、401 清空缓存
+	const goodCookie = "verified_upstream_token"
+	var acceptAllCookies atomic.Bool
+	var forceUnauthorized atomic.Bool
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if forceUnauthorized.Load() {
+			http.Error(w, `{"error":"expired"}`, http.StatusUnauthorized)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/html") {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+				w.Header().Set("Content-Encoding", "gzip")
+				gz := gzip.NewWriter(w)
+				_, _ = gz.Write([]byte(`<html><body><a href="https://example.com/verify">Verify</a></body></html>`))
+				_ = gz.Close()
+				return
+			}
+			_, _ = w.Write([]byte(`<html><body><a href="https://example.com/verify">Verify</a></body></html>`))
+			return
+		}
+		if r.URL.Path == "/api/check" {
+			ck, err := r.Cookie("mh_lan_auth")
+			if err != nil || (!acceptAllCookies.Load() && ck.Value != goodCookie) {
+				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	bridge := &mockDesktopHostBridge{mode: "remote"}
+	px, err := startLocalHostProxy(upstream.URL, bridge, true)
+	if err != nil {
+		t.Fatalf("启动反代失败: %v", err)
+	}
+	defer px.Close(context.Background())
+
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// 客户端显式携带 Accept-Encoding: gzip, br 请求沙箱邮件 HTML，反代必须先让 Transport 解压再重写外链
+	htmlReq, _ := http.NewRequest(http.MethodGet, px.BaseURL()+"/api/messages/9/html?desktop_host=1", nil)
+	htmlReq.Header.Set("Accept-Encoding", "gzip, deflate, br")
+	htmlResp, err := client.Do(htmlReq)
+	if err != nil {
+		t.Fatalf("请求反代 gzip HTML 失败: %v", err)
+	}
+	htmlBody, _ := io.ReadAll(htmlResp.Body)
+	_ = htmlResp.Body.Close()
+	if !strings.Contains(string(htmlBody), "/api/host/redirect?u=") {
+		t.Fatalf("上游 gzip 响应下反代未能正确解压并重写外链: %q", string(htmlBody))
+	}
+
+	// 入站携带无效伪造 Cookie 访问被上游 401 拒绝时，绝不能污染 px.UpstreamAuthCookie()
+	badReq, _ := http.NewRequest(http.MethodGet, px.BaseURL()+"/api/check", nil)
+	badReq.AddCookie(&http.Cookie{Name: "mh_lan_auth", Value: "forged_bad_token"})
+	badResp, err := client.Do(badReq)
+	if err != nil {
+		t.Fatalf("请求 /api/check 失败: %v", err)
+	}
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusUnauthorized || px.UpstreamAuthCookie() != nil {
+		t.Fatalf("未通过上游验证的入站 Cookie 绝不能写入代理缓存: status=%d cached=%+v", badResp.StatusCode, px.UpstreamAuthCookie())
+	}
+
+	// 携带合法持久化 Cookie 获上游 200 确认后，反代应自动同步缓存；随后若上游会话失效返回 401，反代应立即清空缓存
+	goodReq, _ := http.NewRequest(http.MethodGet, px.BaseURL()+"/api/check", nil)
+	goodReq.AddCookie(&http.Cookie{Name: "mh_lan_auth", Value: goodCookie})
+	goodResp, err := client.Do(goodReq)
+	if err != nil {
+		t.Fatalf("合法 Cookie 请求失败: %v", err)
+	}
+	_ = goodResp.Body.Close()
+	if got := px.UpstreamAuthCookie(); got == nil || got.Value != goodCookie {
+		t.Fatalf("经上游 200 确认的 mh_lan_auth 应被缓存: got=%+v", got)
+	}
+
+	forceUnauthorized.Store(true)
+	expResp, err := client.Do(goodReq)
+	if err != nil {
+		t.Fatalf("过期校验请求失败: %v", err)
+	}
+	_ = expResp.Body.Close()
+	if px.UpstreamAuthCookie() != nil {
+		t.Fatalf("上游返回 401 后反代必须立即清空失效的 authCookie: got=%+v", px.UpstreamAuthCookie())
+	}
+
+	// 2. 验证便携模式防误判：仅有无关空 data/ 目录时不进入便携模式；存在 data/mailbox.db 时进入便携模式
+	dlDir := t.TempDir()
+	fakeExe := filepath.Join(dlDir, "MailLite.exe")
+	_ = os.WriteFile(fakeExe, []byte("bin"), 0o755)
+	_ = os.MkdirAll(filepath.Join(dlDir, "data"), 0o755)
+	_ = os.WriteFile(filepath.Join(dlDir, "data", "unrelated.csv"), []byte("1,2,3"), 0o644)
+
+	nonPortablePaths, err := detectDesktopPaths(fakeExe)
+	if err != nil {
+		t.Fatalf("detectDesktopPaths 失败: %v", err)
+	}
+	if nonPortablePaths.Portable {
+		t.Fatal("仅存在无关 data/ 文件夹（无 maillite.portable 及核心库文件）时严禁误入便携模式")
+	}
+
+	_ = os.WriteFile(filepath.Join(dlDir, "data", "mailbox.db"), []byte("sqlite"), 0o600)
+	sigPortablePaths, err := detectDesktopPaths(fakeExe)
+	if err != nil || !sigPortablePaths.Portable {
+		t.Fatalf("data/ 内已存在 mailbox.db 时应识别为便携模式: paths=%+v err=%v", sigPortablePaths, err)
+	}
+
+	// 3. 验证显式 --data-dir 重定向 ConfigFile 与 SingleInstance.UniqueID 隔离
+	customDir := filepath.Join(t.TempDir(), "isolated-dev")
+	isoPaths, isoID := applyCLIDataDirIsolation(sigPortablePaths, desktopSingleInstID, customDir)
+	if isoPaths.ConfigFile != filepath.Join(cleanAbsPath(customDir), desktopConfigName) {
+		t.Fatalf("--data-dir 未将 ConfigFile 重定向至隔离目录: got=%s", isoPaths.ConfigFile)
+	}
+	if isoID == desktopSingleInstID || !strings.HasPrefix(isoID, desktopSingleInstID+".d") {
+		t.Fatalf("--data-dir 未为 SingleInstance.UniqueID 附加隔离哈希后缀: got=%s", isoID)
+	}
+
+	// 4. 验证 sse_watcher 空闲看门狗超时与 Resume() 唤醒自动重连
+	var sseConnects atomic.Int32
+	hangSSE := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("client") != "desktop_host" {
+			http.Error(w, "missing client=desktop_host", http.StatusBadRequest)
+			return
+		}
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		n := sseConnects.Add(1)
+		_, _ = fmt.Fprintf(w, "data: {\"type\":\"overview_counts\",\"payload\":{\"unread\":%d}}\n\n", n)
+		flusher.Flush()
+		<-r.Context().Done()
+	}))
+	defer hangSSE.Close()
+
+	wDir := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{
+		ConfigFile:     filepath.Join(wDir, "desktop.json"),
+		DefaultDataDir: wDir,
+	}, wDir)
+	ctrl.activeMode = "remote"
+	ctrl.sseIdleTimeout = 120 * time.Millisecond
+	cancelW := ctrl.startBackgroundSSEWatcher(hangSSE.URL, nil)
+	defer cancelW()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for sseConnects.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if sseConnects.Load() < 2 {
+		t.Fatalf("SSE 空闲看门狗未在静默超时后触发重连: connects=%d", sseConnects.Load())
+	}
+
+	// 调高看门狗超时并立即调用 ctrl.Resume()，验证唤醒信号主动打断当前流并立刻重连
+	beforeResume := sseConnects.Load()
+	ctrl.Resume()
+	deadline = time.Now().Add(3 * time.Second)
+	for sseConnects.Load() <= beforeResume && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if sseConnects.Load() <= beforeResume {
+		t.Fatalf("DesktopController.Resume() 未能唤醒重连后台 SSE: before=%d after=%d", beforeResume, sseConnects.Load())
+	}
 }

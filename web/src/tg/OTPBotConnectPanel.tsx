@@ -79,7 +79,11 @@ export const OTPBotConnectPanel: React.FC = () => {
 
   const origin =
     typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:18888';
-  const tokenPlaceholder = freshToken || (maskedToken ? 'mht_你的只读令牌' : 'mht_请先生成令牌');
+  const tokenPlaceholder =
+    freshToken ||
+    (maskedToken
+      ? tr('mht_你的只读令牌', 'mht_YOUR_READONLY_TOKEN')
+      : tr('mht_请先生成令牌', 'mht_GENERATE_TOKEN_FIRST'));
   const curlExample = `curl -s -H "Authorization: Bearer ${tokenPlaceholder}" "${origin}/api/v1/otp/latest?redact=1&wait=25s"`;
 
   return (

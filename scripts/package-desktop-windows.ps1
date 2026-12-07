@@ -3,11 +3,19 @@
 param(
   [ValidateSet("full", "lite")]
   [string]$Edition = "full",
-  [string]$Version = "v1.2.0"
+  [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
 $RootDir = Split-Path -Parent $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($Version)) {
+  $MainGo = Get-Content -Raw -Path (Join-Path $RootDir "cmd\mailbox-hub\main.go")
+  if ($MainGo -match '(?m)^var\s+version\s*=\s*"(v[^"]+)"') {
+    $Version = $Matches[1]
+  } else {
+    throw "Failed to extract version from cmd/mailbox-hub/main.go"
+  }
+}
 $VerNum = $Version.TrimStart("v")
 $AppName = if ($Edition -eq "lite") { "MailLite Lite" } else { "MailLite" }
 $ExecName = if ($Edition -eq "lite") { "MailLite-Lite.exe" } else { "MailLite.exe" }
@@ -77,11 +85,26 @@ Remove-Item -Recurse -Force $PortableDir
 Write-Host "==> Built Windows Portable ZIP: $PortableZip"
 
 # 2. 打包 NSIS 安装程序（支持用户自定义安装路径，避免强制装 C 盘）
-if (Get-Command makensis -ErrorAction SilentlyContinue) {
+$MakensisBin = $null
+$MakensisCmd = Get-Command makensis -ErrorAction SilentlyContinue
+if ($MakensisCmd) {
+  $MakensisBin = $MakensisCmd.Source
+} else {
+  foreach ($Candidate in @(
+    "C:\Program Files (x86)\NSIS\makensis.exe",
+    "C:\Program Files\NSIS\makensis.exe"
+  )) {
+    if (Test-Path $Candidate) {
+      $MakensisBin = $Candidate
+      break
+    }
+  }
+}
+if ($MakensisBin) {
   $SetupOut = Join-Path $OutDir "$Prefix-$Version-windows-x64-setup.exe"
   $NsiScript = Join-Path $RootDir "desktop\build\windows\maillite.nsi"
   $IconFile = Join-Path $RootDir "desktop\build\icons\appicon.ico"
-  & makensis `
+  & $MakensisBin `
     "/DAPP_NAME=$AppName" `
     "/DEXEC_NAME=$ExecName" `
     "/DAPP_VERSION=$VerNum" `
