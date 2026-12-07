@@ -8,6 +8,22 @@ All notable changes to **MailLite** are documented in this file in both Simplifi
 
 ---
 
+## [v1.2.3] - 2026-12-07
+
+### 🇨🇳 更新说明（简体中文）
+
+#### 🐛 问题修复与协议兼容加固
+- **QQ / Foxmail 邮箱发信后 `IMAP FETCH` 尾随空格断连死循环修复（[#1](https://github.com/jzPPP3333/MailLite/issues/1)）**：修复腾讯 `XMIMAP4Server`（`imap.qq.com` / `@foxmail.com`）在 SMTP 发出新邮件引起跨文件夹共享 `UIDNEXT` 增长后，对增量 `UID FETCH` 响应输出非标括号尾随空格（如 `* 1 FETCH (UID 100 )\r\n`）触发 `imapwire: expected msg-att name, got ")"` 无限重连的问题；新增 Literal 与双引号感知的 `imapWireNormalizerConn` 协议控制段空格清洗层（零篡改 `{N}\r\n` 邮件原始载荷），将增量及按需 UID 探测统一升级为 `(UID RFC822.SIZE)` 双标量请求并内置 `UID SEARCH` 自愈记忆回退。
+- **跨文件夹发信 `UIDNEXT` 空跳变轮询收敛与企业邮局预设补全**：针对非 IDLE 轮询模式下因外部或跨文件夹发信导致的 `UIDNEXT` 空增长，在连续 2 次核实收件箱无延迟新信后自动恢复空闲短路保活（新信到达或 `EXISTS` 变化即刻唤醒拉取），消除每 5 秒重复空刷 `UID FETCH`；顺路补齐 `@exmail.qq.com`（腾讯企业邮）与 `@qiye.aliyun.com`（阿里企业邮）域名自动预设推导。
+
+### 🌐 What's New (English)
+
+#### 🐛 Bug Fixes & IMAP Resilience
+- **QQ / Foxmail Non-Standard `IMAP FETCH` Trailing-Space Reconnect Loop Fix ([#1](https://github.com/jzPPP3333/MailLite/issues/1))**: Fixed an infinite disconnect/reconnect loop (`imapwire: expected msg-att name, got ")"`) triggered after sending outbound SMTP mail on Tencent `XMIMAP4Server` (`imap.qq.com` / `@foxmail.com`), where shared `UIDNEXT` advancement caused incremental `UID FETCH` responses with non-standard trailing spaces before closing parentheses (`* 1 FETCH (UID 100 )\r\n`). Introduced a literal- and quote-aware `imapWireNormalizerConn` stream sanitizer (preserving `{N}\r\n` message/attachment literals byte-for-byte), upgraded scalar UID probes to `(UID RFC822.SIZE)`, and added automatic `UID SEARCH` fallback memory on wire errors.
+- **Outbound `UIDNEXT` Empty-Poll Convergence & Enterprise Provider Presets**: Converged non-IDLE polling after two consecutive verified empty incremental checks when cross-folder SMTP saves bump `UIDNEXT` without new inbox mail (instantly waking on any subsequent `UIDNEXT` or `EXISTS` change), and added automatic preset inference for `@exmail.qq.com` and `@qiye.aliyun.com`.
+
+---
+
 ## [v1.2.2] - 2026-12-07
 
 ### 🇨🇳 更新说明（简体中文）
