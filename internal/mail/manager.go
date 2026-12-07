@@ -24,6 +24,7 @@ type Manager struct {
 	attachmentsDir string
 
 	mu       sync.RWMutex
+	stopped  bool
 	ctx      context.Context
 	cancel   context.CancelFunc
 	workers  map[int64]*AccountWorker
@@ -68,8 +69,9 @@ func (m *Manager) Start() error {
 
 // Stop 优雅停止所有活跃的 IMAP 监听协程
 func (m *Manager) Stop() {
-	m.cancel()
 	m.mu.Lock()
+	m.stopped = true
+	m.cancel()
 	list := make([]*AccountWorker, 0, len(m.workers))
 	for _, w := range m.workers {
 		list = append(list, w)
@@ -91,6 +93,12 @@ func (m *Manager) Stop() {
 // ReloadAccount 在新增、修改账号配置或切换开关后无缝重启对应账号的协程
 func (m *Manager) ReloadAccount(accountID int64) {
 	m.RemoveAccount(accountID)
+	m.mu.RLock()
+	stopped := m.stopped || m.ctx.Err() != nil
+	m.mu.RUnlock()
+	if stopped {
+		return
+	}
 	acc, err := m.store.GetAccount(accountID)
 	if err != nil || !acc.Enabled {
 		return
@@ -100,6 +108,12 @@ func (m *Manager) ReloadAccount(accountID int64) {
 
 // ReloadAll 在修改全局代理等系统级配置后平滑热重启所有启用账号
 func (m *Manager) ReloadAll() {
+	m.mu.RLock()
+	stopped := m.stopped || m.ctx.Err() != nil
+	m.mu.RUnlock()
+	if stopped {
+		return
+	}
 	accounts, err := m.store.ListAccounts()
 	if err != nil {
 		return
@@ -122,7 +136,12 @@ func (m *Manager) RemoveAccount(accountID int64) {
 		wk.Stop()
 	}
 	if m.fullGate != nil {
-		m.fullGate.release(accountID)
+		m.mu.RLock()
+		_, occupied := m.workers[accountID]
+		m.mu.RUnlock()
+		if !occupied {
+			m.fullGate.release(accountID)
+		}
 	}
 }
 
@@ -256,6 +275,9 @@ func (m *Manager) QueueFlagUpdate(targets []store.MessageFlagTarget, flag imap.F
 func (m *Manager) startWorker(accountID int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.stopped || m.ctx.Err() != nil {
+		return
+	}
 	if _, exists := m.workers[accountID]; exists {
 		return
 	}
@@ -346,8 +368,9 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		_ = sendClientID(ctx, client, rawConn)
 	}
 
-	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
-	if err := client.Login(email, secret).Wait(); err != nil {
+	if err := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
+		return client.Login(email, secret).Wait()
+	}); err != nil {
 		return TestConnectionResult{
 			Success:       false,
 			EffectiveRoute: routeDesc,
@@ -359,9 +382,12 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		_ = sendClientID(ctx, client, rawConn)
 	}
 
-	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
-	mbox, err := client.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait()
-	if err != nil {
+	var mbox *imap.SelectData
+	if err := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
+		var sErr error
+		mbox, sErr = client.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait()
+		return sErr
+	}); err != nil {
 		return TestConnectionResult{
 			Success:       false,
 			EffectiveRoute: routeDesc,
@@ -417,8 +443,9 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) {
 		_ = sendClientID(ctx, client, rawConn)
 	}
-	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
-	if err := client.Login(acc.Email, pwd).Wait(); err != nil {
+	if err := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
+		return client.Login(acc.Email, pwd).Wait()
+	}); err != nil {
 		return "", err
 	}
 	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || client.Caps().Has(imap.CapID) {
@@ -428,8 +455,10 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 	if targetBox == "" {
 		targetBox = "INBOX"
 	}
-	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
-	if _, err := client.Select(targetBox, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
+	if err := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
+		_, sErr := client.Select(targetBox, &imap.SelectOptions{ReadOnly: true}).Wait()
+		return sErr
+	}); err != nil {
 		return "", err
 	}
 
@@ -442,10 +471,12 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 
 	// 先通过无 literal 的标量 UID FETCH 定位最新 SeqNum，再用 SeqSet 拉取大附件分片并核对 UID，
 	// 规避 Zoho / Exchange / Yahoo 等邮局将 UID 置于 BODY[part] literal 之后被 go-imap/v2 丢弃的问题
-	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
-	uidBufs, uErr := client.Fetch(uSet, &imap.FetchOptions{UID: true}).Collect()
-	_ = rawConn.SetDeadline(time.Time{})
-	if uErr != nil {
+	var uidBufs []*imapclient.FetchMessageBuffer
+	if uErr := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
+		var fErr error
+		uidBufs, fErr = client.Fetch(uSet, &imap.FetchOptions{UID: true}).Collect()
+		return fErr
+	}); uErr != nil {
 		return "", fmt.Errorf("定位远端邮件 UID 失败: %w", uErr)
 	}
 
@@ -453,13 +484,15 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 	if len(uidBufs) > 0 && uidBufs[0].SeqNum > 0 {
 		var sSet imap.SeqSet
 		sSet.AddNum(uidBufs[0].SeqNum)
-		_ = rawConn.SetDeadline(time.Now().Add(120 * time.Second))
-		seqBufs, fErr := client.Fetch(sSet, &imap.FetchOptions{
-			UID:         true,
-			BodySection: []*imap.FetchItemBodySection{sec},
-		}).Collect()
-		_ = rawConn.SetDeadline(time.Time{})
-		if fErr != nil {
+		var seqBufs []*imapclient.FetchMessageBuffer
+		if fErr := runWithConnTimeout(ctx, rawConn, 120*time.Second, func() error {
+			var err error
+			seqBufs, err = client.Fetch(sSet, &imap.FetchOptions{
+				UID:         true,
+				BodySection: []*imap.FetchItemBodySection{sec},
+			}).Collect()
+			return err
+		}); fErr != nil {
 			return "", fmt.Errorf("从 IMAP 拉取附件数据失败: %w", fErr)
 		}
 		for _, b := range seqBufs {
@@ -470,13 +503,15 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 		}
 	}
 	if len(bufs) == 0 {
-		_ = rawConn.SetDeadline(time.Now().Add(120 * time.Second))
-		fallbackBufs, fErr := client.Fetch(uSet, &imap.FetchOptions{
-			UID:         true,
-			BodySection: []*imap.FetchItemBodySection{sec},
-		}).Collect()
-		_ = rawConn.SetDeadline(time.Time{})
-		if fErr != nil {
+		var fallbackBufs []*imapclient.FetchMessageBuffer
+		if fErr := runWithConnTimeout(ctx, rawConn, 120*time.Second, func() error {
+			var err error
+			fallbackBufs, err = client.Fetch(uSet, &imap.FetchOptions{
+				UID:         true,
+				BodySection: []*imap.FetchItemBodySection{sec},
+			}).Collect()
+			return err
+		}); fErr != nil {
 			return "", fmt.Errorf("从 IMAP 拉取附件数据失败: %w", fErr)
 		}
 		bufs = fallbackBufs

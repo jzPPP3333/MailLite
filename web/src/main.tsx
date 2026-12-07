@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import { IS_LITE_EDITION } from './edition';
-import { I18nProvider, useI18n } from './i18n';
+import { getCurrentLocale, I18nProvider, useI18n } from './i18n';
 import { TelegramApp } from './tg/TelegramApp';
 import './index.css';
 
@@ -235,9 +235,7 @@ class AppErrorBoundary extends React.Component<
     if (!error) {
       return this.props.children;
     }
-    const isEn =
-      typeof localStorage !== 'undefined' &&
-      (localStorage.getItem('mh_lang') || '').toLowerCase() === 'en';
+    const isEn = getCurrentLocale() === 'en';
     const onTGRoute = detectIsTelegramRoute();
     const detail = `${error.name || 'Error'}: ${error.message || 'Unknown error'}`;
 

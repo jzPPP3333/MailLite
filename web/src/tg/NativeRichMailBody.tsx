@@ -178,20 +178,54 @@ function resolveSafeImgSrc(
   return '';
 }
 
-function sanitizeSrcset(raw: string, allowRemoteImages: boolean): string {
+export function sanitizeSrcset(raw: string, allowRemoteImages: boolean): string {
   if (!allowRemoteImages || !raw.trim()) return '';
-  const candidates = raw
-    .trim()
-    .split(/,\s+(?=(?:https?:\/\/|\/\/))/i)
-    .map((part) => part.trim())
-    .filter(Boolean);
+  // 状态机扫描 URL + 可选合法描述符：保留 Cloudinary/Substack 路径内紧邻无空白的 w_424,c_limit 逗号参数，
+  // 同时封死描述符后夹带同源路径（如 `1x, /api/messages/999/attachments/1 2x`）
+  const input = raw.trim();
+  const len = input.length;
+  let i = 0;
+  const candidates: string[] = [];
+
+  while (i < len) {
+    while (i < len && /[\s,]/.test(input[i])) {
+      i++;
+    }
+    if (i >= len) break;
+
+    const candStart = i;
+    while (i < len && !/\s/.test(input[i])) {
+      if (input[i] === ',' && (i + 1 >= len || /[\s,]/.test(input[i + 1]))) {
+        break;
+      }
+      i++;
+    }
+
+    if (i >= len || input[i] === ',') {
+      candidates.push(input.slice(candStart, i).trim());
+      if (i < len && input[i] === ',') i++;
+      continue;
+    }
+
+    while (i < len && input[i] !== ',') {
+      i++;
+    }
+    candidates.push(input.slice(candStart, i).trim());
+    if (i < len && input[i] === ',') i++;
+  }
+
   const safeParts: string[] = [];
   for (const item of candidates) {
-    const tokens = item.split(/\s+/);
-    const url = (tokens[0] || '').replace(/,+$/, '');
+    if (!item) continue;
+    const tokens = item.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0 || tokens.length > 2) continue;
+    const url = tokens[0].replace(/["'<>\\\u0000-\u001f]/g, '');
+    const descriptor = tokens[1] || '';
+    if (descriptor && !/^\d+(?:\.\d+)?[wx]$/i.test(descriptor)) {
+      continue;
+    }
     if (/^https?:\/\//i.test(url) || url.startsWith('//')) {
       const normalized = url.startsWith('//') ? `https:${url}` : url;
-      const descriptor = tokens.slice(1).join(' ');
       safeParts.push(descriptor ? `${normalized} ${descriptor}` : normalized);
     }
   }
@@ -298,17 +332,137 @@ function replaceBalancedCssFunction(
   return result;
 }
 
-function sanitizeCssValueUrls(
+// 引号与括号感知地循环剥离所有 CSS @import 语句，跳过引号内分号直至顶层 `;`、`}` 或末尾
+export function stripCssAtImports(css: string): string {
+  let current = css;
+  const re = /@import\b/i;
+  while (true) {
+    const match = re.exec(current);
+    if (!match) break;
+
+    const startIdx = match.index;
+    let i = startIdx + match[0].length;
+    let quote: string | null = null;
+    let parenDepth = 0;
+    let end = current.length;
+
+    while (i < current.length) {
+      const ch = current[i];
+      if (quote) {
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) {
+          quote = null;
+        }
+      } else {
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '(') {
+          parenDepth++;
+        } else if (ch === ')') {
+          if (parenDepth > 0) parenDepth--;
+        } else if (parenDepth === 0 && ch === ';') {
+          end = i + 1;
+          break;
+        } else if (parenDepth === 0 && ch === '}') {
+          end = i;
+          break;
+        }
+      }
+      i++;
+    }
+
+    current = `${current.slice(0, startIdx)} ${current.slice(end)}`;
+  }
+  return current;
+}
+
+// 将 image-set(...) 内所有非 url(...) / 非合法 type(...) 的裸引号地址统一包为 url("...")，交由后续白名单统一裁决
+function normalizeImageSetInnerQuotes(inner: string): string {
+  let res = '';
+  let i = 0;
+  while (i < inner.length) {
+    const isIdentStart = i === 0 || !/[a-z0-9_-]/i.test(inner[i - 1]);
+    if (isIdentStart) {
+      const rest = inner.slice(i);
+      const urlPrefix = /^url\s*\(/i.exec(rest);
+      if (urlPrefix) {
+        let depth = 1;
+        let j = i + urlPrefix[0].length;
+        let q: string | null = null;
+        while (j < inner.length && depth > 0) {
+          const c = inner[j];
+          if (q) {
+            if (c === '\\') {
+              j += 2;
+              continue;
+            }
+            if (c === q) q = null;
+          } else if (c === '"' || c === "'") {
+            q = c;
+          } else if (c === '(') {
+            depth++;
+          } else if (c === ')') {
+            depth--;
+          }
+          j++;
+        }
+        res += inner.slice(i, j);
+        i = j;
+        continue;
+      }
+
+      const typeMatch = /^type\s*\(\s*(['"])(image\/[a-z0-9.+-]+)\1\s*\)/i.exec(
+        rest
+      );
+      if (typeMatch) {
+        res += typeMatch[0];
+        i += typeMatch[0].length;
+        continue;
+      }
+    }
+
+    const ch = inner[i];
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      while (j < inner.length) {
+        if (inner[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (inner[j] === ch) break;
+        j++;
+      }
+      const rawAddr = inner
+        .slice(i + 1, j)
+        .replace(/["'()\\\r\n\u0000-\u001f]/g, '');
+      res += `url("${rawAddr}")`;
+      i = j < inner.length ? j + 1 : inner.length;
+      continue;
+    }
+
+    res += ch;
+    i++;
+  }
+  return res;
+}
+
+export function sanitizeCssValueUrls(
   css: string,
   messageId: number,
   allowRemoteImages: boolean
 ): string {
-  let out = decodeCssEscapes(css.replace(/\/\*[\s\S]*?\*\//g, ''))
-    .replace(/@import\b[^;{}]*;?/gi, '')
-    .replace(/@font-face\s*\{[^}]*(?:https?:)?\/\/[^}]*\}/gi, '')
-    .replace(/expression\s*\([^)]*\)/gi, '')
-    .replace(/(?:javascript|vbscript)\s*:/gi, '')
-    .replace(/(?:-moz-binding|behavior)\s*:[^;{}]*/gi, '')
+  let out = stripCssAtImports(
+    decodeCssEscapes(css.replace(/\/\*[\s\S]*?\*\//g, ''))
+  );
+  out = replaceBalancedCssFunction(out, /\bexpression\s*\(/gi, () => ' ');
+  out = out
+    .replace(/@font-face\s*\{[^}]*(?:https?:)?\/\/[^}]*\}/gi, ' ')
+    .replace(/expression\s*\([^)]*\)/gi, ' ')
+    .replace(/(?:javascript|vbscript)\s*:/gi, ' ')
+    .replace(/(?:-moz-binding|behavior)\s*:[^;{}]*/gi, ' ')
     .replace(/position\s*:\s*(?:fixed|sticky)\b/gi, 'position: static');
 
   if (!allowRemoteImages) {
@@ -321,13 +475,7 @@ function sanitizeCssValueUrls(
     out = replaceBalancedCssFunction(
       out,
       /(?:-\w+-)?image-set\s*\(/gi,
-      (open, inner) => {
-        const normalizedInner = inner.replace(
-          /(['"])((?:https?:\/\/|\/\/|\/api\/messages\/|data:image\/)[^'"]*)\1/gi,
-          (_qm, _q, addr: string) => `url("${addr}")`
-        );
-        return `${open}${normalizedInner})`;
-      }
+      (open, inner) => `${open}${normalizeImageSetInnerQuotes(inner)})`
     );
   }
 
@@ -335,7 +483,8 @@ function sanitizeCssValueUrls(
     sanitizeCssUrlToken(rawUrl, messageId, allowRemoteImages)
   );
 
-  return out;
+  // 所有重写完成后再次循环剥离，彻底杜绝链式替换拼合出 @import
+  return stripCssAtImports(out);
 }
 
 const NAMED_CSS_RGB: Record<string, [number, number, number]> = {

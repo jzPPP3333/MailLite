@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"runtime"
 	"strings"
 	"time"
@@ -36,6 +37,8 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	hasPIN := strings.TrimSpace(cfg.AccessPIN) != ""
+	totpReq := isTOTPRequired(cfg)
 	barkMasked := notify.MaskBarkTarget(cfg.BarkURL)
 	tgMasked := notify.MaskBotToken(cfg.TGBotToken)
 	apiMasked := maskAPIToken(cfg.APIToken)
@@ -44,6 +47,9 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	cfg.TGBotToken = ""
 	cfg.APIToken = ""
 	cfg.TOTPSecret = ""
+	if config.IsLite {
+		cfg.TOTPEnabled = false
+	}
 	dataDir := s.cfg.DataDir
 	if s.cfg.RequireAuth || !isLoopbackRequest(r) {
 		cfg.AccessPIN = ""
@@ -58,7 +64,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"data_dir":            dataDir,
 		"lan_urls":            discoverLANURLs(s.cfg.Port),
 		"is_loopback":         isLoopbackRequest(r) && !s.cfg.RequireAuth,
-		"require_auth":        s.cfg.RequireAuth,
+		"require_auth":        s.cfg.RequireAuth || hasPIN || totpReq,
 		"locked_auth_ips":     s.LockedAuthIPCount(),
 		"platform":            runtime.GOOS,
 		"edition":             config.Edition,
@@ -66,6 +72,9 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRemoteAdminAuth(w, r, "修改系统设置") {
+		return
+	}
 	oldCfg, err := s.store.GetSettings()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取系统配置失败")
@@ -81,6 +90,25 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	next.PublicURL = strings.TrimSpace(next.PublicURL)
 	next.TGBotToken = strings.TrimSpace(next.TGBotToken)
 	next.TGChatID = strings.TrimSpace(next.TGChatID)
+
+	if next.PublicURL != "" {
+		if strings.ContainsAny(next.PublicURL, " \t\r\n") {
+			writeError(w, http.StatusBadRequest, "外部公网访问地址 (Public URL) 包含非法空白字符")
+			return
+		}
+		pubU, pErr := url.Parse(next.PublicURL)
+		if pErr != nil || (!strings.EqualFold(pubU.Scheme, "http") && !strings.EqualFold(pubU.Scheme, "https")) || strings.TrimSpace(pubU.Host) == "" || strings.TrimSpace(pubU.Hostname()) == "" {
+			writeError(w, http.StatusBadRequest, "外部公网访问地址 (Public URL) 必须为合法的 http:// 或 https:// 地址且包含有效主机名")
+			return
+		}
+	}
+
+	normalizedProxy, proxyErr := mail.ValidateProxyURL(next.GlobalProxy)
+	if proxyErr != nil {
+		writeError(w, http.StatusBadRequest, proxyErr.Error())
+		return
+	}
+	next.GlobalProxy = normalizedProxy
 
 	if config.IsLite {
 		next.BarkEnabled = false
@@ -107,7 +135,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			next.TGBotToken = ""
 		}
 	}
-	// APIToken、TOTP 与会话纪元仅通过各自独立的校验端点变更，此处保持原值
+	// APIToken、TOTP 与会话纪元仅通过各自独立的校验端点变更，此处保持原值（共享数据目录往返切换不丢失 Full 版 2FA）
 	next.APIToken = oldCfg.APIToken
 	next.TOTPEnabled = oldCfg.TOTPEnabled
 	next.TOTPSecret = oldCfg.TOTPSecret
@@ -137,7 +165,6 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	} else if next.AccessPIN != oldCfg.AccessPIN {
 		next.SessionEpoch++
 	}
-	next.GlobalProxy = mail.NormalizeProxyURL(next.GlobalProxy)
 	if err := s.store.SaveSettings(next); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -159,11 +186,16 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	barkMasked := notify.MaskBarkTarget(next.BarkURL)
 	tgMasked := notify.MaskBotToken(next.TGBotToken)
 	apiMasked := maskAPIToken(next.APIToken)
+	totpReq := isTOTPRequired(next)
+	hasPIN := strings.TrimSpace(next.AccessPIN) != ""
 	respCfg := next
 	respCfg.BarkURL = ""
 	respCfg.TGBotToken = ""
 	respCfg.APIToken = ""
 	respCfg.TOTPSecret = ""
+	if config.IsLite {
+		respCfg.TOTPEnabled = false
+	}
 	if s.cfg.RequireAuth || !isLoopbackRequest(r) {
 		respCfg.AccessPIN = ""
 	}
@@ -172,6 +204,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		"bark_url_masked":     barkMasked,
 		"tg_bot_token_masked": tgMasked,
 		"api_token_masked":    apiMasked,
+		"require_auth":        s.cfg.RequireAuth || hasPIN || totpReq,
 		"locked_auth_ips":     s.LockedAuthIPCount(),
 		"lan_urls":            discoverLANURLs(s.cfg.Port),
 	})
@@ -220,7 +253,8 @@ func (s *Server) handleLANAuth(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, fmt.Sprintf("访问口令不正确（还可尝试 %d 次，可点右侧「显示」核对输入）", remaining))
 		return
 	}
-	if cfg.TOTPEnabled && cfg.TOTPSecret != "" {
+	totpReq := isTOTPRequired(cfg)
+	if totpReq {
 		inputTOTP := strings.TrimSpace(body.TOTPCode)
 		if !crypto.VerifyTOTP(cfg.TOTPSecret, inputTOTP, time.Now()) {
 			locked, remaining, wait := s.recordAuthFailure(ip, "totp:"+inputTOTP)
@@ -233,7 +267,7 @@ func (s *Server) handleLANAuth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.recordAuthSuccess(ip)
-	if pin != "" || cfg.TOTPEnabled {
+	if pin != "" || totpReq {
 		s.issueAuthCookie(w, r, cfg)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -393,7 +427,10 @@ func (s *Server) handleDetectProxies(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleTestNotification(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleTestNotification(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRemoteAdminAuth(w, r, "触发本机桌面测试通知") {
+		return
+	}
 	cfg, err := s.store.GetSettings()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取系统配置失败")

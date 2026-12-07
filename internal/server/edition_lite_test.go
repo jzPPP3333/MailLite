@@ -282,4 +282,87 @@ func TestLiteEditionPhysicalStrippingAndReadonlyTelegram(t *testing.T) {
 	if len(reorderResp.Folders) != 2 || reorderResp.Folders[0].ID != patFolder.ID {
 		t.Fatalf("unexpected reordered folders in lite: %+v", reorderResp.Folders)
 	}
+
+	// 5. 验证共享数据目录下 Full 版遗留的 TOTP 配置不会锁死 Lite 版，且在 Lite 保存配置后原 TOTP 密钥完好保留
+	if err := st.SaveSettings(store.SystemSettings{
+		AllowLAN:         true,
+		AccessPIN:        "246810",
+		TOTPEnabled:      true,
+		TOTPSecret:       "JBSWY3DPEHPK3PXP",
+		IdleKeepaliveSec: 55,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	lanPageReq := httptest.NewRequest(http.MethodGet, "http://192.168.1.20:18888/tg", nil)
+	lanPageReq.RemoteAddr = "192.168.1.88:52001"
+	lanPageRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lanPageRec, lanPageReq)
+	if lanPageRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 login page on unauth LAN /tg in lite, got %d", lanPageRec.Code)
+	}
+	if gotCC := lanPageRec.Header().Get("Cache-Control"); gotCC != "no-store, no-cache, must-revalidate" {
+		t.Fatalf("expected no-store Cache-Control on PIN login page, got %q", gotCC)
+	}
+	if bytes.Contains(lanPageRec.Body.Bytes(), []byte(`id="totp"`)) {
+		t.Fatalf("lite login page must not prompt for TOTP 2FA input")
+	}
+
+	lanAssetReq := httptest.NewRequest(http.MethodGet, "http://192.168.1.20:18888/assets/TelegramApp-abc.js", nil)
+	lanAssetReq.RemoteAddr = "192.168.1.88:52002"
+	lanAssetRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lanAssetRec, lanAssetReq)
+	if lanAssetRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated /assets/* in lite, got %d", lanAssetRec.Code)
+	}
+
+	// 仅提交 PIN（不传 totp_code）即可在 Lite 版通过局域网认证并取得有效会话 Cookie
+	lanAuthReq := httptest.NewRequest(http.MethodPost, "http://192.168.1.20:18888/api/lan-auth", bytes.NewBufferString(`{"pin":"246810"}`))
+	lanAuthReq.RemoteAddr = "192.168.1.88:52003"
+	lanAuthRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lanAuthRec, lanAuthReq)
+	if lanAuthRec.Code != http.StatusOK || len(lanAuthRec.Result().Cookies()) == 0 {
+		t.Fatalf("lite LAN auth with PIN-only failed when DB had TOTPEnabled=true: code=%d body=%s", lanAuthRec.Code, lanAuthRec.Body.String())
+	}
+	liteCookie := lanAuthRec.Result().Cookies()[0]
+
+	lanOvReq := httptest.NewRequest(http.MethodGet, "http://192.168.1.20:18888/api/overview", nil)
+	lanOvReq.RemoteAddr = "192.168.1.88:52004"
+	lanOvReq.AddCookie(liteCookie)
+	lanOvRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lanOvRec, lanOvReq)
+	if lanOvRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/overview with lite auth cookie, got %d: %s", lanOvRec.Code, lanOvRec.Body.String())
+	}
+
+	getSetReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18888/api/settings", nil)
+	getSetReq.RemoteAddr = "127.0.0.1:52005"
+	getSetRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(getSetRec, getSetReq)
+	var getSetResp struct {
+		Settings    store.SystemSettings `json:"settings"`
+		RequireAuth bool                 `json:"require_auth"`
+	}
+	_ = json.Unmarshal(getSetRec.Body.Bytes(), &getSetResp)
+	if getSetResp.Settings.TOTPEnabled {
+		t.Fatalf("expected settings.totp_enabled=false in lite API response, got true")
+	}
+	if !getSetResp.RequireAuth {
+		t.Fatalf("expected require_auth=true when AccessPIN is set")
+	}
+
+	putSetReq := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:18888/api/settings", bytes.NewBufferString(`{"allow_lan":true,"access_pin":"246810","auto_copy_otp":true,"idle_keepalive_sec":55}`))
+	putSetReq.RemoteAddr = "127.0.0.1:52006"
+	putSetRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(putSetRec, putSetReq)
+	if putSetRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/settings in lite failed: %d %s", putSetRec.Code, putSetRec.Body.String())
+	}
+	storedAfter, err := st.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !storedAfter.TOTPEnabled || storedAfter.TOTPSecret != "JBSWY3DPEHPK3PXP" {
+		t.Fatalf("saving settings in lite must preserve underlying Full-edition TOTP secret, got enabled=%v secret=%q", storedAfter.TOTPEnabled, storedAfter.TOTPSecret)
+	}
 }

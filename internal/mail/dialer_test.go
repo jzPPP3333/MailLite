@@ -47,4 +47,35 @@ func TestPresetsAndProxyRouting(t *testing.T) {
 	if IsAuthFailure(errors.New("dial tcp: i/o timeout")) {
 		t.Fatalf("网络超时不应被误判为永久鉴权错误")
 	}
+
+	validProxies := map[string]string{
+		"":                                     "",
+		"  ":                                   "",
+		"127.0.0.1:7890":                       "http://127.0.0.1:7890",
+		"[::1]:7890":                           "http://[::1]:7890",
+		"HTTPS://proxy.example.com:8443":       "https://proxy.example.com:8443",
+		"socks5h://u:p@127.0.0.1:1080":         "socks5h://u:p@127.0.0.1:1080",
+	}
+	for raw, want := range validProxies {
+		got, err := ValidateProxyURL(raw)
+		if err != nil || got != want {
+			t.Fatalf("ValidateProxyURL(%q) = (%q, %v), want (%q, nil)", raw, got, err, want)
+		}
+	}
+
+	invalidProxies := []string{
+		"ftp://127.0.0.1:21",
+		"javascript:alert(1)",
+		"file:///tmp/proxy.sock",
+		"http://",
+		"socks5://:1080",
+		"http://127.0.0.1:",
+		"http://127.0.0.1:99999",
+		"http://bad host:7890",
+	}
+	for _, raw := range invalidProxies {
+		if got, err := ValidateProxyURL(raw); err == nil {
+			t.Fatalf("ValidateProxyURL(%q) expected error, got %q", raw, got)
+		}
+	}
 }

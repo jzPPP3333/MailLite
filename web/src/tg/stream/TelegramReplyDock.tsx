@@ -47,7 +47,10 @@ interface TelegramReplyDockProps {
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
   onMarkChatAllRead: () => void;
   onOpenComposeWithDraft?: (toEmail: string, defaultAccountId?: number) => void;
-  onSentMessage: (sent: MessageSummary) => void;
+  onSentMessage: (
+    sent: MessageSummary,
+    context?: { stillInOriginChat?: boolean }
+  ) => void;
   onScrollToBottom: (smooth?: boolean) => void;
 }
 
@@ -90,6 +93,8 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   // 记录用户在当前对话中是否手动改过发件身份或收件人，避免后台 SSE 同步静默覆盖
   const userEditedReplyFromRef = useRef(false);
   const userEditedReplyToRef = useRef(false);
+  const latestChatIdentityRef = useRef(chatIdentity);
+  latestChatIdentityRef.current = chatIdentity;
 
   useEffect(() => {
     setReplyText('');
@@ -98,6 +103,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     setShowSubjectInput(false);
     setShowRecipientEdit(false);
     setSendErr('');
+    setSendingReply(false);
     userEditedReplyFromRef.current = false;
     userEditedReplyToRef.current = false;
   }, [chatIdentity]);
@@ -206,6 +212,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       return;
     }
 
+    const originIdentity = chatIdentity;
     setSendingReply(true);
     setSendErr('');
     try {
@@ -230,17 +237,27 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         attachments: atts,
       });
 
-      setReplyText('');
-      setReplyFiles([]);
-      onClearQuotedMsg();
-      setReplySubject('');
-      setShowSubjectInput(false);
-      onSentMessage(sent);
-      setTimeout(() => onScrollToBottom(true), 60);
+      const stillInOriginChat =
+        latestChatIdentityRef.current === originIdentity;
+      if (stillInOriginChat) {
+        setReplyText('');
+        setReplyFiles([]);
+        onClearQuotedMsg();
+        setReplySubject('');
+        setShowSubjectInput(false);
+      }
+      onSentMessage(sent, { stillInOriginChat });
+      if (stillInOriginChat) {
+        setTimeout(() => onScrollToBottom(true), 60);
+      }
     } catch (err: any) {
-      setSendErr(err.message || tr('SMTP 发送失败', 'SMTP send failed'));
+      if (latestChatIdentityRef.current === originIdentity) {
+        setSendErr(err.message || tr('SMTP 发送失败', 'SMTP send failed'));
+      }
     } finally {
-      setSendingReply(false);
+      if (latestChatIdentityRef.current === originIdentity) {
+        setSendingReply(false);
+      }
     }
   };
 
@@ -531,6 +548,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             value={replyText}
             onChange={(e) => setReplyText(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                 e.preventDefault();
                 void handleSendReply();

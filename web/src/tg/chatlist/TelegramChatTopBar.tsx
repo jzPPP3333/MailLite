@@ -423,7 +423,11 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                 className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-tg-elevated-alt cursor-pointer"
               >
                 <Settings className="w-3.5 h-3.5 text-slate-500 dark:text-tg-muted" />
-                <span>{tr('系统与推送设置', 'System & Push Settings')}</span>
+                <span>
+                  {IS_LITE_EDITION
+                    ? tr('系统设置', 'System Settings')
+                    : tr('系统与推送设置', 'System & Push Settings')}
+                </span>
               </button>
 
               <button
@@ -452,6 +456,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Enter') {
                 e.preventDefault();
                 onSearchEnterFirst();

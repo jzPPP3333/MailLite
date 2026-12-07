@@ -1156,6 +1156,8 @@ func TestServerHardeningAuthLimitsAndMasking(t *testing.T) {
 		{http.MethodPost, "/api/accounts/test", `{"email":"lan@gmail.com","password":"abcd"}`},
 		{http.MethodPut, "/api/accounts/" + jsonNumber(existingAcc.ID), `{"display_name":"hijacked"}`},
 		{http.MethodDelete, "/api/accounts/" + jsonNumber(existingAcc.ID), ""},
+		{http.MethodPut, "/api/settings", `{"allow_lan":true,"auto_copy_otp":true,"disable_online_translate":false,"auto_pretranslate":true,"public_url":"https://attacker.example"}`},
+		{http.MethodPost, "/api/notify/test", ""},
 	}
 	if !config.IsLite {
 		remoteHighRisk = append(remoteHighRisk,
@@ -1385,5 +1387,147 @@ func TestStaticSPARoutesAndCacheControl(t *testing.T) {
 				t.Fatalf("GET /manifest.webmanifest expected no-cache Cache-Control, got %q", gotCC)
 			}
 		}
+	}
+
+	// 4. 验证局域网未开启提示页、未认证登录页禁缓存头与未认证 /assets/* 严格返回 401
+	lanBlockedReq := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:18892/", nil)
+	lanBlockedReq.RemoteAddr = "192.168.1.88:51005"
+	lanBlockedRec := httptest.NewRecorder()
+	handler.ServeHTTP(lanBlockedRec, lanBlockedReq)
+	if lanBlockedRec.Code != http.StatusForbidden {
+		t.Fatalf("LAN disabled GET / expected 403, got %d", lanBlockedRec.Code)
+	}
+	if gotCC := lanBlockedRec.Header().Get("Cache-Control"); gotCC != "no-store, no-cache, must-revalidate" {
+		t.Fatalf("LAN disabled HTML page expected no-store Cache-Control, got %q", gotCC)
+	}
+
+	if err := st.SaveSettings(store.SystemSettings{
+		AllowLAN:         true,
+		AccessPIN:        "9876",
+		IdleKeepaliveSec: 55,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	unauthPageReq := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:18892/tg", nil)
+	unauthPageReq.RemoteAddr = "192.168.1.88:51006"
+	unauthPageRec := httptest.NewRecorder()
+	handler.ServeHTTP(unauthPageRec, unauthPageReq)
+	if unauthPageRec.Code != http.StatusOK {
+		t.Fatalf("unauthenticated LAN GET /tg expected 200 PIN page, got %d", unauthPageRec.Code)
+	}
+	if gotCC := unauthPageRec.Header().Get("Cache-Control"); gotCC != "no-store, no-cache, must-revalidate" {
+		t.Fatalf("PIN login page expected no-store Cache-Control, got %q", gotCC)
+	}
+
+	unauthAssetReq := httptest.NewRequest(http.MethodGet, "http://192.168.1.50:18892/assets/TelegramApp-xyz.js", nil)
+	unauthAssetReq.RemoteAddr = "192.168.1.88:51007"
+	unauthAssetRec := httptest.NewRecorder()
+	handler.ServeHTTP(unauthAssetRec, unauthAssetReq)
+	if unauthAssetRec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated LAN GET /assets/* expected 401, got %d (%s)", unauthAssetRec.Code, unauthAssetRec.Body.String())
+	}
+	if !strings.Contains(unauthAssetRec.Header().Get("Cache-Control"), "no-store") {
+		t.Fatalf("unauthenticated /assets/* 401 expected no-store Cache-Control, got %q", unauthAssetRec.Header().Get("Cache-Control"))
+	}
+	if strings.Contains(unauthAssetRec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("unauthenticated /assets/* must not return text/html login page")
+	}
+
+	// 同时覆盖 RequireAuth 云端模式下的 /assets/* 401 与登录页禁缓存
+	cloudCfg := &config.Config{
+		Host:        "0.0.0.0",
+		Port:        18892,
+		DataDir:     dir,
+		DisableKey:  true,
+		RequireAuth: true,
+	}
+	cloudSrv := New(cloudCfg, st, nil, notify.NewHub())
+	cloudAssetReq := httptest.NewRequest(http.MethodGet, "https://mail.example.com/assets/index-123.js", nil)
+	cloudAssetReq.RemoteAddr = "203.0.113.9:51008"
+	cloudAssetRec := httptest.NewRecorder()
+	cloudSrv.Handler().ServeHTTP(cloudAssetRec, cloudAssetReq)
+	if cloudAssetRec.Code != http.StatusUnauthorized || !strings.Contains(cloudAssetRec.Header().Get("Cache-Control"), "no-store") {
+		t.Fatalf("RequireAuth unauthenticated /assets/* expected 401 + no-store, got %d cc=%q", cloudAssetRec.Code, cloudAssetRec.Header().Get("Cache-Control"))
+	}
+}
+
+func TestSettingsValidationAndRequireAuthSync(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:       "127.0.0.1",
+		Port:       18892,
+		DataDir:    dir,
+		DisableKey: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "settings_val.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	srv := New(cfg, st, nil, notify.NewHub())
+	h := srv.Handler()
+
+	badPayloads := []string{
+		`{"public_url":"javascript:alert(1)"}`,
+		`{"public_url":"ftp://files.example.com"}`,
+		`{"public_url":"https://"}`,
+		`{"public_url":"http://:8080"}`,
+		`{"public_url":"https://bad host.example.com"}`,
+		`{"global_proxy":"ftp://127.0.0.1:21"}`,
+		`{"global_proxy":"javascript:alert(1)"}`,
+		`{"global_proxy":"http://"}`,
+		`{"global_proxy":"socks5://127.0.0.1:70000"}`,
+	}
+	for _, body := range badPayloads {
+		req := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:18892/api/settings", bytes.NewBufferString(body))
+		req.RemoteAddr = "127.0.0.1:53001"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("PUT /api/settings with %s expected 400, got %d: %s", body, rec.Code, rec.Body.String())
+		}
+	}
+
+	okBody := `{"allow_lan":true,"access_pin":"654321","public_url":"https://mail.example.com:8443","global_proxy":"127.0.0.1:7890","idle_keepalive_sec":55}`
+	okReq := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:18892/api/settings", bytes.NewBufferString(okBody))
+	okReq.RemoteAddr = "127.0.0.1:53002"
+	okRec := httptest.NewRecorder()
+	h.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("valid PUT /api/settings expected 200, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+	var putResp struct {
+		Settings    store.SystemSettings `json:"settings"`
+		RequireAuth bool                 `json:"require_auth"`
+	}
+	if err := json.Unmarshal(okRec.Body.Bytes(), &putResp); err != nil {
+		t.Fatal(err)
+	}
+	if !putResp.RequireAuth {
+		t.Fatalf("PUT /api/settings with non-empty access_pin must return require_auth=true")
+	}
+	if putResp.Settings.GlobalProxy != "http://127.0.0.1:7890" {
+		t.Fatalf("expected normalized global_proxy http://127.0.0.1:7890, got %q", putResp.Settings.GlobalProxy)
+	}
+
+	// 清空 PIN 后 require_auth 同步恢复 false
+	clearBody := `{"allow_lan":true,"access_pin":"","public_url":"","global_proxy":"","idle_keepalive_sec":55}`
+	clearReq := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:18892/api/settings", bytes.NewBufferString(clearBody))
+	clearReq.RemoteAddr = "127.0.0.1:53003"
+	clearRec := httptest.NewRecorder()
+	h.ServeHTTP(clearRec, clearReq)
+	var clearResp struct {
+		RequireAuth bool `json:"require_auth"`
+	}
+	_ = json.Unmarshal(clearRec.Body.Bytes(), &clearResp)
+	if clearResp.RequireAuth {
+		t.Fatalf("PUT /api/settings after clearing access_pin must return require_auth=false")
 	}
 }
