@@ -1,6 +1,22 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Attachment } from '../api/client';
 import type { ResolvedTheme } from '../theme';
+import {
+  adaptCssDeclarationsForDark,
+  isOwnInlineAttachmentUrl,
+  remapColorForDark,
+  sanitizeCssValueUrls,
+  sanitizeMailStyleSheet,
+  sanitizeSrcset,
+  stripCssAtImports,
+} from './mailCssSanitizer';
+
+export {
+  sanitizeSrcset,
+  stripCssAtImports,
+  sanitizeCssValueUrls,
+  sanitizeMailStyleSheet,
+};
 
 const BLANK_PIXEL_URI =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
@@ -122,22 +138,23 @@ const ALLOWED_COMMON_ATTRS = new Set([
   'lang',
   'role',
   'open',
+  'dm',
 ]);
+
+function isAllowedSafeAttribute(name: string): boolean {
+  if (ALLOWED_COMMON_ATTRS.has(name)) return true;
+  if (/^aria-[a-z0-9_-]+$/i.test(name)) return true;
+  if (/^data-[a-z0-9_:-]+$/i.test(name) && !name.startsWith('data-allhub-')) {
+    return true;
+  }
+  return false;
+}
 
 function isSafeLinkHref(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('#')) return true;
   return /^(?:https?:\/\/|mailto:|tel:)/i.test(trimmed);
-}
-
-function isOwnInlineAttachmentUrl(u: string, messageId: number): boolean {
-  if (messageId <= 0) return false;
-  const re = new RegExp(
-    `^/api/messages/${messageId}/attachments/\\d+(?:\\?inline=1)?$`,
-    'i'
-  );
-  return re.test(u);
 }
 
 function resolveSafeImgSrc(
@@ -166,7 +183,11 @@ function resolveSafeImgSrc(
     return trimmed;
   }
 
-  if (/^data:image\/(?:png|jpe?g|gif|webp|bmp|x-icon|vnd\.microsoft\.icon);/i.test(trimmed)) {
+  if (
+    /^data:image\/(?:png|jpe?g|gif|webp|bmp|x-icon|vnd\.microsoft\.icon);/i.test(
+      trimmed
+    )
+  ) {
     return trimmed;
   }
 
@@ -178,510 +199,85 @@ function resolveSafeImgSrc(
   return '';
 }
 
-export function sanitizeSrcset(raw: string, allowRemoteImages: boolean): string {
-  if (!allowRemoteImages || !raw.trim()) return '';
-  // 状态机扫描 URL + 可选合法描述符：保留 Cloudinary/Substack 路径内紧邻无空白的 w_424,c_limit 逗号参数，
-  // 同时封死描述符后夹带同源路径（如 `1x, /api/messages/999/attachments/1 2x`）
-  const input = raw.trim();
-  const len = input.length;
-  let i = 0;
-  const candidates: string[] = [];
-
-  while (i < len) {
-    while (i < len && /[\s,]/.test(input[i])) {
-      i++;
-    }
-    if (i >= len) break;
-
-    const candStart = i;
-    while (i < len && !/\s/.test(input[i])) {
-      if (input[i] === ',' && (i + 1 >= len || /[\s,]/.test(input[i + 1]))) {
-        break;
-      }
-      i++;
-    }
-
-    if (i >= len || input[i] === ',') {
-      candidates.push(input.slice(candStart, i).trim());
-      if (i < len && input[i] === ',') i++;
-      continue;
-    }
-
-    while (i < len && input[i] !== ',') {
-      i++;
-    }
-    candidates.push(input.slice(candStart, i).trim());
-    if (i < len && input[i] === ',') i++;
-  }
-
-  const safeParts: string[] = [];
-  for (const item of candidates) {
-    if (!item) continue;
-    const tokens = item.split(/\s+/).filter(Boolean);
-    if (tokens.length === 0 || tokens.length > 2) continue;
-    const url = tokens[0].replace(/["'<>\\\u0000-\u001f]/g, '');
-    const descriptor = tokens[1] || '';
-    if (descriptor && !/^\d+(?:\.\d+)?[wx]$/i.test(descriptor)) {
-      continue;
-    }
-    if (/^https?:\/\//i.test(url) || url.startsWith('//')) {
-      const normalized = url.startsWith('//') ? `https:${url}` : url;
-      safeParts.push(descriptor ? `${normalized} ${descriptor}` : normalized);
-    }
-  }
-  return safeParts.join(', ');
+function isOpaqueComputedBg(bgColor: string): boolean {
+  const v = (bgColor || '').trim().toLowerCase();
+  if (!v || v === 'transparent') return false;
+  const rgbaZero = /^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0(?:\.0+)?\s*\)$/;
+  return !rgbaZero.test(v);
 }
 
-function decodeCssEscapes(css: string): string {
-  return css
-    .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_m, hex: string) => {
-      const cp = parseInt(hex, 16);
-      if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff) return '';
-      try {
-        return String.fromCodePoint(cp);
-      } catch {
-        return '';
-      }
-    })
-    .replace(/\\/g, '');
-}
-
-function sanitizeCssUrlToken(
-  rawUrl: string,
-  messageId: number,
-  allowRemoteImages: boolean
-): string {
-  const u = (rawUrl || '')
-    .trim()
-    .replace(/^['"]+|['"]+$/g, '')
-    .trim()
-    .replace(/["'()\\\r\n\u0000-\u001f]/g, '');
-  if (!u) return 'none';
-  if (isOwnInlineAttachmentUrl(u, messageId)) {
-    return `url("${u}")`;
-  }
-  if (/^data:image\/(?:png|jpe?g|gif|webp|bmp|x-icon);/i.test(u)) {
-    return `url("${u}")`;
-  }
-  if (/^https?:\/\//i.test(u) || u.startsWith('//')) {
-    if (!allowRemoteImages) return 'none';
-    const normalized = u.startsWith('//') ? `https:${u}` : u;
-    return `url("${normalized}")`;
-  }
-  return 'none';
-}
-
-function replaceBalancedCssFunction(
-  css: string,
-  fnStartPattern: RegExp,
-  replacer: (fnHeader: string, inner: string) => string
-): string {
-  const re = new RegExp(
-    fnStartPattern.source,
-    fnStartPattern.flags.includes('g')
-      ? fnStartPattern.flags
-      : `${fnStartPattern.flags}g`
-  );
-  let result = '';
-  let cursor = 0;
-
-  while (cursor < css.length) {
-    re.lastIndex = cursor;
-    const match = re.exec(css);
-    if (!match) {
-      result += css.slice(cursor);
-      break;
-    }
-
-    const startIdx = match.index;
-    const header = match[0];
-    const openParenEnd = startIdx + header.length;
-
-    let depth = 1;
-    let i = openParenEnd;
-    let quote: string | null = null;
-    while (i < css.length && depth > 0) {
-      const ch = css[i];
-      if (quote) {
-        if (ch === '\\') {
-          i += 2;
-          continue;
-        }
-        if (ch === quote) {
-          quote = null;
-        }
-      } else {
-        if (ch === '"' || ch === "'") {
-          quote = ch;
-        } else if (ch === '(') {
-          depth++;
-        } else if (ch === ')') {
-          depth--;
-        }
-      }
-      i++;
-    }
-
-    result += css.slice(cursor, startIdx);
-    const innerEnd = depth === 0 ? i - 1 : css.length;
-    const inner = css.slice(openParenEnd, innerEnd);
-    result += replacer(header, inner);
-    cursor = i;
-  }
-
-  return result;
-}
-
-// 引号与括号感知地循环剥离所有 CSS @import 语句，跳过引号内分号直至顶层 `;`、`}` 或末尾
-export function stripCssAtImports(css: string): string {
-  let current = css;
-  const re = /@import\b/i;
-  while (true) {
-    const match = re.exec(current);
-    if (!match) break;
-
-    const startIdx = match.index;
-    let i = startIdx + match[0].length;
-    let quote: string | null = null;
-    let parenDepth = 0;
-    let end = current.length;
-
-    while (i < current.length) {
-      const ch = current[i];
-      if (quote) {
-        if (ch === '\\') {
-          i += 2;
-          continue;
-        }
-        if (ch === quote) {
-          quote = null;
-        }
-      } else {
-        if (ch === '"' || ch === "'") {
-          quote = ch;
-        } else if (ch === '(') {
-          parenDepth++;
-        } else if (ch === ')') {
-          if (parenDepth > 0) parenDepth--;
-        } else if (parenDepth === 0 && ch === ';') {
-          end = i + 1;
-          break;
-        } else if (parenDepth === 0 && ch === '}') {
-          end = i;
-          break;
-        }
-      }
-      i++;
-    }
-
-    current = `${current.slice(0, startIdx)} ${current.slice(end)}`;
-  }
-  return current;
-}
-
-// 将 image-set(...) 内所有非 url(...) / 非合法 type(...) 的裸引号地址统一包为 url("...")，交由后续白名单统一裁决
-function normalizeImageSetInnerQuotes(inner: string): string {
-  let res = '';
-  let i = 0;
-  while (i < inner.length) {
-    const isIdentStart = i === 0 || !/[a-z0-9_-]/i.test(inner[i - 1]);
-    if (isIdentStart) {
-      const rest = inner.slice(i);
-      const urlPrefix = /^url\s*\(/i.exec(rest);
-      if (urlPrefix) {
-        let depth = 1;
-        let j = i + urlPrefix[0].length;
-        let q: string | null = null;
-        while (j < inner.length && depth > 0) {
-          const c = inner[j];
-          if (q) {
-            if (c === '\\') {
-              j += 2;
-              continue;
-            }
-            if (c === q) q = null;
-          } else if (c === '"' || c === "'") {
-            q = c;
-          } else if (c === '(') {
-            depth++;
-          } else if (c === ')') {
-            depth--;
-          }
-          j++;
-        }
-        res += inner.slice(i, j);
-        i = j;
-        continue;
-      }
-
-      const typeMatch = /^type\s*\(\s*(['"])(image\/[a-z0-9.+-]+)\1\s*\)/i.exec(
-        rest
-      );
-      if (typeMatch) {
-        res += typeMatch[0];
-        i += typeMatch[0].length;
-        continue;
-      }
-    }
-
-    const ch = inner[i];
-    if (ch === '"' || ch === "'") {
-      let j = i + 1;
-      while (j < inner.length) {
-        if (inner[j] === '\\') {
-          j += 2;
-          continue;
-        }
-        if (inner[j] === ch) break;
-        j++;
-      }
-      const rawAddr = inner
-        .slice(i + 1, j)
-        .replace(/["'()\\\r\n\u0000-\u001f]/g, '');
-      res += `url("${rawAddr}")`;
-      i = j < inner.length ? j + 1 : inner.length;
-      continue;
-    }
-
-    res += ch;
-    i++;
-  }
-  return res;
-}
-
-export function sanitizeCssValueUrls(
-  css: string,
-  messageId: number,
-  allowRemoteImages: boolean
-): string {
-  let out = stripCssAtImports(
-    decodeCssEscapes(css.replace(/\/\*[\s\S]*?\*\//g, ''))
-  );
-  out = replaceBalancedCssFunction(out, /\bexpression\s*\(/gi, () => ' ');
-  out = out
-    .replace(/@font-face\s*\{[^}]*(?:https?:)?\/\/[^}]*\}/gi, ' ')
-    .replace(/expression\s*\([^)]*\)/gi, ' ')
-    .replace(/(?:javascript|vbscript)\s*:/gi, ' ')
-    .replace(/(?:-moz-binding|behavior)\s*:[^;{}]*/gi, ' ')
-    .replace(/position\s*:\s*(?:fixed|sticky)\b/gi, 'position: static');
-
-  if (!allowRemoteImages) {
-    out = replaceBalancedCssFunction(
-      out,
-      /(?:-\w+-)?image-set\s*\(/gi,
-      () => 'none'
-    );
-  } else {
-    out = replaceBalancedCssFunction(
-      out,
-      /(?:-\w+-)?image-set\s*\(/gi,
-      (open, inner) => `${open}${normalizeImageSetInnerQuotes(inner)})`
-    );
-  }
-
-  out = replaceBalancedCssFunction(out, /\burl\s*\(/gi, (_open, rawUrl) =>
-    sanitizeCssUrlToken(rawUrl, messageId, allowRemoteImages)
-  );
-
-  // 所有重写完成后再次循环剥离，彻底杜绝链式替换拼合出 @import
-  return stripCssAtImports(out);
-}
-
-const NAMED_CSS_RGB: Record<string, [number, number, number]> = {
-  white: [255, 255, 255],
-  whitesmoke: [245, 245, 245],
-  snow: [255, 250, 250],
-  ivory: [255, 255, 240],
-  ghostwhite: [248, 248, 255],
-  aliceblue: [240, 248, 255],
-  gainsboro: [220, 220, 220],
-  lightgray: [211, 211, 211],
-  lightgrey: [211, 211, 211],
-  black: [0, 0, 0],
-  dimgray: [105, 105, 105],
-  dimgrey: [105, 105, 105],
-  gray: [128, 128, 128],
-  grey: [128, 128, 128],
-  darkgray: [80, 80, 80],
-  darkslategray: [47, 79, 79],
-  navy: [0, 0, 128],
-  darkblue: [0, 0, 139],
-  mediumblue: [0, 0, 205],
-  blue: [0, 0, 255],
-};
-
-function parseCssChannelValue(token: string, isAlpha: boolean): number {
-  const t = token.trim();
-  if (!t) return NaN;
-  if (t.endsWith('%')) {
-    const pct = parseFloat(t.slice(0, -1));
-    if (!Number.isFinite(pct)) return NaN;
-    const clamped = Math.min(100, Math.max(0, pct));
-    return isAlpha ? clamped / 100 : (clamped / 100) * 255;
-  }
-  const num = parseFloat(t);
-  if (!Number.isFinite(num)) return NaN;
-  return isAlpha ? Math.min(1, Math.max(0, num)) : Math.min(255, Math.max(0, num));
-}
-
-function parseSimpleCssColor(
-  raw: string,
-  allowBareHex = false
-): [number, number, number, number] | null {
-  const s = (raw || '')
-    .toLowerCase()
-    .trim()
-    .replace(/!important$/i, '')
-    .trim();
-  if (
-    !s ||
-    s === 'transparent' ||
-    s === 'inherit' ||
-    s === 'initial' ||
-    s === 'unset' ||
-    s === 'none' ||
-    s === 'currentcolor'
-  ) {
-    return null;
-  }
-  if (NAMED_CSS_RGB[s]) {
-    const [r, g, b] = NAMED_CSS_RGB[s];
-    return [r, g, b, 1];
-  }
-  const hexCandidate = s.startsWith('#')
-    ? s.slice(1)
-    : allowBareHex && /^[0-9a-f]{3}(?:[0-9a-f]{3})?$/.test(s)
-    ? s
-    : '';
-  if (hexCandidate) {
-    if (hexCandidate.length === 3 || hexCandidate.length === 4) {
-      const r = parseInt(hexCandidate[0] + hexCandidate[0], 16);
-      const g = parseInt(hexCandidate[1] + hexCandidate[1], 16);
-      const b = parseInt(hexCandidate[2] + hexCandidate[2], 16);
-      const a =
-        hexCandidate.length === 4
-          ? parseInt(hexCandidate[3] + hexCandidate[3], 16) / 255
-          : 1;
-      if ([r, g, b, a].every(Number.isFinite)) return [r, g, b, a];
-    } else if (hexCandidate.length === 6 || hexCandidate.length === 8) {
-      const r = parseInt(hexCandidate.slice(0, 2), 16);
-      const g = parseInt(hexCandidate.slice(2, 4), 16);
-      const b = parseInt(hexCandidate.slice(4, 6), 16);
-      const a =
-        hexCandidate.length === 8
-          ? parseInt(hexCandidate.slice(6, 8), 16) / 255
-          : 1;
-      if ([r, g, b, a].every(Number.isFinite)) return [r, g, b, a];
-    }
-    return null;
-  }
-  const m = s.match(/^rgba?\(\s*([^)]+)\s*\)$/);
-  if (m) {
-    const parts = m[1].replace(/\//g, ',').split(/[,\s]+/).filter(Boolean);
-    if (parts.length >= 3) {
-      const r = parseCssChannelValue(parts[0], false);
-      const g = parseCssChannelValue(parts[1], false);
-      const b = parseCssChannelValue(parts[2], false);
-      const a = parts.length >= 4 ? parseCssChannelValue(parts[3], true) : 1;
-      if ([r, g, b, a].every(Number.isFinite)) return [r, g, b, a];
-    }
-  }
-  return null;
-}
-
-function remapColorForDark(
-  raw: string,
-  isBackground: boolean,
-  allowBareHex = false
-): string | null {
-  const parsed = parseSimpleCssColor(raw, allowBareHex);
-  if (!parsed) return null;
-  const [r, g, b, a] = parsed;
-  if (a < 0.15) return null;
-  const maxC = Math.max(r, g, b);
-  const minC = Math.min(r, g, b);
-  const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
-  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-
-  if (isBackground) {
-    // 仅将高亮度浅灰白背景平滑压暗为中性石墨灰，与 ChatInbox 暗色气泡融为一体
-    if (lum >= 0.78 && sat <= 0.25) {
-      return lum >= 0.93 ? '#1e1e20' : '#262628';
-    }
-    return null;
-  }
-  if (lum <= 0.48) {
-    if (sat <= 0.24) {
-      return lum <= 0.28 ? '#f2f2f7' : '#d1d1d6';
-    }
-    if (b > r + 25 && b > g + 10 && lum <= 0.45) {
-      return '#4da3ff';
-    }
-  }
-  return null;
-}
-
-function adaptCssDeclarationsForDark(cssText: string): string {
-  return cssText.replace(
-    /(^|[;{\s])(background-color|background|color)\s*:\s*([^;}"']+)/gi,
-    (full, prefix: string, prop: string, rawSegment: string) => {
-      let trimmed = rawSegment.trim();
-      let impSuffix = '';
-      if (/!important$/i.test(trimmed)) {
-        impSuffix = ' !important';
-        trimmed = trimmed.replace(/\s*!important$/i, '').trim();
-      }
-      const lowerVal = trimmed.toLowerCase();
-      if (!trimmed || lowerVal.includes('url(') || lowerVal.includes('gradient(')) {
-        return full;
-      }
-      const lowerProp = prop.toLowerCase();
-      const isBg = lowerProp === 'background' || lowerProp === 'background-color';
-      const directMapped = remapColorForDark(trimmed, isBg, false);
-      if (directMapped) {
-        return `${prefix}${prop}: ${directMapped}${impSuffix}`;
-      }
-      if (lowerProp === 'background' && /\s/.test(trimmed)) {
-        let changed = false;
-        const nextTokens = trimmed.split(/\s+/).map((tok) => {
-          const mapped = remapColorForDark(tok, true, false);
-          if (mapped) {
-            changed = true;
-            return mapped;
-          }
-          return tok;
-        });
-        return changed ? `${prefix}${prop}: ${nextTokens.join(' ')}${impSuffix}` : full;
-      }
-      return full;
-    }
+function hasZeroBoxPadding(cs: CSSStyleDeclaration): boolean {
+  return (
+    (parseFloat(cs.paddingTop) || 0) === 0 &&
+    (parseFloat(cs.paddingRight) || 0) === 0 &&
+    (parseFloat(cs.paddingBottom) || 0) === 0 &&
+    (parseFloat(cs.paddingLeft) || 0) === 0
   );
 }
 
-function sanitizeMailStyleSheet(
-  rawCss: string,
+function applyRootElementAttrs(
+  sourceEl: Element | null,
+  targetEl: HTMLElement,
   messageId: number,
   allowRemoteImages: boolean,
   adaptDarkColors: boolean
-): string {
-  let cleaned = sanitizeCssValueUrls(rawCss, messageId, allowRemoteImages);
-  if (!cleaned.trim()) return '';
-  if (adaptDarkColors) {
-    cleaned = adaptCssDeclarationsForDark(cleaned);
+): boolean {
+  if (!sourceEl) return false;
+  let explicitZeroSpacing = false;
+
+  const idVal = sourceEl.getAttribute('id');
+  if (idVal && idVal.trim()) {
+    targetEl.setAttribute('id', `mh-m${messageId}-${idVal.trim()}`);
   }
-  // 将邮件样式表中针对顶层 html / body / :host 的选择器平滑映射至 Shadow DOM 内的 .mh-rich-body 容器
-  return cleaned.replace(
-    /(^|[},])\s*((?:@[^{]+\{\s*)?[^{}]+?)\s*(?=\{)/gm,
-    (_m, prefix: string, selectorGroup: string) => {
-      const rewritten = selectorGroup
-        .replace(/:host(?:-context)?(?:\([^)]*\))?/gi, '.mh-rich-body')
-        .replace(
-          /(^|[\s>+~,]):?(?:html|body)(?=$|[\s>+~,.:#\[])/gi,
-          '$1.mh-rich-body'
+
+  const bgAttr = sourceEl.getAttribute('bgcolor');
+  if (bgAttr && bgAttr.trim()) {
+    const mappedBg = adaptDarkColors
+      ? remapColorForDark(bgAttr, true, true)
+      : null;
+    targetEl.style.backgroundColor = mappedBg || bgAttr.trim();
+  }
+
+  const textAttr = sourceEl.getAttribute('text');
+  if (textAttr && textAttr.trim()) {
+    const mappedText = adaptDarkColors
+      ? remapColorForDark(textAttr, false, true)
+      : null;
+    targetEl.style.color = mappedText || textAttr.trim();
+  }
+
+  for (const attr of ['style', 'class', 'dir', 'lang']) {
+    const val = sourceEl.getAttribute(attr);
+    if (!val) continue;
+    if (attr === 'style') {
+      if (/(?:^|[;\s])(?:margin|padding)\s*:\s*0(?:\b|px)/i.test(val)) {
+        explicitZeroSpacing = true;
+      }
+      let safe = sanitizeCssValueUrls(val, messageId, allowRemoteImages);
+      if (adaptDarkColors && safe.trim()) {
+        safe = adaptCssDeclarationsForDark(safe);
+      }
+      if (safe.trim()) {
+        const prefixDecls: string[] = [];
+        if (targetEl.style.backgroundColor) {
+          prefixDecls.push(`background-color: ${targetEl.style.backgroundColor}`);
+        }
+        if (targetEl.style.color) {
+          prefixDecls.push(`color: ${targetEl.style.color}`);
+        }
+        targetEl.setAttribute(
+          'style',
+          prefixDecls.length > 0 ? `${prefixDecls.join('; ')}; ${safe}` : safe
         );
-      return `${prefix} ${rewritten}`;
+      }
+    } else if (attr === 'class') {
+      targetEl.className = `${targetEl.className} ${val}`;
+    } else {
+      targetEl.setAttribute(attr, val);
     }
-  );
+  }
+
+  return explicitZeroSpacing;
 }
 
 export interface NativeRichMailBodyProps {
@@ -734,7 +330,10 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     const map = new Map<string, number>();
     for (const att of attachments || []) {
       if (att.content_id && att.id > 0) {
-        map.set(att.content_id.replace(/^[<\s]+|[>\s]+$/g, '').toLowerCase(), att.id);
+        map.set(
+          att.content_id.replace(/^[<\s]+|[>\s]+$/g, '').toLowerCase(),
+          att.id
+        );
       }
     }
     return map;
@@ -842,7 +441,10 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
           continue;
         }
 
-        if ((targetTag === 'img' || targetTag === 'source') && name === 'srcset') {
+        if (
+          (targetTag === 'img' || targetTag === 'source') &&
+          name === 'srcset'
+        ) {
           const safeSet = sanitizeSrcset(val, allowRemoteImages);
           if (safeSet) {
             cleanEl.setAttribute('srcset', safeSet);
@@ -850,7 +452,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
           continue;
         }
 
-        if (ALLOWED_COMMON_ATTRS.has(name)) {
+        if (isAllowedSafeAttribute(name)) {
           if (adaptDarkColors && name === 'bgcolor') {
             const mappedBg = remapColorForDark(val, true, true);
             cleanEl.setAttribute(name, mappedBg || val);
@@ -906,6 +508,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         isolation: isolate !important;
         overflow: hidden !important;
         max-width: 100% !important;
+        color-scheme: ${adaptDarkColors ? 'dark' : 'light'};
         font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
         font-size: ${isOriginalPaper ? '14px' : '13.5px'};
         line-height: 1.62;
@@ -923,6 +526,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         overflow-y: hidden;
         word-wrap: break-word;
         overflow-wrap: anywhere;
+        box-sizing: border-box;
       }
       .mh-rich-body {
         margin: 0;
@@ -983,50 +587,37 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.4); border-radius: 9999px; }
     `;
 
+    const joinedMailCss = collectedStyles.join('\n');
     const mailStyleEl =
       collectedStyles.length > 0 ? document.createElement('style') : null;
     if (mailStyleEl) {
-      mailStyleEl.textContent = collectedStyles.join('\n');
+      mailStyleEl.textContent = joinedMailCss;
     }
 
     const scrollWrap = document.createElement('div');
-    scrollWrap.className = 'mh-rich-scroll';
+    scrollWrap.className = isOriginalPaper
+      ? 'mh-rich-scroll mh-rich-root mh-orig-paper'
+      : 'mh-rich-scroll mh-rich-root';
 
     const bodyContainer = document.createElement('div');
-    bodyContainer.className = isOriginalPaper
-      ? 'mh-rich-body mh-orig-paper'
-      : 'mh-rich-body';
+    bodyContainer.className = 'mh-rich-body';
+
+    const htmlZeroSpacing = applyRootElementAttrs(
+      parsedDoc.documentElement,
+      scrollWrap,
+      messageId,
+      allowRemoteImages,
+      adaptDarkColors
+    );
+    const bodyZeroSpacing = applyRootElementAttrs(
+      parsedDoc.body,
+      bodyContainer,
+      messageId,
+      allowRemoteImages,
+      adaptDarkColors
+    );
 
     if (parsedDoc.body) {
-      const bodyBgAttr = parsedDoc.body.getAttribute('bgcolor');
-      if (bodyBgAttr && bodyBgAttr.trim()) {
-        const mappedBg = adaptDarkColors
-          ? remapColorForDark(bodyBgAttr, true, true)
-          : null;
-        bodyContainer.style.backgroundColor = mappedBg || bodyBgAttr.trim();
-      }
-      for (const attr of ['style', 'class', 'dir', 'lang']) {
-        const val = parsedDoc.body.getAttribute(attr);
-        if (!val) continue;
-        if (attr === 'style') {
-          let safe = sanitizeCssValueUrls(val, messageId, allowRemoteImages);
-          if (adaptDarkColors && safe.trim()) {
-            safe = adaptCssDeclarationsForDark(safe);
-          }
-          if (safe.trim()) {
-            const existingBg = bodyContainer.style.backgroundColor;
-            bodyContainer.setAttribute(
-              'style',
-              existingBg ? `background-color: ${existingBg}; ${safe}` : safe
-            );
-          }
-        } else if (attr === 'class') {
-          bodyContainer.className = `${bodyContainer.className} ${val}`;
-        } else {
-          bodyContainer.setAttribute(attr, val);
-        }
-      }
-
       parsedDoc.body.childNodes.forEach((child) => {
         const cleanChild = sanitizeNode(child);
         if (cleanChild) bodyContainer.appendChild(cleanChild);
@@ -1039,6 +630,59 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         ? [baseStyle, mailStyleEl, scrollWrap]
         : [baseStyle, scrollWrap])
     );
+
+    // 若邮件通过 html/body 设置了非透明画布底色，自动补齐圆角；对未显式重置边距的通知类邮件还原浏览器 <body> 默认阅读留白，消除文字与按钮贴边
+    if (typeof window !== 'undefined' && window.getComputedStyle) {
+      const rootCS = window.getComputedStyle(scrollWrap);
+      const bodyCS = window.getComputedStyle(bodyContainer);
+      const rootOpaque = isOpaqueComputedBg(rootCS.backgroundColor);
+      const bodyOpaque = isOpaqueComputedBg(bodyCS.backgroundColor);
+
+      if (rootOpaque && (parseFloat(rootCS.borderRadius) || 0) === 0) {
+        scrollWrap.style.borderRadius = '10px';
+      } else if (
+        !rootOpaque &&
+        bodyOpaque &&
+        (parseFloat(bodyCS.borderRadius) || 0) === 0
+      ) {
+        bodyContainer.style.borderRadius = '10px';
+      }
+
+      const cssExplicitZeroRootSpacing =
+        /\.mh-rich-(?:root|body)[^{]*\{[^}]*(?:margin|padding)\s*:\s*0(?:\b|px)/i.test(
+          joinedMailCss
+        );
+      if (
+        (rootOpaque || bodyOpaque) &&
+        !(isOriginalPaper && collapsible) &&
+        !htmlZeroSpacing &&
+        !bodyZeroSpacing &&
+        !cssExplicitZeroRootSpacing &&
+        hasZeroBoxPadding(rootCS) &&
+        hasZeroBoxPadding(bodyCS)
+      ) {
+        bodyContainer.style.padding = '14px 16px';
+      }
+
+      if (adaptDarkColors) {
+        bodyContainer
+          .querySelectorAll<HTMLElement>('[dm="body"], [dm="body_primary"]')
+          .forEach((dmBlock) => {
+            const dmCS = window.getComputedStyle(dmBlock);
+            if (
+              isOpaqueComputedBg(dmCS.backgroundColor) &&
+              (parseFloat(dmCS.paddingLeft) || 0) === 0 &&
+              (parseFloat(dmCS.paddingRight) || 0) === 0
+            ) {
+              dmBlock.style.padding = '10px 12px';
+              if ((parseFloat(dmCS.borderRadius) || 0) === 0) {
+                dmBlock.style.borderRadius = '8px';
+              }
+            }
+          });
+      }
+    }
+
     measureTargetRef.current = scrollWrap;
 
     if (!collapsible) {
@@ -1046,7 +690,10 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     }
 
     const updateHeight = () => {
-      const h = scrollWrap.scrollHeight || scrollWrap.getBoundingClientRect().height || 0;
+      const h =
+        scrollWrap.scrollHeight ||
+        scrollWrap.getBoundingClientRect().height ||
+        0;
       setContentHeight((prev) => {
         if (Math.abs(prev - h) >= 2) {
           onContentResizeRef.current?.();

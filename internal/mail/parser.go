@@ -643,6 +643,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 		rawHTML = reEventAttrs.ReplaceAllString(rawHTML, " ")
 		rawHTML = reUnsafeHref.ReplaceAllString(rawHTML, "${1}#")
 		rawHTML = store.RewriteCIDReferences(detail.ID, rawHTML, detail.Attachments)
+		rawHTML = normalizeHTMLStyleBlocksForLightBase(rawHTML)
 
 		if !allowRemoteImages {
 			rawHTML = reRemoteLinkCSS.ReplaceAllString(rawHTML, "")

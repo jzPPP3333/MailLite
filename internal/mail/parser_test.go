@@ -224,3 +224,61 @@ func TestParseAppleMailInlinePDFNestedRFC822AndUnpaddedBase64(t *testing.T) {
 		t.Fatalf("Apple Mail inline PDF 与转发 .eml 附件应完整保留: has=%v, count=%d", parsed.HasAttachments, len(parsed.Attachments))
 	}
 }
+
+func TestBuildSafeHTMLNormalizesColorSchemeMediaQueries(t *testing.T) {
+	discourseAndMixedHTML := `<!DOCTYPE html><html><head>
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<style>
+  /* @media (prefers-color-scheme: dark) { fake comment } */
+  body { color: #222222; }
+  @media (prefers-color-scheme: light) {
+    .apple-card { background-color: #ffffff; color: #213547; }
+  }
+  @media only screen and (max-width: 600px) and (prefers-color-scheme: light) {
+    .apple-card { padding: 12px; }
+  }
+  @media not all and (prefers-color-scheme: dark) {
+    .light-fallback { border-color: #e2e8f0; }
+  }
+  @media (prefers-color-scheme: dark ) {
+    html { background: #151515 !important; }
+    p, span, td { color: inherit !important; }
+    [dm='body'] { background: #222222 !important; color: #dddddd !important; }
+  }
+  @media screen and (max-width: 480px) {
+    .mobile-pad { padding: 8px !important; }
+  }
+</style>
+</head><body><div dm="body"><p>提了一个issue</p></div></body></html>`
+
+	detail := &store.MessageDetail{
+		MessageSummary: store.MessageSummary{ID: 1803},
+		HTMLBody:       discourseAndMixedHTML,
+	}
+
+	for _, darkMode := range []bool{false, true} {
+		rendered := BuildSafeHTMLWithOptions(detail, darkMode, true)
+		if strings.Contains(strings.ToLower(rendered), "supported-color-schemes") {
+			t.Fatalf("darkMode=%v: 应剥离邮件内嵌 supported-color-schemes meta 标签", darkMode)
+		}
+		if strings.Contains(rendered, "#151515") || strings.Contains(rendered, "#222222 !important") {
+			t.Fatalf("darkMode=%v: 不应残留误触发黑底黑字或双重反色的 prefers-color-scheme: dark 样式块:\n%s", darkMode, rendered)
+		}
+		if strings.Contains(strings.ToLower(rendered), "prefers-color-scheme") {
+			t.Fatalf("darkMode=%v: 所有 prefers-color-scheme 条件均应完成静态化简:\n%s", darkMode, rendered)
+		}
+		if !strings.Contains(rendered, ".apple-card { background-color: #ffffff; color: #213547; }") {
+			t.Fatalf("darkMode=%v: prefers-color-scheme: light 规则应被解包保留:\n%s", darkMode, rendered)
+		}
+		if !strings.Contains(rendered, "@media only screen and (max-width: 600px)") {
+			t.Fatalf("darkMode=%v: 复合查询应保留视口宽度条件:\n%s", darkMode, rendered)
+		}
+		if !strings.Contains(rendered, ".light-fallback { border-color: #e2e8f0; }") {
+			t.Fatalf("darkMode=%v: not all and (prefers-color-scheme: dark) 在浅色基准下应求值为真:\n%s", darkMode, rendered)
+		}
+		if !strings.Contains(rendered, ".mobile-pad { padding: 8px !important; }") {
+			t.Fatalf("darkMode=%v: 普通响应式 @media 查询应原样保留:\n%s", darkMode, rendered)
+		}
+	}
+}
