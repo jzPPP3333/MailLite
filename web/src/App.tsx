@@ -1234,6 +1234,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       <AccountModal
         open={accountModalOpen}
         editingAccount={liveEditingAccount}
+        accounts={accounts}
+        onSelectAccount={setEditingAccount}
         presets={presets}
         onClose={() => setAccountModalOpen(false)}
         onSaved={() => {

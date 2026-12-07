@@ -1178,7 +1178,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       )}
 
       <AccountModal
-        open={accountModalOpen} editingAccount={liveEditingAccount} presets={presets}
+        open={accountModalOpen} editingAccount={liveEditingAccount}
+        accounts={accounts} onSelectAccount={setEditingAccount} presets={presets}
         onClose={() => setAccountModalOpen(false)}
         onSaved={() => {
           loadOverview();

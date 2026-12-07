@@ -539,54 +539,122 @@ export const MessageList: React.FC<MessageListProps> = ({
         )}
 
         {!activeAccount && globalErrorAccounts.length > 0 && (() => {
-          const firstErrAcc = globalErrorAccounts[0];
-          const firstParsed = parseAccountConnectionError(firstErrAcc.last_error);
+          if (globalErrorAccounts.length === 1) {
+            const firstErrAcc = globalErrorAccounts[0];
+            const firstParsed = parseAccountConnectionError(firstErrAcc.last_error);
+            return (
+              <div
+                onClick={() => {
+                  if (onSelectFilter) {
+                    onSelectFilter('all', firstErrAcc.id);
+                  } else if (onEditAccount) {
+                    onEditAccount(firstErrAcc);
+                  }
+                }}
+                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] bg-rose-50/90 hover:bg-rose-100/75 dark:bg-rose-950/35 dark:hover:bg-rose-950/50 border border-rose-200/90 dark:border-rose-500/30 cursor-pointer transition-colors"
+              >
+                <div className="min-w-0 flex items-center gap-1.5 text-[11.5px] text-rose-800 dark:text-rose-200">
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                  <span className="truncate">
+                    {tr(
+                      `${firstErrAcc.display_name || firstErrAcc.email} 连接失败`,
+                      `${firstErrAcc.display_name || firstErrAcc.email} failed`
+                    )}
+                  </span>
+                </div>
+                {onEditAccount && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onEditAccount(firstErrAcc);
+                    }}
+                    className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold cursor-pointer transition-colors"
+                  >
+                    {firstParsed.kind === 'auth' ? (
+                      <KeyRound className="w-3 h-3" />
+                    ) : (
+                      <SlidersHorizontal className="w-3 h-3" />
+                    )}
+                    <span>
+                      {firstParsed.kind === 'auth'
+                        ? tr('重新认证', 'Re-auth')
+                        : tr('立即修复', 'Fix')}
+                    </span>
+                  </button>
+                )}
+              </div>
+            );
+          }
+
           return (
-            <div
-              onClick={() => {
-                if (onSelectFilter) {
-                  onSelectFilter('all', firstErrAcc.id);
-                } else if (onEditAccount) {
-                  onEditAccount(firstErrAcc);
-                }
-              }}
-              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] bg-rose-50/90 hover:bg-rose-100/75 dark:bg-rose-950/35 dark:hover:bg-rose-950/50 border border-rose-200/90 dark:border-rose-500/30 cursor-pointer transition-colors"
-            >
-              <div className="min-w-0 flex items-center gap-1.5 text-[11.5px] text-rose-800 dark:text-rose-200">
-                <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
-                <span className="truncate">
-                  {globalErrorAccounts.length === 1
-                    ? tr(
-                        `${firstErrAcc.display_name || firstErrAcc.email} 连接失败`,
-                        `${firstErrAcc.display_name || firstErrAcc.email} failed`
-                      )
-                    : tr(
-                        `${globalErrorAccounts.length} 个邮箱连接失败（含 ${firstErrAcc.display_name || firstErrAcc.email}）`,
-                        `${globalErrorAccounts.length} mailboxes failed (${firstErrAcc.display_name || firstErrAcc.email}…)`
-                      )}
+            <div className="p-2 rounded-[10px] bg-rose-50/90 dark:bg-rose-950/35 border border-rose-200/90 dark:border-rose-500/30 space-y-1.5">
+              <div className="px-0.5 flex items-center justify-between gap-2 text-[11.5px] font-semibold text-rose-800 dark:text-rose-200">
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                  <span>
+                    {tr(
+                      `${globalErrorAccounts.length} 个邮箱连接失败`,
+                      `${globalErrorAccounts.length} Mailboxes Failed`
+                    )}
+                  </span>
+                </span>
+                <span className="text-[10.5px] font-normal text-rose-700/80 dark:text-rose-300/80">
+                  {tr('点击对应项查看或修复', 'Select a mailbox to fix')}
                 </span>
               </div>
-              {onEditAccount && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onEditAccount(firstErrAcc);
-                  }}
-                  className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold cursor-pointer transition-colors"
-                >
-                  {firstParsed.kind === 'auth' ? (
-                    <KeyRound className="w-3 h-3" />
-                  ) : (
-                    <SlidersHorizontal className="w-3 h-3" />
-                  )}
-                  <span>
-                    {firstParsed.kind === 'auth'
-                      ? tr('重新认证', 'Re-auth')
-                      : tr('立即修复', 'Fix')}
-                  </span>
-                </button>
-              )}
+
+              <div className="space-y-1 max-h-36 overflow-y-auto pr-0.5">
+                {globalErrorAccounts.map((errAcc) => {
+                  const errParsed = parseAccountConnectionError(errAcc.last_error);
+                  return (
+                    <div
+                      key={errAcc.id}
+                      onClick={() => {
+                        if (onSelectFilter) {
+                          onSelectFilter('all', errAcc.id);
+                        } else if (onEditAccount) {
+                          onEditAccount(errAcc);
+                        }
+                      }}
+                      title={`${errAcc.email} · ${errParsed.summary}`}
+                      className="flex items-center justify-between gap-2 px-2 py-1 rounded-[7px] bg-white/85 hover:bg-white dark:bg-black/25 dark:hover:bg-black/40 border border-rose-200/70 dark:border-rose-500/25 cursor-pointer transition-colors"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[11px] font-semibold text-rose-900 dark:text-rose-100 truncate">
+                          {errAcc.display_name
+                            ? `${errAcc.display_name} (${errAcc.email})`
+                            : errAcc.email}
+                        </div>
+                        <div className="text-[10.5px] text-rose-700 dark:text-rose-300/90 truncate">
+                          {errParsed.summary}
+                        </div>
+                      </div>
+                      {onEditAccount && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditAccount(errAcc);
+                          }}
+                          className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10.5px] font-semibold cursor-pointer transition-colors"
+                        >
+                          {errParsed.kind === 'auth' ? (
+                            <KeyRound className="w-2.5 h-2.5" />
+                          ) : (
+                            <SlidersHorizontal className="w-2.5 h-2.5" />
+                          )}
+                          <span>
+                            {errParsed.kind === 'auth'
+                              ? tr('重新认证', 'Re-auth')
+                              : tr('修复', 'Fix')}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           );
         })()}

@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { X, Layers, UserPlus, Server, KeyRound, AlertCircle } from 'lucide-react';
+import { X, Layers, UserPlus, Server, KeyRound, AlertCircle, CheckCircle2 } from 'lucide-react';
 import type { Account, ProviderPreset } from '../api/client';
 import { localizePreset, useI18n } from '../i18n';
 import { parseAccountConnectionError } from '../utils/accountError';
+import { ProviderBadge } from './ProviderBadge';
 import { BatchImportPanel } from './account/BatchImportPanel';
 import { ProviderPickerGrid } from './account/ProviderPickerGrid';
 import { SingleAccountForm } from './account/SingleAccountForm';
@@ -10,6 +11,8 @@ import { SingleAccountForm } from './account/SingleAccountForm';
 export interface AccountModalProps {
   open: boolean;
   editingAccount: Account | null;
+  accounts?: Account[];
+  onSelectAccount?: (acc: Account) => void;
   presets: ProviderPreset[];
   onClose: () => void;
   onSaved: () => void;
@@ -18,6 +21,8 @@ export interface AccountModalProps {
 export const AccountModal: React.FC<AccountModalProps> = ({
   open,
   editingAccount,
+  accounts = [],
+  onSelectAccount,
   presets,
   onClose,
   onSaved,
@@ -28,9 +33,13 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [selectedPreset, setSelectedPreset] = useState<ProviderPreset | null>(
     null
   );
+  const [recentlyHandledEmail, setRecentlyHandledEmail] = useState('');
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setRecentlyHandledEmail('');
+      return;
+    }
     setTab('single');
     if (editingAccount) {
       setStep('form');
@@ -54,6 +63,35 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         : null,
     [editingAccount]
   );
+
+  const errorAccounts = useMemo(
+    () =>
+      accounts.filter((a) => a.status === 'error' && Boolean(a.last_error)),
+    [accounts]
+  );
+
+  const switcherAccounts = useMemo(() => {
+    if (!editingAccount || !onSelectAccount || errorAccounts.length === 0) {
+      return [];
+    }
+    const inErrorList = errorAccounts.some((a) => a.id === editingAccount.id);
+    if (inErrorList && errorAccounts.length > 1) {
+      return errorAccounts;
+    }
+    if (!inErrorList && errorAccounts.length >= 1 && recentlyHandledEmail) {
+      return errorAccounts;
+    }
+    return [];
+  }, [editingAccount, onSelectAccount, errorAccounts, recentlyHandledEmail]);
+
+  const handleCompletedCurrentAccount = (completedEmail: string): boolean => {
+    if (!editingAccount || !editingErr || !onSelectAccount) return false;
+    const remaining = errorAccounts.filter((a) => a.id !== editingAccount.id);
+    if (remaining.length === 0) return false;
+    setRecentlyHandledEmail(completedEmail);
+    onSelectAccount(remaining[0]);
+    return true;
+  };
 
   if (!open) return null;
 
@@ -122,6 +160,76 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           </button>
         </div>
 
+        {/* 多异常邮箱快速切换栏：无需关闭弹窗即可自由点选任意异常邮箱逐个修复 */}
+        {editingAccount && onSelectAccount && (switcherAccounts.length > 0 || recentlyHandledEmail) && (
+          <div className="px-6 py-2.5 bg-slate-50/80 dark:bg-slate-950/45 border-b border-slate-100 dark:border-slate-800 space-y-2 shrink-0">
+            {recentlyHandledEmail && (
+              <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-emerald-700 dark:text-emerald-300">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {tr(
+                    `已处理 ${recentlyHandledEmail}，已为您切换至下一个待修复邮箱`,
+                    `Updated ${recentlyHandledEmail} — switched to the next mailbox needing attention`
+                  )}
+                </span>
+              </div>
+            )}
+
+            {switcherAccounts.length > 0 && (
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                <span className="shrink-0 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  {tr(
+                    `异常邮箱 (${switcherAccounts.length}):`,
+                    `Failed (${switcherAccounts.length}):`
+                  )}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {switcherAccounts.map((acc) => {
+                    const active = acc.id === editingAccount.id;
+                    const parsed = parseAccountConnectionError(acc.last_error);
+                    const tag =
+                      parsed.kind === 'auth'
+                        ? tr('重认证', 'Auth')
+                        : parsed.kind === 'proxy'
+                        ? tr('代理', 'Proxy')
+                        : tr('异常', 'Error');
+                    return (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        onClick={() => {
+                          setRecentlyHandledEmail('');
+                          onSelectAccount(acc);
+                        }}
+                        title={`${acc.email} · ${parsed.summary}`}
+                        className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition-all cursor-pointer ${
+                          active
+                            ? 'bg-rose-600 text-white border-rose-600 font-semibold shadow-2xs'
+                            : 'bg-white hover:bg-rose-50/80 text-slate-700 border-slate-200/90 dark:bg-slate-800/90 dark:hover:bg-rose-950/40 dark:text-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        <ProviderBadge provider={acc.provider} size="sm" />
+                        <span className="max-w-[180px] truncate">
+                          {acc.display_name || acc.email}
+                        </span>
+                        <span
+                          className={`px-1.5 py-[0.5px] rounded text-[10px] font-medium ${
+                            active
+                              ? 'bg-white/20 text-white'
+                              : 'bg-rose-500/12 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                          }`}
+                        >
+                          {tag}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* 顶部模式切换栏 */}
         {!editingAccount && (
           <div className="px-6 pt-2.5 flex items-center justify-between border-b border-slate-100 dark:border-slate-800 shrink-0">
@@ -185,6 +293,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             localizedPresets={localizedPresets}
             onBackToPicker={() => setStep('pick')}
             onSaved={onSaved}
+            onCompletedCurrentAccount={handleCompletedCurrentAccount}
             onClose={onClose}
           />
         ) : (

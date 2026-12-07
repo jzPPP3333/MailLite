@@ -35,6 +35,7 @@ export interface SingleAccountFormProps {
   localizedPresets: ProviderPreset[];
   onBackToPicker: () => void;
   onSaved: () => void;
+  onCompletedCurrentAccount?: (completedEmail: string) => boolean;
   onClose: () => void;
 }
 
@@ -45,6 +46,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   localizedPresets,
   onBackToPicker,
   onSaved,
+  onCompletedCurrentAccount,
   onClose,
 }) => {
   const { tr } = useI18n();
@@ -293,6 +295,9 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       await api.createAccount(payload);
     }
     onSaved();
+    if (editingAccount && onCompletedCurrentAccount?.(editingAccount.email)) {
+      return;
+    }
     onClose();
   };
 
@@ -348,9 +353,13 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     if (!editingAccount) return;
     setSaving(true);
     try {
+      const removedEmail = editingAccount.email;
       await api.deleteAccount(editingAccount.id);
       setConfirmingDelete(false);
       onSaved();
+      if (onCompletedCurrentAccount?.(removedEmail)) {
+        return;
+      }
       onClose();
     } catch (err: unknown) {
       setErrorMsg(
@@ -526,7 +535,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
               ))}
           </label>
 
-          {currentPreset && (currentPreset.auth_url || currentPreset.secondary_url) && (
+          {!isReauthError && currentPreset && (currentPreset.auth_url || currentPreset.secondary_url) && (
             <div className="flex items-center gap-2.5">
               {currentPreset.secondary_url && (
                 <a
