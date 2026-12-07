@@ -390,10 +390,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                 onClick={onSwitchClassic}
                 title={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
                 aria-label={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
-                className="h-7.5 px-2.5 rounded-full tg-mac-icon-btn inline-flex items-center gap-1 text-[11.5px] font-semibold tracking-tight transition-all cursor-pointer"
+                className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer"
               >
-                <Columns3 className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0" />
-                <span>{tr('三栏', '3-Pane')}</span>
+                <Columns3 className="w-3.5 h-3.5" />
               </a>
             )}
           </div>
