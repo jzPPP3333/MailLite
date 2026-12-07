@@ -91,5 +91,17 @@ func (c *DesktopController) installAppMenu() {
 		}
 	})
 
+	helpMenu := menu.AddSubmenu(tr("帮助", "Help"))
+	helpMenu.Add(tr("MailLite GitHub 开源仓库", "MailLite on GitHub")).OnClick(func(_ *application.Context) {
+		go func() { _ = c.OpenExternal("https://github.com/jzPPP3333/MailLite") }()
+	})
+	helpMenu.Add(tr("提交问题与建议 (GitHub Issues)", "Report an Issue on GitHub...")).OnClick(func(_ *application.Context) {
+		go func() { _ = c.OpenExternal("https://github.com/jzPPP3333/MailLite/issues") }()
+	})
+	helpMenu.AddSeparator()
+	helpMenu.Add(tr("查看版本发布记录 (Releases)", "Release Notes...")).OnClick(func(_ *application.Context) {
+		go func() { _ = c.OpenExternal("https://github.com/jzPPP3333/MailLite/releases") }()
+	})
+
 	wailsApp.Menu.SetApplicationMenu(menu)
 }

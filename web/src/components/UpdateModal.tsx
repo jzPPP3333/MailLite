@@ -12,6 +12,7 @@ import {
   Terminal,
   Loader2,
   AlertTriangle,
+  ArrowUpRight,
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
@@ -25,6 +26,11 @@ import {
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
+import {
+  GITHUB_ISSUES_URL,
+  GITHUB_REPO_URL,
+  GitHubIcon,
+} from './GitHubIcon';
 
 export interface UpdateModalProps {
   open: boolean;
@@ -470,15 +476,48 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={applying || restarting}
-            onClick={onClose}
-            aria-label={tr('关闭', 'Close')}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-3 shrink-0">
+            <a
+              href={GITHUB_ISSUES_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={tr(
+                '提交问题或功能反馈 (GitHub Issues)',
+                'Report Issue or Feedback on GitHub'
+              )}
+              className="inline-flex items-center gap-0.5 text-[11px] font-mono tracking-[0.14em] uppercase text-slate-400 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors"
+            >
+              <span>ISSUES</span>
+              <ArrowUpRight className="w-3.5 h-3.5 stroke-[1.75]" />
+            </a>
+
+            <a
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={tr(
+                '打开 MailLite GitHub 开源仓库 (jzPPP3333/MailLite)',
+                'Open MailLite GitHub Repository (jzPPP3333/MailLite)'
+              )}
+              aria-label={tr('打开 GitHub 开源仓库', 'Open GitHub Repository')}
+              className="group inline-flex items-center gap-0.5 text-slate-500 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white transition-colors"
+            >
+              <GitHubIcon className="w-4 h-4" />
+              <ArrowUpRight className="w-3.5 h-3.5 stroke-[1.75] text-slate-400 group-hover:text-slate-900 dark:text-slate-400 dark:group-hover:text-white transition-colors" />
+            </a>
+
+            <span className="h-3.5 w-px bg-slate-200 dark:bg-slate-800" />
+
+            <button
+              type="button"
+              disabled={applying || restarting}
+              onClick={onClose}
+              aria-label={tr('关闭', 'Close')}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <div className="p-5 space-y-4 overflow-y-auto text-xs">

@@ -15,6 +15,7 @@ import {
   Loader2,
   Mail,
   MessageSquare,
+  MessageSquareWarning,
   Moon,
   Plus,
   Radio,
@@ -39,9 +40,15 @@ import {
   type TGCustomFolder,
   type TGListGroupSortMode,
 } from '../api/client';
+import {
+  GITHUB_ISSUES_URL,
+  GITHUB_REPO_URL,
+  GitHubIcon,
+} from '../components/GitHubIcon';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs } from '../mailPrefs';
+import { openExternalUrl } from '../platform/bridge';
 import type { ResolvedTheme } from '../theme';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { renderTGFolderIcon } from './TelegramFolderModal';
@@ -717,6 +724,34 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
         run: () => {
           onClose();
           onSwitchClassic();
+        },
+      },
+      {
+        id: 'cmd-open-github-repo',
+        keywords: 'github repo repository star source 开源 仓库 源码 项目',
+        title: tr('打开 MailLite GitHub 开源仓库', 'Open MailLite GitHub Repository'),
+        subtitle: tr(
+          'github.com/jzPPP3333/MailLite · 查看源码、文档或点亮 Star',
+          'github.com/jzPPP3333/MailLite · Source code, docs & Star'
+        ),
+        icon: <GitHubIcon className="w-4 h-4 text-slate-700 dark:text-tg-text" />,
+        run: () => {
+          onClose();
+          void openExternalUrl(GITHUB_REPO_URL);
+        },
+      },
+      {
+        id: 'cmd-open-github-issues',
+        keywords: 'github issue bug feedback report 反馈 问题 建议 报错',
+        title: tr('提交 Bug 或功能反馈 (GitHub Issues)', 'Report Issue or Feedback on GitHub'),
+        subtitle: tr(
+          'github.com/jzPPP3333/MailLite/issues · 反馈问题或提出新建议',
+          'github.com/jzPPP3333/MailLite/issues · Submit bug report or feature request'
+        ),
+        icon: <MessageSquareWarning className="w-4 h-4 text-amber-500" />,
+        run: () => {
+          onClose();
+          void openExternalUrl(GITHUB_ISSUES_URL);
         },
       },
     ];
