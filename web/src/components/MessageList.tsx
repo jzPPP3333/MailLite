@@ -27,6 +27,7 @@ interface MessageListProps {
   loading: boolean;
   syncingAll: boolean;
   selectedMessageId: number | null;
+  highlightedMessageId?: number | null;
   searchQuery: string;
   title: string;
   sidebarCollapsed: boolean;
@@ -51,6 +52,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   loading,
   syncingAll,
   selectedMessageId,
+  highlightedMessageId,
   searchQuery,
   title,
   sidebarCollapsed,
@@ -293,12 +295,19 @@ export const MessageList: React.FC<MessageListProps> = ({
                 msg.from_name || msg.from_address || tr('未知发件人', 'Unknown Sender');
               const isCopied = copiedId === msg.id;
 
+              const highlighted = highlightedMessageId === msg.id;
+
               return (
                 <div
                   key={msg.id}
+                  id={`classic-msg-${msg.id}`}
                   onClick={() => onSelectMessage(msg)}
-                  className={`px-4 py-3 transition-colors cursor-pointer relative ${
-                    selected
+                  className={`px-4 py-3 transition-all duration-300 cursor-pointer relative ${
+                    highlighted
+                      ? IS_LITE_EDITION
+                        ? 'bg-emerald-50 dark:bg-emerald-950/50 ring-2 ring-inset ring-emerald-500 shadow-sm'
+                        : 'bg-blue-50 dark:bg-blue-950/60 ring-2 ring-inset ring-blue-500 shadow-sm'
+                      : selected
                       ? IS_LITE_EDITION
                         ? 'bg-emerald-50/90 dark:bg-emerald-950/35 ring-1 ring-inset ring-emerald-500/25'
                         : 'bg-blue-50/90 dark:bg-blue-950/45 ring-1 ring-inset ring-blue-500/25'

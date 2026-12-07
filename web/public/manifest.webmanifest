@@ -4,6 +4,9 @@
   "description": "零 AI 读信 · 本地隐私优先的轻量多邮箱实时聚合与接码终端",
   "start_url": "/",
   "display": "standalone",
+  "launch_handler": {
+    "client_mode": "navigate-existing"
+  },
   "background_color": "#0f172a",
   "theme_color": "#2563eb",
   "icons": [

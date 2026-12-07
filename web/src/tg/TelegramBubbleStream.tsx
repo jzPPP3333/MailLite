@@ -39,6 +39,11 @@ import {
 
 export type { UnreadBannerSnapshot };
 
+export interface FocusedMessageTarget {
+  id: number;
+  nonce: number;
+}
+
 interface TelegramBubbleStreamProps {
   activeChat: ActiveChatTarget | null;
   currentSenderThread?: SenderThread | null;
@@ -50,6 +55,7 @@ interface TelegramBubbleStreamProps {
   loading: boolean;
   loadingOlder: boolean;
   unreadBanner?: UnreadBannerSnapshot | null;
+  focusedMessageTarget?: FocusedMessageTarget | null;
   chatDisplayMode: 'bubble' | 'card';
   onChangeChatDisplayMode: (mode: 'bubble' | 'card') => void;
   inspectorOpen: boolean;
@@ -82,7 +88,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const {
     activeChat, currentSenderThread, accounts, accountScopeId = 0,
     onChangeAccountScope, messagesDesc, total, loading, loadingOlder,
-    unreadBanner, chatDisplayMode, onChangeChatDisplayMode, inspectorOpen,
+    unreadBanner, focusedMessageTarget, chatDisplayMode, onChangeChatDisplayMode, inspectorOpen,
     sidebarCollapsed, onExpandSidebar, onOpenPalette, onToggleInspector,
     resolvedTheme, chatSearch, onChatSearchChange, onBackMobile, onLoadOlder,
     onOpenHTMLModal, onOpenComposeWithDraft, onToggleStar, onToggleRead,
@@ -172,6 +178,18 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     setExpandedIds({});
   }, [chatIdentity]);
 
+  const lastHandledFocusNonceRef = useRef<number>(0);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollRefineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      if (scrollRefineTimerRef.current) clearTimeout(scrollRefineTimerRef.current);
+    };
+  }, []);
+
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -184,16 +202,51 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     }
 
     const latestId = orderedMessages.length > 0 ? orderedMessages[orderedMessages.length - 1].id : 0;
+    const hasPendingFocus = Boolean(
+      !loading &&
+        focusedMessageTarget &&
+        focusedMessageTarget.nonce !== lastHandledFocusNonceRef.current &&
+        orderedMessages.some((m) => m.id === focusedMessageTarget.id)
+    );
+
+    const applyFocusScrollAndHighlight = (targetId: number, nonce: number) => {
+      lastHandledFocusNonceRef.current = nonce;
+      stickToBottomRef.current = false;
+      setHighlightedMsgId(targetId);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = setTimeout(() => {
+        setHighlightedMsgId((prev) => (prev === targetId ? null : prev));
+      }, 2600);
+
+      const targetNode = document.getElementById(`tg-msg-${targetId}`);
+      targetNode?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (scrollRefineTimerRef.current) clearTimeout(scrollRefineTimerRef.current);
+      scrollRefineTimerRef.current = setTimeout(() => {
+        document
+          .getElementById(`tg-msg-${targetId}`)
+          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 180);
+    };
 
     if (prevChatKeyRef.current !== chatIdentity) {
       if (!loading) {
-        el.scrollTop = el.scrollHeight;
-        stickToBottomRef.current = true;
         prevChatKeyRef.current = chatIdentity;
         prevLatestIdRef.current = latestId;
-        setShowScrollBottom(false);
         setNewBelowCount(0);
+        if (hasPendingFocus && focusedMessageTarget) {
+          applyFocusScrollAndHighlight(focusedMessageTarget.id, focusedMessageTarget.nonce);
+        } else {
+          el.scrollTop = el.scrollHeight;
+          stickToBottomRef.current = true;
+          setShowScrollBottom(false);
+        }
       }
+      return;
+    }
+
+    if (hasPendingFocus && focusedMessageTarget) {
+      prevLatestIdRef.current = Math.max(prevLatestIdRef.current, latestId);
+      applyFocusScrollAndHighlight(focusedMessageTarget.id, focusedMessageTarget.nonce);
       return;
     }
 
@@ -208,7 +261,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         setNewBelowCount((c) => c + 1);
       }
     }
-  }, [orderedMessages, chatIdentity, loading]);
+  }, [orderedMessages, chatIdentity, loading, focusedMessageTarget]);
 
   const handleRichContentResize = () => {
     const el = scrollRef.current;
@@ -602,6 +655,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                 ? getAvatarInitials(msg.account_name || msg.account_email || tr('我', 'Me'), msg.account_email)
                 : getAvatarInitials(msg.from_name || headerMeta.headerTitle, msg.from_address);
 
+              const isFocusedHighlight = highlightedMsgId === msg.id;
+              const focusRingClass = isFocusedHighlight
+                ? ' ring-2 ring-tg-accent ring-offset-2 ring-offset-white dark:ring-offset-tg-canvas shadow-[0_0_20px_rgba(36,129,204,0.28)]'
+                : '';
+
               return (
                 <div key={msg.id} id={`tg-msg-${msg.id}`}>
                   {showDateDivider && (
@@ -615,7 +673,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                   {showUnreadDivider && <TelegramUnreadDivider count={activeUnreadBanner.count} />}
 
                   {chatDisplayMode === 'card' ? (
-                    <div className="group/msg relative w-full rounded-[18px] bg-[#f8f8fa] dark:bg-tg-bubble-in border border-black/[0.07] dark:border-white/[0.08] p-4 transition-colors">
+                    <div className={`group/msg relative w-full rounded-[18px] bg-[#f8f8fa] dark:bg-tg-bubble-in border border-black/[0.07] dark:border-white/[0.08] p-4 transition-all duration-300${focusRingClass}`}>
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div
@@ -696,7 +754,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                               : bodyState.showNativeRich
                               ? 'min-w-[240px] sm:min-w-[320px] max-w-[86vw] sm:max-w-[580px]'
                               : 'max-w-[85vw] sm:max-w-[540px]'
-                          } rounded-[18px] bg-tg-bubble-out-light dark:bg-tg-bubble-out px-4 py-2.5 transition-colors`}
+                          } rounded-[18px] bg-tg-bubble-out-light dark:bg-tg-bubble-out px-4 py-2.5 transition-all duration-300${focusRingClass}`}
                         >
                           <div
                             className={`${
@@ -792,7 +850,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                               : bodyState.hasRichExtras
                               ? 'min-w-[250px] sm:min-w-[320px] max-w-[85vw] sm:max-w-[550px]'
                               : 'max-w-[85vw] sm:max-w-[550px]'
-                          } rounded-[18px] bg-tg-bubble-in-light dark:bg-tg-bubble-in px-4 py-2.5 transition-colors`}
+                          } rounded-[18px] bg-tg-bubble-in-light dark:bg-tg-bubble-in px-4 py-2.5 transition-all duration-300${focusRingClass}`}
                         >
                           <div
                             className={`${

@@ -15,6 +15,8 @@ import { AccountModal } from './components/AccountModal';
 import { CommandPalette } from './components/CommandPalette';
 import { SettingsModal } from './components/SettingsModal';
 import {
+  clearFocusMessageFromLocation,
+  peekFocusMessageFromLocation,
   upsertAccountInList,
   useMailboxSSE,
   useWakeAutoSync,
@@ -53,6 +55,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [syncingAll, setSyncingAll] = useState(false);
 
   const [selectedMessageId, setSelectedMessageId] = useState<number | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<number | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [detail, setDetail] = useState<MessageDetailType | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
 
@@ -233,6 +237,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         }
       }
     },
+    onFocusMessage: ({ message_id }) => {
+      focusMessageByIdRef.current(message_id);
+    },
   });
 
   const handleSelectFilter = useCallback(
@@ -244,10 +251,135 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     []
   );
 
+  const focusMessageById = useCallback(async (target: number | 'latest') => {
+    setSettingsOpen(false);
+    setPaletteOpen(false);
+    setAccountModalOpen(false);
+    setMobileMenuOpen(false);
+
+    let msgId = typeof target === 'number' ? target : 0;
+    if (target === 'latest') {
+      try {
+        const latestRes = await api.listMessages({ limit: 1, offset: 0 });
+        msgId = latestRes.items[0]?.id || 0;
+      } catch {
+        msgId = 0;
+      }
+    }
+    if (msgId <= 0) {
+      clearFocusMessageFromLocation();
+      return;
+    }
+
+    const seq = ++detailReqSeqRef.current;
+    setSelectedMessageId(msgId);
+    setMobileReading(true);
+    setLoadingDetail(true);
+    try {
+      const full = await api.getMessage(msgId, true);
+      if (seq !== detailReqSeqRef.current) return;
+      setDetail(full);
+
+      const cur = filterRef.current;
+      if (cur.selectedAccountId !== 0 && cur.selectedAccountId !== full.account_id) {
+        setSelectedAccountId(0);
+      }
+      if (
+        cur.selectedFilter === 'unread' ||
+        (cur.selectedFilter === 'otp' && !full.otp_code) ||
+        (cur.selectedFilter === 'starred' && !full.is_starred)
+      ) {
+        setSelectedFilter('all');
+      }
+      if (cur.debouncedSearch) {
+        setSearchInput('');
+        setDebouncedSearch('');
+      }
+
+      const summaryItem: MessageSummary = {
+        id: full.id,
+        account_id: full.account_id,
+        account_email: full.account_email,
+        account_name: full.account_name,
+        account_provider: full.account_provider,
+        mailbox: full.mailbox,
+        uid: full.uid,
+        message_id: full.message_id,
+        direction: full.direction,
+        subject: full.subject,
+        from_name: full.from_name,
+        from_address: full.from_address,
+        to_address: full.to_address,
+        snippet: full.snippet,
+        otp_code: full.otp_code,
+        verify_url: full.verify_url,
+        is_read: true,
+        is_starred: full.is_starred,
+        has_attachments: (full.attachments?.length || 0) > 0,
+        raw_size: full.raw_size,
+        received_at: full.received_at,
+      };
+
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === full.id)) {
+          return prev.map((m) => (m.id === full.id ? { ...m, is_read: true } : m));
+        }
+        const next = [summaryItem, ...prev];
+        next.sort((a, b) => {
+          const ta = new Date(a.received_at).getTime() || 0;
+          const tb = new Date(b.received_at).getTime() || 0;
+          if (tb !== ta) return tb - ta;
+          return b.id - a.id;
+        });
+        return next;
+      });
+
+      setHighlightedMessageId(full.id);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = setTimeout(() => {
+        setHighlightedMessageId((prev) => (prev === full.id ? null : prev));
+      }, 2600);
+
+      setTimeout(() => {
+        document
+          .getElementById(`classic-msg-${full.id}`)
+          ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 80);
+
+      clearFocusMessageFromLocation();
+      loadOverview();
+    } catch {
+      clearFocusMessageFromLocation();
+    } finally {
+      if (seq === detailReqSeqRef.current) {
+        setLoadingDetail(false);
+      }
+    }
+  }, [loadOverview]);
+
+  const focusMessageByIdRef = useRef(focusMessageById);
+  focusMessageByIdRef.current = focusMessageById;
+
   useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const initialTarget = peekFocusMessageFromLocation();
+    if (initialTarget !== null) {
+      focusMessageByIdRef.current(initialTarget);
+    }
     const onPopState = (ev: PopStateEvent) => {
       if (ev.state?.mhSubView !== 'detail') {
         setMobileReading(false);
+      }
+      const popTarget = peekFocusMessageFromLocation();
+      if (popTarget !== null) {
+        focusMessageByIdRef.current(popTarget);
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -533,6 +665,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           loading={loadingList}
           syncingAll={syncingAll}
           selectedMessageId={selectedMessageId}
+          highlightedMessageId={highlightedMessageId}
           searchQuery={searchInput}
           title={currentListTitle}
           sidebarCollapsed={sidebarCollapsed}

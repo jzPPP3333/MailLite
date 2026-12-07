@@ -59,6 +59,13 @@ func New(cfg *config.Config, st *store.Store, mgr *mail.Manager, hub *notify.Hub
 		authFails:   make(map[string]*failRecord),
 		pairTickets: make(map[string]pairTicket),
 	}
+	if cfg != nil {
+		var iconBytes []byte
+		if distFS, err := distSubFS(); err == nil {
+			iconBytes, _ = fs.ReadFile(distFS, "icon-512.png")
+		}
+		notify.ConfigureLocalServer(cfg.Port, iconBytes)
+	}
 	if st != nil && hub != nil {
 		if maxID, err := st.MaxMessageID(); err == nil {
 			hub.SeedMaxMessageID(maxID)
@@ -121,7 +128,8 @@ func (s *Server) Handler() http.Handler {
 			}
 		}
 		if s.cfg.RequireAuth {
-			if r.URL.Path != "/api/health" && r.URL.Path != "/api/lan-auth" && r.URL.Path != "/api/pairing/claim" {
+			isLocalNotifyOpen := r.Method == http.MethodGet && r.URL.Path == "/api/notify/open" && isLoopbackRequest(r) && notify.VerifyLocalNotifyOpenToken(r.URL.Query().Get("token"))
+			if r.URL.Path != "/api/health" && r.URL.Path != "/api/lan-auth" && r.URL.Path != "/api/pairing/claim" && !isLocalNotifyOpen {
 				cfg, err := s.store.GetSettings()
 				if err != nil {
 					writeError(w, http.StatusServiceUnavailable, "读取安全配置失败，拒绝访问")
@@ -763,6 +771,7 @@ func (s *Server) registerRoutes() {
 	}
 	s.mux.HandleFunc("GET /api/proxy/detect", s.handleDetectProxies)
 	s.mux.HandleFunc("POST /api/notify/test", s.handleTestNotification)
+	s.mux.HandleFunc("GET /api/notify/open", s.handleNotifyOpen)
 	s.mux.HandleFunc("GET /api/service/status", s.handleServiceStatus)
 	s.mux.HandleFunc("POST /api/service/toggle", s.handleServiceToggle)
 	s.mux.HandleFunc("GET /api/system/version", s.handleSystemVersion)

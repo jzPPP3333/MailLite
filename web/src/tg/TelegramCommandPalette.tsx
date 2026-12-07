@@ -67,6 +67,7 @@ interface TelegramCommandPaletteProps {
   chatDisplayMode: 'bubble' | 'card';
   onClose: () => void;
   onSelectChat: (target: ActiveChatTarget) => void;
+  onFocusMessage?: (messageId: number) => void;
   onSelectCustomFolder?: (folderId: number) => void;
   onOpenCreateFolder?: () => void;
   onChangeGroupSortMode?: (mode: TGListGroupSortMode) => void;
@@ -102,6 +103,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   chatDisplayMode,
   onClose,
   onSelectChat,
+  onFocusMessage,
   onSelectCustomFolder,
   onOpenCreateFolder,
   onChangeGroupSortMode,
@@ -378,12 +380,16 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
             </div>
           ),
           run: () => {
-            onSelectChat({
-              kind: 'sender',
-              senderKey: convKey,
-              senderName: peerName,
-              senderAddress: peerAddr,
-            });
+            if (onFocusMessage) {
+              onFocusMessage(m.id);
+            } else {
+              onSelectChat({
+                kind: 'sender',
+                senderKey: convKey,
+                senderName: peerName,
+                senderAddress: peerAddr,
+              });
+            }
             onClose();
           },
         });
