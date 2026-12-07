@@ -64,6 +64,7 @@ type AccountWorker struct {
 	fullGate       *fullSyncGate
 
 	wakeupCh         chan struct{}
+	resumeCh         chan struct{}
 	mu               sync.Mutex
 	activeConn       net.Conn
 	flagOps          []flagMutation
@@ -82,12 +83,17 @@ type AccountWorker struct {
 	verifiedEmptyNumMessages uint32
 	verifiedEmptyStreak      int
 
-	syncProgress SyncProgress
-	syncSeq          uint64
-	syncWaiters      map[uint64]chan struct{}
-	cancel           context.CancelFunc
-	doneCh           chan struct{}
-	bgWG             sync.WaitGroup
+	syncProgress   SyncProgress
+	syncSeq        uint64
+	syncWaiters    map[uint64]chan struct{}
+	paused         bool
+	reconnectReq   bool
+	sessionCancel  context.CancelFunc
+	desktopManaged bool
+	notifyFn       func(notify.DesktopNotifyPayload)
+	cancel         context.CancelFunc
+	doneCh         chan struct{}
+	bgWG           sync.WaitGroup
 }
 
 func newAccountWorker(accountID int64, st *store.Store, hub *notify.Hub, attachmentsDir string, fullGate *fullSyncGate) *AccountWorker {
@@ -98,6 +104,7 @@ func newAccountWorker(accountID int64, st *store.Store, hub *notify.Hub, attachm
 		attachmentsDir:   attachmentsDir,
 		fullGate:         fullGate,
 		wakeupCh:         make(chan struct{}, 1),
+		resumeCh:         make(chan struct{}, 1),
 		brokenBodyStruct: make(map[string]struct{}),
 		bodyStructTries:  make(map[string]int),
 		minimalFetchUIDs: make(map[string]struct{}),
@@ -106,6 +113,92 @@ func newAccountWorker(accountID int64, st *store.Store, hub *notify.Hub, attachm
 		syncWaiters:      make(map[uint64]chan struct{}),
 		doneCh:           make(chan struct{}),
 	}
+}
+
+func (w *AccountWorker) SetDesktopNotifier(desktopManaged bool, fn func(notify.DesktopNotifyPayload)) {
+	w.mu.Lock()
+	w.desktopManaged = desktopManaged
+	w.notifyFn = fn
+	w.mu.Unlock()
+}
+
+// Pause 暂停本账号的长连接监听并立即中断当前活跃会话（用于系统休眠或移动端切后台）
+func (w *AccountWorker) Pause() {
+	w.mu.Lock()
+	w.paused = true
+	sc := w.sessionCancel
+	conn := w.activeConn
+	w.mu.Unlock()
+	if sc != nil {
+		sc()
+	}
+	if conn != nil {
+		_ = conn.Close()
+	}
+}
+
+// Resume 结束暂停态并立即唤醒重建新鲜 IMAP 连接与增量巡检
+func (w *AccountWorker) Resume() {
+	w.mu.Lock()
+	w.paused = false
+	w.manualPending = true
+	w.lastHotAt = time.Now()
+	w.mu.Unlock()
+
+	select {
+	case w.resumeCh <- struct{}{}:
+	default:
+	}
+	select {
+	case w.wakeupCh <- struct{}{}:
+	default:
+	}
+}
+
+// ReconnectNow 主动关闭可能半开的旧 TCP 会话并立即发起新一轮新鲜重连与同步（无报错红点闪烁）
+func (w *AccountWorker) ReconnectNow() {
+	w.mu.Lock()
+	w.reconnectReq = true
+	w.manualPending = true
+	w.lastHotAt = time.Now()
+	sc := w.sessionCancel
+	conn := w.activeConn
+	w.mu.Unlock()
+	if sc != nil {
+		sc()
+	}
+	if conn != nil {
+		_ = conn.Close()
+	}
+	select {
+	case w.wakeupCh <- struct{}{}:
+	default:
+	}
+}
+
+func (w *AccountWorker) isPaused() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.paused
+}
+
+func (w *AccountWorker) consumeReconnectReq() bool {
+	w.mu.Lock()
+	req := w.reconnectReq
+	w.reconnectReq = false
+	w.mu.Unlock()
+	return req
+}
+
+func (w *AccountWorker) waitWhilePaused(ctx context.Context) bool {
+	for w.isPaused() {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-w.resumeCh:
+		}
+	}
+	return ctx.Err() == nil
 }
 
 func normalizeBodyStructKey(mailbox string, uid imap.UID) string {
@@ -573,6 +666,9 @@ func (w *AccountWorker) loop(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if !w.waitWhilePaused(ctx) {
+			return
+		}
 
 		acc, err := w.store.GetAccount(w.accountID)
 		if err != nil || !acc.Enabled {
@@ -581,11 +677,36 @@ func (w *AccountWorker) loop(ctx context.Context) {
 			return
 		}
 
+		sessionCtx, sessionCancel := context.WithCancel(ctx)
+		w.mu.Lock()
+		w.sessionCancel = sessionCancel
+		pausedNow := w.paused
+		w.mu.Unlock()
+		if pausedNow {
+			sessionCancel()
+			continue
+		}
+
 		sessionStart := time.Now()
-		err = w.runSession(ctx, acc)
+		err = w.runSession(sessionCtx, acc)
+		sessionCancel()
+		w.mu.Lock()
+		w.sessionCancel = nil
+		w.mu.Unlock()
+
 		w.notifySyncCompleted()
 		if ctx.Err() != nil {
 			return
+		}
+		// 若因系统休眠 Pause() 主动断开，保持静默等待 Resume()，不标红报错也不累加退避
+		if w.isPaused() {
+			backoff = time.Second
+			continue
+		}
+		// 若因唤醒 ReconnectNow() 主动换新连接，零延迟立即重建新鲜会话
+		if w.consumeReconnectReq() {
+			backoff = time.Second
+			continue
 		}
 		if errors.Is(err, errAccountDisabled) {
 			_ = w.store.UpdateAccountStatus(w.accountID, "disabled", "", false)

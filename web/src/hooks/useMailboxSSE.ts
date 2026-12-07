@@ -6,6 +6,7 @@ import {
   type MessageSummary,
   type OverviewCounts,
 } from '../api/client';
+import { emitHostNavigateLocal } from '../platform/bridge';
 
 export interface MailboxSSEHandlers {
   onOverviewCounts: (counts: OverviewCounts) => void;
@@ -104,6 +105,8 @@ export function useMailboxSSE(handlers: MailboxSSEHandlers): void {
             if (mid > 0) {
               cur.onFocusMessage?.({ message_id: mid });
             }
+          } else if (pkt.type === 'host_navigate' && pkt.payload) {
+            emitHostNavigateLocal(pkt.payload);
           }
         } catch {
           // 忽略格式异常的单帧事件

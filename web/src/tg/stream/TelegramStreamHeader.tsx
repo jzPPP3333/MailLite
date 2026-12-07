@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowDown, ArrowLeft, BellOff, Check, CheckCheck, ChevronDown, Code2,
-  FileText, Filter, Image as ImageIcon, KeyRound, LayoutList, ListFilter,
+  Columns3, FileText, Filter, Image as ImageIcon, KeyRound, LayoutList, ListFilter,
   MailOpen, MessageSquare, PanelLeft, PanelRight, RefreshCw, Search,
   ShieldCheck, SlidersHorizontal, X,
 } from 'lucide-react';
@@ -10,6 +10,7 @@ import { useI18n } from '../../i18n';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
 import type { ActiveChatTarget } from '../TelegramChatList';
 import { getAvatarGradient, getAvatarInitials, inferLocalSenderCategory } from '../tgUtils';
+import { SenderAvatar } from '../../components/SenderAvatar';
 
 export interface UnreadBannerSnapshot {
   chatKey: string;
@@ -130,6 +131,7 @@ interface TelegramStreamHeaderProps {
   showUnreadJumpBar: boolean;
   onBackMobile: () => void;
   onExpandSidebar?: () => void;
+  onSwitchClassic?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
   onOpenPalette?: () => void;
   onToggleInspector: () => void;
   onChangeAccountScope?: (accountId: number) => void;
@@ -152,7 +154,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
     latestOTPMessage, copiedId, chatDisplayMode, defaultBodyMode,
     allowRemoteImages, searchBarOpen, chatSearch, inspectorOpen,
     sidebarCollapsed, activeUnreadBanner, showUnreadJumpBar, onBackMobile,
-    onExpandSidebar, onOpenPalette, onToggleInspector, onChangeAccountScope,
+    onExpandSidebar, onSwitchClassic, onOpenPalette, onToggleInspector, onChangeAccountScope,
     onCopyHeaderOTP, onChangeChatDisplayMode, onChangeDefaultBodyMode,
     onToggleAllowRemoteImages, onToggleSearchBar, onCloseSearchBar,
     onChatSearchChange, onMarkChatAllRead, onSyncAccount, onEditAccount,
@@ -174,19 +176,32 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
 
   return (
     <>
-      <header className="h-13.5 px-3.5 sm:px-5 bg-white/95 dark:bg-tg-canvas/95 backdrop-blur-md border-b border-black/[0.08] dark:border-white/[0.09] flex items-center justify-between gap-2.5 shrink-0 z-20">
-        {/* 左侧：展开边栏按钮（边栏收起时）+ 移动端返回 + 联系人标题与邮箱副标题 */}
+      <header className="h-13.5 px-3.5 sm:px-5 bg-white/95 dark:bg-tg-canvas/95 backdrop-blur-md border-b border-black/[0.08] dark:border-white/[0.09] flex items-center justify-between gap-2.5 shrink-0 z-20 desktop-drag-region">
+        {/* 左侧：展开边栏按钮（边栏收起时同步露出三栏切换胶囊）+ 移动端返回 + 联系人标题与邮箱副标题 */}
         <div className="flex items-center gap-2 min-w-0">
           {sidebarCollapsed && onExpandSidebar && (
-            <button
-              type="button"
-              onClick={onExpandSidebar}
-              title={tr('显示边栏', 'Show sidebar')}
-              aria-label={tr('显示边栏', 'Show sidebar')}
-              className="hidden md:flex w-7.5 h-7.5 rounded-full tg-mac-icon-btn items-center justify-center shrink-0 cursor-pointer"
-            >
-              <PanelLeft className="w-3.5 h-3.5" />
-            </button>
+            <div className="hidden md:flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={onExpandSidebar}
+                title={tr('显示边栏', 'Show sidebar')}
+                aria-label={tr('显示边栏', 'Show sidebar')}
+                className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <PanelLeft className="w-3.5 h-3.5" />
+              </button>
+              {onSwitchClassic && (
+                <a
+                  href="/"
+                  onClick={onSwitchClassic}
+                  title={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
+                  aria-label={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
+                  className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer shrink-0"
+                >
+                  <Columns3 className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
           )}
 
           <button
@@ -204,11 +219,19 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
             title={tr('点击查看联系人详情、待办与往来附件 (Alt+I)', 'Toggle contact inspector (Alt+I)')}
             className="flex items-center gap-2 py-1 px-2 -ml-1.5 rounded-xl hover:bg-black/[0.045] dark:hover:bg-white/[0.06] transition-colors cursor-pointer min-w-0 text-left"
           >
-            {isOTPBot && (
+            {isOTPBot ? (
               <div className="w-7.5 h-7.5 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white shadow-2xs shrink-0">
                 <KeyRound className="w-3.5 h-3.5" />
               </div>
-            )}
+            ) : activeChat.kind === 'sender' ? (
+              <SenderAvatar
+                address={activeChat.senderAddress || activeChat.senderKey}
+                name={headerTitle}
+                sizeClass="w-7.5 h-7.5 shadow-2xs"
+                roundedClass={meta.isFeedSender ? 'rounded-[8px]' : 'rounded-full'}
+                tgFallback={null}
+              />
+            ) : null}
 
             <div className="min-w-0">
               <div

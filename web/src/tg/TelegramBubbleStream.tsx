@@ -1,12 +1,17 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowUp, Loader2, Mail, MessageSquare, MoreHorizontal,
+  ArrowDown, ArrowUp, Columns3, Loader2, Mail, MessageSquare, MoreHorizontal,
   PanelLeft, ShieldCheck, Sparkles, Star,
 } from 'lucide-react';
 import {
   api, copyText, type Account, type ChatBubbleMessage, type MessageSummary,
   type SenderThread, type TGPrefAction,
 } from '../api/client';
+import {
+  AttachmentPreviewModal,
+  type PreviewAttachmentTarget,
+} from '../components/AttachmentPreviewModal';
+import { SenderAvatar } from '../components/SenderAvatar';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs, type DefaultMailBodyMode } from '../mailPrefs';
@@ -61,6 +66,7 @@ interface TelegramBubbleStreamProps {
   inspectorOpen: boolean;
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
+  onSwitchClassic?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
   onOpenPalette?: () => void;
   onToggleInspector: () => void;
   resolvedTheme: ResolvedTheme;
@@ -89,7 +95,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     activeChat, currentSenderThread, accounts, accountScopeId = 0,
     onChangeAccountScope, messagesDesc, total, loading, loadingOlder,
     unreadBanner, focusedMessageTarget, chatDisplayMode, onChangeChatDisplayMode, inspectorOpen,
-    sidebarCollapsed, onExpandSidebar, onOpenPalette, onToggleInspector,
+    sidebarCollapsed, onExpandSidebar, onSwitchClassic, onOpenPalette, onToggleInspector,
     resolvedTheme, chatSearch, onChatSearchChange, onBackMobile, onLoadOlder,
     onOpenHTMLModal, onOpenComposeWithDraft, onToggleStar, onToggleRead,
     onDeleteMessage, onMarkChatAllRead, onPrefAction, onSentMessage,
@@ -116,6 +122,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const [mobileMenuMsgId, setMobileMenuMsgId] = useState<number | null>(null);
   const [quotedMsg, setQuotedMsg] = useState<ChatBubbleMessage | null>(null);
   const [richModeOverrideIds, setRichModeOverrideIds] = useState<Record<number, DefaultMailBodyMode>>({});
+  const [previewTarget, setPreviewTarget] = useState<PreviewAttachmentTarget | null>(null);
 
   const [copiedId, setCopiedId] = useState<string | number | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
@@ -417,17 +424,31 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   if (!activeChat) {
     return (
-      <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center justify-center p-6 select-none relative">
+      <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center justify-center p-6 select-none relative desktop-titlebar-pad">
+        <div className="hidden md:block absolute inset-x-0 top-0 h-13.5 desktop-drag-region" />
         {sidebarCollapsed && onExpandSidebar && (
-          <button
-            type="button"
-            onClick={onExpandSidebar}
-            title={tr('显示边栏', 'Show sidebar')}
-            aria-label={tr('显示边栏', 'Show sidebar')}
-            className="hidden md:flex absolute left-4 top-3.5 w-7.5 h-7.5 rounded-full tg-mac-icon-btn items-center justify-center cursor-pointer"
-          >
-            <PanelLeft className="w-3.5 h-3.5" />
-          </button>
+          <div className="hidden md:flex items-center gap-1.5 absolute left-4 top-3.5 desktop-tg-empty-expand z-10">
+            <button
+              type="button"
+              onClick={onExpandSidebar}
+              title={tr('显示边栏', 'Show sidebar')}
+              aria-label={tr('显示边栏', 'Show sidebar')}
+              className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center cursor-pointer"
+            >
+              <PanelLeft className="w-3.5 h-3.5" />
+            </button>
+            {onSwitchClassic && (
+              <a
+                href="/"
+                onClick={onSwitchClassic}
+                title={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
+                aria-label={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
+                className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer"
+              >
+                <Columns3 className="w-3.5 h-3.5" />
+              </a>
+            )}
+          </div>
         )}
 
         <div className="w-12 h-12 rounded-2xl bg-[#f6f6f8] dark:bg-tg-bubble-in border border-black/[0.06] dark:border-white/[0.08] flex items-center justify-center text-tg-accent dark:text-tg-accent-soft mb-3">
@@ -489,7 +510,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         const end = e.changedTouches[0];
         if (end.clientX - start.x > 68 && Math.abs(end.clientY - start.y) < 42) onBackMobile();
       }}
-      className="flex-1 min-w-0 h-full flex flex-col relative tg-chat-wallpaper safe-area-top"
+      className="flex-1 min-w-0 h-full flex flex-col relative tg-chat-wallpaper desktop-titlebar-pad"
     >
       <TelegramStreamHeader
         activeChat={activeChat} meta={headerMeta} currentSenderThread={currentSenderThread}
@@ -500,6 +521,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         activeUnreadBanner={activeUnreadBanner}
         showUnreadJumpBar={Boolean(activeUnreadBanner && activeUnreadBanner.count > 1)}
         onBackMobile={onBackMobile} onExpandSidebar={onExpandSidebar}
+        onSwitchClassic={onSwitchClassic}
         onOpenPalette={onOpenPalette} onToggleInspector={onToggleInspector}
         onChangeAccountScope={onChangeAccountScope}
         onCopyHeaderOTP={(code) => handleCopyTextWithKey(code, 'header')}
@@ -676,13 +698,33 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                     <div className={`group/msg relative w-full rounded-[18px] bg-[#f8f8fa] dark:bg-tg-bubble-in border border-black/[0.07] dark:border-white/[0.08] p-4 transition-all duration-300${focusRingClass}`}>
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div
-                            className={`w-9 h-9 ${
-                              !isOutbound && headerMeta.isFeedSender ? 'rounded-[9px]' : 'rounded-full'
-                            } bg-gradient-to-br ${getAvatarGradient(avatarSeed)} text-white font-bold text-xs flex items-center justify-center shrink-0`}
-                          >
-                            {avatarInitials}
-                          </div>
+                          {isOutbound ? (
+                            <div
+                              className={`w-9 h-9 rounded-full bg-gradient-to-br ${getAvatarGradient(
+                                avatarSeed
+                              )} text-white font-bold text-xs flex items-center justify-center shrink-0`}
+                            >
+                              {avatarInitials}
+                            </div>
+                          ) : (
+                            <SenderAvatar
+                              address={msg.from_address || avatarSeed}
+                              name={msg.from_name}
+                              sizeClass="w-9 h-9"
+                              roundedClass={headerMeta.isFeedSender ? 'rounded-[9px]' : 'rounded-full'}
+                              tgFallback={
+                                <div
+                                  className={`w-9 h-9 ${
+                                    headerMeta.isFeedSender ? 'rounded-[9px]' : 'rounded-full'
+                                  } bg-gradient-to-br ${getAvatarGradient(
+                                    avatarSeed
+                                  )} text-white font-bold text-xs flex items-center justify-center shrink-0`}
+                                >
+                                  {avatarInitials}
+                                </div>
+                              }
+                            />
+                          )}
                           <div className="min-w-0">
                             <div className="text-[14px] font-bold text-[#1d1d1f] dark:text-tg-text break-words leading-snug">
                               {isTranslatedOpen && msg.translated_subject
@@ -730,6 +772,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         onCopyTextWithKey={handleCopyTextWithKey}
                         onChangeModeOverride={changeModeOverride}
                         onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                        onPreviewAttachment={(att) =>
+                          setPreviewTarget({ messageId: msg.id, attachment: att })
+                        }
                       />
                     </div>
                   ) : isOutbound ? (
@@ -792,6 +837,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                             onCopyTextWithKey={handleCopyTextWithKey}
                             onChangeModeOverride={changeModeOverride}
                             onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                            onPreviewAttachment={(att) =>
+                              setPreviewTarget({ messageId: msg.id, attachment: att })
+                            }
                           />
                         </div>
 
@@ -831,15 +879,23 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                       )}
 
                       <div className="flex items-end justify-start gap-2 max-w-full">
-                        <div
-                          className={`w-6.5 h-6.5 ${
-                            headerMeta.isFeedSender ? 'rounded-[7px]' : 'rounded-full'
-                          } bg-gradient-to-br ${getAvatarGradient(
-                            avatarSeed
-                          )} text-white font-bold text-[10px] flex items-center justify-center shrink-0 mb-0.5 shadow-2xs`}
-                        >
-                          {avatarInitials}
-                        </div>
+                        <SenderAvatar
+                          address={msg.from_address || avatarSeed}
+                          name={msg.from_name}
+                          sizeClass="w-6.5 h-6.5 mb-0.5 shadow-2xs"
+                          roundedClass={headerMeta.isFeedSender ? 'rounded-[7px]' : 'rounded-full'}
+                          tgFallback={
+                            <div
+                              className={`w-6.5 h-6.5 ${
+                                headerMeta.isFeedSender ? 'rounded-[7px]' : 'rounded-full'
+                              } bg-gradient-to-br ${getAvatarGradient(
+                                avatarSeed
+                              )} text-white font-bold text-[10px] flex items-center justify-center shrink-0`}
+                            >
+                              {avatarInitials}
+                            </div>
+                          }
+                        />
 
                         <div
                           className={`relative w-fit ${
@@ -890,6 +946,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                             onCopyTextWithKey={handleCopyTextWithKey}
                             onChangeModeOverride={changeModeOverride}
                             onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                            onPreviewAttachment={(att) =>
+                              setPreviewTarget({ messageId: msg.id, attachment: att })
+                            }
                           />
                         </div>
                       </div>
@@ -1033,10 +1092,16 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         currentSenderThread={currentSenderThread} accounts={accounts} orderedMessages={orderedMessages}
         latestOTPMessage={latestOTPMessage} latestVerifyMessage={latestVerifyMessage}
         copiedId={copiedId} quotedMsg={quotedMsg} replyInputRef={replyInputRef}
+        inspectorOpen={inspectorOpen} onToggleInspector={onToggleInspector}
         onClearQuotedMsg={() => setQuotedMsg(null)} onCopyTextWithKey={handleCopyTextWithKey}
         onPrefAction={onPrefAction} onMarkChatAllRead={onMarkChatAllRead}
         onOpenComposeWithDraft={onOpenComposeWithDraft} onSentMessage={onSentMessage}
         onScrollToBottom={scrollToBottom}
+      />
+
+      <AttachmentPreviewModal
+        target={previewTarget}
+        onClose={() => setPreviewTarget(null)}
       />
     </main>
   );

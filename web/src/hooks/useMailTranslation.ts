@@ -1,3 +1,5 @@
+import { isHostApp } from '../platform/bridge';
+
 export interface MailSandboxUrlOptions {
   messageId: number;
   translatedMode?: 'off' | 'zh' | 'bilingual';
@@ -27,6 +29,9 @@ export function buildMailSandboxUrl({
   }
   if (!allowRemoteImages) {
     params.set('remote_img', '0');
+  }
+  if (isHostApp()) {
+    params.set('desktop_host', '1');
   }
   const qs = params.toString();
   return `/api/messages/${messageId}/html${qs ? `?${qs}` : ''}`;

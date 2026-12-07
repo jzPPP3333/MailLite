@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -13,8 +12,6 @@ import (
 
 	"mailbox-hub/internal/crypto"
 	"mailbox-hub/internal/otp"
-
-	_ "modernc.org/sqlite"
 )
 
 // SystemSettings 保存全局网络代理、隐私保护与系统通知偏好
@@ -75,9 +72,7 @@ type Store struct {
 
 // Open 打开或初始化 SQLite 数据库并执行 Schema 迁移
 func Open(dbPath string, vault *crypto.Vault) (*Store, error) {
-	dsn := buildSQLiteDSN(dbPath)
-
-	writeDB, err := sql.Open("sqlite", dsn)
+	writeDB, err := openSQLiteDB(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("打开写数据库连接失败: %w", err)
 	}
@@ -85,7 +80,7 @@ func Open(dbPath string, vault *crypto.Vault) (*Store, error) {
 	writeDB.SetMaxIdleConns(1)
 	writeDB.SetConnMaxLifetime(0)
 
-	readDB, err := sql.Open("sqlite", dsn)
+	readDB, err := openSQLiteDB(dbPath)
 	if err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("打开读数据库连接失败: %w", err)
@@ -107,15 +102,6 @@ func Open(dbPath string, vault *crypto.Vault) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
-}
-
-func buildSQLiteDSN(dbPath string) string {
-	q := url.Values{}
-	q.Add("_pragma", "journal_mode(WAL)")
-	q.Add("_pragma", "busy_timeout(10000)")
-	q.Add("_pragma", "foreign_keys(ON)")
-	q.Add("_pragma", "synchronous(NORMAL)")
-	return fmt.Sprintf("file:%s?%s", dbPath, q.Encode())
 }
 
 // Close 安全关闭读写数据库连接池
@@ -149,6 +135,8 @@ CREATE TABLE IF NOT EXISTS accounts (
 	provider TEXT NOT NULL,
 	imap_host TEXT NOT NULL,
 	imap_port INTEGER NOT NULL DEFAULT 993,
+	smtp_host TEXT NOT NULL DEFAULT '',
+	smtp_port INTEGER NOT NULL DEFAULT 0,
 	encrypted_password TEXT NOT NULL,
 	proxy_mode TEXT NOT NULL DEFAULT 'auto_proxy',
 	custom_proxy TEXT NOT NULL DEFAULT '',
@@ -173,6 +161,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	from_name TEXT NOT NULL DEFAULT '',
 	from_address TEXT NOT NULL DEFAULT '',
 	to_address TEXT NOT NULL DEFAULT '',
+	cc_address TEXT NOT NULL DEFAULT '',
 	sender_key TEXT NOT NULL DEFAULT '',
 	received_at DATETIME NOT NULL,
 	snippet TEXT NOT NULL DEFAULT '',
@@ -273,6 +262,15 @@ END;
 		return err
 	}
 	if err := s.ensureColumn("accounts", "sort_order", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("accounts", "smtp_host", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("accounts", "smtp_port", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "cc_address", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	if _, err := s.writeDB.Exec(`

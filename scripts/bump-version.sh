@@ -132,6 +132,10 @@ check_consistency() {
   inst_ver="$(sed -n 's/.*--version \(v[0-9][0-9A-Za-z.-]*\).*/\1/p; s/.*(e\.g\. \(v[0-9][0-9A-Za-z.-]*\)).*/\1/p' install.sh | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
 
   check_item "internal/config/config.go" "$cfg_ver" "$CURRENT_TAG"
+  if [ -f desktop/main.go ]; then
+    desk_ver="$(sed -n 's/^var version = "\(v[^"]*\)"/\1/p' desktop/main.go | head -n 1)"
+    check_item "desktop/main.go" "$desk_ver" "$CURRENT_TAG"
+  fi
   check_item "Makefile" "$mk_ver" "$CURRENT_TAG"
   check_item "Dockerfile" "$dk_ver" "$CURRENT_TAG"
   check_item "web/package.json" "$pkg_ver" "$CURRENT_VER"
@@ -239,6 +243,7 @@ fi
 
 FILES="cmd/mailbox-hub/main.go
 internal/config/config.go
+desktop/main.go
 Makefile
 Dockerfile
 web/package.json
@@ -283,6 +288,13 @@ rewrite_file "internal/config/config.go" '
   /^var Version = "v[^"]*"$/ { $0 = "var Version = \"" tag "\"" }
   { print }
 '
+
+if [ -f "desktop/main.go" ]; then
+  rewrite_file "desktop/main.go" '
+    /^var version = "v[^"]*"$/ { $0 = "var version = \"" tag "\"" }
+    { print }
+  '
+fi
 
 rewrite_file "Makefile" '
   /^VERSION[[:space:]]*\?=[[:space:]]*v[^[:space:]]*$/ { $0 = "VERSION     ?= " tag }

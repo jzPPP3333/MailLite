@@ -50,6 +50,7 @@ func TestLiteEditionPhysicalStrippingAndReadonlyTelegram(t *testing.T) {
 	// 2. 所有外发与在线翻译路由在 Lite 版中均未注册（返回 404）
 	strippedRoutes := []string{
 		"/api/tg/send",
+		"/api/messages/send",
 		"/api/messages/1/translate",
 		"/api/notify/test-bark",
 		"/api/notify/test-tg",

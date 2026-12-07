@@ -15,16 +15,26 @@ import {
   ShieldCheck,
   Link2,
   ExternalLink,
+  Eye,
 } from 'lucide-react';
 import {
   api,
   copyText,
   type ChatBubbleMessage,
 } from '../api/client';
+import {
+  AttachmentPreviewModal,
+  getAttachmentPreviewKind,
+  type PreviewAttachmentTarget,
+} from '../components/AttachmentPreviewModal';
 import { IS_LITE_EDITION } from '../edition';
 import { MailSandboxFrame } from '../components/MailSandboxFrame';
 import { buildMailSandboxUrl } from '../hooks/useMailTranslation';
 import { useI18n } from '../i18n';
+import {
+  handleAttachmentLinkClick,
+  handleRawMessageExportClick,
+} from '../platform/bridge';
 import { useMailDisplayPrefs } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
 import {
@@ -66,6 +76,8 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
   );
   const [copiedOTP, setCopiedOTP] = useState(false);
   const [copiedVerify, setCopiedVerify] = useState(false);
+  const [previewTarget, setPreviewTarget] =
+    useState<PreviewAttachmentTarget | null>(null);
   const translateReqSeqRef = useRef(0);
 
   useEffect(() => {
@@ -299,6 +311,18 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
               </button>
             )}
 
+            <a
+              href={api.getRawMessageUrl(message.id)}
+              download
+              onClick={(e) =>
+                handleRawMessageExportClick(e, message.id, `maillite-${message.id}.eml`)
+              }
+              title={tr('导出原信 (.eml)', 'Export Original (.eml)')}
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-tg-hover"
+            >
+              <Download className="w-4 h-4" />
+            </a>
+
             <button
               onClick={onClose}
               title={tr('关闭 (Esc)', 'Close (Esc)')}
@@ -388,21 +412,55 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
               <div className="flex flex-wrap items-center gap-1.5">
                 {message.attachments
                   .filter((att) => !att.is_inline)
-                  .map((att) => (
-                  <a
-                    key={att.id}
-                    href={`/api/messages/${message.id}/attachments/${att.id}`}
-                    download={att.filename}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white dark:bg-tg-panel-alt border border-slate-200 dark:border-tg-border-strong text-xs text-slate-700 dark:text-slate-200 hover:border-tg-accent"
-                  >
-                    <Paperclip className="w-3 h-3 text-tg-accent" />
-                    <span className="max-w-[160px] truncate">{att.filename}</span>
-                    <span className="text-[10px] text-slate-400">
-                      ({formatTGBytes(att.size)})
-                    </span>
-                    <Download className="w-3 h-3 text-tg-accent" />
-                  </a>
-                ))}
+                  .map((att) => {
+                    const previewKind = getAttachmentPreviewKind(att);
+                    const downloadUrl = api.getAttachmentUrl(message.id, att.id, false);
+                    return (
+                      <div
+                        key={att.id}
+                        className="inline-flex items-center rounded-md bg-white dark:bg-tg-panel-alt border border-slate-200 dark:border-tg-border-strong text-xs text-slate-700 dark:text-slate-200 hover:border-tg-accent overflow-hidden"
+                      >
+                        <a
+                          href={downloadUrl}
+                          download={previewKind ? undefined : att.filename}
+                          onClick={(e) => {
+                            if (previewKind) {
+                              e.preventDefault();
+                              setPreviewTarget({
+                                messageId: message.id,
+                                attachment: att,
+                              });
+                              return;
+                            }
+                            handleAttachmentLinkClick(e, message.id, att.id, att.filename);
+                          }}
+                          className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 cursor-pointer"
+                        >
+                          {previewKind ? (
+                            <Eye className="w-3 h-3 text-tg-accent" />
+                          ) : (
+                            <Paperclip className="w-3 h-3 text-tg-accent" />
+                          )}
+                          <span className="max-w-[160px] truncate">{att.filename}</span>
+                          <span className="text-[10px] text-slate-400">
+                            ({formatTGBytes(att.size)})
+                          </span>
+                        </a>
+                        <a
+                          href={downloadUrl}
+                          download={att.filename}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleAttachmentLinkClick(e, message.id, att.id, att.filename);
+                          }}
+                          title={tr('下载原文件', 'Download')}
+                          className="px-2 py-1 border-l border-slate-200/80 dark:border-tg-border text-tg-accent hover:bg-slate-50 dark:hover:bg-tg-hover"
+                        >
+                          <Download className="w-3 h-3" />
+                        </a>
+                      </div>
+                    );
+                  })}
               </div>
             )}
           </div>
@@ -422,6 +480,11 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
           />
         </div>
       </div>
+
+      <AttachmentPreviewModal
+        target={previewTarget}
+        onClose={() => setPreviewTarget(null)}
+      />
     </div>
   );
 };

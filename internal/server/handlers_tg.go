@@ -18,6 +18,7 @@ func (s *Server) registerFullEditionRoutes() {
 	s.mux.HandleFunc("POST /api/notify/test-tg", s.handleTestTelegramBot)
 	s.mux.HandleFunc("POST /api/messages/{id}/translate", s.handleTranslateMessage)
 	s.mux.HandleFunc("POST /api/tg/send", s.handleTGSendMail)
+	s.mux.HandleFunc("POST /api/messages/send", s.handleTGSendMail)
 	s.mux.HandleFunc("POST /api/system/update/check", s.handleCheckUpdate)
 	s.mux.HandleFunc("POST /api/system/update/apply", s.handleApplyUpdate)
 }

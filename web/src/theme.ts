@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { isHostApp, updateHostPrefs } from './platform/bridge';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
@@ -82,6 +83,9 @@ export function useTheme() {
       localStorage.setItem(STORAGE_KEY, next);
     } catch {
       // ignore
+    }
+    if (isHostApp()) {
+      void updateHostPrefs({ theme: next });
     }
   }, []);
 

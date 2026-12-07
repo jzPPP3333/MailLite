@@ -1,12 +1,14 @@
 import React from 'react';
 import {
-  Check, Copy, Download, ExternalLink, FileText, KeyRound, Languages, Link2,
+  Check, Copy, Download, ExternalLink, Eye, FileText, KeyRound, Languages, Link2,
   Loader2, Mail, MailOpen, Reply, Star, Trash2,
 } from 'lucide-react';
-import type { ChatBubbleMessage } from '../../api/client';
+import { api, type Attachment, type ChatBubbleMessage } from '../../api/client';
+import { getAttachmentPreviewKind } from '../../components/AttachmentPreviewModal';
 import { getProviderDotColor } from '../../components/ProviderBadge';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
+import { handleAttachmentLinkClick } from '../../platform/bridge';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
 import type { ResolvedTheme } from '../../theme';
 import { NativeRichMailBody } from '../NativeRichMailBody';
@@ -326,12 +328,14 @@ interface TelegramMessageBodyProps {
   onCopyTextWithKey: (val: string, key: string | number) => void;
   onChangeModeOverride: (mode: DefaultMailBodyMode) => void;
   onOpenHTMLModal: () => void;
+  onPreviewAttachment?: (att: Attachment) => void;
 }
 
 export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
   variant, isOutbound = false, msg, bodyState, expanded, hasCachedFullHTML, loadingFullContent,
   resolvedTheme, allowRemoteImages, transErr, copiedId, onToggleExpand,
   onContentResize, onCopyTextWithKey, onChangeModeOverride, onOpenHTMLModal,
+  onPreviewAttachment,
 }) => {
   const { tr } = useI18n();
   const { effectiveBodyMode, isOriginalMode, activeRichHTML, showNativeRich, isLongText, displayedText } = bodyState;
@@ -483,22 +487,56 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
         <div className="mt-2.5 flex flex-wrap gap-2">
           {msg.attachments.map((att) => {
             const badge = getAttachmentKindBadge(att.filename, att.content_type);
+            const previewKind = getAttachmentPreviewKind(att);
+            const downloadUrl = api.getAttachmentUrl(msg.id, att.id, false);
+            const canPreview = Boolean(previewKind && onPreviewAttachment);
+
             return (
-              <a
+              <div
                 key={att.id}
-                href={`/api/messages/${msg.id}/attachments/${att.id}`}
-                download={att.filename}
-                className="inline-flex items-center gap-2.5 px-3 py-2 rounded-[12px] bg-white/80 hover:bg-white dark:bg-black/24 dark:hover:bg-black/34 border border-black/[0.07] dark:border-white/[0.09] transition-colors max-w-full shadow-2xs"
+                className="inline-flex items-center rounded-[12px] bg-white/80 hover:bg-white dark:bg-black/24 dark:hover:bg-black/34 border border-black/[0.07] dark:border-white/[0.09] transition-colors max-w-full shadow-2xs overflow-hidden"
               >
-                <span className={`px-1.5 py-1 rounded-md text-[10px] font-bold shrink-0 ${badge.cls}`}>{badge.ext}</span>
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[#1d1d1f] dark:text-tg-text truncate max-w-[190px]">{att.filename}</div>
-                  <div className="text-[10.5px] text-[#86868b] dark:text-tg-muted tabular-nums">
-                    {badge.ext} · {formatTGBytes(att.size)}
+                <a
+                  href={downloadUrl}
+                  download={canPreview ? undefined : att.filename}
+                  onClick={(e) => {
+                    if (canPreview && onPreviewAttachment) {
+                      e.preventDefault();
+                      onPreviewAttachment(att);
+                      return;
+                    }
+                    handleAttachmentLinkClick(e, msg.id, att.id, att.filename);
+                  }}
+                  title={
+                    canPreview
+                      ? tr('点击预览附件', 'Click to preview')
+                      : tr('点击下载附件', 'Click to download')
+                  }
+                  className="inline-flex items-center gap-2.5 pl-3 pr-2 py-2 min-w-0 cursor-pointer"
+                >
+                  <span className={`px-1.5 py-1 rounded-md text-[10px] font-bold shrink-0 ${badge.cls}`}>{badge.ext}</span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#1d1d1f] dark:text-tg-text truncate max-w-[180px]">{att.filename}</div>
+                    <div className="text-[10.5px] text-[#86868b] dark:text-tg-muted tabular-nums flex items-center gap-1">
+                      <span>{badge.ext} · {formatTGBytes(att.size)}</span>
+                      {canPreview && <Eye className="w-3 h-3 text-tg-accent dark:text-tg-accent-soft inline shrink-0" />}
+                    </div>
                   </div>
-                </div>
-                <Download className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0 ml-0.5" />
-              </a>
+                </a>
+                <a
+                  href={downloadUrl}
+                  download={att.filename}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleAttachmentLinkClick(e, msg.id, att.id, att.filename);
+                  }}
+                  title={tr('下载原文件', 'Download original file')}
+                  aria-label={tr('下载原文件', 'Download original file')}
+                  className="px-2.5 self-stretch flex items-center border-l border-black/[0.06] dark:border-white/[0.08] hover:bg-black/[0.04] dark:hover:bg-white/[0.07] text-tg-accent dark:text-tg-accent-soft shrink-0 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                </a>
+              </div>
             );
           })}
         </div>

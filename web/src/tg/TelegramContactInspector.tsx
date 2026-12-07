@@ -9,6 +9,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   Filter,
   FolderPlus,
   KeyRound,
@@ -27,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  api,
   copyText,
   type Account,
   type Attachment,
@@ -37,8 +39,16 @@ import {
   type TGSceneKey,
   type TGSenderCategory,
 } from '../api/client';
+import {
+  AttachmentPreviewModal,
+  getAttachmentPreviewKind,
+  type PreviewAttachmentTarget,
+} from '../components/AttachmentPreviewModal';
+import { SenderAvatar } from '../components/SenderAvatar';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
+import { handleAttachmentLinkClick, isHostApp } from '../platform/bridge';
+import { OTPBotConnectPanel } from './OTPBotConnectPanel';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { renderTGFolderIcon } from './TelegramFolderModal';
 import {
@@ -102,6 +112,8 @@ export const TelegramContactInspector: React.FC<
 }) => {
   const { tr } = useI18n();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] =
+    useState<PreviewAttachmentTarget | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -262,10 +274,10 @@ export const TelegramContactInspector: React.FC<
   const panelBody = (
     <aside
       aria-label={tr('联系人信息侧栏', 'Contact inspector')}
-      className="w-[296px] sm:w-[308px] h-full bg-tg-sidebar-light dark:bg-tg-panel border-l border-black/[0.08] dark:border-white/[0.09] flex flex-col shrink-0 select-none overflow-hidden safe-area-top"
+      className="w-[296px] sm:w-[308px] h-full bg-tg-sidebar-light dark:bg-tg-panel border-l border-black/[0.08] dark:border-white/[0.09] flex flex-col shrink-0 select-none overflow-hidden desktop-titlebar-pad"
     >
       {/* 极简顶栏（仅保留右侧轻巧收起按钮，让大头像成为视觉焦点，对标 ChatInbox 右栏） */}
-      <div className="h-11 px-3.5 pt-1 flex items-center justify-between shrink-0">
+      <div className="h-11 px-3.5 pt-1 flex items-center justify-between shrink-0 desktop-drag-region">
         <span className="text-[11.5px] font-semibold text-[#86868b] dark:text-tg-subtle">
           {isOTPBot
             ? tr('Bot 详情', 'Bot Info')
@@ -290,13 +302,25 @@ export const TelegramContactInspector: React.FC<
             <div className="w-16 h-16 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white shadow-xs">
               <KeyRound className="w-7 h-7" />
             </div>
+          ) : !isChannel ? (
+            <SenderAvatar
+              address={emailAddr || avatarSeed}
+              name={title}
+              sizeClass="w-16 h-16 shadow-xs"
+              roundedClass={resolvedCat === 'feeds' ? 'rounded-2xl' : 'rounded-full'}
+              tgFallback={
+                <div
+                  className={`w-16 h-16 ${
+                    resolvedCat === 'feeds' ? 'rounded-2xl' : 'rounded-full'
+                  } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-lg shadow-xs`}
+                >
+                  {initials}
+                </div>
+              }
+            />
           ) : (
             <div
-              className={`w-16 h-16 ${
-                !isChannel && resolvedCat === 'feeds'
-                  ? 'rounded-2xl'
-                  : 'rounded-full'
-              } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-lg shadow-xs`}
+              className={`w-16 h-16 rounded-full bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-lg shadow-xs`}
             >
               {initials}
             </div>
@@ -320,6 +344,12 @@ export const TelegramContactInspector: React.FC<
                 `${collectedAttachments.length} files`
               )}`}
           </div>
+
+          {isOTPBot && (
+            <div className="w-full text-left mt-3.5">
+              <OTPBotConnectPanel />
+            </div>
+          )}
         </div>
 
         {/* 对标 ChatInbox 右栏 4 颗苹果蓝圆角快捷操作瓦片 */}
@@ -879,13 +909,26 @@ export const TelegramContactInspector: React.FC<
                   att.filename,
                   att.content_type
                 );
+                const previewKind = getAttachmentPreviewKind(att);
+                const downloadUrl = api.getAttachmentUrl(msgId, att.id, false);
                 return (
-                  <a
+                  <div
                     key={`${msgId}-${att.id}`}
-                    href={`/api/messages/${msgId}/attachments/${att.id}`}
-                    download={att.filename}
-                    title={`${att.filename} (${formatTGBytes(att.size)})`}
-                    className={`group p-2.5 ${cardSurfaceCls} hover:bg-black/[0.03] dark:hover:bg-white/[0.06] flex flex-col justify-between gap-2 transition-colors`}
+                    onClick={(e) => {
+                      if (previewKind) {
+                        setPreviewTarget({ messageId: msgId, attachment: att });
+                      } else if (isHostApp()) {
+                        handleAttachmentLinkClick(e, msgId, att.id, att.filename);
+                      } else {
+                        window.open(downloadUrl, '_self');
+                      }
+                    }}
+                    title={
+                      previewKind
+                        ? `${att.filename} (${formatTGBytes(att.size)}) · ${tr('点击预览', 'Click to preview')}`
+                        : `${att.filename} (${formatTGBytes(att.size)})`
+                    }
+                    className={`group p-2.5 ${cardSurfaceCls} hover:bg-black/[0.03] dark:hover:bg-white/[0.06] flex flex-col justify-between gap-2 transition-colors cursor-pointer`}
                   >
                     <div className="flex items-center justify-between gap-1">
                       <span
@@ -893,7 +936,23 @@ export const TelegramContactInspector: React.FC<
                       >
                         {badge.ext}
                       </span>
-                      <Download className="w-3.5 h-3.5 text-[#8e8e93] group-hover:text-tg-accent dark:group-hover:text-tg-accent-soft transition-colors" />
+                      <div className="flex items-center gap-1">
+                        {previewKind && (
+                          <Eye className="w-3.5 h-3.5 text-[#8e8e93] group-hover:text-tg-accent dark:group-hover:text-tg-accent-soft transition-colors" />
+                        )}
+                        <a
+                          href={downloadUrl}
+                          download={att.filename}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleAttachmentLinkClick(e, msgId, att.id, att.filename);
+                          }}
+                          title={tr('直接下载原文件', 'Download original file')}
+                          className="p-0.5 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#8e8e93] hover:text-tg-accent dark:hover:text-tg-accent-soft transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
                     </div>
                     <div className="min-w-0">
                       <div className="text-[11px] font-medium text-[#1d1d1f] dark:text-tg-text truncate">
@@ -903,7 +962,7 @@ export const TelegramContactInspector: React.FC<
                         {formatTGBytes(att.size)}
                       </div>
                     </div>
-                  </a>
+                  </div>
                 );
               })}
             </div>
@@ -930,6 +989,11 @@ export const TelegramContactInspector: React.FC<
           {panelBody}
         </div>
       </div>
+
+      <AttachmentPreviewModal
+        target={previewTarget}
+        onClose={() => setPreviewTarget(null)}
+      />
     </>
   );
 };

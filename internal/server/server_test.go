@@ -1176,6 +1176,11 @@ func TestServerHardeningAuthLimitsAndMasking(t *testing.T) {
 				path   string
 				body   string
 			}{http.MethodPost, "/api/tg/send", `{"account_id":1,"to":"a@b.com","subject":"hi","body":"hello"}`},
+			struct {
+				method string
+				path   string
+				body   string
+			}{http.MethodPost, "/api/messages/send", `{"account_id":1,"to":"a@b.com","subject":"hi","text_body":"hello"}`},
 		)
 	}
 	for _, tc := range remoteHighRisk {
@@ -1529,5 +1534,217 @@ func TestSettingsValidationAndRequireAuthSync(t *testing.T) {
 	_ = json.Unmarshal(clearRec.Body.Bytes(), &clearResp)
 	if clearResp.RequireAuth {
 		t.Fatalf("PUT /api/settings after clearing access_pin must return require_auth=false")
+	}
+}
+
+func TestServerExportEMLPDFInlinePreviewRestoreAndSpamActions(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:       "127.0.0.1",
+		Port:       18893,
+		DataDir:    dir,
+		DisableKey: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "eml_pdf_actions.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+
+	srv := New(cfg, st, mgr, hub)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. 创建携带自定义 smtp_host / smtp_port 的账号，校验 JSON API 读写回显
+	accBody := bytes.NewBufferString(`{"email":"ops@corp.dev","password":"secret-app-pass","imap_host":"imap.corp.dev","smtp_host":"smtp.corp.dev","smtp_port":587,"enabled":false}`)
+	respCreate, err := http.Post(ts.URL+"/api/accounts", "application/json", accBody)
+	if err != nil || respCreate.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/accounts 失败: status=%v, err=%v", respCreate.StatusCode, err)
+	}
+	var acc store.Account
+	_ = json.NewDecoder(respCreate.Body).Decode(&acc)
+	_ = respCreate.Body.Close()
+	if acc.SMTPHost != "smtp.corp.dev" || acc.SMTPPort != 587 {
+		t.Fatalf("API 返回账号 SMTP 覆盖字段异常: %+v", acc)
+	}
+
+	pdfPath := filepath.Join(cfg.AttachmentsDir(), "invoice_2026.pdf")
+	if err := os.WriteFile(pdfPath, []byte("%PDF-1.7 previewable invoice content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	inboxMsgID, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:      acc.ID,
+		Mailbox:        "INBOX",
+		UID:            101,
+		MessageID:      "inv-101@corp.dev",
+		Subject:        "月度云资源账单 PDF",
+		FromName:       "云服务账单中心",
+		FromAddress:    "billing@cloud.dev",
+		ToAddress:      "ops@corp.dev",
+		CcAddress:      "finance@corp.dev",
+		ReceivedAt:     time.Now().Add(-10 * time.Minute),
+		TextBody:       "请预览附件中的月度账单 PDF。",
+		HTMLBody:       "<p>请预览附件中的<b>月度账单 PDF</b>。</p>",
+		IsRead:         false,
+		HasAttachments: true,
+		Attachments: []store.Attachment{
+			{
+				PartID:      "2",
+				Filename:    "invoice_2026.pdf",
+				ContentType: "application/pdf",
+				Size:        36,
+				LocalPath:   pdfPath,
+			},
+			{
+				PartID:      "3",
+				Filename:    "uncached_offline.zip",
+				ContentType: "application/zip",
+				Size:        1024,
+				LocalPath:   "", // 未缓存附件，验证导出 .eml 时按需回源失败优雅降级不报 500
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = st.SaveMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "Spam",
+		UID:         201,
+		Subject:     "Spam promo ad",
+		FromAddress: "ad@spam.invalid",
+		ToAddress:   "ops@corp.dev",
+		ReceivedAt:  time.Now().Add(-5 * time.Minute),
+		TextBody:    "Unsolicited ad",
+		IsRead:      false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. 验证 GET /api/messages/{id}/raw 标准 .eml 导出（包括 manager == nil 离线场景优雅降级）
+	offlineSrv := New(cfg, st, nil, hub)
+	rawReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18893/api/messages/"+jsonNumber(inboxMsgID)+"/raw", nil)
+	rawReq.RemoteAddr = "127.0.0.1:54001"
+	rawRec := httptest.NewRecorder()
+	offlineSrv.Handler().ServeHTTP(rawRec, rawReq)
+	if rawRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/messages/{id}/raw 期望 200, 实际 %d: %s", rawRec.Code, rawRec.Body.String())
+	}
+	if ct := rawRec.Header().Get("Content-Type"); ct != "message/rfc822" {
+		t.Fatalf("导出 .eml Content-Type 不符: got=%q, want=message/rfc822", ct)
+	}
+	wantDisp := `attachment; filename="maillite-` + jsonNumber(inboxMsgID) + `.eml"`
+	if disp := rawRec.Header().Get("Content-Disposition"); disp != wantDisp {
+		t.Fatalf("导出 .eml Content-Disposition 不符: got=%q, want=%q", disp, wantDisp)
+	}
+	if nosniff := rawRec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+		t.Fatalf("导出 .eml 缺少 X-Content-Type-Options: nosniff, got=%q", nosniff)
+	}
+	parsedEML, err := mail.ParseRawMessage(rawRec.Body.Bytes(), t.TempDir(), acc.ID, 500, time.Time{})
+	if err != nil {
+		t.Fatalf("导出的 .eml 无法被标准 RFC822 解析器读取: %v", err)
+	}
+	if parsedEML.Subject != "月度云资源账单 PDF" || parsedEML.CcAddress != "finance@corp.dev" || len(parsedEML.Attachments) != 1 {
+		t.Fatalf("导出的 .eml 解析结果不符: subj=%q, cc=%q, atts=%d", parsedEML.Subject, parsedEML.CcAddress, len(parsedEML.Attachments))
+	}
+
+	// 3. 验证 PDF 原生内联轻预览 (?inline=1) CSP 放行内置阅读器 vs 普通下载严格 sandbox CSP
+	detail, err := st.GetMessage(inboxMsgID)
+	if err != nil || len(detail.Attachments) < 1 {
+		t.Fatalf("GetMessage 失败: %v", err)
+	}
+	pdfAttID := detail.Attachments[0].ID
+
+	respInlinePDF, err := http.Get(ts.URL + "/api/messages/" + jsonNumber(inboxMsgID) + "/attachments/" + jsonNumber(pdfAttID) + "?inline=1")
+	if err != nil || respInlinePDF.StatusCode != http.StatusOK {
+		t.Fatalf("GET PDF ?inline=1 失败: %v", err)
+	}
+	_ = respInlinePDF.Body.Close()
+	if gotCT := respInlinePDF.Header.Get("Content-Type"); gotCT != "application/pdf" {
+		t.Fatalf("PDF ?inline=1 Content-Type 期望 application/pdf, 实际 %q", gotCT)
+	}
+	if gotDisp := respInlinePDF.Header.Get("Content-Disposition"); !strings.HasPrefix(gotDisp, "inline;") {
+		t.Fatalf("PDF ?inline=1 Content-Disposition 期望 inline, 实际 %q", gotDisp)
+	}
+	pdfCSP := respInlinePDF.Header.Get("Content-Security-Policy")
+	wantPDFCSP := "default-src 'self' blob: data:; object-src 'self' blob:; style-src 'unsafe-inline'; script-src 'none';"
+	if pdfCSP != wantPDFCSP || strings.Contains(pdfCSP, "sandbox") {
+		t.Fatalf("PDF ?inline=1 CSP 头不符合防白屏规范: got=%q, want=%q", pdfCSP, wantPDFCSP)
+	}
+
+	respDownloadPDF, err := http.Get(ts.URL + "/api/messages/" + jsonNumber(inboxMsgID) + "/attachments/" + jsonNumber(pdfAttID))
+	if err != nil || respDownloadPDF.StatusCode != http.StatusOK {
+		t.Fatalf("GET PDF 普通下载失败: %v", err)
+	}
+	_ = respDownloadPDF.Body.Close()
+	if gotDisp := respDownloadPDF.Header.Get("Content-Disposition"); !strings.HasPrefix(gotDisp, "attachment;") {
+		t.Fatalf("PDF 不带 inline=1 时应保持 attachment 下载: got=%q", gotDisp)
+	}
+	if dlCSP := respDownloadPDF.Header.Get("Content-Security-Policy"); !strings.Contains(dlCSP, "sandbox; default-src 'none'") {
+		t.Fatalf("PDF 普通下载应维持严格 sandbox CSP: got=%q", dlCSP)
+	}
+
+	// 4. 验证 GET /api/overview 新增统计字段、action="mark_spam_read" 与删除 5 秒 Undo action="restore"
+	readOverview := func() store.OverviewCounts {
+		r, oErr := http.Get(ts.URL + "/api/overview")
+		if oErr != nil || r.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/overview 失败: %v", oErr)
+		}
+		var payload struct {
+			Counts store.OverviewCounts `json:"counts"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		_ = r.Body.Close()
+		return payload.Counts
+	}
+
+	c0 := readOverview()
+	if c0.Total != 1 || c0.Unread != 1 || c0.Spam != 1 || c0.SpamUnread != 1 {
+		t.Fatalf("初始 /api/overview 统计异常: %+v", c0)
+	}
+
+	// mark_spam_read 仅消除垃圾箱未读，不动主收件箱未读
+	respSpamRead, err := http.Post(ts.URL+"/api/messages/actions", "application/json", bytes.NewBufferString(`{"action":"mark_spam_read"}`))
+	if err != nil || respSpamRead.StatusCode != http.StatusOK {
+		t.Fatalf("POST mark_spam_read 失败: %v", err)
+	}
+	_ = respSpamRead.Body.Close()
+	c1 := readOverview()
+	if c1.SpamUnread != 0 || c1.Unread != 1 {
+		t.Fatalf("mark_spam_read 后统计不符: %+v", c1)
+	}
+
+	// delete -> restore 无损撤销删除
+	delReqBody := `{"action":"delete","ids":[` + jsonNumber(inboxMsgID) + `]}`
+	respDel, err := http.Post(ts.URL+"/api/messages/actions", "application/json", bytes.NewBufferString(delReqBody))
+	if err != nil || respDel.StatusCode != http.StatusOK {
+		t.Fatalf("POST delete 失败: %v", err)
+	}
+	_ = respDel.Body.Close()
+	if cDel := readOverview(); cDel.Total != 0 {
+		t.Fatalf("删除后 Total 期望为 0, 实际 %+v", cDel)
+	}
+
+	resReqBody := `{"action":"restore","ids":[` + jsonNumber(inboxMsgID) + `]}`
+	respRes, err := http.Post(ts.URL+"/api/messages/actions", "application/json", bytes.NewBufferString(resReqBody))
+	if err != nil || respRes.StatusCode != http.StatusOK {
+		t.Fatalf("POST restore 失败: %v", err)
+	}
+	_ = respRes.Body.Close()
+	if cRes := readOverview(); cRes.Total != 1 || cRes.Unread != 1 {
+		t.Fatalf("restore 后主收件箱邮件计数未恢复: %+v", cRes)
 	}
 }

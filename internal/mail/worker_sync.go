@@ -342,7 +342,23 @@ func (w *AccountWorker) dispatchNewlyArrived(ctx context.Context, newlyArrived [
 
 		if len(unmuted) > 0 {
 			if settings.DesktopNotify {
-				notify.SendDesktopNotifications(unmuted, settings.NotifySound, settings.AutoCopyOTP)
+				w.mu.Lock()
+				desktopManaged := w.desktopManaged
+				notifyFn := w.notifyFn
+				w.mu.Unlock()
+
+				payloads := notify.BuildDesktopNotifyPayloads(unmuted, settings.NotifySound, settings.AutoCopyOTP)
+				for _, p := range payloads {
+					if w.hub != nil {
+						w.hub.Broadcast("desktop_notify", p)
+					}
+					if notifyFn != nil {
+						notifyFn(p)
+					}
+				}
+				if !desktopManaged {
+					notify.SendDesktopNotifications(unmuted, settings.NotifySound, settings.AutoCopyOTP)
+				}
 			}
 			if settings.BarkEnabled && strings.TrimSpace(settings.BarkURL) != "" {
 				barkMsgs := append([]store.MessageSummary(nil), unmuted...)
@@ -1136,6 +1152,7 @@ func (w *AccountWorker) persistParsedMessage(
 		FromName:       parsed.FromName,
 		FromAddress:    parsed.FromAddress,
 		ToAddress:      parsed.ToAddress,
+		CcAddress:      parsed.CcAddress,
 		ReceivedAt:     parsed.ReceivedAt,
 		Snippet:        parsed.Snippet,
 		TextBody:       parsed.TextBody,
@@ -1172,6 +1189,7 @@ func (w *AccountWorker) persistParsedMessage(
 		FromName:        parsed.FromName,
 		FromAddress:     parsed.FromAddress,
 		ToAddress:       parsed.ToAddress,
+		CcAddress:       parsed.CcAddress,
 		ReceivedAt:      parsed.ReceivedAt,
 		Snippet:         parsed.Snippet,
 		OTPCode:         parsed.OTPCode,

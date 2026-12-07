@@ -23,12 +23,78 @@ type Manager struct {
 	hub            *notify.Hub
 	attachmentsDir string
 
-	mu       sync.RWMutex
-	stopped  bool
-	ctx      context.Context
-	cancel   context.CancelFunc
-	workers  map[int64]*AccountWorker
-	fullGate *fullSyncGate
+	mu             sync.RWMutex
+	stopped        bool
+	ctx            context.Context
+	cancel         context.CancelFunc
+	workers        map[int64]*AccountWorker
+	fullGate       *fullSyncGate
+	paused         bool
+	desktopManaged bool
+	notifyFn       func(notify.DesktopNotifyPayload)
+}
+
+// SetDesktopNotifier 配置桌面宿主通知回调；当 desktopManaged 为 true 时，由宿主接管系统通知与自动拷码，跳过旧版 osascript
+func (m *Manager) SetDesktopNotifier(desktopManaged bool, fn func(notify.DesktopNotifyPayload)) {
+	m.mu.Lock()
+	m.desktopManaged = desktopManaged
+	m.notifyFn = fn
+	workers := make([]*AccountWorker, 0, len(m.workers))
+	for _, wk := range m.workers {
+		workers = append(workers, wk)
+	}
+	m.mu.Unlock()
+
+	for _, wk := range workers {
+		wk.SetDesktopNotifier(desktopManaged, fn)
+	}
+}
+
+// Pause 在系统即将休眠或未来移动端退入后台时优雅暂停全部 IMAP 长连接，避免留下半开死连接
+func (m *Manager) Pause() {
+	m.mu.Lock()
+	if m.paused {
+		m.mu.Unlock()
+		return
+	}
+	m.paused = true
+	workers := make([]*AccountWorker, 0, len(m.workers))
+	for _, wk := range m.workers {
+		workers = append(workers, wk)
+	}
+	m.mu.Unlock()
+
+	for _, wk := range workers {
+		wk.Pause()
+	}
+}
+
+// Resume 在系统唤醒或未来移动端回到前台时立即恢复全部 IMAP 监听并触发增量补拉
+func (m *Manager) Resume() {
+	m.mu.Lock()
+	wasPaused := m.paused
+	m.paused = false
+	workers := make([]*AccountWorker, 0, len(m.workers))
+	for _, wk := range m.workers {
+		workers = append(workers, wk)
+	}
+	m.mu.Unlock()
+
+	for _, wk := range workers {
+		if wasPaused {
+			wk.Resume()
+		} else {
+			// 即便未曾 Pause（如桌面端仅从锁屏/断网恢复），也主动重置可能半开的连接并触发同步
+			wk.ReconnectNow()
+		}
+	}
+}
+
+// IsPaused 返回当前协程池是否处于休眠暂停态
+func (m *Manager) IsPaused() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.paused
 }
 
 // NewManager 创建多邮箱协程池管理器
@@ -282,6 +348,10 @@ func (m *Manager) startWorker(accountID int64) {
 		return
 	}
 	wk := newAccountWorker(accountID, m.store, m.hub, m.attachmentsDir, m.fullGate)
+	wk.SetDesktopNotifier(m.desktopManaged, m.notifyFn)
+	if m.paused {
+		wk.Pause()
+	}
 	m.workers[accountID] = wk
 	wk.Start(m.ctx)
 }

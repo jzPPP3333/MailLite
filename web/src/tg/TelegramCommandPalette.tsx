@@ -3,6 +3,7 @@ import {
   ArrowUpDown,
   Check,
   Code2,
+  Columns3,
   Copy,
   FolderPlus,
   Image as ImageIcon,
@@ -10,7 +11,6 @@ import {
   Languages,
   Layers,
   LayoutList,
-  LayoutPanelLeft,
   ListChecks,
   Loader2,
   Mail,
@@ -23,6 +23,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  SquarePen,
   Sun,
   Users,
   X,
@@ -75,6 +76,7 @@ interface TelegramCommandPaletteProps {
   onSyncAll: () => void;
   onToggleChatDisplayMode: () => void;
   onToggleTheme: () => void;
+  onOpenCompose?: () => void;
   onOpenAddAccount?: () => void;
   onOpenSettings?: () => void;
   onSwitchClassic: () => void;
@@ -111,6 +113,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   onSyncAll,
   onToggleChatDisplayMode,
   onToggleTheme,
+  onOpenCompose,
   onOpenAddAccount,
   onOpenSettings,
   onSwitchClassic,
@@ -441,6 +444,24 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
       icon: React.ReactNode;
       run: () => void;
     }> = [
+      ...(!IS_LITE_EDITION && onOpenCompose
+        ? [
+            {
+              id: 'cmd-compose',
+              keywords: 'compose write new send mail 写信 新邮件 发邮件 撰写',
+              title: tr('撰写新邮件', 'Compose New Email'),
+              subtitle: tr(
+                '打开极简写信器（支持 Cc/Bcc、粘贴截图与草稿防丢，快捷键 C）',
+                'Open compose modal with Cc/Bcc, screenshot paste & draft autosave (C)'
+              ),
+              icon: <SquarePen className="w-4 h-4 text-tg-accent" />,
+              run: () => {
+                onClose();
+                onOpenCompose();
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-new-folder',
         keywords: 'folder 新建 文件夹 标签 分组 custom',
@@ -697,7 +718,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
           'Open classic 3-column inbox workbench (/)'
         ),
         icon: (
-          <LayoutPanelLeft className="w-4 h-4 text-slate-500 dark:text-tg-muted" />
+          <Columns3 className="w-4 h-4 text-tg-accent dark:text-tg-accent-soft" />
         ),
         run: () => {
           onClose();
@@ -758,6 +779,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     onToggleChatDisplayMode,
     onSyncAll,
     onToggleTheme,
+    onOpenCompose,
     onOpenAddAccount,
     onOpenSettings,
     onSwitchClassic,

@@ -13,6 +13,7 @@ import {
   Paperclip,
   Plus,
   Reply,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import {
@@ -27,6 +28,99 @@ import {
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
 import type { ActiveChatTarget } from '../TelegramChatList';
+
+interface StoredReplyDockDraft {
+  text: string;
+  subject?: string;
+  updatedAt: number;
+}
+
+function getReplyDockDraftKey(identity: string): string {
+  return `mh_tg_reply_draft:${identity}`;
+}
+
+function readReplyDockDraft(identity: string): StoredReplyDockDraft | null {
+  if (!identity) return null;
+  try {
+    const raw =
+      sessionStorage.getItem(getReplyDockDraftKey(identity)) ||
+      localStorage.getItem(getReplyDockDraftKey(identity));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredReplyDockDraft;
+    if (parsed && (parsed.text?.trim() || parsed.subject?.trim())) {
+      return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function writeReplyDockDraft(
+  identity: string,
+  text: string,
+  subject: string
+): void {
+  if (!identity) return;
+  const key = getReplyDockDraftKey(identity);
+  try {
+    if (!text.trim() && !subject.trim()) {
+      sessionStorage.removeItem(key);
+      localStorage.removeItem(key);
+    } else {
+      const serialized = JSON.stringify({
+        text,
+        subject,
+        updatedAt: Date.now(),
+      } satisfies StoredReplyDockDraft);
+      sessionStorage.setItem(key, serialized);
+      localStorage.setItem(key, serialized);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearReplyDockDraft(identity: string): void {
+  if (!identity) return;
+  const key = getReplyDockDraftKey(identity);
+  try {
+    sessionStorage.removeItem(key);
+    localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
+function extractPastedImages(clipboardData: DataTransfer | null): File[] {
+  if (!clipboardData || !clipboardData.items) return [];
+  const out: File[] = [];
+  const now = new Date();
+  const stamp = `${String(now.getHours()).padStart(2, '0')}${String(
+    now.getMinutes()
+  ).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+
+  for (let i = 0; i < clipboardData.items.length; i++) {
+    const item = clipboardData.items[i];
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const blob = item.getAsFile();
+      if (!blob) continue;
+      const ext =
+        (blob.type.split('/')[1] || 'png')
+          .toLowerCase()
+          .replace('jpeg', 'jpg')
+          .replace(/[^a-z0-9]/g, '') || 'png';
+      const suffix = out.length > 0 ? `-${out.length + 1}` : '';
+      out.push(
+        new File([blob], `screenshot-${stamp}${suffix}.${ext}`, {
+          type: blob.type || 'image/png',
+          lastModified: Date.now(),
+        })
+      );
+    }
+  }
+  return out;
+}
 
 interface TelegramReplyDockProps {
   activeChat: ActiveChatTarget;
@@ -43,6 +137,8 @@ interface TelegramReplyDockProps {
   copiedId: string | number | null;
   quotedMsg: ChatBubbleMessage | null;
   replyInputRef: React.RefObject<HTMLTextAreaElement | null>;
+  inspectorOpen?: boolean;
+  onToggleInspector?: () => void;
   onClearQuotedMsg: () => void;
   onCopyTextWithKey: (val: string, key: string | number) => void;
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
@@ -70,6 +166,8 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   copiedId,
   quotedMsg,
   replyInputRef,
+  inspectorOpen,
+  onToggleInspector,
   onClearQuotedMsg,
   onCopyTextWithKey,
   onPrefAction,
@@ -90,24 +188,50 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   const [replyFiles, setReplyFiles] = useState<File[]>([]);
   const [sendingReply, setSendingReply] = useState(false);
   const [sendErr, setSendErr] = useState('');
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
-  // 记录用户在当前对话中是否手动改过发件身份或收件人，避免后台 SSE 同步静默覆盖
   const userEditedReplyFromRef = useRef(false);
   const userEditedReplyToRef = useRef(false);
   const latestChatIdentityRef = useRef(chatIdentity);
   latestChatIdentityRef.current = chatIdentity;
 
+  // 跨会话切换时自动恢复目标会话未发出的回信草稿
   useEffect(() => {
-    setReplyText('');
     setReplyFiles([]);
-    setReplySubject('');
-    setShowSubjectInput(false);
     setShowRecipientEdit(false);
     setSendErr('');
     setSendingReply(false);
+    setIsDraggingFiles(false);
     userEditedReplyFromRef.current = false;
     userEditedReplyToRef.current = false;
-  }, [chatIdentity]);
+
+    if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
+      const saved = readReplyDockDraft(chatIdentity);
+      if (saved) {
+        setReplyText(saved.text || '');
+        setReplySubject(saved.subject || '');
+        setShowSubjectInput(Boolean(saved.subject?.trim()));
+        return;
+      }
+    }
+    setReplyText('');
+    setReplySubject('');
+    setShowSubjectInput(false);
+  }, [chatIdentity, isOTPBot]);
+
+  const updateDraftText = (nextText: string) => {
+    setReplyText(nextText);
+    if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
+      writeReplyDockDraft(chatIdentity, nextText, replySubject);
+    }
+  };
+
+  const updateDraftSubject = (nextSubject: string) => {
+    setReplySubject(nextSubject);
+    if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
+      writeReplyDockDraft(chatIdentity, replyText, nextSubject);
+    }
+  };
 
   // 主动点击引用某条消息时，自动同步该消息对应的发件号与收件人
   useEffect(() => {
@@ -238,6 +362,9 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         attachments: atts,
       });
 
+      // 发送成功后立即清除原会话的未发草稿
+      clearReplyDockDraft(originIdentity);
+
       const stillInOriginChat =
         latestChatIdentityRef.current === originIdentity;
       if (stillInOriginChat) {
@@ -251,9 +378,13 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       if (stillInOriginChat) {
         setTimeout(() => onScrollToBottom(true), 60);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (latestChatIdentityRef.current === originIdentity) {
-        setSendErr(err.message || tr('SMTP 发送失败', 'SMTP send failed'));
+        setSendErr(
+          err instanceof Error
+            ? err.message
+            : tr('SMTP 发送失败', 'SMTP send failed')
+        );
       }
     } finally {
       if (latestChatIdentityRef.current === originIdentity) {
@@ -340,6 +471,25 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
               </button>
             )}
 
+            {isOTPBot && onToggleInspector && (
+              <button
+                type="button"
+                onClick={onToggleInspector}
+                title={tr(
+                  '展开最小脱敏接码连接与调用审计 (Alt+I)',
+                  'Open OTP Bot redacted API connect & audit log (Alt+I)'
+                )}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                  inspectorOpen
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-black/[0.06] hover:bg-black/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.13] border-transparent text-[#3a3a3c] dark:text-tg-muted'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>{tr('接码连接与审计', 'Connect & Audit')}</span>
+              </button>
+            )}
+
             {activeChat.kind === 'sender' && (
               <button
                 type="button"
@@ -386,15 +536,42 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   }
 
   const canSend = !sendingReply && (Boolean(replyText.trim()) || replyFiles.length > 0);
+  const hasFileDrag = (dt: React.DragEvent['dataTransfer']) =>
+    Array.from(dt?.types || []).includes('Files');
 
   return (
     <form
       onSubmit={handleSendReply}
+      onDragOver={(e) => {
+        if (!hasFileDrag(e.dataTransfer)) return;
+        e.preventDefault();
+        if (!isDraggingFiles) setIsDraggingFiles(true);
+      }}
+      onDragLeave={(e) => {
+        if (!hasFileDrag(e.dataTransfer)) return;
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          setIsDraggingFiles(false);
+        }
+      }}
+      onDrop={(e) => {
+        if (!hasFileDrag(e.dataTransfer)) return;
+        e.preventDefault();
+        setIsDraggingFiles(false);
+        const dropped = Array.from(e.dataTransfer.files || []);
+        if (dropped.length > 0) {
+          setReplyFiles((prev) => [...prev, ...dropped]);
+        }
+      }}
       className="px-3 sm:px-6 pb-3 pt-1.5 safe-area-bottom shrink-0 z-10"
     >
-      {/* 对标 ChatInbox 标志性 20px 圆角悬浮回复坞 (.dock) */}
-      <div className="max-w-3xl mx-auto rounded-[20px] bg-white dark:bg-tg-dock-dark border border-black/[0.10] dark:border-white/[0.14] shadow-[0_4px_18px_rgba(0,0,0,0.06)] dark:shadow-[0_4px_24px_rgba(0,0,0,0.28)] overflow-hidden">
-        {/* 顶部引用上下文胶囊（柔和青绿微底色 + 发件身份切换 + 在窗口中打开） */}
+      <div
+        className={`max-w-3xl mx-auto rounded-[20px] bg-white dark:bg-tg-dock-dark border shadow-[0_4px_18px_rgba(0,0,0,0.06)] dark:shadow-[0_4px_24px_rgba(0,0,0,0.28)] overflow-hidden transition-all ${
+          isDraggingFiles
+            ? 'border-dashed border-2 border-tg-accent ring-2 ring-tg-accent/20'
+            : 'border-black/[0.10] dark:border-white/[0.14]'
+        }`}
+      >
+        {/* 顶部引用上下文胶囊 */}
         <div className="m-2 mb-0 px-3 py-1.5 rounded-[12px] bg-emerald-500/[0.08] dark:bg-emerald-400/[0.09] border border-emerald-600/15 dark:border-emerald-400/16 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
             <Reply className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -482,7 +659,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             <input
               type="text"
               value={replySubject}
-              onChange={(e) => setReplySubject(e.target.value)}
+              onChange={(e) => updateDraftSubject(e.target.value)}
               placeholder={tr(
                 '可选：填写新邮件主题（留空默认 Re: 上一封主题）',
                 'Optional: Custom subject (defaults to Re: previous)'
@@ -496,7 +673,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
           <div className="px-3 pt-2 flex flex-wrap gap-1.5">
             {replyFiles.map((f, idx) => (
               <span
-                key={idx}
+                key={`${f.name}-${idx}`}
                 className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[11px] text-[#3a3a3c] dark:text-tg-text"
               >
                 <Paperclip className="w-3 h-3 text-tg-accent" />
@@ -522,7 +699,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
           </div>
         )}
 
-        {/* 主输入行：干净无框自适应输入框 + 右侧「+」添加附件与圆形苹果蓝发送钮 */}
+        {/* 主输入行（支持 ⌘V 直接粘贴截图与按会话自动保存草稿） */}
         <div className="px-3 py-2 flex items-end gap-2">
           <input
             ref={fileInputRef}
@@ -542,7 +719,14 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             ref={replyInputRef}
             rows={1}
             value={replyText}
-            onChange={(e) => setReplyText(e.target.value)}
+            onChange={(e) => updateDraftText(e.target.value)}
+            onPaste={(e) => {
+              const pasted = extractPastedImages(e.clipboardData);
+              if (pasted.length > 0) {
+                e.preventDefault();
+                setReplyFiles((prev) => [...prev, ...pasted]);
+              }
+            }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -551,8 +735,8 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
               }
             }}
             placeholder={tr(
-              `回复 ${headerTitle}...`,
-              `Reply to ${headerTitle}...`
+              `回复 ${headerTitle}...（支持 ⌘V 粘贴截图）`,
+              `Reply to ${headerTitle}... (⌘V to paste screenshot)`
             )}
             className="flex-1 max-h-28 py-1.5 px-1 bg-transparent text-[13.5px] text-[#1d1d1f] dark:text-tg-text placeholder:text-[#8e8e93] outline-none resize-none leading-relaxed"
           />
@@ -560,7 +744,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            title={tr('添加附件', 'Add attachment')}
+            title={tr('添加附件或粘贴截图', 'Add attachment or paste screenshot')}
             aria-label={tr('添加附件', 'Add attachment')}
             className="w-8 h-8 rounded-full bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
           >
