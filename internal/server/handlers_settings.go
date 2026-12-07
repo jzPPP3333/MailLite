@@ -552,7 +552,7 @@ func discoverLANURLs(port int) []string {
 			if ip4 == nil || ip4.IsLoopback() {
 				continue
 			}
-			// 过滤代理虚拟网卡 198.18.x.x / 172.18.0.1 网关网段，只保留真实局域网与 Tailscale (100.x)
+			// 过滤代理虚拟网卡 198.18.x.x / 127.0.0.1 网关网段，只保留真实局域网与 Tailscale (100.x)
 			if ip4[0] == 198 && ip4[1] == 18 {
 				continue
 			}

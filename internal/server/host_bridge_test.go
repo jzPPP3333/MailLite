@@ -536,10 +536,38 @@ func TestRemoteModeHostPrefsAutostartLockConnectionGuardAndAutomationAudit(t *te
 		t.Fatalf("remote 模式切回 local 预期 200 且标记 WithHostHTTPInFlight: code=%d inFlight=%v", backLocalRR.Code, fb.lastSwitchInHTTP)
 	}
 
-	// 3. 验证 /api/v1/messages 同样记录审计日志，且超长中文 User-Agent 按 80 rune 安全截断不破坏 UTF-8
+	// 3. 验证 /api/v1/messages 支持 ?redact=1 隐藏 snippet、兼容 from 过滤、记录审计日志，且超长中文 User-Agent 按 80 rune 安全截断不破坏 UTF-8
 	settings, _ := st.GetSettings()
 	settings.APIToken = "mht_list_audit_token"
 	_ = st.SaveSettings(settings)
+
+	enabled := true
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:    "dev@example.com",
+		Provider: "custom",
+		IMAPHost: "imap.example.com",
+		IMAPPort: 993,
+		Password: "secret",
+		Enabled:  &enabled,
+	})
+	if err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	_, _, err = st.SaveMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		UID:         1,
+		Mailbox:     "INBOX",
+		Subject:     "OpenAI Verification Code",
+		FromName:    "OpenAI",
+		FromAddress: "noreply@openai.com",
+		ToAddress:   "dev@example.com",
+		ReceivedAt:  time.Now(),
+		Snippet:     "TOP_SECRET_BODY_SNIPPET 654321",
+		OTPCode:     "654321",
+	})
+	if err != nil {
+		t.Fatalf("insert message: %v", err)
+	}
 
 	longChineseUA := strings.Repeat("接码客户端测试", 20) // 140 runes
 	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/messages?to=dev@example.com&limit=5", nil)
@@ -548,8 +576,36 @@ func TestRemoteModeHostPrefsAutostartLockConnectionGuardAndAutomationAudit(t *te
 	listReq.RemoteAddr = "127.0.0.1:53004"
 	listRR := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(listRR, listReq)
-	if listRR.Code != http.StatusOK {
-		t.Fatalf("/api/v1/messages 预期 200，实际=%d", listRR.Code)
+	if listRR.Code != http.StatusOK || !strings.Contains(listRR.Body.String(), "TOP_SECRET_BODY_SNIPPET") {
+		t.Fatalf("/api/v1/messages 默认模式预期 200 且保留 snippet: code=%d body=%s", listRR.Code, listRR.Body.String())
+	}
+
+	redactedListReq := httptest.NewRequest(http.MethodGet, "/api/v1/messages?to=dev@example.com&from=openai&redact=1&limit=5", nil)
+	redactedListReq.Header.Set("Authorization", "Bearer mht_list_audit_token")
+	redactedListReq.RemoteAddr = "127.0.0.1:53004"
+	redactedListRR := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(redactedListRR, redactedListReq)
+	if redactedListRR.Code != http.StatusOK {
+		t.Fatalf("/api/v1/messages?redact=1 预期 200，实际=%d", redactedListRR.Code)
+	}
+	if strings.Contains(redactedListRR.Body.String(), "TOP_SECRET_BODY_SNIPPET") {
+		t.Fatalf("/api/v1/messages?redact=1 绝不能泄漏隐私摘要内容: %s", redactedListRR.Body.String())
+	}
+	var redactedListResp struct {
+		Count int              `json:"count"`
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(redactedListRR.Body.Bytes(), &redactedListResp); err != nil {
+		t.Fatalf("解析脱敏列表响应失败: %v", err)
+	}
+	if redactedListResp.Count != 1 {
+		t.Fatalf("预期命中 1 条消息，实际=%d", redactedListResp.Count)
+	}
+	if _, hasSnippet := redactedListResp.Items[0]["snippet"]; hasSnippet {
+		t.Fatalf("/api/v1/messages?redact=1 绝不能返回 snippet 字段: %+v", redactedListResp.Items[0])
+	}
+	if redactedListResp.Items[0]["otp_code"] != "654321" {
+		t.Fatalf("预期保留 otp_code=654321，实际=%+v", redactedListResp.Items[0])
 	}
 
 	auditReq := httptest.NewRequest(http.MethodGet, "/api/tg/otp-bot/audit", nil)
@@ -564,10 +620,16 @@ func TestRemoteModeHostPrefsAutostartLockConnectionGuardAndAutomationAudit(t *te
 	if err := json.Unmarshal(auditRR.Body.Bytes(), &auditResp); err != nil {
 		t.Fatalf("解析审计响应失败: %v", err)
 	}
-	if auditResp.Count != 1 {
-		t.Fatalf("/api/v1/messages 应记录 1 条接码审计，实际=%d", auditResp.Count)
+	if auditResp.Count != 2 {
+		t.Fatalf("/api/v1/messages 应记录 2 条接码审计（含普通与脱敏），实际=%d", auditResp.Count)
 	}
-	gotUA := auditResp.Items[0].UserAgent
+	if !auditResp.Items[0].Redacted || !auditResp.Items[0].Found || !auditResp.Items[0].HasOTP || auditResp.Items[0].Sender != "openai" {
+		t.Fatalf("最新一条脱敏列表审计记录异常: %+v", auditResp.Items[0])
+	}
+	if auditResp.Items[1].Redacted {
+		t.Fatalf("普通列表审计记录不应标记 Redacted: %+v", auditResp.Items[1])
+	}
+	gotUA := auditResp.Items[1].UserAgent
 	if !utf8.ValidString(gotUA) || len([]rune(gotUA)) != 80 {
 		t.Fatalf("User-Agent 应按 80 rune 安全截断且保持合法 UTF-8: valid=%v runes=%d ua=%q", utf8.ValidString(gotUA), len([]rune(gotUA)), gotUA)
 	}

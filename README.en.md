@@ -126,18 +126,18 @@ make release-all   # Cross-compile all 10 release binaries into dist/
 
 ## Automation OTP API
 
-Authenticate with a read-only `mht_*` token (`Settings → Security & API`) via `Authorization: Bearer mht_xxx`, `X-API-Token: mht_xxx`, or `?token=mht_xxx`. Backed by an in-memory pub/sub hub that wakes waiting requests immediately upon arrival.
+Authenticate with a read-only `mht_*` token generated in the `/tg` **OTP Bot** right-hand connect drawer or `Settings → Security & API` via `Authorization: Bearer mht_xxx`, `X-API-Token: mht_xxx`, or `?token=mht_xxx` (includes one-click token rotation/revocation and a 50-entry in-memory audit log). Backed by an in-memory pub/sub hub that wakes waiting requests immediately upon arrival.
 
 ### 1. Wait for Latest OTP / Link: `GET /api/v1/otp/latest`
 
 ```bash
-# Direct mailbox: block up to 25s for a new GitHub OTP with id > 120
+# Direct mailbox (append redact=1 for zero-body redaction): block up to 25s for a new GitHub OTP with id > 120
 curl -s -H "Authorization: Bearer mht_your_readonly_token" \
-  "http://127.0.0.1:18888/api/v1/otp/latest?to=dev@example.com&sender=github&after_id=120&wait=25s"
+  "http://127.0.0.1:18888/api/v1/otp/latest?to=dev@example.com&sender=github&after_id=120&wait=25s&redact=1"
 
 # Catch-All domain / +alias signups: *@catchall.dev forwards to master@gmail.com with sub-address isolation
 curl -s -H "Authorization: Bearer mht_your_readonly_token" \
-  "http://127.0.0.1:18888/api/v1/otp/latest?to=reg%2B01@catchall.dev&sender=github&after_id=120&wait=25s"
+  "http://127.0.0.1:18888/api/v1/otp/latest?to=reg%2B01@catchall.dev&sender=github&after_id=120&wait=25s&redact=1"
 ```
 
 | Query Param | Description |
@@ -148,6 +148,7 @@ curl -s -H "Authorization: Bearer mht_your_readonly_token" \
 | `within` | Lookback window (default `30m`; accepts `5m`, `300`, or `0` / `all` for no limit) |
 | `unread_only` | Set `1` to match unread emails only |
 | `wait` | Long-poll duration (e.g. `25s` or `25`, max `60s`); omit or `0` to return immediately |
+| `redact` | Set `1` for zero-body minimal redaction: omits `snippet` and any email body content, returning only `otp_code`, `verify_url`, and envelope metadata |
 
 ```json
 {
@@ -169,7 +170,9 @@ curl -s -H "Authorization: Bearer mht_your_readonly_token" \
 
 ### 2. List Recent Messages: `GET /api/v1/messages`
 
-Supports `to`, `sender`, `within`, `only_otp=1`, `unread_only=1`, and `limit=10`.
+Supports `to` (or `email`), `sender` (or `from`), `within`, `only_otp=1`, `unread_only=1`, `redact=1` (omits `snippet` per message), and `limit=10`.
+
+> **Local CLI & AI Agent Extension Slot (Not Built into Official Releases)**: To prevent private email leakage, official Full / Lite binaries strictly uphold the *"never let AI read private email bodies by default"* boundary and **do not bundle** any CLI subcommands for terminal scripts or AI Coding Agents (such as Claude Code, Codex, Antigravity, or OpenClaw). External automation should connect via the `/tg` OTP Bot with `?redact=1` zero-body redaction; developers who wish to wrap existing local OTP and query capabilities into structured CLI subcommands on their own machine can build locally via the `//go:build custom_agent_cli` compile-time hook (`cmd/mailbox-hub/cli_ext_stub.go`) and `runtime.json` port discovery — see the [Local CLI / AI Agent Extension Guide](docs/local-agent-extension.md).
 
 ---
 

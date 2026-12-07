@@ -263,7 +263,13 @@ func (s *Server) handleAutomationLatestOTP(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// handleAutomationListMessages 供外部脚本批量拉取最近收件 JSON 列表
+// redactedAutomationMessageSummary 在 ?redact=1 最小脱敏模式下覆盖并省略内层 MessageSummary.Snippet 字段
+type redactedAutomationMessageSummary struct {
+	store.MessageSummary
+	Snippet string `json:"snippet,omitempty"`
+}
+
+// handleAutomationListMessages 供外部脚本批量拉取最近收件 JSON 列表（支持 ?redact=1 最小脱敏零摘要模式）
 func (s *Server) handleAutomationListMessages(w http.ResponseWriter, r *http.Request) {
 	if !s.checkAutomationToken(w, r) {
 		return
@@ -274,9 +280,13 @@ func (s *Server) handleAutomationListMessages(w http.ResponseWriter, r *http.Req
 		toEmail = q.Get("email")
 	}
 	sender := q.Get("sender")
+	if sender == "" {
+		sender = q.Get("from")
+	}
 	since := parseWithinDuration(q.Get("within"), 0)
 	onlyOTP := q.Get("only_otp") == "1"
 	unreadOnly := q.Get("unread_only") == "1"
+	redact := q.Get("redact") == "1" || strings.EqualFold(q.Get("redact"), "true")
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	if limit <= 0 {
 		limit = 10
@@ -304,7 +314,7 @@ func (s *Server) handleAutomationListMessages(w http.ResponseWriter, r *http.Req
 		UserAgent: r.UserAgent(),
 		ToFilter:  toEmail,
 		Sender:    sender,
-		Redacted:  false,
+		Redacted:  redact,
 		Found:     len(items) > 0,
 		HasOTP:    hasOTP,
 		HasVerify: hasVerify,
@@ -315,10 +325,20 @@ func (s *Server) handleAutomationListMessages(w http.ResponseWriter, r *http.Req
 	}
 	s.recordOTPAudit(auditEntry)
 
+	var outItems any = items
+	if redact {
+		redactedItems := make([]redactedAutomationMessageSummary, len(items))
+		for i := range items {
+			items[i].Snippet = ""
+			redactedItems[i] = redactedAutomationMessageSummary{MessageSummary: items[i]}
+		}
+		outItems = redactedItems
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":    true,
 		"count": len(items),
-		"items": items,
+		"items": outItems,
 	})
 }
 

@@ -391,8 +391,8 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
                         setPairingBaseUrl(e.target.value);
                       }}
                       placeholder={tr(
-                        '例如 http://192.168.1.10:18888 或 https://mail.example.com',
-                        'e.g. http://192.168.1.10:18888 or https://mail.example.com'
+                        '例如 http://127.0.0.1:18888 或 https://mail.example.com',
+                        'e.g. http://127.0.0.1:18888 or https://mail.example.com'
                       )}
                       className={`${inputClassName} py-1.5 font-mono`}
                     />

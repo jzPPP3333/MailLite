@@ -119,7 +119,7 @@ func hasExplicitSchemePrefix(s string) bool {
 	if strings.HasPrefix(head, "[") {
 		return false
 	}
-	// host:port 形态（如 192.168.1.5:8080/key）冒号后全为数字，属于端口而非 scheme
+	// host:port 形态（如 127.0.0.1:8080/key）冒号后全为数字，属于端口而非 scheme
 	rest := head[colonIdx+1:]
 	if rest != "" {
 		allDigits := true

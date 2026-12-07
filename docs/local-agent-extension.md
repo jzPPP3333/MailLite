@@ -5,7 +5,7 @@
 MailLite 的核心隐私原则是 **「默认绝不让 AI 读取你的私人邮件正文」**。电子邮箱通常包含银行账单、密码重置链接、工作机密与个人隐私通信；若官方二进制默认提供面向 AI Coding Agent（如 Claude Code、Codex、Antigravity、OpenClaw 等）的全信箱查信/读信 CLI，会无形中扩大隐私泄露面。
 
 因此：
-- **官方 Full / Lite 发行版**仅保留 `/tg`「验证码速递 Bot」及需要独立只读令牌（`mht_*`）鉴权的既有 `GET /api/v1/otp/latest` 接码接口（并新增 `?redact=1` 最小脱敏参数，物理隐藏 `snippet` 摘要与正文）；
+- **官方 Full / Lite 发行版**仅保留 `/tg`「验证码速递 Bot」及需要独立只读令牌（`mht_*`）鉴权的既有 `GET /api/v1/otp/latest` 与 `GET /api/v1/messages` 接口（均支持 `?redact=1` 最小脱敏参数，物理隐藏 `snippet` 摘要与正文）；
 - 若你确有在个人开发机上通过自定义 CLI 对接本机 AI Agent 的需求，本项目在源码中预留了零侵入的编译期扩展位，你可以按需在**本地自行构建**。
 
 ---
@@ -14,7 +14,7 @@ MailLite 的核心隐私原则是 **「默认绝不让 AI 读取你的私人邮�
 
 ### 1. 编译期子命令钩子（`//go:build custom_agent_cli`）
 
-`cmd/mailbox-hub/cli_ext_stub.go` 在默认编译下仅提供空钩子 `runCustomSubcommand`。你可以在本地新建一个不被提交至主仓库的文件 `cmd/mailbox-hub/cli_ext_local.go`：
+`cmd/mailbox-hub/cli_ext_stub.go` 在默认编译下仅提供空钩子 `runCustomSubcommand`。你可以在本地新建 `cmd/mailbox-hub/cli_ext_local.go`（已被 `.gitignore` 匹配 `cmd/mailbox-hub/*_local.go` 自动忽略，防止误提交至主仓库）：
 
 ```go
 //go:build custom_agent_cli
@@ -22,19 +22,66 @@ MailLite 的核心隐私原则是 **「默认绝不让 AI 读取你的私人邮�
 package main
 
 import (
+	"encoding/json"
+	"flag"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"mailbox-hub/internal/config"
 )
 
 func runCustomSubcommand(cmd string, args []string) bool {
 	if cmd != "otp" {
 		return false
 	}
-	// 在此按需实现你自己的结构化 JSON 输出逻辑：
-	// 1. 读取 ~/.mailbox-hub/runtime.json（或指定 --data-dir 下的 runtime.json）自动定位活跃桌面端/守护进程端口
-	// 2. 携带环境变量 MAILLITE_API_TOKEN (mht_*) 请求:
-	//    GET http://127.0.0.1:<port>/api/v1/otp/latest?redact=1&wait=25s&to=...&sender=...
-	fmt.Println("custom local otp extension placeholder:", args)
+	cfg, _ := config.Default()
+	fs := flag.NewFlagSet("otp", flag.ExitOnError)
+	to := fs.String("to", "", "收件邮箱或 Catch-All 子地址过滤")
+	sender := fs.String("sender", "", "发件人地址或名称关键字")
+	wait := fs.String("wait", "25s", "阻塞等码时长（上限 60s）")
+	dataDir := fs.String("data-dir", cfg.DataDir, "数据目录（用于读取 runtime.json 自动定位端口）")
+	_ = fs.Parse(args)
+
+	baseURL := "http://127.0.0.1:18888"
+	if raw, err := os.ReadFile(filepath.Join(*dataDir, "runtime.json")); err == nil {
+		var rt struct {
+			URL string `json:"url"`
+		}
+		if json.Unmarshal(raw, &rt) == nil && strings.TrimSpace(rt.URL) != "" {
+			baseURL = strings.TrimRight(strings.TrimSpace(rt.URL), "/")
+		}
+	}
+
+	token := strings.TrimSpace(os.Getenv("MAILLITE_API_TOKEN"))
+	if token == "" {
+		fmt.Fprintln(os.Stderr, `{"ok":false,"error":"missing MAILLITE_API_TOKEN"}`)
+		os.Exit(1)
+	}
+
+	q := url.Values{"redact": {"1"}, "wait": {*wait}}
+	if *to != "" {
+		q.Set("to", *to)
+	}
+	if *sender != "" {
+		q.Set("sender", *sender)
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, baseURL+"/api/v1/otp/latest?"+q.Encode(), nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := (&http.Client{Timeout: 65 * time.Second}).Do(req)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "{\"ok\":false,\"error\":%q}\n", err.Error())
+		os.Exit(1)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(os.Stdout, resp.Body)
+	fmt.Println()
 	return true
 }
 ```
