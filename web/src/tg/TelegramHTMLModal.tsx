@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Languages,
@@ -39,9 +39,12 @@ import {
 import { useMailDisplayPrefs } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
 import {
+  formatSmartActionButtonLabel,
+  resolveSmartMailActionLink,
+} from '../utils/mailActionLink';
+import {
   extractDistinctToAddress,
   formatTGBytes,
-  isSafeHttpUrl,
 } from './tgUtils';
 
 interface TelegramHTMLModalProps {
@@ -63,7 +66,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
   onClose,
   onTranslationCached,
 }) => {
-  const { tr } = useI18n();
+  const { isEn, tr } = useI18n();
   const hostApp = useIsHostApp();
   const { allowRemoteImages: defaultAllowRemoteImages } = useMailDisplayPrefs();
   const [mode, setMode] = useState<'orig' | 'zh' | 'bilingual'>('orig');
@@ -106,6 +109,24 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [message, onClose]);
+
+  const smartActionLink = useMemo(() => {
+    if (!message) return null;
+    return resolveSmartMailActionLink({
+      verifyUrl: message.verify_url,
+      subject: message.subject,
+      htmlBody: message.html_body,
+      textBody: message.text_body,
+      direction: message.direction,
+    });
+  }, [
+    message?.id,
+    message?.verify_url,
+    message?.subject,
+    message?.html_body,
+    message?.text_body,
+    message?.direction,
+  ]);
 
   if (!message) return null;
 
@@ -343,9 +364,9 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
           </div>
         )}
 
-        {/* 验证码与附件快捷条 */}
+        {/* 验证码、操作链接与附件快捷条 */}
         {(message.otp_code ||
-          isSafeHttpUrl(message.verify_url) ||
+          Boolean(smartActionLink) ||
           message.attachments.some((att) => !att.is_inline)) && (
           <div className="px-4 py-2 bg-slate-50 dark:bg-tg-canvas-deep border-b border-slate-200 dark:border-tg-border flex flex-wrap items-center justify-between gap-2 shrink-0">
             {message.otp_code && (
@@ -376,26 +397,31 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
               </div>
             )}
 
-            {isSafeHttpUrl(message.verify_url) && (
-              <div className="flex items-center gap-1.5">
+            {smartActionLink && (
+              <div className="flex items-center gap-1.5 min-w-0">
                 <a
-                  href={message.verify_url}
+                  href={smartActionLink.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-tg-accent hover:bg-tg-accent-hover text-white text-xs font-medium"
+                  title={smartActionLink.url}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-tg-accent hover:bg-tg-accent-hover text-white text-xs font-medium max-w-[280px]"
                 >
-                  <Link2 className="w-3 h-3" />
-                  <span>{tr('打开确认链接', 'Open Verification Link')}</span>
-                  <ExternalLink className="w-3 h-3 opacity-85" />
+                  <Link2 className="w-3 h-3 shrink-0" />
+                  <span className="truncate">
+                    {smartActionLink.isVerify
+                      ? tr('打开确认链接', 'Open Verification Link')
+                      : formatSmartActionButtonLabel(smartActionLink, isEn)}
+                  </span>
+                  <ExternalLink className="w-3 h-3 opacity-85 shrink-0" />
                 </a>
                 <button
                   type="button"
                   onClick={async () => {
-                    await copyText(message.verify_url!);
+                    await copyText(smartActionLink.url);
                     setCopiedVerify(true);
                     setTimeout(() => setCopiedVerify(false), 1800);
                   }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white dark:bg-tg-panel-alt border border-slate-200 dark:border-tg-border-strong text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white dark:bg-tg-panel-alt border border-slate-200 dark:border-tg-border-strong text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer shrink-0"
                 >
                   {copiedVerify ? (
                     <>

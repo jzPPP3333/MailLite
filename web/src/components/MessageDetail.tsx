@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   MailOpen,
   Mail,
@@ -46,6 +46,11 @@ import {
   type DefaultMailBodyMode,
 } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
+import {
+  formatSmartActionButtonLabel,
+  resolveSmartMailActionLink,
+  splitPlainTextWithLinks,
+} from '../utils/mailActionLink';
 import { NativeRichMailBody } from '../tg/NativeRichMailBody';
 import {
   AttachmentPreviewModal,
@@ -239,6 +244,24 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     }, 120);
     return () => window.clearTimeout(timer);
   }, [loading, detail]);
+
+  const smartActionLink = useMemo(() => {
+    if (!detail) return null;
+    return resolveSmartMailActionLink({
+      verifyUrl: detail.verify_url,
+      subject: detail.subject,
+      htmlBody: detail.html_body,
+      textBody: detail.text_body,
+      direction: detail.direction,
+    });
+  }, [
+    detail?.id,
+    detail?.verify_url,
+    detail?.subject,
+    detail?.html_body,
+    detail?.text_body,
+    detail?.direction,
+  ]);
 
   const islandShellCls =
     'flex-1 bg-white dark:bg-[#12161f] md:rounded-2xl md:border md:border-[#dce1e9] md:dark:border-white/[0.08] md:shadow-2xs md:overflow-hidden';
@@ -822,14 +845,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
         const isOutboundDetail = detail.direction === 'outbound';
         const avatarAddr = isOutboundDetail ? detail.to_address : detail.from_address;
         const avatarLabel = isOutboundDetail ? detail.to_address : detail.from_name;
-        const validVerifyUrl =
-          detail.verify_url && /^https?:\/\//i.test(detail.verify_url.trim())
-            ? detail.verify_url.trim()
-            : '';
         const showBlockedImgHint =
           viewMode === 'html' && detail.has_remote_images && !allowRemoteImages;
         const showSmartStrip =
-          Boolean(detail.otp_code) || Boolean(validVerifyUrl) || showBlockedImgHint;
+          Boolean(detail.otp_code) || Boolean(smartActionLink) || showBlockedImgHint;
 
         return (
           <div className="px-4 md:px-6 pt-4 pb-3.5 bg-white dark:bg-[#12161f] border-b border-[#eef1f6] dark:border-white/[0.07] shrink-0 space-y-3">
@@ -966,25 +985,28 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   </span>
                 )}
 
-                {validVerifyUrl && (
-                  <div className="inline-flex items-center gap-1.5">
+                {smartActionLink && (
+                  <div className="inline-flex items-center gap-1.5 min-w-0">
                     <a
-                      href={validVerifyUrl}
+                      href={smartActionLink.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] bg-blue-50 hover:bg-blue-100/80 dark:bg-blue-500/16 dark:hover:bg-blue-500/24 border border-blue-200/90 dark:border-blue-500/30 text-blue-700 dark:text-blue-300 font-medium transition-colors"
+                      title={smartActionLink.url}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] bg-blue-50 hover:bg-blue-100/80 dark:bg-blue-500/16 dark:hover:bg-blue-500/24 border border-blue-200/90 dark:border-blue-500/30 text-blue-700 dark:text-blue-300 font-medium transition-colors max-w-[280px]"
                     >
                       <ExternalLink className="w-3 h-3 shrink-0" />
-                      <span>{tr('打开确认链接', 'Open Link')}</span>
+                      <span className="truncate">
+                        {formatSmartActionButtonLabel(smartActionLink, isEn)}
+                      </span>
                     </a>
                     <button
                       type="button"
                       onClick={async () => {
-                        await copyText(validVerifyUrl);
+                        await copyText(smartActionLink.url);
                         setCopiedVerify(true);
                         setTimeout(() => setCopiedVerify(false), 1800);
                       }}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11.3px] text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-200 font-medium cursor-pointer"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11.3px] text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-200 font-medium cursor-pointer shrink-0"
                     >
                       {copiedVerify ? (
                         <>
@@ -1122,16 +1144,32 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 />
               ) : (
                 <pre className="whitespace-pre-wrap break-words font-sans text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
-                  {showTranslated
-                    ? transMode === 'bilingual' && detail.text_body
-                      ? `${detail.text_body}\n\n──────── ${tr('中文译文', 'Translation')} ────────\n\n${translatedBody}`
-                      : translatedBody ||
-                        tr('（无纯文本译文）', '(No plain-text translation)')
-                    : detail.text_body ||
-                      tr(
-                        '（此邮件无纯文本内容）',
-                        '(No plain-text content in this message)'
-                      )}
+                  {splitPlainTextWithLinks(
+                    showTranslated
+                      ? transMode === 'bilingual' && detail.text_body
+                        ? `${detail.text_body}\n\n──────── ${tr('中文译文', 'Translation')} ────────\n\n${translatedBody}`
+                        : translatedBody ||
+                          tr('（无纯文本译文）', '(No plain-text translation)')
+                      : detail.text_body ||
+                        tr(
+                          '（此邮件无纯文本内容）',
+                          '(No plain-text content in this message)'
+                        )
+                  ).map((seg, idx) =>
+                    seg.type === 'link' && seg.href ? (
+                      <a
+                        key={idx}
+                        href={seg.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-blue-600 dark:text-blue-400 underline underline-offset-2 hover:text-blue-500 break-all"
+                      >
+                        {seg.text}
+                      </a>
+                    ) : (
+                      <React.Fragment key={idx}>{seg.text}</React.Fragment>
+                    )
+                  )}
                 </pre>
               )}
             </div>
