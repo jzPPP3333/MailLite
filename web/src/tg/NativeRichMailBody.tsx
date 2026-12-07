@@ -506,9 +506,23 @@ const NAMED_CSS_RGB: Record<string, [number, number, number]> = {
   darkslategray: [47, 79, 79],
   navy: [0, 0, 128],
   darkblue: [0, 0, 139],
-  mediumblue: [0, 205, 205],
+  mediumblue: [0, 0, 205],
   blue: [0, 0, 255],
 };
+
+function parseCssChannelValue(token: string, isAlpha: boolean): number {
+  const t = token.trim();
+  if (!t) return NaN;
+  if (t.endsWith('%')) {
+    const pct = parseFloat(t.slice(0, -1));
+    if (!Number.isFinite(pct)) return NaN;
+    const clamped = Math.min(100, Math.max(0, pct));
+    return isAlpha ? clamped / 100 : (clamped / 100) * 255;
+  }
+  const num = parseFloat(t);
+  if (!Number.isFinite(num)) return NaN;
+  return isAlpha ? Math.min(1, Math.max(0, num)) : Math.min(255, Math.max(0, num));
+}
 
 function parseSimpleCssColor(
   raw: string,
@@ -565,10 +579,10 @@ function parseSimpleCssColor(
   if (m) {
     const parts = m[1].replace(/\//g, ',').split(/[,\s]+/).filter(Boolean);
     if (parts.length >= 3) {
-      const r = parseFloat(parts[0]);
-      const g = parseFloat(parts[1]);
-      const b = parseFloat(parts[2]);
-      const a = parts.length >= 4 ? parseFloat(parts[3]) : 1;
+      const r = parseCssChannelValue(parts[0], false);
+      const g = parseCssChannelValue(parts[1], false);
+      const b = parseCssChannelValue(parts[2], false);
+      const a = parts.length >= 4 ? parseCssChannelValue(parts[3], true) : 1;
       if ([r, g, b, a].every(Number.isFinite)) return [r, g, b, a];
     }
   }
