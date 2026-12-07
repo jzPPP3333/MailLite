@@ -92,7 +92,11 @@ func (s *Server) handleGetMessageHTML(w http.ResponseWriter, r *http.Request) {
 		} else if strings.TrimSpace(detail.TranslatedBody) != "" {
 			copied.HTMLBody = ""
 			if tMode == "bilingual" && strings.TrimSpace(detail.TextBody) != "" {
-				copied.TextBody = detail.TextBody + "\n\n──────── 中文译文 ────────\n\n" + detail.TranslatedBody
+				sepTitle := "中文译文"
+				if translate.DetectTargetLanguage(detail.Subject, detail.TextBody, detail.HTMLBody) == "en" {
+					sepTitle = "English Translation"
+				}
+				copied.TextBody = detail.TextBody + "\n\n──────── " + sepTitle + " ────────\n\n" + detail.TranslatedBody
 			} else {
 				copied.TextBody = detail.TranslatedBody
 			}

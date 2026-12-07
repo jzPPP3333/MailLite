@@ -51,6 +51,10 @@ import {
   resolveSmartMailActionLink,
   splitPlainTextWithLinks,
 } from '../utils/mailActionLink';
+import {
+  detectMailTargetLang,
+  isStaleSameLangTranslation,
+} from '../utils/mailLanguage';
 import { NativeRichMailBody } from '../tg/NativeRichMailBody';
 import {
   AttachmentPreviewModal,
@@ -270,7 +274,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   ]);
 
   const islandShellCls =
-    'flex-1 bg-white dark:bg-[#12161f] md:rounded-2xl md:border md:border-[#dce1e9] md:dark:border-white/[0.08] md:shadow-2xs md:overflow-hidden';
+    'flex-1 min-h-0 overflow-hidden bg-white dark:bg-[#12161f] md:rounded-2xl md:border md:border-[#dce1e9] md:dark:border-white/[0.08] md:shadow-2xs';
 
   if (loading && !detail && showInitialLoading) {
     return (
@@ -336,15 +340,30 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     setTimeout(() => setCopiedOTP(false), 1800);
   };
 
+  const targetTranslateLang = detectMailTargetLang(
+    detail.subject,
+    detail.text_body,
+    detail.html_body
+  );
+
   const handleToggleTranslate = async (force = false) => {
     if (IS_LITE_EDITION) return;
     if (!force && showTranslated) {
       setShowTranslated(false);
       return;
     }
+    const staleSameLang = isStaleSameLangTranslation({
+      origSubject: detail.subject,
+      origText: detail.text_body,
+      origHTML: detail.html_body,
+      transSubject: translatedSubject,
+      transBody: translatedBody,
+      transHTML: translatedHTML,
+    });
     const readyCached =
-      (Boolean(detail.html_body) ? hasTranslatedHTML : Boolean(translatedBody)) ||
-      (!detail.html_body && Boolean(translatedSubject));
+      !staleSameLang &&
+      ((Boolean(detail.html_body) ? hasTranslatedHTML : Boolean(translatedBody)) ||
+        (!detail.html_body && Boolean(translatedSubject)));
 
     if (!force && readyCached) {
       setShowTranslated(true);
@@ -437,6 +456,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 title={
                   showTranslated
                     ? tr('切回原文（在 ⋯ 菜单可切双语对照）', 'Show original (Bilingual mode in ⋯ menu)')
+                    : targetTranslateLang === 'en'
+                    ? tr('一键保留排版译为英文', 'Translate to English')
                     : tr('一键保留排版译为中文', 'Translate to Chinese')
                 }
                 className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
@@ -1101,7 +1122,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       })()}
 
       {/* 无套娃平铺信纸正文区（严格锁定 px-4 md:px-6 24px 垂直左对齐基准线） */}
-      <div className="flex-1 overflow-hidden flex flex-col bg-white dark:bg-[#12161f]">
+      <div className="flex-1 min-h-0 overflow-hidden flex flex-col bg-white dark:bg-[#12161f] desktop-no-drag">
         {(() => {
           const needsBilingualSandbox =
             bodyMode === 'rich' &&
@@ -1113,7 +1134,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
           if (useOriginalSandbox) {
             return (
-              <div className="flex-1 px-4 md:px-6 py-3.5 overflow-hidden flex flex-col">
+              <div className="flex-1 min-h-0 px-4 md:px-6 py-3.5 overflow-hidden flex flex-col desktop-no-drag">
                 <MailSandboxFrame
                   frameKey={`${detail.id}-${showTranslated ? transMode : 'orig'}-${transRev}-${
                     effectiveMailDark ? 'dark' : 'light'
@@ -1138,7 +1159,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
           return (
             <div
               ref={richScrollRef}
-              className="w-full flex-1 bg-white dark:bg-[#12161f] px-4 md:px-6 py-5 overflow-y-auto"
+              className="w-full flex-1 min-h-0 bg-white dark:bg-[#12161f] px-4 md:px-6 py-5 overflow-y-auto desktop-no-drag"
             >
               {activeRichHTML ? (
                 forceLightMail && resolvedTheme === 'dark' ? (
@@ -1169,7 +1190,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   {splitPlainTextWithLinks(
                     showTranslated
                       ? transMode === 'bilingual' && detail.text_body
-                        ? `${detail.text_body}\n\n──────── ${tr('中文译文', 'Translation')} ────────\n\n${translatedBody}`
+                        ? `${detail.text_body}\n\n──────── ${
+                            targetTranslateLang === 'en'
+                              ? tr('英文译文', 'English Translation')
+                              : tr('中文译文', 'Chinese Translation')
+                          } ────────\n\n${translatedBody}`
                         : translatedBody ||
                           tr('（无纯文本译文）', '(No plain-text translation)')
                       : detail.text_body ||

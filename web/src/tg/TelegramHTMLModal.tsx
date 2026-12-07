@@ -43,6 +43,10 @@ import {
   resolveSmartMailActionLink,
 } from '../utils/mailActionLink';
 import {
+  detectMailTargetLang,
+  isStaleSameLangTranslation,
+} from '../utils/mailLanguage';
+import {
   extractDistinctToAddress,
   formatTGBytes,
 } from './tgUtils';
@@ -140,14 +144,30 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
   const effectiveMailDark =
     mailDarkOverride !== null ? mailDarkOverride : resolvedTheme === 'dark';
 
+  const targetTranslateLang = detectMailTargetLang(
+    message.subject,
+    message.text_body,
+    message.html_body
+  );
+
   const ensureTranslated = async (
     targetMode: 'zh' | 'bilingual',
     force = false
   ) => {
     if (IS_LITE_EDITION) return;
-    const ready = message.has_html
-      ? hasTranslatedHTML
-      : Boolean(message.translated_body || translatedSubject);
+    const staleSameLang = isStaleSameLangTranslation({
+      origSubject: message.subject,
+      origText: message.text_body,
+      origHTML: message.html_body,
+      transSubject: translatedSubject || message.translated_subject,
+      transBody: message.translated_body,
+      transHTML: message.translated_html,
+    });
+    const ready =
+      !staleSameLang &&
+      (message.has_html
+        ? hasTranslatedHTML
+        : Boolean(message.translated_body || translatedSubject));
 
     if (!force && ready) {
       setMode(targetMode);
@@ -263,7 +283,11 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                     ) : (
                       <Languages className="w-3 h-3" />
                     )}
-                    <span>{tr('中文', 'Chinese')}</span>
+                    <span>
+                      {targetTranslateLang === 'en'
+                        ? tr('英文', 'English')
+                        : tr('中文', 'Chinese')}
+                    </span>
                   </button>
                   <button
                     disabled={translating}
@@ -504,7 +528,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
         )}
 
         {/* 安全隔离双缓冲沙箱 iframe */}
-        <div className="flex-1 p-2 sm:p-3 bg-slate-100 dark:bg-tg-canvas overflow-hidden flex flex-col">
+        <div className="flex-1 min-h-0 p-2 sm:p-3 bg-slate-100 dark:bg-tg-canvas overflow-hidden flex flex-col desktop-no-drag">
           <MailSandboxFrame
             frameKey={`${message.id}-${mode}-${transRev}-${
               effectiveMailDark ? 'dark' : 'light'

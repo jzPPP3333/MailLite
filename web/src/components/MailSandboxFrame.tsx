@@ -99,18 +99,19 @@ export const MailSandboxFrame: React.FC<MailSandboxFrameProps> = ({
 
   return (
     <div
-      className={`relative w-full flex-1 rounded-xl border overflow-hidden ${
+      className={`relative w-full flex-1 min-h-0 rounded-xl border overflow-hidden desktop-no-drag ${
         surfaceDark ? darkSurfaceClassName : lightSurfaceClassName
       }`}
     >
       {slots.map((slot) => {
         const isVisibleForeground = slot.ready;
-        // 有顶层已就绪旧帧遮挡时，底层待就绪新帧保持 opacity-100 触发浏览器立即光栅化；无遮挡首次打开时用 opacity-0 屏蔽 about:blank
+        // 注意：后台预渲染帧通过 z-0 置于 z-10 已就绪旧帧下方自然遮挡，避免对 iframe 施加 pointer-events:none
+        // 导致 macOS WebKit (Safari / WKWebView) 子帧在 onLoad 合成期被排除出异步滚轮命中区 (EventRegion) 而无法滚轮上下滑动
         const stateCls = isVisibleForeground
-          ? 'opacity-100 z-10'
+          ? 'opacity-100 z-10 pointer-events-auto'
           : hasReadyBackdrop
-          ? 'opacity-100 pointer-events-none z-0'
-          : 'opacity-0 pointer-events-none z-0';
+          ? 'opacity-100 z-0'
+          : 'opacity-0 z-0';
 
         return (
           <iframe

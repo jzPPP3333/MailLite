@@ -17,6 +17,7 @@ import { useI18n } from '../i18n';
 import { useMailDisplayPrefs, type DefaultMailBodyMode } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
 import type { ActiveChatTarget } from './TelegramChatList';
+import { isStaleSameLangTranslation } from '../utils/mailLanguage';
 import {
   TelegramBodyModeSwitcher,
   TelegramMessageAccountBadge,
@@ -401,8 +402,18 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
       await ensureFullMessageBodies(msg);
     }
 
+    const staleSameLang = isStaleSameLangTranslation({
+      origSubject: msg.subject,
+      origText: fullTextById[msg.id] ?? msg.text_body,
+      origHTML: fullHTMLById[msg.id] ?? msg.html_body,
+      transSubject: msg.translated_subject,
+      transBody: msg.translated_body,
+      transHTML: fullTransHTMLById[msg.id] ?? msg.translated_html,
+    });
     const hasReadyTranslation = Boolean(
-      (msg.translated_body || msg.translated_subject) && (!wantsRichHTML || msg.has_translated_html)
+      !staleSameLang &&
+        (msg.translated_body || msg.translated_subject) &&
+        (!wantsRichHTML || msg.has_translated_html)
     );
     if (hasReadyTranslation) {
       setTranslatedOpenIds((prev) => ({ ...prev, [msg.id]: true }));
@@ -528,7 +539,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         const end = e.changedTouches[0];
         if (end.clientX - start.x > 68 && Math.abs(end.clientY - start.y) < 42) onBackMobile();
       }}
-      className="flex-1 min-w-0 h-full flex flex-col relative tg-chat-wallpaper desktop-titlebar-pad"
+      className="flex-1 min-w-0 min-h-0 overflow-hidden h-full flex flex-col relative tg-chat-wallpaper desktop-titlebar-pad"
     >
       <TelegramStreamHeader
         activeChat={activeChat} meta={headerMeta} currentSenderThread={currentSenderThread}
@@ -562,7 +573,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         onClick={() => {
           if (mobileMenuMsgId !== null) setMobileMenuMsgId(null);
         }}
-        className="flex-1 overflow-y-auto px-3.5 sm:px-6 lg:px-8 pt-4 pb-6"
+        className="flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-6 lg:px-8 pt-4 pb-6 desktop-no-drag"
       >
         <div className="max-w-[812px] mx-auto space-y-3.5">
           {orderedMessages.length < total && (

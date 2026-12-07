@@ -885,7 +885,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         position: relative !important;
         contain: layout style !important;
         isolation: isolate !important;
-        overflow-x: hidden !important;
+        overflow-x: clip !important;
         overflow-y: visible !important;
         max-width: 100% !important;
         color-scheme: ${adaptDarkColors ? 'dark' : 'light'};
@@ -904,7 +904,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         max-width: 100%;
         height: auto !important;
         max-height: none !important;
-        overflow-x: hidden;
+        overflow-x: clip;
         overflow-y: visible !important;
         word-wrap: break-word;
         overflow-wrap: anywhere;
@@ -1116,7 +1116,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
             bodyContainer.style.width = `${naturalWidth}px`;
             bodyContainer.style.maxWidth = 'none';
             bodyContainer.style.setProperty('zoom', ratio.toFixed(4));
-            scrollWrap.style.overflowX = 'hidden';
+            scrollWrap.style.overflowX = 'clip';
             scrollWrap.style.setProperty('overflow-y', 'visible', 'important');
             isZoomed = true;
             return;
@@ -1125,8 +1125,8 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
           scrollWrap.style.setProperty('overflow-y', 'hidden', 'important');
           return;
         }
-        // 非超宽内容保持 overflow-x: hidden + overflow-y: visible，避免在 macOS WebKit (Safari / WKWebView) 下创建多余 ScrollableArea 劫持垂直滚轮
-        scrollWrap.style.overflowX = 'hidden';
+        // 非超宽内容使用 overflow-x: clip + overflow-y: visible（遵循 CSS Overflow 3 规范，避免 hidden 将另一轴 visible 提升为 auto 而创建多余 Scroll Container 劫持滚轮）
+        scrollWrap.style.overflowX = 'clip';
         scrollWrap.style.setProperty('overflow-y', 'visible', 'important');
       } finally {
         fittingInProgress = false;

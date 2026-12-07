@@ -706,16 +706,27 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 <meta name="referrer" content="no-referrer">
 <base target="_blank">
 <style>
-  html, body {
+  html {
+    margin: 0;
+    padding: 0;
+    height: auto !important;
+    background: #0f172a;
+    overflow-x: auto;
+    overflow-y: auto;
+  }
+  body {
     margin: 0;
     padding: 16px 20px;
+    height: auto !important;
+    min-height: 100%;
+    box-sizing: border-box;
     background: #0f172a;
     color: #e2e8f0;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
     font-size: 14px;
     line-height: 1.65;
     word-wrap: break-word;
-    overflow-x: auto;
+    overflow: visible !important;
   }
   a { color: #60a5fa; }
   pre, code { white-space: pre-wrap; word-break: break-word; }
@@ -740,13 +751,23 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 <meta name="referrer" content="no-referrer">
 <base target="_blank">
 <style>
-  html, body {
+  html {
     margin: 0;
     padding: 0;
-    min-height: 100%;
+    height: auto !important;
     background: #0f172a !important;
     color: #e2e8f0 !important;
     overflow-x: auto;
+    overflow-y: auto;
+  }
+  body {
+    margin: 0;
+    padding: 0;
+    height: auto !important;
+    min-height: 100%;
+    background: #0f172a !important;
+    color: #e2e8f0 !important;
+    overflow: visible !important;
   }
   .mh-mail-canvas {
     min-height: 100vh;
@@ -793,16 +814,27 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 <meta name="referrer" content="no-referrer">
 <base target="_blank">
 <style>
-  html, body {
+  html {
+    margin: 0;
+    padding: 0;
+    height: auto !important;
+    background: #ffffff;
+    overflow-x: auto;
+    overflow-y: auto;
+  }
+  body {
     margin: 0;
     padding: 16px 20px;
+    height: auto !important;
+    min-height: 100%;
+    box-sizing: border-box;
     background: #ffffff;
     color: #1e293b;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
     font-size: 14px;
     line-height: 1.6;
     word-wrap: break-word;
-    overflow-x: auto;
+    overflow: visible !important;
   }
   img { max-width: 100%; height: auto; }
   tr > td:not(:only-child) img, tr > th:not(:only-child) img { max-width: none; }

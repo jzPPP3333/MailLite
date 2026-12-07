@@ -16,6 +16,7 @@ import {
   resolveSmartMailActionLink,
   type SmartMailActionLink,
 } from '../../utils/mailActionLink';
+import { detectMailTargetLang } from '../../utils/mailLanguage';
 import { NativeRichMailBody } from '../NativeRichMailBody';
 import {
   estimateBubbleVisualLength, extractDistinctToAddress, formatTGBytes,
@@ -140,12 +141,18 @@ export const TelegramMessageActions: React.FC<{
         </button>
       )}
 
-      {!IS_LITE_EDITION && !isOutbound && (
+      {!IS_LITE_EDITION && (
         <button
           type="button"
           disabled={isTranslating}
           onClick={onToggleTranslate}
-          title={isTranslatedOpen ? tr('切回原文', 'Show original') : tr('原位译为中文', 'Translate inline')}
+          title={
+            isTranslatedOpen
+              ? tr('切回原文', 'Show original')
+              : detectMailTargetLang(msg.subject, msg.text_body, msg.html_body) === 'en'
+              ? tr('原位译为英文', 'Translate to English')
+              : tr('原位译为中文', 'Translate to Chinese')
+          }
           className={`p-1.5 rounded-full transition-colors cursor-pointer ${
             isTranslatedOpen
               ? 'bg-tg-accent text-white'
