@@ -7,6 +7,11 @@ import {
   api, copyText, type Account, type ChatBubbleMessage, type MessageSummary,
   type SenderThread, type TGPrefAction,
 } from '../api/client';
+import {
+  AttachmentPreviewModal,
+  type PreviewAttachmentTarget,
+} from '../components/AttachmentPreviewModal';
+import { SenderAvatar } from '../components/SenderAvatar';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs, type DefaultMailBodyMode } from '../mailPrefs';
@@ -111,6 +116,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const [mobileMenuMsgId, setMobileMenuMsgId] = useState<number | null>(null);
   const [quotedMsg, setQuotedMsg] = useState<ChatBubbleMessage | null>(null);
   const [richModeOverrideIds, setRichModeOverrideIds] = useState<Record<number, DefaultMailBodyMode>>({});
+  const [previewTarget, setPreviewTarget] = useState<PreviewAttachmentTarget | null>(null);
 
   const [copiedId, setCopiedId] = useState<string | number | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
@@ -633,13 +639,33 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                     <div className="group/msg relative w-full rounded-[18px] bg-[#f8f8fa] dark:bg-tg-bubble-in border border-black/[0.07] dark:border-white/[0.08] p-4 transition-colors">
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div
-                            className={`w-9 h-9 ${
-                              !isOutbound && headerMeta.isFeedSender ? 'rounded-[9px]' : 'rounded-full'
-                            } bg-gradient-to-br ${getAvatarGradient(avatarSeed)} text-white font-bold text-xs flex items-center justify-center shrink-0`}
-                          >
-                            {avatarInitials}
-                          </div>
+                          {isOutbound ? (
+                            <div
+                              className={`w-9 h-9 rounded-full bg-gradient-to-br ${getAvatarGradient(
+                                avatarSeed
+                              )} text-white font-bold text-xs flex items-center justify-center shrink-0`}
+                            >
+                              {avatarInitials}
+                            </div>
+                          ) : (
+                            <SenderAvatar
+                              address={msg.from_address || avatarSeed}
+                              name={msg.from_name}
+                              sizeClass="w-9 h-9"
+                              roundedClass={headerMeta.isFeedSender ? 'rounded-[9px]' : 'rounded-full'}
+                              tgFallback={
+                                <div
+                                  className={`w-9 h-9 ${
+                                    headerMeta.isFeedSender ? 'rounded-[9px]' : 'rounded-full'
+                                  } bg-gradient-to-br ${getAvatarGradient(
+                                    avatarSeed
+                                  )} text-white font-bold text-xs flex items-center justify-center shrink-0`}
+                                >
+                                  {avatarInitials}
+                                </div>
+                              }
+                            />
+                          )}
                           <div className="min-w-0">
                             <div className="text-[14px] font-bold text-[#1d1d1f] dark:text-tg-text break-words leading-snug">
                               {isTranslatedOpen && msg.translated_subject
@@ -687,6 +713,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         onCopyTextWithKey={handleCopyTextWithKey}
                         onChangeModeOverride={changeModeOverride}
                         onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                        onPreviewAttachment={(att) =>
+                          setPreviewTarget({ messageId: msg.id, attachment: att })
+                        }
                       />
                     </div>
                   ) : isOutbound ? (
@@ -749,6 +778,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                             onCopyTextWithKey={handleCopyTextWithKey}
                             onChangeModeOverride={changeModeOverride}
                             onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                            onPreviewAttachment={(att) =>
+                              setPreviewTarget({ messageId: msg.id, attachment: att })
+                            }
                           />
                         </div>
 
@@ -788,15 +820,23 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                       )}
 
                       <div className="flex items-end justify-start gap-2 max-w-full">
-                        <div
-                          className={`w-6.5 h-6.5 ${
-                            headerMeta.isFeedSender ? 'rounded-[7px]' : 'rounded-full'
-                          } bg-gradient-to-br ${getAvatarGradient(
-                            avatarSeed
-                          )} text-white font-bold text-[10px] flex items-center justify-center shrink-0 mb-0.5 shadow-2xs`}
-                        >
-                          {avatarInitials}
-                        </div>
+                        <SenderAvatar
+                          address={msg.from_address || avatarSeed}
+                          name={msg.from_name}
+                          sizeClass="w-6.5 h-6.5 mb-0.5 shadow-2xs"
+                          roundedClass={headerMeta.isFeedSender ? 'rounded-[7px]' : 'rounded-full'}
+                          tgFallback={
+                            <div
+                              className={`w-6.5 h-6.5 ${
+                                headerMeta.isFeedSender ? 'rounded-[7px]' : 'rounded-full'
+                              } bg-gradient-to-br ${getAvatarGradient(
+                                avatarSeed
+                              )} text-white font-bold text-[10px] flex items-center justify-center shrink-0`}
+                            >
+                              {avatarInitials}
+                            </div>
+                          }
+                        />
 
                         <div
                           className={`relative w-fit ${
@@ -847,6 +887,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                             onCopyTextWithKey={handleCopyTextWithKey}
                             onChangeModeOverride={changeModeOverride}
                             onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                            onPreviewAttachment={(att) =>
+                              setPreviewTarget({ messageId: msg.id, attachment: att })
+                            }
                           />
                         </div>
                       </div>
@@ -994,6 +1037,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         onPrefAction={onPrefAction} onMarkChatAllRead={onMarkChatAllRead}
         onOpenComposeWithDraft={onOpenComposeWithDraft} onSentMessage={onSentMessage}
         onScrollToBottom={scrollToBottom}
+      />
+
+      <AttachmentPreviewModal
+        target={previewTarget}
+        onClose={() => setPreviewTarget(null)}
       />
     </main>
   );

@@ -224,3 +224,104 @@ func TestParseAppleMailInlinePDFNestedRFC822AndUnpaddedBase64(t *testing.T) {
 		t.Fatalf("Apple Mail inline PDF 与转发 .eml 附件应完整保留: has=%v, count=%d", parsed.HasAttachments, len(parsed.Attachments))
 	}
 }
+
+func TestParseCcHeaderRecipientListAndBuildEMLRoundTrip(t *testing.T) {
+	// 1. 验证多分隔符收件人列表解析（分号、中文分号、尾随分号、中文显示名及 CRLF 注入拦截）
+	addrs, err := ParseRecipientAddresses(`"张三" <zhangsan@example.com>; lisi@example.com； "Dept; Finance" <fin@example.com>;`)
+	if err != nil || len(addrs) != 3 {
+		t.Fatalf("ParseRecipientAddresses 失败: len=%d, addrs=%+v, err=%v", len(addrs), addrs, err)
+	}
+	if ExtractPlainEmails(addrs) != "zhangsan@example.com, lisi@example.com, fin@example.com" {
+		t.Fatalf("ExtractPlainEmails 结果不符: %q", ExtractPlainEmails(addrs))
+	}
+	if _, err := ParseRecipientAddresses("ok@example.com\r\nBcc: evil@example.com"); err == nil {
+		t.Fatalf("含 CRLF 换行符的收件人串必须被拒绝")
+	}
+	if _, err := ParseRecipientAddresses("not-an-email"); err == nil {
+		t.Fatalf("非法邮箱格式必须被拒绝")
+	}
+
+	// 2. 验证 BuildEML 合成标准 RFC 5322 .eml（含中文 Q 编码、Cc、内联图片 cid 逆向还原与 PDF 附件）并无损 Round-Trip 解析
+	sentTime := time.Date(2026, 12, 7, 9, 30, 0, 0, time.FixedZone("CST", 8*3600))
+	detail := &store.MessageDetail{
+		MessageSummary: store.MessageSummary{
+			ID:          88,
+			MessageID:   "msg-88@maillite.dev",
+			Subject:     "年度财务报表与架构评审 🚀",
+			FromName:    "李雷 (研发部)",
+			FromAddress: "lilei@maillite.dev",
+			ToAddress:   "hanmeimei@maillite.dev, boss@maillite.dev",
+			CcAddress:   "audit@maillite.dev, archive@maillite.dev",
+			ReceivedAt:  sentTime,
+		},
+		TextBody: "您好，请查收附件中的 PDF 报表，验证码 904512。",
+		HTMLBody: `<html><body><p>您好，请查收附件中的 <b>PDF 报表</b>，验证码 904512。</p><img src="/api/messages/88/attachments/501?inline=1"></body></html>`,
+		Attachments: []store.Attachment{
+			{
+				ID:          501,
+				Filename:    "badge.png",
+				ContentType: "image/png",
+				ContentID:   "badge-cid-501",
+				IsInline:    true,
+			},
+			{
+				ID:          502,
+				Filename:    "财务报表_2026.pdf",
+				ContentType: "application/pdf",
+				IsInline:    false,
+			},
+		},
+	}
+
+	pdfPayload := []byte("%PDF-1.7 sample financial report payload bytes")
+	pngPayload := []byte("\x89PNG\r\n\x1a\ninline-badge")
+	emlBytes, err := BuildEML(detail, []EMLAttachment{
+		{
+			Filename:    "badge.png",
+			ContentType: "image/png",
+			ContentID:   "badge-cid-501",
+			IsInline:    true,
+			Data:        pngPayload,
+		},
+		{
+			Filename:    "财务报表_2026.pdf",
+			ContentType: "application/pdf",
+			IsInline:    false,
+			Data:        pdfPayload,
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildEML 合成失败: %v", err)
+	}
+
+	emlText := string(emlBytes)
+	if !strings.Contains(emlText, "=?utf-8?q?") {
+		t.Fatalf("BuildEML 应使用 mime.QEncoding UTF-8 编码非 ASCII 邮件头:\n%s", emlText)
+	}
+	if strings.Contains(emlText, "/api/messages/88/attachments/501") {
+		t.Fatalf("BuildEML 未将内部附件预览 URL 逆向还原为标准 cid: 引用")
+	}
+
+	roundTrip, err := ParseRawMessage(emlBytes, t.TempDir(), 1, 300, time.Time{})
+	if err != nil {
+		t.Fatalf("ParseRawMessage 解析导出的 .eml 失败: %v", err)
+	}
+	if roundTrip.Subject != detail.Subject {
+		t.Fatalf("Round-Trip Subject 不符: got=%q, want=%q", roundTrip.Subject, detail.Subject)
+	}
+	if roundTrip.FromName != detail.FromName || roundTrip.FromAddress != detail.FromAddress {
+		t.Fatalf("Round-Trip From 不符: got=%q <%s>", roundTrip.FromName, roundTrip.FromAddress)
+	}
+	if roundTrip.ToAddress != detail.ToAddress {
+		t.Fatalf("Round-Trip ToAddress 不符: got=%q, want=%q", roundTrip.ToAddress, detail.ToAddress)
+	}
+	if roundTrip.CcAddress != detail.CcAddress {
+		t.Fatalf("Round-Trip CcAddress 不符: got=%q, want=%q", roundTrip.CcAddress, detail.CcAddress)
+	}
+	if !strings.Contains(roundTrip.TextBody, "904512") || !strings.Contains(roundTrip.HTMLBody, "cid:badge-cid-501") {
+		t.Fatalf("Round-Trip 正文或 cid 还原异常: text=%q, html=%q", roundTrip.TextBody, roundTrip.HTMLBody)
+	}
+	if len(roundTrip.Attachments) != 2 {
+		t.Fatalf("Round-Trip 附件数异常: got=%d, want=2", len(roundTrip.Attachments))
+	}
+}

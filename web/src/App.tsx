@@ -1,8 +1,18 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { Check, RotateCcw, X } from 'lucide-react';
 import {
   api,
   applyAccountOrder,
   type Account,
+  type Attachment,
+  type MailFilter,
   type MessageDetail as MessageDetailType,
   type MessageSummary,
   type OverviewCounts,
@@ -14,6 +24,7 @@ import { MessageDetail } from './components/MessageDetail';
 import { AccountModal } from './components/AccountModal';
 import { CommandPalette } from './components/CommandPalette';
 import { SettingsModal } from './components/SettingsModal';
+import { IS_LITE_EDITION } from './edition';
 import {
   upsertAccountInList,
   useMailboxSSE,
@@ -21,15 +32,42 @@ import {
 } from './hooks/useMailboxSSE';
 import { useI18n } from './i18n';
 import { useTheme } from './theme';
+import type { ComposeMode } from './tg/TelegramComposeModal';
+
+const LazyTelegramComposeModal = !IS_LITE_EDITION
+  ? React.lazy(() =>
+      import('./tg/TelegramComposeModal').then((m) => ({
+        default: m.TelegramComposeModal,
+      }))
+    )
+  : null;
 
 const PAGE_SIZE = 60;
+
+interface ActiveComposeConfig {
+  open: boolean;
+  mode: ComposeMode;
+  defaultAccountId?: number;
+  defaultTo?: string;
+  initialCc?: string;
+  initialSubject?: string;
+  initialBody?: string;
+  replyToMsgId?: number;
+  forwardFromMsgId?: number;
+  forwardedAttachmentsHint?: Attachment[];
+}
+
+interface DeleteUndoSnapshot {
+  deletedId: number;
+  summary: MessageSummary;
+}
 
 interface AppProps {
   onNavigateTelegram?: () => void;
 }
 
 export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
-  const { tr } = useI18n();
+  const { isEn, tr } = useI18n();
   const { themeMode, resolvedTheme, setThemeMode, toggleQuickTheme } = useTheme();
   const [counts, setCounts] = useState<OverviewCounts>({
     total: 0,
@@ -40,9 +78,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
 
-  const [selectedFilter, setSelectedFilter] = useState<
-    'all' | 'unread' | 'otp' | 'starred'
-  >('all');
+  const [selectedFilter, setSelectedFilter] = useState<MailFilter>('all');
   const [selectedAccountId, setSelectedAccountId] = useState<number>(0);
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -64,6 +100,52 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       return false;
     }
   });
+  const [listWidth, setListWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('mh_list_width'));
+      if (Number.isFinite(saved) && saved >= 320 && saved <= 560) return saved;
+    } catch {
+      // ignore
+    }
+    return 388;
+  });
+  const [resizingList, setResizingList] = useState(false);
+
+  const handleStartListResize = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = listWidth;
+      setResizingList(true);
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      let latestW = startW;
+      const onMove = (ev: PointerEvent) => {
+        const next = Math.max(320, Math.min(560, Math.round(startW + ev.clientX - startX)));
+        latestW = next;
+        setListWidth(next);
+      };
+      const onEnd = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onEnd);
+        window.removeEventListener('pointercancel', onEnd);
+        setResizingList(false);
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        try {
+          localStorage.setItem('mh_list_width', String(latestW));
+        } catch {
+          // ignore
+        }
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onEnd);
+      window.addEventListener('pointercancel', onEnd);
+    },
+    [listWidth]
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileReading, setMobileReading] = useState(false);
 
@@ -72,6 +154,23 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
+
+  const [composeConfig, setComposeConfig] = useState<ActiveComposeConfig>({
+    open: false,
+    mode: 'compose',
+  });
+  const [deleteUndo, setDeleteUndo] = useState<DeleteUndoSnapshot | null>(null);
+  const [sentToast, setSentToast] = useState<string | null>(null);
+
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sentToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      if (sentToastTimerRef.current) clearTimeout(sentToastTimerRef.current);
+    };
+  }, []);
 
   const filterRef = useRef({
     selectedFilter,
@@ -199,11 +298,22 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       const matchAccount =
         cur.selectedAccountId === 0 ||
         cur.selectedAccountId === incoming.account_id;
+      const isOutbound = incoming.direction === 'outbound';
+      const isSpamBox =
+        !isOutbound &&
+        Boolean(incoming.mailbox && incoming.mailbox.toUpperCase() !== 'INBOX');
+
       const matchFilter =
-        cur.selectedFilter === 'all' ||
-        (cur.selectedFilter === 'unread' && !incoming.is_read) ||
+        (cur.selectedFilter === 'all' && !isOutbound && !isSpamBox) ||
+        (cur.selectedFilter === 'unread' &&
+          !incoming.is_read &&
+          !isOutbound &&
+          !isSpamBox) ||
         (cur.selectedFilter === 'otp' && Boolean(incoming.otp_code)) ||
-        (cur.selectedFilter === 'starred' && incoming.is_starred);
+        (cur.selectedFilter === 'starred' && incoming.is_starred) ||
+        (cur.selectedFilter === 'sent' && isOutbound) ||
+        (cur.selectedFilter === 'spam' && isSpamBox);
+
       const matchSearch =
         !cur.debouncedSearch ||
         incoming.subject
@@ -237,7 +347,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   });
 
   const handleSelectFilter = useCallback(
-    (filter: 'all' | 'unread' | 'otp' | 'starred', accountId = 0) => {
+    (filter: MailFilter, accountId = 0) => {
       setSelectedFilter(filter);
       setSelectedAccountId(accountId);
       setMobileReading(false);
@@ -278,6 +388,15 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     }
     setMobileReading(true);
     setLoadingDetail(true);
+
+    if (typeof document !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        document
+          .querySelector<HTMLElement>(`[data-msg-card-id="${msg.id}"]`)
+          ?.scrollIntoView({ block: 'nearest' });
+      });
+    }
+
     try {
       const full = await api.getMessage(msg.id, true);
       if (seq !== detailReqSeqRef.current) return;
@@ -297,43 +416,108 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     }
   }, [loadOverview]);
 
-  const handleToggleStarInList = async (msg: MessageSummary) => {
-    const nextStar = !msg.is_starred;
-    setMessages((prev) =>
-      prev.map((m) => (m.id === msg.id ? { ...m, is_starred: nextStar } : m))
-    );
-    if (detail?.id === msg.id) {
-      setDetail({ ...detail, is_starred: nextStar });
-    }
-    await api.messageAction(nextStar ? 'star' : 'unstar', [msg.id]);
-  };
-
-  const handleToggleReadDetail = async (d: MessageDetailType) => {
-    const nextRead = !d.is_read;
-    setDetail({ ...d, is_read: nextRead });
-    setMessages((prev) =>
-      prev.map((m) => (m.id === d.id ? { ...m, is_read: nextRead } : m))
-    );
-    await api.messageAction(nextRead ? 'mark_read' : 'mark_unread', [d.id]);
-    if (!sseConnectedRef.current) {
+  const handleToggleStarInList = useCallback(
+    async (msg: MessageSummary) => {
+      const nextStar = !msg.is_starred;
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msg.id ? { ...m, is_starred: nextStar } : m))
+      );
+      setDetail((prev) =>
+        prev && prev.id === msg.id ? { ...prev, is_starred: nextStar } : prev
+      );
+      await api.messageAction(nextStar ? 'star' : 'unstar', [msg.id]);
       loadOverview();
-    }
-  };
+    },
+    [loadOverview]
+  );
 
-  const handleDeleteDetail = async (d: MessageDetailType) => {
-    await api.messageAction('delete', [d.id]);
-    setMessages((prev) => prev.filter((m) => m.id !== d.id));
-    setTotalMessages((t) => Math.max(0, t - 1));
-    setDetail(null);
-    setSelectedMessageId(null);
-    setMobileReading(false);
-    if (!sseConnectedRef.current) {
+  const handleToggleReadMessage = useCallback(
+    async (msg: MessageSummary | MessageDetailType) => {
+      const nextRead = !msg.is_read;
+      setDetail((prev) =>
+        prev && prev.id === msg.id ? { ...prev, is_read: nextRead } : prev
+      );
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msg.id ? { ...m, is_read: nextRead } : m))
+      );
+      await api.messageAction(nextRead ? 'mark_read' : 'mark_unread', [msg.id]);
       loadOverview();
+    },
+    [loadOverview]
+  );
+
+  const dismissDeleteUndo = useCallback(() => {
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
     }
-  };
+    setDeleteUndo(null);
+  }, []);
+
+  const handleDeleteMessage = useCallback(
+    async (targetMsg: MessageSummary | MessageDetailType) => {
+      const curList = messagesRef.current;
+      const idx = curList.findIndex((m) => m.id === targetMsg.id);
+      const nextCandidate =
+        idx >= 0 ? curList[idx + 1] || curList[idx - 1] || null : null;
+      const summarySnapshot: MessageSummary =
+        idx >= 0 ? curList[idx] : targetMsg;
+
+      // 乐观移除并平滑切走下一封（桌面端连续批处理）
+      setMessages((prev) => prev.filter((m) => m.id !== targetMsg.id));
+      setTotalMessages((t) => Math.max(0, t - 1));
+
+      if (selectedMessageId === targetMsg.id) {
+        const isDesktop =
+          typeof window !== 'undefined' && window.innerWidth >= 768;
+        if (isDesktop && nextCandidate) {
+          void handleSelectMessage(nextCandidate);
+        } else {
+          detailReqSeqRef.current++;
+          setDetail(null);
+          setSelectedMessageId(null);
+          setMobileReading(false);
+        }
+      }
+
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      setDeleteUndo({ deletedId: targetMsg.id, summary: summarySnapshot });
+      undoTimerRef.current = setTimeout(() => {
+        undoTimerRef.current = null;
+        setDeleteUndo(null);
+      }, 5000);
+
+      try {
+        await api.messageAction('delete', [targetMsg.id]);
+        loadOverview();
+      } catch {
+        loadOverview();
+        loadMessages(true, 0, true).catch(() => null);
+      }
+    },
+    [selectedMessageId, handleSelectMessage, loadOverview, loadMessages]
+  );
+
+  const handleUndoDelete = useCallback(async () => {
+    if (!deleteUndo) return;
+    const snap = deleteUndo;
+    dismissDeleteUndo();
+    try {
+      await api.messageAction('restore', [snap.deletedId]);
+      await Promise.all([loadOverview(), loadMessages(true, 0, true)]);
+      void handleSelectMessage(snap.summary);
+    } catch {
+      loadOverview();
+      loadMessages(true, 0, true).catch(() => null);
+    }
+  }, [deleteUndo, dismissDeleteUndo, loadOverview, loadMessages, handleSelectMessage]);
 
   const handleMarkAllRead = useCallback(async () => {
-    await api.messageAction('mark_all_read', [], selectedAccountId);
+    if (selectedFilter === 'spam') {
+      await api.messageAction('mark_spam_read', [], selectedAccountId);
+    } else {
+      await api.messageAction('mark_all_read', [], selectedAccountId);
+    }
     if (filterRef.current.selectedFilter === 'unread') {
       setMessages([]);
       setTotalMessages(0);
@@ -342,7 +526,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     }
     setDetail((prev) => (prev ? { ...prev, is_read: true } : prev));
     loadOverview();
-  }, [selectedAccountId, loadOverview]);
+  }, [selectedFilter, selectedAccountId, loadOverview]);
 
   const handleSyncAll = useCallback(async () => {
     setSyncingAll(true);
@@ -377,31 +561,79 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     [loadOverview]
   );
 
+  const handleOpenNewCompose = useCallback(() => {
+    if (IS_LITE_EDITION) return;
+    setComposeConfig({
+      open: true,
+      mode: 'compose',
+      defaultAccountId: selectedAccountId > 0 ? selectedAccountId : undefined,
+      defaultTo: '',
+      initialCc: '',
+      initialSubject: '',
+      initialBody: '',
+      replyToMsgId: undefined,
+      forwardFromMsgId: undefined,
+      forwardedAttachmentsHint: undefined,
+    });
+  }, [selectedAccountId]);
+
+  const handleOpenDetailCompose = useCallback(
+    async (targetDetail: MessageDetailType, mode: 'reply' | 'reply_all' | 'forward') => {
+      if (IS_LITE_EDITION) return;
+      const mod = await import('./tg/TelegramComposeModal');
+      const preset = mod.buildComposePresetFromDetail(targetDetail, mode, isEn);
+      setComposeConfig({
+        open: true,
+        ...preset,
+      });
+    },
+    [isEn]
+  );
+
+  const handleComposeSent = useCallback(
+    (_sent: MessageSummary) => {
+      loadOverview();
+      loadMessages(true, 0, true).catch(() => null);
+      if (sentToastTimerRef.current) clearTimeout(sentToastTimerRef.current);
+      setSentToast(tr('邮件已发送', 'Email sent'));
+      sentToastTimerRef.current = setTimeout(() => {
+        sentToastTimerRef.current = null;
+        setSentToast(null);
+      }, 3200);
+    },
+    [loadOverview, loadMessages, tr]
+  );
+
   const liveEditingAccount = useMemo(() => {
     if (!editingAccount) return null;
     return accounts.find((a) => a.id === editingAccount.id) || editingAccount;
   }, [editingAccount, accounts]);
 
-  // 从外部注册页切回本窗口时，自动节流触发一次静默同步
   useWakeAutoSync(() => {
     loadOverview();
     loadMessages(true, 0, true).catch(() => null);
   });
 
-  // 全局键盘快捷键：⌘K / Ctrl+K 聚光灯命令面板、Alt+↑/↓ 切换邮件、Esc 逐级退出
+  // 全局键盘快捷键：⌘K 命令面板、Alt+↑/↓ 或 J/K 切换邮件、S 星标、U 已读/未读、# 删除、C/R/A/F 写信回信
   useEffect(() => {
-    const anyModalOpen = accountModalOpen || settingsOpen;
+    const anyModalOpen =
+      accountModalOpen || settingsOpen || composeConfig.open;
+
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.isComposing || ev.keyCode === 229) return;
 
+      const hasExternalOverlay =
+        typeof document !== 'undefined' &&
+        Boolean(document.querySelector('[data-mh-modal-open="1"]'));
+
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') {
-        if (anyModalOpen && !paletteOpen) return;
+        if ((anyModalOpen || hasExternalOverlay) && !paletteOpen) return;
         ev.preventDefault();
         setPaletteOpen((v) => !v);
         return;
       }
 
-      if (anyModalOpen || paletteOpen) return;
+      if (anyModalOpen || paletteOpen || hasExternalOverlay) return;
 
       const target = ev.target as HTMLElement | null;
       const isEditable = Boolean(
@@ -409,17 +641,12 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           (target.tagName === 'INPUT' ||
             target.tagName === 'TEXTAREA' ||
             target.tagName === 'SELECT' ||
-            target.isContentEditable)
+            target.isContentEditable ||
+            target.closest('[contenteditable="true"]'))
       );
 
-      if (
-        ev.altKey &&
-        !isEditable &&
-        (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') &&
-        messages.length > 0
-      ) {
-        ev.preventDefault();
-        const delta = ev.key === 'ArrowDown' ? 1 : -1;
+      const stepSelectMessage = (delta: 1 | -1) => {
+        if (messages.length === 0) return;
         const curIdx =
           selectedMessageId !== null
             ? messages.findIndex((m) => m.id === selectedMessageId)
@@ -430,8 +657,82 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
               ? 0
               : messages.length - 1
             : (curIdx + delta + messages.length) % messages.length;
-        handleSelectMessage(messages[nextIdx]);
+        void handleSelectMessage(messages[nextIdx]);
+      };
+
+      if (
+        ev.altKey &&
+        !isEditable &&
+        (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') &&
+        messages.length > 0
+      ) {
+        ev.preventDefault();
+        stepSelectMessage(ev.key === 'ArrowDown' ? 1 : -1);
         return;
+      }
+
+      // 纯键盘流单键快捷键（严格要求无 meta / ctrl / alt 修饰键且不在输入框内）
+      if (!isEditable && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+        const currentSummary =
+          selectedMessageId !== null
+            ? messages.find((m) => m.id === selectedMessageId) || detail
+            : detail;
+
+        if (!ev.shiftKey) {
+          const lowKey = ev.key.toLowerCase();
+          if (lowKey === 'j') {
+            ev.preventDefault();
+            stepSelectMessage(1);
+            return;
+          }
+          if (lowKey === 'k') {
+            ev.preventDefault();
+            stepSelectMessage(-1);
+            return;
+          }
+          if (lowKey === 's' && currentSummary) {
+            ev.preventDefault();
+            void handleToggleStarInList(currentSummary);
+            return;
+          }
+          if (lowKey === 'u' && currentSummary) {
+            ev.preventDefault();
+            void handleToggleReadMessage(currentSummary);
+            return;
+          }
+
+          if (!IS_LITE_EDITION) {
+            if (lowKey === 'c') {
+              ev.preventDefault();
+              handleOpenNewCompose();
+              return;
+            }
+            if (lowKey === 'r' && detail) {
+              ev.preventDefault();
+              void handleOpenDetailCompose(detail, 'reply');
+              return;
+            }
+            if (lowKey === 'a' && detail) {
+              ev.preventDefault();
+              void handleOpenDetailCompose(detail, 'reply_all');
+              return;
+            }
+            if (lowKey === 'f' && detail) {
+              ev.preventDefault();
+              void handleOpenDetailCompose(detail, 'forward');
+              return;
+            }
+          }
+        }
+
+        if (
+          (ev.key === '#' || ev.key === 'Delete' || ev.key === 'Backspace') &&
+          currentSummary
+        ) {
+          ev.preventDefault();
+          void handleDeleteMessage(currentSummary);
+          return;
+        }
       }
 
       if (ev.key === 'Escape') {
@@ -455,6 +756,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   }, [
     accountModalOpen,
     settingsOpen,
+    composeConfig.open,
     paletteOpen,
     messages,
     selectedMessageId,
@@ -462,6 +764,11 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     mobileReading,
     detail,
     handleSelectMessage,
+    handleToggleStarInList,
+    handleToggleReadMessage,
+    handleDeleteMessage,
+    handleOpenNewCompose,
+    handleOpenDetailCompose,
     handleBackMobileFromDetail,
   ]);
 
@@ -487,21 +794,30 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   );
 
   const currentListTitle = useMemo(() => {
+    const filterTitle = (() => {
+      switch (selectedFilter) {
+        case 'unread':
+          return tr('未读邮件', 'Unread');
+        case 'otp':
+          return tr('验证码', 'OTP');
+        case 'starred':
+          return tr('星标邮件', 'Starred');
+        case 'sent':
+          return tr('已发送', 'Sent');
+        case 'spam':
+          return tr('垃圾邮件', 'Spam');
+        default:
+          return tr('全部收件', 'Inbox');
+      }
+    })();
+
     if (selectedAccountId > 0) {
-      return activeAccount
+      const accTitle = activeAccount
         ? activeAccount.display_name || activeAccount.email
         : tr('账号收件箱', 'Mailbox');
+      return selectedFilter === 'all' ? accTitle : `${accTitle} · ${filterTitle}`;
     }
-    switch (selectedFilter) {
-      case 'unread':
-        return tr('未读邮件', 'Unread');
-      case 'otp':
-        return tr('验证码专箱', 'OTP Codes');
-      case 'starred':
-        return tr('星标邮件', 'Starred');
-      default:
-        return tr('全部收件', 'All Mail');
-    }
+    return filterTitle;
   }, [selectedAccountId, activeAccount, selectedFilter, tr]);
 
   const handleSwitchTGLink = (e: React.MouseEvent<HTMLAnchorElement>) => {
@@ -520,7 +836,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   };
 
   return (
-    <div className="h-dvh w-screen flex overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+    <div className="h-dvh w-screen flex overflow-hidden bg-slate-50 md:bg-[#ebeef3] text-slate-900 dark:bg-slate-950 md:dark:bg-[#090c11] dark:text-slate-100 md:p-2.5 md:gap-2.5 relative">
       <Sidebar
         counts={counts}
         accounts={accounts}
@@ -536,6 +852,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         onCloseMobile={() => setMobileMenuOpen(false)}
         onCollapseDesktop={() => toggleDesktopSidebar(true)}
         onSelectFilter={handleSelectFilter}
+        onOpenCompose={!IS_LITE_EDITION ? handleOpenNewCompose : undefined}
         onOpenAddAccount={() => {
           setMobileMenuOpen(false);
           setEditingAccount(null);
@@ -555,22 +872,24 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         }}
       />
 
-      {/* 手机端阅读正文时隐藏列表，桌面端始终并排展示 */}
       <div
         className={`${
           mobileReading ? 'hidden md:flex' : 'flex'
-        } w-full md:w-auto h-full shrink-0`}
+        } w-full md:w-auto h-full shrink-0 relative`}
       >
         <MessageList
           messages={messages}
           total={totalMessages}
+          counts={counts}
+          selectedFilter={selectedFilter}
+          selectedAccountId={selectedAccountId}
+          listWidth={listWidth}
           loading={loadingList}
           syncingAll={syncingAll}
           syncingSingleAccount={
             selectedAccountId > 0 && syncingAccountId === selectedAccountId
           }
           activeAccount={activeAccount}
-          selectedFilter={selectedFilter}
           selectedMessageId={selectedMessageId}
           searchQuery={searchInput}
           title={currentListTitle}
@@ -582,15 +901,32 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           onExpandSidebar={() => toggleDesktopSidebar(false)}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
+          onOpenCompose={!IS_LITE_EDITION ? handleOpenNewCompose : undefined}
           onSearchChange={setSearchInput}
           onSelectFilter={handleSelectFilter}
           onSelectMessage={handleSelectMessage}
           onToggleStar={handleToggleStarInList}
+          onToggleRead={handleToggleReadMessage}
+          onDeleteMessage={handleDeleteMessage}
           onMarkAllRead={handleMarkAllRead}
           onSyncAll={handleSyncAll}
           onSyncAccount={handleSyncSingleAccount}
           onLoadMore={() => loadMessages(false, messages.length)}
         />
+        {/* 桌面端中岛与右岛间隙隐形拖拽调宽热区（平时完全透明零残留条，悬停或拖拽时轻柔提示） */}
+        <div
+          onPointerDown={handleStartListResize}
+          title={tr('拖动调整邮件列表宽度', 'Drag to resize list width')}
+          className="hidden md:flex items-center justify-center absolute -right-2.5 inset-y-4 w-2.5 cursor-col-resize z-20 group"
+        >
+          <span
+            className={`w-[3px] h-10 rounded-full transition-colors ${
+              resizingList
+                ? 'bg-blue-500'
+                : 'bg-transparent group-hover:bg-blue-500/35'
+            }`}
+          />
+        </div>
       </div>
 
       <div
@@ -604,11 +940,59 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           resolvedTheme={resolvedTheme}
           onBackMobile={handleBackMobileFromDetail}
           onOpenPalette={() => setPaletteOpen(true)}
-          onToggleRead={handleToggleReadDetail}
+          onToggleRead={handleToggleReadMessage}
           onToggleStar={handleToggleStarInList}
-          onDelete={handleDeleteDetail}
+          onDelete={handleDeleteMessage}
+          onReply={
+            !IS_LITE_EDITION
+              ? (d) => void handleOpenDetailCompose(d, 'reply')
+              : undefined
+          }
+          onReplyAll={
+            !IS_LITE_EDITION
+              ? (d) => void handleOpenDetailCompose(d, 'reply_all')
+              : undefined
+          }
+          onForward={
+            !IS_LITE_EDITION
+              ? (d) => void handleOpenDetailCompose(d, 'forward')
+              : undefined
+          }
         />
       </div>
+
+      {/* 删除 5 秒底部无损恢复胶囊 */}
+      {deleteUndo && (
+        <div className="fixed left-1/2 bottom-5 z-50 px-4 py-2.5 rounded-full bg-slate-900/94 dark:bg-slate-800/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-2xl flex items-center gap-3 tg-toast-up max-w-[92vw]">
+          <span className="truncate">
+            {tr('已移至删除', 'Moved to Trash')}
+          </span>
+          <button
+            type="button"
+            onClick={handleUndoDelete}
+            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer transition-colors"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>{tr('撤销', 'Undo')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={dismissDeleteUndo}
+            title={tr('关闭', 'Dismiss')}
+            className="p-0.5 rounded-full text-white/60 hover:text-white cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* 发送成功轻量胶囊 Toast */}
+      {!deleteUndo && sentToast && (
+        <div className="fixed left-1/2 bottom-5 z-50 px-4 py-2 rounded-full bg-slate-900/92 dark:bg-slate-800/95 backdrop-blur-xl border border-white/12 text-white text-xs shadow-xl flex items-center gap-2 tg-toast-up">
+          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span>{sentToast}</span>
+        </div>
+      )}
 
       {/* ⌘K / Ctrl+K 聚光灯全局搜索与快捷指令面板 */}
       <CommandPalette
@@ -626,6 +1010,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         onSyncAll={handleSyncAll}
         onMarkAllRead={handleMarkAllRead}
         onToggleSidebar={() => toggleDesktopSidebar(!sidebarCollapsed)}
+        onOpenCompose={!IS_LITE_EDITION ? handleOpenNewCompose : undefined}
         onOpenAddAccount={() => {
           setEditingAccount(null);
           setAccountModalOpen(true);
@@ -634,6 +1019,28 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         onToggleTheme={toggleQuickTheme}
         onSwitchTelegram={onNavigateTelegram}
       />
+
+      {!IS_LITE_EDITION && LazyTelegramComposeModal && composeConfig.open && (
+        <Suspense fallback={null}>
+          <LazyTelegramComposeModal
+            open={composeConfig.open}
+            accounts={accounts}
+            mode={composeConfig.mode}
+            defaultAccountId={composeConfig.defaultAccountId}
+            defaultTo={composeConfig.defaultTo}
+            initialCc={composeConfig.initialCc}
+            initialSubject={composeConfig.initialSubject}
+            initialBody={composeConfig.initialBody}
+            replyToMsgId={composeConfig.replyToMsgId}
+            forwardFromMsgId={composeConfig.forwardFromMsgId}
+            forwardedAttachmentsHint={composeConfig.forwardedAttachmentsHint}
+            onClose={() =>
+              setComposeConfig((prev) => ({ ...prev, open: false }))
+            }
+            onSent={handleComposeSent}
+          />
+        </Suspense>
+      )}
 
       <AccountModal
         open={accountModalOpen}

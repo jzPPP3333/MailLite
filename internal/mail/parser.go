@@ -101,6 +101,7 @@ type ParsedMessage struct {
 	FromName       string
 	FromAddress    string
 	ToAddress      string
+	CcAddress      string
 	ReceivedAt     time.Time
 	Snippet        string
 	TextBody       string
@@ -242,6 +243,29 @@ func populateMessageHeaderFields(out *ParsedMessage, hdr gomail.Header) {
 	}
 	if out.ToAddress == "" {
 		out.ToAddress = extractFallbackRecipient(hdr)
+	}
+	if ccList, err := hdr.AddressList("Cc"); err == nil && len(ccList) > 0 {
+		addrs := make([]string, 0, len(ccList))
+		for _, addr := range ccList {
+			if a := strings.TrimSpace(addr.Address); a != "" {
+				addrs = append(addrs, a)
+			}
+		}
+		out.CcAddress = strings.Join(addrs, ", ")
+	} else if rawCc := strings.TrimSpace(hdr.Get("Cc")); rawCc != "" {
+		decoded := decodeFallbackHeader(rawCc)
+		if matches := reFallbackHeaderEmail.FindAllString(decoded, -1); len(matches) > 0 {
+			seen := make(map[string]struct{}, len(matches))
+			uniq := make([]string, 0, len(matches))
+			for _, m := range matches {
+				lower := strings.ToLower(m)
+				if _, exists := seen[lower]; !exists {
+					seen[lower] = struct{}{}
+					uniq = append(uniq, m)
+				}
+			}
+			out.CcAddress = strings.Join(uniq, ", ")
+		}
 	}
 }
 
@@ -1010,6 +1034,13 @@ func populateLooseHeaderLines(out *ParsedMessage, rawHeader []byte) (transferEnc
 				dec := decodeFallbackHeader(v)
 				if matches := reFallbackHeaderEmail.FindAllString(dec, -1); len(matches) > 0 {
 					out.ToAddress = strings.Join(matches, ", ")
+				}
+			}
+		case "cc":
+			if out.CcAddress == "" {
+				dec := decodeFallbackHeader(v)
+				if matches := reFallbackHeaderEmail.FindAllString(dec, -1); len(matches) > 0 {
+					out.CcAddress = strings.Join(matches, ", ")
 				}
 			}
 		case "message-id":

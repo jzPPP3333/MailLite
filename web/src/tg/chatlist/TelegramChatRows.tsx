@@ -11,6 +11,7 @@ import type {
 import { useI18n } from '../../i18n';
 import type { ActiveChatTarget } from '../TelegramChatList';
 import { renderTGFolderIcon } from '../TelegramFolderModal';
+import { SenderAvatar } from '../../components/SenderAvatar';
 import {
   TG_SCENE_ORDER, cleanPreviewText, formatSceneShortLabel, formatTGChatListTime,
   getAvatarGradient, getAvatarInitials, getFolderColorStyles,
@@ -172,14 +173,22 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
             : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.055]'
         }`}
       >
-        {/* 人物纯圆头像 vs 订阅/通知圆角方形 App 图标头像 */}
-        <div
-          className={`w-10.5 h-10.5 ${
-            cat === 'feeds' ? 'rounded-[10px]' : 'rounded-full'
-          } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-[13px] shadow-2xs shrink-0`}
-        >
-          {initials}
-        </div>
+        {/* 优先匹配零外联离线品牌矢量图标，未命中则回退人物圆头像 / 订阅圆角方形渐变头像 */}
+        <SenderAvatar
+          address={item.sender_address || item.sender_key}
+          name={item.sender_name}
+          sizeClass="w-10.5 h-10.5 shadow-2xs"
+          roundedClass={cat === 'feeds' ? 'rounded-[10px]' : 'rounded-full'}
+          tgFallback={
+            <div
+              className={`w-10.5 h-10.5 ${
+                cat === 'feeds' ? 'rounded-[10px]' : 'rounded-full'
+              } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-[13px] shadow-2xs shrink-0`}
+            >
+              {initials}
+            </div>
+          }
+        />
 
         <div className="min-w-0 flex-1">
           {/* 第一行：联系人名 + 文件夹微标/状态图标 + 时间 / 悬停快捷操作条 */}

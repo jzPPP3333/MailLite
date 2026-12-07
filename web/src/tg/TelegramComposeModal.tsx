@@ -1,21 +1,254 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Send, Paperclip, Loader2, Trash2 } from 'lucide-react';
+import {
+  Forward,
+  Loader2,
+  Paperclip,
+  Reply,
+  ReplyAll,
+  Send,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import {
   api,
   type Account,
+  type Attachment,
+  type MessageDetail,
   type MessageSummary,
   type OutgoingAttachmentInput,
 } from '../api/client';
+import { IS_LITE_EDITION } from '../edition';
 import { trStatic, useI18n } from '../i18n';
 import { formatTGBytes } from './tgUtils';
 
-interface TelegramComposeModalProps {
+export type ComposeMode = 'compose' | 'reply' | 'reply_all' | 'forward';
+
+export interface TelegramComposeModalProps {
   open: boolean;
   accounts: Account[];
+  mode?: ComposeMode;
   defaultAccountId?: number;
   defaultTo?: string;
+  initialCc?: string;
+  initialSubject?: string;
+  initialBody?: string;
+  replyToMsgId?: number;
+  forwardFromMsgId?: number;
+  forwardedAttachmentsHint?: Attachment[];
   onClose: () => void;
   onSent: (sent: MessageSummary) => void;
+}
+
+interface StoredComposeDraft {
+  mode: ComposeMode;
+  accountId?: number;
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  body: string;
+  updatedAt: number;
+}
+
+export function extractEmailAddresses(raw?: string): string[] {
+  if (!raw) return [];
+  const parts = raw.split(/[,;]+/);
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const angleMatch = trimmed.match(/<([^<>@\s]+@[^<>@\s]+)>/);
+    const candidate = angleMatch
+      ? angleMatch[1].trim()
+      : trimmed.replace(/^["']+|["']+$/g, '').trim();
+    if (candidate.includes('@')) {
+      const lower = candidate.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        result.push(candidate);
+      }
+    }
+  }
+  return result;
+}
+
+export function canMessageReplyAll(
+  detail: Pick<
+    MessageSummary,
+    'account_email' | 'from_address' | 'to_address' | 'cc_address' | 'direction'
+  >
+): boolean {
+  if (Boolean(detail.cc_address && detail.cc_address.trim())) {
+    return true;
+  }
+  const self = (detail.account_email || '').trim().toLowerCase();
+  const toList = extractEmailAddresses(detail.to_address).filter(
+    (addr) => addr.toLowerCase() !== self
+  );
+  if (detail.direction === 'outbound') {
+    return toList.length > 1;
+  }
+  const primaryReplyTo = (detail.from_address || '').trim().toLowerCase();
+  const extraRecipients = toList.filter(
+    (addr) => addr.toLowerCase() !== primaryReplyTo
+  );
+  return extraRecipients.length > 0;
+}
+
+export interface ComposePresetState {
+  mode: ComposeMode;
+  defaultAccountId: number;
+  defaultTo: string;
+  initialCc: string;
+  initialSubject: string;
+  initialBody: string;
+  replyToMsgId?: number;
+  forwardFromMsgId?: number;
+  forwardedAttachmentsHint?: Attachment[];
+}
+
+export function buildComposePresetFromDetail(
+  detail: MessageDetail,
+  mode: 'reply' | 'reply_all' | 'forward',
+  isEn: boolean
+): ComposePresetState {
+  const self = (detail.account_email || '').trim().toLowerCase();
+  const rawSubject = (detail.subject || '').trim();
+  const dateStr = new Date(detail.received_at).toLocaleString(
+    isEn ? 'en-US' : 'zh-CN',
+    { hour12: false }
+  );
+  const senderLine = detail.from_name
+    ? `${detail.from_name} <${detail.from_address}>`
+    : detail.from_address;
+  const plainSrc = (detail.text_body || detail.snippet || '').trim();
+
+  if (mode === 'forward') {
+    const subject = /^\s*(fwd?|转发)\s*[:：]/i.test(rawSubject)
+      ? rawSubject
+      : rawSubject
+      ? `Fwd: ${rawSubject}`
+      : 'Fwd:';
+    const fwdHeader = isEn
+      ? '---------- Forwarded message ----------'
+      : '---------- 转发的邮件 ----------';
+    const metaLines = [
+      fwdHeader,
+      `${isEn ? 'From' : '发件人'}: ${senderLine}`,
+      `${isEn ? 'Date' : '时间'}: ${dateStr}`,
+      `${isEn ? 'Subject' : '主题'}: ${rawSubject}`,
+      `${isEn ? 'To' : '收件人'}: ${detail.to_address || ''}`,
+      ...(detail.cc_address?.trim()
+        ? [`${isEn ? 'Cc' : '抄送'}: ${detail.cc_address.trim()}`]
+        : []),
+    ].join('\n');
+    const nonInlineAtts = (detail.attachments || []).filter((a) => !a.is_inline);
+
+    return {
+      mode: 'forward',
+      defaultAccountId: detail.account_id,
+      defaultTo: '',
+      initialCc: '',
+      initialSubject: subject,
+      initialBody: `\n\n${metaLines}\n\n${plainSrc}`,
+      forwardFromMsgId: detail.id,
+      forwardedAttachmentsHint: nonInlineAtts,
+    };
+  }
+
+  const subject = /^\s*(re|回复|答复)\s*[:：]/i.test(rawSubject)
+    ? rawSubject
+    : rawSubject
+    ? `Re: ${rawSubject}`
+    : 'Re:';
+
+  let defaultTo = '';
+  let initialCc = '';
+  if (detail.direction === 'outbound') {
+    const outToList = extractEmailAddresses(detail.to_address);
+    defaultTo = outToList.join(', ') || detail.to_address || '';
+    if (mode === 'reply_all' && detail.cc_address?.trim()) {
+      initialCc = extractEmailAddresses(detail.cc_address)
+        .filter((a) => a.toLowerCase() !== self)
+        .join(', ');
+    }
+  } else {
+    const primary = (detail.from_address || '').trim();
+    defaultTo = primary;
+    if (mode === 'reply_all') {
+      const primaryLower = primary.toLowerCase();
+      const combined = [
+        ...extractEmailAddresses(detail.to_address),
+        ...extractEmailAddresses(detail.cc_address),
+      ];
+      const seen = new Set<string>([self, primaryLower]);
+      const ccList: string[] = [];
+      for (const addr of combined) {
+        const low = addr.toLowerCase();
+        if (!seen.has(low)) {
+          seen.add(low);
+          ccList.push(addr);
+        }
+      }
+      initialCc = ccList.join(', ');
+    }
+  }
+
+  const quoteHeader = isEn
+    ? `On ${dateStr}, ${senderLine} wrote:`
+    : `在 ${dateStr}，${senderLine} 写道：`;
+  const quotedBody = plainSrc
+    ? plainSrc
+        .split('\n')
+        .slice(0, 120)
+        .map((line) => `> ${line}`)
+        .join('\n')
+    : '';
+
+  return {
+    mode,
+    defaultAccountId: detail.account_id,
+    defaultTo,
+    initialCc,
+    initialSubject: subject,
+    initialBody: quotedBody ? `\n\n${quoteHeader}\n${quotedBody}` : '',
+    replyToMsgId: detail.id,
+  };
+}
+
+export function extractClipboardImageFiles(
+  clipboardData: DataTransfer | null
+): File[] {
+  if (!clipboardData || !clipboardData.items) return [];
+  const extracted: File[] = [];
+  const now = new Date();
+  const stamp = `${String(now.getHours()).padStart(2, '0')}${String(
+    now.getMinutes()
+  ).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+
+  for (let i = 0; i < clipboardData.items.length; i++) {
+    const item = clipboardData.items[i];
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const blob = item.getAsFile();
+      if (!blob) continue;
+      const subType = (blob.type.split('/')[1] || 'png')
+        .toLowerCase()
+        .replace('jpeg', 'jpg')
+        .replace(/[^a-z0-9]/g, '');
+      const ext = subType || 'png';
+      const suffix = extracted.length > 0 ? `-${extracted.length + 1}` : '';
+      const filename = `screenshot-${stamp}${suffix}.${ext}`;
+      extracted.push(
+        new File([blob], filename, {
+          type: blob.type || 'image/png',
+          lastModified: Date.now(),
+        })
+      );
+    }
+  }
+  return extracted;
 }
 
 export async function fileToOutgoingAttachment(
@@ -43,55 +276,244 @@ export async function fileToOutgoingAttachment(
   });
 }
 
+function getComposeDraftStorageKey(
+  replyToMsgId?: number,
+  forwardFromMsgId?: number
+): string {
+  const refId = replyToMsgId || forwardFromMsgId;
+  return refId ? `mh_compose_draft_msg_${refId}` : 'mh_compose_draft_new';
+}
+
 export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   open,
   accounts,
+  mode = 'compose',
   defaultAccountId,
   defaultTo = '',
+  initialCc = '',
+  initialSubject = '',
+  initialBody = '',
+  replyToMsgId,
+  forwardFromMsgId,
+  forwardedAttachmentsHint,
   onClose,
   onSent,
 }) => {
   const { tr } = useI18n();
   const [fromAccountId, setFromAccountId] = useState<number>(0);
   const [to, setTo] = useState('');
+  const [cc, setCc] = useState('');
+  const [bcc, setBcc] = useState('');
+  const [showCc, setShowCc] = useState(false);
+  const [showBcc, setShowBcc] = useState(false);
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
   const [files, setFiles] = useState<File[]>([]);
+  const [restoredDraft, setRestoredDraft] = useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [sending, setSending] = useState(false);
   const [errMsg, setErrMsg] = useState('');
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const wasOpenRef = useRef(false);
 
-  // 仅在弹窗从关闭转为打开时初始化草稿，避免后台 SSE 刷新 accounts 导致输入被清空
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const toInputRef = useRef<HTMLInputElement | null>(null);
+  const ccInputRef = useRef<HTMLInputElement | null>(null);
+  const bccInputRef = useRef<HTMLInputElement | null>(null);
+  const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const isDirtyRef = useRef(false);
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dragDepthRef = useRef(0);
+
+  const draftStorageKey = getComposeDraftStorageKey(
+    replyToMsgId,
+    forwardFromMsgId
+  );
+
+  // 打开弹窗时初始化预设或恢复本地草稿
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
-    if (!open) return;
+    if (!open) {
+      setIsDraggingFiles(false);
+      dragDepthRef.current = 0;
+      return;
+    }
 
     const enabledAccs = accounts.filter((a) => a.enabled);
     const preferred =
       (defaultAccountId &&
-        enabledAccs.find((a) => a.id === defaultAccountId)?.id) ||
+        accounts.find((a) => a.id === defaultAccountId)?.id) ||
       enabledAccs[0]?.id ||
       accounts[0]?.id ||
       0;
 
     if (justOpened) {
-      setTo(defaultTo);
-      setSubject('');
-      setBody('');
+      isDirtyRef.current = false;
       setFiles([]);
       setErrMsg('');
-      setFromAccountId(preferred);
+
+      let loadedDraft: StoredComposeDraft | null = null;
+      try {
+        const raw = localStorage.getItem(draftStorageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as StoredComposeDraft;
+          if (
+            parsed &&
+            (!parsed.mode || parsed.mode === mode) &&
+            Boolean(
+              parsed.to?.trim() ||
+                parsed.cc?.trim() ||
+                parsed.bcc?.trim() ||
+                parsed.subject?.trim() ||
+                parsed.body?.trim()
+            )
+          ) {
+            loadedDraft = parsed;
+          }
+        }
+      } catch {
+        // ignore corrupted draft
+      }
+
+      if (loadedDraft) {
+        const draftAccId =
+          (loadedDraft.accountId &&
+            accounts.find((a) => a.id === loadedDraft!.accountId)?.id) ||
+          preferred;
+        setFromAccountId(draftAccId);
+        setTo(loadedDraft.to || defaultTo);
+        setCc(loadedDraft.cc || '');
+        setBcc(loadedDraft.bcc || '');
+        setShowCc(Boolean(loadedDraft.cc?.trim() || initialCc.trim()));
+        setShowBcc(Boolean(loadedDraft.bcc?.trim()));
+        setSubject(loadedDraft.subject || '');
+        setBody(loadedDraft.body || '');
+        setRestoredDraft(true);
+      } else {
+        setFromAccountId(preferred);
+        setTo(defaultTo);
+        setCc(initialCc);
+        setBcc('');
+        setShowCc(Boolean(initialCc.trim()));
+        setShowBcc(false);
+        setSubject(initialSubject);
+        setBody(initialBody);
+        setRestoredDraft(false);
+      }
+
+      window.setTimeout(() => {
+        if (mode === 'reply' || mode === 'reply_all') {
+          const area = bodyTextareaRef.current;
+          if (area) {
+            area.focus();
+            area.setSelectionRange(0, 0);
+            area.scrollTop = 0;
+          }
+        } else if (!defaultTo && !loadedDraft?.to) {
+          toInputRef.current?.focus();
+        } else {
+          bodyTextareaRef.current?.focus();
+        }
+      }, 25);
     } else if (
       preferred > 0 &&
       (fromAccountId === 0 || !accounts.some((a) => a.id === fromAccountId))
     ) {
       setFromAccountId(preferred);
     }
-  }, [open, defaultAccountId, defaultTo, accounts, fromAccountId]);
+  }, [
+    open,
+    mode,
+    defaultAccountId,
+    defaultTo,
+    initialCc,
+    initialSubject,
+    initialBody,
+    draftStorageKey,
+    accounts,
+    fromAccountId,
+  ]);
 
-  if (!open) return null;
+  // 300ms 防抖保存本地草稿
+  useEffect(() => {
+    if (!open || !isDirtyRef.current) return;
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+
+    draftTimerRef.current = setTimeout(() => {
+      draftTimerRef.current = null;
+      const hasAnyContent = Boolean(
+        to.trim() || cc.trim() || bcc.trim() || subject.trim() || body.trim()
+      );
+      try {
+        if (!hasAnyContent) {
+          localStorage.removeItem(draftStorageKey);
+        } else {
+          const payload: StoredComposeDraft = {
+            mode,
+            accountId: fromAccountId,
+            to,
+            cc,
+            bcc,
+            subject,
+            body,
+            updatedAt: Date.now(),
+          };
+          localStorage.setItem(draftStorageKey, JSON.stringify(payload));
+        }
+      } catch {
+        // ignore storage quota errors
+      }
+    }, 300);
+
+    return () => {
+      if (draftTimerRef.current) {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+    };
+  }, [open, mode, fromAccountId, to, cc, bcc, subject, body, draftStorageKey]);
+
+  // 支持 Esc 关闭写信窗（严格守卫 IME 输入法）
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Escape' && !sending) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, sending, onClose]);
+
+  if (IS_LITE_EDITION || !open) return null;
+
+  const clearSavedDraft = () => {
+    if (draftTimerRef.current) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    try {
+      localStorage.removeItem(draftStorageKey);
+    } catch {
+      // ignore
+    }
+    isDirtyRef.current = false;
+    setRestoredDraft(false);
+    setTo(defaultTo);
+    setCc(initialCc);
+    setBcc('');
+    setShowCc(Boolean(initialCc.trim()));
+    setShowBcc(false);
+    setSubject(initialSubject);
+    setBody(initialBody);
+  };
+
+  const markDirty = () => {
+    isDirtyRef.current = true;
+  };
 
   const submitMail = async () => {
     if (sending) return;
@@ -104,6 +526,18 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       );
       return;
     }
+    const parsedTo = extractEmailAddresses(to);
+    if (parsedTo.length === 0) {
+      setErrMsg(
+        tr(
+          '请填写至少一个有效的收件人邮箱地址',
+          'Please enter at least one valid recipient email address'
+        )
+      );
+      toInputRef.current?.focus();
+      return;
+    }
+
     setSending(true);
     setErrMsg('');
     try {
@@ -111,17 +545,37 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       for (const f of files) {
         atts.push(await fileToOutgoingAttachment(f));
       }
-      const sent = await api.sendTGMail({
+      const sent = await api.sendMail({
         account_id: fromAccountId,
         to: to.trim(),
+        cc: showCc && cc.trim() ? cc.trim() : undefined,
+        bcc: showBcc && bcc.trim() ? bcc.trim() : undefined,
         subject: subject.trim(),
         text_body: body,
-        attachments: atts,
+        reply_to_msg_id: replyToMsgId || undefined,
+        forward_from_msg_id: forwardFromMsgId || undefined,
+        attachments: atts.length > 0 ? atts : undefined,
       });
+
+      if (draftTimerRef.current) {
+        clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      try {
+        localStorage.removeItem(draftStorageKey);
+      } catch {
+        // ignore
+      }
+      isDirtyRef.current = false;
+      setRestoredDraft(false);
       onSent(sent);
       onClose();
-    } catch (err: any) {
-      setErrMsg(err.message || tr('发送邮件失败', 'Failed to send email'));
+    } catch (err: unknown) {
+      setErrMsg(
+        err instanceof Error
+          ? err.message
+          : tr('发送邮件失败', 'Failed to send email')
+      );
     } finally {
       setSending(false);
     }
@@ -132,45 +586,140 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     await submitMail();
   };
 
+  const modalTitle =
+    mode === 'reply'
+      ? tr('回复邮件', 'Reply')
+      : mode === 'reply_all'
+      ? tr('回复全部', 'Reply All')
+      : mode === 'forward'
+      ? tr('转发邮件', 'Forward')
+      : tr('撰写新邮件', 'New Message');
+
+  const modeIcon =
+    mode === 'reply' ? (
+      <Reply className="w-4 h-4 text-blue-600 dark:text-tg-accent-soft" />
+    ) : mode === 'reply_all' ? (
+      <ReplyAll className="w-4 h-4 text-blue-600 dark:text-tg-accent-soft" />
+    ) : mode === 'forward' ? (
+      <Forward className="w-4 h-4 text-blue-600 dark:text-tg-accent-soft" />
+    ) : (
+      <Send className="w-3.5 h-3.5 text-blue-600 dark:text-tg-accent-soft" />
+    );
+
+  const nonInlineForwarded = (forwardedAttachmentsHint || []).filter(
+    (a) => !a.is_inline
+  );
+
+  const hasFileDrag = (dt: React.DragEvent['dataTransfer']) =>
+    Array.from(dt?.types || []).includes('Files');
+
   return (
     <div
+      data-mh-modal-open="1"
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
     >
       <form
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
-        className="w-full max-w-lg rounded-2xl bg-white dark:bg-tg-panel border border-slate-200 dark:border-tg-elevated shadow-2xl overflow-hidden flex flex-col"
+        onDragEnter={(e) => {
+          if (!hasFileDrag(e.dataTransfer)) return;
+          e.preventDefault();
+          dragDepthRef.current += 1;
+          setIsDraggingFiles(true);
+        }}
+        onDragOver={(e) => {
+          if (!hasFileDrag(e.dataTransfer)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          if (!isDraggingFiles) setIsDraggingFiles(true);
+        }}
+        onDragLeave={(e) => {
+          if (!hasFileDrag(e.dataTransfer)) return;
+          e.preventDefault();
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) {
+            setIsDraggingFiles(false);
+          }
+        }}
+        onDrop={(e) => {
+          if (!hasFileDrag(e.dataTransfer)) return;
+          e.preventDefault();
+          dragDepthRef.current = 0;
+          setIsDraggingFiles(false);
+          const dropped = Array.from(e.dataTransfer.files || []);
+          if (dropped.length > 0) {
+            setFiles((prev) => [...prev, ...dropped]);
+          }
+        }}
+        className={`relative w-full max-w-xl rounded-2xl bg-white dark:bg-tg-panel border shadow-2xl overflow-hidden flex flex-col max-h-[90vh] transition-all tg-pop-in ${
+          isDraggingFiles
+            ? 'border-dashed border-2 border-blue-500 ring-4 ring-blue-500/15'
+            : 'border-slate-200 dark:border-tg-elevated'
+        }`}
       >
-        <div className="px-5 py-3.5 border-b border-slate-100 dark:border-tg-border flex items-center justify-between">
-          <span className="text-sm font-semibold text-slate-900 dark:text-white">
-            {tr('发起新邮件对话（SMTP）', 'New Email Message (SMTP)')}
-          </span>
+        {isDraggingFiles && (
+          <div className="pointer-events-none absolute inset-2 z-20 rounded-xl bg-blue-500/8 dark:bg-blue-400/12 border-2 border-dashed border-blue-500/60 flex items-center justify-center backdrop-blur-[1px]">
+            <div className="px-4 py-2 rounded-full bg-white/95 dark:bg-slate-900/95 shadow-lg border border-blue-200 dark:border-blue-800 flex items-center gap-2 text-xs font-semibold text-blue-600 dark:text-blue-300">
+              <Upload className="w-4 h-4" />
+              <span>{tr('松开鼠标添加为邮件附件', 'Drop files to attach')}</span>
+            </div>
+          </div>
+        )}
+
+        {/* 顶栏标题 + 草稿恢复温和提示 */}
+        <div className="px-5 py-3.5 border-b border-slate-100 dark:border-tg-border flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            {modeIcon}
+            <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+              {modalTitle}
+            </span>
+            {restoredDraft && (
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/60 text-[11px] text-amber-700 dark:text-amber-300">
+                <span>{tr('已恢复草稿', 'Draft restored')}</span>
+                <span>·</span>
+                <button
+                  type="button"
+                  onClick={clearSavedDraft}
+                  className="font-semibold underline hover:text-amber-900 dark:hover:text-amber-100 cursor-pointer"
+                >
+                  {tr('清空', 'Clear')}
+                </button>
+              </span>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={onClose}
-            title={tr('关闭', 'Close')}
-            className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-tg-hover cursor-pointer"
+            title={tr('关闭 (Esc)', 'Close (Esc)')}
+            className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-white dark:hover:bg-tg-hover cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5 space-y-3 text-xs">
-          <div>
-            <label className="block font-medium text-slate-600 dark:text-tg-muted mb-1">
-              {tr(
-                '发件邮箱账号（自动遵循该号代理分流规则）',
-                'From Mailbox (follows account proxy routing)'
-              )}
-            </label>
+        {/* 紧凑信头输入区 */}
+        <div className="px-5 pt-3 pb-4 overflow-y-auto space-y-2.5 text-xs flex-1">
+          {/* 发件身份 */}
+          <div className="flex items-center gap-2.5 pb-2 border-b border-slate-100 dark:border-tg-border">
+            <span className="w-12 shrink-0 text-slate-400 dark:text-tg-muted font-medium">
+              {tr('发件人', 'From')}
+            </span>
             <select
               value={fromAccountId}
-              onChange={(e) => setFromAccountId(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-tg-input border border-slate-200 dark:border-tg-border-strong text-slate-900 dark:text-white outline-none focus:border-tg-accent"
+              onChange={(e) => {
+                markDirty();
+                setFromAccountId(Number(e.target.value));
+              }}
+              className="flex-1 min-w-0 py-1 bg-transparent text-slate-900 dark:text-white font-medium outline-none cursor-pointer"
             >
               {accounts.map((acc) => (
-                <option key={acc.id} value={acc.id}>
+                <option
+                  key={acc.id}
+                  value={acc.id}
+                  className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                >
                   {acc.display_name
                     ? `${acc.display_name} (${acc.email})`
                     : acc.email}
@@ -179,44 +728,153 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             </select>
           </div>
 
-          <div>
-            <label className="block font-medium text-slate-600 dark:text-tg-muted mb-1">
-              {tr('收件人邮箱', 'To')}
-            </label>
+          {/* 收件人 To + 按需展开 Cc / Bcc */}
+          <div className="flex items-center gap-2.5 pb-2 border-b border-slate-100 dark:border-tg-border">
+            <span className="w-12 shrink-0 text-slate-400 dark:text-tg-muted font-medium">
+              {tr('收件人', 'To')}
+            </span>
             <input
-              type="email"
+              ref={toInputRef}
+              type="text"
               required
               value={to}
-              onChange={(e) => setTo(e.target.value)}
-              placeholder={tr('例如 friend@example.com', 'e.g. friend@example.com')}
-              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-tg-input border border-slate-200 dark:border-tg-border-strong text-slate-900 dark:text-white outline-none focus:border-tg-accent"
+              onChange={(e) => {
+                markDirty();
+                setTo(e.target.value);
+              }}
+              placeholder={tr(
+                'friend@example.com（多个地址用逗号分隔）',
+                'friend@example.com (comma-separated)'
+              )}
+              className="flex-1 min-w-0 py-1 bg-transparent text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none"
             />
+            {(!showCc || !showBcc) && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!showCc && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCc(true);
+                      window.setTimeout(() => ccInputRef.current?.focus(), 15);
+                    }}
+                    className="px-1.5 py-0.5 rounded text-[11px] font-medium text-slate-400 hover:text-slate-800 hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover transition-colors cursor-pointer"
+                  >
+                    Cc
+                  </button>
+                )}
+                {!showBcc && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowBcc(true);
+                      window.setTimeout(() => bccInputRef.current?.focus(), 15);
+                    }}
+                    className="px-1.5 py-0.5 rounded text-[11px] font-medium text-slate-400 hover:text-slate-800 hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover transition-colors cursor-pointer"
+                  >
+                    Bcc
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
-          <div>
-            <label className="block font-medium text-slate-600 dark:text-tg-muted mb-1">
-              {tr(
-                '邮件主题（选填，留空自动摘取正文首句）',
-                'Subject (optional, defaults to first sentence)'
+          {/* 按需展开：抄送 Cc */}
+          {showCc && (
+            <div className="flex items-center gap-2.5 pb-2 border-b border-slate-100 dark:border-tg-border">
+              <span className="w-12 shrink-0 text-slate-400 dark:text-tg-muted font-medium">
+                {tr('抄送', 'Cc')}
+              </span>
+              <input
+                ref={ccInputRef}
+                type="text"
+                value={cc}
+                onChange={(e) => {
+                  markDirty();
+                  setCc(e.target.value);
+                }}
+                placeholder={tr('抄送邮箱地址...', 'Cc recipients...')}
+                className="flex-1 min-w-0 py-1 bg-transparent text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none"
+              />
+              {!cc.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setShowCc(false)}
+                  title={tr('收起抄送', 'Hide Cc')}
+                  className="p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               )}
-            </label>
+            </div>
+          )}
+
+          {/* 按需展开：密送 Bcc */}
+          {showBcc && (
+            <div className="flex items-center gap-2.5 pb-2 border-b border-slate-100 dark:border-tg-border">
+              <span className="w-12 shrink-0 text-slate-400 dark:text-tg-muted font-medium">
+                {tr('密送', 'Bcc')}
+              </span>
+              <input
+                ref={bccInputRef}
+                type="text"
+                value={bcc}
+                onChange={(e) => {
+                  markDirty();
+                  setBcc(e.target.value);
+                }}
+                placeholder={tr('密送邮箱地址...', 'Bcc recipients...')}
+                className="flex-1 min-w-0 py-1 bg-transparent text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none"
+              />
+              {!bcc.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setShowBcc(false)}
+                  title={tr('收起密送', 'Hide Bcc')}
+                  className="p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* 主题 Subject */}
+          <div className="flex items-center gap-2.5 pb-2 border-b border-slate-100 dark:border-tg-border">
+            <span className="w-12 shrink-0 text-slate-400 dark:text-tg-muted font-medium">
+              {tr('主题', 'Subject')}
+            </span>
             <input
               type="text"
               value={subject}
-              onChange={(e) => setSubject(e.target.value)}
-              placeholder={tr('输入邮件主题...', 'Enter email subject...')}
-              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-tg-input border border-slate-200 dark:border-tg-border-strong text-slate-900 dark:text-white outline-none focus:border-tg-accent"
+              onChange={(e) => {
+                markDirty();
+                setSubject(e.target.value);
+              }}
+              placeholder={tr(
+                '输入主题（留空自动摘取正文首句）',
+                'Subject (optional, defaults to first sentence)'
+              )}
+              className="flex-1 min-w-0 py-1 bg-transparent text-slate-900 dark:text-white font-medium placeholder:font-normal placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none"
             />
           </div>
 
-          <div>
-            <label className="block font-medium text-slate-600 dark:text-tg-muted mb-1">
-              {tr('消息内容', 'Message')}
-            </label>
+          {/* 正文输入区（支持粘贴截图加附件 + ⌘Enter 发送） */}
+          <div className="pt-1">
             <textarea
-              rows={5}
+              ref={bodyTextareaRef}
+              rows={8}
               value={body}
-              onChange={(e) => setBody(e.target.value)}
+              onChange={(e) => {
+                markDirty();
+                setBody(e.target.value);
+              }}
+              onPaste={(e) => {
+                const pastedImages = extractClipboardImageFiles(e.clipboardData);
+                if (pastedImages.length > 0) {
+                  e.preventDefault();
+                  setFiles((prev) => [...prev, ...pastedImages]);
+                }
+              }}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && to.trim()) {
@@ -225,21 +883,38 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                 }
               }}
               placeholder={tr(
-                '像发 Telegram 消息一样输入正文...（⌘+Enter 发送）',
-                'Write your message like a Telegram chat... (⌘+Enter to send)'
+                '输入邮件正文...（支持 ⌘V 直接粘贴截图、拖拽文件上传附件，⌘+Enter 发送）',
+                'Write your message... (Paste screenshots with ⌘V, drag & drop files, ⌘+Enter to send)'
               )}
-              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-tg-input border border-slate-200 dark:border-tg-border-strong text-slate-900 dark:text-white outline-none focus:border-tg-accent resize-none leading-relaxed"
+              className="w-full min-h-[168px] py-1.5 bg-transparent text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none resize-y leading-relaxed"
             />
           </div>
 
-          {files.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
+          {/* 转发原信附件自动复用提示 + 本地新增附件列表 */}
+          {( (mode === 'forward' && nonInlineForwarded.length > 0) ||
+            files.length > 0 ) && (
+            <div className="pt-1 flex flex-wrap gap-1.5">
+              {mode === 'forward' && nonInlineForwarded.length > 0 && (
+                <span
+                  title={nonInlineForwarded.map((a) => a.filename).join(', ')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/45 border border-blue-200/80 dark:border-blue-800/60 text-blue-700 dark:text-blue-300 text-[11px] font-medium"
+                >
+                  <Paperclip className="w-3 h-3 shrink-0" />
+                  <span>
+                    {tr(
+                      `将自动附带原信 ${nonInlineForwarded.length} 个附件`,
+                      `Will auto-attach ${nonInlineForwarded.length} original file(s)`
+                    )}
+                  </span>
+                </span>
+              )}
+
               {files.map((f, idx) => (
                 <span
-                  key={idx}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-tg-input text-slate-700 dark:text-slate-200"
+                  key={`${f.name}-${idx}`}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-tg-input border border-slate-200/70 dark:border-tg-border text-slate-700 dark:text-slate-200"
                 >
-                  <Paperclip className="w-3 h-3 text-tg-accent" />
+                  <Paperclip className="w-3 h-3 text-blue-600 dark:text-tg-accent-soft shrink-0" />
                   <span className="max-w-[160px] truncate">{f.name}</span>
                   <span className="text-[10px] text-slate-400">
                     ({formatTGBytes(f.size)})
@@ -249,6 +924,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                     onClick={() =>
                       setFiles((prev) => prev.filter((_, i) => i !== idx))
                     }
+                    title={tr('移除附件', 'Remove attachment')}
                     className="text-slate-400 hover:text-rose-500 cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
@@ -265,8 +941,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           )}
         </div>
 
-        <div className="px-5 py-3 bg-slate-50 dark:bg-tg-canvas-deep border-t border-slate-100 dark:border-tg-border flex items-center justify-between">
-          <div>
+        {/* 底栏动作 */}
+        <div className="px-5 py-3 bg-slate-50/90 dark:bg-tg-canvas-deep border-t border-slate-100 dark:border-tg-border flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2">
             <input
               ref={fileInputRef}
               type="file"
@@ -283,17 +960,18 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-tg-muted hover:bg-slate-200/70 dark:hover:bg-tg-hover cursor-pointer"
+              title={tr('添加文件或直接粘贴截图 (⌘V)', 'Attach files or paste screenshots (⌘V)')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-tg-muted hover:bg-slate-200/70 dark:hover:bg-tg-hover transition-colors cursor-pointer"
             >
               <Paperclip className="w-3.5 h-3.5" />
-              <span>{tr('添加附件', 'Attach Files')}</span>
+              <span>{tr('添加附件', 'Attach')}</span>
             </button>
           </div>
 
           <button
             type="submit"
             disabled={sending}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-tg-accent hover:bg-tg-accent-hover text-white text-xs font-semibold shadow-xs cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 dark:bg-tg-accent dark:hover:bg-tg-accent-hover text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer disabled:opacity-60"
           >
             {sending ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -302,8 +980,8 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             )}
             <span>
               {sending
-                ? tr('正在通过 SMTP 发送...', 'Sending via SMTP...')
-                : tr('立即发送', 'Send Now')}
+                ? tr('发送中...', 'Sending...')
+                : tr('发送 (⌘↵)', 'Send (⌘↵)')}
             </span>
           </button>
         </div>

@@ -13,15 +13,20 @@ import {
   ChevronRight,
   PanelLeftClose,
   Send,
+  ShieldAlert,
+  SquarePen,
   Sun,
   Moon,
   X,
   GripVertical,
   Download,
+  LayoutGrid,
+  List,
 } from 'lucide-react';
 import {
   applyAccountOrder,
   type Account,
+  type MailFilter,
   type OverviewCounts,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
@@ -32,7 +37,7 @@ import { AccountStatusDot, ProviderBadge } from './ProviderBadge';
 interface SidebarProps {
   counts: OverviewCounts;
   accounts: Account[];
-  selectedFilter: 'all' | 'unread' | 'otp' | 'starred';
+  selectedFilter: MailFilter;
   selectedAccountId: number;
   sseConnected: boolean;
   themeMode: ThemeMode;
@@ -43,7 +48,8 @@ interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onCollapseDesktop: () => void;
-  onSelectFilter: (filter: 'all' | 'unread' | 'otp' | 'starred', accountId?: number) => void;
+  onSelectFilter: (filter: MailFilter, accountId?: number) => void;
+  onOpenCompose?: () => void;
   onOpenAddAccount: () => void;
   onEditAccount: (acc: Account) => void;
   onSyncAccount: (id: number) => void;
@@ -81,6 +87,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
   onCollapseDesktop,
   onSelectFilter,
+  onOpenCompose,
   onOpenAddAccount,
   onEditAccount,
   onSyncAccount,
@@ -96,6 +103,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
       return false;
     }
   });
+
+  const [accountsViewMode, setAccountsViewMode] = useState<'list' | 'grid'>(() => {
+    try {
+      const saved = localStorage.getItem('mh_accounts_view');
+      if (saved === 'grid' || saved === 'list') return saved;
+    } catch {
+      // ignore
+    }
+    return 'grid';
+  });
+
+  const changeAccountsViewMode = (mode: 'list' | 'grid') => {
+    setAccountsViewMode(mode);
+    if (accountsFolded) {
+      setAccountsFolded(false);
+      try {
+        localStorage.setItem('mh_accounts_folded', '0');
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      localStorage.setItem('mh_accounts_view', mode);
+    } catch {
+      // ignore
+    }
+  };
 
   const toggleAccountsFold = () => {
     setAccountsFolded((prev) => {
@@ -178,7 +212,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       if (e.pointerType === 'mouse') {
         if (e.button !== 0) return;
       } else {
-        // 触屏设备仅在按住左侧拖拽手柄时启动排序，保留主体区域的顺滑上下滚屏
         if (!onHandle) return;
         e.preventDefault();
       }
@@ -323,16 +356,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
     [updateReorderByClientY]
   );
 
+  const showSentNav = !IS_LITE_EDITION || (counts.sent ?? 0) > 0;
+  const spamBadge = counts.spam_unread || counts.spam || 0;
+  const hasUnreadSpam = (counts.spam_unread ?? 0) > 0;
+
   const navItems: Array<{
-    key: 'all' | 'unread' | 'otp' | 'starred';
+    key: MailFilter;
     label: string;
     badge: number;
     icon: React.ReactNode;
   }> = [
     {
       key: 'all',
-      label: tr('全部收件', 'All Mail'),
-      badge: counts.unread,
+      label: tr('全部收件', 'Inbox'),
+      badge: counts.total,
       icon: <Inbox className="w-4 h-4" />,
     },
     {
@@ -343,7 +380,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       key: 'otp',
-      label: tr('验证码专箱', 'OTP Codes'),
+      label: tr('验证码', 'OTP'),
       badge: counts.otp,
       icon: <KeyRound className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
     },
@@ -352,6 +389,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: tr('星标邮件', 'Starred'),
       badge: counts.starred,
       icon: <Star className="w-4 h-4 text-amber-500" />,
+    },
+    ...(showSentNav
+      ? [
+          {
+            key: 'sent' as const,
+            label: tr('已发送', 'Sent'),
+            badge: counts.sent ?? 0,
+            icon: <Send className="w-4 h-4 text-sky-600 dark:text-sky-400" />,
+          },
+        ]
+      : []),
+    {
+      key: 'spam',
+      label: tr('垃圾邮件', 'Spam'),
+      badge: spamBadge,
+      icon: <ShieldAlert className="w-4 h-4 text-rose-500 dark:text-rose-400" />,
     },
   ];
 
@@ -369,9 +422,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const listeningCount = accounts.filter((a) => a.status === 'listening').length;
 
   const content = (
-    <aside className="w-64 h-full shrink-0 bg-slate-100/95 dark:bg-slate-950 text-slate-700 dark:text-slate-200 flex flex-col border-r border-slate-200/90 dark:border-slate-800/90 select-none safe-area-top safe-area-bottom">
-      {/* 顶部标题栏 */}
-      <div className="h-14 px-3.5 flex items-center justify-between gap-1 border-b border-slate-200/80 dark:border-slate-800/80">
+    <aside className="w-64 h-full shrink-0 bg-[#fafbfd] dark:bg-[#0f131b] text-slate-700 dark:text-slate-200 flex flex-col border-r border-slate-200/90 dark:border-slate-800/90 md:border md:border-[#dce1e9] md:dark:border-white/[0.08] md:rounded-2xl md:shadow-2xs md:overflow-hidden select-none safe-area-top safe-area-bottom">
+      {/* 顶部标题栏（严格 h-14 px-3 与中岛、右岛顶栏水平贯通对齐） */}
+      <div className="h-14 px-3 flex items-center justify-between gap-1 border-b border-[#eef1f6] dark:border-white/[0.07] shrink-0">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <img
             src="/icon.svg?v=2"
@@ -435,7 +488,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <Settings className="w-4 h-4" />
           </button>
 
-          {/* 桌面端收起整列邮箱栏按钮 */}
           <button
             onClick={onCollapseDesktop}
             title={tr('收起左侧邮箱栏', 'Collapse sidebar')}
@@ -444,7 +496,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <PanelLeftClose className="w-4 h-4" />
           </button>
 
-          {/* 手机端关闭抽屉按钮 */}
           <button
             onClick={onCloseMobile}
             title={tr('关闭导航栏', 'Close menu')}
@@ -456,30 +507,69 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* 智能聚合视图 */}
+      {/* 写信主入口（仅 Full 版） + TeleMail 视图切换 + 智能聚合视图 */}
       <div className="p-3 space-y-1">
-        <a
-          href="/tg"
-          onClick={(e) => {
-            onSwitchTelegram?.(e);
-            if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
-              onCloseMobile();
-            }
-          }}
-          title={tr('进入 Telegram 对话看信视图 (/tg)', 'Switch to Telegram Chat View (/tg)')}
-          className="mb-2 w-full flex items-center justify-between px-2.5 py-2 rounded-xl border text-xs font-semibold transition-all bg-gradient-to-r from-sky-400/15 to-tg-accent/15 hover:from-sky-400/25 hover:to-tg-accent/25 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft"
-        >
-          <span className="flex items-center gap-2 min-w-0">
-            <span className="w-5 h-5 rounded-full text-white flex items-center justify-center shrink-0 bg-gradient-to-br from-sky-400 to-tg-accent">
-              <Send className="w-3 h-3 -ml-0.5" />
+        {!IS_LITE_EDITION && onOpenCompose ? (
+          <div className="mb-2 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                onCloseMobile();
+                onOpenCompose();
+              }}
+              title={tr('撰写新邮件 (C)', 'Compose new email (C)')}
+              className="flex-1 flex items-center justify-between px-3 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/90 border border-slate-200/90 dark:border-slate-800 shadow-2xs text-xs font-semibold text-slate-800 dark:text-slate-100 transition-all cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2">
+                <SquarePen className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>{tr('写信', 'Compose')}</span>
+              </span>
+              <kbd className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
+                C
+              </kbd>
+            </button>
+
+            <a
+              href="/tg"
+              onClick={(e) => {
+                onSwitchTelegram?.(e);
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                  onCloseMobile();
+                }
+              }}
+              title={tr('进入 Telegram 对话看信视图 (/tg)', 'Switch to Telegram Chat View (/tg)')}
+              className="px-2.5 py-2 rounded-xl border text-xs font-semibold transition-all bg-gradient-to-r from-sky-400/15 to-tg-accent/15 hover:from-sky-400/25 hover:to-tg-accent/25 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft flex items-center gap-1.5 shrink-0"
+            >
+              <span className="w-4 h-4 rounded-full text-white flex items-center justify-center shrink-0 bg-gradient-to-br from-sky-400 to-tg-accent">
+                <Send className="w-2.5 h-2.5 -ml-0.5" />
+              </span>
+              <span>/tg</span>
+            </a>
+          </div>
+        ) : (
+          <a
+            href="/tg"
+            onClick={(e) => {
+              onSwitchTelegram?.(e);
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                onCloseMobile();
+              }
+            }}
+            title={tr('进入 Telegram 对话看信视图 (/tg)', 'Switch to Telegram Chat View (/tg)')}
+            className="mb-2 w-full flex items-center justify-between px-2.5 py-2 rounded-xl border text-xs font-semibold transition-all bg-gradient-to-r from-sky-400/15 to-tg-accent/15 hover:from-sky-400/25 hover:to-tg-accent/25 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <span className="w-5 h-5 rounded-full text-white flex items-center justify-center shrink-0 bg-gradient-to-br from-sky-400 to-tg-accent">
+                <Send className="w-3 h-3 -ml-0.5" />
+              </span>
+              <span className="truncate">{tr('Telegram 对话看信', 'Telegram Chat View')}</span>
             </span>
-            <span className="truncate">{tr('Telegram 对话看信', 'Telegram Chat View')}</span>
-          </span>
-          <span className="text-[10px] opacity-75 shrink-0">/tg</span>
-        </a>
+            <span className="text-[10px] opacity-75 shrink-0">/tg</span>
+          </a>
+        )}
 
         <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500">
-          {tr('智能聚合箱', 'Smart Views')}
+          {tr('智能信箱', 'Mailboxes')}
         </div>
         {navItems.map((item) => {
           const active = selectedAccountId === 0 && selectedFilter === item.key;
@@ -490,7 +580,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onSelectFilter(item.key, 0);
                 onCloseMobile();
               }}
-              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-sm transition-colors cursor-pointer ${
+              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-sm transition-colors cursor-pointer ${
                 active
                   ? IS_LITE_EDITION
                     ? 'bg-emerald-600 text-white font-medium shadow-xs'
@@ -508,11 +598,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </span>
               {item.badge > 0 && (
                 <span
-                  className={`text-xs px-1.5 py-0.5 rounded-full font-medium ${
+                  className={`text-xs px-1.5 py-0.5 rounded-full font-medium tabular-nums ${
                     active
                       ? 'bg-white/20 text-white'
                       : item.key === 'otp'
                       ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                      : item.key === 'spam' && hasUnreadSpam
+                      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
                       : 'bg-slate-200/90 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
                   }`}
                 >
@@ -524,8 +616,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
       </div>
 
-      {/* 邮箱账号分组标题（支持点击一键收起/展开全部邮箱账号） */}
-      <div className="px-3 pt-2 pb-1 flex items-center justify-between">
+      {/* 邮箱账号分组标题（含列表 / 2×2 网格视图切换器） */}
+      <div className="px-3 pt-2.5 pb-1.5 border-t border-[#eef1f6] dark:border-white/[0.07] flex items-center justify-between gap-1">
         <button
           type="button"
           onClick={toggleAccountsFold}
@@ -534,37 +626,78 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ? tr('展开邮箱列表', 'Expand mailboxes')
               : tr('收起邮箱列表', 'Collapse mailboxes')
           }
-          className="flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium uppercase tracking-wider text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+          className="flex items-center gap-1 px-1 py-1 rounded-md text-[11px] font-semibold tracking-wider text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800/70 transition-colors cursor-pointer min-w-0"
         >
           {accountsFolded ? (
-            <ChevronRight className="w-3.5 h-3.5" />
+            <ChevronRight className="w-3.5 h-3.5 shrink-0" />
           ) : (
-            <ChevronDown className="w-3.5 h-3.5" />
+            <ChevronDown className="w-3.5 h-3.5 shrink-0" />
           )}
-          <span>
+          <span className="truncate">
             {accountsFolded
-              ? tr(`已收起邮箱 (${accounts.length})`, `Hidden (${accounts.length})`)
-              : tr(`已绑邮箱 (${accounts.length})`, `Mailboxes (${accounts.length})`)}
+              ? tr(`已收起 (${accounts.length})`, `Hidden (${accounts.length})`)
+              : tr(`已绑邮箱 (${accounts.length})`, `Accounts (${accounts.length})`)}
           </span>
         </button>
 
-        <button
-          onClick={onOpenAddAccount}
-          className="flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 hover:bg-blue-500/10 dark:text-blue-400 dark:hover:text-blue-300 px-2 py-1 rounded-md dark:hover:bg-slate-800 transition-colors cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>{tr('添加', 'Add')}</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {accounts.length > 0 && (
+            <div
+              role="group"
+              aria-label={tr('切换已绑邮箱视图布局', 'Switch mailbox layout')}
+              className="inline-flex items-center p-0.5 rounded-md bg-slate-200/75 dark:bg-white/[0.08]"
+            >
+              <button
+                type="button"
+                onClick={() => changeAccountsViewMode('list')}
+                title={tr('单列拖拽列表视图', 'List view')}
+                aria-pressed={accountsViewMode === 'list'}
+                className={`w-5.5 h-5 rounded-[5px] flex items-center justify-center transition-colors cursor-pointer ${
+                  accountsViewMode === 'list'
+                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                <List className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => changeAccountsViewMode('grid')}
+                title={tr('2×2 紧凑卡片视图', '2×2 grid view')}
+                aria-pressed={accountsViewMode === 'grid'}
+                className={`w-5.5 h-5 rounded-[5px] flex items-center justify-center transition-colors cursor-pointer ${
+                  accountsViewMode === 'grid'
+                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                <LayoutGrid className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          <button
+            onClick={onOpenAddAccount}
+            className={`flex items-center gap-0.5 text-xs font-semibold px-1.5 py-1 rounded-md transition-colors cursor-pointer ${
+              IS_LITE_EDITION
+                ? 'text-emerald-600 hover:text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400 dark:hover:bg-slate-800'
+                : 'text-blue-600 hover:text-blue-700 hover:bg-blue-500/10 dark:text-blue-400 dark:hover:text-blue-300 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{tr('添加', 'Add')}</span>
+          </button>
+        </div>
       </div>
 
-      {/* 邮箱账号滚动列表 */}
+      {/* 邮箱账号滚动区：支持单列拖拽列表与 2×2 紧凑微卡自由切换 */}
       {!accountsFolded ? (
         <div
           data-accounts-list
-          className="flex-1 overflow-y-auto px-3 pb-3 space-y-1"
+          className="flex-1 overflow-y-auto px-3 pb-3 pt-0.5"
         >
           {renderedAccounts.length === 0 ? (
-            <div className="mt-4 mx-1 p-4 rounded-xl bg-white/80 dark:bg-slate-900/60 border border-slate-200/90 dark:border-slate-800 text-center">
+            <div className="mt-3 p-4 rounded-xl bg-white dark:bg-slate-900/60 border border-slate-200/90 dark:border-white/[0.08] text-center">
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed mb-3">
                 {tr(
                   '支持无上限挂载 Gmail、QQ 与 163 邮箱，秒级推送收件',
@@ -573,13 +706,150 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </p>
               <button
                 onClick={onOpenAddAccount}
-                className="w-full py-1.5 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors cursor-pointer"
+                className={`w-full py-1.5 px-3 rounded-lg text-white text-xs font-medium transition-colors cursor-pointer ${
+                  IS_LITE_EDITION
+                    ? 'bg-emerald-600 hover:bg-emerald-500'
+                    : 'bg-blue-600 hover:bg-blue-500'
+                }`}
               >
                 {tr('+ 立即添加邮箱', '+ Add Mailbox')}
               </button>
             </div>
+          ) : accountsViewMode === 'grid' ? (
+            <div className="grid grid-cols-2 gap-1.5">
+              {renderedAccounts.map((acc) => {
+                const active = selectedAccountId === acc.id;
+                const unreadActive = active && selectedFilter === 'unread';
+                const showUnreadBadge = acc.unread_count > 0 || unreadActive;
+                const activeCls = active
+                  ? IS_LITE_EDITION
+                    ? 'bg-white border-emerald-400 ring-2 ring-emerald-500/15 dark:bg-[#161e2b] dark:border-emerald-400/55'
+                    : 'bg-white border-blue-400 ring-2 ring-blue-500/12 dark:bg-[#1a2232] dark:border-blue-400/55'
+                  : 'bg-white hover:bg-slate-50/90 border-slate-200/85 dark:bg-[#151a24] dark:hover:bg-[#1a202d] dark:border-white/[0.07]';
+                const badgeCls = unreadActive
+                  ? IS_LITE_EDITION
+                    ? 'bg-emerald-600 text-white shadow-2xs ring-1 ring-emerald-500/40'
+                    : 'bg-blue-600 text-white shadow-2xs ring-1 ring-blue-500/40'
+                  : IS_LITE_EDITION
+                  ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white dark:bg-emerald-500/20 dark:text-emerald-300 dark:hover:bg-emerald-500 dark:hover:text-white'
+                  : 'bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white dark:bg-blue-500/20 dark:text-blue-300 dark:hover:bg-blue-500 dark:hover:text-white';
+
+                return (
+                  <div
+                    key={acc.id}
+                    onClick={() => {
+                      onSelectFilter('all', acc.id);
+                      onCloseMobile();
+                    }}
+                    title={`${acc.display_name || acc.email}${
+                      acc.display_name ? ` (${acc.email})` : ''
+                    }${acc.last_error ? ` · ${acc.last_error}` : ''}`}
+                    className={`group relative rounded-[10px] border p-2 flex flex-col gap-1.5 transition-all cursor-pointer overflow-hidden ${activeCls}`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <ProviderBadge provider={acc.provider} />
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <div className="hidden group-hover:flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSyncAccount(acc.id);
+                            }}
+                            title={tr('立即同步此邮箱', 'Sync this mailbox now')}
+                            className="p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-800 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+                          >
+                            <RefreshCw
+                              className={`w-2.5 h-2.5 ${
+                                acc.status === 'syncing'
+                                  ? 'animate-spin text-blue-600 dark:text-blue-400'
+                                  : ''
+                              }`}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onEditAccount(acc);
+                            }}
+                            title={tr('修改账号配置', 'Edit mailbox settings')}
+                            className="p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-800 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+                          >
+                            <SlidersHorizontal className="w-2.5 h-2.5" />
+                          </button>
+                        </div>
+
+                        {showUnreadBadge && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectFilter(unreadActive ? 'all' : 'unread', acc.id);
+                              onCloseMobile();
+                            }}
+                            title={
+                              unreadActive
+                                ? tr(
+                                    '当前仅看此邮箱未读邮件 · 点击切回全部邮件',
+                                    'Viewing unread only · Click to show all emails'
+                                  )
+                                : tr(
+                                    `点击仅看此邮箱 ${acc.unread_count} 封未读邮件`,
+                                    `Click to view ${acc.unread_count} unread emails in this mailbox`
+                                  )
+                            }
+                            className={`text-[10.5px] px-1.5 py-[0.5px] rounded-full font-semibold tabular-nums transition-colors cursor-pointer ${badgeCls}`}
+                          >
+                            {acc.unread_count}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <AccountStatusDot status={acc.status} error={acc.last_error} />
+                        <span className="truncate text-[11.5px] font-semibold text-slate-800 dark:text-slate-100">
+                          {acc.display_name || acc.email.split('@')[0]}
+                        </span>
+                      </div>
+                      <div className="truncate text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
+                        {acc.status === 'error' && acc.last_error
+                          ? acc.last_error
+                          : acc.email}
+                      </div>
+                    </div>
+
+                    {acc.syncing_full && (
+                      <div className="w-full h-1 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                        <div
+                          className="h-full bg-blue-600 dark:bg-blue-400 rounded-full transition-all duration-300"
+                          style={{
+                            width: `${
+                              acc.sync_total && acc.sync_total > 0
+                                ? Math.min(
+                                    100,
+                                    Math.max(
+                                      8,
+                                      Math.round(
+                                        ((acc.sync_synced || 0) / acc.sync_total) * 100
+                                      )
+                                    )
+                                  )
+                                : 18
+                            }%`,
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           ) : (
-            renderedAccounts.map((acc) => {
+            <div className="space-y-1">
+              {renderedAccounts.map((acc) => {
               const active = selectedAccountId === acc.id;
               const unreadActive = active && selectedFilter === 'unread';
               const showUnreadBadge = acc.unread_count > 0 || unreadActive;
@@ -792,7 +1062,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </div>
                 </div>
               );
-            })
+            })}
+            </div>
           )}
         </div>
       ) : (
@@ -812,7 +1083,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <>
-      {/* 手机端抽屉遮罩 */}
       {mobileOpen && (
         <div
           onClick={onCloseMobile}
@@ -827,7 +1097,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {/* 桌面端常驻侧栏（移动端抽屉打开时不重复挂载桌面副本） */}
       {!desktopCollapsed && !mobileOpen && (
         <div className="hidden md:flex h-full">{content}</div>
       )}

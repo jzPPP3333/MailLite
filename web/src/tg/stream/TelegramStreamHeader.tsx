@@ -10,6 +10,7 @@ import { useI18n } from '../../i18n';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
 import type { ActiveChatTarget } from '../TelegramChatList';
 import { getAvatarGradient, getAvatarInitials, inferLocalSenderCategory } from '../tgUtils';
+import { SenderAvatar } from '../../components/SenderAvatar';
 
 export interface UnreadBannerSnapshot {
   chatKey: string;
@@ -218,11 +219,19 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
             title={tr('点击查看联系人详情、待办与往来附件 (Alt+I)', 'Toggle contact inspector (Alt+I)')}
             className="flex items-center gap-2 py-1 px-2 -ml-1.5 rounded-xl hover:bg-black/[0.045] dark:hover:bg-white/[0.06] transition-colors cursor-pointer min-w-0 text-left"
           >
-            {isOTPBot && (
+            {isOTPBot ? (
               <div className="w-7.5 h-7.5 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white shadow-2xs shrink-0">
                 <KeyRound className="w-3.5 h-3.5" />
               </div>
-            )}
+            ) : activeChat.kind === 'sender' ? (
+              <SenderAvatar
+                address={activeChat.senderAddress || activeChat.senderKey}
+                name={headerTitle}
+                sizeClass="w-7.5 h-7.5 shadow-2xs"
+                roundedClass={meta.isFeedSender ? 'rounded-[8px]' : 'rounded-full'}
+                tgFallback={null}
+              />
+            ) : null}
 
             <div className="min-w-0">
               <div
