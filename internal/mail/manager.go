@@ -474,7 +474,10 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 	var uidBufs []*imapclient.FetchMessageBuffer
 	if uErr := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
 		var fErr error
-		uidBufs, fErr = client.Fetch(uSet, &imap.FetchOptions{UID: true}).Collect()
+		uidBufs, fErr = client.Fetch(uSet, &imap.FetchOptions{
+			UID:        true,
+			RFC822Size: true,
+		}).Collect()
 		return fErr
 	}); uErr != nil {
 		return "", fmt.Errorf("定位远端邮件 UID 失败: %w", uErr)
