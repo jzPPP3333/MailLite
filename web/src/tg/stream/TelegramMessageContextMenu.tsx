@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Copy,
   Download,
@@ -23,8 +24,10 @@ import { handleRawMessageExportClick } from '../../platform/bridge';
 import { detectMailTargetLang } from '../../utils/mailLanguage';
 import {
   computeBubbleContextMenuPosition,
+  isEventTargetInsideMenu,
   resolveBubbleCopyPayload,
   resolveVisibleBubbleMenuActions,
+  shouldDismissBubbleMenuOnScroll,
 } from '../../utils/tgBubbleContextMenu';
 
 export interface BubbleContextMenuState {
@@ -118,28 +121,37 @@ export const TelegramMessageContextMenu: React.FC<
 
   useEffect(() => {
     const onPointerDown = (ev: MouseEvent | PointerEvent) => {
-      if (menuRef.current && menuRef.current.contains(ev.target as Node)) {
+      if (isEventTargetInsideMenu(ev.target, menuRef.current)) {
         return;
       }
       onClose();
     };
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') {
         ev.stopPropagation();
         onClose();
       }
     };
+    const onExternalScroll = (ev: Event) => {
+      if (!shouldDismissBubbleMenuOnScroll(ev.target, menuRef.current)) {
+        return;
+      }
+      onClose();
+    };
     const onDismiss = () => onClose();
 
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('scroll', onDismiss, true);
+    window.addEventListener('scroll', onExternalScroll, true);
+    window.addEventListener('wheel', onExternalScroll, { capture: true, passive: true });
     window.addEventListener('resize', onDismiss);
     window.addEventListener('blur', onDismiss);
     return () => {
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('scroll', onDismiss, true);
+      window.removeEventListener('scroll', onExternalScroll, true);
+      window.removeEventListener('wheel', onExternalScroll, true);
       window.removeEventListener('resize', onDismiss);
       window.removeEventListener('blur', onDismiss);
     };
@@ -182,7 +194,7 @@ export const TelegramMessageContextMenu: React.FC<
     { key: 'plain', label: tr('纯文本', 'Plain') },
   ];
 
-  return (
+  const menuNode = (
     <div
       ref={menuRef}
       role="menu"
@@ -461,4 +473,9 @@ export const TelegramMessageContextMenu: React.FC<
       </button>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(menuNode, document.body);
+  }
+  return menuNode;
 };
