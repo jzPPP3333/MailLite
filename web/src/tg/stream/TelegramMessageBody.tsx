@@ -30,10 +30,10 @@ const COLLAPSE_CHAR_LIMIT = 900;
 const COLLAPSE_CHAR_TRIGGER = 1150;
 const COLLAPSE_LINE_LIMIT = 18;
 const COLLAPSE_LINE_TRIGGER = 24;
-const BUBBLE_RICH_COLLAPSE_MAX_PX = 480;
-const BUBBLE_RICH_COLLAPSE_TRIGGER_PX = 620;
-const CARD_RICH_COLLAPSE_MAX_PX = 580;
-const CARD_RICH_COLLAPSE_TRIGGER_PX = 740;
+const BUBBLE_RICH_COLLAPSE_MAX_PX = 540;
+const BUBBLE_RICH_COLLAPSE_TRIGGER_PX = 680;
+const CARD_RICH_COLLAPSE_MAX_PX = 640;
+const CARD_RICH_COLLAPSE_TRIGGER_PX = 800;
 
 export interface ResolvedMessageBodyState {
   effectiveBodyMode: DefaultMailBodyMode;
@@ -450,7 +450,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                   : isOutbound
                   ? 'text-[#14263b] dark:text-[#eef5ff]'
                   : 'text-[#1d1d1f] dark:text-tg-text'
-              } text-[14px] leading-[1.55] whitespace-pre-wrap break-words ${
+              } text-[15px] leading-[1.6] whitespace-pre-wrap break-words ${
                 isLongText && !expanded ? 'tg-fade-mask pb-2' : ''
               }`}
             >
