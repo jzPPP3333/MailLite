@@ -33,8 +33,8 @@ cd web && VITE_DEV_PORT=5175 VITE_API_TARGET=http://127.0.0.1:18893 npm run dev
      - 若本机同时配置了 `com.local.mailboxhub` `launchd` 服务则一并 `kickstart`，并轮询校验 `http://127.0.0.1:18888/api/health` 就绪；若本工作树同时运行着 `18891` 调试后端且涉及 Go 改动，一并重编重启 `18891`。
 2. **特性与热修子工作树（`mailbox-fix` / `MailLite-ui` / `MailLite-desktop` / `MailLite-mobile`）**：
    - 未合入 `dev` 前严禁覆盖 `/Applications/MailLite.app` 或 `18888`（`make reload` / `make reload-app` 内置分支护栏会自动拒绝非 `dev`/`main` 执行），但每次修改完必须自动热更新**本工作树专属预览环境**：
-     - **纯前端改动**：确认本工作树专属端口 Vite Dev Server（`5174`~`5176`）在线并经 HMR 热更新生效；若需本地预览但尚未启动，按上表专属端口与 `VITE_API_TARGET` 自动拉起。
-     - **Go 后端或单二进制内嵌前端改动**：以 `.tmp -> mv` 原子重编本工作树 `./bin/mailbox-hub`，重启本工作树专属后端端口（`18892`~`18895`，绑定 `/tmp/maillite-*-dev` 隔离目录），并校验对应端口 `/api/health` 返回 `200`。
+     - **纯前端改动**：确认本工作树专属端口 Vite Dev Server（`5174`～`5176`）在线并经 HMR 热更新生效；若需本地预览但尚未启动，按上表专属端口与 `VITE_API_TARGET` 自动拉起。
+     - **Go 后端或单二进制内嵌前端改动**：以 `.tmp -> mv` 原子重编本工作树 `./bin/mailbox-hub`，重启本工作树专属后端端口（`18892`～`18895`，绑定 `/tmp/maillite-*-dev` 隔离目录），并校验对应端口 `/api/health` 返回 `200`。
      - **桌面客户端（`MailLite-desktop`）**：按宿主开发模式热重载或重编刷新本工作树 `desktop/dist/MailLite.app` 预览实例（保持 `--port 18894 --data-dir /tmp/maillite-desktop-dev` 隔离，不覆盖 `/Applications/MailLite.app`）。
    - 子分支审核通过合入 `dev` 后，由执行合入的主控会话紧接着在 `<PROJECTS_DIR>/mailbox` 运行 `make reload`，确保本机 `/Applications/MailLite.app` 与 `18888` 同步生效。
 

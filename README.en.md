@@ -21,7 +21,7 @@
 
 MailLite is a self-hosted multi-mailbox client and verification-code (OTP) aggregator that runs on your own machine. It is built for managing multiple IMAP accounts in one place and pulling OTP codes into test or signup scripts without exposing private mail to third-party services.
 
-The server compiles into a single ~14–15 MB binary (`CGO_ENABLED=0`, embedding the React frontend and pure-Go SQLite FTS5) and typically uses 30–50 MB of RAM with dozens of active IMAP accounts. Alongside the CLI binary and Docker image, native desktop apps (Wails v3) are available for macOS, Windows, and Linux. All credentials and messages stay encrypted on local disk.
+The server compiles into a single 14–15 MB binary (`CGO_ENABLED=0`, embedding the React frontend and pure-Go SQLite FTS5) and typically uses 30–50 MB of RAM with dozens of active IMAP accounts. Alongside the CLI binary and Docker image, native desktop apps (Wails v3) are available for macOS, Windows, and Linux. All credentials and messages stay encrypted on local disk.
 
 | Three-Pane Inbox (`/`) | `TeleMail` Chat View (`/tg`) & OTP Audit | Lite Read-Only `TeleMail` (`/tg`) |
 | :---: | :---: | :---: |
