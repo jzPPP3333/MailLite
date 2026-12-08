@@ -25,6 +25,7 @@ import {
   buildOfficialFeedbackMailto,
   getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
+  resolveOfficialFeedbackDisplayName,
 } from '../utils/officialFeedback';
 import { shouldAutoLoadOlderOnScrollUp } from '../utils/pagination';
 import {
@@ -811,6 +812,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   // ==================== 验证码速递 Bot 2.0 (@otp_bot & @BotFather) 交互状态 ====================
   const [botEntries, setBotEntries] = useState<BotStreamEntry[]>([]);
+  const botEntriesRef = useRef<BotStreamEntry[]>([]);
+  botEntriesRef.current = botEntries;
   const [botWizardStep, setBotWizardStep] = useState('');
   const [botWizardHint, setBotWizardHint] = useState('');
   const [botWizardDraft, setBotWizardDraft] = useState<Record<string, string>>({});
@@ -822,6 +825,19 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const [pinCycleIdx, setPinCycleIdx] = useState(0);
   const [unreadKeyCursor, setUnreadKeyCursor] = useState(0);
   const [nowUnixMs, setNowUnixMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    setBotWizardStep('');
+    setBotWizardHint('');
+    setBotWizardDraft({});
+    setPinCycleIdx(0);
+    setUnreadKeyCursor(0);
+    setBotToast('');
+    if (botToastTimerRef.current) {
+      clearTimeout(botToastTimerRef.current);
+      botToastTimerRef.current = null;
+    }
+  }, [chatIdentity]);
 
   const showBotToast = (msg: string) => {
     if (!msg) return;
@@ -936,13 +952,19 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     });
 
     if (res.mode === 'edit') {
+      const curEntries = botEntriesRef.current;
+      const hitIdx = curEntries.findIndex((e) => e.card.id === res.card.id);
+      const shouldSnapBottom =
+        hitIdx === -1 ||
+        (hitIdx === curEntries.length - 1 && stickToBottomRef.current);
+
       setBotEntries((prev) => {
         const hit = prev.some((e) => e.card.id === res.card.id);
         if (!hit) {
           return [
-            ...prev,
+            ...prev.slice(-19),
             {
-              id: `be-${Date.now()}`,
+              id: `be-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
               userCommand,
               sentAt: nowHM,
               card: res.card,
@@ -953,6 +975,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
           e.card.id === res.card.id ? { ...e, card: res.card } : e
         );
       });
+      if (shouldSnapBottom) {
+        window.requestAnimationFrame(() => scrollToBottom(true));
+      }
     } else {
       setBotEntries((prev) => [
         ...prev.slice(-19),
@@ -1732,12 +1757,21 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                   ? headerMeta.headerTitle
                   : msg.to_address || tr('收件人', 'Recipient');
 
+              const resolvedSenderName = resolveOfficialFeedbackDisplayName(
+                msg.from_name,
+                msg.from_address,
+                tr
+              );
+              const isOfficialSender =
+                isOfficialFeedbackEmail(msg.from_address) ||
+                isOfficialFeedbackEmail(msg.from_name);
+
               const avatarSeed = isOutbound
                 ? msg.account_email || 'me'
                 : msg.from_address || msg.sender_key;
               const avatarInitials = isOutbound
                 ? getAvatarInitials(msg.account_name || msg.account_email || tr('我', 'Me'), msg.account_email)
-                : getAvatarInitials(msg.from_name || headerMeta.headerTitle, msg.from_address);
+                : getAvatarInitials(resolvedSenderName || headerMeta.headerTitle, msg.from_address);
 
               const isFocusedHighlight = highlightedMsgId === msg.id;
               const focusRingClass = isFocusedHighlight
@@ -1771,7 +1805,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                           ) : (
                             <SenderAvatar
                               address={msg.from_address || avatarSeed}
-                              name={msg.from_name}
+                              name={isOfficialSender ? 'MailLite' : msg.from_name}
                               sizeClass="w-9 h-9"
                               roundedClass={headerMeta.isFeedSender ? 'rounded-[9px]' : 'rounded-full'}
                               tgFallback={
@@ -1805,8 +1839,12 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                                         : msg.account_email
                                     } · ${tr('已发送', 'Sent')}`
                                   : `${tr('发给', 'To')} ${peerLabel} (${msg.account_email})`
-                                : `${msg.from_name || msg.from_address}${
-                                    msg.from_name && msg.from_address ? ` <${msg.from_address}>` : ''
+                                : `${resolvedSenderName || msg.from_address}${
+                                    resolvedSenderName &&
+                                    msg.from_address &&
+                                    resolvedSenderName !== msg.from_address
+                                      ? ` <${msg.from_address}>`
+                                      : ''
                                   }`}
                             </div>
                           </div>
@@ -1988,7 +2026,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                       {showSenderHeader && (
                         <div className="mb-1 pl-9 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#6e6e73] dark:text-tg-muted max-w-full">
                           <span className="truncate">
-                            {msg.otp_platform || msg.from_name || msg.from_address || tr('未知发件人', 'Unknown sender')}
+                            {isOfficialSender
+                              ? resolvedSenderName
+                              : msg.otp_platform ||
+                                resolvedSenderName ||
+                                tr('未知发件人', 'Unknown sender')}
                           </span>
                           {headerMeta.isOTPBot &&
                             (() => {
@@ -2032,7 +2074,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                       <div className="flex items-end justify-start gap-2 max-w-full">
                         <SenderAvatar
                           address={msg.from_address || avatarSeed}
-                          name={msg.from_name}
+                          name={isOfficialSender ? 'MailLite' : msg.from_name}
                           sizeClass="w-6.5 h-6.5 mb-0.5 shadow-2xs"
                           roundedClass={headerMeta.isFeedSender ? 'rounded-[7px]' : 'rounded-full'}
                           tgFallback={
@@ -2109,9 +2151,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                             />
                           </div>
 
-                          {/* 复刻 Telegram Web A 气泡外置毛玻璃 InlineButtons（一键拷码 + 打开确认链接） */}
+                          {/* 复刻 Telegram Web A 气泡外置毛玻璃 InlineButtons（一键拷码 + 打开/复制确认链接） */}
                           {headerMeta.isOTPBot &&
-                            (msg.otp_code || bodyState.smartActionLink?.url) &&
+                            (msg.otp_code ||
+                              bodyState.smartActionLink?.url ||
+                              msg.verify_url) &&
                             (() => {
                               const row: BotInlineButton[] = [];
                               if (msg.otp_code) {
@@ -2136,16 +2180,27 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                                   text: tr('🔗 打开确认链接', '🔗 Open Verify Link'),
                                   url: linkUrl,
                                 });
+                                if (!msg.otp_code) {
+                                  row.push({
+                                    text: tr('📋 复制链接', '📋 Copy Link'),
+                                    copy_text: linkUrl,
+                                  });
+                                }
                               }
                               return row.length > 0 ? (
                                 <TelegramInlineButtons
                                   rows={[row]}
-                                  onCopied={() =>
+                                  onCopied={(copiedText) =>
                                     showBotToast(
-                                      tr(
-                                        `✓ 已复制验证码 ${msg.otp_code}`,
-                                        `✓ Copied OTP ${msg.otp_code}`
-                                      )
+                                      msg.otp_code && copiedText === msg.otp_code
+                                        ? tr(
+                                            `✓ 已复制验证码 ${msg.otp_code}`,
+                                            `✓ Copied OTP ${msg.otp_code}`
+                                          )
+                                        : tr(
+                                            '✓ 已复制确认链接',
+                                            '✓ Copied verification link'
+                                          )
                                     )
                                   }
                                 />

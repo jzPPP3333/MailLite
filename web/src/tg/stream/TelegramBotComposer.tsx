@@ -121,6 +121,7 @@ export const TelegramBotComposer: React.FC<TelegramBotComposerProps> = ({
   const isEn = lang === 'en';
   const [input, setInput] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
+  const [dismissedSlash, setDismissedSlash] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -128,12 +129,13 @@ export const TelegramBotComposer: React.FC<TelegramBotComposerProps> = ({
   const trimmed = input.trimStart();
   const isSlashTyping =
     trimmed.startsWith('/') && !trimmed.includes(' ') && trimmed.length >= 1;
+  const slashPopupOpen = isSlashTyping && !dismissedSlash;
 
   const matchedCommands = useMemo(() => {
-    if (menuOpen && !isSlashTyping) {
+    if (menuOpen && !slashPopupOpen) {
       return BOT_COMMANDS;
     }
-    if (!isSlashTyping) return [];
+    if (!slashPopupOpen) return [];
     const kw = trimmed.toLowerCase();
     return BOT_COMMANDS.filter(
       (c) =>
@@ -141,30 +143,32 @@ export const TelegramBotComposer: React.FC<TelegramBotComposerProps> = ({
         c.descZh.toLowerCase().includes(kw.slice(1)) ||
         c.descEn.toLowerCase().includes(kw.slice(1))
     );
-  }, [menuOpen, isSlashTyping, trimmed]);
+  }, [menuOpen, slashPopupOpen, trimmed]);
 
-  const popupVisible = matchedCommands.length > 0 && (menuOpen || isSlashTyping);
+  const popupVisible = matchedCommands.length > 0 && (menuOpen || slashPopupOpen);
 
   useEffect(() => {
     setActiveIdx(0);
   }, [trimmed, menuOpen]);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!popupVisible) return;
     const onDocClick = (e: MouseEvent) => {
       if (
         containerRef.current &&
         !containerRef.current.contains(e.target as Node)
       ) {
         setMenuOpen(false);
+        setDismissedSlash(true);
       }
     };
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
-  }, [menuOpen]);
+  }, [popupVisible]);
 
   const applyCommandSelection = (spec: BotCommandSpec, forceSend = false) => {
     setMenuOpen(false);
+    setDismissedSlash(false);
     if (spec.takesArg && !forceSend) {
       setInput(`${spec.command} `);
       window.requestAnimationFrame(() => inputRef.current?.focus());
@@ -178,6 +182,7 @@ export const TelegramBotComposer: React.FC<TelegramBotComposerProps> = ({
     const val = input.trim();
     if (!val || busy) return;
     setMenuOpen(false);
+    setDismissedSlash(false);
     setInput('');
     onSendCommand(val);
   };
@@ -204,15 +209,17 @@ export const TelegramBotComposer: React.FC<TelegramBotComposerProps> = ({
         if (picked) {
           setInput(picked.takesArg ? `${picked.command} ` : picked.command);
           setMenuOpen(false);
+          setDismissedSlash(true);
         }
         return;
       }
       if (e.key === 'Escape') {
         e.preventDefault();
         setMenuOpen(false);
+        setDismissedSlash(true);
         return;
       }
-      if (e.key === 'Enter' && isSlashTyping) {
+      if (e.key === 'Enter' && slashPopupOpen) {
         const picked = matchedCommands[activeIdx];
         if (picked && picked.command !== trimmed) {
           e.preventDefault();
@@ -306,7 +313,12 @@ export const TelegramBotComposer: React.FC<TelegramBotComposerProps> = ({
               </span>
               <button
                 type="button"
-                onClick={onCancelWizard}
+                onClick={() => {
+                  setInput('');
+                  setMenuOpen(false);
+                  setDismissedSlash(false);
+                  onCancelWizard();
+                }}
                 className="shrink-0 px-2 py-0.5 rounded-full bg-black/[0.06] hover:bg-black/[0.11] dark:bg-white/[0.09] dark:hover:bg-white/[0.15] text-[11px] text-[#6e6e73] dark:text-tg-muted cursor-pointer"
               >
                 {tr('取消 (/cancel)', 'Cancel (/cancel)')}
@@ -441,7 +453,10 @@ export const TelegramBotComposer: React.FC<TelegramBotComposerProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setMenuOpen((v) => !v)}
+              onClick={() => {
+                setMenuOpen((v) => !v);
+                setDismissedSlash(false);
+              }}
               className="h-8.5 px-3 rounded-full bg-tg-accent hover:bg-tg-accent-hover text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 shadow-2xs transition-colors cursor-pointer"
             >
               {menuOpen ? (
@@ -456,7 +471,10 @@ export const TelegramBotComposer: React.FC<TelegramBotComposerProps> = ({
               ref={inputRef}
               type="text"
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                setInput(e.target.value);
+                setDismissedSlash(false);
+              }}
               onKeyDown={handleKeyDown}
               placeholder={
                 wizardStep

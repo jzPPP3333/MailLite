@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/mail"
 	"regexp"
 	"strings"
 	"time"
@@ -234,12 +235,81 @@ func IsEmailAllowedByTargets(allowedTargets, emailAddr string) bool {
 	return false
 }
 
-func extractAllRecipientEmails(toHeader, accountEmail string) []string {
+func stripQuotedDisplaySegments(raw string) string {
+	var sb strings.Builder
+	inQuote := false
+	escaped := false
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' && inQuote {
+			escaped = true
+			continue
+		}
+		if ch == '"' {
+			inQuote = !inQuote
+			continue
+		}
+		if !inQuote {
+			sb.WriteByte(ch)
+		}
+	}
+	return sb.String()
+}
+
+func splitHeaderAddressesOutsideQuotes(raw string) []string {
+	var parts []string
+	var cur strings.Builder
+	inQuote := false
+	escaped := false
+	for _, r := range raw {
+		if escaped {
+			cur.WriteRune(r)
+			escaped = false
+			continue
+		}
+		if r == '\\' && inQuote {
+			cur.WriteRune(r)
+			escaped = true
+			continue
+		}
+		if r == '"' {
+			inQuote = !inQuote
+			cur.WriteRune(r)
+			continue
+		}
+		if !inQuote && (r == ',' || r == ';' || r == '；') {
+			if seg := strings.TrimSpace(cur.String()); seg != "" {
+				parts = append(parts, seg)
+			}
+			cur.Reset()
+			continue
+		}
+		cur.WriteRune(r)
+	}
+	if seg := strings.TrimSpace(cur.String()); seg != "" {
+		parts = append(parts, seg)
+	}
+	return parts
+}
+
+func parseHeaderRecipientEmails(header string) []string {
+	trimmed := strings.TrimSpace(header)
+	if trimmed == "" {
+		return nil
+	}
 	seen := make(map[string]struct{}, 4)
 	out := make([]string, 0, 4)
 	add := func(addr string) {
 		a := strings.ToLower(strings.Trim(strings.TrimSpace(addr), "\"'<> "))
-		if a == "" || !strings.Contains(a, "@") || strings.ContainsAny(a, " \t") {
+		if a == "" || strings.ContainsAny(a, " \t\r\n<>\",;；") {
+			return
+		}
+		at := strings.IndexByte(a, '@')
+		if at <= 0 || at >= len(a)-1 || strings.LastIndexByte(a, '@') != at {
 			return
 		}
 		if _, ok := seen[a]; !ok {
@@ -247,38 +317,302 @@ func extractAllRecipientEmails(toHeader, accountEmail string) []string {
 			out = append(out, a)
 		}
 	}
-	for _, part := range strings.FieldsFunc(toHeader, func(r rune) bool {
-		return r == ',' || r == ';' || r == '；'
-	}) {
-		if primary := ExtractPrimaryEmail(part); primary != "" {
-			add(primary)
+
+	if parsed, err := mail.ParseAddressList(trimmed); err == nil && len(parsed) > 0 {
+		for _, item := range parsed {
+			if item != nil {
+				add(item.Address)
+			}
+		}
+		if len(out) > 0 {
+			return out
 		}
 	}
-	if accountEmail != "" {
-		add(accountEmail)
+
+	for _, seg := range splitHeaderAddressesOutsideQuotes(trimmed) {
+		if parsedOne, err := mail.ParseAddress(seg); err == nil && parsedOne != nil {
+			add(parsedOne.Address)
+			continue
+		}
+		unquoted := strings.TrimSpace(stripQuotedDisplaySegments(seg))
+		if unquoted == "" {
+			continue
+		}
+		if lt := strings.LastIndexByte(unquoted, '<'); lt >= 0 {
+			if gt := strings.IndexByte(unquoted[lt+1:], '>'); gt >= 0 {
+				add(unquoted[lt+1 : lt+1+gt])
+			}
+			continue
+		}
+		if !strings.ContainsAny(unquoted, " \t\r\n") {
+			add(unquoted)
+		}
 	}
 	return out
 }
 
+// extractAllRecipientEmails 解析邮件有效收件人列表：
+// 仅当 toHeader 未解析出任何有效收件地址（如 Bcc 密送场景）时，才回退采用底层 accountEmail，杜绝汇聚主号无条件追加引发白名单绕过。
+func extractAllRecipientEmails(toHeader, accountEmail string) []string {
+	out := parseHeaderRecipientEmails(toHeader)
+	if len(out) == 0 && strings.TrimSpace(accountEmail) != "" {
+		out = parseHeaderRecipientEmails(accountEmail)
+	}
+	return out
+}
+
+func normalizeRecipientQueryFilter(raw string) string {
+	return strings.ToLower(strings.Trim(strings.TrimSpace(raw), "\"'<> "))
+}
+
+type emailWildcardPair struct {
+	localPat string
+	domPat   string
+}
+
+func collapseWildcards(p string) string {
+	if !strings.Contains(p, "**") {
+		return p
+	}
+	var sb strings.Builder
+	sb.Grow(len(p))
+	prevStar := false
+	for i := 0; i < len(p); i++ {
+		if p[i] == '*' {
+			if prevStar {
+				continue
+			}
+			prevStar = true
+		} else {
+			prevStar = false
+		}
+		sb.WriteByte(p[i])
+	}
+	return sb.String()
+}
+
+// nonEmptyWildcardsIntersect 判断两个仅含普通字符与 '*' 的模式是否存在至少一个非空公共匹配串
+func nonEmptyWildcardsIntersect(rawA, rawB string) bool {
+	a := collapseWildcards(rawA)
+	b := collapseWildcards(rawB)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == "*" && b == "*" {
+		return true
+	}
+	if len(a) > 256 || len(b) > 256 {
+		return false
+	}
+	n, m := len(a), len(b)
+	dp := make([][]bool, n+1)
+	for i := range dp {
+		dp[i] = make([]bool, m+1)
+	}
+	dp[n][m] = true
+	for i := n - 1; i >= 0; i-- {
+		dp[i][m] = a[i] == '*' && dp[i+1][m]
+	}
+	for j := m - 1; j >= 0; j-- {
+		dp[n][j] = b[j] == '*' && dp[n][j+1]
+	}
+	for i := n - 1; i >= 0; i-- {
+		for j := m - 1; j >= 0; j-- {
+			switch {
+			case a[i] == '*' && b[j] == '*':
+				dp[i][j] = dp[i+1][j] || dp[i][j+1]
+			case a[i] == '*':
+				dp[i][j] = dp[i+1][j] || dp[i][j+1]
+			case b[j] == '*':
+				dp[i][j] = dp[i][j+1] || dp[i+1][j]
+			default:
+				dp[i][j] = a[i] == b[j] && dp[i+1][j+1]
+			}
+		}
+	}
+	return dp[0][0]
+}
+
+func expandWildcardEmailPairs(pat string) []emailWildcardPair {
+	atCount := strings.Count(pat, "@")
+	if atCount > 1 {
+		return nil
+	}
+	if atCount == 1 {
+		at := strings.IndexByte(pat, '@')
+		l, d := pat[:at], pat[at+1:]
+		if l == "" || d == "" {
+			return nil
+		}
+		return []emailWildcardPair{{localPat: l, domPat: d}}
+	}
+	// 无 '@' 的通配串在单 '@' 邮箱 local@domain 上匹配，等价于某个 '*' 跨越了 '@'
+	var pairs []emailWildcardPair
+	for i := 0; i < len(pat); i++ {
+		if pat[i] == '*' {
+			pairs = append(pairs, emailWildcardPair{
+				localPat: pat[:i] + "*",
+				domPat:   "*" + pat[i+1:],
+			})
+		}
+	}
+	return pairs
+}
+
+func expandAllowedTargetPairs(allowedTargets string) (allowAll bool, pairs []emailWildcardPair) {
+	normTargets := strings.TrimSpace(allowedTargets)
+	if normTargets == "" || normTargets == "*" {
+		return true, nil
+	}
+	for _, rawRule := range strings.Split(normTargets, ",") {
+		rule := strings.ToLower(strings.TrimSpace(rawRule))
+		if rule == "" {
+			continue
+		}
+		if rule == "*" {
+			return true, nil
+		}
+		if strings.HasPrefix(rule, "*@") && !strings.Contains(rule[2:], "*") {
+			ruleDom := rule[2:]
+			if ruleDom != "" {
+				pairs = append(pairs,
+					emailWildcardPair{localPat: "*", domPat: ruleDom},
+					emailWildcardPair{localPat: "*", domPat: "*." + ruleDom},
+				)
+			}
+			continue
+		}
+		if !strings.Contains(rule, "*") {
+			if at := strings.IndexByte(rule, '@'); at > 0 && at < len(rule)-1 && strings.LastIndexByte(rule, '@') == at {
+				rLocal, rDom := rule[:at], rule[at+1:]
+				pairs = append(pairs,
+					emailWildcardPair{localPat: rLocal, domPat: rDom},
+					emailWildcardPair{localPat: rLocal + "+*", domPat: rDom},
+				)
+			}
+			continue
+		}
+		pairs = append(pairs, expandWildcardEmailPairs(rule)...)
+	}
+	return false, pairs
+}
+
+// isRecipientFilterCompatibleWithTargets 判断请求显式传入的 ?to= 过滤值是否可能与子 Bot 白名单产生合法邮箱交集
+func isRecipientFilterCompatibleWithTargets(allowedTargets, rawQueryTo string) bool {
+	if strings.TrimSpace(rawQueryTo) == "" {
+		return true
+	}
+	qNorm := normalizeRecipientQueryFilter(rawQueryTo)
+	if qNorm == "" || strings.ContainsAny(qNorm, " \t\r\n<>\",;；") {
+		return false
+	}
+
+	var queryPairs []emailWildcardPair
+	switch {
+	case strings.Contains(qNorm, "*"):
+		queryPairs = expandWildcardEmailPairs(qNorm)
+		if len(queryPairs) == 0 {
+			return false
+		}
+	case strings.HasPrefix(qNorm, "@"):
+		dom := qNorm[1:]
+		if dom == "" || strings.Contains(dom, "@") || strings.HasPrefix(dom, ".") || strings.HasSuffix(dom, ".") {
+			return false
+		}
+		queryPairs = []emailWildcardPair{
+			{localPat: "*", domPat: dom},
+			{localPat: "*", domPat: "*." + dom},
+		}
+	case strings.Contains(qNorm, "@"):
+		at := strings.IndexByte(qNorm, '@')
+		if at <= 0 || at >= len(qNorm)-1 || strings.LastIndexByte(qNorm, '@') != at {
+			return false
+		}
+		return IsEmailAllowedByTargets(allowedTargets, qNorm)
+	case strings.Contains(qNorm, "."):
+		if strings.HasPrefix(qNorm, ".") || strings.HasSuffix(qNorm, ".") {
+			return false
+		}
+		queryPairs = []emailWildcardPair{
+			{localPat: "*", domPat: qNorm},
+			{localPat: "*", domPat: "*." + qNorm},
+		}
+	default:
+		queryPairs = []emailWildcardPair{
+			{localPat: "*" + qNorm + "*", domPat: "*"},
+			{localPat: "*", domPat: "*" + qNorm + "*"},
+		}
+	}
+
+	allowAll, targetPairs := expandAllowedTargetPairs(allowedTargets)
+	if allowAll {
+		return len(queryPairs) > 0
+	}
+	for _, qp := range queryPairs {
+		for _, tp := range targetPairs {
+			if nonEmptyWildcardsIntersect(qp.localPat, tp.localPat) &&
+				nonEmptyWildcardsIntersect(qp.domPat, tp.domPat) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func matchCandidateWithQueryFilter(cand, qNorm string) bool {
+	if qNorm == "" {
+		return true
+	}
+	if strings.Contains(qNorm, "*") {
+		return wildcardLinearMatch(qNorm, cand)
+	}
+	if strings.HasPrefix(qNorm, "@") {
+		dom := qNorm[1:]
+		if at := strings.LastIndexByte(cand, '@'); at > 0 {
+			cDom := cand[at+1:]
+			return cDom == dom || strings.HasSuffix(cDom, "."+dom)
+		}
+		return false
+	}
+	if strings.Contains(qNorm, "@") {
+		return cand == qNorm
+	}
+	if strings.Contains(qNorm, ".") {
+		if at := strings.LastIndexByte(cand, '@'); at > 0 {
+			cDom := cand[at+1:]
+			return cDom == qNorm || strings.HasSuffix(cDom, "."+qNorm)
+		}
+		return false
+	}
+	return strings.Contains(cand, qNorm)
+}
+
 func matchMessageRecipientForBot(allowedTargets, toHeader, accountEmail, queryTo string) (matched string, allowed bool) {
 	candidates := extractAllRecipientEmails(toHeader, accountEmail)
-	qNorm := strings.ToLower(strings.TrimSpace(queryTo))
+	if len(candidates) == 0 {
+		return "", false
+	}
+
+	// 若邮件所属底层邮箱账号自身不在子 Bot 白名单内（如主人的独立私人邮箱）：
+	// 当 To 包含 >= 2 个不同地址且并非全部地址均命中白名单时（例如并列发往 owner@private.example, anything@shop.example），必须拒绝放行；
+	// 正常外部单一目标 Catch-All 转发（To 仅含单一 reg01@shop.example 转发投递进 master@gmail.example）len(candidates) == 1，保持 100% 正常放行。
+	if strings.TrimSpace(accountEmail) != "" && !IsEmailAllowedByTargets(allowedTargets, accountEmail) {
+		if len(candidates) >= 2 {
+			for _, c := range candidates {
+				if !IsEmailAllowedByTargets(allowedTargets, c) {
+					return "", false
+				}
+			}
+		}
+	}
+
+	qNorm := normalizeRecipientQueryFilter(queryTo)
 	for _, c := range candidates {
 		if !IsEmailAllowedByTargets(allowedTargets, c) {
 			continue
 		}
-		if qNorm != "" {
-			if strings.Contains(qNorm, "*") {
-				if !wildcardLinearMatch(qNorm, c) {
-					continue
-				}
-			} else if strings.Contains(qNorm, "@") {
-				if c != qNorm {
-					continue
-				}
-			} else if !strings.Contains(c, qNorm) {
-				continue
-			}
+		if qNorm != "" && !matchCandidateWithQueryFilter(c, qNorm) {
+			continue
 		}
 		return c, true
 	}
@@ -532,6 +866,21 @@ func (s *Store) AckBotUpdateOffset(botID, offset int64) error {
 	return err
 }
 
+// AdvanceBotSkippedOffset 在无临时过滤且已扫描区间全为非白名单记录时安全推进 last_offset，消除游标饿死且不虚增使用时间
+func (s *Store) AdvanceBotSkippedOffset(botID, skippedUpToID int64) error {
+	if botID <= 0 || skippedUpToID <= 0 {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writeDB.Exec(`
+		UPDATE agent_bots
+		SET last_offset = CASE WHEN ? > last_offset THEN ? ELSE last_offset END
+		WHERE id = ?
+	`, skippedUpToID, skippedUpToID, botID)
+	return err
+}
+
 // ClaimOTPMessage 单写事务原子抢占验证码消费锁，防止多个并发 AI Agent 重复领取同一验证码
 func (s *Store) ClaimOTPMessage(messageID int64, botID int64, botUsername string) (bool, error) {
 	if messageID <= 0 {
@@ -694,38 +1043,42 @@ func ComputeMessageFreshness(receivedAt time.Time, ttlSec int, now time.Time) (e
 	return effectiveTTL, remainingSec, true
 }
 
-// QueryAirlockOTPItems 执行严格受子 Bot 白名单与零正文隔离舱约束的验证码查询
-func (s *Store) QueryAirlockOTPItems(q AirlockOTPQuery) ([]AirlockOTPItem, error) {
+const maxAirlockScanRows = 5000
+
+// QueryAirlockOTPItems 执行严格受子 Bot 白名单与零正文隔离舱约束的验证码查询：
+// 采用基于 cursorID 的分批游标循环扫描（单次累计最多扫描 5000 行，凑齐 limit 条或到底即停），并返回本次实际扫描到的最大消息 ID maxScannedID。
+func (s *Store) QueryAirlockOTPItems(q AirlockOTPQuery) ([]AirlockOTPItem, int64, error) {
 	limit := q.Limit
 	if limit <= 0 || limit > 50 {
 		limit = 10
 	}
 
-	// 若请求显式指定了具体的完整收件邮箱，先校验是否在其子 Bot 白名单内（越权立即拦截）
-	qTo := strings.ToLower(strings.TrimSpace(q.ToEmail))
-	if qTo != "" && strings.Contains(qTo, "@") && !strings.Contains(qTo, "*") {
-		if !IsEmailAllowedByTargets(q.Bot.AllowedTargets, qTo) {
-			return nil, fmt.Errorf("whitelist_blocked: 目标邮箱 %s 不在子 Bot @%s 的允许白名单内", qTo, q.Bot.Username)
+	// 若请求显式指定了非空 ?to= 过滤值（含精确邮箱、域名或通配符），先校验是否可能与子 Bot 白名单产生合法交集
+	rawTo := strings.TrimSpace(q.ToEmail)
+	if rawTo != "" {
+		if !isRecipientFilterCompatibleWithTargets(q.Bot.AllowedTargets, rawTo) {
+			return nil, 0, fmt.Errorf("whitelist_blocked: 目标邮箱过滤 %s 不在子 Bot @%s 的允许白名单内", rawTo, q.Bot.Username)
 		}
 	}
+	qTo := normalizeRecipientQueryFilter(rawTo)
 
-	where := []string{
+	baseWhere := []string{
 		"m.is_deleted = 0",
 		"m.direction != 'outbound'",
 		"(m.otp_code != '' OR m.verify_url != '')",
 	}
-	var args []any
+	var baseArgs []any
 
 	if q.AfterID > 0 {
-		where = append(where, "m.id > ?")
-		args = append(args, q.AfterID)
+		baseWhere = append(baseWhere, "m.id > ?")
+		baseArgs = append(baseArgs, q.AfterID)
 	}
 	if !q.Since.IsZero() {
-		where = append(where, "m.received_at >= ?")
-		args = append(args, q.Since.UTC())
+		baseWhere = append(baseWhere, "m.received_at >= ?")
+		baseArgs = append(baseArgs, q.Since.UTC())
 	}
 	if q.Unconsumed || q.Consume {
-		where = append(where, "m.otp_consumed_at = 0")
+		baseWhere = append(baseWhere, "m.otp_consumed_at = 0")
 	}
 
 	domFilter := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(q.Domain), "@"))
@@ -736,32 +1089,14 @@ func (s *Store) QueryAirlockOTPItems(q AirlockOTPQuery) ([]AirlockOTPItem, error
 		orderDir = "ASC"
 	}
 
-	// 多取若干候选在内存中执行精确白名单 + TTL 新鲜度 + 注册域名校验，杜绝 LIKE 模糊串号
-	scanLimit := limit * 6
-	if scanLimit < 40 {
-		scanLimit = 40
+	batchSize := limit * 6
+	if batchSize < 64 {
+		batchSize = 64
 	}
-	if scanLimit > 200 {
-		scanLimit = 200
+	if batchSize > 200 {
+		batchSize = 200
 	}
-	args = append(args, scanLimit)
 
-	sqlStr := fmt.Sprintf(`
-		SELECT
-			m.id, a.email, m.from_address, m.to_address, m.received_at,
-			m.otp_code, m.verify_url, m.otp_ttl_sec, m.otp_platform,
-			m.otp_consumed_at, m.otp_consumed_by
-		FROM messages m
-		JOIN accounts a ON a.id = m.account_id
-		WHERE %s
-		ORDER BY m.id %s
-		LIMIT ?
-	`, strings.Join(where, " AND "), orderDir)
-
-	rows, err := s.readDB.Query(sqlStr, args...)
-	if err != nil {
-		return nil, err
-	}
 	type rawCandidate struct {
 		id         int64
 		accEmail   string
@@ -775,72 +1110,138 @@ func (s *Store) QueryAirlockOTPItems(q AirlockOTPQuery) ([]AirlockOTPItem, error
 		consumedAt int64
 		consumedBy string
 	}
-	var cands []rawCandidate
-	for rows.Next() {
-		var c rawCandidate
-		if err := rows.Scan(
-			&c.id, &c.accEmail, &c.fromAddr, &c.toAddr, &c.receivedAt,
-			&c.otpCode, &c.verifyURL, &c.ttlSec, &c.platform,
-			&c.consumedAt, &c.consumedBy,
-		); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		cands = append(cands, c)
+
+	var (
+		cursorID     int64
+		maxScannedID int64
+		totalScanned int
+	)
+	if q.Ascending && q.AfterID > 0 {
+		cursorID = q.AfterID
 	}
-	_ = rows.Close()
 
 	now := time.Now()
 	out := make([]AirlockOTPItem, 0, limit)
 
-	for _, c := range cands {
-		matchedTo, ok := matchMessageRecipientForBot(q.Bot.AllowedTargets, c.toAddr, c.accEmail, qTo)
-		if !ok {
-			continue
-		}
-		plat, fromDom := otp.InferPlatformAndDomain(c.fromAddr)
-		if c.platform != "" {
-			plat = c.platform
-		}
-		if domFilter != "" {
-			if fromDom != domFilter && !strings.HasSuffix(fromDom, "."+domFilter) && !strings.EqualFold(plat, domFilter) {
-				continue
-			}
-		}
-		if platFilter != "" && !strings.EqualFold(plat, platFilter) {
-			continue
-		}
-		effTTL, _, isFresh := ComputeMessageFreshness(c.receivedAt, c.ttlSec, now)
-		if q.FreshOnly && !isFresh {
-			continue
+	for len(out) < limit && totalScanned < maxAirlockScanRows {
+		remBudget := maxAirlockScanRows - totalScanned
+		fetchLimit := batchSize
+		if fetchLimit > remBudget {
+			fetchLimit = remBudget
 		}
 
-		consumed := c.consumedAt > 0
-		consumedBy := c.consumedBy
-		if q.Consume {
-			claimed, claimErr := s.ClaimOTPMessage(c.id, q.Bot.ID, q.Bot.Username)
-			if claimErr != nil || !claimed {
-				// 已被并发的其他子 Bot 抢先消费，自动跳过尝试下一条
-				continue
+		where := make([]string, len(baseWhere), len(baseWhere)+1)
+		copy(where, baseWhere)
+		args := make([]any, len(baseArgs), len(baseArgs)+2)
+		copy(args, baseArgs)
+
+		if cursorID > 0 {
+			if q.Ascending {
+				where = append(where, "m.id > ?")
+			} else {
+				where = append(where, "m.id < ?")
 			}
-			consumed = true
-			consumedBy = q.Bot.Username
+			args = append(args, cursorID)
+		}
+		args = append(args, fetchLimit)
+
+		sqlStr := fmt.Sprintf(`
+			SELECT
+				m.id, a.email, m.from_address, m.to_address, m.received_at,
+				m.otp_code, m.verify_url, m.otp_ttl_sec, m.otp_platform,
+				m.otp_consumed_at, m.otp_consumed_by
+			FROM messages m
+			JOIN accounts a ON a.id = m.account_id
+			WHERE %s
+			ORDER BY m.id %s
+			LIMIT ?
+		`, strings.Join(where, " AND "), orderDir)
+
+		rows, err := s.readDB.Query(sqlStr, args...)
+		if err != nil {
+			return nil, maxScannedID, err
+		}
+		cands := make([]rawCandidate, 0, fetchLimit)
+		for rows.Next() {
+			var c rawCandidate
+			if err := rows.Scan(
+				&c.id, &c.accEmail, &c.fromAddr, &c.toAddr, &c.receivedAt,
+				&c.otpCode, &c.verifyURL, &c.ttlSec, &c.platform,
+				&c.consumedAt, &c.consumedBy,
+			); err != nil {
+				_ = rows.Close()
+				return nil, maxScannedID, err
+			}
+			cands = append(cands, c)
+		}
+		rowsErr := rows.Err()
+		_ = rows.Close()
+		if rowsErr != nil {
+			return nil, maxScannedID, rowsErr
+		}
+		if len(cands) == 0 {
+			break
 		}
 
-		out = append(out, AirlockOTPItem{
-			UpdateID:   c.id,
-			OTPCode:    c.otpCode,
-			VerifyURL:  c.verifyURL,
-			Platform:   plat,
-			FromDomain: fromDom,
-			ToAddress:  matchedTo,
-			ReceivedAt: c.receivedAt,
-			TTLSeconds: effTTL,
-			IsFresh:    isFresh,
-			Consumed:   consumed,
-			ConsumedBy: consumedBy,
-		})
-		if len(out) >= limit {
+		for _, c := range cands {
+			totalScanned++
+			cursorID = c.id
+			if c.id > maxScannedID {
+				maxScannedID = c.id
+			}
+
+			matchedTo, ok := matchMessageRecipientForBot(q.Bot.AllowedTargets, c.toAddr, c.accEmail, qTo)
+			if !ok {
+				continue
+			}
+			plat, fromDom := otp.InferPlatformAndDomain(c.fromAddr)
+			if c.platform != "" {
+				plat = c.platform
+			}
+			if domFilter != "" {
+				if fromDom != domFilter && !strings.HasSuffix(fromDom, "."+domFilter) && !strings.EqualFold(plat, domFilter) {
+					continue
+				}
+			}
+			if platFilter != "" && !strings.EqualFold(plat, platFilter) {
+				continue
+			}
+			effTTL, _, isFresh := ComputeMessageFreshness(c.receivedAt, c.ttlSec, now)
+			if q.FreshOnly && !isFresh {
+				continue
+			}
+
+			consumed := c.consumedAt > 0
+			consumedBy := c.consumedBy
+			if q.Consume {
+				claimed, claimErr := s.ClaimOTPMessage(c.id, q.Bot.ID, q.Bot.Username)
+				if claimErr != nil || !claimed {
+					// 已被并发的其他子 Bot 抢先消费，自动跳过尝试下一条
+					continue
+				}
+				consumed = true
+				consumedBy = q.Bot.Username
+			}
+
+			out = append(out, AirlockOTPItem{
+				UpdateID:   c.id,
+				OTPCode:    c.otpCode,
+				VerifyURL:  c.verifyURL,
+				Platform:   plat,
+				FromDomain: fromDom,
+				ToAddress:  matchedTo,
+				ReceivedAt: c.receivedAt,
+				TTLSeconds: effTTL,
+				IsFresh:    isFresh,
+				Consumed:   consumed,
+				ConsumedBy: consumedBy,
+			})
+			if len(out) >= limit || totalScanned >= maxAirlockScanRows {
+				break
+			}
+		}
+
+		if len(cands) < fetchLimit {
 			break
 		}
 	}
@@ -848,7 +1249,7 @@ func (s *Store) QueryAirlockOTPItems(q AirlockOTPQuery) ([]AirlockOTPItem, error
 	if !q.Consume && len(out) > 0 && q.Bot.ID > 0 {
 		s.TouchAgentBotUsage(q.Bot.ID, len(out))
 	}
-	return out, nil
+	return out, maxScannedID, nil
 }
 
 // GetRuntimeKV 读取 settings 表中的轻量运行时游标（如 tg_last_update_id）

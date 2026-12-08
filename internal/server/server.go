@@ -53,6 +53,10 @@ type Server struct {
 
 	otpAuditMu   sync.Mutex
 	otpAuditLogs []OTPAuditEntry
+
+	botPollMu        sync.Mutex
+	botActivePolls   map[int64]int
+	lastBotSyncAllNs atomic.Int64
 }
 
 // New 创建并注册全部 HTTP 路由
@@ -66,6 +70,7 @@ func New(cfg *config.Config, st *store.Store, mgr *mail.Manager, hub *notify.Hub
 		authFails:      make(map[string]*failRecord),
 		pairTickets:    make(map[string]pairTicket),
 		redirectSigner: NewRedirectSigner(),
+		botActivePolls: make(map[int64]int),
 	}
 	if cfg != nil {
 		var iconBytes []byte
@@ -616,17 +621,19 @@ func isSameOriginMutation(r *http.Request) bool {
 	return strings.EqualFold(u.Host, r.Host)
 }
 
-// isAdminAuthorizedRequest 判断请求是否来自本机回环或已通过访问口令鉴权的管理会话（拦截 AllowLAN 免密访客修改系统级配置）
+// isAdminAuthorizedRequest 判断请求是否来自本机回环或已通过访问口令/2FA 鉴权的管理会话（拦截 AllowLAN 免密访客及未携带有效会话 Cookie 的非本机请求）
 func (s *Server) isAdminAuthorizedRequest(r *http.Request) bool {
-	if isLoopbackRequest(r) || s.cfg.RequireAuth {
-		return true
+	if (s.cfg == nil || !s.cfg.RequireAuth) && isLoopbackRequest(r) {
+		return r.Host == "" || isAllowedLoopbackHost(r.Host)
 	}
-	if s.store != nil {
-		if cfg, err := s.store.GetSettings(); err == nil && strings.TrimSpace(cfg.AccessPIN) != "" {
-			return true
-		}
+	if s.store == nil {
+		return false
 	}
-	return false
+	cfg, err := s.store.GetSettings()
+	if err != nil {
+		return false
+	}
+	return (strings.TrimSpace(cfg.AccessPIN) != "" || isTOTPRequired(cfg)) && s.hasValidAuthCookie(r, cfg)
 }
 
 func (s *Server) checkAuthRateLimit(ip string) (bool, time.Duration) {

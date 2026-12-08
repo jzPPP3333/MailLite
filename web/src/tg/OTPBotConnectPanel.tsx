@@ -14,6 +14,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   api,
@@ -25,10 +26,12 @@ import {
 import { useI18n } from '../i18n';
 
 interface OTPBotConnectPanelProps {
+  refreshTick?: number;
   onBotsChanged?: () => void;
 }
 
 export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
+  refreshTick = 0,
   onBotsChanged,
 }) => {
   const { tr } = useI18n();
@@ -63,7 +66,16 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
         api.getOTPBotAudit().catch(() => null),
       ]);
       if (botsRes && Array.isArray(botsRes.items)) {
-        setBots(botsRes.items);
+        const nextBots = botsRes.items;
+        setBots(nextBots);
+        setJustIssued((prev) => {
+          if (!prev) return null;
+          const matched = nextBots.find((item) => item.id === prev.bot.id);
+          if (!matched || matched.token_masked !== prev.bot.token_masked) {
+            return null;
+          }
+          return prev;
+        });
       }
       if (botAuditRes && Array.isArray(botAuditRes.items)) {
         setBotAudit(botAuditRes.items);
@@ -81,7 +93,7 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
 
   useEffect(() => {
     void loadData();
-  }, [loadData]);
+  }, [loadData, refreshTick]);
 
   const handleCopy = async (text: string, key: string) => {
     if (!text) return;
@@ -143,6 +155,7 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
       const res = await api.rotateAgentBot(b.id);
       setJustIssued({ bot: res.bot, token: res.token });
       await loadData();
+      onBotsChanged?.();
     } finally {
       setMutating(false);
     }
@@ -320,24 +333,35 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
                 @{justIssued.bot.username} ·{' '}
                 {tr('一次性明文令牌', 'One-time Token')}
               </span>
-              <button
-                type="button"
-                onClick={() =>
-                  void handleCopy(justIssued.token, 'issued_tok')
-                }
-                className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
-              >
-                {copiedKey === 'issued_tok' ? (
-                  <Check className="w-2.5 h-2.5" />
-                ) : (
-                  <Copy className="w-2.5 h-2.5" />
-                )}
-                <span>
-                  {copiedKey === 'issued_tok'
-                    ? tr('已复制', 'Copied')
-                    : tr('复制 Token', 'Copy')}
-                </span>
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopy(justIssued.token, 'issued_tok')
+                  }
+                  className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  {copiedKey === 'issued_tok' ? (
+                    <Check className="w-2.5 h-2.5" />
+                  ) : (
+                    <Copy className="w-2.5 h-2.5" />
+                  )}
+                  <span>
+                    {copiedKey === 'issued_tok'
+                      ? tr('已复制', 'Copied')
+                      : tr('复制 Token', 'Copy')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setJustIssued(null)}
+                  title={tr('关闭一次性明文令牌提示', 'Dismiss one-time token')}
+                  aria-label={tr('关闭一次性明文令牌提示', 'Dismiss one-time token')}
+                  className="p-0.5 rounded text-emerald-800/70 hover:text-emerald-950 hover:bg-emerald-500/15 dark:text-emerald-200/70 dark:hover:text-emerald-100 dark:hover:bg-emerald-400/15 transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
             <div className="font-mono text-[10px] break-all bg-white/80 dark:bg-tg-canvas px-2 py-1 rounded select-all text-[#1d1d1f] dark:text-tg-text">
               {justIssued.token}

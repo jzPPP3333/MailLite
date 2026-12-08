@@ -5,6 +5,8 @@ package notify
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -368,7 +370,12 @@ type tgUpdate struct {
 	} `json:"callback_query"`
 }
 
-const tgLastUpdateKVKey = "tg_last_update_id"
+const tgLastUpdateKVKeyPrefix = "tg_last_update_id:"
+
+func tgUpdateOffsetKVKey(token string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
+	return tgLastUpdateKVKeyPrefix + hex.EncodeToString(sum[:])[:16]
+}
 
 func (p *TGBotPoller) loop(ctx context.Context, token, allowedChatID, proxyURL string) {
 	cli, err := newTGHTTPClient(proxyURL)
@@ -379,9 +386,10 @@ func (p *TGBotPoller) loop(ctx context.Context, token, allowedChatID, proxyURL s
 	defer closeHTTPClientIdle(cli)
 	cli.Timeout = 35 * time.Second
 
+	offsetKVKey := tgUpdateOffsetKVKey(token)
 	var offset int64
 	if p.store != nil {
-		if saved := p.store.GetRuntimeKV(tgLastUpdateKVKey); saved != "" {
+		if saved := p.store.GetRuntimeKV(offsetKVKey); saved != "" {
 			if parsed, pErr := strconv.ParseInt(saved, 10, 64); pErr == nil && parsed > 0 {
 				offset = parsed
 			}
@@ -418,7 +426,7 @@ func (p *TGBotPoller) loop(ctx context.Context, token, allowedChatID, proxyURL s
 			if u.UpdateID >= offset {
 				offset = u.UpdateID + 1
 				if p.store != nil {
-					_ = p.store.SetRuntimeKV(tgLastUpdateKVKey, strconv.FormatInt(offset, 10))
+					_ = p.store.SetRuntimeKV(offsetKVKey, strconv.FormatInt(offset, 10))
 				}
 			}
 			if u.CallbackQuery != nil && u.CallbackQuery.Message != nil {
@@ -485,7 +493,22 @@ func postTGAPIMethod(ctx context.Context, cli *http.Client, token, method string
 		return sanitizeTGError(err, token)
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	rawResp, readErr := io.ReadAll(io.LimitReader(resp.Body, 8192))
+	if readErr != nil {
+		return sanitizeTGError(readErr, token)
+	}
+	var parsed struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+	}
+	_ = json.Unmarshal(rawResp, &parsed)
+	if resp.StatusCode != http.StatusOK || !parsed.OK {
+		desc := strings.TrimSpace(parsed.Description)
+		if desc == "" {
+			desc = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		}
+		return sanitizeTGError(fmt.Errorf("Telegram Bot %s 响应错误: %s", method, truncateRunes(desc, 200)), token)
+	}
 	return nil
 }
 

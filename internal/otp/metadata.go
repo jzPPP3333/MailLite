@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Metadata 封装离线确定性规则提取的验证码、确认链接、有效期（秒）与发件平台元数据
@@ -40,8 +42,9 @@ var (
 		// 英文句式：valid for 15 minutes / expires in 10 mins / expire in 30 minutes / within 5 minutes / good for 1 hour
 		regexp.MustCompile(`(?i)\b(?:valid\s+for|expires?\s+in|expiring\s+in|good\s+for|active\s+for|within|lasts?\s+for)\s+(\d{1,3})\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b`),
 		regexp.MustCompile(`(?i)\b(\d{1,3})[-\s]*(second|sec|minute|min|hour|hr)\s+(?:expiration|validity|window)\b`),
-		// 日文句式：10分間有効 / 有効期限は15分
-		regexp.MustCompile(`(?i)(?:有効期限(?:は|:|：)?\s*)?(\d{1,3})\s*(秒|分間?|時間)\s*(?:以内|有効)?`),
+		// 日文句式：10分間有効 / 有効期限は15分 / 15分以内（必须带前缀或后缀，避免误匹配中文时间戳与重发冷却秒数）
+		regexp.MustCompile(`(?i)(\d{1,3})\s*(秒|分間?|時間)\s*(?:以内|有効)`),
+		regexp.MustCompile(`(?i)有効期限\s*(?:は|:|：)?\s*(\d{1,3})\s*(秒|分間?|時間)`),
 	}
 
 	multiPartTLDs = map[string]bool{
@@ -249,8 +252,12 @@ func InferPlatformAndDomain(fromAddr string) (platform, domain string) {
 		return p, domain
 	}
 	base := strings.Split(domain, ".")[0]
-	if len(base) >= 2 && len(base) <= 24 {
-		return strings.ToUpper(base[:1]) + base[1:], domain
+	runeCount := utf8.RuneCountInString(base)
+	if runeCount >= 2 && runeCount <= 24 {
+		firstRune, size := utf8.DecodeRuneInString(base)
+		if firstRune != utf8.RuneError && size > 0 {
+			return string(unicode.ToUpper(firstRune)) + base[size:], domain
+		}
 	}
 	return domain, domain
 }

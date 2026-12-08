@@ -3,15 +3,22 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mailbox-hub/internal/otp"
 	"mailbox-hub/internal/store"
 )
 
-func extractBearerOrQueryToken(r *http.Request) string {
+const (
+	maxBotConcurrentLongPolls = 8
+	botTriggerSyncCooldown    = 5 * time.Second
+)
+
+func extractBotHeaderToken(r *http.Request) string {
 	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 	if strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
 		return strings.TrimSpace(authHeader[7:])
@@ -22,7 +29,7 @@ func extractBearerOrQueryToken(r *http.Request) string {
 	if h := strings.TrimSpace(r.Header.Get("X-API-Token")); h != "" {
 		return h
 	}
-	return strings.TrimSpace(r.URL.Query().Get("token"))
+	return ""
 }
 
 func (s *Server) authenticateBotRequest(w http.ResponseWriter, r *http.Request) (store.AgentBot, bool) {
@@ -31,10 +38,18 @@ func (s *Server) authenticateBotRequest(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("鉴权失败过多，请 %d 分钟后再试", int(wait.Minutes())+1))
 		return store.AgentBot{}, false
 	}
-	rawTok := extractBearerOrQueryToken(r)
+	rawTok := extractBotHeaderToken(r)
 	if rawTok == "" {
+		if strings.TrimSpace(r.URL.Query().Get("token")) != "" {
+			writeError(w, http.StatusUnauthorized, "禁止在 URL 查询参数中传递子 Bot 令牌，请通过 Authorization: Bearer mhb_... 或 X-Bot-Token 请求头传递以免泄露于访问日志")
+			return store.AgentBot{}, false
+		}
 		s.recordAuthFailure(ip, "bot:empty")
-		writeError(w, http.StatusUnauthorized, "缺少子 Bot 令牌（Authorization: Bearer mhb_...）")
+		writeError(w, http.StatusUnauthorized, "缺少子 Bot 令牌（请通过 Authorization: Bearer mhb_... 或 X-Bot-Token 请求头传递）")
+		return store.AgentBot{}, false
+	}
+	if strings.TrimSpace(r.URL.Query().Get("token")) != "" {
+		writeError(w, http.StatusBadRequest, "禁止在 URL 查询参数中携带 token，请仅通过 Authorization: Bearer 或 X-Bot-Token 请求头传递子 Bot 令牌")
 		return store.AgentBot{}, false
 	}
 	bot, err := s.store.AuthenticateAgentBot(rawTok)
@@ -47,6 +62,56 @@ func (s *Server) authenticateBotRequest(w http.ResponseWriter, r *http.Request) 
 	}
 	s.recordAuthSuccess(ip)
 	return bot, true
+}
+
+func (s *Server) acquireBotLongPollSlot(botID int64) (func(), bool) {
+	s.botPollMu.Lock()
+	if s.botActivePolls == nil {
+		s.botActivePolls = make(map[int64]int)
+	}
+	cur := s.botActivePolls[botID]
+	if cur >= maxBotConcurrentLongPolls {
+		s.botPollMu.Unlock()
+		return nil, false
+	}
+	s.botActivePolls[botID] = cur + 1
+	s.botPollMu.Unlock()
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			s.botPollMu.Lock()
+			if n := s.botActivePolls[botID] - 1; n <= 0 {
+				delete(s.botActivePolls, botID)
+			} else {
+				s.botActivePolls[botID] = n
+			}
+			s.botPollMu.Unlock()
+		})
+	}
+	return release, true
+}
+
+func (s *Server) shouldTriggerBotSyncAll(now time.Time) bool {
+	nowNs := now.UnixNano()
+	for {
+		lastNs := s.lastBotSyncAllNs.Load()
+		if lastNs > 0 && time.Duration(nowNs-lastNs) < botTriggerSyncCooldown {
+			return false
+		}
+		if s.lastBotSyncAllNs.CompareAndSwap(lastNs, nowNs) {
+			return true
+		}
+	}
+}
+
+func (s *Server) triggerBotSyncAllThrottled() {
+	if s.manager == nil {
+		return
+	}
+	if s.shouldTriggerBotSyncAll(time.Now()) {
+		s.manager.TriggerSyncAll()
+	}
 }
 
 // handleBotAirlockGetMe 返回当前 mhb_* 子 Bot 的句柄、白名单隔离范围与确认水位（零邮件数据）
@@ -91,6 +156,15 @@ func (s *Server) handleBotAirlockWaitOTP(w http.ResponseWriter, r *http.Request)
 	waitDur := parseWaitDuration(q.Get("wait"))
 	clientIP := s.clientIP(r)
 
+	if waitDur > 0 {
+		release, acquired := s.acquireBotLongPollSlot(bot.ID)
+		if !acquired {
+			writeError(w, http.StatusTooManyRequests, fmt.Sprintf("子 Bot @%s 当前挂起的长轮询请求数已达上限 (%d)，请稍后重试", bot.Username, maxBotConcurrentLongPolls))
+			return
+		}
+		defer release()
+	}
+
 	airlockQuery := store.AirlockOTPQuery{
 		Bot:        bot,
 		ToEmail:    toEmail,
@@ -104,7 +178,7 @@ func (s *Server) handleBotAirlockWaitOTP(w http.ResponseWriter, r *http.Request)
 		Limit:      1,
 	}
 
-	items, err := s.store.QueryAirlockOTPItems(airlockQuery)
+	items, _, err := s.store.QueryAirlockOTPItems(airlockQuery)
 	if err != nil {
 		if strings.HasPrefix(err.Error(), "whitelist_blocked:") {
 			reason := strings.TrimSpace(strings.TrimPrefix(err.Error(), "whitelist_blocked:"))
@@ -126,14 +200,12 @@ func (s *Server) handleBotAirlockWaitOTP(w http.ResponseWriter, r *http.Request)
 	}
 
 	if len(items) == 0 && waitDur > 0 {
-		if s.manager != nil {
-			s.manager.TriggerSyncAll()
-		}
+		s.triggerBotSyncAllThrottled()
 		if s.hub != nil {
 			ch, unsubscribe := s.hub.Subscribe()
 			defer unsubscribe()
 
-			items, err = s.store.QueryAirlockOTPItems(airlockQuery)
+			items, _, err = s.store.QueryAirlockOTPItems(airlockQuery)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, err.Error())
 				return
@@ -152,7 +224,7 @@ func (s *Server) handleBotAirlockWaitOTP(w http.ResponseWriter, r *http.Request)
 						if !open {
 							break waitLoop
 						}
-						items, err = s.store.QueryAirlockOTPItems(airlockQuery)
+						items, _, err = s.store.QueryAirlockOTPItems(airlockQuery)
 						if err != nil {
 							writeError(w, http.StatusInternalServerError, err.Error())
 							return
@@ -239,7 +311,7 @@ func (s *Server) handleBotAirlockListOTP(w http.ResponseWriter, r *http.Request)
 	}
 	clientIP := s.clientIP(r)
 
-	items, err := s.store.QueryAirlockOTPItems(store.AirlockOTPQuery{
+	items, _, err := s.store.QueryAirlockOTPItems(store.AirlockOTPQuery{
 		Bot:        bot,
 		ToEmail:    toEmail,
 		Domain:     domain,
@@ -318,7 +390,13 @@ func (s *Server) handleBotAirlockGetUpdates(w http.ResponseWriter, r *http.Reque
 		timeoutSec = 50
 	}
 	toEmail := strings.TrimSpace(q.Get("to"))
+	if toEmail == "" {
+		toEmail = strings.TrimSpace(q.Get("email"))
+	}
 	domain := strings.TrimSpace(q.Get("domain"))
+	platform := strings.TrimSpace(q.Get("platform"))
+	freshOnly := q.Get("fresh") == "1" || q.Get("fresh_only") == "1" || strings.EqualFold(q.Get("fresh_only"), "true")
+	unconsumedOnly := q.Get("unconsumed") == "1" || strings.EqualFold(q.Get("unconsumed"), "true")
 	consume := q.Get("consume") == "1" || strings.EqualFold(q.Get("consume"), "true")
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	if limit <= 0 || limit > 50 {
@@ -326,17 +404,31 @@ func (s *Server) handleBotAirlockGetUpdates(w http.ResponseWriter, r *http.Reque
 	}
 	clientIP := s.clientIP(r)
 
-	airlockQuery := store.AirlockOTPQuery{
-		Bot:       bot,
-		ToEmail:   toEmail,
-		Domain:    domain,
-		AfterID:   afterID,
-		Consume:   consume,
-		Limit:     limit,
-		Ascending: true,
+	if timeoutSec > 0 {
+		release, acquired := s.acquireBotLongPollSlot(bot.ID)
+		if !acquired {
+			writeError(w, http.StatusTooManyRequests, fmt.Sprintf("子 Bot @%s 当前挂起的长轮询请求数已达上限 (%d)，请稍后重试", bot.Username, maxBotConcurrentLongPolls))
+			return
+		}
+		defer release()
 	}
 
-	items, err := s.store.QueryAirlockOTPItems(airlockQuery)
+	hasTempFilter := toEmail != "" || domain != "" || platform != "" || freshOnly || unconsumedOnly
+
+	airlockQuery := store.AirlockOTPQuery{
+		Bot:        bot,
+		ToEmail:    toEmail,
+		Domain:     domain,
+		Platform:   platform,
+		AfterID:    afterID,
+		FreshOnly:  freshOnly,
+		Unconsumed: unconsumedOnly,
+		Consume:    consume,
+		Limit:      limit,
+		Ascending:  true,
+	}
+
+	items, maxScannedID, err := s.store.QueryAirlockOTPItems(airlockQuery)
 	if err != nil {
 		if strings.HasPrefix(err.Error(), "whitelist_blocked:") {
 			reason := strings.TrimSpace(strings.TrimPrefix(err.Error(), "whitelist_blocked:"))
@@ -357,35 +449,54 @@ func (s *Server) handleBotAirlockGetUpdates(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if len(items) == 0 && timeoutSec > 0 && s.hub != nil {
-		ch, unsubscribe := s.hub.Subscribe()
-		defer unsubscribe()
-		items, err = s.store.QueryAirlockOTPItems(airlockQuery)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if len(items) == 0 {
-			timer := time.NewTimer(time.Duration(timeoutSec) * time.Second)
-			defer timer.Stop()
-		pollLoop:
-			for {
-				select {
-				case <-r.Context().Done():
-					return
-				case <-timer.C:
-					break pollLoop
-				case _, open := <-ch:
-					if !open {
-						break pollLoop
-					}
-					items, err = s.store.QueryAirlockOTPItems(airlockQuery)
-					if err != nil {
-						writeError(w, http.StatusInternalServerError, err.Error())
+	if len(items) == 0 && timeoutSec > 0 {
+		s.triggerBotSyncAllThrottled()
+		if s.hub != nil {
+			if !hasTempFilter && maxScannedID > airlockQuery.AfterID {
+				airlockQuery.AfterID = maxScannedID
+			}
+			ch, unsubscribe := s.hub.Subscribe()
+			defer unsubscribe()
+			var scanID int64
+			items, scanID, err = s.store.QueryAirlockOTPItems(airlockQuery)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			if scanID > maxScannedID {
+				maxScannedID = scanID
+			}
+			if len(items) == 0 {
+				if !hasTempFilter && maxScannedID > airlockQuery.AfterID {
+					airlockQuery.AfterID = maxScannedID
+				}
+				timer := time.NewTimer(time.Duration(timeoutSec) * time.Second)
+				defer timer.Stop()
+			pollLoop:
+				for {
+					select {
+					case <-r.Context().Done():
 						return
-					}
-					if len(items) > 0 {
+					case <-timer.C:
 						break pollLoop
+					case _, open := <-ch:
+						if !open {
+							break pollLoop
+						}
+						items, scanID, err = s.store.QueryAirlockOTPItems(airlockQuery)
+						if err != nil {
+							writeError(w, http.StatusInternalServerError, err.Error())
+							return
+						}
+						if scanID > maxScannedID {
+							maxScannedID = scanID
+						}
+						if len(items) > 0 {
+							break pollLoop
+						}
+						if !hasTempFilter && maxScannedID > airlockQuery.AfterID {
+							airlockQuery.AfterID = maxScannedID
+						}
 					}
 				}
 			}
@@ -408,10 +519,16 @@ func (s *Server) handleBotAirlockGetUpdates(w http.ResponseWriter, r *http.Reque
 		})
 	}
 
+	nextOffset := nextUpdateOffset(afterID, items)
+	if len(items) == 0 && !hasTempFilter && maxScannedID > afterID {
+		nextOffset = maxScannedID + 1
+		_ = s.store.AdvanceBotSkippedOffset(bot.ID, maxScannedID)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"airlock":     "zero_mail_content",
-		"next_offset": nextUpdateOffset(afterID, items),
+		"next_offset": nextOffset,
 		"result":      items,
 	})
 }
@@ -694,52 +811,13 @@ func (s *Server) handleTGOTPBotInteract(w http.ResponseWriter, r *http.Request) 
 
 	switch cmd {
 	case "/start", "/help":
-		summary, _ := s.store.GetOTPBotSummary(req.AccountID)
-		bots, _ := s.store.ListAgentBots()
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":          true,
-			"mode":        "append",
-			"next_wizard": "",
-			"card": botInteractCard{
-				ID:    newCardID(),
-				Title: tr("🤖 验证码速递 Bot · 本地零正文接码中枢", "🤖 OTP Express Bot · Local Zero-Content Hub"),
-				Badge: tr("零大模型 · 纯本地规则", "Zero LLM · Pure Local Rules"),
-				AirlockNote: tr(
-					"所有子 Bot 令牌（mhb_*）强制经过「零信件内容隔离舱」：仅输出 otp_code / verify_url / platform / ttl，100% 物理剥离邮件标题、摘要、正文与附件。",
-					"All mhb_* sub-bot tokens enforce Zero-Content Airlock: exposing only otp_code / verify_url / platform / ttl with zero subject, snippet, body, or attachments.",
-				),
-				KVRows: []botCardKVRow{
-					{Label: tr("汇总验证码总数", "Total OTP Messages"), Value: fmt.Sprintf("%d", summary.TotalCount)},
-					{Label: tr("当前有效期内鲜码", "Fresh Active OTPs"), Value: fmt.Sprintf("%d", summary.FreshCount), Highlight: "emerald"},
-					{Label: tr("已挂载 Agent 子 Bot", "Active Sub-Bots"), Value: fmt.Sprintf("%d / %d", summary.ActiveBotCount, len(bots)), Highlight: "code"},
-				},
-				BodyLines: []string{
-					tr("常用斜杠命令：", "Available slash commands:"),
-					tr("• /mybots — 原地卡片管理子 Bot 白名单、轮换令牌与消费水位", "• /mybots — In-place card panel to manage sub-bots & tokens"),
-					tr("• /newbot — 向导式签发受邮箱白名单隔离的 mhb_* 接码令牌", "• /newbot — Guided wizard to issue scoped mhb_* token"),
-					tr("• /fresh — 筛选当前仍处于有效期内的验证码与确认链接", "• /fresh — Filter active unexpired OTPs & magic links"),
-					tr("• /otp [域名或邮箱] — 按平台域名或子地址精准检索最新验证码", "• /otp [domain/email] — Search latest OTP by domain or recipient"),
-					tr("• /audit — 查看最近零正文隔离舱调用与越权拦截流水", "• /audit — Inspect recent Airlock calls & blocked attempts"),
-					tr("• /test <示例文本> — 离线诊断提码规则命中梯队与有效期解析", "• /test <sample text> — Diagnose local OTP & TTL extraction rules"),
-				},
-				Keyboard: [][]botInlineButton{
-					{
-						{Text: tr("🤖 管理子 Bot (/mybots)", "🤖 My Bots (/mybots)"), CallbackData: "bot:list"},
-						{Text: tr("➕ 创建子 Bot (/newbot)", "➕ New Bot (/newbot)"), CallbackData: "bot:new", Accent: true},
-					},
-					{
-						{Text: tr("🟢 仅看有效期内鲜码", "🟢 Fresh OTPs Only"), CallbackData: "filter:fresh"},
-						{Text: tr("📜 查看隔离舱审计", "📜 Airlock Audit"), CallbackData: "bot:audit:0"},
-					},
-				},
-			},
-		})
+		writeJSON(w, http.StatusOK, s.buildHelpCardResponse(req.AccountID, newCardID(), "append", "", tr))
 
 	case "/mybots", "/bots":
 		writeJSON(w, http.StatusOK, s.buildMyBotsListResponse(newCardID(), "append", "", "", tr))
 
 	case "/newbot":
-		// 支持一行快捷创建：/newbot 名称 @username *@catchall.dev
+		// 支持一行快捷创建：/newbot 名称 | @username | *@catchall.dev
 		if restArg != "" {
 			parts := strings.Split(restArg, "|")
 			if len(parts) >= 2 {
@@ -753,7 +831,10 @@ func (s *Server) handleTGOTPBotInteract(w http.ResponseWriter, r *http.Request) 
 				return
 			}
 			// 将 restArg 作为第一步名称，直接进入第二步输入用户名
-			suggested, _ := store.NormalizeBotUsername(restArg, "")
+			suggested, sErr := store.NormalizeBotUsername(restArg, "")
+			if sErr != nil || suggested == "" {
+				suggested = "agent_otp_bot"
+			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok":          true,
 				"mode":        "append",
@@ -774,7 +855,7 @@ func (s *Server) handleTGOTPBotInteract(w http.ResponseWriter, r *http.Request) 
 					},
 					Keyboard: [][]botInlineButton{
 						{
-							{Text: tr("✨ 使用推荐 @"+suggested, "✨ Use @"+suggested), CallbackData: "wiz:user:" + restArg + "|" + suggested, Accent: true},
+							{Text: tr("✨ 使用推荐 @"+suggested, "✨ Use @"+suggested), CallbackData: buildWizUserCallback(restArg, suggested), Accent: true},
 							{Text: tr("取消", "Cancel"), CallbackData: "wiz:cancel"},
 						},
 					},
@@ -971,6 +1052,69 @@ func (s *Server) handleTGOTPBotInteract(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
+func encodeBotWizField(raw string) string {
+	return url.PathEscape(strings.TrimSpace(raw))
+}
+
+func decodeBotWizField(encoded string) string {
+	if unescaped, err := url.PathUnescape(encoded); err == nil {
+		return strings.TrimSpace(unescaped)
+	}
+	return strings.TrimSpace(encoded)
+}
+
+func buildWizUserCallback(name, username string) string {
+	return fmt.Sprintf("wiz:user:%s|%s", encodeBotWizField(name), encodeBotWizField(username))
+}
+
+func buildWizCreateCallback(name, username, targets string) string {
+	return fmt.Sprintf("wiz:create:%s|%s|%s", encodeBotWizField(name), encodeBotWizField(username), encodeBotWizField(targets))
+}
+
+func (s *Server) buildHelpCardResponse(accountID int64, cardID, mode, editedAt string, tr func(string, string) string) map[string]any {
+	summary, _ := s.store.GetOTPBotSummary(accountID)
+	bots, _ := s.store.ListAgentBots()
+	return map[string]any{
+		"ok":          true,
+		"mode":        mode,
+		"next_wizard": "",
+		"card": botInteractCard{
+			ID:       cardID,
+			Title:    tr("🤖 验证码速递 Bot · 本地零正文接码中枢", "🤖 OTP Express Bot · Local Zero-Content Hub"),
+			Badge:    tr("零大模型 · 纯本地规则", "Zero LLM · Pure Local Rules"),
+			EditedAt: editedAt,
+			AirlockNote: tr(
+				"所有子 Bot 令牌（mhb_*）强制经过「零信件内容隔离舱」：仅输出 otp_code / verify_url / platform / ttl，100% 物理剥离邮件标题、摘要、正文与附件。",
+				"All mhb_* sub-bot tokens enforce Zero-Content Airlock: exposing only otp_code / verify_url / platform / ttl with zero subject, snippet, body, or attachments.",
+			),
+			KVRows: []botCardKVRow{
+				{Label: tr("汇总验证码总数", "Total OTP Messages"), Value: fmt.Sprintf("%d", summary.TotalCount)},
+				{Label: tr("当前有效期内鲜码", "Fresh Active OTPs"), Value: fmt.Sprintf("%d", summary.FreshCount), Highlight: "emerald"},
+				{Label: tr("已挂载 Agent 子 Bot", "Active Sub-Bots"), Value: fmt.Sprintf("%d / %d", summary.ActiveBotCount, len(bots)), Highlight: "code"},
+			},
+			BodyLines: []string{
+				tr("常用斜杠命令：", "Available slash commands:"),
+				tr("• /mybots — 原地卡片管理子 Bot 白名单、轮换令牌与消费水位", "• /mybots — In-place card panel to manage sub-bots & tokens"),
+				tr("• /newbot — 向导式签发受邮箱白名单隔离的 mhb_* 接码令牌", "• /newbot — Guided wizard to issue scoped mhb_* token"),
+				tr("• /fresh — 筛选当前仍处于有效期内的验证码与确认链接", "• /fresh — Filter active unexpired OTPs & magic links"),
+				tr("• /otp [域名或邮箱] — 按平台域名或子地址精准检索最新验证码", "• /otp [domain/email] — Search latest OTP by domain or recipient"),
+				tr("• /audit — 查看最近零正文隔离舱调用与越权拦截流水", "• /audit — Inspect recent Airlock calls & blocked attempts"),
+				tr("• /test <示例文本> — 离线诊断提码规则命中梯队与有效期解析", "• /test <sample text> — Diagnose local OTP & TTL extraction rules"),
+			},
+			Keyboard: [][]botInlineButton{
+				{
+					{Text: tr("🤖 管理子 Bot (/mybots)", "🤖 My Bots (/mybots)"), CallbackData: "bot:list"},
+					{Text: tr("➕ 创建子 Bot (/newbot)", "➕ New Bot (/newbot)"), CallbackData: "bot:new", Accent: true},
+				},
+				{
+					{Text: tr("🟢 仅看有效期内鲜码", "🟢 Fresh OTPs Only"), CallbackData: "filter:fresh"},
+					{Text: tr("📜 查看隔离舱审计", "📜 Airlock Audit"), CallbackData: "bot:audit:0"},
+				},
+			},
+		},
+	}
+}
+
 func (s *Server) buildNewBotStep1Response(cardID, mode, editedAt string, tr func(string, string) string) map[string]any {
 	return map[string]any{
 		"ok":          true,
@@ -992,8 +1136,8 @@ func (s *Server) buildNewBotStep1Response(cardID, mode, editedAt string, tr func
 			},
 			Keyboard: [][]botInlineButton{
 				{
-					{Text: tr("⚡ 快捷模板：Claude 接码助手", "⚡ Quick: Claude OTP Bot"), CallbackData: "wiz:user:Claude 接码助手|claude_otp_bot"},
-					{Text: tr("⚡ 快捷模板：E2E 自动化测试", "⚡ Quick: E2E Runner Bot"), CallbackData: "wiz:user:E2E 自动化测试|e2e_runner_bot"},
+					{Text: tr("⚡ 快捷模板：Claude 接码助手", "⚡ Quick: Claude OTP Bot"), CallbackData: buildWizUserCallback("Claude 接码助手", "claude_otp_bot")},
+					{Text: tr("⚡ 快捷模板：E2E 自动化测试", "⚡ Quick: E2E Runner Bot"), CallbackData: buildWizUserCallback("E2E 自动化测试", "e2e_runner_bot")},
 				},
 				{
 					{Text: tr("« 返回子 Bot 列表", "« Back to My Bots"), CallbackData: "bot:list"},
@@ -1009,7 +1153,10 @@ func (s *Server) advanceBotWizard(step, input string, draft map[string]string, c
 	}
 	switch {
 	case step == "newbot_name":
-		suggested, _ := store.NormalizeBotUsername(input, "")
+		suggested, sErr := store.NormalizeBotUsername(input, "")
+		if sErr != nil || suggested == "" {
+			suggested = "agent_otp_bot"
+		}
 		return map[string]any{
 			"ok":          true,
 			"mode":        "append",
@@ -1030,7 +1177,7 @@ func (s *Server) advanceBotWizard(step, input string, draft map[string]string, c
 				},
 				Keyboard: [][]botInlineButton{
 					{
-						{Text: tr("✨ 使用 @"+suggested, "✨ Use @"+suggested), CallbackData: "wiz:user:" + input + "|" + suggested, Accent: true},
+						{Text: tr("✨ 使用 @"+suggested, "✨ Use @"+suggested), CallbackData: buildWizUserCallback(input, suggested), Accent: true},
 						{Text: tr("取消", "Cancel"), CallbackData: "wiz:cancel"},
 					},
 				},
@@ -1097,7 +1244,7 @@ func (s *Server) buildNewBotStep3TargetsResponse(name, username, cardID, mode, e
 		if len(quickRow) < 2 {
 			quickRow = append(quickRow, botInlineButton{
 				Text:         "🎯 " + a.Email,
-				CallbackData: fmt.Sprintf("wiz:create:%s|%s|%s", name, username, a.Email),
+				CallbackData: buildWizCreateCallback(name, username, a.Email),
 			})
 		}
 	}
@@ -1106,7 +1253,7 @@ func (s *Server) buildNewBotStep3TargetsResponse(name, username, cardID, mode, e
 		kb = append(kb, quickRow)
 	}
 	kb = append(kb, []botInlineButton{
-		{Text: tr("🌐 允许全部已绑邮箱 (*)", "🌐 Allow All Mailboxes (*)"), CallbackData: fmt.Sprintf("wiz:create:%s|%s|*", name, username), Accent: true},
+		{Text: tr("🌐 允许全部已绑邮箱 (*)", "🌐 Allow All Mailboxes (*)"), CallbackData: buildWizCreateCallback(name, username, "*"), Accent: true},
 		{Text: tr("取消", "Cancel"), CallbackData: "wiz:cancel"},
 	})
 
@@ -1407,18 +1554,48 @@ func (s *Server) dispatchBotCallback(cb, cardID, origin, nowHM string, accountID
 		payload := strings.TrimPrefix(cb, "wiz:user:")
 		parts := strings.SplitN(payload, "|", 2)
 		if len(parts) == 2 {
-			normUser, _ := store.NormalizeBotUsername(parts[0], parts[1])
-			return s.buildNewBotStep3TargetsResponse(parts[0], normUser, cardID, "edit", nowHM, tr)
+			rawName := decodeBotWizField(parts[0])
+			rawUser := decodeBotWizField(parts[1])
+			normUser, err := store.NormalizeBotUsername(rawName, rawUser)
+			if err != nil {
+				return map[string]any{
+					"ok":          true,
+					"mode":        "edit",
+					"toast":       err.Error(),
+					"next_wizard": "newbot_username",
+					"wizard_hint": tr("用户名格式有误，请重新输入（小写字母/数字/下划线）...", "Invalid username, retry (lowercase letters/digits/underscores)..."),
+					"wizard_draft": map[string]string{
+						"name": rawName,
+					},
+					"card": botInteractCard{
+						ID:        cardID,
+						Title:     tr("⚠️ 用户名格式不合法", "⚠️ Invalid Username"),
+						EditedAt:  nowHM,
+						BodyLines: []string{err.Error()},
+						Keyboard: [][]botInlineButton{
+							{{Text: tr("取消", "Cancel"), CallbackData: "wiz:cancel"}},
+						},
+					},
+				}
+			}
+			return s.buildNewBotStep3TargetsResponse(rawName, normUser, cardID, "edit", nowHM, tr)
 		}
 
 	case strings.HasPrefix(cb, "wiz:create:"):
 		payload := strings.TrimPrefix(cb, "wiz:create:")
 		parts := strings.SplitN(payload, "|", 3)
 		if len(parts) == 3 {
+			rawName := decodeBotWizField(parts[0])
+			rawUser := decodeBotWizField(parts[1])
+			rawTargets := decodeBotWizField(parts[2])
+			normUser, uErr := store.NormalizeBotUsername(rawName, rawUser)
+			if uErr != nil {
+				return s.buildMyBotsListResponse(cardID, "edit", nowHM, uErr.Error(), tr)
+			}
 			bot, plainToken, err := s.store.CreateAgentBot(store.AgentBotCreateInput{
-				Name:           parts[0],
-				Username:       parts[1],
-				AllowedTargets: parts[2],
+				Name:           rawName,
+				Username:       normUser,
+				AllowedTargets: rawTargets,
 			})
 			if err != nil {
 				return s.buildMyBotsListResponse(cardID, "edit", nowHM, err.Error(), tr)
@@ -1584,8 +1761,7 @@ func (s *Server) dispatchBotCallback(cb, cardID, origin, nowHM string, accountID
 		}
 
 	case cb == "cmd:help":
-		reqCopy := s.buildMyBotsListResponse(cardID, "edit", nowHM, "", tr)
-		return reqCopy
+		return s.buildHelpCardResponse(accountID, cardID, "edit", nowHM, tr)
 	}
 
 	return s.buildMyBotsListResponse(cardID, "edit", nowHM, "", tr)

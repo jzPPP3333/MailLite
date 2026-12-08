@@ -377,3 +377,74 @@ func TestTelegramCopyTextButtonMarkup(t *testing.T) {
 		t.Fatalf("expected Bot API 7.11 copy_text=849201 in row 0, got %+v", kb[0][0])
 	}
 }
+
+func TestTGBotOffsetTokenIsolationAndPostMethodCheck(t *testing.T) {
+	tokA := "111111111:AAHFirstBotSecret_TokenA"
+	tokB := "222222222:AAHSecondBotSecret_TokenB"
+
+	keyA := tgUpdateOffsetKVKey(tokA)
+	keyB := tgUpdateOffsetKVKey(tokB)
+	if !strings.HasPrefix(keyA, "tg_last_update_id:") || len(keyA) != len("tg_last_update_id:")+16 {
+		t.Fatalf("unexpected offset kv key format: %q", keyA)
+	}
+	if keyA == keyB || strings.Contains(keyA, "AAHFirst") {
+		t.Fatalf("expected distinct hashed offset keys without raw secret: keyA=%q keyB=%q", keyA, keyB)
+	}
+
+	var statusToReturn atomic.Int32
+	var bodyToReturn atomic.Value
+	statusToReturn.Store(http.StatusUnauthorized)
+	bodyToReturn.Store(`{"ok":false,"description":"Unauthorized: bad token 111111111:AAHFirstBotSecret_TokenA"}`)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(int(statusToReturn.Load()))
+		_, _ = w.Write([]byte(bodyToReturn.Load().(string)))
+	}))
+	defer ts.Close()
+
+	origBase := tgAPIBase
+	origFactory := newTGHTTPClient
+	tgAPIBase = ts.URL
+	newTGHTTPClient = func(_ string) (*http.Client, error) {
+		return &http.Client{Transport: &http.Transport{}}, nil
+	}
+	t.Cleanup(func() {
+		tgAPIBase = origBase
+		newTGHTTPClient = origFactory
+	})
+
+	// 1. HTTP 401 或 ok=false 必须返回经 sanitizeTGError 脱敏的错误
+	err := SyncTelegramBotCommands(context.Background(), TGBotConfig{
+		Enabled:  true,
+		BotToken: tokA,
+		ChatID:   "10001",
+	})
+	if err == nil {
+		t.Fatalf("expected SyncTelegramBotCommands to fail on 401/ok=false")
+	}
+	if strings.Contains(err.Error(), tokA) || strings.Contains(err.Error(), "AAHFirstBotSecret") {
+		t.Fatalf("postTGAPIMethod leaked raw bot token in error: %v", err)
+	}
+
+	// 2. HTTP 200 但 ok=false 同样必须返回错误
+	statusToReturn.Store(http.StatusOK)
+	bodyToReturn.Store(`{"ok":false,"description":"Bad Request: commands invalid"}`)
+	if err := SyncTelegramBotCommands(context.Background(), TGBotConfig{
+		Enabled:  true,
+		BotToken: tokA,
+		ChatID:   "10001",
+	}); err == nil {
+		t.Fatalf("expected SyncTelegramBotCommands to fail on HTTP 200 with ok=false")
+	}
+
+	// 3. HTTP 200 且 ok=true 正常成功
+	bodyToReturn.Store(`{"ok":true,"result":true}`)
+	if err := SyncTelegramBotCommands(context.Background(), TGBotConfig{
+		Enabled:  true,
+		BotToken: tokA,
+		ChatID:   "10001",
+	}); err != nil {
+		t.Fatalf("expected SyncTelegramBotCommands to succeed on ok=true, got: %v", err)
+	}
+}

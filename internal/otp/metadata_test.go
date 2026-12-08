@@ -1,6 +1,9 @@
 package otp
 
-import "testing"
+import (
+	"testing"
+	"unicode/utf8"
+)
 
 func TestExtractMetadataAndDiagnose(t *testing.T) {
 	cases := []struct {
@@ -85,5 +88,98 @@ func TestExtractMetadataAndDiagnose(t *testing.T) {
 				t.Fatalf("expected non-empty VerifyURL in magic link case")
 			}
 		})
+	}
+}
+
+func TestExtractTTLJapaneseAndChineseTimestampNoFalsePositive(t *testing.T) {
+	noFalsePositiveCases := []struct {
+		name     string
+		text     string
+		wantCode string
+	}{
+		{
+			name:     "Chinese timestamp 14时01分 must not match 60s",
+			text:     "您于 2026年12月08日 14时01分 尝试登录，验证码：839201",
+			wantCode: "839201",
+		},
+		{
+			name:     "Chinese timestamp 19点58分 must not match 3480s",
+			text:     "操作时间 19点58分，验证码 445566",
+			wantCode: "445566",
+		},
+		{
+			name:     "Chinese resend cooldown 60秒后可重新发送 must not match 60s",
+			text:     "验证码 123456（60秒后可重新发送）",
+			wantCode: "123456",
+		},
+	}
+	for _, tc := range noFalsePositiveCases {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := ExtractMetadata("登录安全提醒", tc.text, "", "noreply@service.example.com", "user@example.com")
+			if meta.OTPCode != tc.wantCode {
+				t.Fatalf("OTPCode = %q, want %q", meta.OTPCode, tc.wantCode)
+			}
+			if meta.TTLSeconds != 0 {
+				t.Fatalf("TTLSeconds = %d, want 0 (false positive on %q)", meta.TTLSeconds, tc.text)
+			}
+		})
+	}
+
+	japaneseCases := []struct {
+		name    string
+		text    string
+		wantTTL int
+	}{
+		{
+			name:    "Japanese 10分間有効",
+			text:    "認証コードは 778899 です（10分間有効）。",
+			wantTTL: 600,
+		},
+		{
+			name:    "Japanese 有効期限は15分",
+			text:    "確認コード: 556677。有効期限は15分です。",
+			wantTTL: 900,
+		},
+		{
+			name:    "Japanese 15分以内",
+			text:    "認証コード: 334455。15分以内に入力してください。",
+			wantTTL: 900,
+		},
+	}
+	for _, tc := range japaneseCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ExtractTTLSeconds("認証コード", tc.text, "")
+			if got != tc.wantTTL {
+				t.Fatalf("ExtractTTLSeconds(%q) = %d, want %d", tc.text, got, tc.wantTTL)
+			}
+		})
+	}
+}
+
+func TestInferPlatformAndDomainUTF8Safe(t *testing.T) {
+	cases := []struct {
+		from     string
+		wantPlat string
+		wantDom  string
+	}{
+		{
+			from:     "noreply@münchen.example",
+			wantPlat: "München",
+			wantDom:  "münchen.example",
+		},
+		{
+			from:     "notify@邮件中心.example",
+			wantPlat: "邮件中心",
+			wantDom:  "邮件中心.example",
+		},
+	}
+	for _, tc := range cases {
+		plat, dom := InferPlatformAndDomain(tc.from)
+		if !utf8.ValidString(plat) {
+			t.Fatalf("InferPlatformAndDomain(%q) produced invalid UTF-8 platform: %q", tc.from, plat)
+		}
+		if plat != tc.wantPlat || dom != tc.wantDom {
+			t.Fatalf("InferPlatformAndDomain(%q) = (%q, %q), want (%q, %q)", tc.from, plat, dom, tc.wantPlat, tc.wantDom)
+		}
 	}
 }

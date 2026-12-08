@@ -552,9 +552,39 @@ func (s *Store) applyOTPBackfillBatch(patches []otpBackfillPatch) error {
 	return nil
 }
 
-const otpMetaBackfillKey = "migration_otp_meta_v1"
+const otpMetaBackfillKey = "migration_otp_meta_v2"
 
-// backfillOTPMetadataOnce 为存量验证码与确认链接邮件一次性轻量补齐 otp_ttl_sec 与 otp_platform 字段
+type otpMetaPatch struct {
+	id       int64
+	ttl      int
+	platform string
+}
+
+func (s *Store) applyOTPMetaBackfillBatch(patches []otpMetaPatch) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启 OTP 元数据回填批次事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, p := range patches {
+		if _, err := tx.Exec(
+			`UPDATE messages SET otp_ttl_sec = ?, otp_platform = ? WHERE id = ?`,
+			p.ttl, p.platform, p.id,
+		); err != nil {
+			return fmt.Errorf("更新邮件 #%d OTP 元数据失败: %w", p.id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交 OTP 元数据回填批次事务失败: %w", err)
+	}
+	return nil
+}
+
+// backfillOTPMetadataOnce 为存量验证码与确认链接邮件一次性重算补齐/纠偏 otp_ttl_sec 与 otp_platform 字段
 func (s *Store) backfillOTPMetadataOnce() error {
 	var done string
 	err := s.readDB.QueryRow(`SELECT value FROM settings WHERE key = ?`, otpMetaBackfillKey).Scan(&done)
@@ -565,52 +595,50 @@ func (s *Store) backfillOTPMetadataOnce() error {
 		return err
 	}
 
-	type metaPatch struct {
-		id       int64
-		ttl      int
-		platform string
-	}
 	var lastID int64
 	for {
 		rows, qErr := s.readDB.Query(`
-			SELECT id, from_address, subject, text_body, html_body
+			SELECT id, from_address, subject, text_body, html_body, otp_ttl_sec, otp_platform
 			FROM messages
 			WHERE id > ? AND is_deleted = 0 AND direction != 'outbound'
-			  AND (otp_code != '' OR verify_url != '') AND otp_platform = ''
+			  AND (otp_code != '' OR verify_url != '')
 			ORDER BY id ASC
 			LIMIT ?
 		`, lastID, otpBackfillBatchSize)
 		if qErr != nil {
 			return qErr
 		}
-		var patches []metaPatch
+		var patches []otpMetaPatch
 		count := 0
 		for rows.Next() {
 			var id int64
-			var fromAddr, subj, textB, htmlB string
-			if rows.Scan(&id, &fromAddr, &subj, &textB, &htmlB) != nil {
-				continue
+			var fromAddr, subj, textB, htmlB, curPlat string
+			var curTTL int
+			if scanErr := rows.Scan(&id, &fromAddr, &subj, &textB, &htmlB, &curTTL, &curPlat); scanErr != nil {
+				_ = rows.Close()
+				return scanErr
 			}
 			count++
 			lastID = id
 			ttl := otp.ExtractTTLSeconds(subj, textB, htmlB)
 			plat, _ := otp.InferPlatformAndDomain(fromAddr)
-			if ttl > 0 || plat != "" {
-				patches = append(patches, metaPatch{id: id, ttl: ttl, platform: plat})
+			if plat == "" {
+				plat = curPlat
+			}
+			if ttl != curTTL || plat != curPlat {
+				patches = append(patches, otpMetaPatch{id: id, ttl: ttl, platform: plat})
 			}
 		}
+		rowsErr := rows.Err()
 		_ = rows.Close()
+		if rowsErr != nil {
+			return rowsErr
+		}
 
 		if len(patches) > 0 {
-			s.writeMu.Lock()
-			tx, bErr := s.writeDB.Begin()
-			if bErr == nil {
-				for _, p := range patches {
-					_, _ = tx.Exec(`UPDATE messages SET otp_ttl_sec = ?, otp_platform = ? WHERE id = ?`, p.ttl, p.platform, p.id)
-				}
-				_ = tx.Commit()
+			if err := s.applyOTPMetaBackfillBatch(patches); err != nil {
+				return err
 			}
-			s.writeMu.Unlock()
 		}
 		if count < otpBackfillBatchSize {
 			break

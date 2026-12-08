@@ -93,6 +93,7 @@ interface TelegramContactInspectorProps {
   onOpenComposeTo?: (toEmail: string, defaultAccountId?: number) => void;
   onSyncAccount: (id: number) => void;
   onEditAccount: (acc: Account) => void;
+  botsRefreshTick?: number;
   onBotsChanged?: () => void;
 }
 
@@ -117,6 +118,7 @@ export const TelegramContactInspector: React.FC<
   onOpenComposeTo,
   onSyncAccount,
   onEditAccount,
+  botsRefreshTick,
   onBotsChanged,
 }) => {
   const { tr } = useI18n();
@@ -420,7 +422,10 @@ export const TelegramContactInspector: React.FC<
 
           {isOTPBot && (
             <div className="w-full text-left mt-3.5">
-              <OTPBotConnectPanel onBotsChanged={onBotsChanged} />
+              <OTPBotConnectPanel
+                refreshTick={botsRefreshTick}
+                onBotsChanged={onBotsChanged}
+              />
             </div>
           )}
         </div>

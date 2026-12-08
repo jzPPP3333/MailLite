@@ -149,6 +149,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [chatSearchInput, setChatSearchInput] = useState('');
   const [debouncedChatSearch, setDebouncedChatSearch] = useDebouncedTrimmed(chatSearchInput, 200);
   const [otpBotSubFilter, setOtpBotSubFilter] = useState<OTPBotSubFilter>('all');
+  const [botsRefreshTick, setBotsRefreshTick] = useState(0);
 
   const [messagesDesc, setMessagesDesc] = useState<ChatBubbleMessage[]>([]);
   const [messagesChatIdentity, setMessagesChatIdentity] = useState('');
@@ -1601,7 +1602,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           otpBotSummary={otpBot}
           otpBotSubFilter={otpBotSubFilter}
           onChangeOTPBotSubFilter={setOtpBotSubFilter}
-          onBotsChanged={() => void loadThreads(true)}
+          onBotsChanged={() => {
+            setBotsRefreshTick((t) => t + 1);
+            void loadThreads(true);
+          }}
           viewMode={viewMode} viewingArchived={viewingArchived}
           activeCustomFolderName={activeCustomFolder?.name}
           currentSenderThread={currentSenderThread}
@@ -1644,6 +1648,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onMarkChatAllRead={handleMarkChatAllRead}
           onOpenComposeTo={!IS_LITE_EDITION ? handleOpenComposeModal : undefined}
           onSyncAccount={handleSyncSingleAccount} onEditAccount={openEditAccountModal}
+          botsRefreshTick={botsRefreshTick}
           onBotsChanged={() => void loadThreads(true)}
         />
       </div>
