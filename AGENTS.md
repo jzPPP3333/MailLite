@@ -15,8 +15,11 @@
 
 **隔离联调启动示例**（以 `MailLite-ui` 为例）：
 ```bash
-# 后端隔离数据目录预览
-./bin/mailbox-hub serve --port 18893 --data-dir /tmp/maillite-ui-dev
+# 后端隔离数据目录预览（--seed-demo 自动幂等预置双邮箱、人物对话、OTP 验证码与图片/PDF 附件模板）
+./bin/mailbox-hub serve --port 18893 --data-dir /tmp/maillite-ui-dev --seed-demo
+
+# 若预览实例已在运行或需单独补种，执行：
+./bin/mailbox-hub seed-demo --data-dir /tmp/maillite-ui-dev
 
 # 前端热更新代理指向本工作树专属后端端口
 cd web && VITE_DEV_PORT=5175 VITE_API_TARGET=http://127.0.0.1:18893 npm run dev
@@ -36,6 +39,7 @@ cd web && VITE_DEV_PORT=5175 VITE_API_TARGET=http://127.0.0.1:18893 npm run dev
      - **纯前端改动**：确认本工作树专属端口 Vite Dev Server（`5174`～`5176`）在线并经 HMR 热更新生效；若需本地预览但尚未启动，按上表专属端口与 `VITE_API_TARGET` 自动拉起。
      - **Go 后端或单二进制内嵌前端改动**：以 `.tmp -> mv` 原子重编本工作树 `./bin/mailbox-hub`，重启本工作树专属后端端口（`18892`～`18895`，绑定 `/tmp/maillite-*-dev` 隔离目录），并校验对应端口 `/api/health` 返回 `200`。
      - **桌面客户端（`MailLite-desktop`）**：按宿主开发模式热重载或重编刷新本工作树 `desktop/dist/MailLite.app` 预览实例（保持 `--port 18894 --data-dir /tmp/maillite-desktop-dev` 隔离，不覆盖 `/Applications/MailLite.app`）。
+     - **隔离预览必须预置示例模板（严禁空态交付）**：凡向用户提供任何隔离预览地址（`18892`～`18895` 或桌面隔离实例）用于交互测试体验前，**必须通过 `--seed-demo` 启动或运行 `./bin/mailbox-hub seed-demo --data-dir <隔离目录>`**，确保页面打开即可交互体验人物双向对话、沙箱回环发信/回复、图片缩略图与 PDF 灯箱预览、新鲜 OTP 验证码与垃圾箱隔离等完整模板内容，绝不让用户面对「0 邮箱空态」屏幕。
    - 子分支审核通过合入 `dev` 后，由执行合入的主控会话紧接着在 `<PROJECTS_DIR>/mailbox` 运行 `make reload`，确保本机 `/Applications/MailLite.app` 与 `18888` 同步生效。
 
 ## 3. 分支治理与 Bug 隔离审核合入闭环

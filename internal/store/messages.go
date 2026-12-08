@@ -254,6 +254,170 @@ func NormalizeMessageID(raw string) string {
 	return strings.Trim(strings.TrimSpace(raw), "<> \t\r\n")
 }
 
+func escapeSQLLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
+
+func stripMessageIDServerPrefix(cleanID string) string {
+	idx := strings.IndexByte(cleanID, '+')
+	if idx <= 0 || idx+1 >= len(cleanID) {
+		return ""
+	}
+	suffix := strings.TrimSpace(cleanID[idx+1:])
+	if len(suffix) < 8 || !strings.Contains(suffix, "@") {
+		return ""
+	}
+	return suffix
+}
+
+// MessageIDsMatchOutbound 判断两条出站邮件的 Message-ID 是否指向同一封邮件，
+// 兼容腾讯企业邮等服务端在 SMTP 自动归档时于客户端原 Message-ID 前拼接 "<HEX>+" 前缀的改写场景
+func MessageIDsMatchOutbound(a, b string) bool {
+	la := strings.ToLower(NormalizeMessageID(a))
+	lb := strings.ToLower(NormalizeMessageID(b))
+	if la == "" || lb == "" {
+		return false
+	}
+	if la == lb {
+		return true
+	}
+	if len(lb) >= 8 && strings.Contains(lb, "@") && strings.HasSuffix(la, "+"+lb) {
+		return true
+	}
+	if len(la) >= 8 && strings.Contains(la, "@") && strings.HasSuffix(lb, "+"+la) {
+		return true
+	}
+	return false
+}
+
+func normalizeOutboundBodyForMatch(body string) string {
+	s := strings.ReplaceAll(body, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	return strings.TrimSpace(s)
+}
+
+func findMatchingOutboundRecordTx(
+	tx *sql.Tx,
+	accountID int64,
+	cleanMsgID string,
+	remoteUID uint32,
+	senderKey string,
+	subject string,
+	textBody string,
+	hasAttachments bool,
+	receivedAt time.Time,
+) (matchID, matchUID, matchRemoteUID int64, matchHasAtt int, found bool) {
+	// 1. 强匹配：同账号出站邮件按 Message-ID 精确等值（忽略大小写/尖括号）或服务端 "<prefix>+<orig>" 前缀改写匹配
+	if cleanMsgID != "" {
+		lowerID := strings.ToLower(cleanMsgID)
+		stripped := strings.ToLower(stripMessageIDServerPrefix(cleanMsgID))
+		suffixPattern := "%+" + escapeSQLLike(lowerID)
+
+		var rows *sql.Rows
+		var err error
+		if stripped != "" {
+			rows, err = tx.Query(`
+				SELECT id, uid, remote_uid, has_attachments, message_id
+				FROM messages
+				WHERE account_id = ? AND direction = 'outbound'
+				  AND (
+				    LOWER(TRIM(message_id, '<> ')) = ?
+				    OR LOWER(TRIM(message_id, '<> ')) = ?
+				    OR LOWER(TRIM(message_id, '<> ')) LIKE ? ESCAPE '\'
+				  )
+				ORDER BY CASE WHEN uid < 0 OR remote_uid <= 0 THEN 0 ELSE 1 END ASC, id ASC
+				LIMIT 16
+			`, accountID, lowerID, stripped, suffixPattern)
+		} else {
+			rows, err = tx.Query(`
+				SELECT id, uid, remote_uid, has_attachments, message_id
+				FROM messages
+				WHERE account_id = ? AND direction = 'outbound'
+				  AND (
+				    LOWER(TRIM(message_id, '<> ')) = ?
+				    OR LOWER(TRIM(message_id, '<> ')) LIKE ? ESCAPE '\'
+				  )
+				ORDER BY CASE WHEN uid < 0 OR remote_uid <= 0 THEN 0 ELSE 1 END ASC, id ASC
+				LIMIT 16
+			`, accountID, lowerID, suffixPattern)
+		}
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id, uid, rUID int64
+				var hasAtt int
+				var existingMsgID string
+				if sErr := rows.Scan(&id, &uid, &rUID, &hasAtt, &existingMsgID); sErr == nil {
+					if MessageIDsMatchOutbound(cleanMsgID, existingMsgID) {
+						return id, uid, rUID, hasAtt, true
+					}
+				}
+			}
+		}
+	}
+
+	// 2. 兜底匹配：针对会彻底重写 Message-ID 的 SMTP 邮局，仅在“尚未绑定远端 UID 的本地临时出站记录”
+	//    中按收件人 + 主题 + 正文 + 附件标记 + 3 分钟时间窗执行 1-to-1 原地消费升级（绝不误吞已绑定记录或连发多封相同邮件）
+	if remoteUID == 0 || strings.TrimSpace(senderKey) == "" {
+		return 0, 0, 0, 0, false
+	}
+	rows, err := tx.Query(`
+		SELECT id, uid, remote_uid, has_attachments, subject, text_body, received_at
+		FROM messages
+		WHERE account_id = ? AND direction = 'outbound'
+		  AND (uid < 0 OR remote_uid <= 0)
+		  AND sender_key = ?
+		ORDER BY id DESC
+		LIMIT 32
+	`, accountID, senderKey)
+	if err != nil {
+		return 0, 0, 0, 0, false
+	}
+	defer rows.Close()
+
+	wantSubject := strings.TrimSpace(subject)
+	wantBody := normalizeOutboundBodyForMatch(textBody)
+	wantHasAtt := boolToInt(hasAttachments)
+	const maxDrift = 3 * time.Minute
+
+	bestDelta := maxDrift + time.Second
+	for rows.Next() {
+		var id, uid, rUID int64
+		var hasAtt int
+		var candSubj, candBody string
+		var candTime time.Time
+		if sErr := rows.Scan(&id, &uid, &rUID, &hasAtt, &candSubj, &candBody, &candTime); sErr != nil {
+			continue
+		}
+		if hasAtt != wantHasAtt {
+			continue
+		}
+		if strings.TrimSpace(candSubj) != wantSubject {
+			continue
+		}
+		if normalizeOutboundBodyForMatch(candBody) != wantBody {
+			continue
+		}
+		delta := candTime.UTC().Sub(receivedAt.UTC())
+		if delta < 0 {
+			delta = -delta
+		}
+		if delta > maxDrift {
+			continue
+		}
+		if !found || delta < bestDelta || (delta == bestDelta && id < matchID) {
+			matchID = id
+			matchUID = uid
+			matchRemoteUID = rUID
+			matchHasAtt = hasAtt
+			bestDelta = delta
+			found = true
+		}
+	}
+	return matchID, matchUID, matchRemoteUID, matchHasAtt, found
+}
+
 // SaveMessage 幂等保存单封邮件及其附件，返回 (messageID, insertedNew, error)
 func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 	s.writeMu.Lock()
@@ -291,27 +455,30 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 	cleanMsgID := NormalizeMessageID(in.MessageID)
 	senderKey := ComputeConversationKey(direction, in.FromAddress, in.FromName, in.ToAddress)
 
-	// 出站邮件（Sent 同步回拉）按同账号 + direction='outbound' + Message-ID 去重合并：
-	// 若命中本地刚通过 SMTP 发送的负数临时 UID 记录，原地升级绑定远端文件夹与真实 UID，保留原主键 ID、软删状态与本地附件；
-	// 严格限定 direction='outbound'，确保“自己给自己发邮件”时 INBOX 收件副本不会被误吞。
-	if strings.EqualFold(direction, "outbound") && cleanMsgID != "" {
-		var matchID, matchUID, matchRemoteUID int64
-		var matchHasAtt int
-		mErr := tx.QueryRow(`
-			SELECT id, uid, remote_uid, has_attachments
-			FROM messages
-			WHERE account_id = ? AND direction = 'outbound'
-			  AND (message_id = ? OR TRIM(message_id, '<> ') = ?)
-			ORDER BY CASE WHEN uid < 0 OR remote_uid <= 0 THEN 0 ELSE 1 END ASC, id ASC
-			LIMIT 1
-		`, in.AccountID, cleanMsgID, cleanMsgID).Scan(&matchID, &matchUID, &matchRemoteUID, &matchHasAtt)
-		if mErr == nil && matchID > 0 {
+	// 出站邮件（Sent 同步回拉）按同账号 + direction='outbound' 去重合并：
+	// 1. 支持精确 Message-ID、服务端加前缀改写（如腾讯企业邮 "<HEX>+<orig>"）及彻底重写 Message-ID 时的未绑定临时记录 1-to-1 指纹兜底；
+	// 2. 若命中本地刚通过 SMTP 发送的负数临时 UID 记录，原地升级绑定远端文件夹、真实 UID 与远端最终 Message-ID，保留原主键 ID、软删状态与本地附件；
+	// 3. 严格限定 direction='outbound'，确保“自己给自己发邮件”时 INBOX 收件副本不会被误吞。
+	if strings.EqualFold(direction, "outbound") {
+		matchID, matchUID, matchRemoteUID, matchHasAtt, matched := findMatchingOutboundRecordTx(
+			tx,
+			in.AccountID,
+			cleanMsgID,
+			in.UID,
+			senderKey,
+			in.Subject,
+			in.TextBody,
+			in.HasAttachments,
+			receivedAt,
+		)
+		if matched && matchID > 0 {
 			if matchUID < 0 || matchRemoteUID <= 0 {
 				if _, uErr := tx.Exec(`
 					UPDATE messages
 					SET mailbox = ?,
 						uid = ?,
 						remote_uid = ?,
+						message_id = CASE WHEN ? != '' THEN ? ELSE message_id END,
 						sender_key = ?,
 						is_starred = CASE WHEN is_starred = 1 OR ? = 1 THEN 1 ELSE 0 END,
 						html_body = CASE WHEN TRIM(html_body) = '' AND ? != '' THEN ? ELSE html_body END,
@@ -324,6 +491,8 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 					mbox,
 					storageUID,
 					int64(in.UID),
+					cleanMsgID,
+					cleanMsgID,
 					senderKey,
 					boolToInt(in.IsStarred),
 					in.HTMLBody,
@@ -562,21 +731,70 @@ func (s *Store) IsAttachmentPathReferenced(localPath string) (bool, error) {
 	return true, nil
 }
 
-// HasRemoteOutboundByMessageID 判断指定账号是否已同步到具备真实远端 UID 的同 Message-ID 出站邮件（用于防重复 APPEND）
+// HasRemoteOutboundByMessageID 判断指定账号是否已同步到具备真实远端 UID 的同 Message-ID 出站邮件（兼容服务端 "<prefix>+<orig>" 改写，用于防重复 APPEND）
 func (s *Store) HasRemoteOutboundByMessageID(accountID int64, messageID string) bool {
 	cleanID := NormalizeMessageID(messageID)
 	if accountID <= 0 || cleanID == "" {
 		return false
 	}
-	var id int64
+	lowerID := strings.ToLower(cleanID)
+	stripped := strings.ToLower(stripMessageIDServerPrefix(cleanID))
+	suffixPattern := "%+" + escapeSQLLike(lowerID)
+
+	var rows *sql.Rows
+	var err error
+	if stripped != "" {
+		rows, err = s.readDB.Query(`
+			SELECT message_id
+			FROM messages
+			WHERE account_id = ? AND direction = 'outbound'
+			  AND remote_uid > 0
+			  AND (
+			    LOWER(TRIM(message_id, '<> ')) = ?
+			    OR LOWER(TRIM(message_id, '<> ')) = ?
+			    OR LOWER(TRIM(message_id, '<> ')) LIKE ? ESCAPE '\'
+			  )
+			LIMIT 8
+		`, accountID, lowerID, stripped, suffixPattern)
+	} else {
+		rows, err = s.readDB.Query(`
+			SELECT message_id
+			FROM messages
+			WHERE account_id = ? AND direction = 'outbound'
+			  AND remote_uid > 0
+			  AND (
+			    LOWER(TRIM(message_id, '<> ')) = ?
+			    OR LOWER(TRIM(message_id, '<> ')) LIKE ? ESCAPE '\'
+			  )
+			LIMIT 8
+		`, accountID, lowerID, suffixPattern)
+	}
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var existingMsgID string
+		if sErr := rows.Scan(&existingMsgID); sErr == nil && MessageIDsMatchOutbound(cleanID, existingMsgID) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsMessageBoundToRemoteUID 判断指定本地出站邮件是否已通过前置同步或 UIDPLUS 绑定真实远端 UID（彻底封堵改写 Message-ID 后的重复 APPEND）
+func (s *Store) IsMessageBoundToRemoteUID(msgID int64) bool {
+	if msgID <= 0 {
+		return false
+	}
+	var remoteUID int64
 	err := s.readDB.QueryRow(`
-		SELECT id
+		SELECT remote_uid
 		FROM messages
-		WHERE account_id = ? AND direction = 'outbound'
-		  AND remote_uid > 0 AND (message_id = ? OR TRIM(message_id, '<> ') = ?)
+		WHERE id = ? AND direction = 'outbound'
 		LIMIT 1
-	`, accountID, cleanID, cleanID).Scan(&id)
-	return err == nil && id > 0
+	`, msgID).Scan(&remoteUID)
+	return err == nil && remoteUID > 0
 }
 
 // BindOutboundRemoteUID 在 IMAP APPEND 返回 UIDPLUS 新分配的远端 UID 时，将本地负数 UID 发件记录原地升级绑定

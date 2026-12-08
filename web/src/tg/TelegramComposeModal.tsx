@@ -6,7 +6,6 @@ import {
   Reply,
   ReplyAll,
   Send,
-  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -17,8 +16,20 @@ import {
   type MessageSummary,
   type OutgoingAttachmentInput,
 } from '../api/client';
+import { ComposeAttachmentStrip } from '../components/ComposeAttachmentStrip';
+import {
+  FeedbackVersionPicker,
+  useFeedbackVersionState,
+} from '../components/FeedbackVersionPicker';
 import { IS_LITE_EDITION } from '../edition';
 import { trStatic, useI18n } from '../i18n';
+import { extractClipboardImageFiles } from '../utils/composeAttachments';
+import {
+  MAX_OUTGOING_ATTACHMENT_BYTES,
+  MAX_OUTGOING_ATTACHMENT_COUNT,
+  resolveClipboardFilePaste,
+  validateOutgoingAttachmentAddition,
+} from '../utils/clipboardFiles';
 import {
   deduplicateAttachmentFiles,
   defaultDraftAttachmentStore,
@@ -30,12 +41,17 @@ import {
   type ComposeMode,
   type ComposePresetState,
 } from '../utils/mailReply';
-import { isOfficialFeedbackEmail } from '../utils/officialFeedback';
+import {
+  applyFeedbackVersionToOutgoing,
+  isOfficialFeedbackEmail,
+  type FeedbackVersionSelection,
+} from '../utils/officialFeedback';
 import { formatTGBytes } from './tgUtils';
 
 export {
   buildComposePresetFromDetail,
   canMessageReplyAll,
+  extractClipboardImageFiles,
   extractEmailAddresses,
   type ComposeMode,
   type ComposePresetState,
@@ -51,6 +67,7 @@ export interface TelegramComposeModalProps {
   initialSubject?: string;
   initialBody?: string;
   initialFiles?: File[];
+  initialFeedbackVersion?: FeedbackVersionSelection | null;
   replyToMsgId?: number;
   forwardFromMsgId?: number;
   forwardedAttachmentsHint?: Attachment[];
@@ -67,40 +84,8 @@ interface StoredComposeDraft {
   subject: string;
   body: string;
   attachmentCount?: number;
+  feedbackVersion?: FeedbackVersionSelection;
   updatedAt: number;
-}
-
-export function extractClipboardImageFiles(
-  clipboardData: DataTransfer | null
-): File[] {
-  if (!clipboardData || !clipboardData.items) return [];
-  const extracted: File[] = [];
-  const now = new Date();
-  const stamp = `${String(now.getHours()).padStart(2, '0')}${String(
-    now.getMinutes()
-  ).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
-
-  for (let i = 0; i < clipboardData.items.length; i++) {
-    const item = clipboardData.items[i];
-    if (item.kind === 'file' && item.type.startsWith('image/')) {
-      const blob = item.getAsFile();
-      if (!blob) continue;
-      const subType = (blob.type.split('/')[1] || 'png')
-        .toLowerCase()
-        .replace('jpeg', 'jpg')
-        .replace(/[^a-z0-9]/g, '');
-      const ext = subType || 'png';
-      const suffix = extracted.length > 0 ? `-${extracted.length + 1}` : '';
-      const filename = `screenshot-${stamp}${suffix}.${ext}`;
-      extracted.push(
-        new File([blob], filename, {
-          type: blob.type || 'image/png',
-          lastModified: Date.now(),
-        })
-      );
-    }
-  }
-  return extracted;
 }
 
 export async function fileToOutgoingAttachment(
@@ -151,6 +136,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   initialSubject = '',
   initialBody = '',
   initialFiles,
+  initialFeedbackVersion = null,
   replyToMsgId,
   forwardFromMsgId,
   forwardedAttachmentsHint,
@@ -171,6 +157,10 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [sending, setSending] = useState(false);
   const [errMsg, setErrMsg] = useState('');
+  const feedbackVersionState = useFeedbackVersionState(initialFeedbackVersion);
+  const isFeedbackRecipient = extractEmailAddresses(to).some((addr) =>
+    isOfficialFeedbackEmail(addr)
+  );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const toInputRef = useRef<HTMLInputElement | null>(null);
@@ -187,6 +177,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   const prevSavedFilesRef = useRef<File[]>(files);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragDepthRef = useRef(0);
+  const sendingRef = useRef(false);
 
   const draftStorageKey = getComposeDraftStorageKey(
     replyToMsgId,
@@ -204,6 +195,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     body,
     files,
     draftStorageKey,
+    feedbackVersion: feedbackVersionState.selection,
+    feedbackVersionCustomized: feedbackVersionState.isCustomized,
+    isFeedbackRecipient,
   });
   latestDraftStateRef.current = {
     mode,
@@ -215,6 +209,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     body,
     files,
     draftStorageKey,
+    feedbackVersion: feedbackVersionState.selection,
+    feedbackVersionCustomized: feedbackVersionState.isCustomized,
+    isFeedbackRecipient,
   };
 
   const commitDraftSnapshot = () => {
@@ -261,6 +258,10 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           subject: snap.subject,
           body: snap.body,
           attachmentCount: effectiveAttachmentCount,
+          feedbackVersion:
+            snap.isFeedbackRecipient && snap.feedbackVersionCustomized
+              ? snap.feedbackVersion
+              : undefined,
           updatedAt: Date.now(),
         };
         localStorage.setItem(snap.draftStorageKey, JSON.stringify(payload));
@@ -435,6 +436,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               : loadedDraft.body || ''
             : loadedDraft.body || ''
         );
+        feedbackVersionState.applyExternalSelection(
+          initialFeedbackVersion ?? loadedDraft.feedbackVersion ?? null
+        );
         setRestoredDraft(!hasExplicitInlineDraft);
       } else {
         setFromAccountId(preferred);
@@ -445,6 +449,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         setShowBcc(false);
         setSubject(initialSubject);
         setBody(initialBody);
+        feedbackVersionState.applyExternalSelection(
+          initialFeedbackVersion ?? null
+        );
         setRestoredDraft(
           !hasExplicitInlineDraft && cachedDraftFiles.length > 0
         );
@@ -538,11 +545,13 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     initialSubject,
     initialBody,
     initialFiles,
+    initialFeedbackVersion,
     replyToMsgId,
     forwardFromMsgId,
     draftStorageKey,
     accounts,
     fromAccountId,
+    feedbackVersionState.applyExternalSelection,
   ]);
 
   // 附件变更立即落盘，文本输入走 250ms 防抖保存本地草稿
@@ -580,6 +589,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     body,
     files,
     draftStorageKey,
+    feedbackVersionState.selection,
   ]);
 
   // 支持 Esc 关闭写信窗（严格守卫 IME 输入法，并在关闭前强制落盘草稿）
@@ -631,6 +641,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     setShowBcc(false);
     setSubject(initialSubject);
     setBody(initialBody);
+    feedbackVersionState.resetToDetected();
   };
 
   const markDirty = () => {
@@ -650,8 +661,57 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     });
   };
 
+  const nonInlineForwarded = (forwardedAttachmentsHint || []).filter(
+    (a) => !a.is_inline
+  );
+
+  const appendIncomingAttachments = (incoming: File[]) => {
+    if (incoming.length === 0) return;
+    const forwardedExistingBytes =
+      mode === 'forward'
+        ? nonInlineForwarded.reduce((sum, a) => sum + Math.max(0, a.size || 0), 0)
+        : 0;
+    const forwardedExistingCount =
+      mode === 'forward' ? nonInlineForwarded.length : 0;
+    const { accepted, rejected, reason } = validateOutgoingAttachmentAddition(
+      latestDraftStateRef.current.files,
+      incoming,
+      MAX_OUTGOING_ATTACHMENT_BYTES,
+      mode === 'forward'
+        ? {
+            extraExistingBytes: forwardedExistingBytes,
+            extraExistingCount: forwardedExistingCount,
+          }
+        : undefined
+    );
+    if (accepted.length > 0) {
+      updateAttachments((prev) => deduplicateAttachmentFiles(prev, accepted));
+    }
+    if (rejected.length > 0) {
+      const first = rejected[0];
+      setErrMsg(
+        reason === 'too_many_files'
+          ? tr(
+              `单封邮件最多添加 ${MAX_OUTGOING_ATTACHMENT_COUNT} 个附件，已跳过「${first.name}」`,
+              `A single email supports up to ${MAX_OUTGOING_ATTACHMENT_COUNT} attachments; skipped "${first.name}"`
+            )
+          : reason === 'single_too_large'
+          ? tr(
+              `附件「${first.name}」(${formatTGBytes(first.size)}) 超过 20 MB 限制`,
+              `Attachment "${first.name}" (${formatTGBytes(first.size)}) exceeds the 20 MB limit`
+            )
+          : tr(
+              `邮件附件总大小超过 20 MB 限制，已跳过「${first.name}」`,
+              `Total attachments exceed 20 MB; skipped "${first.name}"`
+            )
+      );
+    } else if (errMsg) {
+      setErrMsg('');
+    }
+  };
+
   const submitMail = async () => {
-    if (sending) return;
+    if (sending || sendingRef.current) return;
     if (!fromAccountId) {
       setErrMsg(
         tr(
@@ -678,6 +738,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       return;
     }
 
+    sendingRef.current = true;
     setSending(true);
     setErrMsg('');
     try {
@@ -685,13 +746,27 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       for (const f of files) {
         atts.push(await fileToOutgoingAttachment(f));
       }
+      const outgoing = isFeedbackRecipient
+        ? applyFeedbackVersionToOutgoing(
+            subject.trim(),
+            body,
+            feedbackVersionState.selection,
+            {
+              isReply:
+                mode === 'reply' ||
+                mode === 'reply_all' ||
+                Boolean(replyToMsgId),
+              tr,
+            }
+          )
+        : { subject: subject.trim(), body };
       const sent = await api.sendMail({
         account_id: fromAccountId,
         to: to.trim(),
         cc: showCc && cc.trim() ? cc.trim() : undefined,
         bcc: showBcc && bcc.trim() ? bcc.trim() : undefined,
-        subject: subject.trim(),
-        text_body: body,
+        subject: outgoing.subject,
+        text_body: outgoing.body,
         reply_to_msg_id: replyToMsgId || undefined,
         forward_from_msg_id: forwardFromMsgId || undefined,
         attachments: atts.length > 0 ? atts : undefined,
@@ -723,6 +798,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           : tr('发送邮件失败', 'Failed to send email')
       );
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   };
@@ -752,39 +828,30 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       <Send className="w-3.5 h-3.5 text-blue-600 dark:text-tg-accent-soft" />
     );
 
-  const nonInlineForwarded = (forwardedAttachmentsHint || []).filter(
-    (a) => !a.is_inline
-  );
-
   const hasFileDrag = (dt: React.DragEvent['dataTransfer']) =>
     Array.from(dt?.types || []).includes('Files');
 
   return (
     <div
       data-mh-modal-open="1"
+      role="dialog"
+      aria-modal="true"
       onClick={handleRequestClose}
-      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 desktop-no-drag"
     >
       <form
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
         onPaste={(e) => {
-          const pastedImages = extractClipboardImageFiles(e.clipboardData);
-          if (pastedImages.length === 0) return;
-          const plainText = e.clipboardData?.getData('text/plain') || '';
           const target = e.target as HTMLElement | null;
           const isBodyArea = target === bodyTextareaRef.current;
-          // 单行输入框粘贴富文本（如 Excel 复制邮箱附带单元格位图）时仅保留纯文本，不误挂位图；
-          // 纯截图/图片（无 text/plain）在弹窗任意焦点位置按 ⌘V 均直接添加为附件。
-          if (plainText.trim() && !isBodyArea) {
-            return;
-          }
-          if (!plainText) {
+          const { files: pastedFiles, shouldPreventDefault } =
+            resolveClipboardFilePaste(e.clipboardData, { isBodyArea });
+          if (pastedFiles.length === 0) return;
+          if (shouldPreventDefault) {
             e.preventDefault();
           }
-          updateAttachments((prev) =>
-            deduplicateAttachmentFiles(prev, pastedImages)
-          );
+          appendIncomingAttachments(pastedFiles);
         }}
         onDragEnter={(e) => {
           if (!hasFileDrag(e.dataTransfer)) return;
@@ -813,9 +880,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           setIsDraggingFiles(false);
           const dropped = Array.from(e.dataTransfer.files || []);
           if (dropped.length > 0) {
-            updateAttachments((prev) =>
-              deduplicateAttachmentFiles(prev, dropped)
-            );
+            appendIncomingAttachments(dropped);
           }
         }}
         className={`relative w-full max-w-xl rounded-2xl bg-white dark:bg-tg-panel border shadow-2xl overflow-hidden flex flex-col max-h-[90vh] transition-all tg-pop-in ${
@@ -1036,9 +1101,11 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               placeholder={tr('请输入邮件主题（必填）', 'Subject (required)')}
               className="flex-1 min-w-0 py-1 bg-transparent text-slate-900 dark:text-white font-medium placeholder:font-normal placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none"
             />
-            {extractEmailAddresses(to).some((addr) =>
-              isOfficialFeedbackEmail(addr)
-            ) && (
+          </div>
+
+          {/* 官方反馈专用辅助栏：快捷分类标签 + 版本/端型选择（仅收件人含官方反馈邮箱时显示） */}
+          {isFeedbackRecipient && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-tg-border">
               <div className="flex items-center gap-1 shrink-0">
                 {[
                   { tag: '[Bug]', label: tr('Bug', 'Bug') },
@@ -1066,7 +1133,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                           }
                         }, 15);
                       }}
-                      className={`px-1.5 py-0.5 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
                         activeTag
                           ? 'bg-blue-600 border-blue-600 text-white'
                           : 'bg-slate-100 hover:bg-slate-200/80 border-slate-200/80 text-slate-600 dark:bg-tg-input dark:hover:bg-tg-hover dark:border-tg-border dark:text-tg-muted'
@@ -1077,8 +1144,25 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                   );
                 })}
               </div>
-            )}
-          </div>
+
+              <FeedbackVersionPicker
+                selection={feedbackVersionState.selection}
+                detected={feedbackVersionState.detected}
+                versionOptions={feedbackVersionState.versionOptions}
+                onChange={(next) => {
+                  markDirty();
+                  feedbackVersionState.setSelection(next);
+                }}
+                onReset={() => {
+                  markDirty();
+                  feedbackVersionState.resetToDetected();
+                }}
+                placement="bottom"
+                align="right"
+                size="xs"
+              />
+            </div>
+          )}
 
           {/* 正文输入区（支持粘贴截图加附件 + ⌘Enter 发送） */}
           <div className="pt-1">
@@ -1098,18 +1182,22 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                 }
               }}
               placeholder={tr(
-                '输入邮件正文（可选，支持 ⌘V 粘贴截图、拖拽文件上传附件，⌘+Enter 发送）',
-                'Message body (optional — paste screenshots with ⌘V, drag & drop files, ⌘+Enter to send)'
+                '输入邮件正文（可选，支持 ⌘V 粘贴截图/视频/文件、拖拽上传附件，⌘+Enter 发送）',
+                'Message body (optional — paste screenshots, videos or files, drag & drop, ⌘+Enter to send)'
               )}
               className="w-full min-h-[168px] py-1.5 bg-transparent text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none resize-y leading-relaxed"
             />
           </div>
 
-          {/* 转发原信附件自动复用提示 + 本地新增附件列表 */}
-          {( (mode === 'forward' && nonInlineForwarded.length > 0) ||
-            files.length > 0 ) && (
-            <div className="pt-1 flex flex-wrap gap-1.5">
-              {mode === 'forward' && nonInlineForwarded.length > 0 && (
+          {/* 转发原信附件自动复用提示 + 本地新增附件（图片直显缩略图与序号，支持点击查看大图） */}
+          <ComposeAttachmentStrip
+            files={files}
+            variant="modal"
+            onRemoveFile={(idx) =>
+              updateAttachments((prev) => prev.filter((_, i) => i !== idx))
+            }
+            forwardedHint={
+              mode === 'forward' && nonInlineForwarded.length > 0 ? (
                 <span
                   title={nonInlineForwarded.map((a) => a.filename).join(', ')}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/45 border border-blue-200/80 dark:border-blue-800/60 text-blue-700 dark:text-blue-300 text-[11px] font-medium"
@@ -1122,34 +1210,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                     )}
                   </span>
                 </span>
-              )}
-
-              {files.map((f, idx) => (
-                <span
-                  key={`${f.name}-${idx}`}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-tg-input border border-slate-200/70 dark:border-tg-border text-slate-700 dark:text-slate-200"
-                >
-                  <Paperclip className="w-3 h-3 text-blue-600 dark:text-tg-accent-soft shrink-0" />
-                  <span className="max-w-[160px] truncate">{f.name}</span>
-                  <span className="text-[10px] text-slate-400">
-                    ({formatTGBytes(f.size)})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateAttachments((prev) =>
-                        prev.filter((_, i) => i !== idx)
-                      )
-                    }
-                    title={tr('移除附件', 'Remove attachment')}
-                    className="text-slate-400 hover:text-rose-500 cursor-pointer"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
+              ) : undefined
+            }
+          />
 
           {errMsg && (
             <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-300">
@@ -1169,9 +1232,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               onChange={(e) => {
                 const picked = Array.from(e.target.files || []);
                 if (picked.length > 0) {
-                  updateAttachments((prev) =>
-                    deduplicateAttachmentFiles(prev, picked)
-                  );
+                  appendIncomingAttachments(picked);
                 }
                 e.target.value = '';
               }}
@@ -1179,7 +1240,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              title={tr('添加文件或直接粘贴截图 (⌘V)', 'Attach files or paste screenshots (⌘V)')}
+              title={tr('添加附件或直接粘贴截图/视频/文件 (⌘V)', 'Attach files or paste screenshots, videos & files (⌘V)')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-tg-muted hover:bg-slate-200/70 dark:hover:bg-tg-hover transition-colors cursor-pointer"
             >
               <Paperclip className="w-3.5 h-3.5" />

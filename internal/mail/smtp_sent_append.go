@@ -213,7 +213,7 @@ func (m *Manager) enqueueOrRunSentAppend(
 	if wk != nil {
 		go func(accountID int64, delayedOp sentAppendOp) {
 			defer m.bgWG.Done()
-			timer := time.NewTimer(900 * time.Millisecond)
+			timer := time.NewTimer(2500 * time.Millisecond)
 			defer timer.Stop()
 			select {
 			case <-parentCtx.Done():
@@ -240,7 +240,7 @@ func (m *Manager) enqueueOrRunSentAppend(
 	accCopy := *acc
 	delay := time.Duration(0)
 	if deferCheck {
-		delay = 900 * time.Millisecond
+		delay = 2500 * time.Millisecond
 	}
 	go func() {
 		defer m.bgWG.Done()
@@ -314,6 +314,9 @@ func (w *AccountWorker) flushSentAppendOps(
 			w.prependSentAppendOps(ops[idx:])
 			return nil, sentMailbox, ctx.Err()
 		}
+		if op.localMsgID > 0 && w.store.IsMessageBoundToRemoteUID(op.localMsgID) {
+			continue
+		}
 		if op.messageID != "" && w.store.HasRemoteOutboundByMessageID(acc.ID, op.messageID) {
 			continue
 		}
@@ -376,20 +379,58 @@ func (m *Manager) appendSentViaShortConn(parentCtx context.Context, acc *store.A
 	if acc == nil || strings.TrimSpace(acc.IMAPHost) == "" {
 		return
 	}
+	if op.localMsgID > 0 && m.store.IsMessageBoundToRemoteUID(op.localMsgID) {
+		return
+	}
 	if op.messageID != "" && m.store.HasRemoteOutboundByMessageID(acc.ID, op.messageID) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(parentCtx, 35*time.Second)
 	defer cancel()
 
-	pwd, err := m.store.DecryptAccountPassword(acc)
+	var pwd, oauthToken string
+	var err error
+	if acc.AuthType == store.AuthTypeOAuth2 {
+		oauthToken, _, err = m.GetValidOAuthAccessToken(ctx, acc, false)
+	} else {
+		pwd, err = m.store.DecryptAccountPassword(acc)
+	}
 	if err != nil {
 		return
 	}
 	settings, _ := m.store.GetSettings()
 	proxyUsed := ResolveEffectiveProxy(acc.ProxyMode, acc.CustomProxy, settings.GlobalProxy)
 
-	client, rawConn, err := DialIMAPTLS(ctx, acc.IMAPHost, acc.IMAPPort, proxyUsed, nil)
+	dialAndAuth := func(token string) (*imapclient.Client, net.Conn, error) {
+		c, raw, dErr := DialIMAPTLS(ctx, acc.IMAPHost, acc.IMAPPort, proxyUsed, nil)
+		if dErr != nil {
+			return nil, nil, dErr
+		}
+		if NeedsNeteaseID(acc.Provider, acc.IMAPHost) {
+			_ = sendClientID(ctx, c, raw)
+		}
+		var loginErr error
+		if acc.AuthType == store.AuthTypeOAuth2 {
+			loginErr = authenticateIMAPWithToken(ctx, raw, c, acc.Email, token)
+		} else {
+			loginErr = runWithConnTimeout(ctx, raw, 15*time.Second, func() error {
+				return c.Login(acc.Email, pwd).Wait()
+			})
+		}
+		if loginErr != nil {
+			_ = raw.SetDeadline(time.Now().Add(2 * time.Second))
+			_ = c.Close()
+			return nil, nil, loginErr
+		}
+		return c, raw, nil
+	}
+
+	client, rawConn, err := dialAndAuth(oauthToken)
+	if err != nil && acc.AuthType == store.AuthTypeOAuth2 && ctx.Err() == nil && isLikelyOAuthIMAPRejection(err) {
+		if freshTok, _, fErr := m.GetValidOAuthAccessToken(ctx, acc, true); fErr == nil && freshTok != "" {
+			client, rawConn, err = dialAndAuth(freshTok)
+		}
+	}
 	if err != nil {
 		return
 	}
@@ -397,15 +438,6 @@ func (m *Manager) appendSentViaShortConn(parentCtx context.Context, acc *store.A
 		_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
 		_ = client.Close()
 	}()
-
-	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) {
-		_ = sendClientID(ctx, client, rawConn)
-	}
-	if err := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
-		return client.Login(acc.Email, pwd).Wait()
-	}); err != nil {
-		return
-	}
 	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || client.Caps().Has(imap.CapID) {
 		_ = sendClientID(ctx, client, rawConn)
 	}

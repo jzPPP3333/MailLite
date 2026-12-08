@@ -221,10 +221,11 @@ const EN_PRESETS: Record<string, PresetTrans> = {
   outlook: {
     label: 'Outlook / Hotmail',
     domain_desc: 'outlook.com / hotmail.com',
-    badge: 'App Password',
+    badge: 'OAuth2 Sign-In',
     auth_hint:
-      'Generate an app password under Microsoft Account → Security → Advanced security options (note: some newer personal accounts require work/school or app password support enabled).',
-    auth_button_label: 'Open Microsoft Security Settings',
+      'Connect personal Outlook / Hotmail and Microsoft 365 mailboxes passwordlessly via native OAuth2 (XOAUTH2) with automatic token refresh, or switch to password mode for Exchange accounts with Basic Auth enabled.',
+    auth_button_label: 'Check Outlook IMAP Setting',
+    secondary_label: 'Register Entra App ID',
   },
   yahoo: {
     label: 'Yahoo Mail',

@@ -934,6 +934,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/accounts/{id}/sync", s.handleSyncAccount)
 	s.mux.HandleFunc("POST /api/accounts/{id}/sync-full", s.handleFullSyncAccount)
 	s.mux.HandleFunc("POST /api/accounts/sync-all", s.handleSyncAll)
+	s.mux.HandleFunc("POST /api/oauth/outlook/start", s.handleStartOutlookOAuth)
+	s.mux.HandleFunc("GET /api/oauth/outlook/flow/{id}", s.handleGetOutlookOAuthFlow)
+	s.mux.HandleFunc("POST /api/oauth/outlook/flow/{id}/callback", s.handleCompleteOutlookOAuthCallback)
+	s.mux.HandleFunc("POST /api/oauth/outlook/flow/{id}/cancel", s.handleCancelOutlookOAuthFlow)
 
 	s.mux.HandleFunc("GET /api/messages", s.handleListMessages)
 	s.mux.HandleFunc("POST /api/messages/actions", s.handleMessageActions)

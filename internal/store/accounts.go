@@ -2,14 +2,72 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
 	"mailbox-hub/internal/crypto"
 	"mailbox-hub/internal/httputil"
 )
+
+var reOAuthTenant = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$`)
+
+const (
+	AuthTypePassword = "password"
+	AuthTypeOAuth2   = "oauth2"
+)
+
+// NormalizeAuthType 规范化并校验邮箱认证方式（默认 password，支持 oauth2）
+func NormalizeAuthType(raw string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "", AuthTypePassword:
+		return AuthTypePassword, nil
+	case AuthTypeOAuth2, "xoauth2":
+		return AuthTypeOAuth2, nil
+	default:
+		return "", fmt.Errorf("不支持的认证方式 %q（仅支持 password / oauth2）", raw)
+	}
+}
+
+// ValidateOAuthTenant 校验并规范化 Microsoft Entra ID 租户标识（留空默认为 common）
+func ValidateOAuthTenant(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "common", nil
+	}
+	if !reOAuthTenant.MatchString(s) || strings.Contains(s, "..") || strings.HasSuffix(s, ".") {
+		return "", fmt.Errorf("无效的 Microsoft Tenant 标识 %q", raw)
+	}
+	return s, nil
+}
+
+// OAuthCredentials 保存 AES-256-GCM 加密存储的 OAuth2 令牌与客户端凭据（严禁序列化对外输出）
+type OAuthCredentials struct {
+	Provider     string    `json:"provider"`
+	ClientID     string    `json:"client_id"`
+	ClientSecret string    `json:"client_secret,omitempty"`
+	Tenant       string    `json:"tenant"`
+	RefreshToken string    `json:"refresh_token"`
+	AccessToken  string    `json:"access_token,omitempty"`
+	TokenType    string    `json:"token_type,omitempty"`
+	Scope        string    `json:"scope,omitempty"`
+	ExpiresAt    time.Time `json:"expires_at,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at,omitempty"`
+}
+
+// OAuthAccountMeta 保存仅含非敏感信息的 OAuth2 展示元数据（持久化于 accounts.oauth_meta）
+type OAuthAccountMeta struct {
+	Provider  string     `json:"provider,omitempty"`
+	ClientID  string     `json:"client_id,omitempty"`
+	Tenant    string     `json:"tenant,omitempty"`
+	Scope     string     `json:"scope,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+}
 
 const FullSyncFetchLimit = -1
 
@@ -53,7 +111,7 @@ func validateAndNormalizeAccountProxy(rawMode, defaultMode, rawCustomProxy strin
 	return proxyMode, normalizedCustom, nil
 }
 
-// Account 表示单个邮箱账号元数据及运行期统计（密码全程脱敏）
+// Account 表示单个邮箱账号元数据及运行期统计（密码与 OAuth2 令牌全程脱敏）
 type Account struct {
 	ID                int64      `json:"id"`
 	Email             string     `json:"email"`
@@ -63,7 +121,10 @@ type Account struct {
 	IMAPPort          int        `json:"imap_port"`
 	SMTPHost          string     `json:"smtp_host"`
 	SMTPPort          int        `json:"smtp_port"`
+	AuthType          string     `json:"auth_type"`
 	EncryptedPassword string     `json:"-"`
+	EncryptedOAuth    string     `json:"-"`
+	OAuthMetaRaw      string     `json:"-"`
 	ProxyMode         string     `json:"proxy_mode"`
 	CustomProxy       string     `json:"custom_proxy"`
 	InitialFetchLimit int        `json:"initial_fetch_limit"`
@@ -79,6 +140,12 @@ type Account struct {
 	UnreadCount       int        `json:"unread_count"`
 	TotalCount        int        `json:"total_count"`
 	HasPassword       bool       `json:"has_password"`
+	HasOAuthToken     bool       `json:"has_oauth_token"`
+	OAuthProvider     string     `json:"oauth_provider,omitempty"`
+	OAuthClientID     string     `json:"oauth_client_id,omitempty"`
+	OAuthTenant       string     `json:"oauth_tenant,omitempty"`
+	OAuthScope        string     `json:"oauth_scope,omitempty"`
+	OAuthExpiresAt    *time.Time `json:"oauth_expires_at,omitempty"`
 	SyncingFull       bool       `json:"syncing_full,omitempty"`
 	SyncQueued        bool       `json:"sync_queued,omitempty"`
 	SyncSynced        int        `json:"sync_synced,omitempty"`
@@ -94,27 +161,150 @@ type AccountInput struct {
 	IMAPPort          int    `json:"imap_port"`
 	SMTPHost          string `json:"smtp_host"`
 	SMTPPort          int    `json:"smtp_port"`
+	AuthType          string `json:"auth_type"`
 	Password          string `json:"password"`
+	OAuthTicket       string `json:"oauth_ticket,omitempty"`
+	OAuthProvider     string `json:"oauth_provider,omitempty"`
+	OAuthClientID     string `json:"oauth_client_id,omitempty"`
+	OAuthClientSecret string `json:"oauth_client_secret,omitempty"`
+	OAuthTenant       string `json:"oauth_tenant,omitempty"`
+	OAuthRefreshToken string `json:"oauth_refresh_token,omitempty"`
+	OAuthAccessToken  string `json:"oauth_access_token,omitempty"`
+	OAuthScope        string `json:"oauth_scope,omitempty"`
+	OAuthExpiresAt    string `json:"oauth_expires_at,omitempty"`
 	ProxyMode         string `json:"proxy_mode"`
 	CustomProxy       string `json:"custom_proxy"`
 	InitialFetchLimit int    `json:"initial_fetch_limit"`
 	Enabled           *bool  `json:"enabled"`
 }
 
-// CreateAccount 新增加密存储的邮箱账号
+func parseOptionalRFC3339(raw string) time.Time {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.UTC()
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.UTC()
+	}
+	return time.Time{}
+}
+
+func (s *Store) encryptOAuthCredentials(cred *OAuthCredentials) (encrypted string, metaJSON string, err error) {
+	if cred == nil {
+		return "", "", errors.New("OAuth2 凭证不能为空")
+	}
+	norm := *cred
+	norm.Provider = strings.ToLower(strings.TrimSpace(norm.Provider))
+	if norm.Provider == "" {
+		norm.Provider = "microsoft"
+	}
+	norm.ClientID = strings.TrimSpace(norm.ClientID)
+	norm.ClientSecret = strings.TrimSpace(norm.ClientSecret)
+	tenant, tErr := ValidateOAuthTenant(norm.Tenant)
+	if tErr != nil {
+		return "", "", tErr
+	}
+	norm.Tenant = tenant
+	norm.RefreshToken = strings.TrimSpace(norm.RefreshToken)
+	norm.AccessToken = strings.TrimSpace(norm.AccessToken)
+	norm.TokenType = strings.TrimSpace(norm.TokenType)
+	if norm.TokenType == "" {
+		norm.TokenType = "Bearer"
+	}
+	norm.Scope = strings.TrimSpace(norm.Scope)
+	if norm.RefreshToken == "" {
+		return "", "", errors.New("OAuth2 Refresh Token 不能为空")
+	}
+	if norm.UpdatedAt.IsZero() {
+		norm.UpdatedAt = time.Now().UTC()
+	} else {
+		norm.UpdatedAt = norm.UpdatedAt.UTC()
+	}
+	if !norm.ExpiresAt.IsZero() {
+		norm.ExpiresAt = norm.ExpiresAt.UTC()
+	}
+
+	rawCred, err := json.Marshal(norm)
+	if err != nil {
+		return "", "", fmt.Errorf("序列化 OAuth2 凭证失败: %w", err)
+	}
+	enc, err := s.vault.Encrypt(string(rawCred))
+	if err != nil {
+		return "", "", fmt.Errorf("加密 OAuth2 凭证失败: %w", err)
+	}
+
+	meta := OAuthAccountMeta{
+		Provider: norm.Provider,
+		ClientID: norm.ClientID,
+		Tenant:   norm.Tenant,
+		Scope:    norm.Scope,
+	}
+	if !norm.ExpiresAt.IsZero() {
+		t := norm.ExpiresAt
+		meta.ExpiresAt = &t
+	}
+	if !norm.UpdatedAt.IsZero() {
+		t := norm.UpdatedAt
+		meta.UpdatedAt = &t
+	}
+	rawMeta, err := json.Marshal(meta)
+	if err != nil {
+		return "", "", fmt.Errorf("序列化 OAuth2 元数据失败: %w", err)
+	}
+	return enc, string(rawMeta), nil
+}
+
+// CreateAccount 新增加密存储的邮箱账号（支持密码与 OAuth2 两种认证模式）
 func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	if email == "" || !strings.Contains(email, "@") {
 		return nil, errors.New("请输入有效的邮箱地址")
 	}
-	secret := crypto.NormalizeSecret(in.Provider, in.Password)
-	if secret == "" {
-		return nil, errors.New("请输入应用专用密码或客户端授权码")
+	authTypeInput := in.AuthType
+	if strings.TrimSpace(authTypeInput) == "" && strings.TrimSpace(in.OAuthRefreshToken) != "" {
+		authTypeInput = AuthTypeOAuth2
 	}
-	encrypted, err := s.vault.Encrypt(secret)
+	authType, err := NormalizeAuthType(authTypeInput)
 	if err != nil {
 		return nil, err
 	}
+
+	encryptedPwd := ""
+	if strings.TrimSpace(in.Password) != "" {
+		secret := crypto.NormalizeSecret(in.Provider, in.Password)
+		if secret != "" {
+			encryptedPwd, err = s.vault.Encrypt(secret)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	encryptedOAuth := ""
+	oauthMetaRaw := ""
+	if authType == AuthTypeOAuth2 {
+		cred := &OAuthCredentials{
+			Provider:     in.OAuthProvider,
+			ClientID:     in.OAuthClientID,
+			ClientSecret: in.OAuthClientSecret,
+			Tenant:       in.OAuthTenant,
+			RefreshToken: in.OAuthRefreshToken,
+			AccessToken:  in.OAuthAccessToken,
+			Scope:        in.OAuthScope,
+			ExpiresAt:    parseOptionalRFC3339(in.OAuthExpiresAt),
+			UpdatedAt:    time.Now().UTC(),
+		}
+		encryptedOAuth, oauthMetaRaw, err = s.encryptOAuthCredentials(cred)
+		if err != nil {
+			return nil, err
+		}
+	} else if encryptedPwd == "" {
+		return nil, errors.New("请输入应用专用密码或客户端授权码")
+	}
+
 	if in.IMAPPort <= 0 {
 		in.IMAPPort = 993
 	}
@@ -146,9 +336,10 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 	res, err := s.writeDB.Exec(`
 		INSERT INTO accounts (
 			email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port,
-			encrypted_password, proxy_mode, custom_proxy, initial_fetch_limit,
+			auth_type, encrypted_password, encrypted_oauth, oauth_meta,
+			proxy_mode, custom_proxy, initial_fetch_limit,
 			sort_order, enabled, status, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		email,
 		strings.TrimSpace(in.DisplayName),
@@ -157,7 +348,10 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 		in.IMAPPort,
 		smtpHost,
 		smtpPort,
-		encrypted,
+		authType,
+		encryptedPwd,
+		encryptedOAuth,
+		oauthMetaRaw,
 		proxyMode,
 		customProxy,
 		in.InitialFetchLimit,
@@ -177,23 +371,107 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 	return s.GetAccount(id)
 }
 
-// UpdateAccount 更新账号信息（若 Password 为空则保留原加密密码）
+// UpdateAccount 更新账号信息（若 Password 或 OAuthRefreshToken 为空则保留原加密凭证）
 func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 	existing, err := s.GetAccount(id)
 	if err != nil {
 		return nil, err
 	}
 
-	encrypted := existing.EncryptedPassword
+	existingAuthType, err := NormalizeAuthType(existing.AuthType)
+	if err != nil {
+		existingAuthType = AuthTypePassword
+	}
+	targetAuthInput := strings.TrimSpace(in.AuthType)
+	if targetAuthInput == "" {
+		if strings.TrimSpace(in.OAuthRefreshToken) != "" {
+			targetAuthInput = AuthTypeOAuth2
+		} else {
+			targetAuthInput = existingAuthType
+		}
+	}
+	authType, err := NormalizeAuthType(targetAuthInput)
+	if err != nil {
+		return nil, err
+	}
+
+	encryptedPwd := existing.EncryptedPassword
+	passwordChanged := false
 	if strings.TrimSpace(in.Password) != "" {
 		provider := in.Provider
 		if provider == "" {
 			provider = existing.Provider
 		}
 		secret := crypto.NormalizeSecret(provider, in.Password)
-		encrypted, err = s.vault.Encrypt(secret)
-		if err != nil {
-			return nil, err
+		if secret != "" {
+			encryptedPwd, err = s.vault.Encrypt(secret)
+			if err != nil {
+				return nil, err
+			}
+			passwordChanged = true
+		}
+	}
+
+	encryptedOAuth := ""
+	oauthMetaRaw := ""
+	oauthChanged := false
+	wantOAuthMetaPatch := false
+	var patchClientID, patchTenant, patchClientSecret string
+
+	if authType == AuthTypeOAuth2 {
+		if strings.TrimSpace(in.OAuthRefreshToken) != "" {
+			clientID := strings.TrimSpace(in.OAuthClientID)
+			tenant := strings.TrimSpace(in.OAuthTenant)
+			secret := strings.TrimSpace(in.OAuthClientSecret)
+			if existing.EncryptedOAuth != "" {
+				if prev, dErr := s.DecryptAccountOAuth(existing); dErr == nil && prev != nil {
+					if clientID == "" {
+						clientID = prev.ClientID
+					}
+					if tenant == "" {
+						tenant = prev.Tenant
+					}
+					if secret == "" && clientID == prev.ClientID {
+						secret = prev.ClientSecret
+					}
+				}
+			}
+			cred := &OAuthCredentials{
+				Provider:     in.OAuthProvider,
+				ClientID:     clientID,
+				ClientSecret: secret,
+				Tenant:       tenant,
+				RefreshToken: in.OAuthRefreshToken,
+				AccessToken:  in.OAuthAccessToken,
+				Scope:        in.OAuthScope,
+				ExpiresAt:    parseOptionalRFC3339(in.OAuthExpiresAt),
+				UpdatedAt:    time.Now().UTC(),
+			}
+			encryptedOAuth, oauthMetaRaw, err = s.encryptOAuthCredentials(cred)
+			if err != nil {
+				return nil, err
+			}
+			oauthChanged = true
+		} else {
+			if strings.TrimSpace(existing.EncryptedOAuth) == "" {
+				return nil, errors.New("切换到 OAuth2 模式时请先完成授权登录或填入 Refresh Token")
+			}
+			patchClientID = strings.TrimSpace(in.OAuthClientID)
+			if rawTen := strings.TrimSpace(in.OAuthTenant); rawTen != "" {
+				normTen, tErr := ValidateOAuthTenant(rawTen)
+				if tErr != nil {
+					return nil, tErr
+				}
+				patchTenant = normTen
+			}
+			patchClientSecret = strings.TrimSpace(in.OAuthClientSecret)
+			if patchClientID != "" || patchTenant != "" || patchClientSecret != "" {
+				wantOAuthMetaPatch = true
+			}
+		}
+	} else {
+		if !passwordChanged && strings.TrimSpace(existing.EncryptedPassword) == "" {
+			return nil, errors.New("切换到密码模式时请输入应用专用密码或授权码")
 		}
 	}
 
@@ -237,8 +515,9 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 	if in.Enabled != nil {
 		enabledBool = *in.Enabled
 	}
-	passwordChanged := strings.TrimSpace(in.Password) != ""
-	connChanged := passwordChanged ||
+	baseConnChanged := passwordChanged ||
+		oauthChanged ||
+		authType != existingAuthType ||
 		email != existing.Email ||
 		provider != existing.Provider ||
 		host != existing.IMAPHost ||
@@ -246,51 +525,108 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 		proxyMode != existing.ProxyMode ||
 		customProxy != existing.CustomProxy
 
-	enabledInt := 0
-	status := "disabled"
-	lastError := ""
-	if enabledBool {
-		enabledInt = 1
-		status = existing.Status
-		lastError = existing.LastError
-		if status == "disabled" || status == "error" || connChanged {
-			status = "idle"
-			lastError = ""
-		}
-	}
+	err = func() error {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
 
-	s.writeMu.Lock()
-	_, err = s.writeDB.Exec(`
-		UPDATE accounts SET
-			email = ?, display_name = ?, provider = ?, imap_host = ?, imap_port = ?,
-			smtp_host = ?, smtp_port = ?,
-			encrypted_password = ?, proxy_mode = ?, custom_proxy = ?,
-			initial_fetch_limit = ?, full_sync_done = ?, enabled = ?, status = ?, last_error = ?
-		WHERE id = ?
-	`,
-		email,
-		strings.TrimSpace(in.DisplayName),
-		provider,
-		host,
-		port,
-		smtpHost,
-		smtpPort,
-		encrypted,
-		proxyMode,
-		customProxy,
-		fetchLimit,
-		fullSyncDoneInt,
-		enabledInt,
-		status,
-		lastError,
-		id,
-	)
-	if err == nil && fullSyncDoneInt == 0 {
-		_, _ = s.writeDB.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0 WHERE account_id = ?`, id)
-	}
-	s.writeMu.Unlock()
+		// 在写锁内基于最新持久化密文合并 OAuth 元数据变更，避免用锁外旧快照覆盖后台刚轮换的新 Refresh Token
+		if wantOAuthMetaPatch {
+			var latestEnc string
+			if qErr := s.writeDB.QueryRow(`SELECT encrypted_oauth FROM accounts WHERE id = ?`, id).Scan(&latestEnc); qErr != nil {
+				if qErr == sql.ErrNoRows {
+					return errors.New("未找到该邮箱账号")
+				}
+				return qErr
+			}
+			if strings.TrimSpace(latestEnc) == "" {
+				return errors.New("切换到 OAuth2 模式时请先完成授权登录或填入 Refresh Token")
+			}
+			prev, dErr := s.DecryptAccountOAuth(&Account{EncryptedOAuth: latestEnc})
+			if dErr != nil {
+				return dErr
+			}
+			changedMeta := false
+			if patchClientID != "" && patchClientID != prev.ClientID {
+				prev.ClientID = patchClientID
+				changedMeta = true
+			}
+			if patchTenant != "" && patchTenant != prev.Tenant {
+				prev.Tenant = patchTenant
+				changedMeta = true
+			}
+			if patchClientSecret != "" && patchClientSecret != prev.ClientSecret {
+				prev.ClientSecret = patchClientSecret
+				changedMeta = true
+			}
+			if changedMeta {
+				prev.UpdatedAt = time.Now().UTC()
+				var encErr error
+				encryptedOAuth, oauthMetaRaw, encErr = s.encryptOAuthCredentials(prev)
+				if encErr != nil {
+					return encErr
+				}
+				oauthChanged = true
+			}
+		}
+
+		connChanged := baseConnChanged || oauthChanged
+		enabledInt := 0
+		status := "disabled"
+		lastError := ""
+		if enabledBool {
+			enabledInt = 1
+			status = existing.Status
+			lastError = existing.LastError
+			if status == "disabled" || status == "error" || connChanged {
+				status = "idle"
+				lastError = ""
+			}
+		}
+
+		setClauses := []string{
+			"email = ?", "display_name = ?", "provider = ?", "imap_host = ?", "imap_port = ?",
+			"smtp_host = ?", "smtp_port = ?", "auth_type = ?",
+			"proxy_mode = ?", "custom_proxy = ?",
+			"initial_fetch_limit = ?", "full_sync_done = ?", "enabled = ?", "status = ?", "last_error = ?",
+		}
+		args := []any{
+			email,
+			strings.TrimSpace(in.DisplayName),
+			provider,
+			host,
+			port,
+			smtpHost,
+			smtpPort,
+			authType,
+			proxyMode,
+			customProxy,
+			fetchLimit,
+			fullSyncDoneInt,
+			enabledInt,
+			status,
+			lastError,
+		}
+		if passwordChanged {
+			setClauses = append(setClauses, "encrypted_password = ?")
+			args = append(args, encryptedPwd)
+		}
+		if oauthChanged {
+			setClauses = append(setClauses, "encrypted_oauth = ?", "oauth_meta = ?")
+			args = append(args, encryptedOAuth, oauthMetaRaw)
+		}
+		args = append(args, id)
+
+		query := "UPDATE accounts SET " + strings.Join(setClauses, ", ") + " WHERE id = ?"
+		if _, execErr := s.writeDB.Exec(query, args...); execErr != nil {
+			return fmt.Errorf("更新邮箱账号失败: %w", execErr)
+		}
+		if fullSyncDoneInt == 0 {
+			_, _ = s.writeDB.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0 WHERE account_id = ?`, id)
+		}
+		return nil
+	}()
 	if err != nil {
-		return nil, fmt.Errorf("更新邮箱账号失败: %w", err)
+		return nil, err
 	}
 	return s.GetAccount(id)
 }
@@ -328,7 +664,8 @@ func (s *Store) GetAccount(id int64) (*Account, error) {
 	query := fmt.Sprintf(`
 		SELECT
 			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port, a.smtp_host, a.smtp_port,
-			a.encrypted_password, a.proxy_mode, a.custom_proxy, a.initial_fetch_limit, a.full_sync_done,
+			a.auth_type, a.encrypted_password, a.encrypted_oauth, a.oauth_meta,
+			a.proxy_mode, a.custom_proxy, a.initial_fetch_limit, a.full_sync_done,
 			a.sort_order, a.enabled, a.uid_validity, a.last_synced_uid, a.status, a.last_error,
 			a.last_sync_at, a.created_at,
 			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_deleted = 0 AND m.is_read = 0 AND (%[1]s) THEN 1 ELSE 0 END), 0) AS unread_count,
@@ -348,7 +685,8 @@ func (s *Store) ListAccounts() ([]Account, error) {
 	query := fmt.Sprintf(`
 		SELECT
 			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port, a.smtp_host, a.smtp_port,
-			a.encrypted_password, a.proxy_mode, a.custom_proxy, a.initial_fetch_limit, a.full_sync_done,
+			a.auth_type, a.encrypted_password, a.encrypted_oauth, a.oauth_meta,
+			a.proxy_mode, a.custom_proxy, a.initial_fetch_limit, a.full_sync_done,
 			a.sort_order, a.enabled, a.uid_validity, a.last_synced_uid, a.status, a.last_error,
 			a.last_sync_at, a.created_at,
 			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_deleted = 0 AND m.is_read = 0 AND (%[1]s) THEN 1 ELSE 0 END), 0) AS unread_count,
@@ -448,7 +786,49 @@ func (s *Store) ReorderAccounts(orderedIDs []int64) ([]Account, error) {
 
 // DecryptAccountPassword 仅供后台 IMAP Worker 在内存中解密密码建立连接，禁止对外输出
 func (s *Store) DecryptAccountPassword(acc *Account) (string, error) {
+	if acc == nil || strings.TrimSpace(acc.EncryptedPassword) == "" {
+		return "", errors.New("账号未配置密码或授权码")
+	}
 	return s.vault.Decrypt(acc.EncryptedPassword)
+}
+
+// DecryptAccountOAuth 仅供后台认证与刷新模块在内存中解密 OAuth2 凭证，禁止对外输出
+func (s *Store) DecryptAccountOAuth(acc *Account) (*OAuthCredentials, error) {
+	if acc == nil || strings.TrimSpace(acc.EncryptedOAuth) == "" {
+		return nil, errors.New("账号尚未完成 OAuth2 授权")
+	}
+	raw, err := s.vault.Decrypt(acc.EncryptedOAuth)
+	if err != nil {
+		return nil, fmt.Errorf("解密 OAuth2 凭证失败: %w", err)
+	}
+	var cred OAuthCredentials
+	if err := json.Unmarshal([]byte(raw), &cred); err != nil {
+		return nil, fmt.Errorf("解析 OAuth2 凭证失败: %w", err)
+	}
+	if strings.TrimSpace(cred.Tenant) == "" {
+		cred.Tenant = "common"
+	}
+	if strings.TrimSpace(cred.Provider) == "" {
+		cred.Provider = "microsoft"
+	}
+	return &cred, nil
+}
+
+// SaveAccountOAuth 原子更新并加密写回刷新后的 OAuth2 令牌与非敏感元数据（不改动同步游标与运行状态）
+func (s *Store) SaveAccountOAuth(accountID int64, cred *OAuthCredentials) error {
+	if accountID <= 0 {
+		return errors.New("无效的账号 ID")
+	}
+	enc, metaJSON, err := s.encryptOAuthCredentials(cred)
+	if err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err = s.writeDB.Exec(`
+		UPDATE accounts SET encrypted_oauth = ?, oauth_meta = ? WHERE id = ?
+	`, enc, metaJSON, accountID)
+	return err
 }
 
 // UpdateAccountStatus 更新账号运行期状态与最近错误信息
@@ -525,7 +905,8 @@ func scanAccount(r rowScanner) (*Account, error) {
 
 	err := r.Scan(
 		&a.ID, &a.Email, &a.DisplayName, &a.Provider, &a.IMAPHost, &a.IMAPPort, &a.SMTPHost, &a.SMTPPort,
-		&a.EncryptedPassword, &a.ProxyMode, &a.CustomProxy, &a.InitialFetchLimit, &fullSyncDone,
+		&a.AuthType, &a.EncryptedPassword, &a.EncryptedOAuth, &a.OAuthMetaRaw,
+		&a.ProxyMode, &a.CustomProxy, &a.InitialFetchLimit, &fullSyncDone,
 		&a.SortOrder, &enabled, &uidValidity, &lastUID, &a.Status, &a.LastError,
 		&lastSync, &a.CreatedAt, &a.UnreadCount, &a.TotalCount,
 	)
@@ -535,11 +916,27 @@ func scanAccount(r rowScanner) (*Account, error) {
 	if err != nil {
 		return nil, err
 	}
+	if normAuth, nErr := NormalizeAuthType(a.AuthType); nErr == nil {
+		a.AuthType = normAuth
+	} else {
+		a.AuthType = AuthTypePassword
+	}
 	a.FullSyncDone = fullSyncDone != 0
 	a.Enabled = enabled != 0
 	a.UIDValidity = uint32(uidValidity)
 	a.LastSyncedUID = uint32(lastUID)
 	a.HasPassword = a.EncryptedPassword != ""
+	a.HasOAuthToken = a.EncryptedOAuth != ""
+	if strings.TrimSpace(a.OAuthMetaRaw) != "" {
+		var meta OAuthAccountMeta
+		if mErr := json.Unmarshal([]byte(a.OAuthMetaRaw), &meta); mErr == nil {
+			a.OAuthProvider = meta.Provider
+			a.OAuthClientID = meta.ClientID
+			a.OAuthTenant = meta.Tenant
+			a.OAuthScope = meta.Scope
+			a.OAuthExpiresAt = meta.ExpiresAt
+		}
+	}
 	if lastSync.Valid {
 		t := lastSync.Time
 		a.LastSyncAt = &t

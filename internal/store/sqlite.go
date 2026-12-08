@@ -38,6 +38,8 @@ type SystemSettings struct {
 	TOTPEnabled            bool   `json:"totp_enabled"`
 	TOTPSecret             string `json:"totp_secret,omitempty"`
 	SessionEpoch           int    `json:"session_epoch"`
+	OutlookClientID        string `json:"outlook_client_id"`
+	OutlookTenant          string `json:"outlook_tenant"`
 }
 
 // DefaultSettings 返回开箱即用的默认系统配置（默认零正文外传：关闭后台静默预翻译）
@@ -59,6 +61,8 @@ func DefaultSettings() SystemSettings {
 		DisableOnlineTranslate: false,
 		TGOnlyOTP:              false,
 		SessionEpoch:           1,
+		OutlookClientID:        strings.TrimSpace(os.Getenv("MAILBOX_OUTLOOK_CLIENT_ID")),
+		OutlookTenant:          "common",
 	}
 }
 
@@ -141,7 +145,10 @@ CREATE TABLE IF NOT EXISTS accounts (
 	imap_port INTEGER NOT NULL DEFAULT 993,
 	smtp_host TEXT NOT NULL DEFAULT '',
 	smtp_port INTEGER NOT NULL DEFAULT 0,
-	encrypted_password TEXT NOT NULL,
+	auth_type TEXT NOT NULL DEFAULT 'password',
+	encrypted_password TEXT NOT NULL DEFAULT '',
+	encrypted_oauth TEXT NOT NULL DEFAULT '',
+	oauth_meta TEXT NOT NULL DEFAULT '',
 	proxy_mode TEXT NOT NULL DEFAULT 'auto_proxy',
 	custom_proxy TEXT NOT NULL DEFAULT '',
 	initial_fetch_limit INTEGER NOT NULL DEFAULT 50,
@@ -277,6 +284,15 @@ END;
 	if err := s.ensureColumn("accounts", "smtp_port", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("accounts", "auth_type", "TEXT NOT NULL DEFAULT 'password'"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("accounts", "encrypted_oauth", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("accounts", "oauth_meta", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	if err := s.ensureColumn("messages", "cc_address", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
@@ -410,6 +426,9 @@ END;
 		return err
 	}
 	if err := s.normalizeOutboundMultiRecipientSenderKeys(); err != nil {
+		return err
+	}
+	if err := s.dedupeRewrittenOutboundDuplicates(); err != nil {
 		return err
 	}
 	return nil
@@ -719,6 +738,139 @@ func (s *Store) normalizeOutboundMultiRecipientSenderKeys() error {
 	return nil
 }
 
+// dedupeRewrittenOutboundDuplicates 在持 writeMu 锁的启动迁移期清理存量重复的未绑定本地出站记录：
+// 当邮局服务端（如腾讯企业邮）改写客户端 Message-ID 为 "<HEX>+<orig>" 且已同步回具备真实 remote_uid > 0 的远端已发送记录时，
+// 将本地临时记录独有的星标、线程头或附件无损合并进远端记录并移除冗余本地行。
+func (s *Store) dedupeRewrittenOutboundDuplicates() error {
+	rows, err := s.writeDB.Query(`
+		SELECT id, account_id, message_id, is_starred, has_attachments, cc_address, reply_to, in_reply_to, references_header
+		FROM messages
+		WHERE direction = 'outbound'
+		  AND uid < 0
+		  AND remote_uid <= 0
+		  AND TRIM(message_id) != ''
+		ORDER BY id ASC
+	`)
+	if err != nil {
+		return err
+	}
+	type localPending struct {
+		id         int64
+		accountID  int64
+		messageID  string
+		isStarred  int
+		hasAtt     int
+		cc         string
+		replyTo    string
+		inReplyTo  string
+		references string
+	}
+	var locals []localPending
+	for rows.Next() {
+		var lp localPending
+		if sErr := rows.Scan(
+			&lp.id, &lp.accountID, &lp.messageID, &lp.isStarred, &lp.hasAtt,
+			&lp.cc, &lp.replyTo, &lp.inReplyTo, &lp.references,
+		); sErr == nil {
+			locals = append(locals, lp)
+		}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return rErr
+	}
+	_ = rows.Close()
+	if len(locals) == 0 {
+		return nil
+	}
+
+	for _, lp := range locals {
+		cleanID := NormalizeMessageID(lp.messageID)
+		if cleanID == "" {
+			continue
+		}
+		lowerID := strings.ToLower(cleanID)
+		suffixPattern := "%+" + escapeSQLLike(lowerID)
+
+		candRows, qErr := s.writeDB.Query(`
+			SELECT id, message_id, has_attachments
+			FROM messages
+			WHERE account_id = ?
+			  AND direction = 'outbound'
+			  AND remote_uid > 0
+			  AND is_deleted = 0
+			  AND id != ?
+			  AND (
+			    LOWER(TRIM(message_id, '<> ')) = ?
+			    OR LOWER(TRIM(message_id, '<> ')) LIKE ? ESCAPE '\'
+			  )
+			ORDER BY id ASC
+			LIMIT 8
+		`, lp.accountID, lp.id, lowerID, suffixPattern)
+		if qErr != nil {
+			return qErr
+		}
+		var remoteID int64
+		var remoteHasAtt int
+		for candRows.Next() {
+			var rid int64
+			var rMsgID string
+			var rHasAtt int
+			if sErr := candRows.Scan(&rid, &rMsgID, &rHasAtt); sErr == nil && MessageIDsMatchOutbound(cleanID, rMsgID) {
+				remoteID = rid
+				remoteHasAtt = rHasAtt
+				break
+			}
+		}
+		_ = candRows.Close()
+		if remoteID <= 0 {
+			continue
+		}
+
+		tx, bErr := s.writeDB.Begin()
+		if bErr != nil {
+			return bErr
+		}
+		if _, uErr := tx.Exec(`
+			UPDATE messages
+			SET is_starred = CASE WHEN is_starred = 1 OR ? = 1 THEN 1 ELSE 0 END,
+				cc_address = CASE WHEN TRIM(cc_address) = '' AND ? != '' THEN ? ELSE cc_address END,
+				reply_to = CASE WHEN TRIM(reply_to) = '' AND ? != '' THEN ? ELSE reply_to END,
+				in_reply_to = CASE WHEN TRIM(in_reply_to) = '' AND ? != '' THEN ? ELSE in_reply_to END,
+				references_header = CASE WHEN TRIM(references_header) = '' AND ? != '' THEN ? ELSE references_header END
+			WHERE id = ?
+		`,
+			lp.isStarred,
+			strings.TrimSpace(lp.cc), strings.TrimSpace(lp.cc),
+			strings.TrimSpace(lp.replyTo), strings.TrimSpace(lp.replyTo),
+			strings.TrimSpace(lp.inReplyTo), strings.TrimSpace(lp.inReplyTo),
+			strings.TrimSpace(lp.references), strings.TrimSpace(lp.references),
+			remoteID,
+		); uErr != nil {
+			_ = tx.Rollback()
+			return uErr
+		}
+		if remoteHasAtt == 0 && lp.hasAtt != 0 {
+			if _, aErr := tx.Exec(`UPDATE attachments SET message_id = ? WHERE message_id = ?`, remoteID, lp.id); aErr != nil {
+				_ = tx.Rollback()
+				return aErr
+			}
+			if _, hErr := tx.Exec(`UPDATE messages SET has_attachments = 1 WHERE id = ?`, remoteID); hErr != nil {
+				_ = tx.Rollback()
+				return hErr
+			}
+		}
+		if _, dErr := tx.Exec(`DELETE FROM messages WHERE id = ?`, lp.id); dErr != nil {
+			_ = tx.Rollback()
+			return dErr
+		}
+		if cErr := tx.Commit(); cErr != nil {
+			return cErr
+		}
+	}
+	return nil
+}
+
 // GetFolderCursor 查询指定账号在附属文件夹（如 Spam/Junk、Sent）的同步游标
 func (s *Store) GetFolderCursor(accountID int64, mailbox string) (uidValidity uint32, lastUID uint32, exists bool) {
 	var uv, lu int64
@@ -830,6 +982,14 @@ func (s *Store) GetSettings() (SystemSettings, error) {
 	}
 	if cfg.SessionEpoch <= 0 {
 		cfg.SessionEpoch = 1
+	}
+	if strings.TrimSpace(cfg.OutlookClientID) == "" {
+		if envCID := strings.TrimSpace(os.Getenv("MAILBOX_OUTLOOK_CLIENT_ID")); envCID != "" {
+			cfg.OutlookClientID = envCID
+		}
+	}
+	if strings.TrimSpace(cfg.OutlookTenant) == "" {
+		cfg.OutlookTenant = "common"
 	}
 	return cfg, nil
 }

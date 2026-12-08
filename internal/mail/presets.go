@@ -104,14 +104,16 @@ var builtinPresets = map[string]ProviderPreset{
 		Label:            "Outlook / Hotmail",
 		DomainDesc:       "outlook.com / hotmail.com",
 		Category:         "personal",
-		Badge:            "应用密码",
+		Badge:            "OAuth2 登录",
 		IMAPHost:         "outlook.office365.com",
 		IMAPPort:         993,
 		DefaultProxyMode: "auto_proxy",
 		NeedsIMAPID:      false,
-		AuthHint:         "在微软账户「安全 -> 高级安全选项」中生成应用密码接入（注：部分新个人号需企业或开启应用密码支持）。",
-		AuthURL:          "https://account.live.com/proofs/manage/additional",
-		AuthButtonLabel:  "直达微软安全中心生成密码",
+		AuthHint:         "支持个人 Outlook / Hotmail 及 Microsoft 365 邮箱通过原生 OAuth2 (XOAUTH2) 免密码登录，后台自动刷新令牌；仍开放基本认证的企业 Exchange 也可切为密码模式。",
+		AuthURL:          "https://outlook.live.com/mail/0/options/mail/forwarding",
+		AuthButtonLabel:  "检查 Outlook IMAP 开关",
+		SecondaryURL:     "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade",
+		SecondaryLabel:   "注册 Entra 应用 ID",
 	},
 	"yahoo": {
 		Provider:         "yahoo",
@@ -320,11 +322,40 @@ func InferPreset(email string) ProviderPreset {
 	}
 }
 
+// IsBasicAuthDisabled 判断报错是否因邮局已关闭基本认证（如微软 Outlook / Exchange 强制 OAuth2 导致应用密码失效）
+func IsBasicAuthDisabled(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "basic authentication is disabled") ||
+		strings.Contains(lower, "basic auth is disabled") ||
+		strings.Contains(lower, "basicauthdisabled") ||
+		strings.Contains(lower, "smtpclientauthentication is disabled") ||
+		strings.Contains(lower, "modern authentication is required") ||
+		strings.Contains(lower, "requires modern authentication") ||
+		strings.Contains(lower, "modern authentication required")
+}
+
+func isOutlookEndpoint(provider, host string) bool {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	h := strings.ToLower(strings.TrimSpace(host))
+	return p == "outlook" ||
+		strings.Contains(h, "outlook.") ||
+		strings.Contains(h, "office365.") ||
+		strings.Contains(h, "hotmail.") ||
+		strings.Contains(h, "live.com")
+}
+
 // IsAuthFailure 判断错误是否属于明确的密码/授权码/服务未开启鉴权错误（触发熔断暂停自动重试防锁号）；
 // 严格排除全量回填高负载下的并发连接数超限、系统繁忙、带宽频控等临时性拒绝，避免误熔断停机
 func IsAuthFailure(err error) bool {
 	if err == nil {
 		return false
+	}
+	var oauthErr *OAuthError
+	if errors.As(err, &oauthErr) {
+		return oauthErr.ReauthRequired
 	}
 	var imapErr *imap.Error
 	if errors.As(err, &imapErr) {
@@ -350,12 +381,16 @@ func IsAuthFailure(err error) bool {
 			return false
 		}
 	}
+	if IsBasicAuthDisabled(err) || IsOAuthReauthRequired(err) {
+		return true
+	}
 	return strings.Contains(lower, "authenticationfailed") ||
 		strings.Contains(lower, "invalid credentials") ||
 		strings.Contains(lower, "application-specific password") ||
 		strings.Contains(lower, "unsafe login") ||
 		strings.Contains(lower, "login fail") ||
 		strings.Contains(lower, "auth fail") ||
+		strings.Contains(lower, "authenticate fail") ||
 		strings.Contains(lower, "err.login") ||
 		strings.Contains(lower, "username and password not accepted")
 }
@@ -383,9 +418,24 @@ func HumanizeError(provider, host, proxyUsed string, err error) string {
 	if strings.Contains(lower, "unsafe login") {
 		return fmt.Sprintf("网易安全拦截（Unsafe Login）：请登录网页端确认已开启 IMAP 服务并使用客户端授权码（原始信息: %s）", msg)
 	}
+	if IsOAuthReauthRequired(err) {
+		if strings.Contains(lower, "missing_client_id") {
+			return fmt.Sprintf("Outlook OAuth2 缺少 Microsoft Entra 应用 Client ID：请点击编辑账号或在「设置」中填入 Client ID 后重新授权（原始信息: %s）", msg)
+		}
+		return fmt.Sprintf("Outlook OAuth2 授权已过期或被撤销：请点击编辑账号重新完成 Microsoft 授权登录或更新 Refresh Token（原始信息: %s）", msg)
+	}
+	if IsBasicAuthDisabled(err) {
+		if isOutlookEndpoint(provider, host) {
+			return fmt.Sprintf("Outlook / Microsoft 邮箱已停用基本认证（应用密码不可用）：请点击编辑账号切换为「Microsoft OAuth2」登录或导入 Refresh Token；仅仍开放基本认证的企业 Exchange 可继续使用密码模式（原始信息: %s）", msg)
+		}
+		return fmt.Sprintf("邮件服务器已停用基本认证（Basic Auth / 应用密码不可用）：该邮箱当前强制要求 OAuth2 或已由管理员关闭 IMAP 基本登录，请检查邮局安全策略或改用 OAuth2 接入（原始信息: %s）", msg)
+	}
 	if IsAuthFailure(err) {
 		if strings.ToLower(provider) == "gmail" || strings.Contains(strings.ToLower(host), "gmail") {
 			return fmt.Sprintf("Gmail 认证失败：请确认账号已开启两步验证，并填写 16 位「应用专用密码」而非普通登录密码（%s）", msg)
+		}
+		if isOutlookEndpoint(provider, host) {
+			return fmt.Sprintf("Outlook / Microsoft 认证失败：若使用个人 Outlook / Hotmail 邮箱请切换为「Microsoft OAuth2 (XOAUTH2)」登录并确认网页端已开启 IMAP 权限；若为 OAuth2 账号请重新授权或检查邮箱地址是否一致（%s）", msg)
 		}
 		return fmt.Sprintf("邮箱认证失败：请确认已在网页端开启 IMAP 服务，并填写「客户端授权码/应用专用密码」而非登录密码（%s）", msg)
 	}

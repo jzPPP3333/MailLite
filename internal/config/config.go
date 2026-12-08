@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 )
 
 // Version 由主程序入口在启动时同步当前语义化版本号（如 v1.2.0）
-var Version = "v1.3.2"
+var Version = "v1.3.3"
 
 // Config 保存守护进程运行期的核心监听与路径参数
 type Config struct {
@@ -20,6 +22,7 @@ type Config struct {
 	RequireAuth      bool // 公网云端部署模式：强制所有请求（含本机 Nginx 反代）通过口令鉴权
 	DesktopManaged   bool // 是否由桌面客户端外壳托管运行（禁用单文件自替换、由宿主接管原生通知）
 	AutoPortFallback bool // 默认端口被占用时自动回退至空闲回环端口 (:0)
+	SeedDemo         bool // 启动时在隔离目录预置可交互示例邮箱与模板邮件
 }
 
 // Default 返回面向 macOS 本地单机运行的默认配置（HTTP 底层绑定全网卡，由中间件默认严格拦截非 127.0.0.1 请求，开启局域网开关后支持 iOS 秒连）
@@ -59,4 +62,53 @@ func (c *Config) AttachmentsDir() string {
 // ListenAddr 返回 HTTP 监听地址
 func (c *Config) ListenAddr() string {
 	return fmt.Sprintf("%s:%d", c.Host, c.Port)
+}
+
+func normalizeDirPath(dir string) string {
+	cleaned := filepath.Clean(strings.TrimSpace(dir))
+	if cleaned == "" || cleaned == "." {
+		if abs, err := filepath.Abs(cleaned); err == nil {
+			cleaned = abs
+		}
+	} else if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = abs
+	}
+
+	// 尽力沿已存在的最深祖先解析符号链接（兼容目标目录尚未创建的情况）
+	var tail []string
+	cur := cleaned
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+	return cleaned
+}
+
+// IsSameDirPath 判断两个目录路径是否指向同一位置（兼容相对路径、符号链接及大小写不敏感文件系统）
+func IsSameDirPath(a, b string) bool {
+	na := normalizeDirPath(a)
+	nb := normalizeDirPath(b)
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		return strings.EqualFold(na, nb)
+	}
+	return na == nb
+}
+
+// IsDefaultProductionDataDir 判断目标目录是否指向当前用户默认生产数据目录 (~/.mailbox-hub)
+func IsDefaultProductionDataDir(dir string) bool {
+	def, err := Default()
+	if err != nil {
+		return false
+	}
+	return IsSameDirPath(dir, def.DataDir)
 }

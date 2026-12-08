@@ -144,6 +144,11 @@ html.maillite-desktop .desktop-drag-region {
 }
 
 html.maillite-desktop .desktop-no-drag,
+html.maillite-desktop [data-mh-modal-open="1"],
+html.maillite-desktop [role="dialog"],
+html.maillite-desktop [aria-modal="true"],
+html.maillite-desktop [role="menu"],
+html.maillite-desktop [role="listbox"],
 html.maillite-desktop .desktop-drag-region button,
 html.maillite-desktop .desktop-drag-region a,
 html.maillite-desktop .desktop-drag-region input,
@@ -258,6 +263,94 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
 .dark .tg-chat-wallpaper {
   background-color: var(--color-tg-canvas);
   background-image: none;
+}
+
+/* TeleMail 会话与频道列表行：不透明实色背景 + 原生选择器零重排显隐，彻底消除 macOS WKWebView 瓦片合成层悬停残影与右上角时间重叠 */
+.tg-chat-row {
+  --tg-row-bg: var(--color-tg-sidebar-light);
+  background-color: var(--tg-row-bg);
+}
+
+.dark .tg-chat-row {
+  --tg-row-bg: var(--color-tg-panel);
+}
+
+.tg-chat-row[data-tg-selected="1"] {
+  --tg-row-bg: #e4e4e8;
+}
+
+.dark .tg-chat-row[data-tg-selected="1"] {
+  --tg-row-bg: #3c3c3f;
+}
+
+.tg-chat-row-actions {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  background: linear-gradient(
+    to right,
+    transparent 0%,
+    var(--tg-row-bg) 14px,
+    var(--tg-row-bg) 100%
+  );
+}
+
+.classic-mail-row-actions {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tg-chat-row:not([data-tg-selected="1"]):hover {
+    --tg-row-bg: #ececf0;
+  }
+
+  .dark .tg-chat-row:not([data-tg-selected="1"]):hover {
+    --tg-row-bg: #323235;
+  }
+
+  .tg-chat-row:hover .tg-chat-row-time {
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  .tg-chat-row:hover .tg-chat-row-actions {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  .tg-chat-row:has(.tg-chat-row-actions :focus-visible) .tg-chat-row-time {
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  .tg-chat-row:has(.tg-chat-row-actions :focus-visible) .tg-chat-row-actions {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  .classic-mail-row:hover .classic-mail-row-time {
+    opacity: 0;
+  }
+
+  .classic-mail-row:hover .classic-mail-row-actions {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  .classic-mail-row:has(.classic-mail-row-actions :focus-visible) .classic-mail-row-time {
+    opacity: 0;
+  }
+
+  .classic-mail-row:has(.classic-mail-row-actions :focus-visible) .classic-mail-row-actions {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
 }
 
 /* ChatInbox / macOS 顶栏微凸圆形与胶囊动作按钮质感 */

@@ -1,0 +1,271 @@
+import {
+  hasNonCommonGlobalTenant,
+  isOutlookAccountEndpoint,
+  resolveEffectiveTenantLabel,
+  resolveTenantForSubmit,
+  resolveTenantSelectValue,
+  shouldAcceptOAuthFlowPollResult,
+  shouldAutoSwitchToOutlookOAuth,
+  shouldCommitStartedOAuthFlow,
+  shouldSubmitManualCallbackOnKeyDown,
+} from '../src/utils/outlookOAuthState.ts';
+
+function assert(cond: unknown, msg: string): void {
+  if (!cond) {
+    throw new Error(`Assertion failed: ${msg}`);
+  }
+}
+
+// 1. Tenant <select> 选项与受控值匹配（确保 value="common" 存在且不失配）
+{
+  assert(
+    hasNonCommonGlobalTenant('common') === false,
+    'globalTenant=common should not render extra empty default option'
+  );
+  assert(
+    hasNonCommonGlobalTenant('') === false,
+    'empty globalTenant should not render extra empty default option'
+  );
+  assert(
+    hasNonCommonGlobalTenant('contoso.onmicrosoft.com') === true,
+    'custom globalTenant should keep value="" global default option'
+  );
+
+  assert(
+    resolveTenantSelectValue('', 'common', false) === 'common',
+    'empty tenant with global common must map to explicit "common"'
+  );
+  assert(
+    resolveTenantSelectValue('common', 'common', false) === 'common',
+    'explicit "common" must match value="common"'
+  );
+  assert(
+    resolveTenantSelectValue('', 'contoso.onmicrosoft.com', false) === '',
+    'empty tenant with custom globalTenant must select "" (follow global)'
+  );
+  assert(
+    resolveTenantSelectValue('common', 'contoso.onmicrosoft.com', false) ===
+      'common',
+    'explicit "common" with custom globalTenant must still select "common"'
+  );
+  assert(
+    resolveTenantSelectValue('organizations', 'common', false) ===
+      'organizations',
+    'organizations preset should select organizations'
+  );
+  assert(
+    resolveTenantSelectValue('contoso.onmicrosoft.com', 'common', false) ===
+      '__custom__',
+    'non-preset tenant should select __custom__'
+  );
+  assert(
+    resolveTenantSelectValue('common', 'common', true) === '__custom__',
+    'customTenantMode=true should force __custom__'
+  );
+}
+
+// 2. 提交给后端的 oauth_tenant 解析（确保 organizations/consumers 可切回 common）
+{
+  assert(
+    resolveTenantForSubmit('common', 'common', 'organizations') === 'common',
+    'editing organizations account switched back to common must send "common"'
+  );
+  assert(
+    resolveTenantForSubmit('common', 'contoso.onmicrosoft.com', 'consumers') ===
+      'common',
+    'editing consumers account switched to common must send "common"'
+  );
+  assert(
+    resolveTenantForSubmit('', 'contoso.onmicrosoft.com', 'organizations') ===
+      'contoso.onmicrosoft.com',
+    'editing organizations account switched to follow custom global tenant must send global tenant'
+  );
+  assert(
+    resolveTenantForSubmit('', 'common', 'organizations') === 'common',
+    'editing organizations account cleared with global common must send "common"'
+  );
+  assert(
+    resolveTenantForSubmit('', 'common', undefined) === '',
+    'creating new account with default tenant may omit oauth_tenant'
+  );
+  assert(
+    resolveEffectiveTenantLabel('', 'contoso.onmicrosoft.com') ===
+      'contoso.onmicrosoft.com',
+    'effective label should reflect global tenant when account tenant is empty'
+  );
+  assert(
+    resolveEffectiveTenantLabel('common', 'contoso.onmicrosoft.com') === 'common',
+    'effective label should prefer explicit account tenant over global tenant'
+  );
+}
+
+// 3. 手动回调 URL 输入框 Enter 拦截 + IME 守卫
+{
+  assert(
+    shouldSubmitManualCallbackOnKeyDown({
+      key: 'Enter',
+      isComposing: false,
+      keyCode: 13,
+    }) === true,
+    'plain Enter should trigger manual callback submit'
+  );
+  assert(
+    shouldSubmitManualCallbackOnKeyDown({
+      key: 'Enter',
+      isComposing: true,
+      keyCode: 13,
+    }) === false,
+    'Enter during IME composition must be ignored'
+  );
+  assert(
+    shouldSubmitManualCallbackOnKeyDown({
+      key: 'Enter',
+      isComposing: false,
+      keyCode: 229,
+    }) === false,
+    'Enter with keyCode=229 (legacy IME) must be ignored'
+  );
+  assert(
+    shouldSubmitManualCallbackOnKeyDown({
+      key: 'Escape',
+      isComposing: false,
+      keyCode: 27,
+    }) === false,
+    'non-Enter keys must not submit'
+  );
+}
+
+// 4. 轮询/启动/切账号/卸载异步竞态守卫
+{
+  assert(
+    shouldAcceptOAuthFlowPollResult({
+      disposed: false,
+      mounted: true,
+      activeFlowId: 'flow-1',
+      flowId: 'flow-1',
+    }) === true,
+    'matching active flow should accept poll result'
+  );
+  assert(
+    shouldAcceptOAuthFlowPollResult({
+      disposed: true,
+      mounted: true,
+      activeFlowId: 'flow-1',
+      flowId: 'flow-1',
+    }) === false,
+    'disposed effect must reject late poll result'
+  );
+  assert(
+    shouldAcceptOAuthFlowPollResult({
+      disposed: false,
+      mounted: false,
+      activeFlowId: 'flow-1',
+      flowId: 'flow-1',
+    }) === false,
+    'unmounted panel must reject late poll result'
+  );
+  assert(
+    shouldAcceptOAuthFlowPollResult({
+      disposed: false,
+      mounted: true,
+      activeFlowId: null,
+      flowId: 'flow-1',
+    }) === false,
+    'cancelled flow must not be revived by late poll result'
+  );
+  assert(
+    shouldAcceptOAuthFlowPollResult({
+      disposed: false,
+      mounted: true,
+      activeFlowId: 'flow-2',
+      flowId: 'flow-1',
+    }) === false,
+    'old flow poll result must not overwrite new flow'
+  );
+
+  assert(
+    shouldCommitStartedOAuthFlow({
+      mounted: true,
+      currentAccountId: 10,
+      startAccountId: 10,
+      currentSeq: 3,
+      startSeq: 3,
+    }) === true,
+    'matching mounted account and start sequence should commit started flow'
+  );
+  assert(
+    shouldCommitStartedOAuthFlow({
+      mounted: false,
+      currentAccountId: 10,
+      startAccountId: 10,
+      currentSeq: 3,
+      startSeq: 3,
+    }) === false,
+    'unmounted component must cancel leaked started flow instead of committing'
+  );
+  assert(
+    shouldCommitStartedOAuthFlow({
+      mounted: true,
+      currentAccountId: 11,
+      startAccountId: 10,
+      currentSeq: 3,
+      startSeq: 3,
+    }) === false,
+    'switched account must cancel leaked started flow instead of committing'
+  );
+  assert(
+    shouldCommitStartedOAuthFlow({
+      mounted: true,
+      currentAccountId: 10,
+      startAccountId: 10,
+      currentSeq: 4,
+      startSeq: 3,
+    }) === false,
+    'superseded start request must cancel leaked started flow'
+  );
+}
+
+// 5. 非 Outlook 邮局 basicAuthDisabled 不应误切微软 OAuth2
+{
+  assert(
+    isOutlookAccountEndpoint('outlook', 'outlook.office365.com') === true,
+    'outlook provider should be recognized as Outlook endpoint'
+  );
+  assert(
+    isOutlookAccountEndpoint('custom', 'outlook.office365.com') === true,
+    'custom M365 host should be recognized as Outlook endpoint'
+  );
+  assert(
+    isOutlookAccountEndpoint('gmail', 'imap.gmail.com') === false,
+    'gmail should not be treated as Outlook endpoint'
+  );
+  assert(
+    shouldAutoSwitchToOutlookOAuth({
+      authType: 'password',
+      provider: 'outlook',
+      imapHost: 'outlook.office365.com',
+      basicAuthDisabled: true,
+    }) === true,
+    'outlook account with basicAuthDisabled should auto-switch to oauth2'
+  );
+  assert(
+    shouldAutoSwitchToOutlookOAuth({
+      authType: 'password',
+      provider: 'gmail',
+      imapHost: 'imap.gmail.com',
+      basicAuthDisabled: true,
+    }) === false,
+    'non-outlook account with basicAuthDisabled must not auto-switch to Microsoft OAuth2'
+  );
+  assert(
+    shouldAutoSwitchToOutlookOAuth({
+      authType: 'password',
+      provider: 'custom',
+      imapHost: 'imap.corp.example.com',
+      basicAuthDisabled: true,
+    }) === false,
+    'custom non-M365 IMAP server with basicAuthDisabled must not auto-switch to Microsoft OAuth2'
+  );
+}
+
+console.log('outlookOAuthState tests passed');

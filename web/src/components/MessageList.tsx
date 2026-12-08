@@ -51,6 +51,10 @@ import { shouldAutoLoadNextOnScroll } from '../utils/pagination';
 import { formatLocalizedRelativeTime } from '../utils/time';
 import { getProviderDotColor } from './ProviderBadge';
 import { SenderAvatar } from './SenderAvatar';
+import {
+  FeedbackVersionPicker,
+  useFeedbackVersionState,
+} from './FeedbackVersionPicker';
 
 interface MessageListProps {
   messages: MessageSummary[];
@@ -144,6 +148,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   const { isEn, tr } = useI18n();
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [copiedFeedbackAddr, setCopiedFeedbackAddr] = useState(false);
+  const liteFeedbackVersion = useFeedbackVersionState();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const onLoadMoreRef = useRef(onLoadMore);
@@ -893,36 +898,50 @@ export const MessageList: React.FC<MessageListProps> = ({
                       )}
                 </p>
                 {IS_LITE_EDITION ? (
-                  <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await copyText(OFFICIAL_FEEDBACK_EMAIL);
-                        setCopiedFeedbackAddr(true);
-                        setTimeout(() => setCopiedFeedbackAddr(false), 1800);
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
-                    >
-                      {copiedFeedbackAddr ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-500" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      <span>
-                        {copiedFeedbackAddr
-                          ? tr('已复制', 'Copied')
-                          : tr('复制邮箱', 'Copy Email')}
-                      </span>
-                    </button>
-                    <a
-                      href={buildOfficialFeedbackMailto(
-                        tr('[MailLite 反馈] ', '[MailLite Feedback] ')
-                      )}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>{tr('系统邮件写信', 'System Mail')}</span>
-                    </a>
+                  <div className="mt-3 flex flex-col items-center gap-2">
+                    <FeedbackVersionPicker
+                      selection={liteFeedbackVersion.selection}
+                      detected={liteFeedbackVersion.detected}
+                      versionOptions={liteFeedbackVersion.versionOptions}
+                      onChange={liteFeedbackVersion.setSelection}
+                      onReset={liteFeedbackVersion.resetToDetected}
+                      placement="bottom"
+                      align="center"
+                      size="sm"
+                    />
+                    <div className="flex flex-wrap items-center justify-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await copyText(OFFICIAL_FEEDBACK_EMAIL);
+                          setCopiedFeedbackAddr(true);
+                          setTimeout(() => setCopiedFeedbackAddr(false), 1800);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
+                      >
+                        {copiedFeedbackAddr ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-500" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {copiedFeedbackAddr
+                            ? tr('已复制', 'Copied')
+                            : tr('复制邮箱', 'Copy Email')}
+                        </span>
+                      </button>
+                      <a
+                        href={buildOfficialFeedbackMailto(
+                          tr('[MailLite 反馈]', '[MailLite Feedback]'),
+                          liteFeedbackVersion.selection,
+                          tr
+                        )}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>{tr('系统邮件写信', 'System Mail')}</span>
+                      </a>
+                    </div>
                   </div>
                 ) : (
                   onOpenFeedbackCompose && (
@@ -996,7 +1015,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                   onMouseEnter={() => onPrefetchMessage?.(msg)}
                   onPointerDown={() => onPrefetchMessage?.(msg)}
                   onClick={() => onSelectMessage(msg)}
-                  className={`group px-2.5 py-2.5 rounded-[11px] border ${
+                  className={`classic-mail-row group px-2.5 py-2.5 rounded-[11px] border ${
                     highlighted
                       ? 'transition-all duration-300'
                       : 'transition-colors duration-75'
@@ -1070,7 +1089,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                           )}
                       </div>
 
-                      <span className="text-[11px] text-slate-400 dark:text-tg-subtle shrink-0 tabular-nums md:group-hover:opacity-0 transition-opacity">
+                      <span className="classic-mail-row-time text-[11px] text-slate-400 dark:text-tg-subtle shrink-0 tabular-nums">
                         {formatLocalizedRelativeTime(msg.received_at, isEn)}
                       </span>
                     </div>
@@ -1135,7 +1154,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                   {/* 桌面端行悬停原地快捷操作组 */}
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="hidden md:group-hover:flex items-center gap-0.5 absolute right-2 top-1.5 bg-white dark:bg-tg-elevated border border-slate-200/95 dark:border-white/[0.12] rounded-[7px] px-1 py-0.5 shadow-xs z-10"
+                    className="classic-mail-row-actions hidden md:flex items-center gap-0.5 absolute right-2 top-1.5 bg-white dark:bg-tg-elevated border border-slate-200/95 dark:border-white/[0.12] rounded-[7px] px-1 py-0.5 shadow-xs z-10"
                   >
                     {msg.otp_code && (
                       <button

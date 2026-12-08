@@ -24,7 +24,7 @@ import (
 	"mailbox-hub/internal/updater"
 )
 
-var version = "v1.3.2"
+var version = "v1.3.3"
 
 var startupExePath string
 
@@ -45,6 +45,9 @@ func main() {
 			return
 		case "service":
 			runServiceCmd(os.Args[2:])
+			return
+		case "seed-demo":
+			runSeedDemoCmd(os.Args[2:])
 			return
 		case "update", "upgrade":
 			runUpdateCmd(os.Args[2:])
@@ -81,6 +84,7 @@ func runServeCmd(args []string) {
 		cfg.DesktopManaged = true
 	}
 
+	defaultDataDir := cfg.DataDir
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	fs.StringVar(&cfg.Host, "host", cfg.Host, "HTTP 监听主机")
 	fs.IntVar(&cfg.Port, "port", cfg.Port, "HTTP 监听端口（传 0 表示自动分配空闲端口）")
@@ -89,7 +93,12 @@ func runServeCmd(args []string) {
 	fs.BoolVar(&cfg.RequireAuth, "require-auth", false, "公网云端模式：强制全部请求校验访问口令")
 	fs.BoolVar(&cfg.DisableKey, "disable-keychain", cfg.DisableKey, "跳过 macOS 系统钥匙串，仅使用数据目录 0600 密钥文件")
 	fs.BoolVar(&cfg.AutoPortFallback, "auto-port-fallback", cfg.AutoPortFallback, "默认端口被占用时自动回退至空闲端口")
+	fs.BoolVar(&cfg.SeedDemo, "seed-demo", false, "在隔离预览目录中幂等预置可交互示例邮箱与模板邮件")
 	_ = fs.Parse(args)
+
+	if cfg.SeedDemo && config.IsSameDirPath(cfg.DataDir, defaultDataDir) {
+		log.Fatalf("拒绝在默认生产数据目录 (%s) 自动预置示例数据，请通过 --data-dir 指定隔离预览目录", cfg.DataDir)
+	}
 
 	var restartRequested atomic.Bool
 	restartCh := make(chan struct{}, 1)
@@ -300,6 +309,56 @@ func runServiceCmd(args []string) {
 	default:
 		log.Fatalf("未知 service 子命令 %q（可选: install | uninstall | status）", sub)
 	}
+}
+
+func runSeedDemoCmd(args []string) {
+	cfg, err := config.Default()
+	if err != nil {
+		log.Fatalf("加载默认配置失败: %v", err)
+	}
+	defaultDataDir := cfg.DataDir
+	var force bool
+	fs := flag.NewFlagSet("seed-demo", flag.ExitOnError)
+	fs.StringVar(&cfg.DataDir, "data-dir", "", "隔离预览或测试数据目录（必填，禁止指向生产默认目录）")
+	fs.BoolVar(&cfg.DisableKey, "disable-keychain", true, "跳过 macOS 系统钥匙串，仅使用数据目录 0600 密钥文件")
+	fs.BoolVar(&force, "force", false, "即使目录内已存在其他账号也补充预置示例邮箱与模板邮件")
+	_ = fs.Parse(args)
+
+	if strings.TrimSpace(cfg.DataDir) == "" {
+		log.Fatalf("请通过 --data-dir 指定隔离预览或测试数据目录（例如 --data-dir /tmp/maillite-ui-dev）")
+	}
+	if config.IsSameDirPath(cfg.DataDir, defaultDataDir) {
+		log.Fatalf("拒绝向默认生产数据目录 (%s) 预置示例数据，请指定隔离目录", cfg.DataDir)
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		log.Fatalf("初始化数据目录失败: %v", err)
+	}
+	vault, err := crypto.NewVaultFromDirWithOptions(cfg.DataDir, crypto.VaultOptions{
+		SkipKeychain:  cfg.DisableKey,
+		PreferKeyfile: true,
+	})
+	if err != nil {
+		log.Fatalf("初始化密钥保险箱失败: %v", err)
+	}
+	st, err := store.Open(cfg.DBPath(), vault)
+	if err != nil {
+		log.Fatalf("打开数据库失败: %v", err)
+	}
+	defer st.Close()
+
+	res, err := st.SeedDemoData(store.DemoSeedOptions{
+		AttachmentsDir: cfg.AttachmentsDir(),
+		Force:          force,
+	})
+	if err != nil {
+		log.Fatalf("预置示例模板失败: %v", err)
+	}
+	if res.Skipped {
+		fmt.Printf("已跳过预置 (%s): %s\n", cfg.DataDir, res.SkipReason)
+		return
+	}
+	fmt.Printf("已完成隔离预览示例模板预置 (%s): 账号 +%d, 邮件 +%d, 文件夹 +%d\n",
+		cfg.DataDir, res.AccountsCreated, res.MessagesCreated, res.FoldersCreated)
 }
 
 func openBrowser(url string) {

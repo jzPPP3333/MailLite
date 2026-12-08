@@ -23,6 +23,7 @@ import { MobileAndNotifySection } from './settings/MobileAndNotifySection';
 import { ProxyRoutingSection } from './settings/ProxyRoutingSection';
 import { SecurityAndApiSection } from './settings/SecurityAndApiSection';
 import { useTimedValue } from './settings/useTimedValue';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 
 export interface SettingsModalProps {
   open: boolean;
@@ -53,6 +54,8 @@ const INITIAL_SETTINGS: SystemSettings = {
   tg_chat_id: '',
   tg_only_otp: false,
   api_token: '',
+  outlook_client_id: '',
+  outlook_tenant: 'common',
 };
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -82,6 +85,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     null
   );
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [outlookAppOpen, setOutlookAppOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedToast, triggerSavedToast] = useTimedValue(false);
   const [errMsg, setErrMsg] = useState('');
@@ -210,7 +214,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     ];
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/45 dark:bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+    <div
+      data-mh-modal-open="1"
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 bg-black/45 dark:bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 desktop-no-drag"
+    >
       <div className="bg-white dark:bg-tg-panel rounded-2xl shadow-xl border border-slate-200 dark:border-tg-elevated w-full max-w-lg overflow-hidden flex flex-col max-h-[90dvh]">
         {/* 顶栏标题 + Full 完整版三栏导航（Lite 纯收件版采用单页直达布局） */}
         <div className="px-5 pt-4 pb-3 border-b border-slate-100 dark:border-tg-border space-y-3 shrink-0">
@@ -285,6 +294,81 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }
                 onError={setErrMsg}
               />
+
+              {/* Outlook / Microsoft OAuth2 全局默认应用（渐进式折叠） */}
+              <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setOutlookAppOpen((v) => !v)}
+                  className="w-full flex items-center justify-between gap-2 text-left cursor-pointer group"
+                >
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100 text-sm">
+                    {outlookAppOpen ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                    <span>
+                      {tr(
+                        'Outlook OAuth2 默认应用（选填）',
+                        'Outlook OAuth2 Default App (Optional)'
+                      )}
+                    </span>
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-tg-subtle truncate">
+                    {settings.outlook_client_id?.trim()
+                      ? `${settings.outlook_client_id.trim().slice(0, 8)}… · ${
+                          settings.outlook_tenant || 'common'
+                        }`
+                      : tr('未设置（添加 Outlook 时配置或留空）', 'Not set')}
+                  </span>
+                </button>
+
+                {outlookAppOpen && (
+                  <div className="mt-3 p-3 rounded-xl bg-slate-50 dark:bg-tg-canvas/60 border border-slate-200 dark:border-tg-border space-y-2.5">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {tr(
+                        '全局默认 Microsoft Entra ID Client ID 与租户。添加第一个 Outlook 账号时也会自动记住并同步到这里，供后续账号一键授权复用。',
+                        'Global default Microsoft Entra ID Client ID & Tenant. Adding your first Outlook OAuth2 account also saves it here automatically.'
+                      )}
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div className="sm:col-span-2">
+                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1 text-[11px]">
+                          Client ID (Application ID)
+                        </label>
+                        <input
+                          type="text"
+                          value={settings.outlook_client_id || ''}
+                          onChange={(e) =>
+                            handlePatchSettings({
+                              outlook_client_id: e.target.value,
+                            })
+                          }
+                          placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                          className={`${inputCls} font-mono text-[11px]`}
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1 text-[11px]">
+                          {tr('默认租户 (Tenant)', 'Default Tenant')}
+                        </label>
+                        <input
+                          type="text"
+                          value={settings.outlook_tenant ?? 'common'}
+                          onChange={(e) =>
+                            handlePatchSettings({
+                              outlook_tenant: e.target.value,
+                            })
+                          }
+                          placeholder="common"
+                          className={`${inputCls} font-mono text-[11px]`}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               <MobileAndNotifySection
                 part="desktop"

@@ -103,7 +103,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
     'hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white';
 
   return (
-    <div className="relative overflow-hidden rounded-[10px]">
+    <div className={`relative rounded-[10px] ${isSwiped ? 'overflow-hidden' : ''}`}>
       {/* 移动端左滑露出的快捷动作底栏 */}
       {isSwiped && (
         <div className="absolute inset-y-0 right-0 flex items-center gap-1 pr-1 z-10 md:hidden">
@@ -176,12 +176,8 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
             senderAddress: item.sender_address,
           });
         }}
-        className={`group flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer transition-colors ${
+        className={`tg-chat-row flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer ${
           isSwiped ? '-translate-x-36 md:translate-x-0' : ''
-        } ${
-          selected
-            ? 'bg-black/[0.075] dark:bg-white/[0.10]'
-            : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.055]'
         }`}
       >
         {/* 优先匹配零外联离线品牌矢量图标，官方反馈 Bot 叠加认证蓝勾，其余未命中则回退人物圆头像 / 订阅圆角方形渐变头像 */}
@@ -223,7 +219,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
 
         <div className="min-w-0 flex-1">
           {/* 第一行：联系人名 + BOT/文件夹微标/状态图标 + 时间 / 悬停快捷操作条 */}
-          <div className="flex items-center justify-between gap-2">
+          <div className="relative flex items-center justify-between gap-2">
             <div className="flex items-center gap-1 min-w-0">
               <span
                 className={`text-[13.5px] truncate text-[#1d1d1f] dark:text-tg-text ${
@@ -255,70 +251,71 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-1 shrink-0">
-              <div className="flex group-hover:hidden items-center gap-1">
-                {item.is_pinned && (
-                  <Pin className="w-2.5 h-2.5 rotate-45 text-[#8e8e93] dark:text-tg-subtle" />
-                )}
-                <span
-                  className={`text-[11px] tabular-nums ${
-                    isPeopleUnread
-                      ? 'text-tg-accent dark:text-tg-accent-soft font-semibold'
-                      : 'text-[#86868b] dark:text-tg-subtle'
-                  }`}
-                >
-                  {formatTGChatListTime(item.last_received_at)}
-                </span>
-              </div>
+            <div className="tg-chat-row-time flex items-center gap-1 shrink-0">
+              {item.is_pinned && (
+                <Pin className="w-2.5 h-2.5 rotate-45 text-[#8e8e93] dark:text-tg-subtle" />
+              )}
+              <span
+                className={`text-[11px] tabular-nums ${
+                  isPeopleUnread
+                    ? 'text-tg-accent dark:text-tg-accent-soft font-semibold'
+                    : 'text-[#86868b] dark:text-tg-subtle'
+                }`}
+              >
+                {formatTGChatListTime(item.last_received_at)}
+              </span>
+            </div>
 
-              <div className="hidden group-hover:flex items-center gap-0.5 -my-0.5">
-                {item.unread_count > 0 && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onMarkSenderRead(item.sender_key);
-                    }}
-                    title={tr('标为已读', 'Mark as read')}
-                    className="p-1 rounded-md hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-tg-accent dark:text-tg-accent-soft transition-colors cursor-pointer"
-                  >
-                    <CheckCheck className="w-3.5 h-3.5" />
-                  </button>
-                )}
-
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="tg-chat-row-actions hidden md:flex items-center gap-0.5 pl-4 absolute right-0 top-1/2 -translate-y-1/2 z-10"
+            >
+              {item.unread_count > 0 && (
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    onPrefAction(item.sender_key, item.is_pinned ? 'unpin' : 'pin');
+                    onMarkSenderRead(item.sender_key);
                   }}
-                  title={item.is_pinned ? tr('取消置顶', 'Unpin') : tr('置顶会话', 'Pin chat')}
-                  className={`p-1 rounded-md transition-colors cursor-pointer ${hoverBtnCls}`}
+                  title={tr('标为已读', 'Mark as read')}
+                  className="p-1 rounded-md hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-tg-accent dark:text-tg-accent-soft transition-colors cursor-pointer"
                 >
-                  {item.is_pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+                  <CheckCheck className="w-3.5 h-3.5" />
                 </button>
+              )}
 
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onPrefAction(item.sender_key, item.is_archived ? 'unarchive' : 'archive');
-                  }}
-                  title={item.is_archived ? tr('移出归档', 'Unarchive') : tr('归档折叠', 'Archive')}
-                  className={`p-1 rounded-md transition-colors cursor-pointer ${hoverBtnCls}`}
-                >
-                  {item.is_archived ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
-                </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPrefAction(item.sender_key, item.is_pinned ? 'unpin' : 'pin');
+                }}
+                title={item.is_pinned ? tr('取消置顶', 'Unpin') : tr('置顶会话', 'Pin chat')}
+                className={`p-1 rounded-md transition-colors cursor-pointer ${hoverBtnCls}`}
+              >
+                {item.is_pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+              </button>
 
-                <button
-                  type="button"
-                  onClick={(e) => onOpenContextMenu(e, item)}
-                  title={tr('更多选项', 'More options')}
-                  className={`p-1 rounded-md transition-colors cursor-pointer ${hoverBtnCls}`}
-                >
-                  <MoreVertical className="w-3.5 h-3.5" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPrefAction(item.sender_key, item.is_archived ? 'unarchive' : 'archive');
+                }}
+                title={item.is_archived ? tr('移出归档', 'Unarchive') : tr('归档折叠', 'Archive')}
+                className={`p-1 rounded-md transition-colors cursor-pointer ${hoverBtnCls}`}
+              >
+                {item.is_archived ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={(e) => onOpenContextMenu(e, item)}
+                title={tr('更多选项', 'More options')}
+                className={`p-1 rounded-md transition-colors cursor-pointer ${hoverBtnCls}`}
+              >
+                <MoreVertical className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
 
@@ -421,6 +418,7 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
 }) => {
   const { tr } = useI18n();
   const title = ch.display_name || ch.email;
+  const isOfficialChannel = isOfficialFeedbackEmail(ch.email);
   const grad = getAvatarGradient(ch.email);
   const initials = getAvatarInitials(title, ch.email);
 
@@ -433,16 +431,21 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
     <div
       data-tg-selected={selected ? '1' : undefined}
       onClick={() => onSelectChat({ kind: 'channel', accountId: ch.account_id })}
-      className={`group flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer transition-colors ${
-        selected
-          ? 'bg-black/[0.075] dark:bg-white/[0.10]'
-          : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.055]'
-      }`}
+      className="tg-chat-row flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer"
     >
       <div className="relative shrink-0">
-        <div className={`w-10.5 h-10.5 rounded-full bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-[13px] shadow-2xs`}>
-          {initials}
-        </div>
+        {isOfficialChannel ? (
+          <SenderAvatar
+            address={ch.email}
+            name="MailLite"
+            sizeClass="w-10.5 h-10.5 shadow-2xs"
+            roundedClass="rounded-full"
+          />
+        ) : (
+          <div className={`w-10.5 h-10.5 rounded-full bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-[13px] shadow-2xs`}>
+            {initials}
+          </div>
+        )}
         <span
           title={ch.status === 'listening' ? tr('IMAP IDLE 实时监听中', 'IMAP IDLE live listening') : ch.last_error || ch.status}
           className={`absolute right-0 bottom-0 w-3 h-3 rounded-full border-2 border-tg-sidebar-light dark:border-tg-panel ${
@@ -458,7 +461,7 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
       </div>
 
       <div className="min-w-0 flex-1">
-        <div className="flex items-center justify-between gap-2">
+        <div className="relative flex items-center justify-between gap-2">
           <div data-allhub-channel-email={ch.email} className="flex items-center gap-1.5 min-w-0">
             <Radio className="w-3.5 h-3.5 shrink-0 text-tg-accent dark:text-tg-accent-soft" />
             <span className="text-[13.5px] font-semibold truncate text-[#1d1d1f] dark:text-tg-text">
@@ -466,65 +469,66 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            {!(ch.status === 'error' && ch.last_error) && (
-              <div className="hidden group-hover:flex items-center gap-0.5">
-                {onFullSyncAccount && rawAccount && rawAccount.enabled && !rawAccount.syncing_full && !rawAccount.sync_queued && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onFullSyncAccount(ch.account_id);
-                    }}
-                    title={
-                      rawAccount.full_sync_done
-                        ? tr('重新扫描并补齐全部历史邮件', 'Re-scan & backfill all historical emails')
-                        : tr('一键拉取此频道全部历史邮件', 'Pull all historical emails for this channel')
-                    }
-                    className="p-1 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] hover:text-tg-accent dark:text-tg-muted dark:hover:text-tg-accent-soft cursor-pointer"
-                  >
-                    <Download className="w-3 h-3" />
-                  </button>
-                )}
+          <span
+            className={`${
+              ch.status === 'error' && ch.last_error ? '' : 'tg-chat-row-time'
+            } shrink-0 text-[11px] tabular-nums ${
+              ch.unread_count > 0
+                ? 'text-tg-accent dark:text-tg-accent-soft font-semibold'
+                : 'text-[#86868b] dark:text-tg-subtle'
+            }`}
+          >
+            {formatTGChatListTime(ch.last_received_at)}
+          </span>
+
+          {!(ch.status === 'error' && ch.last_error) && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="tg-chat-row-actions hidden md:flex items-center gap-0.5 pl-4 absolute right-0 top-1/2 -translate-y-1/2 z-10"
+            >
+              {onFullSyncAccount && rawAccount && rawAccount.enabled && !rawAccount.syncing_full && !rawAccount.sync_queued && (
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    onSyncAccount(ch.account_id);
+                    onFullSyncAccount(ch.account_id);
                   }}
-                  title={tr('同步此邮箱频道', 'Sync this mailbox channel')}
+                  title={
+                    rawAccount.full_sync_done
+                      ? tr('重新扫描并补齐全部历史邮件', 'Re-scan & backfill all historical emails')
+                      : tr('一键拉取此频道全部历史邮件', 'Pull all historical emails for this channel')
+                  }
+                  className="p-1 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] hover:text-tg-accent dark:text-tg-muted dark:hover:text-tg-accent-soft cursor-pointer"
+                >
+                  <Download className="w-3 h-3" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSyncAccount(ch.account_id);
+                }}
+                title={tr('同步此邮箱频道', 'Sync this mailbox channel')}
+                className="p-1 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] dark:text-tg-muted cursor-pointer"
+              >
+                <RefreshCw className={`w-3 h-3 ${ch.status === 'syncing' ? 'animate-spin text-tg-accent' : ''}`} />
+              </button>
+              {rawAccount && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEditAccount(rawAccount);
+                  }}
+                  title={tr('编辑频道邮箱配置', 'Edit mailbox settings')}
                   className="p-1 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] dark:text-tg-muted cursor-pointer"
                 >
-                  <RefreshCw className={`w-3 h-3 ${ch.status === 'syncing' ? 'animate-spin text-tg-accent' : ''}`} />
+                  <SlidersHorizontal className="w-3 h-3" />
                 </button>
-                {rawAccount && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onEditAccount(rawAccount);
-                    }}
-                    title={tr('编辑频道邮箱配置', 'Edit mailbox settings')}
-                    className="p-1 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] dark:text-tg-muted cursor-pointer"
-                  >
-                    <SlidersHorizontal className="w-3 h-3" />
-                  </button>
-                )}
-              </div>
-            )}
-
-            <span
-              className={`${
-                ch.status === 'error' && ch.last_error ? '' : 'group-hover:hidden'
-              } text-[11px] tabular-nums ${
-                ch.unread_count > 0
-                  ? 'text-tg-accent dark:text-tg-accent-soft font-semibold'
-                  : 'text-[#86868b] dark:text-tg-subtle'
-              }`}
-            >
-              {formatTGChatListTime(ch.last_received_at)}
-            </span>
-          </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="mt-0.5 flex items-center justify-between gap-2">

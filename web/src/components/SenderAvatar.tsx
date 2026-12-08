@@ -1,30 +1,9 @@
 import React from 'react';
+import { matchSenderBrandId } from '../utils/senderBrand';
 
 export interface BrandMatch {
   id: string;
   renderSvg: () => React.ReactNode;
-}
-
-function extractDomain(raw?: string): string {
-  if (!raw) return '';
-  const trimmed = raw.trim().toLowerCase();
-  const angle = trimmed.match(/<([^>]+)>/);
-  const email = angle ? angle[1] : trimmed;
-  const atIdx = email.lastIndexOf('@');
-  if (atIdx < 0) {
-    // 兼容仅传域名或 sender_key 的场景
-    if (/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(email)) return email;
-    return '';
-  }
-  return email.slice(atIdx + 1).replace(/[>\s]+$/g, '');
-}
-
-function domainEndsWith(domain: string, targets: string[]): boolean {
-  if (!domain) return false;
-  for (const t of targets) {
-    if (domain === t || domain.endsWith(`.${t}`)) return true;
-  }
-  return false;
 }
 
 const BRAND_RENDERERS: Record<string, (() => React.ReactNode) | undefined> = {
@@ -235,95 +214,20 @@ const BRAND_RENDERERS: Record<string, (() => React.ReactNode) | undefined> = {
     </svg>
   ),
   maillite: () => (
-    <svg viewBox="0 0 36 36" fill="none" className="w-full h-full">
-      <defs>
-        <linearGradient id="mlAvBg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#0f172a" />
-          <stop offset="52%" stopColor="#172554" />
-          <stop offset="100%" stopColor="#1d4ed8" />
-        </linearGradient>
-        <linearGradient id="mlAvPL" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#60a5fa" />
-          <stop offset="100%" stopColor="#2563eb" />
-        </linearGradient>
-        <linearGradient id="mlAvPR" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#34d399" />
-          <stop offset="100%" stopColor="#0284c7" />
-        </linearGradient>
-      </defs>
-      <rect width="36" height="36" fill="url(#mlAvBg)" />
-      <rect x="7.6" y="10.7" width="4.2" height="15.2" rx="2.1" fill="url(#mlAvPL)" />
-      <rect x="24.2" y="10.7" width="4.2" height="15.2" rx="2.1" fill="url(#mlAvPR)" />
-      <path d="M26.3 12.8L18 20.1" stroke="#38bdf8" strokeWidth="4.2" strokeLinecap="round" />
-      <path d="M9.7 12.8L18 20.1" stroke="#ffffff" strokeWidth="4.2" strokeLinecap="round" />
-    </svg>
+    <img
+      src="/icon.svg?v=3"
+      alt="MailLite"
+      draggable={false}
+      className="w-full h-full object-cover block select-none"
+    />
   ),
 };
 
-const DOMAIN_RULES: Array<{ brand: string; domains: string[] }> = [
-  { brand: 'maillite', domains: ['maillite.dev'] },
-  { brand: 'github', domains: ['github.com', 'githubusercontent.com', 'githubmail.com'] },
-  { brand: 'openai', domains: ['openai.com', 'chatgpt.com'] },
-  { brand: 'anthropic', domains: ['anthropic.com', 'claude.ai'] },
-  { brand: 'cloudflare', domains: ['cloudflare.com'] },
-  { brand: 'stripe', domains: ['stripe.com'] },
-  { brand: 'vercel', domains: ['vercel.com', 'zeit.co'] },
-  { brand: 'linear', domains: ['linear.app'] },
-  { brand: 'google', domains: ['google.com', 'gmail.com', 'youtube.com', 'googlemail.com', 'accounts.google.com'] },
-  { brand: 'apple', domains: ['apple.com', 'icloud.com', 'me.com'] },
-  { brand: 'microsoft', domains: ['microsoft.com', 'outlook.com', 'hotmail.com', 'live.com', 'office.com', 'azure.com'] },
-  { brand: 'feishu', domains: ['feishu.cn', 'larksuite.com', 'larkoffice.com'] },
-  { brand: 'notion', domains: ['notion.so', 'makenotion.com'] },
-  { brand: 'discord', domains: ['discord.com', 'discordapp.com'] },
-  { brand: 'telegram', domains: ['telegram.org', 't.me'] },
-  { brand: 'slack', domains: ['slack.com'] },
-  { brand: 'aws', domains: ['amazonaws.com', 'amazon.com', 'aws.amazon.com'] },
-  { brand: 'aliyun', domains: ['aliyun.com', 'alibaba.com', 'alibabacloud.com', 'alipay.com', 'taobao.com'] },
-  { brand: 'tencent', domains: ['qq.com', 'tencent.com', 'weixin.qq.com', 'wechat.com', 'qcloud.com', 'tencentcloud.com'] },
-  { brand: 'netease', domains: ['163.com', '126.com', 'yeah.net', 'netease.com'] },
-  { brand: 'x', domains: ['x.com', 'twitter.com'] },
-  { brand: 'paypal', domains: ['paypal.com'] },
-  { brand: 'supabase', domains: ['supabase.io', 'supabase.com'] },
-  { brand: 'figma', domains: ['figma.com'] },
-  { brand: 'docker', domains: ['docker.com', 'docker.io'] },
-  { brand: 'gitlab', domains: ['gitlab.com'] },
-  { brand: 'steam', domains: ['steampowered.com', 'steamcommunity.com', 'valvesoftware.com'] },
-];
-
-const NAME_KEYWORDS: Array<{ brand: string; pattern: RegExp }> = [
-  { brand: 'github', pattern: /\bgithub\b/i },
-  { brand: 'openai', pattern: /\b(openai|chatgpt)\b/i },
-  { brand: 'anthropic', pattern: /\b(anthropic|claude)\b/i },
-  { brand: 'cloudflare', pattern: /\bcloudflare\b/i },
-  { brand: 'stripe', pattern: /\bstripe\b/i },
-  { brand: 'vercel', pattern: /\bvercel\b/i },
-  { brand: 'linear', pattern: /\blinear\b/i },
-  { brand: 'feishu', pattern: /(飞书|feishu|lark)/i },
-  { brand: 'aliyun', pattern: /(阿里云|支付宝|alibaba|aliyun|alipay)/i },
-  { brand: 'tencent', pattern: /(腾讯云|微信团队|tencent|wechat)/i },
-  { brand: 'netease', pattern: /(网易|netease)/i },
-];
-
 export function matchSenderBrand(address?: string, name?: string): BrandMatch | null {
-  const domain = extractDomain(address);
-  if (domain) {
-    for (const rule of DOMAIN_RULES) {
-      if (domainEndsWith(domain, rule.domains)) {
-        const renderSvg = BRAND_RENDERERS[rule.brand];
-        if (renderSvg) return { id: rule.brand, renderSvg };
-      }
-    }
-  }
-  const label = (name || '').trim();
-  if (label) {
-    for (const kw of NAME_KEYWORDS) {
-      if (kw.pattern.test(label)) {
-        const renderSvg = BRAND_RENDERERS[kw.brand];
-        if (renderSvg) return { id: kw.brand, renderSvg };
-      }
-    }
-  }
-  return null;
+  const brandId = matchSenderBrandId(address, name);
+  if (!brandId) return null;
+  const renderSvg = BRAND_RENDERERS[brandId];
+  return renderSvg ? { id: brandId, renderSvg } : null;
 }
 
 const SOFT_PALETTES = [

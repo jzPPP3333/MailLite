@@ -943,3 +943,363 @@ func TestSendMailMultiTurnReplyPreservesReferencesChain(t *testing.T) {
 		t.Fatalf("第 5 轮落库 References 不符: %+v, err=%v", storedE, err)
 	}
 }
+
+func TestFlushSentAppendOpsSkipsAppendWhenServerRewritesMessageID(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "sent_append_rewrite.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:       "feedback@maillite.dev",
+		DisplayName: "MailLite 官方反馈",
+		Provider:    "exmail_qq",
+		IMAPHost:    "imap.exmail.qq.com",
+		IMAPPort:    993,
+		SMTPHost:    "smtp.exmail.qq.com",
+		SMTPPort:    465,
+		Password:    "secret-pass",
+		ProxyMode:   "direct",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sentAt := time.Now().UTC().Truncate(time.Second)
+	origID1 := "1796734068894534000.76305d6605b661a61fb7@maillite.dev"
+	prefixedID1 := "84AEE79770A6DF24+" + origID1
+	local1, err := st.SaveOutboundMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		MessageID:   origID1,
+		Subject:     "已收到反馈",
+		FromName:    acc.DisplayName,
+		FromAddress: acc.Email,
+		ToAddress:   "reporter@example.com",
+		ReceivedAt:  sentAt,
+		TextBody:    "马上修复",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawLocal1, err := buildOutgoingMIME(acc.DisplayName, acc.Email, "reporter@example.com", "", "已收到反馈", "马上修复", "<"+origID1+">", "", "", sentAt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawServer1, err := buildOutgoingMIME(acc.DisplayName, acc.Email, "reporter@example.com", "", "已收到反馈", "马上修复", "<"+prefixedID1+">", "", "", sentAt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var appendCalls int
+	serveRewrittenSentIMAP := func(conn net.Conn) {
+		_, _ = conn.Write([]byte("* OK [CAPABILITY IMAP4rev1 UIDPLUS SPECIAL-USE] Mock ready\r\n"))
+		br := textproto.NewReader(newBufioReader(conn))
+		for {
+			line, rErr := br.ReadLine()
+			if rErr != nil {
+				return
+			}
+			parts := strings.SplitN(line, " ", 2)
+			if len(parts) < 2 {
+				continue
+			}
+			tag, rest := parts[0], parts[1]
+			upper := strings.ToUpper(rest)
+			switch {
+			case (strings.HasPrefix(upper, "SELECT ") || strings.HasPrefix(upper, "EXAMINE ")) && strings.Contains(upper, "SENT MESSAGES"):
+				_, _ = conn.Write([]byte("* 1 EXISTS\r\n* OK [UIDVALIDITY 88] ok\r\n* OK [UIDNEXT 2] ok\r\n" + tag + " OK [READ-ONLY] SELECT completed\r\n"))
+			case (strings.HasPrefix(upper, "SELECT ") || strings.HasPrefix(upper, "EXAMINE ")) && strings.Contains(upper, "INBOX"):
+				_, _ = conn.Write([]byte("* 0 EXISTS\r\n* OK [UIDVALIDITY 11] ok\r\n* OK [UIDNEXT 1] ok\r\n" + tag + " OK [READ-WRITE] SELECT completed\r\n"))
+			case strings.HasPrefix(upper, "FETCH "):
+				if strings.Contains(upper, "BODY.PEEK[]") {
+					_, _ = conn.Write([]byte(
+						"* 1 FETCH (UID 1 FLAGS (\\Seen) RFC822.SIZE " + itoaInt(len(rawServer1)) + " BODY[] {" + itoaInt(len(rawServer1)) + "}\r\n" +
+							string(rawServer1) + ")\r\n" + tag + " OK FETCH completed\r\n",
+					))
+				} else {
+					_, _ = conn.Write([]byte("* 1 FETCH (UID 1)\r\n" + tag + " OK FETCH completed\r\n"))
+				}
+			case strings.HasPrefix(upper, "UID FETCH ") && strings.Contains(upper, "RFC822.SIZE"):
+				_, _ = conn.Write([]byte(itoaFetchSizeLine(1, 1, len(rawServer1)) + tag + " OK UID FETCH completed\r\n"))
+			case strings.HasPrefix(upper, "APPEND "):
+				appendCalls++
+				lb := strings.LastIndexByte(rest, '{')
+				rb := strings.LastIndexByte(rest, '}')
+				litLen := parseDecInt(rest[lb+1 : rb])
+				_, _ = conn.Write([]byte("+ Ready\r\n"))
+				buf := make([]byte, litLen+2)
+				_, _ = io.ReadFull(br.R, buf)
+				_, _ = conn.Write([]byte(tag + " OK [APPENDUID 88 2] APPEND completed\r\n"))
+			default:
+				_, _ = conn.Write([]byte(tag + " OK completed\r\n"))
+			}
+		}
+	}
+
+	wk := newAccountWorker(acc.ID, st, notify.NewHub(), dir, nil)
+	wk.enqueueSentAppend(sentAppendOp{
+		localMsgID: local1.ID,
+		messageID:  local1.MessageID,
+		rawMIME:    rawLocal1,
+		sentAt:     sentAt,
+	})
+
+	cli, rawConn := dialMockIMAPSession(t, serveRewrittenSentIMAP)
+	defer cli.Close()
+
+	if _, _, err := wk.flushSentAppendOps(context.Background(), cli, rawConn, acc, "Sent Messages"); err != nil {
+		t.Fatalf("flushSentAppendOps 失败: %v", err)
+	}
+	if appendCalls != 0 {
+		t.Fatalf("服务端已自动保存改写 Message-ID 的邮件后不应再次 APPEND，实际 appendCalls=%d", appendCalls)
+	}
+
+	_, sentTotal, err := st.ListMessages(store.MessageQuery{AccountID: acc.ID, Filter: "sent"})
+	if err != nil || sentTotal != 1 {
+		t.Fatalf("本地已发送列表应严格去重为 1 条，实际 got=%d, err=%v", sentTotal, err)
+	}
+	detail, err := st.GetMessage(local1.ID)
+	if err != nil || detail.Mailbox != "Sent Messages" || detail.UID != 1 || detail.MessageID != prefixedID1 {
+		t.Fatalf("本地记录应原地升级绑定 UID=1 与远端改写 Message-ID: %+v, err=%v", detail, err)
+	}
+}
+
+func TestSendMailDemoSandboxLoopbackSkipsExternalSMTP(t *testing.T) {
+	dir := t.TempDir()
+	attDir := filepath.Join(dir, "attachments")
+	if err := os.MkdirAll(attDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "sandbox.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	seedRes, err := st.SeedDemoData(store.DemoSeedOptions{AttachmentsDir: attDir})
+	if err != nil || seedRes.AccountsCreated == 0 {
+		t.Fatalf("预置示例账号失败: res=%+v, err=%v", seedRes, err)
+	}
+	accounts, err := st.ListAccounts()
+	if err != nil || len(accounts) == 0 {
+		t.Fatalf("读取示例账号失败: %v", err)
+	}
+
+	mgr := NewManager(st, notify.NewHub(), attDir)
+	defer mgr.Stop()
+
+	summary, err := mgr.SendMail(context.Background(), SendMailInput{
+		AccountID: accounts[0].ID,
+		To:        "linnea.chen@studio-nord.io",
+		Subject:   "沙箱预览回信测试",
+		TextBody:  "这是一条在隔离预览沙箱中发送的带附件测试消息。",
+		Attachments: []OutgoingAttachment{
+			{
+				Filename:    "shot.png",
+				ContentType: "image/png",
+				DataBase64:  base64.StdEncoding.EncodeToString([]byte("png-demo-payload")),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("示例沙箱账号本地回环发信不应失败: %v", err)
+	}
+	if summary == nil || summary.Direction != "outbound" || !summary.HasAttachments {
+		t.Fatalf("沙箱发信落库摘要异常: %+v", summary)
+	}
+	detail, err := st.GetMessage(summary.ID)
+	if err != nil || len(detail.Attachments) != 1 || detail.Attachments[0].LocalPath == "" {
+		t.Fatalf("沙箱发信附件应已缓存落盘: detail=%+v, err=%v", detail, err)
+	}
+}
+
+func TestSendMailAttachmentCountLimit(t *testing.T) {
+	dir := t.TempDir()
+	attDir := filepath.Join(dir, "attachments")
+	if err := os.MkdirAll(attDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "att_limit.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("启动本地 Mock SMTP 失败: %v", err)
+	}
+	defer ln.Close()
+	mockPort := ln.Addr().(*net.TCPAddr).Port
+
+	go func() {
+		for {
+			conn, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				tp := textproto.NewConn(c)
+				_ = tp.PrintfLine("220 127.0.0.1 ESMTP MockAttLimit")
+				for {
+					line, rErr := tp.ReadLine()
+					if rErr != nil {
+						return
+					}
+					upper := strings.ToUpper(line)
+					switch {
+					case strings.HasPrefix(upper, "EHLO") || strings.HasPrefix(upper, "HELO"):
+						_ = tp.PrintfLine("250-127.0.0.1 Hello")
+						_ = tp.PrintfLine("250 AUTH PLAIN LOGIN")
+					case strings.HasPrefix(upper, "AUTH "):
+						_ = tp.PrintfLine("235 2.7.0 OK")
+					case strings.HasPrefix(upper, "MAIL FROM:"), strings.HasPrefix(upper, "RCPT TO:"):
+						_ = tp.PrintfLine("250 OK")
+					case upper == "DATA":
+						_ = tp.PrintfLine("354 End data with <CR><LF>.<CR><LF>")
+						_, _ = io.ReadAll(tp.DotReader())
+						_ = tp.PrintfLine("250 2.0.0 Queued")
+					case upper == "QUIT":
+						_ = tp.PrintfLine("221 Bye")
+						return
+					default:
+						_ = tp.PrintfLine("250 OK")
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	disabled := false
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:     "sender@limit.test",
+		Provider:  "custom",
+		IMAPHost:  "127.0.0.1",
+		IMAPPort:  993,
+		SMTPHost:  "127.0.0.1",
+		SMTPPort:  mockPort,
+		Password:  "secret-pass",
+		ProxyMode: "direct",
+		Enabled:   &disabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(st, notify.NewHub(), attDir)
+	defer mgr.Stop()
+
+	smallB64 := base64.StdEncoding.EncodeToString([]byte("ok"))
+
+	// 1. 直接上传 51 个附件应被立即拒绝
+	tooMany := make([]OutgoingAttachment, maxOutgoingAttachmentCount+1)
+	for i := range tooMany {
+		tooMany[i] = OutgoingAttachment{
+			Filename:    fmt.Sprintf("file_%d.txt", i+1),
+			ContentType: "text/plain",
+			DataBase64:  smallB64,
+		}
+	}
+	if _, err := mgr.SendMail(context.Background(), SendMailInput{
+		AccountID:   acc.ID,
+		To:          "peer@limit.test",
+		Subject:     "too many attachments",
+		TextBody:    "body",
+		Attachments: tooMany,
+	}); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d", maxOutgoingAttachmentCount)) {
+		t.Fatalf("超过 %d 个附件应当被拒绝并返回明确上限提示，实际 err=%v", maxOutgoingAttachmentCount, err)
+	}
+
+	// 2. 转发原信带 48 个非内联附件 + 1 个内联图：前端再附 4 个（含 1 个同名覆盖）总计 51 个应被拒绝；
+	//    若前端仅附 3 个（含 1 个同名覆盖）总计正好 50 个应允许发送成功。
+	samplePath := filepath.Join(attDir, "orig_sample.txt")
+	if err := os.WriteFile(samplePath, []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origAtts := make([]store.Attachment, 0, 49)
+	for i := 1; i <= 48; i++ {
+		origAtts = append(origAtts, store.Attachment{
+			PartID:      fmt.Sprintf("%d", i+1),
+			Filename:    fmt.Sprintf("orig_%d.txt", i),
+			ContentType: "text/plain",
+			IsInline:    false,
+			Size:        2,
+			LocalPath:   samplePath,
+		})
+	}
+	origAtts = append(origAtts, store.Attachment{
+		PartID:      "99",
+		Filename:    "inline.png",
+		ContentType: "image/png",
+		ContentID:   "cid-inline",
+		IsInline:    true,
+		Size:        2,
+		LocalPath:   samplePath,
+	})
+	origMsgID, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:      acc.ID,
+		Mailbox:        "INBOX",
+		UID:            501,
+		Subject:        "Many Original Attachments",
+		FromAddress:    "partner@limit.test",
+		ToAddress:      acc.Email,
+		ReceivedAt:     time.Now().Add(-time.Minute),
+		TextBody:       "forwarded source",
+		HasAttachments: true,
+		Attachments:    origAtts,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := mgr.SendMail(context.Background(), SendMailInput{
+		AccountID:        acc.ID,
+		To:               "peer@limit.test",
+		Subject:          "Fwd: overflow",
+		TextBody:         "forwarding",
+		ForwardFromMsgID: origMsgID,
+		Attachments: []OutgoingAttachment{
+			{Filename: "ORIG_1.txt", ContentType: "text/plain", DataBase64: smallB64}, // 覆盖 orig_1.txt
+			{Filename: "extra_1.txt", ContentType: "text/plain", DataBase64: smallB64},
+			{Filename: "extra_2.txt", ContentType: "text/plain", DataBase64: smallB64},
+			{Filename: "extra_3.txt", ContentType: "text/plain", DataBase64: smallB64}, // 总计 48-1+4 = 51
+		},
+	}); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d", maxOutgoingAttachmentCount)) {
+		t.Fatalf("转发合并后超 %d 个附件应当被拒绝，实际 err=%v", maxOutgoingAttachmentCount, err)
+	}
+
+	sent50, err := mgr.SendMail(context.Background(), SendMailInput{
+		AccountID:        acc.ID,
+		To:               "peer@limit.test",
+		Subject:          "Fwd: exact 50",
+		TextBody:         "forwarding",
+		ForwardFromMsgID: origMsgID,
+		Attachments: []OutgoingAttachment{
+			{Filename: "ORIG_1.txt", ContentType: "text/plain", DataBase64: smallB64}, // 覆盖 orig_1.txt
+			{Filename: "extra_1.txt", ContentType: "text/plain", DataBase64: smallB64},
+			{Filename: "extra_2.txt", ContentType: "text/plain", DataBase64: smallB64}, // 总计 48-1+3 = 50
+		},
+	})
+	if err != nil {
+		t.Fatalf("转发合并后恰好 %d 个附件应当允许发送，实际失败: %v", maxOutgoingAttachmentCount, err)
+	}
+	if sent50 == nil || !sent50.HasAttachments {
+		t.Fatalf("发送 50 个附件后摘要异常: %+v", sent50)
+	}
+}

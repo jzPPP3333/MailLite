@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -25,8 +25,16 @@ import {
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
 import { parseAccountConnectionError } from '../../utils/accountError';
+import {
+  resolveTenantForSubmit,
+  shouldAutoSwitchToOutlookOAuth,
+} from '../../utils/outlookOAuthState';
 import { ProviderBadge } from '../ProviderBadge';
 import { FullSyncSection } from './FullSyncSection';
+import {
+  OutlookOAuthPanel,
+  type OutlookOAuthAuthorizedPayload,
+} from './OutlookOAuthPanel';
 
 export interface SingleAccountFormProps {
   editingAccount: Account | null;
@@ -59,6 +67,18 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   const [smtpPortInput, setSmtpPortInput] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [authType, setAuthType] = useState<'password' | 'oauth2'>('password');
+  const [oauthInputSource, setOauthInputSource] = useState<'browser' | 'token'>('browser');
+  const [oauthTicket, setOauthTicket] = useState('');
+  const [oauthAuthorizedMeta, setOauthAuthorizedMeta] = useState<
+    Omit<OutlookOAuthAuthorizedPayload, 'ticket'> | null
+  >(null);
+  const [oauthClientId, setOauthClientId] = useState('');
+  const [oauthClientSecret, setOauthClientSecret] = useState('');
+  const [oauthTenant, setOauthTenant] = useState('');
+  const [oauthRefreshToken, setOauthRefreshToken] = useState('');
+  const [globalOutlookClientId, setGlobalOutlookClientId] = useState('');
+  const [globalOutlookTenant, setGlobalOutlookTenant] = useState('common');
   const [proxyMode, setProxyMode] = useState('auto_proxy');
   const [customProxy, setCustomProxy] = useState('');
   const [initialFetchLimit, setInitialFetchLimit] = useState(50);
@@ -87,6 +107,28 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     [editingAccount]
   );
   const isReauthError = parsedEditingError?.kind === 'auth';
+  const parsedTestError = useMemo(
+    () =>
+      testResult && !testResult.success && testResult.error
+        ? parseAccountConnectionError(testResult.error)
+        : null,
+    [testResult]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getSettings()
+      .then((res) => {
+        if (cancelled) return;
+        setGlobalOutlookClientId(res.settings.outlook_client_id || '');
+        setGlobalOutlookTenant(res.settings.outlook_tenant || 'common');
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const targetKey = editingAccount
@@ -102,6 +144,11 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     setErrorMsg('');
     setShowPassword(false);
     setConfirmingDelete(false);
+    setOauthTicket('');
+    setOauthAuthorizedMeta(null);
+    setOauthClientSecret('');
+    setOauthRefreshToken('');
+    setOauthInputSource('browser');
 
     if (editingAccount) {
       setEmail(editingAccount.email);
@@ -129,6 +176,19 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         editingAccount.status === 'error' && editingAccount.last_error
           ? parseAccountConnectionError(editingAccount.last_error)
           : null;
+      const nextAuthType: 'password' | 'oauth2' = shouldAutoSwitchToOutlookOAuth({
+        authType: editingAccount.auth_type,
+        provider: editingAccount.provider,
+        imapHost: editingAccount.imap_host,
+        basicAuthDisabled: errInfo?.basicAuthDisabled,
+        oauthReauthNeeded: errInfo?.oauthReauthNeeded,
+      })
+        ? 'oauth2'
+        : 'password';
+      setAuthType(nextAuthType);
+      setOauthClientId(editingAccount.oauth_client_id || '');
+      setOauthTenant(editingAccount.oauth_tenant || '');
+
       const hasCustomNetwork =
         editingAccount.provider === 'custom' ||
         editingAccount.proxy_mode === 'custom' ||
@@ -141,7 +201,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           Boolean(editingAccount.smtp_port && editingAccount.smtp_port > 0));
       setAdvancedOpen(hasCustomNetwork || hasCustomSmtp);
 
-      if (errInfo?.kind === 'auth') {
+      if (errInfo?.kind === 'auth' && nextAuthType === 'password') {
         window.requestAnimationFrame(() => {
           passwordInputRef.current?.focus();
         });
@@ -155,6 +215,11 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       setSmtpHost('');
       setSmtpPortInput('');
       setPassword('');
+      const nextAuthType: 'password' | 'oauth2' =
+        selectedPreset.provider === 'outlook' ? 'oauth2' : 'password';
+      setAuthType(nextAuthType);
+      setOauthClientId('');
+      setOauthTenant('');
       setProxyMode(selectedPreset.default_proxy_mode || 'direct');
       setCustomProxy('');
       setInitialFetchLimit(50);
@@ -223,9 +288,12 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         }
         setImapPort(p.imap_port || 993);
         setProxyMode(p.default_proxy_mode);
+        setAuthType(p.provider === 'outlook' ? 'oauth2' : 'password');
       }
     } else if (provider === 'custom' && domain.includes('.')) {
-      setImapHost(`imap.${domain}`);
+      setImapHost(
+        authType === 'oauth2' ? 'outlook.office365.com' : `imap.${domain}`
+      );
     }
   };
 
@@ -244,6 +312,51 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     return `${portPart} · ${proxyPart}${smtpPart}`;
   }, [imapPort, proxyMode, smtpHost, smtpPortInput, tr]);
 
+  const handleSwitchAuthType = (next: 'password' | 'oauth2') => {
+    setAuthType(next);
+    setErrorMsg('');
+    setTestResult(null);
+    setAllowForceSave(false);
+    if (next === 'oauth2') {
+      const hostLower = imapHost.trim().toLowerCase();
+      if (!hostLower || (provider === 'custom' && hostLower.startsWith('imap.'))) {
+        setImapHost('outlook.office365.com');
+        if (!imapPort) setImapPort(993);
+      }
+    }
+  };
+
+  const handleOAuthAuthorized = useCallback(
+    (res: OutlookOAuthAuthorizedPayload) => {
+      setOauthTicket(res.ticket);
+      setOauthAuthorizedMeta({
+        resolvedEmail: res.resolvedEmail,
+        expiresAt: res.expiresAt,
+        clientId: res.clientId,
+        tenant: res.tenant,
+        scope: res.scope,
+      });
+      if (res.clientId && !oauthClientId.trim()) {
+        setOauthClientId(res.clientId);
+      }
+      if (res.tenant && !oauthTenant.trim()) {
+        setOauthTenant(res.tenant);
+      }
+      if (res.resolvedEmail) {
+        setEmail((prev) => (prev.trim() ? prev : res.resolvedEmail || ''));
+      }
+      setTestResult(null);
+      setErrorMsg('');
+      setAllowForceSave(false);
+    },
+    [oauthClientId, oauthTenant]
+  );
+
+  const handleClearOAuthAuthorized = useCallback(() => {
+    setOauthTicket('');
+    setOauthAuthorizedMeta(null);
+  }, []);
+
   const buildAccountPayload = (): AccountInput => {
     const limitNum = Number(initialFetchLimit);
     const base: AccountInput = {
@@ -252,12 +365,31 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       provider,
       imap_host: imapHost.trim(),
       imap_port: Number(imapPort) || 993,
-      password,
+      auth_type: authType,
+      password: authType === 'password' ? password : '',
       proxy_mode: proxyMode,
       custom_proxy: customProxy.trim(),
       initial_fetch_limit: limitNum < 0 ? -1 : limitNum || 50,
       enabled,
     };
+    if (authType === 'oauth2') {
+      base.oauth_provider = 'outlook';
+      if (oauthClientId.trim()) base.oauth_client_id = oauthClientId.trim();
+      if (oauthClientSecret.trim()) {
+        base.oauth_client_secret = oauthClientSecret.trim();
+      }
+      const submitTenant = resolveTenantForSubmit(
+        oauthTenant,
+        globalOutlookTenant,
+        editingAccount?.oauth_tenant
+      );
+      if (submitTenant) base.oauth_tenant = submitTenant;
+      if (oauthInputSource === 'browser' && oauthTicket) {
+        base.oauth_ticket = oauthTicket;
+      } else if (oauthInputSource === 'token' && oauthRefreshToken.trim()) {
+        base.oauth_refresh_token = oauthRefreshToken.trim();
+      }
+    }
     if (!IS_LITE_EDITION) {
       const parsedSmtpPort = Number(smtpPortInput);
       base.smtp_host = smtpHost.trim();
@@ -312,12 +444,11 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     onClose();
   };
 
-  const handleSaveSingle = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const validateBeforeSubmit = (): boolean => {
     if (!imapHost.trim()) {
       setAdvancedOpen(true);
       setErrorMsg(tr('请填写 IMAP 服务器主机名', 'Please enter IMAP server hostname'));
-      return;
+      return false;
     }
     if (proxyMode === 'custom' && !customProxy.trim()) {
       setAdvancedOpen(true);
@@ -327,6 +458,34 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           'Please enter a custom proxy URL (cannot be empty in custom proxy mode)'
         )
       );
+      return false;
+    }
+    if (authType === 'oauth2') {
+      const hasSavedOAuth =
+        editingAccount?.auth_type === 'oauth2' && Boolean(editingAccount.has_oauth_token);
+      const hasBrowserTicket = oauthInputSource === 'browser' && Boolean(oauthTicket);
+      const hasRawToken = oauthInputSource === 'token' && Boolean(oauthRefreshToken.trim());
+      if (!hasSavedOAuth && !hasBrowserTicket && !hasRawToken) {
+        setErrorMsg(
+          oauthInputSource === 'browser'
+            ? tr(
+                '请先点击「使用 Microsoft 浏览器登录」或「设备码登录」完成授权后再保存。',
+                'Please complete Microsoft browser or device code authorization before saving.'
+              )
+            : tr(
+                '请粘贴 Microsoft OAuth2 Refresh Token 后再保存。',
+                'Please paste a Microsoft OAuth2 Refresh Token before saving.'
+              )
+        );
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const handleSaveSingle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!validateBeforeSubmit()) {
       return;
     }
     setSaving(true);
@@ -356,19 +515,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   };
 
   const handleForceSaveWithoutVerify = async () => {
-    if (!imapHost.trim()) {
-      setAdvancedOpen(true);
-      setErrorMsg(tr('请填写 IMAP 服务器主机名', 'Please enter IMAP server hostname'));
-      return;
-    }
-    if (proxyMode === 'custom' && !customProxy.trim()) {
-      setAdvancedOpen(true);
-      setErrorMsg(
-        tr(
-          '请填写自定义代理地址（单独指定代理模式下不可留空）',
-          'Please enter a custom proxy URL (cannot be empty in custom proxy mode)'
-        )
-      );
+    if (!validateBeforeSubmit()) {
       return;
     }
     setSaving(true);
@@ -473,12 +620,28 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           {parsedEditingError.kind === 'auth' ? (
             <div className="pt-1 border-t border-rose-200/70 dark:border-rose-500/20 space-y-2">
               <div className="text-[11.5px] text-rose-800 dark:text-rose-200/90 leading-relaxed">
-                {tr(
-                  '如何重新认证恢复收信：① 点击下方官方入口生成新的「应用专用密码 / 客户端授权码」（非邮箱网页登录密码）；② 粘贴到下方密码框，点击右下角「验证并重新连接」即可立即恢复。',
-                  'How to re-authenticate: ① Generate a new App Password / Auth Code via your provider link below (not your regular login password); ② Paste it into the password field below and click "Verify & Reconnect".'
-                )}
+                {parsedEditingError.basicAuthDisabled
+                  ? provider === 'outlook'
+                    ? tr(
+                        '微软已对个人 Outlook / Hotmail 停用基本认证（应用密码已失效）。已为您自动切换至下方 Microsoft OAuth2 登录，请点击「使用 Microsoft 浏览器登录」或粘贴 Refresh Token 后保存恢复收信。',
+                        'Microsoft has disabled Basic Authentication for personal Outlook / Hotmail. Switched to Microsoft OAuth2 below—sign in with Microsoft or paste a Refresh Token and save to restore mail sync.'
+                      )
+                    : tr(
+                        '该邮局服务器已停用基本认证（Basic Auth / 应用密码不可用）。请检查邮局安全设置或联系管理员确认是否强制要求 OAuth2；若为托管在 Microsoft 365 的自定义域名邮箱，可切换至下方「Microsoft OAuth2」登录恢复收信。',
+                        'This mail provider has disabled Basic Authentication (app passwords are not accepted). Check your provider security settings or contact your mail administrator; if this custom domain is hosted on Microsoft 365, switch to Microsoft OAuth2 below to restore mail sync.'
+                      )
+                  : parsedEditingError.oauthReauthNeeded
+                  ? tr(
+                      '该账号的 Microsoft OAuth2 授权或 Refresh Token 已失效（如修改过密码、被管理员撤销或长期未刷新）。请点击下方「重新通过 Microsoft 浏览器登录」或更换有效 Refresh Token 后点击保存。',
+                      'This Microsoft OAuth2 grant or Refresh Token is no longer valid (password changed, revoked, or expired). Re-authenticate in browser or update the Refresh Token below, then click Save.'
+                    )
+                  : tr(
+                      '如何重新认证恢复收信：① 点击下方官方入口生成新的「应用专用密码 / 客户端授权码」（非邮箱网页登录密码）；② 粘贴到下方密码框，点击右下角「验证并重新连接」即可立即恢复。',
+                      'How to re-authenticate: ① Generate a new App Password / Auth Code via your provider link below (not your regular login password); ② Paste it into the password field below and click "Verify & Reconnect".'
+                    )}
               </div>
-              {currentPreset &&
+              {authType === 'password' &&
+                currentPreset &&
                 (currentPreset.auth_url || currentPreset.secondary_url) && (
                   <div className="flex flex-wrap items-center gap-2">
                     {currentPreset.auth_url && (
@@ -524,6 +687,21 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         </div>
       )}
 
+      {/* Outlook / Hotmail 仅在密码模式下提示个人号需切回 OAuth2 */}
+      {provider === 'outlook' &&
+        authType === 'password' &&
+        !parsedEditingError?.basicAuthDisabled && (
+          <div className="p-2.5 rounded-xl border border-amber-200/90 bg-amber-50/85 text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="text-[11.5px] leading-relaxed">
+              {tr(
+                '密码模式仅适用于仍开放 Basic Auth 的企业 Exchange 邮箱；个人 Outlook / Hotmail / Live / MSN 请切换到下方的「Microsoft OAuth2（推荐）」登录。',
+                'Password mode only works for enterprise Exchange mailboxes with Basic Auth enabled. Personal Outlook / Hotmail / Live / MSN accounts should use Microsoft OAuth2 below.'
+              )}
+            </div>
+          </div>
+        )}
+
       {/* 核心第 1 项：邮箱地址（输入自动识别预设） */}
       <div>
         <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
@@ -542,132 +720,226 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
               ? '123456@qq.com'
               : provider === '163'
               ? 'example@163.com'
+              : provider === 'outlook'
+              ? 'name@outlook.com'
               : 'name@domain.com'
           }
           className={inputCls}
         />
       </div>
 
-      {/* 核心第 2 项：应用专用密码 / 客户端授权码（带获取指引小链接） */}
-      <div>
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-          <label className="font-medium text-slate-700 dark:text-slate-300">
-            {provider === 'gmail'
-              ? tr('16 位应用专用密码', '16-char App Password')
-              : tr('客户端授权码 / 应用密码', 'App Password / Auth Code')}
-            {editingAccount &&
-              (isReauthError ? (
-                <span className="text-rose-600 dark:text-rose-400 font-semibold ml-1.5">
-                  {tr(
-                    '（请粘贴新生成的专用密码以重新认证）',
-                    '(Paste new app password to re-authenticate)'
-                  )}
-                </span>
-              ) : (
-                <span className="text-slate-400 dark:text-slate-500 font-normal ml-1">
-                  {tr('（留空保持原密码）', '(Leave blank to keep existing)')}
-                </span>
-              ))}
-          </label>
+      {/* 认证方式切换（Microsoft 域名或自定义域名企业 M365 可按需切换 OAuth2） */}
+      {(provider === 'outlook' || provider === 'custom' || authType === 'oauth2') && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-medium text-slate-700 dark:text-slate-300">
+            {tr('认证方式', 'Auth Method')}
+          </span>
+          <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-tg-canvas border border-slate-200/80 dark:border-white/[0.08]">
+            <button
+              type="button"
+              onClick={() => handleSwitchAuthType('oauth2')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                authType === 'oauth2'
+                  ? 'bg-white dark:bg-tg-elevated text-blue-700 dark:text-blue-300 shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              {tr('Microsoft OAuth2（推荐）', 'Microsoft OAuth2')}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchAuthType('password')}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                authType === 'password'
+                  ? 'bg-white dark:bg-tg-elevated text-slate-900 dark:text-white shadow-2xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              {provider === 'outlook'
+                ? tr('企业密码 / Basic', 'Exchange Password')
+                : tr('密码 / 授权码', 'Password / App Code')}
+            </button>
+          </div>
+        </div>
+      )}
 
-          {!isReauthError && currentPreset && (currentPreset.auth_url || currentPreset.secondary_url) && (
-            <div className="flex items-center gap-2.5">
-              {currentPreset.secondary_url && (
-                <a
-                  href={currentPreset.secondary_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-0.5 text-[11px] text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
-                >
-                  <span>
-                    {currentPreset.secondary_label ||
-                      tr('安全设置', 'Security Settings')}
-                  </span>
-                  <ExternalLink className="w-2.5 h-2.5" />
-                </a>
-              )}
-              {currentPreset.auth_url && (
-                <a
-                  href={currentPreset.auth_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
-                >
-                  <span>
-                    {currentPreset.auth_button_label ||
-                      tr('获取授权码', 'Get App Password')}
-                  </span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              )}
-            </div>
+      {/* 核心第 2 项：OAuth2 授权面板 或 应用专用密码输入框 */}
+      {authType === 'oauth2' ? (
+        <OutlookOAuthPanel
+          editingAccount={editingAccount}
+          email={email}
+          proxyMode={proxyMode}
+          customProxy={customProxy}
+          globalClientId={globalOutlookClientId}
+          globalTenant={globalOutlookTenant}
+          inputSource={oauthInputSource}
+          onInputSourceChange={(mode) => {
+            setOauthInputSource(mode);
+            setErrorMsg('');
+            setAllowForceSave(false);
+          }}
+          clientId={oauthClientId}
+          onClientIdChange={(v) => {
+            setOauthClientId(v);
+            setAllowForceSave(false);
+          }}
+          tenant={oauthTenant}
+          onTenantChange={(v) => {
+            setOauthTenant(v);
+            setAllowForceSave(false);
+          }}
+          clientSecret={oauthClientSecret}
+          onClientSecretChange={setOauthClientSecret}
+          refreshToken={oauthRefreshToken}
+          onRefreshTokenChange={(v) => {
+            setOauthRefreshToken(v);
+            setTestResult(null);
+            setErrorMsg('');
+            setAllowForceSave(false);
+          }}
+          oauthTicket={oauthTicket}
+          authorizedMeta={oauthAuthorizedMeta}
+          onAuthorized={handleOAuthAuthorized}
+          onClearAuthorized={handleClearOAuthAuthorized}
+          isReauthNeeded={Boolean(
+            parsedEditingError?.basicAuthDisabled || parsedEditingError?.oauthReauthNeeded
           )}
-        </div>
+          inputCls={inputCls}
+        />
+      ) : (
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+            <label className="font-medium text-slate-700 dark:text-slate-300">
+              {provider === 'gmail'
+                ? tr('16 位应用专用密码', '16-char App Password')
+                : provider === 'outlook'
+                ? tr('企业 Exchange 密码 / 应用密码', 'Enterprise Exchange / App Password')
+                : tr('客户端授权码 / 应用密码', 'App Password / Auth Code')}
+              {editingAccount &&
+                (isReauthError ? (
+                  <span className="text-rose-600 dark:text-rose-400 font-semibold ml-1.5">
+                    {parsedEditingError?.basicAuthDisabled
+                      ? provider === 'outlook'
+                        ? tr(
+                            '（个人号已停用应用密码，需 OAuth2）',
+                            '(Personal accounts require OAuth2)'
+                          )
+                        : tr(
+                            '（邮局已停用基本认证，应用密码不可用）',
+                            '(Basic Auth disabled by provider)'
+                          )
+                      : tr(
+                          '（请粘贴新生成的专用密码以重新认证）',
+                          '(Paste new app password to re-authenticate)'
+                        )}
+                  </span>
+                ) : (
+                  <span className="text-slate-400 dark:text-slate-500 font-normal ml-1">
+                    {tr('（留空保持原密码）', '(Leave blank to keep existing)')}
+                  </span>
+                ))}
+            </label>
 
-        <div className="relative">
-          <input
-            ref={passwordInputRef}
-            type={showPassword ? 'text' : 'password'}
-            autoComplete="new-password"
-            required={!editingAccount}
-            value={password}
-            onChange={(e) => {
-              setPassword(e.target.value);
-              if (allowForceSave) setAllowForceSave(false);
-            }}
-            placeholder={
-              editingAccount
-                ? isReauthError
-                  ? provider === 'gmail'
-                    ? tr(
-                        '在此粘贴新的 16 位应用专用密码（自带空格自动去除）',
-                        'Paste new 16-char Google App Password here (spaces stripped)'
-                      )
-                    : tr(
-                        '在此粘贴新生成的客户端授权码 / 应用专用密码',
-                        'Paste new app password or auth code here'
-                      )
-                  : tr(
-                      '••••••••••••（如需更换请重新输入）',
-                      '•••••••••••• (Enter new password to replace)'
-                    )
-                : provider === 'gmail'
-                ? tr(
-                    'abcd efgh ijkl mnop（支持带空格直接粘贴）',
-                    'abcd efgh ijkl mnop (spaces stripped automatically)'
-                  )
-                : tr('粘贴应用专用密码或授权码', 'Paste your app password or auth code')
-            }
-            className={`${inputCls} pr-9 font-mono ${
-              isReauthError && !password
-                ? 'border-rose-300 dark:border-rose-500/55 ring-2 ring-rose-500/10'
-                : ''
-            }`}
-          />
-          <button
-            type="button"
-            onClick={() => setShowPassword((v) => !v)}
-            title={
-              showPassword
-                ? tr('隐藏密码', 'Hide password')
-                : tr('显示密码', 'Show password')
-            }
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-          >
-            {showPassword ? (
-              <EyeOff className="w-4 h-4" />
-            ) : (
-              <Eye className="w-4 h-4" />
+            {!isReauthError && currentPreset && (currentPreset.auth_url || currentPreset.secondary_url) && (
+              <div className="flex items-center gap-2.5">
+                {currentPreset.secondary_url && (
+                  <a
+                    href={currentPreset.secondary_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-0.5 text-[11px] text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                  >
+                    <span>
+                      {currentPreset.secondary_label ||
+                        tr('安全设置', 'Security Settings')}
+                    </span>
+                    <ExternalLink className="w-2.5 h-2.5" />
+                  </a>
+                )}
+                {currentPreset.auth_url && (
+                  <a
+                    href={currentPreset.auth_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                  >
+                    <span>
+                      {currentPreset.auth_button_label ||
+                        tr('获取授权码', 'Get App Password')}
+                    </span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
             )}
-          </button>
-        </div>
+          </div>
 
-        {currentPreset?.auth_hint && (
-          <p className="mt-1.5 text-[11px] text-slate-400 dark:text-slate-500 leading-relaxed">
-            {currentPreset.auth_hint}
-          </p>
-        )}
-      </div>
+          <div className="relative">
+            <input
+              ref={passwordInputRef}
+              type={showPassword ? 'text' : 'password'}
+              autoComplete="new-password"
+              required={!editingAccount && authType === 'password'}
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (allowForceSave) setAllowForceSave(false);
+              }}
+              placeholder={
+                editingAccount
+                  ? isReauthError
+                    ? provider === 'gmail'
+                      ? tr(
+                          '在此粘贴新的 16 位应用专用密码（自带空格自动去除）',
+                          'Paste new 16-char Google App Password here (spaces stripped)'
+                        )
+                      : tr(
+                          '在此粘贴新生成的客户端授权码 / 应用专用密码',
+                          'Paste new app password or auth code here'
+                        )
+                    : tr(
+                        '••••••••••••（如需更换请重新输入）',
+                        '•••••••••••• (Enter new password to replace)'
+                      )
+                  : provider === 'gmail'
+                  ? tr(
+                      'abcd efgh ijkl mnop（支持带空格直接粘贴）',
+                      'abcd efgh ijkl mnop (spaces stripped automatically)'
+                    )
+                  : tr('粘贴应用专用密码或授权码', 'Paste your app password or auth code')
+              }
+              className={`${inputCls} pr-9 font-mono ${
+                isReauthError && !password
+                  ? 'border-rose-300 dark:border-rose-500/55 ring-2 ring-rose-500/10'
+                  : ''
+              }`}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              title={
+                showPassword
+                  ? tr('隐藏密码', 'Hide password')
+                  : tr('显示密码', 'Show password')
+              }
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+            >
+              {showPassword ? (
+                <EyeOff className="w-4 h-4" />
+              ) : (
+                <Eye className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+
+          {currentPreset?.auth_hint &&
+            provider !== 'outlook' && (
+              <p className="mt-1.5 text-[11px] text-slate-400 dark:text-slate-500 leading-relaxed">
+                {currentPreset.auth_hint}
+              </p>
+            )}
+        </div>
+      )}
 
       {/* 渐进式披露：高级选项可折叠面板 */}
       <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-slate-50/60 dark:bg-tg-canvas/60 overflow-hidden">
@@ -909,7 +1181,19 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                 </div>
               </>
             ) : (
-              <div>{testResult.error}</div>
+              <div className="space-y-1.5 min-w-0">
+                <div className="whitespace-pre-wrap break-words">
+                  {parsedTestError?.summary || testResult.error}
+                </div>
+                {parsedTestError?.rawDetail && (
+                  <div className="px-2 py-1 rounded-md bg-white/75 dark:bg-black/25 border border-rose-200/70 dark:border-rose-500/20 font-mono text-[10.5px] text-rose-800 dark:text-rose-200/90 break-all select-text">
+                    <span className="font-sans font-semibold mr-1 opacity-80">
+                      {tr('服务器原始响应:', 'Server response:')}
+                    </span>
+                    {parsedTestError.rawDetail}
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>

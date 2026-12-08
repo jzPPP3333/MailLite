@@ -73,12 +73,12 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
       aria-modal="true"
       aria-label={att.filename}
       onClick={onClose}
-      className="fixed inset-0 z-[70] bg-black/82 backdrop-blur-md flex flex-col select-none"
+      className="fixed inset-0 z-[70] bg-black/82 backdrop-blur-md flex flex-col select-none desktop-no-drag"
     >
       {/* 顶部极简控制栏 */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className="h-14 px-4 sm:px-6 flex items-center justify-between gap-3 border-b border-white/10 bg-tg-canvas-deep/80 text-white shrink-0 desktop-modal-topbar desktop-drag-region"
+        className="h-14 px-4 sm:px-6 flex items-center justify-between gap-3 border-b border-white/10 bg-tg-canvas-deep/80 text-white shrink-0 desktop-modal-topbar desktop-no-drag"
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-white/10 flex items-center justify-center shrink-0">

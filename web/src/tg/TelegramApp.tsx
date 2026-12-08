@@ -1,7 +1,7 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import {
-  api, type Account, type ArchivedSummary, type ChannelThread,
+  api, type Account, type ArchivedSummary, type Attachment, type ChannelThread,
   type ChatBubbleMessage, type MessageSummary, type OTPBotSummary,
   type OverviewCounts, type ProviderPreset, type SenderThread,
   type TGCategoryCounts, type TGCustomFolder, type TGCustomFolderInput,
@@ -28,9 +28,11 @@ import {
 } from '../utils/pagination';
 import {
   TelegramBubbleStream,
+  type ComposeDraftOptions,
   type FocusedMessageTarget,
   type UnreadBannerSnapshot,
 } from './TelegramBubbleStream';
+import type { ComposeMode } from '../utils/mailReply';
 import type { OTPBotSubFilter } from './stream/TelegramBotComposer';
 import {
   TelegramChatList, type ActiveChatTarget, type TGFolderFilter, type TGViewMode,
@@ -169,11 +171,22 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   const [htmlModalMessage, setHtmlModalMessage] = useState<ChatBubbleMessage | null>(null);
   const [composeOpen, setComposeOpen] = useState(false);
+  const [composeMode, setComposeMode] = useState<ComposeMode>('compose');
   const [composeDefaultTo, setComposeDefaultTo] = useState('');
   const [composeDefaultAccountId, setComposeDefaultAccountId] = useState<number | undefined>(undefined);
+  const [composeInitialCc, setComposeInitialCc] = useState('');
   const [composeInitialSubject, setComposeInitialSubject] = useState('');
   const [composeInitialBody, setComposeInitialBody] = useState('');
   const [composeInitialFiles, setComposeInitialFiles] = useState<File[]>([]);
+  const [composeReplyToMsgId, setComposeReplyToMsgId] = useState<number | undefined>(undefined);
+  const [composeForwardFromMsgId, setComposeForwardFromMsgId] = useState<number | undefined>(undefined);
+  const [composeForwardedAttachmentsHint, setComposeForwardedAttachmentsHint] = useState<
+    Attachment[] | undefined
+  >(undefined);
+  const [composeInitialFeedbackVersion, setComposeInitialFeedbackVersion] =
+    useState<import('../utils/officialFeedback').FeedbackVersionSelection | null>(
+      null
+    );
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [triageOpen, setTriageOpen] = useState(false);
@@ -732,8 +745,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       accId?: number,
       draftBody = '',
       draftSubject = '',
-      draftFiles: File[] = []
+      draftFiles: File[] = [],
+      options?: ComposeDraftOptions
     ) => {
+      setComposeMode(options?.mode ?? 'compose');
       setComposeDefaultTo(toEmail);
       setComposeDefaultAccountId(
         accId ||
@@ -741,9 +756,14 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             ? activeChat.accountId
             : accountScopeId || roomAccountScopeId || undefined)
       );
+      setComposeInitialCc(options?.initialCc ?? '');
       setComposeInitialBody(draftBody);
       setComposeInitialSubject(draftSubject);
       setComposeInitialFiles(draftFiles);
+      setComposeReplyToMsgId(options?.replyToMsgId);
+      setComposeForwardFromMsgId(options?.forwardFromMsgId);
+      setComposeForwardedAttachmentsHint(options?.forwardedAttachmentsHint);
+      setComposeInitialFeedbackVersion(options?.feedbackVersion ?? null);
       setComposeOpen(true);
     },
     [activeChat, accountScopeId, roomAccountScopeId]
@@ -1715,16 +1735,28 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           <LazyTelegramComposeModal
             open={composeOpen}
             accounts={accounts}
+            mode={composeMode}
             defaultAccountId={composeDefaultAccountId}
             defaultTo={composeDefaultTo}
+            initialCc={composeInitialCc}
             initialSubject={composeInitialSubject}
             initialBody={composeInitialBody}
             initialFiles={composeInitialFiles}
+            replyToMsgId={composeReplyToMsgId}
+            forwardFromMsgId={composeForwardFromMsgId}
+            forwardedAttachmentsHint={composeForwardedAttachmentsHint}
+            initialFeedbackVersion={composeInitialFeedbackVersion}
             onClose={() => {
               setComposeOpen(false);
+              setComposeMode('compose');
+              setComposeInitialCc('');
               setComposeInitialSubject('');
               setComposeInitialBody('');
               setComposeInitialFiles([]);
+              setComposeReplyToMsgId(undefined);
+              setComposeForwardFromMsgId(undefined);
+              setComposeForwardedAttachmentsHint(undefined);
+              setComposeInitialFeedbackVersion(null);
             }}
             onSent={handleSentMessage}
           />

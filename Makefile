@@ -1,8 +1,8 @@
-.PHONY: all web web-lite build build-full build-lite build-both reload reload-app release-lite release-full release-all test run run-lite bump version-check doc-check changelog-draft release-notes-preview sync-formula status release-preview wt-sync cockpit cockpit-tern feedback-intake feedback-intake-watch feedback-intake-install feedback-intake-imap cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build-full desktop-build-lite desktop-build-both desktop-dmg-both desktop-run
+.PHONY: all web web-lite build build-full build-lite build-both reload reload-app seed-demo release-lite release-full release-all test run run-lite bump version-check doc-check changelog-draft release-notes-preview sync-formula status release-preview wt-sync cockpit cockpit-tern feedback-intake feedback-intake-watch feedback-intake-install feedback-intake-imap cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build-full desktop-build-lite desktop-build-both desktop-dmg-both desktop-run
 
 BINARY      := bin/mailbox-hub
 BINARY_LITE := bin/mailbox-hub-lite
-VERSION     ?= v1.3.2
+VERSION     ?= v1.3.3
 LDFLAGS     := -s -w -X main.version=$(VERSION)
 
 all: build-both
@@ -102,6 +102,12 @@ run: build-full
 
 run-lite: build-lite
 	./$(BINARY_LITE) serve --open
+
+# 为指定隔离预览数据目录幂等预置可交互示例邮箱与模板邮件（用法: make seed-demo DATA_DIR=/tmp/maillite-ui-dev）
+seed-demo:
+	@test -n "$(DATA_DIR)" || { echo "用法: make seed-demo DATA_DIR=/tmp/maillite-xxx [FORCE=1]"; exit 1; }
+	@if [ ! -x ./$(BINARY) ]; then $(MAKE) build-full; fi
+	@./$(BINARY) seed-demo --data-dir "$(DATA_DIR)" $(if $(FORCE),--force,)
 
 # 同步全仓版本号: make bump V=patch | make bump V=minor | make bump V=v1.2.0
 bump:

@@ -8,6 +8,10 @@ export interface ParsedAccountError {
   rawDetail: string;
   /** 是否已触发后台鉴权熔断（暂停自动重试防锁号） */
   authFused: boolean;
+  /** 是否命中邮局停用基本认证（Basic Auth / 应用密码不可用，强制 OAuth2） */
+  basicAuthDisabled: boolean;
+  /** 是否属于 OAuth2 令牌失效/过期/被撤销需重新授权 */
+  oauthReauthNeeded?: boolean;
 }
 
 const FUSED_MARKER_RE = /\s*【已触发鉴权熔断[^】]*】\s*$/;
@@ -24,6 +28,8 @@ export function parseAccountConnectionError(lastError?: string | null): ParsedAc
       summary: '',
       rawDetail: '',
       authFused: false,
+      basicAuthDisabled: false,
+      oauthReauthNeeded: false,
     };
   }
 
@@ -63,8 +69,36 @@ export function parseAccountConnectionError(lastError?: string | null): ParsedAc
   }
 
   const lower = raw.toLowerCase();
+  const basicAuthDisabled =
+    lower.includes('basic authentication is disabled') ||
+    lower.includes('basic auth is disabled') ||
+    lower.includes('basicauthdisabled') ||
+    lower.includes('smtpclientauthentication is disabled') ||
+    lower.includes('modern authentication is required') ||
+    lower.includes('requires modern authentication') ||
+    lower.includes('must use modern authentication') ||
+    lower.includes('modern authentication required') ||
+    raw.includes('已停用基本认证') ||
+    raw.includes('应用密码不可用');
+
+  const oauthReauthNeeded =
+    lower.includes('oauth_reauth_required') ||
+    lower.includes('invalid_grant') ||
+    lower.includes('interaction_required') ||
+    lower.includes('consent_required') ||
+    lower.includes('aadsts70008') ||
+    lower.includes('aadsts65001') ||
+    lower.includes('aadsts50076') ||
+    lower.includes('aadsts50079') ||
+    lower.includes('aadsts7000218') ||
+    raw.includes('OAuth2 授权已过期') ||
+    raw.includes('OAuth2 缺少') ||
+    raw.includes('Refresh Token 已失效');
+
   let kind: AccountErrorKind = 'network';
   if (
+    basicAuthDisabled ||
+    oauthReauthNeeded ||
     authFused ||
     raw.includes('认证失败') ||
     raw.includes('安全拦截') ||
@@ -76,7 +110,8 @@ export function parseAccountConnectionError(lastError?: string | null): ParsedAc
     lower.includes('unsafe login') ||
     lower.includes('username and password not accepted') ||
     lower.includes('login fail') ||
-    lower.includes('auth fail')
+    lower.includes('auth fail') ||
+    lower.includes('authenticate fail')
   ) {
     kind = 'auth';
   } else if (
@@ -95,5 +130,7 @@ export function parseAccountConnectionError(lastError?: string | null): ParsedAc
     summary: cleaned || raw,
     rawDetail,
     authFused,
+    basicAuthDisabled,
+    oauthReauthNeeded,
   };
 }

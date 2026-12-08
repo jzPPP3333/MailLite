@@ -2,7 +2,9 @@ package mail
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +35,12 @@ type Manager struct {
 	desktopManaged bool
 	notifyFn       func(notify.DesktopNotifyPayload)
 	bgWG           sync.WaitGroup
+
+	oauthMu           sync.Mutex
+	oauthAccountLocks map[int64]*sync.Mutex
+	oauthFlowMu       sync.Mutex
+	oauthFlows        map[string]*outlookOAuthFlow
+	oauthTickets      map[string]*outlookOAuthTicket
 }
 
 // SetDesktopNotifier 配置桌面宿主通知回调；当 desktopManaged 为 true 时，由宿主接管系统通知与自动拷码，跳过旧版 osascript
@@ -156,6 +164,18 @@ func (m *Manager) Stop() {
 	}
 	wg.Wait()
 	m.bgWG.Wait()
+
+	m.oauthFlowMu.Lock()
+	flows := make([]*outlookOAuthFlow, 0, len(m.oauthFlows))
+	for _, fl := range m.oauthFlows {
+		flows = append(flows, fl)
+	}
+	m.oauthFlows = nil
+	m.oauthTickets = nil
+	m.oauthFlowMu.Unlock()
+	for _, fl := range flows {
+		fl.stop()
+	}
 }
 
 // ReloadAccount 在新增、修改账号配置或切换开关后无缝重启对应账号的协程
@@ -350,6 +370,7 @@ func (m *Manager) startWorker(accountID int64) {
 		return
 	}
 	wk := newAccountWorker(accountID, m.store, m.hub, m.attachmentsDir, m.fullGate)
+	wk.manager = m
 	wk.SetDesktopNotifier(m.desktopManaged, m.notifyFn)
 	if m.paused {
 		wk.Pause()
@@ -360,14 +381,24 @@ func (m *Manager) startWorker(accountID int64) {
 
 // TestConnectionInput 保存前连接测试请求参数
 type TestConnectionInput struct {
-	AccountID   int64  `json:"account_id"`
-	Email       string `json:"email"`
-	Provider    string `json:"provider"`
-	IMAPHost    string `json:"imap_host"`
-	IMAPPort    int    `json:"imap_port"`
-	Password    string `json:"password"`
-	ProxyMode   string `json:"proxy_mode"`
-	CustomProxy string `json:"custom_proxy"`
+	AccountID         int64  `json:"account_id"`
+	Email             string `json:"email"`
+	Provider          string `json:"provider"`
+	IMAPHost          string `json:"imap_host"`
+	IMAPPort          int    `json:"imap_port"`
+	AuthType          string `json:"auth_type"`
+	Password          string `json:"password"`
+	OAuthTicket       string `json:"oauth_ticket,omitempty"`
+	OAuthProvider     string `json:"oauth_provider,omitempty"`
+	OAuthClientID     string `json:"oauth_client_id,omitempty"`
+	OAuthClientSecret string `json:"oauth_client_secret,omitempty"`
+	OAuthTenant       string `json:"oauth_tenant,omitempty"`
+	OAuthRefreshToken string `json:"oauth_refresh_token,omitempty"`
+	OAuthAccessToken  string `json:"oauth_access_token,omitempty"`
+	OAuthScope        string `json:"oauth_scope,omitempty"`
+	OAuthExpiresAt    string `json:"oauth_expires_at,omitempty"`
+	ProxyMode         string `json:"proxy_mode"`
+	CustomProxy       string `json:"custom_proxy"`
 }
 
 // TestConnectionResult 连接测试实测诊断结果
@@ -377,29 +408,99 @@ type TestConnectionResult struct {
 	LatencyMs     int64  `json:"latency_ms"`
 	EffectiveRoute string `json:"effective_route"`
 	SupportsIdle  bool   `json:"supports_idle"`
+	AuthType      string `json:"auth_type,omitempty"`
 	Error         string `json:"error,omitempty"`
 }
 
-// TestConnection 执行真实的 TLS 握手、代理验证、163 ID 声明、密码登录与收件箱打开测试
+func authenticateIMAPWithToken(ctx context.Context, rawConn net.Conn, client *imapclient.Client, email, accessToken string) error {
+	saslCli := NewXOAuth2Client(email, accessToken)
+	err := runWithConnTimeout(ctx, rawConn, 20*time.Second, func() error {
+		return client.Authenticate(saslCli)
+	})
+	if err != nil {
+		if ch := saslCli.LastChallenge(); ch != "" {
+			return fmt.Errorf("%w (XOAUTH2: %s)", err, ch)
+		}
+		return err
+	}
+	return nil
+}
+
+// TestConnection 执行真实的 TLS 握手、代理验证、163 ID 声明、密码或 XOAUTH2 登录与收件箱打开测试
 func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) TestConnectionResult {
 	email := strings.ToLower(strings.TrimSpace(in.Email))
-	preset := InferPreset(email)
+	var existingAcc *store.Account
+	if in.AccountID > 0 {
+		existingAcc, _ = m.store.GetAccount(in.AccountID)
+		if email == "" && existingAcc != nil {
+			email = existingAcc.Email
+		}
+	}
 
+	rawAuthType := strings.TrimSpace(in.AuthType)
+	if rawAuthType == "" {
+		if strings.TrimSpace(in.OAuthTicket) != "" || strings.TrimSpace(in.OAuthRefreshToken) != "" {
+			rawAuthType = store.AuthTypeOAuth2
+		} else if existingAcc != nil && strings.TrimSpace(in.Password) == "" && existingAcc.AuthType == store.AuthTypeOAuth2 {
+			rawAuthType = store.AuthTypeOAuth2
+		} else {
+			rawAuthType = store.AuthTypePassword
+		}
+	}
+	authType, authErr := store.NormalizeAuthType(rawAuthType)
+	if authErr != nil {
+		return TestConnectionResult{
+			Success: false,
+			Error:   authErr.Error(),
+		}
+	}
+
+	// 若尚未填写邮箱但携带了 OAuth 票据，优先从票据提取邮箱便于准确推导服务商
+	if email == "" && strings.TrimSpace(in.OAuthTicket) != "" {
+		if _, resolvedEmail, tErr := m.PeekOAuthTicket(in.OAuthTicket); tErr == nil && resolvedEmail != "" {
+			email = resolvedEmail
+		}
+	}
+
+	preset := InferPreset(email)
 	provider := strings.TrimSpace(in.Provider)
 	if provider == "" {
-		provider = preset.Provider
+		if existingAcc != nil && existingAcc.Provider != "" {
+			provider = existingAcc.Provider
+		} else {
+			provider = preset.Provider
+		}
 	}
-	host := strings.TrimSpace(in.IMAPHost)
+	inIMAPHost := strings.TrimSpace(in.IMAPHost)
+	host := inIMAPHost
 	if host == "" {
-		host = preset.IMAPHost
+		if existingAcc != nil && existingAcc.IMAPHost != "" {
+			host = existingAcc.IMAPHost
+		} else {
+			host = preset.IMAPHost
+		}
+	}
+	canReuseStoredCreds := existingAcc != nil
+	if canReuseStoredCreds && inIMAPHost != "" && !strings.EqualFold(inIMAPHost, strings.TrimSpace(existingAcc.IMAPHost)) {
+		if !isMicrosoftOfficialIMAPHost(inIMAPHost) {
+			canReuseStoredCreds = false
+		}
 	}
 	port := in.IMAPPort
 	if port <= 0 {
-		port = preset.IMAPPort
+		if existingAcc != nil && existingAcc.IMAPPort > 0 {
+			port = existingAcc.IMAPPort
+		} else {
+			port = preset.IMAPPort
+		}
 	}
 	proxyMode := strings.ToLower(strings.TrimSpace(in.ProxyMode))
 	if proxyMode == "" {
-		proxyMode = preset.DefaultProxyMode
+		if existingAcc != nil && existingAcc.ProxyMode != "" {
+			proxyMode = existingAcc.ProxyMode
+		} else {
+			proxyMode = preset.DefaultProxyMode
+		}
 	}
 	switch proxyMode {
 	case "auto_proxy", "direct", "custom":
@@ -427,19 +528,6 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		customProxy = normProxy
 	}
 
-	secret := crypto.NormalizeSecret(provider, in.Password)
-	if secret == "" && in.AccountID > 0 {
-		if existing, err := m.store.GetAccount(in.AccountID); err == nil {
-			secret, _ = m.store.DecryptAccountPassword(existing)
-		}
-	}
-	if secret == "" {
-		return TestConnectionResult{
-			Success: false,
-			Error:   "请填写应用专用密码或客户端授权码",
-		}
-	}
-
 	settings, _ := m.store.GetSettings()
 	proxyUsed := ResolveEffectiveProxy(proxyMode, customProxy, settings.GlobalProxy)
 	routeDesc := "本机直连 (DIRECT)"
@@ -447,33 +535,202 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		routeDesc = fmt.Sprintf("代理隧道 (%s)", RedactProxyURL(proxyUsed))
 	}
 
+	var secret string
+	var oauthToken string
+	var hasInlineOAuth = strings.TrimSpace(in.OAuthTicket) != "" || strings.TrimSpace(in.OAuthRefreshToken) != ""
+
+	resolveOAuthToken := func(forceRefresh bool) (string, error) {
+		if hasInlineOAuth {
+			tmpIn := store.AccountInput{
+				Email:             email,
+				Provider:          provider,
+				ProxyMode:         proxyMode,
+				CustomProxy:       customProxy,
+				AuthType:          store.AuthTypeOAuth2,
+				OAuthTicket:       in.OAuthTicket,
+				OAuthProvider:     in.OAuthProvider,
+				OAuthClientID:     in.OAuthClientID,
+				OAuthClientSecret: in.OAuthClientSecret,
+				OAuthTenant:       in.OAuthTenant,
+				OAuthRefreshToken: in.OAuthRefreshToken,
+				OAuthAccessToken:  in.OAuthAccessToken,
+				OAuthScope:        in.OAuthScope,
+				OAuthExpiresAt:    in.OAuthExpiresAt,
+			}
+			cred, rErr := m.ResolveOAuthCredentialsFromInput(ctx, &tmpIn, forceRefresh)
+			if rErr != nil {
+				return "", rErr
+			}
+			if email == "" && strings.TrimSpace(tmpIn.Email) != "" {
+				email = strings.ToLower(strings.TrimSpace(tmpIn.Email))
+			}
+			return cred.AccessToken, nil
+		}
+		if existingAcc != nil && existingAcc.EncryptedOAuth != "" {
+			if !canReuseStoredCreds {
+				return "", errors.New("修改了 IMAP 服务器地址，为防止凭据外泄请重新完成 OAuth2 授权或显式填写 Refresh Token 后再测试连接")
+			}
+			inClientID := strings.TrimSpace(in.OAuthClientID)
+			inTenant := strings.TrimSpace(in.OAuthTenant)
+			inClientSecret := strings.TrimSpace(in.OAuthClientSecret)
+
+			existingClientID := strings.TrimSpace(existingAcc.OAuthClientID)
+			existingTenant := strings.TrimSpace(existingAcc.OAuthTenant)
+			if existingTenant == "" {
+				existingTenant = "common"
+			}
+			normInTenant := ""
+			if inTenant != "" {
+				var tErr error
+				normInTenant, tErr = store.ValidateOAuthTenant(inTenant)
+				if tErr != nil {
+					return "", tErr
+				}
+			}
+			clientIDChanged := inClientID != "" && inClientID != existingClientID
+			tenantChanged := normInTenant != "" && !strings.EqualFold(normInTenant, existingTenant)
+			if clientIDChanged || tenantChanged || inClientSecret != "" {
+				mu := m.accountOAuthLock(existingAcc.ID)
+				mu.Lock()
+				defer mu.Unlock()
+
+				freshAcc, gErr := m.store.GetAccount(existingAcc.ID)
+				if gErr != nil {
+					return "", gErr
+				}
+				cred, dErr := m.store.DecryptAccountOAuth(freshAcc)
+				if dErr != nil {
+					return "", dErr
+				}
+				overrideCred := *cred
+				if inClientID != "" {
+					overrideCred.ClientID = inClientID
+				}
+				if normInTenant != "" {
+					overrideCred.Tenant = normInTenant
+				}
+				if inClientSecret != "" {
+					overrideCred.ClientSecret = inClientSecret
+				}
+				httpCli, _, hErr := newOAuthHTTPClient(proxyMode, customProxy, settings.GlobalProxy, 20*time.Second)
+				if hErr != nil {
+					return "", hErr
+				}
+				cid, ten := resolveEffectiveOutlookClientAndTenant("", "", &overrideCred, settings)
+				updated, uErr := refreshOutlookCredentialsWithClient(ctx, httpCli, &overrideCred, cid, ten)
+				if uErr != nil {
+					return "", uErr
+				}
+				storedCID := strings.TrimSpace(cred.ClientID)
+				if storedCID == "" {
+					storedCID = existingClientID
+				}
+				// 同一 ClientID 下若发生 RefreshToken 轮换，必须立即持久化，防止旧 RefreshToken 作废后丢票
+				if cid == storedCID && strings.TrimSpace(updated.RefreshToken) != "" && updated.RefreshToken != cred.RefreshToken {
+					persistCred := *cred
+					persistCred.RefreshToken = updated.RefreshToken
+					persistCred.AccessToken = updated.AccessToken
+					persistCred.TokenType = updated.TokenType
+					if strings.TrimSpace(updated.Scope) != "" {
+						persistCred.Scope = updated.Scope
+					}
+					persistCred.ExpiresAt = updated.ExpiresAt
+					persistCred.UpdatedAt = updated.UpdatedAt
+					if sErr := m.store.SaveAccountOAuth(freshAcc.ID, &persistCred); sErr != nil {
+						return "", fmt.Errorf("保存轮换后的 OAuth2 令牌失败: %w", sErr)
+					}
+				}
+				return updated.AccessToken, nil
+			}
+			tok, _, tErr := m.GetValidOAuthAccessToken(ctx, existingAcc, forceRefresh)
+			return tok, tErr
+		}
+		return "", errors.New("请先完成 Microsoft OAuth2 授权登录或填写 Refresh Token")
+	}
+
+	if authType == store.AuthTypeOAuth2 {
+		var tErr error
+		oauthToken, tErr = resolveOAuthToken(false)
+		if tErr != nil {
+			return TestConnectionResult{
+				Success:        false,
+				EffectiveRoute: routeDesc,
+				AuthType:       authType,
+				Error:          HumanizeError(provider, host, proxyUsed, tErr),
+			}
+		}
+	} else {
+		secret = crypto.NormalizeSecret(provider, in.Password)
+		if secret == "" && existingAcc != nil && existingAcc.EncryptedPassword != "" {
+			if !canReuseStoredCreds {
+				return TestConnectionResult{
+					Success:  false,
+					AuthType: authType,
+					Error:    "修改了 IMAP 服务器地址，为防止凭据外泄请重新输入密码或授权码后再测试连接",
+				}
+			}
+			secret, _ = m.store.DecryptAccountPassword(existingAcc)
+		}
+		if secret == "" {
+			return TestConnectionResult{
+				Success:  false,
+				AuthType: authType,
+				Error:    "请填写应用专用密码或客户端授权码",
+			}
+		}
+	}
+
+	if email == "" {
+		return TestConnectionResult{
+			Success:  false,
+			AuthType: authType,
+			Error:    "请填写邮箱地址",
+		}
+	}
+
 	start := time.Now()
-	client, rawConn, err := DialIMAPTLS(ctx, host, port, proxyUsed, nil)
+	dialAndAuth := func(token string) (*imapclient.Client, net.Conn, error) {
+		c, raw, dErr := DialIMAPTLS(ctx, host, port, proxyUsed, nil)
+		if dErr != nil {
+			return nil, nil, dErr
+		}
+		if NeedsNeteaseID(provider, host) {
+			_ = sendClientID(ctx, c, raw)
+		}
+		var loginErr error
+		if authType == store.AuthTypeOAuth2 {
+			loginErr = authenticateIMAPWithToken(ctx, raw, c, email, token)
+		} else {
+			loginErr = runWithConnTimeout(ctx, raw, 15*time.Second, func() error {
+				return c.Login(email, secret).Wait()
+			})
+		}
+		if loginErr != nil {
+			_ = raw.SetDeadline(time.Now().Add(2 * time.Second))
+			_ = c.Close()
+			return nil, nil, loginErr
+		}
+		return c, raw, nil
+	}
+
+	client, rawConn, err := dialAndAuth(oauthToken)
+	if err != nil && authType == store.AuthTypeOAuth2 && ctx.Err() == nil && isLikelyOAuthIMAPRejection(err) {
+		if freshTok, fErr := resolveOAuthToken(true); fErr == nil && freshTok != "" {
+			client, rawConn, err = dialAndAuth(freshTok)
+		}
+	}
 	if err != nil {
 		return TestConnectionResult{
-			Success:       false,
+			Success:        false,
 			EffectiveRoute: routeDesc,
-			Error:         HumanizeError(provider, host, proxyUsed, err),
+			AuthType:       authType,
+			Error:          HumanizeError(provider, host, proxyUsed, err),
 		}
 	}
 	defer func() {
 		_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
 		_ = client.Close()
 	}()
-
-	if NeedsNeteaseID(provider, host) {
-		_ = sendClientID(ctx, client, rawConn)
-	}
-
-	if err := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
-		return client.Login(email, secret).Wait()
-	}); err != nil {
-		return TestConnectionResult{
-			Success:       false,
-			EffectiveRoute: routeDesc,
-			Error:         HumanizeError(provider, host, proxyUsed, err),
-		}
-	}
 
 	if NeedsNeteaseID(provider, host) || client.Caps().Has(imap.CapID) {
 		_ = sendClientID(ctx, client, rawConn)
@@ -486,19 +743,46 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		return sErr
 	}); err != nil {
 		return TestConnectionResult{
-			Success:       false,
+			Success:        false,
 			EffectiveRoute: routeDesc,
-			Error:         HumanizeError(provider, host, proxyUsed, err),
+			AuthType:       authType,
+			Error:          HumanizeError(provider, host, proxyUsed, err),
 		}
 	}
 
 	return TestConnectionResult{
-		Success:       true,
-		MessageCount:  mbox.NumMessages,
-		LatencyMs:     time.Since(start).Milliseconds(),
+		Success:        true,
+		MessageCount:   mbox.NumMessages,
+		LatencyMs:      time.Since(start).Milliseconds(),
 		EffectiveRoute: routeDesc,
-		SupportsIdle:  client.Caps().Has(imap.CapIdle),
+		SupportsIdle:   client.Caps().Has(imap.CapIdle),
+		AuthType:       authType,
 	}
+}
+
+func isMicrosoftOfficialIMAPHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "outlook.office365.com", "imap-mail.outlook.com", "outlook.office.com":
+		return true
+	default:
+		return false
+	}
+}
+
+func isLikelyOAuthIMAPRejection(err error) bool {
+	if err == nil {
+		return false
+	}
+	var imapErr *imap.Error
+	if errors.As(err, &imapErr) {
+		return imapErr.Type == imap.StatusResponseTypeNo || imapErr.Type == imap.StatusResponseTypeBad
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "authenticate") ||
+		strings.Contains(lower, "xoauth2") ||
+		strings.Contains(lower, "invalid credentials") ||
+		strings.Contains(lower, "unauthorized") ||
+		strings.Contains(lower, "401")
 }
 
 // FetchAttachmentOnDemand 按需通过只读短连接从 IMAP 下载未缓存的大附件并落盘
@@ -521,14 +805,51 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 	if err != nil {
 		return "", err
 	}
-	pwd, err := m.store.DecryptAccountPassword(acc)
-	if err != nil {
-		return "", err
+	var pwd, oauthToken string
+	if acc.AuthType == store.AuthTypeOAuth2 {
+		oauthToken, _, err = m.GetValidOAuthAccessToken(ctx, acc, false)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		pwd, err = m.store.DecryptAccountPassword(acc)
+		if err != nil {
+			return "", err
+		}
 	}
 	settings, _ := m.store.GetSettings()
 	proxyUsed := ResolveEffectiveProxy(acc.ProxyMode, acc.CustomProxy, settings.GlobalProxy)
 
-	client, rawConn, err := DialIMAPTLS(ctx, acc.IMAPHost, acc.IMAPPort, proxyUsed, nil)
+	dialAndLogin := func(token string) (*imapclient.Client, net.Conn, error) {
+		c, raw, dErr := DialIMAPTLS(ctx, acc.IMAPHost, acc.IMAPPort, proxyUsed, nil)
+		if dErr != nil {
+			return nil, nil, dErr
+		}
+		if NeedsNeteaseID(acc.Provider, acc.IMAPHost) {
+			_ = sendClientID(ctx, c, raw)
+		}
+		var loginErr error
+		if acc.AuthType == store.AuthTypeOAuth2 {
+			loginErr = authenticateIMAPWithToken(ctx, raw, c, acc.Email, token)
+		} else {
+			loginErr = runWithConnTimeout(ctx, raw, 15*time.Second, func() error {
+				return c.Login(acc.Email, pwd).Wait()
+			})
+		}
+		if loginErr != nil {
+			_ = raw.SetDeadline(time.Now().Add(2 * time.Second))
+			_ = c.Close()
+			return nil, nil, loginErr
+		}
+		return c, raw, nil
+	}
+
+	client, rawConn, err := dialAndLogin(oauthToken)
+	if err != nil && acc.AuthType == store.AuthTypeOAuth2 && ctx.Err() == nil && isLikelyOAuthIMAPRejection(err) {
+		if freshTok, _, fErr := m.GetValidOAuthAccessToken(ctx, acc, true); fErr == nil && freshTok != "" {
+			client, rawConn, err = dialAndLogin(freshTok)
+		}
+	}
 	if err != nil {
 		return "", fmt.Errorf("连接邮件服务器下载附件失败: %s", HumanizeError(acc.Provider, acc.IMAPHost, proxyUsed, err))
 	}
@@ -536,15 +857,6 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 		_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
 		_ = client.Close()
 	}()
-
-	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) {
-		_ = sendClientID(ctx, client, rawConn)
-	}
-	if err := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
-		return client.Login(acc.Email, pwd).Wait()
-	}); err != nil {
-		return "", err
-	}
 	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || client.Caps().Has(imap.CapID) {
 		_ = sendClientID(ctx, client, rawConn)
 	}

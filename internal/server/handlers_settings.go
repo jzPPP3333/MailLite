@@ -52,6 +52,12 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	if config.IsLite {
 		cfg.TOTPEnabled = false
 	}
+	if strings.TrimSpace(cfg.OutlookClientID) == "" {
+		cfg.OutlookClientID = mail.DefaultOutlookClientID()
+	}
+	if strings.TrimSpace(cfg.OutlookTenant) == "" {
+		cfg.OutlookTenant = "common"
+	}
 	dataDir := s.cfg.DataDir
 	if s.cfg.RequireAuth || !isLoopbackRequest(r) {
 		cfg.AccessPIN = ""
@@ -92,6 +98,13 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	next.PublicURL = strings.TrimSpace(next.PublicURL)
 	next.TGBotToken = strings.TrimSpace(next.TGBotToken)
 	next.TGChatID = strings.TrimSpace(next.TGChatID)
+	next.OutlookClientID = strings.TrimSpace(next.OutlookClientID)
+	normTenant, tenantErr := store.ValidateOAuthTenant(next.OutlookTenant)
+	if tenantErr != nil {
+		writeError(w, http.StatusBadRequest, tenantErr.Error())
+		return
+	}
+	next.OutlookTenant = normTenant
 
 	if next.PublicURL != "" {
 		if strings.ContainsAny(next.PublicURL, " \t\r\n") {
@@ -163,6 +176,8 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			next.TGBotToken = oldCfg.TGBotToken
 			next.TGChatID = oldCfg.TGChatID
 			next.TGBotEnabled = oldCfg.TGBotEnabled
+			next.OutlookClientID = oldCfg.OutlookClientID
+			next.OutlookTenant = oldCfg.OutlookTenant
 		}
 	} else if next.AccessPIN != oldCfg.AccessPIN {
 		next.SessionEpoch++
