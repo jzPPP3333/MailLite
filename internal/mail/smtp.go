@@ -27,7 +27,10 @@ import (
 	"mailbox-hub/internal/store"
 )
 
-const maxOutgoingAttachmentBytes = 20 * 1024 * 1024
+const (
+	maxOutgoingAttachmentBytes = 20 * 1024 * 1024
+	maxOutgoingAttachmentCount = 50
+)
 
 // OutgoingAttachment 前端上传的待发送邮件附件
 type OutgoingAttachment struct {
@@ -234,6 +237,9 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 	}
 
 	// 解析并校验待发送附件（先仅在内存校验与构包，待 SMTP 投递成功后再落盘，杜绝失败产生孤儿附件文件）
+	if len(in.Attachments) > maxOutgoingAttachmentCount {
+		return nil, fmt.Errorf("单封邮件最多允许添加 %d 个附件", maxOutgoingAttachmentCount)
+	}
 	var preparedAtts []smtpAttachment
 	seenFilenames := make(map[string]bool)
 	totalAttBytes := 0
@@ -292,6 +298,9 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 			}
 			if seenFilenames[strings.ToLower(fn)] {
 				continue
+			}
+			if len(preparedAtts) >= maxOutgoingAttachmentCount {
+				return nil, fmt.Errorf("单封邮件最多允许添加 %d 个附件", maxOutgoingAttachmentCount)
 			}
 			if origAtt.Size > maxOutgoingAttachmentBytes || totalAttBytes+int(origAtt.Size) > maxOutgoingAttachmentBytes {
 				return nil, errors.New("邮件附件总大小超过 20MB 限制")

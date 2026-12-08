@@ -10,6 +10,7 @@
  */
 
 export const MAX_OUTGOING_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+export const MAX_OUTGOING_ATTACHMENT_COUNT = 50;
 
 const EXT_TO_MIME: Record<string, string> = {
   // 视频格式（录屏与常见视频）
@@ -166,11 +167,13 @@ function collectRawClipboardFiles(
 
   const collected: File[] = [];
   const items = clipboardData.items;
+  let sawFileKindItem = false;
 
   if (items && items.length > 0) {
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       if (!item || item.kind !== 'file') continue;
+      sawFileKindItem = true;
       try {
         const entry = item.webkitGetAsEntry?.();
         if (entry?.isDirectory) continue;
@@ -184,8 +187,14 @@ function collectRawClipboardFiles(
     }
   }
 
-  // 部分 WebView/浏览器仅填充 clipboardData.files，或在 items 中遗漏非图片文件
-  if (collected.length === 0 && clipboardData.files && clipboardData.files.length > 0) {
+  // 部分 WebView/浏览器仅填充 clipboardData.files，或在 items 中仅提供 string 项；
+  // 若 items 已命中过 file 类型项（例如目录项已在上方被跳过），禁止回退 clipboardData.files 以免绕过目录过滤
+  if (
+    !sawFileKindItem &&
+    collected.length === 0 &&
+    clipboardData.files &&
+    clipboardData.files.length > 0
+  ) {
     for (let i = 0; i < clipboardData.files.length; i++) {
       const f = clipboardData.files[i];
       if (f) {
@@ -355,23 +364,45 @@ export function resolveClipboardFilePaste(
 export interface AttachmentAdditionValidation {
   accepted: File[];
   rejected: File[];
-  reason: 'single_too_large' | 'total_too_large' | null;
+  reason: 'single_too_large' | 'total_too_large' | 'too_many_files' | null;
+}
+
+export interface AttachmentAdditionValidationOptions {
+  maxCount?: number;
+  extraExistingBytes?: number;
+  extraExistingCount?: number;
 }
 
 /**
- * 按单文件与总大小上限校验新增附件，防止超大录屏在点击发送时才被后端 413 拒绝。
+ * 按单文件大小、累计体积与最大附件个数上限校验新增附件，防止超限录屏/批量附件在点击发送时才被后端拒绝。
  */
 export function validateOutgoingAttachmentAddition(
   existing: readonly File[],
   incoming: readonly File[],
-  maxBytes: number = MAX_OUTGOING_ATTACHMENT_BYTES
+  maxBytes: number = MAX_OUTGOING_ATTACHMENT_BYTES,
+  options?: AttachmentAdditionValidationOptions
 ): AttachmentAdditionValidation {
-  let runningTotal = existing.reduce((sum, f) => sum + (f.size || 0), 0);
+  const maxCount = Math.max(
+    1,
+    Math.floor(options?.maxCount ?? MAX_OUTGOING_ATTACHMENT_COUNT)
+  );
+  const extraBytes = Math.max(0, options?.extraExistingBytes || 0);
+  const extraCount = Math.max(0, Math.floor(options?.extraExistingCount || 0));
+
+  let runningTotal =
+    existing.reduce((sum, f) => sum + (f.size || 0), 0) + extraBytes;
+  let runningCount = existing.length + extraCount;
   const accepted: File[] = [];
   const rejected: File[] = [];
-  let reason: 'single_too_large' | 'total_too_large' | null = null;
+  let reason: 'single_too_large' | 'total_too_large' | 'too_many_files' | null =
+    null;
 
   for (const file of incoming) {
+    if (runningCount >= maxCount) {
+      rejected.push(file);
+      if (!reason) reason = 'too_many_files';
+      continue;
+    }
     const size = file.size || 0;
     if (size > maxBytes) {
       rejected.push(file);
@@ -385,6 +416,7 @@ export function validateOutgoingAttachmentAddition(
     }
     accepted.push(file);
     runningTotal += size;
+    runningCount += 1;
   }
 
   return { accepted, rejected, reason };

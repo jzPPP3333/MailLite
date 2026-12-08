@@ -4,6 +4,7 @@ import {
   inferMimeFromFilename,
   isVideoFile,
   MAX_OUTGOING_ATTACHMENT_BYTES,
+  MAX_OUTGOING_ATTACHMENT_COUNT,
   resolveClipboardFilePaste,
   validateOutgoingAttachmentAddition,
   type ClipboardDataLike,
@@ -169,13 +170,50 @@ const FIXED_NOW = new Date(2026, 11, 8, 13, 5, 9);
   assert.equal(inBody.shouldPreventDefault, false);
 }
 
-// 7. 跳过目录项避免损坏附件
+// 7. 跳过目录项避免损坏附件（即使 clipboardData.files 同时含该目录对象也不可回退绕过）
 {
   const fakeDir = new File([], 'folder', { type: '' });
   const clip = makeClipboard({
     items: [makeFileItem(fakeDir, { isDirectory: true })],
+    files: [fakeDir],
   });
   assert.equal(extractClipboardFiles(clip, FIXED_NOW).length, 0);
+  const resolved = resolveClipboardFilePaste(clip, {
+    isBodyArea: true,
+    now: FIXED_NOW,
+  });
+  assert.equal(resolved.files.length, 0);
+  assert.equal(resolved.shouldPreventDefault, false);
+
+  // 7b. 目录与正常文件同时存在时，仅保留正常文件
+  const normalPdf = new File([new Uint8Array([1, 2, 3])], 'spec.pdf', {
+    type: 'application/pdf',
+  });
+  const mixedClip = makeClipboard({
+    items: [makeFileItem(fakeDir, { isDirectory: true }), makeFileItem(normalPdf)],
+    files: [fakeDir, normalPdf],
+  });
+  const mixedFiles = extractClipboardFiles(mixedClip, FIXED_NOW);
+  assert.deepEqual(
+    mixedFiles.map((f) => f.name),
+    ['spec.pdf']
+  );
+
+  // 7c. items 仅包含 string 项、无任何 file 项时，仍允许回退 clipboardData.files
+  const stringOnlyItem: ClipboardItemLike = {
+    kind: 'string',
+    type: 'text/plain',
+    getAsFile: () => null,
+  };
+  const fallbackClip = makeClipboard({
+    items: [stringOnlyItem],
+    files: [normalPdf],
+  });
+  const fallbackFiles = extractClipboardFiles(fallbackClip, FIXED_NOW);
+  assert.deepEqual(
+    fallbackFiles.map((f) => f.name),
+    ['spec.pdf']
+  );
 }
 
 // 8. 附件 20MB 大小校验（单文件超限 & 累计超限）
@@ -211,7 +249,70 @@ const FIXED_NOW = new Date(2026, 11, 8, 13, 5, 9);
   assert.equal(resTotal.reason, 'total_too_large');
 }
 
-// 9. 常见录屏扩展名 MIME 推断
+// 9. 单封邮件最多 50 个附件上限 & 转发模式预扣减原信附件体积与个数
+{
+  assert.equal(MAX_OUTGOING_ATTACHMENT_COUNT, 50);
+  const fiftyOne = Array.from({ length: 51 }, (_, i) => {
+    return new File([new Uint8Array(8)], `att-${i + 1}.txt`, {
+      type: 'text/plain',
+    });
+  });
+  const resCount = validateOutgoingAttachmentAddition([], fiftyOne);
+  assert.equal(resCount.accepted.length, 50);
+  assert.equal(resCount.rejected.length, 1);
+  assert.equal(resCount.rejected[0].name, 'att-51.txt');
+  assert.equal(resCount.reason, 'too_many_files');
+
+  // 转发模式预扣减体积：原信已占 15 MB，当前本地已有 2 MB，新增 4 MB 应超 20 MB，新增 2 MB 应通过
+  const existing2MB = new File([new Uint8Array(2 * 1024 * 1024)], 'local.bin', {
+    type: 'application/octet-stream',
+  });
+  const extra4MB = new File([new Uint8Array(4 * 1024 * 1024)], 'over.bin', {
+    type: 'application/octet-stream',
+  });
+  const extra2MB = new File([new Uint8Array(2 * 1024 * 1024)], 'fit.bin', {
+    type: 'application/octet-stream',
+  });
+  const resForwardBytes = validateOutgoingAttachmentAddition(
+    [existing2MB],
+    [extra4MB, extra2MB],
+    MAX_OUTGOING_ATTACHMENT_BYTES,
+    { extraExistingBytes: 15 * 1024 * 1024, extraExistingCount: 2 }
+  );
+  assert.deepEqual(
+    resForwardBytes.accepted.map((f) => f.name),
+    ['fit.bin']
+  );
+  assert.deepEqual(
+    resForwardBytes.rejected.map((f) => f.name),
+    ['over.bin']
+  );
+  assert.equal(resForwardBytes.reason, 'total_too_large');
+
+  // 转发模式预扣减个数：原信 48 个 + 本地 1 个 = 49 个，新增 3 个应仅接受第 1 个、拒绝后 2 个
+  const smallIncoming = [
+    new File([new Uint8Array(4)], 'n1.txt', { type: 'text/plain' }),
+    new File([new Uint8Array(4)], 'n2.txt', { type: 'text/plain' }),
+    new File([new Uint8Array(4)], 'n3.txt', { type: 'text/plain' }),
+  ];
+  const resForwardCount = validateOutgoingAttachmentAddition(
+    [existing2MB],
+    smallIncoming,
+    MAX_OUTGOING_ATTACHMENT_BYTES,
+    { extraExistingBytes: 1024, extraExistingCount: 48 }
+  );
+  assert.deepEqual(
+    resForwardCount.accepted.map((f) => f.name),
+    ['n1.txt']
+  );
+  assert.deepEqual(
+    resForwardCount.rejected.map((f) => f.name),
+    ['n2.txt', 'n3.txt']
+  );
+  assert.equal(resForwardCount.reason, 'too_many_files');
+}
+
+// 10. 常见录屏扩展名 MIME 推断
 assert.equal(inferMimeFromFilename('demo.MP4'), 'video/mp4');
 assert.equal(inferMimeFromFilename('clip.mov'), 'video/quicktime');
 assert.equal(inferMimeFromFilename('screen.webm'), 'video/webm');
