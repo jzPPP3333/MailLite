@@ -10,6 +10,8 @@ export interface ParsedAccountError {
   authFused: boolean;
   /** 是否命中邮局停用基本认证（Basic Auth / 应用密码不可用，强制 OAuth2） */
   basicAuthDisabled: boolean;
+  /** 是否属于 OAuth2 令牌失效/过期/被撤销需重新授权 */
+  oauthReauthNeeded?: boolean;
 }
 
 const FUSED_MARKER_RE = /\s*【已触发鉴权熔断[^】]*】\s*$/;
@@ -27,6 +29,7 @@ export function parseAccountConnectionError(lastError?: string | null): ParsedAc
       rawDetail: '',
       authFused: false,
       basicAuthDisabled: false,
+      oauthReauthNeeded: false,
     };
   }
 
@@ -76,9 +79,24 @@ export function parseAccountConnectionError(lastError?: string | null): ParsedAc
     raw.includes('停用应用密码') ||
     raw.includes('应用密码不可用');
 
+  const oauthReauthNeeded =
+    lower.includes('oauth_reauth_required') ||
+    lower.includes('invalid_grant') ||
+    lower.includes('interaction_required') ||
+    lower.includes('consent_required') ||
+    lower.includes('aadsts70008') ||
+    lower.includes('aadsts65001') ||
+    lower.includes('aadsts50076') ||
+    lower.includes('aadsts50079') ||
+    lower.includes('aadsts7000218') ||
+    raw.includes('OAuth2 授权已过期') ||
+    raw.includes('OAuth2 缺少') ||
+    raw.includes('Refresh Token 已失效');
+
   let kind: AccountErrorKind = 'network';
   if (
     basicAuthDisabled ||
+    oauthReauthNeeded ||
     authFused ||
     raw.includes('认证失败') ||
     raw.includes('安全拦截') ||
@@ -111,5 +129,6 @@ export function parseAccountConnectionError(lastError?: string | null): ParsedAc
     rawDetail,
     authFused,
     basicAuthDisabled,
+    oauthReauthNeeded,
   };
 }

@@ -31,6 +31,7 @@ export interface Account {
   imap_port: number;
   smtp_host?: string;
   smtp_port?: number;
+  auth_type?: 'password' | 'oauth2' | string;
   proxy_mode: 'auto_proxy' | 'direct' | 'custom' | string;
   custom_proxy: string;
   initial_fetch_limit: number;
@@ -45,6 +46,12 @@ export interface Account {
   unread_count: number;
   total_count: number;
   has_password: boolean;
+  has_oauth_token?: boolean;
+  oauth_provider?: string;
+  oauth_client_id?: string;
+  oauth_tenant?: string;
+  oauth_scope?: string;
+  oauth_expires_at?: string;
   full_sync_done?: boolean;
   syncing_full?: boolean;
   sync_queued?: boolean;
@@ -60,11 +67,50 @@ export interface AccountInput {
   imap_port?: number;
   smtp_host?: string;
   smtp_port?: number;
+  auth_type?: 'password' | 'oauth2' | string;
   password?: string;
+  oauth_ticket?: string;
+  oauth_provider?: string;
+  oauth_client_id?: string;
+  oauth_client_secret?: string;
+  oauth_tenant?: string;
+  oauth_refresh_token?: string;
   proxy_mode?: string;
   custom_proxy?: string;
   initial_fetch_limit?: number;
   enabled?: boolean;
+}
+
+export interface OutlookAuthFlowSnapshot {
+  flow_id: string;
+  mode: 'pkce' | 'device_code' | string;
+  status: 'pending' | 'authorized' | 'failed' | 'cancelled' | string;
+  auth_url?: string;
+  redirect_uri?: string;
+  user_code?: string;
+  verification_uri?: string;
+  expires_in?: number;
+  interval?: number;
+  resolved_client_id: string;
+  resolved_tenant: string;
+  resolved_email?: string;
+  oauth_ticket?: string;
+  expires_at?: string;
+  scope?: string;
+  error?: string;
+}
+
+export interface StartOutlookOAuthInput {
+  mode: 'pkce' | 'device_code';
+  account_id?: number;
+  email?: string;
+  client_id?: string;
+  client_secret?: string;
+  tenant?: string;
+  redirect_uri?: string;
+  proxy_mode?: string;
+  custom_proxy?: string;
+  include_smtp?: boolean;
 }
 
 export interface ProviderPreset {
@@ -354,6 +400,8 @@ export interface SystemSettings {
   tg_only_otp?: boolean;
   api_token?: string;
   totp_enabled?: boolean;
+  outlook_client_id?: string;
+  outlook_tenant?: string;
 }
 
 export interface ProxyCandidate {
@@ -377,6 +425,7 @@ export interface TestConnectionResult {
   latency_ms: number;
   effective_route: string;
   supports_idle: boolean;
+  auth_type?: string;
   error?: string;
 }
 
@@ -662,6 +711,35 @@ export const api = {
     request<Account>(`/api/accounts/${id}/sync-full`, { method: 'POST' }),
 
   syncAll: () => request<{ ok: boolean }>('/api/accounts/sync-all', { method: 'POST' }),
+
+  startOutlookOAuth: (input: StartOutlookOAuthInput) =>
+    request<OutlookAuthFlowSnapshot>('/api/oauth/outlook/start', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  getOutlookOAuthFlow: (flowId: string) =>
+    request<OutlookAuthFlowSnapshot>(
+      `/api/oauth/outlook/flow/${encodeURIComponent(flowId)}`
+    ),
+
+  completeOutlookOAuthCallback: (flowId: string, callbackUrlOrCode: string) =>
+    request<OutlookAuthFlowSnapshot>(
+      `/api/oauth/outlook/flow/${encodeURIComponent(flowId)}/callback`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ callback_url_or_code: callbackUrlOrCode }),
+      }
+    ),
+
+  cancelOutlookOAuthFlow: (flowId: string) =>
+    request<{ ok: boolean }>(
+      `/api/oauth/outlook/flow/${encodeURIComponent(flowId)}/cancel`,
+      {
+        method: 'POST',
+        body: '{}',
+      }
+    ),
 
   getSettings: () =>
     request<{

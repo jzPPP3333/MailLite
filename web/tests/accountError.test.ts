@@ -71,6 +71,37 @@ function assert(cond: unknown, msg: string): void {
     parsed.basicAuthDisabled === false,
     'proxy timeout must not set basicAuthDisabled'
   );
+  assert(
+    parsed.oauthReauthNeeded === false,
+    'proxy timeout must not set oauthReauthNeeded'
+  );
+}
+
+// 5. Outlook OAuth2 令牌过期 / 撤销识别回归
+{
+  const parsed = parseAccountConnectionError(
+    'Outlook OAuth2 授权已过期或被撤销，请点击账号「重新授权」（原始信息: invalid_grant: AADSTS70008: The provided authorization code or refresh token has expired）'
+  );
+  assert(parsed.kind === 'auth', 'oauth invalid_grant should be auth kind');
+  assert(
+    parsed.oauthReauthNeeded === true,
+    'oauth invalid_grant should flag oauthReauthNeeded=true'
+  );
+  assert(
+    parsed.basicAuthDisabled === false,
+    'oauth expired error should not set basicAuthDisabled'
+  );
+}
+
+{
+  const parsed = parseAccountConnectionError(
+    'Microsoft 要求该客户端配置有效的 Client Secret 或允许公共客户端流（AADSTS7000218）'
+  );
+  assert(parsed.kind === 'auth', 'AADSTS7000218 should be auth kind');
+  assert(
+    parsed.oauthReauthNeeded === true,
+    'AADSTS7000218 should flag oauthReauthNeeded=true'
+  );
 }
 
 console.log('accountError tests passed');

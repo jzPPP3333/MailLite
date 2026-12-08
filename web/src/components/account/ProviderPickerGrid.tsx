@@ -133,7 +133,7 @@ export const ProviderPickerGrid: React.FC<ProviderPickerGridProps> = ({
               <span
                 className={`shrink-0 px-2 py-0.5 rounded-md text-[10px] font-semibold ${
                   p.provider === 'outlook'
-                    ? 'bg-amber-50 text-amber-700 border border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30'
+                    ? 'bg-blue-50 text-blue-700 border border-blue-200/80 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30'
                     : 'bg-slate-100 text-slate-600 dark:bg-tg-elevated dark:text-tg-muted group-hover:bg-tg-accent/12 group-hover:text-tg-accent-ink dark:group-hover:bg-tg-accent/22 dark:group-hover:text-tg-accent-bright'
                 }`}
               >
@@ -145,7 +145,7 @@ export const ProviderPickerGrid: React.FC<ProviderPickerGridProps> = ({
               <div className="pt-2 border-t border-slate-100 dark:border-white/[0.07] flex items-center justify-between text-[11px]">
                 <span className="text-slate-400 dark:text-tg-subtle">
                   {p.provider === 'outlook'
-                    ? tr('微软已停用个人号应用密码', 'Personal app password disabled')
+                    ? tr('支持个人号与 M365 原生 OAuth2', 'Personal & M365 OAuth2 Ready')
                     : tr('官方后台入口', 'Security Console')}
                 </span>
                 <a
@@ -158,7 +158,7 @@ export const ProviderPickerGrid: React.FC<ProviderPickerGridProps> = ({
                   <KeyRound className="w-3 h-3" />
                   <span>
                     {p.provider === 'outlook'
-                      ? tr('转发与设置', 'Forwarding & IMAP')
+                      ? tr('IMAP 开关设置', 'IMAP Settings')
                       : tr('获取授权码', 'Get App Password')}
                   </span>
                   <ExternalLink className="w-3 h-3" />

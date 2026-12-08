@@ -72,8 +72,10 @@ func InferSMTPTarget(provider, email, imapHost string) (host string, port int, i
 		return "smtp.126.com", 465, true
 	case p == "icloud" || domain == "icloud.com" || domain == "me.com" || domain == "mac.com":
 		return "smtp.mail.me.com", 587, false
-	case p == "outlook" || domain == "outlook.com" || domain == "hotmail.com" || domain == "live.com" || domain == "msn.com":
+	case domain == "outlook.com" || domain == "hotmail.com" || domain == "live.com" || domain == "msn.com":
 		return "smtp-mail.outlook.com", 587, false
+	case p == "outlook":
+		return "smtp.office365.com", 587, false
 	case p == "yahoo" || strings.HasPrefix(domain, "yahoo.") || domain == "ymail.com":
 		return "smtp.mail.yahoo.com", 465, true
 	case p == "yandex" || strings.HasPrefix(domain, "yandex."):
@@ -178,6 +180,49 @@ func (a *loginFallbackAuth) Next(fromServer []byte, more bool) ([]byte, error) {
 	return nil, nil
 }
 
+// xoauth2SMTPAuth 实现基于 XOAUTH2 SASL 机制的 SMTP 认证（用于 Outlook / Microsoft 365 OAuth2 发信）
+type xoauth2SMTPAuth struct {
+	username      string
+	accessToken   string
+	host          string
+	done          bool
+	lastChallenge string
+}
+
+func (a *xoauth2SMTPAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	isLocalHost := a.host == "localhost" || a.host == "127.0.0.1" || a.host == "::1"
+	if !server.TLS && !isLocalHost {
+		return "", nil, errors.New("拒绝在非加密 SMTP 连接上发送 OAuth2 令牌")
+	}
+	supportsXOAuth2 := len(server.Auth) == 0
+	for _, mech := range server.Auth {
+		if strings.EqualFold(mech, "XOAUTH2") {
+			supportsXOAuth2 = true
+			break
+		}
+	}
+	if !supportsXOAuth2 {
+		return "", nil, fmt.Errorf("SMTP 服务器未启用 XOAUTH2 认证（服务器支持: %s）", strings.Join(server.Auth, ", "))
+	}
+	ir := fmt.Sprintf("user=%s\x01auth=Bearer %s\x01\x01", a.username, a.accessToken)
+	return "XOAUTH2", []byte(ir), nil
+}
+
+func (a *xoauth2SMTPAuth) Next(fromServer []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	if a.done {
+		return nil, errors.New("SMTP XOAUTH2 服务器返回了多余的质询")
+	}
+	a.done = true
+	if len(fromServer) > 0 {
+		a.lastChallenge = strings.TrimSpace(string(fromServer))
+	}
+	// 发送空行以接收服务器最终的 535 响应文本，保持 SMTP 会话状态同步
+	return []byte{}, nil
+}
+
 // SendMail 复用账号已存授权码与代理分流规则通过 SMTP 发送邮件，并将已发邮件落库同步到气泡流
 func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.MessageSummary, error) {
 	if in.AccountID <= 0 {
@@ -214,9 +259,18 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 	if err != nil {
 		return nil, err
 	}
-	pwd, err := m.store.DecryptAccountPassword(acc)
-	if err != nil {
-		return nil, fmt.Errorf("解密发件账号凭证失败: %w", err)
+	isOAuth := acc.AuthType == store.AuthTypeOAuth2
+	var pwd, oauthToken string
+	if isOAuth {
+		oauthToken, _, err = m.GetValidOAuthAccessToken(ctx, acc, false)
+		if err != nil {
+			return nil, fmt.Errorf("获取发件账号 OAuth2 访问令牌失败: %w", err)
+		}
+	} else {
+		pwd, err = m.store.DecryptAccountPassword(acc)
+		if err != nil {
+			return nil, fmt.Errorf("解密发件账号凭证失败: %w", err)
+		}
 	}
 
 	var inReplyTo, references string
@@ -348,14 +402,34 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 	proxyUsed := ResolveEffectiveProxy(acc.ProxyMode, acc.CustomProxy, settings.GlobalProxy)
 	smtpHost, smtpPort, implicitTLS := ResolveAccountSMTPTarget(acc)
 
-	if err := dialAndSendSMTP(ctx, smtpHost, smtpPort, implicitTLS, proxyUsed, acc.Email, pwd, rcptEmails, rawMIME); err != nil {
-		// 若未显式锁定 SMTP 端口且自定义邮箱默认推导的 465 直连失败，自动回退一次 587 STARTTLS
-		if acc.Provider == "custom" && acc.SMTPPort <= 0 && implicitTLS && smtpPort == 465 {
-			if err2 := dialAndSendSMTP(ctx, smtpHost, 587, false, proxyUsed, acc.Email, pwd, rcptEmails, rawMIME); err2 != nil {
-				return nil, fmt.Errorf("SMTP 发送失败 (%s:465/587): %w", smtpHost, err)
+	sendOnce := func(secretOrToken string) error {
+		return dialAndSendSMTPWithAuth(ctx, smtpHost, smtpPort, implicitTLS, proxyUsed, acc.Email, acc.AuthType, secretOrToken, rcptEmails, rawMIME)
+	}
+
+	if err := sendOnce(func() string {
+		if isOAuth {
+			return oauthToken
+		}
+		return pwd
+	}()); err != nil {
+		if isOAuth && ctx.Err() == nil && !IsBasicAuthDisabled(err) && isLikelyOAuthSMTPAuthError(err) {
+			if freshTok, _, fErr := m.GetValidOAuthAccessToken(ctx, acc, true); fErr == nil && freshTok != "" {
+				err = sendOnce(freshTok)
 			}
-		} else {
-			return nil, fmt.Errorf("SMTP 发送失败 (%s:%d): %w", smtpHost, smtpPort, err)
+		}
+		if err != nil {
+			// 若未显式锁定 SMTP 端口且自定义邮箱默认推导的 465 直连失败，自动回退一次 587 STARTTLS
+			if acc.Provider == "custom" && acc.SMTPPort <= 0 && implicitTLS && smtpPort == 465 {
+				cred := pwd
+				if isOAuth {
+					cred = oauthToken
+				}
+				if err2 := dialAndSendSMTPWithAuth(ctx, smtpHost, 587, false, proxyUsed, acc.Email, acc.AuthType, cred, rcptEmails, rawMIME); err2 != nil {
+					return nil, fmt.Errorf("SMTP 发送失败 (%s:465/587): %w", smtpHost, err)
+				}
+			} else {
+				return nil, fmt.Errorf("SMTP 发送失败 (%s:%d): %w", smtpHost, smtpPort, err)
+			}
 		}
 	}
 
@@ -424,6 +498,17 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 	return summary, nil
 }
 
+func isLikelyOAuthSMTPAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "535") ||
+		strings.Contains(lower, "xoauth2") ||
+		strings.Contains(lower, "authentication unsuccessful") ||
+		strings.Contains(lower, "invalid credentials")
+}
+
 func dialAndSendSMTP(
 	ctx context.Context,
 	host string,
@@ -432,6 +517,21 @@ func dialAndSendSMTP(
 	proxyURL string,
 	fromEmail string,
 	password string,
+	rcptEmails []string,
+	rawMIME []byte,
+) error {
+	return dialAndSendSMTPWithAuth(ctx, host, port, implicitTLS, proxyURL, fromEmail, store.AuthTypePassword, password, rcptEmails, rawMIME)
+}
+
+func dialAndSendSMTPWithAuth(
+	ctx context.Context,
+	host string,
+	port int,
+	implicitTLS bool,
+	proxyURL string,
+	fromEmail string,
+	authType string,
+	secretOrToken string,
 	rcptEmails []string,
 	rawMIME []byte,
 ) error {
@@ -480,14 +580,34 @@ func dialAndSendSMTP(
 	}
 	defer func() { _ = client.Close() }()
 
-	auth := &loginFallbackAuth{
-		username: fromEmail,
-		password: password,
-		host:     host,
+	var auth smtp.Auth
+	var xoAuth *xoauth2SMTPAuth
+	if authType == store.AuthTypeOAuth2 {
+		xoAuth = &xoauth2SMTPAuth{
+			username:    fromEmail,
+			accessToken: secretOrToken,
+			host:        host,
+		}
+		auth = xoAuth
+	} else {
+		auth = &loginFallbackAuth{
+			username: fromEmail,
+			password: secretOrToken,
+			host:     host,
+		}
 	}
 	if err := client.Auth(auth); err != nil {
+		if xoAuth != nil && xoAuth.lastChallenge != "" {
+			err = fmt.Errorf("%w (XOAUTH2: %s)", err, xoAuth.lastChallenge)
+		}
 		if IsBasicAuthDisabled(err) {
+			if authType == store.AuthTypeOAuth2 {
+				return fmt.Errorf("SMTP 发信受限：微软当前已禁用该账号的 SMTP AUTH（部分个人 Outlook 或未开启 SMTP AUTH 的企业邮箱会返回此限制；IMAP 收信仍可正常使用）: %w", err)
+			}
 			return fmt.Errorf("SMTP 认证失败：邮件服务器已停用基本认证（Basic Auth / 应用密码不可用，需 OAuth2）: %w", err)
+		}
+		if authType == store.AuthTypeOAuth2 && strings.Contains(strings.ToLower(err.Error()), "535") {
+			return fmt.Errorf("SMTP XOAUTH2 认证失败（若该账号原从 Lite 版或仅 IMAP 授权导入，请编辑账号重新授权并包含 SMTP.Send 权限）: %w", err)
 		}
 		return fmt.Errorf("SMTP 认证失败: %w", err)
 	}

@@ -58,6 +58,7 @@ type flagMutation struct {
 // AccountWorker 维护单个邮箱账号的常驻连接、增量同步与 IMAP IDLE 秒级监听
 type AccountWorker struct {
 	accountID      int64
+	manager        *Manager
 	store          *store.Store
 	hub            *notify.Hub
 	attachmentsDir string
@@ -788,6 +789,107 @@ func (w *AccountWorker) loop(ctx context.Context) {
 	}
 }
 
+func (w *AccountWorker) getOAuthAccessToken(ctx context.Context, acc *store.Account, forceRefresh bool) (string, error) {
+	if w.manager != nil {
+		tok, _, err := w.manager.GetValidOAuthAccessToken(ctx, acc, forceRefresh)
+		return tok, err
+	}
+	cred, err := w.store.DecryptAccountOAuth(acc)
+	if err != nil {
+		return "", err
+	}
+	if !forceRefresh && strings.TrimSpace(cred.AccessToken) != "" &&
+		!cred.ExpiresAt.IsZero() && time.Now().UTC().Add(oauthTokenRefreshLeadTime).Before(cred.ExpiresAt) {
+		return cred.AccessToken, nil
+	}
+	settings, _ := w.store.GetSettings()
+	cid, tenant := resolveEffectiveOutlookClientAndTenant("", "", cred, settings)
+	httpCli, _, err := newOAuthHTTPClient(acc.ProxyMode, acc.CustomProxy, settings.GlobalProxy, 20*time.Second)
+	if err != nil {
+		return "", err
+	}
+	updated, err := refreshOutlookCredentialsWithClient(ctx, httpCli, cred, cid, tenant)
+	if err != nil {
+		return "", err
+	}
+	if sErr := w.store.SaveAccountOAuth(acc.ID, updated); sErr != nil {
+		return "", sErr
+	}
+	return updated.AccessToken, nil
+}
+
+func (w *AccountWorker) dialAndAuthenticateSession(
+	ctx context.Context,
+	acc *store.Account,
+	proxyUsed string,
+	unilateral *imapclient.UnilateralDataHandler,
+) (*imapclient.Client, net.Conn, func(), error) {
+	isOAuth := acc.AuthType == store.AuthTypeOAuth2
+	var pwd string
+	var err error
+	if !isOAuth {
+		pwd, err = w.store.DecryptAccountPassword(acc)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("解密本地保存的密码失败: %w", err)
+		}
+	}
+
+	attempt := func(forceRefresh bool) (*imapclient.Client, net.Conn, func(), error) {
+		var oauthToken string
+		if isOAuth {
+			oauthToken, err = w.getOAuthAccessToken(ctx, acc, forceRefresh)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+		}
+
+		client, rawConn, dErr := DialIMAPTLS(ctx, acc.IMAPHost, acc.IMAPPort, proxyUsed, unilateral)
+		if dErr != nil {
+			return nil, nil, nil, dErr
+		}
+		w.setActiveConn(rawConn)
+		sessionDone := make(chan struct{})
+		go func() {
+			select {
+			case <-sessionDone:
+			case <-ctx.Done():
+				_ = rawConn.Close()
+			}
+		}()
+		cleanup := func() {
+			close(sessionDone)
+			w.clearActiveConn(rawConn)
+			_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
+			_ = client.Close()
+		}
+
+		// 1. 登录前若为网易邮箱且支持 ID，先发一次客户端声明；登录后再发一次，双重兼容网易各机房节点
+		if NeedsNeteaseID(acc.Provider, acc.IMAPHost) {
+			_ = sendClientID(ctx, client, rawConn)
+		}
+
+		var loginErr error
+		if isOAuth {
+			loginErr = authenticateIMAPWithToken(ctx, rawConn, client, acc.Email, oauthToken)
+		} else {
+			loginErr = runWithConnTimeout(ctx, rawConn, 20*time.Second, func() error {
+				return client.Login(acc.Email, pwd).Wait()
+			})
+		}
+		if loginErr != nil {
+			cleanup()
+			return nil, nil, nil, loginErr
+		}
+		return client, rawConn, cleanup, nil
+	}
+
+	client, rawConn, cleanup, err := attempt(false)
+	if err != nil && isOAuth && ctx.Err() == nil && isLikelyOAuthIMAPRejection(err) {
+		client, rawConn, cleanup, err = attempt(true)
+	}
+	return client, rawConn, cleanup, err
+}
+
 func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) error {
 	defer func() {
 		if w.fullGate != nil {
@@ -800,11 +902,6 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 
 	_ = w.store.UpdateAccountStatus(acc.ID, "connecting", "", false)
 	w.broadcastAccountUpdate()
-
-	pwd, err := w.store.DecryptAccountPassword(acc)
-	if err != nil {
-		return fmt.Errorf("解密本地保存的密码失败: %w", err)
-	}
 
 	settings, _ := w.store.GetSettings()
 	proxyUsed := ResolveEffectiveProxy(acc.ProxyMode, acc.CustomProxy, settings.GlobalProxy)
@@ -821,36 +918,11 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		},
 	}
 
-	client, rawConn, err := DialIMAPTLS(ctx, acc.IMAPHost, acc.IMAPPort, proxyUsed, unilateral)
+	client, rawConn, cleanupSession, err := w.dialAndAuthenticateSession(ctx, acc, proxyUsed, unilateral)
 	if err != nil {
 		return err
 	}
-	w.setActiveConn(rawConn)
-	sessionDone := make(chan struct{})
-	go func() {
-		select {
-		case <-sessionDone:
-		case <-ctx.Done():
-			_ = rawConn.Close()
-		}
-	}()
-	defer func() {
-		close(sessionDone)
-		w.clearActiveConn(rawConn)
-		_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
-		_ = client.Close()
-	}()
-
-	// 1. 登录前若为网易邮箱且支持 ID，先发一次客户端声明；登录后再发一次，双重兼容网易各机房节点
-	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) {
-		_ = sendClientID(ctx, client, rawConn)
-	}
-
-	if err := runWithConnTimeout(ctx, rawConn, 20*time.Second, func() error {
-		return client.Login(acc.Email, pwd).Wait()
-	}); err != nil {
-		return err
-	}
+	defer cleanupSession()
 
 	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || client.Caps().Has(imap.CapID) {
 		_ = sendClientID(ctx, client, rawConn)
@@ -1030,6 +1102,9 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		}
 		if !freshAcc.Enabled {
 			return errAccountDisabled
+		}
+		if freshAcc.AuthType == store.AuthTypeOAuth2 && w.manager != nil {
+			w.manager.RefreshAccountOAuthIfNeeded(ctx, freshAcc.ID)
 		}
 
 		if w.hasPendingSentAppends() {

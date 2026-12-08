@@ -105,8 +105,8 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
 
       <div className="p-3 rounded-xl bg-slate-50 dark:bg-tg-canvas/70 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 leading-relaxed">
         {tr(
-          '每行填写一个账号，自动根据邮箱域名匹配 IMAP 服务器与代理分流规则；如需一对一绑定固定代理 IP，可在第 3 列附上代理地址（或填 direct 强制直连）。支持分隔符 ',
-          'Enter one account per line. IMAP host and proxy rules are auto-matched by domain; append an optional 3rd column to bind a dedicated proxy IP (or direct). Supported delimiters: '
+          '每行填写一个账号，自动根据邮箱域名匹配 IMAP 服务器与代理分流规则；Outlook OAuth2 令牌号直接粘贴 4 段格式即可自动识别 refresh_token 与 client_id；如需绑定固定代理，可在末尾附上代理地址（或填 direct 强制直连）。支持分隔符 ',
+          'Enter one account per line. IMAP host and proxy rules are auto-matched by domain; Outlook OAuth2 tokens (4-column format) auto-detect refresh_token & client_id; append a proxy URL (or direct) at the end if needed. Supported delimiters: '
         )}
         <code className="px-1 py-0.5 bg-slate-200/70 dark:bg-slate-700 rounded">
           ----
@@ -115,7 +115,8 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
         <pre className="mt-1.5 text-[11px] font-mono text-slate-700 dark:text-slate-300 overflow-x-auto">
           {`sub01@gmail.com----abcd efgh ijkl mnop
 sub02@gmail.com----wxyz abcd efgh ijkl----socks5://user:pass@1.2.3.4:1080
-sub03@icloud.com----app-specific-password----1.2.3.5:8080:proxyuser:proxypass
+sub03@outlook.com----pass----M.C5xx_refresh_token----client-uuid
+sub04@icloud.com----app-specific-password----1.2.3.5:8080:proxyuser:proxypass
 123456@qq.com----qq16charauthcode`}
         </pre>
       </div>

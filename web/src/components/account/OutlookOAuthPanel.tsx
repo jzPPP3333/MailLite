@@ -1,0 +1,892 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ClipboardCopy,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  RefreshCw,
+  ShieldCheck,
+  Terminal,
+  XCircle,
+} from 'lucide-react';
+import {
+  api,
+  copyText,
+  type Account,
+  type OutlookAuthFlowSnapshot,
+} from '../../api/client';
+import { IS_LITE_EDITION } from '../../edition';
+import { useI18n } from '../../i18n';
+import { openExternalUrl } from '../../platform/bridge';
+
+const ENTRA_REGISTER_URL =
+  'https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade/quickStartType~/null/isMSAApp~/true';
+
+export interface OutlookOAuthAuthorizedPayload {
+  ticket: string;
+  resolvedEmail?: string;
+  clientId?: string;
+  tenant?: string;
+  expiresAt?: string;
+  scope?: string;
+}
+
+export interface OutlookOAuthPanelProps {
+  editingAccount: Account | null;
+  email: string;
+  proxyMode: string;
+  customProxy: string;
+  globalClientId: string;
+  globalTenant: string;
+  inputSource: 'browser' | 'token';
+  onInputSourceChange: (mode: 'browser' | 'token') => void;
+  clientId: string;
+  onClientIdChange: (v: string) => void;
+  tenant: string;
+  onTenantChange: (v: string) => void;
+  clientSecret: string;
+  onClientSecretChange: (v: string) => void;
+  refreshToken: string;
+  onRefreshTokenChange: (v: string) => void;
+  oauthTicket: string;
+  authorizedMeta: {
+    resolvedEmail?: string;
+    expiresAt?: string;
+    clientId?: string;
+    tenant?: string;
+    scope?: string;
+  } | null;
+  onAuthorized: (res: OutlookOAuthAuthorizedPayload) => void;
+  onClearAuthorized: () => void;
+  isReauthNeeded?: boolean;
+  inputCls: string;
+}
+
+function maskClientId(id: string): string {
+  const clean = id.trim();
+  if (clean.length <= 14) return clean;
+  return `${clean.slice(0, 8)}…${clean.slice(-4)}`;
+}
+
+function formatExpiryLabel(iso?: string, tr?: (zh: string, en: string) => string): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return iso;
+  const diffMin = Math.round((ts - Date.now()) / 60000);
+  if (diffMin <= 0) {
+    return tr
+      ? tr('访问令牌已到自动续期窗口（后台自动刷新）', 'Access token due for auto-refresh')
+      : 'Expired / auto-refresh';
+  }
+  const timeStr = new Date(ts).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return tr
+    ? tr(`Access Token 有效至 ${timeStr}（约 ${diffMin} 分钟，过期前自动无感刷新）`, `Token valid until ${timeStr} (~${diffMin}m, auto-refreshed)`)
+    : `${timeStr} (~${diffMin}m)`;
+}
+
+export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
+  editingAccount,
+  email,
+  proxyMode,
+  customProxy,
+  globalClientId,
+  globalTenant,
+  inputSource,
+  onInputSourceChange,
+  clientId,
+  onClientIdChange,
+  tenant,
+  onTenantChange,
+  clientSecret,
+  onClientSecretChange,
+  refreshToken,
+  onRefreshTokenChange,
+  oauthTicket,
+  authorizedMeta,
+  onAuthorized,
+  onClearAuthorized,
+  isReauthNeeded,
+  inputCls,
+}) => {
+  const { tr } = useI18n();
+  const effectiveClientId = useMemo(
+    () =>
+      clientId.trim() ||
+      editingAccount?.oauth_client_id?.trim() ||
+      globalClientId.trim(),
+    [clientId, editingAccount?.oauth_client_id, globalClientId]
+  );
+  const effectiveTenant = useMemo(
+    () =>
+      tenant.trim() ||
+      editingAccount?.oauth_tenant?.trim() ||
+      globalTenant.trim() ||
+      'common',
+    [tenant, editingAccount?.oauth_tenant, globalTenant]
+  );
+
+  const [appConfigOpen, setAppConfigOpen] = useState<boolean>(() => !effectiveClientId);
+  const [customTenantMode, setCustomTenantMode] = useState<boolean>(() => {
+    const t = (tenant || editingAccount?.oauth_tenant || '').trim();
+    return Boolean(t && !['common', 'consumers', 'organizations'].includes(t));
+  });
+  const [flow, setFlow] = useState<OutlookAuthFlowSnapshot | null>(null);
+  const [startingMode, setStartingMode] = useState<'pkce' | 'device_code' | null>(null);
+  const [flowError, setFlowError] = useState('');
+  const [manualCallbackOpen, setManualCallbackOpen] = useState(false);
+  const [manualCallbackInput, setManualCallbackInput] = useState('');
+  const [submittingManual, setSubmittingManual] = useState(false);
+  const [showToken, setShowToken] = useState(false);
+  const [showSecret, setShowSecret] = useState(false);
+  const [copiedTag, setCopiedTag] = useState('');
+
+  const flowRef = useRef<OutlookAuthFlowSnapshot | null>(null);
+  const pollingInFlightRef = useRef(false);
+  const autoOpenedGlobalRef = useRef(false);
+
+  useEffect(() => {
+    flowRef.current = flow;
+  }, [flow]);
+
+  // 首次异步拉取到全局 Client ID 时若用户尚未展开手动编辑，保持收起；否则缺少时展开指引
+  useEffect(() => {
+    if (!autoOpenedGlobalRef.current && effectiveClientId) {
+      autoOpenedGlobalRef.current = true;
+      setAppConfigOpen(false);
+    }
+  }, [effectiveClientId]);
+
+  // 切换编辑账号时重置临时 Flow 状态
+  useEffect(() => {
+    setFlow(null);
+    setFlowError('');
+    setManualCallbackOpen(false);
+    setManualCallbackInput('');
+  }, [editingAccount?.id]);
+
+  // 组件卸载时兜底清理未完成的后端本地回调监听，释放临时端口
+  useEffect(() => {
+    return () => {
+      const pending = flowRef.current;
+      if (pending && pending.status === 'pending' && pending.flow_id) {
+        api.cancelOutlookOAuthFlow(pending.flow_id).catch(() => null);
+      }
+    };
+  }, []);
+
+  // 轮询待授权 Flow 状态
+  useEffect(() => {
+    if (!flow || flow.status !== 'pending') return;
+    const flowId = flow.flow_id;
+
+    const timer = window.setInterval(async () => {
+      if (pollingInFlightRef.current) return;
+      pollingInFlightRef.current = true;
+      try {
+        const snap = await api.getOutlookOAuthFlow(flowId);
+        setFlow(snap);
+        if (snap.status === 'authorized' && snap.oauth_ticket) {
+          onAuthorized({
+            ticket: snap.oauth_ticket,
+            resolvedEmail: snap.resolved_email,
+            clientId: snap.resolved_client_id,
+            tenant: snap.resolved_tenant,
+            expiresAt: snap.expires_at,
+            scope: snap.scope,
+          });
+        } else if (snap.status === 'failed') {
+          setFlowError(
+            snap.error ||
+              tr('Microsoft 授权未完成，请重试。', 'Microsoft authorization did not complete.')
+          );
+        }
+      } catch {
+        // 轮询偶发抖动忽略，等待下一次
+      } finally {
+        pollingInFlightRef.current = false;
+      }
+    }, 1200);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [flow, onAuthorized, tr]);
+
+  const markCopied = async (tag: string, text: string) => {
+    const ok = await copyText(text);
+    if (ok) {
+      setCopiedTag(tag);
+      window.setTimeout(() => {
+        setCopiedTag((prev) => (prev === tag ? '' : prev));
+      }, 1800);
+    }
+  };
+
+  const handleStartFlow = async (mode: 'pkce' | 'device_code') => {
+    if (proxyMode === 'custom' && !customProxy.trim()) {
+      setFlowError(
+        tr(
+          '当前选择了自定义代理，请先在下方高级选项中填写代理地址。',
+          'Custom proxy is selected; please enter the proxy URL under Advanced Options first.'
+        )
+      );
+      return;
+    }
+    if (!effectiveClientId) {
+      setAppConfigOpen(true);
+      setFlowError(
+        tr(
+          '请先填写 Microsoft Entra 应用的 Client ID（仅需配置一次，后续账号可自动复用）。',
+          'Please enter a Microsoft Entra Client ID first (configured once and reused automatically).'
+        )
+      );
+      return;
+    }
+
+    if (flow?.status === 'pending' && flow.flow_id) {
+      await api.cancelOutlookOAuthFlow(flow.flow_id).catch(() => null);
+    }
+
+    setStartingMode(mode);
+    setFlowError('');
+    setManualCallbackInput('');
+    onClearAuthorized();
+
+    try {
+      const snap = await api.startOutlookOAuth({
+        mode,
+        account_id: editingAccount?.id,
+        email: email.trim() || undefined,
+        client_id: clientId.trim() || undefined,
+        client_secret: clientSecret.trim() || undefined,
+        tenant: tenant.trim() || undefined,
+        proxy_mode: proxyMode,
+        custom_proxy: customProxy.trim() || undefined,
+        include_smtp: !IS_LITE_EDITION,
+      });
+      setFlow(snap);
+      if (mode === 'pkce' && snap.auth_url) {
+        await openExternalUrl(snap.auth_url);
+      } else if (mode === 'device_code' && snap.verification_uri) {
+        await openExternalUrl(snap.verification_uri);
+      }
+    } catch (err: unknown) {
+      setFlow(null);
+      setFlowError(
+        err instanceof Error
+          ? err.message
+          : tr('无法启动 Microsoft OAuth2 授权流程', 'Failed to start Microsoft OAuth2 flow')
+      );
+    } finally {
+      setStartingMode(null);
+    }
+  };
+
+  const handleCancelFlow = async () => {
+    const active = flow;
+    setFlow(null);
+    setFlowError('');
+    if (active?.flow_id) {
+      await api.cancelOutlookOAuthFlow(active.flow_id).catch(() => null);
+    }
+  };
+
+  const handleCompleteManualCallback = async () => {
+    if (!flow?.flow_id || !manualCallbackInput.trim()) return;
+    setSubmittingManual(true);
+    setFlowError('');
+    try {
+      const snap = await api.completeOutlookOAuthCallback(
+        flow.flow_id,
+        manualCallbackInput.trim()
+      );
+      setFlow(snap);
+      if (snap.status === 'authorized' && snap.oauth_ticket) {
+        onAuthorized({
+          ticket: snap.oauth_ticket,
+          resolvedEmail: snap.resolved_email,
+          clientId: snap.resolved_client_id,
+          tenant: snap.resolved_tenant,
+          expiresAt: snap.expires_at,
+          scope: snap.scope,
+        });
+      }
+    } catch (err: unknown) {
+      setFlowError(
+        err instanceof Error
+          ? err.message
+          : tr('回调链接或授权码校验失败', 'Failed to validate callback URL or authorization code')
+      );
+    } finally {
+      setSubmittingManual(false);
+    }
+  };
+
+  const hasSavedOAuth =
+    editingAccount?.auth_type === 'oauth2' && Boolean(editingAccount.has_oauth_token);
+  const tenantPresets = ['common', 'consumers', 'organizations'];
+
+  return (
+    <div className="space-y-3">
+      {/* 已有 OAuth2 凭据状态提示（编辑模式） */}
+      {hasSavedOAuth && !oauthTicket && (
+        <div
+          className={`p-3 rounded-xl border flex items-start justify-between gap-2 ${
+            isReauthNeeded
+              ? 'border-amber-200 bg-amber-50/80 text-amber-950 dark:border-amber-500/35 dark:bg-amber-500/10 dark:text-amber-100'
+              : 'border-emerald-200/80 bg-emerald-50/75 text-emerald-950 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-100'
+          }`}
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <ShieldCheck
+              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                isReauthNeeded
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            />
+            <div className="space-y-0.5 min-w-0 text-[11.5px]">
+              <div className="font-semibold">
+                {isReauthNeeded
+                  ? tr(
+                      '当前 OAuth2 授权已失效，请重新授权或更换 Refresh Token',
+                      'Current OAuth2 grant needs re-authorization'
+                    )
+                  : tr(
+                      '已绑定 Microsoft OAuth2 凭证（支持后台自动刷新）',
+                      'Microsoft OAuth2 Connected (Auto-Refresh Active)'
+                    )}
+              </div>
+              <div className="text-[11px] opacity-85 break-words">
+                {[
+                  editingAccount.oauth_client_id
+                    ? `Client: ${maskClientId(editingAccount.oauth_client_id)}`
+                    : '',
+                  editingAccount.oauth_tenant
+                    ? `Tenant: ${editingAccount.oauth_tenant}`
+                    : '',
+                  editingAccount.oauth_expires_at
+                    ? formatExpiryLabel(editingAccount.oauth_expires_at, tr)
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </div>
+              {!IS_LITE_EDITION &&
+                editingAccount.oauth_scope &&
+                !editingAccount.oauth_scope.toLowerCase().includes('smtp.send') && (
+                  <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                    {tr(
+                      '提示：当前令牌仅含收信权限 (IMAP)，如需 Full 版发信可点击下方重新浏览器授权补充 SMTP.Send。',
+                      'Note: Current token only covers IMAP read. Re-authorize in browser to grant SMTP.Send for outgoing mail.'
+                    )}
+                  </div>
+                )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 本轮刚完成浏览器/设备码授权的绿卡 */}
+      {oauthTicket && (
+        <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/90 text-emerald-950 dark:border-emerald-500/35 dark:bg-emerald-950/35 dark:text-emerald-100 flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2 min-w-0">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5 text-[11.5px] min-w-0">
+              <div className="font-semibold text-emerald-900 dark:text-emerald-200">
+                {tr(
+                  'Microsoft OAuth2 授权成功，凭证已就绪',
+                  'Microsoft OAuth2 Authorized'
+                )}
+              </div>
+              <div className="text-[11px] opacity-90 break-words">
+                {authorizedMeta?.resolvedEmail
+                  ? tr(
+                      `授权账号：${authorizedMeta.resolvedEmail}`,
+                      `Signed in as: ${authorizedMeta.resolvedEmail}`
+                    )
+                  : tr('点击右下角保存即可完成接入', 'Click Save below to finish setup')}
+                {authorizedMeta?.expiresAt
+                  ? ` · ${formatExpiryLabel(authorizedMeta.expiresAt, tr)}`
+                  : ''}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setFlow(null);
+              onClearAuthorized();
+            }}
+            className="text-[11px] font-medium text-emerald-800 dark:text-emerald-200 hover:underline shrink-0 cursor-pointer"
+          >
+            {tr('重新授权', 'Re-auth')}
+          </button>
+        </div>
+      )}
+
+      {/* 授权来源切换：浏览器 / 设备码登录 vs 导入 Refresh Token */}
+      <div className="grid grid-cols-2 p-0.5 rounded-lg bg-slate-100 dark:bg-tg-canvas border border-slate-200/80 dark:border-white/[0.08]">
+        <button
+          type="button"
+          onClick={() => onInputSourceChange('browser')}
+          className={`py-1.5 px-2 rounded-md text-[11.5px] font-medium transition-colors cursor-pointer ${
+            inputSource === 'browser'
+              ? 'bg-white dark:bg-tg-elevated text-slate-900 dark:text-white shadow-2xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+          }`}
+        >
+          {tr('浏览器 / 设备码登录', 'Browser / Device Login')}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            onInputSourceChange('token');
+            if (flow?.status === 'pending') {
+              void handleCancelFlow();
+            }
+          }}
+          className={`py-1.5 px-2 rounded-md text-[11.5px] font-medium transition-colors cursor-pointer ${
+            inputSource === 'token'
+              ? 'bg-white dark:bg-tg-elevated text-slate-900 dark:text-white shadow-2xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+          }`}
+        >
+          {tr('导入 Refresh Token', 'Import Refresh Token')}
+        </button>
+      </div>
+
+      {inputSource === 'browser' ? (
+        <div className="space-y-2.5">
+          {!flow || flow.status !== 'pending' ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={startingMode !== null}
+                onClick={() => void handleStartFlow('pkce')}
+                className="flex-1 min-w-[200px] inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#106ebe] text-white font-semibold shadow-2xs transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                {startingMode === 'pkce' ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <KeyRound className="w-4 h-4" />
+                )}
+                <span>
+                  {oauthTicket || hasSavedOAuth
+                    ? tr('重新通过 Microsoft 浏览器登录', 'Re-authenticate in Browser')
+                    : tr('使用 Microsoft 浏览器登录', 'Sign in with Microsoft')}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={startingMode !== null}
+                onClick={() => void handleStartFlow('device_code')}
+                title={tr(
+                  '适用于无桌面环境（NAS / Docker / 远程 SSH），在任意设备上打开网页输入 8 位代码完成授权',
+                  'Ideal for NAS / Docker / SSH servers: open URL on any device and enter code'
+                )}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-tg-border-strong bg-white hover:bg-slate-50 dark:bg-tg-elevated dark:hover:bg-tg-hover text-slate-700 dark:text-slate-200 font-medium transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                {startingMode === 'device_code' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Terminal className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                )}
+                <span>{tr('设备码登录', 'Device Code')}</span>
+              </button>
+            </div>
+          ) : flow.mode === 'device_code' ? (
+            /* Device Code Flow 等待卡片 */
+            <div className="p-3.5 rounded-xl border border-blue-200/90 bg-blue-50/70 dark:border-blue-500/35 dark:bg-blue-950/25 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-blue-900 dark:text-blue-200">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-blue-400" />
+                  <span>
+                    {tr('正在等待设备码授权完成…', 'Waiting for Device Code authorization…')}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCancelFlow()}
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 cursor-pointer"
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  <span>{tr('取消', 'Cancel')}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="px-3 py-1.5 rounded-lg bg-white dark:bg-tg-input border border-blue-200 dark:border-blue-500/30 font-mono text-sm font-bold tracking-wider text-slate-900 dark:text-white select-all">
+                  {flow.user_code || '--------'}
+                </div>
+                {flow.user_code && (
+                  <button
+                    type="button"
+                    onClick={() => void markCopied('device_code', flow.user_code || '')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-blue-100/70 dark:bg-white/10 dark:hover:bg-white/15 border border-blue-200 dark:border-blue-400/30 text-blue-800 dark:text-blue-200 font-medium cursor-pointer"
+                  >
+                    <ClipboardCopy className="w-3.5 h-3.5" />
+                    <span>
+                      {copiedTag === 'device_code'
+                        ? tr('已复制代码', 'Copied')
+                        : tr('复制代码', 'Copy Code')}
+                    </span>
+                  </button>
+                )}
+                {flow.verification_uri && (
+                  <button
+                    type="button"
+                    onClick={() => void openExternalUrl(flow.verification_uri || '')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0078d4] hover:bg-[#106ebe] text-white font-medium cursor-pointer"
+                  >
+                    <span>{tr('打开 Microsoft 验证页', 'Open Verification Page')}</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                {tr(
+                  '请在任意浏览器打开验证页面并粘贴上方代码登录 Microsoft 账号；完成同意授权后本窗口将自动识别。',
+                  'Open the verification page in any browser, enter the code above, and approve access. This window updates automatically.'
+                )}
+              </p>
+            </div>
+          ) : (
+            /* PKCE 浏览器回调等待卡片 */
+            <div className="p-3.5 rounded-xl border border-blue-200/90 bg-blue-50/70 dark:border-blue-500/35 dark:bg-blue-950/25 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-blue-900 dark:text-blue-200">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-blue-400" />
+                  <span>
+                    {tr('请在已打开的浏览器窗口中登录 Microsoft…', 'Complete sign-in in your browser…')}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCancelFlow()}
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 cursor-pointer"
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  <span>{tr('取消等待', 'Cancel')}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {flow.auth_url && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void openExternalUrl(flow.auth_url || '')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-blue-100/70 dark:bg-white/10 dark:hover:bg-white/15 border border-blue-200 dark:border-blue-400/30 text-blue-800 dark:text-blue-200 text-[11px] font-medium cursor-pointer"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>{tr('重新打开登录页', 'Open Sign-in Page')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void markCopied('auth_url', flow.auth_url || '')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-blue-100/70 dark:bg-white/10 dark:hover:bg-white/15 border border-blue-200 dark:border-blue-400/30 text-blue-800 dark:text-blue-200 text-[11px] font-medium cursor-pointer"
+                    >
+                      <ClipboardCopy className="w-3 h-3" />
+                      <span>
+                        {copiedTag === 'auth_url'
+                          ? tr('已复制链接', 'Copied URL')
+                          : tr('复制登录链接', 'Copy Sign-in URL')}
+                      </span>
+                    </button>
+                  </>
+                )}
+              </div>
+
+              <div className="pt-1 border-t border-blue-200/60 dark:border-blue-500/20">
+                <button
+                  type="button"
+                  onClick={() => setManualCallbackOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-800 dark:text-blue-300 hover:underline cursor-pointer"
+                >
+                  {manualCallbackOpen ? (
+                    <ChevronDown className="w-3 h-3" />
+                  ) : (
+                    <ChevronRight className="w-3 h-3" />
+                  )}
+                  <span>
+                    {tr(
+                      '远程部署 / 无法自动回跳 localhost？点此手动粘贴回调 URL',
+                      'Remote server / localhost blocked? Paste callback URL or code manually'
+                    )}
+                  </span>
+                </button>
+
+                {manualCallbackOpen && (
+                  <div className="mt-2 space-y-2">
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {tr(
+                        `在登录完成浏览器跳转到 ${flow.redirect_uri || 'http://localhost'} 后（即使页面提示无法连接），复制浏览器地址栏完整 URL 或其中的 code= 参数粘贴到下方：`,
+                        `After Microsoft redirects to ${flow.redirect_uri || 'http://localhost'} (even if connection fails), copy the full address-bar URL or code parameter below:`
+                      )}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={manualCallbackInput}
+                        onChange={(e) => setManualCallbackInput(e.target.value)}
+                        placeholder="http://localhost:xxxx/?code=M.C5xx...&state=..."
+                        className={`${inputCls} font-mono text-[11px]`}
+                      />
+                      <button
+                        type="button"
+                        disabled={submittingManual || !manualCallbackInput.trim()}
+                        onClick={() => void handleCompleteManualCallback()}
+                        className="shrink-0 inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-[#0078d4] hover:bg-[#106ebe] text-white font-medium disabled:opacity-50 cursor-pointer"
+                      >
+                        {submittingManual ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        )}
+                        <span>{tr('提交完成', 'Submit')}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* 直接导入 Refresh Token 标签页 */
+        <div className="space-y-2">
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="font-medium text-slate-700 dark:text-slate-300">
+                Refresh Token
+                {hasSavedOAuth && !refreshToken && (
+                  <span className="text-slate-400 dark:text-slate-500 font-normal ml-1">
+                    {tr('（留空保持已存令牌）', '(Leave blank to keep existing)')}
+                  </span>
+                )}
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowToken((v) => !v)}
+                className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+              >
+                {showToken ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                <span>{showToken ? tr('隐藏', 'Hide') : tr('显示', 'Show')}</span>
+              </button>
+            </div>
+            {showToken ? (
+              <textarea
+                rows={3}
+                value={refreshToken}
+                onChange={(e) => onRefreshTokenChange(e.target.value)}
+                placeholder="M.C5xx_xxx..."
+                className={`${inputCls} font-mono text-[11px]`}
+              />
+            ) : (
+              <input
+                type="password"
+                autoComplete="off"
+                value={refreshToken}
+                onChange={(e) => onRefreshTokenChange(e.target.value)}
+                placeholder={
+                  hasSavedOAuth
+                    ? tr('••••••••（如需替换请粘贴新的 Refresh Token）', '•••••••• (Paste new Refresh Token to replace)')
+                    : tr('粘贴已有 Microsoft OAuth2 Refresh Token（如 M.C5xx...）', 'Paste Microsoft OAuth2 Refresh Token (e.g. M.C5xx...)')
+                }
+                className={`${inputCls} font-mono`}
+              />
+            )}
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+            {tr(
+              '注意：Refresh Token 必须与签发它的 Client ID 一致（可在下方填写或沿用全局默认）；不支持手动篡改/伪造刷新令牌，若服务端返回 Refresh Token 轮换新值将自动加密落库。',
+              'Note: Refresh Token must match the Client ID that issued it (configure below or use global default). Rotated refresh tokens are persisted automatically.'
+            )}
+          </p>
+        </div>
+      )}
+
+      {flowError && (
+        <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/45 border border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200 text-[11.5px] leading-relaxed whitespace-pre-wrap break-words">
+          {flowError}
+        </div>
+      )}
+
+      {/* Microsoft Entra ID 应用配置（已设置默认 Client ID 时默认收起） */}
+      <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-slate-50/70 dark:bg-tg-canvas/60 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setAppConfigOpen((v) => !v)}
+          className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-slate-100/80 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-tg-text text-[11.5px]">
+            {appConfigOpen ? (
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+            )}
+            <span>{tr('Microsoft 应用凭据（Client ID / Tenant）', 'Microsoft App Config (Client ID / Tenant)')}</span>
+          </span>
+          <span className="text-[11px] font-mono text-slate-500 dark:text-tg-subtle truncate">
+            {effectiveClientId
+              ? `${maskClientId(effectiveClientId)} · ${effectiveTenant}`
+              : tr('未配置（点击填写）', 'Not set (Click to setup)')}
+          </span>
+        </button>
+
+        {appConfigOpen && (
+          <div className="px-3 pb-3 pt-2 border-t border-slate-200/75 dark:border-white/[0.07] space-y-2.5">
+            <div className="p-2.5 rounded-lg bg-white/85 dark:bg-tg-input/70 border border-slate-200/70 dark:border-white/[0.07] space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  {tr('首次免费注册自己的 Microsoft Entra 应用（仅需 1 次，全号通用）', 'One-time free Microsoft Entra ID app setup')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void openExternalUrl(ENTRA_REGISTER_URL)}
+                  className="inline-flex items-center gap-1 font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  <span>{tr('前往注册应用', 'Register App')}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              </div>
+              <ol className="list-decimal list-inside space-y-0.5 text-[11px]">
+                <li>
+                  {tr('受支持的账户类型选「任何组织目录中的账户和个人 Microsoft 账户」', 'Supported account types: Any organizational directory + Personal Microsoft accounts')}
+                </li>
+                <li className="flex flex-wrap items-center gap-1">
+                  <span>{tr('平台选「移动和桌面应用程序」并勾选或填写重定向 URI：', 'Redirect URI platform "Mobile and desktop applications":')}</span>
+                  <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10.5px]">
+                    http://localhost
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void markCopied('redirect', 'http://localhost')}
+                    className="inline-flex items-center gap-0.5 text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    <ClipboardCopy className="w-2.5 h-2.5" />
+                    <span>{copiedTag === 'redirect' ? tr('已复制', 'Copied') : tr('复制', 'Copy')}</span>
+                  </button>
+                </li>
+                <li>
+                  {tr('保存后在「身份验证 -> 高级设置」开启「允许公共客户端流 = 是」，然后复制应用程序 (客户端) ID 填入下方（保存后自动设为全局默认）。', 'Enable "Allow public client flows = Yes" under Authentication, then paste Application (client) ID below (auto-saved as default).')}
+                </li>
+              </ol>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1 text-[11px]">
+                  Client ID (Application ID)
+                </label>
+                <input
+                  type="text"
+                  value={clientId}
+                  onChange={(e) => onClientIdChange(e.target.value)}
+                  placeholder={
+                    globalClientId
+                      ? tr(`留空沿用全局默认 (${maskClientId(globalClientId)})`, `Leave blank to use default (${maskClientId(globalClientId)})`)
+                      : 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'
+                  }
+                  className={`${inputCls} font-mono text-[11px]`}
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1 text-[11px]">
+                  {tr('租户 (Tenant)', 'Tenant')}
+                </label>
+                <select
+                  value={
+                    customTenantMode
+                      ? '__custom__'
+                      : tenantPresets.includes(tenant || '') || !tenant
+                      ? tenant || ''
+                      : '__custom__'
+                  }
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === '__custom__') {
+                      setCustomTenantMode(true);
+                      if (tenantPresets.includes(tenant || '')) {
+                        onTenantChange('');
+                      }
+                    } else {
+                      setCustomTenantMode(false);
+                      onTenantChange(v);
+                    }
+                  }}
+                  className={`${inputCls} text-[11px]`}
+                >
+                  <option value="">
+                    {globalTenant && globalTenant !== 'common'
+                      ? tr(`默认 (${globalTenant})`, `Default (${globalTenant})`)
+                      : tr('common（个人+组织）', 'common (All)')}
+                  </option>
+                  <option value="consumers">{tr('consumers（仅个人）', 'consumers (Personal)')}</option>
+                  <option value="organizations">{tr('organizations（仅企业）', 'organizations (Work)')}</option>
+                  <option value="__custom__">{tr('自定义租户 ID/域名', 'Custom Tenant')}</option>
+                </select>
+              </div>
+            </div>
+
+            {(customTenantMode || (tenant !== '' && !tenantPresets.includes(tenant))) && (
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1 text-[11px]">
+                  {tr('自定义 Tenant ID / 域名', 'Custom Tenant ID / Domain')}
+                </label>
+                <input
+                  type="text"
+                  value={tenant}
+                  onChange={(e) => onTenantChange(e.target.value)}
+                  placeholder="contoso.onmicrosoft.com"
+                  className={`${inputCls} font-mono text-[11px]`}
+                />
+              </div>
+            )}
+
+            {tenant === '' && !tenantPresets.includes(globalTenant || 'common') && (
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                {tr(`将沿用全局 Tenant: ${globalTenant}`, `Uses global tenant: ${globalTenant}`)}
+              </div>
+            )}
+
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="font-medium text-slate-700 dark:text-slate-300 text-[11px]">
+                  {tr('Client Secret（选填，公共客户端留空即可）', 'Client Secret (Optional, leave blank for public clients)')}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowSecret((v) => !v)}
+                  className="text-[11px] text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  {showSecret ? tr('隐藏', 'Hide') : tr('显示', 'Show')}
+                </button>
+              </div>
+              <input
+                type={showSecret ? 'text' : 'password'}
+                autoComplete="off"
+                value={clientSecret}
+                onChange={(e) => onClientSecretChange(e.target.value)}
+                placeholder={tr('仅 Web / 机密应用需要，常规桌面注册留空', 'Only needed for confidential Web apps')}
+                className={`${inputCls} font-mono text-[11px]`}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
