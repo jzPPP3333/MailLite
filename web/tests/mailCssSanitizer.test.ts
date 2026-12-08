@@ -1,6 +1,7 @@
 import {
   adaptCssDeclarationsForDark,
   parseSimpleCssColor,
+  remapColorForDark,
   rewriteShadowRootSelectors,
   sanitizeCssValueUrls,
   sanitizeMailStyleSheet,
@@ -126,6 +127,33 @@ assert(
   rewriteShadowRootSelectors(':is(html, body) .wrap') ===
     ':is(.mh-rich-root, .mh-rich-body) .wrap',
   'rewriteShadowRootSelectors 应支持伪类括号内的 html/body 重写'
+);
+
+// 3. 现代冷深灰黑（Tailwind gray-900 / slate-900 / gray-800 / slate-800）翻白与品牌色保护回归测试
+for (const charcoal of ['#111827', '#0f172a', '#1f2937', '#1e293b', '#27272a']) {
+  assert(
+    remapColorForDark(charcoal, false) === '#f2f2f7',
+    `冷/中性深炭黑文字 ${charcoal} 在暗色模式下应提亮为主前景亮色 #f2f2f7`
+  );
+}
+assert(
+  remapColorForDark('#003399', false) === '#4da3ff',
+  '高色差深品牌蓝链接 #003399 应提亮为 #4da3ff 而非误漂白'
+);
+assert(
+  remapColorForDark('#991b1b', false) === null,
+  '高色差深红品牌色 #991b1b 应保持原色不被漂白'
+);
+const charcoalSheet = adaptCssDeclarationsForDark(
+  '.h1 { color: #111827; } .h2 { color: #0f172a; } .p { color: #1e293b; } .a { color: #003399; } .err { color: #991b1b; }'
+);
+assert(
+  charcoalSheet.includes('.h1 { color: #f2f2f7; }') &&
+    charcoalSheet.includes('.h2 { color: #f2f2f7; }') &&
+    charcoalSheet.includes('.p { color: #f2f2f7; }') &&
+    charcoalSheet.includes('.a { color: #4da3ff; }') &&
+    charcoalSheet.includes('.err { color: #991b1b; }'),
+  'adaptCssDeclarationsForDark 应准确提亮冷深灰黑正文并保留深蓝链接与深红品牌色区分度'
 );
 
 console.log('mailCssSanitizer unit tests passed');

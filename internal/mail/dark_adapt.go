@@ -1034,10 +1034,12 @@ func darkCtxRemapFgToken(raw string, allowBareHex bool) (string, bool) {
 	if !ok || a < 0.15 {
 		return "", false
 	}
+	chroma := maxInt(r, maxInt(g, b)) - minInt(r, minInt(g, b))
 	sat := darkCtxSaturation(r, g, b)
 	lum := darkCtxLuminance(r, g, b)
 	if lum <= 0.48 {
-		if sat <= 0.24 {
+		// 兼顾低 HSV 饱和度灰黑与极暗低色差冷/暖炭黑（如 Tailwind gray-900 #111827、slate-900 #0f172a、slate-800 #1e293b）
+		if sat <= 0.24 || (lum <= 0.24 && chroma <= 36) {
 			if lum <= 0.28 {
 				return "#e2e8f0", true
 			}

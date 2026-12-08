@@ -1625,9 +1625,10 @@ func remapColorForDark(raw string, isBackground bool) (string, bool) {
 	}
 	maxC := maxInt(r, maxInt(g, b))
 	minC := minInt(r, minInt(g, b))
+	chroma := maxC - minC
 	sat := 0.0
 	if maxC > 0 {
-		sat = float64(maxC-minC) / float64(maxC)
+		sat = float64(chroma) / float64(maxC)
 	}
 	lum := (0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)) / 255.0
 
@@ -1642,7 +1643,7 @@ func remapColorForDark(raw string, isBackground bool) (string, bool) {
 	}
 
 	if lum <= 0.48 {
-		if sat <= 0.24 {
+		if sat <= 0.24 || (lum <= 0.24 && chroma <= 36) {
 			if lum <= 0.28 {
 				return "#e2e8f0", true
 			}
