@@ -206,7 +206,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const [newBelowCount, setNewBelowCount] = useState(0);
   const [searchBarOpen, setSearchBarOpen] = useState(false);
   const [mobileMenuMsgId, setMobileMenuMsgId] = useState<number | null>(null);
-  const [quotedMsg, setQuotedMsg] = useState<ChatBubbleMessage | null>(null);
+  const [quotedState, setQuotedState] = useState<{
+    chatIdentity: string;
+    msg: ChatBubbleMessage;
+  } | null>(null);
   const [richModeOverrideIds, setRichModeOverrideIds] = useState<Record<number, DefaultMailBodyMode>>({});
   const [previewTarget, setPreviewTarget] = useState<PreviewAttachmentTarget | null>(null);
   const [presetSubjectRequest, setPresetSubjectRequest] = useState<{
@@ -259,6 +262,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     return `sender:${activeChat.senderKey}`;
   }, [activeChat]);
 
+  const quotedMsg =
+    quotedState && quotedState.chatIdentity === chatIdentity
+      ? quotedState.msg
+      : null;
+
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -270,7 +278,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     setNewBelowCount(0);
     setShowScrollBottom(false);
     setMobileMenuMsgId(null);
-    setQuotedMsg(null);
+    setQuotedState(null);
     setPreviewTarget(null);
     setPresetSubjectRequest(null);
     setFullHTMLById({});
@@ -1076,7 +1084,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   const handleQuoteReply = (msg: ChatBubbleMessage) => {
     if (IS_LITE_EDITION) return;
-    setQuotedMsg(msg);
+    setQuotedState({ chatIdentity, msg });
     setTimeout(() => replyInputRef.current?.focus(), 20);
   };
 
@@ -2465,7 +2473,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
           copiedId={copiedId} quotedMsg={quotedMsg} replyInputRef={replyInputRef}
           inspectorOpen={inspectorOpen} presetSubjectRequest={presetSubjectRequest}
           onToggleInspector={onToggleInspector}
-          onClearQuotedMsg={() => setQuotedMsg(null)}
+          onClearQuotedMsg={() => setQuotedState(null)}
           onPreviewQuotedAttachment={(messageId, att) =>
             setPreviewTarget({ messageId, attachment: att })
           }

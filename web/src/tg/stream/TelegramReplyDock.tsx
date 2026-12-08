@@ -45,7 +45,6 @@ import {
 import {
   extractEmailAddresses,
   formatReplySubject,
-  resolveInboundReplyAddress,
   resolveReplyDockContinuationAnchor,
   resolveReplyDockReplyToMsgId,
   resolveReplyDockTargetEmail,
@@ -210,24 +209,47 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   const lastAppliedPresetNonceRef = useRef<number>(0);
 
   const [replyFromAccountId, setReplyFromAccountId] = useState<number>(0);
-  const [senderMenuOpen, setSenderMenuOpen] = useState(false);
-  const [replyToEmail, setReplyToEmail] = useState<string>('');
+  const [senderMenuChatKey, setSenderMenuChatKey] = useState<string | null>(
+    null
+  );
+  const [manualReplyTo, setManualReplyTo] = useState<{
+    identity: string;
+    value: string;
+  } | null>(null);
   const [replySubject, setReplySubject] = useState<string>('');
   const [isNewTopicMode, setIsNewTopicMode] = useState(false);
-  const [showRecipientEdit, setShowRecipientEdit] = useState(false);
+  const [recipientEditChatKey, setRecipientEditChatKey] = useState<
+    string | null
+  >(null);
   const [replyText, setReplyText] = useState('');
   const [replyFiles, setReplyFiles] = useState<File[]>([]);
   const [sendingReply, setSendingReply] = useState(false);
   const [sendErr, setSendErr] = useState('');
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const senderMenuOpen = senderMenuChatKey === chatIdentity;
+  const showRecipientEdit = recipientEditChatKey === chatIdentity;
+  const resolvedAutoReplyTo = useMemo(
+    () =>
+      IS_LITE_EDITION || isOTPBot
+        ? ''
+        : resolveReplyDockTargetEmail({
+            activeChat,
+            orderedMessages,
+            quotedMsg,
+          }),
+    [activeChat, isOTPBot, orderedMessages, quotedMsg]
+  );
+  const replyToEmail =
+    manualReplyTo && manualReplyTo.identity === chatIdentity
+      ? manualReplyTo.value
+      : resolvedAutoReplyTo;
   const feedbackVersionState = useFeedbackVersionState();
   const isOfficialFeedbackTarget =
-    isOfficialFeedbackEmail(replyToEmail) ||
-    (activeChat.kind === 'sender' &&
-      isOfficialFeedbackEmail(
-        activeChat.senderAddress || activeChat.senderKey
-      ) &&
-      !replyToEmail.trim());
+    activeChat.kind === 'sender'
+      ? isOfficialFeedbackEmail(
+          replyToEmail || activeChat.senderAddress || activeChat.senderKey
+        )
+      : isOfficialFeedbackEmail(replyToEmail);
   const persistedFeedbackVersion =
     isOfficialFeedbackTarget && feedbackVersionState.isCustomized
       ? feedbackVersionState.selection
@@ -249,7 +271,6 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   );
   const senderMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const userEditedReplyFromRef = useRef(false);
-  const userEditedReplyToRef = useRef(false);
   const userEditedSubjectRef = useRef(false);
   const replyLoadGenRef = useRef(0);
   const latestChatIdentityRef = useRef(chatIdentity);
@@ -280,14 +301,14 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   // 跨会话切换时自动恢复目标会话未发出的回信草稿（含粘贴截图与附件）；无草稿时进入默认续接态
   useEffect(() => {
     const myGen = ++replyLoadGenRef.current;
-    setSenderMenuOpen(false);
+    setSenderMenuChatKey(null);
     setIsNewTopicMode(false);
-    setShowRecipientEdit(false);
+    setRecipientEditChatKey(null);
+    setManualReplyTo(null);
     setSendErr('');
     setSendingReply(false);
     setIsDraggingFiles(false);
     userEditedReplyFromRef.current = false;
-    userEditedReplyToRef.current = false;
     userEditedSubjectRef.current = false;
     lastAppliedQuotedIdRef.current = null;
 
@@ -354,13 +375,13 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         senderMenuWrapRef.current &&
         !senderMenuWrapRef.current.contains(ev.target as Node)
       ) {
-        setSenderMenuOpen(false);
+        setSenderMenuChatKey(null);
       }
     };
     const handleKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
         ev.stopPropagation();
-        setSenderMenuOpen(false);
+        setSenderMenuChatKey(null);
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -558,7 +579,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     }
   };
 
-  // 主动点击引用某条具体消息时，退出新话题模式，同步发件号、收件人（优先 Reply-To）并预填 Re: 主题
+  // 主动点击引用某条具体消息时，退出新话题模式，同步发件号、清除手改收件人（自动回退至 quotedMsg 的 Reply-To）并预填 Re: 主题
   useEffect(() => {
     if (!quotedMsg) {
       lastAppliedQuotedIdRef.current = null;
@@ -566,13 +587,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     }
     setIsNewTopicMode(false);
     userEditedReplyFromRef.current = false;
-    userEditedReplyToRef.current = false;
-    if (quotedMsg.direction !== 'outbound') {
-      const nextReplyTo = resolveInboundReplyAddress(quotedMsg);
-      if (nextReplyTo) {
-        setReplyToEmail(nextReplyTo);
-      }
-    }
+    setManualReplyTo(null);
     if (quotedMsg.account_id) {
       setReplyFromAccountId(quotedMsg.account_id);
     }
@@ -590,7 +605,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     }
   }, [quotedMsg]);
 
-  // 自动匹配最合理的发件邮箱账号与回复目标地址（入站邮件优先匹配 Reply-To，回退 From / senderAddress）
+  // 自动匹配最合理的发件邮箱账号（回复目标地址已由 resolvedAutoReplyTo 在渲染期同步派生，零跨会话首帧闪屏）
   useEffect(() => {
     if (IS_LITE_EDITION || isOTPBot) return;
     if (activeChat.kind === 'channel') {
@@ -600,26 +615,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       ) {
         setReplyFromAccountId(activeChat.accountId);
       }
-      if (!userEditedReplyToRef.current) {
-        setReplyToEmail(
-          resolveReplyDockTargetEmail({
-            activeChat,
-            orderedMessages,
-            quotedMsg,
-          })
-        );
-      }
     } else if (activeChat.kind === 'sender') {
-      if (!userEditedReplyToRef.current) {
-        setReplyToEmail(
-          resolveReplyDockTargetEmail({
-            activeChat,
-            orderedMessages,
-            quotedMsg,
-          })
-        );
-      }
-
       const refMsg = quotedMsg || orderedMessages[orderedMessages.length - 1];
       const isFeedbackTarget = isOfficialFeedbackEmail(
         activeChat.senderAddress || activeChat.senderKey
@@ -672,7 +668,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       return;
     }
     if (extractEmailAddresses(replyToEmail).length === 0) {
-      setShowRecipientEdit(true);
+      setRecipientEditChatKey(chatIdentity);
       setSendErr(
         tr(
           '请填写有效的收件人邮箱地址',
@@ -988,6 +984,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             <div className="flex items-center gap-1.5 shrink-0 ml-auto">
               {isOfficialFeedbackTarget && (
                 <FeedbackVersionPicker
+                  key={chatIdentity}
                   selection={feedbackVersionState.selection}
                   detected={feedbackVersionState.detected}
                   versionOptions={feedbackVersionState.versionOptions}
@@ -1021,7 +1018,11 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                   <div ref={senderMenuWrapRef} className="relative">
                     <button
                       type="button"
-                      onClick={() => setSenderMenuOpen((prev) => !prev)}
+                      onClick={() =>
+                        setSenderMenuChatKey((prev) =>
+                          prev === chatIdentity ? null : chatIdentity
+                        )
+                      }
                       title={senderTooltip}
                       aria-label={tr('选择发件邮箱身份', 'Choose sender mailbox')}
                       aria-haspopup="listbox"
@@ -1065,7 +1066,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                               onClick={() => {
                                 userEditedReplyFromRef.current = true;
                                 setReplyFromAccountId(a.id);
-                                setSenderMenuOpen(false);
+                                setSenderMenuChatKey(null);
                               }}
                               className={`w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
                                 isSelected
@@ -1120,8 +1121,10 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                   inputMode="email"
                   value={replyToEmail}
                   onChange={(e) => {
-                    userEditedReplyToRef.current = true;
-                    setReplyToEmail(e.target.value);
+                    setManualReplyTo({
+                      identity: chatIdentity,
+                      value: e.target.value,
+                    });
                   }}
                   placeholder={tr('收件人邮箱...', 'To email...')}
                   className="w-36 sm:w-44 px-2 py-0.5 rounded-full bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.07] dark:border-white/[0.1] text-[10.5px] text-[#1d1d1f] dark:text-tg-text outline-none focus:border-tg-accent"
