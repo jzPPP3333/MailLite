@@ -79,3 +79,53 @@ func TestPresetsAndProxyRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestParseSystemProxyFormats(t *testing.T) {
+	winCases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"empty", "   ", ""},
+		{"bare_host_port", "127.0.0.1:7890", "http://127.0.0.1:7890"},
+		{"bare_ipv6", "[::1]:7890", "http://[::1]:7890"},
+		{"bare_with_trailing_semicolon", "127.0.0.1:7890; ", "http://127.0.0.1:7890"},
+		{"http_scheme", "http://127.0.0.1:7890", "http://127.0.0.1:7890"},
+		{"https_scheme", "HTTPS://proxy.example.com:8443", "https://proxy.example.com:8443"},
+		{"socks_legacy_scheme", "SOCKS://127.0.0.1:10808", "socks5://127.0.0.1:10808"},
+		{"socks5_scheme", "socks5://127.0.0.1:10808", "socks5://127.0.0.1:10808"},
+		{"url_with_equals_in_auth", "http://user:pa=ss@127.0.0.1:7890", "http://user:pa=ss@127.0.0.1:7890"},
+		{"per_proto_prefers_https", "http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:1080", "http://127.0.0.1:7891"},
+		{"per_proto_http_only", "ftp=127.0.0.1:2121;http=127.0.0.1:7890", "http://127.0.0.1:7890"},
+		{"per_proto_socks_only", "socks=127.0.0.1:10808", "socks5://127.0.0.1:10808"},
+		{"per_proto_socks_with_scheme", "socks=socks5h://127.0.0.1:10808", "socks5h://127.0.0.1:10808"},
+		{"per_proto_unsupported_only", "ftp=127.0.0.1:2121", ""},
+		{"per_proto_empty_values", "http= ; https= ;", ""},
+	}
+	for _, tc := range winCases {
+		if got := parseWindowsProxyServer(tc.raw); got != tc.want {
+			t.Fatalf("parseWindowsProxyServer[%s](%q) = %q, want %q", tc.name, tc.raw, got, tc.want)
+		}
+	}
+
+	scutilSocks := `<dictionary> {
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  SOCKSEnable : 1
+  SOCKSPort : 7891
+  SOCKSProxy : 127.0.0.1
+}`
+	if got := parseDarwinScutilProxy(scutilSocks); got != "socks5://127.0.0.1:7891" {
+		t.Fatalf("parseDarwinScutilProxy(socks) = %q, want socks5://127.0.0.1:7891", got)
+	}
+
+	scutilDisabled := `<dictionary> {
+  HTTPEnable : 0
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+}`
+	if got := parseDarwinScutilProxy(scutilDisabled); got != "" {
+		t.Fatalf("parseDarwinScutilProxy(disabled) = %q, want empty", got)
+	}
+}

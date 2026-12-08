@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"regexp"
 	"runtime"
 	"sort"
@@ -258,54 +257,120 @@ var (
 
 // ReadSystemProxy 读取当前操作系统（macOS / Windows / 环境变量）网络代理（未启用时返回空字符串）
 func ReadSystemProxy() string {
-	switch runtime.GOOS {
-	case "darwin":
-		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-		defer cancel()
-
-		out, err := exec.CommandContext(ctx, "/usr/sbin/scutil", "--proxy").Output()
-		if err == nil {
-			kv := make(map[string]string)
-			for _, line := range strings.Split(string(out), "\n") {
-				if m := reScutilKV.FindStringSubmatch(line); len(m) == 3 {
-					kv[m[1]] = m[2]
-				}
-			}
-			if kv["SOCKSEnable"] == "1" && kv["SOCKSProxy"] != "" && kv["SOCKSPort"] != "" {
-				return fmt.Sprintf("socks5://%s:%s", kv["SOCKSProxy"], kv["SOCKSPort"])
-			}
-			if kv["HTTPSEnable"] == "1" && kv["HTTPSProxy"] != "" && kv["HTTPSPort"] != "" {
-				return fmt.Sprintf("http://%s:%s", kv["HTTPSProxy"], kv["HTTPSPort"])
-			}
-			if kv["HTTPEnable"] == "1" && kv["HTTPProxy"] != "" && kv["HTTPPort"] != "" {
-				return fmt.Sprintf("http://%s:%s", kv["HTTPProxy"], kv["HTTPPort"])
-			}
-		}
-	case "windows":
-		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-		defer cancel()
-
-		out, err := exec.CommandContext(ctx, "reg", "query", `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`).Output()
-		if err == nil {
-			text := string(out)
-			if strings.Contains(text, "ProxyEnable") && strings.Contains(text, "0x1") {
-				for _, line := range strings.Split(text, "\n") {
-					trimmed := strings.TrimSpace(line)
-					if strings.HasPrefix(trimmed, "ProxyServer") {
-						fields := strings.Fields(trimmed)
-						if len(fields) >= 3 {
-							return NormalizeProxyURL(fields[len(fields)-1])
-						}
-					}
-				}
-			}
-		}
+	if p := readOSProxy(); p != "" {
+		return p
 	}
-
 	for _, envName := range []string{"ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
 		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
 			return NormalizeProxyURL(v)
 		}
+	}
+	return ""
+}
+
+func parseDarwinScutilProxy(out string) string {
+	kv := make(map[string]string)
+	for _, line := range strings.Split(out, "\n") {
+		if m := reScutilKV.FindStringSubmatch(line); len(m) == 3 {
+			kv[m[1]] = m[2]
+		}
+	}
+	if kv["SOCKSEnable"] == "1" && kv["SOCKSProxy"] != "" && kv["SOCKSPort"] != "" {
+		return fmt.Sprintf("socks5://%s:%s", kv["SOCKSProxy"], kv["SOCKSPort"])
+	}
+	if kv["HTTPSEnable"] == "1" && kv["HTTPSProxy"] != "" && kv["HTTPSPort"] != "" {
+		return fmt.Sprintf("http://%s:%s", kv["HTTPSProxy"], kv["HTTPSPort"])
+	}
+	if kv["HTTPEnable"] == "1" && kv["HTTPProxy"] != "" && kv["HTTPPort"] != "" {
+		return fmt.Sprintf("http://%s:%s", kv["HTTPProxy"], kv["HTTPPort"])
+	}
+	return ""
+}
+
+func normalizeWindowsProxyAddr(addr, defaultScheme string) string {
+	v := strings.TrimSpace(addr)
+	if v == "" {
+		return ""
+	}
+	if idx := strings.Index(v, "://"); idx > 0 {
+		scheme := strings.ToLower(strings.TrimSpace(v[:idx]))
+		rest := strings.TrimSpace(v[idx+3:])
+		if rest == "" {
+			return ""
+		}
+		if scheme == "socks" {
+			scheme = "socks5"
+		}
+		switch scheme {
+		case "http", "https", "socks5", "socks5h":
+			return scheme + "://" + rest
+		default:
+			return ""
+		}
+	}
+	if defaultScheme == "" {
+		defaultScheme = "http"
+	}
+	return defaultScheme + "://" + v
+}
+
+// parseWindowsProxyServer 解析 Windows 注册表 Internet Settings 下的 ProxyServer 字符串，
+// 兼容单一地址（如 "127.0.0.1:7890"、"socks5://127.0.0.1:10808"、"socks://127.0.0.1:1080"）
+// 以及 WinINet 分协议键值列表（如 "http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:1080"）。
+func parseWindowsProxyServer(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	firstEq := strings.IndexByte(s, '=')
+	firstScheme := strings.Index(s, "://")
+	hasKV := strings.Contains(s, ";") || (firstEq > 0 && (firstScheme < 0 || firstEq < firstScheme))
+	if !hasKV {
+		return normalizeWindowsProxyAddr(s, "http")
+	}
+
+	byProto := make(map[string]string)
+	var bareFallback string
+	for _, part := range strings.Split(s, ";") {
+		item := strings.TrimSpace(part)
+		if item == "" {
+			continue
+		}
+		schemeIdx := strings.Index(item, "://")
+		eqIdx := strings.IndexByte(item, '=')
+		if eqIdx > 0 && (schemeIdx < 0 || eqIdx < schemeIdx) {
+			k := strings.ToLower(strings.TrimSpace(item[:eqIdx]))
+			v := strings.TrimSpace(item[eqIdx+1:])
+			if k != "" && v != "" {
+				if _, exists := byProto[k]; !exists {
+					byProto[k] = v
+				}
+			}
+			continue
+		}
+		if bareFallback == "" {
+			bareFallback = item
+		}
+	}
+
+	for _, cand := range []struct {
+		key           string
+		defaultScheme string
+	}{
+		{"https", "http"},
+		{"http", "http"},
+		{"socks5", "socks5"},
+		{"socks5h", "socks5h"},
+		{"socks", "socks5"},
+	} {
+		if v, ok := byProto[cand.key]; ok {
+			if norm := normalizeWindowsProxyAddr(v, cand.defaultScheme); norm != "" {
+				return norm
+			}
+		}
+	}
+	if bareFallback != "" {
+		return normalizeWindowsProxyAddr(bareFallback, "http")
 	}
 	return ""
 }
