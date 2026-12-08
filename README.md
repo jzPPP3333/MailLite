@@ -51,8 +51,8 @@ strings ./maillite-lite-* | grep -E "(translate\.google|api\.telegram\.org|api\.
 - **三栏视图与对话视图随时切换**：`/` 是传统的三栏邮件列表（支持拖拽调整栏宽、按账号筛未读），`/tg` 是按发件人归并的聊天式视图（`TeleMail`）；两侧列表均支持触底分页加载，`/tg` 上滑加载更早邮件时自动保持当前阅读位置。
 - **收件、已发、垃圾分箱**：主收件箱默认不混入垃圾邮件，但验证码视图会跨收件箱与垃圾箱提取，避免验证邮件被误判后漏收。
 - **界面克制，常用项直接点**：添加邮箱默认只需填地址和密码/授权码，服务器端口与代理折叠在高级选项中；排版切换（富文本 / 原信 / 纯文本）、外链图片开关与 `.eml` 导出收纳在 `⋯` 菜单和 `⌘K` 面板里。
-- **离线品牌头像、图片缩略图与操作回退**：`/` 与 `/tg` 统一采用石墨灰深色主题，内置 26 种常见网站和邮局的离线矢量 SVG 图标；`/tg` 消息流直接展示图片附件缩略图，支持图片与 PDF 弹窗预览及删除后 5 秒 `Undo` 恢复。
-- **写信、多轮线索与草稿恢复（Full 版）**：`/` 与 `/tg` 共用写信功能（主题必填），支持 `Reply-To` 与多轮 `References` 线索、`Cc/Bcc`、含图片附件的草稿、远端 `Sent` 同步及邮件直达反馈。
+- **离线品牌头像、右键菜单与图片缩略图**：`/` 与 `/tg` 统一采用石墨灰深色主题，内置 26 种离线矢量品牌图标；`/tg` 消息气泡支持右键菜单、紧凑引用图片与附件缩略图，支持图片/PDF 预览及 5 秒 `Undo` 撤销删除。
+- **写信、多轮线索与草稿恢复（Full 版）**：`/` 与 `/tg` 共用写信功能（主题必填），支持 `Reply-To` 与多轮 `References` 线索、`Cc/Bcc`、带编号图片缩略图与视频粘贴、含附件草稿、远端 `Sent` 同步及邮件直达反馈。
 
 ### 跨平台桌面客户端（Wails v3）
 - **三种运行模式可在界面直接切换**（切换失败会自动退回原连接）：
@@ -105,7 +105,7 @@ brew services start maillite
 
 也可以从 [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest) 手动下载压缩包直接运行：
 ```bash
-tar -xzf maillite-full-v1.3.2-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.3-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # 默认监听 18888（仅允许本机回环直连），访问 http://127.0.0.1:18888
 ./maillite-full-darwin-arm64 service install     # 注册 macOS LaunchAgent 开机自启：install | status | uninstall
@@ -239,7 +239,7 @@ curl -s -H "Authorization: Bearer mhb_你的子Bot令牌" \
 
 | 默认连接策略 | 支持的邮局预设 |
 | --- | --- |
-| **默认走代理** | `Gmail`、`Outlook / Hotmail / Live`、`iCloud Mail`、`Fastmail`、`Yahoo Mail`（含 `yahoo.co.jp`，自动去 16 位密码空格）、`Yandex Mail`、`Zoho Mail`（`.com / .eu / .in / .com.au`） |
+| **默认走代理** | `Gmail`、`Outlook / Hotmail / Microsoft 365`（原生 OAuth2 `XOAUTH2` 自动刷新）、`iCloud Mail`、`Fastmail`、`Yahoo Mail`（含 `yahoo.co.jp`，自动去 16 位密码空格）、`Yandex Mail`、`Zoho Mail`（`.com / .eu / .in / .com.au`） |
 | **默认直连（`DIRECT`）** | `QQ 邮箱 / Foxmail`、`网易 163 / 126 / yeah.net / 188.com / vip.163.com / vip.126.com`（含 `IMAP ID`）、`Zoho 中国区`、`腾讯企业邮 (@exmail.qq.com)`、`阿里企业邮 (@qiye.aliyun.com)`、`飞书企业邮` |
 | **自定义 IMAP / SMTP** | 支持任意标准 `SSL/TLS` 自建或域名邮局，每个账号可单独覆盖 SMTP 服务器与代理策略 |
 

@@ -9,7 +9,7 @@ import (
 )
 
 // Version 由主程序入口在启动时同步当前语义化版本号（如 v1.2.0）
-var Version = "v1.3.2"
+var Version = "v1.3.3"
 
 // Config 保存守护进程运行期的核心监听与路径参数
 type Config struct {

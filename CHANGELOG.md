@@ -8,6 +8,38 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.3] - 2026-12-08
+
+### 🇨🇳 更新说明（简体中文）
+
+#### 新增与改进
+- **Outlook / Hotmail 原生 OAuth2（XOAUTH2）**：支持 Outlook / Hotmail 与 Microsoft 365 通过 PKCE 浏览器、设备码或 Refresh Token 接入并自动刷新加密令牌（Lite 版仅申请 IMAP 权限）。
+- **`/tg` 气泡右键菜单与紧凑引用图片**：将消息气泡悬浮操作栏改为右键菜单（支持长按与卡片 `⋯` 打开），可复制选中文本、验证码、链接及完整转发原附件；引用回复条改用 36px 紧凑图片缩略图。
+- **写信图片缩略图与视频粘贴（Full 版）**：写信窗口与 `/tg` 回复栏对图片附件展示带 `图 1 / 图 2` 编号的缩略图和高清灯箱预览；粘贴支持录屏视频及任意文件，单封上限 50 个附件、20 MB。
+- **官方反馈 Bot 图标与版本选择器**：将官方反馈 Bot（`@feedback_bot`）头像统一为 MailLite 图标，并在写信与回复栏新增版本及运行端选择器，发送反馈时自动附带环境信息。
+
+#### 问题修复
+- **腾讯企业邮等改写 `Message-ID` 重复气泡修复**：兼容服务端为已发邮件 `Message-ID` 拼接前缀的回拉去重，启动时自动合并存量重复临时记录，并为发信按钮增加同步防连击锁。
+- **桌面端弹窗拖拽不再误拖整个窗口**：收紧 Wails 桌面端可拖拽热区并为所有弹窗增加禁止拖拽保护，修复在弹窗内框选或拖动时误移动应用窗口的问题。
+- **`/tg` 列表悬停残影与时间戳重叠修复**：将列表行切换为不透明纯 CSS 悬浮与覆盖按钮，修复 macOS WKWebView 悬停残影与右上角时间重叠问题。
+- **Outlook 基本认证禁用识别与防误熔断**：准确区分微软停用基本认证与瞬时网络错误，避免后台同步死循环重试或误触发永久鉴权熔断。
+
+### 🌐 What's New (English)
+
+#### Added & Changed
+- **Native Outlook / Hotmail OAuth2 (XOAUTH2)**: Added browser PKCE, device code, and refresh-token sign-in with encrypted auto-refresh for Outlook, Hotmail, and Microsoft 365 (IMAP-only scope in Lite).
+- **`/tg` Bubble Context Menu & Compact Quote Thumbnails**: Replaced hover action bars with a right-click / long-press menu supporting text selection copy, OTP/link copy, and full-attachment forwarding; reply quotes now show 36px image thumbnails.
+- **Draft Image Thumbnails & Video Paste (Full)**: Displayed numbered (`Img 1`, `Img 2`) thumbnails and a lightbox preview for draft image attachments, and extended clipboard paste to videos and general files (up to 50 files / 20 MB per email).
+- **Official Feedback Bot Logo & Version Picker**: Updated `@feedback_bot` to use the MailLite logo and added an optional version/platform picker in compose and `/tg` reply bars to attach runtime details automatically.
+
+#### Fixed
+- **Duplicate Outbound Bubbles on Rewritten `Message-ID`s**: Matched server-prefixed `Message-ID`s (such as Tencent Exmail) during `Sent` sync, deduplicated existing duplicates on startup, and guarded send buttons against double-clicks.
+- **Desktop Window Drag Inside Modals**: Restricted Wails window drag regions and marked all modals `no-drag` so selecting text or dragging inside dialogs no longer moves the app window.
+- **WKWebView Hover Ghosting & Timestamp Overlap**: Switched `/tg` chat rows to opaque CSS hover states and overlay action buttons to eliminate macOS WKWebView hover artifacts and timestamp overlap.
+- **Outlook Basic Auth Detection & Transient Guard**: Separated permanent Basic Auth disablement from transient network errors to avoid retry loops and false permanent auth lockouts.
+
+---
+
 ## [v1.3.2] - 2026-12-08
 
 ### 🇨🇳 更新说明（简体中文）

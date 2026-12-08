@@ -51,8 +51,8 @@ strings ./maillite-lite-* | grep -E "(translate\.google|api\.telegram\.org|api\.
 - **Three-pane list and sender-grouped chat view**: Use `/` for a resizable 3-pane inbox or `/tg` (`TeleMail`) for sender-grouped threads; both paginate on scroll, and loading older mail in `/tg` keeps your reading position anchored.
 - **Separate Inbox, Sent, and Spam**: Spam is kept out of the main inbox by default, while the OTP view still checks across folders so verification emails caught by spam filters are not missed.
 - **Simple forms & secondary menus**: Adding an account asks only for email and app password up front (host, port, and proxy fold under Advanced Options); layout switches, image rules, and `.eml` export live in `⋯` and `⌘K`.
-- **Offline icons, inline thumbnails & undo**: Shares a graphite dark palette across `/` and `/tg`, ships 26 offline SVG brand icons, shows inline image thumbnails in `/tg`, and includes Image/PDF previews plus a 5-second `Undo` bar.
-- **Two-way compose, threading & drafts (Full)**: `/` and `/tg` share a composer (required subject) with `Reply-To` and multi-turn `References`, `Cc / Bcc` (`Bcc` stripped), drafts with images/files, `Sent` sync, and direct email feedback.
+- **Offline icons, context menu & thumbnails**: Shares a graphite dark palette across `/` and `/tg` with 26 offline SVG brand icons; `/tg` adds right-click bubble menus, compact quoted thumbnails, inline attachment previews, and a 5-second `Undo` bar.
+- **Two-way compose, threading & drafts (Full)**: `/` and `/tg` share a composer (required subject) with `Reply-To` and multi-turn `References`, `Cc / Bcc` (`Bcc` stripped), numbered draft image thumbnails, video/file paste, `Sent` sync, and direct feedback.
 
 ### Cross-Platform Desktop App (Wails v3)
 - **Three connection modes switchable at runtime** (rolls back automatically if a target fails to connect):
@@ -105,7 +105,7 @@ brew services start maillite
 
 Or download a standalone binary archive from [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest):
 ```bash
-tar -xzf maillite-full-v1.3.2-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.3-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # Listens on 18888 (loopback guard active); opens http://127.0.0.1:18888
 ./maillite-full-darwin-arm64 service install     # macOS LaunchAgent service: install | status | uninstall
@@ -239,7 +239,7 @@ Enter an email address and app password for automatic server setup. Each account
 
 | Default Routing | Built-in Presets |
 | --- | --- |
-| **Via Proxy** | `Gmail`, `Outlook / Hotmail / Live`, `iCloud Mail`, `Fastmail`, `Yahoo Mail` (incl. `yahoo.co.jp` & app-password space stripping), `Yandex Mail`, `Zoho Mail` (`.com / .eu / .in / .com.au`) |
+| **Via Proxy** | `Gmail`, `Outlook / Hotmail / Microsoft 365` (native OAuth2 `XOAUTH2` auto-refresh), `iCloud Mail`, `Fastmail`, `Yahoo Mail` (incl. `yahoo.co.jp` & app-password space stripping), `Yandex Mail`, `Zoho Mail` (`.com / .eu / .in / .com.au`) |
 | **Direct (`DIRECT`)** | `QQ Mail / Foxmail`, `NetEase 163 / 126 / yeah.net / 188.com / vip.163.com / vip.126.com` (RFC 2971 `IMAP ID`), `Zoho China`, `Tencent Exmail`, `Alibaba Mail`, `Feishu Mail` |
 | **Custom IMAP / SMTP** | Any standard `SSL/TLS` server, with per-account custom SMTP and proxy policy overrides |
 
