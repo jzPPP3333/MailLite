@@ -102,25 +102,23 @@ function syncRouteHeadBranding(
   const fPng = document.getElementById('mh-favicon-png');
   const aIcon = document.getElementById('mh-apple-icon');
 
+  if (fSvg) fSvg.setAttribute('href', '/icon.svg?v=3');
+  if (fPng) fPng.setAttribute('href', '/icon-192.png?v=3');
+  if (aIcon) aIcon.setAttribute('href', '/icon-180.png?v=3');
+
   if (isTG) {
     document.title = IS_LITE_EDITION
       ? tr('TeleMail · 多邮箱对话看信台', 'TeleMail · Chat-Style Multi-Mailbox Inbox')
       : tr('TeleMail · Telegram 对话看信台', 'TeleMail · Chat-Style Multi-Mailbox Inbox');
-    if (mf) mf.setAttribute('href', '/tg-manifest.webmanifest?v=2');
+    if (mf) mf.setAttribute('href', '/tg-manifest.webmanifest?v=3');
     if (at) at.setAttribute('content', IS_LITE_EDITION ? 'TeleMail Lite' : 'TeleMail');
-    if (fSvg) fSvg.setAttribute('href', '/tg-icon.svg?v=2');
-    if (fPng) fPng.setAttribute('href', '/tg-icon-192.png?v=2');
-    if (aIcon) aIcon.setAttribute('href', '/tg-icon-180.png?v=2');
   } else {
     document.title = tr(
       'MailLite · 多邮箱聚合收件台',
       'MailLite · Multi-Mailbox Real-Time Inbox'
     );
-    if (mf) mf.setAttribute('href', '/manifest.webmanifest?v=2');
+    if (mf) mf.setAttribute('href', '/manifest.webmanifest?v=3');
     if (at) at.setAttribute('content', 'MailLite');
-    if (fSvg) fSvg.setAttribute('href', '/icon.svg?v=2');
-    if (fPng) fPng.setAttribute('href', '/icon-192.png?v=2');
-    if (aIcon) aIcon.setAttribute('href', '/icon-180.png?v=2');
   }
 }
 

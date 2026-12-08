@@ -243,6 +243,18 @@ for path in CommandLine.arguments.dropFirst() {
 	if strings.Contains(iconRec.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("expected /icon-180.png to bypass PIN HTML login wall, got content-type %s", iconRec.Header().Get("Content-Type"))
 	}
+	for _, aliasPath := range []string{"/tg-icon.svg", "/tg-icon-192.png", "/favicon.ico", "/apple-touch-icon.png"} {
+		aliasReq := httptest.NewRequest(http.MethodGet, aliasPath, nil)
+		aliasReq.RemoteAddr = "192.168.1.99:61001"
+		aliasRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(aliasRec, aliasReq)
+		if aliasRec.Code != http.StatusOK || !strings.HasPrefix(aliasRec.Header().Get("Content-Type"), "image/") {
+			t.Fatalf("expected %s to serve project image bypassing PIN wall, got code=%d ct=%q", aliasPath, aliasRec.Code, aliasRec.Header().Get("Content-Type"))
+		}
+		if aliasPath == "/tg-icon.svg" && (!strings.Contains(aliasRec.Body.String(), "mlBg") || strings.Contains(aliasRec.Body.String(), "tgBg")) {
+			t.Fatalf("expected /tg-icon.svg to alias MailLite icon.svg instead of Telegram paper-plane icon")
+		}
+	}
 
 	// 异步在 120ms 后入库一封来自垃圾箱的新验证码邮件，验证 ?wait=3s 立即唤醒返回
 	go func() {
