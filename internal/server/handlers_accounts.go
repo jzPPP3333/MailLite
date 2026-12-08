@@ -98,7 +98,7 @@ func (s *Server) handleBatchImportAccounts(w http.ResponseWriter, r *http.Reques
 	var failed []itemFailure
 
 	for _, line := range validLines {
-		email, secret := parseBatchLine(line)
+		email, secret, proxySpec := parseBatchLineWithProxy(line)
 		if email == "" || secret == "" {
 			failed = append(failed, itemFailure{
 				Line:  maskBatchLine(line),
@@ -113,6 +113,32 @@ func (s *Server) handleBatchImportAccounts(w http.ResponseWriter, r *http.Reques
 			InitialFetchLimit: req.InitialFetchLimit,
 		}
 		applyPresetDefaults(&in)
+
+		if proxySpec != "" {
+			switch strings.ToLower(proxySpec) {
+			case "direct":
+				in.ProxyMode = "direct"
+				in.CustomProxy = ""
+			case "auto", "auto_proxy":
+				in.ProxyMode = "auto_proxy"
+				in.CustomProxy = ""
+			default:
+				normalizedProxy, pErr := mail.ValidateProxyURL(proxySpec)
+				if pErr != nil || normalizedProxy == "" {
+					errText := "无效的自定义代理地址"
+					if pErr != nil {
+						errText = pErr.Error()
+					}
+					failed = append(failed, itemFailure{
+						Line:  email,
+						Error: errText,
+					})
+					continue
+				}
+				in.ProxyMode = "custom"
+				in.CustomProxy = normalizedProxy
+			}
+		}
 
 		acc, err := s.store.CreateAccount(in)
 		if err != nil {
@@ -315,22 +341,146 @@ func applyPresetDefaults(in *store.AccountInput) {
 }
 
 func parseBatchLine(line string) (email, secret string) {
-	if parts := reBatchSplit.Split(line, 2); len(parts) == 2 {
-		return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+	email, secret, _ = parseBatchLineWithProxy(line)
+	return email, secret
+}
+
+// parseBatchLineWithProxy 解析批量导入单行记录，兼容两段式「邮箱 + 密码」与三段式「邮箱 + 密码 + 独立代理/direct」。
+// 同时保护 Gmail 等含空格 16 位应用专用密码（如 "abcd efgh ijkl mnop"）不被误拆为第三列代理。
+func parseBatchLineWithProxy(line string) (email, secret, proxySpec string) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return "", "", ""
 	}
-	// 处理单个空格或冒号分隔，例如 "foo@gmail.com abcd efgh ijkl mnop" 或 "foo@gmail.com:abcdefghijklmnop"
-	idxSpace := strings.IndexByte(line, ' ')
-	idxColon := strings.IndexByte(line, ':')
-	splitPos := -1
-	if idxColon > 0 && (idxSpace < 0 || idxColon < idxSpace) && strings.Contains(line[:idxColon], "@") {
-		splitPos = idxColon
-	} else if idxSpace > 0 && strings.Contains(line[:idxSpace], "@") {
-		splitPos = idxSpace
+
+	// 1. 优先识别显式长分隔符 "----"，允许密码内部保留空格（如 Gmail 4x4 应用专用密码）
+	if strings.Contains(trimmed, "----") {
+		parts := strings.SplitN(trimmed, "----", 3)
+		if len(parts) == 2 {
+			return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), ""
+		}
+		if len(parts) == 3 {
+			return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])
+		}
 	}
-	if splitPos > 0 {
-		return strings.TrimSpace(line[:splitPos]), strings.TrimSpace(line[splitPos+1:])
+
+	// 2. 识别竖线、逗号或制表符分隔（最多拆为 3 列）
+	for _, sep := range []string{"|", ",", "\t"} {
+		if strings.Contains(trimmed, sep) {
+			parts := strings.SplitN(trimmed, sep, 3)
+			if len(parts) == 2 {
+				return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), ""
+			}
+			if len(parts) == 3 {
+				return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])
+			}
+		}
 	}
-	return "", ""
+
+	// 3. 识别连续多空格分隔（2 个及以上空格）
+	if parts := reBatchSplit.Split(trimmed, 3); len(parts) >= 2 {
+		if len(parts) == 2 {
+			sec, prx := splitTrailingSpaceProxy(strings.TrimSpace(parts[1]))
+			return strings.TrimSpace(parts[0]), sec, prx
+		}
+		return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])
+	}
+
+	// 4. 处理单个空格或冒号分隔，例如：
+	//    - "foo@gmail.com abcd efgh ijkl mnop"
+	//    - "foo@gmail.com abcd efgh ijkl mnop socks5://u:p@1.2.3.4:1080"
+	//    - "foo@gmail.com:abcdefghijklmnop"
+	//    - "foo@gmail.com:abcdefghijklmnop:socks5://1.2.3.4:1080"
+	idxSpace := strings.IndexFunc(trimmed, unicode.IsSpace)
+	idxColon := strings.IndexByte(trimmed, ':')
+	if idxColon > 0 && (idxSpace < 0 || idxColon < idxSpace) && strings.Contains(trimmed[:idxColon], "@") {
+		em := strings.TrimSpace(trimmed[:idxColon])
+		rest := strings.TrimSpace(trimmed[idxColon+1:])
+		if sec, prx := splitTrailingColonOrSpaceProxy(rest); sec != "" {
+			return em, sec, prx
+		}
+		return em, rest, ""
+	}
+	if idxSpace > 0 && strings.Contains(trimmed[:idxSpace], "@") {
+		em := strings.TrimSpace(trimmed[:idxSpace])
+		rest := strings.TrimSpace(trimmed[idxSpace+1:])
+		sec, prx := splitTrailingSpaceProxy(rest)
+		return em, sec, prx
+	}
+	return "", "", ""
+}
+
+func splitTrailingSpaceProxy(rest string) (secret, proxySpec string) {
+	lastSpace := strings.LastIndexFunc(rest, unicode.IsSpace)
+	if lastSpace <= 0 {
+		return rest, ""
+	}
+	candSecret := strings.TrimSpace(rest[:lastSpace])
+	candProxy := strings.TrimSpace(rest[lastSpace+1:])
+	if candSecret != "" && looksLikeBatchProxyToken(candProxy) {
+		return candSecret, candProxy
+	}
+	return rest, ""
+}
+
+func splitTrailingColonOrSpaceProxy(rest string) (secret, proxySpec string) {
+	if sec, prx := splitTrailingSpaceProxy(rest); prx != "" {
+		return sec, prx
+	}
+	lower := strings.ToLower(rest)
+	for _, marker := range []string{":http://", ":https://", ":socks5://", ":socks5h://", ":direct", ":auto_proxy"} {
+		if idx := strings.LastIndex(lower, marker); idx > 0 {
+			// 确保 :direct / :auto_proxy 位于行尾
+			if (marker == ":direct" || marker == ":auto_proxy") && idx+len(marker) != len(lower) {
+				continue
+			}
+			return strings.TrimSpace(rest[:idx]), strings.TrimSpace(rest[idx+1:])
+		}
+	}
+	return rest, ""
+}
+
+func looksLikeBatchProxyToken(tok string) bool {
+	s := strings.TrimSpace(tok)
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	if lower == "direct" || lower == "auto" || lower == "auto_proxy" {
+		return true
+	}
+	if strings.Contains(s, "://") {
+		return true
+	}
+	// 匹配 [ipv6]:port
+	if strings.HasPrefix(s, "[") {
+		if closeIdx := strings.Index(s, "]:"); closeIdx > 1 {
+			return isValidPortNumber(s[closeIdx+2:])
+		}
+		return false
+	}
+	// 匹配 user:pass@host:port 或 host:port
+	hostPort := s
+	if atIdx := strings.LastIndexByte(s, '@'); atIdx > 0 {
+		hostPort = s[atIdx+1:]
+	}
+	parts := strings.Split(hostPort, ":")
+	if len(parts) == 2 && parts[0] != "" && isValidPortNumber(parts[1]) {
+		return true
+	}
+	// 匹配静态住宅代理导出格式 host:port:user:pass
+	if !strings.Contains(s, "@") && len(parts) == 4 && parts[0] != "" && isValidPortNumber(parts[1]) && parts[2] != "" && parts[3] != "" {
+		return true
+	}
+	return false
+}
+
+func isValidPortNumber(raw string) bool {
+	if raw == "" || len(raw) > 5 {
+		return false
+	}
+	p, err := strconv.Atoi(raw)
+	return err == nil && p > 0 && p <= 65535
 }
 
 // maskBatchLine 按字段分隔符仅保留邮箱部分并彻底脱敏后续凭据，防止短域名邮箱把密码前缀回显到前端

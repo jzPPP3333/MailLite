@@ -24,14 +24,19 @@ func TestNormalizeProxyURL(t *testing.T) {
 		wantScheme string
 		wantHost   string
 		wantUser   string
+		wantPass   string
 	}{
-		{"127.0.0.1:7890", "http", "127.0.0.1:7890", ""},
-		{"[::1]:7890", "http", "[::1]:7890", ""},
-		{"alice:sec@127.0.0.1:7890", "http", "127.0.0.1:7890", "alice"},
-		{"HTTP://proxy.local:8080", "http", "proxy.local:8080", ""},
-		{"https://proxy.local:8443", "https", "proxy.local:8443", ""},
-		{"SOCKS5://u:p@127.0.0.1:1080", "socks5", "127.0.0.1:1080", "u"},
-		{"socks5h://127.0.0.1:10808", "socks5h", "127.0.0.1:10808", ""},
+		{"127.0.0.1:7890", "http", "127.0.0.1:7890", "", ""},
+		{"[::1]:7890", "http", "[::1]:7890", "", ""},
+		{"alice:sec@127.0.0.1:7890", "http", "127.0.0.1:7890", "alice", "sec"},
+		{"alice:12345:secret@127.0.0.1:7890", "http", "127.0.0.1:7890", "alice", "12345:secret"},
+		{"HTTP://proxy.local:8080", "http", "proxy.local:8080", "", ""},
+		{"https://proxy.local:8443", "https", "proxy.local:8443", "", ""},
+		{"SOCKS5://u:p@127.0.0.1:1080", "socks5", "127.0.0.1:1080", "u", "p"},
+		{"socks5h://127.0.0.1:10808", "socks5h", "127.0.0.1:10808", "", ""},
+		{"198.51.100.12:1080:resuser:respass", "http", "198.51.100.12:1080", "resuser", "respass"},
+		{"http://198.51.100.12:8080:resuser:pa#ss?1/2%3", "http", "198.51.100.12:8080", "resuser", "pa#ss?1/2%3"},
+		{"SOCKS5://gate.isp.example:7000:u01:p!ss=word", "socks5", "gate.isp.example:7000", "u01", "p!ss=word"},
 	}
 	for _, tc := range cases {
 		u, err := NormalizeProxyURL(tc.raw)
@@ -42,26 +47,52 @@ func TestNormalizeProxyURL(t *testing.T) {
 			t.Fatalf("NormalizeProxyURL(%q) = %+v, want scheme=%q host=%q", tc.raw, u, tc.wantScheme, tc.wantHost)
 		}
 		gotUser := ""
+		gotPass := ""
 		if u.User != nil {
 			gotUser = u.User.Username()
+			gotPass, _ = u.User.Password()
 		}
-		if gotUser != tc.wantUser {
-			t.Fatalf("NormalizeProxyURL(%q) user=%q, want %q", tc.raw, gotUser, tc.wantUser)
+		if gotUser != tc.wantUser || gotPass != tc.wantPass {
+			t.Fatalf("NormalizeProxyURL(%q) auth=(%q,%q), want (%q,%q)", tc.raw, gotUser, gotPass, tc.wantUser, tc.wantPass)
 		}
 	}
 
 	invalid := []string{
 		"ftp://127.0.0.1:21",
+		"ftp:127.0.0.1:21",
+		"javascript:alert(1)",
 		"socks4://127.0.0.1:1080",
 		"file:/etc/passwd",
 		"http://",
 		"socks5://",
 		"://broken",
+		"127.0.0.1",
+		"http://127.0.0.1",
+		"socks5://proxy.local",
+		"http://[::1]",
+		"http://127.0.0.1:",
+		"http://127.0.0.1:0",
+		"http://127.0.0.1:65536",
+		"1.2.3.4:70000:user:pass",
+		"1.2.3.4:0:user:pass",
+		"2001:4860::8888",
+		"http://127.0.0.1: 7890",
+		"127.0.0.1:7890\textra",
 	}
 	for _, raw := range invalid {
 		if u, err := NormalizeProxyURL(raw); err == nil {
 			t.Fatalf("NormalizeProxyURL(%q) expected error, got %v", raw, u)
 		}
+		if s, err := ValidateProxyURL(raw); err == nil {
+			t.Fatalf("ValidateProxyURL(%q) expected error, got %q", raw, s)
+		}
+	}
+
+	if normEmpty, err := ValidateProxyURL(" \t\n "); err != nil || normEmpty != "" {
+		t.Fatalf("ValidateProxyURL(whitespace) = (%q, %v), want (\"\", nil)", normEmpty, err)
+	}
+	if normFour, err := ValidateProxyURL("socks5://1.2.3.4:1080:myuser:my#pass?"); err != nil || normFour != "socks5://myuser:my%23pass%3F@1.2.3.4:1080" {
+		t.Fatalf("ValidateProxyURL(four-segment) = (%q, %v), want socks5://myuser:my%%23pass%%3F@1.2.3.4:1080", normFour, err)
 	}
 }
 

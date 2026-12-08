@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -23,7 +24,18 @@ import (
 
 	"github.com/emersion/go-imap/v2/imapclient"
 	"golang.org/x/net/proxy"
+
+	"mailbox-hub/internal/httputil"
 )
+
+// MissingCustomProxySentinel 表示账号已设为单独指定代理但未配置代理地址的阻断哨兵，严禁静默退化为本机直连
+const MissingCustomProxySentinel = "invalid://missing-custom-proxy"
+
+// InvalidCustomProxySentinel 表示账号已设为单独指定代理但代理地址格式非法的阻断哨兵，严禁静默退化为本机直连
+const InvalidCustomProxySentinel = "invalid://invalid-custom-proxy"
+
+// testHTTPSProxyRootCAs 仅供同包单测注入本地自签 HTTPS 代理根证书池，生产运行态恒为 nil（使用系统根证书池）
+var testHTTPSProxyRootCAs *x509.CertPool
 
 // bufferedConn 保证 HTTP CONNECT 握手期间 bufio.Reader 预读的字节不丢失
 type bufferedConn struct {
@@ -35,11 +47,14 @@ func (c *bufferedConn) Read(p []byte) (int, error) {
 	return c.r.Read(p)
 }
 
-// NormalizeProxyURL 规范化用户输入的代理地址（如填 127.0.0.1:7890 自动补全为 http://127.0.0.1:7890）
+// NormalizeProxyURL 规范化用户输入的代理地址（如填 127.0.0.1:7890 或 host:port:user:pass 自动转为标准代理 URL）
 func NormalizeProxyURL(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
+	}
+	if norm, err := ValidateProxyURL(s); err == nil {
+		return norm
 	}
 	if !strings.Contains(s, "://") {
 		s = "http://" + s
@@ -47,78 +62,48 @@ func NormalizeProxyURL(raw string) string {
 	return s
 }
 
-// ValidateProxyURL 校验并规范化代理地址，仅放行空串或合法的 http/https/socks5/socks5h 代理格式（纯标准库，兼容 Lite 与 Full）
+// ValidateProxyURL 校验并规范化代理地址，仅放行空串或合法的 http/https/socks5/socks5h 代理格式（复用 httputil 纯标准库逻辑）
 func ValidateProxyURL(raw string) (string, error) {
+	return httputil.ValidateProxyURL(raw)
+}
+
+// RedactProxyURL 对含账号密码的代理地址进行密码脱敏展示
+func RedactProxyURL(raw string) string {
 	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", nil
+	if s == "" || s == MissingCustomProxySentinel || s == InvalidCustomProxySentinel {
+		return s
 	}
-	if strings.ContainsAny(s, " \t\r\n") {
-		return "", fmt.Errorf("代理地址包含非法空白字符")
-	}
-	if !strings.Contains(s, "://") {
-		if hasNonPortProxySchemePrefix(s) {
-			return "", fmt.Errorf("不支持的代理协议格式: %q（仅支持 http/https/socks5/socks5h）", raw)
+	if norm, err := ValidateProxyURL(s); err == nil && norm != "" {
+		if u, pErr := url.Parse(norm); pErr == nil && u.User != nil {
+			return u.Redacted()
 		}
-		s = "http://" + s
+		return norm
 	}
-	u, err := url.Parse(s)
-	if err != nil {
-		return "", fmt.Errorf("无效的代理地址 %q: %w", raw, err)
+	if u, err := url.Parse(s); err == nil && u.User != nil {
+		return u.Redacted()
 	}
-	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
-	switch scheme {
-	case "http", "https", "socks5", "socks5h":
-	default:
-		return "", fmt.Errorf("不支持的代理协议 %q（仅支持 http/https/socks5/socks5h）", u.Scheme)
-	}
-	if strings.TrimSpace(u.Host) == "" || strings.TrimSpace(u.Hostname()) == "" || strings.HasSuffix(u.Host, ":") {
-		return "", fmt.Errorf("代理地址 %q 缺少有效主机名或端口", raw)
-	}
-	if portStr := u.Port(); portStr != "" {
-		p, pErr := strconv.Atoi(portStr)
-		if pErr != nil || p <= 0 || p > 65535 {
-			return "", fmt.Errorf("代理地址 %q 端口号超出有效范围 (1-65535)", raw)
-		}
-	}
-	u.Scheme = scheme
-	return u.String(), nil
+	return s
 }
 
-func hasNonPortProxySchemePrefix(s string) bool {
-	if strings.HasPrefix(s, "[") {
-		return false
-	}
-	head := s
-	if slashIdx := strings.IndexByte(s, '/'); slashIdx >= 0 {
-		head = s[:slashIdx]
-	}
-	if strings.Contains(head, "@") {
-		return false
-	}
-	colonIdx := strings.IndexByte(head, ':')
-	if colonIdx <= 0 {
-		return false
-	}
-	portPart := head[colonIdx+1:]
-	if portPart == "" {
-		return true
-	}
-	for i := 0; i < len(portPart); i++ {
-		if portPart[i] < '0' || portPart[i] > '9' {
-			return true
-		}
-	}
-	return false
-}
-
-// ResolveEffectiveProxy 按账号代理策略（direct / custom / auto_proxy）计算本次连接使用的代理地址
+// ResolveEffectiveProxy 按账号代理策略（direct / custom / auto_proxy）计算本次连接使用的代理地址。
+// 当 proxyMode == "custom" 时严格执行 Fail-Closed：空配置或非法格式均返回阻断哨兵，绝不返回空串触发本机直连。
 func ResolveEffectiveProxy(proxyMode, customProxy, globalProxy string) string {
 	switch strings.ToLower(strings.TrimSpace(proxyMode)) {
 	case "direct":
 		return ""
 	case "custom":
-		return NormalizeProxyURL(customProxy)
+		trimmed := strings.TrimSpace(customProxy)
+		if trimmed == "" {
+			return MissingCustomProxySentinel
+		}
+		norm, err := ValidateProxyURL(trimmed)
+		if err != nil || norm == "" {
+			if strings.HasPrefix(strings.ToLower(trimmed), "invalid://") {
+				return trimmed
+			}
+			return InvalidCustomProxySentinel
+		}
+		return norm
 	default: // auto_proxy
 		if gp := NormalizeProxyURL(globalProxy); gp != "" {
 			return gp
@@ -180,13 +165,24 @@ func dialRawOrProxy(ctx context.Context, targetAddr, proxyURL string) (net.Conn,
 		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,
 	}
-	if strings.TrimSpace(proxyURL) == "" {
+	trimmedProxy := strings.TrimSpace(proxyURL)
+	if trimmedProxy == "" {
 		return baseDialer.DialContext(ctx, "tcp", targetAddr)
 	}
+	if trimmedProxy == MissingCustomProxySentinel {
+		return nil, errors.New("该账号已设为单独指定代理，但未配置自定义代理地址，已阻断直连以防暴露真实 IP")
+	}
+	if trimmedProxy == InvalidCustomProxySentinel {
+		return nil, errors.New("该账号配置的自定义代理地址格式无效，已阻断直连以防暴露真实 IP")
+	}
 
-	u, err := url.Parse(NormalizeProxyURL(proxyURL))
+	normProxy, err := ValidateProxyURL(trimmedProxy)
 	if err != nil {
-		return nil, fmt.Errorf("代理地址格式错误 (%s): %w", proxyURL, err)
+		return nil, fmt.Errorf("代理地址格式错误 (%s): %w", RedactProxyURL(trimmedProxy), err)
+	}
+	u, err := url.Parse(normProxy)
+	if err != nil {
+		return nil, fmt.Errorf("代理地址格式错误 (%s): %w", RedactProxyURL(trimmedProxy), err)
 	}
 
 	scheme := strings.ToLower(u.Scheme)
@@ -210,15 +206,29 @@ func dialRawOrProxy(ctx context.Context, targetAddr, proxyURL string) (net.Conn,
 		return socksDialer.Dial("tcp", targetAddr)
 
 	case "http", "https":
-		proxyConn, err := baseDialer.DialContext(ctx, "tcp", u.Host)
+		rawProxyConn, err := baseDialer.DialContext(ctx, "tcp", u.Host)
 		if err != nil {
-			return nil, fmt.Errorf("连接本地 HTTP 代理 %s 失败: %w", u.Host, err)
+			return nil, fmt.Errorf("连接 %s 代理 %s 失败: %w", strings.ToUpper(scheme), u.Host, err)
 		}
-		if tcpC, ok := proxyConn.(*net.TCPConn); ok {
+		if tcpC, ok := rawProxyConn.(*net.TCPConn); ok {
 			_ = tcpC.SetKeepAlive(true)
 			_ = tcpC.SetKeepAlivePeriod(30 * time.Second)
 		}
-		_ = proxyConn.SetDeadline(time.Now().Add(10 * time.Second))
+		_ = rawProxyConn.SetDeadline(time.Now().Add(10 * time.Second))
+
+		proxyConn := rawProxyConn
+		if scheme == "https" {
+			tlsProxyConn := tls.Client(rawProxyConn, &tls.Config{
+				ServerName: u.Hostname(),
+				MinVersion: tls.VersionTLS12,
+				RootCAs:    testHTTPSProxyRootCAs,
+			})
+			if err := tlsProxyConn.HandshakeContext(ctx); err != nil {
+				_ = rawProxyConn.Close()
+				return nil, fmt.Errorf("连接 HTTPS 代理 %s TLS 握手失败: %w", u.Host, err)
+			}
+			proxyConn = tlsProxyConn
+		}
 
 		var reqBuf bytes.Buffer
 		fmt.Fprintf(&reqBuf, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: MailLite/1.0\r\n", targetAddr, targetAddr)
@@ -245,10 +255,11 @@ func dialRawOrProxy(ctx context.Context, targetAddr, proxyURL string) (net.Conn,
 			_ = proxyConn.Close()
 			return nil, fmt.Errorf("代理拒绝隧道连接: HTTP %s", resp.Status)
 		}
+		_ = proxyConn.SetDeadline(time.Time{})
 		return &bufferedConn{Conn: proxyConn, r: br}, nil
 
 	default:
-		return nil, errors.New("不支持的代理协议（仅支持 http:// 或 socks5://）")
+		return nil, errors.New("不支持的代理协议（仅支持 http/https/socks5/socks5h）")
 	}
 }
 

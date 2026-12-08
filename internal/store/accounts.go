@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"mailbox-hub/internal/crypto"
+	"mailbox-hub/internal/httputil"
 )
 
 const FullSyncFetchLimit = -1
@@ -20,6 +21,36 @@ func normalizeInitialFetchLimit(v int, defaultVal int) int {
 		return defaultVal
 	}
 	return v
+}
+
+func validateAndNormalizeAccountProxy(rawMode, defaultMode, rawCustomProxy string) (string, string, error) {
+	proxyMode := strings.ToLower(strings.TrimSpace(rawMode))
+	if proxyMode == "" {
+		proxyMode = strings.ToLower(strings.TrimSpace(defaultMode))
+		if proxyMode == "" {
+			proxyMode = "auto_proxy"
+		}
+	}
+	switch proxyMode {
+	case "auto_proxy", "direct", "custom":
+	default:
+		return "", "", fmt.Errorf("不支持的代理模式 %q（仅支持 auto_proxy / direct / custom）", rawMode)
+	}
+
+	trimmedCustom := strings.TrimSpace(rawCustomProxy)
+	if proxyMode == "custom" && trimmedCustom == "" {
+		return "", "", errors.New("单独指定代理模式下必须填写自定义代理地址")
+	}
+
+	normalizedCustom := ""
+	if trimmedCustom != "" {
+		var err error
+		normalizedCustom, err = httputil.ValidateProxyURL(trimmedCustom)
+		if err != nil {
+			return "", "", err
+		}
+	}
+	return proxyMode, normalizedCustom, nil
 }
 
 // Account 表示单个邮箱账号元数据及运行期统计（密码全程脱敏）
@@ -93,8 +124,9 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 		smtpPort = 0
 	}
 	in.InitialFetchLimit = normalizeInitialFetchLimit(in.InitialFetchLimit, 50)
-	if in.ProxyMode == "" {
-		in.ProxyMode = "auto_proxy"
+	proxyMode, customProxy, err := validateAndNormalizeAccountProxy(in.ProxyMode, "auto_proxy", in.CustomProxy)
+	if err != nil {
+		return nil, err
 	}
 	enabled := 1
 	if in.Enabled != nil && !*in.Enabled {
@@ -126,8 +158,8 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 		smtpHost,
 		smtpPort,
 		encrypted,
-		in.ProxyMode,
-		strings.TrimSpace(in.CustomProxy),
+		proxyMode,
+		customProxy,
 		in.InitialFetchLimit,
 		nextSortOrder,
 		enabled,
@@ -186,9 +218,13 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 	if provider == "" {
 		provider = existing.Provider
 	}
-	proxyMode := in.ProxyMode
-	if proxyMode == "" {
-		proxyMode = existing.ProxyMode
+	rawCustomProxy := strings.TrimSpace(in.CustomProxy)
+	if strings.TrimSpace(in.ProxyMode) == "" && rawCustomProxy == "" && strings.EqualFold(strings.TrimSpace(existing.ProxyMode), "custom") {
+		rawCustomProxy = strings.TrimSpace(existing.CustomProxy)
+	}
+	proxyMode, customProxy, err := validateAndNormalizeAccountProxy(in.ProxyMode, existing.ProxyMode, rawCustomProxy)
+	if err != nil {
+		return nil, err
 	}
 	fetchLimit := normalizeInitialFetchLimit(in.InitialFetchLimit, existing.InitialFetchLimit)
 	fullSyncDoneInt := boolToInt(existing.FullSyncDone)
@@ -201,7 +237,6 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 	if in.Enabled != nil {
 		enabledBool = *in.Enabled
 	}
-	customProxy := strings.TrimSpace(in.CustomProxy)
 	passwordChanged := strings.TrimSpace(in.Password) != ""
 	connChanged := passwordChanged ||
 		email != existing.Email ||
