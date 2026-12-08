@@ -347,15 +347,18 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 	settings, _ := m.store.GetSettings()
 	proxyUsed := ResolveEffectiveProxy(acc.ProxyMode, acc.CustomProxy, settings.GlobalProxy)
 	smtpHost, smtpPort, implicitTLS := ResolveAccountSMTPTarget(acc)
+	isDemoSandbox := store.IsDemoAccount(acc) && strings.EqualFold(strings.TrimSpace(acc.SMTPHost), store.DemoSandboxSMTPHost)
 
-	if err := dialAndSendSMTP(ctx, smtpHost, smtpPort, implicitTLS, proxyUsed, acc.Email, pwd, rcptEmails, rawMIME); err != nil {
-		// 若未显式锁定 SMTP 端口且自定义邮箱默认推导的 465 直连失败，自动回退一次 587 STARTTLS
-		if acc.Provider == "custom" && acc.SMTPPort <= 0 && implicitTLS && smtpPort == 465 {
-			if err2 := dialAndSendSMTP(ctx, smtpHost, 587, false, proxyUsed, acc.Email, pwd, rcptEmails, rawMIME); err2 != nil {
-				return nil, fmt.Errorf("SMTP 发送失败 (%s:465/587): %w", smtpHost, err)
+	if !isDemoSandbox {
+		if err := dialAndSendSMTP(ctx, smtpHost, smtpPort, implicitTLS, proxyUsed, acc.Email, pwd, rcptEmails, rawMIME); err != nil {
+			// 若未显式锁定 SMTP 端口且自定义邮箱默认推导的 465 直连失败，自动回退一次 587 STARTTLS
+			if acc.Provider == "custom" && acc.SMTPPort <= 0 && implicitTLS && smtpPort == 465 {
+				if err2 := dialAndSendSMTP(ctx, smtpHost, 587, false, proxyUsed, acc.Email, pwd, rcptEmails, rawMIME); err2 != nil {
+					return nil, fmt.Errorf("SMTP 发送失败 (%s:465/587): %w", smtpHost, err)
+				}
+			} else {
+				return nil, fmt.Errorf("SMTP 发送失败 (%s:%d): %w", smtpHost, smtpPort, err)
 			}
-		} else {
-			return nil, fmt.Errorf("SMTP 发送失败 (%s:%d): %w", smtpHost, smtpPort, err)
 		}
 	}
 
@@ -419,8 +422,10 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 		m.hub.Broadcast("overview_counts", counts)
 	}
 
-	// 异步将本次发出的 RFC822 MIME 原信幂等同步回远端邮箱的「已发送」文件夹（如 QQ / 163 / iCloud / 企业邮）
-	m.enqueueOrRunSentAppend(acc, summary.ID, summary.MessageID, rawMIME, now, smtpHost)
+	// 异步将本次发出的 RFC822 MIME 原信幂等同步回远端邮箱的「已发送」文件夹（示例沙箱账号跳过远端回写）
+	if !isDemoSandbox {
+		m.enqueueOrRunSentAppend(acc, summary.ID, summary.MessageID, rawMIME, now, smtpHost)
+	}
 	return summary, nil
 }
 

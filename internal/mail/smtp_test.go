@@ -1069,3 +1069,56 @@ func TestFlushSentAppendOpsSkipsAppendWhenServerRewritesMessageID(t *testing.T) 
 		t.Fatalf("本地记录应原地升级绑定 UID=1 与远端改写 Message-ID: %+v, err=%v", detail, err)
 	}
 }
+
+func TestSendMailDemoSandboxLoopbackSkipsExternalSMTP(t *testing.T) {
+	dir := t.TempDir()
+	attDir := filepath.Join(dir, "attachments")
+	if err := os.MkdirAll(attDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "sandbox.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	seedRes, err := st.SeedDemoData(store.DemoSeedOptions{AttachmentsDir: attDir})
+	if err != nil || seedRes.AccountsCreated == 0 {
+		t.Fatalf("预置示例账号失败: res=%+v, err=%v", seedRes, err)
+	}
+	accounts, err := st.ListAccounts()
+	if err != nil || len(accounts) == 0 {
+		t.Fatalf("读取示例账号失败: %v", err)
+	}
+
+	mgr := NewManager(st, notify.NewHub(), attDir)
+	defer mgr.Stop()
+
+	summary, err := mgr.SendMail(context.Background(), SendMailInput{
+		AccountID: accounts[0].ID,
+		To:        "linnea.chen@studio-nord.io",
+		Subject:   "沙箱预览回信测试",
+		TextBody:  "这是一条在隔离预览沙箱中发送的带附件测试消息。",
+		Attachments: []OutgoingAttachment{
+			{
+				Filename:    "shot.png",
+				ContentType: "image/png",
+				DataBase64:  base64.StdEncoding.EncodeToString([]byte("png-demo-payload")),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("示例沙箱账号本地回环发信不应失败: %v", err)
+	}
+	if summary == nil || summary.Direction != "outbound" || !summary.HasAttachments {
+		t.Fatalf("沙箱发信落库摘要异常: %+v", summary)
+	}
+	detail, err := st.GetMessage(summary.ID)
+	if err != nil || len(detail.Attachments) != 1 || detail.Attachments[0].LocalPath == "" {
+		t.Fatalf("沙箱发信附件应已缓存落盘: detail=%+v, err=%v", detail, err)
+	}
+}

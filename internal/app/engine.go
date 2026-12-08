@@ -86,6 +86,25 @@ func Start(opts Options) (*Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("初始化 SQLite 存储失败: %w", err)
 	}
+	if cfg.SeedDemo {
+		if config.IsDefaultProductionDataDir(cfg.DataDir) {
+			_ = st.Close()
+			return nil, fmt.Errorf("拒绝向默认生产数据目录 (%s) 自动预置示例数据", cfg.DataDir)
+		}
+		seedRes, sErr := st.SeedDemoData(store.DemoSeedOptions{
+			AttachmentsDir: cfg.AttachmentsDir(),
+		})
+		if sErr != nil {
+			_ = st.Close()
+			return nil, fmt.Errorf("预置示例预览数据失败: %w", sErr)
+		}
+		if seedRes.Skipped {
+			log.Printf("示例模板预置已跳过: %s", seedRes.SkipReason)
+		} else if seedRes.AccountsCreated > 0 || seedRes.MessagesCreated > 0 || seedRes.FoldersCreated > 0 {
+			log.Printf("已预置隔离预览示例模板（账号 +%d / 邮件 +%d / 文件夹 +%d）",
+				seedRes.AccountsCreated, seedRes.MessagesCreated, seedRes.FoldersCreated)
+		}
+	}
 
 	hub := notify.NewHub()
 	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
