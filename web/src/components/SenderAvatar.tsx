@@ -235,28 +235,12 @@ const BRAND_RENDERERS: Record<string, (() => React.ReactNode) | undefined> = {
     </svg>
   ),
   maillite: () => (
-    <svg viewBox="0 0 36 36" fill="none" className="w-full h-full">
-      <defs>
-        <linearGradient id="mlAvBg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#0f172a" />
-          <stop offset="52%" stopColor="#172554" />
-          <stop offset="100%" stopColor="#1d4ed8" />
-        </linearGradient>
-        <linearGradient id="mlAvPL" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#60a5fa" />
-          <stop offset="100%" stopColor="#2563eb" />
-        </linearGradient>
-        <linearGradient id="mlAvPR" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#34d399" />
-          <stop offset="100%" stopColor="#0284c7" />
-        </linearGradient>
-      </defs>
-      <rect width="36" height="36" fill="url(#mlAvBg)" />
-      <rect x="7.6" y="10.7" width="4.2" height="15.2" rx="2.1" fill="url(#mlAvPL)" />
-      <rect x="24.2" y="10.7" width="4.2" height="15.2" rx="2.1" fill="url(#mlAvPR)" />
-      <path d="M26.3 12.8L18 20.1" stroke="#38bdf8" strokeWidth="4.2" strokeLinecap="round" />
-      <path d="M9.7 12.8L18 20.1" stroke="#ffffff" strokeWidth="4.2" strokeLinecap="round" />
-    </svg>
+    <img
+      src="/icon.svg?v=3"
+      alt="MailLite"
+      draggable={false}
+      className="w-full h-full object-cover block select-none"
+    />
   ),
 };
 
@@ -291,6 +275,7 @@ const DOMAIN_RULES: Array<{ brand: string; domains: string[] }> = [
 ];
 
 const NAME_KEYWORDS: Array<{ brand: string; pattern: RegExp }> = [
+  { brand: 'maillite', pattern: /\bmaillite\b/i },
   { brand: 'github', pattern: /\bgithub\b/i },
   { brand: 'openai', pattern: /\b(openai|chatgpt)\b/i },
   { brand: 'anthropic', pattern: /\b(anthropic|claude)\b/i },

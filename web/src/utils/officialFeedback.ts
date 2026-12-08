@@ -39,6 +39,19 @@ export function isOfficialFeedbackEmail(raw?: string): boolean {
   return Boolean(addr && OFFICIAL_FEEDBACK_ADDR_SET.has(addr));
 }
 
+/**
+ * 判断发件侧消息是否由 MailLite 官方反馈邮箱账号发出（用于发件气泡/卡片渲染官方 Logo 头像）。
+ */
+export function isOfficialFeedbackOutbound(
+  accountEmail?: string,
+  fromAddress?: string
+): boolean {
+  return (
+    isOfficialFeedbackEmail(accountEmail) ||
+    isOfficialFeedbackEmail(fromAddress)
+  );
+}
+
 export function findBoundOfficialFeedbackAccount(
   accounts: Account[]
 ): Account | null {

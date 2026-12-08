@@ -421,6 +421,7 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
 }) => {
   const { tr } = useI18n();
   const title = ch.display_name || ch.email;
+  const isOfficialChannel = isOfficialFeedbackEmail(ch.email);
   const grad = getAvatarGradient(ch.email);
   const initials = getAvatarInitials(title, ch.email);
 
@@ -440,9 +441,18 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
       }`}
     >
       <div className="relative shrink-0">
-        <div className={`w-10.5 h-10.5 rounded-full bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-[13px] shadow-2xs`}>
-          {initials}
-        </div>
+        {isOfficialChannel ? (
+          <SenderAvatar
+            address={ch.email}
+            name="MailLite"
+            sizeClass="w-10.5 h-10.5 shadow-2xs"
+            roundedClass="rounded-full"
+          />
+        ) : (
+          <div className={`w-10.5 h-10.5 rounded-full bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-[13px] shadow-2xs`}>
+            {initials}
+          </div>
+        )}
         <span
           title={ch.status === 'listening' ? tr('IMAP IDLE 实时监听中', 'IMAP IDLE live listening') : ch.last_error || ch.status}
           className={`absolute right-0 bottom-0 w-3 h-3 rounded-full border-2 border-tg-sidebar-light dark:border-tg-panel ${

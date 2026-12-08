@@ -25,6 +25,7 @@ import {
   buildOfficialFeedbackMailto,
   getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
+  isOfficialFeedbackOutbound,
   resolveOfficialFeedbackDisplayName,
 } from '../utils/officialFeedback';
 import { shouldAutoLoadOlderOnScrollUp } from '../utils/pagination';
@@ -1765,6 +1766,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
               const isOfficialSender =
                 isOfficialFeedbackEmail(msg.from_address) ||
                 isOfficialFeedbackEmail(msg.from_name);
+              const isOfficialOutbound = isOfficialFeedbackOutbound(
+                msg.account_email,
+                msg.from_address
+              );
 
               const avatarSeed = isOutbound
                 ? msg.account_email || 'me'
@@ -1795,13 +1800,22 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
                           {isOutbound ? (
-                            <div
-                              className={`w-9 h-9 rounded-full bg-gradient-to-br ${getAvatarGradient(
-                                avatarSeed
-                              )} text-white font-bold text-xs flex items-center justify-center shrink-0`}
-                            >
-                              {avatarInitials}
-                            </div>
+                            isOfficialOutbound ? (
+                              <SenderAvatar
+                                address={msg.account_email || msg.from_address || OFFICIAL_FEEDBACK_EMAIL}
+                                name="MailLite"
+                                sizeClass="w-9 h-9 shadow-2xs"
+                                roundedClass="rounded-full"
+                              />
+                            ) : (
+                              <div
+                                className={`w-9 h-9 rounded-full bg-gradient-to-br ${getAvatarGradient(
+                                  avatarSeed
+                                )} text-white font-bold text-xs flex items-center justify-center shrink-0`}
+                              >
+                                {avatarInitials}
+                              </div>
+                            )
                           ) : (
                             <SenderAvatar
                               address={msg.from_address || avatarSeed}
@@ -1952,18 +1966,36 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                           />
                         </div>
 
-                        <div
-                          title={
-                            msg.account_email
-                              ? tr(`发件邮箱: ${msg.account_email}`, `Sent from: ${msg.account_email}`)
-                              : undefined
-                          }
-                          className={`w-6.5 h-6.5 rounded-full bg-gradient-to-br ${getAvatarGradient(
-                            avatarSeed
-                          )} text-white font-bold text-[10px] flex items-center justify-center shrink-0 mb-0.5 shadow-2xs`}
-                        >
-                          {avatarInitials}
-                        </div>
+                        {isOfficialOutbound ? (
+                          <div
+                            title={
+                              msg.account_email
+                                ? tr(`发件邮箱: ${msg.account_email}`, `Sent from: ${msg.account_email}`)
+                                : undefined
+                            }
+                            className="shrink-0 mb-0.5"
+                          >
+                            <SenderAvatar
+                              address={msg.account_email || msg.from_address || OFFICIAL_FEEDBACK_EMAIL}
+                              name="MailLite"
+                              sizeClass="w-6.5 h-6.5 shadow-2xs"
+                              roundedClass="rounded-full"
+                            />
+                          </div>
+                        ) : (
+                          <div
+                            title={
+                              msg.account_email
+                                ? tr(`发件邮箱: ${msg.account_email}`, `Sent from: ${msg.account_email}`)
+                                : undefined
+                            }
+                            className={`w-6.5 h-6.5 rounded-full bg-gradient-to-br ${getAvatarGradient(
+                              avatarSeed
+                            )} text-white font-bold text-[10px] flex items-center justify-center shrink-0 mb-0.5 shadow-2xs`}
+                          >
+                            {avatarInitials}
+                          </div>
+                        )}
                       </div>
 
                       <div className="mt-1 pr-9 py-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-normal text-[#86868b] dark:text-tg-subtle tabular-nums select-none">

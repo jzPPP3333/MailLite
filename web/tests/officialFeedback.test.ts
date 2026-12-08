@@ -5,6 +5,7 @@ import {
   findBoundOfficialFeedbackAccount,
   getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
+  isOfficialFeedbackOutbound,
   normalizeEmailAddr,
   pickFeedbackSenderAccountId,
   resolveOfficialFeedbackDisplayName,
@@ -118,6 +119,24 @@ assert(
     (zh) => zh
   ) === 'MailLite 官方反馈 Bot',
   'should normalize bare email display name to MailLite 官方反馈 Bot'
+);
+
+// 5. 发件侧官方反馈账号头像判定（区分官方账号 Logo 与普通个人账号头像）
+assert(
+  isOfficialFeedbackOutbound('feedback@maillite.dev', 'user@gmail.com'),
+  'should detect official outbound by account_email'
+);
+assert(
+  isOfficialFeedbackOutbound(undefined, 'MailLite 官方反馈 <feedback@maillite.dev>'),
+  'should detect official outbound by from_address'
+);
+assert(
+  isOfficialFeedbackOutbound('support@maillite.dev', ''),
+  'should detect official outbound by alias account_email'
+);
+assert(
+  !isOfficialFeedbackOutbound('alice@gmail.com', 'alice@gmail.com'),
+  'should keep personal outbound accounts on personal avatar'
 );
 
 console.log('officialFeedback.test.ts: all assertions passed');

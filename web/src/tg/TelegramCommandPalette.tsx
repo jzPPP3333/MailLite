@@ -370,7 +370,14 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
         title: ch.display_name || ch.email,
         subtitle: `${tr('邮箱频道', 'Mailbox Channel')} · ${ch.email}`,
         badge: ch.unread_count > 0 ? String(ch.unread_count) : undefined,
-        icon: (
+        icon: isOfficialFeedbackEmail(ch.email) ? (
+          <SenderAvatar
+            address={ch.email}
+            name="MailLite"
+            sizeClass="w-8 h-8 shrink-0"
+            roundedClass="rounded-full"
+          />
+        ) : (
           <div className="w-8 h-8 rounded-full bg-tg-accent/15 text-tg-accent-ink dark:text-tg-accent-soft flex items-center justify-center shrink-0">
             <Radio className="w-4 h-4" />
           </div>
