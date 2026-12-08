@@ -471,12 +471,19 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 			provider = preset.Provider
 		}
 	}
-	host := strings.TrimSpace(in.IMAPHost)
+	inIMAPHost := strings.TrimSpace(in.IMAPHost)
+	host := inIMAPHost
 	if host == "" {
 		if existingAcc != nil && existingAcc.IMAPHost != "" {
 			host = existingAcc.IMAPHost
 		} else {
 			host = preset.IMAPHost
+		}
+	}
+	canReuseStoredCreds := existingAcc != nil
+	if canReuseStoredCreds && inIMAPHost != "" && !strings.EqualFold(inIMAPHost, strings.TrimSpace(existingAcc.IMAPHost)) {
+		if !isMicrosoftOfficialIMAPHost(inIMAPHost) {
+			canReuseStoredCreds = false
 		}
 	}
 	port := in.IMAPPort
@@ -560,28 +567,78 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 			return cred.AccessToken, nil
 		}
 		if existingAcc != nil && existingAcc.EncryptedOAuth != "" {
-			if strings.TrimSpace(in.OAuthClientID) != "" || strings.TrimSpace(in.OAuthTenant) != "" || strings.TrimSpace(in.OAuthClientSecret) != "" {
-				cred, dErr := m.store.DecryptAccountOAuth(existingAcc)
+			if !canReuseStoredCreds {
+				return "", errors.New("修改了 IMAP 服务器地址，为防止凭据外泄请重新完成 OAuth2 授权或显式填写 Refresh Token 后再测试连接")
+			}
+			inClientID := strings.TrimSpace(in.OAuthClientID)
+			inTenant := strings.TrimSpace(in.OAuthTenant)
+			inClientSecret := strings.TrimSpace(in.OAuthClientSecret)
+
+			existingClientID := strings.TrimSpace(existingAcc.OAuthClientID)
+			existingTenant := strings.TrimSpace(existingAcc.OAuthTenant)
+			if existingTenant == "" {
+				existingTenant = "common"
+			}
+			normInTenant := ""
+			if inTenant != "" {
+				var tErr error
+				normInTenant, tErr = store.ValidateOAuthTenant(inTenant)
+				if tErr != nil {
+					return "", tErr
+				}
+			}
+			clientIDChanged := inClientID != "" && inClientID != existingClientID
+			tenantChanged := normInTenant != "" && !strings.EqualFold(normInTenant, existingTenant)
+			if clientIDChanged || tenantChanged || inClientSecret != "" {
+				mu := m.accountOAuthLock(existingAcc.ID)
+				mu.Lock()
+				defer mu.Unlock()
+
+				freshAcc, gErr := m.store.GetAccount(existingAcc.ID)
+				if gErr != nil {
+					return "", gErr
+				}
+				cred, dErr := m.store.DecryptAccountOAuth(freshAcc)
 				if dErr != nil {
 					return "", dErr
 				}
-				if cid := strings.TrimSpace(in.OAuthClientID); cid != "" {
-					cred.ClientID = cid
+				overrideCred := *cred
+				if inClientID != "" {
+					overrideCred.ClientID = inClientID
 				}
-				if ten := strings.TrimSpace(in.OAuthTenant); ten != "" {
-					cred.Tenant = ten
+				if normInTenant != "" {
+					overrideCred.Tenant = normInTenant
 				}
-				if sec := strings.TrimSpace(in.OAuthClientSecret); sec != "" {
-					cred.ClientSecret = sec
+				if inClientSecret != "" {
+					overrideCred.ClientSecret = inClientSecret
 				}
 				httpCli, _, hErr := newOAuthHTTPClient(proxyMode, customProxy, settings.GlobalProxy, 20*time.Second)
 				if hErr != nil {
 					return "", hErr
 				}
-				cid, ten := resolveEffectiveOutlookClientAndTenant("", "", cred, settings)
-				updated, uErr := refreshOutlookCredentialsWithClient(ctx, httpCli, cred, cid, ten)
+				cid, ten := resolveEffectiveOutlookClientAndTenant("", "", &overrideCred, settings)
+				updated, uErr := refreshOutlookCredentialsWithClient(ctx, httpCli, &overrideCred, cid, ten)
 				if uErr != nil {
 					return "", uErr
+				}
+				storedCID := strings.TrimSpace(cred.ClientID)
+				if storedCID == "" {
+					storedCID = existingClientID
+				}
+				// 同一 ClientID 下若发生 RefreshToken 轮换，必须立即持久化，防止旧 RefreshToken 作废后丢票
+				if cid == storedCID && strings.TrimSpace(updated.RefreshToken) != "" && updated.RefreshToken != cred.RefreshToken {
+					persistCred := *cred
+					persistCred.RefreshToken = updated.RefreshToken
+					persistCred.AccessToken = updated.AccessToken
+					persistCred.TokenType = updated.TokenType
+					if strings.TrimSpace(updated.Scope) != "" {
+						persistCred.Scope = updated.Scope
+					}
+					persistCred.ExpiresAt = updated.ExpiresAt
+					persistCred.UpdatedAt = updated.UpdatedAt
+					if sErr := m.store.SaveAccountOAuth(freshAcc.ID, &persistCred); sErr != nil {
+						return "", fmt.Errorf("保存轮换后的 OAuth2 令牌失败: %w", sErr)
+					}
 				}
 				return updated.AccessToken, nil
 			}
@@ -605,6 +662,13 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 	} else {
 		secret = crypto.NormalizeSecret(provider, in.Password)
 		if secret == "" && existingAcc != nil && existingAcc.EncryptedPassword != "" {
+			if !canReuseStoredCreds {
+				return TestConnectionResult{
+					Success:  false,
+					AuthType: authType,
+					Error:    "修改了 IMAP 服务器地址，为防止凭据外泄请重新输入密码或授权码后再测试连接",
+				}
+			}
 			secret, _ = m.store.DecryptAccountPassword(existingAcc)
 		}
 		if secret == "" {
@@ -693,6 +757,15 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		EffectiveRoute: routeDesc,
 		SupportsIdle:   client.Caps().Has(imap.CapIdle),
 		AuthType:       authType,
+	}
+}
+
+func isMicrosoftOfficialIMAPHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "outlook.office365.com", "imap-mail.outlook.com", "outlook.office.com":
+		return true
+	default:
+		return false
 	}
 }
 

@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
 	"mailbox-hub/internal/crypto"
 	"mailbox-hub/internal/httputil"
 )
+
+var reOAuthTenant = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$`)
 
 const (
 	AuthTypePassword = "password"
@@ -36,7 +39,7 @@ func ValidateOAuthTenant(raw string) (string, error) {
 	if s == "" {
 		return "common", nil
 	}
-	if strings.ContainsAny(s, " \t\r\n/?#\\") || len(s) > 128 {
+	if !reOAuthTenant.MatchString(s) || strings.Contains(s, "..") || strings.HasSuffix(s, ".") {
 		return "", fmt.Errorf("无效的 Microsoft Tenant 标识 %q", raw)
 	}
 	return s, nil
@@ -409,9 +412,11 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 		}
 	}
 
-	encryptedOAuth := existing.EncryptedOAuth
-	oauthMetaRaw := existing.OAuthMetaRaw
+	encryptedOAuth := ""
+	oauthMetaRaw := ""
 	oauthChanged := false
+	wantOAuthMetaPatch := false
+	var patchClientID, patchTenant, patchClientSecret string
 
 	if authType == AuthTypeOAuth2 {
 		if strings.TrimSpace(in.OAuthRefreshToken) != "" {
@@ -448,39 +453,24 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 			}
 			oauthChanged = true
 		} else {
-			if strings.TrimSpace(encryptedOAuth) == "" {
+			if strings.TrimSpace(existing.EncryptedOAuth) == "" {
 				return nil, errors.New("切换到 OAuth2 模式时请先完成授权登录或填入 Refresh Token")
 			}
-			if strings.TrimSpace(in.OAuthClientID) != "" || strings.TrimSpace(in.OAuthTenant) != "" || strings.TrimSpace(in.OAuthClientSecret) != "" {
-				prev, dErr := s.DecryptAccountOAuth(existing)
-				if dErr != nil {
-					return nil, dErr
+			patchClientID = strings.TrimSpace(in.OAuthClientID)
+			if rawTen := strings.TrimSpace(in.OAuthTenant); rawTen != "" {
+				normTen, tErr := ValidateOAuthTenant(rawTen)
+				if tErr != nil {
+					return nil, tErr
 				}
-				changedMeta := false
-				if cid := strings.TrimSpace(in.OAuthClientID); cid != "" && cid != prev.ClientID {
-					prev.ClientID = cid
-					changedMeta = true
-				}
-				if ten := strings.TrimSpace(in.OAuthTenant); ten != "" && ten != prev.Tenant {
-					prev.Tenant = ten
-					changedMeta = true
-				}
-				if sec := strings.TrimSpace(in.OAuthClientSecret); sec != "" && sec != prev.ClientSecret {
-					prev.ClientSecret = sec
-					changedMeta = true
-				}
-				if changedMeta {
-					prev.UpdatedAt = time.Now().UTC()
-					encryptedOAuth, oauthMetaRaw, err = s.encryptOAuthCredentials(prev)
-					if err != nil {
-						return nil, err
-					}
-					oauthChanged = true
-				}
+				patchTenant = normTen
+			}
+			patchClientSecret = strings.TrimSpace(in.OAuthClientSecret)
+			if patchClientID != "" || patchTenant != "" || patchClientSecret != "" {
+				wantOAuthMetaPatch = true
 			}
 		}
 	} else {
-		if strings.TrimSpace(encryptedPwd) == "" {
+		if !passwordChanged && strings.TrimSpace(existing.EncryptedPassword) == "" {
 			return nil, errors.New("切换到密码模式时请输入应用专用密码或授权码")
 		}
 	}
@@ -525,7 +515,7 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 	if in.Enabled != nil {
 		enabledBool = *in.Enabled
 	}
-	connChanged := passwordChanged ||
+	baseConnChanged := passwordChanged ||
 		oauthChanged ||
 		authType != existingAuthType ||
 		email != existing.Email ||
@@ -535,55 +525,108 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 		proxyMode != existing.ProxyMode ||
 		customProxy != existing.CustomProxy
 
-	enabledInt := 0
-	status := "disabled"
-	lastError := ""
-	if enabledBool {
-		enabledInt = 1
-		status = existing.Status
-		lastError = existing.LastError
-		if status == "disabled" || status == "error" || connChanged {
-			status = "idle"
-			lastError = ""
-		}
-	}
+	err = func() error {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
 
-	s.writeMu.Lock()
-	_, err = s.writeDB.Exec(`
-		UPDATE accounts SET
-			email = ?, display_name = ?, provider = ?, imap_host = ?, imap_port = ?,
-			smtp_host = ?, smtp_port = ?, auth_type = ?,
-			encrypted_password = ?, encrypted_oauth = ?, oauth_meta = ?,
-			proxy_mode = ?, custom_proxy = ?,
-			initial_fetch_limit = ?, full_sync_done = ?, enabled = ?, status = ?, last_error = ?
-		WHERE id = ?
-	`,
-		email,
-		strings.TrimSpace(in.DisplayName),
-		provider,
-		host,
-		port,
-		smtpHost,
-		smtpPort,
-		authType,
-		encryptedPwd,
-		encryptedOAuth,
-		oauthMetaRaw,
-		proxyMode,
-		customProxy,
-		fetchLimit,
-		fullSyncDoneInt,
-		enabledInt,
-		status,
-		lastError,
-		id,
-	)
-	if err == nil && fullSyncDoneInt == 0 {
-		_, _ = s.writeDB.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0 WHERE account_id = ?`, id)
-	}
-	s.writeMu.Unlock()
+		// 在写锁内基于最新持久化密文合并 OAuth 元数据变更，避免用锁外旧快照覆盖后台刚轮换的新 Refresh Token
+		if wantOAuthMetaPatch {
+			var latestEnc string
+			if qErr := s.writeDB.QueryRow(`SELECT encrypted_oauth FROM accounts WHERE id = ?`, id).Scan(&latestEnc); qErr != nil {
+				if qErr == sql.ErrNoRows {
+					return errors.New("未找到该邮箱账号")
+				}
+				return qErr
+			}
+			if strings.TrimSpace(latestEnc) == "" {
+				return errors.New("切换到 OAuth2 模式时请先完成授权登录或填入 Refresh Token")
+			}
+			prev, dErr := s.DecryptAccountOAuth(&Account{EncryptedOAuth: latestEnc})
+			if dErr != nil {
+				return dErr
+			}
+			changedMeta := false
+			if patchClientID != "" && patchClientID != prev.ClientID {
+				prev.ClientID = patchClientID
+				changedMeta = true
+			}
+			if patchTenant != "" && patchTenant != prev.Tenant {
+				prev.Tenant = patchTenant
+				changedMeta = true
+			}
+			if patchClientSecret != "" && patchClientSecret != prev.ClientSecret {
+				prev.ClientSecret = patchClientSecret
+				changedMeta = true
+			}
+			if changedMeta {
+				prev.UpdatedAt = time.Now().UTC()
+				var encErr error
+				encryptedOAuth, oauthMetaRaw, encErr = s.encryptOAuthCredentials(prev)
+				if encErr != nil {
+					return encErr
+				}
+				oauthChanged = true
+			}
+		}
+
+		connChanged := baseConnChanged || oauthChanged
+		enabledInt := 0
+		status := "disabled"
+		lastError := ""
+		if enabledBool {
+			enabledInt = 1
+			status = existing.Status
+			lastError = existing.LastError
+			if status == "disabled" || status == "error" || connChanged {
+				status = "idle"
+				lastError = ""
+			}
+		}
+
+		setClauses := []string{
+			"email = ?", "display_name = ?", "provider = ?", "imap_host = ?", "imap_port = ?",
+			"smtp_host = ?", "smtp_port = ?", "auth_type = ?",
+			"proxy_mode = ?", "custom_proxy = ?",
+			"initial_fetch_limit = ?", "full_sync_done = ?", "enabled = ?", "status = ?", "last_error = ?",
+		}
+		args := []any{
+			email,
+			strings.TrimSpace(in.DisplayName),
+			provider,
+			host,
+			port,
+			smtpHost,
+			smtpPort,
+			authType,
+			proxyMode,
+			customProxy,
+			fetchLimit,
+			fullSyncDoneInt,
+			enabledInt,
+			status,
+			lastError,
+		}
+		if passwordChanged {
+			setClauses = append(setClauses, "encrypted_password = ?")
+			args = append(args, encryptedPwd)
+		}
+		if oauthChanged {
+			setClauses = append(setClauses, "encrypted_oauth = ?", "oauth_meta = ?")
+			args = append(args, encryptedOAuth, oauthMetaRaw)
+		}
+		args = append(args, id)
+
+		query := "UPDATE accounts SET " + strings.Join(setClauses, ", ") + " WHERE id = ?"
+		if _, execErr := s.writeDB.Exec(query, args...); execErr != nil {
+			return fmt.Errorf("更新邮箱账号失败: %w", execErr)
+		}
+		if fullSyncDoneInt == 0 {
+			_, _ = s.writeDB.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0 WHERE account_id = ?`, id)
+		}
+		return nil
+	}()
 	if err != nil {
-		return nil, fmt.Errorf("更新邮箱账号失败: %w", err)
+		return nil, err
 	}
 	return s.GetAccount(id)
 }

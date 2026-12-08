@@ -74,9 +74,11 @@ export function parseAccountConnectionError(lastError?: string | null): ParsedAc
     lower.includes('basic auth is disabled') ||
     lower.includes('basicauthdisabled') ||
     lower.includes('smtpclientauthentication is disabled') ||
-    lower.includes('modern authentication') ||
+    lower.includes('modern authentication is required') ||
+    lower.includes('requires modern authentication') ||
+    lower.includes('must use modern authentication') ||
+    lower.includes('modern authentication required') ||
     raw.includes('已停用基本认证') ||
-    raw.includes('停用应用密码') ||
     raw.includes('应用密码不可用');
 
   const oauthReauthNeeded =

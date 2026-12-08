@@ -104,4 +104,54 @@ function assert(cond: unknown, msg: string): void {
   );
 }
 
+// 6. basicAuthDisabled 判定收紧回归：明确拒绝短语命中，普通密码错提示不误判
+{
+  const required = parseAccountConnectionError(
+    'imap: NO LOGIN failed: Modern authentication is required for this mailbox.'
+  );
+  assert(required.kind === 'auth', 'modern auth required should be auth kind');
+  assert(
+    required.basicAuthDisabled === true,
+    'modern authentication is required should set basicAuthDisabled=true'
+  );
+
+  const requiresPhrase = parseAccountConnectionError(
+    '535 5.7.139 Authentication unsuccessful, tenant requires modern authentication.'
+  );
+  assert(
+    requiresPhrase.basicAuthDisabled === true,
+    'requires modern authentication should set basicAuthDisabled=true'
+  );
+
+  const genericMention = parseAccountConnectionError(
+    'LOGIN failed: Invalid credentials. Learn more about modern authentication at https://example.com'
+  );
+  assert(genericMention.kind === 'auth', 'invalid credentials should stay auth kind');
+  assert(
+    genericMention.basicAuthDisabled === false,
+    'generic mention of modern authentication must not set basicAuthDisabled'
+  );
+
+  const zhWrongPasswordHint = parseAccountConnectionError(
+    '邮箱认证失败：请确认密码正确或检查是否手动停用应用密码后重新生成（LOGIN failed: Invalid credentials）'
+  );
+  assert(
+    zhWrongPasswordHint.kind === 'auth',
+    'wrong password hint should be auth kind'
+  );
+  assert(
+    zhWrongPasswordHint.basicAuthDisabled === false,
+    'ordinary hint mentioning 停用应用密码 must not set basicAuthDisabled'
+  );
+
+  const genericServerDisabled = parseAccountConnectionError(
+    '邮件服务器已停用基本认证（Basic Auth / 应用密码不可用）：该邮箱当前强制要求 OAuth2（原始信息: NO Basic auth is disabled）'
+  );
+  assert(
+    genericServerDisabled.kind === 'auth' &&
+      genericServerDisabled.basicAuthDisabled === true,
+    'humanized non-outlook basic auth disabled message should set basicAuthDisabled=true'
+  );
+}
+
 console.log('accountError tests passed');

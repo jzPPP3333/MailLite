@@ -84,3 +84,62 @@ func TestOutlookPresetReflectsOAuth2Policy(t *testing.T) {
 		t.Fatalf("expected outlook hint and Microsoft policy secondary URL, got hint=%q secondary=%q", p.AuthHint, p.SecondaryURL)
 	}
 }
+
+func TestPresetsBasicAuthAndTransientNoFalseFuse(t *testing.T) {
+	// 宽泛出现 "modern authentication" 但未明确要求/拒绝时不应误判为基本认证禁用
+	if IsBasicAuthDisabled(errors.New("notice: see docs about modern authentication rollout")) {
+		t.Fatalf("generic mention of modern authentication must not trigger IsBasicAuthDisabled")
+	}
+
+	// 明确要求现代认证的短语应准确识别并触发认证失败熔断
+	for _, msg := range []string{
+		"imap: NO Modern authentication is required for this tenant",
+		"imap: NO Account requires modern authentication",
+		"imap: NO Modern authentication required.",
+	} {
+		err := errors.New(msg)
+		if !IsBasicAuthDisabled(err) {
+			t.Fatalf("expected IsBasicAuthDisabled=true for %q", msg)
+		}
+		if !IsAuthFailure(err) {
+			t.Fatalf("expected IsAuthFailure=true for %q", msg)
+		}
+	}
+
+	// imap.Error 临时状态码与 transient 关键词优先于 IsBasicAuthDisabled，防止误熔断
+	transientCases := []error{
+		&imap.Error{
+			Type: imap.StatusResponseTypeNo,
+			Code: imap.ResponseCodeUnavailable,
+			Text: "Basic authentication is disabled temporarily",
+		},
+		errors.New("imap: NO temporarily unavailable: modern authentication is required, please try again later"),
+		errors.New("imap: NO Server busy, Basic authentication is disabled check failed"),
+	}
+	for _, err := range transientCases {
+		if IsAuthFailure(err) {
+			t.Fatalf("transient error must not fuse worker: %v", err)
+		}
+	}
+
+	// 强类型 OAuthError(ReauthRequired=true) 即使描述中含 "federated"/"corporate"（包含子串 "rate"），仍须准确熔断
+	revoked := &OAuthError{
+		Code:           "invalid_grant",
+		Description:    "AADSTS70008: federated corporate user refresh token revoked",
+		HTTPStatus:     400,
+		ReauthRequired: true,
+	}
+	if !IsAuthFailure(revoked) {
+		t.Fatalf("expected structured OAuthError(ReauthRequired=true) to classify as auth failure")
+	}
+	// 5xx/429 临时 OAuthError(ReauthRequired=false) 不得误熔断
+	tempOAuth := &OAuthError{
+		Code:           "temporarily_unavailable",
+		Description:    "HTTP 503 service busy",
+		HTTPStatus:     503,
+		ReauthRequired: false,
+	}
+	if IsAuthFailure(tempOAuth) {
+		t.Fatalf("expected transient OAuthError(ReauthRequired=false) not to classify as auth failure")
+	}
+}

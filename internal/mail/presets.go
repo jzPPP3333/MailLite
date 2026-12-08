@@ -332,7 +332,9 @@ func IsBasicAuthDisabled(err error) bool {
 		strings.Contains(lower, "basic auth is disabled") ||
 		strings.Contains(lower, "basicauthdisabled") ||
 		strings.Contains(lower, "smtpclientauthentication is disabled") ||
-		strings.Contains(lower, "modern authentication")
+		strings.Contains(lower, "modern authentication is required") ||
+		strings.Contains(lower, "requires modern authentication") ||
+		strings.Contains(lower, "modern authentication required")
 }
 
 func isOutlookEndpoint(provider, host string) bool {
@@ -351,8 +353,9 @@ func IsAuthFailure(err error) bool {
 	if err == nil {
 		return false
 	}
-	if IsBasicAuthDisabled(err) || IsOAuthReauthRequired(err) {
-		return true
+	var oauthErr *OAuthError
+	if errors.As(err, &oauthErr) {
+		return oauthErr.ReauthRequired
 	}
 	var imapErr *imap.Error
 	if errors.As(err, &imapErr) {
@@ -377,6 +380,9 @@ func IsAuthFailure(err error) bool {
 		if strings.Contains(lower, transient) {
 			return false
 		}
+	}
+	if IsBasicAuthDisabled(err) || IsOAuthReauthRequired(err) {
+		return true
 	}
 	return strings.Contains(lower, "authenticationfailed") ||
 		strings.Contains(lower, "invalid credentials") ||

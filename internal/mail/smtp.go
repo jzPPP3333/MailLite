@@ -57,6 +57,7 @@ func InferSMTPTarget(provider, email, imapHost string) (host string, port int, i
 		domain = strings.ToLower(strings.TrimSpace(email[at+1:]))
 	}
 
+	ih := strings.ToLower(strings.TrimSpace(imapHost))
 	switch {
 	case p == "gmail" || domain == "gmail.com" || domain == "googlemail.com":
 		return "smtp.gmail.com", 465, true
@@ -74,7 +75,7 @@ func InferSMTPTarget(provider, email, imapHost string) (host string, port int, i
 		return "smtp.mail.me.com", 587, false
 	case domain == "outlook.com" || domain == "hotmail.com" || domain == "live.com" || domain == "msn.com":
 		return "smtp-mail.outlook.com", 587, false
-	case p == "outlook":
+	case p == "outlook" || strings.Contains(ih, "office365.com") || strings.Contains(ih, "outlook.office.com"):
 		return "smtp.office365.com", 587, false
 	case p == "yahoo" || strings.HasPrefix(domain, "yahoo.") || domain == "ymail.com":
 		return "smtp.mail.yahoo.com", 465, true
@@ -85,7 +86,6 @@ func InferSMTPTarget(provider, email, imapHost string) (host string, port int, i
 	case p == "aliyun_qiye" || domain == "qiye.aliyun.com":
 		return "smtp.qiye.aliyun.com", 465, true
 	default:
-		ih := strings.ToLower(strings.TrimSpace(imapHost))
 		if strings.HasPrefix(ih, "imap.") {
 			return "smtp." + strings.TrimPrefix(ih, "imap."), 465, true
 		}
@@ -414,6 +414,7 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 	}()); err != nil {
 		if isOAuth && ctx.Err() == nil && !IsBasicAuthDisabled(err) && isLikelyOAuthSMTPAuthError(err) {
 			if freshTok, _, fErr := m.GetValidOAuthAccessToken(ctx, acc, true); fErr == nil && freshTok != "" {
+				oauthToken = freshTok
 				err = sendOnce(freshTok)
 			}
 		}

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,9 +37,11 @@ const (
 	// ScopeOutlookIMAP365 为部分历史工具使用的 outlook.office365.com 别名作用域
 	ScopeOutlookIMAP365 = "https://outlook.office365.com/IMAP.AccessAsUser.All"
 
-	oauthTokenRefreshLeadTime  = 2 * time.Minute
-	oauthFlowTTL               = 10 * time.Minute
-	oauthTicketTTL             = 10 * time.Minute
+	oauthTokenRefreshLeadTime = 2 * time.Minute
+	oauthFlowTTL              = 10 * time.Minute
+	oauthMaxDeviceFlowTTL     = 20 * time.Minute
+	oauthTicketTTL            = 10 * time.Minute
+	maxPendingOAuthFlows      = 8
 )
 
 var (
@@ -771,21 +774,95 @@ func extractEmailFromIDToken(idToken string) string {
 	return ""
 }
 
-func (m *Manager) cleanupExpiredOAuthStateLocked(now time.Time) {
+type pkceExchangeParams struct {
+	clientID     string
+	clientSecret string
+	tenant       string
+	redirectURI  string
+	codeVerifier string
+	scope        string
+	proxyMode    string
+	customProxy  string
+	globalProxy  string
+}
+
+func validateOutlookRedirectURI(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(s, " \t\r\n") {
+		return "", fmt.Errorf("无效的 redirect_uri %q：不能包含空白字符", raw)
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("不支持的 redirect_uri %q（仅允许 http://localhost、http://127.0.0.1、http://[::1] 或 https://login.microsoftonline.com/common/oauth2/nativeclient）", raw)
+	}
+	if strings.EqualFold(u.Scheme, "https") &&
+		strings.EqualFold(u.Host, "login.microsoftonline.com") &&
+		u.Path == "/common/oauth2/nativeclient" {
+		return s, nil
+	}
+	if strings.EqualFold(u.Scheme, "http") {
+		host := strings.ToLower(u.Hostname())
+		if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+			if p := u.Port(); p != "" {
+				n, pErr := strconv.Atoi(p)
+				if pErr != nil || n < 1 || n > 65535 {
+					return "", fmt.Errorf("redirect_uri 端口号无效: %q", raw)
+				}
+			}
+			return s, nil
+		}
+	}
+	return "", fmt.Errorf("不支持的 redirect_uri %q（仅允许 http://localhost、http://127.0.0.1、http://[::1] 或 https://login.microsoftonline.com/common/oauth2/nativeclient）", raw)
+}
+
+func isLoopbackHTTPHost(rawHost string) bool {
+	h := strings.TrimSpace(rawHost)
+	if h == "" {
+		return false
+	}
+	host := h
+	if splitHost, splitPort, err := net.SplitHostPort(h); err == nil {
+		n, pErr := strconv.Atoi(splitPort)
+		if pErr != nil || n < 1 || n > 65535 {
+			return false
+		}
+		host = splitHost
+	} else if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		host = strings.TrimSuffix(strings.TrimPrefix(h, "["), "]")
+	}
+	return strings.EqualFold(host, "localhost") || host == "127.0.0.1" || host == "::1"
+}
+
+func stopOAuthFlows(flows []*outlookOAuthFlow) {
+	for _, fl := range flows {
+		if fl != nil {
+			fl.stop()
+		}
+	}
+}
+
+// cleanupExpiredOAuthStateLocked 仅在持有 m.oauthFlowMu 时清理过期 map 条目并收集待停止 Flow，
+// 调用方必须在释放 m.oauthFlowMu 之后再调用 stopOAuthFlows，避免与后台回调/轮询写票据形成 AB-BA 死锁。
+func (m *Manager) cleanupExpiredOAuthStateLocked(now time.Time) []*outlookOAuthFlow {
 	for id, tk := range m.oauthTickets {
 		if now.After(tk.expiresAt) {
 			delete(m.oauthTickets, id)
 		}
 	}
+	var expiredFlows []*outlookOAuthFlow
 	for id, fl := range m.oauthFlows {
 		fl.mu.Lock()
 		expired := now.After(fl.expiresAt) && now.Sub(fl.createdAt) > oauthFlowTTL
 		fl.mu.Unlock()
 		if expired {
-			fl.stop()
 			delete(m.oauthFlows, id)
+			expiredFlows = append(expiredFlows, fl)
 		}
 	}
+	return expiredFlows
 }
 
 func (f *outlookOAuthFlow) stop() {
@@ -798,6 +875,10 @@ func (f *outlookOAuthFlow) stop() {
 	f.pollDone = nil
 	f.callbackSrv = nil
 	f.callbackListener = nil
+	// 停止时立即清零内存中的临时敏感字段
+	f.codeVerifier = ""
+	f.clientSecret = ""
+	f.state = ""
 	f.mu.Unlock()
 
 	if cancel != nil {
@@ -819,10 +900,15 @@ func (f *outlookOAuthFlow) stop() {
 func (f *outlookOAuthFlow) snapshot() OutlookAuthFlowSnapshot {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	status := f.status
+	// 内部 exchanging 为并发防重入中间态，对外仍保持 pending 兼容前端轮询状态机
+	if status == "exchanging" {
+		status = "pending"
+	}
 	return OutlookAuthFlowSnapshot{
 		FlowID:           f.id,
 		Mode:             f.mode,
-		Status:           f.status,
+		Status:           status,
 		AuthURL:          f.authURL,
 		RedirectURI:      f.redirectURI,
 		UserCode:         f.userCode,
@@ -839,6 +925,122 @@ func (f *outlookOAuthFlow) snapshot() OutlookAuthFlowSnapshot {
 	}
 }
 
+func (f *outlookOAuthFlow) tryConsumePKCE(requireState bool, providedState string) (params pkceExchangeParams, alreadyAuthorized bool, expiredNow bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.mode != "pkce" {
+		return pkceExchangeParams{}, false, false, errors.New("当前授权会话不是浏览器 PKCE 模式，不支持提交授权回调")
+	}
+	if f.status == "authorized" && f.oauthTicket != "" {
+		return pkceExchangeParams{}, true, false, nil
+	}
+	if f.status == "exchanging" {
+		return pkceExchangeParams{}, false, false, errors.New("授权正在处理中，请稍候")
+	}
+	if f.status == "cancelled" {
+		return pkceExchangeParams{}, false, false, errors.New("授权会话已取消，请重新发起登录")
+	}
+	if f.status == "failed" {
+		msg := strings.TrimSpace(f.errMsg)
+		if msg == "" {
+			msg = "授权会话已失败，请重新发起登录"
+		}
+		return pkceExchangeParams{}, false, false, errors.New(msg)
+	}
+	if f.status != "pending" {
+		return pkceExchangeParams{}, false, false, errors.New("授权会话已结束，请重新发起登录")
+	}
+	if time.Now().UTC().After(f.expiresAt) {
+		f.status = "failed"
+		f.errMsg = "授权会话已过期，请重新发起登录"
+		f.state = ""
+		f.codeVerifier = ""
+		f.clientSecret = ""
+		return pkceExchangeParams{}, false, true, errors.New(f.errMsg)
+	}
+	if f.state == "" {
+		return pkceExchangeParams{}, false, false, errors.New("授权状态已被使用或已失效，请重新发起登录")
+	}
+	if requireState {
+		if providedState == "" {
+			return pkceExchangeParams{}, false, false, errors.New("回调链接缺少 state 参数，请粘贴完整回调地址或重新发起登录")
+		}
+		if subtle.ConstantTimeCompare([]byte(providedState), []byte(f.state)) != 1 {
+			return pkceExchangeParams{}, false, false, errors.New("授权 state 校验不匹配，请重新发起登录")
+		}
+	} else if providedState != "" {
+		if subtle.ConstantTimeCompare([]byte(providedState), []byte(f.state)) != 1 {
+			return pkceExchangeParams{}, false, false, errors.New("授权 state 校验不匹配，请重新发起登录")
+		}
+	}
+
+	params = pkceExchangeParams{
+		clientID:     f.clientID,
+		clientSecret: f.clientSecret,
+		tenant:       f.tenant,
+		redirectURI:  f.redirectURI,
+		codeVerifier: f.codeVerifier,
+		scope:        f.scope,
+		proxyMode:    f.proxyMode,
+		customProxy:  f.customProxy,
+		globalProxy:  f.globalProxy,
+	}
+	// 原子消费一次性 state 与 PKCE 敏感字段，切换为 exchanging 防止并发重入或覆盖
+	f.state = ""
+	f.codeVerifier = ""
+	f.clientSecret = ""
+	f.status = "exchanging"
+	return params, false, false, nil
+}
+
+func (f *outlookOAuthFlow) failPKCEFromCallback(requireState bool, providedState, errText string) (alreadyAuthorized bool, accepted bool, expiredNow bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.mode != "pkce" {
+		return false, false, false, errors.New("当前授权会话不是浏览器 PKCE 模式，不支持提交授权回调")
+	}
+	if f.status == "authorized" && f.oauthTicket != "" {
+		return true, false, false, nil
+	}
+	if f.status == "exchanging" {
+		return false, false, false, errors.New("授权正在处理中，请稍候")
+	}
+	if f.status != "pending" {
+		return false, false, false, errors.New("授权会话已结束，请重新发起登录")
+	}
+	if time.Now().UTC().After(f.expiresAt) {
+		f.status = "failed"
+		f.errMsg = "授权会话已过期，请重新发起登录"
+		f.state = ""
+		f.codeVerifier = ""
+		f.clientSecret = ""
+		return false, false, true, errors.New(f.errMsg)
+	}
+	if f.state == "" {
+		return false, false, false, errors.New("授权状态已被使用或已失效，请重新发起登录")
+	}
+	if requireState {
+		if providedState == "" {
+			return false, false, false, errors.New("回调链接缺少 state 参数，请粘贴完整回调地址或重新发起登录")
+		}
+		if subtle.ConstantTimeCompare([]byte(providedState), []byte(f.state)) != 1 {
+			return false, false, false, errors.New("授权 state 校验不匹配，请重新发起登录")
+		}
+	} else if providedState != "" {
+		if subtle.ConstantTimeCompare([]byte(providedState), []byte(f.state)) != 1 {
+			return false, false, false, errors.New("授权 state 校验不匹配，请重新发起登录")
+		}
+	}
+	f.status = "failed"
+	f.errMsg = errText
+	f.state = ""
+	f.codeVerifier = ""
+	f.clientSecret = ""
+	return false, true, false, nil
+}
+
 func (m *Manager) storeOAuthTicket(cred *store.OAuthCredentials, resolvedEmail string) (string, error) {
 	id, err := randomBase64URL(24)
 	if err != nil {
@@ -849,7 +1051,7 @@ func (m *Manager) storeOAuthTicket(cred *store.OAuthCredentials, resolvedEmail s
 	if m.oauthTickets == nil {
 		m.oauthTickets = make(map[string]*outlookOAuthTicket)
 	}
-	m.cleanupExpiredOAuthStateLocked(now)
+	expired := m.cleanupExpiredOAuthStateLocked(now)
 	m.oauthTickets[id] = &outlookOAuthTicket{
 		id:            id,
 		cred:          cred,
@@ -857,7 +1059,18 @@ func (m *Manager) storeOAuthTicket(cred *store.OAuthCredentials, resolvedEmail s
 		expiresAt:     now.Add(oauthTicketTTL),
 	}
 	m.oauthFlowMu.Unlock()
+	stopOAuthFlows(expired)
 	return id, nil
+}
+
+func (m *Manager) deleteOAuthTicket(ticketID string) {
+	id := strings.TrimSpace(ticketID)
+	if id == "" {
+		return
+	}
+	m.oauthFlowMu.Lock()
+	delete(m.oauthTickets, id)
+	m.oauthFlowMu.Unlock()
 }
 
 // PeekOAuthTicket 读取有效临时 OAuth 票据（不销毁，供保存前测试连接复用）
@@ -867,14 +1080,20 @@ func (m *Manager) PeekOAuthTicket(ticketID string) (*store.OAuthCredentials, str
 		return nil, "", errors.New("缺少 OAuth2 授权票据")
 	}
 	m.oauthFlowMu.Lock()
-	defer m.oauthFlowMu.Unlock()
-	m.cleanupExpiredOAuthStateLocked(time.Now().UTC())
+	expired := m.cleanupExpiredOAuthStateLocked(time.Now().UTC())
 	tk, ok := m.oauthTickets[id]
+	var cp store.OAuthCredentials
+	var resolvedEmail string
+	if ok {
+		cp = *tk.cred
+		resolvedEmail = tk.resolvedEmail
+	}
+	m.oauthFlowMu.Unlock()
+	stopOAuthFlows(expired)
 	if !ok {
 		return nil, "", errors.New("OAuth2 授权票据已过期或不存在，请重新点击授权登录")
 	}
-	cp := *tk.cred
-	return &cp, tk.resolvedEmail, nil
+	return &cp, resolvedEmail, nil
 }
 
 // ConsumeOAuthTicket 读取并一次性销毁临时 OAuth 票据（保存账号落库成功时调用）
@@ -884,15 +1103,21 @@ func (m *Manager) ConsumeOAuthTicket(ticketID string) (*store.OAuthCredentials, 
 		return nil, "", errors.New("缺少 OAuth2 授权票据")
 	}
 	m.oauthFlowMu.Lock()
-	defer m.oauthFlowMu.Unlock()
-	m.cleanupExpiredOAuthStateLocked(time.Now().UTC())
+	expired := m.cleanupExpiredOAuthStateLocked(time.Now().UTC())
 	tk, ok := m.oauthTickets[id]
+	var cp store.OAuthCredentials
+	var resolvedEmail string
+	if ok {
+		delete(m.oauthTickets, id)
+		cp = *tk.cred
+		resolvedEmail = tk.resolvedEmail
+	}
+	m.oauthFlowMu.Unlock()
+	stopOAuthFlows(expired)
 	if !ok {
 		return nil, "", errors.New("OAuth2 授权票据已过期或不存在，请重新点击授权登录")
 	}
-	delete(m.oauthTickets, id)
-	cp := *tk.cred
-	return &cp, tk.resolvedEmail, nil
+	return &cp, resolvedEmail, nil
 }
 
 func (m *Manager) updateOAuthTicketCredentials(ticketID string, cred *store.OAuthCredentials) {
@@ -961,6 +1186,14 @@ func (m *Manager) StartOutlookOAuthFlow(ctx context.Context, in StartOutlookAuth
 		return OutlookAuthFlowSnapshot{}, fmt.Errorf("不支持的 OAuth2 授权模式 %q", in.Mode)
 	}
 
+	var validatedRedirectURI string
+	if mode == "pkce" {
+		validatedRedirectURI, err = validateOutlookRedirectURI(in.RedirectURI)
+		if err != nil {
+			return OutlookAuthFlowSnapshot{}, err
+		}
+	}
+
 	includeSMTP := !config.IsLite
 	if in.IncludeSMTP != nil {
 		includeSMTP = *in.IncludeSMTP && !config.IsLite
@@ -971,7 +1204,6 @@ func (m *Manager) StartOutlookOAuthFlow(ctx context.Context, in StartOutlookAuth
 	if err != nil {
 		return OutlookAuthFlowSnapshot{}, err
 	}
-	flowCtx, flowCancel := context.WithTimeout(m.ctx, oauthFlowTTL)
 	now := time.Now().UTC()
 	fl := &outlookOAuthFlow{
 		id:           flowID,
@@ -986,24 +1218,23 @@ func (m *Manager) StartOutlookOAuthFlow(ctx context.Context, in StartOutlookAuth
 		globalProxy:  settings.GlobalProxy,
 		createdAt:    now,
 		expiresAt:    now.Add(oauthFlowTTL),
-		cancel:       flowCancel,
 	}
 
 	if mode == "pkce" {
 		verifier, vErr := randomBase64URL(32)
 		if vErr != nil {
-			flowCancel()
 			return OutlookAuthFlowSnapshot{}, vErr
 		}
 		state, sErr := randomBase64URL(24)
 		if sErr != nil {
-			flowCancel()
 			return OutlookAuthFlowSnapshot{}, sErr
 		}
+		flowCtx, flowCancel := context.WithTimeout(m.ctx, oauthFlowTTL)
+		fl.cancel = flowCancel
 		fl.codeVerifier = verifier
 		fl.state = state
 
-		redirectURI := strings.TrimSpace(in.RedirectURI)
+		redirectURI := validatedRedirectURI
 		if redirectURI == "" {
 			ln, lErr := net.Listen("tcp", "127.0.0.1:0")
 			if lErr != nil {
@@ -1056,20 +1287,17 @@ func (m *Manager) StartOutlookOAuthFlow(ctx context.Context, in StartOutlookAuth
 		dcEndpoint := buildOutlookDeviceCodeEndpoint(normTenant)
 		req, rErr := http.NewRequestWithContext(ctx, http.MethodPost, dcEndpoint, strings.NewReader(dcForm.Encode()))
 		if rErr != nil {
-			flowCancel()
 			return OutlookAuthFlowSnapshot{}, rErr
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Accept", "application/json")
 		resp, dErr := httpCli.Do(req)
 		if dErr != nil {
-			flowCancel()
 			return OutlookAuthFlowSnapshot{}, fmt.Errorf("申请 Microsoft 设备登录码失败: %w", dErr)
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			flowCancel()
 			return OutlookAuthFlowSnapshot{}, parseMicrosoftTokenError(resp.StatusCode, body)
 		}
 		var dcResp struct {
@@ -1081,7 +1309,6 @@ func (m *Manager) StartOutlookOAuthFlow(ctx context.Context, in StartOutlookAuth
 			Interval                int    `json:"interval"`
 		}
 		if uErr := json.Unmarshal(body, &dcResp); uErr != nil || dcResp.DeviceCode == "" || dcResp.UserCode == "" {
-			flowCancel()
 			return OutlookAuthFlowSnapshot{}, errors.New("Microsoft 设备码端点返回数据异常")
 		}
 		if dcResp.Interval <= 0 {
@@ -1090,6 +1317,13 @@ func (m *Manager) StartOutlookOAuthFlow(ctx context.Context, in StartOutlookAuth
 		if dcResp.ExpiresIn <= 0 {
 			dcResp.ExpiresIn = 600
 		}
+		deviceTTL := time.Duration(dcResp.ExpiresIn) * time.Second
+		if deviceTTL > oauthMaxDeviceFlowTTL {
+			deviceTTL = oauthMaxDeviceFlowTTL
+			dcResp.ExpiresIn = int(deviceTTL / time.Second)
+		}
+		flowCtx, flowCancel := context.WithTimeout(m.ctx, deviceTTL)
+		fl.cancel = flowCancel
 		fl.userCode = dcResp.UserCode
 		fl.verificationURI = dcResp.VerificationURI
 		if fl.verificationURI == "" {
@@ -1098,20 +1332,59 @@ func (m *Manager) StartOutlookOAuthFlow(ctx context.Context, in StartOutlookAuth
 		fl.authURL = dcResp.VerificationURIComplete
 		fl.expiresIn = dcResp.ExpiresIn
 		fl.interval = dcResp.Interval
-		fl.expiresAt = now.Add(time.Duration(dcResp.ExpiresIn) * time.Second)
-		fl.pollDone = make(chan struct{})
+		fl.expiresAt = now.Add(deviceTTL)
+		pollDone := make(chan struct{})
+		fl.pollDone = pollDone
 
-		go m.pollDeviceCodeFlow(flowCtx, fl, dcResp.DeviceCode, dcResp.Interval)
+		go m.pollDeviceCodeFlow(flowCtx, flowCancel, fl, pollDone, dcResp.DeviceCode, dcResp.Interval)
 	}
 
 	m.oauthFlowMu.Lock()
 	if m.oauthFlows == nil {
 		m.oauthFlows = make(map[string]*outlookOAuthFlow)
 	}
-	m.cleanupExpiredOAuthStateLocked(now)
+	toStop := m.cleanupExpiredOAuthStateLocked(now)
+
+	// 限制同时活跃的 pending Flow 数量上限，超限时淘汰最旧的 pending Flow 并在锁外释放端口/协程
+	type pendingEntry struct {
+		id        string
+		fl        *outlookOAuthFlow
+		createdAt time.Time
+	}
+	var pending []pendingEntry
+	for id, existing := range m.oauthFlows {
+		existing.mu.Lock()
+		isPending := existing.status == "pending"
+		createdAt := existing.createdAt
+		existing.mu.Unlock()
+		if isPending {
+			pending = append(pending, pendingEntry{id: id, fl: existing, createdAt: createdAt})
+		}
+	}
+	if len(pending) >= maxPendingOAuthFlows {
+		sort.Slice(pending, func(i, j int) bool {
+			return pending[i].createdAt.Before(pending[j].createdAt)
+		})
+		evictCount := len(pending) - (maxPendingOAuthFlows - 1)
+		for i := 0; i < evictCount; i++ {
+			ent := pending[i]
+			ent.fl.mu.Lock()
+			if ent.fl.status == "pending" {
+				ent.fl.status = "cancelled"
+				ent.fl.errMsg = "已超出同时进行的授权会话上限，请使用最新发起的授权"
+				ent.fl.state = ""
+				ent.fl.codeVerifier = ""
+				ent.fl.clientSecret = ""
+			}
+			ent.fl.mu.Unlock()
+			delete(m.oauthFlows, ent.id)
+			toStop = append(toStop, ent.fl)
+		}
+	}
 	m.oauthFlows[flowID] = fl
 	m.oauthFlowMu.Unlock()
 
+	stopOAuthFlows(toStop)
 	return fl.snapshot(), nil
 }
 
@@ -1161,8 +1434,9 @@ func (m *Manager) CompleteOutlookAuthCodeCallback(ctx context.Context, flowID, r
 	state := ""
 	oauthErrCode := ""
 	oauthErrDesc := ""
+	isURLOrQuery := strings.Contains(trimmed, "://") || strings.Contains(trimmed, "code=") || strings.Contains(trimmed, "error=")
 
-	if strings.Contains(trimmed, "://") || strings.Contains(trimmed, "code=") || strings.Contains(trimmed, "error=") {
+	if isURLOrQuery {
 		parseTarget := trimmed
 		if !strings.Contains(parseTarget, "://") {
 			parseTarget = "http://localhost/?" + strings.TrimPrefix(parseTarget, "?")
@@ -1182,26 +1456,40 @@ func (m *Manager) CompleteOutlookAuthCodeCallback(ctx context.Context, flowID, r
 
 	if oauthErrCode != "" {
 		errText := formatAuthorizationCallbackError(oauthErrCode, oauthErrDesc)
-		fl.mu.Lock()
-		fl.status = "failed"
-		fl.errMsg = errText
-		fl.mu.Unlock()
-		fl.stop()
+		alreadyAuth, accepted, expiredNow, failErr := fl.failPKCEFromCallback(isURLOrQuery, state, errText)
+		if alreadyAuth {
+			return fl.snapshot(), nil
+		}
+		if expiredNow {
+			fl.stop()
+		}
+		if failErr != nil {
+			return fl.snapshot(), failErr
+		}
+		if accepted {
+			fl.stop()
+		}
 		return fl.snapshot(), errors.New(errText)
 	}
 	if code == "" {
 		return OutlookAuthFlowSnapshot{}, errors.New("回调内容中未包含授权 code 参数")
 	}
-	if state != "" {
-		fl.mu.Lock()
-		expectedState := fl.state
-		fl.mu.Unlock()
-		if subtle.ConstantTimeCompare([]byte(state), []byte(expectedState)) != 1 {
-			return OutlookAuthFlowSnapshot{}, errors.New("授权 state 校验不匹配，请重新发起登录")
-		}
+
+	params, alreadyAuth, expiredNow, consumeErr := fl.tryConsumePKCE(isURLOrQuery, state)
+	if alreadyAuth {
+		return fl.snapshot(), nil
+	}
+	if expiredNow {
+		fl.stop()
+	}
+	if consumeErr != nil {
+		return fl.snapshot(), consumeErr
 	}
 
-	if err := m.exchangeAuthorizationCode(ctx, fl, code); err != nil {
+	err := m.exchangeAuthorizationCode(ctx, fl, code, params)
+	// 手动回调换票完成或失败均立即关闭本地回调端口并清零敏感字段
+	fl.stop()
+	if err != nil {
 		return fl.snapshot(), err
 	}
 	return fl.snapshot(), nil
@@ -1212,32 +1500,45 @@ func (m *Manager) handleLocalPKCECallbackHTTP(fl *outlookOAuthFlow, w http.Respo
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	q := r.URL.Query()
-	if r.URL.Path == "/favicon.ico" && q.Get("code") == "" && q.Get("error") == "" {
+	if !isLoopbackHTTPHost(r.Host) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	if r.URL.Path == "/favicon.ico" {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-
-	state := strings.TrimSpace(q.Get("state"))
-	fl.mu.Lock()
-	expectedState := fl.state
-	fl.mu.Unlock()
-	if state == "" || subtle.ConstantTimeCompare([]byte(state), []byte(expectedState)) != 1 {
-		writeOAuthResultHTML(w, http.StatusBadRequest, false, "授权状态校验失败", "State 参数不匹配，请回到 MailLite 重新点击授权登录。")
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
 		return
 	}
 
+	q := r.URL.Query()
+	state := strings.TrimSpace(q.Get("state"))
+
 	if errCode := strings.TrimSpace(q.Get("error")); errCode != "" {
 		errText := formatAuthorizationCallbackError(errCode, strings.TrimSpace(q.Get("error_description")))
-		fl.mu.Lock()
-		fl.status = "failed"
-		fl.errMsg = errText
-		fl.mu.Unlock()
+		alreadyAuth, accepted, expiredNow, failErr := fl.failPKCEFromCallback(true, state, errText)
+		if alreadyAuth {
+			snap := fl.snapshot()
+			msg := "已完成 Outlook / Microsoft 365 OAuth2 授权，请关闭此页面返回 MailLite 保存或测试连接。"
+			if snap.ResolvedEmail != "" {
+				msg = fmt.Sprintf("账号 %s 已授权成功，请关闭此页面返回 MailLite。", snap.ResolvedEmail)
+			}
+			writeOAuthResultHTML(w, http.StatusOK, true, "MailLite 授权成功", msg)
+			return
+		}
+		if failErr != nil {
+			writeOAuthResultHTML(w, http.StatusBadRequest, false, "授权状态校验失败", failErr.Error())
+			if expiredNow {
+				go fl.stop()
+			}
+			return
+		}
 		writeOAuthResultHTML(w, http.StatusBadRequest, false, "Microsoft 授权未完成", errText)
-		go func() {
-			time.Sleep(150 * time.Millisecond)
-			fl.stop()
-		}()
+		if accepted {
+			go fl.stop()
+		}
 		return
 	}
 
@@ -1247,8 +1548,27 @@ func (m *Manager) handleLocalPKCECallbackHTTP(fl *outlookOAuthFlow, w http.Respo
 		return
 	}
 
-	if err := m.exchangeAuthorizationCode(r.Context(), fl, code); err != nil {
+	params, alreadyAuth, expiredNow, consumeErr := fl.tryConsumePKCE(true, state)
+	if alreadyAuth {
+		snap := fl.snapshot()
+		msg := "已完成 Outlook / Microsoft 365 OAuth2 授权，请关闭此页面返回 MailLite 保存或测试连接。"
+		if snap.ResolvedEmail != "" {
+			msg = fmt.Sprintf("账号 %s 已授权成功，请关闭此页面返回 MailLite。", snap.ResolvedEmail)
+		}
+		writeOAuthResultHTML(w, http.StatusOK, true, "MailLite 授权成功", msg)
+		return
+	}
+	if consumeErr != nil {
+		writeOAuthResultHTML(w, http.StatusBadRequest, false, "授权状态校验失败", consumeErr.Error())
+		if expiredNow {
+			go fl.stop()
+		}
+		return
+	}
+
+	if err := m.exchangeAuthorizationCode(r.Context(), fl, code, params); err != nil {
 		writeOAuthResultHTML(w, http.StatusBadGateway, false, "换取访问令牌失败", err.Error())
+		go fl.stop()
 		return
 	}
 	snap := fl.snapshot()
@@ -1257,66 +1577,52 @@ func (m *Manager) handleLocalPKCECallbackHTTP(fl *outlookOAuthFlow, w http.Respo
 		msg = fmt.Sprintf("账号 %s 已授权成功，请关闭此页面返回 MailLite。", snap.ResolvedEmail)
 	}
 	writeOAuthResultHTML(w, http.StatusOK, true, "MailLite 授权成功", msg)
-	go func() {
-		time.Sleep(250 * time.Millisecond)
-		fl.stop()
-	}()
+	go fl.stop()
 }
 
-func (m *Manager) exchangeAuthorizationCode(ctx context.Context, fl *outlookOAuthFlow, code string) error {
-	fl.mu.Lock()
-	if fl.status == "authorized" && fl.oauthTicket != "" {
-		fl.mu.Unlock()
-		return nil
-	}
-	clientID := fl.clientID
-	clientSecret := fl.clientSecret
-	tenant := fl.tenant
-	redirectURI := fl.redirectURI
-	verifier := fl.codeVerifier
-	scope := fl.scope
-	proxyMode := fl.proxyMode
-	customProxy := fl.customProxy
-	globalProxy := fl.globalProxy
-	fl.mu.Unlock()
-
-	httpCli, _, err := newOAuthHTTPClient(proxyMode, customProxy, globalProxy, 20*time.Second)
-	if err != nil {
+func (m *Manager) exchangeAuthorizationCode(ctx context.Context, fl *outlookOAuthFlow, code string, params pkceExchangeParams) error {
+	markFailed := func(err error) error {
 		fl.mu.Lock()
-		fl.status = "failed"
-		fl.errMsg = err.Error()
+		if fl.status == "exchanging" || fl.status == "pending" {
+			fl.status = "failed"
+			fl.errMsg = err.Error()
+		}
 		fl.mu.Unlock()
 		return err
+	}
+
+	httpCli, _, err := newOAuthHTTPClient(params.proxyMode, params.customProxy, params.globalProxy, 20*time.Second)
+	if err != nil {
+		return markFailed(err)
 	}
 
 	form := url.Values{}
-	form.Set("client_id", clientID)
-	if clientSecret != "" {
-		form.Set("client_secret", clientSecret)
+	form.Set("client_id", params.clientID)
+	if params.clientSecret != "" {
+		form.Set("client_secret", params.clientSecret)
 	}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
-	form.Set("redirect_uri", redirectURI)
-	form.Set("code_verifier", verifier)
-	if scope != "" {
-		form.Set("scope", scope)
+	form.Set("redirect_uri", params.redirectURI)
+	form.Set("code_verifier", params.codeVerifier)
+	if params.scope != "" {
+		form.Set("scope", params.scope)
 	}
 
-	tokResp, err := postOutlookTokenForm(ctx, httpCli, buildOutlookTokenEndpoint(tenant), form)
+	tokResp, err := postOutlookTokenForm(ctx, httpCli, buildOutlookTokenEndpoint(params.tenant), form)
 	if err != nil {
-		fl.mu.Lock()
-		fl.status = "failed"
-		fl.errMsg = err.Error()
-		fl.mu.Unlock()
-		return err
+		return markFailed(err)
 	}
 
-	return m.finalizeFlowWithTokenResponse(fl, tokResp)
+	return m.finalizeFlowWithTokenResponse(fl, params.clientID, params.clientSecret, params.tenant, params.scope, tokResp)
 }
 
-func (m *Manager) pollDeviceCodeFlow(ctx context.Context, fl *outlookOAuthFlow, deviceCode string, initialInterval int) {
-	if fl.pollDone != nil {
-		defer close(fl.pollDone)
+func (m *Manager) pollDeviceCodeFlow(ctx context.Context, cancel context.CancelFunc, fl *outlookOAuthFlow, pollDone chan struct{}, deviceCode string, initialInterval int) {
+	if pollDone != nil {
+		defer close(pollDone)
+	}
+	if cancel != nil {
+		defer cancel()
 	}
 	interval := time.Duration(initialInterval) * time.Second
 	if interval < oauthMinDevicePollInterval {
@@ -1333,6 +1639,7 @@ func (m *Manager) pollDeviceCodeFlow(ctx context.Context, fl *outlookOAuthFlow, 
 				fl.status = "failed"
 				fl.errMsg = "设备码授权超时或已取消，请重新发起登录"
 			}
+			fl.clientSecret = ""
 			fl.mu.Unlock()
 			return
 		case <-timer.C:
@@ -1344,7 +1651,9 @@ func (m *Manager) pollDeviceCodeFlow(ctx context.Context, fl *outlookOAuthFlow, 
 			return
 		}
 		clientID := fl.clientID
+		clientSecret := fl.clientSecret
 		tenant := fl.tenant
+		flowScope := fl.scope
 		proxyMode := fl.proxyMode
 		customProxy := fl.customProxy
 		globalProxy := fl.globalProxy
@@ -1353,8 +1662,11 @@ func (m *Manager) pollDeviceCodeFlow(ctx context.Context, fl *outlookOAuthFlow, 
 		httpCli, _, err := newOAuthHTTPClient(proxyMode, customProxy, globalProxy, 20*time.Second)
 		if err != nil {
 			fl.mu.Lock()
-			fl.status = "failed"
-			fl.errMsg = err.Error()
+			if fl.status == "pending" {
+				fl.status = "failed"
+				fl.errMsg = err.Error()
+			}
+			fl.clientSecret = ""
 			fl.mu.Unlock()
 			return
 		}
@@ -1366,7 +1678,7 @@ func (m *Manager) pollDeviceCodeFlow(ctx context.Context, fl *outlookOAuthFlow, 
 
 		tokResp, tErr := postOutlookTokenForm(ctx, httpCli, buildOutlookTokenEndpoint(tenant), form)
 		if tErr == nil {
-			_ = m.finalizeFlowWithTokenResponse(fl, tokResp)
+			_ = m.finalizeFlowWithTokenResponse(fl, clientID, clientSecret, tenant, flowScope, tokResp)
 			return
 		}
 
@@ -1380,8 +1692,11 @@ func (m *Manager) pollDeviceCodeFlow(ctx context.Context, fl *outlookOAuthFlow, 
 				continue
 			case "access_denied", "expired_token", "bad_verification_code", "invalid_grant", "unauthorized_client", "invalid_client":
 				fl.mu.Lock()
-				fl.status = "failed"
-				fl.errMsg = oauthErr.Error()
+				if fl.status == "pending" {
+					fl.status = "failed"
+					fl.errMsg = oauthErr.Error()
+				}
+				fl.clientSecret = ""
 				fl.mu.Unlock()
 				return
 			}
@@ -1390,12 +1705,15 @@ func (m *Manager) pollDeviceCodeFlow(ctx context.Context, fl *outlookOAuthFlow, 
 	}
 }
 
-func (m *Manager) finalizeFlowWithTokenResponse(fl *outlookOAuthFlow, tokResp *outlookTokenResponse) error {
+func (m *Manager) finalizeFlowWithTokenResponse(fl *outlookOAuthFlow, clientID, clientSecret, tenant, flowScope string, tokResp *outlookTokenResponse) error {
 	if strings.TrimSpace(tokResp.RefreshToken) == "" {
 		err := errors.New("Microsoft 未返回 refresh_token，请确认已勾选 offline_access 权限后重试")
 		fl.mu.Lock()
-		fl.status = "failed"
-		fl.errMsg = err.Error()
+		if fl.status == "pending" || fl.status == "exchanging" {
+			fl.status = "failed"
+			fl.errMsg = err.Error()
+		}
+		fl.clientSecret = ""
 		fl.mu.Unlock()
 		return err
 	}
@@ -1408,16 +1726,15 @@ func (m *Manager) finalizeFlowWithTokenResponse(fl *outlookOAuthFlow, tokResp *o
 	exp := now.Add(time.Duration(expiresIn) * time.Second)
 	resolvedEmail := extractEmailFromIDToken(tokResp.IDToken)
 
-	fl.mu.Lock()
 	scope := strings.TrimSpace(tokResp.Scope)
 	if scope == "" {
-		scope = fl.scope
+		scope = flowScope
 	}
 	cred := &store.OAuthCredentials{
 		Provider:     "microsoft",
-		ClientID:     fl.clientID,
-		ClientSecret: fl.clientSecret,
-		Tenant:       fl.tenant,
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		Tenant:       tenant,
 		RefreshToken: strings.TrimSpace(tokResp.RefreshToken),
 		AccessToken:  strings.TrimSpace(tokResp.AccessToken),
 		TokenType:    strings.TrimSpace(tokResp.TokenType),
@@ -1425,24 +1742,39 @@ func (m *Manager) finalizeFlowWithTokenResponse(fl *outlookOAuthFlow, tokResp *o
 		ExpiresAt:    exp,
 		UpdatedAt:    now,
 	}
-	fl.mu.Unlock()
 
 	ticketID, err := m.storeOAuthTicket(cred, resolvedEmail)
 	if err != nil {
 		fl.mu.Lock()
-		fl.status = "failed"
-		fl.errMsg = err.Error()
+		if fl.status == "pending" || fl.status == "exchanging" {
+			fl.status = "failed"
+			fl.errMsg = err.Error()
+		}
+		fl.clientSecret = ""
 		fl.mu.Unlock()
 		return err
 	}
 
 	fl.mu.Lock()
+	if fl.status != "pending" && fl.status != "exchanging" {
+		// 已被取消或已完成，不覆盖既有状态，并回收多余票据
+		alreadyAuth := fl.status == "authorized"
+		fl.mu.Unlock()
+		m.deleteOAuthTicket(ticketID)
+		if alreadyAuth {
+			return nil
+		}
+		return errors.New("授权会话已结束，请重新发起登录")
+	}
 	fl.status = "authorized"
 	fl.oauthTicket = ticketID
 	fl.resolvedEmail = resolvedEmail
 	fl.tokenExpiresAt = &exp
 	fl.scope = scope
 	fl.errMsg = ""
+	fl.state = ""
+	fl.codeVerifier = ""
+	fl.clientSecret = ""
 	fl.mu.Unlock()
 	return nil
 }
@@ -1468,6 +1800,10 @@ func formatAuthorizationCallbackError(errCode, errDesc string) string {
 func writeOAuthResultHTML(w http.ResponseWriter, statusCode int, ok bool, title, message string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	w.WriteHeader(statusCode)
 
 	accent := "#e11d48"

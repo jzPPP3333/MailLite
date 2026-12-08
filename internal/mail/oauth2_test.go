@@ -655,3 +655,637 @@ func TestTestConnectionIMAPXOAuth2WithExpiredTokenForceRefreshRetry(t *testing.T
 		t.Fatalf("强刷回写的新令牌不正确: %+v", savedCred)
 	}
 }
+
+func TestCleanupExpiredOAuthStateNoABBADeadlock(t *testing.T) {
+	_, mgr, _ := setupMailOAuthTestEnv(t)
+
+	// 模拟一个已过期但 pollDeviceCodeFlow 正在尝试调用 storeOAuthTicket 获取 m.oauthFlowMu 的场景
+	// 旧实现中 cleanupExpiredOAuthStateLocked 持锁调用 fl.stop() 等待 <-pollDone 会触发 AB-BA 死锁
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	pollDone := make(chan struct{})
+
+	fl := &outlookOAuthFlow{
+		id:        "expired-deadlock-flow",
+		mode:      "device_code",
+		status:    "pending",
+		createdAt: time.Now().UTC().Add(-2 * oauthFlowTTL),
+		expiresAt: time.Now().UTC().Add(-1 * time.Minute),
+		pollDone:  pollDone,
+	}
+
+	mgr.oauthFlowMu.Lock()
+	mgr.oauthFlows = map[string]*outlookOAuthFlow{fl.id: fl}
+	mgr.oauthTickets = map[string]*outlookOAuthTicket{}
+	mgr.oauthFlowMu.Unlock()
+
+	go func() {
+		defer close(pollDone)
+		close(entered)
+		<-release
+		_, _ = mgr.storeOAuthTicket(&store.OAuthCredentials{
+			Provider:     "microsoft",
+			ClientID:     "11111111-2222-3333-4444-555555555555",
+			Tenant:       "common",
+			RefreshToken: "rt-1",
+			AccessToken:  "at-1",
+		}, "deadlock@outlook.com")
+	}()
+
+	<-entered
+	cleanupDone := make(chan struct{})
+	go func() {
+		defer close(cleanupDone)
+		// PeekOAuthTicket 会触发 cleanupExpiredOAuthStateLocked 并在锁外 stopOAuthFlows
+		_, _, _ = mgr.PeekOAuthTicket("non-existent-ticket")
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+	close(release)
+
+	select {
+	case <-cleanupDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("检测到 AB-BA 锁序死锁：cleanupExpiredOAuthStateLocked 阻塞超时")
+	}
+}
+
+func TestTestConnectionEditOAuthLockRotationAndHostGuard(t *testing.T) {
+	st, mgr, _ := setupMailOAuthTestEnv(t)
+
+	var refreshCalls atomic.Int32
+	oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(40 * time.Millisecond)
+		n := refreshCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token_type":    "Bearer",
+			"scope":         DefaultOutlookScopes(false),
+			"expires_in":    3600,
+			"access_token":  fmt.Sprintf("rot-access-%d", n),
+			"refresh_token": fmt.Sprintf("M.C5xx_rot-%d", n),
+		})
+	}))
+	defer oauthSrv.Close()
+
+	origBase := outlookOAuthBaseURL
+	outlookOAuthBaseURL = oauthSrv.URL
+	defer func() {
+		mgr.Stop()
+		outlookOAuthBaseURL = origBase
+	}()
+
+	// 本地 TLS IMAP Mock：接受任何 rot-access-* token
+	srvTLSCfg, certPool := generateLoopbackTLSConfig(t)
+	origRootCAs := testIMAPTLSRootCAs
+	testIMAPTLSRootCAs = certPool
+	defer func() { testIMAPTLSRootCAs = origRootCAs }()
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", srvTLSCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	imapPort := ln.Addr().(*net.TCPAddr).Port
+
+	go func() {
+		for {
+			conn, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, _ = io.WriteString(c, "* OK [CAPABILITY IMAP4rev1 AUTH=XOAUTH2 IDLE] ready\r\n")
+				r := bufio.NewReader(c)
+				for {
+					line, rErr := r.ReadString('\n')
+					if rErr != nil {
+						return
+					}
+					parts := strings.Fields(strings.TrimSpace(line))
+					if len(parts) < 2 {
+						continue
+					}
+					tag, cmd := parts[0], strings.ToUpper(parts[1])
+					switch cmd {
+					case "AUTHENTICATE":
+						_, _ = io.WriteString(c, tag+" OK AUTHENTICATE completed\r\n")
+					case "CAPABILITY":
+						_, _ = io.WriteString(c, "* CAPABILITY IMAP4rev1 AUTH=XOAUTH2 IDLE\r\n")
+						_, _ = io.WriteString(c, tag+" OK CAPABILITY completed\r\n")
+					case "SELECT", "EXAMINE":
+						_, _ = io.WriteString(c, "* 3 EXISTS\r\n")
+						_, _ = io.WriteString(c, tag+" OK EXAMINE completed\r\n")
+					case "LOGOUT":
+						_, _ = io.WriteString(c, tag+" OK bye\r\n")
+						return
+					default:
+						_, _ = io.WriteString(c, tag+" OK\r\n")
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	disabled := false
+	clientID := "11111111-2222-3333-4444-555555555555"
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:             "edit.oauth@outlook.com",
+		Provider:          "outlook",
+		IMAPHost:          "127.0.0.1",
+		IMAPPort:          imapPort,
+		AuthType:          store.AuthTypeOAuth2,
+		OAuthProvider:     "microsoft",
+		OAuthClientID:     clientID,
+		OAuthTenant:       "common",
+		OAuthAccessToken:  "expiring-soon",
+		OAuthRefreshToken: "M.C5xx_init",
+		OAuthScope:        DefaultOutlookScopes(false),
+		OAuthExpiresAt:    time.Now().Add(10 * time.Second).UTC().Format(time.RFC3339),
+		ProxyMode:         "direct",
+		Enabled:           &disabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 编辑表单回传相同 ClientID/Tenant 时，并发测试连接必须走单账号锁仅刷新 1 次并落库轮换 RefreshToken
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res := mgr.TestConnection(context.Background(), TestConnectionInput{
+				AccountID:     acc.ID,
+				Email:         acc.Email,
+				Provider:      "outlook",
+				IMAPHost:      "127.0.0.1",
+				IMAPPort:      imapPort,
+				AuthType:      store.AuthTypeOAuth2,
+				OAuthClientID: clientID,
+				OAuthTenant:   "common",
+				ProxyMode:     "direct",
+			})
+			if !res.Success {
+				t.Errorf("同配置编辑测试连接应成功，实际失败: %+v", res)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if refreshCalls.Load() != 1 {
+		t.Fatalf("编辑表单未改动 OAuth 参数时应走单账号锁只刷新 1 次，实际=%d", refreshCalls.Load())
+	}
+	accLatest, _ := st.GetAccount(acc.ID)
+	credAfter, _ := st.DecryptAccountOAuth(accLatest)
+	if credAfter.RefreshToken != "M.C5xx_rot-1" {
+		t.Fatalf("轮换后的 RefreshToken 未落库: %+v", credAfter)
+	}
+
+	// 2. 临时覆盖 Tenant（ClientID 不变）测试连接时，发生 RefreshToken 轮换必须持久化且不污染原有 Tenant
+	resOverride := mgr.TestConnection(context.Background(), TestConnectionInput{
+		AccountID:     acc.ID,
+		Email:         acc.Email,
+		Provider:      "outlook",
+		IMAPHost:      "127.0.0.1",
+		IMAPPort:      imapPort,
+		AuthType:      store.AuthTypeOAuth2,
+		OAuthClientID: clientID,
+		OAuthTenant:   "organizations",
+		ProxyMode:     "direct",
+	})
+	if !resOverride.Success {
+		t.Fatalf("覆盖 Tenant 测试连接应成功: %+v", resOverride)
+	}
+	accLatest2, _ := st.GetAccount(acc.ID)
+	credAfter2, _ := st.DecryptAccountOAuth(accLatest2)
+	if credAfter2.RefreshToken != "M.C5xx_rot-2" || credAfter2.Tenant != "common" {
+		t.Fatalf("覆盖分支轮换 RefreshToken 应落库且保留原 Tenant=common: %+v", credAfter2)
+	}
+
+	// 3. 修改 IMAPHost 为非微软官方域名时，禁止隐式复用已存 OAuth Token
+	resEvilHost := mgr.TestConnection(context.Background(), TestConnectionInput{
+		AccountID: acc.ID,
+		Email:     acc.Email,
+		Provider:  "outlook",
+		IMAPHost:  "evil.attacker.invalid",
+		IMAPPort:  993,
+		AuthType:  store.AuthTypeOAuth2,
+		ProxyMode: "direct",
+	})
+	if resEvilHost.Success || !strings.Contains(resEvilHost.Error, "修改了 IMAP 服务器地址") {
+		t.Fatalf("修改 IMAPHost 为陌生域名必须拒绝隐式复用旧 Token，实际: %+v", resEvilHost)
+	}
+
+	// 4. 密码账号修改 IMAPHost 为陌生域名时，同样禁止隐式复用已存密码
+	pwdAcc, err := st.CreateAccount(store.AccountInput{
+		Email:     "pwd.guard@example.com",
+		Provider:  "custom",
+		IMAPHost:  "imap.example.com",
+		IMAPPort:  993,
+		AuthType:  store.AuthTypePassword,
+		Password:  "top-secret-password",
+		ProxyMode: "direct",
+		Enabled:   &disabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resEvilPwd := mgr.TestConnection(context.Background(), TestConnectionInput{
+		AccountID: pwdAcc.ID,
+		Email:     pwdAcc.Email,
+		Provider:  "custom",
+		IMAPHost:  "evil.attacker.invalid",
+		IMAPPort:  993,
+		AuthType:  store.AuthTypePassword,
+		ProxyMode: "direct",
+	})
+	if resEvilPwd.Success || !strings.Contains(resEvilPwd.Error, "修改了 IMAP 服务器地址") {
+		t.Fatalf("修改密码账号 IMAPHost 为陌生域名必须拒绝隐式复用旧密码，实际: %+v", resEvilPwd)
+	}
+}
+
+func TestOutlookRedirectURIWhitelist(t *testing.T) {
+	allowed := []string{
+		"",
+		"http://localhost",
+		"http://localhost:8080",
+		"http://localhost:8080/callback",
+		"http://127.0.0.1:9001/cb",
+		"http://[::1]:5173/oauth",
+		"https://login.microsoftonline.com/common/oauth2/nativeclient",
+	}
+	for _, raw := range allowed {
+		if _, err := validateOutlookRedirectURI(raw); err != nil {
+			t.Fatalf("白名单 redirect_uri %q 应放行，实际报错: %v", raw, err)
+		}
+	}
+
+	rejected := []string{
+		"https://evil.example.com/callback",
+		"http://localhost.evil.com/callback",
+		"http://localhost@evil.com/callback",
+		"http://127.0.0.1:99999/cb",
+		"http://localhost:8080/?code=injected",
+		"http://localhost:8080/#frag",
+		"https://login.microsoftonline.com/common/oauth2/other",
+		"javascript:alert(1)",
+	}
+	for _, raw := range rejected {
+		if _, err := validateOutlookRedirectURI(raw); err == nil {
+			t.Fatalf("非法 redirect_uri %q 必须被拒绝", raw)
+		}
+	}
+}
+
+func TestOutlookPKCEOneTimeStateConcurrencyManualValidationAndPortClose(t *testing.T) {
+	_, mgr, _ := setupMailOAuthTestEnv(t)
+
+	var tokenExchangeCalls atomic.Int32
+	var failTokenExchange atomic.Bool
+	clientID := "11111111-2222-3333-4444-555555555555"
+
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/oauth2/v2.0/devicecode") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"device_code":      "dc-guard",
+				"user_code":        "GUARD123",
+				"verification_uri": "https://microsoft.com/devicelogin",
+				"expires_in":       300,
+				"interval":         5,
+			})
+			return
+		}
+		if r.FormValue("grant_type") == "authorization_code" {
+			tokenExchangeCalls.Add(1)
+			time.Sleep(60 * time.Millisecond)
+			if failTokenExchange.Load() {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"error":             "invalid_grant",
+					"error_description": "code expired",
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token_type":    "Bearer",
+				"scope":         DefaultOutlookScopes(false),
+				"expires_in":    3600,
+				"access_token":  "pkce-once-access",
+				"refresh_token": "M.C5xx_pkce_once_refresh",
+				"id_token":      buildFakeJWTWithEmail("once@outlook.com"),
+			})
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "authorization_pending"})
+	}))
+	defer mockSrv.Close()
+
+	origBase := outlookOAuthBaseURL
+	outlookOAuthBaseURL = mockSrv.URL
+	defer func() {
+		mgr.Stop()
+		outlookOAuthBaseURL = origBase
+	}()
+
+	ctx := context.Background()
+
+	// 1. Device Code Flow 绝不允许走 CompleteOutlookAuthCodeCallback
+	dcSnap, err := mgr.StartOutlookOAuthFlow(ctx, StartOutlookAuthInput{
+		Mode:      "device_code",
+		ClientID:  clientID,
+		ProxyMode: "direct",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.CompleteOutlookAuthCodeCallback(ctx, dcSnap.FlowID, "raw-code"); err == nil {
+		t.Fatalf("device_code 模式的 flow 必须拒绝手动授权码回调")
+	}
+	mgr.CancelOutlookOAuthFlow(dcSnap.FlowID)
+
+	// 2. 启动 PKCE Flow：校验 URL/查询串缺 state 拒绝、并发回调仅换票 1 次、完成后幂等且绝不被覆盖、端口立刻关闭且敏感字段清零
+	snap, err := mgr.StartOutlookOAuthFlow(ctx, StartOutlookAuthInput{
+		Mode:         "pkce",
+		ClientID:     clientID,
+		ClientSecret: "temp-pkce-secret",
+		ProxyMode:    "direct",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedAuth, _ := url.Parse(snap.AuthURL)
+	stateVal := parsedAuth.Query().Get("state")
+
+	// 缺 state 的完整 URL / 查询串必须拒绝且不破坏 pending flow
+	if _, err := mgr.CompleteOutlookAuthCodeCallback(ctx, snap.FlowID, snap.RedirectURI+"/?code=abc"); err == nil {
+		t.Fatalf("完整回调 URL 缺少 state 必须被拒绝")
+	}
+	if _, err := mgr.CompleteOutlookAuthCodeCallback(ctx, snap.FlowID, "code=abc"); err == nil {
+		t.Fatalf("查询串含 code= 但缺少 state 必须被拒绝")
+	}
+
+	// 并发 5 路同时提交合法回调：仅 1 次进入上游换票，且最终状态为 authorized
+	var wg sync.WaitGroup
+	cbURL := snap.RedirectURI + "/?code=race-code&state=" + url.QueryEscape(stateVal)
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if idx%2 == 0 {
+				resp, rErr := http.Get(cbURL)
+				if rErr == nil {
+					_, _ = io.ReadAll(resp.Body)
+					_ = resp.Body.Close()
+				}
+			} else {
+				_, _ = mgr.CompleteOutlookAuthCodeCallback(ctx, snap.FlowID, cbURL)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	if tokenExchangeCalls.Load() != 1 {
+		t.Fatalf("并发 PKCE 回调必须仅消费 state 换票 1 次，实际=%d", tokenExchangeCalls.Load())
+	}
+	got, err := mgr.GetOutlookOAuthFlow(snap.FlowID)
+	if err != nil || got.Status != "authorized" || got.OAuthTicket == "" {
+		t.Fatalf("并发回调后应处于 authorized: snap=%+v err=%v", got, err)
+	}
+
+	// 已 authorized 后重复调用 CompleteOutlookAuthCodeCallback 应幂等返回且不覆盖状态
+	idemSnap, err := mgr.CompleteOutlookAuthCodeCallback(ctx, snap.FlowID, "any-code")
+	if err != nil || idemSnap.Status != "authorized" || idemSnap.OAuthTicket != got.OAuthTicket {
+		t.Fatalf("已 authorized 后重复回调应幂等返回: snap=%+v err=%v", idemSnap, err)
+	}
+
+	// 验证本地回调端口已关闭且敏感字段已清零
+	mgr.oauthFlowMu.Lock()
+	flObj := mgr.oauthFlows[snap.FlowID]
+	mgr.oauthFlowMu.Unlock()
+	flObj.mu.Lock()
+	leaked := flObj.state != "" || flObj.codeVerifier != "" || flObj.clientSecret != ""
+	flObj.mu.Unlock()
+	if leaked {
+		t.Fatalf("授权完成后内存中的 state/codeVerifier/clientSecret 未清零")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	portClosed := false
+	for time.Now().Before(deadline) {
+		r, gErr := http.Get(snap.RedirectURI + "/")
+		if gErr != nil {
+			portClosed = true
+			break
+		}
+		_ = r.Body.Close()
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !portClosed {
+		t.Fatalf("PKCE 授权完成后本地回调端口未立即关闭: %s", snap.RedirectURI)
+	}
+
+	// 3. 自动回调换票失败时同样必须立即关闭本地回调端口
+	failTokenExchange.Store(true)
+	snapFail, err := mgr.StartOutlookOAuthFlow(ctx, StartOutlookAuthInput{
+		Mode:      "pkce",
+		ClientID:  clientID,
+		ProxyMode: "direct",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedFailAuth, _ := url.Parse(snapFail.AuthURL)
+	failState := parsedFailAuth.Query().Get("state")
+	failResp, err := http.Get(snapFail.RedirectURI + "/?code=bad&state=" + url.QueryEscape(failState))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = failResp.Body.Close()
+	if failResp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("换票失败应返回 502，实际 %d", failResp.StatusCode)
+	}
+	deadline2 := time.Now().Add(2 * time.Second)
+	failPortClosed := false
+	for time.Now().Before(deadline2) {
+		r, gErr := http.Get(snapFail.RedirectURI + "/")
+		if gErr != nil {
+			failPortClosed = true
+			break
+		}
+		_ = r.Body.Close()
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !failPortClosed {
+		t.Fatalf("PKCE 自动回调换票失败后本地回调端口未立即关闭: %s", snapFail.RedirectURI)
+	}
+}
+
+func TestLocalPKCECallbackSecurityHeadersHostPathAndPendingCap(t *testing.T) {
+	_, mgr, _ := setupMailOAuthTestEnv(t)
+	ctx := context.Background()
+	clientID := "11111111-2222-3333-4444-555555555555"
+
+	snap, err := mgr.StartOutlookOAuthFlow(ctx, StartOutlookAuthInput{
+		Mode:      "pkce",
+		ClientID:  clientID,
+		ProxyMode: "direct",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 伪造非回环 Host 必须 403
+	reqBadHost, _ := http.NewRequest(http.MethodGet, snap.RedirectURI+"/?code=x&state=y", nil)
+	reqBadHost.Host = "evil.example.com"
+	respBadHost, err := http.DefaultClient.Do(reqBadHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respBadHost.Body.Close()
+	if respBadHost.StatusCode != http.StatusForbidden {
+		t.Fatalf("非回环 Host 应返回 403，实际 %d", respBadHost.StatusCode)
+	}
+
+	// 2. /favicon.ico 返回 204，未知路径返回 404
+	respFav, err := http.Get(snap.RedirectURI + "/favicon.ico")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respFav.Body.Close()
+	if respFav.StatusCode != http.StatusNoContent {
+		t.Fatalf("/favicon.ico 应返回 204，实际 %d", respFav.StatusCode)
+	}
+
+	respNotFound, err := http.Get(snap.RedirectURI + "/unexpected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respNotFound.Body.Close()
+	if respNotFound.StatusCode != http.StatusNotFound {
+		t.Fatalf("非根路径应返回 404，实际 %d", respNotFound.StatusCode)
+	}
+
+	// 3. HTML 回调结果页必须包含完整安全响应头
+	respHTML, err := http.Get(snap.RedirectURI + "/?code=x&state=wrong")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respHTML.Body.Close()
+	if respHTML.Header.Get("Referrer-Policy") != "no-referrer" ||
+		respHTML.Header.Get("X-Content-Type-Options") != "nosniff" ||
+		respHTML.Header.Get("X-Frame-Options") != "DENY" ||
+		respHTML.Header.Get("Content-Security-Policy") == "" {
+		t.Fatalf("回调页缺少安全响应头: %+v", respHTML.Header)
+	}
+
+	// 4. 活跃 pending Flow 上限（maxPendingOAuthFlows=8），超限自动淘汰最旧并关闭端口
+	createdIDs := []string{snap.FlowID}
+	for i := 0; i < maxPendingOAuthFlows+2; i++ {
+		time.Sleep(2 * time.Millisecond)
+		s, sErr := mgr.StartOutlookOAuthFlow(ctx, StartOutlookAuthInput{
+			Mode:      "pkce",
+			ClientID:  clientID,
+			ProxyMode: "direct",
+		})
+		if sErr != nil {
+			t.Fatal(sErr)
+		}
+		createdIDs = append(createdIDs, s.FlowID)
+	}
+
+	mgr.oauthFlowMu.Lock()
+	pendingCount := 0
+	for _, f := range mgr.oauthFlows {
+		f.mu.Lock()
+		if f.status == "pending" {
+			pendingCount++
+		}
+		f.mu.Unlock()
+	}
+	mgr.oauthFlowMu.Unlock()
+	if pendingCount > maxPendingOAuthFlows {
+		t.Fatalf("活跃 pending Flow 数量超上限: got %d, want <= %d", pendingCount, maxPendingOAuthFlows)
+	}
+	if _, err := mgr.GetOutlookOAuthFlow(createdIDs[0]); err == nil {
+		t.Fatalf("最旧 pending Flow 应已被淘汰移除")
+	}
+}
+
+func TestDeviceCodeFlowTTLClampAndTimeout(t *testing.T) {
+	_, mgr, _ := setupMailOAuthTestEnv(t)
+
+	var expiresInToReturn atomic.Int32
+	expiresInToReturn.Store(7200) // 2 小时，应被钳制为 20 分钟 (1200s)
+
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/oauth2/v2.0/devicecode") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"device_code":      "dc-ttl-test",
+				"user_code":        "TTL999",
+				"verification_uri": "https://microsoft.com/devicelogin",
+				"expires_in":       expiresInToReturn.Load(),
+				"interval":         1,
+			})
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"error":             "authorization_pending",
+			"error_description": "still pending",
+		})
+	}))
+	defer mockSrv.Close()
+
+	origBase := outlookOAuthBaseURL
+	origPoll := oauthMinDevicePollInterval
+	outlookOAuthBaseURL = mockSrv.URL
+	oauthMinDevicePollInterval = 20 * time.Millisecond
+	defer func() {
+		mgr.Stop()
+		outlookOAuthBaseURL = origBase
+		oauthMinDevicePollInterval = origPoll
+	}()
+
+	ctx := context.Background()
+	clientID := "11111111-2222-3333-4444-555555555555"
+
+	// 1. 验证超长 expires_in 被钳制至 20 分钟
+	snapLong, err := mgr.StartOutlookOAuthFlow(ctx, StartOutlookAuthInput{
+		Mode:      "device_code",
+		ClientID:  clientID,
+		ProxyMode: "direct",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapLong.ExpiresIn != int(oauthMaxDeviceFlowTTL/time.Second) {
+		t.Fatalf("超长 device_code expires_in 应钳制为 %d，实际 %d", int(oauthMaxDeviceFlowTTL/time.Second), snapLong.ExpiresIn)
+	}
+	mgr.CancelOutlookOAuthFlow(snapLong.FlowID)
+
+	// 2. 验证极短 expires_in=1s 时按期超时退出 pollDeviceCodeFlow，而非滞留 10 分钟
+	expiresInToReturn.Store(1)
+	snapShort, err := mgr.StartOutlookOAuthFlow(ctx, StartOutlookAuthInput{
+		Mode:      "device_code",
+		ClientID:  clientID,
+		ProxyMode: "direct",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, gErr := mgr.GetOutlookOAuthFlow(snapShort.FlowID)
+		if gErr == nil && cur.Status == "failed" {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	cur, _ := mgr.GetOutlookOAuthFlow(snapShort.FlowID)
+	t.Fatalf("device_code expires_in=1s 应按期超时进入 failed，实际状态: %+v", cur)
+}

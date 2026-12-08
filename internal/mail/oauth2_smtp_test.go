@@ -190,3 +190,47 @@ func TestSendMailXOAuth2WithExpiredTokenForceRefreshRetry(t *testing.T) {
 		t.Fatalf("SMTP 强刷未回写新凭据: %+v", savedCred)
 	}
 }
+
+func TestInferSMTPTargetCustomDomainM365(t *testing.T) {
+	cases := []struct {
+		provider string
+		email    string
+		imapHost string
+		wantHost string
+		wantPort int
+		wantTLS  bool
+	}{
+		{
+			provider: "custom",
+			email:    "alice@corp.example.com",
+			imapHost: "outlook.office365.com",
+			wantHost: "smtp.office365.com",
+			wantPort: 587,
+			wantTLS:  false,
+		},
+		{
+			provider: "custom",
+			email:    "bob@company.org",
+			imapHost: "OUTLOOK.OFFICE.COM",
+			wantHost: "smtp.office365.com",
+			wantPort: 587,
+			wantTLS:  false,
+		},
+		{
+			provider: "outlook",
+			email:    "personal@outlook.com",
+			imapHost: "outlook.office365.com",
+			wantHost: "smtp-mail.outlook.com",
+			wantPort: 587,
+			wantTLS:  false,
+		},
+	}
+
+	for _, tc := range cases {
+		host, port, implicitTLS := InferSMTPTarget(tc.provider, tc.email, tc.imapHost)
+		if host != tc.wantHost || port != tc.wantPort || implicitTLS != tc.wantTLS {
+			t.Fatalf("InferSMTPTarget(%q,%q,%q) = (%q,%d,%v), want (%q,%d,%v)",
+				tc.provider, tc.email, tc.imapHost, host, port, implicitTLS, tc.wantHost, tc.wantPort, tc.wantTLS)
+		}
+	}
+}

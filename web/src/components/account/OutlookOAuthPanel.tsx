@@ -23,6 +23,16 @@ import {
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
 import { openExternalUrl } from '../../platform/bridge';
+import {
+  hasNonCommonGlobalTenant,
+  isOutlookTenantPreset,
+  resolveEffectiveTenantLabel,
+  resolveTenantForSubmit,
+  resolveTenantSelectValue,
+  shouldAcceptOAuthFlowPollResult,
+  shouldCommitStartedOAuthFlow,
+  shouldSubmitManualCallbackOnKeyDown,
+} from '../../utils/outlookOAuthState';
 
 const ENTRA_REGISTER_URL =
   'https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade/quickStartType~/null/isMSAApp~/true';
@@ -125,18 +135,14 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
     [clientId, editingAccount?.oauth_client_id, globalClientId]
   );
   const effectiveTenant = useMemo(
-    () =>
-      tenant.trim() ||
-      editingAccount?.oauth_tenant?.trim() ||
-      globalTenant.trim() ||
-      'common',
-    [tenant, editingAccount?.oauth_tenant, globalTenant]
+    () => resolveEffectiveTenantLabel(tenant, globalTenant),
+    [tenant, globalTenant]
   );
 
   const [appConfigOpen, setAppConfigOpen] = useState<boolean>(() => !effectiveClientId);
   const [customTenantMode, setCustomTenantMode] = useState<boolean>(() => {
     const t = (tenant || editingAccount?.oauth_tenant || '').trim();
-    return Boolean(t && !['common', 'consumers', 'organizations'].includes(t));
+    return Boolean(t && !isOutlookTenantPreset(t));
   });
   const [flow, setFlow] = useState<OutlookAuthFlowSnapshot | null>(null);
   const [startingMode, setStartingMode] = useState<'pkce' | 'device_code' | null>(null);
@@ -148,13 +154,19 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
   const [showSecret, setShowSecret] = useState(false);
   const [copiedTag, setCopiedTag] = useState('');
 
+  const mountedRef = useRef(true);
+  const activeFlowIdRef = useRef<string | null>(null);
   const flowRef = useRef<OutlookAuthFlowSnapshot | null>(null);
-  const pollingInFlightRef = useRef(false);
+  const accountIdRef = useRef<number | undefined>(editingAccount?.id);
+  const prevAccountIdRef = useRef<number | undefined>(editingAccount?.id);
+  const startSeqRef = useRef(0);
+  const onAuthorizedRef = useRef(onAuthorized);
+  const trRef = useRef(tr);
   const autoOpenedGlobalRef = useRef(false);
 
-  useEffect(() => {
-    flowRef.current = flow;
-  }, [flow]);
+  onAuthorizedRef.current = onAuthorized;
+  trRef.current = tr;
+  accountIdRef.current = editingAccount?.id;
 
   // 首次异步拉取到全局 Client ID 时若用户尚未展开手动编辑，保持收起；否则缺少时展开指引
   useEffect(() => {
@@ -164,37 +176,94 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
     }
   }, [effectiveClientId]);
 
-  // 切换编辑账号时重置临时 Flow 状态
+  // 切换编辑账号时取消旧账号未完成的后端监听并重置临时 Flow 状态
   useEffect(() => {
+    const switched = prevAccountIdRef.current !== editingAccount?.id;
+    prevAccountIdRef.current = editingAccount?.id;
+    if (!switched) return;
+
+    startSeqRef.current += 1;
+    const pending = flowRef.current;
+    const oldFlowId =
+      pending && pending.status === 'pending' && pending.flow_id
+        ? pending.flow_id
+        : activeFlowIdRef.current;
+    activeFlowIdRef.current = null;
+    flowRef.current = null;
+    if (oldFlowId) {
+      api.cancelOutlookOAuthFlow(oldFlowId).catch(() => null);
+    }
+
     setFlow(null);
+    setStartingMode(null);
     setFlowError('');
     setManualCallbackOpen(false);
     setManualCallbackInput('');
+    setSubmittingManual(false);
+    const nextTenant = (editingAccount?.oauth_tenant || '').trim();
+    setCustomTenantMode(Boolean(nextTenant && !isOutlookTenantPreset(nextTenant)));
   }, [editingAccount?.id]);
 
-  // 组件卸载时兜底清理未完成的后端本地回调监听，释放临时端口
+  // 组件卸载时兜底清理未完成的后端本地回调监听，释放临时端口（兼容 React 19 StrictMode 重挂载）
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      startSeqRef.current += 1;
       const pending = flowRef.current;
-      if (pending && pending.status === 'pending' && pending.flow_id) {
-        api.cancelOutlookOAuthFlow(pending.flow_id).catch(() => null);
+      const oldFlowId =
+        pending && pending.status === 'pending' && pending.flow_id
+          ? pending.flow_id
+          : activeFlowIdRef.current;
+      activeFlowIdRef.current = null;
+      flowRef.current = null;
+      if (oldFlowId) {
+        api.cancelOutlookOAuthFlow(oldFlowId).catch(() => null);
       }
     };
   }, []);
 
-  // 轮询待授权 Flow 状态
+  // 轮询待授权 Flow 状态（仅依赖 flow_id 与 status，避免重渲染反复重置定时器及竞态复活旧流）
+  const activeFlowId = flow?.flow_id;
+  const activeFlowStatus = flow?.status;
   useEffect(() => {
-    if (!flow || flow.status !== 'pending') return;
-    const flowId = flow.flow_id;
+    if (!activeFlowId || activeFlowStatus !== 'pending') return;
+    let disposed = false;
+    let inFlight = false;
 
     const timer = window.setInterval(async () => {
-      if (pollingInFlightRef.current) return;
-      pollingInFlightRef.current = true;
+      if (
+        disposed ||
+        inFlight ||
+        !shouldAcceptOAuthFlowPollResult({
+          disposed,
+          mounted: mountedRef.current,
+          activeFlowId: activeFlowIdRef.current,
+          flowId: activeFlowId,
+        })
+      ) {
+        return;
+      }
+      inFlight = true;
       try {
-        const snap = await api.getOutlookOAuthFlow(flowId);
+        const snap = await api.getOutlookOAuthFlow(activeFlowId);
+        if (
+          !shouldAcceptOAuthFlowPollResult({
+            disposed,
+            mounted: mountedRef.current,
+            activeFlowId: activeFlowIdRef.current,
+            flowId: activeFlowId,
+          })
+        ) {
+          return;
+        }
+        flowRef.current = snap;
+        if (snap.status !== 'pending') {
+          activeFlowIdRef.current = null;
+        }
         setFlow(snap);
         if (snap.status === 'authorized' && snap.oauth_ticket) {
-          onAuthorized({
+          onAuthorizedRef.current({
             ticket: snap.oauth_ticket,
             resolvedEmail: snap.resolved_email,
             clientId: snap.resolved_client_id,
@@ -205,20 +274,24 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
         } else if (snap.status === 'failed') {
           setFlowError(
             snap.error ||
-              tr('Microsoft 授权未完成，请重试。', 'Microsoft authorization did not complete.')
+              trRef.current(
+                'Microsoft 授权未完成，请重试。',
+                'Microsoft authorization did not complete.'
+              )
           );
         }
       } catch {
         // 轮询偶发抖动忽略，等待下一次
       } finally {
-        pollingInFlightRef.current = false;
+        inFlight = false;
       }
     }, 1200);
 
     return () => {
+      disposed = true;
       window.clearInterval(timer);
     };
-  }, [flow, onAuthorized, tr]);
+  }, [activeFlowId, activeFlowStatus]);
 
   const markCopied = async (tag: string, text: string) => {
     const ok = await copyText(text);
@@ -233,7 +306,7 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
   const handleStartFlow = async (mode: 'pkce' | 'device_code') => {
     if (proxyMode === 'custom' && !customProxy.trim()) {
       setFlowError(
-        tr(
+        trRef.current(
           '当前选择了自定义代理，请先在下方高级选项中填写代理地址。',
           'Custom proxy is selected; please enter the proxy URL under Advanced Options first.'
         )
@@ -243,7 +316,7 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
     if (!effectiveClientId) {
       setAppConfigOpen(true);
       setFlowError(
-        tr(
+        trRef.current(
           '请先填写 Microsoft Entra 应用的 Client ID（仅需配置一次，后续账号可自动复用）。',
           'Please enter a Microsoft Entra Client ID first (configured once and reused automatically).'
         )
@@ -251,14 +324,42 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
       return;
     }
 
-    if (flow?.status === 'pending' && flow.flow_id) {
-      await api.cancelOutlookOAuthFlow(flow.flow_id).catch(() => null);
-    }
+    const startSeq = ++startSeqRef.current;
+    const startAccountId = accountIdRef.current;
+    const prevFlow = flowRef.current;
+    const prevFlowId =
+      prevFlow?.status === 'pending' && prevFlow.flow_id
+        ? prevFlow.flow_id
+        : activeFlowIdRef.current;
+    activeFlowIdRef.current = null;
+    flowRef.current = null;
 
     setStartingMode(mode);
+    setFlow(null);
     setFlowError('');
     setManualCallbackInput('');
     onClearAuthorized();
+
+    if (prevFlowId) {
+      await api.cancelOutlookOAuthFlow(prevFlowId).catch(() => null);
+      if (
+        !shouldCommitStartedOAuthFlow({
+          mounted: mountedRef.current,
+          currentAccountId: accountIdRef.current,
+          startAccountId,
+          currentSeq: startSeqRef.current,
+          startSeq,
+        })
+      ) {
+        return;
+      }
+    }
+
+    const submitTenant = resolveTenantForSubmit(
+      tenant,
+      globalTenant,
+      editingAccount?.oauth_tenant
+    );
 
     try {
       const snap = await api.startOutlookOAuth({
@@ -267,11 +368,27 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
         email: email.trim() || undefined,
         client_id: clientId.trim() || undefined,
         client_secret: clientSecret.trim() || undefined,
-        tenant: tenant.trim() || undefined,
+        tenant: submitTenant || undefined,
         proxy_mode: proxyMode,
         custom_proxy: customProxy.trim() || undefined,
         include_smtp: !IS_LITE_EDITION,
       });
+      if (
+        !shouldCommitStartedOAuthFlow({
+          mounted: mountedRef.current,
+          currentAccountId: accountIdRef.current,
+          startAccountId,
+          currentSeq: startSeqRef.current,
+          startSeq,
+        })
+      ) {
+        if (snap.flow_id) {
+          api.cancelOutlookOAuthFlow(snap.flow_id).catch(() => null);
+        }
+        return;
+      }
+      flowRef.current = snap;
+      activeFlowIdRef.current = snap.status === 'pending' ? snap.flow_id : null;
       setFlow(snap);
       if (mode === 'pkce' && snap.auth_url) {
         await openExternalUrl(snap.auth_url);
@@ -279,38 +396,80 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
         await openExternalUrl(snap.verification_uri);
       }
     } catch (err: unknown) {
+      if (
+        !shouldCommitStartedOAuthFlow({
+          mounted: mountedRef.current,
+          currentAccountId: accountIdRef.current,
+          startAccountId,
+          currentSeq: startSeqRef.current,
+          startSeq,
+        })
+      ) {
+        return;
+      }
+      flowRef.current = null;
+      activeFlowIdRef.current = null;
       setFlow(null);
       setFlowError(
         err instanceof Error
           ? err.message
-          : tr('无法启动 Microsoft OAuth2 授权流程', 'Failed to start Microsoft OAuth2 flow')
+          : trRef.current(
+              '无法启动 Microsoft OAuth2 授权流程',
+              'Failed to start Microsoft OAuth2 flow'
+            )
       );
     } finally {
-      setStartingMode(null);
+      if (
+        mountedRef.current &&
+        startSeqRef.current === startSeq &&
+        accountIdRef.current === startAccountId
+      ) {
+        setStartingMode(null);
+      }
     }
   };
 
   const handleCancelFlow = async () => {
-    const active = flow;
+    startSeqRef.current += 1;
+    const active = flowRef.current || flow;
+    const oldFlowId = active?.flow_id || activeFlowIdRef.current;
+    activeFlowIdRef.current = null;
+    flowRef.current = null;
     setFlow(null);
+    setStartingMode(null);
     setFlowError('');
-    if (active?.flow_id) {
-      await api.cancelOutlookOAuthFlow(active.flow_id).catch(() => null);
+    if (oldFlowId) {
+      await api.cancelOutlookOAuthFlow(oldFlowId).catch(() => null);
     }
   };
 
   const handleCompleteManualCallback = async () => {
-    if (!flow?.flow_id || !manualCallbackInput.trim()) return;
+    const activeFlow = flowRef.current || flow;
+    const targetFlowId = activeFlow?.flow_id;
+    const rawCallback = manualCallbackInput.trim();
+    if (submittingManual || !targetFlowId || !rawCallback) return;
+    const startAccountId = accountIdRef.current;
     setSubmittingManual(true);
     setFlowError('');
     try {
       const snap = await api.completeOutlookOAuthCallback(
-        flow.flow_id,
-        manualCallbackInput.trim()
+        targetFlowId,
+        rawCallback
       );
+      if (
+        !mountedRef.current ||
+        accountIdRef.current !== startAccountId ||
+        activeFlowIdRef.current !== targetFlowId
+      ) {
+        return;
+      }
+      flowRef.current = snap;
+      if (snap.status !== 'pending') {
+        activeFlowIdRef.current = null;
+      }
       setFlow(snap);
       if (snap.status === 'authorized' && snap.oauth_ticket) {
-        onAuthorized({
+        onAuthorizedRef.current({
           ticket: snap.oauth_ticket,
           resolvedEmail: snap.resolved_email,
           clientId: snap.resolved_client_id,
@@ -320,19 +479,37 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
         });
       }
     } catch (err: unknown) {
+      if (
+        !mountedRef.current ||
+        accountIdRef.current !== startAccountId ||
+        activeFlowIdRef.current !== targetFlowId
+      ) {
+        return;
+      }
       setFlowError(
         err instanceof Error
           ? err.message
-          : tr('回调链接或授权码校验失败', 'Failed to validate callback URL or authorization code')
+          : trRef.current(
+              '回调链接或授权码校验失败',
+              'Failed to validate callback URL or authorization code'
+            )
       );
     } finally {
-      setSubmittingManual(false);
+      if (mountedRef.current && accountIdRef.current === startAccountId) {
+        setSubmittingManual(false);
+      }
     }
   };
 
   const hasSavedOAuth =
     editingAccount?.auth_type === 'oauth2' && Boolean(editingAccount.has_oauth_token);
-  const tenantPresets = ['common', 'consumers', 'organizations'];
+  const trimmedGlobalTenant = globalTenant.trim();
+  const showGlobalDefaultOption = hasNonCommonGlobalTenant(globalTenant);
+  const tenantSelectValue = resolveTenantSelectValue(
+    tenant,
+    globalTenant,
+    customTenantMode
+  );
 
   return (
     <div className="space-y-3">
@@ -423,6 +600,9 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
           <button
             type="button"
             onClick={() => {
+              startSeqRef.current += 1;
+              activeFlowIdRef.current = null;
+              flowRef.current = null;
               setFlow(null);
               onClearAuthorized();
             }}
@@ -450,7 +630,7 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
           type="button"
           onClick={() => {
             onInputSourceChange('token');
-            if (flow?.status === 'pending') {
+            if (flowRef.current?.status === 'pending' || startingMode !== null) {
               void handleCancelFlow();
             }
           }}
@@ -640,6 +820,19 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
                         type="text"
                         value={manualCallbackInput}
                         onChange={(e) => setManualCallbackInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (
+                            shouldSubmitManualCallbackOnKeyDown({
+                              key: e.key,
+                              isComposing: e.nativeEvent.isComposing,
+                              keyCode: e.keyCode,
+                            })
+                          ) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            void handleCompleteManualCallback();
+                          }
+                        }}
                         placeholder="http://localhost:xxxx/?code=M.C5xx...&state=..."
                         className={`${inputCls} font-mono text-[11px]`}
                       />
@@ -808,18 +1001,12 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
                   {tr('租户 (Tenant)', 'Tenant')}
                 </label>
                 <select
-                  value={
-                    customTenantMode
-                      ? '__custom__'
-                      : tenantPresets.includes(tenant || '') || !tenant
-                      ? tenant || ''
-                      : '__custom__'
-                  }
+                  value={tenantSelectValue}
                   onChange={(e) => {
                     const v = e.target.value;
                     if (v === '__custom__') {
                       setCustomTenantMode(true);
-                      if (tenantPresets.includes(tenant || '')) {
+                      if (isOutlookTenantPreset(tenant.trim())) {
                         onTenantChange('');
                       }
                     } else {
@@ -829,11 +1016,12 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
                   }}
                   className={`${inputCls} text-[11px]`}
                 >
-                  <option value="">
-                    {globalTenant && globalTenant !== 'common'
-                      ? tr(`默认 (${globalTenant})`, `Default (${globalTenant})`)
-                      : tr('common（个人+组织）', 'common (All)')}
-                  </option>
+                  {showGlobalDefaultOption && (
+                    <option value="">
+                      {tr(`默认 (${trimmedGlobalTenant})`, `Default (${trimmedGlobalTenant})`)}
+                    </option>
+                  )}
+                  <option value="common">{tr('common（个人+组织）', 'common (All)')}</option>
                   <option value="consumers">{tr('consumers（仅个人）', 'consumers (Personal)')}</option>
                   <option value="organizations">{tr('organizations（仅企业）', 'organizations (Work)')}</option>
                   <option value="__custom__">{tr('自定义租户 ID/域名', 'Custom Tenant')}</option>
@@ -841,7 +1029,7 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
               </div>
             </div>
 
-            {(customTenantMode || (tenant !== '' && !tenantPresets.includes(tenant))) && (
+            {(customTenantMode || (tenant.trim() !== '' && !isOutlookTenantPreset(tenant.trim()))) && (
               <div>
                 <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1 text-[11px]">
                   {tr('自定义 Tenant ID / 域名', 'Custom Tenant ID / Domain')}
@@ -856,11 +1044,13 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
               </div>
             )}
 
-            {tenant === '' && !tenantPresets.includes(globalTenant || 'common') && (
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                {tr(`将沿用全局 Tenant: ${globalTenant}`, `Uses global tenant: ${globalTenant}`)}
-              </div>
-            )}
+            {tenant.trim() === '' &&
+              showGlobalDefaultOption &&
+              !isOutlookTenantPreset(trimmedGlobalTenant) && (
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {tr(`将沿用全局 Tenant: ${trimmedGlobalTenant}`, `Uses global tenant: ${trimmedGlobalTenant}`)}
+                </div>
+              )}
 
             <div>
               <div className="flex items-center justify-between gap-2 mb-1">

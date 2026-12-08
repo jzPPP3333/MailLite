@@ -305,3 +305,63 @@ func TestServerOutlookOAuthEndpointsAccountRedactionAndGlobalRemember(t *testing
 		t.Fatalf("批量导入未找到 batch2@corp-example.com")
 	}
 }
+
+func TestServerOutlookOAuthRedirectURIAndCallbackValidation(t *testing.T) {
+	_, ts, _ := setupOAuthServerTest(t)
+
+	// 1. 非白名单 redirect_uri 必须返回 HTTP 400
+	badRedirectBody := `{
+		"mode": "pkce",
+		"client_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+		"redirect_uri": "https://evil.example.com/callback",
+		"proxy_mode": "direct"
+	}`
+	respBad, err := http.Post(ts.URL+"/api/oauth/outlook/start", "application/json", strings.NewReader(badRedirectBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respBad.Body.Close()
+	if respBad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("非法 redirect_uri 应返回 400，实际 %d", respBad.StatusCode)
+	}
+
+	// 2. 启动合法 nativeclient redirect_uri PKCE Flow，并验证手动回调缺 state / 空体返回 400
+	okStartBody := `{
+		"mode": "pkce",
+		"client_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+		"redirect_uri": "https://login.microsoftonline.com/common/oauth2/nativeclient",
+		"proxy_mode": "direct"
+	}`
+	respOK, err := http.Post(ts.URL+"/api/oauth/outlook/start", "application/json", strings.NewReader(okStartBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap mail.OutlookAuthFlowSnapshot
+	if err := json.NewDecoder(respOK.Body).Decode(&snap); err != nil {
+		t.Fatal(err)
+	}
+	_ = respOK.Body.Close()
+	if respOK.StatusCode != http.StatusOK || snap.FlowID == "" {
+		t.Fatalf("合法 nativeclient redirect_uri 应成功，status=%d snap=%+v", respOK.StatusCode, snap)
+	}
+
+	// 空 callback_url_or_code 应返回 400
+	respEmpty, err := http.Post(ts.URL+"/api/oauth/outlook/flow/"+snap.FlowID+"/callback", "application/json", strings.NewReader(`{"callback_url_or_code":"  "}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respEmpty.Body.Close()
+	if respEmpty.StatusCode != http.StatusBadRequest {
+		t.Fatalf("空回调提交应返回 400，实际 %d", respEmpty.StatusCode)
+	}
+
+	// 带完整 URL 但缺少 state 必须返回 400
+	respNoState, err := http.Post(ts.URL+"/api/oauth/outlook/flow/"+snap.FlowID+"/callback", "application/json", strings.NewReader(`{"callback_url_or_code":"http://localhost:8080/?code=abc"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respNoState.Body.Close()
+	if respNoState.StatusCode != http.StatusBadRequest {
+		t.Fatalf("缺少 state 的回调 URL 应返回 400，实际 %d", respNoState.StatusCode)
+	}
+}

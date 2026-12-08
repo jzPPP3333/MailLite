@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 
 	"mailbox-hub/internal/mail"
 )
@@ -50,13 +51,22 @@ func (s *Server) handleCompleteOutlookOAuthCallback(w http.ResponseWriter, r *ht
 		writeError(w, http.StatusServiceUnavailable, "邮件管理器尚未就绪")
 		return
 	}
+	flowID := strings.TrimSpace(r.PathValue("id"))
+	if flowID == "" {
+		writeError(w, http.StatusBadRequest, "缺少授权会话 ID")
+		return
+	}
 	var body struct {
 		CallbackURLOrCode string `json:"callback_url_or_code"`
 	}
 	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &body, false, "请求参数格式错误") {
 		return
 	}
-	snap, err := s.manager.CompleteOutlookAuthCodeCallback(r.Context(), r.PathValue("id"), body.CallbackURLOrCode)
+	if strings.TrimSpace(body.CallbackURLOrCode) == "" {
+		writeError(w, http.StatusBadRequest, "请粘贴浏览器回调地址或授权码")
+		return
+	}
+	snap, err := s.manager.CompleteOutlookAuthCodeCallback(r.Context(), flowID, body.CallbackURLOrCode)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

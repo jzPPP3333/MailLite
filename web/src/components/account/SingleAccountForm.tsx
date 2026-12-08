@@ -25,6 +25,10 @@ import {
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
 import { parseAccountConnectionError } from '../../utils/accountError';
+import {
+  resolveTenantForSubmit,
+  shouldAutoSwitchToOutlookOAuth,
+} from '../../utils/outlookOAuthState';
 import { ProviderBadge } from '../ProviderBadge';
 import { FullSyncSection } from './FullSyncSection';
 import {
@@ -172,11 +176,15 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         editingAccount.status === 'error' && editingAccount.last_error
           ? parseAccountConnectionError(editingAccount.last_error)
           : null;
-      const nextAuthType: 'password' | 'oauth2' =
-        editingAccount.auth_type === 'oauth2' ||
-        Boolean(errInfo?.basicAuthDisabled || errInfo?.oauthReauthNeeded)
-          ? 'oauth2'
-          : 'password';
+      const nextAuthType: 'password' | 'oauth2' = shouldAutoSwitchToOutlookOAuth({
+        authType: editingAccount.auth_type,
+        provider: editingAccount.provider,
+        imapHost: editingAccount.imap_host,
+        basicAuthDisabled: errInfo?.basicAuthDisabled,
+        oauthReauthNeeded: errInfo?.oauthReauthNeeded,
+      })
+        ? 'oauth2'
+        : 'password';
       setAuthType(nextAuthType);
       setOauthClientId(editingAccount.oauth_client_id || '');
       setOauthTenant(editingAccount.oauth_tenant || '');
@@ -370,7 +378,12 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       if (oauthClientSecret.trim()) {
         base.oauth_client_secret = oauthClientSecret.trim();
       }
-      if (oauthTenant.trim()) base.oauth_tenant = oauthTenant.trim();
+      const submitTenant = resolveTenantForSubmit(
+        oauthTenant,
+        globalOutlookTenant,
+        editingAccount?.oauth_tenant
+      );
+      if (submitTenant) base.oauth_tenant = submitTenant;
       if (oauthInputSource === 'browser' && oauthTicket) {
         base.oauth_ticket = oauthTicket;
       } else if (oauthInputSource === 'token' && oauthRefreshToken.trim()) {
@@ -608,10 +621,15 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
             <div className="pt-1 border-t border-rose-200/70 dark:border-rose-500/20 space-y-2">
               <div className="text-[11.5px] text-rose-800 dark:text-rose-200/90 leading-relaxed">
                 {parsedEditingError.basicAuthDisabled
-                  ? tr(
-                      '微软已对个人 Outlook / Hotmail 停用基本认证（应用密码已失效）。已为您自动切换至下方 Microsoft OAuth2 登录，请点击「使用 Microsoft 浏览器登录」或粘贴 Refresh Token 后保存恢复收信。',
-                      'Microsoft has disabled Basic Authentication for personal Outlook / Hotmail. Switched to Microsoft OAuth2 below—sign in with Microsoft or paste a Refresh Token and save to restore mail sync.'
-                    )
+                  ? provider === 'outlook'
+                    ? tr(
+                        '微软已对个人 Outlook / Hotmail 停用基本认证（应用密码已失效）。已为您自动切换至下方 Microsoft OAuth2 登录，请点击「使用 Microsoft 浏览器登录」或粘贴 Refresh Token 后保存恢复收信。',
+                        'Microsoft has disabled Basic Authentication for personal Outlook / Hotmail. Switched to Microsoft OAuth2 below—sign in with Microsoft or paste a Refresh Token and save to restore mail sync.'
+                      )
+                    : tr(
+                        '该邮局服务器已停用基本认证（Basic Auth / 应用密码不可用）。请检查邮局安全设置或联系管理员确认是否强制要求 OAuth2；若为托管在 Microsoft 365 的自定义域名邮箱，可切换至下方「Microsoft OAuth2」登录恢复收信。',
+                        'This mail provider has disabled Basic Authentication (app passwords are not accepted). Check your provider security settings or contact your mail administrator; if this custom domain is hosted on Microsoft 365, switch to Microsoft OAuth2 below to restore mail sync.'
+                      )
                   : parsedEditingError.oauthReauthNeeded
                   ? tr(
                       '该账号的 Microsoft OAuth2 授权或 Refresh Token 已失效（如修改过密码、被管理员撤销或长期未刷新）。请点击下方「重新通过 Microsoft 浏览器登录」或更换有效 Refresh Token 后点击保存。',
@@ -801,10 +819,15 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                 (isReauthError ? (
                   <span className="text-rose-600 dark:text-rose-400 font-semibold ml-1.5">
                     {parsedEditingError?.basicAuthDisabled
-                      ? tr(
-                          '（个人号已停用应用密码，需 OAuth2）',
-                          '(Personal accounts require OAuth2)'
-                        )
+                      ? provider === 'outlook'
+                        ? tr(
+                            '（个人号已停用应用密码，需 OAuth2）',
+                            '(Personal accounts require OAuth2)'
+                          )
+                        : tr(
+                            '（邮局已停用基本认证，应用密码不可用）',
+                            '(Basic Auth disabled by provider)'
+                          )
                       : tr(
                           '（请粘贴新生成的专用密码以重新认证）',
                           '(Paste new app password to re-authenticate)'
