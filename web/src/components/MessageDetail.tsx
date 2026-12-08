@@ -295,7 +295,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   ]);
 
   const islandShellCls =
-    'flex-1 min-h-0 overflow-hidden bg-white dark:bg-tg-canvas md:rounded-2xl md:border md:border-[#dce1e9] md:dark:border-white/[0.08] md:shadow-2xs';
+    'flex-1 min-h-0 overflow-hidden bg-white dark:bg-tg-canvas md:rounded-2xl md:border md:border-[#dce1e9] md:dark:border-white/[0.10] md:shadow-2xs md:dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)]';
 
   if (loading && !activeMail && showInitialLoading) {
     return (
