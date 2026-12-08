@@ -209,7 +209,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   return (
     <section
       style={{ '--mh-list-w': `${listWidth}px` } as React.CSSProperties}
-      className="w-full md:w-[var(--mh-list-w)] shrink-0 bg-white dark:bg-tg-canvas border-r border-black/[0.08] dark:border-white/[0.09] md:border md:border-[#dce1e9] md:dark:border-white/[0.08] md:rounded-2xl md:shadow-2xs md:overflow-hidden flex flex-col h-full safe-area-top"
+      className="w-full md:w-[var(--mh-list-w)] shrink-0 bg-white dark:bg-tg-canvas border-r border-black/[0.08] dark:border-white/[0.09] md:border md:border-[#dce1e9] md:dark:border-white/[0.10] md:rounded-2xl md:shadow-2xs md:dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)] md:overflow-hidden flex flex-col h-full safe-area-top"
     >
       {/* 顶部标题与全局动作栏（严格 h-14 px-3 与左右岛顶栏水平一字贯通） */}
       <div className="h-14 px-3 flex items-center justify-between border-b border-[#eef1f6] dark:border-white/[0.08] shrink-0 desktop-drag-region">
@@ -354,7 +354,7 @@ export const MessageList: React.FC<MessageListProps> = ({
               '搜索主题、发件人，或按 ⌘K 聚光灯...',
               'Search subject, sender, or press ⌘K...'
             )}
-            className={`w-full h-8 pl-8.5 pr-12 text-xs bg-[#f4f6f9] dark:bg-tg-canvas-deep text-slate-900 dark:text-tg-text placeholder:text-slate-400 dark:placeholder:text-tg-faint border border-transparent dark:border-white/[0.07] focus:bg-white dark:focus:bg-tg-input rounded-[9px] outline-none transition-all ${
+            className={`w-full h-8 pl-8.5 pr-12 text-xs bg-[#f4f6f9] dark:bg-[#141416] text-slate-900 dark:text-tg-text placeholder:text-slate-400 dark:placeholder:text-tg-faint border border-transparent dark:border-white/[0.08] focus:bg-white dark:focus:bg-[#111113] rounded-[9px] outline-none transition-all ${
               IS_LITE_EDITION
                 ? 'focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15'
                 : 'focus:border-tg-accent focus:ring-2 focus:ring-tg-accent/18'
@@ -411,7 +411,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                   className={`px-2.5 py-1 rounded-[7px] text-[11.5px] inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer ${
                     active
                       ? activeCls
-                      : 'bg-[#f4f6f9] hover:bg-slate-200/75 text-slate-600 dark:bg-tg-panel dark:hover:bg-tg-surface dark:text-tg-muted dark:hover:text-tg-text font-medium'
+                      : 'bg-[#f4f6f9] hover:bg-slate-200/75 text-slate-600 dark:bg-tg-panel dark:hover:bg-tg-panel-alt dark:text-tg-muted dark:hover:text-tg-text font-medium'
                   }`}
                 >
                   <span>{p.label}</span>
@@ -783,9 +783,9 @@ export const MessageList: React.FC<MessageListProps> = ({
                         : 'bg-blue-50 border-tg-accent/60 ring-2 ring-tg-accent/65 shadow-sm dark:bg-tg-panel-alt dark:border-tg-accent-soft/65 dark:ring-tg-accent/55'
                       : selected
                       ? IS_LITE_EDITION
-                        ? 'bg-emerald-50/75 border-emerald-200 dark:bg-tg-panel-alt dark:border-emerald-400/35'
-                        : 'bg-[#f5f8ff] border-blue-200/95 dark:bg-tg-panel-alt dark:border-white/[0.12]'
-                      : 'border-transparent hover:bg-slate-50 hover:border-slate-200/80 dark:hover:bg-tg-panel/85 dark:hover:border-white/[0.07]'
+                        ? 'bg-emerald-50/75 border-emerald-200 dark:bg-tg-panel dark:border-emerald-400/35'
+                        : 'bg-[#f5f8ff] border-blue-200/95 dark:bg-tg-panel dark:border-white/[0.12]'
+                      : 'border-transparent hover:bg-slate-50 hover:border-slate-200/80 dark:hover:bg-tg-panel/75 dark:hover:border-white/[0.07]'
                   }`}
                 >
                   <SenderAvatar

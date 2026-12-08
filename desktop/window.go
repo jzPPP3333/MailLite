@@ -54,7 +54,7 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 		BackgroundColour: bg,
 		Mac: application.MacWindow{
 			TitleBar:                application.MacTitleBarHiddenInset,
-			InvisibleTitleBarHeight: 34,
+			InvisibleTitleBarHeight: 38,
 		},
 	}
 	if cfg.Bounds.HasPos {
@@ -204,7 +204,7 @@ func (c *DesktopController) resolveWindowBackgroundColour(theme string) applicat
 		return application.NewRGB(246, 246, 248) // ChatInbox light sidebar (#f6f6f8)
 	}
 	if isDark {
-		return application.NewRGB(9, 12, 17) // 悬浮三岛深石板衬底 (#090c11)
+		return application.NewRGB(17, 17, 19) // 悬浮三岛深石墨衬底 (#111113)
 	}
 	return application.NewRGB(235, 238, 243) // 悬浮三岛冷石微灰衬底 (#ebeef3)
 }

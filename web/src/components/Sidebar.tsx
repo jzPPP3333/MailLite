@@ -423,7 +423,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const listeningCount = accounts.filter((a) => a.status === 'listening').length;
 
   const content = (
-    <aside className="w-64 h-full shrink-0 bg-[#fafbfd] dark:bg-tg-panel text-slate-700 dark:text-tg-text flex flex-col border-r border-black/[0.08] dark:border-white/[0.09] md:border md:border-[#dce1e9] md:dark:border-white/[0.08] md:rounded-2xl md:shadow-2xs md:overflow-hidden select-none safe-area-top safe-area-bottom">
+    <aside className="w-64 h-full shrink-0 bg-[#fafbfd] dark:bg-tg-canvas text-slate-700 dark:text-tg-text flex flex-col border-r border-black/[0.08] dark:border-white/[0.09] md:border md:border-[#dce1e9] md:dark:border-white/[0.10] md:rounded-2xl md:shadow-2xs md:dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)] md:overflow-hidden select-none safe-area-top safe-area-bottom">
       {/* 顶部标题栏（严格 h-14 px-3 与中岛、右岛顶栏水平贯通对齐） */}
       <div className="h-14 px-3 flex items-center justify-between gap-1 border-b border-[#eef1f6] dark:border-white/[0.08] shrink-0 desktop-drag-region">
         <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -519,7 +519,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onOpenCompose();
               }}
               title={tr('撰写新邮件 (C)', 'Compose new email (C)')}
-              className="flex-1 flex items-center justify-between px-3 py-2 rounded-xl bg-white dark:bg-tg-elevated hover:bg-slate-50 dark:hover:bg-tg-hover border border-slate-200/90 dark:border-white/[0.09] shadow-2xs text-xs font-semibold text-slate-800 dark:text-tg-text transition-all cursor-pointer"
+              className="flex-1 flex items-center justify-between px-3 py-2 rounded-xl bg-white dark:bg-tg-panel hover:bg-slate-50 dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] shadow-2xs text-xs font-semibold text-slate-800 dark:text-tg-text transition-all cursor-pointer"
             >
               <span className="inline-flex items-center gap-2">
                 <SquarePen className="w-3.5 h-3.5 text-tg-accent-ink dark:text-tg-accent-soft" />
@@ -606,7 +606,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
                       : item.key === 'spam' && hasUnreadSpam
                       ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                      : 'bg-slate-200/90 text-slate-700 dark:bg-white/[0.10] dark:text-tg-muted'
+                      : 'bg-slate-200/90 text-slate-700 dark:bg-tg-panel dark:text-tg-muted'
                   }`}
                 >
                   {item.badge}
@@ -646,7 +646,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div
               role="group"
               aria-label={tr('切换已绑邮箱视图布局', 'Switch mailbox layout')}
-              className="inline-flex items-center p-0.5 rounded-md bg-slate-200/75 dark:bg-tg-input"
+              className="inline-flex items-center p-0.5 rounded-md bg-slate-200/75 dark:bg-[#141416] dark:border dark:border-white/[0.06]"
             >
               <button
                 type="button"
@@ -655,7 +655,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 aria-pressed={accountsViewMode === 'list'}
                 className={`w-5.5 h-5 rounded-[5px] flex items-center justify-center transition-colors cursor-pointer ${
                   accountsViewMode === 'list'
-                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-tg-elevated dark:text-white'
+                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-tg-panel-alt dark:text-white'
                     : 'text-slate-500 hover:text-slate-800 dark:text-tg-muted dark:hover:text-white'
                 }`}
               >
@@ -668,7 +668,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 aria-pressed={accountsViewMode === 'grid'}
                 className={`w-5.5 h-5 rounded-[5px] flex items-center justify-center transition-colors cursor-pointer ${
                   accountsViewMode === 'grid'
-                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-tg-elevated dark:text-white'
+                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-tg-panel-alt dark:text-white'
                     : 'text-slate-500 hover:text-slate-800 dark:text-tg-muted dark:hover:text-white'
                 }`}
               >
@@ -728,11 +728,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : null;
                 const activeCls = active
                   ? IS_LITE_EDITION
-                    ? 'bg-white border-emerald-400 ring-2 ring-emerald-500/15 dark:bg-tg-elevated dark:border-emerald-400/55 dark:ring-emerald-500/20'
-                    : 'bg-white border-tg-accent/60 ring-2 ring-tg-accent/12 dark:bg-tg-elevated dark:border-tg-accent-soft/55 dark:ring-tg-accent/20'
+                    ? 'bg-white border-emerald-400 ring-2 ring-emerald-500/15 dark:bg-tg-surface dark:border-emerald-400/55 dark:ring-emerald-500/20'
+                    : 'bg-white border-tg-accent/60 ring-2 ring-tg-accent/12 dark:bg-tg-surface dark:border-tg-accent-soft/55 dark:ring-tg-accent/20'
                   : hasError
                   ? 'bg-rose-50/40 hover:bg-rose-50/75 border-rose-300/80 dark:bg-rose-950/25 dark:hover:bg-rose-950/40 dark:border-rose-500/35'
-                  : 'bg-white hover:bg-slate-50/90 border-slate-200/85 dark:bg-tg-panel-alt dark:hover:bg-tg-surface dark:border-white/[0.08]';
+                  : 'bg-white hover:bg-slate-50/90 border-slate-200/85 dark:bg-tg-panel dark:hover:bg-tg-panel-alt dark:border-white/[0.08]';
                 const badgeCls = unreadActive
                   ? IS_LITE_EDITION
                     ? 'bg-emerald-600 text-white shadow-2xs ring-1 ring-emerald-500/40'
@@ -900,11 +900,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               const isDragging = draggingAccountId === acc.id;
               const anyDragging = draggingAccountId !== null;
               const activeRingCls = IS_LITE_EDITION
-                ? 'bg-white text-slate-900 shadow-2xs ring-1 ring-emerald-500/45 dark:bg-tg-elevated dark:text-white dark:ring-emerald-500/50'
-                : 'bg-white text-slate-900 shadow-2xs ring-1 ring-tg-accent/40 dark:bg-tg-elevated dark:text-white dark:ring-tg-accent-soft/50';
+                ? 'bg-white text-slate-900 shadow-2xs ring-1 ring-emerald-500/45 dark:bg-tg-panel-alt dark:text-white dark:ring-emerald-500/50'
+                : 'bg-white text-slate-900 shadow-2xs ring-1 ring-tg-accent/40 dark:bg-tg-panel-alt dark:text-white dark:ring-tg-accent-soft/50';
               const dragRingCls = IS_LITE_EDITION
-                ? 'z-10 bg-white text-slate-900 shadow-md ring-2 ring-emerald-500/65 scale-[1.01] dark:bg-tg-elevated-alt dark:text-white dark:ring-emerald-400/65'
-                : 'z-10 bg-white text-slate-900 shadow-md ring-2 ring-tg-accent/65 scale-[1.01] dark:bg-tg-elevated-alt dark:text-white dark:ring-tg-accent-soft/65';
+                ? 'z-10 bg-white text-slate-900 shadow-md ring-2 ring-emerald-500/65 scale-[1.01] dark:bg-tg-elevated dark:text-white dark:ring-emerald-400/65'
+                : 'z-10 bg-white text-slate-900 shadow-md ring-2 ring-tg-accent/65 scale-[1.01] dark:bg-tg-elevated dark:text-white dark:ring-tg-accent-soft/65';
               const unreadBadgeCls = unreadActive
                 ? IS_LITE_EDITION
                   ? 'bg-emerald-600 text-white shadow-2xs ring-1 ring-emerald-500/40'

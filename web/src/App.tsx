@@ -1162,7 +1162,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   };
 
   return (
-    <div className="h-dvh w-screen flex overflow-hidden bg-white md:bg-[#ebeef3] text-[#1d1d1f] dark:bg-tg-canvas md:dark:bg-tg-canvas-deep dark:text-tg-text md:p-2.5 md:gap-2.5 relative desktop-workbench-shell desktop-drag-region">
+    <div className="h-dvh w-screen flex overflow-hidden bg-white md:bg-[#ebeef3] text-[#1d1d1f] dark:bg-tg-canvas md:dark:bg-[#111113] dark:text-tg-text md:p-2.5 md:gap-2.5 relative desktop-workbench-shell desktop-drag-region">
       <Sidebar
         counts={counts}
         accounts={accounts}
