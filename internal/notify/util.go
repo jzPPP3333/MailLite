@@ -1,11 +1,15 @@
 package notify
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
 	"mailbox-hub/internal/store"
 )
+
+// ErrNotificationPermissionDenied 表示当前操作系统通知权限未开启或已被用户拒绝
+var ErrNotificationPermissionDenied = errors.New("notification permission denied")
 
 func effectiveRecipient(m store.MessageSummary) string {
 	if to := strings.TrimSpace(m.ToAddress); to != "" {

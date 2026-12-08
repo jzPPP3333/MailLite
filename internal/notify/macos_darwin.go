@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,8 +19,9 @@ import (
 )
 
 const (
-	macNotifierTemplateVersion = "v2"
+	macNotifierTemplateVersion = "v3"
 	lsregisterBinPath          = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+	macNotifySettingsPaneURL   = "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
 )
 
 var notifierBuildMu sync.Mutex
@@ -106,11 +108,23 @@ func buildDesktopNotificationItems(msgs []store.MessageSummary) ([]desktopNotifi
 	return items, latestOTP
 }
 
+// OpenSystemNotificationSettings 在 macOS 本机打开「系统设置 → 通知」面板
+func OpenSystemNotificationSettings() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "/usr/bin/open", macNotifySettingsPaneURL).Run()
+}
+
 // SendDesktopNotifications 在收到增量新邮件时触发支持点击直达定位该邮件的 macOS 原生通知横幅（批量到达自动合并防刷屏）
 func SendDesktopNotifications(msgs []store.MessageSummary, sound bool, autoCopyOTP bool) {
+	_ = SendDesktopNotificationsChecked(msgs, sound, autoCopyOTP)
+}
+
+// SendDesktopNotificationsChecked 与 SendDesktopNotifications 行为一致，但在通知权限未开启或投递失败时返回明确错误
+func SendDesktopNotificationsChecked(msgs []store.MessageSummary, sound bool, autoCopyOTP bool) error {
 	items, latestOTP := buildDesktopNotificationItems(msgs)
 	if len(items) == 0 {
-		return
+		return nil
 	}
 
 	// msgs 按 IMAP UID 升序（从旧到新）排列，提取最新一封带验证码的邮件写入系统剪贴板
@@ -118,17 +132,47 @@ func SendDesktopNotifications(msgs []store.MessageSummary, sound bool, autoCopyO
 		_ = copyToClipboard(latestOTP)
 	}
 
+	var firstErr error
 	for _, item := range items {
 		targetURL := BuildLocalNotifyOpenURL(item.MessageID)
 		if err := triggerClickableMacNotification(item, sound, targetURL); err != nil {
-			_ = triggerOSAScriptNotification(item.Title, item.Subtitle, item.Body, sound)
+			if errors.Is(err, ErrNotificationPermissionDenied) {
+				return err
+			}
+			if oErr := triggerOSAScriptNotification(item.Title, item.Subtitle, item.Body, sound); oErr != nil && firstErr == nil {
+				firstErr = err
+			}
 		}
+	}
+	return firstErr
+}
+
+func cleanLaunchEnvValue(s string) string {
+	return strings.NewReplacer(
+		"\x00", "",
+		"\r", " ",
+		"\n", " ",
+	).Replace(s)
+}
+
+func buildMacNotifierOpenArgs(appPath, notifID string, item desktopNotificationItem, soundFlag, targetURL, resultPath string) []string {
+	return []string{
+		"-n", "-g", "-j", "-W",
+		"-a", appPath,
+		"--env", "ML_MODE=post",
+		"--env", "ML_NOTIF_ID=" + cleanLaunchEnvValue(notifID),
+		"--env", "ML_TITLE=" + cleanLaunchEnvValue(item.Title),
+		"--env", "ML_SUBTITLE=" + cleanLaunchEnvValue(item.Subtitle),
+		"--env", "ML_BODY=" + cleanLaunchEnvValue(item.Body),
+		"--env", "ML_SOUND=" + cleanLaunchEnvValue(soundFlag),
+		"--env", "ML_TARGET_URL=" + cleanLaunchEnvValue(targetURL),
+		"--env", "ML_RESULT_PATH=" + cleanLaunchEnvValue(resultPath),
 	}
 }
 
 func triggerClickableMacNotification(item desktopNotificationItem, sound bool, targetURL string) error {
 	port := LocalServerPort()
-	appletBin, statePath, err := ensureMacNotifierApp(port)
+	appPath, statePath, err := ensureMacNotifierApp(port)
 	if err != nil {
 		return err
 	}
@@ -137,7 +181,17 @@ func triggerClickableMacNotification(item desktopNotificationItem, sound bool, t
 		_ = writeAtomicStateFile(statePath, targetURL)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	resTmp, err := os.CreateTemp(filepath.Dir(statePath), fmt.Sprintf("notify-result-%d-*.txt", port))
+	if err != nil {
+		return err
+	}
+	resultPath := resTmp.Name()
+	_ = resTmp.Close()
+	defer func() {
+		_ = os.Remove(resultPath)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 
 	notifID := fmt.Sprintf("maillite-%d-%d", item.MessageID, time.Now().UnixNano())
@@ -146,18 +200,21 @@ func triggerClickableMacNotification(item desktopNotificationItem, sound bool, t
 		soundFlag = "1"
 	}
 
-	cmd := exec.CommandContext(ctx, appletBin)
-	cmd.Env = append(
-		os.Environ(),
-		"ML_MODE=post",
-		"ML_NOTIF_ID="+notifID,
-		"ML_TITLE="+item.Title,
-		"ML_SUBTITLE="+item.Subtitle,
-		"ML_BODY="+item.Body,
-		"ML_SOUND="+soundFlag,
-		"ML_TARGET_URL="+targetURL,
-	)
-	return cmd.Run()
+	args := buildMacNotifierOpenArgs(appPath, notifID, item, soundFlag, targetURL, resultPath)
+	runErr := exec.CommandContext(ctx, "/usr/bin/open", args...).Run()
+
+	rawResult, _ := os.ReadFile(resultPath)
+	resultText := strings.TrimSpace(string(rawResult))
+	if resultText == "DENIED" {
+		return fmt.Errorf("%w: macOS 系统通知权限未开启", ErrNotificationPermissionDenied)
+	}
+	if runErr != nil {
+		return runErr
+	}
+	if strings.HasPrefix(resultText, "ERR:") {
+		return errors.New(strings.TrimPrefix(resultText, "ERR:"))
+	}
+	return nil
 }
 
 func writeAtomicStateFile(path string, content string) error {
@@ -204,7 +261,7 @@ func ensureMacNotifierApp(port int) (string, string, error) {
 
 	if st, sErr := os.Stat(appletBin); sErr == nil && !st.IsDir() {
 		if rawStamp, rErr := os.ReadFile(versionFile); rErr == nil && strings.TrimSpace(string(rawStamp)) == expectedStamp {
-			return appletBin, statePath, nil
+			return appPath, statePath, nil
 		}
 	}
 
@@ -254,7 +311,7 @@ func ensureMacNotifierApp(port int) (string, string, error) {
 		return "", "", err
 	}
 
-	if err := exec.CommandContext(buildCtx, "/usr/bin/codesign", "--force", "--deep", "--sign", "-", appPath).Run(); err != nil {
+	if err := exec.CommandContext(buildCtx, "/usr/bin/codesign", "--force", "--deep", "--sign", "-", "-i", bundleID, appPath).Run(); err != nil {
 		return "", "", fmt.Errorf("签名 macOS 通知代理失败: %w", err)
 	}
 
@@ -262,7 +319,7 @@ func ensureMacNotifierApp(port int) (string, string, error) {
 		_ = exec.CommandContext(buildCtx, lsregisterBinPath, "-f", appPath).Run()
 	}
 
-	return appletBin, statePath, nil
+	return appPath, statePath, nil
 }
 
 func setPlistValue(ctx context.Context, plistPath, key, typ, val string) {
@@ -279,7 +336,16 @@ func buildMacNotifierAppleScript(statePath, fallbackHome string) string {
 	return fmt.Sprintf(`use AppleScript version "2.4"
 use framework "Foundation"
 use framework "AppKit"
+use framework "UserNotifications"
 use scripting additions
+
+on writeResultFile(resPath, txt)
+	if resPath is "" then return
+	try
+		set nsStr to current application's NSString's stringWithString:txt
+		nsStr's writeToFile:resPath atomically:true encoding:(current application's NSUTF8StringEncoding) |error|:(missing value)
+	end try
+end writeResultFile
 
 on openTargetURL(urlStr)
 	if urlStr is "" then return
@@ -307,74 +373,84 @@ on resolveClickAndOpen(statePath, fallbackHome)
 end resolveClickAndOpen
 
 on run
-	set stateDict to current application's NSMutableDictionary's dictionary()
-	script NotifDelegate
-		on userNotificationCenter:center shouldPresentNotification:notif
-			return true
-		end userNotificationCenter:shouldPresentNotification:
-
-		on userNotificationCenter:center didActivateNotification:notif
-			try
-				set info to notif's userInfo()
-				if info is not missing value then
-					set u to info's objectForKey:"targetURL"
-					if u is not missing value and (u as text) is not "" then
-						stateDict's setObject:(u as text) forKey:"targetURL"
-					end if
-				end if
-			end try
-			try
-				center's removeDeliveredNotification:notif
-			end try
-		end userNotificationCenter:didActivateNotification:
-	end script
-
-	set nc to current application's NSUserNotificationCenter's defaultUserNotificationCenter()
-	nc's setDelegate:NotifDelegate
-
 	set envDict to current application's NSProcessInfo's processInfo()'s environment()
 	set modeVal to envDict's objectForKey:"ML_MODE"
-	if modeVal is not missing value and (modeVal as text) is "post" then
-		set notif to current application's NSUserNotification's alloc()'s init()
-		set idVal to envDict's objectForKey:"ML_NOTIF_ID"
-		if idVal is not missing value and (idVal as text) is not "" then
-			notif's setIdentifier:(idVal as text)
-		end if
-		set titleVal to envDict's objectForKey:"ML_TITLE"
-		if titleVal is not missing value then
-			notif's setTitle:(titleVal as text)
-		end if
-		set subVal to envDict's objectForKey:"ML_SUBTITLE"
-		if subVal is not missing value and (subVal as text) is not "" then
-			notif's setSubtitle:(subVal as text)
-		end if
-		set bodyVal to envDict's objectForKey:"ML_BODY"
-		if bodyVal is not missing value then
-			notif's setInformativeText:(bodyVal as text)
-		end if
-		set soundVal to envDict's objectForKey:"ML_SOUND"
-		if soundVal is not missing value and (soundVal as text) is "1" then
-			notif's setSoundName:"Glass"
-		else
-			notif's setSoundName:(missing value)
-		end if
-		set urlVal to envDict's objectForKey:"ML_TARGET_URL"
-		if urlVal is not missing value and (urlVal as text) is not "" then
-			set uDict to current application's NSDictionary's dictionaryWithObject:(urlVal as text) forKey:"targetURL"
-			notif's setUserInfo:uDict
-		end if
-		nc's deliverNotification:notif
-		current application's NSRunLoop's currentRunLoop()'s runUntilDate:(current application's NSDate's dateWithTimeIntervalSinceNow:0.18)
-		return
+	set resObj to envDict's objectForKey:"ML_RESULT_PATH"
+	set resPath to ""
+	if resObj is not missing value then
+		set resPath to resObj as text
 	end if
 
-	current application's NSRunLoop's currentRunLoop()'s runUntilDate:(current application's NSDate's dateWithTimeIntervalSinceNow:0.22)
-	set activatedVal to stateDict's objectForKey:"targetURL"
-	if activatedVal is not missing value and (activatedVal as text) is not "" then
-		my openTargetURL(activatedVal as text)
-	else
-		my resolveClickAndOpen(%s, %s)
+	if modeVal is not missing value and (modeVal as text) is "post" then
+		try
+			set unCenter to current application's UNUserNotificationCenter's currentNotificationCenter()
+			set notifSettings to unCenter's notificationSettings()
+			set authStatus to 0
+			if notifSettings is not missing value then
+				set authStatus to (notifSettings's authorizationStatus()) as integer
+			end if
+
+			if authStatus is 0 then
+				unCenter's requestAuthorizationWithOptions:7 completionHandler:(missing value)
+				repeat 14 times
+					current application's NSRunLoop's currentRunLoop()'s runUntilDate:(current application's NSDate's dateWithTimeIntervalSinceNow:0.25)
+					set notifSettings to unCenter's notificationSettings()
+					if notifSettings is not missing value then
+						set authStatus to (notifSettings's authorizationStatus()) as integer
+					end if
+					if authStatus >= 2 then exit repeat
+				end repeat
+			end if
+
+			if authStatus < 2 then
+				my writeResultFile(resPath, "DENIED")
+				return
+			end if
+
+			set notifContent to current application's UNMutableNotificationContent's alloc()'s init()
+			set titleVal to envDict's objectForKey:"ML_TITLE"
+			if titleVal is not missing value then
+				notifContent's setTitle:(titleVal as text)
+			end if
+			set subVal to envDict's objectForKey:"ML_SUBTITLE"
+			if subVal is not missing value and (subVal as text) is not "" then
+				notifContent's setSubtitle:(subVal as text)
+			end if
+			set bodyVal to envDict's objectForKey:"ML_BODY"
+			if bodyVal is not missing value then
+				notifContent's setBody:(bodyVal as text)
+			end if
+			notifContent's setThreadIdentifier:"maillite-inbox"
+
+			set soundVal to envDict's objectForKey:"ML_SOUND"
+			if soundVal is not missing value and (soundVal as text) is "1" then
+				notifContent's setSound:(current application's UNNotificationSound's defaultSound())
+			end if
+
+			set urlVal to envDict's objectForKey:"ML_TARGET_URL"
+			if urlVal is not missing value and (urlVal as text) is not "" then
+				set uDict to current application's NSDictionary's dictionaryWithObject:(urlVal as text) forKey:"targetURL"
+				notifContent's setUserInfo:uDict
+			end if
+
+			set reqID to "maillite-default"
+			set idVal to envDict's objectForKey:"ML_NOTIF_ID"
+			if idVal is not missing value and (idVal as text) is not "" then
+				set reqID to (idVal as text)
+			end if
+
+			set notifReq to current application's UNNotificationRequest's requestWithIdentifier:reqID content:notifContent trigger:(missing value)
+			unCenter's addNotificationRequest:notifReq withCompletionHandler:(missing value)
+			current application's NSRunLoop's currentRunLoop()'s runUntilDate:(current application's NSDate's dateWithTimeIntervalSinceNow:0.25)
+			my writeResultFile(resPath, "OK")
+			return
+		on error errMsg number errNum
+			my writeResultFile(resPath, "ERR:" & (errNum as text) & ":" & errMsg)
+			return
+		end try
 	end if
+
+	my resolveClickAndOpen(%s, %s)
 end run
 
 on reopen

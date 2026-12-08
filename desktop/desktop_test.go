@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
+
 	"mailbox-hub/internal/app"
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/notify"
@@ -27,12 +29,17 @@ import (
 )
 
 type mockDesktopHostBridge struct {
-	mu          sync.Mutex
-	mode        string
-	opened      []string
-	savedName   string
-	savedBytes  int
-	allowedFile string
+	mu                     sync.Mutex
+	mode                   string
+	opened                 []string
+	savedName              string
+	savedBytes             int
+	allowedFile            string
+	testNotifyCalls        int
+	lastTestNotifySound    bool
+	testNotifyErr          error
+	openNotifSettingsCalls int
+	openNotifSettingsErr   error
 }
 
 func (m *mockDesktopHostBridge) GetHostState(_ context.Context) (server.HostState, error) {
@@ -80,6 +87,21 @@ func (m *mockDesktopHostBridge) SwitchConnectionMode(_ context.Context, _ server
 	return server.HostState{IsHost: true}, nil
 }
 func (m *mockDesktopHostBridge) DispatchDesktopNotify(_ notify.DesktopNotifyPayload) {}
+func (m *mockDesktopHostBridge) SendTestNotification(_ context.Context, sound bool) error {
+	m.mu.Lock()
+	m.testNotifyCalls++
+	m.lastTestNotifySound = sound
+	err := m.testNotifyErr
+	m.mu.Unlock()
+	return err
+}
+func (m *mockDesktopHostBridge) OpenNotificationSettings() error {
+	m.mu.Lock()
+	m.openNotifSettingsCalls++
+	err := m.openNotifSettingsErr
+	m.mu.Unlock()
+	return err
+}
 
 func TestPortableModeDetection(t *testing.T) {
 	tmp := t.TempDir()
@@ -953,5 +975,125 @@ func TestSwitchConnectionModeRollbackOnFailure(t *testing.T) {
 	persisted := loadDesktopConfig(paths)
 	if persisted.Mode != connModeRemote {
 		t.Fatalf("切换失败不应污染持久化 desktop.json: got=%s want=%s", persisted.Mode, connModeRemote)
+	}
+}
+
+type fakeDesktopNotifyBackend struct {
+	mu           sync.Mutex
+	checkAuth    bool
+	checkErr     error
+	reqAuth      bool
+	reqErr       error
+	sendErr      error
+	checkCalls   int
+	reqCalls     int
+	sentPayloads []notifications.NotificationOptions
+}
+
+func (f *fakeDesktopNotifyBackend) CheckNotificationAuthorization() (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.checkCalls++
+	return f.checkAuth, f.checkErr
+}
+
+func (f *fakeDesktopNotifyBackend) RequestNotificationAuthorization() (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reqCalls++
+	return f.reqAuth, f.reqErr
+}
+
+func (f *fakeDesktopNotifyBackend) SendNotification(opts notifications.NotificationOptions) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sendErr != nil {
+		return f.sendErr
+	}
+	f.sentPayloads = append(f.sentPayloads, opts)
+	return nil
+}
+
+func TestDesktopNotifyPermissionCheckAndOpenSettings(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{
+		ConfigFile:     filepath.Join(tmp, "desktop.json"),
+		DefaultDataDir: tmp,
+	}, tmp)
+
+	// 1. 权限处于 Denied（Check=false, Request=false）时必须返回包装了 ErrHostPermissionDenied 的清晰提示，绝不静默假成功
+	mockBackend := &fakeDesktopNotifyBackend{
+		checkAuth: false,
+		reqAuth:   false,
+	}
+	ctrl.notifyBackendOverride = mockBackend
+	ctrl.cfg.Language = "zh"
+
+	err := ctrl.SendTestNotification(context.Background(), true)
+	if err == nil || !errors.Is(err, server.ErrHostPermissionDenied) {
+		t.Fatalf("权限被拒绝时预期返回 ErrHostPermissionDenied，实际=%v", err)
+	}
+	if !strings.Contains(err.Error(), "系统通知权限未开启") {
+		t.Fatalf("中文错误提示不符合预期: %v", err)
+	}
+	if mockBackend.checkCalls != 1 || mockBackend.reqCalls != 1 || len(mockBackend.sentPayloads) != 0 {
+		t.Fatalf("未授权时应先 Check 再 Request 且不发送通知: check=%d req=%d sent=%d", mockBackend.checkCalls, mockBackend.reqCalls, len(mockBackend.sentPayloads))
+	}
+
+	// 英文界面也应返回干净英文提示且满足 errors.Is
+	ctrl.cfg.Language = "en"
+	errEn := ctrl.SendTestNotification(context.Background(), false)
+	if errEn == nil || !errors.Is(errEn, server.ErrHostPermissionDenied) || !strings.Contains(errEn.Error(), "System notification permission") {
+		t.Fatalf("英文权限拒绝提示不符合预期: %v", errEn)
+	}
+
+	// 2. 首次 Check=false 但 Request=true 获用户即时授权后，应成功发送测试通知
+	ctrl.cfg.Language = "zh"
+	mockBackend.reqAuth = true
+	if err := ctrl.SendTestNotification(context.Background(), false); err != nil {
+		t.Fatalf("授权通过后 SendTestNotification 应成功: %v", err)
+	}
+	if len(mockBackend.sentPayloads) != 1 {
+		t.Fatalf("预期发送 1 条测试通知，实际=%d", len(mockBackend.sentPayloads))
+	}
+	got := mockBackend.sentPayloads[0]
+	if got.Title != "验证码 884820 · MailLite" || got.Sound == nil || !got.Sound.Silent {
+		t.Fatalf("测试通知载荷或静音参数异常: %+v", got)
+	}
+
+	// 3. 校验 macOS / Windows / Linux 打开系统通知设置命令构造与 OpenNotificationSettings 执行钩子
+	macCmd, err := buildOpenNotificationSettingsCommand("darwin", "zh", nil)
+	if err != nil || strings.Join(macCmd.Args, "|") != "/usr/bin/open|x-apple.systempreferences:com.apple.Notifications-Settings.extension" {
+		t.Fatalf("macOS 通知设置命令异常: cmd=%v err=%v", macCmd, err)
+	}
+	winCmd, err := buildOpenNotificationSettingsCommand("windows", "zh", nil)
+	if err != nil || strings.Join(winCmd.Args, "|") != "rundll32|url.dll,FileProtocolHandler|ms-settings:notifications" {
+		t.Fatalf("Windows 通知设置命令异常: cmd=%v err=%v", winCmd, err)
+	}
+	linuxCmd, err := buildOpenNotificationSettingsCommand("linux", "zh", func(bin string) (string, error) {
+		if bin == "gnome-control-center" {
+			return "/usr/bin/gnome-control-center", nil
+		}
+		return "", errors.New("not found")
+	})
+	if err != nil || strings.Join(linuxCmd.Args, "|") != "/usr/bin/gnome-control-center|notifications" {
+		t.Fatalf("Linux GNOME 通知设置命令异常: cmd=%v err=%v", linuxCmd, err)
+	}
+	if _, err := buildOpenNotificationSettingsCommand("linux", "en", func(string) (string, error) {
+		return "", errors.New("not found")
+	}); err == nil {
+		t.Fatal("无桌面控制面板命令的 Linux 环境应返回友好提示错误")
+	}
+
+	var openedCmd *exec.Cmd
+	ctrl.execStarter = func(cmd *exec.Cmd) error {
+		openedCmd = cmd
+		return nil
+	}
+	if err := ctrl.OpenNotificationSettings(); err != nil {
+		t.Fatalf("OpenNotificationSettings 执行失败: %v", err)
+	}
+	if openedCmd == nil {
+		t.Fatal("预期调用 execStarter 打开系统通知设置")
 	}
 }

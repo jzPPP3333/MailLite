@@ -826,6 +826,7 @@ func (s *Server) registerRoutes() {
 	}
 	s.mux.HandleFunc("GET /api/proxy/detect", s.handleDetectProxies)
 	s.mux.HandleFunc("POST /api/notify/test", s.handleTestNotification)
+	s.mux.HandleFunc("POST /api/notify/open-settings", s.handleOpenNotifySettings)
 	s.mux.HandleFunc("GET /api/notify/open", s.handleNotifyOpen)
 	s.mux.HandleFunc("GET /api/service/status", s.handleServiceStatus)
 	s.mux.HandleFunc("POST /api/service/toggle", s.handleServiceToggle)

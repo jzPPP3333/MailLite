@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -462,7 +463,29 @@ func (s *Server) handleTestNotification(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if (s.cfg == nil || !s.cfg.DesktopManaged) && (s.hub == nil || !s.hub.HasDesktopClient()) {
-		notify.SendDesktopNotifications(sample, cfg.NotifySound, false)
+		if err := notify.SendDesktopNotificationsChecked(sample, cfg.NotifySound, false); err != nil {
+			if errors.Is(err, notify.ErrNotificationPermissionDenied) {
+				writeJSON(w, http.StatusForbidden, map[string]any{
+					"error":             "macOS 系统通知权限未开启，请在「系统设置 → 通知 → MailLite」中开启允许通知",
+					"permission_denied": true,
+				})
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleOpenNotifySettings(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) || !isAllowedLoopbackHost(r.Host) {
+		writeError(w, http.StatusForbidden, "仅允许在本机回环打开系统通知设置")
+		return
+	}
+	if err := notify.OpenSystemNotificationSettings(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

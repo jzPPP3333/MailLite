@@ -79,8 +79,9 @@ type DesktopController struct {
 	notifTargets map[string]notify.DesktopNotifyPayload
 
 	// 会话级已通过原生保存对话框落盘的文件绝对路径白名单（防止任意路径/协议 RCE）
-	allowedRevealPaths map[string]struct{}
-	execStarter        func(cmd *exec.Cmd) error
+	allowedRevealPaths    map[string]struct{}
+	execStarter           func(cmd *exec.Cmd) error
+	notifyBackendOverride desktopNotificationBackend
 }
 
 func (c *DesktopController) markAppStarted() {

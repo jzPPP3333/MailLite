@@ -364,6 +364,18 @@ export interface TestConnectionResult {
   error?: string;
 }
 
+export class ApiRequestError extends Error {
+  status: number;
+  permissionDenied: boolean;
+
+  constructor(message: string, status: number, permissionDenied = false) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.status = status;
+    this.permissionDenied = permissionDenied;
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     headers: {
@@ -374,7 +386,11 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `请求失败 (${res.status})`);
+    throw new ApiRequestError(
+      data.error || `请求失败 (${res.status})`,
+      res.status,
+      res.status === 403 && Boolean(data.permission_denied)
+    );
   }
   return data as T;
 }
@@ -733,7 +749,13 @@ export const api = {
     request<{ candidates: ProxyCandidate[] }>('/api/proxy/detect'),
 
   testNotify: () =>
-    request<{ ok: boolean }>('/api/notify/test', { method: 'POST' }),
+    request<{ ok: boolean }>('/api/notify/test', { method: 'POST', body: '{}' }),
+
+  openNotifySettings: () =>
+    request<{ ok: boolean }>('/api/notify/open-settings', {
+      method: 'POST',
+      body: '{}',
+    }),
 
   testBark: IS_LITE_EDITION
     ? (async () => {
