@@ -11,8 +11,7 @@ export type FeedbackPlatform =
   | 'linux_desktop'
   | 'web'
   | 'docker'
-  | 'cli'
-  | 'mobile';
+  | 'cli';
 
 export interface FeedbackVersionSelection {
   enabled: boolean;
@@ -43,7 +42,6 @@ export const FEEDBACK_PLATFORM_ORDER: readonly FeedbackPlatform[] = [
   'web',
   'docker',
   'cli',
-  'mobile',
 ];
 
 export function getBuildAppVersionFallback(): string {
@@ -135,9 +133,6 @@ export function detectDefaultFeedbackPlatform(
     if (hostState.platform === 'macos') return 'macos_desktop';
     if (hostState.platform === 'windows') return 'windows_desktop';
     if (hostState.platform === 'linux') return 'linux_desktop';
-    if (hostState.platform === 'ios' || hostState.platform === 'android') {
-      return 'mobile';
-    }
   }
   if (sysInfo?.install_method === 'desktop') {
     if (sysInfo.os === 'darwin') return 'macos_desktop';
@@ -201,16 +196,13 @@ export function formatFeedbackPlatformLabel(
       return 'Docker';
     case 'cli':
       return tr('CLI / 自托管', 'CLI / Binary');
-    case 'mobile':
-      return tr('手机端', 'Mobile');
     default:
       return tr('Web 浏览器', 'Web');
   }
 }
 
 export function formatFeedbackPlatformShortLabel(
-  platform: FeedbackPlatform,
-  tr: (zh: string, en: string) => string
+  platform: FeedbackPlatform
 ): string {
   switch (platform) {
     case 'macos_desktop':
@@ -223,8 +215,6 @@ export function formatFeedbackPlatformShortLabel(
       return 'Docker';
     case 'cli':
       return 'CLI';
-    case 'mobile':
-      return tr('手机端', 'Mobile');
     default:
       return 'Web';
   }
