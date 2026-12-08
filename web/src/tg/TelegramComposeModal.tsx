@@ -726,7 +726,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       >
         {isDraggingFiles && (
           <div className="pointer-events-none absolute inset-2 z-20 rounded-xl bg-blue-500/8 dark:bg-blue-400/12 border-2 border-dashed border-blue-500/60 flex items-center justify-center backdrop-blur-[1px]">
-            <div className="px-4 py-2 rounded-full bg-white/95 dark:bg-slate-900/95 shadow-lg border border-blue-200 dark:border-blue-800 flex items-center gap-2 text-xs font-semibold text-blue-600 dark:text-blue-300">
+            <div className="px-4 py-2 rounded-full bg-white/95 dark:bg-tg-surface/95 shadow-lg border border-blue-200 dark:border-blue-500/40 flex items-center gap-2 text-xs font-semibold text-blue-600 dark:text-blue-300">
               <Upload className="w-4 h-4" />
               <span>{tr('松开鼠标添加为邮件附件', 'Drop files to attach')}</span>
             </div>
@@ -784,7 +784,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                 <option
                   key={acc.id}
                   value={acc.id}
-                  className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                  className="bg-white dark:bg-tg-panel text-slate-900 dark:text-white"
                 >
                   {acc.display_name
                     ? `${acc.display_name} (${acc.email})`

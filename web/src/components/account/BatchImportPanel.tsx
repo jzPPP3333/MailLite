@@ -103,7 +103,7 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
         </div>
       </div>
 
-      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 leading-relaxed">
+      <div className="p-3 rounded-xl bg-slate-50 dark:bg-tg-canvas/70 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 leading-relaxed">
         {tr(
           '每行填写一个账号，自动根据邮箱域名匹配 IMAP 服务器与代理分流规则。支持分隔符 ',
           'Enter one account per line. IMAP host and proxy rules are auto-matched by domain. Supported delimiters: '
@@ -128,7 +128,7 @@ demo@163.com----neteaseauthcode`}
           '在此粘贴多行账号与应用专用密码/授权码...',
           'Paste accounts and app passwords here (one per line)...'
         )}
-        className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-blue-500 outline-none font-mono text-xs"
+        className="w-full p-3 rounded-xl border border-slate-200 dark:border-tg-border-strong bg-white dark:bg-tg-input text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-blue-500 outline-none font-mono text-xs"
       />
 
       <div className="flex items-center justify-between">
@@ -138,7 +138,7 @@ demo@163.com----neteaseauthcode`}
         <select
           value={batchLimit}
           onChange={(e) => setBatchLimit(Number(e.target.value))}
-          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-tg-border-strong bg-white dark:bg-tg-input text-slate-900 dark:text-slate-100"
         >
           <option value={20}>{tr('最新 20 封', 'Latest 20')}</option>
           <option value={50}>{tr('最新 50 封', 'Latest 50')}</option>
@@ -151,7 +151,7 @@ demo@163.com----neteaseauthcode`}
       </div>
 
       {batchReport && (
-        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1">
+        <div className="p-3 rounded-xl bg-slate-50 dark:bg-tg-canvas/70 border border-slate-200 dark:border-slate-700 space-y-1">
           <div className="font-semibold text-slate-800 dark:text-slate-200">
             {tr(
               `成功导入 ${batchReport.created_count} 个账号${

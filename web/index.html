@@ -56,13 +56,13 @@
           root.style.colorScheme = isDark ? 'dark' : 'light';
           var meta = document.getElementById('mh-theme-color');
           if (meta) {
-            meta.setAttribute('content', isDark ? '#0f172a' : '#f8fafc');
+            meta.setAttribute('content', isDark ? '#1e1e20' : '#f8fafc');
           }
         } catch (e) {}
       })();
     </script>
   </head>
-  <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased selection:bg-blue-100 selection:text-blue-900 dark:selection:bg-blue-500/30 dark:selection:text-blue-100">
+  <body class="bg-slate-50 text-[#1d1d1f] dark:bg-[#1e1e20] dark:text-[#f2f2f7] antialiased selection:bg-blue-100 selection:text-blue-900 dark:selection:bg-[#4da3ff]/32 dark:selection:text-white">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

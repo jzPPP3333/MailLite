@@ -101,12 +101,12 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 dark:bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]">
+    <div className="fixed inset-0 z-50 bg-black/45 dark:bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="bg-white dark:bg-tg-panel rounded-2xl shadow-xl border border-slate-200 dark:border-tg-elevated w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]">
         {/* 弹窗头部 */}
-        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+        <div className="px-6 py-4 border-b border-slate-100 dark:border-tg-border flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-tg-text truncate">
               {editingAccount
                 ? editingErr?.kind === 'auth'
                   ? tr(
@@ -154,7 +154,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             onClick={onClose}
             title={tr('关闭', 'Close')}
             aria-label={tr('关闭', 'Close')}
-            className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+            className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -162,7 +162,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
         {/* 多异常邮箱快速切换栏：无需关闭弹窗即可自由点选任意异常邮箱逐个修复 */}
         {editingAccount && onSelectAccount && (switcherAccounts.length > 0 || recentlyHandledEmail) && (
-          <div className="px-6 py-2.5 bg-slate-50/80 dark:bg-slate-950/45 border-b border-slate-100 dark:border-slate-800 space-y-2 shrink-0">
+          <div className="px-6 py-2.5 bg-slate-50/80 dark:bg-tg-canvas-deep border-b border-slate-100 dark:border-tg-border space-y-2 shrink-0">
             {recentlyHandledEmail && (
               <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-emerald-700 dark:text-emerald-300">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
@@ -232,15 +232,15 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
         {/* 顶部模式切换栏 */}
         {!editingAccount && (
-          <div className="px-6 pt-2.5 flex items-center justify-between border-b border-slate-100 dark:border-slate-800 shrink-0">
+          <div className="px-6 pt-2.5 flex items-center justify-between border-b border-slate-100 dark:border-tg-border shrink-0">
             <div className="flex gap-4">
               <button
                 type="button"
                 onClick={() => setTab('single')}
                 className={`pb-2.5 px-1 text-xs font-semibold border-b-2 flex items-center gap-1.5 cursor-pointer ${
                   tab === 'single'
-                    ? 'border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400'
-                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                    ? 'border-tg-accent text-tg-accent-ink dark:border-tg-accent-soft dark:text-tg-accent-soft'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-tg-muted dark:hover:text-white'
                 }`}
               >
                 <UserPlus className="w-3.5 h-3.5" />
@@ -251,8 +251,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 onClick={() => setTab('batch')}
                 className={`pb-2.5 px-1 text-xs font-semibold border-b-2 flex items-center gap-1.5 cursor-pointer ${
                   tab === 'batch'
-                    ? 'border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400'
-                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                    ? 'border-tg-accent text-tg-accent-ink dark:border-tg-accent-soft dark:text-tg-accent-soft'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-tg-muted dark:hover:text-white'
                 }`}
               >
                 <Layers className="w-3.5 h-3.5" />
@@ -269,7 +269,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   );
                   if (custom) selectProviderCard(custom);
                 }}
-                className="mb-1.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                className="mb-1.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-tg-border-strong hover:bg-slate-50 dark:bg-tg-elevated dark:hover:bg-tg-hover text-[11px] font-medium text-slate-600 dark:text-tg-text cursor-pointer"
               >
                 <Server className="w-3 h-3" />
                 <span>{tr('手动 IMAP', 'Manual IMAP')}</span>

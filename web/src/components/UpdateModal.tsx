@@ -466,13 +466,13 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       onClick={() => {
         if (!applying && !restarting) onClose();
       }}
-      className="fixed inset-0 z-[70] bg-slate-950/55 dark:bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-[70] bg-black/50 dark:bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[86vh]"
+        className="w-full max-w-lg rounded-2xl bg-white dark:bg-tg-panel border border-slate-200 dark:border-tg-elevated shadow-2xl overflow-hidden flex flex-col max-h-[86vh]"
       >
-        <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+        <div className="px-5 py-4 border-b border-slate-100 dark:border-tg-border flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div
               className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
@@ -526,14 +526,14 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               <ArrowUpRight className="w-3.5 h-3.5 stroke-[1.75] text-slate-400 group-hover:text-slate-900 dark:text-slate-400 dark:group-hover:text-white transition-colors" />
             </a>
 
-            <span className="h-3.5 w-px bg-slate-200 dark:bg-slate-800" />
+            <span className="h-3.5 w-px bg-slate-200 dark:bg-tg-border" />
 
             <button
               type="button"
               disabled={applying || restarting}
               onClick={onClose}
               aria-label={tr('关闭', 'Close')}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-white dark:hover:bg-tg-hover cursor-pointer disabled:opacity-40"
             >
               <X className="w-4 h-4" />
             </button>
@@ -542,13 +542,13 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
         <div className="p-5 space-y-4 overflow-y-auto text-xs">
           {info && (
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70 flex items-center justify-between gap-3 flex-wrap">
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-tg-surface/75 border border-slate-200/80 dark:border-tg-border-strong flex items-center justify-between gap-3 flex-wrap">
               <div className="space-y-1">
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                <div className="text-[11px] text-slate-500 dark:text-tg-muted">
                   {tr('当前运行版本', 'Current Running Version')}
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-mono font-bold text-sm text-slate-900 dark:text-slate-100">
+                  <span className="font-mono font-bold text-sm text-slate-900 dark:text-white">
                     {info.current_version}
                   </span>
                   <span
@@ -562,7 +562,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                       ? tr('Lite 纯收件版', 'Lite Edition')
                       : tr('Full 完整版', 'Full Edition')}
                   </span>
-                  <span className="px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-[10px] font-medium">
+                  <span className="px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-tg-elevated text-slate-600 dark:text-tg-text text-[10px] font-medium">
                     {info.os}/{info.arch} · {methodLabel(info.install_method)}
                   </span>
                 </div>
@@ -572,7 +572,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 type="button"
                 disabled={checking || applying || restarting}
                 onClick={runCheck}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-medium cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-tg-border-strong bg-white dark:bg-tg-elevated hover:bg-slate-50 dark:hover:bg-tg-elevated-alt text-slate-700 dark:text-tg-text font-medium cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`}
@@ -693,7 +693,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </div>
 
               {showCurrentNotes && hasCleanedNotes && (
-                <div className="px-4 pb-4 pt-2 border-t border-emerald-200/60 dark:border-emerald-800/40 max-h-52 overflow-y-auto bg-white/70 dark:bg-slate-900/60">
+                <div className="px-4 pb-4 pt-2 border-t border-emerald-200/60 dark:border-emerald-800/40 max-h-52 overflow-y-auto bg-white/70 dark:bg-tg-canvas/75">
                   <StructuredReleaseNotes
                     raw={checkResult.release_notes}
                     isEn={isEn}
@@ -726,7 +726,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 </div>
 
                 {hasCleanedNotes && (
-                  <div className="max-h-56 overflow-y-auto p-3.5 rounded-xl bg-white/95 dark:bg-slate-900/85 border border-slate-200/80 dark:border-slate-800">
+                  <div className="max-h-56 overflow-y-auto p-3.5 rounded-xl bg-white/95 dark:bg-tg-canvas/90 border border-slate-200/80 dark:border-tg-border">
                     <StructuredReleaseNotes
                       raw={checkResult.release_notes}
                       isEn={isEn}
@@ -783,20 +783,20 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             (Boolean(errorMsg) ||
               (checkResult?.has_update && !checkResult.can_self_update) ||
               IS_LITE_EDITION) && (
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/70 space-y-2">
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-tg-surface/65 border border-slate-200 dark:border-tg-border-strong space-y-2">
                 <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-medium">
                   <Terminal className="w-3.5 h-3.5 text-slate-500" />
                   <span>{methodGuidance(info.install_method)}</span>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <code className="flex-1 p-2.5 rounded-lg bg-slate-900 text-slate-100 font-mono text-[11px] overflow-x-auto whitespace-nowrap">
+                  <code className="flex-1 p-2.5 rounded-lg bg-tg-canvas-deep text-tg-text font-mono text-[11px] overflow-x-auto whitespace-nowrap">
                     {info.upgrade_command}
                   </code>
                   <button
                     type="button"
                     onClick={() => handleCopyCommand(info.upgrade_command)}
-                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white font-medium shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-tg-elevated dark:hover:bg-tg-elevated-alt text-white font-medium shrink-0 cursor-pointer"
                   >
                     {copiedCmd ? (
                       <>

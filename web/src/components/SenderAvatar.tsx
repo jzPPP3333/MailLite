@@ -302,8 +302,8 @@ export function matchSenderBrand(address?: string, name?: string): BrandMatch | 
 }
 
 const SOFT_PALETTES = [
-  'bg-slate-100 text-slate-700 border-slate-200/80 dark:bg-slate-800 dark:text-slate-200 dark:border-white/10',
-  'bg-blue-50 text-blue-700 border-blue-200/70 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-400/20',
+  'bg-slate-100 text-slate-700 border-slate-200/80 dark:bg-tg-surface dark:text-tg-text dark:border-white/10',
+  'bg-blue-50 text-blue-700 border-blue-200/70 dark:bg-tg-accent/18 dark:text-tg-accent-bright dark:border-tg-accent-soft/25',
   'bg-emerald-50 text-emerald-700 border-emerald-200/70 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-400/20',
   'bg-indigo-50 text-indigo-700 border-indigo-200/70 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/20',
   'bg-amber-50 text-amber-700 border-amber-200/70 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-400/20',

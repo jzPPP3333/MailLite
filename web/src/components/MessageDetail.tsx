@@ -295,11 +295,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   ]);
 
   const islandShellCls =
-    'flex-1 min-h-0 overflow-hidden bg-white dark:bg-[#12161f] md:rounded-2xl md:border md:border-[#dce1e9] md:dark:border-white/[0.08] md:shadow-2xs';
+    'flex-1 min-h-0 overflow-hidden bg-white dark:bg-tg-canvas md:rounded-2xl md:border md:border-[#dce1e9] md:dark:border-white/[0.08] md:shadow-2xs';
 
   if (loading && !activeMail && showInitialLoading) {
     return (
-      <main className={`${islandShellCls} flex items-center justify-center text-xs text-slate-400 dark:text-slate-500 h-full`}>
+      <main className={`${islandShellCls} flex items-center justify-center text-xs text-slate-400 dark:text-tg-faint h-full`}>
         {tr('正在读取邮件正文...', 'Loading message...')}
       </main>
     );
@@ -307,13 +307,15 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
   if (!activeMail) {
     return (
-      <main className={`${islandShellCls} flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 select-none h-full px-6 text-center relative`}>
+      <main className={`${islandShellCls} flex flex-col items-center justify-center text-slate-400 dark:text-tg-faint select-none h-full px-6 text-center relative`}>
         <div className="hidden md:block absolute inset-x-0 top-0 h-14 desktop-drag-region" />
-        <MailOpen className="w-12 h-12 text-slate-300 dark:text-slate-700 mb-3 stroke-[1.2]" />
-        <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
+        <div className="w-12 h-12 rounded-2xl bg-[#f6f6f8] dark:bg-tg-bubble-in border border-black/[0.06] dark:border-white/[0.08] flex items-center justify-center text-tg-accent dark:text-tg-accent-soft mb-3">
+          <MailOpen className="w-5 h-5" />
+        </div>
+        <p className="text-[14px] font-semibold text-[#1d1d1f] dark:text-tg-text">
           {tr('选择一封邮件查看详情', 'Select a message to read')}
         </p>
-        <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">
+        <p className="text-xs text-[#86868b] dark:text-tg-subtle mt-1.5">
           {IS_LITE_EDITION
             ? tr(
                 '支持富文本排版渲染、验证码提取、附件轻预览与原信导出',
@@ -324,14 +326,14 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 'Safe HTML rendering, layout-preserving translation, quick reply & attachment preview'
               )}
         </p>
-        <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-400 dark:text-slate-500">
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-400 dark:text-tg-subtle">
           {onOpenPalette ? (
             <button
               type="button"
               onClick={onOpenPalette}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 shadow-2xs transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white dark:bg-tg-panel border border-slate-200/90 dark:border-white/[0.09] text-slate-500 dark:text-tg-muted hover:text-slate-800 dark:hover:text-tg-text hover:border-slate-300 dark:hover:bg-tg-panel-alt shadow-2xs transition-colors cursor-pointer"
             >
-              <kbd className="font-mono text-[10px] px-1 py-[1px] rounded bg-slate-100 dark:bg-slate-800">
+              <kbd className="font-mono text-[10px] px-1 py-[1px] rounded bg-slate-100 dark:bg-tg-input">
                 ⌘K
               </kbd>
               <span>{tr('聚光灯全文搜索与快捷指令', 'Spotlight Search & Commands')}</span>
@@ -456,17 +458,17 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     : '';
 
   const iconBtnCls =
-    'p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer';
+    'p-1.5 rounded-lg text-slate-500 dark:text-tg-muted hover:text-slate-900 dark:hover:text-white hover:bg-black/[0.055] dark:hover:bg-white/[0.08] transition-colors shrink-0 cursor-pointer';
 
   return (
     <main className={`${islandShellCls} flex flex-col min-w-0 h-full safe-area-top safe-area-bottom`}>
       {/* 极简瘦身顶部工具栏：仅常驻高频操作 + ⋯ 更多渐进式披露菜单（严格 h-14 与左中两岛水平贯通） */}
-      <div className="h-14 px-4 md:px-6 bg-white dark:bg-[#12161f] border-b border-[#eef1f6] dark:border-white/[0.07] flex items-center justify-between gap-2 shrink-0 desktop-drag-region">
+      <div className="h-14 px-4 md:px-6 bg-white dark:bg-tg-canvas border-b border-[#eef1f6] dark:border-white/[0.08] flex items-center justify-between gap-2 shrink-0 desktop-drag-region">
         <div className="flex items-center gap-1 min-w-0">
           <button
             type="button"
             onClick={onBackMobile}
-            className="md:hidden inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+            className="md:hidden inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-tg-text hover:bg-black/[0.055] dark:hover:bg-white/[0.08] shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{tr('返回', 'Back')}</span>
@@ -482,7 +484,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   disabled={!detail}
                   onClick={() => detail && onReply(detail)}
                   title={tr('回复此邮件 (R)', 'Reply (R)')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-55 text-white shadow-2xs transition-colors cursor-pointer disabled:cursor-wait"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-tg-accent hover:bg-tg-accent-hover disabled:opacity-55 text-white shadow-2xs transition-colors cursor-pointer disabled:cursor-wait"
                 >
                   <Reply className="w-3.5 h-3.5" />
                   <span>{tr('回复', 'Reply')}</span>
@@ -502,8 +504,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 }
                 className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-wait ${
                   showTranslated
-                    ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-500/20 dark:text-blue-200 dark:border-blue-500/40'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900 dark:bg-slate-900 dark:text-slate-300 dark:border-slate-700 dark:hover:bg-slate-800'
+                    ? 'bg-tg-accent/10 text-tg-accent-ink border-tg-accent/25 dark:bg-tg-accent/22 dark:text-tg-accent-bright dark:border-tg-accent/40'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900 dark:bg-tg-panel dark:text-tg-text dark:border-white/[0.10] dark:hover:bg-tg-surface'
                 }`}
               >
                 {translating ? (
@@ -514,7 +516,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 <span>{tr('译', 'Translate')}</span>
               </button>
 
-              <div className="w-px h-4 bg-slate-200 dark:bg-slate-800 mx-0.5" />
+              <div className="w-px h-4 bg-slate-200 dark:bg-white/[0.10] mx-0.5" />
 
               <button
                 type="button"
@@ -552,7 +554,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 {activeMail.is_read ? (
                   <Mail className="w-4 h-4" />
                 ) : (
-                  <MailOpen className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  <MailOpen className="w-4 h-4 text-tg-accent dark:text-tg-accent-soft" />
                 )}
               </button>
 
@@ -561,7 +563,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 onClick={() => onDelete(activeMail)}
                 title={tr('删除 (#)', 'Delete (#)')}
                 aria-label={tr('删除', 'Delete')}
-                className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors shrink-0 cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-500 dark:text-tg-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors shrink-0 cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -613,7 +615,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 onClick={() => onDelete(activeMail)}
                 title={tr('删除 (#)', 'Delete (#)')}
                 aria-label={tr('删除', 'Delete')}
-                className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors shrink-0 cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-500 dark:text-tg-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors shrink-0 cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -630,15 +632,15 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               aria-expanded={moreMenuOpen}
               className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
                 moreMenuOpen
-                  ? 'bg-slate-200/80 text-slate-900 dark:bg-slate-800 dark:text-white'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                  ? 'bg-black/[0.08] text-slate-900 dark:bg-white/[0.12] dark:text-white'
+                  : 'text-slate-500 dark:text-tg-muted hover:text-slate-900 dark:hover:text-white hover:bg-black/[0.055] dark:hover:bg-white/[0.08]'
               }`}
             >
               <MoreHorizontal className="w-4 h-4" />
             </button>
 
             {moreMenuOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-64 rounded-2xl tg-mac-menu p-2 z-40 text-xs text-slate-700 dark:text-slate-200 space-y-1.5 select-none tg-pop-in">
+              <div className="absolute right-0 top-full mt-1.5 w-64 rounded-2xl tg-mac-menu p-2 z-40 text-xs text-slate-700 dark:text-tg-text space-y-1.5 select-none tg-pop-in">
                 {/* Full 版发信扩展项：回复全部 / 转发 */}
                 {!IS_LITE_EDITION && detail && (showReplyAllItem || onForward) && (
                   <>
@@ -650,13 +652,13 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                             setMoreMenuOpen(false);
                             onReplyAll(detail);
                           }}
-                          className="w-full px-2.5 py-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                          className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 transition-colors cursor-pointer"
                         >
                           <span className="inline-flex items-center gap-2 font-medium">
-                            <ReplyAll className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                            <ReplyAll className="w-3.5 h-3.5 text-slate-500 dark:text-tg-muted" />
                             <span>{tr('回复全部', 'Reply All')}</span>
                           </span>
-                          <kbd className="text-[10px] font-mono text-slate-400">
+                          <kbd className="text-[10px] font-mono text-slate-400 dark:text-tg-subtle">
                             A
                           </kbd>
                         </button>
@@ -669,13 +671,13 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                             setMoreMenuOpen(false);
                             onForward(detail);
                           }}
-                          className="w-full px-2.5 py-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                          className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 transition-colors cursor-pointer"
                         >
                           <span className="inline-flex items-center gap-2 font-medium">
-                            <Forward className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                            <Forward className="w-3.5 h-3.5 text-slate-500 dark:text-tg-muted" />
                             <span>{tr('转发邮件', 'Forward')}</span>
                           </span>
-                          <kbd className="text-[10px] font-mono text-slate-400">
+                          <kbd className="text-[10px] font-mono text-slate-400 dark:text-tg-subtle">
                             F
                           </kbd>
                         </button>
@@ -687,10 +689,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
                 {/* 阅读排版单选组 + 设为默认勾选 */}
                 <div className="px-1.5 py-1 space-y-1.5">
-                  <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-1">
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-tg-subtle px-1">
                     {tr('阅读排版', 'Reading Layout')}
                   </div>
-                  <div className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-white/8">
+                  <div className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-white/[0.08]">
                     <button
                       type="button"
                       onClick={() => {
@@ -699,8 +701,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                       }}
                       className={`py-1 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                         bodyMode === 'rich'
-                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
-                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                          ? 'bg-white dark:bg-tg-elevated-alt text-slate-900 dark:text-white shadow-2xs'
+                          : 'text-slate-500 dark:text-tg-muted hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
                       <Code2 className="w-3 h-3 shrink-0" />
@@ -714,8 +716,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                       }}
                       className={`py-1 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                         bodyMode === 'original'
-                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
-                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                          ? 'bg-white dark:bg-tg-elevated-alt text-slate-900 dark:text-white shadow-2xs'
+                          : 'text-slate-500 dark:text-tg-muted hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
                       <MailOpen className="w-3 h-3 shrink-0" />
@@ -728,8 +730,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                       }}
                       className={`py-1 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                         bodyMode === 'plain'
-                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
-                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                          ? 'bg-white dark:bg-tg-elevated-alt text-slate-900 dark:text-white shadow-2xs'
+                          : 'text-slate-500 dark:text-tg-muted hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
                       <FileText className="w-3 h-3 shrink-0" />
@@ -740,14 +742,16 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   <button
                     type="button"
                     onClick={() => setDefaultBodyMode(bodyMode)}
-                    className="w-full px-1.5 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+                    className="w-full px-1.5 py-1 rounded-lg hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between text-[11px] text-slate-600 dark:text-tg-text/90 transition-colors cursor-pointer"
                   >
                     <span>{tr('设为默认排版', 'Set as default layout')}</span>
                     <span
                       className={`w-4 h-4 rounded flex items-center justify-center border ${
                         defaultBodyMode === bodyMode
-                          ? 'bg-blue-600 border-blue-600 text-white'
-                          : 'border-slate-300 dark:border-slate-600'
+                          ? IS_LITE_EDITION
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'bg-tg-accent border-tg-accent text-white'
+                          : 'border-slate-300 dark:border-white/25'
                       }`}
                     >
                       {defaultBodyMode === bodyMode && (
@@ -759,14 +763,14 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   {/* 暗色模式且为 HTML 排版（富文本/原信）时：默认自适应暗色跟随面板，支持单封临时切原色白纸 */}
                   {resolvedTheme === 'dark' && bodyMode !== 'plain' && (
                     <div className="pt-0.5">
-                      <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-white/8">
+                      <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-white/[0.08]">
                         <button
                           type="button"
                           onClick={() => setForceLightMail(false)}
                           className={`py-1 px-2 rounded-lg text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer ${
                             !forceLightMail
-                              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
-                              : 'text-slate-500 dark:text-slate-400'
+                              ? 'bg-white dark:bg-tg-elevated-alt text-slate-900 dark:text-white shadow-2xs'
+                              : 'text-slate-500 dark:text-tg-muted'
                           }`}
                         >
                           <Moon className="w-3 h-3" />
@@ -777,8 +781,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                           onClick={() => setForceLightMail(true)}
                           className={`py-1 px-2 rounded-lg text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer ${
                             forceLightMail
-                              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
-                              : 'text-slate-500 dark:text-slate-400'
+                              ? 'bg-white dark:bg-tg-elevated-alt text-slate-900 dark:text-white shadow-2xs'
+                              : 'text-slate-500 dark:text-tg-muted'
                           }`}
                         >
                           <Sun className="w-3 h-3 text-amber-400" />
@@ -795,13 +799,13 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   <button
                     type="button"
                     onClick={() => setAllowRemoteImages((v) => !v)}
-                    className="w-full px-2.5 py-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                    className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 transition-colors cursor-pointer"
                   >
                     <span className="inline-flex items-center gap-2">
                       {allowRemoteImages ? (
                         <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
                       ) : (
-                        <ImageIcon className="w-3.5 h-3.5 text-blue-500" />
+                        <ImageIcon className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
                       )}
                       <span>
                         {allowRemoteImages
@@ -818,7 +822,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                       setGlobalAllowRemoteImages(next);
                       setAllowRemoteImages(next);
                     }}
-                    className="w-full px-2.5 py-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+                    className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-tg-text/90 transition-colors cursor-pointer"
                   >
                     <span>
                       {tr('默认自动加载外链图片', 'Auto-load remote images')}
@@ -826,8 +830,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                     <span
                       className={`w-4 h-4 rounded flex items-center justify-center border ${
                         defaultAllowRemoteImages
-                          ? 'bg-blue-600 border-blue-600 text-white'
-                          : 'border-slate-300 dark:border-slate-600'
+                          ? IS_LITE_EDITION
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'bg-tg-accent border-tg-accent text-white'
+                          : 'border-slate-300 dark:border-white/25'
                       }`}
                     >
                       {defaultAllowRemoteImages && (
@@ -842,17 +848,17 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   <>
                     <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
                     <div className="px-1.5 py-1 space-y-1.5">
-                      <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-1">
+                      <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-tg-subtle px-1">
                         {tr('翻译模式', 'Translation View')}
                       </div>
-                      <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-white/8">
+                      <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-white/[0.08]">
                         <button
                           type="button"
                           onClick={() => setTransMode('zh')}
                           className={`py-1 px-2 rounded-lg text-[11px] font-medium cursor-pointer ${
                             transMode === 'zh'
-                              ? 'bg-white dark:bg-slate-700 text-blue-700 dark:text-white shadow-2xs'
-                              : 'text-slate-500 dark:text-slate-400'
+                              ? 'bg-white dark:bg-tg-elevated-alt text-tg-accent-ink dark:text-white shadow-2xs'
+                              : 'text-slate-500 dark:text-tg-muted'
                           }`}
                         >
                           {tr('仅看译文', 'Translated')}
@@ -862,8 +868,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                           onClick={() => setTransMode('bilingual')}
                           className={`py-1 px-2 rounded-lg text-[11px] font-medium cursor-pointer ${
                             transMode === 'bilingual'
-                              ? 'bg-white dark:bg-slate-700 text-blue-700 dark:text-white shadow-2xs'
-                              : 'text-slate-500 dark:text-slate-400'
+                              ? 'bg-white dark:bg-tg-elevated-alt text-tg-accent-ink dark:text-white shadow-2xs'
+                              : 'text-slate-500 dark:text-tg-muted'
                           }`}
                         >
                           {tr('双语对照', 'Bilingual')}
@@ -876,7 +882,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                           setMoreMenuOpen(false);
                           void handleToggleTranslate(true);
                         }}
-                        className="w-full px-2 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 flex items-center gap-2 text-[11px] text-blue-600 dark:text-blue-400 cursor-pointer"
+                        className="w-full px-2 py-1 rounded-lg hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center gap-2 text-[11px] text-tg-accent-ink dark:text-tg-accent-soft cursor-pointer"
                       >
                         <RefreshCw
                           className={`w-3 h-3 ${translating ? 'animate-spin' : ''}`}
@@ -896,9 +902,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                     setMoreMenuOpen(false);
                     handleRawMessageExportClick(e, activeMail.id, `maillite-${activeMail.id}.eml`);
                   }}
-                  className="w-full px-2.5 py-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200 transition-colors"
+                  className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center gap-2 font-medium text-slate-700 dark:text-tg-text transition-colors"
                 >
-                  <Download className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                  <Download className="w-3.5 h-3.5 text-slate-500 dark:text-tg-muted" />
                   <span>{tr('导出原信 (.eml)', 'Export Original (.eml)')}</span>
                 </a>
               </div>
@@ -919,7 +925,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
           Boolean(activeMail.otp_code) || Boolean(smartActionLink) || showBlockedImgHint;
 
         return (
-          <div className="px-4 md:px-6 pt-4 pb-3.5 bg-white dark:bg-[#12161f] border-b border-[#eef1f6] dark:border-white/[0.07] shrink-0 space-y-3">
+          <div className="px-4 md:px-6 pt-4 pb-3.5 bg-white dark:bg-tg-canvas border-b border-[#eef1f6] dark:border-white/[0.08] shrink-0 space-y-3">
             <div className="flex items-start gap-3">
               <SenderAvatar
                 address={avatarAddr}
@@ -930,10 +936,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex items-baseline justify-between gap-3">
-                  <h1 className="text-[17px] font-bold text-slate-900 dark:text-slate-100 leading-snug break-words">
+                  <h1 className="text-[17px] font-bold text-[#1d1d1f] dark:text-tg-text leading-snug break-words">
                     {activeMail.subject || tr('（无主题）', '(No subject)')}
                   </h1>
-                  <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                  <span className="text-xs text-slate-400 dark:text-tg-subtle tabular-nums shrink-0">
                     {new Date(activeMail.received_at).toLocaleString(
                       isEn ? 'en-US' : 'zh-CN',
                       { hour12: false }
@@ -941,29 +947,35 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-tg-muted">
                   <span className="truncate max-w-full">
-                    <strong className="font-semibold text-slate-800 dark:text-slate-200">
+                    <strong className="font-semibold text-slate-800 dark:text-tg-text">
                       {activeMail.from_name || activeMail.from_address}
                     </strong>
                     {activeMail.from_name && activeMail.from_address && (
-                      <span className="text-slate-400 dark:text-slate-500 ml-1">
+                      <span className="text-slate-400 dark:text-tg-subtle ml-1">
                         &lt;{activeMail.from_address}&gt;
                       </span>
                     )}
                   </span>
 
-                  <span className="text-slate-300 dark:text-slate-600">·</span>
+                  <span className="text-slate-300 dark:text-tg-faint">·</span>
 
                   <span className="inline-flex flex-wrap items-center gap-1.5 text-[11.2px]">
                     <span>{tr('收件人:', 'To:')}</span>
-                    <strong className="font-medium text-blue-700 bg-blue-50 dark:text-blue-300 dark:bg-blue-500/18 px-1.5 py-0.5 rounded-[5px]">
+                    <strong
+                      className={`font-medium px-1.5 py-0.5 rounded-[5px] ${
+                        IS_LITE_EDITION
+                          ? 'text-emerald-700 bg-emerald-50 dark:text-emerald-300 dark:bg-emerald-500/18'
+                          : 'text-tg-accent-ink bg-tg-accent/10 dark:text-tg-accent-bright dark:bg-tg-accent/20'
+                      }`}
+                    >
                       {activeMail.account_email}
                     </strong>
                     {activeMail.to_address &&
                       activeMail.to_address.trim().toLowerCase() !==
                         activeMail.account_email.trim().toLowerCase() && (
-                        <span className="text-slate-500 dark:text-slate-400">
+                        <span className="text-slate-500 dark:text-tg-muted">
                           → {activeMail.to_address}
                         </span>
                       )}
@@ -976,15 +988,15 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   )}
 
                   {activeMail.raw_size > 0 && (
-                    <span className="text-[11.2px] text-slate-400 dark:text-slate-500">
+                    <span className="text-[11.2px] text-slate-400 dark:text-tg-subtle">
                       · {tr(`大小 ${formatBytes(activeMail.raw_size)}`, `Size ${formatBytes(activeMail.raw_size)}`)}
                     </span>
                   )}
                 </div>
 
                 {activeMail.cc_address && activeMail.cc_address.trim() && (
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
-                    <span className="font-medium text-slate-600 dark:text-slate-300">
+                  <div className="text-[11px] text-slate-500 dark:text-tg-muted break-words">
+                    <span className="font-medium text-slate-600 dark:text-tg-text/90">
                       {tr('抄送 (Cc):', 'Cc:')}
                     </span>{' '}
                     <span>{activeMail.cc_address}</span>
@@ -994,9 +1006,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
             </div>
 
             {showTranslated && translatedSubject && (
-              <div className="flex items-start justify-between gap-2 text-sm text-blue-900 dark:text-blue-200 bg-blue-50/80 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-800/60 px-3 py-1.5 rounded-lg">
+              <div className="flex items-start justify-between gap-2 text-sm text-slate-900 dark:text-tg-text bg-tg-accent/[0.08] dark:bg-tg-accent/[0.16] border border-tg-accent/20 dark:border-tg-accent/35 px-3 py-1.5 rounded-lg">
                 <div className="flex items-start gap-2 min-w-0">
-                  <Languages className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                  <Languages className="w-4 h-4 text-tg-accent dark:text-tg-accent-soft shrink-0 mt-0.5" />
                   <span className="font-medium break-words">
                     {translatedSubject}
                   </span>
@@ -1008,7 +1020,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                     onClick={() =>
                       setTransMode((m) => (m === 'zh' ? 'bilingual' : 'zh'))
                     }
-                    className="text-blue-700/80 hover:text-blue-900 dark:text-blue-300 dark:hover:text-blue-100 font-medium cursor-pointer"
+                    className="text-tg-accent-ink hover:text-tg-accent-hover dark:text-tg-accent-bright dark:hover:text-white font-medium cursor-pointer"
                   >
                     {transMode === 'bilingual'
                       ? tr('双语', 'Bilingual')
@@ -1026,9 +1038,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
             {/* 按需 36px 紧凑单行胶囊工具条（无验证码/激活链接/图片拦截时自动隐身） */}
             {showSmartStrip && (
-              <div className="min-h-9 px-2.5 py-1 rounded-[9px] bg-[#f8fafc] dark:bg-[#0d1017] border border-slate-200/85 dark:border-white/[0.075] flex flex-wrap items-center gap-2 text-xs">
+              <div className="min-h-9 px-2.5 py-1 rounded-[9px] bg-[#f8fafc] dark:bg-tg-panel border border-slate-200/85 dark:border-white/[0.08] flex flex-wrap items-center gap-2 text-xs">
                 {activeMail.otp_code && (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[6px] bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-900 dark:text-emerald-200 font-semibold">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[6px] bg-emerald-50 dark:bg-emerald-500/16 border border-emerald-200 dark:border-emerald-500/30 text-emerald-900 dark:text-emerald-200 font-semibold">
                     <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     <span className="font-mono text-[13px] tracking-wider font-bold">
                       {activeMail.otp_code}
@@ -1060,7 +1072,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                       target="_blank"
                       rel="noopener noreferrer"
                       title={smartActionLink.url}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] bg-blue-50 hover:bg-blue-100/80 dark:bg-blue-500/16 dark:hover:bg-blue-500/24 border border-blue-200/90 dark:border-blue-500/30 text-blue-700 dark:text-blue-300 font-medium transition-colors max-w-[280px]"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] bg-tg-accent/10 hover:bg-tg-accent/18 dark:bg-tg-accent/24 dark:hover:bg-tg-accent/34 border border-tg-accent/25 dark:border-tg-accent/35 text-tg-accent-ink dark:text-tg-accent-bright font-medium transition-colors max-w-[280px]"
                     >
                       <ExternalLink className="w-3 h-3 shrink-0" />
                       <span className="truncate">
@@ -1074,7 +1086,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                         setCopiedVerify(true);
                         setTimeout(() => setCopiedVerify(false), 1800);
                       }}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11.3px] text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-200 font-medium cursor-pointer shrink-0"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11.3px] text-tg-accent-ink hover:text-tg-accent-hover dark:text-tg-accent-soft dark:hover:text-tg-accent-bright font-medium cursor-pointer shrink-0"
                     >
                       {copiedVerify ? (
                         <>
@@ -1089,7 +1101,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 )}
 
                 {showBlockedImgHint && (
-                  <div className="ml-auto inline-flex items-center gap-1.5 text-[11.3px] text-slate-500 dark:text-slate-400">
+                  <div className="ml-auto inline-flex items-center gap-1.5 text-[11.3px] text-slate-500 dark:text-tg-muted">
                     <ShieldCheck className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                     <span className="hidden sm:inline">
                       {tr('已屏蔽外链图片 ·', 'Images blocked ·')}
@@ -1097,7 +1109,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                     <button
                       type="button"
                       onClick={() => setAllowRemoteImages(true)}
-                      className="text-slate-700 hover:text-blue-600 dark:text-slate-200 dark:hover:text-blue-300 font-semibold underline underline-offset-2 cursor-pointer"
+                      className="text-slate-700 hover:text-tg-accent-ink dark:text-tg-text dark:hover:text-tg-accent-soft font-semibold underline underline-offset-2 cursor-pointer"
                     >
                       {tr('显示图片', 'Show Images')}
                     </button>
@@ -1115,7 +1127,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   return (
                     <div
                       key={att.id}
-                      className="inline-flex items-center rounded-lg bg-slate-100/90 hover:bg-slate-200/80 dark:bg-white/[0.06] dark:hover:bg-white/[0.1] border border-slate-200/90 dark:border-white/10 text-xs text-slate-700 dark:text-slate-200 transition-colors overflow-hidden"
+                      className="inline-flex items-center rounded-lg bg-slate-100/90 hover:bg-slate-200/80 dark:bg-tg-panel dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] text-xs text-slate-700 dark:text-tg-text transition-colors overflow-hidden"
                     >
                       <a
                         href={downloadUrl}
@@ -1129,14 +1141,14 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                         className="inline-flex items-center gap-2 pl-2.5 pr-2 py-1.5 cursor-pointer"
                       >
                         {previewKind ? (
-                          <Eye className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                          <Eye className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0" />
                         ) : (
-                          <Paperclip className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                          <Paperclip className="w-3.5 h-3.5 text-slate-500 dark:text-tg-muted shrink-0" />
                         )}
                         <span className="max-w-[180px] truncate font-medium">
                           {att.filename}
                         </span>
-                        <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                        <span className="text-[11px] text-slate-400 dark:text-tg-subtle">
                           ({att.size > 0 ? formatBytes(att.size) : tr('未知大小', 'Unknown size')})
                         </span>
                       </a>
@@ -1149,7 +1161,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                         }}
                         title={tr('下载原文件', 'Download original file')}
                         aria-label={tr('下载原文件', 'Download original file')}
-                        className="px-2 py-1.5 border-l border-slate-200/80 dark:border-white/10 hover:bg-slate-200 dark:hover:bg-white/15 text-blue-600 dark:text-blue-400 transition-colors"
+                        className="px-2 py-1.5 border-l border-slate-200/80 dark:border-white/[0.09] hover:bg-slate-200 dark:hover:bg-tg-hover text-tg-accent-ink dark:text-tg-accent-soft transition-colors"
                       >
                         <Download className="w-3.5 h-3.5" />
                       </a>
@@ -1163,11 +1175,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       })()}
 
       {/* 无套娃平铺信纸正文区（严格锁定 px-4 md:px-6 24px 垂直左对齐基准线） */}
-      <div className="flex-1 min-h-0 overflow-hidden flex flex-col bg-white dark:bg-[#12161f] desktop-no-drag">
+      <div className="flex-1 min-h-0 overflow-hidden flex flex-col bg-white dark:bg-tg-canvas desktop-no-drag">
         {(() => {
           if (!detail) {
             return (
-              <div className="w-full flex-1 min-h-0 bg-white dark:bg-[#12161f] px-4 md:px-6 py-5 flex items-center justify-center text-xs text-slate-400 dark:text-slate-500">
+              <div className="w-full flex-1 min-h-0 bg-white dark:bg-tg-canvas px-4 md:px-6 py-5 flex items-center justify-center text-xs text-slate-400 dark:text-tg-faint">
                 {showInitialLoading ? (
                   <span className="inline-flex items-center gap-2">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1197,8 +1209,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   title={`message-${detail.id}`}
                   src={iframeSrc}
                   dark={effectiveMailDark}
-                  lightSurfaceClassName="bg-white border-slate-200/90 dark:border-white/12 shadow-2xs"
-                  darkSurfaceClassName="bg-[#0f172a] border-white/[0.08] shadow-2xs"
+                  lightSurfaceClassName="bg-white border-slate-200/90 dark:border-white/[0.12] shadow-2xs"
+                  darkSurfaceClassName="bg-tg-canvas border-white/[0.09] shadow-2xs"
                 />
               </div>
             );
@@ -1214,11 +1226,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
           return (
             <div
               ref={richScrollRef}
-              className="w-full flex-1 min-h-0 bg-white dark:bg-[#12161f] px-4 md:px-6 py-5 overflow-y-auto desktop-no-drag"
+              className="w-full flex-1 min-h-0 bg-white dark:bg-tg-canvas px-4 md:px-6 py-5 overflow-y-auto desktop-no-drag"
             >
               {activeRichHTML ? (
                 forceLightMail && resolvedTheme === 'dark' ? (
-                  <div className="rounded-xl bg-white text-slate-900 p-4 md:p-5 border border-white/12 shadow-2xs">
+                  <div className="rounded-xl bg-white text-slate-900 p-4 md:p-5 border border-white/[0.12] shadow-2xs">
                     <NativeRichMailBody
                       messageId={detail.id}
                       html={activeRichHTML}
@@ -1241,7 +1253,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   />
                 )
               ) : (
-                <pre className="whitespace-pre-wrap break-words font-sans text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
+                <pre className="whitespace-pre-wrap break-words font-sans text-sm text-[#1d1d1f] dark:text-tg-text leading-relaxed">
                   {splitPlainTextWithLinks(
                     showTranslated
                       ? transMode === 'bilingual' && detail.text_body
@@ -1264,7 +1276,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                         href={seg.href}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="text-blue-600 dark:text-blue-400 underline underline-offset-2 hover:text-blue-500 break-all"
+                        className="text-tg-accent-ink dark:text-tg-accent-soft underline underline-offset-2 hover:text-tg-accent-hover dark:hover:text-tg-accent-bright break-all"
                       >
                         {seg.text}
                       </a>

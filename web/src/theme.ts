@@ -6,7 +6,7 @@ export type ResolvedTheme = 'light' | 'dark';
 
 const STORAGE_KEY = 'mh_theme_mode';
 const LIGHT_THEME_COLOR = '#f8fafc';
-const DARK_THEME_COLOR = '#0f172a';
+const DARK_THEME_COLOR = '#1e1e20';
 
 function getStoredMode(): ThemeMode {
   try {
