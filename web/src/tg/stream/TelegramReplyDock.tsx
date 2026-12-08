@@ -11,11 +11,9 @@ import {
   KeyRound,
   Link2,
   Loader2,
-  Paperclip,
   Plus,
   ShieldCheck,
   SquarePen,
-  X,
 } from 'lucide-react';
 import {
   api,
@@ -26,9 +24,11 @@ import {
   type SenderThread,
   type TGPrefAction,
 } from '../../api/client';
+import { ComposeAttachmentStrip } from '../../components/ComposeAttachmentStrip';
 import { getProviderDotColor } from '../../components/ProviderBadge';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
+import { extractClipboardImageFiles } from '../../utils/composeAttachments';
 import {
   deduplicateAttachmentFiles,
   defaultDraftAttachmentStore,
@@ -117,36 +117,6 @@ function clearReplyDockDraft(identity: string): void {
     // ignore
   }
   void defaultDraftAttachmentStore.removeFiles(key);
-}
-
-function extractPastedImages(clipboardData: DataTransfer | null): File[] {
-  if (!clipboardData || !clipboardData.items) return [];
-  const out: File[] = [];
-  const now = new Date();
-  const stamp = `${String(now.getHours()).padStart(2, '0')}${String(
-    now.getMinutes()
-  ).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
-
-  for (let i = 0; i < clipboardData.items.length; i++) {
-    const item = clipboardData.items[i];
-    if (item.kind === 'file' && item.type.startsWith('image/')) {
-      const blob = item.getAsFile();
-      if (!blob) continue;
-      const ext =
-        (blob.type.split('/')[1] || 'png')
-          .toLowerCase()
-          .replace('jpeg', 'jpg')
-          .replace(/[^a-z0-9]/g, '') || 'png';
-      const suffix = out.length > 0 ? `-${out.length + 1}` : '';
-      out.push(
-        new File([blob], `screenshot-${stamp}${suffix}.${ext}`, {
-          type: blob.type || 'image/png',
-          lastModified: Date.now(),
-        })
-      );
-    }
-  }
-  return out;
 }
 
 interface TelegramReplyDockProps {
@@ -861,7 +831,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             value={replySubject}
             onChange={(e) => updateDraftSubject(e.target.value)}
             onPaste={(e) => {
-              const pasted = extractPastedImages(e.clipboardData);
+              const pasted = extractClipboardImageFiles(e.clipboardData);
               if (pasted.length === 0) return;
               const plainText = e.clipboardData?.getData('text/plain') || '';
               if (plainText.trim()) return;
@@ -1072,31 +1042,13 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
           )}
         </div>
 
-        {replyFiles.length > 0 && (
-          <div className="px-3 pt-2 flex flex-wrap gap-1.5">
-            {replyFiles.map((f, idx) => (
-              <span
-                key={`${f.name}-${idx}`}
-                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[11px] text-[#3a3a3c] dark:text-tg-text"
-              >
-                <Paperclip className="w-3 h-3 text-tg-accent" />
-                <span className="max-w-[140px] truncate">{f.name}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    applyReplyFilesUpdate((prev) =>
-                      prev.filter((_, i) => i !== idx)
-                    )
-                  }
-                  title={tr('移除附件', 'Remove attachment')}
-                  className="text-[#8e8e93] hover:text-rose-500 cursor-pointer"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
+        <ComposeAttachmentStrip
+          files={replyFiles}
+          variant="dock"
+          onRemoveFile={(idx) =>
+            applyReplyFilesUpdate((prev) => prev.filter((_, i) => i !== idx))
+          }
+        />
 
         {sendErr && (
           <div className="px-3.5 pt-1.5 text-[11px] text-rose-600 dark:text-rose-400">
@@ -1128,15 +1080,15 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             value={replyText}
             onChange={(e) => updateDraftText(e.target.value)}
             onPaste={(e) => {
-              const pasted = extractPastedImages(e.clipboardData);
+              const pasted = extractClipboardImageFiles(e.clipboardData);
               if (pasted.length === 0) return;
               const plainText = e.clipboardData?.getData('text/plain') || '';
               if (!plainText) {
                 e.preventDefault();
-                applyReplyFilesUpdate((prev) =>
-                  deduplicateAttachmentFiles(prev, pasted)
-                );
               }
+              applyReplyFilesUpdate((prev) =>
+                deduplicateAttachmentFiles(prev, pasted)
+              );
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
