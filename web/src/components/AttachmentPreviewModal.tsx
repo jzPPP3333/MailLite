@@ -3,29 +3,23 @@ import { Download, ExternalLink, FileText, Image as ImageIcon, Loader2, X } from
 import { api, formatBytes, type Attachment } from '../api/client';
 import { useI18n } from '../i18n';
 import { handleAttachmentLinkClick } from '../platform/bridge';
+import {
+  getAttachmentPreviewKind,
+  partitionMessageAttachments,
+  shouldInlineDisplayAttachment,
+  type AttachmentPreviewKind,
+} from '../utils/attachmentPreview';
 
-export type AttachmentPreviewKind = 'image' | 'pdf';
+export {
+  getAttachmentPreviewKind,
+  partitionMessageAttachments,
+  shouldInlineDisplayAttachment,
+  type AttachmentPreviewKind,
+};
 
 export interface PreviewAttachmentTarget {
   messageId: number;
   attachment: Attachment;
-}
-
-export function getAttachmentPreviewKind(
-  att: Pick<Attachment, 'filename' | 'content_type'>
-): AttachmentPreviewKind | null {
-  const ct = (att.content_type || '').trim().toLowerCase();
-  const baseCt = ct.split(';')[0].trim();
-
-  if (baseCt === 'application/pdf') {
-    return 'pdf';
-  }
-
-  if (/^image\/(png|jpe?g|gif|webp|bmp|avif)$/i.test(baseCt)) {
-    return 'image';
-  }
-
-  return null;
 }
 
 interface AttachmentPreviewModalProps {
