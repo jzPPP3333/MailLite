@@ -569,6 +569,109 @@ export async function openHostDataDir(): Promise<boolean> {
   }
 }
 
+export async function testHostDesktopNotify(
+  sound: boolean
+): Promise<{ ok: boolean; permissionDenied?: boolean; error?: string }> {
+  const isEn = isEnLocale();
+  if (!isHostApp()) {
+    return {
+      ok: false,
+      error: isEn ? 'Not in desktop host mode' : '当前不在桌面宿主模式',
+    };
+  }
+  try {
+    const res = await fetch('/api/host/test-notify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sound }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        permissionDenied:
+          res.status === 403 && Boolean(data.permission_denied),
+        error:
+          data.error ||
+          (isEn
+            ? `Failed to send test notification (${res.status})`
+            : `发送系统测试通知失败 (${res.status})`),
+      };
+    }
+    return { ok: true };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Failed to send test notification'
+            : '发送系统测试通知失败',
+    };
+  }
+}
+
+export async function openHostNotificationSettings(): Promise<boolean> {
+  if (!isHostApp()) return false;
+  try {
+    const res = await fetch('/api/host/notification-settings/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function takeoverHostCLIService(): Promise<{
+  ok: boolean;
+  state?: HostState;
+  error?: string;
+}> {
+  const isEn = isEnLocale();
+  if (!isHostApp()) {
+    return {
+      ok: false,
+      error: isEn ? 'Not in desktop host mode' : '当前不在桌面宿主模式',
+    };
+  }
+  try {
+    const res = await fetch('/api/host/takeover-cli-service', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        error:
+          data.error ||
+          (isEn
+            ? `Takeover failed (${res.status})`
+            : `停用并接管失败 (${res.status})`),
+      };
+    }
+    if (data && data.is_host) {
+      setCachedState(data);
+    }
+    return { ok: true, state: data };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Failed to take over legacy background service'
+            : '停用并接管旧后台服务失败',
+    };
+  }
+}
+
 export async function switchHostConnectionMode(req: {
   mode: 'local' | 'remote';
   remote_url?: string;

@@ -1038,6 +1038,7 @@ func darkCtxRemapFgToken(raw string, allowBareHex bool) (string, bool) {
 	sat := darkCtxSaturation(r, g, b)
 	lum := darkCtxLuminance(r, g, b)
 	if lum <= 0.48 {
+		// 兼顾低 HSV 饱和度灰黑与极暗低色差冷/暖炭黑（如 Tailwind gray-900 #111827、slate-900 #0f172a、slate-800 #1e293b）
 		if sat <= 0.24 || (lum <= 0.24 && chroma <= 36) {
 			if lum <= 0.28 {
 				return "#f2f2f7", true

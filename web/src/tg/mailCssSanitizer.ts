@@ -567,6 +567,7 @@ export function remapColorForDark(
     return null;
   }
   if (lum <= 0.48) {
+    // 兼顾低 HSV 饱和度灰黑与极暗低色差冷/暖炭黑（如 Tailwind gray-900 #111827、slate-900 #0f172a、slate-800 #1e293b）
     if (sat <= 0.24 || (lum <= 0.24 && chroma <= 36)) {
       return lum <= 0.28 ? '#f2f2f7' : '#d1d1d6';
     }

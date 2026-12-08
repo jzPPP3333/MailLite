@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node tests/mailCssSanitizer.test.ts && node tests/mailActionLink.test.ts && node tests/mailLanguage.test.ts && node tests/mailSwitchState.test.ts && node tests/tgScrollState.test.ts && node tests/mailPagination.test.ts && node tests/attachmentPreview.test.ts && node tests/mailReply.test.ts && node tests/officialFeedback.test.ts",
+    "test": "node tests/mailCssSanitizer.test.ts && node tests/mailActionLink.test.ts && node tests/mailLanguage.test.ts && node tests/mailSwitchState.test.ts && node tests/tgScrollState.test.ts && node tests/tgViewSwitchState.test.ts && node tests/mailPagination.test.ts && node tests/attachmentPreview.test.ts && node tests/mailReply.test.ts && node tests/officialFeedback.test.ts && node tests/desktopNotifyState.test.ts && node tests/composeDraftStore.test.ts",
     "build": "tsc --noEmit && vite build",
     "build:lite": "tsc --noEmit && VITE_EDITION=lite vite build"
   },

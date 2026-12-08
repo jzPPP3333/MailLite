@@ -30,6 +30,10 @@ import { getProviderDotColor } from '../../components/ProviderBadge';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
 import {
+  deduplicateAttachmentFiles,
+  defaultDraftAttachmentStore,
+} from '../../utils/composeDraftStore';
+import {
   extractEmailAddresses,
   formatReplySubject,
   resolveInboundReplyAddress,
@@ -46,6 +50,7 @@ import type { ActiveChatTarget } from '../TelegramChatList';
 interface StoredReplyDockDraft {
   text: string;
   subject?: string;
+  attachmentCount?: number;
   updatedAt: number;
 }
 
@@ -61,7 +66,12 @@ function readReplyDockDraft(identity: string): StoredReplyDockDraft | null {
       localStorage.getItem(getReplyDockDraftKey(identity));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredReplyDockDraft;
-    if (parsed && (parsed.text?.trim() || parsed.subject?.trim())) {
+    if (
+      parsed &&
+      (parsed.text?.trim() ||
+        parsed.subject?.trim() ||
+        (parsed.attachmentCount ?? 0) > 0)
+    ) {
       return parsed;
     }
   } catch {
@@ -73,18 +83,20 @@ function readReplyDockDraft(identity: string): StoredReplyDockDraft | null {
 function writeReplyDockDraft(
   identity: string,
   text: string,
-  subject: string
+  subject: string,
+  attachmentCount = 0
 ): void {
   if (!identity) return;
   const key = getReplyDockDraftKey(identity);
   try {
-    if (!text.trim() && !subject.trim()) {
+    if (!text.trim() && !subject.trim() && attachmentCount <= 0) {
       sessionStorage.removeItem(key);
       localStorage.removeItem(key);
     } else {
       const serialized = JSON.stringify({
         text,
         subject,
+        attachmentCount,
         updatedAt: Date.now(),
       } satisfies StoredReplyDockDraft);
       sessionStorage.setItem(key, serialized);
@@ -104,6 +116,7 @@ function clearReplyDockDraft(identity: string): void {
   } catch {
     // ignore
   }
+  void defaultDraftAttachmentStore.removeFiles(key);
 }
 
 function extractPastedImages(clipboardData: DataTransfer | null): File[] {
@@ -217,6 +230,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   const userEditedReplyFromRef = useRef(false);
   const userEditedReplyToRef = useRef(false);
   const userEditedSubjectRef = useRef(false);
+  const replyLoadGenRef = useRef(0);
   const latestChatIdentityRef = useRef(chatIdentity);
   latestChatIdentityRef.current = chatIdentity;
 
@@ -242,9 +256,9 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     return '';
   })();
 
-  // 跨会话切换时自动恢复目标会话未发出的回信草稿；无草稿时进入默认续接态
+  // 跨会话切换时自动恢复目标会话未发出的回信草稿（含粘贴截图与附件）；无草稿时进入默认续接态
   useEffect(() => {
-    setReplyFiles([]);
+    const myGen = ++replyLoadGenRef.current;
     setSenderMenuOpen(false);
     setIsNewTopicMode(false);
     setShowRecipientEdit(false);
@@ -257,7 +271,37 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     lastAppliedQuotedIdRef.current = null;
 
     if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
-      const saved = readReplyDockDraft(chatIdentity);
+      const targetIdentity = chatIdentity;
+      const draftKey = getReplyDockDraftKey(targetIdentity);
+      const cachedFiles =
+        defaultDraftAttachmentStore.getMemoryFiles(draftKey) || [];
+      setReplyFiles(cachedFiles);
+
+      const saved = readReplyDockDraft(targetIdentity);
+      if (
+        cachedFiles.length === 0 &&
+        ((saved?.attachmentCount ?? 0) > 0 || !saved)
+      ) {
+        void defaultDraftAttachmentStore
+          .loadFiles(draftKey)
+          .then((restored) => {
+            if (
+              replyLoadGenRef.current !== myGen ||
+              latestChatIdentityRef.current !== targetIdentity
+            ) {
+              return;
+            }
+            if (restored.length > 0) {
+              setReplyFiles((prev) =>
+                prev.length > 0
+                  ? deduplicateAttachmentFiles(restored, prev)
+                  : restored
+              );
+            }
+          })
+          .catch(() => undefined);
+      }
+
       if (saved) {
         setReplyText(saved.text || '');
         const savedSubj = saved.subject || '';
@@ -265,6 +309,8 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         userEditedSubjectRef.current = Boolean(savedSubj.trim());
         return;
       }
+    } else {
+      setReplyFiles([]);
     }
     setReplyText('');
     setReplySubject('');
@@ -322,7 +368,12 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     setReplyText(nextText);
     if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
       const persistedSubject = userEditedSubjectRef.current ? replySubject : '';
-      writeReplyDockDraft(chatIdentity, nextText, persistedSubject);
+      writeReplyDockDraft(
+        chatIdentity,
+        nextText,
+        persistedSubject,
+        replyFiles.length
+      );
     }
   };
 
@@ -333,8 +384,33 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       setSendErr('');
     }
     if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
-      writeReplyDockDraft(chatIdentity, replyText, nextSubject);
+      writeReplyDockDraft(
+        chatIdentity,
+        replyText,
+        nextSubject,
+        replyFiles.length
+      );
     }
+  };
+
+  const applyReplyFilesUpdate = (updater: (prev: File[]) => File[]) => {
+    setReplyFiles((prev) => {
+      const next = updater(prev);
+      if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
+        const draftKey = getReplyDockDraftKey(chatIdentity);
+        const persistedSubject = userEditedSubjectRef.current
+          ? replySubject
+          : '';
+        writeReplyDockDraft(
+          chatIdentity,
+          replyText,
+          persistedSubject,
+          next.length
+        );
+        void defaultDraftAttachmentStore.saveFiles(draftKey, next);
+      }
+      return next;
+    });
   };
 
   useEffect(() => {
@@ -352,7 +428,12 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     setReplySubject(presetSubjectRequest.text);
     if (sendErr) setSendErr('');
     if (chatIdentity) {
-      writeReplyDockDraft(chatIdentity, replyText, presetSubjectRequest.text);
+      writeReplyDockDraft(
+        chatIdentity,
+        replyText,
+        presetSubjectRequest.text,
+        replyFiles.length
+      );
     }
     setTimeout(() => {
       const el = subjectInputRef.current;
@@ -362,7 +443,14 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         el.setSelectionRange(len, len);
       }
     }, 20);
-  }, [presetSubjectRequest, isOTPBot, chatIdentity, replyText, sendErr]);
+  }, [
+    presetSubjectRequest,
+    isOTPBot,
+    chatIdentity,
+    replyText,
+    replyFiles.length,
+    sendErr,
+  ]);
 
   const handleToggleNewTopic = () => {
     const canResumeThread =
@@ -379,7 +467,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       setReplySubject('');
       setSendErr('');
       if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
-        writeReplyDockDraft(chatIdentity, replyText, '');
+        writeReplyDockDraft(chatIdentity, replyText, '', replyFiles.length);
       }
       setTimeout(() => subjectInputRef.current?.focus(), 20);
       return;
@@ -390,7 +478,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       userEditedSubjectRef.current = false;
       setSendErr('');
       if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
-        writeReplyDockDraft(chatIdentity, replyText, '');
+        writeReplyDockDraft(chatIdentity, replyText, '', replyFiles.length);
       }
       setTimeout(() => replyInputRef.current?.focus(), 20);
     } else {
@@ -551,7 +639,8 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         attachments: atts,
       });
 
-      // 发送成功后立即清除原会话的未发草稿，并自动无缝续接当前最新会话主题支持连续追发
+      // 发送成功后立即清除原会话的未发草稿（含截图附件），并自动续接当前最新会话主题支持连续追发
+      replyLoadGenRef.current += 1;
       clearReplyDockDraft(originIdentity);
 
       const stillInOriginChat =
@@ -750,7 +839,9 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         setIsDraggingFiles(false);
         const dropped = Array.from(e.dataTransfer.files || []);
         if (dropped.length > 0) {
-          setReplyFiles((prev) => [...prev, ...dropped]);
+          applyReplyFilesUpdate((prev) =>
+            deduplicateAttachmentFiles(prev, dropped)
+          );
         }
       }}
       className="px-3 sm:px-6 pb-3 pt-1.5 safe-area-bottom shrink-0 z-10"
@@ -773,7 +864,9 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
               const pasted = extractPastedImages(e.clipboardData);
               if (pasted.length > 0) {
                 e.preventDefault();
-                setReplyFiles((prev) => [...prev, ...pasted]);
+                applyReplyFilesUpdate((prev) =>
+                  deduplicateAttachmentFiles(prev, pasted)
+                );
               }
             }}
             onKeyDown={(e) => {
@@ -943,7 +1036,22 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                     const carriedFiles =
                       replyFiles.length > 0 ? [...replyFiles] : [];
                     if (carriedFiles.length > 0) {
+                      replyLoadGenRef.current += 1;
                       setReplyFiles([]);
+                      if (chatIdentity) {
+                        const persistedSubject = userEditedSubjectRef.current
+                          ? replySubject
+                          : '';
+                        writeReplyDockDraft(
+                          chatIdentity,
+                          replyText,
+                          persistedSubject,
+                          0
+                        );
+                        void defaultDraftAttachmentStore.removeFiles(
+                          getReplyDockDraftKey(chatIdentity)
+                        );
+                      }
                     }
                     onOpenComposeWithDraft(
                       replyToEmail,
@@ -975,7 +1083,9 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                 <button
                   type="button"
                   onClick={() =>
-                    setReplyFiles((prev) => prev.filter((_, i) => i !== idx))
+                    applyReplyFilesUpdate((prev) =>
+                      prev.filter((_, i) => i !== idx)
+                    )
                   }
                   title={tr('移除附件', 'Remove attachment')}
                   className="text-[#8e8e93] hover:text-rose-500 cursor-pointer"
@@ -1003,7 +1113,9 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             onChange={(e) => {
               const picked = Array.from(e.target.files || []);
               if (picked.length > 0) {
-                setReplyFiles((prev) => [...prev, ...picked]);
+                applyReplyFilesUpdate((prev) =>
+                  deduplicateAttachmentFiles(prev, picked)
+                );
               }
               e.target.value = '';
             }}
@@ -1018,7 +1130,9 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
               const pasted = extractPastedImages(e.clipboardData);
               if (pasted.length > 0) {
                 e.preventDefault();
-                setReplyFiles((prev) => [...prev, ...pasted]);
+                applyReplyFilesUpdate((prev) =>
+                  deduplicateAttachmentFiles(prev, pasted)
+                );
               }
             }}
             onKeyDown={(e) => {

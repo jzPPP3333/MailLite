@@ -116,6 +116,72 @@ func (s *Server) SetRestartTrigger(fn func()) {
 	s.restartFn = fn
 }
 
+// NewEmbeddedFrontendHandler 返回承载当前二进制内嵌前端静态资源与 SPA 路由回退的 http.Handler；
+// 若当前二进制未嵌入已构建的前端产物（例如裸 go test 且无 dist/index.html），返回 nil。
+func NewEmbeddedFrontendHandler() http.Handler {
+	distFS, err := distSubFS()
+	if err != nil {
+		return nil
+	}
+	info, statErr := fs.Stat(distFS, "index.html")
+	if statErr != nil || info.IsDir() {
+		return nil
+	}
+	return newStaticFrontendHandler(distFS, true)
+}
+
+func newStaticFrontendHandler(distFS fs.FS, hasIndex bool) http.Handler {
+	var fileServer http.Handler
+	if distFS != nil {
+		fileServer = http.FileServer(http.FS(distFS))
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeError(w, http.StatusNotFound, "API 路径不存在")
+			return
+		}
+		cleanPath := strings.TrimPrefix(r.URL.Path, "/")
+		if cleanPath != "" {
+			if distFS != nil && fileServer != nil {
+				targetPath := resolvePublicAssetAlias(cleanPath)
+				if info, statErr := fs.Stat(distFS, targetPath); statErr == nil && !info.IsDir() && !strings.HasPrefix(targetPath, ".") {
+					if strings.HasPrefix(targetPath, "assets/") {
+						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					} else if targetPath == "index.html" || strings.HasSuffix(targetPath, ".webmanifest") || isPublicPWAAsset("/"+cleanPath) {
+						w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+					}
+					if targetPath != cleanPath {
+						r2 := r.Clone(r.Context())
+						r2.URL.Path = "/" + targetPath
+						r2.URL.RawPath = ""
+						fileServer.ServeHTTP(w, r2)
+					} else {
+						fileServer.ServeHTTP(w, r)
+					}
+					return
+				}
+			}
+			if isPublicPWAAsset(r.URL.Path) || strings.HasPrefix(cleanPath, "assets/") {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		if !hasIndex || fileServer == nil {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<!doctype html><html><head><meta charset=\"utf-8\"><title>MailLite</title></head><body><p>Frontend bundle not built yet. Run <code>make build</code> first.</p></body></html>"))
+			return
+		}
+		// SPA 前端路由（如 / 与 /tg）回退至 index.html，禁止 WebKit/浏览器启发式强缓存旧入口 HTML
+		w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = "/"
+		r2.URL.RawPath = ""
+		fileServer.ServeHTTP(w, r2)
+	})
+}
+
 func isPublicPWAAsset(path string) bool {
 	switch path {
 	case "/manifest.webmanifest",
@@ -845,6 +911,7 @@ func (s *Server) registerRoutes() {
 	}
 	s.mux.HandleFunc("GET /api/proxy/detect", s.handleDetectProxies)
 	s.mux.HandleFunc("POST /api/notify/test", s.handleTestNotification)
+	s.mux.HandleFunc("POST /api/notify/open-settings", s.handleOpenNotifySettings)
 	s.mux.HandleFunc("GET /api/notify/open", s.handleNotifyOpen)
 	s.mux.HandleFunc("GET /api/service/status", s.handleServiceStatus)
 	s.mux.HandleFunc("POST /api/service/toggle", s.handleServiceToggle)
@@ -889,53 +956,9 @@ func (s *Server) registerRoutes() {
 	// 原生宿主极薄桥接路由（动态读取 s.hostBridge，普通 Web/Docker 模式下安全降级且严格限本机回环）
 	ServeHostBridgeRoutes(s.mux, &dynamicHostBridgeProxy{srv: s}, s.redirectSigner, s.fetchAttachmentBytes)
 
-	distFS, err := distSubFS()
-	if err == nil {
-		_, hasIndexErr := fs.Stat(distFS, "index.html")
-		hasIndex := hasIndexErr == nil
-		fileServer := http.FileServer(http.FS(distFS))
-		s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/api/") {
-				writeError(w, http.StatusNotFound, "API 路径不存在")
-				return
-			}
-			cleanPath := strings.TrimPrefix(r.URL.Path, "/")
-			if cleanPath != "" {
-				targetPath := resolvePublicAssetAlias(cleanPath)
-				if info, statErr := fs.Stat(distFS, targetPath); statErr == nil && !info.IsDir() && !strings.HasPrefix(targetPath, ".") {
-					if strings.HasPrefix(targetPath, "assets/") {
-						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-					} else if targetPath == "index.html" || strings.HasSuffix(targetPath, ".webmanifest") || isPublicPWAAsset("/"+cleanPath) {
-						w.Header().Set("Cache-Control", "no-cache, must-revalidate")
-					}
-					if targetPath != cleanPath {
-						r2 := r.Clone(r.Context())
-						r2.URL.Path = "/" + targetPath
-						r2.URL.RawPath = ""
-						fileServer.ServeHTTP(w, r2)
-					} else {
-						fileServer.ServeHTTP(w, r)
-					}
-					return
-				}
-				if isPublicPWAAsset(r.URL.Path) || strings.HasPrefix(cleanPath, "assets/") {
-					http.NotFound(w, r)
-					return
-				}
-			}
-			if !hasIndex {
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				w.Header().Set("Cache-Control", "no-cache, must-revalidate")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte("<!doctype html><html><head><meta charset=\"utf-8\"><title>MailLite</title></head><body><p>Frontend bundle not built yet. Run <code>make build</code> first.</p></body></html>"))
-				return
-			}
-			// SPA 前端路由（如 / 与 /tg）回退至 index.html，禁止 WebKit/浏览器启发式强缓存旧入口 HTML
-			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
-			r2 := r.Clone(r.Context())
-			r2.URL.Path = "/"
-			r2.URL.RawPath = ""
-			fileServer.ServeHTTP(w, r2)
-		})
+	if embeddedUI := NewEmbeddedFrontendHandler(); embeddedUI != nil {
+		s.mux.Handle("/", embeddedUI)
+	} else if distFS, err := distSubFS(); err == nil {
+		s.mux.Handle("/", newStaticFrontendHandler(distFS, false))
 	}
 }

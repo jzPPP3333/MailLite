@@ -48,29 +48,29 @@ strings ./maillite-lite-* | grep -E "(translate\.google|api\.telegram\.org|api\.
 ## Features
 
 ### Two Inbox Views (`/` and `/tg`)
-- **Three-pane list and sender-grouped chat view**: Use `/` for a traditional resizable 3-pane layout (with per-account unread filters), or switch to `/tg` (`TeleMail`) to read emails grouped by sender like a chat app.
+- **Three-pane list and sender-grouped chat view**: Use `/` for a resizable 3-pane inbox or `/tg` (`TeleMail`) for sender-grouped threads; both paginate on scroll, and loading older mail in `/tg` keeps your reading position anchored.
 - **Separate Inbox, Sent, and Spam**: Spam is kept out of the main inbox by default, while the OTP view still checks across folders so verification emails caught by spam filters are not missed.
 - **Simple forms & secondary menus**: Adding an account asks only for email and app password up front (host, port, and proxy fold under Advanced Options); layout switches, image rules, and `.eml` export live in `⋯` and `⌘K`.
-- **Offline sender icons & quick recovery**: Ships 26 local SVG icons for common services and mail providers (no external Favicon or Gravatar requests), a 5-second `Undo` bar after deleting mail, and built-in Image/PDF preview.
-- **Two-way compose & `Sent` sync (Full)**: `/` and `/tg` share a composer with Reply/Forward, `Cc / Bcc` (`Bcc` stripped on save/export), local drafts, pasted screenshots, and IMAP `Sent` sync.
+- **Offline icons, inline thumbnails & undo**: Shares a graphite dark palette across `/` and `/tg`, ships 26 offline SVG brand icons, shows inline image thumbnails in `/tg`, and includes Image/PDF previews plus a 5-second `Undo` bar.
+- **Two-way compose, threading & drafts (Full)**: `/` and `/tg` share a composer (required subject) with `Reply-To` and multi-turn `References`, `Cc / Bcc` (`Bcc` stripped), drafts with images/files, `Sent` sync, and direct email feedback.
 
 ### Cross-Platform Desktop App (Wails v3)
 - **Three connection modes switchable at runtime** (rolls back automatically if a target fails to connect):
   - `Local`: Runs the Go mail engine directly inside the desktop app process;
-  - `Attach`: Reuses an already-running local CLI or `launchd` service on the same data directory to avoid SQLite lock conflicts and duplicate notifications;
+  - `Attach`: Reuses a running local CLI/daemon while serving the desktop app's bundled frontend (avoiding SQLite locks, with one-click takeover to unload legacy CLI `LaunchAgent` services);
   - `Remote`: Connects to a remote NAS, Docker, or cloud MailLite instance through a local same-origin loopback proxy.
-- **Tray & desktop integration**: Menu-bar tray unread indicator, one-click latest OTP copy from the tray, Dock unread count, and clickable OS notifications that jump straight to the message.
+- **Titlebar integration, tray & native alerts**: Integrates macOS window controls into the topbar, with menu-bar tray unread dots, one-click OTP copy, Dock badges, and cross-platform OS notifications that open the target message.
 - **Configurable close behavior**: Closing the window can hide it, destroy the WebView while keeping the background Go sync engine running on low memory, or quit the process. The Windows portable `.zip` includes `maillite.portable` and keeps all files under `./data/`.
 
 ### Local Privacy & Security
-- **Local regex OTP extraction**: No LLM SDKs and no telemetry; the pinned **OTP Bot** in `/tg` extracts 4–8 character verification codes and confirmation links locally.
+- **Local regex OTP extraction**: No LLM SDKs and no telemetry; the pinned **OTP Bot** in `/tg` extracts 4–8 character numeric or alphanumeric verification codes and confirmation links locally.
 - **Redacted tokens & RAM audit log**: The `Connect & Audit` (`Alt+I`) drawer manages read-only `mht_*` tokens, provides `?redact=1` commands (omitting bodies and snippets), and keeps the last 50 API calls in RAM only.
 - **Sandboxed HTML & tracker blocking**: Renders HTML mail in script-disabled containers, blocks tracking pixels, remote CSS URLs, and external fonts by default, adapts dark-mode rules, and avoids white flashes on switch.
 - **Secret masking before translation (Full)**: Replaces OTPs, tokenized links, and long secrets locally with `[[MHS_0]]` placeholders before `zh-CN ⇄ en` translation (security mail skips auto-translation).
 - **Encrypted storage & HTTP guards**: Encrypts account credentials with `AES-256-GCM`, paired with same-origin CSRF checks, loopback/DNS-rebinding guards, and per-IP failed-login cooldowns.
 
 ### Proxy Split Routing & Mobile Access
-- **Per-provider proxy routing**: International providers route via HTTP/SOCKS5 proxy by default (with local port probing), while Chinese providers connect `DIRECT` with NetEase `IMAP ID` and Tencent wire compatibility.
+- **Split routing & fail-closed custom proxies**: International providers route via HTTP/SOCKS5 proxy while Chinese providers connect `DIRECT`; accounts with a custom proxy fail closed instead of falling back to direct if unreachable.
 - **Preserves unread state & backfills history**: Fetches mail with `BODY.PEEK[]` so messages remain unread on the origin server; supports batched newest-to-oldest historical sync that resumes after restarts and yields priority to incoming OTP mail.
 - **Single-use QR PWA & mobile alerts**: Scan a 120s one-time QR code for a revocable 30-day `HMAC-SHA256` mobile session; Full Edition adds iOS Bark auto-copy and Telegram Bot (`/otp`, `/latest`, `/status`).
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -119,6 +119,7 @@ export const TelegramContactInspector: React.FC<
     Record<string, boolean>
   >({});
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inspectorScrollRef = useRef<HTMLDivElement | null>(null);
 
   const activeChatKey = !activeChat
     ? ''
@@ -131,6 +132,12 @@ export const TelegramContactInspector: React.FC<
   useEffect(() => {
     setPreviewTarget(null);
     setFailedImageKeys({});
+  }, [activeChatKey, open]);
+
+  useLayoutEffect(() => {
+    if (open && inspectorScrollRef.current) {
+      inspectorScrollRef.current.scrollTop = 0;
+    }
   }, [activeChatKey, open]);
 
   useEffect(() => {
@@ -312,7 +319,7 @@ export const TelegramContactInspector: React.FC<
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3.5 pb-5 pt-1 space-y-4 safe-area-bottom">
+      <div ref={inspectorScrollRef} className="flex-1 overflow-y-auto px-3.5 pb-5 pt-1 space-y-4 safe-area-bottom">
         {/* 身份头像头 */}
         <div className="flex flex-col items-center text-center">
           {isOTPBot ? (

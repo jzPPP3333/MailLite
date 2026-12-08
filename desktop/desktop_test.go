@@ -20,19 +20,27 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
+
 	"mailbox-hub/internal/app"
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/notify"
 	"mailbox-hub/internal/server"
+	"mailbox-hub/internal/service"
 )
 
 type mockDesktopHostBridge struct {
-	mu          sync.Mutex
-	mode        string
-	opened      []string
-	savedName   string
-	savedBytes  int
-	allowedFile string
+	mu                     sync.Mutex
+	mode                   string
+	opened                 []string
+	savedName              string
+	savedBytes             int
+	allowedFile            string
+	testNotifyCalls        int
+	lastTestNotifySound    bool
+	testNotifyErr          error
+	openNotifSettingsCalls int
+	openNotifSettingsErr   error
 }
 
 func (m *mockDesktopHostBridge) GetHostState(_ context.Context) (server.HostState, error) {
@@ -80,6 +88,24 @@ func (m *mockDesktopHostBridge) SwitchConnectionMode(_ context.Context, _ server
 	return server.HostState{IsHost: true}, nil
 }
 func (m *mockDesktopHostBridge) DispatchDesktopNotify(_ notify.DesktopNotifyPayload) {}
+func (m *mockDesktopHostBridge) SendTestNotification(_ context.Context, sound bool) error {
+	m.mu.Lock()
+	m.testNotifyCalls++
+	m.lastTestNotifySound = sound
+	err := m.testNotifyErr
+	m.mu.Unlock()
+	return err
+}
+func (m *mockDesktopHostBridge) OpenNotificationSettings() error {
+	m.mu.Lock()
+	m.openNotifSettingsCalls++
+	err := m.openNotifSettingsErr
+	m.mu.Unlock()
+	return err
+}
+func (m *mockDesktopHostBridge) TakeoverCLIService(_ context.Context) (server.HostState, error) {
+	return server.HostState{IsHost: true, Mode: "local"}, nil
+}
 
 func TestPortableModeDetection(t *testing.T) {
 	tmp := t.TempDir()
@@ -986,5 +1012,434 @@ func TestMacTrafficLightCoordsAndRouteSync(t *testing.T) {
 	}
 	if ctrl.cfg.LastRoute != "/tg" || loadDesktopConfig(paths).LastRoute != "/tg" {
 		t.Fatalf("前端切换 /tg 后未持久化同步 LastRoute: mem=%q disk=%q", ctrl.cfg.LastRoute, loadDesktopConfig(paths).LastRoute)
+	}
+}
+
+type fakeDesktopNotifyBackend struct {
+	mu           sync.Mutex
+	checkAuth    bool
+	checkErr     error
+	reqAuth      bool
+	reqErr       error
+	sendErr      error
+	checkCalls   int
+	reqCalls     int
+	sentPayloads []notifications.NotificationOptions
+}
+
+func (f *fakeDesktopNotifyBackend) CheckNotificationAuthorization() (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.checkCalls++
+	return f.checkAuth, f.checkErr
+}
+
+func (f *fakeDesktopNotifyBackend) RequestNotificationAuthorization() (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reqCalls++
+	return f.reqAuth, f.reqErr
+}
+
+func (f *fakeDesktopNotifyBackend) SendNotification(opts notifications.NotificationOptions) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sendErr != nil {
+		return f.sendErr
+	}
+	f.sentPayloads = append(f.sentPayloads, opts)
+	return nil
+}
+
+func TestDesktopNotifyPermissionCheckAndOpenSettings(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{
+		ConfigFile:     filepath.Join(tmp, "desktop.json"),
+		DefaultDataDir: tmp,
+	}, tmp)
+
+	// 1. 权限处于 Denied（Check=false, Request=false）时必须返回包装了 ErrHostPermissionDenied 的清晰提示，绝不静默假成功
+	mockBackend := &fakeDesktopNotifyBackend{
+		checkAuth: false,
+		reqAuth:   false,
+	}
+	ctrl.notifyBackendOverride = mockBackend
+	ctrl.cfg.Language = "zh"
+
+	err := ctrl.SendTestNotification(context.Background(), true)
+	if err == nil || !errors.Is(err, server.ErrHostPermissionDenied) {
+		t.Fatalf("权限被拒绝时预期返回 ErrHostPermissionDenied，实际=%v", err)
+	}
+	if !strings.Contains(err.Error(), "系统通知权限未开启") {
+		t.Fatalf("中文错误提示不符合预期: %v", err)
+	}
+	if mockBackend.checkCalls != 1 || mockBackend.reqCalls != 1 || len(mockBackend.sentPayloads) != 0 {
+		t.Fatalf("未授权时应先 Check 再 Request 且不发送通知: check=%d req=%d sent=%d", mockBackend.checkCalls, mockBackend.reqCalls, len(mockBackend.sentPayloads))
+	}
+
+	// 英文界面也应返回干净英文提示且满足 errors.Is
+	ctrl.cfg.Language = "en"
+	errEn := ctrl.SendTestNotification(context.Background(), false)
+	if errEn == nil || !errors.Is(errEn, server.ErrHostPermissionDenied) || !strings.Contains(errEn.Error(), "System notification permission") {
+		t.Fatalf("英文权限拒绝提示不符合预期: %v", errEn)
+	}
+
+	// 2. 首次 Check=false 但 Request=true 获用户即时授权后，应成功发送测试通知
+	ctrl.cfg.Language = "zh"
+	mockBackend.reqAuth = true
+	if err := ctrl.SendTestNotification(context.Background(), false); err != nil {
+		t.Fatalf("授权通过后 SendTestNotification 应成功: %v", err)
+	}
+	if len(mockBackend.sentPayloads) != 1 {
+		t.Fatalf("预期发送 1 条测试通知，实际=%d", len(mockBackend.sentPayloads))
+	}
+	got := mockBackend.sentPayloads[0]
+	if got.Title != "验证码 884820 · MailLite" || got.Sound == nil || !got.Sound.Silent {
+		t.Fatalf("测试通知载荷或静音参数异常: %+v", got)
+	}
+
+	// 3. 校验 macOS / Windows / Linux 打开系统通知设置命令构造与 OpenNotificationSettings 执行钩子
+	macCmd, err := buildOpenNotificationSettingsCommand("darwin", "zh", nil)
+	if err != nil || strings.Join(macCmd.Args, "|") != "/usr/bin/open|x-apple.systempreferences:com.apple.Notifications-Settings.extension" {
+		t.Fatalf("macOS 通知设置命令异常: cmd=%v err=%v", macCmd, err)
+	}
+	winCmd, err := buildOpenNotificationSettingsCommand("windows", "zh", nil)
+	if err != nil || strings.Join(winCmd.Args, "|") != "rundll32|url.dll,FileProtocolHandler|ms-settings:notifications" {
+		t.Fatalf("Windows 通知设置命令异常: cmd=%v err=%v", winCmd, err)
+	}
+	linuxCmd, err := buildOpenNotificationSettingsCommand("linux", "zh", func(bin string) (string, error) {
+		if bin == "gnome-control-center" {
+			return "/usr/bin/gnome-control-center", nil
+		}
+		return "", errors.New("not found")
+	})
+	if err != nil || strings.Join(linuxCmd.Args, "|") != "/usr/bin/gnome-control-center|notifications" {
+		t.Fatalf("Linux GNOME 通知设置命令异常: cmd=%v err=%v", linuxCmd, err)
+	}
+	if _, err := buildOpenNotificationSettingsCommand("linux", "en", func(string) (string, error) {
+		return "", errors.New("not found")
+	}); err == nil {
+		t.Fatal("无桌面控制面板命令的 Linux 环境应返回友好提示错误")
+	}
+
+	var openedCmd *exec.Cmd
+	ctrl.execStarter = func(cmd *exec.Cmd) error {
+		openedCmd = cmd
+		return nil
+	}
+	if err := ctrl.OpenNotificationSettings(); err != nil {
+		t.Fatalf("OpenNotificationSettings 执行失败: %v", err)
+	}
+	if openedCmd == nil {
+		t.Fatal("预期调用 execStarter 打开系统通知设置")
+	}
+}
+
+func TestAttachProxyServesDesktopEmbeddedFrontendAndRespectsRequireAuth(t *testing.T) {
+	var requireAuth atomic.Bool
+	const validToken = "desktop_attach_token_ok"
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/lan-auth" && r.Method == http.MethodPost {
+			http.SetCookie(w, &http.Cookie{
+				Name:     "mh_lan_auth",
+				Value:    validToken,
+				Path:     "/",
+				HttpOnly: true,
+			})
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		if requireAuth.Load() {
+			ck, err := r.Cookie("mh_lan_auth")
+			if err != nil || ck.Value != validToken {
+				if strings.HasPrefix(r.URL.Path, "/api/") {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+					return
+				}
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write([]byte("UPSTREAM_PIN_LOGIN_PAGE"))
+				return
+			}
+		}
+		switch r.URL.Path {
+		case "/api/settings":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"settings":{}}`))
+		case "/api/overview":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"from_upstream":true}`))
+		default:
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte("OLD_UPSTREAM_FRONTEND_V1"))
+		}
+	}))
+	defer upstream.Close()
+
+	embeddedUI := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/assets/index-new.js" {
+			w.Header().Set("Content-Type", "application/javascript")
+			_, _ = w.Write([]byte("console.log('NEW_DESKTOP_BUNDLE');"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("NEW_DESKTOP_EMBEDDED_FRONTEND_V2"))
+	})
+
+	bridge := &mockDesktopHostBridge{mode: "attach"}
+	px, err := startLocalHostProxyWithFrontend(upstream.URL, bridge, false, embeddedUI)
+	if err != nil {
+		t.Fatalf("启动 attach 反代失败: %v", err)
+	}
+	defer px.Close(context.Background())
+
+	client := &http.Client{Timeout: 4 * time.Second}
+
+	// 1. 常规免密附着模式：/ 与 /assets/* 必须优先返回桌面内置最新前端，/api/* 正常反代至上游
+	for _, route := range []string{"/", "/tg"} {
+		resp, gErr := client.Get(px.BaseURL() + route)
+		if gErr != nil {
+			t.Fatalf("GET %s 失败: %v", route, gErr)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if string(raw) != "NEW_DESKTOP_EMBEDDED_FRONTEND_V2" {
+			t.Fatalf("attach 模式 %s 应返回桌面内置最新前端而非旧版上游页面，实际=%q", route, string(raw))
+		}
+	}
+
+	jsResp, err := client.Get(px.BaseURL() + "/assets/index-new.js")
+	if err != nil {
+		t.Fatalf("GET /assets/index-new.js 失败: %v", err)
+	}
+	jsBody, _ := io.ReadAll(jsResp.Body)
+	_ = jsResp.Body.Close()
+	if !strings.Contains(string(jsBody), "NEW_DESKTOP_BUNDLE") {
+		t.Fatalf("attach 模式静态资源未走内置前端: %q", string(jsBody))
+	}
+
+	apiResp, err := client.Get(px.BaseURL() + "/api/overview")
+	if err != nil {
+		t.Fatalf("GET /api/overview 失败: %v", err)
+	}
+	apiBody, _ := io.ReadAll(apiResp.Body)
+	_ = apiResp.Body.Close()
+	if !strings.Contains(string(apiBody), `"from_upstream":true`) {
+		t.Fatalf("/api/overview 未正常转发至上游后台服务: %q", string(apiBody))
+	}
+
+	// 2. 上游开启 --require-auth 且尚未登录时，/ 应回退展示上游 PIN 登录页；登录成功后恢复返回桌面内置最新前端
+	requireAuth.Store(true)
+	unauthResp, err := client.Get(px.BaseURL() + "/")
+	if err != nil {
+		t.Fatalf("未登录请求 / 失败: %v", err)
+	}
+	unauthBody, _ := io.ReadAll(unauthResp.Body)
+	_ = unauthResp.Body.Close()
+	if string(unauthBody) != "UPSTREAM_PIN_LOGIN_PAGE" {
+		t.Fatalf("--require-auth 未登录时应回退展示上游 PIN 登录页，实际=%q", string(unauthBody))
+	}
+
+	loginReq, _ := http.NewRequest(http.MethodPost, px.BaseURL()+"/api/lan-auth", strings.NewReader(`{"pin":"1234"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.Header.Set("Origin", px.BaseURL())
+	loginReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	loginResp, err := client.Do(loginReq)
+	if err != nil || loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("反代登录失败: resp=%v err=%v", loginResp, err)
+	}
+	_ = loginResp.Body.Close()
+
+	authedResp, err := client.Get(px.BaseURL() + "/")
+	if err != nil {
+		t.Fatalf("登录后请求 / 失败: %v", err)
+	}
+	authedBody, _ := io.ReadAll(authedResp.Body)
+	_ = authedResp.Body.Close()
+	if string(authedBody) != "NEW_DESKTOP_EMBEDDED_FRONTEND_V2" {
+		t.Fatalf("--require-auth 登录后应立即恢复加载桌面内置最新前端，实际=%q", string(authedBody))
+	}
+}
+
+func TestTakeoverCLIServiceFromAttachViaHTTPNoDeadlock(t *testing.T) {
+	dir := t.TempDir()
+	legacyEng, err := app.Start(app.Options{
+		Config: &config.Config{
+			Host:       "127.0.0.1",
+			Port:       0,
+			DataDir:    dir,
+			DisableKey: true,
+		},
+		SkipRuntimeFile: true,
+	})
+	if err != nil {
+		t.Fatalf("启动模拟旧版后台服务失败: %v", err)
+	}
+	defer legacyEng.Close(context.Background())
+
+	legacyPort := legacyEng.Port()
+	paths := DesktopPaths{
+		ConfigFile:     filepath.Join(dir, "desktop.json"),
+		DefaultDataDir: dir,
+	}
+	ctrl := newDesktopController(paths, dir)
+	ctrl.cfg.LocalPort = legacyPort
+
+	var legacyInstalled atomic.Bool
+	legacyInstalled.Store(true)
+	ctrl.serviceStatusGetter = func() service.Status {
+		return service.Status{
+			Supported: true,
+			Installed: legacyInstalled.Load(),
+		}
+	}
+	ctrl.serviceUninstaller = func() error {
+		legacyInstalled.Store(false)
+		// 模拟 launchctl unload 触发旧版后台服务异步退出释放端口
+		go func() {
+			time.Sleep(80 * time.Millisecond)
+			_ = legacyEng.Close(context.Background())
+		}()
+		return nil
+	}
+
+	if err := ctrl.startBackend(); err != nil {
+		t.Fatalf("桌面控制器启动失败: %v", err)
+	}
+	defer ctrl.stopBackend(context.Background())
+
+	if ctrl.activeMode != "attach" {
+		t.Fatalf("初始应进入 attach 模式，实际=%s", ctrl.activeMode)
+	}
+	attachBase := ctrl.CurrentBaseURL()
+
+	type httpRes struct {
+		code int
+		body []byte
+		err  error
+	}
+	done := make(chan httpRes, 1)
+	go func() {
+		client := &http.Client{Timeout: 4 * time.Second}
+		req, rErr := http.NewRequest(http.MethodPost, attachBase+"/api/host/takeover-cli-service", strings.NewReader(`{}`))
+		if rErr != nil {
+			done <- httpRes{err: rErr}
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", attachBase)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		resp, dErr := client.Do(req)
+		if dErr != nil {
+			done <- httpRes{err: dErr}
+			return
+		}
+		raw, rErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		done <- httpRes{code: resp.StatusCode, body: raw, err: rErr}
+	}()
+
+	var res httpRes
+	select {
+	case res = <-done:
+	case <-time.After(4 * time.Second):
+		t.Fatal("死锁回归失败：POST /api/host/takeover-cli-service 超过 4 秒未返回")
+	}
+	if res.err != nil || res.code != http.StatusOK {
+		t.Fatalf("一键接管请求失败: code=%d err=%v body=%s", res.code, res.err, string(res.body))
+	}
+
+	var st server.HostState
+	if err := json.Unmarshal(res.body, &st); err != nil {
+		t.Fatalf("解析接管后 HostState 失败: %v", err)
+	}
+	if st.Mode != "local" || st.CLIAutostartWarn {
+		t.Fatalf("接管后应切至 local 模式且消除 CLIAutostartWarn: %+v", st)
+	}
+
+	localBase := ctrl.CurrentBaseURL()
+	hResp, err := http.Get(localBase + "/api/health")
+	if err != nil {
+		t.Fatalf("接管后请求新桌面单进程内核 /api/health 失败: %v", err)
+	}
+	_ = hResp.Body.Close()
+	if hResp.StatusCode != http.StatusOK {
+		t.Fatalf("接管后新内核 /api/health 状态异常: %d", hResp.StatusCode)
+	}
+}
+
+func TestBuildDesktopNotificationOptionsCrossPlatform(t *testing.T) {
+	basePayload := notify.DesktopNotifyPayload{
+		Title:    "验证码 884820 · GitHub",
+		Subtitle: "收件号: dev@example.com",
+		Body:     "Sign in verification code",
+		Sound:    true,
+	}
+
+	// 1. Windows: 必须清空 ThreadID 防止非法 <header> 触发「新通知」降级，并将 Subtitle 合并进 Body、清空 Subtitle
+	winOpts := buildDesktopNotificationOptions("windows", "notif-win-1", basePayload)
+	if winOpts.ID != "notif-win-1" || winOpts.Title != basePayload.Title {
+		t.Fatalf("Windows 基础字段异常: %+v", winOpts)
+	}
+	if winOpts.ThreadID != "" {
+		t.Fatalf("Windows ThreadID 必须为空以规避无 arguments 的非法 <header>，实际=%q", winOpts.ThreadID)
+	}
+	if winOpts.Subtitle != "" {
+		t.Fatalf("Windows Subtitle 应清空避免激活载荷冗余，实际=%q", winOpts.Subtitle)
+	}
+	wantWinBody := "收件号: dev@example.com\nSign in verification code"
+	if winOpts.Body != wantWinBody {
+		t.Fatalf("Windows Body 应合并 Subtitle 与 Body: got=%q want=%q", winOpts.Body, wantWinBody)
+	}
+	if winOpts.Sound != nil {
+		t.Fatalf("Sound=true 时不应设置 Silent，实际=%+v", winOpts.Sound)
+	}
+
+	// Windows 边界场景：仅 Subtitle、仅 Body、Body 已包含 Subtitle 前缀防重、以及静音透传
+	winOnlySub := buildDesktopNotificationOptions("windows", "notif-win-2", notify.DesktopNotifyPayload{
+		Title:    "新邮件",
+		Subtitle: "  收件号: only-sub@example.com  ",
+		Body:     "   ",
+		Sound:    false,
+	})
+	if winOnlySub.Body != "收件号: only-sub@example.com" || winOnlySub.Subtitle != "" {
+		t.Fatalf("Windows 仅 Subtitle 边界异常: %+v", winOnlySub)
+	}
+	if winOnlySub.Sound == nil || !winOnlySub.Sound.Silent {
+		t.Fatalf("Sound=false 时必须透传 Silent=true，实际=%+v", winOnlySub.Sound)
+	}
+
+	winOnlyBody := buildDesktopNotificationOptions("windows", "notif-win-3", notify.DesktopNotifyPayload{
+		Title: "新邮件",
+		Body:  "仅正文通知",
+		Sound: true,
+	})
+	if winOnlyBody.Body != "仅正文通知" || winOnlyBody.Subtitle != "" {
+		t.Fatalf("Windows 仅 Body 边界异常: %+v", winOnlyBody)
+	}
+
+	winAlreadyPrefixed := buildDesktopNotificationOptions("windows", "notif-win-4", notify.DesktopNotifyPayload{
+		Title:    "新邮件",
+		Subtitle: "收件号: dev@example.com",
+		Body:     "收件号: dev@example.com\n已有前缀正文",
+		Sound:    true,
+	})
+	if winAlreadyPrefixed.Body != "收件号: dev@example.com\n已有前缀正文" {
+		t.Fatalf("Windows Body 已含 Subtitle 前缀时不应重复拼接: %q", winAlreadyPrefixed.Body)
+	}
+
+	// 2. macOS (darwin): 保留三层原生字段与 maillite-inbox 分组聚合标识
+	macOpts := buildDesktopNotificationOptions("darwin", "notif-mac-1", basePayload)
+	if macOpts.ThreadID != "maillite-inbox" || macOpts.Subtitle != basePayload.Subtitle || macOpts.Body != basePayload.Body {
+		t.Fatalf("macOS 应保留独立 Subtitle/Body 与 maillite-inbox ThreadID: %+v", macOpts)
+	}
+
+	// 3. Linux: 保留独立 Subtitle/Body 交由 Wails D-Bus 层拼接，并将 ThreadID 设为 freedesktop 标准 email.arrived
+	linuxOpts := buildDesktopNotificationOptions("linux", "notif-linux-1", basePayload)
+	if linuxOpts.ThreadID != "email.arrived" || linuxOpts.Subtitle != basePayload.Subtitle || linuxOpts.Body != basePayload.Body {
+		t.Fatalf("Linux 应保留独立 Subtitle/Body 与 email.arrived ThreadID: %+v", linuxOpts)
 	}
 }

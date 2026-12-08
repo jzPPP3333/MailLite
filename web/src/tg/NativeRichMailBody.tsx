@@ -1132,6 +1132,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       }
     };
 
+    let lastNotifiedHeight = -1;
     const syncLayoutAndHeight = (forceRefit = false) => {
       fitToAvailableWidth(forceRefit);
       if (!collapsible) return;
@@ -1139,13 +1140,11 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         scrollWrap.scrollHeight ||
         scrollWrap.getBoundingClientRect().height ||
         0;
-      setContentHeight((prev) => {
-        if (Math.abs(prev - h) >= 2) {
-          onContentResizeRef.current?.();
-          return h;
-        }
-        return prev;
-      });
+      if (lastNotifiedHeight < 0 || Math.abs(lastNotifiedHeight - h) >= 2) {
+        lastNotifiedHeight = h;
+        setContentHeight((prev) => (Math.abs(prev - h) >= 2 ? h : prev));
+        onContentResizeRef.current?.();
+      }
     };
 
     syncLayoutAndHeight(true);

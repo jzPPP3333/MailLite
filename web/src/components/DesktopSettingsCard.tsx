@@ -18,6 +18,7 @@ import {
   refreshHostState,
   subscribeHostState,
   switchHostConnectionMode,
+  takeoverHostCLIService,
   updateHostPrefs,
   type HostCloseAction,
   type HostState,
@@ -28,6 +29,7 @@ export const DesktopSettingsCard: React.FC = () => {
   const [host, setHost] = useState<HostState>(() => getCachedHostState());
   const [saving, setSaving] = useState(false);
   const [migrating, setMigrating] = useState(false);
+  const [takingOver, setTakingOver] = useState(false);
   const [connMode, setConnMode] = useState<'local' | 'remote'>(
     host.mode === 'remote' ? 'remote' : 'local'
   );
@@ -131,6 +133,34 @@ export const DesktopSettingsCard: React.FC = () => {
     }
   };
 
+  const handleTakeoverCLIService = async () => {
+    setTakingOver(true);
+    setFeedback(null);
+    try {
+      const res = await takeoverHostCLIService();
+      if (!res.ok) {
+        showMsg(
+          'err',
+          res.error ||
+            tr(
+              '停用并接管旧后台服务失败',
+              'Failed to stop and take over legacy background service'
+            )
+        );
+      } else {
+        showMsg(
+          'ok',
+          tr(
+            '已停用旧版后台服务并由桌面客户端单进程接管，可按需开启下方桌面开机自启',
+            'Legacy service unloaded and taken over by Desktop App. You can now enable Launch at Login below.'
+          )
+        );
+      }
+    } finally {
+      setTakingOver(false);
+    }
+  };
+
   const modeBadge =
     host.mode === 'remote'
       ? tr('远程服务器', 'Remote Server')
@@ -177,14 +207,25 @@ export const DesktopSettingsCard: React.FC = () => {
       )}
 
       {host.cli_autostart_warn && (
-        <div className="flex items-start gap-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-700/40 text-[11px] text-amber-800 dark:text-amber-300">
-          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-          <span>
-            {tr(
-              '检测到本机仍安装了旧版命令行 LaunchAgent 自启服务，桌面端已自动附着复用它；如希望完全改由桌面端托管，可在终端执行 maillite service uninstall 后开启下方桌面开机自启。',
-              'Legacy CLI LaunchAgent detected and safely attached. Run `maillite service uninstall` if you prefer the desktop app to own startup.'
-            )}
-          </span>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-700/40 text-[11px] text-amber-900 dark:text-amber-200">
+          <div className="flex items-start gap-2 leading-relaxed">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <span>
+              {tr(
+                '检测到本机仍安装了旧版命令行 LaunchAgent 自启服务，桌面端已自动附着复用它；点击右侧按钮即可一键停用旧服务并改由桌面端直接托管。',
+                'Legacy CLI LaunchAgent detected and safely attached. Click Take Over Now to unload the legacy agent and let the desktop app own startup.'
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={takingOver || saving}
+            onClick={() => void handleTakeoverCLIService()}
+            className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium cursor-pointer disabled:opacity-50 transition-colors"
+          >
+            {takingOver && <RefreshCw className="w-3 h-3 animate-spin" />}
+            <span>{tr('一键停用并由桌面端接管', 'Take Over Now')}</span>
+          </button>
         </div>
       )}
 

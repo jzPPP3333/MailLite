@@ -6,6 +6,44 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [Unreleased]
 
+### 🇨🇳 更新说明（简体中文）
+
+#### 新增与改进
+- **列表触底分页与上滑加载更早邮件**：`/tg` 会话列表与 `/` 邮件列表支持触底自动加载下一页；`/tg` 对话流上滑到顶自动补拉历史邮件，并锁定当前视口位置防止画面跳动。
+- **多轮连续回复、必填主题与官方邮件反馈（Full 版）**：发信与回复支持识别 `Reply-To` 并延续多轮 `References` 邮件线索；改为主题必填、正文可选，精简回复框冗余收件提示，并内置 `feedback@maillite.dev` 反馈直达入口。
+- **图片附件内联缩略图**：`/tg` 消息流对 15 MB 以内的光栅图片附件直接显示缩略图（PDF 等文档保持文件卡片点击预览），并支持按安全文件后缀识别 `application/octet-stream` 图片与 PDF。
+- **独立代理防直连回退与四段格式导入**：单账号启用自定义代理后，若代理未填或连接失败将直接阻断，不再回退本机直连；支持 `host:port:user:pass` 四段格式及 `邮箱----授权码----代理` 批量导入绑定。
+- **三栏石墨灰深色主题与 macOS 顶栏整合**：将 `/` 三栏界面、弹窗与邮件渲染统一为 `/tg` 同款石墨灰深色配色；macOS 桌面端将窗口红绿灯按钮并入 `/` 与 `/tg` 顶栏，并统一应用与 PWA 为 MailLite 图标。
+- **桌面端 `Attach` 模式内置前端与旧服务接管**：附着本机已有服务时直接加载桌面包内置的最新前端界面，并支持在桌面设置中一键停用旧版 CLI `LaunchAgent` 后台服务、改由桌面端接管。
+- **Docker 挂载目录权限自动对齐**：容器启动时自动检测 `/data` 挂载目录的宿主机 `UID:GID` 并通过 `su-exec` 降权运行（也支持显式传入 `PUID` / `PGID`），简化 NAS 部署配置。
+
+#### 问题修复
+- **跨平台桌面原生通知与权限检测**：修复 Windows 11 通知缺失发件人与收件邮箱副标题的问题；适配新版 macOS 通知权限检测与一键跳转系统设置，并在三端桌面及 `Remote` 模式下开放通知与自动复制验证码开关。
+- **写信草稿保留截图与附件（Full 版）**：关闭再重开写信弹窗或切换 `/tg` 会话时，除正文文字外同步保留已粘贴的截图与本地附件草稿。
+- **小写字母数字验证码识别与防误判**：支持提取含小写字母与数字组合的验证码，并过滤用户名、计量单位等易误判词组。
+- **`/tg` 滚动定位与分栏状态同步**：修复切入长会话未自动滚到底部、展开或收起正文后跳回最新消息、切换邮箱范围或分类时右栏未同步，以及顶栏常驻分拣蓝点的问题。
+- **深色邮件灰黑字提亮与 Windows 注册表读代理**：提亮深色背景下的低对比度炭黑文字且保留彩色品牌元素；Windows 端改为直接读取系统注册表获取代理，消除后台命令闪出黑框的问题。
+- **桌面打包配置与 IMAP 回退竞态修复**：补齐 Windows CI 的 NSIS 安装包构建与清单配置、修正 Linux GTK4 打包脚本，并修复 IMAP 协议解析回退时的并发竞态。
+
+### 🌐 What's New (English)
+
+#### Added & Changed
+- **Infinite Scroll & History Anchoring**: Added bottom pagination to the `/tg` chat list and `/` message list; scrolling to the top of a `/tg` chat loads older mail while keeping the current reading position steady.
+- **Multi-Turn Replies & Direct Feedback (Full)**: Preserved `Reply-To` routing and multi-turn `References` headers, required a subject line on send (body optional), and added direct email feedback (`feedback@maillite.dev`).
+- **Inline Image Attachment Thumbnails**: Rendered raster image attachments up to 15 MB directly inside `/tg` messages while keeping PDFs as clickable file cards, with extension-based MIME detection for `application/octet-stream` attachments.
+- **Fail-Closed Custom Proxy & 4-Segment Import**: Blocked direct-connection fallback when an account's custom proxy is missing or unreachable; added `host:port:user:pass` parsing and `email----password----proxy` bulk import binding.
+- **Unified Graphite Dark Theme & macOS Titlebar**: Matched `/` 3-pane views, modals, and dark-mode mail rendering to the `/tg` graphite palette, integrated macOS window controls into `/` and `/tg` topbars, and unified app/PWA icons under MailLite branding.
+- **Bundled UI & Service Takeover in `Attach` Mode**: Served the desktop app's embedded frontend when attached to a local daemon, and added one-click takeover in Desktop Settings to unload legacy CLI `LaunchAgent` services.
+- **Docker Volume Ownership Alignment**: Matched the host `/data` bind-mount `UID:GID` on container startup and dropped root privileges via `su-exec` (with optional `PUID` / `PGID` overrides) for NAS deployments.
+
+#### Fixed
+- **Desktop Notifications & Permission Checks**: Restored sender/recipient subtitles in Windows 11 toasts, added macOS permission checks with a System Settings shortcut, and unlocked notification toggles across all desktop modes.
+- **Draft Persistence for Screenshots & Attachments (Full)**: Preserved pasted screenshots and local file attachments alongside draft text when reopening the compose modal or switching `/tg` threads.
+- **Lowercase Alphanumeric OTPs & False-Positive Guards**: Extracted mixed lowercase-alphanumeric verification codes while filtering out usernames and measurement units.
+- **`/tg` Scroll Anchoring & Right-Pane Sync**: Fixed bottom scrolling when opening long chats, anchored scroll position when expanding or collapsing mail bodies, synced the right pane across mailbox/category filters, and removed the persistent triage dot.
+- **Dark-Mode Charcoal Text & Windows Registry Proxy**: Lifted low-contrast charcoal text on dark mail backgrounds without washing out brand colors, and read Windows system proxy settings via the native registry API to avoid console flashes.
+- **Desktop Packaging & IMAP Fallback Race**: Fixed Windows NSIS installer/manifest builds and Linux GTK4 packaging in CI, and resolved a concurrency race during IMAP wire-parser fallback.
+
 ---
 
 ## [v1.3.0] - 2026-12-07
