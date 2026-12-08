@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	// darkCtxBaseCanvasLum 对应暗色画布 #0f172a 的感知相对亮度
-	darkCtxBaseCanvasLum = 0.082
+	// darkCtxBaseCanvasLum 对应暗色画布 #1e1e20 的感知相对亮度（对齐 TeleMail / macOS 石墨灰深色画布）
+	darkCtxBaseCanvasLum = 0.119
 	// darkCtxLightSurfaceThreshold 用于判定节点是否位于高亮度彩色/浅色背景（如 #c6ff00 荧光黄绿按钮）之上
 	darkCtxLightSurfaceThreshold = 0.55
 )
@@ -124,7 +124,7 @@ type darkCtxAttrSpan struct {
 
 // adaptHTMLColorsWithBgContext 使用原位流式 HTML Tokenizer 维护父子背景亮度栈：
 // 1. 未涉及颜色改动的标签与文本 100% 字节级原样保留（不改变自闭合斜杠或实体编码）；
-// 2. 将浅灰白背景重映射为暗色（#0f172a / #162032），将暗底上的深色文字提亮为 #e2e8f0 / #cbd5e1；
+// 2. 将浅灰白背景重映射为中性石墨暗色（#1e1e20 / #262628），将暗底上的深色文字提亮为 #f2f2f7 / #d1d1d6；
 // 3. 在未被压暗的高亮度彩色按钮/卡片（如 #c6ff00 荧光绿）子树内，原样保留深色按钮文字（如 #0b0d0a），
 //    并为无显式 color 的亮色容器自动补齐深色文字兜底，根治“亮色按钮文字被误翻白消失”问题。
 func adaptHTMLColorsWithBgContext(rawHTML string) string {
@@ -983,7 +983,7 @@ func darkCtxInspectGradient(val string) (mapped string, lum float64, remapped bo
 		return val, 0, false, false
 	}
 	if allLightNeutral {
-		return replaced, 0.095, true, true
+		return replaced, 0.130, true, true
 	}
 	return val, lumSum / float64(colorCount), false, true
 }
@@ -1022,9 +1022,9 @@ func darkCtxRemapBgToken(raw string, allowBareHex bool) (string, float64, bool) 
 	lum := darkCtxLuminance(r, g, b)
 	if lum >= 0.78 && sat <= 0.25 {
 		if lum >= 0.93 {
-			return "#0f172a", darkCtxBaseCanvasLum, true
+			return "#1e1e20", darkCtxBaseCanvasLum, true
 		}
-		return "#162032", 0.115, true
+		return "#262628", 0.150, true
 	}
 	return "", 0, false
 }
@@ -1039,12 +1039,12 @@ func darkCtxRemapFgToken(raw string, allowBareHex bool) (string, bool) {
 	if lum <= 0.48 {
 		if sat <= 0.24 {
 			if lum <= 0.28 {
-				return "#e2e8f0", true
+				return "#f2f2f7", true
 			}
-			return "#cbd5e1", true
+			return "#d1d1d6", true
 		}
 		if b > r+25 && b > g+10 && lum <= 0.45 {
-			return "#60a5fa", true
+			return "#4da3ff", true
 		}
 	}
 	return "", false

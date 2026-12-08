@@ -209,16 +209,16 @@ export const MessageList: React.FC<MessageListProps> = ({
   return (
     <section
       style={{ '--mh-list-w': `${listWidth}px` } as React.CSSProperties}
-      className="w-full md:w-[var(--mh-list-w)] shrink-0 bg-white dark:bg-[#12161f] border-r border-slate-200 dark:border-slate-800 md:border md:border-[#dce1e9] md:dark:border-white/[0.08] md:rounded-2xl md:shadow-2xs md:overflow-hidden flex flex-col h-full safe-area-top"
+      className="w-full md:w-[var(--mh-list-w)] shrink-0 bg-white dark:bg-tg-canvas border-r border-black/[0.08] dark:border-white/[0.09] md:border md:border-[#dce1e9] md:dark:border-white/[0.08] md:rounded-2xl md:shadow-2xs md:overflow-hidden flex flex-col h-full safe-area-top"
     >
       {/* 顶部标题与全局动作栏（严格 h-14 px-3 与左右岛顶栏水平一字贯通） */}
-      <div className="h-14 px-3 flex items-center justify-between border-b border-[#eef1f6] dark:border-white/[0.07] shrink-0 desktop-drag-region">
+      <div className="h-14 px-3 flex items-center justify-between border-b border-[#eef1f6] dark:border-white/[0.08] shrink-0 desktop-drag-region">
         <div className="flex items-center gap-2 min-w-0">
           <button
             onClick={onOpenMobileMenu}
             title={tr('打开邮箱导航', 'Open mailbox menu')}
             aria-label={tr('打开邮箱导航', 'Open mailbox menu')}
-            className="md:hidden p-1.5 -ml-1 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="md:hidden p-1.5 -ml-1 rounded-lg text-slate-600 dark:text-tg-muted hover:bg-black/[0.055] dark:hover:bg-white/[0.08] dark:hover:text-white cursor-pointer"
           >
             <Menu className="w-4 h-4" />
           </button>
@@ -228,16 +228,16 @@ export const MessageList: React.FC<MessageListProps> = ({
               onClick={onExpandSidebar}
               title={tr('展开左侧邮箱栏', 'Expand sidebar')}
               aria-label={tr('展开左侧邮箱栏', 'Expand sidebar')}
-              className="hidden md:inline-flex p-1.5 -ml-0.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
+              className="hidden md:inline-flex p-1.5 -ml-0.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.055] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
             >
               <PanelLeftOpen className="w-4 h-4" />
             </button>
           )}
 
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-tg-text truncate">
             {title}
           </h2>
-          <span className="text-xs text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+          <span className="text-xs text-slate-400 dark:text-tg-subtle shrink-0 tabular-nums">
             ({total})
           </span>
         </div>
@@ -251,7 +251,7 @@ export const MessageList: React.FC<MessageListProps> = ({
               aria-label={tr('写信', 'Compose')}
               className={`${
                 sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'
-              } p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-white/[0.07] transition-colors cursor-pointer`}
+              } p-1.5 rounded-lg text-tg-accent-ink hover:bg-tg-accent/10 dark:text-tg-accent-soft dark:hover:bg-white/[0.08] transition-colors cursor-pointer`}
             >
               <SquarePen className="w-4 h-4" />
             </button>
@@ -264,7 +264,7 @@ export const MessageList: React.FC<MessageListProps> = ({
               title={tr('切换 Telegram 对话看信 (/tg)', 'Switch to Telegram Chat View (/tg)')}
               className={`${
                 sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'
-              } p-1.5 rounded-lg text-tg-accent-ink hover:bg-sky-50 dark:text-tg-accent-soft dark:hover:bg-white/[0.07] transition-colors`}
+              } p-1.5 rounded-lg text-tg-accent-ink hover:bg-sky-50 dark:text-tg-accent-soft dark:hover:bg-white/[0.08] transition-colors`}
             >
               <Send className="w-4 h-4" />
             </a>
@@ -273,7 +273,7 @@ export const MessageList: React.FC<MessageListProps> = ({
           <span className={sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'}>
             <LangSwitchButton
               compact
-              className="text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-white/[0.07]"
+              className="text-slate-500 hover:text-slate-900 hover:bg-black/[0.055] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.08]"
             />
           </span>
 
@@ -282,7 +282,7 @@ export const MessageList: React.FC<MessageListProps> = ({
             title={themeTooltip}
             className={`${
               sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'
-            } p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-white/[0.07] transition-colors cursor-pointer`}
+            } p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.055] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer`}
           >
             {resolvedTheme === 'dark' ? (
               <Sun className="w-4 h-4 text-amber-400" />
@@ -308,7 +308,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                   : tr('此邮箱已全部已读', 'All emails in this mailbox are read')
                 : tr('当前视图全部标为已读', 'Mark all as read')
             }
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-40 disabled:pointer-events-none dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.055] disabled:opacity-40 disabled:pointer-events-none dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
           >
             <CheckCheck className="w-4 h-4" />
           </button>
@@ -325,7 +325,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                 ? tr('立即同步此邮箱', 'Sync this mailbox now')
                 : tr('立即同步全部邮箱', 'Sync all mailboxes now')
             }
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.055] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
           >
             <RefreshCw
               className={`w-4 h-4 ${
@@ -334,7 +334,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                   (syncingSingleAccount || activeAccount.status === 'syncing'))
                   ? IS_LITE_EDITION
                     ? 'animate-spin text-emerald-600 dark:text-emerald-400'
-                    : 'animate-spin text-blue-600 dark:text-blue-400'
+                    : 'animate-spin text-tg-accent dark:text-tg-accent-soft'
                   : ''
               }`}
             />
@@ -343,9 +343,9 @@ export const MessageList: React.FC<MessageListProps> = ({
       </div>
 
       {/* 搜索框 + 四合一快速筛选胶囊 + 新鲜验证码条（严格锁定 px-3 垂直基准线） */}
-      <div className="px-3 py-2.5 border-b border-[#eef1f6] dark:border-white/[0.07] space-y-2 shrink-0">
+      <div className="px-3 py-2.5 border-b border-[#eef1f6] dark:border-white/[0.08] space-y-2 shrink-0">
         <div className="relative flex items-center">
-          <Search className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 absolute left-3 pointer-events-none" />
+          <Search className="w-3.5 h-3.5 text-slate-400 dark:text-tg-subtle absolute left-3 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
@@ -354,10 +354,10 @@ export const MessageList: React.FC<MessageListProps> = ({
               '搜索主题、发件人，或按 ⌘K 聚光灯...',
               'Search subject, sender, or press ⌘K...'
             )}
-            className={`w-full h-8 pl-8.5 pr-12 text-xs bg-[#f4f6f9] dark:bg-[#0b0e15] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 border border-transparent dark:border-white/[0.06] focus:bg-white dark:focus:bg-[#101520] rounded-[9px] outline-none transition-all ${
+            className={`w-full h-8 pl-8.5 pr-12 text-xs bg-[#f4f6f9] dark:bg-tg-canvas-deep text-slate-900 dark:text-tg-text placeholder:text-slate-400 dark:placeholder:text-tg-faint border border-transparent dark:border-white/[0.07] focus:bg-white dark:focus:bg-tg-input rounded-[9px] outline-none transition-all ${
               IS_LITE_EDITION
                 ? 'focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15'
-                : 'focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15'
+                : 'focus:border-tg-accent focus:ring-2 focus:ring-tg-accent/18'
             }`}
           />
           {searchQuery ? (
@@ -365,7 +365,7 @@ export const MessageList: React.FC<MessageListProps> = ({
               onClick={() => onSearchChange('')}
               title={tr('清空搜索', 'Clear search')}
               aria-label={tr('清空搜索', 'Clear search')}
-              className="absolute right-2.5 text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300 cursor-pointer"
+              className="absolute right-2.5 text-slate-400 hover:text-slate-600 dark:text-tg-subtle dark:hover:text-white cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -382,7 +382,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                   '打开聚光灯全文搜索与快捷指令面板',
                   'Open Spotlight Command & Search Palette'
                 )}
-                className="absolute right-1.5 px-1.5 py-0.5 rounded-[5px] bg-white hover:bg-slate-50 dark:bg-[#161b26] dark:hover:bg-[#1d2433] border border-slate-200/85 dark:border-white/[0.08] text-[10px] font-mono text-slate-500 dark:text-slate-400 shadow-2xs cursor-pointer transition-colors"
+                className="absolute right-1.5 px-1.5 py-0.5 rounded-[5px] bg-white hover:bg-slate-50 dark:bg-tg-panel dark:hover:bg-tg-surface border border-slate-200/85 dark:border-white/[0.09] text-[10px] font-mono text-slate-500 dark:text-tg-muted shadow-2xs cursor-pointer transition-colors"
               >
                 ⌘K
               </button>
@@ -400,7 +400,7 @@ export const MessageList: React.FC<MessageListProps> = ({
               const active = selectedFilter === p.key;
               const activeCls = IS_LITE_EDITION
                 ? 'bg-emerald-600 text-white font-semibold'
-                : 'bg-slate-900 text-white dark:bg-blue-600 dark:text-white font-semibold';
+                : 'bg-slate-900 text-white dark:bg-tg-accent dark:text-white font-semibold';
               return (
                 <button
                   key={p.key}
@@ -411,7 +411,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                   className={`px-2.5 py-1 rounded-[7px] text-[11.5px] inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer ${
                     active
                       ? activeCls
-                      : 'bg-[#f4f6f9] hover:bg-slate-200/75 text-slate-600 dark:bg-[#171c27] dark:hover:bg-white/[0.1] dark:text-slate-400 font-medium'
+                      : 'bg-[#f4f6f9] hover:bg-slate-200/75 text-slate-600 dark:bg-tg-panel dark:hover:bg-tg-surface dark:text-tg-muted dark:hover:text-tg-text font-medium'
                   }`}
                 >
                   <span>{p.label}</span>
@@ -450,7 +450,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                 aria-label={tr('返回全部收件', 'Back to Inbox')}
                 className={`${
                   sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'
-                } ml-auto items-center gap-0.5 px-2 py-1 rounded-[7px] bg-[#f4f6f9] hover:bg-slate-200/80 dark:bg-[#171c27] dark:hover:bg-white/[0.1] text-[11px] font-medium text-slate-600 dark:text-slate-300 shrink-0 transition-colors cursor-pointer`}
+                } ml-auto items-center gap-0.5 px-2 py-1 rounded-[7px] bg-[#f4f6f9] hover:bg-slate-200/80 dark:bg-tg-panel dark:hover:bg-tg-surface text-[11px] font-medium text-slate-600 dark:text-tg-text shrink-0 transition-colors cursor-pointer`}
               >
                 <X className="w-3 h-3" />
                 <span>{tr('全部邮箱', 'All')}</span>
@@ -706,14 +706,14 @@ export const MessageList: React.FC<MessageListProps> = ({
         className="flex-1 overflow-y-auto px-3 py-2 space-y-1 safe-area-bottom"
       >
         {loading && messages.length === 0 ? (
-          <div className="p-8 text-center text-xs text-slate-400 dark:text-slate-500">
+          <div className="p-8 text-center text-xs text-slate-400 dark:text-tg-faint">
             {tr('正在加载邮件列表...', 'Loading messages...')}
           </div>
         ) : messages.length === 0 ? (
-          <div className="p-10 text-center flex flex-col items-center justify-center text-slate-400 dark:text-slate-500">
+          <div className="p-10 text-center flex flex-col items-center justify-center text-slate-400 dark:text-tg-faint">
             {selectedFilter === 'unread' && !searchQuery.trim() ? (
               <>
-                <MailCheck className="w-9 h-9 text-slate-300 dark:text-slate-700 mb-2 stroke-[1.5]" />
+                <MailCheck className="w-9 h-9 text-slate-300 dark:text-white/[0.18] mb-2 stroke-[1.5]" />
                 <p className="text-xs">
                   {activeAccount
                     ? tr('此邮箱当前没有未读邮件', 'No unread emails in this mailbox')
@@ -726,7 +726,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                     className={`mt-3 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                       IS_LITE_EDITION
                         ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25'
-                        : 'bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/25'
+                        : 'bg-tg-accent/12 text-tg-accent-ink hover:bg-tg-accent/20 dark:bg-tg-elevated dark:text-tg-accent-soft dark:hover:bg-tg-hover'
                     }`}
                   >
                     {tr(
@@ -738,7 +738,7 @@ export const MessageList: React.FC<MessageListProps> = ({
               </>
             ) : (
               <>
-                <Inbox className="w-9 h-9 text-slate-300 dark:text-slate-700 mb-2 stroke-[1.5]" />
+                <Inbox className="w-9 h-9 text-slate-300 dark:text-white/[0.18] mb-2 stroke-[1.5]" />
                 <p className="text-xs">{tr('暂无匹配的邮件', 'No matching messages')}</p>
               </>
             )}
@@ -779,13 +779,13 @@ export const MessageList: React.FC<MessageListProps> = ({
                   } cursor-pointer relative flex items-start gap-2.5 ${
                     highlighted
                       ? IS_LITE_EDITION
-                        ? 'bg-emerald-50 border-emerald-400 ring-2 ring-emerald-500/70 shadow-sm dark:bg-emerald-950/50 dark:border-emerald-500/70'
-                        : 'bg-blue-50 border-blue-400 ring-2 ring-blue-500/70 shadow-sm dark:bg-blue-950/60 dark:border-blue-500/70'
+                        ? 'bg-emerald-50 border-emerald-400 ring-2 ring-emerald-500/70 shadow-sm dark:bg-tg-panel-alt dark:border-emerald-400/70 dark:ring-emerald-500/50'
+                        : 'bg-blue-50 border-tg-accent/60 ring-2 ring-tg-accent/65 shadow-sm dark:bg-tg-panel-alt dark:border-tg-accent-soft/65 dark:ring-tg-accent/55'
                       : selected
                       ? IS_LITE_EDITION
-                        ? 'bg-emerald-50/75 border-emerald-200 dark:bg-emerald-950/35 dark:border-emerald-500/35'
-                        : 'bg-[#f5f8ff] border-blue-200/95 dark:bg-[#182132] dark:border-blue-500/38'
-                      : 'border-transparent hover:bg-slate-50 hover:border-slate-200/80 dark:hover:bg-[#161c27] dark:hover:border-white/[0.08]'
+                        ? 'bg-emerald-50/75 border-emerald-200 dark:bg-tg-panel-alt dark:border-emerald-400/35'
+                        : 'bg-[#f5f8ff] border-blue-200/95 dark:bg-tg-panel-alt dark:border-white/[0.12]'
+                      : 'border-transparent hover:bg-slate-50 hover:border-slate-200/80 dark:hover:bg-tg-panel/85 dark:hover:border-white/[0.07]'
                   }`}
                 >
                   <SenderAvatar
@@ -804,22 +804,22 @@ export const MessageList: React.FC<MessageListProps> = ({
                             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                               IS_LITE_EDITION
                                 ? 'bg-emerald-600 dark:bg-emerald-400'
-                                : 'bg-blue-600 dark:bg-blue-400'
+                                : 'bg-tg-accent dark:bg-tg-accent-soft'
                             }`}
                           />
                         )}
                         <span
                           className={`text-[12.5px] truncate ${
                             !msg.is_read
-                              ? 'font-semibold text-slate-900 dark:text-slate-100'
-                              : 'font-medium text-slate-600 dark:text-slate-400'
+                              ? 'font-semibold text-[#1d1d1f] dark:text-tg-text'
+                              : 'font-medium text-slate-600 dark:text-tg-muted'
                           }`}
                         >
                           {sender}
                         </span>
 
                         {shortAcc && (
-                          <span className="inline-flex items-center gap-1 text-[10.5px] text-slate-400 dark:text-slate-500 shrink-0 max-w-[106px] truncate">
+                          <span className="inline-flex items-center gap-1 text-[10.5px] text-slate-400 dark:text-tg-subtle shrink-0 max-w-[106px] truncate">
                             <span
                               className={`w-1.5 h-1.5 rounded-full shrink-0 ${getProviderDotColor(
                                 msg.account_provider
@@ -841,7 +841,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                           )}
                       </div>
 
-                      <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums md:group-hover:opacity-0 transition-opacity">
+                      <span className="text-[11px] text-slate-400 dark:text-tg-subtle shrink-0 tabular-nums md:group-hover:opacity-0 transition-opacity">
                         {formatLocalizedRelativeTime(msg.received_at, isEn)}
                       </span>
                     </div>
@@ -851,8 +851,8 @@ export const MessageList: React.FC<MessageListProps> = ({
                       <div
                         className={`text-xs truncate ${
                           !msg.is_read
-                            ? 'font-medium text-slate-800 dark:text-slate-200'
-                            : 'text-slate-500 dark:text-slate-400'
+                            ? 'font-medium text-slate-800 dark:text-[#e5e5ea]'
+                            : 'text-slate-500 dark:text-tg-muted'
                         }`}
                       >
                         {msg.subject || tr('（无主题）', '(No subject)')}
@@ -867,7 +867,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                             className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-[1px] rounded-[5px] text-[10.8px] font-mono font-semibold border transition-all cursor-pointer ${
                               isCopied
                                 ? 'bg-emerald-600 text-white border-emerald-600'
-                                : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-500/14 dark:text-emerald-300 dark:border-emerald-500/30 dark:hover:bg-emerald-500/25'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 dark:hover:bg-emerald-500/25'
                             }`}
                           >
                             {isCopied ? (
@@ -885,7 +885,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                         ) : (
                           <>
                             {msg.has_attachments && (
-                              <Paperclip className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
+                              <Paperclip className="w-3.5 h-3.5 text-slate-400 dark:text-tg-subtle" />
                             )}
                             {msg.is_starred && (
                               <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
@@ -897,7 +897,7 @@ export const MessageList: React.FC<MessageListProps> = ({
 
                     {/* 第三行：单行摘要 */}
                     {msg.snippet && (
-                      <p className="mt-0.5 text-[11.2px] text-slate-400 dark:text-slate-500 line-clamp-1">
+                      <p className="mt-0.5 text-[11.2px] text-slate-400 dark:text-tg-subtle line-clamp-1">
                         {msg.snippet}
                       </p>
                     )}
@@ -906,7 +906,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                   {/* 桌面端行悬停原地快捷操作组 */}
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="hidden md:group-hover:flex items-center gap-0.5 absolute right-2 top-1.5 bg-white dark:bg-[#1e2534] border border-slate-200/95 dark:border-white/12 rounded-[7px] px-1 py-0.5 shadow-xs z-10"
+                    className="hidden md:group-hover:flex items-center gap-0.5 absolute right-2 top-1.5 bg-white dark:bg-tg-elevated border border-slate-200/95 dark:border-white/[0.12] rounded-[7px] px-1 py-0.5 shadow-xs z-10"
                   >
                     {msg.otp_code && (
                       <button
@@ -933,7 +933,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                             ? tr('标为未读 (U)', 'Mark Unread (U)')
                             : tr('标为已读 (U)', 'Mark Read (U)')
                         }
-                        className="p-1 rounded-[5px] text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"
+                        className="p-1 rounded-[5px] text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
                       >
                         {msg.is_read ? (
                           <Mail className="w-3.5 h-3.5" />
@@ -951,7 +951,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                           ? tr('取消星标 (S)', 'Unstar (S)')
                           : tr('加星标 (S)', 'Star (S)')
                       }
-                      className="p-1 rounded-[5px] text-slate-500 hover:text-amber-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-amber-400 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                      className="p-1 rounded-[5px] text-slate-500 hover:text-amber-500 hover:bg-slate-100 dark:text-tg-muted dark:hover:text-amber-400 dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
                     >
                       <Star
                         className={`w-3.5 h-3.5 ${
@@ -965,7 +965,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                         type="button"
                         onClick={() => onDeleteMessage(msg)}
                         title={tr('删除 (#)', 'Delete (#)')}
-                        className="p-1 rounded-[5px] text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:text-slate-300 dark:hover:text-rose-400 dark:hover:bg-rose-500/15 transition-colors cursor-pointer"
+                        className="p-1 rounded-[5px] text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:text-tg-muted dark:hover:text-rose-400 dark:hover:bg-rose-500/15 transition-colors cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -981,8 +981,8 @@ export const MessageList: React.FC<MessageListProps> = ({
                   onClick={onLoadMore}
                   className={`px-4 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                     IS_LITE_EDITION
-                      ? 'text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10'
-                      : 'text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-500/10'
+                      ? 'text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/12'
+                      : 'text-tg-accent-ink hover:bg-tg-accent/10 dark:text-tg-accent-soft dark:hover:bg-white/[0.07]'
                   }`}
                 >
                   {tr(

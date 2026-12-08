@@ -960,7 +960,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         word-break: break-word;
       }
       :where(.mh-rich-body a) {
-        color: ${adaptDarkColors ? '#60a5fa' : '#2563eb'};
+        color: ${adaptDarkColors ? '#4da3ff' : '#1273de'};
       }
       .mh-rich-body hr {
         border-color: ${
@@ -971,7 +971,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       }
       :where(.mh-rich-body blockquote) {
         border-left: 3px solid rgba(148, 163, 184, 0.35);
-        ${adaptDarkColors ? 'color: #cbd5e1;' : ''}
+        ${adaptDarkColors ? 'color: #d1d1d6;' : ''}
       }
       ::-webkit-scrollbar { width: 5px; height: 5px; }
       ::-webkit-scrollbar-track { background: transparent; }

@@ -308,7 +308,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium border transition-colors cursor-pointer shrink-0 ${
                   serviceStatus.installed
                     ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:border-emerald-500/30 dark:text-emerald-300'
-                    : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200'
+                    : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200 dark:bg-tg-surface dark:border-tg-border-strong dark:text-tg-text'
                 }`}
               >
                 <Power className="w-3.5 h-3.5" />
@@ -361,7 +361,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
               </label>
             )}
 
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-tg-surface/70 border border-slate-200 dark:border-tg-border-strong space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div className="sm:col-span-2">
                   <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
@@ -447,7 +447,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
               </div>
 
               {pairingData && (
-                <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center gap-3.5">
+                <div className="p-3 rounded-xl bg-white dark:bg-tg-canvas border border-slate-200 dark:border-tg-border flex flex-col sm:flex-row items-center gap-3.5">
                   <img
                     src={`data:image/svg+xml;utf8,${encodeURIComponent(
                       pairingData.qr_svg
@@ -507,7 +507,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
                   {lanUrls.map((u) => (
                     <div
                       key={u}
-                      className="flex items-center justify-between bg-white dark:bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800"
+                      className="flex items-center justify-between bg-white dark:bg-tg-canvas px-2.5 py-1 rounded-lg border border-slate-200 dark:border-tg-border"
                     >
                       <code className="font-mono text-blue-700 dark:text-blue-400 truncate">
                         {u}

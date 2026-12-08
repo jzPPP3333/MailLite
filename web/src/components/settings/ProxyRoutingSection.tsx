@@ -80,9 +80,9 @@ export const ProxyRoutingSection: React.FC<ProxyRoutingSectionProps> = ({
       </p>
 
       {candidates && (
-        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5">
+        <div className="p-3 rounded-xl bg-slate-50 dark:bg-tg-surface/70 border border-slate-200 dark:border-tg-border-strong space-y-1.5">
           {candidates.length === 0 ? (
-            <div className="text-slate-500 dark:text-slate-400">
+            <div className="text-slate-500 dark:text-tg-muted">
               {tr(
                 '未探测到常见本地代理端口，请确认代理客户端已启动。',
                 'No local proxy ports detected. Make sure your proxy client is running.'
@@ -92,7 +92,7 @@ export const ProxyRoutingSection: React.FC<ProxyRoutingSectionProps> = ({
             candidates.map((c, idx) => (
               <div
                 key={`${c.url}-${idx}`}
-                className="flex items-center justify-between gap-2 py-1 px-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800"
+                className="flex items-center justify-between gap-2 py-1 px-2 rounded-lg bg-white dark:bg-tg-canvas border border-slate-100 dark:border-tg-border"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   {c.reachable_gmail ? (

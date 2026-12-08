@@ -1162,7 +1162,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   };
 
   return (
-    <div className="h-dvh w-screen flex overflow-hidden bg-slate-50 md:bg-[#ebeef3] text-slate-900 dark:bg-slate-950 md:dark:bg-[#090c11] dark:text-slate-100 md:p-2.5 md:gap-2.5 relative desktop-workbench-shell desktop-drag-region">
+    <div className="h-dvh w-screen flex overflow-hidden bg-white md:bg-[#ebeef3] text-[#1d1d1f] dark:bg-tg-canvas md:dark:bg-tg-canvas-deep dark:text-tg-text md:p-2.5 md:gap-2.5 relative desktop-workbench-shell desktop-drag-region">
       <Sidebar
         counts={counts}
         accounts={accounts}
@@ -1257,8 +1257,12 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           <span
             className={`w-[3px] h-10 rounded-full transition-colors ${
               resizingList
-                ? 'bg-blue-500'
-                : 'bg-transparent group-hover:bg-blue-500/35'
+                ? IS_LITE_EDITION
+                  ? 'bg-emerald-500'
+                  : 'bg-tg-accent'
+                : IS_LITE_EDITION
+                ? 'bg-transparent group-hover:bg-emerald-500/35'
+                : 'bg-transparent group-hover:bg-tg-accent/40'
             }`}
           />
         </div>
@@ -1300,14 +1304,18 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
       {/* 删除 5 秒底部无损恢复胶囊 */}
       {deleteUndo && (
-        <div className="fixed left-1/2 bottom-5 z-50 px-4 py-2.5 rounded-full bg-slate-900/94 dark:bg-slate-800/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-2xl flex items-center gap-3 tg-toast-up max-w-[92vw]">
+        <div className="fixed left-1/2 bottom-5 z-50 px-4 py-2.5 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-2xl flex items-center gap-3 tg-toast-up max-w-[92vw]">
           <span className="truncate">
             {tr('已移至删除', 'Moved to Trash')}
           </span>
           <button
             type="button"
             onClick={handleUndoDelete}
-            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer transition-colors"
+            className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-white font-semibold cursor-pointer transition-colors ${
+              IS_LITE_EDITION
+                ? 'bg-emerald-600 hover:bg-emerald-500'
+                : 'bg-tg-accent hover:bg-tg-accent-hover'
+            }`}
           >
             <RotateCcw className="w-3 h-3" />
             <span>{tr('撤销', 'Undo')}</span>
@@ -1325,7 +1333,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
       {/* 发送成功轻量胶囊 Toast */}
       {!deleteUndo && sentToast && (
-        <div className="fixed left-1/2 bottom-5 z-50 px-4 py-2 rounded-full bg-slate-900/92 dark:bg-slate-800/95 backdrop-blur-xl border border-white/12 text-white text-xs shadow-xl flex items-center gap-2 tg-toast-up">
+        <div className="fixed left-1/2 bottom-5 z-50 px-4 py-2 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-xl flex items-center gap-2 tg-toast-up">
           <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <span>{sentToast}</span>
         </div>

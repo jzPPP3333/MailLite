@@ -353,7 +353,7 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
           </p>
 
           {totpSetup && !settings.totp_enabled && (
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-emerald-200 dark:border-emerald-800/60 space-y-3">
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-tg-surface/70 border border-emerald-200 dark:border-emerald-800/60 space-y-3">
               <div className="flex flex-col sm:flex-row items-center gap-3">
                 {totpSetup.qr_svg && (
                   <img
@@ -380,7 +380,7 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
                     </span>
                     <ExternalLink className="w-3 h-3" />
                   </a>
-                  <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700">
+                  <div className="flex items-center justify-between gap-2 bg-white dark:bg-tg-input px-2.5 py-1.5 rounded border border-slate-200 dark:border-tg-border-strong">
                     <code className="font-mono text-[11px] text-slate-800 dark:text-slate-200 break-all">
                       {totpSetup.secret}
                     </code>
@@ -419,7 +419,7 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
                     '第 2 步：输入 6 位动态数字确认开启',
                     'Step 2: Enter 6-digit code to confirm'
                   )}
-                  className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs outline-none focus:border-emerald-500"
+                  className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-tg-border-strong bg-white dark:bg-tg-input font-mono text-xs outline-none focus:border-emerald-500"
                 />
                 <button
                   type="button"
@@ -485,7 +485,7 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
                 'New read-only token generated (copy now — only masked suffix will be shown later):'
               )}
             </div>
-            <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800">
+            <div className="flex items-center justify-between gap-2 bg-white dark:bg-tg-input px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800">
               <code className="font-mono text-xs text-emerald-900 dark:text-emerald-200 break-all">
                 {freshApiToken}
               </code>

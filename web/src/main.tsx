@@ -261,13 +261,13 @@ class AppErrorBoundary extends React.Component<
     };
 
     return (
-      <div className="h-dvh w-screen flex items-center justify-center p-6 bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 desktop-titlebar-pad">
-        <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4">
+      <div className="h-dvh w-screen flex items-center justify-center p-6 bg-slate-50 text-slate-900 dark:bg-tg-canvas dark:text-tg-text desktop-titlebar-pad">
+        <div className="w-full max-w-md rounded-2xl bg-white dark:bg-tg-panel border border-slate-200 dark:border-tg-border-strong shadow-2xl p-6 space-y-4">
           <div className="space-y-1">
             <h2 className="text-base font-semibold">
               {isEn ? 'Interface Rendering Error' : '界面加载或渲染发生异常'}
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            <p className="text-xs text-slate-500 dark:text-tg-muted leading-relaxed">
               {isEn
                 ? 'Backend assets may have been updated or a view encountered an unexpected state. Your mailbox data is safe — reload to recover immediately.'
                 : '后台服务可能刚完成版本更新，或当前视图遇到异常状态。您的本地邮件数据安全无损，点击下方按钮即可立即恢复。'}
@@ -280,14 +280,14 @@ class AppErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="flex-1 py-2 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
+              className="flex-1 py-2 px-4 rounded-xl bg-tg-accent hover:bg-tg-accent-hover text-white text-xs font-semibold cursor-pointer"
             >
               {isEn ? 'Reload Interface' : '重新加载界面'}
             </button>
             <button
               type="button"
               onClick={handleSwitchAlternateView}
-              className="py-2 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
+              className="py-2 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-tg-surface dark:hover:bg-tg-elevated text-slate-700 dark:text-tg-text text-xs font-medium cursor-pointer"
             >
               {onTGRoute
                 ? isEn

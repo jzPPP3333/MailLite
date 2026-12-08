@@ -30,8 +30,8 @@ export const MailSandboxFrame: React.FC<MailSandboxFrameProps> = ({
   src,
   title,
   dark,
-  lightSurfaceClassName = 'bg-white border-slate-200 dark:border-slate-700 shadow-2xs',
-  darkSurfaceClassName = 'bg-slate-900 border-slate-800 shadow-2xs',
+  lightSurfaceClassName = 'bg-white border-slate-200 dark:border-white/[0.10] shadow-2xs',
+  darkSurfaceClassName = 'bg-tg-canvas border-tg-border shadow-2xs',
 }) => {
   const identity = resolveFrameIdentity(frameKey, contentIdentity);
   const [trackedKey, setTrackedKey] = useState(frameKey);
@@ -115,14 +115,14 @@ export const MailSandboxFrame: React.FC<MailSandboxFrameProps> = ({
             sandbox="allow-popups allow-popups-to-escape-sandbox"
             style={{
               colorScheme: slot.dark ? 'dark' : 'light',
-              backgroundColor: slot.dark ? '#0f172a' : '#ffffff',
+              backgroundColor: slot.dark ? '#1e1e20' : '#ffffff',
             }}
             className={`absolute inset-0 w-full h-full border-0 ${stateCls}`}
           />
         );
       })}
       {showSlowIndicator && pendingKey && hasReadyBackdrop && (
-        <div className="pointer-events-none absolute top-2.5 right-2.5 z-20 inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-900/55 text-white backdrop-blur-xs">
+        <div className="pointer-events-none absolute top-2.5 right-2.5 z-20 inline-flex items-center justify-center w-6 h-6 rounded-full bg-black/55 text-white backdrop-blur-xs">
           <Loader2 className="w-3.5 h-3.5 animate-spin" />
         </div>
       )}

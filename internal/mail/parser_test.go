@@ -97,7 +97,7 @@ func TestParseGBKMultipartMessageAndCIDRewrite(t *testing.T) {
 		TextBody:       "Plain OTP: 123456",
 	}
 	darkPlainHTML := BuildSafeHTMLWithTheme(plainDetail, true)
-	if !strings.Contains(darkPlainHTML, "background: #0f172a") || strings.Contains(darkPlainHTML, "mh-mail-canvas") {
+	if !strings.Contains(darkPlainHTML, "background: #1e1e20") || strings.Contains(darkPlainHTML, "mh-mail-canvas") {
 		t.Fatalf("BuildSafeHTMLWithTheme(plain, true) 应输出原生深色背景而不加反色滤镜")
 	}
 }
@@ -416,10 +416,10 @@ func TestBuildSafeHTMLNoFOITAndZeroFilterDarkMode(t *testing.T) {
 	if strings.Contains(darkDoc, "filter: invert(") {
 		t.Fatalf("夜间 HTML 不应再使用易致 WKWebView 黑屏的 GPU filter:invert")
 	}
-	if !strings.Contains(darkDoc, "background-color: #0f172a") || !strings.Contains(darkDoc, "color: #e2e8f0") {
+	if !strings.Contains(darkDoc, "background-color: #1e1e20") || !strings.Contains(darkDoc, "color: #f2f2f7") {
 		t.Fatalf("夜间 HTML 未正确自适应浅背景与暗文字: %s", darkDoc)
 	}
-	if !strings.Contains(darkDoc, "background: #0f172a !important") || !strings.Contains(darkDoc, "color: #e2e8f0 !important") {
+	if !strings.Contains(darkDoc, "background: #1e1e20 !important") || !strings.Contains(darkDoc, "color: #f2f2f7 !important") {
 		t.Fatalf("夜间 HTML 未正确保留 !important 或未正确解析含空格的 rgb(...) 背景色: %s", darkDoc)
 	}
 	if !strings.Contains(darkDoc, "#1a73e8") {
@@ -449,7 +449,7 @@ func TestImgQuoteAwareRegexAndDataAttrDarkModePreservation(t *testing.T) {
 	if !strings.Contains(darkDoc, `data-style="background:#ffffff;color:#000000"`) {
 		t.Fatalf("data-style 不应被误当作内联 style 属性重映射: %s", darkDoc)
 	}
-	if !strings.Contains(darkDoc, ` bgcolor="#0f172a"`) || !strings.Contains(darkDoc, ` style="background: #0f172a; color: #e2e8f0;"`) {
+	if !strings.Contains(darkDoc, ` bgcolor="#1e1e20"`) || !strings.Contains(darkDoc, ` style="background: #1e1e20; color: #f2f2f7;"`) {
 		t.Fatalf("真实 bgcolor 与 style 应正常完成夜间重映射且保留前导空白: %s", darkDoc)
 	}
 	if !strings.Contains(darkDoc, `<img alt="score 5 > 3" src="https://cdn.example.com/chart.png" decoding="async">`) {
@@ -469,10 +469,10 @@ func TestDarkModeFontColorLightGradientAndBorderRemap(t *testing.T) {
 		HTMLBody:       raw,
 	}
 	darkDoc := BuildSafeHTMLWithOptions(detail, true, true)
-	if !strings.Contains(darkDoc, `color="#e2e8f0"`) {
+	if !strings.Contains(darkDoc, `color="#f2f2f7"`) {
 		t.Fatalf("<font color> 深色文字未在暗色沙箱中提亮: %s", darkDoc)
 	}
-	if !strings.Contains(darkDoc, `linear-gradient(#0f172a, #0f172a)`) {
+	if !strings.Contains(darkDoc, `linear-gradient(#1e1e20, #1e1e20)`) {
 		t.Fatalf("纯浅色防反色 linear-gradient 未在暗色沙箱中压暗: %s", darkDoc)
 	}
 	if !strings.Contains(darkDoc, `rgba(148, 163, 184, 0.24)`) {

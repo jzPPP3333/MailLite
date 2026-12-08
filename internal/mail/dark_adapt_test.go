@@ -23,12 +23,12 @@ func TestAdaptHTMLColorsWithBgContextPreservesBrightButtonDarkText(t *testing.T)
 		t.Fatalf("自备浅白衬底的 <img> Logo 不应将 background-color:#ffffff 压暗:\n%s", adapted)
 	}
 
-	// 1. 暗底上的主文本 #141414 应提亮为 #e2e8f0，次级文本 #6b6b6b 应提亮为 #cbd5e1
-	if !strings.Contains(adapted, "color: #e2e8f0") {
-		t.Fatalf("暗色画布上的主正文颜色 #141414 应被提亮为 #e2e8f0:\n%s", adapted)
+	// 1. 暗底上的主文本 #141414 应提亮为 #f2f2f7，次级文本 #6b6b6b 应提亮为 #d1d1d6
+	if !strings.Contains(adapted, "color: #f2f2f7") {
+		t.Fatalf("暗色画布上的主正文颜色 #141414 应被提亮为 #f2f2f7:\n%s", adapted)
 	}
-	if !strings.Contains(adapted, "color: #cbd5e1") {
-		t.Fatalf("暗色画布上的页脚颜色 #6b6b6b 应被提亮为 #cbd5e1:\n%s", adapted)
+	if !strings.Contains(adapted, "color: #d1d1d6") {
+		t.Fatalf("暗色画布上的页脚颜色 #6b6b6b 应被提亮为 #d1d1d6:\n%s", adapted)
 	}
 
 	// 2. 高亮度荧光黄绿按钮 (#c6ff00) 应保留品牌背景色，且内部显式深黑文字 #0b0d0a 绝不能被误翻成白字

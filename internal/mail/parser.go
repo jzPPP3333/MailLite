@@ -698,7 +698,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 
 	if darkMode && isPlainOnly {
 		return `<!DOCTYPE html>
-<html style="color-scheme: dark; background: #0f172a;">
+<html style="color-scheme: dark; background: #1e1e20;">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -710,7 +710,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
     margin: 0;
     padding: 0;
     height: auto !important;
-    background: #0f172a;
+    background: #1e1e20;
     overflow-x: auto;
     overflow-y: auto;
   }
@@ -720,19 +720,19 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
     height: auto !important;
     min-height: 100%;
     box-sizing: border-box;
-    background: #0f172a;
-    color: #e2e8f0;
+    background: #1e1e20;
+    color: #f2f2f7;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
     font-size: 14px;
     line-height: 1.65;
     word-wrap: break-word;
     overflow: visible !important;
   }
-  a { color: #60a5fa; }
+  a { color: #4da3ff; }
   pre, code { white-space: pre-wrap; word-break: break-word; }
   ::-webkit-scrollbar { width: 6px; height: 6px; }
   ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(71, 85, 105, 0.65); border-radius: 9999px; }
+  ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); border-radius: 9999px; }
 </style>
 </head>
 <body>` + rawHTML + `</body>
@@ -743,7 +743,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 		// 使用零 GPU filter 的语义颜色亮度自适应，彻底根治 macOS WKWebView 大面积 filter:invert 超出离屏纹理上限导致的数秒黑屏/闪黑，同时保持图片与品牌色真实不反相
 		darkAdapted := adaptHTMLColorsForDarkMode(rawHTML)
 		return `<!DOCTYPE html>
-<html style="color-scheme: dark; background: #0f172a;">
+<html style="color-scheme: dark; background: #1e1e20;">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -755,8 +755,8 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
     margin: 0;
     padding: 0;
     height: auto !important;
-    background: #0f172a !important;
-    color: #e2e8f0 !important;
+    background: #1e1e20 !important;
+    color: #f2f2f7 !important;
     overflow-x: auto;
     overflow-y: auto;
   }
@@ -765,16 +765,16 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
     padding: 0;
     height: auto !important;
     min-height: 100%;
-    background: #0f172a !important;
-    color: #e2e8f0 !important;
+    background: #1e1e20 !important;
+    color: #f2f2f7 !important;
     overflow: visible !important;
   }
   .mh-mail-canvas {
     min-height: 100vh;
     box-sizing: border-box;
     padding: 16px 20px;
-    background: #0f172a;
-    color: #e2e8f0;
+    background: #1e1e20;
+    color: #f2f2f7;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
     font-size: 14px;
     line-height: 1.6;
@@ -792,13 +792,13 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
     max-width: none;
   }
   .mh-mail-canvas img.mh-dark-logo { filter: url(#mh-dark-logo-lift); }
-  .mh-mail-canvas a { color: #60a5fa; }
+  .mh-mail-canvas a { color: #4da3ff; }
   .mh-mail-canvas hr { border-color: rgba(148, 163, 184, 0.25); }
-  .mh-mail-canvas blockquote { border-left: 3px solid rgba(148, 163, 184, 0.35); color: #cbd5e1; }
+  .mh-mail-canvas blockquote { border-left: 3px solid rgba(148, 163, 184, 0.35); color: #d1d1d6; }
   .mh-mail-canvas pre, .mh-mail-canvas code { white-space: pre-wrap; word-break: break-word; }
   ::-webkit-scrollbar { width: 6px; height: 6px; }
   ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(71, 85, 105, 0.65); border-radius: 9999px; }
+  ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); border-radius: 9999px; }
 </style>
 </head>
 <body><svg aria-hidden="true" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none"><defs><filter id="mh-dark-logo-lift" color-interpolation-filters="sRGB"><feColorMatrix in="SourceGraphic" type="matrix" values="-1.15 -1.15 -1.15 0 0.95 -1.16 -1.16 -1.16 0 0.96 -1.18 -1.18 -1.18 0 0.98 0 0 0 0 1" result="darkLift"/><feComponentTransfer in="SourceGraphic" result="opaqueSrc"><feFuncA type="discrete" tableValues="1"/></feComponentTransfer><feComposite in="opaqueSrc" in2="darkLift" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="liftedRgb"/><feComposite in="liftedRgb" in2="SourceGraphic" operator="in"/></filter></defs></svg><div class="mh-mail-canvas">` + darkAdapted + `</div></body>
@@ -1369,9 +1369,9 @@ func remapColorForDark(raw string, isBackground bool) (string, bool) {
 	if isBackground {
 		if lum >= 0.78 && sat <= 0.25 {
 			if lum >= 0.93 {
-				return "#0f172a", true
+				return "#1e1e20", true
 			}
-			return "#162032", true
+			return "#262628", true
 		}
 		return "", false
 	}
@@ -1379,12 +1379,12 @@ func remapColorForDark(raw string, isBackground bool) (string, bool) {
 	if lum <= 0.48 {
 		if sat <= 0.24 {
 			if lum <= 0.28 {
-				return "#e2e8f0", true
+				return "#f2f2f7", true
 			}
-			return "#cbd5e1", true
+			return "#d1d1d6", true
 		}
 		if b > r+25 && b > g+10 && lum <= 0.45 {
-			return "#60a5fa", true
+			return "#4da3ff", true
 		}
 	}
 	return "", false

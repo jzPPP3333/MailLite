@@ -170,13 +170,13 @@ html.maillite-desktop-windows ::-webkit-scrollbar-thumb:hover {
 }
 
 html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.42);
+  background: rgba(255, 255, 255, 0.28);
   border: 2px solid transparent;
   background-clip: content-box;
 }
 
 html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.72);
+  background: rgba(255, 255, 255, 0.46);
   border: 2px solid transparent;
   background-clip: content-box;
 }
@@ -201,11 +201,11 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
 }
 
 .dark ::-webkit-scrollbar-thumb {
-  background: rgba(71, 85, 105, 0.65);
+  background: rgba(255, 255, 255, 0.22);
 }
 
 .dark ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.85);
+  background: rgba(255, 255, 255, 0.36);
 }
 
 /* 隐藏横向分组栏滚动条 */
