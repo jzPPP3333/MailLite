@@ -14,15 +14,32 @@ import {
   api,
   type Account,
   type Attachment,
-  type MessageDetail,
   type MessageSummary,
   type OutgoingAttachmentInput,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { trStatic, useI18n } from '../i18n';
+import {
+  deduplicateAttachmentFiles,
+  defaultDraftAttachmentStore,
+} from '../utils/composeDraftStore';
+import {
+  buildComposePresetFromDetail,
+  canMessageReplyAll,
+  extractEmailAddresses,
+  type ComposeMode,
+  type ComposePresetState,
+} from '../utils/mailReply';
+import { isOfficialFeedbackEmail } from '../utils/officialFeedback';
 import { formatTGBytes } from './tgUtils';
 
-export type ComposeMode = 'compose' | 'reply' | 'reply_all' | 'forward';
+export {
+  buildComposePresetFromDetail,
+  canMessageReplyAll,
+  extractEmailAddresses,
+  type ComposeMode,
+  type ComposePresetState,
+};
 
 export interface TelegramComposeModalProps {
   open: boolean;
@@ -49,174 +66,8 @@ interface StoredComposeDraft {
   bcc: string;
   subject: string;
   body: string;
+  attachmentCount?: number;
   updatedAt: number;
-}
-
-export function extractEmailAddresses(raw?: string): string[] {
-  if (!raw) return [];
-  const parts = raw.split(/[,;]+/);
-  const result: string[] = [];
-  const seen = new Set<string>();
-  for (const part of parts) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const angleMatch = trimmed.match(/<([^<>@\s]+@[^<>@\s]+)>/);
-    const candidate = angleMatch
-      ? angleMatch[1].trim()
-      : trimmed.replace(/^["']+|["']+$/g, '').trim();
-    if (candidate.includes('@')) {
-      const lower = candidate.toLowerCase();
-      if (!seen.has(lower)) {
-        seen.add(lower);
-        result.push(candidate);
-      }
-    }
-  }
-  return result;
-}
-
-export function canMessageReplyAll(
-  detail: Pick<
-    MessageSummary,
-    'account_email' | 'from_address' | 'to_address' | 'cc_address' | 'direction'
-  >
-): boolean {
-  if (Boolean(detail.cc_address && detail.cc_address.trim())) {
-    return true;
-  }
-  const self = (detail.account_email || '').trim().toLowerCase();
-  const toList = extractEmailAddresses(detail.to_address).filter(
-    (addr) => addr.toLowerCase() !== self
-  );
-  if (detail.direction === 'outbound') {
-    return toList.length > 1;
-  }
-  const primaryReplyTo = (detail.from_address || '').trim().toLowerCase();
-  const extraRecipients = toList.filter(
-    (addr) => addr.toLowerCase() !== primaryReplyTo
-  );
-  return extraRecipients.length > 0;
-}
-
-export interface ComposePresetState {
-  mode: ComposeMode;
-  defaultAccountId: number;
-  defaultTo: string;
-  initialCc: string;
-  initialSubject: string;
-  initialBody: string;
-  replyToMsgId?: number;
-  forwardFromMsgId?: number;
-  forwardedAttachmentsHint?: Attachment[];
-}
-
-export function buildComposePresetFromDetail(
-  detail: MessageDetail,
-  mode: 'reply' | 'reply_all' | 'forward',
-  isEn: boolean
-): ComposePresetState {
-  const self = (detail.account_email || '').trim().toLowerCase();
-  const rawSubject = (detail.subject || '').trim();
-  const dateStr = new Date(detail.received_at).toLocaleString(
-    isEn ? 'en-US' : 'zh-CN',
-    { hour12: false }
-  );
-  const senderLine = detail.from_name
-    ? `${detail.from_name} <${detail.from_address}>`
-    : detail.from_address;
-  const plainSrc = (detail.text_body || detail.snippet || '').trim();
-
-  if (mode === 'forward') {
-    const subject = /^\s*(fwd?|转发)\s*[:：]/i.test(rawSubject)
-      ? rawSubject
-      : rawSubject
-      ? `Fwd: ${rawSubject}`
-      : 'Fwd:';
-    const fwdHeader = isEn
-      ? '---------- Forwarded message ----------'
-      : '---------- 转发的邮件 ----------';
-    const metaLines = [
-      fwdHeader,
-      `${isEn ? 'From' : '发件人'}: ${senderLine}`,
-      `${isEn ? 'Date' : '时间'}: ${dateStr}`,
-      `${isEn ? 'Subject' : '主题'}: ${rawSubject}`,
-      `${isEn ? 'To' : '收件人'}: ${detail.to_address || ''}`,
-      ...(detail.cc_address?.trim()
-        ? [`${isEn ? 'Cc' : '抄送'}: ${detail.cc_address.trim()}`]
-        : []),
-    ].join('\n');
-    const nonInlineAtts = (detail.attachments || []).filter((a) => !a.is_inline);
-
-    return {
-      mode: 'forward',
-      defaultAccountId: detail.account_id,
-      defaultTo: '',
-      initialCc: '',
-      initialSubject: subject,
-      initialBody: `\n\n${metaLines}\n\n${plainSrc}`,
-      forwardFromMsgId: detail.id,
-      forwardedAttachmentsHint: nonInlineAtts,
-    };
-  }
-
-  const subject = /^\s*(re|回复|答复)\s*[:：]/i.test(rawSubject)
-    ? rawSubject
-    : rawSubject
-    ? `Re: ${rawSubject}`
-    : 'Re:';
-
-  let defaultTo = '';
-  let initialCc = '';
-  if (detail.direction === 'outbound') {
-    const outToList = extractEmailAddresses(detail.to_address);
-    defaultTo = outToList.join(', ') || detail.to_address || '';
-    if (mode === 'reply_all' && detail.cc_address?.trim()) {
-      initialCc = extractEmailAddresses(detail.cc_address)
-        .filter((a) => a.toLowerCase() !== self)
-        .join(', ');
-    }
-  } else {
-    const primary = (detail.from_address || '').trim();
-    defaultTo = primary;
-    if (mode === 'reply_all') {
-      const primaryLower = primary.toLowerCase();
-      const combined = [
-        ...extractEmailAddresses(detail.to_address),
-        ...extractEmailAddresses(detail.cc_address),
-      ];
-      const seen = new Set<string>([self, primaryLower]);
-      const ccList: string[] = [];
-      for (const addr of combined) {
-        const low = addr.toLowerCase();
-        if (!seen.has(low)) {
-          seen.add(low);
-          ccList.push(addr);
-        }
-      }
-      initialCc = ccList.join(', ');
-    }
-  }
-
-  const quoteHeader = isEn
-    ? `On ${dateStr}, ${senderLine} wrote:`
-    : `在 ${dateStr}，${senderLine} 写道：`;
-  const quotedBody = plainSrc
-    ? plainSrc
-        .split('\n')
-        .slice(0, 120)
-        .map((line) => `> ${line}`)
-        .join('\n')
-    : '';
-
-  return {
-    mode,
-    defaultAccountId: detail.account_id,
-    defaultTo,
-    initialCc,
-    initialSubject: subject,
-    initialBody: quotedBody ? `\n\n${quoteHeader}\n${quotedBody}` : '',
-    replyToMsgId: detail.id,
-  };
 }
 
 export function extractClipboardImageFiles(
@@ -325,9 +176,15 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   const toInputRef = useRef<HTMLInputElement | null>(null);
   const ccInputRef = useRef<HTMLInputElement | null>(null);
   const bccInputRef = useRef<HTMLInputElement | null>(null);
+  const subjectInputRef = useRef<HTMLInputElement | null>(null);
   const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const wasOpenRef = useRef(false);
   const isDirtyRef = useRef(false);
+  const pendingSaveRef = useRef(false);
+  const loadGenRef = useRef(0);
+  const hydratingFilesRef = useRef(false);
+  const expectedHydratingCountRef = useRef(0);
+  const prevSavedFilesRef = useRef<File[]>(files);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragDepthRef = useRef(0);
 
@@ -337,11 +194,129 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     defaultTo
   );
 
-  // 打开弹窗时初始化预设或恢复本地草稿
+  const latestDraftStateRef = useRef({
+    mode,
+    fromAccountId,
+    to,
+    cc,
+    bcc,
+    subject,
+    body,
+    files,
+    draftStorageKey,
+  });
+  latestDraftStateRef.current = {
+    mode,
+    fromAccountId,
+    to,
+    cc,
+    bcc,
+    subject,
+    body,
+    files,
+    draftStorageKey,
+  };
+
+  const commitDraftSnapshot = () => {
+    if (draftTimerRef.current) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    if (!isDirtyRef.current) {
+      pendingSaveRef.current = false;
+      return;
+    }
+    pendingSaveRef.current = false;
+
+    const snap = latestDraftStateRef.current;
+    const isHydrating = hydratingFilesRef.current;
+    const effectiveAttachmentCount =
+      snap.files.length > 0
+        ? snap.files.length
+        : isHydrating
+        ? expectedHydratingCountRef.current
+        : 0;
+    const hasAnyContent = Boolean(
+      snap.to.trim() ||
+        snap.cc.trim() ||
+        snap.bcc.trim() ||
+        snap.subject.trim() ||
+        snap.body.trim() ||
+        effectiveAttachmentCount > 0
+    );
+
+    try {
+      if (!hasAnyContent) {
+        localStorage.removeItem(snap.draftStorageKey);
+        if (!isHydrating) {
+          void defaultDraftAttachmentStore.removeFiles(snap.draftStorageKey);
+        }
+      } else {
+        const payload: StoredComposeDraft = {
+          mode: snap.mode,
+          accountId: snap.fromAccountId,
+          to: snap.to,
+          cc: snap.cc,
+          bcc: snap.bcc,
+          subject: snap.subject,
+          body: snap.body,
+          attachmentCount: effectiveAttachmentCount,
+          updatedAt: Date.now(),
+        };
+        localStorage.setItem(snap.draftStorageKey, JSON.stringify(payload));
+        if (!isHydrating) {
+          if (snap.files.length > 0) {
+            void defaultDraftAttachmentStore.saveFiles(
+              snap.draftStorageKey,
+              snap.files
+            );
+          } else {
+            void defaultDraftAttachmentStore.removeFiles(snap.draftStorageKey);
+          }
+        }
+      }
+    } catch {
+      // 即使 localStorage 配额受限，仍确保截图/附件在 L1 内存与 IndexedDB 中可靠保存
+      if (!isHydrating && snap.files.length > 0) {
+        void defaultDraftAttachmentStore.saveFiles(
+          snap.draftStorageKey,
+          snap.files
+        );
+      }
+    }
+  };
+
+  const flushPendingDraftSave = () => {
+    if (draftTimerRef.current) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    if (isDirtyRef.current && pendingSaveRef.current) {
+      commitDraftSnapshot();
+    }
+  };
+
+  const flushPendingDraftSaveRef = useRef(flushPendingDraftSave);
+  flushPendingDraftSaveRef.current = flushPendingDraftSave;
+
+  // 组件卸载或浏览器刷新/关闭标签页前强制落盘未满防抖窗口的草稿（防止粘贴或打字后即刻关窗丢失）
+  useEffect(() => {
+    const onPageHide = () => flushPendingDraftSaveRef.current();
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onPageHide);
+      flushPendingDraftSaveRef.current();
+    };
+  }, []);
+
+  // 打开弹窗时初始化预设或恢复本地草稿（含 L1 内存 / L2 IndexedDB 截图与附件）
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (!open) {
+      flushPendingDraftSaveRef.current();
       setIsDraggingFiles(false);
       dragDepthRef.current = 0;
       return;
@@ -356,10 +331,18 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       0;
 
     if (justOpened) {
+      const myGen = ++loadGenRef.current;
       const incomingFiles =
         initialFiles && initialFiles.length > 0 ? [...initialFiles] : [];
-      isDirtyRef.current = incomingFiles.length > 0;
-      setFiles(incomingFiles);
+      const cachedDraftFiles =
+        incomingFiles.length === 0
+          ? defaultDraftAttachmentStore.getMemoryFiles(draftStorageKey) || []
+          : [];
+
+      const initialResolvedFiles =
+        incomingFiles.length > 0 ? incomingFiles : cachedDraftFiles;
+      prevSavedFilesRef.current = initialResolvedFiles;
+      setFiles(initialResolvedFiles);
       setErrMsg('');
 
       let loadedDraft: StoredComposeDraft | null = null;
@@ -367,16 +350,19 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         const raw = localStorage.getItem(draftStorageKey);
         if (raw) {
           const parsed = JSON.parse(raw) as StoredComposeDraft;
+          const hasStoredText = Boolean(
+            parsed?.to?.trim() ||
+              parsed?.cc?.trim() ||
+              parsed?.bcc?.trim() ||
+              parsed?.subject?.trim() ||
+              parsed?.body?.trim()
+          );
+          const hasStoredAttachments =
+            (parsed?.attachmentCount ?? 0) > 0 || cachedDraftFiles.length > 0;
           if (
             parsed &&
             (!parsed.mode || parsed.mode === mode) &&
-            Boolean(
-              parsed.to?.trim() ||
-                parsed.cc?.trim() ||
-                parsed.bcc?.trim() ||
-                parsed.subject?.trim() ||
-                parsed.body?.trim()
-            )
+            (hasStoredText || hasStoredAttachments)
           ) {
             loadedDraft = parsed;
           }
@@ -395,6 +381,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             initialSubject.trim() ||
             incomingFiles.length > 0
         );
+
+      isDirtyRef.current = hasExplicitInlineDraft || incomingFiles.length > 0;
+      pendingSaveRef.current = isDirtyRef.current;
 
       if (loadedDraft) {
         const draftAccId =
@@ -446,9 +435,6 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               : loadedDraft.body || ''
             : loadedDraft.body || ''
         );
-        if (hasExplicitInlineDraft) {
-          isDirtyRef.current = true;
-        }
         setRestoredDraft(!hasExplicitInlineDraft);
       } else {
         setFromAccountId(preferred);
@@ -459,11 +445,67 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         setShowBcc(false);
         setSubject(initialSubject);
         setBody(initialBody);
-        if (hasExplicitInlineDraft) {
-          isDirtyRef.current = true;
-        }
-        setRestoredDraft(false);
+        setRestoredDraft(
+          !hasExplicitInlineDraft && cachedDraftFiles.length > 0
+        );
       }
+
+      // 若 L1 内存未命中（例如刚刷新页面或重启客户端），从 L2 IndexedDB 异步恢复截图/附件
+      const expectedCount = loadedDraft?.attachmentCount ?? 0;
+      const shouldHydrateFromIDB =
+        incomingFiles.length === 0 &&
+        cachedDraftFiles.length === 0 &&
+        (expectedCount > 0 || (!loadedDraft && !hasExplicitInlineDraft));
+
+      expectedHydratingCountRef.current = shouldHydrateFromIDB
+        ? expectedCount
+        : 0;
+      hydratingFilesRef.current = shouldHydrateFromIDB;
+
+      if (shouldHydrateFromIDB) {
+        void defaultDraftAttachmentStore
+          .loadFiles(draftStorageKey)
+          .then((restoredFiles) => {
+            if (loadGenRef.current !== myGen) return;
+            hydratingFilesRef.current = false;
+            expectedHydratingCountRef.current = 0;
+            if (restoredFiles.length > 0) {
+              setFiles((prev) => {
+                const merged =
+                  prev.length > 0
+                    ? deduplicateAttachmentFiles(restoredFiles, prev)
+                    : restoredFiles;
+                prevSavedFilesRef.current = merged;
+                latestDraftStateRef.current = {
+                  ...latestDraftStateRef.current,
+                  files: merged,
+                };
+                return merged;
+              });
+              if (!hasExplicitInlineDraft) {
+                setRestoredDraft(true);
+              }
+              if (isDirtyRef.current) {
+                pendingSaveRef.current = true;
+                flushPendingDraftSaveRef.current();
+              }
+            }
+          })
+          .catch(() => {
+            if (loadGenRef.current === myGen) {
+              hydratingFilesRef.current = false;
+              expectedHydratingCountRef.current = 0;
+            }
+          });
+      }
+
+      const resolvedInitialSubj = loadedDraft
+        ? hasExplicitInlineDraft
+          ? initialSubject.trim()
+            ? initialSubject
+            : loadedDraft.subject || ''
+          : loadedDraft.subject || ''
+        : initialSubject;
 
       window.setTimeout(() => {
         if (mode === 'reply' || mode === 'reply_all') {
@@ -475,6 +517,8 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           }
         } else if (!explicitTo && !loadedDraft?.to?.trim()) {
           toInputRef.current?.focus();
+        } else if (!resolvedInitialSubj.trim()) {
+          subjectInputRef.current?.focus();
         } else {
           bodyTextareaRef.current?.focus();
         }
@@ -493,6 +537,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     initialCc,
     initialSubject,
     initialBody,
+    initialFiles,
     replyToMsgId,
     forwardFromMsgId,
     draftStorageKey,
@@ -500,36 +545,23 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     fromAccountId,
   ]);
 
-  // 300ms 防抖保存本地草稿
+  // 附件变更立即落盘，文本输入走 250ms 防抖保存本地草稿
   useEffect(() => {
     if (!open || !isDirtyRef.current) return;
-    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    pendingSaveRef.current = true;
 
+    const filesChanged = prevSavedFilesRef.current !== files;
+    if (filesChanged) {
+      prevSavedFilesRef.current = files;
+      commitDraftSnapshot();
+      return;
+    }
+
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     draftTimerRef.current = setTimeout(() => {
       draftTimerRef.current = null;
-      const hasAnyContent = Boolean(
-        to.trim() || cc.trim() || bcc.trim() || subject.trim() || body.trim()
-      );
-      try {
-        if (!hasAnyContent) {
-          localStorage.removeItem(draftStorageKey);
-        } else {
-          const payload: StoredComposeDraft = {
-            mode,
-            accountId: fromAccountId,
-            to,
-            cc,
-            bcc,
-            subject,
-            body,
-            updatedAt: Date.now(),
-          };
-          localStorage.setItem(draftStorageKey, JSON.stringify(payload));
-        }
-      } catch {
-        // ignore storage quota errors
-      }
-    }, 300);
+      commitDraftSnapshot();
+    }, 250);
 
     return () => {
       if (draftTimerRef.current) {
@@ -537,9 +569,20 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         draftTimerRef.current = null;
       }
     };
-  }, [open, mode, fromAccountId, to, cc, bcc, subject, body, draftStorageKey]);
+  }, [
+    open,
+    mode,
+    fromAccountId,
+    to,
+    cc,
+    bcc,
+    subject,
+    body,
+    files,
+    draftStorageKey,
+  ]);
 
-  // 支持 Esc 关闭写信窗（严格守卫 IME 输入法）
+  // 支持 Esc 关闭写信窗（严格守卫 IME 输入法，并在关闭前强制落盘草稿）
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -547,6 +590,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       if (ev.key === 'Escape' && !sending) {
         ev.preventDefault();
         ev.stopPropagation();
+        flushPendingDraftSaveRef.current();
         onClose();
       }
     };
@@ -556,18 +600,30 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
 
   if (IS_LITE_EDITION || !open) return null;
 
+  const handleRequestClose = () => {
+    flushPendingDraftSave();
+    onClose();
+  };
+
   const clearSavedDraft = () => {
     if (draftTimerRef.current) {
       clearTimeout(draftTimerRef.current);
       draftTimerRef.current = null;
     }
+    loadGenRef.current += 1;
+    hydratingFilesRef.current = false;
+    expectedHydratingCountRef.current = 0;
+    pendingSaveRef.current = false;
+    isDirtyRef.current = false;
     try {
       localStorage.removeItem(draftStorageKey);
     } catch {
       // ignore
     }
-    isDirtyRef.current = false;
+    void defaultDraftAttachmentStore.removeFiles(draftStorageKey);
+    prevSavedFilesRef.current = [];
     setRestoredDraft(false);
+    setFiles([]);
     setTo(defaultTo);
     setCc(initialCc);
     setBcc('');
@@ -579,6 +635,19 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
 
   const markDirty = () => {
     isDirtyRef.current = true;
+    pendingSaveRef.current = true;
+  };
+
+  const updateAttachments = (updater: (prev: File[]) => File[]) => {
+    markDirty();
+    setFiles((prev) => {
+      const next = updater(prev);
+      latestDraftStateRef.current = {
+        ...latestDraftStateRef.current,
+        files: next,
+      };
+      return next;
+    });
   };
 
   const submitMail = async () => {
@@ -601,6 +670,11 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         )
       );
       toInputRef.current?.focus();
+      return;
+    }
+    if (!subject.trim()) {
+      setErrMsg(tr('请填写邮件主题', 'Please enter an email subject'));
+      subjectInputRef.current?.focus();
       return;
     }
 
@@ -627,12 +701,18 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         clearTimeout(draftTimerRef.current);
         draftTimerRef.current = null;
       }
+      loadGenRef.current += 1;
+      hydratingFilesRef.current = false;
+      expectedHydratingCountRef.current = 0;
+      pendingSaveRef.current = false;
+      isDirtyRef.current = false;
       try {
         localStorage.removeItem(draftStorageKey);
       } catch {
         // ignore
       }
-      isDirtyRef.current = false;
+      void defaultDraftAttachmentStore.removeFiles(draftStorageKey);
+      prevSavedFilesRef.current = [];
       setRestoredDraft(false);
       onSent(sent);
       onClose();
@@ -682,12 +762,30 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   return (
     <div
       data-mh-modal-open="1"
-      onClick={onClose}
+      onClick={handleRequestClose}
       className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
     >
       <form
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
+        onPaste={(e) => {
+          const pastedImages = extractClipboardImageFiles(e.clipboardData);
+          if (pastedImages.length === 0) return;
+          const plainText = e.clipboardData?.getData('text/plain') || '';
+          const target = e.target as HTMLElement | null;
+          const isBodyArea = target === bodyTextareaRef.current;
+          // 单行输入框粘贴富文本（如 Excel 复制邮箱附带单元格位图）时仅保留纯文本，不误挂位图；
+          // 纯截图/图片（无 text/plain）在弹窗任意焦点位置按 ⌘V 均直接添加为附件。
+          if (plainText.trim() && !isBodyArea) {
+            return;
+          }
+          if (!plainText) {
+            e.preventDefault();
+          }
+          updateAttachments((prev) =>
+            deduplicateAttachmentFiles(prev, pastedImages)
+          );
+        }}
         onDragEnter={(e) => {
           if (!hasFileDrag(e.dataTransfer)) return;
           e.preventDefault();
@@ -715,7 +813,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           setIsDraggingFiles(false);
           const dropped = Array.from(e.dataTransfer.files || []);
           if (dropped.length > 0) {
-            setFiles((prev) => [...prev, ...dropped]);
+            updateAttachments((prev) =>
+              deduplicateAttachmentFiles(prev, dropped)
+            );
           }
         }}
         className={`relative w-full max-w-xl rounded-2xl bg-white dark:bg-tg-panel border shadow-2xl overflow-hidden flex flex-col max-h-[90vh] transition-all tg-pop-in ${
@@ -726,7 +826,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       >
         {isDraggingFiles && (
           <div className="pointer-events-none absolute inset-2 z-20 rounded-xl bg-blue-500/8 dark:bg-blue-400/12 border-2 border-dashed border-blue-500/60 flex items-center justify-center backdrop-blur-[1px]">
-            <div className="px-4 py-2 rounded-full bg-white/95 dark:bg-slate-900/95 shadow-lg border border-blue-200 dark:border-blue-800 flex items-center gap-2 text-xs font-semibold text-blue-600 dark:text-blue-300">
+            <div className="px-4 py-2 rounded-full bg-white/95 dark:bg-tg-surface/95 shadow-lg border border-blue-200 dark:border-blue-500/40 flex items-center gap-2 text-xs font-semibold text-blue-600 dark:text-blue-300">
               <Upload className="w-4 h-4" />
               <span>{tr('松开鼠标添加为邮件附件', 'Drop files to attach')}</span>
             </div>
@@ -757,7 +857,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleRequestClose}
             title={tr('关闭 (Esc)', 'Close (Esc)')}
             className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-white dark:hover:bg-tg-hover cursor-pointer shrink-0"
           >
@@ -784,7 +884,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                 <option
                   key={acc.id}
                   value={acc.id}
-                  className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                  className="bg-white dark:bg-tg-panel text-slate-900 dark:text-white"
                 >
                   {acc.display_name
                     ? `${acc.display_name} (${acc.email})`
@@ -910,18 +1010,74 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               {tr('主题', 'Subject')}
             </span>
             <input
+              ref={subjectInputRef}
               type="text"
+              required
               value={subject}
               onChange={(e) => {
                 markDirty();
                 setSubject(e.target.value);
+                if (errMsg && e.target.value.trim()) {
+                  setErrMsg('');
+                }
               }}
-              placeholder={tr(
-                '输入主题（留空自动摘取正文首句）',
-                'Subject (optional, defaults to first sentence)'
-              )}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && to.trim()) {
+                  e.preventDefault();
+                  void submitMail();
+                  return;
+                }
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  bodyTextareaRef.current?.focus();
+                }
+              }}
+              placeholder={tr('请输入邮件主题（必填）', 'Subject (required)')}
               className="flex-1 min-w-0 py-1 bg-transparent text-slate-900 dark:text-white font-medium placeholder:font-normal placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none"
             />
+            {extractEmailAddresses(to).some((addr) =>
+              isOfficialFeedbackEmail(addr)
+            ) && (
+              <div className="flex items-center gap-1 shrink-0">
+                {[
+                  { tag: '[Bug]', label: tr('Bug', 'Bug') },
+                  { tag: tr('[建议]', '[Idea]'), label: tr('建议', 'Idea') },
+                  { tag: tr('[咨询]', '[Help]'), label: tr('咨询', 'Help') },
+                ].map((preset) => {
+                  const activeTag = subject.trimStart().startsWith(preset.tag);
+                  return (
+                    <button
+                      key={preset.tag}
+                      type="button"
+                      onClick={() => {
+                        markDirty();
+                        const stripped = subject
+                          .replace(/^\[(Bug|建议|咨询|Idea|Help|Question)\]\s*/i, '')
+                          .trimStart();
+                        const next = `${preset.tag} ${stripped}`;
+                        setSubject(next);
+                        if (errMsg) setErrMsg('');
+                        window.setTimeout(() => {
+                          const el = subjectInputRef.current;
+                          if (el) {
+                            el.focus();
+                            el.setSelectionRange(next.length, next.length);
+                          }
+                        }, 15);
+                      }}
+                      className={`px-1.5 py-0.5 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                        activeTag
+                          ? 'bg-blue-600 border-blue-600 text-white'
+                          : 'bg-slate-100 hover:bg-slate-200/80 border-slate-200/80 text-slate-600 dark:bg-tg-input dark:hover:bg-tg-hover dark:border-tg-border dark:text-tg-muted'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* 正文输入区（支持粘贴截图加附件 + ⌘Enter 发送） */}
@@ -934,13 +1090,6 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                 markDirty();
                 setBody(e.target.value);
               }}
-              onPaste={(e) => {
-                const pastedImages = extractClipboardImageFiles(e.clipboardData);
-                if (pastedImages.length > 0) {
-                  e.preventDefault();
-                  setFiles((prev) => [...prev, ...pastedImages]);
-                }
-              }}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && to.trim()) {
@@ -949,8 +1098,8 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                 }
               }}
               placeholder={tr(
-                '输入邮件正文...（支持 ⌘V 直接粘贴截图、拖拽文件上传附件，⌘+Enter 发送）',
-                'Write your message... (Paste screenshots with ⌘V, drag & drop files, ⌘+Enter to send)'
+                '输入邮件正文（可选，支持 ⌘V 粘贴截图、拖拽文件上传附件，⌘+Enter 发送）',
+                'Message body (optional — paste screenshots with ⌘V, drag & drop files, ⌘+Enter to send)'
               )}
               className="w-full min-h-[168px] py-1.5 bg-transparent text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none resize-y leading-relaxed"
             />
@@ -988,7 +1137,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      setFiles((prev) => prev.filter((_, i) => i !== idx))
+                      updateAttachments((prev) =>
+                        prev.filter((_, i) => i !== idx)
+                      )
                     }
                     title={tr('移除附件', 'Remove attachment')}
                     className="text-slate-400 hover:text-rose-500 cursor-pointer"
@@ -1018,7 +1169,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               onChange={(e) => {
                 const picked = Array.from(e.target.files || []);
                 if (picked.length > 0) {
-                  setFiles((prev) => [...prev, ...picked]);
+                  updateAttachments((prev) =>
+                    deduplicateAttachmentFiles(prev, picked)
+                  );
                 }
                 e.target.value = '';
               }}

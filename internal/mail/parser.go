@@ -102,6 +102,9 @@ type ParsedMessage struct {
 	FromAddress    string
 	ToAddress      string
 	CcAddress      string
+	ReplyTo        string
+	InReplyTo      string
+	References     string
 	ReceivedAt     time.Time
 	Snippet        string
 	TextBody       string
@@ -189,6 +192,15 @@ func parseRawMessageDepth(raw []byte, attachmentsDir string, accountID int64, ui
 				parsed.VerifyURL = fallback.VerifyURL
 			}
 		}
+		if parsed.ReplyTo == "" {
+			parsed.ReplyTo = fallback.ReplyTo
+		}
+		if parsed.InReplyTo == "" {
+			parsed.InReplyTo = fallback.InReplyTo
+		}
+		if parsed.References == "" {
+			parsed.References = fallback.References
+		}
 		return parsed, nil
 	}
 	if len(bytes.TrimSpace(raw)) > 0 {
@@ -255,29 +267,267 @@ func populateMessageHeaderFields(out *ParsedMessage, hdr gomail.Header) {
 	if out.ToAddress == "" {
 		out.ToAddress = extractFallbackRecipient(hdr)
 	}
-	if ccList, err := hdr.AddressList("Cc"); err == nil && len(ccList) > 0 {
-		addrs := make([]string, 0, len(ccList))
-		for _, addr := range ccList {
-			if a := strings.TrimSpace(addr.Address); a != "" {
-				addrs = append(addrs, a)
-			}
+	out.CcAddress = extractUniqueHeaderEmails(hdr, "Cc")
+	out.ReplyTo = extractUniqueHeaderEmails(hdr, "Reply-To")
+	out.InReplyTo = NormalizeMessageIDHeader(hdr.Values("In-Reply-To")...)
+	out.References = NormalizeMessageIDHeader(hdr.Values("References")...)
+}
+
+const maxReferencesTokens = 25
+
+func dedupeEmailsPreserveCase(matches []string) []string {
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(matches))
+	uniq := make([]string, 0, len(matches))
+	for _, raw := range matches {
+		a := strings.TrimSpace(raw)
+		if a == "" {
+			continue
 		}
-		out.CcAddress = strings.Join(addrs, ", ")
-	} else if rawCc := strings.TrimSpace(hdr.Get("Cc")); rawCc != "" {
-		decoded := decodeFallbackHeader(rawCc)
-		if matches := reFallbackHeaderEmail.FindAllString(decoded, -1); len(matches) > 0 {
-			seen := make(map[string]struct{}, len(matches))
-			uniq := make([]string, 0, len(matches))
-			for _, m := range matches {
-				lower := strings.ToLower(m)
-				if _, exists := seen[lower]; !exists {
-					seen[lower] = struct{}{}
-					uniq = append(uniq, m)
-				}
-			}
-			out.CcAddress = strings.Join(uniq, ", ")
+		lower := strings.ToLower(a)
+		if _, exists := seen[lower]; !exists {
+			seen[lower] = struct{}{}
+			uniq = append(uniq, a)
 		}
 	}
+	return uniq
+}
+
+// extractUniqueHeaderEmails 提取指定地址头（如 Cc / Reply-To）中的有效邮箱列表，兼容多同名头、RFC 2047 编码与非标 <addr> 回退提取
+func extractUniqueHeaderEmails(hdr gomail.Header, key string) string {
+	vals := hdr.Values(key)
+	if len(vals) == 0 {
+		return ""
+	}
+	var rawAddrs []string
+	allParsed := true
+	for _, v := range vals {
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
+		if list, err := gomail.ParseAddressList(v); err == nil && len(list) > 0 {
+			for _, addr := range list {
+				if a := strings.TrimSpace(addr.Address); a != "" {
+					rawAddrs = append(rawAddrs, a)
+				}
+			}
+		} else {
+			allParsed = false
+			decoded := decodeFallbackHeader(v)
+			rawAddrs = append(rawAddrs, reFallbackHeaderEmail.FindAllString(decoded, -1)...)
+		}
+	}
+	if len(rawAddrs) == 0 && allParsed {
+		for _, v := range vals {
+			decoded := decodeFallbackHeader(v)
+			rawAddrs = append(rawAddrs, reFallbackHeaderEmail.FindAllString(decoded, -1)...)
+		}
+	}
+	return strings.Join(dedupeEmailsPreserveCase(rawAddrs), ", ")
+}
+
+// stripOutsideAngleComments 剥离尖括号 <...> 外部的 RFC 5322 圆括号注释 (...)，避免将注释文本误识别为裸 Message-ID
+func stripOutsideAngleComments(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inAngle := false
+	commentDepth := 0
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if commentDepth > 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == '(' {
+				commentDepth++
+			} else if ch == ')' {
+				commentDepth--
+			}
+			continue
+		}
+		if !inAngle && ch == '(' {
+			commentDepth = 1
+			b.WriteByte(' ')
+			continue
+		}
+		if ch == '<' {
+			inAngle = true
+		} else if ch == '>' && inAngle {
+			inAngle = false
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+func sanitizeBareMsgIDToken(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if ch <= 0x20 || ch >= 0x7f {
+			continue
+		}
+		switch ch {
+		case '<', '>', '"', '\'', ',', ';', '(', ')':
+			continue
+		default:
+			b.WriteByte(ch)
+		}
+	}
+	return b.String()
+}
+
+// ParseMessageIDTokens 从 In-Reply-To / References 原始邮件头中按顺序提取并去重规范化 <msg-id> 列表；
+// 兼容跨多行折叠空白、逗号分隔以及偶发不带尖括号的非标 Message-ID token
+func ParseMessageIDTokens(rawValues ...string) []string {
+	var tokens []string
+	seen := make(map[string]struct{})
+	push := func(cleanID string) {
+		if cleanID == "" {
+			return
+		}
+		tok := "<" + cleanID + ">"
+		if _, exists := seen[tok]; !exists {
+			seen[tok] = struct{}{}
+			tokens = append(tokens, tok)
+		}
+	}
+	isTokenDelim := func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == ',' || r == ';'
+	}
+
+	for _, rawVal := range rawValues {
+		if strings.TrimSpace(rawVal) == "" {
+			continue
+		}
+		stripped := stripOutsideAngleComments(rawVal)
+		hasAngleToken := false
+		if lt := strings.IndexByte(stripped, '<'); lt >= 0 && strings.IndexByte(stripped[lt+1:], '>') >= 0 {
+			hasAngleToken = true
+		}
+
+		for i := 0; i < len(stripped); {
+			lt := strings.IndexByte(stripped[i:], '<')
+			if lt < 0 {
+				for _, f := range strings.FieldsFunc(stripped[i:], isTokenDelim) {
+					clean := sanitizeBareMsgIDToken(f)
+					if clean != "" && (!hasAngleToken || strings.ContainsRune(clean, '@')) {
+						push(clean)
+					}
+				}
+				break
+			}
+			if lt > 0 {
+				for _, f := range strings.FieldsFunc(stripped[i:i+lt], isTokenDelim) {
+					clean := sanitizeBareMsgIDToken(f)
+					if clean != "" && (!hasAngleToken || strings.ContainsRune(clean, '@')) {
+						push(clean)
+					}
+				}
+			}
+			gt := strings.IndexByte(stripped[i+lt+1:], '>')
+			if gt < 0 {
+				for _, f := range strings.FieldsFunc(stripped[i+lt+1:], isTokenDelim) {
+					clean := sanitizeBareMsgIDToken(f)
+					if clean != "" && (!hasAngleToken || strings.ContainsRune(clean, '@')) {
+						push(clean)
+					}
+				}
+				break
+			}
+			inside := stripped[i+lt+1 : i+lt+1+gt]
+			push(sanitizeBareMsgIDToken(inside))
+			i = i + lt + 1 + gt + 1
+		}
+	}
+	return tokens
+}
+
+// NormalizeMessageIDHeader 将一个或多个 In-Reply-To / References 头值清洗为单个空格分隔的规范 "<id1> <id2>" 格式
+func NormalizeMessageIDHeader(rawValues ...string) string {
+	return strings.Join(ParseMessageIDTokens(rawValues...), " ")
+}
+
+// BuildReplyThreadHeaders 按 RFC 5322 §3.6.4 构造回复邮件的 In-Reply-To 与累积 References 祖先链；
+// 优先以原邮件 References 为基础链（缺失时回退原邮件 In-Reply-To），保序去重追加 <origMessageID>，
+// 并在超过 25 个节点时保留第 1 个根 ID + 最近 24 个 ID 防止邮件头超长
+func BuildReplyThreadHeaders(origMessageID, origInReplyTo, origReferences string) (inReplyTo string, references string) {
+	var parentToken string
+	if parentList := ParseMessageIDTokens(origMessageID); len(parentList) > 0 {
+		parentToken = parentList[0]
+	}
+	inReplyTo = parentToken
+
+	baseTokens := ParseMessageIDTokens(origReferences)
+	if len(baseTokens) == 0 && strings.TrimSpace(origInReplyTo) != "" {
+		baseTokens = ParseMessageIDTokens(origInReplyTo)
+	}
+
+	chain := make([]string, 0, len(baseTokens)+1)
+	seen := make(map[string]struct{}, len(baseTokens)+1)
+	for _, tok := range baseTokens {
+		if _, exists := seen[tok]; !exists {
+			seen[tok] = struct{}{}
+			chain = append(chain, tok)
+		}
+	}
+	if parentToken != "" {
+		if _, exists := seen[parentToken]; !exists {
+			chain = append(chain, parentToken)
+		}
+	}
+	if len(chain) > maxReferencesTokens {
+		trimmed := make([]string, 0, maxReferencesTokens)
+		trimmed = append(trimmed, chain[0])
+		trimmed = append(trimmed, chain[len(chain)-(maxReferencesTokens-1):]...)
+		chain = trimmed
+	}
+	references = strings.Join(chain, " ")
+	return inReplyTo, references
+}
+
+// writeFoldedMsgIDHeader 写出 In-Reply-To / References 等空格分隔 <msg-id> 邮件头，接近 RFC 5322 998 字节上限时自动安全折行
+func writeFoldedMsgIDHeader(buf *bytes.Buffer, headerName, normalized string) {
+	cleaned := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(normalized, "\r", ""), "\n", ""))
+	if cleaned == "" {
+		return
+	}
+	prefix := headerName + ": "
+	if len(prefix)+len(cleaned) <= 900 {
+		buf.WriteString(prefix)
+		buf.WriteString(cleaned)
+		buf.WriteString("\r\n")
+		return
+	}
+	tokens := strings.Fields(cleaned)
+	buf.WriteString(prefix)
+	lineLen := len(prefix)
+	for i, tok := range tokens {
+		if i == 0 {
+			buf.WriteString(tok)
+			lineLen += len(tok)
+			continue
+		}
+		if lineLen+1+len(tok) > 900 {
+			buf.WriteString("\r\n\t")
+			buf.WriteString(tok)
+			lineLen = 1 + len(tok)
+		} else {
+			buf.WriteByte(' ')
+			buf.WriteString(tok)
+			lineLen += 1 + len(tok)
+		}
+	}
+	buf.WriteString("\r\n")
 }
 
 func extractInlineExplicitFilename(h *gomail.InlineHeader) string {
@@ -698,7 +948,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 
 	if darkMode && isPlainOnly {
 		return `<!DOCTYPE html>
-<html style="color-scheme: dark; background: #0f172a;">
+<html style="color-scheme: dark; background: #1e1e20;">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -710,7 +960,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
     margin: 0;
     padding: 0;
     height: auto !important;
-    background: #0f172a;
+    background: #1e1e20;
     overflow-x: auto;
     overflow-y: auto;
   }
@@ -720,19 +970,19 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
     height: auto !important;
     min-height: 100%;
     box-sizing: border-box;
-    background: #0f172a;
-    color: #e2e8f0;
+    background: #1e1e20;
+    color: #f2f2f7;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
     font-size: 14px;
     line-height: 1.65;
     word-wrap: break-word;
     overflow: visible !important;
   }
-  a { color: #60a5fa; }
+  a { color: #4da3ff; }
   pre, code { white-space: pre-wrap; word-break: break-word; }
   ::-webkit-scrollbar { width: 6px; height: 6px; }
   ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(71, 85, 105, 0.65); border-radius: 9999px; }
+  ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); border-radius: 9999px; }
 </style>
 </head>
 <body>` + rawHTML + `</body>
@@ -743,7 +993,7 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
 		// 使用零 GPU filter 的语义颜色亮度自适应，彻底根治 macOS WKWebView 大面积 filter:invert 超出离屏纹理上限导致的数秒黑屏/闪黑，同时保持图片与品牌色真实不反相
 		darkAdapted := adaptHTMLColorsForDarkMode(rawHTML)
 		return `<!DOCTYPE html>
-<html style="color-scheme: dark; background: #0f172a;">
+<html style="color-scheme: dark; background: #1e1e20;">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -755,8 +1005,8 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
     margin: 0;
     padding: 0;
     height: auto !important;
-    background: #0f172a !important;
-    color: #e2e8f0 !important;
+    background: #1e1e20 !important;
+    color: #f2f2f7 !important;
     overflow-x: auto;
     overflow-y: auto;
   }
@@ -765,16 +1015,16 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
     padding: 0;
     height: auto !important;
     min-height: 100%;
-    background: #0f172a !important;
-    color: #e2e8f0 !important;
+    background: #1e1e20 !important;
+    color: #f2f2f7 !important;
     overflow: visible !important;
   }
   .mh-mail-canvas {
     min-height: 100vh;
     box-sizing: border-box;
     padding: 16px 20px;
-    background: #0f172a;
-    color: #e2e8f0;
+    background: #1e1e20;
+    color: #f2f2f7;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
     font-size: 14px;
     line-height: 1.6;
@@ -792,13 +1042,13 @@ func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowR
     max-width: none;
   }
   .mh-mail-canvas img.mh-dark-logo { filter: url(#mh-dark-logo-lift); }
-  .mh-mail-canvas a { color: #60a5fa; }
+  .mh-mail-canvas a { color: #4da3ff; }
   .mh-mail-canvas hr { border-color: rgba(148, 163, 184, 0.25); }
-  .mh-mail-canvas blockquote { border-left: 3px solid rgba(148, 163, 184, 0.35); color: #cbd5e1; }
+  .mh-mail-canvas blockquote { border-left: 3px solid rgba(148, 163, 184, 0.35); color: #d1d1d6; }
   .mh-mail-canvas pre, .mh-mail-canvas code { white-space: pre-wrap; word-break: break-word; }
   ::-webkit-scrollbar { width: 6px; height: 6px; }
   ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(71, 85, 105, 0.65); border-radius: 9999px; }
+  ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); border-radius: 9999px; }
 </style>
 </head>
 <body><svg aria-hidden="true" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none"><defs><filter id="mh-dark-logo-lift" color-interpolation-filters="sRGB"><feColorMatrix in="SourceGraphic" type="matrix" values="-1.15 -1.15 -1.15 0 0.95 -1.16 -1.16 -1.16 0 0.96 -1.18 -1.18 -1.18 0 0.98 0 0 0 0 1" result="darkLift"/><feComponentTransfer in="SourceGraphic" result="opaqueSrc"><feFuncA type="discrete" tableValues="1"/></feComponentTransfer><feComposite in="opaqueSrc" in2="darkLift" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="liftedRgb"/><feComposite in="liftedRgb" in2="SourceGraphic" operator="in"/></filter></defs></svg><div class="mh-mail-canvas">` + darkAdapted + `</div></body>
@@ -1100,9 +1350,24 @@ func populateLooseHeaderLines(out *ParsedMessage, rawHeader []byte) (transferEnc
 		case "cc":
 			if out.CcAddress == "" {
 				dec := decodeFallbackHeader(v)
-				if matches := reFallbackHeaderEmail.FindAllString(dec, -1); len(matches) > 0 {
+				if matches := dedupeEmailsPreserveCase(reFallbackHeaderEmail.FindAllString(dec, -1)); len(matches) > 0 {
 					out.CcAddress = strings.Join(matches, ", ")
 				}
+			}
+		case "reply-to":
+			if out.ReplyTo == "" {
+				dec := decodeFallbackHeader(v)
+				if matches := dedupeEmailsPreserveCase(reFallbackHeaderEmail.FindAllString(dec, -1)); len(matches) > 0 {
+					out.ReplyTo = strings.Join(matches, ", ")
+				}
+			}
+		case "in-reply-to":
+			if merged := NormalizeMessageIDHeader(out.InReplyTo, v); merged != "" {
+				out.InReplyTo = merged
+			}
+		case "references":
+			if merged := NormalizeMessageIDHeader(out.References, v); merged != "" {
+				out.References = merged
 			}
 		case "message-id":
 			if out.MessageID == "" {
@@ -1360,31 +1625,32 @@ func remapColorForDark(raw string, isBackground bool) (string, bool) {
 	}
 	maxC := maxInt(r, maxInt(g, b))
 	minC := minInt(r, minInt(g, b))
+	chroma := maxC - minC
 	sat := 0.0
 	if maxC > 0 {
-		sat = float64(maxC-minC) / float64(maxC)
+		sat = float64(chroma) / float64(maxC)
 	}
 	lum := (0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)) / 255.0
 
 	if isBackground {
 		if lum >= 0.78 && sat <= 0.25 {
 			if lum >= 0.93 {
-				return "#0f172a", true
+				return "#1e1e20", true
 			}
-			return "#162032", true
+			return "#262628", true
 		}
 		return "", false
 	}
 
 	if lum <= 0.48 {
-		if sat <= 0.24 {
+		if sat <= 0.24 || (lum <= 0.24 && chroma <= 36) {
 			if lum <= 0.28 {
-				return "#e2e8f0", true
+				return "#f2f2f7", true
 			}
-			return "#cbd5e1", true
+			return "#d1d1d6", true
 		}
 		if b > r+25 && b > g+10 && lum <= 0.45 {
-			return "#60a5fa", true
+			return "#4da3ff", true
 		}
 	}
 	return "", false

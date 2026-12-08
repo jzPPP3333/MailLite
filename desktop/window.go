@@ -7,7 +7,20 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+
+	"mailbox-hub/internal/config"
 )
+
+func effectiveWindowRoute(route string) string {
+	r := strings.TrimSpace(route)
+	if r == "/tg" || r == "/" {
+		return r
+	}
+	if config.IsLite {
+		return "/tg"
+	}
+	return "/"
+}
 
 func (c *DesktopController) ensureMainWindow(initialRoute string) *application.WebviewWindow {
 	c.windowMu.Lock()
@@ -53,8 +66,8 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 		URL:              targetURL,
 		BackgroundColour: bg,
 		Mac: application.MacWindow{
-			TitleBar:                application.MacTitleBarHiddenInset,
-			InvisibleTitleBarHeight: 34,
+			TitleBar:                application.MacTitleBarHidden,
+			InvisibleTitleBarHeight: 0,
 		},
 	}
 	if cfg.Bounds.HasPos {
@@ -71,6 +84,26 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 	win.OnWindowEvent(events.Mac.WebViewWebContentProcessDidTerminate, func(_ *application.WindowEvent) {
 		log.Println("[desktop] 检测到 WKWebView WebContent 进程异常终止，正在自动重载恢复界面...")
 		c.reloadMainWindowToCurrentBaseURL()
+	})
+
+	// 监听全屏进入/退出：全屏时通知前端收拢左上角交通灯预留区，退出全屏时恢复并重申交通灯像素对齐
+	notifyFullscreen := func(fs bool) {
+		c.emitHostNavigate(map[string]any{"fullscreen": fs})
+		if !fs {
+			c.refreshWindowTrafficLights()
+		}
+	}
+	win.OnWindowEvent(events.Mac.WindowWillEnterFullScreen, func(_ *application.WindowEvent) {
+		notifyFullscreen(true)
+	})
+	win.OnWindowEvent(events.Common.WindowFullscreen, func(_ *application.WindowEvent) {
+		notifyFullscreen(true)
+	})
+	win.OnWindowEvent(events.Mac.WindowWillExitFullScreen, func(_ *application.WindowEvent) {
+		notifyFullscreen(false)
+	})
+	win.OnWindowEvent(events.Common.WindowUnFullscreen, func(_ *application.WindowEvent) {
+		notifyFullscreen(false)
 	})
 
 	// 注册关闭拦截钩子：支持「隐藏秒开」「销毁 WebView 仅留内核省内存挂机」「直接退出」三态策略
@@ -109,9 +142,21 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 	c.mainWin = win
 	c.mu.Unlock()
 
+	syncMacTrafficLights(win, route)
 	win.Show()
 	win.Focus()
+	syncMacTrafficLights(win, route)
 	return win
+}
+
+func (c *DesktopController) refreshWindowTrafficLights() {
+	c.mu.RLock()
+	win := c.mainWin
+	route := strings.TrimSpace(c.cfg.LastRoute)
+	c.mu.RUnlock()
+	if win != nil {
+		syncMacTrafficLights(win, route)
+	}
 }
 
 func (c *DesktopController) toggleMainWindow() {
@@ -144,6 +189,8 @@ func (c *DesktopController) openMainWindowAtRoute(route string) {
 		paths := c.paths
 		c.mu.Unlock()
 		_ = saveDesktopConfig(paths, cfgCopy)
+		c.applyWindowTheme(cfgCopy.Theme)
+		syncMacTrafficLights(win, route)
 	}
 }
 
@@ -197,14 +244,14 @@ func (c *DesktopController) resolveWindowBackgroundColour(theme string) applicat
 	if theme != "dark" && theme != "light" && wailsApp != nil && wailsApp.Env != nil {
 		isDark = wailsApp.Env.IsDarkMode()
 	}
-	if lastRoute == "/tg" {
+	if effectiveWindowRoute(lastRoute) == "/tg" {
 		if isDark {
 			return application.NewRGB(30, 30, 32) // ChatInbox dark canvas (#1e1e20)
 		}
 		return application.NewRGB(246, 246, 248) // ChatInbox light sidebar (#f6f6f8)
 	}
 	if isDark {
-		return application.NewRGB(9, 12, 17) // 悬浮三岛深石板衬底 (#090c11)
+		return application.NewRGB(17, 17, 19) // 悬浮三岛深石墨衬底 (#111113)
 	}
 	return application.NewRGB(235, 238, 243) // 悬浮三岛冷石微灰衬底 (#ebeef3)
 }

@@ -960,7 +960,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         word-break: break-word;
       }
       :where(.mh-rich-body a) {
-        color: ${adaptDarkColors ? '#60a5fa' : '#2563eb'};
+        color: ${adaptDarkColors ? '#4da3ff' : '#1273de'};
       }
       .mh-rich-body hr {
         border-color: ${
@@ -971,7 +971,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       }
       :where(.mh-rich-body blockquote) {
         border-left: 3px solid rgba(148, 163, 184, 0.35);
-        ${adaptDarkColors ? 'color: #cbd5e1;' : ''}
+        ${adaptDarkColors ? 'color: #d1d1d6;' : ''}
       }
       ::-webkit-scrollbar { width: 5px; height: 5px; }
       ::-webkit-scrollbar-track { background: transparent; }
@@ -1132,6 +1132,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       }
     };
 
+    let lastNotifiedHeight = -1;
     const syncLayoutAndHeight = (forceRefit = false) => {
       fitToAvailableWidth(forceRefit);
       if (!collapsible) return;
@@ -1139,13 +1140,11 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         scrollWrap.scrollHeight ||
         scrollWrap.getBoundingClientRect().height ||
         0;
-      setContentHeight((prev) => {
-        if (Math.abs(prev - h) >= 2) {
-          onContentResizeRef.current?.();
-          return h;
-        }
-        return prev;
-      });
+      if (lastNotifiedHeight < 0 || Math.abs(lastNotifiedHeight - h) >= 2) {
+        lastNotifiedHeight = h;
+        setContentHeight((prev) => (Math.abs(prev - h) >= 2 ? h : prev));
+        onContentResizeRef.current?.();
+      }
     };
 
     syncLayoutAndHeight(true);

@@ -1,7 +1,14 @@
 import { IS_LITE_EDITION } from '../edition';
 import { copyHostClipboard, isHostApp } from '../platform/bridge';
 
-export type MailFilter = 'all' | 'unread' | 'otp' | 'starred' | 'sent' | 'spam';
+export type MailFilter =
+  | 'all'
+  | 'unread'
+  | 'otp'
+  | 'starred'
+  | 'sent'
+  | 'spam'
+  | 'feedback';
 
 export interface OverviewCounts {
   total: number;
@@ -11,6 +18,8 @@ export interface OverviewCounts {
   sent?: number;
   spam?: number;
   spam_unread?: number;
+  feedback?: number;
+  feedback_unread?: number;
 }
 
 export interface Account {
@@ -101,6 +110,7 @@ export interface MessageSummary {
   from_address: string;
   to_address: string;
   cc_address?: string;
+  reply_to?: string;
   received_at: string;
   snippet: string;
   otp_code: string;
@@ -113,6 +123,8 @@ export interface MessageSummary {
 }
 
 export interface MessageDetail extends MessageSummary {
+  in_reply_to?: string;
+  references?: string;
   text_body: string;
   html_body: string;
   has_remote_images?: boolean;
@@ -361,6 +373,18 @@ export interface TestConnectionResult {
   error?: string;
 }
 
+export class ApiRequestError extends Error {
+  status: number;
+  permissionDenied: boolean;
+
+  constructor(message: string, status: number, permissionDenied = false) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.status = status;
+    this.permissionDenied = permissionDenied;
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     headers: {
@@ -371,7 +395,11 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `请求失败 (${res.status})`);
+    throw new ApiRequestError(
+      data.error || `请求失败 (${res.status})`,
+      res.status,
+      res.status === 403 && Boolean(data.permission_denied)
+    );
   }
   return data as T;
 }
@@ -730,7 +758,13 @@ export const api = {
     request<{ candidates: ProxyCandidate[] }>('/api/proxy/detect'),
 
   testNotify: () =>
-    request<{ ok: boolean }>('/api/notify/test', { method: 'POST' }),
+    request<{ ok: boolean }>('/api/notify/test', { method: 'POST', body: '{}' }),
+
+  openNotifySettings: () =>
+    request<{ ok: boolean }>('/api/notify/open-settings', {
+      method: 'POST',
+      body: '{}',
+    }),
 
   testBark: IS_LITE_EDITION
     ? (async () => {

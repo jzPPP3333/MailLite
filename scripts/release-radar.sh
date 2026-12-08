@@ -407,6 +407,13 @@ EOF
   else
     printf '  • CHANGELOG.md [Unreleased]: %s✓ 已检测到待发版更新日志草稿%s\n' "$C_GREEN" "$C_RESET"
   fi
+  if [ -x "${ROOT_DIR}/scripts/check-doc-tone.sh" ]; then
+    if "${ROOT_DIR}/scripts/check-doc-tone.sh" >/dev/null 2>&1; then
+      printf '  • 对外文档与日志去 AI 味体检: %s✓ 通过 (make doc-check)%s\n' "$C_GREEN" "$C_RESET"
+    else
+      printf '  • 对外文档与日志去 AI 味体检: %s⚠️ 存在浮夸词/装饰 Emoji/超长句，请运行 make doc-check 查看详情%s\n' "$C_YELLOW" "$C_RESET"
+    fi
+  fi
 }
 
 cmd_sync() {

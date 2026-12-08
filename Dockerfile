@@ -12,7 +12,7 @@ RUN mkdir -p /src/internal/server/dist /src/internal/server/dist_lite && \
 
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS go-builder
 ARG EDITION
-ARG VERSION=v1.3.0
+ARG VERSION=v1.3.1
 ARG TARGETOS
 ARG TARGETARCH
 ENV CGO_ENABLED=0 \
@@ -37,15 +37,16 @@ LABEL org.opencontainers.image.title="MailLite" \
       org.opencontainers.image.description="Privacy-first lightweight multi-mailbox real-time inbox & OTP hub (Zero AI, Pure Go)" \
       org.opencontainers.image.source="https://github.com/jzPPP3333/MailLite" \
       org.opencontainers.image.licenses="MIT"
-RUN apk add --no-cache ca-certificates tzdata && \
+RUN apk add --no-cache ca-certificates tzdata su-exec && \
     addgroup -S mailbox && adduser -S -G mailbox mailbox && \
     mkdir -p /data && chown -R mailbox:mailbox /data
 COPY --from=go-builder /out/mailbox-hub /usr/local/bin/mailbox-hub
-RUN ln -s /usr/local/bin/mailbox-hub /usr/local/bin/maillite
-USER mailbox
+COPY scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh && \
+    ln -s /usr/local/bin/mailbox-hub /usr/local/bin/maillite
 VOLUME ["/data"]
 EXPOSE 18888
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD wget -qO- http://127.0.0.1:18888/api/health >/dev/null || exit 1
-ENTRYPOINT ["mailbox-hub"]
-CMD ["serve", "--host", "0.0.0.0", "--port", "18888", "--data-dir", "/data", "--require-auth"]
+ENTRYPOINT ["docker-entrypoint.sh"]
+CMD ["mailbox-hub", "serve", "--host", "0.0.0.0", "--port", "18888", "--data-dir", "/data", "--require-auth"]

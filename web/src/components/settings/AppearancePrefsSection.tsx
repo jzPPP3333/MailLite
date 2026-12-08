@@ -45,7 +45,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
           <label className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
             {tr('界面外观主题', 'Appearance')}
           </label>
-          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+          <div className="flex items-center bg-slate-100 dark:bg-tg-input p-1 rounded-xl">
             {(
               [
                 {
@@ -73,7 +73,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
                   onClick={() => onChangeThemeMode(opt.key)}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                     active
-                      ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-2xs'
+                      ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
                       : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >
@@ -90,7 +90,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
             <Languages className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
             <span>{tr('界面显示语言', 'Language')}</span>
           </label>
-          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+          <div className="flex items-center bg-slate-100 dark:bg-tg-input p-1 rounded-xl">
             {(
               [
                 { key: 'zh', label: tr('简体中文', '中文') },
@@ -105,7 +105,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
                   onClick={() => setLang(opt.key)}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                     active
-                      ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-2xs'
+                      ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
                       : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >
@@ -118,12 +118,12 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
       </div>
 
       {/* 2. 默认邮件排版与外链图片策略 */}
-      <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+      <div className="pt-3.5 border-t border-slate-100 dark:border-tg-border space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
             {tr('默认打开排版', 'Default Mail View')}
           </label>
-          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+          <div className="flex items-center bg-slate-100 dark:bg-tg-input p-1 rounded-xl">
             {(
               [
                 {
@@ -151,7 +151,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
                   onClick={() => setDefaultBodyMode(opt.key)}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                     active
-                      ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-2xs'
+                      ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
                       : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >
@@ -167,7 +167,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
           <label className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
             {tr('邮件外链图片', 'Remote Images')}
           </label>
-          <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+          <div className="flex items-center bg-slate-100 dark:bg-tg-input p-1 rounded-xl">
             {(
               [
                 {
@@ -190,7 +190,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
                   onClick={() => setAllowRemoteImages(opt.val)}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                     active
-                      ? 'bg-white text-slate-900 dark:bg-slate-700 dark:text-white shadow-2xs'
+                      ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
                       : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >
@@ -212,7 +212,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
 
       {/* 3. 外文翻译与隐私保护（仅 Full 完整版展示） */}
       {!IS_LITE_EDITION && (
-        <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+        <div className="pt-3.5 border-t border-slate-100 dark:border-tg-border space-y-2.5">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
             <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
@@ -266,7 +266,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
       )}
 
       {/* 4. IMAP IDLE 心跳与垃圾箱巡检策略 */}
-      <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800">
+      <div className="pt-3.5 border-t border-slate-100 dark:border-tg-border">
         <div className="flex items-center justify-between gap-2">
           <div>
             <div className="font-medium text-slate-800 dark:text-slate-200">
@@ -287,7 +287,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
             onChange={(e) =>
               onPatchSettings({ idle_keepalive_sec: Number(e.target.value) })
             }
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shrink-0"
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-tg-border-strong bg-white dark:bg-tg-input text-slate-900 dark:text-tg-text shrink-0"
           >
             <option value={55}>
               {tr('每 55 秒（推荐）', 'Every 55s (Recommended)')}

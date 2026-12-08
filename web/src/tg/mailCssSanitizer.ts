@@ -555,7 +555,8 @@ export function remapColorForDark(
   if (a < 0.15) return null;
   const maxC = Math.max(r, g, b);
   const minC = Math.min(r, g, b);
-  const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+  const chroma = maxC - minC;
+  const sat = maxC > 0 ? chroma / maxC : 0;
   const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
 
   if (isBackground) {
@@ -566,7 +567,8 @@ export function remapColorForDark(
     return null;
   }
   if (lum <= 0.48) {
-    if (sat <= 0.24) {
+    // 兼顾低 HSV 饱和度灰黑与极暗低色差冷/暖炭黑（如 Tailwind gray-900 #111827、slate-900 #0f172a、slate-800 #1e293b）
+    if (sat <= 0.24 || (lum <= 0.24 && chroma <= 36)) {
       return lum <= 0.28 ? '#f2f2f7' : '#d1d1d6';
     }
     if (b > r + 25 && b > g + 10 && lum <= 0.45) {

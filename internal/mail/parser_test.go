@@ -97,7 +97,7 @@ func TestParseGBKMultipartMessageAndCIDRewrite(t *testing.T) {
 		TextBody:       "Plain OTP: 123456",
 	}
 	darkPlainHTML := BuildSafeHTMLWithTheme(plainDetail, true)
-	if !strings.Contains(darkPlainHTML, "background: #0f172a") || strings.Contains(darkPlainHTML, "mh-mail-canvas") {
+	if !strings.Contains(darkPlainHTML, "background: #1e1e20") || strings.Contains(darkPlainHTML, "mh-mail-canvas") {
 		t.Fatalf("BuildSafeHTMLWithTheme(plain, true) 应输出原生深色背景而不加反色滤镜")
 	}
 }
@@ -157,11 +157,11 @@ func TestParseRawMessageNonStandardTransferEncodingAndBrokenHeaderFallback(t *te
 		"From mailer-daemon Mon Jan  1 00:00:00 2024",
 		"Subject: 历史系统退信通知",
 		"From: postmaster@qq.com",
-		"To: 1815974036@qq.com",
+		"To: 1234567890@qq.com",
 		"",
 		"<div>退信详情：动态码为 816205</div>",
 	}, "\r\n")
-	fallbackParsed, err := ParseRawMessage([]byte(rawBroken), t.TempDir(), 1, 202, time.Now(), "1815974036@qq.com")
+	fallbackParsed, err := ParseRawMessage([]byte(rawBroken), t.TempDir(), 1, 202, time.Now(), "1234567890@qq.com")
 	if err != nil {
 		t.Fatalf("损坏邮件头兜底解析失败: %v", err)
 	}
@@ -416,10 +416,10 @@ func TestBuildSafeHTMLNoFOITAndZeroFilterDarkMode(t *testing.T) {
 	if strings.Contains(darkDoc, "filter: invert(") {
 		t.Fatalf("夜间 HTML 不应再使用易致 WKWebView 黑屏的 GPU filter:invert")
 	}
-	if !strings.Contains(darkDoc, "background-color: #0f172a") || !strings.Contains(darkDoc, "color: #e2e8f0") {
+	if !strings.Contains(darkDoc, "background-color: #1e1e20") || !strings.Contains(darkDoc, "color: #f2f2f7") {
 		t.Fatalf("夜间 HTML 未正确自适应浅背景与暗文字: %s", darkDoc)
 	}
-	if !strings.Contains(darkDoc, "background: #0f172a !important") || !strings.Contains(darkDoc, "color: #e2e8f0 !important") {
+	if !strings.Contains(darkDoc, "background: #1e1e20 !important") || !strings.Contains(darkDoc, "color: #f2f2f7 !important") {
 		t.Fatalf("夜间 HTML 未正确保留 !important 或未正确解析含空格的 rgb(...) 背景色: %s", darkDoc)
 	}
 	if !strings.Contains(darkDoc, "#1a73e8") {
@@ -449,7 +449,7 @@ func TestImgQuoteAwareRegexAndDataAttrDarkModePreservation(t *testing.T) {
 	if !strings.Contains(darkDoc, `data-style="background:#ffffff;color:#000000"`) {
 		t.Fatalf("data-style 不应被误当作内联 style 属性重映射: %s", darkDoc)
 	}
-	if !strings.Contains(darkDoc, ` bgcolor="#0f172a"`) || !strings.Contains(darkDoc, ` style="background: #0f172a; color: #e2e8f0;"`) {
+	if !strings.Contains(darkDoc, ` bgcolor="#1e1e20"`) || !strings.Contains(darkDoc, ` style="background: #1e1e20; color: #f2f2f7;"`) {
 		t.Fatalf("真实 bgcolor 与 style 应正常完成夜间重映射且保留前导空白: %s", darkDoc)
 	}
 	if !strings.Contains(darkDoc, `<img alt="score 5 > 3" src="https://cdn.example.com/chart.png" decoding="async">`) {
@@ -469,10 +469,10 @@ func TestDarkModeFontColorLightGradientAndBorderRemap(t *testing.T) {
 		HTMLBody:       raw,
 	}
 	darkDoc := BuildSafeHTMLWithOptions(detail, true, true)
-	if !strings.Contains(darkDoc, `color="#e2e8f0"`) {
+	if !strings.Contains(darkDoc, `color="#f2f2f7"`) {
 		t.Fatalf("<font color> 深色文字未在暗色沙箱中提亮: %s", darkDoc)
 	}
-	if !strings.Contains(darkDoc, `linear-gradient(#0f172a, #0f172a)`) {
+	if !strings.Contains(darkDoc, `linear-gradient(#1e1e20, #1e1e20)`) {
 		t.Fatalf("纯浅色防反色 linear-gradient 未在暗色沙箱中压暗: %s", darkDoc)
 	}
 	if !strings.Contains(darkDoc, `rgba(148, 163, 184, 0.24)`) {
@@ -480,5 +480,111 @@ func TestDarkModeFontColorLightGradientAndBorderRemap(t *testing.T) {
 	}
 	if !strings.Contains(darkDoc, `#2563eb`) || !strings.Contains(darkDoc, `#7c3aed`) {
 		t.Fatalf("彩色品牌渐变不应被误重映射: %s", darkDoc)
+	}
+}
+
+func TestParseReplyToInReplyToAndFoldedReferencesHeaders(t *testing.T) {
+	raw := strings.Join([]string{
+		"From: \"GitHub Notifications\" <noreply@github.com>",
+		"Reply-To: =?UTF-8?B?5bel5Y2V5Zue5aSN?= <reply+ticket-42@reply.github.com>, Support <support@github.com>, REPLY+ticket-42@reply.github.com",
+		"To: dev@corp.test",
+		"Cc: team@corp.test",
+		"Subject: [org/repo] Issue #42 multi-turn thread",
+		"Date: Tue, 08 Dec 2026 10:15:00 +0800",
+		"Message-ID: <issue-42-turn-3@github.com>",
+		"In-Reply-To: <issue-42-turn-2@corp.test> (previous reply)",
+		"References: <issue-42-root@github.com>",
+		" <issue-42-turn-1@corp.test>\t<issue-42-turn-2@corp.test>",
+		"Content-Type: text/plain; charset=UTF-8",
+		"",
+		"Please reply directly to update the ticket.",
+	}, "\r\n")
+
+	parsed, err := ParseRawMessage([]byte(raw), t.TempDir(), 1, 501, time.Time{})
+	if err != nil {
+		t.Fatalf("ParseRawMessage 失败: %v", err)
+	}
+	wantReplyTo := "reply+ticket-42@reply.github.com, support@github.com"
+	if parsed.ReplyTo != wantReplyTo {
+		t.Fatalf("ReplyTo 解析不符: got=%q, want=%q", parsed.ReplyTo, wantReplyTo)
+	}
+	if parsed.InReplyTo != "<issue-42-turn-2@corp.test>" {
+		t.Fatalf("InReplyTo 解析不符: got=%q", parsed.InReplyTo)
+	}
+	wantRefs := "<issue-42-root@github.com> <issue-42-turn-1@corp.test> <issue-42-turn-2@corp.test>"
+	if parsed.References != wantRefs {
+		t.Fatalf("多行折叠 References 解析不符:\ngot =%q\nwant=%q", parsed.References, wantRefs)
+	}
+
+	// 验证超大邮件仅拉取头部的 ParseMessageHeader 路径
+	hdrOnly := ParseMessageHeader([]byte(raw[:strings.Index(raw, "\r\n\r\n")]), time.Time{})
+	if hdrOnly.ReplyTo != wantReplyTo || hdrOnly.InReplyTo != "<issue-42-turn-2@corp.test>" || hdrOnly.References != wantRefs {
+		t.Fatalf("ParseMessageHeader 解析结果不符: %+v", hdrOnly)
+	}
+
+	// 验证非标裸 Message-ID（不带尖括号）与宽松头部回退解析路径
+	looseRaw := "From: System <noreply@form.local>\r\n" +
+		"Reply-To: customer@client.org\r\n" +
+		"To: ops@form.local\r\n" +
+		"Message-ID: bare-msg-3@form.local\r\n" +
+		"In-Reply-To: bare-msg-2@form.local\r\n" +
+		"References: bare-msg-1@form.local\r\n\tbare-msg-2@form.local\r\n" +
+		"Content-Type: text/plain;;; broken-param\r\n\r\n" +
+		"Loose fallback body"
+	looseParsed := parseFallbackRawMessage([]byte(looseRaw), time.Now())
+	if looseParsed.ReplyTo != "customer@client.org" {
+		t.Fatalf("宽松解析 ReplyTo 不符: got=%q", looseParsed.ReplyTo)
+	}
+	if looseParsed.InReplyTo != "<bare-msg-2@form.local>" {
+		t.Fatalf("宽松解析非标裸 InReplyTo 不符: got=%q", looseParsed.InReplyTo)
+	}
+	if looseParsed.References != "<bare-msg-1@form.local> <bare-msg-2@form.local>" {
+		t.Fatalf("宽松解析非标折叠 References 不符: got=%q", looseParsed.References)
+	}
+
+	// 验证 BuildEML 导出 .eml 原信完整保留 Reply-To / In-Reply-To / References
+	emlBytes, err := BuildEML(&store.MessageDetail{
+		MessageSummary: store.MessageSummary{
+			ID:          501,
+			MessageID:   parsed.MessageID,
+			Subject:     parsed.Subject,
+			FromName:    parsed.FromName,
+			FromAddress: parsed.FromAddress,
+			ToAddress:   parsed.ToAddress,
+			CcAddress:   parsed.CcAddress,
+			ReplyTo:     parsed.ReplyTo,
+			ReceivedAt:  parsed.ReceivedAt,
+		},
+		InReplyTo:  parsed.InReplyTo,
+		References: parsed.References,
+		TextBody:   parsed.TextBody,
+	}, nil)
+	if err != nil {
+		t.Fatalf("BuildEML 失败: %v", err)
+	}
+	roundTrip, err := ParseRawMessage(emlBytes, t.TempDir(), 1, 502, time.Time{})
+	if err != nil {
+		t.Fatalf("解析导出的 .eml 失败: %v", err)
+	}
+	if roundTrip.ReplyTo != wantReplyTo || roundTrip.InReplyTo != parsed.InReplyTo || roundTrip.References != wantRefs {
+		t.Fatalf("BuildEML Round-Trip 头丢失: replyTo=%q, inReplyTo=%q, refs=%q", roundTrip.ReplyTo, roundTrip.InReplyTo, roundTrip.References)
+	}
+
+	// 验证 BuildReplyThreadHeaders 的 In-Reply-To 回退续链、保序去重与 >25 节点防超限裁剪
+	irtFallback, refsFallback := BuildReplyThreadHeaders("turn-2@a.test", "<turn-1@a.test>", "")
+	if irtFallback != "<turn-2@a.test>" || refsFallback != "<turn-1@a.test> <turn-2@a.test>" {
+		t.Fatalf("原邮件无 References 时应以 In-Reply-To 为基础续链: irt=%q, refs=%q", irtFallback, refsFallback)
+	}
+	var longChain []string
+	for i := 1; i <= 28; i++ {
+		longChain = append(longChain, fmt.Sprintf("<m%d@thread.test>", i))
+	}
+	irtTrim, refsTrim := BuildReplyThreadHeaders("m29@thread.test", "", strings.Join(longChain, " "))
+	if irtTrim != "<m29@thread.test>" {
+		t.Fatalf("超长链 In-Reply-To 不符: %q", irtTrim)
+	}
+	gotTokens := strings.Fields(refsTrim)
+	if len(gotTokens) != 25 || gotTokens[0] != "<m1@thread.test>" || gotTokens[1] != "<m6@thread.test>" || gotTokens[24] != "<m29@thread.test>" {
+		t.Fatalf("超长 References 应裁剪为首根 ID + 最近 24 个 ID (共 25 个), 实际 len=%d, tokens=%v", len(gotTokens), gotTokens)
 	}
 }

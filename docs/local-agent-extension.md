@@ -2,11 +2,11 @@
 
 ## 为什么官方发行版不内置 AI Agent CLI 子命令？
 
-MailLite 的核心隐私原则是 **「默认绝不让 AI 读取你的私人邮件正文」**。电子邮箱通常包含银行账单、密码重置链接、工作机密与个人隐私通信；若官方二进制默认提供面向 AI Coding Agent（如 Claude Code、Codex、Antigravity、OpenClaw 等）的全信箱查信/读信 CLI，会无形中扩大隐私泄露面。
+MailLite 默认不让 AI 工具直接读取私人邮件正文。电子邮箱通常包含账单、密码重置链接、工作邮件与个人通信；若官方二进制默认内置面向 AI Coding Agent（如 Claude Code、Codex、Antigravity、OpenClaw 等）的全信箱读信 CLI，会增加隐私泄露风险。
 
 因此：
-- **官方 Full / Lite 发行版**仅保留 `/tg`「验证码速递 Bot」及需要独立只读令牌（`mht_*`）鉴权的既有 `GET /api/v1/otp/latest` 与 `GET /api/v1/messages` 接口（均支持 `?redact=1` 最小脱敏参数，物理隐藏 `snippet` 摘要与正文）；
-- 若你确有在个人开发机上通过自定义 CLI 对接本机 AI Agent 的需求，本项目在源码中预留了零侵入的编译期扩展位，你可以按需在**本地自行构建**。
+- **官方 Full / Lite 发行版**仅提供 `/tg`「验证码速递 Bot」及需只读令牌（`mht_*`）鉴权的 `/api/v1/otp/latest` 与 `/api/v1/messages` 接口（均支持 `?redact=1` 省去摘要与正文）；
+- 若你需要在个人开发机上通过自定义 CLI 对接本机 AI Agent，源码预留了编译期扩展钩子，可在**本地自行编译**。
 
 ---
 

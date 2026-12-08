@@ -28,20 +28,20 @@ func TestExtractOTP(t *testing.T) {
 			want:    "481920",
 		},
 		{
-			name:    "OpenMinds 公益站：10位QQ号称呼与CSS污染绝不截断误判为18159740",
-			subject: "[OpenMinds 公益站] 邮箱验证码",
-			text:    `body { margin: 0; padding: 24px; background: #f4f4f5; } .container { max-width: 640px; } 邮箱验证码 1815974036，您好： 您的验证码是： 271099 验证码将在 15 分钟后失效。`,
+			name:    "示例服务站：10位QQ号称呼与CSS污染绝不截断误判为12345678",
+			subject: "[示例服务站] 邮箱验证码",
+			text:    `body { margin: 0; padding: 24px; background: #f4f4f5; } .container { max-width: 640px; } 邮箱验证码 1234567890，您好： 您的验证码是： 271099 验证码将在 15 分钟后失效。`,
 			html: `<!DOCTYPE html><html><head><style>body { margin: 0; padding: 24px; background: #f4f4f5; }</style></head><body>
 				<div class="container">
 					<div class="header"><h1>邮箱验证码</h1></div>
 					<div class="content">
-						<p>1815974036，您好：</p>
+						<p>1234567890，您好：</p>
 						<p>您的验证码是：</p>
 						<p style="font-size: 32px; font-weight: 700; letter-spacing: 8px;">271099</p>
 						<p>验证码将在 <strong>15</strong> 分钟后失效。</p>
 					</div>
 				</div></body></html>`,
-			hints: []string{"1815974036@qq.com"},
+			hints: []string{"1234567890@qq.com"},
 			want:  "271099",
 		},
 		{
@@ -140,6 +140,38 @@ func TestExtractOTP(t *testing.T) {
 			subject: "支付验证码",
 			text:    "本次支付验证码提醒：商品价格￥998877，消费¥665544。为确认本人操作，请输入123456完成验证。",
 			want:    "123456",
+		},
+		{
+			name:    "Spaceship 新设备登录警报：段落换行后的6位小写十六进制验证码提取且不被用户名User3333干扰",
+			subject: "安全警报：检测到新设备或新位置登录尝试",
+			text: "检测到来自新设备或新位置的登录尝试\r\n\r\n你好，Shan，\r\n\r\n请确认该登录请求是由您发起的，以保护您的 Spaceship 账户免遭未经授权的访问。\r\n\r\n只需将临时验证码复制并粘贴到 Spaceship 网站上的验证表单中。\r\n\r\n6634f0\r\n\r\n该代码将在发出请求后三十分钟失效。\r\n\u200a \r\n账户登录请求\r\n\r\n用户名：\r\n\r\nUser3333\r\n\r\n时间：\r\n\r\n2026年12月8日 18:43 CST",
+			html: `<table><tr><td><p>只需将临时验证码复制并粘贴到 Spaceship 网站上的验证表单中。</p></td></tr><tr><td><p style="font-size: 28px; color: #394eff;" class="txt-3" id="auth-code">6634f0</p><p style="color: #2b2b2d;">该代码将在发出请求后三十分钟失效。</p></td></tr><tr><td><p>用户名：</p><p>User3333</p></td></tr></table>`,
+			hints: []string{"user@example.com"},
+			want:  "6634f0",
+		},
+		{
+			name:    "长中文引导句跨度与临时代码/该代码锚点提取小写字母结尾hex码",
+			subject: "账户安全验证通知",
+			text:    "我们收到了您的跨设备登录请求，请将下方的临时代码复制并粘贴到您当前正在访问的网站或桌面端安全校验输入框内以完成身份确认：\n\n83942b\n\n该代码将在三十分钟后失效。",
+			want:    "83942b",
+		},
+		{
+			name:    "大小写混合验证码保留原始大小写不强转大写",
+			subject: "Temporary verification code",
+			text:    "Copy and paste your temporary verification code:\n\naB3k9M\n\nThis code expires in 30mins.",
+			want:    "aB3k9M",
+		},
+		{
+			name:    "HTML逐格拆分的字母数字混合验证码自动合并提取",
+			subject: "登录验证码",
+			html:    `<div><p>请在验证框中输入以下验证码：</p><table><tr><td>6</td><td>6</td><td>3</td><td>4</td><td>f</td><td>0</td></tr></table></div>`,
+			want:    "6634f0",
+		},
+		{
+			name:    "纯安全提醒邮件含用户名User3333与OAuth2/2FA/30mins等技术词绝不误报为验证码",
+			subject: "安全提醒：您的两步验证设置已更新",
+			text:    "你好，User3333，\n\n您的账户已启用 OAuth2 与 2FA 安全验证码保护。设备：Iphone16 (Win64 / Base64 / SHA256)。如非本人操作，请在 30mins 内检查活动。用户名：\n\nUser3333",
+			want:    "",
 		},
 	}
 

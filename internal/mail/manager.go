@@ -397,9 +397,34 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 	if port <= 0 {
 		port = preset.IMAPPort
 	}
-	proxyMode := strings.TrimSpace(in.ProxyMode)
+	proxyMode := strings.ToLower(strings.TrimSpace(in.ProxyMode))
 	if proxyMode == "" {
 		proxyMode = preset.DefaultProxyMode
+	}
+	switch proxyMode {
+	case "auto_proxy", "direct", "custom":
+	default:
+		return TestConnectionResult{
+			Success: false,
+			Error:   fmt.Sprintf("不支持的代理模式 %q（仅支持 auto_proxy / direct / custom）", in.ProxyMode),
+		}
+	}
+	customProxy := strings.TrimSpace(in.CustomProxy)
+	if proxyMode == "custom" && customProxy == "" {
+		return TestConnectionResult{
+			Success: false,
+			Error:   "单独指定代理模式下必须填写自定义代理地址",
+		}
+	}
+	if customProxy != "" {
+		normProxy, err := ValidateProxyURL(customProxy)
+		if err != nil {
+			return TestConnectionResult{
+				Success: false,
+				Error:   err.Error(),
+			}
+		}
+		customProxy = normProxy
 	}
 
 	secret := crypto.NormalizeSecret(provider, in.Password)
@@ -416,10 +441,10 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 	}
 
 	settings, _ := m.store.GetSettings()
-	proxyUsed := ResolveEffectiveProxy(proxyMode, in.CustomProxy, settings.GlobalProxy)
+	proxyUsed := ResolveEffectiveProxy(proxyMode, customProxy, settings.GlobalProxy)
 	routeDesc := "本机直连 (DIRECT)"
 	if proxyUsed != "" {
-		routeDesc = fmt.Sprintf("代理隧道 (%s)", proxyUsed)
+		routeDesc = fmt.Sprintf("代理隧道 (%s)", RedactProxyURL(proxyUsed))
 	}
 
 	start := time.Now()

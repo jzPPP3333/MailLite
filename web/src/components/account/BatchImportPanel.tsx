@@ -103,20 +103,20 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
         </div>
       </div>
 
-      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 leading-relaxed">
+      <div className="p-3 rounded-xl bg-slate-50 dark:bg-tg-canvas/70 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 leading-relaxed">
         {tr(
-          '每行填写一个账号，自动根据邮箱域名匹配 IMAP 服务器与代理分流规则。支持分隔符 ',
-          'Enter one account per line. IMAP host and proxy rules are auto-matched by domain. Supported delimiters: '
+          '每行填写一个账号，自动根据邮箱域名匹配 IMAP 服务器与代理分流规则；如需一对一绑定固定代理 IP，可在第 3 列附上代理地址（或填 direct 强制直连）。支持分隔符 ',
+          'Enter one account per line. IMAP host and proxy rules are auto-matched by domain; append an optional 3rd column to bind a dedicated proxy IP (or direct). Supported delimiters: '
         )}
         <code className="px-1 py-0.5 bg-slate-200/70 dark:bg-slate-700 rounded">
           ----
         </code>
         {tr('、逗号、竖线、冒号或空格：', ', comma, pipe, colon, or space:')}
-        <pre className="mt-1.5 text-[11px] font-mono text-slate-700 dark:text-slate-300">
+        <pre className="mt-1.5 text-[11px] font-mono text-slate-700 dark:text-slate-300 overflow-x-auto">
           {`sub01@gmail.com----abcd efgh ijkl mnop
-sub02@gmail.com----wxyz abcd efgh ijkl
-123456@qq.com----qq16charauthcode
-demo@163.com----neteaseauthcode`}
+sub02@gmail.com----wxyz abcd efgh ijkl----socks5://user:pass@1.2.3.4:1080
+sub03@outlook.com----app_password----1.2.3.5:8080:proxyuser:proxypass
+123456@qq.com----qq16charauthcode`}
         </pre>
       </div>
 
@@ -128,7 +128,7 @@ demo@163.com----neteaseauthcode`}
           '在此粘贴多行账号与应用专用密码/授权码...',
           'Paste accounts and app passwords here (one per line)...'
         )}
-        className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-blue-500 outline-none font-mono text-xs"
+        className="w-full p-3 rounded-xl border border-slate-200 dark:border-tg-border-strong bg-white dark:bg-tg-input text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-blue-500 outline-none font-mono text-xs"
       />
 
       <div className="flex items-center justify-between">
@@ -138,7 +138,7 @@ demo@163.com----neteaseauthcode`}
         <select
           value={batchLimit}
           onChange={(e) => setBatchLimit(Number(e.target.value))}
-          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-tg-border-strong bg-white dark:bg-tg-input text-slate-900 dark:text-slate-100"
         >
           <option value={20}>{tr('最新 20 封', 'Latest 20')}</option>
           <option value={50}>{tr('最新 50 封', 'Latest 50')}</option>
@@ -151,7 +151,7 @@ demo@163.com----neteaseauthcode`}
       </div>
 
       {batchReport && (
-        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1">
+        <div className="p-3 rounded-xl bg-slate-50 dark:bg-tg-canvas/70 border border-slate-200 dark:border-slate-700 space-y-1">
           <div className="font-semibold text-slate-800 dark:text-slate-200">
             {tr(
               `成功导入 ${batchReport.created_count} 个账号${

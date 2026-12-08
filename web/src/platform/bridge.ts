@@ -21,6 +21,7 @@ export interface HostState {
   autostart_support?: boolean;
   language?: 'zh' | 'en';
   theme?: 'light' | 'dark' | 'system';
+  fullscreen?: boolean;
   attached_notice?: string;
   cli_autostart_warn?: boolean;
 }
@@ -30,6 +31,7 @@ export interface HostPrefsUpdate {
   autostart?: boolean;
   language?: 'zh' | 'en';
   theme?: 'light' | 'dark' | 'system';
+  route?: '/' | '/tg';
 }
 
 export interface HostNavigatePayload {
@@ -40,6 +42,7 @@ export interface HostNavigatePayload {
   open_settings?: boolean;
   open_palette?: boolean;
   compose?: boolean;
+  fullscreen?: boolean;
 }
 
 const DEFAULT_WEB_STATE: HostState = {
@@ -55,7 +58,9 @@ let dragHandlerInstalled = false;
 
 const INTERACTIVE_DRAG_EXCLUDE_SELECTOR =
   'button, a, input, select, textarea, label, [role="button"], [tabindex], [contenteditable="true"], [data-mh-resize-handle], .desktop-no-drag';
-const MAC_TOP_TITLEBAR_HEIGHT = 34;
+const MAC_TOP_TITLEBAR_HEIGHT = 48;
+let hostFullscreenSyncInstalled = false;
+let lastSyncedHostRoute: '/' | '/tg' | null = null;
 
 function postNativeWindowMessage(message: string): boolean {
   if (typeof window === 'undefined' || window !== window.top) return false;
@@ -226,8 +231,36 @@ function applyPlatformClasses(st: HostState): void {
   const root = document.documentElement;
   root.classList.toggle('maillite-desktop', Boolean(st.is_host));
   root.classList.toggle('maillite-desktop-macos', Boolean(st.is_host && st.platform === 'macos'));
+  root.classList.toggle('maillite-desktop-fullscreen', Boolean(st.is_host && st.fullscreen));
   root.classList.toggle('maillite-desktop-windows', Boolean(st.is_host && st.platform === 'windows'));
   root.classList.toggle('maillite-desktop-linux', Boolean(st.is_host && st.platform === 'linux'));
+}
+
+function installHostFullscreenSync(): void {
+  if (hostFullscreenSyncInstalled || typeof window === 'undefined') return;
+  hostFullscreenSyncInstalled = true;
+  window.addEventListener('maillite:host-navigate', (ev: Event) => {
+    const detail = (ev as CustomEvent<HostNavigatePayload>).detail;
+    if (detail && typeof detail.fullscreen === 'boolean' && cachedState.is_host) {
+      if (Boolean(cachedState.fullscreen) !== detail.fullscreen) {
+        setCachedState({ ...cachedState, fullscreen: detail.fullscreen });
+      }
+    }
+  });
+}
+
+export function syncHostRoute(route: '/' | '/tg'): void {
+  if (typeof document !== 'undefined') {
+    const root = document.documentElement;
+    root.classList.toggle('maillite-route-tg', route === '/tg');
+    root.classList.toggle('maillite-route-classic', route === '/');
+  }
+  void initPlatformBridge().then((st) => {
+    if (!st.is_host) return;
+    if (lastSyncedHostRoute === route) return;
+    lastSyncedHostRoute = route;
+    void updateHostPrefs({ route });
+  });
 }
 
 function setCachedState(next: HostState): void {
@@ -301,6 +334,7 @@ export function initPlatformBridge(): Promise<HostState> {
       if (st.is_host && typeof document !== 'undefined') {
         installHostLinkInterceptor(document);
         installDesktopWindowDrag();
+        installHostFullscreenSync();
         // 桌面端持久化语言优先于系统默认语言，避免重启 App 后重置为英文
         if (st.language === 'zh' || st.language === 'en') {
           try {
@@ -532,6 +566,109 @@ export async function openHostDataDir(): Promise<boolean> {
     return res.ok;
   } catch {
     return false;
+  }
+}
+
+export async function testHostDesktopNotify(
+  sound: boolean
+): Promise<{ ok: boolean; permissionDenied?: boolean; error?: string }> {
+  const isEn = isEnLocale();
+  if (!isHostApp()) {
+    return {
+      ok: false,
+      error: isEn ? 'Not in desktop host mode' : '当前不在桌面宿主模式',
+    };
+  }
+  try {
+    const res = await fetch('/api/host/test-notify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sound }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        permissionDenied:
+          res.status === 403 && Boolean(data.permission_denied),
+        error:
+          data.error ||
+          (isEn
+            ? `Failed to send test notification (${res.status})`
+            : `发送系统测试通知失败 (${res.status})`),
+      };
+    }
+    return { ok: true };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Failed to send test notification'
+            : '发送系统测试通知失败',
+    };
+  }
+}
+
+export async function openHostNotificationSettings(): Promise<boolean> {
+  if (!isHostApp()) return false;
+  try {
+    const res = await fetch('/api/host/notification-settings/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function takeoverHostCLIService(): Promise<{
+  ok: boolean;
+  state?: HostState;
+  error?: string;
+}> {
+  const isEn = isEnLocale();
+  if (!isHostApp()) {
+    return {
+      ok: false,
+      error: isEn ? 'Not in desktop host mode' : '当前不在桌面宿主模式',
+    };
+  }
+  try {
+    const res = await fetch('/api/host/takeover-cli-service', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        error:
+          data.error ||
+          (isEn
+            ? `Takeover failed (${res.status})`
+            : `停用并接管失败 (${res.status})`),
+      };
+    }
+    if (data && data.is_host) {
+      setCachedState(data);
+    }
+    return { ok: true, state: data };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Failed to take over legacy background service'
+            : '停用并接管旧后台服务失败',
+    };
   }
 }
 

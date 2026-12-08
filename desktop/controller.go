@@ -79,8 +79,11 @@ type DesktopController struct {
 	notifTargets map[string]notify.DesktopNotifyPayload
 
 	// 会话级已通过原生保存对话框落盘的文件绝对路径白名单（防止任意路径/协议 RCE）
-	allowedRevealPaths map[string]struct{}
-	execStarter        func(cmd *exec.Cmd) error
+	allowedRevealPaths    map[string]struct{}
+	execStarter           func(cmd *exec.Cmd) error
+	notifyBackendOverride desktopNotificationBackend
+	serviceUninstaller    func() error
+	serviceStatusGetter   func() service.Status
 }
 
 func (c *DesktopController) markAppStarted() {
@@ -516,7 +519,14 @@ func (c *DesktopController) GetHostState(_ context.Context) (server.HostState, e
 	dataDir := c.activeDataDir
 	notice := c.attachedNotice
 	wailsApp := c.wailsApp
+	win := c.mainWin
+	statusGetter := c.serviceStatusGetter
 	c.mu.RUnlock()
+
+	isFullscreen := false
+	if win != nil {
+		isFullscreen = win.IsFullscreen()
+	}
 
 	autostartEnabled := false
 	autostartSupported := true
@@ -528,7 +538,11 @@ func (c *DesktopController) GetHostState(_ context.Context) (server.HostState, e
 		}
 	}
 	cliWarn := false
-	if runtime.GOOS == "darwin" {
+	if statusGetter != nil {
+		if st := statusGetter(); st.Supported && st.Installed {
+			cliWarn = true
+		}
+	} else if runtime.GOOS == "darwin" {
 		if st := service.GetStatus(); st.Supported && st.Installed {
 			cliWarn = true
 		}
@@ -550,6 +564,7 @@ func (c *DesktopController) GetHostState(_ context.Context) (server.HostState, e
 		AutostartSupport: autostartSupported,
 		Language:         cfg.Language,
 		Theme:            cfg.Theme,
+		Fullscreen:       isFullscreen,
 		AttachedNotice:   notice,
 		CLIAutostartWarn: cliWarn,
 	}, nil
@@ -743,6 +758,7 @@ func (c *DesktopController) RevealPath(target string) error {
 func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.HostPrefsUpdate) (server.HostState, error) {
 	c.mu.Lock()
 	langChanged := false
+	routeChanged := false
 	if req.CloseAction != nil {
 		switch *req.CloseAction {
 		case closeActionHide, closeActionDestroyWebview, closeActionQuit:
@@ -758,9 +774,16 @@ func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.Host
 	if req.Theme != nil && (*req.Theme == "light" || *req.Theme == "dark" || *req.Theme == "system") {
 		c.cfg.Theme = *req.Theme
 	}
+	if req.Route != nil && (*req.Route == "/" || *req.Route == "/tg") {
+		if c.cfg.LastRoute != *req.Route {
+			c.cfg.LastRoute = *req.Route
+			routeChanged = true
+		}
+	}
 	cfgCopy := c.cfg
 	paths := c.paths
 	wailsApp := c.wailsApp
+	win := c.mainWin
 	c.mu.Unlock()
 
 	if err := saveDesktopConfig(paths, cfgCopy); err != nil {
@@ -787,8 +810,11 @@ func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.Host
 		c.refreshTrayMenu()
 		c.installAppMenu()
 	}
-	if req.Theme != nil {
+	if req.Theme != nil || routeChanged {
 		c.applyWindowTheme(cfgCopy.Theme)
+	}
+	if req.Route != nil && (*req.Route == "/" || *req.Route == "/tg") && win != nil {
+		syncMacTrafficLights(win, *req.Route)
 	}
 
 	return c.GetHostState(ctx)
@@ -937,6 +963,72 @@ func (c *DesktopController) SwitchConnectionMode(ctx context.Context, req server
 	}
 	c.reloadMainWindowToCurrentBaseURL()
 	c.refreshTrayMenu()
+	return c.GetHostState(ctx)
+}
+
+// TakeoverCLIService 卸载旧版命令行 LaunchAgent 后台服务并在端口释放后无缝切换至桌面端单进程托管模式
+func (c *DesktopController) TakeoverCLIService(ctx context.Context) (server.HostState, error) {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+
+	c.mu.RLock()
+	mode := c.activeMode
+	lang := c.cfg.Language
+	localPort := c.cfg.LocalPort
+	cliPort := c.cliPort
+	prevBase := c.uiBaseURL
+	uninstallFn := c.serviceUninstaller
+	c.mu.RUnlock()
+
+	if runtime.GOOS != "darwin" && uninstallFn == nil {
+		if lang == "en" {
+			return server.HostState{}, errors.New("Legacy LaunchAgent takeover is only supported on macOS")
+		}
+		return server.HostState{}, errors.New("仅 macOS 平台支持卸载旧版 LaunchAgent 后台服务")
+	}
+	if mode == connModeRemote {
+		return server.HostState{}, fmt.Errorf("%w: 远程连接模式下不支持停用或接管本机后台服务", server.ErrHostPermissionDenied)
+	}
+
+	if cliPort > 0 && cliPort <= 65535 {
+		localPort = cliPort
+	}
+	if uninstallFn == nil {
+		uninstallFn = service.Uninstall
+	}
+	if err := uninstallFn(); err != nil {
+		return server.HostState{}, err
+	}
+
+	// 等待旧后台服务收到 launchctl unload 后优雅退出并释放端口（最长约 1.5s）
+	if localPort > 0 && localPort <= 65535 {
+		probeURL := fmt.Sprintf("http://127.0.0.1:%d", localPort)
+		deadline := time.Now().Add(1500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if _, alive := probeLocalMailLiteHealth(probeURL); !alive {
+				break
+			}
+			time.Sleep(60 * time.Millisecond)
+		}
+	}
+
+	c.stopBackendLocked(ctx)
+	if err := c.startBackendLocked(); err != nil {
+		return server.HostState{}, fmt.Errorf("旧服务已卸载，但启动桌面端内置内核失败: %w", err)
+	}
+
+	c.refreshTrayMenu()
+	newBase := c.CurrentBaseURL()
+	if newBase != "" && newBase != prevBase {
+		if server.IsHostHTTPInFlight(ctx) {
+			go func() {
+				time.Sleep(220 * time.Millisecond)
+				c.reloadMainWindowToCurrentBaseURL()
+			}()
+		} else {
+			c.reloadMainWindowToCurrentBaseURL()
+		}
+	}
 	return c.GetHostState(ctx)
 }
 

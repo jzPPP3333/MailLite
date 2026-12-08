@@ -25,6 +25,7 @@ var (
 	reHorizSpaces    = regexp.MustCompile(`[^\S\n]+`)
 	reMultiNewlines  = regexp.MustCompile(`\n{3,}`)
 
+	reAngleURLs   = regexp.MustCompile(`(?i)<https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%\r\n\t ]+>`)
 	reURLs        = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
 	reEmails      = regexp.MustCompile(`[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`)
 	reHexColor    = regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b`)
@@ -43,32 +44,55 @@ var (
 
 	// 第一梯队：带显式系动词/冒号引导或明确前后置句式的强上下文直连匹配（高置信度，不被无引导词标题干扰）
 	reExplicitDirectPatterns = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)(?:验证码|校验码|动态码|确认码|安全码|认证码|验证代码|登录代码|激活码|一次性密码)\s*(?:[为是;；:：]+|is|=)\s*[\[【(（"']?\s*((?:\d[ \t]+){3,7}\d|\d{3}[ \t]\d{3}|[0-9]{4,8}|[A-Z0-9]{5,8}|[A-Z0-9]{2,4}-[A-Z0-9]{2,4})\s*[\]】)）"']?`),
-		regexp.MustCompile(`(?i)(?:verification|security|confirmation|login|access|auth|authentication|one-time|single-use)\s+(?:code|passcode|password)\s*(?:is|:|=)\s*["'\[]?\s*((?:\d[ \t]+){3,7}\d|\d{3}[ \t]\d{3}|[0-9]{4,8}|[A-Z0-9]{5,8}|[A-Z0-9]{3,4}-[A-Z0-9]{3,4})`),
-		regexp.MustCompile(`(?i)\b(?:code|passcode|otp)\s*(?:is|:|：|=)\s*["'\[]?\s*((?:\d[ \t]+){3,7}\d|\d{3}[ \t]\d{3}|[0-9]{4,8}|[A-Z0-9]{5,8})`),
-		regexp.MustCompile(`(?i)((?:\d[ \t]+){3,7}\d|[0-9]{4,8})\s+is\s+your\b[^.!\n]{0,45}\b(?:code|otp|passcode|pin)\b`),
-		regexp.MustCompile(`(?i)((?:\d[ \t]+){3,7}\d|[0-9]{4,8})\s*(?:是您的|为您的|是你的)[^。！\n]{0,20}(?:验证码|校验码|动态码|安全码|代码)`),
+		regexp.MustCompile(`(?i)(?:验证码|校验码|动态码|确认码|安全码|认证码|授权码|验证代码|登录代码|安全代码|确认代码|临时代码|一次性代码|激活码|一次性密码)\s*(?:[为是;；:：]+|is|=)\s*[\[【(（"']?\s*(\b(?:[A-Za-z0-9][ \t]+){4,7}[A-Za-z0-9]\b|(?:\d[ \t]+){3,7}\d\b|\d{3}[ \t]\d{3}|[0-9]{4,8}|[A-Za-z0-9]{5,8}|[A-Za-z0-9]{2,4}-[A-Za-z0-9]{2,4})\s*[\]】)）"']?`),
+		regexp.MustCompile(`(?i)(?:verification|security|confirmation|login|sign-in|signin|access|auth|authentication|one-time|single-use|temporary|two-factor|2fa)\s+(?:code|passcode|password)\s*(?:is|:|=)\s*["'\[]?\s*(\b(?:[A-Za-z0-9][ \t]+){4,7}[A-Za-z0-9]\b|(?:\d[ \t]+){3,7}\d\b|\d{3}[ \t]\d{3}|[0-9]{4,8}|[A-Za-z0-9]{5,8}|[A-Za-z0-9]{3,4}-[A-Za-z0-9]{3,4})`),
+		regexp.MustCompile(`(?i)\b(?:code|passcode|otp)\s*(?:is|:|：|=)\s*["'\[]?\s*(\b(?:[A-Za-z0-9][ \t]+){4,7}[A-Za-z0-9]\b|(?:\d[ \t]+){3,7}\d\b|\d{3}[ \t]\d{3}|[0-9]{4,8}|[A-Za-z0-9]{5,8})`),
+		regexp.MustCompile(`(?i)((?:\d[ \t]+){3,7}\d|[0-9]{4,8}|[A-Za-z0-9]{5,8})\s+is\s+your\b[^.!\n]{0,45}\b(?:code|otp|passcode|pin)\b`),
+		regexp.MustCompile(`(?i)((?:\d[ \t]+){3,7}\d|[0-9]{4,8}|[A-Za-z0-9]{5,8})\s*(?:是您的|为您的|是你的)[^。！\n]{0,20}(?:验证码|校验码|动态码|安全码|认证码|授权码|代码)`),
 	}
 
 	// 第二梯队：紧邻但省略了“是/为/:”的紧凑句式（仅在所有显式引导均未命中时尝试，且严守词边界与称呼排除）
 	reLooseDirectPatterns = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)(?:验证码|校验码|动态码|确认码|安全码|认证码|验证代码|登录代码|激活码)\s*[\[【(（"']\s*([0-9]{4,8}|[A-Z0-9]{5,8}|[A-Z0-9]{2,4}-[A-Z0-9]{2,4})\s*[\]】)）"']`),
-		regexp.MustCompile(`(?i)(?:verification|security|confirmation|login|access|auth|authentication|one-time|single-use)\s+(?:code|passcode|password)\s+["'\[]?([0-9]{4,8}|[A-Z0-9]{5,8}|[A-Z0-9]{3,4}-[A-Z0-9]{3,4})`),
+		regexp.MustCompile(`(?i)(?:验证码|校验码|动态码|确认码|安全码|认证码|授权码|验证代码|登录代码|安全代码|确认代码|临时代码|一次性代码|激活码)\s*[\[【(（"']\s*([0-9]{4,8}|[A-Za-z0-9]{5,8}|[A-Za-z0-9]{2,4}-[A-Za-z0-9]{2,4})\s*[\]】)）"']`),
+		regexp.MustCompile(`(?i)(?:verification|security|confirmation|login|sign-in|signin|access|auth|authentication|one-time|single-use|temporary|two-factor|2fa)\s+(?:code|passcode|password)\s+["'\[]?([0-9]{4,8}|[A-Za-z0-9]{5,8}|[A-Za-z0-9]{3,4}-[A-Za-z0-9]{3,4})`),
 	}
 
-	reKeywordsGate = regexp.MustCompile(`(?i)(验证码|校验码|动态码|确认码|安全码|认证码|验证代码|登录代码|一次性密码|激活码|verification\s*code|security\s*code|confirmation\s*code|login\s*code|access\s*code|auth\s*code|authentication\s*code|one-time\s*(?:code|password)|single-use\s*code|passcode|\botp\b|your\s+code\s+is)`)
+	reKeywordsGate = regexp.MustCompile(`(?i)(验证码|校验码|动态码|确认码|安全码|认证码|授权码|验证代码|登录代码|安全代码|确认代码|临时代码|一次性代码|一次性密码|激活码|verification\s*code|security\s*code|confirmation\s*code|login\s*code|sign-in\s*code|signin\s*code|access\s*code|auth\s*code|authentication\s*code|temporary\s*code|two-factor\s*code|2fa\s*code|one-time\s*(?:code|password)|single-use\s*code|passcode|\botp\b|your\s+code\s+is)`)
 
-	reAnchorLoc        = regexp.MustCompile(`(?i)(验证码|校验码|动态码|确认码|安全码|认证码|验证代码|登录代码|一次性密码|激活码|verification\s*code|security\s*code|confirmation\s*code|verification|security|confirmation|passcode|\botp\b|\bcode\b)`)
+	reAnchorLoc        = regexp.MustCompile(`(?i)(验证码|校验码|动态码|确认码|安全码|认证码|授权码|验证代码|登录代码|安全代码|确认代码|临时代码|一次性代码|该代码|此代码|一次性密码|激活码|verification\s*code|security\s*code|confirmation\s*code|temporary\s*code|two-factor\s*code|2fa\s*code|sign-in\s*code|verification|security|confirmation|passcode|\botp\b|\bcode\b)`)
 	reExplicitFollow   = regexp.MustCompile(`^\s*(?:[为是;；:：]+|is\b|=)`)
-	reSpacedDigitsCand = regexp.MustCompile(`(?:\d[ \t]+){3,7}\d`)
+	reSpacedDigitsCand = regexp.MustCompile(`\b(?:\d[ \t]+){3,7}\d\b`)
+	reSpacedAlnumCand  = regexp.MustCompile(`\b(?:[A-Za-z0-9][ \t]+){4,7}[A-Za-z0-9]\b`)
+	reSpacedLeadCell   = regexp.MustCompile(`\b[A-Za-z0-9][ \t]+$`)
+	reSpacedTailCell   = regexp.MustCompile(`^[ \t]+([A-Za-z0-9])\b(.*)$`)
+	reEnglishNextWord  = regexp.MustCompile(`^[ \t]+[A-Za-z]{2,}\b`)
 	reDigitsCand       = regexp.MustCompile(`\b(\d{4,8})\b`)
-	reAlphaCand        = regexp.MustCompile(`\b([A-Z0-9]{5,8})\b`)
+	reAlphaCand        = regexp.MustCompile(`\b([A-Za-z0-9]{5,8})\b`)
+	reInlineNumUnit    = regexp.MustCompile(`(?i)^\d+(?:px|pt|pc|cm|mm|in|em|rem|vh|vw|vmin|vmax|ch|ex|fr|deg|rad|turn|ms|sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours|day|days|wk|wks|week|weeks|mo|mos|month|months|yr|yrs|year|years|kb|mb|gb|tb|pb|kib|mib|gib|bps|kbps|mbps|gbps|hz|khz|mhz|ghz|fps|dpi|ppi|st|nd|rd|th|fa)$`)
+	reTitleWordDigits  = regexp.MustCompile(`^[A-Z][a-z]{2,}\d+[a-z]?$`)
+	reLowerWordDigits  = regexp.MustCompile(`^[a-z]{4,}\d+$`)
 
-	// 过滤称呼语（如“1815974036，您好：”）与时间/数量/样式单位（如“15 分钟”、“24px”、“8 hours”）
+	nonOTPTokenBlacklist = map[string]bool{
+		"oauth1": true, "oauth2": true, "webauthn": true,
+		"base32": true, "base58": true, "base64": true,
+		"sha128": true, "sha224": true, "sha256": true, "sha384": true, "sha512": true,
+		"crc32": true, "pbkdf2": true, "argon2": true,
+		"http1": true, "http2": true, "http3": true,
+		"html4": true, "html5": true, "xhtml1": true, "webgl1": true, "webgl2": true,
+		"tls10": true, "tls11": true, "tls12": true, "tls13": true, "sslv2": true, "sslv3": true,
+		"win32": true, "win64": true, "arm32": true, "arm64": true, "amd64": true, "aarch64": true,
+		"utf16": true, "utf32": true,
+		"int16": true, "int32": true, "int64": true, "uint8": true, "uint16": true, "uint32": true, "uint64": true,
+		"float32": true, "float64": true,
+		"mpeg4": true, "h264": true, "h265": true, "imap4": true, "pop3s": true, "smtps": true,
+		"1080p": true, "1440p": true, "2160p": true, "720p60": true, "1080p60": true,
+	}
+
+	// 过滤称呼语（如“1234567890，您好：”）与时间/数量/样式单位（如“15 分钟”、“24px”、“8 hours”）
 	reGreetingSuffix = regexp.MustCompile(`(?i)^\s*[,，:：!！]?\s*(?:您好|你好|先生|女士|同学|用户|老师|会员|朋友|阁下)`)
 	reUnitSuffix     = regexp.MustCompile(`(?i)^\s*(?:分钟|秒钟?|小时|个?月|星期|天|日|周|年|元|角|分钱|次|位|封|条|个|折|倍|px\b|pt\b|em\b|rem\b|vh\b|vw\b|ms\b|min\b|mins\b|minutes?\b|hours?\b|hr\b|hrs\b|seconds?\b|sec\b|days?\b|kb\b|mb\b|gb\b)`)
-	reGreetingPrefix = regexp.MustCompile(`(?i)(?:尊敬的|亲爱的|致|hi|hello|dear)\s*$`)
-	reNonCodePrefix  = regexp.MustCompile(`(?i)(?:手机(?:号|号码)?|尾号|账号|帐号|qq号?|订单号?|流水号?|交易号?|客服|群号?|总计|合计|金额|编号)\s*(?:为|是|:|：)?\s*$`)
+	reGreetingPrefix = regexp.MustCompile(`(?i)(?:尊敬的|亲爱的|致|你好|您好|\bhi\b|\bhello\b|\bhey\b|\bdear\b)[,，\s]*$`)
+	reNonCodePrefix  = regexp.MustCompile(`(?i)(?:手机(?:号|号码)?|尾号|账号|帐号|用户名|登录名|昵称|设备(?:名称|型号)?|qq号?|订单号?|工单号?|运单号?|单号|流水号?|交易号?|客服|群号?|总计|合计|金额|编号|\busername\b|\buser\s*(?:id|name)\b|\blogin\s*name\b|\baccount\s*(?:id|name|number)\b|\border\s*(?:id|no|number|#)\b|\bticket\s*(?:id|no|number|#)\b|\binvoice\s*(?:id|no|number|#)\b)\s*(?:为|是|:|：)?\s*$`)
 
 	// Magic Link / 验证激活确认链接匹配规则
 	reAnchorTag      = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>`)
@@ -161,7 +185,7 @@ func stripInvisibleNoise(s string) string {
 	b.Grow(len(s))
 	for _, r := range s {
 		switch {
-		case r == '\u00a0' || r == '\u2007' || r == '\u202f':
+		case r == '\u00a0' || (r >= '\u2000' && r <= '\u200a') || r == '\u202f' || r == '\u205f' || r == '\u3000':
 			b.WriteByte(' ')
 		case r == '\u034f' || r == '\ufeff' || r == '\u00ad':
 			continue
@@ -199,7 +223,7 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 	return s[:hi]
 }
 
-// ExtractWithHints 支持额外传入收件人/关联邮箱地址（如 1815974036@qq.com），自动将邮箱前缀数字加入防误判排除集
+// ExtractWithHints 支持额外传入收件人/关联邮箱地址（如 1234567890@qq.com），自动将邮箱前缀数字加入防误判排除集
 func ExtractWithHints(subject, textBody, htmlBody string, recipientHints ...string) string {
 	subject = truncateUTF8Bytes(subject, 4*1024)
 	textBody = truncateUTF8Bytes(textBody, maxOTPTextScanBytes)
@@ -264,7 +288,7 @@ func collectExcludedTokens(subject, textBody, htmlBody string, hints ...string) 
 			if plus := strings.IndexByte(local, '+'); plus > 0 {
 				local = local[:plus]
 			}
-			norm := normalizeCandidateCode(local)
+			norm := canonicalExcludeKey(local)
 			if len(norm) >= 4 {
 				excluded[norm] = true
 			}
@@ -287,6 +311,18 @@ func normalizeCandidateCode(raw string) string {
 	b.Grow(len(raw))
 	for _, r := range strings.TrimSpace(raw) {
 		if unicode.IsSpace(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func canonicalExcludeKey(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range strings.TrimSpace(raw) {
+		if unicode.IsSpace(r) || r == '-' {
 			continue
 		}
 		b.WriteRune(unicode.ToUpper(r))
@@ -414,7 +450,7 @@ func matchDirectPatterns(text string, patterns []*regexp.Regexp, excluded map[st
 	}
 	if m := reGooglePrefixed.FindStringSubmatchIndex(text); len(m) >= 4 {
 		val := text[m[2]:m[3]]
-		if isTokenIsolated(text, m[0], m[3]) && !excluded[val] {
+		if isTokenIsolated(text, m[0], m[3]) && !excluded[canonicalExcludeKey(val)] {
 			return val
 		}
 	}
@@ -425,7 +461,7 @@ func matchDirectPatterns(text string, patterns []*regexp.Regexp, excluded map[st
 				continue
 			}
 			cStart, cEnd := idx[2], idx[3]
-			if !isTokenIsolated(text, cStart, cEnd) {
+			if !isTokenIsolated(text, cStart, cEnd) || !isSpacedTokenComplete(text, cStart, cEnd) {
 				continue
 			}
 			rawCand := strings.TrimSpace(text[cStart:cEnd])
@@ -439,6 +475,37 @@ func matchDirectPatterns(text string, patterns []*regexp.Regexp, excluded map[st
 		}
 	}
 	return ""
+}
+
+// isSpacedTokenComplete 确保逐格空格分隔候选（如 "6 6 3 4"）不是更长逐格混合序列（如 "6 6 3 4 f 0"）被截断的残片
+func isSpacedTokenComplete(text string, start, end int) bool {
+	seg := text[start:end]
+	if !strings.ContainsAny(seg, " \t") {
+		return true
+	}
+	if start > 0 {
+		before, _ := sliceAroundUTF8(text, start, end, 12, 0)
+		if idx := strings.LastIndexByte(before, '\n'); idx >= 0 {
+			before = before[idx+1:]
+		}
+		if reSpacedLeadCell.MatchString(before) {
+			return false
+		}
+	}
+	if end < len(text) {
+		_, after := sliceAroundUTF8(text, start, end, 0, 24)
+		if idx := strings.IndexByte(after, '\n'); idx >= 0 {
+			after = after[:idx]
+		}
+		if m := reSpacedTailCell.FindStringSubmatch(after); len(m) == 3 {
+			// 放行英文单字母词后紧接正常多字母英文单词（如 "Your code is 1 2 3 4 a single-use pin"）
+			if (m[1] == "a" || m[1] == "A" || m[1] == "I") && reEnglishNextWord.MatchString(m[2]) {
+				return true
+			}
+			return false
+		}
+	}
+	return true
 }
 
 func scoreWindowCandidates(text string, inSubject bool, excluded map[string]bool) string {
@@ -475,7 +542,7 @@ func scoreWindowCandidates(text string, inSubject bool, excluded map[string]bool
 	var cands []candidate
 
 	for _, idx := range reSpacedDigitsCand.FindAllStringIndex(text, -1) {
-		if !isTokenIsolated(text, idx[0], idx[1]) {
+		if !isTokenIsolated(text, idx[0], idx[1]) || !isSpacedTokenComplete(text, idx[0], idx[1]) {
 			continue
 		}
 		norm := normalizeCandidateCode(text[idx[0]:idx[1]])
@@ -485,6 +552,23 @@ func scoreWindowCandidates(text string, inSubject bool, excluded map[string]bool
 		base := 38
 		if len(norm) == 6 {
 			base += 20
+		}
+		cands = append(cands, candidate{val: norm, start: idx[0], end: idx[1], score: base})
+	}
+
+	for _, idx := range reSpacedAlnumCand.FindAllStringIndex(text, -1) {
+		if !isTokenIsolated(text, idx[0], idx[1]) || !isSpacedTokenComplete(text, idx[0], idx[1]) {
+			continue
+		}
+		norm := normalizeCandidateCode(text[idx[0]:idx[1]])
+		if !hasBothAlphaAndDigit(norm) ||
+			isContextualNonOTP(text, idx[0], idx[1], norm, excluded) ||
+			!isValidCodeCandidate(norm, false) {
+			continue
+		}
+		base := 36
+		if len(norm) == 6 {
+			base += 12
 		}
 		cands = append(cands, candidate{val: norm, start: idx[0], end: idx[1], score: base})
 	}
@@ -506,13 +590,18 @@ func scoreWindowCandidates(text string, inSubject bool, excluded map[string]bool
 	}
 
 	for _, idx := range reAlphaCand.FindAllStringSubmatchIndex(text, -1) {
-		val := strings.ToUpper(text[idx[2]:idx[3]])
+		val := text[idx[2]:idx[3]]
 		if !isTokenIsolated(text, idx[2], idx[3]) ||
+			!hasBothAlphaAndDigit(val) ||
 			isContextualNonOTP(text, idx[2], idx[3], val, excluded) ||
-			!hasBothAlphaAndDigit(val) {
+			!isValidCodeCandidate(val, false) {
 			continue
 		}
-		cands = append(cands, candidate{val: val, start: idx[2], end: idx[3], score: 35})
+		base := 35
+		if len(val) == 6 {
+			base += 10
+		}
+		cands = append(cands, candidate{val: val, start: idx[2], end: idx[3], score: base})
 	}
 
 	bestCode := ""
@@ -529,10 +618,10 @@ func scoreWindowCandidates(text string, inSubject bool, excluded map[string]bool
 			var dist int
 			afterAnchor := false
 			if c.start >= a.end {
-				dist = c.start - a.end
+				dist = utf8.RuneCountInString(text[a.end:c.start])
 				afterAnchor = true
 			} else if a.start >= c.end {
-				dist = a.start - c.end
+				dist = utf8.RuneCountInString(text[c.end:a.start])
 			} else {
 				continue
 			}
@@ -589,7 +678,34 @@ func isValidCodeCandidate(s string, nearDirectAnchor bool) bool {
 		}
 		return true
 	}
-	return hasBothAlphaAndDigit(clean)
+	if !hasBothAlphaAndDigit(clean) {
+		return false
+	}
+	if reInlineNumUnit.MatchString(clean) || nonOTPTokenBlacklist[strings.ToLower(clean)] {
+		return false
+	}
+	if !nearDirectAnchor {
+		if reTitleWordDigits.MatchString(clean) {
+			return false
+		}
+		if !isLowerHex(clean) && reLowerWordDigits.MatchString(clean) {
+			return false
+		}
+	}
+	return true
+}
+
+func isLowerHex(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 func hasBothAlphaAndDigit(s string) bool {
@@ -599,7 +715,7 @@ func hasBothAlphaAndDigit(s string) bool {
 		switch {
 		case c >= '0' && c <= '9':
 			hasD = true
-		case c >= 'A' && c <= 'Z':
+		case (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'):
 			hasA = true
 		default:
 			return false
@@ -677,8 +793,8 @@ func sliceAroundUTF8(s string, start, end, beforeBytes, afterBytes int) (before,
 }
 
 func isContextualNonOTP(text string, start, end int, normVal string, excluded map[string]bool) bool {
-	clean := strings.ReplaceAll(strings.ToUpper(normVal), "-", "")
-	if excluded[clean] || excluded[strings.ToUpper(normVal)] {
+	key := canonicalExcludeKey(normVal)
+	if excluded[key] || excluded[strings.ToUpper(normVal)] {
 		return true
 	}
 
@@ -705,6 +821,7 @@ func sanitizeText(raw string) string {
 	s = reCopyrightLn.ReplaceAllString(s, " ")
 	s = reUSStateZip.ReplaceAllString(s, " ")
 	s = reStreetAddr.ReplaceAllString(s, " ")
+	s = reAngleURLs.ReplaceAllString(s, " ")
 	s = reURLs.ReplaceAllString(s, " ")
 	s = reEmails.ReplaceAllString(s, " ")
 	s = reHexColor.ReplaceAllString(s, " ")

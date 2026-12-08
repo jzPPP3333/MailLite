@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,17 +21,25 @@ import (
 )
 
 type fakeHostBridge struct {
-	mu               sync.Mutex
-	mode             string
-	autostart        bool
-	openedURLs       []string
-	copiedText       string
-	allowedPaths     map[string]bool
-	dataDirOpen      int
-	dataDirPick      int
-	lastPrefsUpdate  *HostPrefsUpdate
-	lastSwitchInHTTP bool
-	lastPickInHTTP   bool
+	mu                     sync.Mutex
+	mode                   string
+	autostart              bool
+	openedURLs             []string
+	copiedText             string
+	allowedPaths           map[string]bool
+	dataDirOpen            int
+	dataDirPick            int
+	lastPrefsUpdate        *HostPrefsUpdate
+	lastSwitchInHTTP       bool
+	lastPickInHTTP         bool
+	testNotifyCalls        int
+	lastTestNotifySound    bool
+	testNotifyErr          error
+	openNotifSettingsCalls int
+	openNotifSettingsErr   error
+	takeoverCalls          int
+	lastTakeoverInHTTP     bool
+	takeoverErr            error
 }
 
 func (f *fakeHostBridge) GetHostState(_ context.Context) (HostState, error) {
@@ -109,6 +118,36 @@ func (f *fakeHostBridge) SwitchConnectionMode(ctx context.Context, req Connectio
 	return HostState{IsHost: true, Platform: "macos", Mode: mode}, nil
 }
 func (f *fakeHostBridge) DispatchDesktopNotify(_ notify.DesktopNotifyPayload) {}
+func (f *fakeHostBridge) SendTestNotification(_ context.Context, sound bool) error {
+	f.mu.Lock()
+	f.testNotifyCalls++
+	f.lastTestNotifySound = sound
+	err := f.testNotifyErr
+	f.mu.Unlock()
+	return err
+}
+func (f *fakeHostBridge) OpenNotificationSettings() error {
+	f.mu.Lock()
+	f.openNotifSettingsCalls++
+	err := f.openNotifSettingsErr
+	f.mu.Unlock()
+	return err
+}
+func (f *fakeHostBridge) TakeoverCLIService(ctx context.Context) (HostState, error) {
+	f.mu.Lock()
+	f.takeoverCalls++
+	f.lastTakeoverInHTTP = IsHostHTTPInFlight(ctx)
+	err := f.takeoverErr
+	if err == nil {
+		f.mode = "local"
+	}
+	mode := f.mode
+	f.mu.Unlock()
+	if err != nil {
+		return HostState{}, err
+	}
+	return HostState{IsHost: true, Platform: "macos", Mode: mode, CLIAutostartWarn: false}, nil
+}
 
 func TestRewriteExternalLinksAndHMACRedirect(t *testing.T) {
 	signer := NewRedirectSigner()
@@ -657,5 +696,109 @@ func TestRemoteModeHostPrefsAutostartLockConnectionGuardAndAutomationAudit(t *te
 	<-sseDone
 	if hub.HasDesktopClient() {
 		t.Fatal("desktop_host SSE 断开后 hub.HasDesktopClient() 应立即归零为 false")
+	}
+}
+
+func TestHostBridgeTestNotifyAndOpenSettingsEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("init vault: %v", err)
+	}
+	st, err := store.Open(dir+"/notify.db", vault)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	cfg := &config.Config{Host: "127.0.0.1", Port: 18888, DataDir: dir, DesktopManaged: true}
+	srv := New(cfg, st, nil, notify.NewHub())
+	fb := &fakeHostBridge{mode: "remote"}
+	srv.SetHostBridge(fb)
+
+	postHostJSON := func(path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:54001"
+		req.Host = "127.0.0.1:18888"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://127.0.0.1:18888")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		return rr
+	}
+
+	// 1. 默认空对象 {} 时 sound 默认 true，且 remote 模式下同样允许触发本机宿主通知测试
+	rr1 := postHostJSON("/api/host/test-notify", `{}`)
+	if rr1.Code != http.StatusOK || fb.testNotifyCalls != 1 || !fb.lastTestNotifySound {
+		t.Fatalf("默认 test-notify 预期 200 且 sound=true: code=%d calls=%d sound=%v body=%s", rr1.Code, fb.testNotifyCalls, fb.lastTestNotifySound, rr1.Body.String())
+	}
+
+	// 2. 显式传入 {"sound":false}
+	rr2 := postHostJSON("/api/host/test-notify", `{"sound":false}`)
+	if rr2.Code != http.StatusOK || fb.testNotifyCalls != 2 || fb.lastTestNotifySound {
+		t.Fatalf("显式 sound=false 预期 200 且 sound=false: code=%d sound=%v", rr2.Code, fb.lastTestNotifySound)
+	}
+
+	// 3. 宿主通知权限未开启返回 ErrHostPermissionDenied 时，HTTP 返回 403 与 permission_denied=true
+	fb.mu.Lock()
+	fb.testNotifyErr = fmt.Errorf("%w: 系统通知权限未开启", ErrHostPermissionDenied)
+	fb.mu.Unlock()
+	rrDenied := postHostJSON("/api/host/test-notify", `{"sound":true}`)
+	if rrDenied.Code != http.StatusForbidden {
+		t.Fatalf("权限未开启预期 403，实际=%d body=%s", rrDenied.Code, rrDenied.Body.String())
+	}
+	var deniedResp map[string]any
+	if err := json.Unmarshal(rrDenied.Body.Bytes(), &deniedResp); err != nil {
+		t.Fatalf("解析 403 JSON 失败: %v", err)
+	}
+	if deniedResp["permission_denied"] != true || !strings.Contains(fmt.Sprint(deniedResp["error"]), "系统通知权限未开启") {
+		t.Fatalf("403 JSON 缺少 permission_denied=true 或清晰错误: %+v", deniedResp)
+	}
+
+	// 4. 其他宿主异常返回 500
+	fb.mu.Lock()
+	fb.testNotifyErr = errors.New("notif service unavailable")
+	fb.mu.Unlock()
+	rrErr := postHostJSON("/api/host/test-notify", `{}`)
+	if rrErr.Code != http.StatusInternalServerError {
+		t.Fatalf("非权限异常预期 500，实际=%d", rrErr.Code)
+	}
+
+	// 5. 打开宿主系统通知设置面板
+	rrOpen := postHostJSON("/api/host/notification-settings/open", `{}`)
+	if rrOpen.Code != http.StatusOK || fb.openNotifSettingsCalls != 1 {
+		t.Fatalf("打开宿主通知设置预期 200 且调用 1 次: code=%d calls=%d body=%s", rrOpen.Code, fb.openNotifSettingsCalls, rrOpen.Body.String())
+	}
+
+	// 5b. takeover-cli-service 在 remote 模式下必须 403 拒绝；在 attach/local 模式下放行并传入 WithHostHTTPInFlight
+	rrTakeoverRemote := postHostJSON("/api/host/takeover-cli-service", `{}`)
+	if rrTakeoverRemote.Code != http.StatusForbidden || fb.takeoverCalls != 0 {
+		t.Fatalf("remote 模式下 takeover-cli-service 预期 403，实际=%d calls=%d", rrTakeoverRemote.Code, fb.takeoverCalls)
+	}
+	fb.mu.Lock()
+	fb.mode = "attach"
+	fb.mu.Unlock()
+	rrTakeoverOK := postHostJSON("/api/host/takeover-cli-service", `{}`)
+	if rrTakeoverOK.Code != http.StatusOK || fb.takeoverCalls != 1 || !fb.lastTakeoverInHTTP {
+		t.Fatalf("attach 模式下 takeover-cli-service 预期 200 且 inFlight=true: code=%d calls=%d inFlight=%v body=%s", rrTakeoverOK.Code, fb.takeoverCalls, fb.lastTakeoverInHTTP, rrTakeoverOK.Body.String())
+	}
+
+	// 6. 独立后台模式 /api/notify/open-settings 必须拦截非回环请求
+	settings, _ := st.GetSettings()
+	settings.AllowLAN = true
+	_ = st.SaveSettings(settings)
+	cfgStandalone := &config.Config{Host: "0.0.0.0", Port: 18888, DataDir: dir, DesktopManaged: false}
+	srvStandalone := New(cfgStandalone, st, nil, notify.NewHub())
+
+	lanReq := httptest.NewRequest(http.MethodPost, "/api/notify/open-settings", strings.NewReader(`{}`))
+	lanReq.RemoteAddr = "192.168.1.66:54002"
+	lanReq.Host = "192.168.1.2:18888"
+	lanReq.Header.Set("Content-Type", "application/json")
+	lanReq.Header.Set("Origin", "http://192.168.1.2:18888")
+	lanRR := httptest.NewRecorder()
+	srvStandalone.Handler().ServeHTTP(lanRR, lanReq)
+	if lanRR.Code != http.StatusForbidden {
+		t.Fatalf("局域网非回环请求 /api/notify/open-settings 必须返回 403，实际=%d", lanRR.Code)
 	}
 }

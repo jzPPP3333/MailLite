@@ -43,7 +43,7 @@ export const FullSyncSection: React.FC<FullSyncSectionProps> = ({
   };
 
   return (
-    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/90 dark:border-slate-700/80 space-y-2">
+    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-tg-canvas/70 border border-slate-200/90 dark:border-white/[0.08] space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5">
           <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">

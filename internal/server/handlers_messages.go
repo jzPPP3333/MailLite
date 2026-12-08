@@ -192,6 +192,34 @@ func (s *Server) handleExportMessageEML(w http.ResponseWriter, r *http.Request) 
 	_, _ = w.Write(rawEML)
 }
 
+func inferSafeAttachmentContentType(rawContentType, filename string) string {
+	rawCT := strings.ToLower(strings.TrimSpace(rawContentType))
+	if semi := strings.IndexByte(rawCT, ';'); semi >= 0 {
+		rawCT = strings.TrimSpace(rawCT[:semi])
+	}
+	if rawCT == "" || rawCT == "application/octet-stream" || rawCT == "binary/octet-stream" {
+		switch strings.ToLower(filepath.Ext(strings.TrimSpace(filename))) {
+		case ".png":
+			return "image/png"
+		case ".jpg", ".jpeg":
+			return "image/jpeg"
+		case ".gif":
+			return "image/gif"
+		case ".webp":
+			return "image/webp"
+		case ".bmp":
+			return "image/bmp"
+		case ".avif":
+			return "image/avif"
+		case ".ico":
+			return "image/x-icon"
+		case ".pdf":
+			return "application/pdf"
+		}
+	}
+	return rawCT
+}
+
 func (s *Server) handleDownloadAttachment(w http.ResponseWriter, r *http.Request) {
 	msgID, err1 := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	attID, err2 := strconv.ParseInt(r.PathValue("attId"), 10, 64)
@@ -229,14 +257,11 @@ func (s *Server) handleDownloadAttachment(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	rawCT := strings.ToLower(strings.TrimSpace(att.ContentType))
-	if semi := strings.IndexByte(rawCT, ';'); semi >= 0 {
-		rawCT = strings.TrimSpace(rawCT[:semi])
-	}
+	rawCT := inferSafeAttachmentContentType(att.ContentType, att.Filename)
 
 	safeInlineImage := false
 	switch rawCT {
-	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon":
+	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/avif", "image/x-icon", "image/vnd.microsoft.icon":
 		safeInlineImage = true
 	}
 	safeInlinePDF := rawCT == "application/pdf" && r.URL.Query().Get("inline") == "1"
@@ -264,6 +289,7 @@ func (s *Server) handleDownloadAttachment(w http.ResponseWriter, r *http.Request
 	} else {
 		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline';")
 	}
+	w.Header().Set("Cache-Control", "private, max-age=86400")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", outCT)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(dispType, map[string]string{

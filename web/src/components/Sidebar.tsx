@@ -22,6 +22,8 @@ import {
   Download,
   LayoutGrid,
   List,
+  MessageSquare,
+  MessageCircleMore,
 } from 'lucide-react';
 import {
   applyAccountOrder,
@@ -33,7 +35,37 @@ import { IS_LITE_EDITION } from '../edition';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import { parseAccountConnectionError } from '../utils/accountError';
+import { shouldHideFeedbackBotForOfficialSelf } from '../utils/officialFeedback';
 import { AccountStatusDot, ProviderBadge } from './ProviderBadge';
+
+function maskProxyEndpoint(raw: string): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  try {
+    const withScheme = s.includes('://') ? s : `http://${s}`;
+    const u = new URL(withScheme);
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return s.replace(/\/\/[^/@]+@/, '//');
+  }
+}
+
+function buildAccountHoverTitle(
+  acc: Account,
+  tr: (zh: string, en: string) => string
+): string {
+  const base = `${acc.display_name || acc.email}${
+    acc.display_name ? ` (${acc.email})` : ''
+  }`;
+  const proxyHint =
+    acc.proxy_mode === 'custom' && acc.custom_proxy?.trim()
+      ? ` · ${tr('独立代理', 'Dedicated Proxy')} ${maskProxyEndpoint(
+          acc.custom_proxy
+        )}`
+      : '';
+  const errHint = acc.last_error ? ` · ${acc.last_error}` : '';
+  return `${base}${proxyHint}${errHint}`;
+}
 
 interface SidebarProps {
   counts: OverviewCounts;
@@ -51,6 +83,7 @@ interface SidebarProps {
   onCollapseDesktop: () => void;
   onSelectFilter: (filter: MailFilter, accountId?: number) => void;
   onOpenCompose?: () => void;
+  onClickFeedback?: () => void;
   onOpenAddAccount: () => void;
   onEditAccount: (acc: Account) => void;
   onSyncAccount: (id: number) => void;
@@ -89,6 +122,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCollapseDesktop,
   onSelectFilter,
   onOpenCompose,
+  onClickFeedback,
   onOpenAddAccount,
   onEditAccount,
   onSyncAccount,
@@ -96,7 +130,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onReorderAccounts,
   onOpenSettings,
 }) => {
-  const { tr } = useI18n();
+  const { isEn, tr } = useI18n();
   const [accountsFolded, setAccountsFolded] = useState<boolean>(() => {
     try {
       return localStorage.getItem('mh_accounts_folded') === '1';
@@ -423,20 +457,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const listeningCount = accounts.filter((a) => a.status === 'listening').length;
 
   const content = (
-    <aside className="w-64 h-full shrink-0 bg-[#fafbfd] dark:bg-[#0f131b] text-slate-700 dark:text-slate-200 flex flex-col border-r border-slate-200/90 dark:border-slate-800/90 md:border md:border-[#dce1e9] md:dark:border-white/[0.08] md:rounded-2xl md:shadow-2xs md:overflow-hidden select-none safe-area-top safe-area-bottom">
-      {/* 顶部标题栏（严格 h-14 px-3 与中岛、右岛顶栏水平贯通对齐） */}
-      <div className="h-14 px-3 flex items-center justify-between gap-1 border-b border-[#eef1f6] dark:border-white/[0.07] shrink-0 desktop-drag-region">
-        <div className="flex items-center gap-2 min-w-0 flex-1">
+    <aside className="w-64 h-full shrink-0 bg-[#fafbfd] dark:bg-tg-canvas text-slate-700 dark:text-tg-text flex flex-col border-r border-black/[0.08] dark:border-white/[0.09] md:border md:border-[#dce1e9] md:dark:border-white/[0.10] md:rounded-2xl md:shadow-2xs md:dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)] md:overflow-hidden select-none safe-area-top safe-area-bottom desktop-classic-sidebar">
+      {/* 顶部标题栏（严格 h-14 px-3 与中岛、右岛顶栏水平贯通对齐；macOS 桌面窗口态原位内嵌左侧红黄绿交通灯） */}
+      <div className="h-14 px-3 flex items-center justify-between gap-1 border-b border-[#eef1f6] dark:border-white/[0.08] shrink-0 desktop-classic-sidebar-topbar desktop-drag-region">
+        <div className="flex items-center gap-2 min-w-0 flex-1 desktop-classic-brand-full">
           <img
-            src="/icon.svg?v=2"
+            src="/icon.svg?v=3"
             alt="MailLite"
             className="w-7 h-7 rounded-lg shadow-xs shrink-0"
           />
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white leading-tight truncate">
+            <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-tg-text leading-tight truncate">
               <span className="truncate">MailLite</span>
             </div>
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-tg-muted mt-0.5">
               <span
                 className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                   sseConnected
@@ -453,16 +487,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
 
+        {/* macOS 桌面窗口态：左上角由原生红黄绿三点坐镇，同轴展示轻量实时在线指示胶囊（保持空白区可丝滑拖窗） */}
+        <div
+          title={
+            !sseConnected
+              ? tr('MailLite · 实时通道重连中...', 'MailLite · Reconnecting...')
+              : tr(
+                  `MailLite · ${listeningCount} / ${accounts.length} 个邮箱在线监听中`,
+                  `MailLite · ${listeningCount} / ${accounts.length} mailboxes online`
+                )
+          }
+          className="items-center gap-1.5 shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full bg-black/[0.035] dark:bg-white/[0.055] border border-black/[0.05] dark:border-white/[0.07] text-[11px] font-medium text-slate-600 dark:text-tg-muted tabular-nums desktop-classic-brand-compact"
+        >
+          <span
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              sseConnected
+                ? 'bg-emerald-500 dark:bg-emerald-400'
+                : 'bg-amber-500 dark:bg-amber-400 animate-pulse'
+            }`}
+          />
+          <span>
+            {!sseConnected
+              ? tr('重连中', 'Syncing')
+              : tr(`${accounts.length} 邮箱`, `${accounts.length} boxes`)}
+          </span>
+        </div>
+
         <div className="flex items-center gap-0.5 shrink-0">
           <LangSwitchButton
             compact
-            className="text-slate-500 hover:text-slate-900 hover:bg-slate-200/75 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800"
+            className="text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09]"
           />
 
           <button
             onClick={onToggleTheme}
             title={themeTooltip}
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/75 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09] transition-colors cursor-pointer"
           >
             {resolvedTheme === 'dark' ? (
               <Sun className="w-4 h-4 text-amber-400" />
@@ -484,7 +544,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     'Theme, Proxy Routing & Notifications'
                   )
             }
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/75 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09] transition-colors cursor-pointer"
           >
             <Settings className="w-4 h-4" />
           </button>
@@ -492,7 +552,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             onClick={onCollapseDesktop}
             title={tr('收起左侧邮箱栏', 'Collapse sidebar')}
-            className="hidden md:inline-flex p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/75 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="hidden md:inline-flex p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09] transition-colors cursor-pointer"
           >
             <PanelLeftClose className="w-4 h-4" />
           </button>
@@ -501,75 +561,144 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={onCloseMobile}
             title={tr('关闭导航栏', 'Close menu')}
             aria-label={tr('关闭导航栏', 'Close menu')}
-            className="md:hidden p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/75 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            className="md:hidden p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09] transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
       </div>
 
-      {/* 写信主入口（仅 Full 版） + TeleMail 视图切换 + 智能聚合视图 */}
+      {/* 顶部 K1 均衡三胶囊：写信（仅 Full 版） + 官方反馈 + TeleMail 视图切换 + 智能聚合视图 */}
       <div className="p-3 space-y-1">
-        {!IS_LITE_EDITION && onOpenCompose ? (
-          <div className="mb-2 flex items-center gap-1.5">
+        {(() => {
+          const showFeedbackPill =
+            Boolean(onClickFeedback) &&
+            !shouldHideFeedbackBotForOfficialSelf(accounts, 0);
+          const feedbackActive =
+            selectedAccountId === 0 && selectedFilter === 'feedback';
+          const feedbackUnread = counts.feedback_unread || 0;
+          const feedbackTotal = counts.feedback || 0;
+
+          const feedbackBtnNode = showFeedbackPill ? (
             <button
               type="button"
               onClick={() => {
                 onCloseMobile();
-                onOpenCompose();
+                onClickFeedback?.();
               }}
-              title={tr('撰写新邮件 (C)', 'Compose new email (C)')}
-              className="flex-1 flex items-center justify-between px-3 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/90 border border-slate-200/90 dark:border-slate-800 shadow-2xs text-xs font-semibold text-slate-800 dark:text-slate-100 transition-all cursor-pointer"
-            >
-              <span className="inline-flex items-center gap-2">
-                <SquarePen className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                <span>{tr('写信', 'Compose')}</span>
-              </span>
-              <kbd className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
-                C
-              </kbd>
-            </button>
-
-            <a
-              href="/tg"
-              onClick={(e) => {
-                onSwitchTelegram?.(e);
-                if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
-                  onCloseMobile();
-                }
-              }}
-              title={tr('进入 Telegram 对话看信视图 (/tg)', 'Switch to Telegram Chat View (/tg)')}
-              className="px-2.5 py-2 rounded-xl border text-xs font-semibold transition-all bg-gradient-to-r from-sky-400/15 to-tg-accent/15 hover:from-sky-400/25 hover:to-tg-accent/25 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft flex items-center gap-1.5 shrink-0"
-            >
-              <span className="w-4 h-4 rounded-full text-white flex items-center justify-center shrink-0 bg-gradient-to-br from-sky-400 to-tg-accent">
-                <Send className="w-2.5 h-2.5 -ml-0.5" />
-              </span>
-              <span>/tg</span>
-            </a>
-          </div>
-        ) : (
-          <a
-            href="/tg"
-            onClick={(e) => {
-              onSwitchTelegram?.(e);
-              if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
-                onCloseMobile();
+              title={
+                feedbackUnread > 0
+                  ? tr(
+                      `MailLite 官方反馈 · ${feedbackUnread} 封未读官方回复`,
+                      `MailLite Official Feedback · ${feedbackUnread} unread`
+                    )
+                  : feedbackTotal > 0
+                  ? tr(
+                      `查看与 MailLite 官方的 ${feedbackTotal} 封反馈往来`,
+                      `View ${feedbackTotal} feedback emails with MailLite`
+                    )
+                  : tr(
+                      '给 MailLite 官方提反馈或建议 (feedback@maillite.dev)',
+                      'Send feedback or suggestions to MailLite (feedback@maillite.dev)'
+                    )
               }
-            }}
-            title={tr('进入 Telegram 对话看信视图 (/tg)', 'Switch to Telegram Chat View (/tg)')}
-            className="mb-2 w-full flex items-center justify-between px-2.5 py-2 rounded-xl border text-xs font-semibold transition-all bg-gradient-to-r from-sky-400/15 to-tg-accent/15 hover:from-sky-400/25 hover:to-tg-accent/25 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft"
-          >
-            <span className="flex items-center gap-2 min-w-0">
-              <span className="w-5 h-5 rounded-full text-white flex items-center justify-center shrink-0 bg-gradient-to-br from-sky-400 to-tg-accent">
-                <Send className="w-3 h-3 -ml-0.5" />
-              </span>
-              <span className="truncate">{tr('Telegram 对话看信', 'Telegram Chat View')}</span>
-            </span>
-            <span className="text-[10px] opacity-75 shrink-0">/tg</span>
-          </a>
-        )}
+              className={`relative px-2.5 py-2 rounded-[10px] border text-xs font-semibold transition-all flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                feedbackActive
+                  ? IS_LITE_EDITION
+                    ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
+                    : 'bg-tg-accent border-tg-accent text-white shadow-xs'
+                  : feedbackUnread > 0
+                  ? 'bg-tg-accent/12 hover:bg-tg-accent/20 border-tg-accent/30 text-tg-accent-ink dark:text-tg-accent-soft'
+                  : 'bg-slate-100 hover:bg-slate-200/80 border-slate-200/90 text-slate-700 dark:bg-tg-panel dark:hover:bg-tg-panel-alt dark:border-white/[0.09] dark:text-tg-text'
+              }`}
+            >
+              <MessageCircleMore
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  feedbackActive
+                    ? 'text-white'
+                    : feedbackUnread > 0
+                    ? 'text-tg-accent-ink dark:text-tg-accent-soft'
+                    : 'text-slate-500 dark:text-tg-muted'
+                }`}
+              />
+              <span>{tr('反馈', 'Feedback')}</span>
+              {feedbackUnread > 0 && !feedbackActive && (
+                <span className="absolute -top-1.5 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-tg-accent text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow-2xs">
+                  {feedbackUnread > 99 ? '99+' : feedbackUnread}
+                </span>
+              )}
+            </button>
+          ) : null;
 
-        <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500">
+          if (!IS_LITE_EDITION && onOpenCompose) {
+            return (
+              <div className="mb-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCloseMobile();
+                    onOpenCompose();
+                  }}
+                  title={tr('撰写新邮件 (C)', 'Compose new email (C)')}
+                  className="flex-1 min-w-0 flex items-center justify-between px-2.5 py-2 rounded-[10px] bg-white dark:bg-tg-panel hover:bg-slate-50 dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] shadow-2xs text-xs font-semibold text-slate-800 dark:text-tg-text transition-all cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <SquarePen className="w-3.5 h-3.5 text-tg-accent-ink dark:text-tg-accent-soft shrink-0" />
+                    <span className="truncate">{isEn ? 'Write' : '写信'}</span>
+                  </span>
+                  {!isEn && (
+                    <kbd className="text-[10px] font-mono text-slate-400 dark:text-tg-subtle ml-1 shrink-0">
+                      C
+                    </kbd>
+                  )}
+                </button>
+
+                {feedbackBtnNode}
+
+                <a
+                  href="/tg"
+                  onClick={(e) => {
+                    onSwitchTelegram?.(e);
+                    if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                      onCloseMobile();
+                    }
+                  }}
+                  title={tr('进入 TeleMail 对话看信视图 (/tg)', 'Switch to TeleMail Chat View (/tg)')}
+                  className="px-2.5 py-2 rounded-[10px] border text-xs font-semibold transition-all bg-sky-500/10 hover:bg-sky-500/18 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft flex items-center gap-1.5 shrink-0"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                  <span>/tg</span>
+                </a>
+              </div>
+            );
+          }
+
+          return (
+            <div className="mb-2 flex items-center gap-1.5">
+              <a
+                href="/tg"
+                onClick={(e) => {
+                  onSwitchTelegram?.(e);
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                    onCloseMobile();
+                  }
+                }}
+                title={tr('进入 TeleMail 对话看信视图 (/tg)', 'Switch to TeleMail Chat View (/tg)')}
+                className="flex-1 min-w-0 flex items-center justify-between px-2.5 py-2 rounded-[10px] border text-xs font-semibold transition-all bg-sky-500/10 hover:bg-sky-500/18 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft"
+              >
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{tr('TeleMail 对话', 'TeleMail Chat')}</span>
+                </span>
+                <span className="text-[10px] opacity-75 shrink-0 ml-1">/tg</span>
+              </a>
+
+              {feedbackBtnNode}
+            </div>
+          );
+        })()}
+
+        <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-slate-400 dark:text-tg-subtle">
           {tr('智能信箱', 'Mailboxes')}
         </div>
         {navItems.map((item) => {
@@ -585,8 +714,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 active
                   ? IS_LITE_EDITION
                     ? 'bg-emerald-600 text-white font-medium shadow-xs'
-                    : 'bg-blue-600 text-white font-medium shadow-xs'
-                  : 'text-slate-700 hover:bg-slate-200/75 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/80 dark:hover:text-white'
+                    : 'bg-tg-accent text-white font-medium shadow-xs'
+                  : 'text-slate-700 hover:bg-black/[0.055] hover:text-slate-900 dark:text-tg-text/90 dark:hover:bg-white/[0.075] dark:hover:text-white'
               }`}
             >
               <span className="flex items-center gap-2.5">
@@ -606,7 +735,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
                       : item.key === 'spam' && hasUnreadSpam
                       ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                      : 'bg-slate-200/90 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                      : 'bg-slate-200/90 text-slate-700 dark:bg-tg-panel dark:text-tg-muted'
                   }`}
                 >
                   {item.badge}
@@ -618,7 +747,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* 邮箱账号分组标题（含列表 / 2×2 网格视图切换器） */}
-      <div className="px-3 pt-2.5 pb-1.5 border-t border-[#eef1f6] dark:border-white/[0.07] flex items-center justify-between gap-1">
+      <div className="px-3 pt-2.5 pb-1.5 border-t border-[#eef1f6] dark:border-white/[0.08] flex items-center justify-between gap-1">
         <button
           type="button"
           onClick={toggleAccountsFold}
@@ -627,7 +756,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ? tr('展开邮箱列表', 'Expand mailboxes')
               : tr('收起邮箱列表', 'Collapse mailboxes')
           }
-          className="flex items-center gap-1 px-1 py-1 rounded-md text-[11px] font-semibold tracking-wider text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800/70 transition-colors cursor-pointer min-w-0"
+          className="flex items-center gap-1 px-1 py-1 rounded-md text-[11px] font-semibold tracking-wider text-slate-500 hover:text-slate-900 hover:bg-black/[0.055] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.075] transition-colors cursor-pointer min-w-0"
         >
           {accountsFolded ? (
             <ChevronRight className="w-3.5 h-3.5 shrink-0" />
@@ -646,7 +775,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div
               role="group"
               aria-label={tr('切换已绑邮箱视图布局', 'Switch mailbox layout')}
-              className="inline-flex items-center p-0.5 rounded-md bg-slate-200/75 dark:bg-white/[0.08]"
+              className="inline-flex items-center p-0.5 rounded-md bg-slate-200/75 dark:bg-[#141416] dark:border dark:border-white/[0.06]"
             >
               <button
                 type="button"
@@ -655,8 +784,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 aria-pressed={accountsViewMode === 'list'}
                 className={`w-5.5 h-5 rounded-[5px] flex items-center justify-center transition-colors cursor-pointer ${
                   accountsViewMode === 'list'
-                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-white'
-                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-tg-panel-alt dark:text-white'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-tg-muted dark:hover:text-white'
                 }`}
               >
                 <List className="w-3 h-3" />
@@ -668,8 +797,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 aria-pressed={accountsViewMode === 'grid'}
                 className={`w-5.5 h-5 rounded-[5px] flex items-center justify-center transition-colors cursor-pointer ${
                   accountsViewMode === 'grid'
-                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-white'
-                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-tg-panel-alt dark:text-white'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-tg-muted dark:hover:text-white'
                 }`}
               >
                 <LayoutGrid className="w-3 h-3" />
@@ -681,8 +810,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={onOpenAddAccount}
             className={`flex items-center gap-0.5 text-xs font-semibold px-1.5 py-1 rounded-md transition-colors cursor-pointer ${
               IS_LITE_EDITION
-                ? 'text-emerald-600 hover:text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400 dark:hover:bg-slate-800'
-                : 'text-blue-600 hover:text-blue-700 hover:bg-blue-500/10 dark:text-blue-400 dark:hover:text-blue-300 dark:hover:bg-slate-800'
+                ? 'text-emerald-600 hover:text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400 dark:hover:bg-white/[0.08]'
+                : 'text-tg-accent-ink hover:text-tg-accent-hover hover:bg-tg-accent/10 dark:text-tg-accent-soft dark:hover:text-tg-accent-bright dark:hover:bg-white/[0.08]'
             }`}
           >
             <Plus className="w-3.5 h-3.5" />
@@ -698,8 +827,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="flex-1 overflow-y-auto px-3 pb-3 pt-0.5"
         >
           {renderedAccounts.length === 0 ? (
-            <div className="mt-3 p-4 rounded-xl bg-white dark:bg-slate-900/60 border border-slate-200/90 dark:border-white/[0.08] text-center">
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed mb-3">
+            <div className="mt-3 p-4 rounded-xl bg-white dark:bg-tg-input border border-slate-200/90 dark:border-white/[0.08] text-center">
+              <p className="text-xs text-slate-500 dark:text-tg-muted leading-relaxed mb-3">
                 {tr(
                   '支持无上限挂载 Gmail、QQ 与 163 邮箱，秒级推送收件',
                   'Connect unlimited Gmail, Outlook, iCloud, QQ & 163 mailboxes with instant push.'
@@ -710,7 +839,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className={`w-full py-1.5 px-3 rounded-lg text-white text-xs font-medium transition-colors cursor-pointer ${
                   IS_LITE_EDITION
                     ? 'bg-emerald-600 hover:bg-emerald-500'
-                    : 'bg-blue-600 hover:bg-blue-500'
+                    : 'bg-tg-accent hover:bg-tg-accent-hover'
                 }`}
               >
                 {tr('+ 立即添加邮箱', '+ Add Mailbox')}
@@ -728,18 +857,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : null;
                 const activeCls = active
                   ? IS_LITE_EDITION
-                    ? 'bg-white border-emerald-400 ring-2 ring-emerald-500/15 dark:bg-[#161e2b] dark:border-emerald-400/55'
-                    : 'bg-white border-blue-400 ring-2 ring-blue-500/12 dark:bg-[#1a2232] dark:border-blue-400/55'
+                    ? 'bg-white border-emerald-400 ring-2 ring-emerald-500/15 dark:bg-tg-surface dark:border-emerald-400/55 dark:ring-emerald-500/20'
+                    : 'bg-white border-tg-accent/60 ring-2 ring-tg-accent/12 dark:bg-tg-surface dark:border-tg-accent-soft/55 dark:ring-tg-accent/20'
                   : hasError
-                  ? 'bg-rose-50/40 hover:bg-rose-50/75 border-rose-300/80 dark:bg-rose-950/20 dark:hover:bg-rose-950/35 dark:border-rose-500/35'
-                  : 'bg-white hover:bg-slate-50/90 border-slate-200/85 dark:bg-[#151a24] dark:hover:bg-[#1a202d] dark:border-white/[0.07]';
+                  ? 'bg-rose-50/40 hover:bg-rose-50/75 border-rose-300/80 dark:bg-rose-950/25 dark:hover:bg-rose-950/40 dark:border-rose-500/35'
+                  : 'bg-white hover:bg-slate-50/90 border-slate-200/85 dark:bg-tg-panel dark:hover:bg-tg-panel-alt dark:border-white/[0.08]';
                 const badgeCls = unreadActive
                   ? IS_LITE_EDITION
                     ? 'bg-emerald-600 text-white shadow-2xs ring-1 ring-emerald-500/40'
-                    : 'bg-blue-600 text-white shadow-2xs ring-1 ring-blue-500/40'
+                    : 'bg-tg-accent text-white shadow-2xs ring-1 ring-tg-accent-soft/40'
                   : IS_LITE_EDITION
                   ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white dark:bg-emerald-500/20 dark:text-emerald-300 dark:hover:bg-emerald-500 dark:hover:text-white'
-                  : 'bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white dark:bg-blue-500/20 dark:text-blue-300 dark:hover:bg-blue-500 dark:hover:text-white';
+                  : 'bg-tg-accent/10 text-tg-accent-ink hover:bg-tg-accent hover:text-white dark:bg-tg-accent/22 dark:text-tg-accent-soft dark:hover:bg-tg-accent dark:hover:text-white';
 
                 return (
                   <div
@@ -748,9 +877,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       onSelectFilter('all', acc.id);
                       onCloseMobile();
                     }}
-                    title={`${acc.display_name || acc.email}${
-                      acc.display_name ? ` (${acc.email})` : ''
-                    }${acc.last_error ? ` · ${acc.last_error}` : ''}`}
+                    title={buildAccountHoverTitle(acc, tr)}
                     className={`group relative rounded-[10px] border p-2 flex flex-col gap-1.5 transition-all cursor-pointer overflow-hidden ${activeCls}`}
                   >
                     <div className="flex items-center justify-between gap-1">
@@ -850,7 +977,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <AccountStatusDot status={acc.status} error={acc.last_error} />
-                        <span className="truncate text-[11.5px] font-semibold text-slate-800 dark:text-slate-100">
+                        <span className="truncate text-[11.5px] font-semibold text-slate-800 dark:text-tg-text">
                           {acc.display_name || acc.email.split('@')[0]}
                         </span>
                       </div>
@@ -859,16 +986,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {parsedErr.summary}
                         </div>
                       ) : (
-                        <div className="truncate text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
+                        <div className="truncate text-[10px] text-slate-400 dark:text-tg-subtle mt-0.5">
                           {acc.email}
                         </div>
                       )}
                     </div>
 
                     {acc.syncing_full && (
-                      <div className="w-full h-1 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                      <div className="w-full h-1 rounded-full bg-slate-200 dark:bg-white/[0.12] overflow-hidden">
                         <div
-                          className="h-full bg-blue-600 dark:bg-blue-400 rounded-full transition-all duration-300"
+                          className="h-full bg-tg-accent dark:bg-tg-accent-soft rounded-full transition-all duration-300"
                           style={{
                             width: `${
                               acc.sync_total && acc.sync_total > 0
@@ -900,18 +1027,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
               const isDragging = draggingAccountId === acc.id;
               const anyDragging = draggingAccountId !== null;
               const activeRingCls = IS_LITE_EDITION
-                ? 'bg-white text-slate-900 shadow-2xs ring-1 ring-emerald-500/45 dark:bg-slate-800/90 dark:text-white dark:ring-emerald-500/50'
-                : 'bg-white text-slate-900 shadow-2xs ring-1 ring-blue-500/40 dark:bg-slate-800/90 dark:text-white dark:ring-blue-500/50';
+                ? 'bg-white text-slate-900 shadow-2xs ring-1 ring-emerald-500/45 dark:bg-tg-panel-alt dark:text-white dark:ring-emerald-500/50'
+                : 'bg-white text-slate-900 shadow-2xs ring-1 ring-tg-accent/40 dark:bg-tg-panel-alt dark:text-white dark:ring-tg-accent-soft/50';
               const dragRingCls = IS_LITE_EDITION
-                ? 'z-10 bg-white text-slate-900 shadow-md ring-2 ring-emerald-500/65 scale-[1.01] dark:bg-slate-800 dark:text-white dark:ring-emerald-400/65'
-                : 'z-10 bg-white text-slate-900 shadow-md ring-2 ring-blue-500/65 scale-[1.01] dark:bg-slate-800 dark:text-white dark:ring-blue-400/65';
+                ? 'z-10 bg-white text-slate-900 shadow-md ring-2 ring-emerald-500/65 scale-[1.01] dark:bg-tg-elevated dark:text-white dark:ring-emerald-400/65'
+                : 'z-10 bg-white text-slate-900 shadow-md ring-2 ring-tg-accent/65 scale-[1.01] dark:bg-tg-elevated dark:text-white dark:ring-tg-accent-soft/65';
               const unreadBadgeCls = unreadActive
                 ? IS_LITE_EDITION
                   ? 'bg-emerald-600 text-white shadow-2xs ring-1 ring-emerald-500/40'
-                  : 'bg-blue-600 text-white shadow-2xs ring-1 ring-blue-500/40'
+                  : 'bg-tg-accent text-white shadow-2xs ring-1 ring-tg-accent-soft/40'
                 : IS_LITE_EDITION
                 ? 'bg-emerald-500/15 text-emerald-700 hover:bg-emerald-600 hover:text-white dark:bg-emerald-500/20 dark:text-emerald-300 dark:hover:bg-emerald-500 dark:hover:text-white'
-                : 'bg-blue-500/15 text-blue-700 hover:bg-blue-600 hover:text-white dark:bg-blue-500/20 dark:text-blue-300 dark:hover:bg-blue-500 dark:hover:text-white';
+                : 'bg-tg-accent/14 text-tg-accent-ink hover:bg-tg-accent hover:text-white dark:bg-tg-accent/22 dark:text-tg-accent-soft dark:hover:bg-tg-accent dark:hover:text-white';
 
               const hasError = acc.status === 'error' && Boolean(acc.last_error);
               const parsedErr = hasError
@@ -935,6 +1062,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     onSelectFilter('all', acc.id);
                     onCloseMobile();
                   }}
+                  title={buildAccountHoverTitle(acc, tr)}
                   className={`group relative flex flex-col gap-1.5 px-2 py-2 rounded-lg text-sm transition-all ${
                     anyDragging ? 'cursor-grabbing' : 'cursor-pointer'
                   } ${
@@ -943,8 +1071,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       : active
                       ? activeRingCls
                       : anyDragging
-                      ? 'text-slate-700 dark:text-slate-300'
-                      : 'text-slate-700 hover:bg-slate-200/65 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/60 dark:hover:text-white'
+                      ? 'text-slate-700 dark:text-tg-text/90'
+                      : 'text-slate-700 hover:bg-black/[0.05] hover:text-slate-900 dark:text-tg-text/90 dark:hover:bg-white/[0.065] dark:hover:text-white'
                   }`}
                 >
                   {/* 顶部主行：拖拽手柄 + 服务商徽标 + 邮箱标题 + 悬停工具/未读数（水平对齐不随下方多行悬浮错位） */}
@@ -954,10 +1082,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         <span
                           data-drag-handle
                           title={tr('按住上下拖动调整排序', 'Drag to reorder')}
-                          className={`-ml-0.5 p-0.5 rounded text-slate-400 dark:text-slate-500 touch-none shrink-0 transition-opacity ${
+                          className={`-ml-0.5 p-0.5 rounded text-slate-400 dark:text-tg-subtle touch-none shrink-0 transition-opacity ${
                             isDragging
-                              ? 'opacity-100 text-blue-600 dark:text-blue-400 cursor-grabbing'
-                              : 'opacity-55 md:opacity-0 md:group-hover:opacity-70 hover:!opacity-100 hover:text-slate-700 dark:hover:text-slate-200 cursor-grab'
+                              ? 'opacity-100 text-tg-accent dark:text-tg-accent-soft cursor-grabbing'
+                              : 'opacity-55 md:opacity-0 md:group-hover:opacity-70 hover:!opacity-100 hover:text-slate-700 dark:hover:text-white cursor-grab'
                           }`}
                         >
                           <GripVertical className="w-3.5 h-3.5" />
@@ -972,7 +1100,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           </span>
                         </div>
                         {acc.display_name && (
-                          <div className="truncate text-[11px] text-slate-400 dark:text-slate-500 pl-3">
+                          <div className="truncate text-[11px] text-slate-400 dark:text-tg-subtle pl-3">
                             {acc.email}
                           </div>
                         )}
@@ -999,7 +1127,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                       'Pull all historical emails for this mailbox'
                                     )
                               }
-                              className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-blue-600 dark:hover:bg-slate-700 dark:text-slate-400 dark:hover:text-blue-400 cursor-pointer"
+                              className="p-1 rounded hover:bg-black/[0.07] text-slate-500 hover:text-tg-accent-ink dark:hover:bg-white/[0.12] dark:text-tg-muted dark:hover:text-tg-accent-soft cursor-pointer"
                             >
                               <Download className="w-3 h-3" />
                             </button>
@@ -1010,12 +1138,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               onSyncAccount(acc.id);
                             }}
                             title={tr('立即同步此邮箱', 'Sync this mailbox now')}
-                            className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-900 dark:hover:bg-slate-700 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                            className="p-1 rounded hover:bg-black/[0.07] text-slate-500 hover:text-slate-900 dark:hover:bg-white/[0.12] dark:text-tg-muted dark:hover:text-white cursor-pointer"
                           >
                             <RefreshCw
                               className={`w-3 h-3 ${
                                 acc.status === 'syncing'
-                                  ? 'animate-spin text-blue-600 dark:text-blue-400'
+                                  ? 'animate-spin text-tg-accent dark:text-tg-accent-soft'
                                   : ''
                               }`}
                             />
@@ -1026,7 +1154,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               onEditAccount(acc);
                             }}
                             title={tr('修改账号配置', 'Edit mailbox settings')}
-                            className="p-1 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-900 dark:hover:bg-slate-700 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                            className="p-1 rounded hover:bg-black/[0.07] text-slate-500 hover:text-slate-900 dark:hover:bg-white/[0.12] dark:text-tg-muted dark:hover:text-white cursor-pointer"
                           >
                             <SlidersHorizontal className="w-3 h-3" />
                           </button>
@@ -1071,15 +1199,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   {/* 底部全宽扩展块：全量回填进度 或 异常原因与操作胶囊（独占整行宽度，绝不被右侧悬停按钮挤压成竖排） */}
                   {acc.syncing_full ? (
                     <div className="pl-6 space-y-1">
-                      <div className="truncate text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                      <div className="truncate text-[10px] font-medium text-tg-accent-ink dark:text-tg-accent-soft">
                         {tr(
                           `全量回填 ${acc.sync_synced || 0} / ${acc.sync_total || '?'}`,
                           `Backfill ${acc.sync_synced || 0} / ${acc.sync_total || '?'}`
                         )}
                       </div>
-                      <div className="w-full h-1 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                      <div className="w-full h-1 rounded-full bg-slate-200 dark:bg-white/[0.12] overflow-hidden">
                         <div
-                          className="h-full bg-blue-600 dark:bg-blue-400 rounded-full transition-all duration-300"
+                          className="h-full bg-tg-accent dark:bg-tg-accent-soft rounded-full transition-all duration-300"
                           style={{
                             width: `${
                               acc.sync_total && acc.sync_total > 0
@@ -1101,7 +1229,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </div>
                     </div>
                   ) : acc.sync_queued ? (
-                    <div className="pl-6 truncate text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                    <div className="pl-6 truncate text-[10px] font-medium text-slate-400 dark:text-tg-subtle">
                       {tr('排队等待全量回填 · 实时收信中', 'Queued for backfill · Live')}
                     </div>
                   ) : null}
@@ -1178,7 +1306,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
       ) : (
-        <div className="px-4 py-2 text-[11px] text-slate-500">
+        <div className="px-4 py-2 text-[11px] text-slate-500 dark:text-tg-subtle">
           {tr(
             `${listeningCount} / ${accounts.length} 个邮箱在线监听中`,
             `${listeningCount} / ${accounts.length} listening live`
@@ -1197,7 +1325,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {mobileOpen && (
         <div
           onClick={onCloseMobile}
-          className="fixed inset-0 z-40 bg-slate-950/50 dark:bg-slate-950/70 backdrop-blur-xs md:hidden"
+          className="fixed inset-0 z-40 bg-black/45 dark:bg-black/65 backdrop-blur-xs md:hidden"
         >
           <div
             onClick={(e) => e.stopPropagation()}

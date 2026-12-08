@@ -1748,3 +1748,329 @@ func TestServerExportEMLPDFInlinePreviewRestoreAndSpamActions(t *testing.T) {
 		t.Fatalf("restore 后主收件箱邮件计数未恢复: %+v", cRes)
 	}
 }
+
+func TestDownloadAttachmentOctetStreamImageFallback(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg := &config.Config{
+		Host:       "127.0.0.1",
+		Port:       18898,
+		DataDir:    tmpDir,
+		DisableKey: true,
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	vault, err := crypto.NewVaultFromDir(tmpDir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(tmpDir, "mailbox.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:    "img@example.com",
+		Password: "secret",
+		Provider: "custom",
+		IMAPHost: "127.0.0.1",
+		IMAPPort: 993,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pngPath := filepath.Join(cfg.AttachmentsDir(), "shot.png")
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00}
+	if err := os.WriteFile(pngPath, pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svgPath := filepath.Join(cfg.AttachmentsDir(), " sneaky.svg")
+	if err := os.WriteFile(svgPath, []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	msgID, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:      acc.ID,
+		UID:            120,
+		Subject:        "Screenshot with octet-stream",
+		FromAddress:    "sender@example.com",
+		ReceivedAt:     time.Now(),
+		HasAttachments: true,
+		Attachments: []store.Attachment{
+			{
+				PartID:      "2",
+				Filename:    "screenshot-083132.png",
+				ContentType: "application/octet-stream",
+				Size:        int64(len(pngBytes)),
+				IsInline:    false,
+				LocalPath:   pngPath,
+			},
+			{
+				PartID:      "3",
+				Filename:    "vector.svg",
+				ContentType: "application/octet-stream",
+				Size:        46,
+				IsInline:    false,
+				LocalPath:   svgPath,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	detail, err := st.GetMessage(msgID)
+	if err != nil || len(detail.Attachments) != 2 {
+		t.Fatalf("expected 2 attachments, err=%v", err)
+	}
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+	srv := New(cfg, st, mgr, hub)
+
+	// 1. octet-stream 的 .png 请求 ?inline=1 时应安全识别为 image/png 并内联展示
+	pngReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18898/api/messages/"+jsonNumber(msgID)+"/attachments/"+jsonNumber(detail.Attachments[0].ID)+"?inline=1", nil)
+	pngReq.RemoteAddr = "127.0.0.1:52001"
+	pngRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(pngRec, pngReq)
+	if pngRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for PNG inline, got %d", pngRec.Code)
+	}
+	if gotCT := pngRec.Header().Get("Content-Type"); gotCT != "image/png" {
+		t.Fatalf("expected Content-Type image/png, got %q", gotCT)
+	}
+	if gotDisp := pngRec.Header().Get("Content-Disposition"); !strings.HasPrefix(gotDisp, "inline;") {
+		t.Fatalf("expected inline Content-Disposition, got %q", gotDisp)
+	}
+	if gotCC := pngRec.Header().Get("Cache-Control"); !strings.Contains(gotCC, "private") {
+		t.Fatalf("expected private Cache-Control header, got %q", gotCC)
+	}
+
+	// 2. octet-stream 的 .svg 请求 ?inline=1 时必须维持严格 attachment 下载，禁止内联渲染
+	svgReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18898/api/messages/"+jsonNumber(msgID)+"/attachments/"+jsonNumber(detail.Attachments[1].ID)+"?inline=1", nil)
+	svgReq.RemoteAddr = "127.0.0.1:52002"
+	svgRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(svgRec, svgReq)
+	if svgRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for SVG download, got %d", svgRec.Code)
+	}
+	if gotDisp := svgRec.Header().Get("Content-Disposition"); !strings.HasPrefix(gotDisp, "attachment;") {
+		t.Fatalf("expected SVG to remain attachment disposition, got %q", gotDisp)
+	}
+	if gotCT := svgRec.Header().Get("Content-Type"); !strings.HasPrefix(gotCT, "application/octet-stream") {
+		t.Fatalf("expected SVG Content-Type application/octet-stream, got %q", gotCT)
+	}
+}
+
+func TestBatchImportAccountsWithDedicatedProxy(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := &config.Config{
+		Host:    "127.0.0.1",
+		Port:    18897,
+		DataDir: tmp,
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	vault, err := crypto.NewVaultFromDirWithOptions(cfg.DataDir, crypto.VaultOptions{SkipKeychain: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(cfg.DBPath(), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// 注意：此处不挂载真实 mail.Manager 以免对测试假邮箱发起真实公网 IMAP 拨号
+	srv := New(cfg, st, nil, notify.NewHub())
+
+	batchPayload := map[string]any{
+		"initial_fetch_limit": 20,
+		"lines": strings.Join([]string{
+			"acc01@gmail.com----abcd efgh ijkl mnop----socks5://u1:p1@198.51.100.10:1080",
+			"acc02@outlook.com----outlooksecret----198.51.100.11:8080:resuser:res#pass",
+			"acc03@gmail.com abcd efgh ijkl mnop http://198.51.100.12:7890",
+			"acc04@gmail.com,appsecret4,direct",
+			"acc05@gmail.com----abcd efgh ijkl mnop",
+			"badproxy@gmail.com----secret6----ftp://198.51.100.13:21",
+		}, "\n"),
+	}
+	rawBody, _ := json.Marshal(batchPayload)
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18897/api/accounts/batch", bytes.NewReader(rawBody))
+	req.RemoteAddr = "127.0.0.1:53001"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://127.0.0.1:18897")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/accounts/batch expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		CreatedCount int `json:"created_count"`
+		FailedCount  int `json:"failed_count"`
+		Failed       []struct {
+			Line  string `json:"line"`
+			Error string `json:"error"`
+		} `json:"failed"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode batch response: %v", err)
+	}
+	if resp.CreatedCount != 5 || resp.FailedCount != 1 {
+		t.Fatalf("unexpected counts: created=%d failed=%d (%+v)", resp.CreatedCount, resp.FailedCount, resp.Failed)
+	}
+	if resp.Failed[0].Line != "badproxy@gmail.com" || strings.Contains(resp.Failed[0].Line, "secret6") {
+		t.Fatalf("unexpected failed item masking: %+v", resp.Failed[0])
+	}
+
+	accounts, err := st.ListAccounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byEmail := make(map[string]store.Account, len(accounts))
+	for _, a := range accounts {
+		byEmail[a.Email] = a
+	}
+
+	if a1 := byEmail["acc01@gmail.com"]; a1.ProxyMode != "custom" || a1.CustomProxy != "socks5://u1:p1@198.51.100.10:1080" {
+		t.Fatalf("acc01 proxy mismatch: mode=%q proxy=%q", a1.ProxyMode, a1.CustomProxy)
+	}
+	if a2 := byEmail["acc02@outlook.com"]; a2.ProxyMode != "custom" || a2.CustomProxy != "http://resuser:res%23pass@198.51.100.11:8080" {
+		t.Fatalf("acc02 colon-auth proxy mismatch: mode=%q proxy=%q", a2.ProxyMode, a2.CustomProxy)
+	}
+	if a3 := byEmail["acc03@gmail.com"]; a3.ProxyMode != "custom" || a3.CustomProxy != "http://198.51.100.12:7890" {
+		t.Fatalf("acc03 space-separated proxy mismatch: mode=%q proxy=%q", a3.ProxyMode, a3.CustomProxy)
+	}
+	// 验证 acc03 的带空格 Gmail 密码未被截断污染
+	if pwd3, err := vault.Decrypt(byEmail["acc03@gmail.com"].EncryptedPassword); err != nil || pwd3 != "abcdefghijklmnop" {
+		t.Fatalf("acc03 normalized secret expected abcdefghijklmnop, got %q (err=%v)", pwd3, err)
+	}
+	if a4 := byEmail["acc04@gmail.com"]; a4.ProxyMode != "direct" || a4.CustomProxy != "" {
+		t.Fatalf("acc04 direct override mismatch: mode=%q proxy=%q", a4.ProxyMode, a4.CustomProxy)
+	}
+	if a5 := byEmail["acc05@gmail.com"]; a5.ProxyMode != "auto_proxy" || a5.CustomProxy != "" {
+		t.Fatalf("acc05 default auto_proxy mismatch: mode=%q proxy=%q", a5.ProxyMode, a5.CustomProxy)
+	}
+}
+
+func TestServiceEndpointsLoopbackRedactionAndGuards(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:           "0.0.0.0",
+		Port:           18892,
+		DataDir:        dir,
+		DisableKey:     true,
+		RequireAuth:    false,
+		DesktopManaged: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "mailbox.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	_ = st.SaveSettings(store.SystemSettings{
+		AllowLAN: true,
+	})
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+
+	srv := New(cfg, st, mgr, hub)
+
+	// 1. 非回环访客查询 /api/service/status 时必须隐藏宿主机 PlistPath 与 BinaryPath
+	lanStatusReq := httptest.NewRequest(http.MethodGet, "http://192.168.1.20:18892/api/service/status", nil)
+	lanStatusReq.RemoteAddr = "192.168.1.55:54100"
+	lanStatusRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lanStatusRec, lanStatusReq)
+	if lanStatusRec.Code != http.StatusOK {
+		t.Fatalf("LAN GET /api/service/status expected 200, got %d: %s", lanStatusRec.Code, lanStatusRec.Body.String())
+	}
+	var lanStatus struct {
+		PlistPath  string `json:"plist_path"`
+		BinaryPath string `json:"binary_path"`
+	}
+	if err := json.Unmarshal(lanStatusRec.Body.Bytes(), &lanStatus); err != nil {
+		t.Fatalf("decode LAN service status: %v", err)
+	}
+	if lanStatus.PlistPath != "" || lanStatus.BinaryPath != "" {
+		t.Fatalf("expected non-loopback service status paths to be redacted, got plist=%q binary=%q", lanStatus.PlistPath, lanStatus.BinaryPath)
+	}
+
+	// 2. 已配置 PIN 登录后：反代/局域网会话查询 /api/service/status 仍隐藏路径，且 POST /api/service/toggle 严格限制本机回环 IP + 回环 Host
+	_ = st.SaveSettings(store.SystemSettings{
+		AllowLAN:  true,
+		AccessPIN: "246810",
+	})
+	authReq := httptest.NewRequest(http.MethodPost, "http://192.168.1.20:18892/api/lan-auth", bytes.NewBufferString(`{"pin":"246810"}`))
+	authReq.RemoteAddr = "192.168.1.55:54102"
+	authRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(authRec, authReq)
+	if authRec.Code != http.StatusOK || len(authRec.Result().Cookies()) == 0 {
+		t.Fatalf("LAN login failed: %d", authRec.Code)
+	}
+	lanCookie := authRec.Result().Cookies()[0]
+
+	tunnelStatusReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18892/api/service/status", nil)
+	tunnelStatusReq.RemoteAddr = "127.0.0.1:54101"
+	tunnelStatusReq.Header.Set("X-Forwarded-For", "203.0.113.19")
+	tunnelStatusReq.AddCookie(lanCookie)
+	tunnelStatusRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(tunnelStatusRec, tunnelStatusReq)
+	if tunnelStatusRec.Code != http.StatusOK {
+		t.Fatalf("forwarded GET /api/service/status expected 200, got %d: %s", tunnelStatusRec.Code, tunnelStatusRec.Body.String())
+	}
+	var tunnelStatus struct {
+		PlistPath  string `json:"plist_path"`
+		BinaryPath string `json:"binary_path"`
+	}
+	_ = json.Unmarshal(tunnelStatusRec.Body.Bytes(), &tunnelStatus)
+	if tunnelStatus.PlistPath != "" || tunnelStatus.BinaryPath != "" {
+		t.Fatalf("expected forwarded service status paths to be redacted, got plist=%q binary=%q", tunnelStatus.PlistPath, tunnelStatus.BinaryPath)
+	}
+
+	lanToggleReq := httptest.NewRequest(http.MethodPost, "http://192.168.1.20:18892/api/service/toggle", bytes.NewBufferString(`{"enable":true}`))
+	lanToggleReq.RemoteAddr = "192.168.1.55:54103"
+	lanToggleReq.Header.Set("Content-Type", "application/json")
+	lanToggleReq.Header.Set("Origin", "http://192.168.1.20:18892")
+	lanToggleReq.AddCookie(lanCookie)
+	lanToggleRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lanToggleRec, lanToggleReq)
+	if lanToggleRec.Code != http.StatusForbidden {
+		t.Fatalf("expected non-loopback POST /api/service/toggle to return 403, got %d: %s", lanToggleRec.Code, lanToggleRec.Body.String())
+	}
+
+	rebindToggleReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18892/api/service/toggle", bytes.NewBufferString(`{"enable":true}`))
+	rebindToggleReq.Host = "evil.rebind.example:18892"
+	rebindToggleReq.RemoteAddr = "127.0.0.1:54104"
+	rebindToggleReq.Header.Set("Content-Type", "application/json")
+	rebindToggleRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rebindToggleRec, rebindToggleReq)
+	if rebindToggleRec.Code != http.StatusForbidden {
+		t.Fatalf("expected non-loopback Host POST /api/service/toggle to return 403, got %d: %s", rebindToggleRec.Code, rebindToggleRec.Body.String())
+	}
+
+	// 3. DesktopManaged 托管模式下，本机回环请求启用 CLI LaunchAgent 应返回 409 Conflict
+	localToggleReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18892/api/service/toggle", bytes.NewBufferString(`{"enable":true}`))
+	localToggleReq.Host = "127.0.0.1:18892"
+	localToggleReq.RemoteAddr = "127.0.0.1:54105"
+	localToggleReq.Header.Set("Content-Type", "application/json")
+	localToggleReq.Header.Set("Origin", "http://127.0.0.1:18892")
+	localToggleRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(localToggleRec, localToggleReq)
+	if localToggleRec.Code != http.StatusConflict {
+		t.Fatalf("expected DesktopManaged enable service toggle to return 409, got %d: %s", localToggleRec.Code, localToggleRec.Body.String())
+	}
+}

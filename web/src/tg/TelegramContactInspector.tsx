@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -42,6 +42,7 @@ import {
 import {
   AttachmentPreviewModal,
   getAttachmentPreviewKind,
+  shouldInlineDisplayAttachment,
   type PreviewAttachmentTarget,
 } from '../components/AttachmentPreviewModal';
 import { SenderAvatar } from '../components/SenderAvatar';
@@ -114,7 +115,11 @@ export const TelegramContactInspector: React.FC<
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [previewTarget, setPreviewTarget] =
     useState<PreviewAttachmentTarget | null>(null);
+  const [failedImageKeys, setFailedImageKeys] = useState<
+    Record<string, boolean>
+  >({});
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inspectorScrollRef = useRef<HTMLDivElement | null>(null);
 
   const activeChatKey = !activeChat
     ? ''
@@ -126,6 +131,13 @@ export const TelegramContactInspector: React.FC<
 
   useEffect(() => {
     setPreviewTarget(null);
+    setFailedImageKeys({});
+  }, [activeChatKey, open]);
+
+  useLayoutEffect(() => {
+    if (open && inspectorScrollRef.current) {
+      inspectorScrollRef.current.scrollTop = 0;
+    }
   }, [activeChatKey, open]);
 
   useEffect(() => {
@@ -286,10 +298,10 @@ export const TelegramContactInspector: React.FC<
   const panelBody = (
     <aside
       aria-label={tr('联系人信息侧栏', 'Contact inspector')}
-      className="w-[296px] sm:w-[308px] h-full bg-tg-sidebar-light dark:bg-tg-panel border-l border-black/[0.08] dark:border-white/[0.09] flex flex-col shrink-0 select-none overflow-hidden desktop-titlebar-pad"
+      className="w-[296px] sm:w-[308px] h-full bg-tg-sidebar-light dark:bg-tg-panel border-l border-black/[0.08] dark:border-white/[0.09] flex flex-col shrink-0 select-none overflow-hidden safe-area-top"
     >
-      {/* 极简顶栏（仅保留右侧轻巧收起按钮，让大头像成为视觉焦点，对标 ChatInbox 右栏） */}
-      <div className="h-11 px-3.5 pt-1 flex items-center justify-between shrink-0 desktop-drag-region">
+      {/* 极简顶栏（高度 h-13.5 与左栏交通灯行及中栏会话顶栏严格一字水平对齐） */}
+      <div className="h-13.5 px-3.5 flex items-center justify-between shrink-0 desktop-drag-region">
         <span className="text-[11.5px] font-semibold text-[#86868b] dark:text-tg-subtle">
           {isOTPBot
             ? tr('Bot 详情', 'Bot Info')
@@ -307,7 +319,7 @@ export const TelegramContactInspector: React.FC<
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3.5 pb-5 pt-1 space-y-4 safe-area-bottom">
+      <div ref={inspectorScrollRef} className="flex-1 overflow-y-auto px-3.5 pb-5 pt-1 space-y-4 safe-area-bottom">
         {/* 身份头像头 */}
         <div className="flex flex-col items-center text-center">
           {isOTPBot ? (
@@ -917,19 +929,23 @@ export const TelegramContactInspector: React.FC<
           ) : (
             <div className="grid grid-cols-2 gap-1.5">
               {collectedAttachments.map(({ att, msgId }) => {
+                const itemKey = `${msgId}-${att.id}`;
                 const badge = getAttachmentKindBadge(
                   att.filename,
                   att.content_type
                 );
                 const previewKind = getAttachmentPreviewKind(att);
+                const showInlineImg =
+                  !failedImageKeys[itemKey] && shouldInlineDisplayAttachment(att);
+                const inlineUrl = api.getAttachmentUrl(msgId, att.id, true);
                 const downloadUrl = api.getAttachmentUrl(msgId, att.id, false);
                 return (
                   <div
-                    key={`${msgId}-${att.id}`}
-                    className={`group relative ${cardSurfaceCls} hover:bg-black/[0.03] dark:hover:bg-white/[0.06] transition-colors`}
+                    key={itemKey}
+                    className={`group relative ${cardSurfaceCls} hover:bg-black/[0.03] dark:hover:bg-white/[0.06] transition-colors overflow-hidden`}
                   >
                     <a
-                      href={downloadUrl}
+                      href={previewKind ? inlineUrl : downloadUrl}
                       download={previewKind ? undefined : att.filename}
                       onClick={(e) => {
                         if (previewKind) {
@@ -944,19 +960,36 @@ export const TelegramContactInspector: React.FC<
                           ? `${att.filename} (${formatTGBytes(att.size)}) · ${tr('点击预览', 'Click to preview')}`
                           : `${att.filename} (${formatTGBytes(att.size)})`
                       }
-                      className="p-2.5 flex flex-col justify-between gap-2 h-full min-w-0 cursor-pointer"
+                      className="p-2 flex flex-col justify-between gap-1.5 h-full min-w-0 cursor-pointer"
                     >
-                      <div className="flex items-center justify-between gap-1 pr-5.5">
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold tracking-tight ${badge.cls}`}
-                        >
-                          {badge.ext}
-                        </span>
-                        {previewKind && (
-                          <Eye className="w-3.5 h-3.5 text-[#8e8e93] group-hover:text-tg-accent dark:group-hover:text-tg-accent-soft transition-colors" />
-                        )}
-                      </div>
-                      <div className="min-w-0">
+                      {showInlineImg ? (
+                        <div className="h-20 w-full rounded-md bg-slate-50/90 dark:bg-black/35 border border-black/[0.05] dark:border-white/[0.07] flex items-center justify-center overflow-hidden">
+                          <img
+                            src={inlineUrl}
+                            alt={att.filename}
+                            loading="lazy"
+                            decoding="async"
+                            onError={() =>
+                              setFailedImageKeys((prev) =>
+                                prev[itemKey] ? prev : { ...prev, [itemKey]: true }
+                              )
+                            }
+                            className="max-w-full max-h-full w-auto h-auto object-contain"
+                          />
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between gap-1 pr-5.5 pt-0.5 px-0.5">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold tracking-tight ${badge.cls}`}
+                          >
+                            {badge.ext}
+                          </span>
+                          {previewKind && (
+                            <Eye className="w-3.5 h-3.5 text-[#8e8e93] group-hover:text-tg-accent dark:group-hover:text-tg-accent-soft transition-colors" />
+                          )}
+                        </div>
+                      )}
+                      <div className="min-w-0 px-0.5">
                         <div className="text-[11px] font-medium text-[#1d1d1f] dark:text-tg-text truncate">
                           {att.filename}
                         </div>
@@ -973,7 +1006,11 @@ export const TelegramContactInspector: React.FC<
                         handleAttachmentLinkClick(e, msgId, att.id, att.filename);
                       }}
                       title={tr('直接下载原文件', 'Download original file')}
-                      className="absolute top-2.5 right-2.5 z-10 p-0.5 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#8e8e93] hover:text-tg-accent dark:hover:text-tg-accent-soft transition-colors"
+                      className={`absolute top-2.5 right-2.5 z-10 p-1 rounded-md transition-colors ${
+                        showInlineImg
+                          ? 'bg-slate-950/50 hover:bg-slate-950/75 text-white backdrop-blur-xs opacity-0 group-hover:opacity-100'
+                          : 'hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#8e8e93] hover:text-tg-accent dark:hover:text-tg-accent-soft'
+                      }`}
                     >
                       <Download className="w-3.5 h-3.5" />
                     </a>

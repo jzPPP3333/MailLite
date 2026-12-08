@@ -116,9 +116,78 @@ func (s *Server) SetRestartTrigger(fn func()) {
 	s.restartFn = fn
 }
 
+// NewEmbeddedFrontendHandler 返回承载当前二进制内嵌前端静态资源与 SPA 路由回退的 http.Handler；
+// 若当前二进制未嵌入已构建的前端产物（例如裸 go test 且无 dist/index.html），返回 nil。
+func NewEmbeddedFrontendHandler() http.Handler {
+	distFS, err := distSubFS()
+	if err != nil {
+		return nil
+	}
+	info, statErr := fs.Stat(distFS, "index.html")
+	if statErr != nil || info.IsDir() {
+		return nil
+	}
+	return newStaticFrontendHandler(distFS, true)
+}
+
+func newStaticFrontendHandler(distFS fs.FS, hasIndex bool) http.Handler {
+	var fileServer http.Handler
+	if distFS != nil {
+		fileServer = http.FileServer(http.FS(distFS))
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeError(w, http.StatusNotFound, "API 路径不存在")
+			return
+		}
+		cleanPath := strings.TrimPrefix(r.URL.Path, "/")
+		if cleanPath != "" {
+			if distFS != nil && fileServer != nil {
+				targetPath := resolvePublicAssetAlias(cleanPath)
+				if info, statErr := fs.Stat(distFS, targetPath); statErr == nil && !info.IsDir() && !strings.HasPrefix(targetPath, ".") {
+					if strings.HasPrefix(targetPath, "assets/") {
+						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					} else if targetPath == "index.html" || strings.HasSuffix(targetPath, ".webmanifest") || isPublicPWAAsset("/"+cleanPath) {
+						w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+					}
+					if targetPath != cleanPath {
+						r2 := r.Clone(r.Context())
+						r2.URL.Path = "/" + targetPath
+						r2.URL.RawPath = ""
+						fileServer.ServeHTTP(w, r2)
+					} else {
+						fileServer.ServeHTTP(w, r)
+					}
+					return
+				}
+			}
+			if isPublicPWAAsset(r.URL.Path) || strings.HasPrefix(cleanPath, "assets/") {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		if !hasIndex || fileServer == nil {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("<!doctype html><html><head><meta charset=\"utf-8\"><title>MailLite</title></head><body><p>Frontend bundle not built yet. Run <code>make build</code> first.</p></body></html>"))
+			return
+		}
+		// SPA 前端路由（如 / 与 /tg）回退至 index.html，禁止 WebKit/浏览器启发式强缓存旧入口 HTML
+		w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = "/"
+		r2.URL.RawPath = ""
+		fileServer.ServeHTTP(w, r2)
+	})
+}
+
 func isPublicPWAAsset(path string) bool {
 	switch path {
 	case "/manifest.webmanifest",
+		"/favicon.ico",
+		"/apple-touch-icon.png",
+		"/apple-touch-icon-precomposed.png",
 		"/icon.svg",
 		"/icon-180.png",
 		"/icon-192.png",
@@ -131,6 +200,22 @@ func isPublicPWAAsset(path string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// resolvePublicAssetAlias 将历史 /tg-icon* 及浏览器默认探测的 /favicon.ico、/apple-touch-icon* 统一映射至本项目 MailLite 图标
+func resolvePublicAssetAlias(cleanPath string) string {
+	switch cleanPath {
+	case "tg-icon.svg":
+		return "icon.svg"
+	case "tg-icon-180.png", "apple-touch-icon.png", "apple-touch-icon-precomposed.png":
+		return "icon-180.png"
+	case "tg-icon-192.png", "favicon.ico":
+		return "icon-192.png"
+	case "tg-icon-512.png":
+		return "icon-512.png"
+	default:
+		return cleanPath
 	}
 }
 
@@ -203,7 +288,7 @@ func (s *Server) Handler() http.Handler {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" type="image/svg+xml" href="/icon.svg"><title>MailLite · LAN Access Disabled</title><style>body{margin:0;font-family:-apple-system,sans-serif;padding:48px 24px;text-align:center;background:#f8fafc;color:#334155}p{font-size:14px;color:#64748b}@media (prefers-color-scheme:dark){body{background:#020617;color:#e2e8f0}p{color:#94a3b8}}</style></head><body><h3 id="t">尚未开启手机端 / 局域网访问</h3><p id="d">请先在电脑端打开 MailLite「设置 → 手机与推送」，开启「允许手机端 / 局域网访问」开关。</p><script>(function(){var s=localStorage.getItem('mh_lang')||(navigator.language||'').toLowerCase();if(s==='en'||(s!=='zh'&&!s.startsWith('zh'))){document.getElementById('t').textContent='Mobile / LAN Access Disabled';document.getElementById('d').textContent='Open MailLite on your desktop → Settings → Mobile & Push, then enable "Allow Mobile / LAN Access".';}})();</script></body></html>`))
+				_, _ = w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" type="image/svg+xml" href="/icon.svg?v=3"><title>MailLite · LAN Access Disabled</title><style>body{margin:0;font-family:-apple-system,sans-serif;padding:48px 24px;text-align:center;background:#f8fafc;color:#334155}p{font-size:14px;color:#64748b}@media (prefers-color-scheme:dark){body{background:#020617;color:#e2e8f0}p{color:#94a3b8}}</style></head><body><h3 id="t">尚未开启手机端 / 局域网访问</h3><p id="d">请先在电脑端打开 MailLite「设置 → 手机与推送」，开启「允许手机端 / 局域网访问」开关。</p><script>(function(){var s=localStorage.getItem('mh_lang')||(navigator.language||'').toLowerCase();if(s==='en'||(s!=='zh'&&!s.startsWith('zh'))){document.getElementById('t').textContent='Mobile / LAN Access Disabled';document.getElementById('d').textContent='Open MailLite on your desktop → Settings → Mobile & Push, then enable "Allow Mobile / LAN Access".';}})();</script></body></html>`))
 				return
 			}
 			pin := strings.TrimSpace(cfg.AccessPIN)
@@ -681,8 +766,8 @@ func servePINLoginPage(w http.ResponseWriter, totpEnabled bool) {
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8fafc">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f172a">
-<link rel="icon" type="image/svg+xml" href="/icon.svg?v=2">
-<link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png?v=2">
+<link rel="icon" type="image/svg+xml" href="/icon.svg?v=3">
+<link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png?v=3">
 <title>MailLite · 访问验证</title>
 <style>
   body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:#f1f5f9; font-family:-apple-system,BlinkMacSystemFont,sans-serif; padding:20px; box-sizing:border-box; }
@@ -720,7 +805,7 @@ func servePINLoginPage(w http.ResponseWriter, totpEnabled bool) {
 <body>
   <form class="card" id="f">
     <button type="button" class="lang-btn" id="langBtn">EN</button>
-    <img src="/icon.svg?v=2" alt="MailLite" class="logo" />
+    <img src="/icon.svg?v=3" alt="MailLite" class="logo" />
     <h2>MailLite</h2>
     <p id="sub">` + subtitle + `</p>
     <div class="err" id="err">验证失败，请重试</div>
@@ -826,6 +911,7 @@ func (s *Server) registerRoutes() {
 	}
 	s.mux.HandleFunc("GET /api/proxy/detect", s.handleDetectProxies)
 	s.mux.HandleFunc("POST /api/notify/test", s.handleTestNotification)
+	s.mux.HandleFunc("POST /api/notify/open-settings", s.handleOpenNotifySettings)
 	s.mux.HandleFunc("GET /api/notify/open", s.handleNotifyOpen)
 	s.mux.HandleFunc("GET /api/service/status", s.handleServiceStatus)
 	s.mux.HandleFunc("POST /api/service/toggle", s.handleServiceToggle)
@@ -870,45 +956,9 @@ func (s *Server) registerRoutes() {
 	// 原生宿主极薄桥接路由（动态读取 s.hostBridge，普通 Web/Docker 模式下安全降级且严格限本机回环）
 	ServeHostBridgeRoutes(s.mux, &dynamicHostBridgeProxy{srv: s}, s.redirectSigner, s.fetchAttachmentBytes)
 
-	distFS, err := distSubFS()
-	if err == nil {
-		_, hasIndexErr := fs.Stat(distFS, "index.html")
-		hasIndex := hasIndexErr == nil
-		fileServer := http.FileServer(http.FS(distFS))
-		s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/api/") {
-				writeError(w, http.StatusNotFound, "API 路径不存在")
-				return
-			}
-			cleanPath := strings.TrimPrefix(r.URL.Path, "/")
-			if cleanPath != "" {
-				if info, statErr := fs.Stat(distFS, cleanPath); statErr == nil && !info.IsDir() && !strings.HasPrefix(cleanPath, ".") {
-					if strings.HasPrefix(cleanPath, "assets/") {
-						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-					} else if cleanPath == "index.html" || strings.HasSuffix(cleanPath, ".webmanifest") {
-						w.Header().Set("Cache-Control", "no-cache, must-revalidate")
-					}
-					fileServer.ServeHTTP(w, r)
-					return
-				}
-				if isPublicPWAAsset(r.URL.Path) || strings.HasPrefix(cleanPath, "assets/") {
-					http.NotFound(w, r)
-					return
-				}
-			}
-			if !hasIndex {
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				w.Header().Set("Cache-Control", "no-cache, must-revalidate")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte("<!doctype html><html><head><meta charset=\"utf-8\"><title>MailLite</title></head><body><p>Frontend bundle not built yet. Run <code>make build</code> first.</p></body></html>"))
-				return
-			}
-			// SPA 前端路由（如 / 与 /tg）回退至 index.html，禁止 WebKit/浏览器启发式强缓存旧入口 HTML
-			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
-			r2 := r.Clone(r.Context())
-			r2.URL.Path = "/"
-			r2.URL.RawPath = ""
-			fileServer.ServeHTTP(w, r2)
-		})
+	if embeddedUI := NewEmbeddedFrontendHandler(); embeddedUI != nil {
+		s.mux.Handle("/", embeddedUI)
+	} else if distFS, err := distSubFS(); err == nil {
+		s.mux.Handle("/", newStaticFrontendHandler(distFS, false))
 	}
 }

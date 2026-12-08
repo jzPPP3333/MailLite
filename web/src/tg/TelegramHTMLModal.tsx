@@ -537,8 +537,8 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
             title={`tg-html-${message.id}`}
             src={iframeSrc}
             dark={effectiveMailDark}
-            lightSurfaceClassName="bg-white border-slate-200"
-            darkSurfaceClassName="bg-slate-900 border-slate-800"
+            lightSurfaceClassName="bg-white border-slate-200 dark:border-white/[0.12]"
+            darkSurfaceClassName="bg-tg-canvas border-tg-border"
           />
         </div>
       </div>

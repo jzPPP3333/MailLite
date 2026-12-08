@@ -146,6 +146,7 @@ type MessageSummary struct {
 	FromAddress     string    `json:"from_address"`
 	ToAddress       string    `json:"to_address"`
 	CcAddress       string    `json:"cc_address,omitempty"`
+	ReplyTo         string    `json:"reply_to,omitempty"`
 	ReceivedAt      time.Time `json:"received_at"`
 	Snippet         string    `json:"snippet"`
 	OTPCode         string    `json:"otp_code"`
@@ -160,6 +161,8 @@ type MessageSummary struct {
 // MessageDetail 完整邮件详情（含正文与附件清单）
 type MessageDetail struct {
 	MessageSummary
+	InReplyTo         string       `json:"in_reply_to,omitempty"`
+	References        string       `json:"references,omitempty"`
 	TextBody          string       `json:"text_body"`
 	HTMLBody          string       `json:"html_body"`
 	HasRemoteImages   bool         `json:"has_remote_images"`
@@ -181,6 +184,9 @@ type MessageInsert struct {
 	FromAddress    string
 	ToAddress      string
 	CcAddress      string
+	ReplyTo        string
+	InReplyTo      string
+	References     string
 	ReceivedAt     time.Time
 	Snippet        string
 	TextBody       string
@@ -198,7 +204,7 @@ type MessageInsert struct {
 // MessageQuery 邮件筛选与全文搜索条件
 type MessageQuery struct {
 	AccountID int64
-	Filter    string // all | unread | otp | starred | sent | spam
+	Filter    string // all | unread | otp | starred | sent | spam | feedback
 	Search    string
 	Limit     int
 	Offset    int
@@ -206,13 +212,33 @@ type MessageQuery struct {
 
 // OverviewCounts 顶部聚合文件夹统计数
 type OverviewCounts struct {
-	Total      int `json:"total"`       // 主收件箱邮件数（不含垃圾箱与已发送）
-	Unread     int `json:"unread"`      // 主收件箱未读数（不含垃圾箱与已发送）
-	OTP        int `json:"otp"`         // 全库（含垃圾箱兜底）验证码邮件数
-	Starred    int `json:"starred"`     // 星标总数
-	Sent       int `json:"sent"`        // 已发送邮件数
-	Spam       int `json:"spam"`        // 垃圾邮件总数
-	SpamUnread int `json:"spam_unread"` // 垃圾邮件未读数
+	Total          int `json:"total"`           // 主收件箱邮件数（不含垃圾箱与已发送）
+	Unread         int `json:"unread"`          // 主收件箱未读数（不含垃圾箱与已发送）
+	OTP            int `json:"otp"`             // 全库（含垃圾箱兜底）验证码邮件数
+	Starred        int `json:"starred"`         // 星标总数
+	Sent           int `json:"sent"`            // 已发送邮件数
+	Spam           int `json:"spam"`            // 垃圾邮件总数
+	SpamUnread     int `json:"spam_unread"`     // 垃圾邮件未读数
+	Feedback       int `json:"feedback"`        // 与 MailLite 官方反馈邮箱的往来邮件数
+	FeedbackUnread int `json:"feedback_unread"` // 来自 MailLite 官方反馈邮箱的未读回信数
+}
+
+func sqlOfficialFeedbackCondition(msgAlias, accAlias string) string {
+	mp := ""
+	if msgAlias != "" {
+		mp = msgAlias + "."
+	}
+	cond := fmt.Sprintf(
+		"LOWER(TRIM(COALESCE(%[1]ssender_key, ''))) IN ('feedback@maillite.dev', 'support@maillite.dev', 'hi@maillite.dev')",
+		mp,
+	)
+	if accAlias != "" {
+		cond += fmt.Sprintf(
+			" AND LOWER(TRIM(COALESCE(%s.email, ''))) NOT IN ('feedback@maillite.dev', 'support@maillite.dev', 'hi@maillite.dev')",
+			accAlias,
+		)
+	}
+	return "(" + cond + ")"
 }
 
 // NormalizeMessageID 去除 Message-ID 头两侧空白与尖括号，统一为纯规范标识符
@@ -281,7 +307,10 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 						sender_key = ?,
 						is_starred = CASE WHEN is_starred = 1 OR ? = 1 THEN 1 ELSE 0 END,
 						html_body = CASE WHEN TRIM(html_body) = '' AND ? != '' THEN ? ELSE html_body END,
-						cc_address = CASE WHEN TRIM(cc_address) = '' AND ? != '' THEN ? ELSE cc_address END
+						cc_address = CASE WHEN TRIM(cc_address) = '' AND ? != '' THEN ? ELSE cc_address END,
+						reply_to = CASE WHEN TRIM(reply_to) = '' AND ? != '' THEN ? ELSE reply_to END,
+						in_reply_to = CASE WHEN TRIM(in_reply_to) = '' AND ? != '' THEN ? ELSE in_reply_to END,
+						references_header = CASE WHEN TRIM(references_header) = '' AND ? != '' THEN ? ELSE references_header END
 					WHERE id = ?
 				`,
 					mbox,
@@ -293,6 +322,12 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 					in.HTMLBody,
 					strings.TrimSpace(in.CcAddress),
 					strings.TrimSpace(in.CcAddress),
+					strings.TrimSpace(in.ReplyTo),
+					strings.TrimSpace(in.ReplyTo),
+					strings.TrimSpace(in.InReplyTo),
+					strings.TrimSpace(in.InReplyTo),
+					strings.TrimSpace(in.References),
+					strings.TrimSpace(in.References),
 					matchID,
 				); uErr != nil {
 					return 0, false, fmt.Errorf("升级绑定已发送邮件远端 UID 失败: %w", uErr)
@@ -333,9 +368,10 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 	res, err := tx.Exec(`
 		INSERT INTO messages (
 			account_id, mailbox, uid, remote_uid, message_id, subject, from_name, from_address,
-			to_address, cc_address, sender_key, received_at, snippet, text_body, html_body, otp_code,
-			verify_url, direction, is_read, is_starred, is_deleted, has_attachments, raw_size, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+			to_address, cc_address, reply_to, in_reply_to, references_header, sender_key, received_at,
+			snippet, text_body, html_body, otp_code, verify_url, direction, is_read, is_starred,
+			is_deleted, has_attachments, raw_size, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
 	`,
 		in.AccountID,
 		mbox,
@@ -347,6 +383,9 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 		in.FromAddress,
 		in.ToAddress,
 		strings.TrimSpace(in.CcAddress),
+		strings.TrimSpace(in.ReplyTo),
+		strings.TrimSpace(in.InReplyTo),
+		strings.TrimSpace(in.References),
 		senderKey,
 		receivedAt,
 		in.Snippet,
@@ -430,9 +469,10 @@ func (s *Store) SaveOutboundMessage(in MessageInsert) (*MessageSummary, error) {
 		res, err := tx.Exec(`
 			INSERT INTO messages (
 				account_id, mailbox, uid, message_id, subject, from_name, from_address,
-				to_address, cc_address, sender_key, received_at, snippet, text_body, html_body, otp_code,
-				verify_url, direction, is_read, is_starred, is_deleted, has_attachments, raw_size, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 'outbound', 1, 0, 0, ?, ?, ?)
+				to_address, cc_address, reply_to, in_reply_to, references_header, sender_key, received_at,
+				snippet, text_body, html_body, otp_code, verify_url, direction, is_read, is_starred,
+				is_deleted, has_attachments, raw_size, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 'outbound', 1, 0, 0, ?, ?, ?)
 		`,
 			in.AccountID,
 			mbox,
@@ -443,6 +483,9 @@ func (s *Store) SaveOutboundMessage(in MessageInsert) (*MessageSummary, error) {
 			in.FromAddress,
 			in.ToAddress,
 			strings.TrimSpace(in.CcAddress),
+			strings.TrimSpace(in.ReplyTo),
+			strings.TrimSpace(in.InReplyTo),
+			strings.TrimSpace(in.References),
 			outSenderKey,
 			receivedAt,
 			in.Snippet,
@@ -566,7 +609,7 @@ func messageSummaryColumns(msgAlias, accAlias string) string {
 	return fmt.Sprintf(
 		"%[1]s.id, %[1]s.account_id, %[2]s.email, %[2]s.display_name, %[2]s.provider, "+
 			"%[1]s.mailbox, %[1]s.uid, %[1]s.remote_uid, %[1]s.message_id, %[1]s.subject, %[1]s.from_name, %[1]s.from_address, "+
-			"%[1]s.to_address, %[1]s.cc_address, %[1]s.received_at, %[1]s.snippet, %[1]s.otp_code, %[1]s.verify_url, %[1]s.direction, "+
+			"%[1]s.to_address, %[1]s.cc_address, %[1]s.reply_to, %[1]s.received_at, %[1]s.snippet, %[1]s.otp_code, %[1]s.verify_url, %[1]s.direction, "+
 			"%[1]s.is_read, %[1]s.is_starred, %[1]s.has_attachments, %[1]s.raw_size",
 		msgAlias, accAlias,
 	)
@@ -576,11 +619,11 @@ func scanMessageSummary(sc rowScanner, extraDest ...any) (MessageSummary, error)
 	var item MessageSummary
 	var uid, remoteUID int64
 	var isRead, isStarred, hasAtt int
-	dest := make([]any, 0, 23+len(extraDest))
+	dest := make([]any, 0, 24+len(extraDest))
 	dest = append(dest,
 		&item.ID, &item.AccountID, &item.AccountEmail, &item.AccountName, &item.AccountProvider,
 		&item.Mailbox, &uid, &remoteUID, &item.MessageID, &item.Subject, &item.FromName, &item.FromAddress,
-		&item.ToAddress, &item.CcAddress, &item.ReceivedAt, &item.Snippet, &item.OTPCode, &item.VerifyURL, &item.Direction,
+		&item.ToAddress, &item.CcAddress, &item.ReplyTo, &item.ReceivedAt, &item.Snippet, &item.OTPCode, &item.VerifyURL, &item.Direction,
 		&isRead, &isStarred, &hasAtt, &item.RawSize,
 	)
 	dest = append(dest, extraDest...)
@@ -630,6 +673,8 @@ func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
 		where = append(where, "m.is_starred = 1")
 	case "unread":
 		where = append(where, "m.is_read = 0", sqlInboxCondition("m"))
+	case "feedback":
+		where = append(where, sqlOfficialFeedbackCondition("m", "a"))
 	default:
 		if kw == "" {
 			where = append(where, sqlInboxCondition("m"))
@@ -696,6 +741,7 @@ func (s *Store) GetMessage(id int64) (*MessageDetail, error) {
 	query := fmt.Sprintf(`
 		SELECT
 			%s,
+			m.in_reply_to, m.references_header,
 			m.text_body, m.html_body, m.translated_subject, m.translated_body, m.translated_html
 		FROM messages m
 		JOIN accounts a ON a.id = m.account_id
@@ -704,6 +750,7 @@ func (s *Store) GetMessage(id int64) (*MessageDetail, error) {
 
 	summary, err := scanMessageSummary(
 		s.readDB.QueryRow(query, id),
+		&d.InReplyTo, &d.References,
 		&d.TextBody, &d.HTMLBody, &d.TranslatedSubject, &d.TranslatedBody, &d.TranslatedHTML,
 	)
 	if err == sql.ErrNoRows {
@@ -971,6 +1018,7 @@ func (s *Store) GetOverviewCounts() (OverviewCounts, error) {
 	var c OverviewCounts
 	inboxCond := sqlInboxCondition("m")
 	spamCond := sqlSpamCondition("m")
+	feedbackCond := sqlOfficialFeedbackCondition("m", "a")
 	query := fmt.Sprintf(`
 		SELECT
 			COALESCE(SUM(CASE WHEN %[1]s THEN 1 ELSE 0 END), 0),
@@ -979,11 +1027,17 @@ func (s *Store) GetOverviewCounts() (OverviewCounts, error) {
 			COALESCE(SUM(CASE WHEN m.is_starred = 1 THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN m.direction = 'outbound' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN %[2]s THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN m.is_read = 0 AND (%[2]s) THEN 1 ELSE 0 END), 0)
+			COALESCE(SUM(CASE WHEN m.is_read = 0 AND (%[2]s) THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN %[3]s THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN m.is_read = 0 AND COALESCE(m.direction, 'inbound') != 'outbound' AND (%[3]s) THEN 1 ELSE 0 END), 0)
 		FROM messages m
+		JOIN accounts a ON a.id = m.account_id
 		WHERE m.is_deleted = 0
-	`, inboxCond, spamCond)
-	err := s.readDB.QueryRow(query).Scan(&c.Total, &c.Unread, &c.OTP, &c.Starred, &c.Sent, &c.Spam, &c.SpamUnread)
+	`, inboxCond, spamCond, feedbackCond)
+	err := s.readDB.QueryRow(query).Scan(
+		&c.Total, &c.Unread, &c.OTP, &c.Starred, &c.Sent, &c.Spam, &c.SpamUnread,
+		&c.Feedback, &c.FeedbackUnread,
+	)
 	return c, err
 }
 

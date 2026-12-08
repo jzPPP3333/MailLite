@@ -15,6 +15,7 @@ import {
   Loader2,
   Mail,
   MessageSquare,
+  MessageCircleMore,
   MessageSquareWarning,
   Moon,
   Plus,
@@ -52,6 +53,10 @@ import { openExternalUrl } from '../platform/bridge';
 import type { ResolvedTheme } from '../theme';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { renderTGFolderIcon } from './TelegramFolderModal';
+import {
+  OFFICIAL_FEEDBACK_EMAIL,
+  shouldHideFeedbackBotForOfficialSelf,
+} from '../utils/officialFeedback';
 import {
   cleanPreviewText,
   computeConversationKey,
@@ -732,6 +737,36 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
           onSwitchClassic();
         },
       },
+      ...(accounts.length > 0 &&
+      !shouldHideFeedbackBotForOfficialSelf(accounts, accountScopeId)
+        ? [
+            {
+              id: 'cmd-official-feedback',
+              keywords:
+                'feedback official support bug suggest maillite 官方 反馈 建议 客服 报错 联系开发者',
+              title: tr(
+                '与 MailLite 官方对话（反馈 / 建议）',
+                'Chat with MailLite Official (Feedback)'
+              ),
+              subtitle: tr(
+                `${OFFICIAL_FEEDBACK_EMAIL} · 纯标准邮件双向沟通，支持粘贴截图`,
+                `${OFFICIAL_FEEDBACK_EMAIL} · Direct email chat with the developer`
+              ),
+              icon: (
+                <MessageCircleMore className="w-4 h-4 text-tg-accent dark:text-tg-accent-soft" />
+              ),
+              run: () => {
+                onSelectChat({
+                  kind: 'sender',
+                  senderKey: OFFICIAL_FEEDBACK_EMAIL,
+                  senderName: tr('MailLite 官方反馈', 'MailLite Official'),
+                  senderAddress: OFFICIAL_FEEDBACK_EMAIL,
+                });
+                onClose();
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-open-github-repo',
         keywords: 'github repo repository star source 开源 仓库 源码 项目',
@@ -795,6 +830,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     customFolders,
     groupSortMode,
     accounts,
+    accountScopeId,
     remoteMessages,
     chatDisplayMode,
     resolvedTheme,

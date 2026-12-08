@@ -9,6 +9,10 @@ import { useI18n } from '../../i18n';
 import type { ActiveChatTarget, TGViewMode } from '../TelegramChatList';
 import { SenderAvatar } from '../../components/SenderAvatar';
 import {
+  OFFICIAL_FEEDBACK_EMAIL,
+  isOfficialFeedbackEmail,
+} from '../../utils/officialFeedback';
+import {
   cleanPreviewText,
   getAvatarGradient,
   getAvatarInitials,
@@ -19,6 +23,8 @@ interface TelegramPinnedStripProps {
   viewMode: TGViewMode;
   otpBot: OTPBotSummary;
   pinnedSenders: SenderThread[];
+  showFeedbackBot?: boolean;
+  feedbackUnreadCount?: number;
   activeChat: ActiveChatTarget | null;
   onSelectChat: (chat: ActiveChatTarget) => void;
   onOpenContextMenu: (e: React.MouseEvent, thread: SenderThread) => void;
@@ -28,6 +34,8 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
   viewMode,
   otpBot,
   pinnedSenders,
+  showFeedbackBot = false,
+  feedbackUnreadCount = 0,
   activeChat,
   onSelectChat,
   onOpenContextMenu,
@@ -52,6 +60,12 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
   };
 
   const isOTPBotSelected = activeChat?.kind === 'otp_bot';
+  const isFeedbackBotSelected =
+    activeChat?.kind === 'sender' &&
+    isOfficialFeedbackEmail(activeChat.senderKey);
+  const visiblePinnedSenders = showFeedbackBot
+    ? pinnedSenders.filter((p) => !isOfficialFeedbackEmail(p.sender_key))
+    : pinnedSenders;
 
   return (
     <div className="px-3 py-2.5 border-b border-black/[0.07] dark:border-white/[0.08] flex items-center gap-2.5 overflow-x-auto no-scrollbar tg-scroll-fade-right shrink-0">
@@ -113,7 +127,61 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
             </button>
           )}
 
-          {viewMode === 'sender' && pinnedSenders.length > 0 && (
+          {!showFeedbackBot &&
+            viewMode === 'sender' &&
+            visiblePinnedSenders.length > 0 && (
+              <span className="w-px h-6 bg-black/[0.08] dark:bg-white/[0.1] ml-0.5" />
+            )}
+        </div>
+      )}
+
+      {/* 置顶槽位 2：MailLite 官方反馈 Bot（纯圆原装徽标 + 官方蓝勾 + 未读回复角标） */}
+      {showFeedbackBot && (
+        <div className="shrink-0 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              onSelectChat({
+                kind: 'sender',
+                senderKey: OFFICIAL_FEEDBACK_EMAIL,
+                senderName: tr('MailLite 官方反馈', 'MailLite Official'),
+                senderAddress: OFFICIAL_FEEDBACK_EMAIL,
+              })
+            }
+            title={tr(
+              `MailLite 官方反馈 (${OFFICIAL_FEEDBACK_EMAIL}) · 点击直接对话提建议或报 Bug`,
+              `MailLite Official Feedback (${OFFICIAL_FEEDBACK_EMAIL}) · Chat with us`
+            )}
+            className="relative cursor-pointer group shrink-0"
+          >
+            <div
+              className={`rounded-full transition-all ${
+                isFeedbackBotSelected
+                  ? 'ring-2 ring-tg-accent ring-offset-2 ring-offset-tg-sidebar-light dark:ring-offset-tg-panel'
+                  : 'shadow-2xs group-hover:brightness-105'
+              }`}
+            >
+              <SenderAvatar
+                address={OFFICIAL_FEEDBACK_EMAIL}
+                name="MailLite"
+                sizeClass="w-10.5 h-10.5"
+                roundedClass="rounded-full"
+              />
+            </div>
+            <span
+              aria-hidden="true"
+              className="absolute -bottom-0.5 -right-0.5 w-[15px] h-[15px] rounded-full bg-tg-accent border-[1.5px] border-tg-sidebar-light dark:border-tg-panel text-white flex items-center justify-center shadow-2xs"
+            >
+              <Check className="w-2.5 h-2.5 stroke-[3]" />
+            </span>
+            {feedbackUnreadCount > 0 && (
+              <span className="absolute -top-0.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent border-2 border-tg-sidebar-light dark:border-tg-panel text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                {feedbackUnreadCount > 99 ? '99+' : feedbackUnreadCount}
+              </span>
+            )}
+          </button>
+
+          {viewMode === 'sender' && visiblePinnedSenders.length > 0 && (
             <span className="w-px h-6 bg-black/[0.08] dark:bg-white/[0.1] ml-0.5" />
           )}
         </div>
@@ -121,7 +189,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
 
       {/* 对标 ChatInbox 的纯圆置顶联系人头像条（右上角苹果蓝角标，悬浮展示姓名与最新主题） */}
       {viewMode === 'sender' &&
-        pinnedSenders.map((p) => {
+        visiblePinnedSenders.map((p) => {
           const selected =
             activeChat?.kind === 'sender' &&
             activeChat.senderKey === p.sender_key;

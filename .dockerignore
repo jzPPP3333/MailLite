@@ -4,7 +4,8 @@ bin
 dist
 docs
 Formula
-scripts
+scripts/*
+!scripts/docker-entrypoint.sh
 install.sh
 data
 .trash

@@ -39,9 +39,18 @@ type localHostProxy struct {
 	authMu      sync.RWMutex
 	authCookie  *http.Cookie
 	authReadyCh chan struct{}
+	probeClient *http.Client
 }
 
 func startLocalHostProxy(upstreamRaw string, bridge server.HostBridge, isRemote bool) (*localHostProxy, error) {
+	var embeddedUI http.Handler
+	if !isRemote {
+		embeddedUI = server.NewEmbeddedFrontendHandler()
+	}
+	return startLocalHostProxyWithFrontend(upstreamRaw, bridge, isRemote, embeddedUI)
+}
+
+func startLocalHostProxyWithFrontend(upstreamRaw string, bridge server.HostBridge, isRemote bool, embeddedUI http.Handler) (*localHostProxy, error) {
 	parsed, err := url.Parse(strings.TrimSpace(upstreamRaw))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return nil, fmt.Errorf("无效的服务端地址: %q", upstreamRaw)
@@ -60,6 +69,7 @@ func startLocalHostProxy(upstreamRaw string, bridge server.HostBridge, isRemote 
 		ln:          ln,
 		baseURL:     "http://" + ln.Addr().String(),
 		authReadyCh: make(chan struct{}, 1),
+		probeClient: &http.Client{Timeout: 1500 * time.Millisecond},
 	}
 
 	rp := httputil.NewSingleHostReverseProxy(parsed)
@@ -167,6 +177,17 @@ func startLocalHostProxy(upstreamRaw string, bridge server.HostBridge, isRemote 
 	mux := http.NewServeMux()
 	server.ServeHostBridgeRoutes(mux, bridge, signer, p.fetchUpstreamAttachment)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if !isRemote && embeddedUI != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) && !strings.HasPrefix(r.URL.Path, "/api/") {
+			cleanPath := strings.TrimPrefix(r.URL.Path, "/")
+			if strings.HasPrefix(cleanPath, "assets/") || isPublicFrontendAsset(r.URL.Path) {
+				embeddedUI.ServeHTTP(w, r)
+				return
+			}
+			if !p.shouldDelegateToUpstreamPage(r) {
+				embeddedUI.ServeHTTP(w, r)
+				return
+			}
+		}
 		rp.ServeHTTP(w, r)
 	})
 
@@ -200,6 +221,80 @@ func startLocalHostProxy(upstreamRaw string, bridge server.HostBridge, isRemote 
 	}()
 
 	return p, nil
+}
+
+func isPublicFrontendAsset(path string) bool {
+	switch path {
+	case "/manifest.webmanifest",
+		"/favicon.ico",
+		"/apple-touch-icon.png",
+		"/apple-touch-icon-precomposed.png",
+		"/icon.svg",
+		"/icon-180.png",
+		"/icon-192.png",
+		"/icon-512.png",
+		"/tg-manifest.webmanifest",
+		"/tg-icon.svg",
+		"/tg-icon-180.png",
+		"/tg-icon-192.png",
+		"/tg-icon-512.png":
+		return true
+	default:
+		return false
+	}
+}
+
+// shouldDelegateToUpstreamPage 在本地附着模式下探测上游是否不可达（需展示断连兜底页）
+// 或开启了 --require-auth 且当前未携带有效会话 Cookie（需展示上游 PIN 登录页）。
+func (p *localHostProxy) shouldDelegateToUpstreamPage(srcReq *http.Request) bool {
+	if p == nil || p.upstream == nil {
+		return true
+	}
+	target := strings.TrimRight(p.upstream.String(), "/") + "/api/settings"
+	ctx := context.Background()
+	if srcReq != nil && srcReq.Context() != nil {
+		ctx = srcReq.Context()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, target, nil)
+	if err != nil {
+		return true
+	}
+	hasAuthCookie := false
+	if srcReq != nil {
+		if rawCookie := strings.TrimSpace(srcReq.Header.Get("Cookie")); rawCookie != "" {
+			req.Header.Set("Cookie", rawCookie)
+		}
+		if ck, cErr := srcReq.Cookie("mh_lan_auth"); cErr == nil && strings.TrimSpace(ck.Value) != "" {
+			hasAuthCookie = true
+		}
+	}
+	if !hasAuthCookie {
+		if cached := p.UpstreamAuthCookie(); cached != nil {
+			req.AddCookie(cached)
+		}
+	}
+
+	cli := p.probeClient
+	if cli == nil {
+		cli = &http.Client{Timeout: 1500 * time.Millisecond}
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return true
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusServiceUnavailable {
+		if resp.StatusCode == http.StatusUnauthorized {
+			p.clearAuthCookie()
+		}
+		return true
+	}
+	return false
 }
 
 func isSameOriginProxyMutation(r *http.Request) bool {
@@ -427,6 +522,7 @@ func serveProxyFallbackPage(w http.ResponseWriter, upstreamURL, errMsg string, i
 </style>
 </head>
 <body>
+  <div style="position:fixed;inset:0 0 auto 0;height:48px;z-index:10" onmousedown="if(event.button===0&&event.detail===1&&window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.external)window.webkit.messageHandlers.external.postMessage('wails:drag')" ondblclick="if(event.button===0&&window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.external)window.webkit.messageHandlers.external.postMessage('wails:drag:doubleclick')"></div>
   <div class="card">
     <h2>%s</h2>
     <p>目标地址：<code>%s</code></p>

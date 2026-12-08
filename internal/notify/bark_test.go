@@ -95,3 +95,38 @@ func TestParseBarkTargetAndPush(t *testing.T) {
 		t.Fatalf("批量推送未取最新一封验证码: copy=%q body=%q", received.Copy, received.Body)
 	}
 }
+
+func TestBuildBarkHTTPClientBlocksLinkLocalProxyAllowsLoopback(t *testing.T) {
+	blockedProxies := []string{
+		"http://169.254.169.254:80",
+		"169.254.169.254:80",
+		"socks5://169.254.169.254:1080",
+		"http://[fe80::1]:8080",
+		"http://[fe80::1%25en0]:8080",
+		"http://[::ffff:169.254.169.254]:80",
+	}
+	for _, rawProxy := range blockedProxies {
+		cli, err := buildBarkHTTPClient(rawProxy)
+		if err == nil {
+			closeHTTPClientIdle(cli)
+			t.Fatalf("期望拒绝链路本地代理 %q，实际未拦截", rawProxy)
+		}
+	}
+
+	allowedProxies := []string{
+		"",
+		"http://127.0.0.1:7890",
+		"127.0.0.1:7890",
+		"socks5://127.0.0.1:7890",
+		"http://localhost:7890",
+		"http://[::1]:7890",
+		"http://192.168.1.10:7890",
+	}
+	for _, rawProxy := range allowedProxies {
+		cli, err := buildBarkHTTPClient(rawProxy)
+		if err != nil {
+			t.Fatalf("本机回环或常规代理 %q 应正常放行，实际报错: %v", rawProxy, err)
+		}
+		closeHTTPClientIdle(cli)
+	}
+}

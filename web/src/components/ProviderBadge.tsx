@@ -150,8 +150,8 @@ const PROVIDER_STYLES: Record<string, ProviderStyle> = {
 const DEFAULT_STYLE: ProviderStyle = {
   zhLabel: '@',
   enLabel: '@',
-  smClass: 'bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
-  mdClass: 'bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+  smClass: 'bg-slate-200/80 text-slate-600 dark:bg-tg-surface dark:text-tg-text',
+  mdClass: 'bg-slate-100 text-slate-600 border border-slate-200 dark:bg-tg-surface dark:text-tg-text dark:border-white/12',
 };
 
 export const ProviderBadge: React.FC<ProviderBadgeProps> = ({

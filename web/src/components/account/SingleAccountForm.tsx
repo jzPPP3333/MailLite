@@ -267,6 +267,17 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   };
 
   const handleTest = async () => {
+    if (proxyMode === 'custom' && !customProxy.trim()) {
+      setAdvancedOpen(true);
+      setTestResult(null);
+      setErrorMsg(
+        tr(
+          '请填写自定义代理地址（单独指定代理模式下不可留空）',
+          'Please enter a custom proxy URL (cannot be empty in custom proxy mode)'
+        )
+      );
+      return;
+    }
     setTesting(true);
     setTestResult(null);
     setErrorMsg('');
@@ -308,6 +319,16 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       setErrorMsg(tr('请填写 IMAP 服务器主机名', 'Please enter IMAP server hostname'));
       return;
     }
+    if (proxyMode === 'custom' && !customProxy.trim()) {
+      setAdvancedOpen(true);
+      setErrorMsg(
+        tr(
+          '请填写自定义代理地址（单独指定代理模式下不可留空）',
+          'Please enter a custom proxy URL (cannot be empty in custom proxy mode)'
+        )
+      );
+      return;
+    }
     setSaving(true);
     setErrorMsg('');
     try {
@@ -335,7 +356,21 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   };
 
   const handleForceSaveWithoutVerify = async () => {
-    if (!imapHost.trim()) return;
+    if (!imapHost.trim()) {
+      setAdvancedOpen(true);
+      setErrorMsg(tr('请填写 IMAP 服务器主机名', 'Please enter IMAP server hostname'));
+      return;
+    }
+    if (proxyMode === 'custom' && !customProxy.trim()) {
+      setAdvancedOpen(true);
+      setErrorMsg(
+        tr(
+          '请填写自定义代理地址（单独指定代理模式下不可留空）',
+          'Please enter a custom proxy URL (cannot be empty in custom proxy mode)'
+        )
+      );
+      return;
+    }
     setSaving(true);
     setErrorMsg('');
     try {
@@ -371,7 +406,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   };
 
   const inputCls =
-    'w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-blue-500 outline-none transition-colors';
+    'w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-tg-border-strong bg-white dark:bg-tg-input text-slate-900 dark:text-tg-text placeholder:text-slate-400 dark:placeholder:text-tg-faint focus:border-tg-accent outline-none transition-colors';
 
   return (
     <form
@@ -635,13 +670,13 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       </div>
 
       {/* 渐进式披露：高级选项可折叠面板 */}
-      <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 overflow-hidden">
+      <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-slate-50/60 dark:bg-tg-canvas/60 overflow-hidden">
         <button
           type="button"
           onClick={() => setAdvancedOpen((v) => !v)}
-          className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-100/80 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+          className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-100/80 dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
         >
-          <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
+          <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-tg-text">
             {advancedOpen ? (
               <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
             ) : (
@@ -650,13 +685,13 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
             <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
             <span>{tr('高级选项', 'Advanced Options')}</span>
           </span>
-          <span className="text-[11px] text-slate-400 dark:text-slate-500 font-mono truncate">
+          <span className="text-[11px] text-slate-400 dark:text-tg-subtle font-mono truncate">
             {advancedSummary}
           </span>
         </button>
 
         {advancedOpen && (
-          <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-3">
+          <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-200/80 dark:border-white/[0.08] space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -763,7 +798,10 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
               </label>
               <select
                 value={proxyMode}
-                onChange={(e) => setProxyMode(e.target.value)}
+                onChange={(e) => {
+                  setProxyMode(e.target.value);
+                  if (allowForceSave) setAllowForceSave(false);
+                }}
                 className={inputCls}
               >
                 <option value="auto_proxy">
@@ -792,10 +830,13 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                 <input
                   type="text"
                   value={customProxy}
-                  onChange={(e) => setCustomProxy(e.target.value)}
+                  onChange={(e) => {
+                    setCustomProxy(e.target.value);
+                    if (allowForceSave) setAllowForceSave(false);
+                  }}
                   placeholder={tr(
-                    'http://127.0.0.1:7890 或 socks5://127.0.0.1:10808',
-                    'http://127.0.0.1:7890 or socks5://127.0.0.1:10808'
+                    'socks5://user:pass@ip:port 或 http://127.0.0.1:7890（兼容 ip:port:user:pass）',
+                    'socks5://user:pass@ip:port or http://127.0.0.1:7890 (also ip:port:user:pass)'
                   )}
                   className={`${inputCls} font-mono`}
                 />

@@ -73,6 +73,7 @@ type HostState struct {
 	AutostartSupport bool   `json:"autostart_support"`  // 当前平台是否支持自启
 	Language         string `json:"language"`           // zh | en
 	Theme            string `json:"theme"`              // light | dark | system
+	Fullscreen       bool   `json:"fullscreen"`         // 当前窗口是否处于全屏态（全屏时 macOS 自动隐藏左上角交通灯）
 	AttachedNotice   string `json:"attached_notice"`    // 附着模式下的提示说明
 	CLIAutostartWarn bool   `json:"cli_autostart_warn"` // macOS 检测到旧版 CLI LaunchAgent 时的冲突提示
 }
@@ -83,6 +84,7 @@ type HostPrefsUpdate struct {
 	Autostart   *bool   `json:"autostart,omitempty"`
 	Language    *string `json:"language,omitempty"`
 	Theme       *string `json:"theme,omitempty"`
+	Route       *string `json:"route,omitempty"`
 }
 
 // ConnectionSwitchReq 描述切换本地托管与远程服务器模式的参数
@@ -105,6 +107,9 @@ type HostBridge interface {
 	OpenDataDir() error
 	SwitchConnectionMode(ctx context.Context, req ConnectionSwitchReq) (HostState, error)
 	DispatchDesktopNotify(payload notify.DesktopNotifyPayload)
+	SendTestNotification(ctx context.Context, sound bool) error
+	OpenNotificationSettings() error
+	TakeoverCLIService(ctx context.Context) (HostState, error)
 }
 
 // RedirectSigner 为沙箱 iframe 外链提供基于进程级随机密钥的 HMAC 签名与验签，彻底杜绝开放重定向漏洞
@@ -558,6 +563,68 @@ func ServeHostBridgeRoutes(
 		}
 		writeJSON(w, http.StatusOK, st)
 	})
+
+	mux.HandleFunc("POST /api/host/test-notify", func(w http.ResponseWriter, r *http.Request) {
+		if !guardLoopback(w, r) {
+			return
+		}
+		req := struct {
+			Sound bool `json:"sound"`
+		}{
+			Sound: true,
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "请求参数无效")
+			return
+		}
+		if err := bridge.SendTestNotification(r.Context(), req.Sound); err != nil {
+			if errors.Is(err, ErrHostPermissionDenied) {
+				writeJSON(w, http.StatusForbidden, map[string]any{
+					"error":             err.Error(),
+					"permission_denied": true,
+				})
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/host/notification-settings/open", func(w http.ResponseWriter, r *http.Request) {
+		if !guardLoopback(w, r) {
+			return
+		}
+		if err := bridge.OpenNotificationSettings(); err != nil {
+			if errors.Is(err, ErrHostPermissionDenied) {
+				writeError(w, http.StatusForbidden, err.Error())
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/host/takeover-cli-service", func(w http.ResponseWriter, r *http.Request) {
+		if !guardLoopback(w, r) {
+			return
+		}
+		if isRemoteMode(r.Context()) {
+			writeError(w, http.StatusForbidden, "远程连接模式下禁止通过网页端停用或接管本机后台服务")
+			return
+		}
+		st, err := bridge.TakeoverCLIService(WithHostHTTPInFlight(r.Context()))
+		if err != nil {
+			if errors.Is(err, ErrHostPermissionDenied) {
+				writeError(w, http.StatusForbidden, err.Error())
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+	})
 }
 
 func (s *Server) fetchAttachmentBytes(ctx context.Context, _ *http.Request, msgID, attID int64) (string, []byte, error) {
@@ -674,4 +741,28 @@ func (d *dynamicHostBridgeProxy) DispatchDesktopNotify(payload notify.DesktopNot
 	if b := d.active(); b != nil {
 		b.DispatchDesktopNotify(payload)
 	}
+}
+
+func (d *dynamicHostBridgeProxy) SendTestNotification(ctx context.Context, sound bool) error {
+	b := d.active()
+	if b == nil {
+		return errors.New("当前未运行在原生宿主模式下")
+	}
+	return b.SendTestNotification(ctx, sound)
+}
+
+func (d *dynamicHostBridgeProxy) OpenNotificationSettings() error {
+	b := d.active()
+	if b == nil {
+		return errors.New("当前未运行在原生宿主模式下")
+	}
+	return b.OpenNotificationSettings()
+}
+
+func (d *dynamicHostBridgeProxy) TakeoverCLIService(ctx context.Context) (HostState, error) {
+	b := d.active()
+	if b == nil {
+		return HostState{}, errors.New("当前未运行在原生宿主模式下")
+	}
+	return b.TakeoverCLIService(ctx)
 }

@@ -23,12 +23,12 @@ func TestAdaptHTMLColorsWithBgContextPreservesBrightButtonDarkText(t *testing.T)
 		t.Fatalf("自备浅白衬底的 <img> Logo 不应将 background-color:#ffffff 压暗:\n%s", adapted)
 	}
 
-	// 1. 暗底上的主文本 #141414 应提亮为 #e2e8f0，次级文本 #6b6b6b 应提亮为 #cbd5e1
-	if !strings.Contains(adapted, "color: #e2e8f0") {
-		t.Fatalf("暗色画布上的主正文颜色 #141414 应被提亮为 #e2e8f0:\n%s", adapted)
+	// 1. 暗底上的主文本 #141414 应提亮为 #f2f2f7，次级文本 #6b6b6b 应提亮为 #d1d1d6
+	if !strings.Contains(adapted, "color: #f2f2f7") {
+		t.Fatalf("暗色画布上的主正文颜色 #141414 应被提亮为 #f2f2f7:\n%s", adapted)
 	}
-	if !strings.Contains(adapted, "color: #cbd5e1") {
-		t.Fatalf("暗色画布上的页脚颜色 #6b6b6b 应被提亮为 #cbd5e1:\n%s", adapted)
+	if !strings.Contains(adapted, "color: #d1d1d6") {
+		t.Fatalf("暗色画布上的页脚颜色 #6b6b6b 应被提亮为 #d1d1d6:\n%s", adapted)
 	}
 
 	// 2. 高亮度荧光黄绿按钮 (#c6ff00) 应保留品牌背景色，且内部显式深黑文字 #0b0d0a 绝不能被误翻成白字
@@ -62,5 +62,49 @@ func TestAdaptHTMLColorsWithBgContextPreservesBrightButtonDarkText(t *testing.T)
 	fullDoc := BuildSafeHTMLWithOptions(detail, true, true)
 	if !strings.Contains(fullDoc, "color-scheme: dark") {
 		t.Fatalf("暗色沙箱文档应声明 color-scheme: dark")
+	}
+}
+
+func TestAdaptHTMLColorsRemapsCoolCharcoalTextWithoutBleachingBrandColors(t *testing.T) {
+	// 覆盖 GitHub / Linear / Vercel / Tailwind 常用冷深灰黑正文与标题色（#111827、#0f172a、#1f2937、#1e293b、#27272a），
+	// 同时校验高色差深蓝链接（#003399）提亮为 #4da3ff、高色差深红品牌色（#991b1b）及亮色徽章上的深色字原样保留。
+	tailwindHTML := `<!DOCTYPE html><html><head><style>.h1{color:#111827}.h2{color:#0f172a}.body{color:#1f2937}.sub{color:#1e293b}.link{color:#003399}.danger{color:#991b1b}</style></head><body style="background:#ffffff;color:#111827"><h1 style="color:#0f172a">Heading</h1><p style="color:#1e293b">Paragraph <a href="https://example.com" style="color:#003399">Action</a> <span style="color:#991b1b">Alert</span> <span style="color:#27272a">Zinc</span></p><span style="background:#fef08a;color:#111827">Bright Badge</span></body></html>`
+
+	adapted := adaptHTMLColorsWithBgContext(tailwindHTML)
+
+	for _, selectorExpect := range []string{
+		".h1{color: #f2f2f7}",
+		".h2{color: #f2f2f7}",
+		".body{color: #f2f2f7}",
+		".sub{color: #f2f2f7}",
+		".link{color: #4da3ff}",
+		".danger{color:#991b1b}",
+	} {
+		if !strings.Contains(adapted, selectorExpect) {
+			t.Fatalf("<style> 暗色重映射结果缺少期望片段 %q:\n%s", selectorExpect, adapted)
+		}
+	}
+
+	for _, inlineExpect := range []string{
+		`style="background: #1e1e20;color: #f2f2f7"`,
+		`<h1 style="color: #f2f2f7">`,
+		`<p style="color: #f2f2f7">`,
+		`style="color: #4da3ff">Action`,
+		`style="color:#991b1b">Alert`,
+		`style="color: #f2f2f7">Zinc`,
+		`style="background:#fef08a;color:#111827">Bright Badge`,
+	} {
+		if !strings.Contains(adapted, inlineExpect) {
+			t.Fatalf("内联样式暗色重映射结果缺少期望片段 %q:\n%s", inlineExpect, adapted)
+		}
+	}
+
+	// 验证正则兜底分支对极暗低色差冷灰黑与品牌色的判定保持一致
+	fallback := adaptHTMLColorsRegexFallback(`<p style="color:#111827">A</p><p style="color:#0f172a">B</p><p style="color:#1e293b">C</p><a style="color:#003399">D</a><span style="color:#991b1b">E</span>`)
+	if strings.Contains(fallback, "#111827") || strings.Contains(fallback, "#0f172a") || strings.Contains(fallback, "#1e293b") {
+		t.Fatalf("正则回退分支不应遗留冷深灰黑前景字:\n%s", fallback)
+	}
+	if !strings.Contains(fallback, "#4da3ff") || !strings.Contains(fallback, "#991b1b") {
+		t.Fatalf("正则回退分支应提亮深蓝链接并保留深红品牌色:\n%s", fallback)
 	}
 }

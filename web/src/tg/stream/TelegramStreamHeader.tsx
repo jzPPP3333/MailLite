@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle, ArrowDown, ArrowLeft, BellOff, Check, CheckCheck, ChevronDown, Code2,
-  Columns3, FileText, Filter, Image as ImageIcon, KeyRound, LayoutList, ListFilter,
+  FileText, Filter, Image as ImageIcon, KeyRound, LayoutList, ListFilter,
   MailOpen, MessageSquare, PanelLeft, PanelRight, RefreshCw, Search,
   ShieldCheck, SlidersHorizontal, X,
 } from 'lucide-react';
@@ -9,7 +9,7 @@ import type { Account, ChatBubbleMessage, SenderThread } from '../../api/client'
 import { useI18n } from '../../i18n';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
 import { parseAccountConnectionError } from '../../utils/accountError';
-import type { ActiveChatTarget } from '../TelegramChatList';
+import type { ActiveChatTarget, TGViewMode } from '../TelegramChatList';
 import { getAvatarGradient, getAvatarInitials, inferLocalSenderCategory } from '../tgUtils';
 import { SenderAvatar } from '../../components/SenderAvatar';
 
@@ -31,6 +31,7 @@ export interface StreamHeaderMeta {
 
 export function resolveStreamHeaderMeta(params: {
   activeChat: ActiveChatTarget;
+  viewMode?: TGViewMode;
   currentSenderThread?: SenderThread | null;
   accounts: Account[];
   accountScopeId: number;
@@ -49,10 +50,19 @@ export function resolveStreamHeaderMeta(params: {
   if (activeChat.kind === 'otp_bot') {
     isOTPBot = true;
     headerTitle = tr('验证码速递 Bot', 'OTP Express Bot');
-    headerSubtitle = tr(
-      `自动汇总全部邮箱验证码 · 共 ${params.total} 条`,
-      `Auto-collected OTPs across all mailboxes · ${params.total} items`
-    );
+    const otpScopedAcc =
+      accountScopeId > 0
+        ? accounts.find((a) => a.id === accountScopeId)
+        : undefined;
+    headerSubtitle = otpScopedAcc
+      ? tr(
+          `仅 ${otpScopedAcc.display_name || otpScopedAcc.email} 验证码 · 共 ${params.total} 条`,
+          `OTPs in ${otpScopedAcc.display_name || otpScopedAcc.email} · ${params.total} items`
+        )
+      : tr(
+          `自动汇总全部邮箱验证码 · 共 ${params.total} 条`,
+          `Auto-collected OTPs across all mailboxes · ${params.total} items`
+        );
     avatarSeed = 'otp_bot';
   } else if (activeChat.kind === 'channel') {
     channelAccount = accounts.find((a) => a.id === activeChat.accountId);
@@ -86,12 +96,9 @@ export function resolveStreamHeaderMeta(params: {
       );
     isFeedSender = cat === 'feeds';
 
-    const scopedAcc = accountScopeId > 0 ? accounts.find((a) => a.id === accountScopeId) : undefined;
     const crossHint =
-      !scopedAcc && (currentSenderThread?.account_count || 0) > 1
+      accountScopeId <= 0 && (currentSenderThread?.account_count || 0) > 1
         ? tr(` · 跨 ${currentSenderThread?.account_count} 邮箱`, ` · ${currentSenderThread?.account_count} mailboxes`)
-        : scopedAcc
-        ? tr(` · 仅 ${scopedAcc.display_name || scopedAcc.email}`, ` · ${scopedAcc.display_name || scopedAcc.email}`)
         : '';
     const peerEmail =
       activeChat.senderAddress ||
@@ -115,6 +122,7 @@ export function resolveStreamHeaderMeta(params: {
 
 interface TelegramStreamHeaderProps {
   activeChat: ActiveChatTarget;
+  viewMode?: TGViewMode;
   meta: StreamHeaderMeta;
   currentSenderThread?: SenderThread | null;
   accounts: Account[];
@@ -132,7 +140,6 @@ interface TelegramStreamHeaderProps {
   showUnreadJumpBar: boolean;
   onBackMobile: () => void;
   onExpandSidebar?: () => void;
-  onSwitchClassic?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
   onOpenPalette?: () => void;
   onToggleInspector: () => void;
   onChangeAccountScope?: (accountId: number) => void;
@@ -155,7 +162,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
     latestOTPMessage, copiedId, chatDisplayMode, defaultBodyMode,
     allowRemoteImages, searchBarOpen, chatSearch, inspectorOpen,
     sidebarCollapsed, activeUnreadBanner, showUnreadJumpBar, onBackMobile,
-    onExpandSidebar, onSwitchClassic, onOpenPalette, onToggleInspector, onChangeAccountScope,
+    onExpandSidebar, onOpenPalette, onToggleInspector, onChangeAccountScope,
     onCopyHeaderOTP, onChangeChatDisplayMode, onChangeDefaultBodyMode,
     onToggleAllowRemoteImages, onToggleSearchBar, onCloseSearchBar,
     onChatSearchChange, onMarkChatAllRead, onSyncAccount, onEditAccount,
@@ -177,32 +184,23 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
 
   return (
     <>
-      <header className="h-13.5 px-3.5 sm:px-5 bg-white/95 dark:bg-tg-canvas/95 backdrop-blur-md border-b border-black/[0.08] dark:border-white/[0.09] flex items-center justify-between gap-2.5 shrink-0 z-20 desktop-drag-region">
+      <header
+        className={`h-13.5 px-3.5 sm:px-5 bg-white/95 dark:bg-tg-canvas/95 backdrop-blur-md border-b border-black/[0.08] dark:border-white/[0.09] flex items-center justify-between gap-2.5 shrink-0 z-20 desktop-drag-region ${
+          sidebarCollapsed ? 'desktop-tg-collapsed-header' : ''
+        }`}
+      >
         {/* 左侧：展开边栏按钮（边栏收起时同步露出三栏切换胶囊）+ 移动端返回 + 联系人标题与邮箱副标题 */}
         <div className="flex items-center gap-2 min-w-0">
           {sidebarCollapsed && onExpandSidebar && (
-            <div className="hidden md:flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={onExpandSidebar}
-                title={tr('显示边栏', 'Show sidebar')}
-                aria-label={tr('显示边栏', 'Show sidebar')}
-                className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center shrink-0 cursor-pointer"
-              >
-                <PanelLeft className="w-3.5 h-3.5" />
-              </button>
-              {onSwitchClassic && (
-                <a
-                  href="/"
-                  onClick={onSwitchClassic}
-                  title={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
-                  aria-label={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
-                  className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer shrink-0"
-                >
-                  <Columns3 className="w-3.5 h-3.5" />
-                </a>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={onExpandSidebar}
+              title={tr('显示边栏', 'Show sidebar')}
+              aria-label={tr('显示边栏', 'Show sidebar')}
+              className="hidden md:flex w-7.5 h-7.5 rounded-full tg-mac-icon-btn items-center justify-center shrink-0 cursor-pointer"
+            >
+              <PanelLeft className="w-3.5 h-3.5" />
+            </button>
           )}
 
           <button
@@ -253,12 +251,14 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
             </div>
           </button>
 
-          {activeChat.kind === 'sender' && accountScopeId > 0 && onChangeAccountScope && (
+          {(activeChat.kind === 'sender' || activeChat.kind === 'otp_bot') &&
+            accountScopeId > 0 &&
+            onChangeAccountScope && (
             <button
               type="button"
               onClick={() => onChangeAccountScope(0)}
               title={tr('取消单邮箱过滤，显示全部收件箱消息', 'Clear mailbox filter')}
-              className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[10.5px] font-medium shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[10.5px] font-medium shrink-0 cursor-pointer"
             >
               <Filter className="w-2.5 h-2.5" />
               <span className="max-w-[96px] truncate">

@@ -3,7 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import { IS_LITE_EDITION } from './edition';
 import { getCurrentLocale, I18nProvider, useI18n } from './i18n';
-import { initPlatformBridge, onHostNavigate } from './platform/bridge';
+import { initPlatformBridge, onHostNavigate, syncHostRoute } from './platform/bridge';
 import { TelegramApp } from './tg/TelegramApp';
 import './index.css';
 
@@ -102,25 +102,23 @@ function syncRouteHeadBranding(
   const fPng = document.getElementById('mh-favicon-png');
   const aIcon = document.getElementById('mh-apple-icon');
 
+  if (fSvg) fSvg.setAttribute('href', '/icon.svg?v=3');
+  if (fPng) fPng.setAttribute('href', '/icon-192.png?v=3');
+  if (aIcon) aIcon.setAttribute('href', '/icon-180.png?v=3');
+
   if (isTG) {
     document.title = IS_LITE_EDITION
       ? tr('TeleMail · 多邮箱对话看信台', 'TeleMail · Chat-Style Multi-Mailbox Inbox')
       : tr('TeleMail · Telegram 对话看信台', 'TeleMail · Chat-Style Multi-Mailbox Inbox');
-    if (mf) mf.setAttribute('href', '/tg-manifest.webmanifest?v=2');
+    if (mf) mf.setAttribute('href', '/tg-manifest.webmanifest?v=3');
     if (at) at.setAttribute('content', IS_LITE_EDITION ? 'TeleMail Lite' : 'TeleMail');
-    if (fSvg) fSvg.setAttribute('href', '/tg-icon.svg?v=2');
-    if (fPng) fPng.setAttribute('href', '/tg-icon-192.png?v=2');
-    if (aIcon) aIcon.setAttribute('href', '/tg-icon-180.png?v=2');
   } else {
     document.title = tr(
       'MailLite · 多邮箱聚合收件台',
       'MailLite · Multi-Mailbox Real-Time Inbox'
     );
-    if (mf) mf.setAttribute('href', '/manifest.webmanifest?v=2');
+    if (mf) mf.setAttribute('href', '/manifest.webmanifest?v=3');
     if (at) at.setAttribute('content', 'MailLite');
-    if (fSvg) fSvg.setAttribute('href', '/icon.svg?v=2');
-    if (fPng) fPng.setAttribute('href', '/icon-192.png?v=2');
-    if (aIcon) aIcon.setAttribute('href', '/icon-180.png?v=2');
   }
 }
 
@@ -140,6 +138,7 @@ const RootRouter: React.FC = () => {
     }
 
     syncRouteHeadBranding(isTG, tr);
+    syncHostRoute(isTG ? '/tg' : '/');
     const prevState =
       window.history.state && typeof window.history.state === 'object'
         ? (window.history.state as Record<string, unknown>)
@@ -261,13 +260,13 @@ class AppErrorBoundary extends React.Component<
     };
 
     return (
-      <div className="h-dvh w-screen flex items-center justify-center p-6 bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 desktop-titlebar-pad">
-        <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4">
+      <div className="h-dvh w-screen flex items-center justify-center p-6 bg-slate-50 text-slate-900 dark:bg-tg-canvas dark:text-tg-text desktop-drag-region">
+        <div className="w-full max-w-md rounded-2xl bg-white dark:bg-tg-panel border border-slate-200 dark:border-tg-border-strong shadow-2xl p-6 space-y-4 desktop-no-drag">
           <div className="space-y-1">
             <h2 className="text-base font-semibold">
               {isEn ? 'Interface Rendering Error' : '界面加载或渲染发生异常'}
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            <p className="text-xs text-slate-500 dark:text-tg-muted leading-relaxed">
               {isEn
                 ? 'Backend assets may have been updated or a view encountered an unexpected state. Your mailbox data is safe — reload to recover immediately.'
                 : '后台服务可能刚完成版本更新，或当前视图遇到异常状态。您的本地邮件数据安全无损，点击下方按钮即可立即恢复。'}
@@ -280,14 +279,14 @@ class AppErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="flex-1 py-2 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
+              className="flex-1 py-2 px-4 rounded-xl bg-tg-accent hover:bg-tg-accent-hover text-white text-xs font-semibold cursor-pointer"
             >
               {isEn ? 'Reload Interface' : '重新加载界面'}
             </button>
             <button
               type="button"
               onClick={handleSwitchAlternateView}
-              className="py-2 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium cursor-pointer"
+              className="py-2 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-tg-surface dark:hover:bg-tg-elevated text-slate-700 dark:text-tg-text text-xs font-medium cursor-pointer"
             >
               {onTGRoute
                 ? isEn

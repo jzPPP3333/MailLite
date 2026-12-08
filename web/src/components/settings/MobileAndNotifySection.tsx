@@ -1,6 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Bell, Loader2, Power, Copy, Check, QrCode } from 'lucide-react';
 import {
+  AlertTriangle,
+  Bell,
+  Check,
+  Copy,
+  ExternalLink,
+  Loader2,
+  Power,
+  QrCode,
+} from 'lucide-react';
+import {
+  ApiRequestError,
   api,
   copyText,
   type ServiceStatus,
@@ -8,6 +18,13 @@ import {
 } from '../../api/client';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
+import {
+  getHostPlatform,
+  openHostNotificationSettings,
+  testHostDesktopNotify,
+  useIsHostApp,
+} from '../../platform/bridge';
+import { resolveDesktopNotifyUiState } from '../../utils/desktopNotifyState';
 import { PushChannelsSection } from './PushChannelsSection';
 import { useTimedValue } from './useTimedValue';
 
@@ -59,11 +76,21 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
   onError,
 }) => {
   const { tr } = useI18n();
+  const isHost = useIsHostApp();
+  const hostPlatform = getHostPlatform();
+  const desktopNotifyUi = resolveDesktopNotifyUiState({
+    isHost,
+    hostPlatform,
+    serverPlatform: platform,
+    isLoopback,
+  });
   const showDesktop = part === 'desktop' || part === 'all';
   const showMobile = part === 'mobile' || part === 'all';
 
   const [testingDesktop, setTestingDesktop] = useState(false);
   const [desktopToast, triggerDesktopToast] = useTimedValue('');
+  const [notifyPermDeniedMsg, setNotifyPermDeniedMsg] = useState('');
+  const [openingNotifySettings, setOpeningNotifySettings] = useState(false);
   const [togglingService, setTogglingService] = useState(false);
 
   const [pairingBaseUrl, setPairingBaseUrl] = useState('');
@@ -134,12 +161,43 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
     setTestingDesktop(true);
     onError('');
     try {
-      await api.testNotify();
+      if (isHost) {
+        const res = await testHostDesktopNotify(settings.notify_sound);
+        if (!res.ok) {
+          if (res.permissionDenied) {
+            setNotifyPermDeniedMsg(
+              res.error ||
+                tr(
+                  '系统通知权限未开启，请在系统通知设置中允许 MailLite 发送通知',
+                  'System notification permission is disabled. Please allow notifications for MailLite in System Notification Settings.'
+                )
+            );
+            return;
+          }
+          onError(
+            res.error ||
+              tr('发送系统测试通知失败', 'Failed to send test notification')
+          );
+          return;
+        }
+      } else {
+        await api.testNotify();
+      }
+      setNotifyPermDeniedMsg('');
       triggerDesktopToast(
         tr('✓ 已触发系统测试通知', '✓ Test notification triggered'),
         2200
       );
     } catch (e: unknown) {
+      if (e instanceof ApiRequestError && e.permissionDenied) {
+        setNotifyPermDeniedMsg(
+          tr(
+            'macOS 系统通知权限未开启，请在「系统设置 → 通知 → MailLite」中开启允许通知',
+            'macOS notification permission is disabled. Please allow notifications for MailLite in System Settings → Notifications.'
+          )
+        );
+        return;
+      }
       onError(
         e instanceof Error
           ? e.message
@@ -147,6 +205,36 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
       );
     } finally {
       setTestingDesktop(false);
+    }
+  };
+
+  const handleOpenSystemNotifySettings = async () => {
+    setOpeningNotifySettings(true);
+    onError('');
+    try {
+      if (isHost) {
+        const ok = await openHostNotificationSettings();
+        if (!ok) {
+          onError(
+            tr(
+              '无法自动打开系统通知设置，请在系统设置中手动允许 MailLite 发送通知',
+              'Could not open System Notification Settings automatically. Please allow notifications for MailLite in System Settings manually.'
+            )
+          );
+        }
+        return;
+      }
+      if (isLoopback && platform === 'darwin') {
+        await api.openNotifySettings();
+      }
+    } catch (e: unknown) {
+      onError(
+        e instanceof Error
+          ? e.message
+          : tr('打开系统通知设置失败', 'Failed to open notification settings')
+      );
+    } finally {
+      setOpeningNotifySettings(false);
     }
   };
 
@@ -209,11 +297,14 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
     <>
       {showDesktop && (
         <>
-          {platform === 'darwin' && (
+          {(isHost || platform === 'darwin') && (
             <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-slate-800 dark:text-slate-200">
-                  {tr('macOS 系统通知与剪贴板', 'macOS Notifications & Clipboard')}
+                  {tr(
+                    desktopNotifyUi.cardTitleZh,
+                    desktopNotifyUi.cardTitleEn
+                  )}
                 </span>
                 <button
                   type="button"
@@ -236,11 +327,40 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
                 </div>
               )}
 
+              {notifyPermDeniedMsg && (
+                <div className="p-2.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-start gap-2 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <span>{notifyPermDeniedMsg}</span>
+                  </div>
+                  {desktopNotifyUi.canOpenSystemSettings && (
+                    <button
+                      type="button"
+                      disabled={openingNotifySettings}
+                      onClick={handleOpenSystemNotifySettings}
+                      className="shrink-0 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-medium cursor-pointer disabled:opacity-50 transition-colors"
+                    >
+                      {openingNotifySettings ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <ExternalLink className="w-3 h-3" />
+                      )}
+                      <span>
+                        {tr(
+                          '打开系统通知设置',
+                          'Open Notification Settings'
+                        )}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+
               <label className="flex items-center justify-between cursor-pointer">
                 <span className="text-slate-700 dark:text-slate-300">
                   {tr(
-                    '收到新邮件弹出 macOS 系统横幅通知',
-                    'Show macOS banner notification on new mail'
+                    desktopNotifyUi.toggleLabelZh,
+                    desktopNotifyUi.toggleLabelEn
                   )}
                 </span>
                 <input
@@ -286,7 +406,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
             </div>
           )}
 
-          {isLoopback && serviceStatus?.supported && (
+          {!isHost && isLoopback && serviceStatus?.supported && (
             <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
@@ -308,7 +428,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium border transition-colors cursor-pointer shrink-0 ${
                   serviceStatus.installed
                     ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:border-emerald-500/30 dark:text-emerald-300'
-                    : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200'
+                    : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200 dark:bg-tg-surface dark:border-tg-border-strong dark:text-tg-text'
                 }`}
               >
                 <Power className="w-3.5 h-3.5" />
@@ -361,7 +481,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
               </label>
             )}
 
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-tg-surface/70 border border-slate-200 dark:border-tg-border-strong space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div className="sm:col-span-2">
                   <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
@@ -447,7 +567,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
               </div>
 
               {pairingData && (
-                <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center gap-3.5">
+                <div className="p-3 rounded-xl bg-white dark:bg-tg-canvas border border-slate-200 dark:border-tg-border flex flex-col sm:flex-row items-center gap-3.5">
                   <img
                     src={`data:image/svg+xml;utf8,${encodeURIComponent(
                       pairingData.qr_svg
@@ -507,7 +627,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
                   {lanUrls.map((u) => (
                     <div
                       key={u}
-                      className="flex items-center justify-between bg-white dark:bg-slate-900 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800"
+                      className="flex items-center justify-between bg-white dark:bg-tg-canvas px-2.5 py-1 rounded-lg border border-slate-200 dark:border-tg-border"
                     >
                       <code className="font-mono text-blue-700 dark:text-blue-400 truncate">
                         {u}

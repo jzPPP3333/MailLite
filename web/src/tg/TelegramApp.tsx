@@ -22,6 +22,11 @@ import { useI18n } from '../i18n';
 import { onHostNavigate } from '../platform/bridge';
 import { useTheme } from '../theme';
 import {
+  computeSilentRefreshLimit,
+  mergeSilentRefreshSnapshot,
+  mergeUniquePage,
+} from '../utils/pagination';
+import {
   TelegramBubbleStream,
   type FocusedMessageTarget,
   type UnreadBannerSnapshot,
@@ -40,12 +45,27 @@ import {
   useDebouncedTrimmed, usePersistedState,
   useTelegramShortcuts, useTelegramUndoToast,
 } from './useTelegramShortcuts';
+import {
+  buildTGStreamKey,
+  createTGStreamSnapshotCache,
+  type SnapBottomRequest,
+} from '../utils/tgScrollState';
+import {
+  resolveInitialTGViewMode,
+  resolveRoomAccountScopeOnSidebarChange,
+  resolveViewModeForSelectedChat,
+  resolveViewModeTransition,
+  shouldFallbackEmptyScopedRoom,
+} from '../utils/tgViewSwitchState';
 
 const LazyTelegramComposeModal = !IS_LITE_EDITION
   ? React.lazy(() => import('./TelegramComposeModal').then((m) => ({ default: m.TelegramComposeModal })))
   : null;
 
+const THREADS_PAGE_SIZE = 160;
+const MAX_THREADS_SILENT_REFRESH_LIMIT = 300;
 const CHAT_PAGE_SIZE = 40;
+const MAX_CHAT_SILENT_REFRESH_LIMIT = 150;
 const INITIAL_COUNTS: OverviewCounts = { total: 0, unread: 0, otp: 0, starred: 0 };
 const INITIAL_CAT_COUNTS: TGCategoryCounts = { all: 0, people: 0, feeds: 0 };
 const INITIAL_OTP_BOT: OTPBotSummary = {
@@ -61,9 +81,14 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
 
+  const initialRoute = useMemo(() => parseInitialChatFromLocation(), []);
   const [viewMode, setViewModePersisted] = usePersistedState<TGViewMode>(
     'mh_tg_view_mode',
-    (raw) => (raw === 'channel' ? 'channel' : 'sender')
+    (raw) =>
+      resolveInitialTGViewMode(
+        raw === 'channel' ? 'channel' : 'sender',
+        initialRoute.activeChat
+      )
   );
   const [category, setCategory] = useState<TGSenderCategoryFilter>('all');
   const [categoryCounts, setCategoryCounts] = useState<TGCategoryCounts>(INITIAL_CAT_COUNTS);
@@ -76,6 +101,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   );
   const [viewingArchived, setViewingArchived] = useState(false);
   const [accountScopeId, setAccountScopeId] = useState<number>(0);
+  const [roomAccountScopeId, setRoomAccountScopeId] = useState<number>(0);
   const [chatDisplayMode, setChatDisplayMode] = usePersistedState<'bubble' | 'card'>(
     'mh_tg_display_mode',
     (raw) => (raw === 'card' ? 'card' : 'bubble')
@@ -96,6 +122,14 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [senders, setSenders] = useState<SenderThread[]>([]);
+  const sendersRef = useRef(senders);
+  sendersRef.current = senders;
+  const [totalSenders, setTotalSenders] = useState(0);
+  const [loadingMoreThreads, setLoadingMoreThreads] = useState(false);
+  const [loadMoreThreadsFailed, setLoadMoreThreadsFailed] = useState(false);
+  const [threadsExhausted, setThreadsExhausted] = useState(false);
+  const loadingMoreThreadsRef = useRef(false);
+  const threadsNextOffsetRef = useRef(0);
   const [pinnedSenders, setPinnedSenders] = useState<SenderThread[]>([]);
   const [channels, setChannels] = useState<ChannelThread[]>([]);
   const [otpBot, setOtpBot] = useState<OTPBotSummary>(INITIAL_OTP_BOT);
@@ -104,20 +138,31 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [syncingAll, setSyncingAll] = useState(false);
 
-  const initialRoute = useMemo(() => parseInitialChatFromLocation(), []);
   const [activeChat, setActiveChat] = useState<ActiveChatTarget | null>(initialRoute.activeChat);
   const activeChatRef = useRef<ActiveChatTarget | null>(activeChat);
   activeChatRef.current = activeChat;
   const [mobileInRoom, setMobileInRoom] = useState<boolean>(initialRoute.mobileInRoom);
+  const mobileInRoomRef = useRef<boolean>(mobileInRoom);
+  mobileInRoomRef.current = mobileInRoom;
 
   const [chatSearchInput, setChatSearchInput] = useState('');
   const [debouncedChatSearch, setDebouncedChatSearch] = useDebouncedTrimmed(chatSearchInput, 200);
 
   const [messagesDesc, setMessagesDesc] = useState<ChatBubbleMessage[]>([]);
+  const [messagesChatIdentity, setMessagesChatIdentity] = useState('');
   const [totalChatMessages, setTotalChatMessages] = useState(0);
+  const [loadedStreamKey, setLoadedStreamKey] = useState<string>('');
+  const loadedStreamKeyRef = useRef<string>('');
+  loadedStreamKeyRef.current = loadedStreamKey;
+  const [snapBottomRequest, setSnapBottomRequest] = useState<SnapBottomRequest | null>(null);
+  const streamCacheRef = useRef(createTGStreamSnapshotCache<ChatBubbleMessage>(24));
   const [unreadBanner, setUnreadBanner] = useState<UnreadBannerSnapshot | null>(null);
   const [loadingChat, setLoadingChat] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [loadOlderFailed, setLoadOlderFailed] = useState(false);
+  const [chatOlderExhausted, setChatOlderExhausted] = useState(false);
+  const loadingOlderRef = useRef(false);
+  const chatNextOffsetRef = useRef(0);
 
   const [htmlModalMessage, setHtmlModalMessage] = useState<ChatBubbleMessage | null>(null);
   const [composeOpen, setComposeOpen] = useState(false);
@@ -155,10 +200,23 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   const setViewMode = useCallback(
     (next: TGViewMode) => {
+      const transition = resolveViewModeTransition({
+        prevMode: viewMode,
+        nextMode: next,
+        activeChat: activeChatRef.current,
+        folder,
+        accountScopeId,
+      });
       setViewModePersisted(next);
-      setViewingArchived(false);
+      setViewingArchived(transition.nextViewingArchived);
+      if (transition.nextFolder !== folder) {
+        setFolder(transition.nextFolder);
+      }
+      if (transition.nextAccountScopeId !== accountScopeId) {
+        setAccountScopeId(transition.nextAccountScopeId);
+      }
     },
-    [setViewModePersisted]
+    [viewMode, folder, accountScopeId, setViewModePersisted]
   );
 
   const loadOverview = useCallback(async () => {
@@ -192,13 +250,47 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   }, []);
 
   const loadThreads = useCallback(
-    async (silent = false, overrideFolderId?: number) => {
+    async (
+      silent = false,
+      overrideFolderId?: number,
+      resetOffset = true,
+      excludeSenderKeys?: ReadonlySet<string>
+    ) => {
+      if (!resetOffset && (viewMode !== 'sender' || loadingMoreThreadsRef.current)) {
+        return;
+      }
       const seq = ++threadsReqSeqRef.current;
       const targetFolderId = overrideFolderId !== undefined ? overrideFolderId : activeFolderId;
-      if (!silent) setLoadingThreads(true);
+      if (resetOffset) {
+        loadingMoreThreadsRef.current = false;
+        setLoadingMoreThreads(false);
+        setLoadMoreThreadsFailed(false);
+        if (!silent) {
+          setLoadingThreads(true);
+          setThreadsExhausted(false);
+          threadsNextOffsetRef.current = 0;
+        }
+      } else {
+        loadingMoreThreadsRef.current = true;
+        setLoadingMoreThreads(true);
+        setLoadMoreThreadsFailed(false);
+      }
+
       try {
         const effectiveSort =
           groupSortMode === 'unread_first' || groupSortMode === 'volume' ? groupSortMode : 'time';
+        const offset = resetOffset
+          ? 0
+          : Math.max(threadsNextOffsetRef.current, sendersRef.current.length);
+        const requestLimit =
+          viewMode === 'sender' && resetOffset && silent
+            ? computeSilentRefreshLimit(
+                sendersRef.current.length,
+                THREADS_PAGE_SIZE,
+                MAX_THREADS_SILENT_REFRESH_LIMIT
+              )
+            : THREADS_PAGE_SIZE;
+
         const res = await api.listTGThreads({
           mode: viewMode,
           account_id: viewMode === 'sender' ? accountScopeId : 0,
@@ -208,13 +300,13 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           sort: viewMode === 'sender' ? effectiveSort : 'time',
           archived: viewMode === 'sender' && viewingArchived,
           search: debouncedSearch,
-          limit: 160,
-          offset: 0,
+          limit: requestLimit,
+          offset,
         });
         if (seq !== threadsReqSeqRef.current) return;
         setOtpBot(res.otp_bot || INITIAL_OTP_BOT);
         if (res.archived) setArchivedSummary(res.archived);
-        if (res.category_counts) setCategoryCounts(res.category_counts);
+        if (res.mode === 'sender' && res.category_counts) setCategoryCounts(res.category_counts);
         if (res.custom_folders) {
           setCustomFolders(res.custom_folders);
           if (targetFolderId > 0 && !res.custom_folders.some((f) => f.id === targetFolderId)) {
@@ -223,61 +315,188 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         }
         if (res.mode === 'channel') {
           setChannels(res.channels || []);
+          setTotalSenders(0);
+          setThreadsExhausted(true);
+          threadsNextOffsetRef.current = 0;
         } else {
           const list = res.senders || [];
-          setSenders(list);
+          setTotalSenders(res.total);
           mergeKnownSenders(list);
-          if (!viewingArchived && activeFolderId === 0 && category === 'all' && folder === 'all' && !debouncedSearch) {
-            setPinnedSenders(list.filter((s) => s.is_pinned));
-          } else if (!viewingArchived) {
-            api
-              .listTGThreads({
-                mode: 'sender',
-                account_id: accountScopeId,
-                category: 'all',
-                filter: 'all',
-                archived: false,
-                limit: 80,
-                offset: 0,
-              })
-              .then((allRes) => {
-                if (seq !== threadsReqSeqRef.current) return;
-                const fullList = allRes.senders || [];
-                setPinnedSenders(fullList.filter((s) => s.is_pinned));
-                mergeKnownSenders(fullList);
-              })
-              .catch(() => null);
+
+          if (resetOffset) {
+            if (silent) {
+              const mergedSnap = mergeSilentRefreshSnapshot({
+                prev: sendersRef.current,
+                freshHead: list,
+                total: res.total,
+                pageSize: THREADS_PAGE_SIZE,
+                requestedLimit: requestLimit,
+                maxBackendLimit: MAX_THREADS_SILENT_REFRESH_LIMIT,
+                getKey: (s) => s.sender_key,
+                excludeKeys: excludeSenderKeys,
+              });
+              threadsNextOffsetRef.current = mergedSnap.nextOffset;
+              setThreadsExhausted(mergedSnap.exhausted);
+              setSenders(mergedSnap.items);
+            } else {
+              threadsNextOffsetRef.current = list.length;
+              setThreadsExhausted(
+                list.length < THREADS_PAGE_SIZE || list.length >= res.total
+              );
+              setSenders(list);
+            }
+
+            const firstPageCoversAllPinned =
+              !viewingArchived &&
+              targetFolderId === 0 &&
+              category === 'all' &&
+              folder === 'all' &&
+              !debouncedSearch &&
+              (effectiveSort === 'time' || list.length >= res.total);
+            if (firstPageCoversAllPinned) {
+              setPinnedSenders(list.filter((s) => s.is_pinned));
+            } else if (!viewingArchived) {
+              api
+                .listTGThreads({
+                  mode: 'sender',
+                  account_id: accountScopeId,
+                  category: 'all',
+                  filter: 'all',
+                  archived: false,
+                  limit: 80,
+                  offset: 0,
+                })
+                .then((allRes) => {
+                  if (seq !== threadsReqSeqRef.current) return;
+                  const fullList = allRes.senders || [];
+                  setPinnedSenders(fullList.filter((s) => s.is_pinned));
+                  mergeKnownSenders(fullList);
+                })
+                .catch(() => null);
+            }
+          } else {
+            const merged = mergeUniquePage({
+              prev: sendersRef.current,
+              incoming: list,
+              requestOffset: offset,
+              total: res.total,
+              pageSize: THREADS_PAGE_SIZE,
+              getKey: (s) => s.sender_key,
+            });
+            threadsNextOffsetRef.current = merged.nextOffset;
+            setThreadsExhausted(merged.exhausted);
+            setSenders(merged.items);
           }
         }
       } catch {
-        // ignore
+        if (seq === threadsReqSeqRef.current && !resetOffset) {
+          setLoadMoreThreadsFailed(true);
+        }
       } finally {
-        if (seq === threadsReqSeqRef.current && !silent) setLoadingThreads(false);
+        if (seq === threadsReqSeqRef.current) {
+          setLoadingThreads(false);
+          if (!resetOffset) {
+            loadingMoreThreadsRef.current = false;
+            setLoadingMoreThreads(false);
+          }
+        }
       }
     },
     [viewMode, accountScopeId, activeFolderId, category, folder, groupSortMode, viewingArchived, debouncedSearch, mergeKnownSenders]
   );
 
+  const handleLoadMoreThreads = useCallback(
+    (manual = false) => {
+      if (viewMode !== 'sender') return;
+      if (!manual && loadMoreThreadsFailed) return;
+      if (loadingThreads || loadingMoreThreadsRef.current || threadsExhausted) return;
+      if (sendersRef.current.length >= totalSenders) return;
+      void loadThreads(false, undefined, false);
+    },
+    [viewMode, loadMoreThreadsFailed, loadingThreads, threadsExhausted, totalSenders, loadThreads]
+  );
+
   const chatReqSeqRef = useRef(0);
   const messagesDescRef = useRef(messagesDesc);
   messagesDescRef.current = messagesDesc;
+  const messagesChatIdentityRef = useRef(messagesChatIdentity);
+  messagesChatIdentityRef.current = messagesChatIdentity;
+  const loadThreadsRef = useRef(loadThreads);
+  loadThreadsRef.current = loadThreads;
+
+  const channelFilter =
+    activeChat?.kind === 'channel' && (folder === 'otp' || folder === 'starred')
+      ? folder
+      : 'all';
 
   const loadChatMessages = useCallback(
-    async (target: ActiveChatTarget | null, resetOffset = true, currentLen = 0) => {
-      const seq = ++chatReqSeqRef.current;
+    async (
+      target: ActiveChatTarget | null,
+      resetOffset = true,
+      currentLen = 0,
+      silent = false
+    ) => {
       if (!target) {
+        ++chatReqSeqRef.current;
+        loadingOlderRef.current = false;
+        chatNextOffsetRef.current = 0;
         setMessagesDesc([]);
+        setMessagesChatIdentity('');
         setTotalChatMessages(0);
+        setLoadedStreamKey('');
         setUnreadBanner(null);
         setLoadingChat(false);
         setLoadingOlder(false);
+        setLoadOlderFailed(false);
+        setChatOlderExhausted(false);
         return;
       }
 
-      if (resetOffset) setLoadingChat(true);
-      else setLoadingOlder(true);
+      const targetIdentity = getChatIdentity(target);
+      const reqStreamKey = buildTGStreamKey({
+        target,
+        viewMode,
+        accountScopeId: roomAccountScopeId,
+        folder: target.kind === 'channel' ? channelFilter : 'all',
+        search: debouncedChatSearch,
+      });
+
+      if (!resetOffset) {
+        if (loadingOlderRef.current || loadedStreamKeyRef.current !== reqStreamKey) {
+          return;
+        }
+      }
+
+      const seq = ++chatReqSeqRef.current;
+      if (resetOffset) {
+        loadingOlderRef.current = false;
+        setLoadingOlder(false);
+        setLoadOlderFailed(false);
+        if (!silent) {
+          setLoadingChat(true);
+          setChatOlderExhausted(false);
+          chatNextOffsetRef.current = 0;
+        }
+      } else {
+        loadingOlderRef.current = true;
+        setLoadingOlder(true);
+        setLoadOlderFailed(false);
+      }
 
       try {
+        const isSameStreamSilent =
+          resetOffset && silent && loadedStreamKeyRef.current === reqStreamKey;
+        const offset = resetOffset
+          ? 0
+          : Math.max(chatNextOffsetRef.current, currentLen);
+        const requestLimit = isSameStreamSilent
+          ? computeSilentRefreshLimit(
+              messagesDescRef.current.length,
+              CHAT_PAGE_SIZE,
+              MAX_CHAT_SILENT_REFRESH_LIMIT
+            )
+          : CHAT_PAGE_SIZE;
+
         const params: {
           sender_key?: string;
           account_id?: number;
@@ -286,46 +505,60 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           limit: number;
           offset: number;
         } = {
-          limit: CHAT_PAGE_SIZE,
-          offset: resetOffset ? 0 : currentLen,
+          limit: requestLimit,
+          offset,
           search: debouncedChatSearch,
         };
 
         if (target.kind === 'otp_bot') {
           params.filter = 'otp';
-          if (viewMode === 'sender' && accountScopeId > 0) params.account_id = accountScopeId;
+          if (roomAccountScopeId > 0) params.account_id = roomAccountScopeId;
         } else if (target.kind === 'channel') {
           params.account_id = target.accountId;
-          if (folder === 'otp' || folder === 'starred') params.filter = folder;
+          if (channelFilter === 'otp' || channelFilter === 'starred') {
+            params.filter = channelFilter;
+          }
         } else {
           params.sender_key = target.senderKey;
-          if (accountScopeId > 0) params.account_id = accountScopeId;
+          if (roomAccountScopeId > 0) params.account_id = roomAccountScopeId;
         }
 
         const res = await api.listTGMessages(params);
         if (seq !== chatReqSeqRef.current) return;
+        if (
+          resetOffset &&
+          shouldFallbackEmptyScopedRoom({
+            activeChat: target,
+            roomAccountScopeId,
+            chatSearch: debouncedChatSearch,
+            fetchedTotal: res.total,
+          })
+        ) {
+          setRoomAccountScopeId(0);
+          return;
+        }
         setTotalChatMessages(res.total);
 
         const unreadIds = res.items.filter((m) => !m.is_read).map((m) => m.id);
         let normalizedItems = res.items;
 
         if (resetOffset) {
-          const targetIdentity = getChatIdentity(target);
           if (unreadIds.length > 0) {
-            setUnreadBanner({
-              chatKey: targetIdentity,
-              firstUnreadId: unreadIds[unreadIds.length - 1],
-              count: unreadIds.length,
-            });
+            if (!silent) {
+              setUnreadBanner({
+                chatKey: targetIdentity,
+                firstUnreadId: unreadIds[unreadIds.length - 1],
+                count: unreadIds.length,
+              });
+            }
             normalizedItems = res.items.map((m) => (unreadIds.includes(m.id) ? { ...m, is_read: true } : m));
             api
               .messageAction('mark_read', unreadIds)
               .then(() => {
-                loadThreads(true);
-                refreshTriageBadge();
+                loadThreadsRef.current(true);
               })
               .catch(() => null);
-          } else {
+          } else if (!silent) {
             setUnreadBanner((prev) => (prev && prev.chatKey === targetIdentity ? prev : null));
           }
           const pendingFocus = pendingFocusBubbleRef.current;
@@ -340,21 +573,83 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             }
             pendingFocusBubbleRef.current = null;
           }
-          setMessagesDesc(normalizedItems);
+
+          setMessagesChatIdentity(targetIdentity);
+          if (isSameStreamSilent) {
+            const deletingIds =
+              pendingDeletesRef.current.size > 0
+                ? new Set<number>(pendingDeletesRef.current.keys())
+                : undefined;
+            const mergedSnap = mergeSilentRefreshSnapshot({
+              prev: messagesDescRef.current,
+              freshHead: normalizedItems,
+              total: res.total,
+              pageSize: CHAT_PAGE_SIZE,
+              requestedLimit: requestLimit,
+              maxBackendLimit: MAX_CHAT_SILENT_REFRESH_LIMIT,
+              getKey: (m) => m.id,
+              excludeKeys: deletingIds,
+            });
+            chatNextOffsetRef.current = mergedSnap.nextOffset;
+            setChatOlderExhausted(mergedSnap.exhausted);
+            setMessagesDesc(mergedSnap.items);
+            setLoadedStreamKey(reqStreamKey);
+            streamCacheRef.current.set(reqStreamKey, {
+              items: mergedSnap.items,
+              total: res.total,
+            });
+          } else {
+            chatNextOffsetRef.current = normalizedItems.length;
+            setChatOlderExhausted(
+              res.items.length < requestLimit || normalizedItems.length >= res.total
+            );
+            setMessagesDesc(normalizedItems);
+            setLoadedStreamKey(reqStreamKey);
+            streamCacheRef.current.set(reqStreamKey, {
+              items: normalizedItems,
+              total: res.total,
+            });
+          }
         } else {
-          setMessagesDesc((prev) => {
-            const seen = new Set(prev.map((p) => p.id));
-            return [...prev, ...normalizedItems.filter((x) => !seen.has(x.id))];
+          const merged = mergeUniquePage({
+            prev: messagesDescRef.current,
+            incoming: normalizedItems,
+            requestOffset: offset,
+            total: res.total,
+            pageSize: CHAT_PAGE_SIZE,
+            getKey: (m) => m.id,
           });
+          chatNextOffsetRef.current = merged.nextOffset;
+          setChatOlderExhausted(merged.exhausted);
+          setMessagesDesc(merged.items);
+          streamCacheRef.current.set(reqStreamKey, {
+            items: merged.items,
+            total: res.total,
+          });
+        }
+      } catch {
+        if (seq === chatReqSeqRef.current) {
+          if (!resetOffset) {
+            setLoadOlderFailed(true);
+          } else if (!silent) {
+            setMessagesChatIdentity(targetIdentity);
+            setMessagesDesc([]);
+            setTotalChatMessages(0);
+            setLoadedStreamKey(reqStreamKey);
+          }
         }
       } finally {
         if (seq === chatReqSeqRef.current) {
-          setLoadingChat(false);
-          setLoadingOlder(false);
+          if (resetOffset) {
+            setLoadingChat(false);
+          } else {
+            loadingOlderRef.current = false;
+            setLoadingOlder(false);
+          }
         }
       }
     },
-    [debouncedChatSearch, viewMode, accountScopeId, folder, loadThreads, refreshTriageBadge]
+    [debouncedChatSearch, viewMode, roomAccountScopeId, channelFilter]
   );
 
   useEffect(() => {
@@ -364,26 +659,56 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   useEffect(() => {
     loadThreads(false);
-    refreshTriageBadge();
-  }, [loadThreads, refreshTriageBadge]);
+  }, [loadThreads]);
 
-  const channelFilter = activeChat?.kind === 'channel' ? folder : 'all';
+  useEffect(() => {
+    refreshTriageBadge();
+  }, [refreshTriageBadge]);
+
+  const activeChatIdentity = useMemo(() => getChatIdentity(activeChat), [activeChat]);
+
   useEffect(() => {
     loadChatMessages(activeChat, true, 0);
-  }, [activeChat, debouncedChatSearch, accountScopeId, channelFilter, loadChatMessages]);
+  }, [activeChat, debouncedChatSearch, roomAccountScopeId, channelFilter, loadChatMessages]);
 
   const handleSelectChat = useCallback(
     (target: ActiveChatTarget) => {
+      const prevIdentity = getChatIdentity(activeChatRef.current);
+      const nextIdentity = getChatIdentity(target);
+      const wasHiddenMobileRoom =
+        typeof window !== 'undefined' && window.innerWidth < 768 && !mobileInRoomRef.current;
+
+      setFocusedMessageTarget(null);
+      pendingFocusBubbleRef.current = null;
+      const alignedMode = resolveViewModeForSelectedChat(viewMode, target);
+      if (alignedMode !== viewMode) {
+        setViewModePersisted(alignedMode);
+        setViewingArchived(false);
+        if (alignedMode === 'channel' && folder !== 'all') {
+          setFolder('all');
+        }
+      }
+      const nextRoomScope =
+        target.kind === 'channel' || alignedMode === 'channel'
+          ? 0
+          : accountScopeId;
+      setRoomAccountScopeId(nextRoomScope);
       setChatSearchInput('');
       setDebouncedChatSearch('');
       setUnreadBanner(null);
       setActiveChat(target);
+      if (prevIdentity && prevIdentity === nextIdentity) {
+        setSnapBottomRequest({
+          nonce: Date.now(),
+          smooth: !wasHiddenMobileRoom,
+        });
+      }
       if (typeof window !== 'undefined' && window.innerWidth < 768 && window.history.state?.mhSubView !== 'tg_room') {
         window.history.pushState({ mhSubView: 'tg_room' }, '', window.location.href);
       }
       setMobileInRoom(true);
     },
-    [setDebouncedChatSearch]
+    [viewMode, folder, accountScopeId, setViewModePersisted, setDebouncedChatSearch]
   );
 
   const handleOpenComposeModal = useCallback(
@@ -399,14 +724,14 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         accId ||
           (activeChat?.kind === 'channel'
             ? activeChat.accountId
-            : accountScopeId || undefined)
+            : accountScopeId || roomAccountScopeId || undefined)
       );
       setComposeInitialBody(draftBody);
       setComposeInitialSubject(draftSubject);
       setComposeInitialFiles(draftFiles);
       setComposeOpen(true);
     },
-    [activeChat, accountScopeId]
+    [activeChat, accountScopeId, roomAccountScopeId]
   );
 
   const { handleOpenHTMLModal, handleCloseHTMLModal, handleBackMobileRoom } = useTelegramShortcuts({
@@ -419,8 +744,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     onOpenCompose: !IS_LITE_EDITION ? () => handleOpenComposeModal('', undefined) : undefined,
   });
 
-  const runtimeRef = useRef({ activeChat, accountScopeId, debouncedChatSearch, loadThreads, loadChatMessages, refreshTriageBadge });
-  runtimeRef.current = { activeChat, accountScopeId, debouncedChatSearch, loadThreads, loadChatMessages, refreshTriageBadge };
+  const runtimeRef = useRef({ activeChat, roomAccountScopeId, debouncedChatSearch, loadThreads, loadChatMessages });
+  runtimeRef.current = { activeChat, roomAccountScopeId, debouncedChatSearch, loadThreads, loadChatMessages };
 
   useMailboxSSE({
     onConnectionChange: setSseConnected,
@@ -439,6 +764,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       setAccounts((prev) => prev.filter((a) => a.id !== delId));
       setChannels((prev) => prev.filter((c) => c.account_id !== delId));
       setAccountScopeId((prev) => (prev === delId ? 0 : prev));
+      setRoomAccountScopeId((prev) => (prev === delId ? 0 : prev));
       setActiveChat((prev) => (prev?.kind === 'channel' && prev.accountId === delId ? null : prev));
     },
     onAccountsReordered: (orderedIds) => setAccounts((prev) => applyAccountOrder(prev, orderedIds)),
@@ -450,38 +776,42 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           clearTimeout(historyRefreshTimerRef.current);
           historyRefreshTimerRef.current = null;
         }
+        streamCacheRef.current.clear();
         cur.loadThreads(true);
-        cur.refreshTriageBadge();
         const inRoom =
           cur.activeChat &&
           !cur.debouncedChatSearch &&
-          (cur.activeChat.kind === 'channel' ? cur.activeChat.accountId === accId : cur.accountScopeId === 0 || cur.accountScopeId === accId);
-        if (inRoom) cur.loadChatMessages(cur.activeChat, true, 0).catch(() => null);
+          (cur.activeChat.kind === 'channel' ? cur.activeChat.accountId === accId : cur.roomAccountScopeId === 0 || cur.roomAccountScopeId === accId);
+        if (inRoom) cur.loadChatMessages(cur.activeChat, true, 0, true).catch(() => null);
       } else if (!historyRefreshTimerRef.current) {
         historyRefreshTimerRef.current = setTimeout(() => {
           historyRefreshTimerRef.current = null;
           runtimeRef.current.loadThreads(true);
-          runtimeRef.current.refreshTriageBadge();
         }, 2500);
       }
     },
     onNewMessage: (incoming) => {
+      streamCacheRef.current.clear();
       const cur = runtimeRef.current;
       cur.loadThreads(true);
-      cur.refreshTriageBadge();
       const target = cur.activeChat;
       if (!target || cur.debouncedChatSearch) return;
 
       const incomingConvKey = computeConversationKey(incoming.direction, incoming.from_address, incoming.from_name, incoming.to_address);
-      if (!doesMessageMatchActiveRoom(target, cur.accountScopeId, incoming, incomingConvKey)) return;
+      if (!doesMessageMatchActiveRoom(target, cur.roomAccountScopeId, incoming, incomingConvKey)) return;
 
       const targetIdentityAtFetch = getChatIdentity(target);
-      const scopeAtFetch = cur.accountScopeId;
+      const scopeAtFetch = cur.roomAccountScopeId;
       api
         .getMessage(incoming.id, incoming.direction !== 'outbound')
         .then((detail) => {
           const latest = runtimeRef.current;
-          if (getChatIdentity(latest.activeChat) !== targetIdentityAtFetch || latest.accountScopeId !== scopeAtFetch || latest.debouncedChatSearch) {
+          if (
+            getChatIdentity(latest.activeChat) !== targetIdentityAtFetch ||
+            messagesChatIdentityRef.current !== targetIdentityAtFetch ||
+            latest.roomAccountScopeId !== scopeAtFetch ||
+            latest.debouncedChatSearch
+          ) {
             return;
           }
           const bubble: ChatBubbleMessage = {
@@ -492,6 +822,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             attachments: (detail.attachments || []).filter((a) => !a.is_inline),
           };
           if (!messagesDescRef.current.some((m) => m.id === bubble.id)) {
+            chatNextOffsetRef.current += 1;
             setTotalChatMessages((t) => t + 1);
             setMessagesDesc((prev) => {
               if (prev.some((m) => m.id === bubble.id)) return prev;
@@ -562,6 +893,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         if (accountScopeId !== 0 && accountScopeId !== detail.account_id) {
           setAccountScopeId(0);
         }
+        if (roomAccountScopeId !== 0 && roomAccountScopeId !== detail.account_id) {
+          setRoomAccountScopeId(0);
+        }
         if (folder !== 'all') setFolder('all');
         if (category !== 'all') setCategory('all');
         if (activeFolderId !== 0) setActiveFolderId(0);
@@ -586,7 +920,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         const nextChatKey = getChatIdentity(nextChat);
         pendingFocusBubbleRef.current = { chatKey: nextChatKey, bubble };
 
-        if (getChatIdentity(activeChatRef.current) === nextChatKey) {
+        if (
+          getChatIdentity(activeChatRef.current) === nextChatKey &&
+          messagesChatIdentityRef.current === nextChatKey
+        ) {
           setMessagesDesc((prev) => {
             if (prev.some((m) => m.id === bubble.id)) {
               return prev.map((m) => (m.id === bubble.id ? { ...m, is_read: bubble.is_read } : m));
@@ -608,19 +945,18 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         clearFocusMessageFromLocation();
         loadOverview();
         loadThreads(true);
-        refreshTriageBadge();
       } catch {
         clearFocusMessageFromLocation();
       }
     },
     [
       accountScopeId,
+      roomAccountScopeId,
       activeFolderId,
       category,
       folder,
       loadOverview,
       loadThreads,
-      refreshTriageBadge,
       setDebouncedChatSearch,
       viewMode,
     ]
@@ -647,10 +983,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   useWakeAutoSync(() => {
     loadOverview();
     loadThreads(true);
-    refreshTriageBadge();
     const cur = runtimeRef.current;
     if (cur.activeChat && !cur.debouncedChatSearch) {
-      cur.loadChatMessages(cur.activeChat, true, 0).catch(() => null);
+      cur.loadChatMessages(cur.activeChat, true, 0, true).catch(() => null);
     }
   });
 
@@ -663,6 +998,48 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       null
     );
   }, [activeChat, senders, pinnedSenders, allKnownSenders]);
+
+  const activeCustomFolder = useMemo(
+    () =>
+      activeFolderId > 0
+        ? customFolders.find((f) => f.id === activeFolderId) || null
+        : null,
+    [activeFolderId, customFolders]
+  );
+
+  const handleChangeSidebarAccountScope = useCallback(
+    (nextAccountId: number) => {
+      setAccountScopeId(nextAccountId);
+      const curChat = activeChatRef.current;
+      const nextRoomScope = resolveRoomAccountScopeOnSidebarChange({
+        nextSidebarAccountScopeId: nextAccountId,
+        currentRoomAccountScopeId: roomAccountScopeId,
+        activeChat: curChat,
+        loadedChatIdentity: messagesChatIdentityRef.current,
+        activeChatIdentity: getChatIdentity(curChat),
+        loadedMessagesAccountIds: messagesDescRef.current.map((m) => m.account_id),
+        loadedMessagesCount: messagesDescRef.current.length,
+        totalChatMessages,
+        chatSearch: debouncedChatSearch,
+      });
+      if (nextRoomScope !== roomAccountScopeId) {
+        setRoomAccountScopeId(nextRoomScope);
+      }
+    },
+    [roomAccountScopeId, totalChatMessages, debouncedChatSearch]
+  );
+
+  const handleChangeAccountScopeFromRoom = useCallback(
+    (nextAccountId: number) => {
+      if (nextAccountId > 0 && viewMode !== 'sender') {
+        setViewModePersisted('sender');
+        setViewingArchived(false);
+      }
+      setAccountScopeId(nextAccountId);
+      setRoomAccountScopeId(nextAccountId);
+    },
+    [viewMode, setViewModePersisted]
+  );
 
   const handlePrefAction = async (senderKey: string, action: TGPrefAction) => {
     await api.updateTGPref(senderKey, action);
@@ -677,8 +1054,15 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         archivedSenderKeys: [senderKey],
       });
     }
-    loadThreads(true);
-    refreshTriageBadge();
+    const removedFromCurrentView =
+      (!debouncedSearch && !viewingArchived && action === 'archive') ||
+      (!debouncedSearch && viewingArchived && (action === 'unarchive' || action === 'pin'));
+    loadThreads(
+      true,
+      undefined,
+      true,
+      removedFromCurrentView ? new Set([senderKey]) : undefined
+    );
   };
 
   const handleOpenCreateFolder = useCallback((senderKey = '') => {
@@ -699,8 +1083,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       await loadThreads(true, activeFolderId);
     } else {
       const created = await api.createTGFolder(input);
-      setViewModePersisted('sender');
-      setViewingArchived(false);
+      setViewMode('sender');
       setActiveFolderId(created.id);
       await loadThreads(true, created.id);
     }
@@ -743,8 +1126,16 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       setActiveChat(null);
       setMobileInRoom(false);
     }
+    streamCacheRef.current.clear();
     loadOverview();
-    loadThreads(true);
+    loadThreads(
+      true,
+      undefined,
+      true,
+      !viewingArchived && !debouncedSearch && res.archivedSenderKeys.length > 0
+        ? new Set(res.archivedSenderKeys)
+        : undefined
+    );
     refreshTriageBadge();
     if (activeChat) loadChatMessages(activeChat, true, 0);
 
@@ -780,6 +1171,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       }
       if (snap.markedReadOTPIDs.length > 0) await api.messageAction('mark_unread', snap.markedReadOTPIDs);
       if (snap.archivedSenderKeys.length > 0) await api.updateTGPrefsBatch(snap.archivedSenderKeys, 'unarchive');
+      streamCacheRef.current.clear();
       loadOverview();
       loadThreads(true);
       refreshTriageBadge();
@@ -791,12 +1183,22 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   const handleMarkSenderReadInList = async (senderKey: string) => {
     await api.messageAction('mark_sender_read', [], accountScopeId, senderKey);
+    streamCacheRef.current.patchAllMessages((m) =>
+      m.sender_key === senderKey && (accountScopeId === 0 || m.account_id === accountScopeId)
+        ? { ...m, is_read: true }
+        : m
+    );
     if (activeChat?.kind === 'sender' && activeChat.senderKey === senderKey) {
-      setMessagesDesc((prev) => prev.map((m) => ({ ...m, is_read: true })));
+      setMessagesDesc((prev) =>
+        prev.map((m) =>
+          accountScopeId === 0 || m.account_id === accountScopeId
+            ? { ...m, is_read: true }
+            : m
+        )
+      );
     }
     loadOverview();
     loadThreads(true);
-    refreshTriageBadge();
   };
 
   const handleSearchEnterFirst = () => {
@@ -819,6 +1221,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     sent: MessageSummary,
     context?: { stillInOriginChat?: boolean }
   ) => {
+    streamCacheRef.current.clear();
     const originIdentityAtCall = getChatIdentity(activeChatRef.current);
     const convKey = computeConversationKey('outbound', sent.from_address, sent.from_name, sent.to_address);
     await loadThreads(true);
@@ -828,13 +1231,18 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       context?.stillInOriginChat === false ||
       (context !== undefined && getChatIdentity(currentChat) !== originIdentityAtCall)
     ) {
-      if (currentChat && doesMessageMatchActiveRoom(currentChat, accountScopeId, sent, convKey)) {
-        loadChatMessages(currentChat, true, 0);
+      if (currentChat && doesMessageMatchActiveRoom(currentChat, roomAccountScopeId, sent, convKey)) {
+        await loadChatMessages(currentChat, true, 0);
       }
       return;
     }
 
     if (viewMode === 'sender' && (currentChat?.kind !== 'sender' || currentChat.senderKey !== convKey)) {
+      setFocusedMessageTarget(null);
+      pendingFocusBubbleRef.current = null;
+      if (roomAccountScopeId > 0 && roomAccountScopeId !== sent.account_id) {
+        setRoomAccountScopeId(0);
+      }
       setActiveChat({
         kind: 'sender',
         senderKey: convKey,
@@ -843,19 +1251,21 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       });
       setMobileInRoom(true);
     } else {
-      loadChatMessages(currentChat, true, 0);
+      await loadChatMessages(currentChat, true, 0);
+      setSnapBottomRequest({ nonce: Date.now(), smooth: true });
     }
   };
 
   const refreshAfterSync = useCallback(
-    () =>
-      Promise.all([
+    () => {
+      streamCacheRef.current.clear();
+      return Promise.all([
         loadOverview(),
         loadThreads(true),
-        refreshTriageBadge(),
         activeChat ? loadChatMessages(activeChat, true, 0) : Promise.resolve(),
-      ]),
-    [loadOverview, loadThreads, refreshTriageBadge, activeChat, loadChatMessages]
+      ]);
+    },
+    [loadOverview, loadThreads, activeChat, loadChatMessages]
   );
 
   useEffect(() => {
@@ -875,6 +1285,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         setComposeOpen(true);
       }
       if (payload.chat === 'otp_bot') {
+        setRoomAccountScopeId(viewMode === 'channel' ? 0 : accountScopeId);
         setActiveChat({ kind: 'otp_bot' });
         setMobileInRoom(true);
         if (payload.message_id && payload.message_id > 0) {
@@ -887,6 +1298,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           senders.find((s) => s.sender_key === payload.sender_key) ||
           pinnedSenders.find((s) => s.sender_key === payload.sender_key) ||
           allKnownSenders.find((s) => s.sender_key === payload.sender_key);
+        setRoomAccountScopeId(0);
         setActiveChat({
           kind: 'sender',
           senderKey: payload.sender_key,
@@ -896,7 +1308,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         setMobileInRoom(true);
       }
     });
-  }, [accountScopeId, senders, pinnedSenders, allKnownSenders]);
+  }, [viewMode, accountScopeId, senders, pinnedSenders, allKnownSenders]);
 
   const handleSyncAll = useCallback(async () => {
     setSyncingAll(true);
@@ -932,23 +1344,27 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const handleToggleStar = async (msg: ChatBubbleMessage) => {
     const nextStar = !msg.is_starred;
     setMessagesDesc((prev) => prev.map((m) => (m.id === msg.id ? { ...m, is_starred: nextStar } : m)));
+    streamCacheRef.current.patchMessage(msg.id, (m) => ({ ...m, is_starred: nextStar }));
     await api.messageAction(nextStar ? 'star' : 'unstar', [msg.id]);
     loadThreads(true);
-    refreshTriageBadge();
   };
 
   const handleToggleRead = async (msg: ChatBubbleMessage) => {
     const nextRead = !msg.is_read;
     setMessagesDesc((prev) => prev.map((m) => (m.id === msg.id ? { ...m, is_read: nextRead } : m)));
+    streamCacheRef.current.patchMessage(msg.id, (m) => ({ ...m, is_read: nextRead }));
     await api.messageAction(nextRead ? 'mark_read' : 'mark_unread', [msg.id]);
     loadOverview();
     loadThreads(true);
-    refreshTriageBadge();
   };
 
   const handleDeleteMessage = async (msg: ChatBubbleMessage) => {
+    if (messagesDescRef.current.some((m) => m.id === msg.id)) {
+      chatNextOffsetRef.current = Math.max(0, chatNextOffsetRef.current - 1);
+    }
     setMessagesDesc((prev) => prev.filter((m) => m.id !== msg.id));
     setTotalChatMessages((t) => Math.max(0, t - 1));
+    streamCacheRef.current.removeMessage(msg.id);
     if (htmlModalMessage?.id === msg.id) handleCloseHTMLModal();
     showUndoToast(
       {
@@ -965,14 +1381,13 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       await delPromise;
       loadOverview();
       loadThreads(true);
-      refreshTriageBadge();
     } catch {
+      streamCacheRef.current.clear();
       if (undoToastRef.current?.deletedMessageIds?.includes(msg.id)) {
         dismissUndoToast();
       }
       loadOverview();
       loadThreads(true);
-      refreshTriageBadge();
       if (activeChatRef.current) {
         loadChatMessages(activeChatRef.current, true, 0).catch(() => null);
       }
@@ -986,17 +1401,29 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const handleMarkChatAllRead = async () => {
     if (!activeChat) return;
     if (activeChat.kind === 'otp_bot') {
-      await api.messageAction('mark_otp_read', [], accountScopeId);
+      await api.messageAction('mark_otp_read', [], roomAccountScopeId);
+      streamCacheRef.current.patchAllMessages((m) =>
+        m.otp_code && (roomAccountScopeId === 0 || m.account_id === roomAccountScopeId)
+          ? { ...m, is_read: true }
+          : m
+      );
     } else if (activeChat.kind === 'channel') {
       await api.messageAction('mark_all_read', [], activeChat.accountId);
+      streamCacheRef.current.patchAllMessages((m) =>
+        m.account_id === activeChat.accountId ? { ...m, is_read: true } : m
+      );
     } else {
-      await api.messageAction('mark_sender_read', [], accountScopeId, activeChat.senderKey);
+      await api.messageAction('mark_sender_read', [], roomAccountScopeId, activeChat.senderKey);
+      streamCacheRef.current.patchAllMessages((m) =>
+        m.sender_key === activeChat.senderKey && (roomAccountScopeId === 0 || m.account_id === roomAccountScopeId)
+          ? { ...m, is_read: true }
+          : m
+      );
     }
     setMessagesDesc((prev) => prev.map((m) => ({ ...m, is_read: true })));
     setUnreadBanner(null);
     loadOverview();
     loadThreads(true);
-    refreshTriageBadge();
   };
 
   const handleUpdateCachedTranslation = useCallback(
@@ -1012,6 +1439,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             }
           : m;
       setMessagesDesc((prev) => prev.map(patch));
+      streamCacheRef.current.patchMessage(msgId, patch);
       setHtmlModalMessage((prev) => (prev ? patch(prev) : null));
     },
     []
@@ -1036,6 +1464,78 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     [onNavigateClassic]
   );
 
+  const targetStreamKey = useMemo(
+    () =>
+      buildTGStreamKey({
+        target: activeChat,
+        viewMode,
+        accountScopeId: roomAccountScopeId,
+        folder: activeChat?.kind === 'channel' ? channelFilter : 'all',
+        search: debouncedChatSearch,
+      }),
+    [activeChat, viewMode, roomAccountScopeId, channelFilter, debouncedChatSearch]
+  );
+
+  const isLiveStreamSynced = Boolean(targetStreamKey && loadedStreamKey === targetStreamKey);
+  const cachedStreamSnap =
+    !isLiveStreamSynced && targetStreamKey
+      ? streamCacheRef.current.get(targetStreamKey)
+      : undefined;
+  const isSameChatScopePending = Boolean(
+    !isLiveStreamSynced &&
+      !cachedStreamSnap &&
+      activeChatIdentity &&
+      messagesChatIdentity === activeChatIdentity
+  );
+  const effectiveMessagesDesc = isLiveStreamSynced
+    ? messagesDesc
+    : cachedStreamSnap
+    ? cachedStreamSnap.items
+    : isSameChatScopePending
+    ? messagesDesc
+    : [];
+  const effectiveTotalMessages = isLiveStreamSynced
+    ? totalChatMessages
+    : cachedStreamSnap
+    ? cachedStreamSnap.total
+    : isSameChatScopePending
+    ? totalChatMessages
+    : activeChat?.kind === 'sender'
+    ? currentSenderThread?.total_count || 0
+    : activeChat?.kind === 'otp_bot'
+    ? otpBot.total_count
+    : 0;
+  const effectiveStreamReady = Boolean(
+    targetStreamKey && (isLiveStreamSynced || cachedStreamSnap !== undefined)
+  );
+  const effectiveLoadingChat = Boolean(
+    activeChat && !effectiveStreamReady && (loadingChat || loadedStreamKey !== targetStreamKey)
+  );
+  const hasMoreThreads =
+    viewMode === 'sender' && !threadsExhausted && senders.length < totalSenders;
+  const hasMoreOlder = isLiveStreamSynced
+    ? !chatOlderExhausted && effectiveMessagesDesc.length < effectiveTotalMessages
+    : effectiveMessagesDesc.length < effectiveTotalMessages;
+
+  const handleLoadOlderMessages = useCallback(
+    (manual = false) => {
+      if (!activeChat || !isLiveStreamSynced) return;
+      if (!manual && loadOlderFailed) return;
+      if (loadingChat || loadingOlderRef.current || chatOlderExhausted) return;
+      if (messagesDescRef.current.length >= totalChatMessages) return;
+      void loadChatMessages(activeChat, false, messagesDescRef.current.length);
+    },
+    [
+      activeChat,
+      isLiveStreamSynced,
+      loadOlderFailed,
+      loadingChat,
+      chatOlderExhausted,
+      totalChatMessages,
+      loadChatMessages,
+    ]
+  );
+
   return (
     <div className="h-dvh w-screen flex overflow-hidden bg-white dark:bg-tg-canvas text-[#1d1d1f] dark:text-tg-text relative">
       <div
@@ -1048,7 +1548,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           folder={folder} customFolders={customFolders} activeFolderId={activeFolderId}
           groupSortMode={groupSortMode} viewingArchived={viewingArchived} archived={archivedSummary}
           accountScopeId={accountScopeId} accounts={accounts} counts={counts}
-          senders={senders} pinnedSenders={pinnedSenders} channels={channels}
+          senders={senders} totalSenders={totalSenders} hasMoreThreads={hasMoreThreads}
+          loadingMoreThreads={loadingMoreThreads} loadMoreThreadsFailed={loadMoreThreadsFailed}
+          pinnedSenders={pinnedSenders} channels={channels}
           otpBot={otpBot} triageBadgeCount={triageBadgeCount} activeChat={activeChat}
           searchQuery={searchInput} searchInputRef={searchInputRef} loading={loadingThreads}
           syncingAll={syncingAll} sseConnected={sseConnected}
@@ -1059,10 +1561,11 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onChangeActiveFolder={setActiveFolderId} onChangeGroupSortMode={setGroupSortMode}
           onOpenCreateFolder={handleOpenCreateFolder} onEditFolder={handleOpenEditFolder}
           onReorderFolders={handleReorderCustomFolders} onToggleFolderMembership={handleToggleFolderMembership}
-          onToggleArchivedView={(open) => { setViewingArchived(open); setActiveChat(null); setMobileInRoom(false); }}
-          onChangeAccountScope={setAccountScopeId} onSearchChange={setSearchInput}
+          onToggleArchivedView={(open) => { setViewingArchived(open); setMobileInRoom(false); }}
+          onChangeAccountScope={handleChangeSidebarAccountScope} onSearchChange={setSearchInput}
           onSearchEnterFirst={handleSearchEnterFirst} onOpenPalette={() => setPaletteOpen(true)}
-          onOpenTriage={() => setTriageOpen(true)} onSelectChat={handleSelectChat}
+          onOpenTriage={() => setTriageOpen(true)} onRefreshTriage={refreshTriageBadge} onSelectChat={handleSelectChat}
+          onLoadMoreThreads={handleLoadMoreThreads}
           onPrefAction={handlePrefAction} onMarkSenderRead={handleMarkSenderReadInList}
           onOpenCompose={() => handleOpenComposeModal('', undefined)}
           onSyncAll={handleSyncAll} onSyncAccount={handleSyncSingleAccount}
@@ -1075,22 +1578,28 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
       <div className={`${mobileInRoom && activeChat ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full`}>
         <TelegramBubbleStream
-          activeChat={activeChat} currentSenderThread={currentSenderThread}
-          accounts={accounts} accountScopeId={accountScopeId}
-          onChangeAccountScope={(id) => { if (viewMode === 'sender') setAccountScopeId(id); }}
-          messagesDesc={messagesDesc} total={totalChatMessages}
-          loading={loadingChat} loadingOlder={loadingOlder} unreadBanner={unreadBanner}
+          activeChat={activeChat}
+          viewMode={viewMode} viewingArchived={viewingArchived}
+          activeCustomFolderName={activeCustomFolder?.name}
+          currentSenderThread={currentSenderThread}
+          accounts={accounts} accountScopeId={roomAccountScopeId} sidebarAccountScopeId={accountScopeId}
+          onChangeAccountScope={handleChangeAccountScopeFromRoom}
+          streamKey={targetStreamKey} streamReady={effectiveStreamReady}
+          snapBottomRequest={snapBottomRequest}
+          messagesDesc={effectiveMessagesDesc} total={effectiveTotalMessages}
+          hasMoreOlder={hasMoreOlder}
+          loading={effectiveLoadingChat} loadingOlder={loadingOlder}
+          loadOlderFailed={loadOlderFailed} unreadBanner={unreadBanner}
           focusedMessageTarget={focusedMessageTarget}
           chatDisplayMode={chatDisplayMode} onChangeChatDisplayMode={setChatDisplayMode}
           inspectorOpen={Boolean(activeChat && inspectorOpen)}
           sidebarCollapsed={sidebarCollapsed}
           onExpandSidebar={() => setSidebarCollapsed(false)}
-          onSwitchClassic={handleSwitchClassicLink}
           onOpenPalette={() => setPaletteOpen(true)}
           onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
           resolvedTheme={resolvedTheme} chatSearch={chatSearchInput} onChatSearchChange={setChatSearchInput}
           onBackMobile={handleBackMobileRoom}
-          onLoadOlder={() => loadChatMessages(activeChat, false, messagesDesc.length)}
+          onLoadOlder={handleLoadOlderMessages}
           onOpenHTMLModal={handleOpenHTMLModal}
           onOpenComposeWithDraft={!IS_LITE_EDITION ? handleOpenComposeModal : undefined}
           onToggleStar={handleToggleStar} onToggleRead={handleToggleRead}
@@ -1103,10 +1612,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         <TelegramContactInspector
           open={Boolean(activeChat && inspectorOpen)} activeChat={activeChat}
           currentSenderThread={currentSenderThread} customFolders={customFolders}
-          accounts={accounts} accountScopeId={accountScopeId}
-          messagesDesc={messagesDesc} total={totalChatMessages}
+          accounts={accounts} accountScopeId={roomAccountScopeId}
+          messagesDesc={effectiveMessagesDesc} total={effectiveTotalMessages}
           onClose={() => setInspectorOpen(false)}
-          onChangeAccountScope={(id) => { if (viewMode === 'sender') setAccountScopeId(id); }}
+          onChangeAccountScope={handleChangeAccountScopeFromRoom}
           onPrefAction={handlePrefAction} onToggleFolderMembership={handleToggleFolderMembership}
           onOpenCreateFolderForSender={handleOpenCreateFolder} onEditFolder={handleOpenEditFolder}
           onMarkChatAllRead={handleMarkChatAllRead}
