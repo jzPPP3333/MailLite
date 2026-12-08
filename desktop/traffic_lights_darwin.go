@@ -201,13 +201,15 @@ func resolveMacTrafficLightCoords(route string) (left float64, centerY float64) 
 }
 
 func syncMacTrafficLights(win *application.WebviewWindow, route string) {
-	if win == nil {
-		return
-	}
-	ptr := win.NativeWindow()
-	if ptr == nil {
+	if win == nil || application.Get() == nil {
 		return
 	}
 	left, centerY := resolveMacTrafficLightCoords(route)
-	C.mailliteSetTrafficLightPosition(ptr, C.double(left), C.double(centerY))
+	application.InvokeAsync(func() {
+		ptr := win.NativeWindow()
+		if ptr == nil {
+			return
+		}
+		C.mailliteSetTrafficLightPosition(ptr, C.double(left), C.double(centerY))
+	})
 }

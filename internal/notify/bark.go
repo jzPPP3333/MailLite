@@ -364,6 +364,27 @@ func sanitizeErrorSnippet(raw []byte) string {
 }
 
 func buildBarkHTTPClient(proxyURL string) (*http.Client, error) {
+	if strings.TrimSpace(proxyURL) != "" {
+		proxyU, err := httputil.NormalizeProxyURL(proxyURL)
+		if err != nil {
+			return nil, err
+		}
+		if proxyU != nil {
+			proxyHost := proxyU.Hostname()
+			if zoneIdx := strings.IndexByte(proxyHost, '%'); zoneIdx >= 0 {
+				proxyHost = proxyHost[:zoneIdx]
+			}
+			if ip := net.ParseIP(proxyHost); ip != nil {
+				if ip4 := ip.To4(); ip4 != nil {
+					ip = ip4
+				}
+				if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+					return nil, fmt.Errorf("禁止使用链路本地地址作为 Bark 代理 (%s)", ip.String())
+				}
+			}
+		}
+	}
+
 	baseDialer := &net.Dialer{
 		Timeout:   8 * time.Second,
 		KeepAlive: 30 * time.Second,

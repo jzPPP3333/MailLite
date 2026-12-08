@@ -862,12 +862,13 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             onChange={(e) => updateDraftSubject(e.target.value)}
             onPaste={(e) => {
               const pasted = extractPastedImages(e.clipboardData);
-              if (pasted.length > 0) {
-                e.preventDefault();
-                applyReplyFilesUpdate((prev) =>
-                  deduplicateAttachmentFiles(prev, pasted)
-                );
-              }
+              if (pasted.length === 0) return;
+              const plainText = e.clipboardData?.getData('text/plain') || '';
+              if (plainText.trim()) return;
+              e.preventDefault();
+              applyReplyFilesUpdate((prev) =>
+                deduplicateAttachmentFiles(prev, pasted)
+              );
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -1128,7 +1129,9 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             onChange={(e) => updateDraftText(e.target.value)}
             onPaste={(e) => {
               const pasted = extractPastedImages(e.clipboardData);
-              if (pasted.length > 0) {
+              if (pasted.length === 0) return;
+              const plainText = e.clipboardData?.getData('text/plain') || '';
+              if (!plainText) {
                 e.preventDefault();
                 applyReplyFilesUpdate((prev) =>
                   deduplicateAttachmentFiles(prev, pasted)

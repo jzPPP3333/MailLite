@@ -355,7 +355,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       } finally {
         if (seq === listReqSeqRef.current) {
           if (resetOffset) {
-            if (!silent) setLoadingList(false);
+            setLoadingList(false);
           } else {
             loadingMoreRef.current = false;
             setLoadingMore(false);

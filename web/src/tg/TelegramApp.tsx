@@ -394,9 +394,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         }
       } finally {
         if (seq === threadsReqSeqRef.current) {
-          if (resetOffset) {
-            if (!silent) setLoadingThreads(false);
-          } else {
+          setLoadingThreads(false);
+          if (!resetOffset) {
             loadingMoreThreadsRef.current = false;
             setLoadingMoreThreads(false);
           }
@@ -642,7 +641,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       } finally {
         if (seq === chatReqSeqRef.current) {
           if (resetOffset) {
-            if (!silent) setLoadingChat(false);
+            setLoadingChat(false);
           } else {
             loadingOlderRef.current = false;
             setLoadingOlder(false);

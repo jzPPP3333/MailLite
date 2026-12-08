@@ -3,11 +3,11 @@ set -eu
 
 # 若首参为空、以 "-" 开头或为常见子命令，自动前置 mailbox-hub 可执行文件名
 case "${1:-}" in
+  --version|-v|serve|update|upgrade|service|version|help)
+    set -- mailbox-hub "$@"
+    ;;
   ""|-*)
     set -- mailbox-hub serve "$@"
-    ;;
-  serve|update|service|version|help)
-    set -- mailbox-hub "$@"
     ;;
 esac
 
@@ -77,8 +77,8 @@ if [ "$TARGET_GID" = "0" ] && [ "${PGID:-}" != "0" ]; then
   TARGET_GID="$DEFAULT_GID"
 fi
 
-if [ "$DIR_UID" != "$TARGET_UID" ] || [ "$DIR_GID" != "$TARGET_GID" ]; then
-  chown -R "${TARGET_UID}:${TARGET_GID}" "$DATA_DIR" 2>/dev/null || true
+if [ ! -L "$DATA_DIR" ] && { [ "$DIR_UID" != "$TARGET_UID" ] || [ "$DIR_GID" != "$TARGET_GID" ]; }; then
+  find "$DATA_DIR" -xdev -exec chown -h "${TARGET_UID}:${TARGET_GID}" {} + 2>/dev/null || true
 fi
 
 if [ "$TARGET_UID" = "0" ] && [ "$TARGET_GID" = "0" ]; then

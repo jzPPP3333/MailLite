@@ -1957,3 +1957,120 @@ func TestBatchImportAccountsWithDedicatedProxy(t *testing.T) {
 		t.Fatalf("acc05 default auto_proxy mismatch: mode=%q proxy=%q", a5.ProxyMode, a5.CustomProxy)
 	}
 }
+
+func TestServiceEndpointsLoopbackRedactionAndGuards(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:           "0.0.0.0",
+		Port:           18892,
+		DataDir:        dir,
+		DisableKey:     true,
+		RequireAuth:    false,
+		DesktopManaged: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "mailbox.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	_ = st.SaveSettings(store.SystemSettings{
+		AllowLAN: true,
+	})
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+
+	srv := New(cfg, st, mgr, hub)
+
+	// 1. 非回环访客查询 /api/service/status 时必须隐藏宿主机 PlistPath 与 BinaryPath
+	lanStatusReq := httptest.NewRequest(http.MethodGet, "http://192.168.1.20:18892/api/service/status", nil)
+	lanStatusReq.RemoteAddr = "192.168.1.55:54100"
+	lanStatusRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lanStatusRec, lanStatusReq)
+	if lanStatusRec.Code != http.StatusOK {
+		t.Fatalf("LAN GET /api/service/status expected 200, got %d: %s", lanStatusRec.Code, lanStatusRec.Body.String())
+	}
+	var lanStatus struct {
+		PlistPath  string `json:"plist_path"`
+		BinaryPath string `json:"binary_path"`
+	}
+	if err := json.Unmarshal(lanStatusRec.Body.Bytes(), &lanStatus); err != nil {
+		t.Fatalf("decode LAN service status: %v", err)
+	}
+	if lanStatus.PlistPath != "" || lanStatus.BinaryPath != "" {
+		t.Fatalf("expected non-loopback service status paths to be redacted, got plist=%q binary=%q", lanStatus.PlistPath, lanStatus.BinaryPath)
+	}
+
+	// 2. 已配置 PIN 登录后：反代/局域网会话查询 /api/service/status 仍隐藏路径，且 POST /api/service/toggle 严格限制本机回环 IP + 回环 Host
+	_ = st.SaveSettings(store.SystemSettings{
+		AllowLAN:  true,
+		AccessPIN: "246810",
+	})
+	authReq := httptest.NewRequest(http.MethodPost, "http://192.168.1.20:18892/api/lan-auth", bytes.NewBufferString(`{"pin":"246810"}`))
+	authReq.RemoteAddr = "192.168.1.55:54102"
+	authRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(authRec, authReq)
+	if authRec.Code != http.StatusOK || len(authRec.Result().Cookies()) == 0 {
+		t.Fatalf("LAN login failed: %d", authRec.Code)
+	}
+	lanCookie := authRec.Result().Cookies()[0]
+
+	tunnelStatusReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18892/api/service/status", nil)
+	tunnelStatusReq.RemoteAddr = "127.0.0.1:54101"
+	tunnelStatusReq.Header.Set("X-Forwarded-For", "203.0.113.19")
+	tunnelStatusReq.AddCookie(lanCookie)
+	tunnelStatusRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(tunnelStatusRec, tunnelStatusReq)
+	if tunnelStatusRec.Code != http.StatusOK {
+		t.Fatalf("forwarded GET /api/service/status expected 200, got %d: %s", tunnelStatusRec.Code, tunnelStatusRec.Body.String())
+	}
+	var tunnelStatus struct {
+		PlistPath  string `json:"plist_path"`
+		BinaryPath string `json:"binary_path"`
+	}
+	_ = json.Unmarshal(tunnelStatusRec.Body.Bytes(), &tunnelStatus)
+	if tunnelStatus.PlistPath != "" || tunnelStatus.BinaryPath != "" {
+		t.Fatalf("expected forwarded service status paths to be redacted, got plist=%q binary=%q", tunnelStatus.PlistPath, tunnelStatus.BinaryPath)
+	}
+
+	lanToggleReq := httptest.NewRequest(http.MethodPost, "http://192.168.1.20:18892/api/service/toggle", bytes.NewBufferString(`{"enable":true}`))
+	lanToggleReq.RemoteAddr = "192.168.1.55:54103"
+	lanToggleReq.Header.Set("Content-Type", "application/json")
+	lanToggleReq.Header.Set("Origin", "http://192.168.1.20:18892")
+	lanToggleReq.AddCookie(lanCookie)
+	lanToggleRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lanToggleRec, lanToggleReq)
+	if lanToggleRec.Code != http.StatusForbidden {
+		t.Fatalf("expected non-loopback POST /api/service/toggle to return 403, got %d: %s", lanToggleRec.Code, lanToggleRec.Body.String())
+	}
+
+	rebindToggleReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18892/api/service/toggle", bytes.NewBufferString(`{"enable":true}`))
+	rebindToggleReq.Host = "evil.rebind.example:18892"
+	rebindToggleReq.RemoteAddr = "127.0.0.1:54104"
+	rebindToggleReq.Header.Set("Content-Type", "application/json")
+	rebindToggleRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rebindToggleRec, rebindToggleReq)
+	if rebindToggleRec.Code != http.StatusForbidden {
+		t.Fatalf("expected non-loopback Host POST /api/service/toggle to return 403, got %d: %s", rebindToggleRec.Code, rebindToggleRec.Body.String())
+	}
+
+	// 3. DesktopManaged 托管模式下，本机回环请求启用 CLI LaunchAgent 应返回 409 Conflict
+	localToggleReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18892/api/service/toggle", bytes.NewBufferString(`{"enable":true}`))
+	localToggleReq.Host = "127.0.0.1:18892"
+	localToggleReq.RemoteAddr = "127.0.0.1:54105"
+	localToggleReq.Header.Set("Content-Type", "application/json")
+	localToggleReq.Header.Set("Origin", "http://127.0.0.1:18892")
+	localToggleRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(localToggleRec, localToggleReq)
+	if localToggleRec.Code != http.StatusConflict {
+		t.Fatalf("expected DesktopManaged enable service toggle to return 409, got %d: %s", localToggleRec.Code, localToggleRec.Body.String())
+	}
+}

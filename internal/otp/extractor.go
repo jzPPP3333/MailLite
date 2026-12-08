@@ -88,7 +88,7 @@ var (
 		"1080p": true, "1440p": true, "2160p": true, "720p60": true, "1080p60": true,
 	}
 
-	// 过滤称呼语（如“1815974036，您好：”）与时间/数量/样式单位（如“15 分钟”、“24px”、“8 hours”）
+	// 过滤称呼语（如“1234567890，您好：”）与时间/数量/样式单位（如“15 分钟”、“24px”、“8 hours”）
 	reGreetingSuffix = regexp.MustCompile(`(?i)^\s*[,，:：!！]?\s*(?:您好|你好|先生|女士|同学|用户|老师|会员|朋友|阁下)`)
 	reUnitSuffix     = regexp.MustCompile(`(?i)^\s*(?:分钟|秒钟?|小时|个?月|星期|天|日|周|年|元|角|分钱|次|位|封|条|个|折|倍|px\b|pt\b|em\b|rem\b|vh\b|vw\b|ms\b|min\b|mins\b|minutes?\b|hours?\b|hr\b|hrs\b|seconds?\b|sec\b|days?\b|kb\b|mb\b|gb\b)`)
 	reGreetingPrefix = regexp.MustCompile(`(?i)(?:尊敬的|亲爱的|致|你好|您好|\bhi\b|\bhello\b|\bhey\b|\bdear\b)[,，\s]*$`)
@@ -223,7 +223,7 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 	return s[:hi]
 }
 
-// ExtractWithHints 支持额外传入收件人/关联邮箱地址（如 1815974036@qq.com），自动将邮箱前缀数字加入防误判排除集
+// ExtractWithHints 支持额外传入收件人/关联邮箱地址（如 1234567890@qq.com），自动将邮箱前缀数字加入防误判排除集
 func ExtractWithHints(subject, textBody, htmlBody string, recipientHints ...string) string {
 	subject = truncateUTF8Bytes(subject, 4*1024)
 	textBody = truncateUTF8Bytes(textBody, maxOTPTextScanBytes)

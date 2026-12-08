@@ -157,11 +157,11 @@ func TestParseRawMessageNonStandardTransferEncodingAndBrokenHeaderFallback(t *te
 		"From mailer-daemon Mon Jan  1 00:00:00 2024",
 		"Subject: 历史系统退信通知",
 		"From: postmaster@qq.com",
-		"To: 1815974036@qq.com",
+		"To: 1234567890@qq.com",
 		"",
 		"<div>退信详情：动态码为 816205</div>",
 	}, "\r\n")
-	fallbackParsed, err := ParseRawMessage([]byte(rawBroken), t.TempDir(), 1, 202, time.Now(), "1815974036@qq.com")
+	fallbackParsed, err := ParseRawMessage([]byte(rawBroken), t.TempDir(), 1, 202, time.Now(), "1234567890@qq.com")
 	if err != nil {
 		t.Fatalf("损坏邮件头兜底解析失败: %v", err)
 	}

@@ -520,11 +520,20 @@ func (s *Server) handleNotifyOpen(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
-func (s *Server) handleServiceStatus(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, service.GetStatus())
+func (s *Server) handleServiceStatus(w http.ResponseWriter, r *http.Request) {
+	st := service.GetStatus()
+	if !isLoopbackRequest(r) {
+		st.PlistPath = ""
+		st.BinaryPath = ""
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *Server) handleServiceToggle(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) || !isAllowedLoopbackHost(r.Host) {
+		writeError(w, http.StatusForbidden, "仅允许在本机回环管理后台常驻服务")
+		return
+	}
 	if !s.isAdminAuthorizedRequest(r) {
 		writeError(w, http.StatusForbidden, "局域网免密访问模式下禁止修改本机后台常驻服务")
 		return
@@ -533,6 +542,10 @@ func (s *Server) handleServiceToggle(w http.ResponseWriter, r *http.Request) {
 		Enable bool `json:"enable"`
 	}
 	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &body, false, "请求参数错误") {
+		return
+	}
+	if s.cfg != nil && s.cfg.DesktopManaged && body.Enable {
+		writeError(w, http.StatusConflict, "当前由桌面客户端托管运行，无需重复注册 CLI 后台服务")
 		return
 	}
 	var err error
