@@ -24,6 +24,7 @@ import {
   extractClipboardFiles,
   isVideoFile,
   MAX_OUTGOING_ATTACHMENT_BYTES,
+  MAX_OUTGOING_ATTACHMENT_COUNT,
   resolveClipboardFilePaste,
   validateOutgoingAttachmentAddition,
 } from '../utils/clipboardFiles';
@@ -632,12 +633,28 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     });
   };
 
+  const nonInlineForwarded = (forwardedAttachmentsHint || []).filter(
+    (a) => !a.is_inline
+  );
+
   const appendIncomingAttachments = (incoming: File[]) => {
     if (incoming.length === 0) return;
+    const forwardedExistingBytes =
+      mode === 'forward'
+        ? nonInlineForwarded.reduce((sum, a) => sum + Math.max(0, a.size || 0), 0)
+        : 0;
+    const forwardedExistingCount =
+      mode === 'forward' ? nonInlineForwarded.length : 0;
     const { accepted, rejected, reason } = validateOutgoingAttachmentAddition(
       latestDraftStateRef.current.files,
       incoming,
-      MAX_OUTGOING_ATTACHMENT_BYTES
+      MAX_OUTGOING_ATTACHMENT_BYTES,
+      mode === 'forward'
+        ? {
+            extraExistingBytes: forwardedExistingBytes,
+            extraExistingCount: forwardedExistingCount,
+          }
+        : undefined
     );
     if (accepted.length > 0) {
       updateAttachments((prev) => deduplicateAttachmentFiles(prev, accepted));
@@ -645,7 +662,12 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     if (rejected.length > 0) {
       const first = rejected[0];
       setErrMsg(
-        reason === 'single_too_large'
+        reason === 'too_many_files'
+          ? tr(
+              `单封邮件最多添加 ${MAX_OUTGOING_ATTACHMENT_COUNT} 个附件，已跳过「${first.name}」`,
+              `A single email supports up to ${MAX_OUTGOING_ATTACHMENT_COUNT} attachments; skipped "${first.name}"`
+            )
+          : reason === 'single_too_large'
           ? tr(
               `附件「${first.name}」(${formatTGBytes(first.size)}) 超过 20 MB 限制`,
               `Attachment "${first.name}" (${formatTGBytes(first.size)}) exceeds the 20 MB limit`
@@ -763,10 +785,6 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     ) : (
       <Send className="w-3.5 h-3.5 text-blue-600 dark:text-tg-accent-soft" />
     );
-
-  const nonInlineForwarded = (forwardedAttachmentsHint || []).filter(
-    (a) => !a.is_inline
-  );
 
   const hasFileDrag = (dt: React.DragEvent['dataTransfer']) =>
     Array.from(dt?.types || []).includes('Files');
