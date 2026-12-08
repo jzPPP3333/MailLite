@@ -6,7 +6,6 @@ import {
   Reply,
   ReplyAll,
   Send,
-  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -17,8 +16,10 @@ import {
   type MessageSummary,
   type OutgoingAttachmentInput,
 } from '../api/client';
+import { ComposeAttachmentStrip } from '../components/ComposeAttachmentStrip';
 import { IS_LITE_EDITION } from '../edition';
 import { trStatic, useI18n } from '../i18n';
+import { extractClipboardImageFiles } from '../utils/composeAttachments';
 import {
   deduplicateAttachmentFiles,
   defaultDraftAttachmentStore,
@@ -31,11 +32,11 @@ import {
   type ComposePresetState,
 } from '../utils/mailReply';
 import { isOfficialFeedbackEmail } from '../utils/officialFeedback';
-import { formatTGBytes } from './tgUtils';
 
 export {
   buildComposePresetFromDetail,
   canMessageReplyAll,
+  extractClipboardImageFiles,
   extractEmailAddresses,
   type ComposeMode,
   type ComposePresetState,
@@ -68,39 +69,6 @@ interface StoredComposeDraft {
   body: string;
   attachmentCount?: number;
   updatedAt: number;
-}
-
-export function extractClipboardImageFiles(
-  clipboardData: DataTransfer | null
-): File[] {
-  if (!clipboardData || !clipboardData.items) return [];
-  const extracted: File[] = [];
-  const now = new Date();
-  const stamp = `${String(now.getHours()).padStart(2, '0')}${String(
-    now.getMinutes()
-  ).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
-
-  for (let i = 0; i < clipboardData.items.length; i++) {
-    const item = clipboardData.items[i];
-    if (item.kind === 'file' && item.type.startsWith('image/')) {
-      const blob = item.getAsFile();
-      if (!blob) continue;
-      const subType = (blob.type.split('/')[1] || 'png')
-        .toLowerCase()
-        .replace('jpeg', 'jpg')
-        .replace(/[^a-z0-9]/g, '');
-      const ext = subType || 'png';
-      const suffix = extracted.length > 0 ? `-${extracted.length + 1}` : '';
-      const filename = `screenshot-${stamp}${suffix}.${ext}`;
-      extracted.push(
-        new File([blob], filename, {
-          type: blob.type || 'image/png',
-          lastModified: Date.now(),
-        })
-      );
-    }
-  }
-  return extracted;
 }
 
 export async function fileToOutgoingAttachment(
@@ -1105,11 +1073,15 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             />
           </div>
 
-          {/* 转发原信附件自动复用提示 + 本地新增附件列表 */}
-          {( (mode === 'forward' && nonInlineForwarded.length > 0) ||
-            files.length > 0 ) && (
-            <div className="pt-1 flex flex-wrap gap-1.5">
-              {mode === 'forward' && nonInlineForwarded.length > 0 && (
+          {/* 转发原信附件自动复用提示 + 本地新增附件（图片直显缩略图与序号，支持点击查看大图） */}
+          <ComposeAttachmentStrip
+            files={files}
+            variant="modal"
+            onRemoveFile={(idx) =>
+              updateAttachments((prev) => prev.filter((_, i) => i !== idx))
+            }
+            forwardedHint={
+              mode === 'forward' && nonInlineForwarded.length > 0 ? (
                 <span
                   title={nonInlineForwarded.map((a) => a.filename).join(', ')}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/45 border border-blue-200/80 dark:border-blue-800/60 text-blue-700 dark:text-blue-300 text-[11px] font-medium"
@@ -1122,34 +1094,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                     )}
                   </span>
                 </span>
-              )}
-
-              {files.map((f, idx) => (
-                <span
-                  key={`${f.name}-${idx}`}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-tg-input border border-slate-200/70 dark:border-tg-border text-slate-700 dark:text-slate-200"
-                >
-                  <Paperclip className="w-3 h-3 text-blue-600 dark:text-tg-accent-soft shrink-0" />
-                  <span className="max-w-[160px] truncate">{f.name}</span>
-                  <span className="text-[10px] text-slate-400">
-                    ({formatTGBytes(f.size)})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateAttachments((prev) =>
-                        prev.filter((_, i) => i !== idx)
-                      )
-                    }
-                    title={tr('移除附件', 'Remove attachment')}
-                    className="text-slate-400 hover:text-rose-500 cursor-pointer"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
+              ) : undefined
+            }
+          />
 
           {errMsg && (
             <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-300">
