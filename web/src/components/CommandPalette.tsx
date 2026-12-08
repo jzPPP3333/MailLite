@@ -12,6 +12,8 @@ import {
   Loader2,
   Mail,
   MailOpen,
+  MessageSquare,
+  MessageCircleMore,
   MessageSquareWarning,
   Moon,
   PanelLeftClose,
@@ -44,6 +46,10 @@ import { openExternalUrl } from '../platform/bridge';
 import type { ResolvedTheme } from '../theme';
 import { formatLocalizedRelativeTime } from '../utils/time';
 import {
+  OFFICIAL_FEEDBACK_EMAIL,
+  shouldHideFeedbackBotForOfficialSelf,
+} from '../utils/officialFeedback';
+import {
   GITHUB_ISSUES_URL,
   GITHUB_REPO_URL,
   GitHubIcon,
@@ -68,6 +74,7 @@ interface CommandPaletteProps {
   onMarkAllRead: () => void;
   onToggleSidebar: () => void;
   onOpenCompose?: () => void;
+  onClickFeedback?: () => void;
   onOpenAddAccount: () => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
@@ -108,6 +115,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onMarkAllRead,
   onToggleSidebar,
   onOpenCompose,
+  onClickFeedback,
   onOpenAddAccount,
   onOpenSettings,
   onToggleTheme,
@@ -812,7 +820,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           '前往类 Telegram 聊天气泡与发件人分组看信界面',
           'Open Telegram-style conversational inbox (/tg)'
         ),
-        icon: <Send className="w-4 h-4 text-tg-accent-ink dark:text-tg-accent-soft" />,
+        icon: <MessageSquare className="w-4 h-4 text-tg-accent-ink dark:text-tg-accent-soft" />,
         run: () => {
           onClose();
           onSwitchTelegram();
@@ -820,6 +828,29 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       });
     }
 
+    if (
+      onClickFeedback &&
+      !shouldHideFeedbackBotForOfficialSelf(accounts, 0)
+    ) {
+      commands.push({
+        id: 'cmd-official-feedback',
+        keywords:
+          'feedback official support bug suggest maillite 官方 反馈 建议 客服 报错 联系开发者',
+        title: tr(
+          '给 MailLite 官方提反馈 / 查看官方回信',
+          'Send Feedback to MailLite / View Replies'
+        ),
+        subtitle: tr(
+          `${OFFICIAL_FEEDBACK_EMAIL} · 纯标准邮件双向沟通，无第三方上报`,
+          `${OFFICIAL_FEEDBACK_EMAIL} · Direct email feedback with zero telemetry`
+        ),
+        icon: <MessageCircleMore className={`w-4 h-4 ${accentIconText}`} />,
+        run: () => {
+          onClose();
+          onClickFeedback();
+        },
+      });
+    }
     commands.push(
       {
         id: 'cmd-open-github-repo',
@@ -904,6 +935,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onMarkAllRead,
     onToggleSidebar,
     onOpenCompose,
+    onClickFeedback,
     onOpenAddAccount,
     onOpenSettings,
     onToggleTheme,

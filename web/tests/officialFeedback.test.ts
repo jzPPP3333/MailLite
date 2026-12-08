@@ -1,0 +1,103 @@
+import {
+  OFFICIAL_FEEDBACK_EMAIL,
+  buildOfficialFeedbackMailto,
+  findBoundOfficialFeedbackAccount,
+  isOfficialFeedbackEmail,
+  normalizeEmailAddr,
+  pickFeedbackSenderAccountId,
+  shouldHideFeedbackBotForOfficialSelf,
+} from '../src/utils/officialFeedback.ts';
+import type { Account } from '../src/api/client.ts';
+
+function assert(cond: unknown, msg: string): void {
+  if (!cond) {
+    throw new Error(`Assertion failed: ${msg}`);
+  }
+}
+
+function makeAccount(overrides: Partial<Account> = {}): Account {
+  return {
+    id: 1,
+    email: 'user@gmail.com',
+    display_name: 'User',
+    provider: 'gmail',
+    imap_host: 'imap.gmail.com',
+    imap_port: 993,
+    tls_mode: 'tls',
+    proxy_mode: 'auto',
+    custom_proxy: '',
+    mailbox: 'INBOX',
+    sync_limit: 50,
+    enabled: true,
+    status: 'listening',
+    last_error: '',
+    last_sync_at: null,
+    total_count: 10,
+    unread_count: 0,
+    created_at: '2026-12-08T00:00:00Z',
+    ...overrides,
+  };
+}
+
+// 1. 地址标准化与官方邮箱识别
+assert(
+  normalizeEmailAddr('MailLite 官方反馈 <FEEDBACK@maillite.dev>') ===
+    OFFICIAL_FEEDBACK_EMAIL,
+  'should normalize angle-bracket address'
+);
+assert(
+  isOfficialFeedbackEmail('MailLite <feedback@maillite.dev>'),
+  'should match feedback@maillite.dev'
+);
+assert(
+  isOfficialFeedbackEmail('support@maillite.dev'),
+  'should match support alias'
+);
+assert(
+  !isOfficialFeedbackEmail('someone@gmail.com'),
+  'should reject unrelated addresses'
+);
+
+// 2. 官方客服本人视角自动避让
+const userAcc = makeAccount({ id: 1, email: 'alice@gmail.com' });
+const officialAcc = makeAccount({ id: 11, email: 'feedback@maillite.dev' });
+
+assert(
+  findBoundOfficialFeedbackAccount([userAcc, officialAcc])?.id === 11,
+  'should locate bound official mailbox'
+);
+assert(
+  !shouldHideFeedbackBotForOfficialSelf([userAcc], 0),
+  'normal users should always see feedback bot'
+);
+assert(
+  shouldHideFeedbackBotForOfficialSelf([officialAcc], 0),
+  'official-only workbench should hide self-chat bot'
+);
+assert(
+  !shouldHideFeedbackBotForOfficialSelf([officialAcc, userAcc], 0),
+  'mixed workbench in global scope still allows testing via personal account'
+);
+assert(
+  shouldHideFeedbackBotForOfficialSelf([officialAcc, userAcc], 11),
+  'scoping directly to official account hides self-chat bot'
+);
+
+// 3. 默认发件人自动排除官方邮箱防止自发自收
+assert(
+  pickFeedbackSenderAccountId([officialAcc, userAcc], 11) === 1,
+  'should skip official mailbox and pick enabled personal mailbox'
+);
+assert(
+  pickFeedbackSenderAccountId([officialAcc, userAcc], 1) === 1,
+  'should preserve preferred non-official mailbox'
+);
+
+// 4. Lite 版 mailto 生成
+assert(
+  buildOfficialFeedbackMailto('[Bug] ') ===
+    'mailto:feedback@maillite.dev?subject=%5BBug%5D',
+  'should build encoded mailto URI'
+);
+
+console.log('officialFeedback.test.ts: all assertions passed');

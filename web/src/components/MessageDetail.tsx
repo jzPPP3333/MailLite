@@ -56,47 +56,19 @@ import {
   detectMailTargetLang,
   isStaleSameLangTranslation,
 } from '../utils/mailLanguage';
+import {
+  canMessageReplyAll,
+  extractEmailAddresses,
+} from '../utils/mailReply';
 import { NativeRichMailBody } from '../tg/NativeRichMailBody';
 import {
   AttachmentPreviewModal,
   getAttachmentPreviewKind,
+  partitionMessageAttachments,
   type PreviewAttachmentTarget,
 } from './AttachmentPreviewModal';
 import { MailSandboxFrame } from './MailSandboxFrame';
 import { SenderAvatar } from './SenderAvatar';
-
-function parseRecipientEmails(raw?: string): string[] {
-  if (!raw) return [];
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const part of raw.split(/[,;]+/)) {
-    const t = part.trim();
-    if (!t) continue;
-    const m = t.match(/<([^<>@\s]+@[^<>@\s]+)>/);
-    const addr = (m ? m[1] : t.replace(/^["']+|["']+$/g, '')).trim();
-    if (addr.includes('@')) {
-      const low = addr.toLowerCase();
-      if (!seen.has(low)) {
-        seen.add(low);
-        out.push(addr);
-      }
-    }
-  }
-  return out;
-}
-
-function hasMultipleReplyRecipients(detail: MessageDetailType): boolean {
-  if (Boolean(detail.cc_address && detail.cc_address.trim())) return true;
-  const self = (detail.account_email || '').trim().toLowerCase();
-  const toAddrs = parseRecipientEmails(detail.to_address).filter(
-    (a) => a.toLowerCase() !== self
-  );
-  if (detail.direction === 'outbound') {
-    return toAddrs.length > 1;
-  }
-  const sender = (detail.from_address || '').trim().toLowerCase();
-  return toAddrs.some((a) => a.toLowerCase() !== sender);
-}
 
 export interface MailTranslationPatch {
   translated_subject: string;
@@ -157,6 +129,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [previewTarget, setPreviewTarget] =
     useState<PreviewAttachmentTarget | null>(null);
+  const [failedImageIds, setFailedImageIds] = useState<Record<number, boolean>>(
+    {}
+  );
 
   const [showTranslated, setShowTranslated] = useState(false);
   const [transMode, setTransMode] = useState<'zh' | 'bilingual'>('zh');
@@ -205,6 +180,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       setCopiedVerify(false);
       setMoreMenuOpen(false);
       setPreviewTarget(null);
+      setFailedImageIds({});
     }
     setTranslatedSubject(detail?.translated_subject || '');
     setTranslatedBody(detail?.translated_body || '');
@@ -357,7 +333,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     : [];
   const effectiveMailDark = resolvedTheme === 'dark' && !forceLightMail;
   const showReplyAllItem = Boolean(
-    !IS_LITE_EDITION && detail && hasMultipleReplyRecipients(detail)
+    !IS_LITE_EDITION && detail && canMessageReplyAll(detail)
   );
 
   const handleCopyCode = async () => {
@@ -1002,6 +978,25 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                     <span>{activeMail.cc_address}</span>
                   </div>
                 )}
+
+                {activeMail.direction !== 'outbound' &&
+                  (() => {
+                    const rtList = extractEmailAddresses(activeMail.reply_to);
+                    if (rtList.length === 0) return null;
+                    const rtJoined = rtList.join(', ');
+                    const fromNorm = (activeMail.from_address || '').trim().toLowerCase();
+                    if (rtList.length === 1 && rtList[0].toLowerCase() === fromNorm) {
+                      return null;
+                    }
+                    return (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
+                        <span className="font-medium text-slate-600 dark:text-slate-300">
+                          {tr('回复至 (Reply-To):', 'Reply-To:')}
+                        </span>{' '}
+                        <span>{rtJoined}</span>
+                      </div>
+                    );
+                  })()}
               </div>
             </div>
 
@@ -1118,58 +1113,176 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               </div>
             )}
 
-            {/* 附件卡片列表（图片/PDF 点击原生轻预览，右侧小图标支持一键直下） */}
-            {detail && downloadableAttachments.length > 0 && (
-              <div className="pt-0.5 flex flex-wrap gap-2">
-                {downloadableAttachments.map((att) => {
-                  const previewKind = getAttachmentPreviewKind(att);
-                  const downloadUrl = api.getAttachmentUrl(detail.id, att.id, false);
-                  return (
-                    <div
-                      key={att.id}
-                      className="inline-flex items-center rounded-lg bg-slate-100/90 hover:bg-slate-200/80 dark:bg-tg-panel dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] text-xs text-slate-700 dark:text-tg-text transition-colors overflow-hidden"
-                    >
-                      <a
-                        href={downloadUrl}
-                        download={previewKind ? undefined : att.filename}
-                        onClick={(e) => handleAttachmentClick(e, att)}
-                        title={
-                          previewKind
-                            ? tr('点击预览附件', 'Click to preview')
-                            : tr('点击下载附件', 'Click to download')
-                        }
-                        className="inline-flex items-center gap-2 pl-2.5 pr-2 py-1.5 cursor-pointer"
-                      >
-                        {previewKind ? (
-                          <Eye className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0" />
-                        ) : (
-                          <Paperclip className="w-3.5 h-3.5 text-slate-500 dark:text-tg-muted shrink-0" />
-                        )}
-                        <span className="max-w-[180px] truncate font-medium">
-                          {att.filename}
-                        </span>
-                        <span className="text-[11px] text-slate-400 dark:text-tg-subtle">
-                          ({att.size > 0 ? formatBytes(att.size) : tr('未知大小', 'Unknown size')})
-                        </span>
-                      </a>
-                      <a
-                        href={downloadUrl}
-                        download={att.filename}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleAttachmentLinkClick(e, detail.id, att.id, att.filename);
-                        }}
-                        title={tr('下载原文件', 'Download original file')}
-                        aria-label={tr('下载原文件', 'Download original file')}
-                        className="px-2 py-1.5 border-l border-slate-200/80 dark:border-white/[0.09] hover:bg-slate-200 dark:hover:bg-tg-hover text-tg-accent-ink dark:text-tg-accent-soft transition-colors"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                      </a>
-                    </div>
+            {/* 附件卡片列表（图片附件直接显示缩略图并支持放大预览；PDF 等文件保持紧凑胶囊） */}
+            {detail &&
+              downloadableAttachments.length > 0 &&
+              (() => {
+                const { inlineImages, fileAttachments } =
+                  partitionMessageAttachments(
+                    downloadableAttachments,
+                    failedImageIds
                   );
-                })}
-              </div>
-            )}
+                return (
+                  <div className="pt-0.5 space-y-2">
+                    {inlineImages.length > 0 && (
+                      <div className="flex flex-wrap gap-2 max-h-[140px] overflow-y-auto pr-1">
+                        {inlineImages.map((att) => {
+                          const inlineUrl = api.getAttachmentUrl(
+                            detail.id,
+                            att.id,
+                            true
+                          );
+                          const downloadUrl = api.getAttachmentUrl(
+                            detail.id,
+                            att.id,
+                            false
+                          );
+                          return (
+                            <div
+                              key={att.id}
+                              className="group/mdimg w-[156px] sm:w-[172px] flex flex-col rounded-lg bg-slate-100/90 hover:bg-slate-200/75 dark:bg-tg-panel dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] text-xs text-slate-700 dark:text-tg-text transition-colors overflow-hidden shrink-0"
+                            >
+                              <a
+                                href={inlineUrl}
+                                onClick={(e) => handleAttachmentClick(e, att)}
+                                title={tr(
+                                  '点击查看大图',
+                                  'Click to view full image'
+                                )}
+                                className="relative h-[78px] sm:h-[86px] w-full bg-white/90 dark:bg-tg-canvas-deep flex items-center justify-center overflow-hidden cursor-zoom-in"
+                              >
+                                <img
+                                  src={inlineUrl}
+                                  alt={att.filename}
+                                  loading="lazy"
+                                  decoding="async"
+                                  onError={() =>
+                                    setFailedImageIds((prev) =>
+                                      prev[att.id]
+                                        ? prev
+                                        : { ...prev, [att.id]: true }
+                                    )
+                                  }
+                                  className="max-w-full max-h-full w-auto h-auto object-contain"
+                                />
+                              </a>
+                              <div className="flex items-center justify-between border-t border-slate-200/80 dark:border-white/[0.09]">
+                                <a
+                                  href={inlineUrl}
+                                  onClick={(e) => handleAttachmentClick(e, att)}
+                                  title={`${att.filename} (${
+                                    att.size > 0
+                                      ? formatBytes(att.size)
+                                      : tr('未知大小', 'Unknown size')
+                                  })`}
+                                  className="min-w-0 flex-1 pl-2 pr-1.5 py-1 truncate text-[11px] font-medium cursor-pointer"
+                                >
+                                  {att.filename}
+                                </a>
+                                <a
+                                  href={downloadUrl}
+                                  download={att.filename}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleAttachmentLinkClick(
+                                      e,
+                                      detail.id,
+                                      att.id,
+                                      att.filename
+                                    );
+                                  }}
+                                  title={tr(
+                                    '下载原文件',
+                                    'Download original file'
+                                  )}
+                                  aria-label={tr(
+                                    '下载原文件',
+                                    'Download original file'
+                                  )}
+                                  className="px-2 py-1 border-l border-slate-200/80 dark:border-white/[0.09] hover:bg-slate-200 dark:hover:bg-tg-hover text-tg-accent-ink dark:text-tg-accent-soft transition-colors shrink-0"
+                                >
+                                  <Download className="w-3 h-3" />
+                                </a>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {fileAttachments.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {fileAttachments.map((att) => {
+                          const previewKind = getAttachmentPreviewKind(att);
+                          const downloadUrl = api.getAttachmentUrl(
+                            detail.id,
+                            att.id,
+                            false
+                          );
+                          return (
+                            <div
+                              key={att.id}
+                              className="inline-flex items-center rounded-lg bg-slate-100/90 hover:bg-slate-200/80 dark:bg-tg-panel dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] text-xs text-slate-700 dark:text-tg-text transition-colors overflow-hidden"
+                            >
+                              <a
+                                href={downloadUrl}
+                                download={previewKind ? undefined : att.filename}
+                                onClick={(e) => handleAttachmentClick(e, att)}
+                                title={
+                                  previewKind
+                                    ? tr('点击预览附件', 'Click to preview')
+                                    : tr('点击下载附件', 'Click to download')
+                                }
+                                className="inline-flex items-center gap-2 pl-2.5 pr-2 py-1.5 cursor-pointer"
+                              >
+                                {previewKind ? (
+                                  <Eye className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0" />
+                                ) : (
+                                  <Paperclip className="w-3.5 h-3.5 text-slate-500 dark:text-tg-muted shrink-0" />
+                                )}
+                                <span className="max-w-[180px] truncate font-medium">
+                                  {att.filename}
+                                </span>
+                                <span className="text-[11px] text-slate-400 dark:text-tg-subtle">
+                                  (
+                                  {att.size > 0
+                                    ? formatBytes(att.size)
+                                    : tr('未知大小', 'Unknown size')}
+                                  )
+                                </span>
+                              </a>
+                              <a
+                                href={downloadUrl}
+                                download={att.filename}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleAttachmentLinkClick(
+                                    e,
+                                    detail.id,
+                                    att.id,
+                                    att.filename
+                                  );
+                                }}
+                                title={tr(
+                                  '下载原文件',
+                                  'Download original file'
+                                )}
+                                aria-label={tr(
+                                  '下载原文件',
+                                  'Download original file'
+                                )}
+                                className="px-2 py-1.5 border-l border-slate-200/80 dark:border-white/[0.09] hover:bg-slate-200 dark:hover:bg-tg-hover text-tg-accent-ink dark:text-tg-accent-soft transition-colors"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                              </a>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
           </div>
         );
       })()}

@@ -102,7 +102,7 @@ export function getAvatarInitials(label: string, fallbackEmail = ''): string {
 export function normalizeSubjectTopic(subject?: string): string {
   if (!subject) return '';
   let s = stripEmailNoise(subject).replace(/\s+/g, ' ').trim();
-  const prefixRe = /^(?:(?:re|fw|fwd|答复|回复|转发)\s*(?:\[\d+\])?\s*[:：]\s*)+/i;
+  const prefixRe = /^(?:(?:re|fw|fwd|答复|回复|转发)\s*(?:\[\d+\])?\s*[:：]\s*(?:\[\d+\]\s*)?)+/i;
   while (prefixRe.test(s)) {
     s = s.replace(prefixRe, '').trim();
   }

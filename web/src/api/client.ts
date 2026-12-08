@@ -1,7 +1,14 @@
 import { IS_LITE_EDITION } from '../edition';
 import { copyHostClipboard, isHostApp } from '../platform/bridge';
 
-export type MailFilter = 'all' | 'unread' | 'otp' | 'starred' | 'sent' | 'spam';
+export type MailFilter =
+  | 'all'
+  | 'unread'
+  | 'otp'
+  | 'starred'
+  | 'sent'
+  | 'spam'
+  | 'feedback';
 
 export interface OverviewCounts {
   total: number;
@@ -11,6 +18,8 @@ export interface OverviewCounts {
   sent?: number;
   spam?: number;
   spam_unread?: number;
+  feedback?: number;
+  feedback_unread?: number;
 }
 
 export interface Account {
@@ -101,6 +110,7 @@ export interface MessageSummary {
   from_address: string;
   to_address: string;
   cc_address?: string;
+  reply_to?: string;
   received_at: string;
   snippet: string;
   otp_code: string;
@@ -113,6 +123,8 @@ export interface MessageSummary {
 }
 
 export interface MessageDetail extends MessageSummary {
+  in_reply_to?: string;
+  references?: string;
   text_body: string;
   html_body: string;
   has_remote_images?: boolean;

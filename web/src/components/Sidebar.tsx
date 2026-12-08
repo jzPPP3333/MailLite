@@ -22,6 +22,8 @@ import {
   Download,
   LayoutGrid,
   List,
+  MessageSquare,
+  MessageCircleMore,
 } from 'lucide-react';
 import {
   applyAccountOrder,
@@ -33,7 +35,37 @@ import { IS_LITE_EDITION } from '../edition';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import { parseAccountConnectionError } from '../utils/accountError';
+import { shouldHideFeedbackBotForOfficialSelf } from '../utils/officialFeedback';
 import { AccountStatusDot, ProviderBadge } from './ProviderBadge';
+
+function maskProxyEndpoint(raw: string): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  try {
+    const withScheme = s.includes('://') ? s : `http://${s}`;
+    const u = new URL(withScheme);
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return s.replace(/\/\/[^/@]+@/, '//');
+  }
+}
+
+function buildAccountHoverTitle(
+  acc: Account,
+  tr: (zh: string, en: string) => string
+): string {
+  const base = `${acc.display_name || acc.email}${
+    acc.display_name ? ` (${acc.email})` : ''
+  }`;
+  const proxyHint =
+    acc.proxy_mode === 'custom' && acc.custom_proxy?.trim()
+      ? ` · ${tr('独立代理', 'Dedicated Proxy')} ${maskProxyEndpoint(
+          acc.custom_proxy
+        )}`
+      : '';
+  const errHint = acc.last_error ? ` · ${acc.last_error}` : '';
+  return `${base}${proxyHint}${errHint}`;
+}
 
 interface SidebarProps {
   counts: OverviewCounts;
@@ -51,6 +83,7 @@ interface SidebarProps {
   onCollapseDesktop: () => void;
   onSelectFilter: (filter: MailFilter, accountId?: number) => void;
   onOpenCompose?: () => void;
+  onClickFeedback?: () => void;
   onOpenAddAccount: () => void;
   onEditAccount: (acc: Account) => void;
   onSyncAccount: (id: number) => void;
@@ -89,6 +122,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCollapseDesktop,
   onSelectFilter,
   onOpenCompose,
+  onClickFeedback,
   onOpenAddAccount,
   onEditAccount,
   onSyncAccount,
@@ -96,7 +130,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onReorderAccounts,
   onOpenSettings,
 }) => {
-  const { tr } = useI18n();
+  const { isEn, tr } = useI18n();
   const [accountsFolded, setAccountsFolded] = useState<boolean>(() => {
     try {
       return localStorage.getItem('mh_accounts_folded') === '1';
@@ -428,7 +462,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="h-14 px-3 flex items-center justify-between gap-1 border-b border-[#eef1f6] dark:border-white/[0.08] shrink-0 desktop-classic-sidebar-topbar desktop-drag-region">
         <div className="flex items-center gap-2 min-w-0 flex-1 desktop-classic-brand-full">
           <img
-            src="/icon.svg?v=2"
+            src="/icon.svg?v=3"
             alt="MailLite"
             className="w-7 h-7 rounded-lg shadow-xs shrink-0"
           />
@@ -534,66 +568,135 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* 写信主入口（仅 Full 版） + TeleMail 视图切换 + 智能聚合视图 */}
+      {/* 顶部 K1 均衡三胶囊：写信（仅 Full 版） + 官方反馈 + TeleMail 视图切换 + 智能聚合视图 */}
       <div className="p-3 space-y-1">
-        {!IS_LITE_EDITION && onOpenCompose ? (
-          <div className="mb-2 flex items-center gap-1.5">
+        {(() => {
+          const showFeedbackPill =
+            Boolean(onClickFeedback) &&
+            !shouldHideFeedbackBotForOfficialSelf(accounts, 0);
+          const feedbackActive =
+            selectedAccountId === 0 && selectedFilter === 'feedback';
+          const feedbackUnread = counts.feedback_unread || 0;
+          const feedbackTotal = counts.feedback || 0;
+
+          const feedbackBtnNode = showFeedbackPill ? (
             <button
               type="button"
               onClick={() => {
                 onCloseMobile();
-                onOpenCompose();
+                onClickFeedback?.();
               }}
-              title={tr('撰写新邮件 (C)', 'Compose new email (C)')}
-              className="flex-1 flex items-center justify-between px-3 py-2 rounded-xl bg-white dark:bg-tg-panel hover:bg-slate-50 dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] shadow-2xs text-xs font-semibold text-slate-800 dark:text-tg-text transition-all cursor-pointer"
-            >
-              <span className="inline-flex items-center gap-2">
-                <SquarePen className="w-3.5 h-3.5 text-tg-accent-ink dark:text-tg-accent-soft" />
-                <span>{tr('写信', 'Compose')}</span>
-              </span>
-              <kbd className="text-[10px] font-mono text-slate-400 dark:text-tg-subtle">
-                C
-              </kbd>
-            </button>
-
-            <a
-              href="/tg"
-              onClick={(e) => {
-                onSwitchTelegram?.(e);
-                if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
-                  onCloseMobile();
-                }
-              }}
-              title={tr('进入 Telegram 对话看信视图 (/tg)', 'Switch to Telegram Chat View (/tg)')}
-              className="px-2.5 py-2 rounded-xl border text-xs font-semibold transition-all bg-gradient-to-r from-sky-400/15 to-tg-accent/15 hover:from-sky-400/25 hover:to-tg-accent/25 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft flex items-center gap-1.5 shrink-0"
-            >
-              <span className="w-4 h-4 rounded-full text-white flex items-center justify-center shrink-0 bg-gradient-to-br from-sky-400 to-tg-accent">
-                <Send className="w-2.5 h-2.5 -ml-0.5" />
-              </span>
-              <span>/tg</span>
-            </a>
-          </div>
-        ) : (
-          <a
-            href="/tg"
-            onClick={(e) => {
-              onSwitchTelegram?.(e);
-              if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
-                onCloseMobile();
+              title={
+                feedbackUnread > 0
+                  ? tr(
+                      `MailLite 官方反馈 · ${feedbackUnread} 封未读官方回复`,
+                      `MailLite Official Feedback · ${feedbackUnread} unread`
+                    )
+                  : feedbackTotal > 0
+                  ? tr(
+                      `查看与 MailLite 官方的 ${feedbackTotal} 封反馈往来`,
+                      `View ${feedbackTotal} feedback emails with MailLite`
+                    )
+                  : tr(
+                      '给 MailLite 官方提反馈或建议 (feedback@maillite.dev)',
+                      'Send feedback or suggestions to MailLite (feedback@maillite.dev)'
+                    )
               }
-            }}
-            title={tr('进入 Telegram 对话看信视图 (/tg)', 'Switch to Telegram Chat View (/tg)')}
-            className="mb-2 w-full flex items-center justify-between px-2.5 py-2 rounded-xl border text-xs font-semibold transition-all bg-gradient-to-r from-sky-400/15 to-tg-accent/15 hover:from-sky-400/25 hover:to-tg-accent/25 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft"
-          >
-            <span className="flex items-center gap-2 min-w-0">
-              <span className="w-5 h-5 rounded-full text-white flex items-center justify-center shrink-0 bg-gradient-to-br from-sky-400 to-tg-accent">
-                <Send className="w-3 h-3 -ml-0.5" />
-              </span>
-              <span className="truncate">{tr('Telegram 对话看信', 'Telegram Chat View')}</span>
-            </span>
-            <span className="text-[10px] opacity-75 shrink-0">/tg</span>
-          </a>
-        )}
+              className={`relative px-2.5 py-2 rounded-[10px] border text-xs font-semibold transition-all flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                feedbackActive
+                  ? IS_LITE_EDITION
+                    ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
+                    : 'bg-tg-accent border-tg-accent text-white shadow-xs'
+                  : feedbackUnread > 0
+                  ? 'bg-tg-accent/12 hover:bg-tg-accent/20 border-tg-accent/30 text-tg-accent-ink dark:text-tg-accent-soft'
+                  : 'bg-slate-100 hover:bg-slate-200/80 border-slate-200/90 text-slate-700 dark:bg-tg-panel dark:hover:bg-tg-panel-alt dark:border-white/[0.09] dark:text-tg-text'
+              }`}
+            >
+              <MessageCircleMore
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  feedbackActive
+                    ? 'text-white'
+                    : feedbackUnread > 0
+                    ? 'text-tg-accent-ink dark:text-tg-accent-soft'
+                    : 'text-slate-500 dark:text-tg-muted'
+                }`}
+              />
+              <span>{tr('反馈', 'Feedback')}</span>
+              {feedbackUnread > 0 && !feedbackActive && (
+                <span className="absolute -top-1.5 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-tg-accent text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow-2xs">
+                  {feedbackUnread > 99 ? '99+' : feedbackUnread}
+                </span>
+              )}
+            </button>
+          ) : null;
+
+          if (!IS_LITE_EDITION && onOpenCompose) {
+            return (
+              <div className="mb-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCloseMobile();
+                    onOpenCompose();
+                  }}
+                  title={tr('撰写新邮件 (C)', 'Compose new email (C)')}
+                  className="flex-1 min-w-0 flex items-center justify-between px-2.5 py-2 rounded-[10px] bg-white dark:bg-tg-panel hover:bg-slate-50 dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] shadow-2xs text-xs font-semibold text-slate-800 dark:text-tg-text transition-all cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <SquarePen className="w-3.5 h-3.5 text-tg-accent-ink dark:text-tg-accent-soft shrink-0" />
+                    <span className="truncate">{isEn ? 'Write' : '写信'}</span>
+                  </span>
+                  {!isEn && (
+                    <kbd className="text-[10px] font-mono text-slate-400 dark:text-tg-subtle ml-1 shrink-0">
+                      C
+                    </kbd>
+                  )}
+                </button>
+
+                {feedbackBtnNode}
+
+                <a
+                  href="/tg"
+                  onClick={(e) => {
+                    onSwitchTelegram?.(e);
+                    if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                      onCloseMobile();
+                    }
+                  }}
+                  title={tr('进入 TeleMail 对话看信视图 (/tg)', 'Switch to TeleMail Chat View (/tg)')}
+                  className="px-2.5 py-2 rounded-[10px] border text-xs font-semibold transition-all bg-sky-500/10 hover:bg-sky-500/18 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft flex items-center gap-1.5 shrink-0"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                  <span>/tg</span>
+                </a>
+              </div>
+            );
+          }
+
+          return (
+            <div className="mb-2 flex items-center gap-1.5">
+              <a
+                href="/tg"
+                onClick={(e) => {
+                  onSwitchTelegram?.(e);
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                    onCloseMobile();
+                  }
+                }}
+                title={tr('进入 TeleMail 对话看信视图 (/tg)', 'Switch to TeleMail Chat View (/tg)')}
+                className="flex-1 min-w-0 flex items-center justify-between px-2.5 py-2 rounded-[10px] border text-xs font-semibold transition-all bg-sky-500/10 hover:bg-sky-500/18 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft"
+              >
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{tr('TeleMail 对话', 'TeleMail Chat')}</span>
+                </span>
+                <span className="text-[10px] opacity-75 shrink-0 ml-1">/tg</span>
+              </a>
+
+              {feedbackBtnNode}
+            </div>
+          );
+        })()}
 
         <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-slate-400 dark:text-tg-subtle">
           {tr('智能信箱', 'Mailboxes')}
@@ -774,9 +877,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       onSelectFilter('all', acc.id);
                       onCloseMobile();
                     }}
-                    title={`${acc.display_name || acc.email}${
-                      acc.display_name ? ` (${acc.email})` : ''
-                    }${acc.last_error ? ` · ${acc.last_error}` : ''}`}
+                    title={buildAccountHoverTitle(acc, tr)}
                     className={`group relative rounded-[10px] border p-2 flex flex-col gap-1.5 transition-all cursor-pointer overflow-hidden ${activeCls}`}
                   >
                     <div className="flex items-center justify-between gap-1">
@@ -961,6 +1062,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     onSelectFilter('all', acc.id);
                     onCloseMobile();
                   }}
+                  title={buildAccountHoverTitle(acc, tr)}
                   className={`group relative flex flex-col gap-1.5 px-2 py-2 rounded-lg text-sm transition-all ${
                     anyDragging ? 'cursor-grabbing' : 'cursor-pointer'
                   } ${

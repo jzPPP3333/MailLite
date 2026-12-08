@@ -14,15 +14,28 @@ import {
   api,
   type Account,
   type Attachment,
-  type MessageDetail,
   type MessageSummary,
   type OutgoingAttachmentInput,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { trStatic, useI18n } from '../i18n';
+import {
+  buildComposePresetFromDetail,
+  canMessageReplyAll,
+  extractEmailAddresses,
+  type ComposeMode,
+  type ComposePresetState,
+} from '../utils/mailReply';
+import { isOfficialFeedbackEmail } from '../utils/officialFeedback';
 import { formatTGBytes } from './tgUtils';
 
-export type ComposeMode = 'compose' | 'reply' | 'reply_all' | 'forward';
+export {
+  buildComposePresetFromDetail,
+  canMessageReplyAll,
+  extractEmailAddresses,
+  type ComposeMode,
+  type ComposePresetState,
+};
 
 export interface TelegramComposeModalProps {
   open: boolean;
@@ -50,173 +63,6 @@ interface StoredComposeDraft {
   subject: string;
   body: string;
   updatedAt: number;
-}
-
-export function extractEmailAddresses(raw?: string): string[] {
-  if (!raw) return [];
-  const parts = raw.split(/[,;]+/);
-  const result: string[] = [];
-  const seen = new Set<string>();
-  for (const part of parts) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const angleMatch = trimmed.match(/<([^<>@\s]+@[^<>@\s]+)>/);
-    const candidate = angleMatch
-      ? angleMatch[1].trim()
-      : trimmed.replace(/^["']+|["']+$/g, '').trim();
-    if (candidate.includes('@')) {
-      const lower = candidate.toLowerCase();
-      if (!seen.has(lower)) {
-        seen.add(lower);
-        result.push(candidate);
-      }
-    }
-  }
-  return result;
-}
-
-export function canMessageReplyAll(
-  detail: Pick<
-    MessageSummary,
-    'account_email' | 'from_address' | 'to_address' | 'cc_address' | 'direction'
-  >
-): boolean {
-  if (Boolean(detail.cc_address && detail.cc_address.trim())) {
-    return true;
-  }
-  const self = (detail.account_email || '').trim().toLowerCase();
-  const toList = extractEmailAddresses(detail.to_address).filter(
-    (addr) => addr.toLowerCase() !== self
-  );
-  if (detail.direction === 'outbound') {
-    return toList.length > 1;
-  }
-  const primaryReplyTo = (detail.from_address || '').trim().toLowerCase();
-  const extraRecipients = toList.filter(
-    (addr) => addr.toLowerCase() !== primaryReplyTo
-  );
-  return extraRecipients.length > 0;
-}
-
-export interface ComposePresetState {
-  mode: ComposeMode;
-  defaultAccountId: number;
-  defaultTo: string;
-  initialCc: string;
-  initialSubject: string;
-  initialBody: string;
-  replyToMsgId?: number;
-  forwardFromMsgId?: number;
-  forwardedAttachmentsHint?: Attachment[];
-}
-
-export function buildComposePresetFromDetail(
-  detail: MessageDetail,
-  mode: 'reply' | 'reply_all' | 'forward',
-  isEn: boolean
-): ComposePresetState {
-  const self = (detail.account_email || '').trim().toLowerCase();
-  const rawSubject = (detail.subject || '').trim();
-  const dateStr = new Date(detail.received_at).toLocaleString(
-    isEn ? 'en-US' : 'zh-CN',
-    { hour12: false }
-  );
-  const senderLine = detail.from_name
-    ? `${detail.from_name} <${detail.from_address}>`
-    : detail.from_address;
-  const plainSrc = (detail.text_body || detail.snippet || '').trim();
-
-  if (mode === 'forward') {
-    const subject = /^\s*(fwd?|转发)\s*[:：]/i.test(rawSubject)
-      ? rawSubject
-      : rawSubject
-      ? `Fwd: ${rawSubject}`
-      : 'Fwd:';
-    const fwdHeader = isEn
-      ? '---------- Forwarded message ----------'
-      : '---------- 转发的邮件 ----------';
-    const metaLines = [
-      fwdHeader,
-      `${isEn ? 'From' : '发件人'}: ${senderLine}`,
-      `${isEn ? 'Date' : '时间'}: ${dateStr}`,
-      `${isEn ? 'Subject' : '主题'}: ${rawSubject}`,
-      `${isEn ? 'To' : '收件人'}: ${detail.to_address || ''}`,
-      ...(detail.cc_address?.trim()
-        ? [`${isEn ? 'Cc' : '抄送'}: ${detail.cc_address.trim()}`]
-        : []),
-    ].join('\n');
-    const nonInlineAtts = (detail.attachments || []).filter((a) => !a.is_inline);
-
-    return {
-      mode: 'forward',
-      defaultAccountId: detail.account_id,
-      defaultTo: '',
-      initialCc: '',
-      initialSubject: subject,
-      initialBody: `\n\n${metaLines}\n\n${plainSrc}`,
-      forwardFromMsgId: detail.id,
-      forwardedAttachmentsHint: nonInlineAtts,
-    };
-  }
-
-  const subject = /^\s*(re|回复|答复)\s*[:：]/i.test(rawSubject)
-    ? rawSubject
-    : rawSubject
-    ? `Re: ${rawSubject}`
-    : 'Re:';
-
-  let defaultTo = '';
-  let initialCc = '';
-  if (detail.direction === 'outbound') {
-    const outToList = extractEmailAddresses(detail.to_address);
-    defaultTo = outToList.join(', ') || detail.to_address || '';
-    if (mode === 'reply_all' && detail.cc_address?.trim()) {
-      initialCc = extractEmailAddresses(detail.cc_address)
-        .filter((a) => a.toLowerCase() !== self)
-        .join(', ');
-    }
-  } else {
-    const primary = (detail.from_address || '').trim();
-    defaultTo = primary;
-    if (mode === 'reply_all') {
-      const primaryLower = primary.toLowerCase();
-      const combined = [
-        ...extractEmailAddresses(detail.to_address),
-        ...extractEmailAddresses(detail.cc_address),
-      ];
-      const seen = new Set<string>([self, primaryLower]);
-      const ccList: string[] = [];
-      for (const addr of combined) {
-        const low = addr.toLowerCase();
-        if (!seen.has(low)) {
-          seen.add(low);
-          ccList.push(addr);
-        }
-      }
-      initialCc = ccList.join(', ');
-    }
-  }
-
-  const quoteHeader = isEn
-    ? `On ${dateStr}, ${senderLine} wrote:`
-    : `在 ${dateStr}，${senderLine} 写道：`;
-  const quotedBody = plainSrc
-    ? plainSrc
-        .split('\n')
-        .slice(0, 120)
-        .map((line) => `> ${line}`)
-        .join('\n')
-    : '';
-
-  return {
-    mode,
-    defaultAccountId: detail.account_id,
-    defaultTo,
-    initialCc,
-    initialSubject: subject,
-    initialBody: quotedBody ? `\n\n${quoteHeader}\n${quotedBody}` : '',
-    replyToMsgId: detail.id,
-  };
 }
 
 export function extractClipboardImageFiles(
@@ -325,6 +171,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   const toInputRef = useRef<HTMLInputElement | null>(null);
   const ccInputRef = useRef<HTMLInputElement | null>(null);
   const bccInputRef = useRef<HTMLInputElement | null>(null);
+  const subjectInputRef = useRef<HTMLInputElement | null>(null);
   const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const wasOpenRef = useRef(false);
   const isDirtyRef = useRef(false);
@@ -465,6 +312,14 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         setRestoredDraft(false);
       }
 
+      const resolvedInitialSubj = loadedDraft
+        ? hasExplicitInlineDraft
+          ? initialSubject.trim()
+            ? initialSubject
+            : loadedDraft.subject || ''
+          : loadedDraft.subject || ''
+        : initialSubject;
+
       window.setTimeout(() => {
         if (mode === 'reply' || mode === 'reply_all') {
           const area = bodyTextareaRef.current;
@@ -475,6 +330,8 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           }
         } else if (!explicitTo && !loadedDraft?.to?.trim()) {
           toInputRef.current?.focus();
+        } else if (!resolvedInitialSubj.trim()) {
+          subjectInputRef.current?.focus();
         } else {
           bodyTextareaRef.current?.focus();
         }
@@ -601,6 +458,11 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         )
       );
       toInputRef.current?.focus();
+      return;
+    }
+    if (!subject.trim()) {
+      setErrMsg(tr('请填写邮件主题', 'Please enter an email subject'));
+      subjectInputRef.current?.focus();
       return;
     }
 
@@ -910,18 +772,81 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               {tr('主题', 'Subject')}
             </span>
             <input
+              ref={subjectInputRef}
               type="text"
+              required
               value={subject}
               onChange={(e) => {
                 markDirty();
                 setSubject(e.target.value);
+                if (errMsg && e.target.value.trim()) {
+                  setErrMsg('');
+                }
               }}
-              placeholder={tr(
-                '输入主题（留空自动摘取正文首句）',
-                'Subject (optional, defaults to first sentence)'
-              )}
+              onPaste={(e) => {
+                const pastedImages = extractClipboardImageFiles(e.clipboardData);
+                if (pastedImages.length > 0) {
+                  e.preventDefault();
+                  setFiles((prev) => [...prev, ...pastedImages]);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && to.trim()) {
+                  e.preventDefault();
+                  void submitMail();
+                  return;
+                }
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  bodyTextareaRef.current?.focus();
+                }
+              }}
+              placeholder={tr('请输入邮件主题（必填）', 'Subject (required)')}
               className="flex-1 min-w-0 py-1 bg-transparent text-slate-900 dark:text-white font-medium placeholder:font-normal placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none"
             />
+            {extractEmailAddresses(to).some((addr) =>
+              isOfficialFeedbackEmail(addr)
+            ) && (
+              <div className="flex items-center gap-1 shrink-0">
+                {[
+                  { tag: '[Bug]', label: tr('Bug', 'Bug') },
+                  { tag: tr('[建议]', '[Idea]'), label: tr('建议', 'Idea') },
+                  { tag: tr('[咨询]', '[Help]'), label: tr('咨询', 'Help') },
+                ].map((preset) => {
+                  const activeTag = subject.trimStart().startsWith(preset.tag);
+                  return (
+                    <button
+                      key={preset.tag}
+                      type="button"
+                      onClick={() => {
+                        markDirty();
+                        const stripped = subject
+                          .replace(/^\[(Bug|建议|咨询|Idea|Help|Question)\]\s*/i, '')
+                          .trimStart();
+                        const next = `${preset.tag} ${stripped}`;
+                        setSubject(next);
+                        if (errMsg) setErrMsg('');
+                        window.setTimeout(() => {
+                          const el = subjectInputRef.current;
+                          if (el) {
+                            el.focus();
+                            el.setSelectionRange(next.length, next.length);
+                          }
+                        }, 15);
+                      }}
+                      className={`px-1.5 py-0.5 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                        activeTag
+                          ? 'bg-blue-600 border-blue-600 text-white'
+                          : 'bg-slate-100 hover:bg-slate-200/80 border-slate-200/80 text-slate-600 dark:bg-tg-input dark:hover:bg-tg-hover dark:border-tg-border dark:text-tg-muted'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* 正文输入区（支持粘贴截图加附件 + ⌘Enter 发送） */}
@@ -949,8 +874,8 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                 }
               }}
               placeholder={tr(
-                '输入邮件正文...（支持 ⌘V 直接粘贴截图、拖拽文件上传附件，⌘+Enter 发送）',
-                'Write your message... (Paste screenshots with ⌘V, drag & drop files, ⌘+Enter to send)'
+                '输入邮件正文（可选，支持 ⌘V 粘贴截图、拖拽文件上传附件，⌘+Enter 发送）',
+                'Message body (optional — paste screenshots with ⌘V, drag & drop files, ⌘+Enter to send)'
               )}
               className="w-full min-h-[168px] py-1.5 bg-transparent text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none resize-y leading-relaxed"
             />
