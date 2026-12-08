@@ -25,7 +25,7 @@ MailLite 是一个运行在本地的多邮箱管理与验证码聚合工具，�
 
 | 三栏收件视图（`/`） | `TeleMail` 对话视图（`/tg`）与接码审计 | Lite 只读版 `TeleMail`（`/tg`） |
 | :---: | :---: | :---: |
-| ![三栏收件视图](docs/screenshots/classic-workbench-v1.3.0.webp) | ![TeleMail 验证码与接码审计](docs/screenshots/telemail-otp-bot-v1.3.0.webp) | ![Lite 多邮箱 TeleMail](docs/screenshots/lite-telemail-v2.webp) |
+| ![三栏收件视图](docs/screenshots/classic-workbench-v1.3.1.webp) | ![TeleMail 验证码与接码审计](docs/screenshots/telemail-otp-bot-v1.3.1.webp) | ![Lite 多邮箱 TeleMail](docs/screenshots/lite-telemail-v1.3.1.webp) |
 
 ---
 

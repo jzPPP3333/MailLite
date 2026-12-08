@@ -25,7 +25,7 @@ The server compiles into a single ~14–15 MB binary (`CGO_ENABLED=0`, embedding
 
 | Three-Pane Inbox (`/`) | `TeleMail` Chat View (`/tg`) & OTP Audit | Lite Read-Only `TeleMail` (`/tg`) |
 | :---: | :---: | :---: |
-| ![Three-Pane Inbox](docs/screenshots/classic-workbench-v1.3.0.webp) | ![TeleMail OTP Bot & Audit Drawer](docs/screenshots/telemail-otp-bot-v1.3.0.webp) | ![Lite TeleMail](docs/screenshots/lite-telemail-en.webp) |
+| ![Three-Pane Inbox](docs/screenshots/classic-workbench-en-v1.3.1.webp) | ![TeleMail OTP Bot & Audit Drawer](docs/screenshots/telemail-otp-bot-en-v1.3.1.webp) | ![Lite TeleMail](docs/screenshots/lite-telemail-en-v1.3.1.webp) |
 
 ---
 
