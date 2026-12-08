@@ -67,6 +67,7 @@ interface TelegramBubbleStreamProps {
   currentSenderThread?: SenderThread | null;
   accounts: Account[];
   accountScopeId?: number;
+  sidebarAccountScopeId?: number;
   onChangeAccountScope?: (accountId: number) => void;
   messagesDesc: ChatBubbleMessage[];
   total: number;
@@ -112,7 +113,7 @@ interface TelegramBubbleStreamProps {
 export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props) => {
   const {
     activeChat, viewMode = 'sender', viewingArchived = false, activeCustomFolderName,
-    streamScopeKey, currentSenderThread, accounts, accountScopeId = 0,
+    streamScopeKey, currentSenderThread, accounts, accountScopeId = 0, sidebarAccountScopeId,
     onChangeAccountScope, messagesDesc, total, loading, loadingOlder,
     unreadBanner, focusedMessageTarget, chatDisplayMode, onChangeChatDisplayMode, inspectorOpen,
     sidebarCollapsed, onExpandSidebar, onSwitchClassic, onOpenPalette, onToggleInspector,
@@ -696,9 +697,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         )}
 
         {(() => {
+          const emptyScopeId = sidebarAccountScopeId ?? accountScopeId;
           const scopedAcc =
-            viewMode === 'sender' && accountScopeId > 0
-              ? accounts.find((a) => a.id === accountScopeId)
+            viewMode === 'sender' && emptyScopeId > 0
+              ? accounts.find((a) => a.id === emptyScopeId)
               : undefined;
           const emptyIcon =
             viewMode === 'channel' ? (

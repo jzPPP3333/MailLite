@@ -1,13 +1,10 @@
 import {
   resolveInitialTGViewMode,
+  resolveRoomAccountScopeOnSidebarChange,
   resolveViewModeForSelectedChat,
   resolveViewModeTransition,
-  shouldClearChatOnQuickFilterChange,
-  shouldClearEmptyScopedSenderChat,
-  shouldClearSenderOnCategoryChange,
-  shouldClearSenderOnCustomFolderChange,
+  shouldFallbackEmptyScopedRoom,
 } from '../src/utils/tgViewSwitchState.ts';
-import type { SenderThread, TGCustomFolder } from '../src/api/client.ts';
 
 function assert(cond: unknown, msg: string): void {
   if (!cond) {
@@ -15,61 +12,26 @@ function assert(cond: unknown, msg: string): void {
   }
 }
 
-function mockSenderThread(overrides: Partial<SenderThread> = {}): SenderThread {
-  return {
-    sender_key: 'alice@example.com',
-    sender_name: 'Alice',
-    sender_address: 'alice@example.com',
-    category: 'people',
-    category_override: '',
-    scene: 'people',
-    scene_override: '',
-    folder_ids: [10],
-    is_pinned: false,
-    is_muted: false,
-    is_archived: false,
-    total_count: 5,
-    unread_count: 1,
-    otp_count: 0,
-    outbound_count: 1,
-    starred_count: 0,
-    account_count: 1,
-    last_message_id: 100,
-    last_account_id: 1,
-    last_account_email: 'box1@example.com',
-    last_account_name: 'Box 1',
-    last_account_provider: 'gmail',
-    last_direction: 'inbound',
-    last_subject: 'Hello',
-    last_snippet: 'Hi there',
-    last_otp_code: '',
-    last_verify_url: '',
-    last_received_at: '2026-12-08T10:00:00Z',
-    last_is_read: false,
-    last_is_starred: false,
-    last_has_attachments: false,
-    ...overrides,
-  };
-}
-
-// 1. 核心 Bug 现场：从「所有聊天 (sender)」切换到「按邮箱频道查看 (channel)」，右栏原本打开的联系人会话必须立即清退联动
+// 1. 方案 A 核心：从「所有聊天 (sender)」切换到「按邮箱频道查看 (channel)」，右栏已打开的联系人会话保持不动（手动点选新频道再换）
 {
+  const aliceChat = {
+    kind: 'sender' as const,
+    senderKey: 'alice@example.com',
+    senderName: 'Alice',
+    senderAddress: 'alice@example.com',
+  };
   const toChannel = resolveViewModeTransition({
     prevMode: 'sender',
     nextMode: 'channel',
-    activeChat: {
-      kind: 'sender',
-      senderKey: 'alice@example.com',
-      senderName: 'Alice',
-      senderAddress: 'alice@example.com',
-    },
+    activeChat: aliceChat,
     folder: 'unread',
     accountScopeId: 2,
   });
 
   assert(
-    toChannel.clearedActiveChat === true && toChannel.nextActiveChat === null,
-    '切到按邮箱频道查看时，右栏不得继续残留旧联系人对话'
+    toChannel.clearedActiveChat === false &&
+      toChannel.nextActiveChat === aliceChat,
+    '切到按邮箱频道查看时，右栏当前正在阅读的联系人对话应保持不动'
   );
   assert(
     toChannel.nextFolder === 'all',
@@ -77,44 +39,29 @@ function mockSenderThread(overrides: Partial<SenderThread> = {}): SenderThread {
   );
 }
 
-// 2. 核心 Bug 反向现场：从「按邮箱频道查看 (channel)」切回「所有聊天/所有邮箱 (sender)」，右栏原本打开的邮箱频道必须立即清退联动
+// 2. 反向切换：从「按邮箱频道查看 (channel)」切回「所有聊天 (sender)」，右栏已打开的邮箱频道同样保持不动，左栏恢复全部邮箱范围
 {
+  const chChat = { kind: 'channel' as const, accountId: 2 };
   const backToSender = resolveViewModeTransition({
     prevMode: 'channel',
     nextMode: 'sender',
-    activeChat: { kind: 'channel', accountId: 2 },
+    activeChat: chChat,
     folder: 'all',
     accountScopeId: 2,
   });
 
   assert(
-    backToSender.clearedActiveChat === true && backToSender.nextActiveChat === null,
-    '从邮箱频道切回所有聊天时，右栏不得继续残留单邮箱频道视图'
+    backToSender.clearedActiveChat === false &&
+      backToSender.nextActiveChat === chChat,
+    '从邮箱频道切回所有聊天时，右栏已打开的频道应保持不动直至用户手动点击新会话'
   );
   assert(
     backToSender.nextAccountScopeId === 0,
-    '从邮箱频道切回所有聊天时，应自动恢复为全部邮箱范围 (accountScopeId=0)'
+    '从邮箱频道切回所有聊天时，左栏应自动恢复为全部邮箱范围 (accountScopeId=0)'
   );
 }
 
-// 3. 置顶常驻的「验证码速递 Bot」在两种视图下均存在，切换视图模式时予以保留
-{
-  const keepOtpBot = resolveViewModeTransition({
-    prevMode: 'sender',
-    nextMode: 'channel',
-    activeChat: { kind: 'otp_bot' },
-    folder: 'all',
-    accountScopeId: 1,
-  });
-
-  assert(
-    keepOtpBot.clearedActiveChat === false &&
-      keepOtpBot.nextActiveChat?.kind === 'otp_bot',
-    '切换视图模式时应保留跨视图共用的验证码速递 Bot'
-  );
-}
-
-// 4. URL 深链与 ⌘K 选择目标反向对齐左栏视图模式
+// 3. URL 深链与 ⌘K 选择目标反向对齐左栏视图模式
 {
   assert(
     resolveInitialTGViewMode('sender', { kind: 'channel', accountId: 3 }) ===
@@ -139,115 +86,69 @@ function mockSenderThread(overrides: Partial<SenderThread> = {}): SenderThread {
   );
 }
 
-// 5. 切换单邮箱范围后，若原联系人在新邮箱下无任何往来（0 封），应清退避免悬挂空会话；有搜索词或全部邮箱模式则不误清
+// 4. 左栏切换多邮箱胶囊时的 0ms 异箱会话保护：仅属邮箱 1 的会话在左栏点邮箱 2 时不刷空；跨邮箱共有会话正常按邮箱 2 过滤
 {
-  const senderChat = {
-    kind: 'sender' as const,
-    senderKey: 'only-box1@example.com',
-    senderName: 'Only Box 1',
-    senderAddress: 'only-box1@example.com',
-  };
-  assert(
-    shouldClearEmptyScopedSenderChat({
-      activeChat: senderChat,
-      accountScopeId: 2,
-      chatSearch: '',
-      fetchedTotal: 0,
-    }) === true,
-    '切换到单邮箱 2 且该联系人在邮箱 2 下 0 封邮件时，右栏应自动退出该异箱会话'
-  );
-  assert(
-    shouldClearEmptyScopedSenderChat({
-      activeChat: senderChat,
-      accountScopeId: 2,
-      chatSearch: 'keyword-not-found',
-      fetchedTotal: 0,
-    }) === false,
-    '会话内搜索词未命中时不应误关当前会话'
-  );
-  assert(
-    shouldClearEmptyScopedSenderChat({
-      activeChat: senderChat,
-      accountScopeId: 0,
-      chatSearch: '',
-      fetchedTotal: 0,
-    }) === false,
-    '全部邮箱模式下新建空白收件人会话不应被误清'
-  );
-}
-
-// 6. 左栏切换「人物 / 订阅」分类、快捷筛选（验证码 / 星标 / 未读）及自定义文件夹时的右栏联动
-{
-  const aliceChat = {
+  const aliceOnlyBox1 = {
     kind: 'sender' as const,
     senderKey: 'alice@example.com',
     senderName: 'Alice',
     senderAddress: 'alice@example.com',
   };
-  const aliceThread = mockSenderThread({
-    category: 'people',
-    folder_ids: [10],
-    otp_count: 0,
-    starred_count: 0,
-    unread_count: 0,
+
+  const keepUnscopedForBox2 = resolveRoomAccountScopeOnSidebarChange({
+    nextSidebarAccountScopeId: 2,
+    currentRoomAccountScopeId: 0,
+    activeChat: aliceOnlyBox1,
+    loadedChatIdentity: 'sender:alice@example.com',
+    activeChatIdentity: 'sender:alice@example.com',
+    loadedMessagesAccountIds: [1, 1, 1],
+    loadedMessagesCount: 3,
+    totalChatMessages: 3,
+    chatSearch: '',
   });
+  assert(
+    keepUnscopedForBox2 === 0,
+    '右栏联系人仅在邮箱 1 有邮件时，左栏切到邮箱 2 应 0ms 保持右栏 roomScope=0 不被刷成空会话'
+  );
+
+  const applyScopeForSharedContact = resolveRoomAccountScopeOnSidebarChange({
+    nextSidebarAccountScopeId: 2,
+    currentRoomAccountScopeId: 0,
+    activeChat: {
+      kind: 'sender',
+      senderKey: 'noreply@github.com',
+      senderName: 'GitHub',
+      senderAddress: 'noreply@github.com',
+    },
+    loadedChatIdentity: 'sender:noreply@github.com',
+    activeChatIdentity: 'sender:noreply@github.com',
+    loadedMessagesAccountIds: [1, 2, 1],
+    loadedMessagesCount: 3,
+    totalChatMessages: 3,
+    chatSearch: '',
+  });
+  assert(
+    applyScopeForSharedContact === 2,
+    '跨邮箱共有联系人在左栏切到邮箱 2 时应同步过滤展示邮箱 2 的往来邮件'
+  );
 
   assert(
-    shouldClearSenderOnCategoryChange({
-      nextCategory: 'feeds',
-      activeChat: aliceChat,
-      resolvedCategory: aliceThread.category,
+    shouldFallbackEmptyScopedRoom({
+      activeChat: aliceOnlyBox1,
+      roomAccountScopeId: 2,
+      chatSearch: '',
+      fetchedTotal: 0,
     }) === true,
-    '左栏切到「订阅」而右栏当前为「人物」会话时应清退右栏'
+    '超长对话或跨单邮箱直切返回 0 封时应触发回退保留原会话消息'
   );
   assert(
-    shouldClearSenderOnCategoryChange({
-      nextCategory: 'people',
-      activeChat: aliceChat,
-      resolvedCategory: aliceThread.category,
+    shouldFallbackEmptyScopedRoom({
+      activeChat: aliceOnlyBox1,
+      roomAccountScopeId: 2,
+      chatSearch: 'not-exist',
+      fetchedTotal: 0,
     }) === false,
-    '左栏切到「人物」且右栏当前即为「人物」会话时应保留右栏'
-  );
-
-  assert(
-    shouldClearChatOnQuickFilterChange({
-      nextFolder: 'otp',
-      activeChat: aliceChat,
-      currentSenderThread: aliceThread,
-      hasUnreadInLoadedMessages: false,
-    }) === true,
-    '左栏切到「验证码」筛选而当前会话无任何验证码时应清退右栏'
-  );
-
-  const folder20: TGCustomFolder = {
-    id: 20,
-    name: 'Work Box',
-    icon: 'briefcase',
-    color: 'blue',
-    sort_order: 1,
-    account_ids: [2],
-    sender_keys: [],
-    patterns: [],
-    thread_count: 3,
-    unread_count: 1,
-  };
-  assert(
-    shouldClearSenderOnCustomFolderChange({
-      nextFolderId: 20,
-      activeChat: aliceChat,
-      currentSenderThread: aliceThread,
-      targetFolder: folder20,
-    }) === true,
-    '左栏切到按邮箱归类的自定义文件夹 20 而当前会话不在 folder_ids 中时应清退右栏'
-  );
-  assert(
-    shouldClearSenderOnCustomFolderChange({
-      nextFolderId: 10,
-      activeChat: aliceChat,
-      currentSenderThread: aliceThread,
-      targetFolder: undefined,
-    }) === false,
-    '左栏切到当前会话所属的自定义文件夹 10 时应保留右栏'
+    '携带会话内搜索词未命中时不应误触发邮箱范围回退'
   );
 }
 

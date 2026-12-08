@@ -51,7 +51,7 @@ export function resolveStreamHeaderMeta(params: {
     isOTPBot = true;
     headerTitle = tr('验证码速递 Bot', 'OTP Express Bot');
     const otpScopedAcc =
-      params.viewMode !== 'channel' && accountScopeId > 0
+      accountScopeId > 0
         ? accounts.find((a) => a.id === accountScopeId)
         : undefined;
     headerSubtitle = otpScopedAcc
@@ -162,7 +162,7 @@ interface TelegramStreamHeaderProps {
 
 export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props) => {
   const {
-    activeChat, viewMode, meta, currentSenderThread, accounts, accountScopeId,
+    activeChat, meta, currentSenderThread, accounts, accountScopeId,
     latestOTPMessage, copiedId, chatDisplayMode, defaultBodyMode,
     allowRemoteImages, searchBarOpen, chatSearch, inspectorOpen,
     sidebarCollapsed, activeUnreadBanner, showUnreadJumpBar, onBackMobile,
@@ -264,8 +264,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
             </div>
           </button>
 
-          {(activeChat.kind === 'sender' ||
-            (activeChat.kind === 'otp_bot' && viewMode !== 'channel')) &&
+          {(activeChat.kind === 'sender' || activeChat.kind === 'otp_bot') &&
             accountScopeId > 0 &&
             onChangeAccountScope && (
             <button
