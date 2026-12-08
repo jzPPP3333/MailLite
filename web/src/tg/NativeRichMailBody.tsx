@@ -12,6 +12,16 @@ import {
   sanitizeSrcset,
   stripCssAtImports,
 } from './mailCssSanitizer';
+import {
+  ORIG_PAPER_BASE_FONT_PX,
+  RICH_BODY_BASE_FONT_PX,
+  clampOversizedHorizontalPadding,
+  computeBoostedRichFontSizePx,
+  isFinePrintOrCodeContext,
+  isMultiColumnRowMetrics,
+  shouldRelaxTightLineHeight,
+  type SubstantiveColumnMetric,
+} from './mailTypography';
 
 export {
   sanitizeSrcset,
@@ -526,6 +536,255 @@ function enforceComputedContrastGuard(
   walk(rootEl, baseBgLum);
 }
 
+const PARAGRAPH_BLOCK_TAGS = new Set(['p', 'li', 'blockquote']);
+
+// 智能富文本字号可读性托底：将邮件硬编码的 12~14.9px 偏小正文温和提升至舒适阅读基准，同时原样保留页脚小字与各级标题层次
+function enforceReadableRichBodyTypography(rootEl: HTMLElement): void {
+  if (typeof window === 'undefined' || !window.getComputedStyle) return;
+  let visited = 0;
+  const MAX_VISITED = 2500;
+
+  const walk = (el: HTMLElement) => {
+    if (visited >= MAX_VISITED) return;
+    visited++;
+
+    const tag = el.tagName.toLowerCase();
+    const cls = typeof el.className === 'string' ? el.className : '';
+    const id = el.id || '';
+    if (isFinePrintOrCodeContext(tag, cls, id)) {
+      return;
+    }
+
+    const cs = window.getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') return;
+    const opacity = parseFloat(cs.opacity);
+    if (Number.isFinite(opacity) && opacity < 0.2) return;
+
+    const fontSize = parseFloat(cs.fontSize);
+    if (Number.isFinite(fontSize) && fontSize <= 3) return;
+
+    const hasReadable =
+      hasDirectReadableText(el) ||
+      (PARAGRAPH_BLOCK_TAGS.has(tag) &&
+        Boolean((el.textContent || '').replace(/\u00a0/g, ' ').trim()));
+    if (hasReadable) {
+      const boostedPx = computeBoostedRichFontSizePx(fontSize);
+      if (boostedPx !== null) {
+        const lineHeightPx = parseFloat(cs.lineHeight);
+        el.style.setProperty('font-size', `${boostedPx}px`, 'important');
+        if (shouldRelaxTightLineHeight(lineHeightPx, boostedPx)) {
+          el.style.setProperty('line-height', '1.6', 'important');
+        }
+      }
+    }
+
+    const children = el.children;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (child instanceof HTMLElement) {
+        walk(child);
+      }
+    }
+  };
+
+  walk(rootEl);
+}
+
+function hasMultiColumnWideContent(
+  bodyEl: HTMLElement,
+  availWidth: number
+): boolean {
+  const tables = bodyEl.querySelectorAll('table');
+  for (let t = 0; t < tables.length; t++) {
+    const tbl = tables[t];
+    const tblCS = window.getComputedStyle(tbl);
+    if (tblCS.display === 'none' || tblCS.visibility === 'hidden') continue;
+    const tblWidth = Math.max(tbl.scrollWidth, tbl.getBoundingClientRect().width);
+    if (tblWidth <= availWidth + 3) continue;
+
+    const rows = tbl.querySelectorAll('tr');
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r];
+      if (row.closest('table') !== tbl) continue;
+      const rowCS = window.getComputedStyle(row);
+      if (rowCS.display === 'none' || rowCS.visibility === 'hidden') continue;
+
+      const cellMetrics: SubstantiveColumnMetric[] = [];
+      for (let c = 0; c < row.children.length; c++) {
+        const cell = row.children[c];
+        if (!(cell instanceof HTMLElement)) continue;
+        const cellTag = cell.tagName.toLowerCase();
+        if (cellTag !== 'td' && cellTag !== 'th') continue;
+        const cellCS = window.getComputedStyle(cell);
+        if (cellCS.display === 'none' || cellCS.visibility === 'hidden') continue;
+
+        const text = (cell.textContent || '').replace(/\u00a0/g, ' ').trim();
+        const hasReadableText = text.length > 0;
+        let hasMeaningfulMedia = false;
+        const imgs = cell.querySelectorAll('img');
+        for (let m = 0; m < imgs.length; m++) {
+          const img = imgs[m];
+          const src = (img.getAttribute('src') || '').trim();
+          if (!src || src === BLANK_PIXEL_URI) continue;
+          const rect = img.getBoundingClientRect();
+          const iw =
+            rect.width ||
+            parseFloat(img.getAttribute('width') || '0') ||
+            img.naturalWidth ||
+            0;
+          const ih =
+            rect.height ||
+            parseFloat(img.getAttribute('height') || '0') ||
+            img.naturalHeight ||
+            0;
+          if (iw > 24 || ih > 24 || (iw === 0 && ih === 0)) {
+            hasMeaningfulMedia = true;
+            break;
+          }
+        }
+        cellMetrics.push({
+          hasReadableText,
+          hasMeaningfulMedia,
+          widthPx: cell.getBoundingClientRect().width || cell.offsetWidth || 0,
+        });
+      }
+      if (isMultiColumnRowMetrics(cellMetrics)) {
+        return true;
+      }
+    }
+  }
+
+  const allEls = bodyEl.querySelectorAll('*');
+  const maxCheck = Math.min(allEls.length, 1500);
+  for (let i = 0; i < maxCheck; i++) {
+    const el = allEls[i];
+    if (!(el instanceof HTMLElement)) continue;
+    const cs = window.getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    const disp = cs.display;
+    const isRowFlex =
+      (disp === 'flex' || disp === 'inline-flex') &&
+      !cs.flexDirection.startsWith('column') &&
+      cs.flexWrap === 'nowrap';
+    const isMultiGrid = disp === 'grid' || disp === 'inline-grid';
+    if (!isRowFlex && !isMultiGrid) continue;
+
+    const elW = Math.max(el.scrollWidth, el.getBoundingClientRect().width);
+    if (elW <= availWidth + 3) continue;
+
+    const childMetrics: SubstantiveColumnMetric[] = [];
+    for (let c = 0; c < el.children.length; c++) {
+      const ch = el.children[c];
+      if (!(ch instanceof HTMLElement)) continue;
+      const chCS = window.getComputedStyle(ch);
+      if (chCS.display === 'none' || chCS.visibility === 'hidden') continue;
+      const text = (ch.textContent || '').replace(/\u00a0/g, ' ').trim();
+      const hasImg = ch.querySelector('img') !== null;
+      childMetrics.push({
+        hasReadableText: text.length > 0,
+        hasMeaningfulMedia: hasImg,
+        widthPx: ch.getBoundingClientRect().width || ch.offsetWidth || 0,
+      });
+    }
+    if (isMultiColumnRowMetrics(childMetrics)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function reflowSingleColumnContainers(
+  bodyEl: HTMLElement,
+  availWidth: number
+): Array<() => void> {
+  const restorers: Array<() => void> = [];
+  const candidates: HTMLElement[] = [bodyEl];
+  const descendants = bodyEl.querySelectorAll('*');
+  const limit = Math.min(descendants.length, 2000);
+  for (let i = 0; i < limit; i++) {
+    const node = descendants[i];
+    if (node instanceof HTMLElement) {
+      candidates.push(node);
+    }
+  }
+
+  for (const el of candidates) {
+    const cs = window.getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    const tag = el.tagName.toLowerCase();
+
+    const rectW = el.getBoundingClientRect().width;
+    const scrollW = el.scrollWidth;
+    const attrW = parseFloat(el.getAttribute('width') || '0') || 0;
+    const minW = parseFloat(cs.minWidth) || 0;
+
+    const isOversized =
+      rectW > availWidth + 2 ||
+      scrollW > availWidth + 2 ||
+      attrW > availWidth ||
+      minW > availWidth;
+    if (!isOversized) continue;
+
+    const prevStyle = el.getAttribute('style');
+    const prevWidthAttr = el.getAttribute('width');
+    restorers.push(() => {
+      if (prevStyle === null) {
+        el.removeAttribute('style');
+      } else {
+        el.setAttribute('style', prevStyle);
+      }
+      if (prevWidthAttr !== null) {
+        el.setAttribute('width', prevWidthAttr);
+      }
+    });
+
+    if (tag === 'img') {
+      el.style.setProperty('max-width', '100%', 'important');
+      el.style.setProperty('height', 'auto', 'important');
+      continue;
+    }
+
+    el.style.setProperty('box-sizing', 'border-box', 'important');
+    el.style.setProperty('max-width', '100%', 'important');
+    if (minW > availWidth || el.style.minWidth) {
+      el.style.setProperty('min-width', '0px', 'important');
+    }
+
+    if (tag === 'td' || tag === 'th') {
+      if (attrW > availWidth || rectW > availWidth + 2) {
+        el.style.setProperty('width', 'auto', 'important');
+      }
+    } else if (
+      tag === 'table' ||
+      tag === 'div' ||
+      tag === 'section' ||
+      tag === 'article' ||
+      tag === 'main' ||
+      tag === 'header' ||
+      tag === 'footer' ||
+      tag === 'center'
+    ) {
+      if (attrW > availWidth || rectW > availWidth + 2) {
+        el.style.setProperty('width', '100%', 'important');
+      }
+    }
+
+    const padL = parseFloat(cs.paddingLeft) || 0;
+    const padR = parseFloat(cs.paddingRight) || 0;
+    const clampedL = clampOversizedHorizontalPadding(padL, availWidth);
+    const clampedR = clampOversizedHorizontalPadding(padR, availWidth);
+    if (clampedL !== null) {
+      el.style.setProperty('padding-left', `${clampedL}px`, 'important');
+    }
+    if (clampedR !== null) {
+      el.style.setProperty('padding-right', `${clampedR}px`, 'important');
+    }
+  }
+
+  return restorers;
+}
+
 function applyRootElementAttrs(
   sourceEl: Element | null,
   targetEl: HTMLElement,
@@ -889,7 +1148,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         max-width: 100% !important;
         color-scheme: ${adaptDarkColors ? 'dark' : 'light'};
         font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
-        font-size: ${isOriginalPaper ? '14px' : '13.5px'};
+        font-size: ${isOriginalPaper ? `${ORIG_PAPER_BASE_FONT_PX}px` : `${RICH_BODY_BASE_FONT_PX}px`};
         line-height: 1.62;
         color: ${
           isOriginalPaper
@@ -1064,13 +1323,25 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       // 同帧对比度兜底护栏：确保亮/暗气泡与原信纸张下均不会出现黑底黑字或白底白字
       const hostBaseLum = adaptDarkColors ? 0.16 : 0.96;
       enforceComputedContrastGuard(scrollWrap, hostBaseLum, adaptDarkColors);
+      if (!isOriginalPaper) {
+        enforceReadableRichBodyTypography(scrollWrap);
+      }
     }
 
     measureTargetRef.current = scrollWrap;
 
     let lastFittedAvailWidth = -1;
     let isZoomed = false;
+    let reflowRestorers: Array<() => void> = [];
     let fittingInProgress = false;
+
+    const restoreReflowedStyles = () => {
+      if (reflowRestorers.length === 0) return;
+      for (let i = reflowRestorers.length - 1; i >= 0; i--) {
+        reflowRestorers[i]();
+      }
+      reflowRestorers = [];
+    };
 
     const fitToAvailableWidth = (forceRefit = false) => {
       if (
@@ -1082,11 +1353,14 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       }
       fittingInProgress = true;
       try {
-        if (forceRefit && isZoomed) {
-          bodyContainer.style.removeProperty('zoom');
-          bodyContainer.style.removeProperty('width');
-          bodyContainer.style.removeProperty('max-width');
-          isZoomed = false;
+        if (forceRefit) {
+          if (isZoomed) {
+            bodyContainer.style.removeProperty('zoom');
+            bodyContainer.style.removeProperty('width');
+            bodyContainer.style.removeProperty('max-width');
+            isZoomed = false;
+          }
+          restoreReflowedStyles();
         }
 
         const swCS = window.getComputedStyle(scrollWrap);
@@ -1106,11 +1380,26 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
           bodyContainer.style.removeProperty('max-width');
           isZoomed = false;
         }
+        restoreReflowedStyles();
 
-        const naturalWidth = Math.ceil(bodyContainer.scrollWidth);
+        let naturalWidth = Math.ceil(bodyContainer.scrollWidth);
+        // 单列定宽通知/信函邮件（如 600px 外壳的 Privatemode/GitHub/Substack）优先自适应流式折行，免除 zoom 等比微缩导致的字体缩水
+        if (
+          naturalWidth > availWidth + 3 &&
+          !isOriginalPaper &&
+          !hasMultiColumnWideContent(bodyContainer, availWidth)
+        ) {
+          reflowRestorers = reflowSingleColumnContainers(bodyContainer, availWidth);
+          naturalWidth = Math.ceil(bodyContainer.scrollWidth);
+          if (naturalWidth > availWidth + 3) {
+            restoreReflowedStyles();
+            naturalWidth = Math.ceil(bodyContainer.scrollWidth);
+          }
+        }
+
         if (naturalWidth > availWidth + 3) {
           const ratio = availWidth / naturalWidth;
-          // 标准 580~760px 定宽桌面邮件在气泡或窄分屏中等比微缩贴合，彻底消除右侧裁切与内部横向滚动条；极端超宽大表 (<0.56) 保留横向滚动
+          // 多列宽版桌面邮件（580~760px）在气泡或窄分屏中等比微缩贴合，消除右侧裁切与内部横向滚动条；极端超宽大表 (<0.56) 保留横向滚动
           if (ratio >= 0.56) {
             bodyContainer.style.width = `${naturalWidth}px`;
             bodyContainer.style.maxWidth = 'none';
@@ -1176,7 +1465,11 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     });
 
     const onWindowResize = () => {
-      if (isZoomed || scrollWrap.scrollWidth > scrollWrap.clientWidth + 3) {
+      if (
+        isZoomed ||
+        reflowRestorers.length > 0 ||
+        scrollWrap.scrollWidth > scrollWrap.clientWidth + 3
+      ) {
         syncLayoutAndHeight(true);
       }
     };

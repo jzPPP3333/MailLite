@@ -1512,7 +1512,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                             />
                           )}
                           <div className="min-w-0">
-                            <div className="text-[14px] font-bold text-[#1d1d1f] dark:text-tg-text break-words leading-snug">
+                            <div className="text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text break-words leading-snug">
                               {isTranslatedOpen && msg.translated_subject
                                 ? msg.translated_subject
                                 : msg.subject || tr('（无主题）', '(No subject)')}
@@ -1606,7 +1606,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                             >
                               <div className="flex items-center gap-1.5 min-w-0">
                                 <Mail className="w-3.5 h-3.5 text-tg-accent-ink dark:text-tg-accent-soft shrink-0" />
-                                <span className="text-[13px] font-semibold text-[#14263b] dark:text-white leading-snug break-words">
+                                <span className="text-[14.5px] font-semibold text-[#14263b] dark:text-white leading-snug break-words">
                                   {isTranslatedOpen && msg.translated_subject
                                     ? msg.translated_subject
                                     : msg.subject}
@@ -1761,7 +1761,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                             >
                               <div className="flex items-center gap-1.5 min-w-0">
                                 <Mail className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted shrink-0" />
-                                <span className="text-[13.5px] font-bold text-[#1d1d1f] dark:text-tg-text leading-snug break-words">
+                                <span className="text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text leading-snug break-words">
                                   {isTranslatedOpen && msg.translated_subject
                                     ? msg.translated_subject
                                     : msg.subject || tr('（无主题）', '(No subject)')}
