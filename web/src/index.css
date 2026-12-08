@@ -144,6 +144,11 @@ html.maillite-desktop .desktop-drag-region {
 }
 
 html.maillite-desktop .desktop-no-drag,
+html.maillite-desktop [data-mh-modal-open="1"],
+html.maillite-desktop [role="dialog"],
+html.maillite-desktop [aria-modal="true"],
+html.maillite-desktop [role="menu"],
+html.maillite-desktop [role="listbox"],
 html.maillite-desktop .desktop-drag-region button,
 html.maillite-desktop .desktop-drag-region a,
 html.maillite-desktop .desktop-drag-region input,

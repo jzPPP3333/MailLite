@@ -425,8 +425,11 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
 
   return (
     <div
+      data-mh-modal-open="1"
+      role="dialog"
+      aria-modal="true"
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-slate-900/45 dark:bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-900/45 dark:bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 desktop-no-drag"
     >
       <div
         onClick={(e) => e.stopPropagation()}

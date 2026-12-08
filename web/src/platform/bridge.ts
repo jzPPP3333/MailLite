@@ -1,5 +1,9 @@
 // 极薄跨端原生宿主桥接层（纯标准同源 HTTP，零绑定 Wails/Tauri 私有 SDK，桌面端 Wails v3 与未来 gomobile 100% 共用）
 import { useSyncExternalStore } from 'react';
+import {
+  ACTIVE_MODAL_SELECTOR,
+  evaluateWindowDragTarget,
+} from '../utils/desktopWindowDrag';
 
 export type HostPlatform = 'macos' | 'windows' | 'linux' | 'ios' | 'android' | 'web';
 
@@ -56,9 +60,6 @@ const listeners = new Set<(state: HostState) => void>();
 const installedRoots = new WeakSet<Document | ShadowRoot>();
 let dragHandlerInstalled = false;
 
-const INTERACTIVE_DRAG_EXCLUDE_SELECTOR =
-  'button, a, input, select, textarea, label, [role="button"], [tabindex], [contenteditable="true"], [data-mh-resize-handle], .desktop-no-drag';
-const MAC_TOP_TITLEBAR_HEIGHT = 48;
 let hostFullscreenSyncInstalled = false;
 let lastSyncedHostRoute: '/' | '/tg' | null = null;
 
@@ -96,47 +97,19 @@ function resolveEventElement(target: EventTarget | null): HTMLElement | null {
 
 function isWindowDragTarget(ev: MouseEvent, includeMacTopStrip: boolean): boolean {
   const el = resolveEventElement(ev.target);
-  if (!el) return false;
-  if (el.closest(INTERACTIVE_DRAG_EXCLUDE_SELECTOR)) {
-    return false;
-  }
+  const hasActiveModal =
+    typeof document !== 'undefined' &&
+    Boolean(document.querySelector(ACTIVE_MODAL_SELECTOR));
 
-  // 避开窗口边缘 6px 缩放热区，避免拖窗与原生边角调整尺寸打架
-  const edgeThreshold = 6;
-  if (
-    ev.clientX < edgeThreshold ||
-    ev.clientX > window.innerWidth - edgeThreshold ||
-    ev.clientY < 2
-  ) {
-    return false;
-  }
-
-  // macOS 顶部 34px 无形标题栏安全带（用于统一响应双击缩放及兜底拖动）
-  if (
-    includeMacTopStrip &&
-    getHostPlatform() === 'macos' &&
-    ev.clientY <= MAC_TOP_TITLEBAR_HEIGHT
-  ) {
-    return true;
-  }
-
-  const style = window.getComputedStyle(el);
-  if (style.getPropertyValue('--wails-draggable').trim() !== 'drag') {
-    return false;
-  }
-
-  // 仅在存在滚动条的块级容器上忽略点击滚动条区域（内联文字元素 clientWidth/clientHeight 为 0，不应误拦）
-  if (el.clientWidth > 0 && el.clientHeight > 0) {
-    const hasHScroll = el.scrollWidth > el.clientWidth;
-    const hasVScroll = el.scrollHeight > el.clientHeight;
-    if (
-      (hasVScroll && (ev.offsetX < 0 || ev.offsetX >= el.clientWidth)) ||
-      (hasHScroll && (ev.offsetY < 0 || ev.offsetY >= el.clientHeight))
-    ) {
-      return false;
-    }
-  }
-  return true;
+  return evaluateWindowDragTarget({
+    el,
+    ev,
+    includeMacTopStrip,
+    platform: getHostPlatform(),
+    viewportWidth: window.innerWidth,
+    hasActiveModal,
+    getComputedStyle: (target) => window.getComputedStyle(target as Element),
+  });
 }
 
 /**

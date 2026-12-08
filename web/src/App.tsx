@@ -1365,7 +1365,12 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   };
 
   return (
-    <div className="h-dvh w-screen flex overflow-hidden bg-white md:bg-[#ebeef3] text-[#1d1d1f] dark:bg-tg-canvas md:dark:bg-[#111113] dark:text-tg-text md:p-2.5 md:gap-2.5 relative desktop-workbench-shell desktop-drag-region">
+    <div className="h-dvh w-screen flex overflow-hidden bg-white md:bg-[#ebeef3] text-[#1d1d1f] dark:bg-tg-canvas md:dark:bg-[#111113] dark:text-tg-text md:p-2.5 md:gap-2.5 relative desktop-workbench-shell">
+      {/* 仅在顶部 10px 外沿缝隙提供原生拖窗热区，避免根容器挂载 desktop-drag-region 导致子面板与所有弹窗继承拖拽属性 */}
+      <div
+        aria-hidden="true"
+        className="hidden md:block absolute inset-x-0 top-0 h-2.5 z-0 desktop-drag-region"
+      />
       <Sidebar
         counts={counts}
         accounts={accounts}
@@ -1515,7 +1520,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
       {/* 删除 5 秒底部无损恢复胶囊 */}
       {deleteUndo && (
-        <div className="fixed left-1/2 bottom-5 z-50 px-4 py-2.5 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-2xl flex items-center gap-3 tg-toast-up max-w-[92vw]">
+        <div className="fixed left-1/2 bottom-5 z-50 px-4 py-2.5 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-2xl flex items-center gap-3 tg-toast-up max-w-[92vw] desktop-no-drag">
           <span className="truncate">
             {tr('已移至删除', 'Moved to Trash')}
           </span>
@@ -1544,7 +1549,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
       {/* 发送成功轻量胶囊 Toast */}
       {!deleteUndo && sentToast && (
-        <div className="fixed left-1/2 bottom-5 z-50 px-4 py-2 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-xl flex items-center gap-2 tg-toast-up">
+        <div className="fixed left-1/2 bottom-5 z-50 px-4 py-2 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-xl flex items-center gap-2 tg-toast-up desktop-no-drag">
           <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <span>{sentToast}</span>
         </div>

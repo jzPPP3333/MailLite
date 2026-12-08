@@ -134,8 +134,11 @@ export const TelegramTriageModal: React.FC<TelegramTriageModalProps> = ({
 
   return (
     <div
+      data-mh-modal-open="1"
+      role="dialog"
+      aria-modal="true"
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 desktop-no-drag"
     >
       <div
         onClick={(e) => e.stopPropagation()}

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Film,
   Forward,
   Loader2,
   Paperclip,
@@ -19,6 +20,13 @@ import {
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { trStatic, useI18n } from '../i18n';
+import {
+  extractClipboardFiles,
+  isVideoFile,
+  MAX_OUTGOING_ATTACHMENT_BYTES,
+  resolveClipboardFilePaste,
+  validateOutgoingAttachmentAddition,
+} from '../utils/clipboardFiles';
 import {
   deduplicateAttachmentFiles,
   defaultDraftAttachmentStore,
@@ -73,34 +81,7 @@ interface StoredComposeDraft {
 export function extractClipboardImageFiles(
   clipboardData: DataTransfer | null
 ): File[] {
-  if (!clipboardData || !clipboardData.items) return [];
-  const extracted: File[] = [];
-  const now = new Date();
-  const stamp = `${String(now.getHours()).padStart(2, '0')}${String(
-    now.getMinutes()
-  ).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
-
-  for (let i = 0; i < clipboardData.items.length; i++) {
-    const item = clipboardData.items[i];
-    if (item.kind === 'file' && item.type.startsWith('image/')) {
-      const blob = item.getAsFile();
-      if (!blob) continue;
-      const subType = (blob.type.split('/')[1] || 'png')
-        .toLowerCase()
-        .replace('jpeg', 'jpg')
-        .replace(/[^a-z0-9]/g, '');
-      const ext = subType || 'png';
-      const suffix = extracted.length > 0 ? `-${extracted.length + 1}` : '';
-      const filename = `screenshot-${stamp}${suffix}.${ext}`;
-      extracted.push(
-        new File([blob], filename, {
-          type: blob.type || 'image/png',
-          lastModified: Date.now(),
-        })
-      );
-    }
-  }
-  return extracted;
+  return extractClipboardFiles(clipboardData);
 }
 
 export async function fileToOutgoingAttachment(
@@ -651,6 +632,34 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     });
   };
 
+  const appendIncomingAttachments = (incoming: File[]) => {
+    if (incoming.length === 0) return;
+    const { accepted, rejected, reason } = validateOutgoingAttachmentAddition(
+      latestDraftStateRef.current.files,
+      incoming,
+      MAX_OUTGOING_ATTACHMENT_BYTES
+    );
+    if (accepted.length > 0) {
+      updateAttachments((prev) => deduplicateAttachmentFiles(prev, accepted));
+    }
+    if (rejected.length > 0) {
+      const first = rejected[0];
+      setErrMsg(
+        reason === 'single_too_large'
+          ? tr(
+              `附件「${first.name}」(${formatTGBytes(first.size)}) 超过 20 MB 限制`,
+              `Attachment "${first.name}" (${formatTGBytes(first.size)}) exceeds the 20 MB limit`
+            )
+          : tr(
+              `邮件附件总大小超过 20 MB 限制，已跳过「${first.name}」`,
+              `Total attachments exceed 20 MB; skipped "${first.name}"`
+            )
+      );
+    } else if (errMsg) {
+      setErrMsg('');
+    }
+  };
+
   const submitMail = async () => {
     if (sending || sendingRef.current) return;
     if (!fromAccountId) {
@@ -765,29 +774,24 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   return (
     <div
       data-mh-modal-open="1"
+      role="dialog"
+      aria-modal="true"
       onClick={handleRequestClose}
-      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 desktop-no-drag"
     >
       <form
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
         onPaste={(e) => {
-          const pastedImages = extractClipboardImageFiles(e.clipboardData);
-          if (pastedImages.length === 0) return;
-          const plainText = e.clipboardData?.getData('text/plain') || '';
           const target = e.target as HTMLElement | null;
           const isBodyArea = target === bodyTextareaRef.current;
-          // 单行输入框粘贴富文本（如 Excel 复制邮箱附带单元格位图）时仅保留纯文本，不误挂位图；
-          // 纯截图/图片（无 text/plain）在弹窗任意焦点位置按 ⌘V 均直接添加为附件。
-          if (plainText.trim() && !isBodyArea) {
-            return;
-          }
-          if (!plainText) {
+          const { files: pastedFiles, shouldPreventDefault } =
+            resolveClipboardFilePaste(e.clipboardData, { isBodyArea });
+          if (pastedFiles.length === 0) return;
+          if (shouldPreventDefault) {
             e.preventDefault();
           }
-          updateAttachments((prev) =>
-            deduplicateAttachmentFiles(prev, pastedImages)
-          );
+          appendIncomingAttachments(pastedFiles);
         }}
         onDragEnter={(e) => {
           if (!hasFileDrag(e.dataTransfer)) return;
@@ -816,9 +820,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           setIsDraggingFiles(false);
           const dropped = Array.from(e.dataTransfer.files || []);
           if (dropped.length > 0) {
-            updateAttachments((prev) =>
-              deduplicateAttachmentFiles(prev, dropped)
-            );
+            appendIncomingAttachments(dropped);
           }
         }}
         className={`relative w-full max-w-xl rounded-2xl bg-white dark:bg-tg-panel border shadow-2xl overflow-hidden flex flex-col max-h-[90vh] transition-all tg-pop-in ${
@@ -1101,8 +1103,8 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                 }
               }}
               placeholder={tr(
-                '输入邮件正文（可选，支持 ⌘V 粘贴截图、拖拽文件上传附件，⌘+Enter 发送）',
-                'Message body (optional — paste screenshots with ⌘V, drag & drop files, ⌘+Enter to send)'
+                '输入邮件正文（可选，支持 ⌘V 粘贴截图/视频/文件、拖拽上传附件，⌘+Enter 发送）',
+                'Message body (optional — paste screenshots, videos or files, drag & drop, ⌘+Enter to send)'
               )}
               className="w-full min-h-[168px] py-1.5 bg-transparent text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none resize-y leading-relaxed"
             />
@@ -1132,7 +1134,11 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                   key={`${f.name}-${idx}`}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-tg-input border border-slate-200/70 dark:border-tg-border text-slate-700 dark:text-slate-200"
                 >
-                  <Paperclip className="w-3 h-3 text-blue-600 dark:text-tg-accent-soft shrink-0" />
+                  {isVideoFile(f) ? (
+                    <Film className="w-3 h-3 text-blue-600 dark:text-tg-accent-soft shrink-0" />
+                  ) : (
+                    <Paperclip className="w-3 h-3 text-blue-600 dark:text-tg-accent-soft shrink-0" />
+                  )}
                   <span className="max-w-[160px] truncate">{f.name}</span>
                   <span className="text-[10px] text-slate-400">
                     ({formatTGBytes(f.size)})
@@ -1172,9 +1178,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               onChange={(e) => {
                 const picked = Array.from(e.target.files || []);
                 if (picked.length > 0) {
-                  updateAttachments((prev) =>
-                    deduplicateAttachmentFiles(prev, picked)
-                  );
+                  appendIncomingAttachments(picked);
                 }
                 e.target.value = '';
               }}
@@ -1182,7 +1186,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              title={tr('添加文件或直接粘贴截图 (⌘V)', 'Attach files or paste screenshots (⌘V)')}
+              title={tr('添加附件或直接粘贴截图/视频/文件 (⌘V)', 'Attach files or paste screenshots, videos & files (⌘V)')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-tg-muted hover:bg-slate-200/70 dark:hover:bg-tg-hover transition-colors cursor-pointer"
             >
               <Paperclip className="w-3.5 h-3.5" />

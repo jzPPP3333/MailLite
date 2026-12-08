@@ -210,7 +210,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     ];
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/45 dark:bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+    <div
+      data-mh-modal-open="1"
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 bg-black/45 dark:bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 desktop-no-drag"
+    >
       <div className="bg-white dark:bg-tg-panel rounded-2xl shadow-xl border border-slate-200 dark:border-tg-elevated w-full max-w-lg overflow-hidden flex flex-col max-h-[90dvh]">
         {/* 顶栏标题 + Full 完整版三栏导航（Lite 纯收件版采用单页直达布局） */}
         <div className="px-5 pt-4 pb-3 border-b border-slate-100 dark:border-tg-border space-y-3 shrink-0">
