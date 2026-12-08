@@ -51,10 +51,10 @@ fi
 
 cat <<'EOF'
 <details>
-<summary><strong>📦 双版本发行包选型说明 / Dual-Edition Package Guide</strong></summary>
+<summary><strong>版本与安装包说明 / Edition & Package Guide</strong></summary>
 
-- **🌱 Lite 多邮箱只读聚合版 (`maillite-lite-*`)**：专为多邮箱聚合且只收信用户打造。内置经典三栏 (`/`) 与 **TeleMail (`/tg`) 只读对话/频道双界面**（含智能分类、自定义文件夹、一分钟分拣与 `⌘K` 命令面板），编译期物理移除 SMTP 发信、在线翻译、iOS Bark、Telegram Bot 及后端自更新外联模块，二进制仅维持只读 IMAP 同步。
-- **🚀 Full 完整功能版 (`maillite-full-*`)**：包含全部 Lite 核心能力，并内置 TeleMail 双向 SMTP 回信发附件、原位排版双语翻译（含本地敏感信息占位遮罩）、iOS Bark 锁屏自动拷码、Telegram Bot `/otp` 查码以及单文件 `SHA256SUMS.txt` 验签一键自更新。
+- **Lite 纯收件版 (`maillite-lite-*` / `MailLite-Lite-*`)**：仅用于多邮箱只读收信与提取验证码（含 `/` 三栏与 `/tg` 对话视图）；编译期移除了 SMTP 发信、在线翻译、Bark/Telegram 推送与自更新代码，程序只连接你配置的 IMAP 服务器。 / *Read-only inbox & OTP hub (`/` & `/tg`); excludes SMTP, online translation, Bark/TG push, and self-update code at compile time.*
+- **Full 完整版 (`maillite-full-*` / `MailLite-Full-*`)**：包含 Lite 全部功能，以及 SMTP 双向收发、远端 `Sent` 同步、中英互译（本地先遮罩验证码与密钥）、Bark/Telegram 推送、TOTP 两步验证与 `SHA256SUMS.txt` 校验自更新。 / *Adds two-way SMTP compose (`Sent` sync), secret-masked `zh-CN ⇄ en` translation, Bark/TG alerts, TOTP 2FA, and `SHA256SUMS.txt` verified self-update.*
 
 </details>
 EOF
