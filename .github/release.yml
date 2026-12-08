@@ -2,16 +2,24 @@ changelog:
   exclude:
     labels:
       - ignore-for-release
+      - skip-changelog
+      - chore
   categories:
-    - title: "✨ New Features"
+    - title: "Added & Changed"
       labels:
-        - enhancement
         - feature
-    - title: "🐛 Bug Fixes & Security"
+        - enhancement
+        - perf
+        - refactor
+    - title: "Fixed"
       labels:
         - bug
+        - fix
+        - hotfix
         - security
-    - title: "📚 Documentation & Tooling"
+    - title: "Build & Docs"
       labels:
         - documentation
+        - docs
+        - ci
         - "*"

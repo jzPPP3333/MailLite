@@ -1,12 +1,15 @@
 #!/bin/sh
 # Extract structured bilingual release notes for a given tag (or Unreleased) from CHANGELOG.md
-# Usage: ./scripts/extract-release-notes.sh [v1.2.0]
+# Falls back to git-cliff (cliff.toml) if CHANGELOG.md has no matching notes, and appends Full Changelog diff link.
+# Usage: ./scripts/extract-release-notes.sh [v1.3.1]
 
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 ROOT_DIR="$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)"
 CHANGELOG="${ROOT_DIR}/CHANGELOG.md"
+CLIFF_CONFIG="${ROOT_DIR}/cliff.toml"
+REPO="${MAILLITE_REPO:-jzPPP3333/MailLite}"
 
 RAW_TAG="${1:-Unreleased}"
 case "$RAW_TAG" in
@@ -14,6 +17,29 @@ case "$RAW_TAG" in
   v*) TARGET="$RAW_TAG" ;;
   *)  TARGET="v${RAW_TAG}" ;;
 esac
+
+find_prev_tag() {
+  target_tag="$1"
+  if ! git -C "$ROOT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+    return 0
+  fi
+  tags="$(git -C "$ROOT_DIR" tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname 2>/dev/null || true)"
+  if [ -z "$tags" ]; then
+    return 0
+  fi
+  if [ "$target_tag" = "Unreleased" ]; then
+    printf '%s\n' "$tags" | head -n 1
+    return 0
+  fi
+  if printf '%s\n' "$tags" | grep -Fxq "$target_tag"; then
+    printf '%s\n' "$tags" | awk -v t="$target_tag" '
+      $0 == t { seen = 1; next }
+      seen { print; exit }
+    '
+  else
+    printf '%s\n' "$tags" | head -n 1
+  fi
+}
 
 extract_section() {
   sec="$1"
@@ -30,11 +56,25 @@ extract_section() {
   ' "$CHANGELOG" | sed '/^---[[:space:]]*$/d'
 }
 
+PREV_TAG="$(find_prev_tag "$TARGET")"
 NOTES=""
 if [ -f "$CHANGELOG" ]; then
   NOTES="$(extract_section "$TARGET")"
   if [ -z "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ] && [ "$TARGET" != "Unreleased" ]; then
     NOTES="$(extract_section "Unreleased")"
+  fi
+fi
+
+# Fallback to git-cliff when CHANGELOG.md has no entry for the requested version
+if [ -z "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ] && command -v git-cliff >/dev/null 2>&1 && [ -f "$CLIFF_CONFIG" ]; then
+  END_REF="HEAD"
+  if [ "$TARGET" != "Unreleased" ] && git -C "$ROOT_DIR" rev-parse -q --verify "refs/tags/${TARGET}" >/dev/null 2>&1; then
+    END_REF="$TARGET"
+  fi
+  if [ -n "$PREV_TAG" ]; then
+    NOTES="$(git-cliff --repository "$ROOT_DIR" --config "$CLIFF_CONFIG" "${PREV_TAG}..${END_REF}" --strip all 2>/dev/null || true)"
+  else
+    NOTES="$(git-cliff --repository "$ROOT_DIR" --config "$CLIFF_CONFIG" --latest --strip all 2>/dev/null || true)"
   fi
 fi
 
@@ -58,3 +98,7 @@ cat <<'EOF'
 
 </details>
 EOF
+
+if [ -n "$PREV_TAG" ] && [ "$TARGET" != "Unreleased" ] && [ "$PREV_TAG" != "$TARGET" ]; then
+  printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "$REPO" "$PREV_TAG" "$TARGET"
+fi

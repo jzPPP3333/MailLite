@@ -15,8 +15,20 @@ jobs:
   release-dual-editions:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout repository with full tag history
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify release tag anchor & doc tone
+        run: |
+          SRC_VER="$(sed -n 's/^var version = "\(v[^"]*\)"/\1/p' cmd/mailbox-hub/main.go | head -n 1)"
+          if [ "${SRC_VER}" != "${GITHUB_REF_NAME}" ]; then
+            echo "Error: git tag (${GITHUB_REF_NAME}) does not match cmd/mailbox-hub/main.go (${SRC_VER})" >&2
+            exit 1
+          fi
+          sh ./scripts/bump-version.sh --check
+          sh ./scripts/check-doc-tone.sh
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -58,10 +70,17 @@ jobs:
           done
           sha256sum *.tar.gz *.zip > SHA256SUMS.txt
 
-      - name: Render Homebrew Formulae with verified SHA-256
+      - name: Render Homebrew Formulae & validate release notes
         run: |
           sh ./scripts/render-homebrew-formula.sh "${GITHUB_REF_NAME}" dist/SHA256SUMS.txt dist
           sh ./scripts/extract-release-notes.sh "${GITHUB_REF_NAME}" > dist/RELEASE_NOTES.md
+          if ! grep -Eq '^### ' dist/RELEASE_NOTES.md; then
+            echo "CHANGELOG.md section not found for ${GITHUB_REF_NAME}; installing git-cliff fallback..."
+            curl -fsSL https://github.com/orhun/git-cliff/releases/download/v2.8.0/git-cliff-2.8.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /tmp
+            sudo install -m 0755 /tmp/git-cliff-2.8.0/git-cliff /usr/local/bin/git-cliff
+            sh ./scripts/extract-release-notes.sh "${GITHUB_REF_NAME}" > dist/RELEASE_NOTES.md
+          fi
+          sh ./scripts/check-doc-tone.sh dist/RELEASE_NOTES.md
 
       - name: Publish Dual-Edition GitHub Release
         uses: softprops/action-gh-release@v2

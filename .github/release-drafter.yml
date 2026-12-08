@@ -1,0 +1,69 @@
+name-template: "v$RESOLVED_VERSION"
+tag-template: "v$RESOLVED_VERSION"
+categories:
+  - title: "Added & Changed"
+    labels:
+      - feature
+      - enhancement
+      - perf
+      - refactor
+  - title: "Fixed"
+    labels:
+      - bug
+      - fix
+      - hotfix
+      - security
+  - title: "Build & Docs"
+    labels:
+      - documentation
+      - docs
+      - ci
+change-template: "- $TITLE @$AUTHOR (#$NUMBER)"
+change-title-escapes: '\<*_&'
+exclude-labels:
+  - ignore-for-release
+  - skip-changelog
+  - chore
+autolabeler:
+  - label: "feature"
+    branch:
+      - '/^feat\/.+/'
+    title:
+      - '/^feat(\(.+\))?:/i'
+  - label: "enhancement"
+    branch:
+      - '/^perf\/.+/'
+    title:
+      - '/^(perf|refactor)(\(.+\))?:/i'
+  - label: "bug"
+    branch:
+      - '/^(fix|hotfix)\/.+/'
+    title:
+      - '/^(fix|hotfix)(\(.+\))?:/i'
+  - label: "documentation"
+    title:
+      - '/^docs(\(.+\))?:/i'
+  - label: "chore"
+    title:
+      - '/^chore(\(.+\))?:/i'
+version-resolver:
+  major:
+    labels:
+      - major
+      - breaking
+  minor:
+    labels:
+      - minor
+  patch:
+    labels:
+      - patch
+      - bug
+      - feature
+      - enhancement
+  default: patch
+template: |
+  ### 🌐 Draft Changes (PR Summary)
+
+  $CHANGES
+
+  **Full Changelog**: https://github.com/jzPPP3333/MailLite/compare/$PREVIOUS_TAG...v$RESOLVED_VERSION
