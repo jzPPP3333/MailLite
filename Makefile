@@ -1,8 +1,8 @@
-.PHONY: all web web-lite build build-full build-lite build-both reload reload-app release-lite release-full release-all test run run-lite bump version-check doc-check sync-formula status release-preview wt-sync cockpit cockpit-tern feedback-intake feedback-intake-watch feedback-intake-install feedback-intake-imap cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build-full desktop-build-lite desktop-build-both desktop-dmg-both desktop-run
+.PHONY: all web web-lite build build-full build-lite build-both reload reload-app release-lite release-full release-all test run run-lite bump version-check doc-check changelog-draft release-notes-preview sync-formula status release-preview wt-sync cockpit cockpit-tern feedback-intake feedback-intake-watch feedback-intake-install feedback-intake-imap cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build-full desktop-build-lite desktop-build-both desktop-dmg-both desktop-run
 
 BINARY      := bin/mailbox-hub
 BINARY_LITE := bin/mailbox-hub-lite
-VERSION     ?= v1.3.0
+VERSION     ?= v1.3.1
 LDFLAGS     := -s -w -X main.version=$(VERSION)
 
 all: build-both
@@ -113,6 +113,24 @@ version-check:
 
 doc-check:
 	./scripts/check-doc-tone.sh
+
+# 基于 cliff.toml (git-cliff) 从 Conventional Commits 生成无装饰 Emoji 的变更草稿（未装 git-cliff 时回退 release-radar）
+changelog-draft:
+	@if command -v git-cliff >/dev/null 2>&1; then \
+		git-cliff --config cliff.toml $(if $(RANGE),$(RANGE),--unreleased); \
+	else \
+		echo "[INFO] 本机未检测到 git-cliff（可通过 'brew install git-cliff' 安装），回退至 release-radar 增量分拣预览："; \
+		./scripts/release-radar.sh preview $(RANGE); \
+	fi
+
+# 预览即将写入 GitHub Release 的完整双语更新说明并通过 doc-check 体检（用法: make release-notes-preview V=v1.3.1）
+release-notes-preview:
+	@tmp_notes="$$(mktemp -t maillite-release-notes.XXXXXX)"; \
+	trap 'if [ -d "$$HOME/.Trash" ]; then mv -f "$$tmp_notes" "$$HOME/.Trash/" 2>/dev/null || true; fi' EXIT INT TERM; \
+	./scripts/extract-release-notes.sh "$(if $(V),$(V),$(VERSION))" > "$$tmp_notes"; \
+	cat "$$tmp_notes"; \
+	echo ""; \
+	./scripts/check-doc-tone.sh "$$tmp_notes"
 
 sync-formula:
 	./scripts/bump-version.sh --sync-formula $(V)

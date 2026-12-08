@@ -12,7 +12,7 @@ RUN mkdir -p /src/internal/server/dist /src/internal/server/dist_lite && \
 
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS go-builder
 ARG EDITION
-ARG VERSION=v1.3.0
+ARG VERSION=v1.3.1
 ARG TARGETOS
 ARG TARGETARCH
 ENV CGO_ENABLED=0 \
