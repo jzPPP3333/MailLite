@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -166,5 +167,124 @@ func TestQueryTGThreadsViewEquivalence(t *testing.T) {
 	wantOTP, _ := st.GetOTPBotSummary(accA.ID)
 	if !reflect.DeepEqual(chBundle.Channels, wantCh) || !reflect.DeepEqual(chBundle.OTPBot, wantOTP) {
 		t.Fatalf("channel bundle mismatch: got=%+v", chBundle)
+	}
+}
+
+func TestQueryTGThreadsViewPaginationOver160(t *testing.T) {
+	dir := t.TempDir()
+	vault := mustTestVault(t, dir)
+	st, err := Open(filepath.Join(dir, "tg_pagination.db"), vault)
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:    "owner@example.com",
+		Provider: "custom",
+		IMAPHost: "imap.example.com",
+		IMAPPort: 993,
+		Password: "secretpassword",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	baseTime := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	const totalSenders = 210
+	var uid uint32 = 1
+
+	for i := 1; i <= totalSenders; i++ {
+		addr := fmt.Sprintf("contact-%03d@sender.example", i)
+		if _, _, err := st.SaveMessage(MessageInsert{
+			AccountID:   acc.ID,
+			UID:         uid,
+			FromName:    fmt.Sprintf("Contact %03d", i),
+			FromAddress: addr,
+			ToAddress:   "owner@example.com",
+			Subject:     fmt.Sprintf("Hello from %03d", i),
+			TextBody:    "Initial thread message",
+			ReceivedAt:  baseTime.Add(time.Duration(i) * time.Minute),
+			IsRead:      i%3 != 0,
+		}); err != nil {
+			t.Fatalf("SaveMessage #%d failed: %v", i, err)
+		}
+		uid++
+	}
+
+	// 为第 210 号联系人额外灌入 94 封历史邮件（共 95 封），验证对话流每页 40 封多页上滑不重不漏
+	heavySender := "contact-210@sender.example"
+	for m := 1; m <= 94; m++ {
+		if _, _, err := st.SaveMessage(MessageInsert{
+			AccountID:   acc.ID,
+			UID:         uid,
+			FromName:    "Contact 210",
+			FromAddress: heavySender,
+			ToAddress:   "owner@example.com",
+			Subject:     fmt.Sprintf("History #%02d", m),
+			TextBody:    fmt.Sprintf("Body #%02d", m),
+			ReceivedAt:  baseTime.Add(time.Duration(totalSenders+m) * time.Minute),
+			IsRead:      true,
+		}); err != nil {
+			t.Fatalf("SaveMessage heavy #%d failed: %v", m, err)
+		}
+		uid++
+	}
+
+	page1, err := st.QueryTGThreadsView("sender", ThreadQuery{Limit: 160, Offset: 0})
+	if err != nil {
+		t.Fatalf("page1 QueryTGThreadsView failed: %v", err)
+	}
+	if page1.Total != totalSenders || len(page1.Senders) != 160 {
+		t.Fatalf("unexpected page1 count: total=%d len=%d", page1.Total, len(page1.Senders))
+	}
+
+	page2, err := st.QueryTGThreadsView("sender", ThreadQuery{Limit: 160, Offset: 160})
+	if err != nil {
+		t.Fatalf("page2 QueryTGThreadsView failed: %v", err)
+	}
+	if page2.Total != totalSenders || len(page2.Senders) != 50 {
+		t.Fatalf("unexpected page2 count: total=%d len=%d", page2.Total, len(page2.Senders))
+	}
+
+	seenSenders := make(map[string]struct{}, totalSenders)
+	for _, s := range append(append([]SenderThread{}, page1.Senders...), page2.Senders...) {
+		if _, dup := seenSenders[s.SenderKey]; dup {
+			t.Fatalf("duplicate sender across pages: %s", s.SenderKey)
+		}
+		seenSenders[s.SenderKey] = struct{}{}
+	}
+	if len(seenSenders) != totalSenders {
+		t.Fatalf("merged senders mismatch: got %d want %d", len(seenSenders), totalSenders)
+	}
+
+	// 验证单会话 95 封邮件分 3 页（40 + 40 + 15）按时间倒序无重无漏
+	var allChatMsgs []ChatBubbleMessage
+	for offset := 0; offset < 95; offset += 40 {
+		items, total, err := st.ListChatMessages(ChatMessageQuery{
+			SenderKey: heavySender,
+			Limit:     40,
+			Offset:    offset,
+		})
+		if err != nil {
+			t.Fatalf("ListChatMessages offset=%d failed: %v", offset, err)
+		}
+		if total != 95 {
+			t.Fatalf("unexpected total messages: got %d want 95", total)
+		}
+		allChatMsgs = append(allChatMsgs, items...)
+	}
+	if len(allChatMsgs) != 95 {
+		t.Fatalf("merged chat messages count mismatch: got %d want 95", len(allChatMsgs))
+	}
+	seenMsgIDs := make(map[int64]struct{}, 95)
+	for i, m := range allChatMsgs {
+		if _, dup := seenMsgIDs[m.ID]; dup {
+			t.Fatalf("duplicate message ID %d", m.ID)
+		}
+		seenMsgIDs[m.ID] = struct{}{}
+		if i > 0 && allChatMsgs[i-1].ReceivedAt.Before(m.ReceivedAt) {
+			t.Fatalf("chat messages out of descending order at index %d", i)
+		}
 	}
 }

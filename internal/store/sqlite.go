@@ -162,6 +162,9 @@ CREATE TABLE IF NOT EXISTS messages (
 	from_address TEXT NOT NULL DEFAULT '',
 	to_address TEXT NOT NULL DEFAULT '',
 	cc_address TEXT NOT NULL DEFAULT '',
+	reply_to TEXT NOT NULL DEFAULT '',
+	in_reply_to TEXT NOT NULL DEFAULT '',
+	references_header TEXT NOT NULL DEFAULT '',
 	sender_key TEXT NOT NULL DEFAULT '',
 	received_at DATETIME NOT NULL,
 	snippet TEXT NOT NULL DEFAULT '',
@@ -273,6 +276,15 @@ END;
 	if err := s.ensureColumn("messages", "cc_address", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("messages", "reply_to", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "in_reply_to", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "references_header", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	if _, err := s.writeDB.Exec(`
 		UPDATE accounts SET sort_order = id WHERE sort_order = 0;
 		CREATE INDEX IF NOT EXISTS idx_accounts_sort ON accounts(sort_order ASC, id ASC);
@@ -355,7 +367,10 @@ END;
 	return nil
 }
 
-const otpBackfillBatchSize = 200
+const (
+	otpBackfillBatchSize    = 200
+	otpBackfillMigrationKey = "migration_otp_v4"
+)
 
 type otpBackfillPatch struct {
 	id        int64
@@ -368,7 +383,7 @@ type otpBackfillPatch struct {
 // backfillOTPAndVerifyURLsOnce 在升级 OTP 规则、HTML 样式剥离器与 Magic Link 提取器后对存量邮件做分批幂等校准，防止大邮箱全表加载引发 OOM
 func (s *Store) backfillOTPAndVerifyURLsOnce() error {
 	var done string
-	err := s.readDB.QueryRow(`SELECT value FROM settings WHERE key = 'migration_otp_v3'`).Scan(&done)
+	err := s.readDB.QueryRow(`SELECT value FROM settings WHERE key = ?`, otpBackfillMigrationKey).Scan(&done)
 	if err == nil && done == "1" {
 		return nil
 	}
@@ -454,9 +469,9 @@ func (s *Store) backfillOTPAndVerifyURLsOnce() error {
 
 	if _, err := tx.Exec(`
 		INSERT INTO settings(key, value, updated_at)
-		VALUES('migration_otp_v3', '1', ?)
+		VALUES(?, '1', ?)
 		ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at
-	`, time.Now().UTC()); err != nil {
+	`, otpBackfillMigrationKey, time.Now().UTC()); err != nil {
 		return fmt.Errorf("写入回填完成标记失败: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

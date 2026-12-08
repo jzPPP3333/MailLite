@@ -614,6 +614,127 @@ func TestFlushSentAppendOpsIdempotentWithServerAutoSaveAndUIDPlus(t *testing.T) 
 	}
 }
 
+func TestSendMailSubjectOnlyOptionalBodyAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "subject_only.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("启动本地 Mock SMTP 监听失败: %v", err)
+	}
+	defer ln.Close()
+	mockPort := ln.Addr().(*net.TCPAddr).Port
+
+	rawCh := make(chan string, 1)
+	go func() {
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		tp := textproto.NewConn(conn)
+		_ = tp.PrintfLine("220 127.0.0.1 ESMTP MockMailLite")
+		var rawData string
+		for {
+			line, rErr := tp.ReadLine()
+			if rErr != nil {
+				return
+			}
+			upper := strings.ToUpper(line)
+			switch {
+			case strings.HasPrefix(upper, "EHLO") || strings.HasPrefix(upper, "HELO"):
+				_ = tp.PrintfLine("250-127.0.0.1 Hello")
+				_ = tp.PrintfLine("250 AUTH PLAIN LOGIN")
+			case strings.HasPrefix(upper, "AUTH "):
+				_ = tp.PrintfLine("235 2.7.0 Authentication successful")
+			case strings.HasPrefix(upper, "MAIL FROM:"), strings.HasPrefix(upper, "RCPT TO:"):
+				_ = tp.PrintfLine("250 OK")
+			case upper == "DATA":
+				_ = tp.PrintfLine("354 End data with <CR><LF>.<CR><LF>")
+				dataBytes, dErr := io.ReadAll(tp.DotReader())
+				if dErr != nil {
+					return
+				}
+				rawData = string(dataBytes)
+				_ = tp.PrintfLine("250 2.0.0 Queued")
+			case upper == "QUIT":
+				_ = tp.PrintfLine("221 2.0.0 Bye")
+				rawCh <- rawData
+				return
+			default:
+				_ = tp.PrintfLine("250 OK")
+			}
+		}
+	}()
+
+	disabled := false
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:     "sender@company.test",
+		Provider:  "custom",
+		IMAPHost:  "127.0.0.1",
+		IMAPPort:  993,
+		SMTPHost:  "127.0.0.1",
+		SMTPPort:  mockPort,
+		Password:  "secret-pass",
+		ProxyMode: "direct",
+		Enabled:   &disabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(st, notify.NewHub(), filepath.Join(dir, "atts"))
+	defer mgr.Stop()
+
+	// 1. 主题、正文与附件全部为空时，必须拒绝发送
+	if _, err := mgr.SendMail(context.Background(), SendMailInput{
+		AccountID: acc.ID,
+		To:        "peer@example.com",
+		Subject:   "   ",
+		TextBody:  "   ",
+	}); err == nil {
+		t.Fatalf("主题与正文均为空且无附件时应当拒绝发送")
+	}
+
+	// 2. 仅填写主题、正文完全留空（内容可选）时，应当正常发送并落库
+	summary, err := mgr.SendMail(context.Background(), SendMailInput{
+		AccountID: acc.ID,
+		To:        "peer@example.com",
+		Subject:   "已确认收到，无需额外正文",
+		TextBody:  "",
+	})
+	if err != nil {
+		t.Fatalf("仅填写主题、空正文发信应当成功，实际失败: %v", err)
+	}
+	if summary.Subject != "已确认收到，无需额外正文" || summary.Direction != "outbound" {
+		t.Fatalf("落库邮件摘要不符: %+v", summary)
+	}
+
+	select {
+	case rawMIME := <-rawCh:
+		parsed, pErr := ParseRawMessage([]byte(rawMIME), t.TempDir(), acc.ID, 901, time.Now())
+		if pErr != nil {
+			t.Fatalf("解析空正文 MIME 邮件失败: %v", pErr)
+		}
+		if parsed.Subject != "已确认收到，无需额外正文" {
+			t.Fatalf("解析出的主题不符: got=%q", parsed.Subject)
+		}
+		if strings.TrimSpace(parsed.TextBody) != "" {
+			t.Fatalf("空正文邮件解析后应保持空正文，实际 got=%q", parsed.TextBody)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("等待本地 Mock SMTP 接收超时")
+	}
+}
+
 func newBufioReader(r io.Reader) *bufio.Reader {
 	return bufio.NewReader(r)
 }
@@ -630,4 +751,195 @@ func parseDecInt(s string) int {
 	var n int
 	_, _ = fmt.Sscanf(strings.TrimSpace(s), "%d", &n)
 	return n
+}
+
+func TestSendMailMultiTurnReplyPreservesReferencesChain(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "multiturn_smtp.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("启动本地 Mock SMTP 失败: %v", err)
+	}
+	defer ln.Close()
+	mockPort := ln.Addr().(*net.TCPAddr).Port
+
+	rawPayloads := make(chan string, 4)
+	go func() {
+		for {
+			conn, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				tp := textproto.NewConn(c)
+				_ = tp.PrintfLine("220 127.0.0.1 ESMTP MockMultiTurn")
+				for {
+					line, rErr := tp.ReadLine()
+					if rErr != nil {
+						return
+					}
+					upper := strings.ToUpper(line)
+					switch {
+					case strings.HasPrefix(upper, "EHLO") || strings.HasPrefix(upper, "HELO"):
+						_ = tp.PrintfLine("250-127.0.0.1 Hello")
+						_ = tp.PrintfLine("250 AUTH PLAIN LOGIN")
+					case strings.HasPrefix(upper, "AUTH "):
+						_ = tp.PrintfLine("235 2.7.0 OK")
+					case strings.HasPrefix(upper, "MAIL FROM:"), strings.HasPrefix(upper, "RCPT TO:"):
+						_ = tp.PrintfLine("250 OK")
+					case upper == "DATA":
+						_ = tp.PrintfLine("354 End data with <CR><LF>.<CR><LF>")
+						b, dErr := io.ReadAll(tp.DotReader())
+						if dErr != nil {
+							return
+						}
+						rawPayloads <- string(b)
+						_ = tp.PrintfLine("250 2.0.0 Queued")
+					case upper == "QUIT":
+						_ = tp.PrintfLine("221 Bye")
+						return
+					default:
+						_ = tp.PrintfLine("250 OK")
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	disabled := false
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:       "me@studio.test",
+		DisplayName: "Studio Dev",
+		Provider:    "custom",
+		IMAPHost:    "127.0.0.1",
+		IMAPPort:    993,
+		SMTPHost:    "127.0.0.1",
+		SMTPPort:    mockPort,
+		Password:    "pass-123",
+		ProxyMode:   "direct",
+		Enabled:     &disabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(st, notify.NewHub(), filepath.Join(dir, "atts"))
+	defer mgr.Stop()
+
+	// 第 1 轮：A 发起首封入站邮件 (root)
+	msgAID, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         1,
+		MessageID:   "turn1-root@partner.test",
+		Subject:     "Architecture Proposal",
+		FromAddress: "alice@partner.test",
+		ToAddress:   acc.Email,
+		ReceivedAt:  time.Now().Add(-30 * time.Minute),
+		TextBody:    "Initial proposal.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 第 2 轮：B 本地回复 A
+	sentB, err := mgr.SendMail(context.Background(), SendMailInput{
+		AccountID:    acc.ID,
+		To:           "alice@partner.test",
+		TextBody:     "Looks good, one question.",
+		ReplyToMsgID: msgAID,
+	})
+	if err != nil {
+		t.Fatalf("第 2 轮回复发送失败: %v", err)
+	}
+	rawB := <-rawPayloads
+	parsedB, err := ParseRawMessage([]byte(rawB), t.TempDir(), acc.ID, 901, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsedB.InReplyTo != "<turn1-root@partner.test>" || parsedB.References != "<turn1-root@partner.test>" {
+		t.Fatalf("第 2 轮 MIME 线程头异常: inReplyTo=%q, refs=%q", parsedB.InReplyTo, parsedB.References)
+	}
+	storedB, err := st.GetMessage(sentB.ID)
+	if err != nil || storedB.InReplyTo != "<turn1-root@partner.test>" || storedB.References != "<turn1-root@partner.test>" {
+		t.Fatalf("第 2 轮落库线程头异常: %+v, err=%v", storedB, err)
+	}
+
+	// 第 3 轮：C 对方回复 B（携带两代 References）
+	msgBToken := "<" + sentB.MessageID + ">"
+	msgCID, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         2,
+		MessageID:   "turn3-answer@partner.test",
+		Subject:     "Re: Architecture Proposal",
+		FromAddress: "alice@partner.test",
+		ToAddress:   acc.Email,
+		InReplyTo:   msgBToken,
+		References:  "<turn1-root@partner.test> " + msgBToken,
+		ReceivedAt:  time.Now().Add(-10 * time.Minute),
+		TextBody:    "Here is the answer.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 第 4 轮：D 本地再回复 C（应完整保留 <turn1> <turn2> <turn3> 3 代祖先链）
+	sentD, err := mgr.SendMail(context.Background(), SendMailInput{
+		AccountID:    acc.ID,
+		To:           "alice@partner.test",
+		TextBody:     "Thanks, approved!",
+		ReplyToMsgID: msgCID,
+	})
+	if err != nil {
+		t.Fatalf("第 4 轮回复发送失败: %v", err)
+	}
+	rawD := <-rawPayloads
+	parsedD, err := ParseRawMessage([]byte(rawD), t.TempDir(), acc.ID, 902, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRefsD := "<turn1-root@partner.test> " + msgBToken + " <turn3-answer@partner.test>"
+	if parsedD.InReplyTo != "<turn3-answer@partner.test>" || parsedD.References != wantRefsD {
+		t.Fatalf("第 4 轮 MIME References 断链:\ngot irt =%q\ngot refs=%q\nwant    =%q", parsedD.InReplyTo, parsedD.References, wantRefsD)
+	}
+	storedD, err := st.GetMessage(sentD.ID)
+	if err != nil || storedD.References != wantRefsD || storedD.InReplyTo != "<turn3-answer@partner.test>" {
+		t.Fatalf("第 4 轮落库 References 不完整: %+v, err=%v", storedD, err)
+	}
+
+	// 第 5 轮：E 本地接着自己刚发出的 D 继续补充回复（验证本地 SaveOutboundMessage 落库链可直接续接第 4 代）
+	sentE, err := mgr.SendMail(context.Background(), SendMailInput{
+		AccountID:    acc.ID,
+		To:           "alice@partner.test",
+		TextBody:     "P.S. Attached timeline tomorrow.",
+		ReplyToMsgID: sentD.ID,
+	})
+	if err != nil {
+		t.Fatalf("第 5 轮连续追回发送失败: %v", err)
+	}
+	rawE := <-rawPayloads
+	parsedE, err := ParseRawMessage([]byte(rawE), t.TempDir(), acc.ID, 903, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgDToken := "<" + sentD.MessageID + ">"
+	wantRefsE := wantRefsD + " " + msgDToken
+	if parsedE.InReplyTo != msgDToken || parsedE.References != wantRefsE {
+		t.Fatalf("第 5 轮本地追回 References 断链:\ngot irt =%q\ngot refs=%q\nwant    =%q", parsedE.InReplyTo, parsedE.References, wantRefsE)
+	}
+	storedE, err := st.GetMessage(sentE.ID)
+	if err != nil || storedE.References != wantRefsE {
+		t.Fatalf("第 5 轮落库 References 不符: %+v, err=%v", storedE, err)
+	}
 }

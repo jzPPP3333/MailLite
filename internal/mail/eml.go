@@ -353,6 +353,9 @@ func BuildEML(detail *store.MessageDetail, attachments []EMLAttachment) ([]byte,
 		toVal = "undisclosed-recipients:;"
 	}
 	ccVal := formatEMLAddressListField(detail.CcAddress, "")
+	replyToVal := formatEMLAddressListField(detail.ReplyTo, "")
+	inReplyToVal := NormalizeMessageIDHeader(detail.InReplyTo)
+	referencesVal := NormalizeMessageIDHeader(detail.References)
 	subjVal := encodeQHeaderIfNeeded(detail.Subject)
 
 	recvAt := detail.ReceivedAt
@@ -366,6 +369,9 @@ func BuildEML(detail *store.MessageDetail, attachments []EMLAttachment) ([]byte,
 	}
 
 	fmt.Fprintf(&buf, "From: %s\r\n", fromVal)
+	if replyToVal != "" {
+		fmt.Fprintf(&buf, "Reply-To: %s\r\n", replyToVal)
+	}
 	fmt.Fprintf(&buf, "To: %s\r\n", toVal)
 	if ccVal != "" {
 		fmt.Fprintf(&buf, "Cc: %s\r\n", ccVal)
@@ -373,6 +379,12 @@ func BuildEML(detail *store.MessageDetail, attachments []EMLAttachment) ([]byte,
 	fmt.Fprintf(&buf, "Subject: %s\r\n", subjVal)
 	fmt.Fprintf(&buf, "Date: %s\r\n", recvAt.Format(time.RFC1123Z))
 	fmt.Fprintf(&buf, "Message-ID: <%s>\r\n", msgID)
+	if inReplyToVal != "" {
+		writeFoldedMsgIDHeader(&buf, "In-Reply-To", inReplyToVal)
+	}
+	if referencesVal != "" {
+		writeFoldedMsgIDHeader(&buf, "References", referencesVal)
+	}
 	buf.WriteString("MIME-Version: 1.0\r\n")
 
 	htmlBody := restoreCIDReferences(detail.ID, detail.HTMLBody, detail.Attachments)

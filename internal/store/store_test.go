@@ -268,12 +268,36 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 	}
 	_ = st.Close()
 
-	// 模拟升级前状态：清除 migration_otp_v3 标记后重新打开触发自动修复
+	// 模拟升级前状态：仅存在旧版 migration_otp_v3='1' 标记且尚未写入新版 otpBackfillMigrationKey 时，重新打开应自动增量回填（包括小写混合验证码 6634f0）
+	spaceshipID, _, err := func() (int64, bool, error) {
+		tmpSt, oErr := Open(dbFile, vault)
+		if oErr != nil {
+			return 0, false, oErr
+		}
+		defer tmpSt.Close()
+		return tmpSt.SaveMessage(MessageInsert{
+			AccountID:   acc.ID,
+			UID:         568,
+			Subject:     "安全警报：检测到新设备或新位置登录尝试",
+			FromName:    "Spaceship",
+			FromAddress: "alert@spaceship.com",
+			ToAddress:   "1815974036@qq.com",
+			ReceivedAt:  time.Now(),
+			Snippet:     "只需将临时验证码复制并粘贴到 Spaceship 网站上的验证表单中。",
+			TextBody:    "只需将临时验证码复制并粘贴到 Spaceship 网站上的验证表单中。\n\n6634f0\n\n该代码将在发出请求后三十分钟失效。\n\n用户名：\n\nUser3333",
+			OTPCode:     "",
+		})
+	}()
+	if err != nil {
+		t.Fatalf("插入 Spaceship 待回填邮件失败: %v", err)
+	}
+
 	rawConn, err := sqlOpenForTest(dbFile)
 	if err != nil {
 		t.Fatalf("打开测试连接失败: %v", err)
 	}
-	_, _ = rawConn.Exec(`DELETE FROM settings WHERE key = 'migration_otp_v3'`)
+	_, _ = rawConn.Exec(`INSERT OR REPLACE INTO settings(key, value) VALUES('migration_otp_v3', '1')`)
+	_, _ = rawConn.Exec(`DELETE FROM settings WHERE key = ?`, otpBackfillMigrationKey)
 	_ = rawConn.Close()
 
 	reopened, err := Open(dbFile, vault)
@@ -291,6 +315,14 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 	}
 	if fixed.Snippet == "" || fixed.Snippet[:4] == "body" {
 		t.Fatalf("期望修复后摘要已剥离 CSS, 实际得到 %q", fixed.Snippet)
+	}
+
+	fixedSpaceship, err := reopened.GetMessage(spaceshipID)
+	if err != nil {
+		t.Fatalf("读取回填后 Spaceship 邮件失败: %v", err)
+	}
+	if fixedSpaceship.OTPCode != "6634f0" {
+		t.Fatalf("期望旧库升级自动回填小写混合验证码 6634f0, 实际得到 %q", fixedSpaceship.OTPCode)
 	}
 }
 
@@ -1087,7 +1119,7 @@ func TestBackfillOTPBatchedPagination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("打开测试连接失败: %v", err)
 	}
-	_, _ = rawConn.Exec(`DELETE FROM settings WHERE key = 'migration_otp_v3'`)
+	_, _ = rawConn.Exec(`DELETE FROM settings WHERE key = ?`, otpBackfillMigrationKey)
 	_ = rawConn.Close()
 
 	reopened, err := Open(dbFile, vault)
@@ -1917,5 +1949,273 @@ func TestUpdateAccountClearsStaleErrorOnReauthOrDisable(t *testing.T) {
 	}
 	if disabledAcc.Status != "disabled" || disabledAcc.LastError != "" {
 		t.Fatalf("停用账号后应为 disabled 且清空 last_error: status=%q, last_error=%q", disabledAcc.Status, disabledAcc.LastError)
+	}
+}
+
+func TestAccountProxyValidationAndNormalization(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "proxy_validation.db"), mustTestVault(t, dir))
+	if err != nil {
+		t.Fatalf("初始化数据库失败: %v", err)
+	}
+	defer st.Close()
+
+	// 1. CreateAccount 拒绝非法 proxy_mode
+	if _, err := st.CreateAccount(AccountInput{
+		Email:     "badmode@gmail.com",
+		Provider:  "gmail",
+		IMAPHost:  "imap.gmail.com",
+		IMAPPort:  993,
+		Password:  "abcd efgh ijkl mnop",
+		ProxyMode: "tunnel_only",
+	}); err == nil || !strings.Contains(err.Error(), "不支持的代理模式") {
+		t.Fatalf("期望拒绝非法 proxy_mode, 实际 err=%v", err)
+	}
+
+	// 2. CreateAccount 在 custom 模式下拒绝空 custom_proxy
+	if _, err := st.CreateAccount(AccountInput{
+		Email:       "emptycustom@gmail.com",
+		Provider:    "gmail",
+		IMAPHost:    "imap.gmail.com",
+		IMAPPort:    993,
+		Password:    "abcd efgh ijkl mnop",
+		ProxyMode:   "custom",
+		CustomProxy: "   ",
+	}); err == nil || !strings.Contains(err.Error(), "单独指定代理模式下必须填写自定义代理地址") {
+		t.Fatalf("期望拦截空 custom 代理, 实际 err=%v", err)
+	}
+
+	// 3. CreateAccount 拒绝缺少端口号或非法协议的 custom_proxy（含非 custom 模式附带的脏代理串）
+	for _, badProxy := range []string{"http://127.0.0.1", "127.0.0.1", "ftp://1.2.3.4:21", "socks5://1.2.3.4:70000"} {
+		if _, err := st.CreateAccount(AccountInput{
+			Email:       "badproxy@gmail.com",
+			Provider:    "gmail",
+			IMAPHost:    "imap.gmail.com",
+			IMAPPort:    993,
+			Password:    "abcd efgh ijkl mnop",
+			ProxyMode:   "custom",
+			CustomProxy: badProxy,
+		}); err == nil {
+			t.Fatalf("期望拒绝非法 custom_proxy %q", badProxy)
+		}
+	}
+
+	// 4. CreateAccount 支持静态住宅四段格式 host:port:user:pass 并规范化落库
+	acc, err := st.CreateAccount(AccountInput{
+		Email:       "residential@gmail.com",
+		Provider:    "gmail",
+		IMAPHost:    "imap.gmail.com",
+		IMAPPort:    993,
+		Password:    "abcd efgh ijkl mnop",
+		ProxyMode:   "CUSTOM",
+		CustomProxy: "socks5://198.51.100.25:1080:ispuser:pa#ss?1",
+	})
+	if err != nil {
+		t.Fatalf("创建四段自定义代理账号失败: %v", err)
+	}
+	const wantNormProxy = "socks5://ispuser:pa%23ss%3F1@198.51.100.25:1080"
+	if acc.ProxyMode != "custom" || acc.CustomProxy != wantNormProxy {
+		t.Fatalf("落库代理字段规范化不符: mode=%q, proxy=%q, want %q", acc.ProxyMode, acc.CustomProxy, wantNormProxy)
+	}
+
+	// 5. UpdateAccount 显式传 custom 且清空 custom_proxy 必须报错且不污染已存代理配置
+	if _, err := st.UpdateAccount(acc.ID, AccountInput{
+		Email:       acc.Email,
+		Provider:    acc.Provider,
+		IMAPHost:    acc.IMAPHost,
+		IMAPPort:    acc.IMAPPort,
+		ProxyMode:   "custom",
+		CustomProxy: "",
+	}); err == nil || !strings.Contains(err.Error(), "单独指定代理模式下必须填写自定义代理地址") {
+		t.Fatalf("UpdateAccount 未拦截置空 custom_proxy: %v", err)
+	}
+	reloaded, err := st.GetAccount(acc.ID)
+	if err != nil || reloaded.CustomProxy != wantNormProxy {
+		t.Fatalf("拦截失败的更新不应覆盖原 custom_proxy: got %+v, err=%v", reloaded, err)
+	}
+
+	// 6. UpdateAccount 拒绝非法 proxy_mode 与无端口 custom_proxy
+	if _, err := st.UpdateAccount(acc.ID, AccountInput{
+		ProxyMode: "invalid",
+	}); err == nil {
+		t.Fatalf("UpdateAccount 应拒绝非法 proxy_mode")
+	}
+	if _, err := st.UpdateAccount(acc.ID, AccountInput{
+		ProxyMode:   "custom",
+		CustomProxy: "127.0.0.1",
+	}); err == nil || !strings.Contains(err.Error(), "缺少端口号") {
+		t.Fatalf("UpdateAccount 应拒绝无端口 custom_proxy, err=%v", err)
+	}
+
+	// 7. UpdateAccount 局部更新非网络属性（未传 ProxyMode/CustomProxy）时保留原合法 custom 代理
+	renamed, err := st.UpdateAccount(acc.ID, AccountInput{
+		DisplayName: "美区独立住宅 IP",
+	})
+	if err != nil || renamed.ProxyMode != "custom" || renamed.CustomProxy != wantNormProxy {
+		t.Fatalf("局部更新 DisplayName 不应丢失原 custom 代理: %+v, err=%v", renamed, err)
+	}
+
+	// 8. UpdateAccount 切换为 direct 并清空 custom_proxy 应正常生效
+	directAcc, err := st.UpdateAccount(acc.ID, AccountInput{
+		ProxyMode:   "direct",
+		CustomProxy: "",
+	})
+	if err != nil || directAcc.ProxyMode != "direct" || directAcc.CustomProxy != "" {
+		t.Fatalf("切换回 direct 模式并清空代理失败: %+v, err=%v", directAcc, err)
+	}
+}
+
+func TestStoreReplyToAndMultiTurnReferencesPersistence(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "reply_thread_migrate.db")
+
+	// 先模拟升级前不含 reply_to / in_reply_to / references_header 列的存量旧版 messages 表，验证 ensureColumn 无损迁移
+	legacyDB, err := sqlOpenForTest(dbPath)
+	if err != nil {
+		t.Fatalf("打开模拟旧库失败: %v", err)
+	}
+	if _, err := legacyDB.Exec(`
+		CREATE TABLE messages (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			account_id INTEGER NOT NULL,
+			uid INTEGER NOT NULL,
+			message_id TEXT NOT NULL DEFAULT '',
+			subject TEXT NOT NULL DEFAULT '',
+			from_name TEXT NOT NULL DEFAULT '',
+			from_address TEXT NOT NULL DEFAULT '',
+			to_address TEXT NOT NULL DEFAULT '',
+			cc_address TEXT NOT NULL DEFAULT '',
+			sender_key TEXT NOT NULL DEFAULT '',
+			received_at DATETIME NOT NULL,
+			snippet TEXT NOT NULL DEFAULT '',
+			text_body TEXT NOT NULL DEFAULT '',
+			html_body TEXT NOT NULL DEFAULT '',
+			otp_code TEXT NOT NULL DEFAULT '',
+			is_read INTEGER NOT NULL DEFAULT 0,
+			is_starred INTEGER NOT NULL DEFAULT 0,
+			is_deleted INTEGER NOT NULL DEFAULT 0,
+			has_attachments INTEGER NOT NULL DEFAULT 0,
+			raw_size INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE(account_id, uid)
+		);
+	`); err != nil {
+		_ = legacyDB.Close()
+		t.Fatalf("创建模拟旧表失败: %v", err)
+	}
+	_ = legacyDB.Close()
+
+	vault := mustTestVault(t, dir)
+	st, err := Open(dbPath, vault)
+	if err != nil {
+		t.Fatalf("存量旧库 ensureColumn 迁移打开失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:     "agent@company.test",
+		Provider:  "custom",
+		IMAPHost:  "imap.company.test",
+		IMAPPort:  993,
+		Password:  "secret",
+		ProxyMode: "direct",
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	inID, inserted, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         11,
+		MessageID:   "<ticket-100-r2@helpdesk.test>",
+		Subject:     "Ticket #100 Follow-up",
+		FromName:    "Helpdesk Bot",
+		FromAddress: "noreply@helpdesk.test",
+		ToAddress:   "agent@company.test",
+		ReplyTo:     "customer@buyer.test, manager@buyer.test",
+		InReplyTo:   "<ticket-100-r1@company.test>",
+		References:  "<ticket-100-root@buyer.test> <ticket-100-r1@company.test>",
+		ReceivedAt:  now,
+		Snippet:     "Customer replied",
+		TextBody:    "Customer replied with details.",
+	})
+	if err != nil || !inserted {
+		t.Fatalf("SaveMessage 失败: inserted=%v, err=%v", inserted, err)
+	}
+
+	detail, err := st.GetMessage(inID)
+	if err != nil {
+		t.Fatalf("GetMessage 失败: %v", err)
+	}
+	if detail.ReplyTo != "customer@buyer.test, manager@buyer.test" {
+		t.Fatalf("GetMessage ReplyTo 不符: got=%q", detail.ReplyTo)
+	}
+	if detail.InReplyTo != "<ticket-100-r1@company.test>" {
+		t.Fatalf("GetMessage InReplyTo 不符: got=%q", detail.InReplyTo)
+	}
+	if detail.References != "<ticket-100-root@buyer.test> <ticket-100-r1@company.test>" {
+		t.Fatalf("GetMessage References 不符: got=%q", detail.References)
+	}
+
+	list, total, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Limit: 10})
+	if err != nil || total != 1 || list[0].ReplyTo != detail.ReplyTo {
+		t.Fatalf("ListMessages 未携带 ReplyTo: total=%d, list=%+v, err=%v", total, list, err)
+	}
+
+	bubbles, chatTotal, err := st.ListChatMessages(ChatMessageQuery{
+		AccountID: acc.ID,
+		SenderKey: "noreply@helpdesk.test",
+	})
+	if err != nil || chatTotal != 1 || bubbles[0].ReplyTo != detail.ReplyTo {
+		t.Fatalf("ListChatMessages 气泡未携带 ReplyTo: total=%d, bubbles=%+v, err=%v", chatTotal, bubbles, err)
+	}
+
+	// 验证 SaveOutboundMessage 落库保存 InReplyTo 与多轮 References，且远端 Sent 同 Message-ID 合并时不丢失
+	outSummary, err := st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		MessageID:   "ticket-100-r3@company.test",
+		Subject:     "Re: Ticket #100 Follow-up",
+		FromName:    "Support Agent",
+		FromAddress: acc.Email,
+		ToAddress:   "customer@buyer.test",
+		InReplyTo:   "<ticket-100-r2@helpdesk.test>",
+		References:  "<ticket-100-root@buyer.test> <ticket-100-r1@company.test> <ticket-100-r2@helpdesk.test>",
+		ReceivedAt:  now.Add(time.Minute),
+		Snippet:     "Resolved",
+		TextBody:    "We have resolved the issue.",
+	})
+	if err != nil {
+		t.Fatalf("SaveOutboundMessage 失败: %v", err)
+	}
+
+	outDetail, err := st.GetMessage(outSummary.ID)
+	if err != nil {
+		t.Fatalf("GetMessage 读取出站邮件失败: %v", err)
+	}
+	wantOutRefs := "<ticket-100-root@buyer.test> <ticket-100-r1@company.test> <ticket-100-r2@helpdesk.test>"
+	if outDetail.InReplyTo != "<ticket-100-r2@helpdesk.test>" || outDetail.References != wantOutRefs {
+		t.Fatalf("SaveOutboundMessage 未完整持久化线程头: inReplyTo=%q, refs=%q", outDetail.InReplyTo, outDetail.References)
+	}
+
+	mergedID, dupInserted, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "Sent",
+		UID:         305,
+		MessageID:   "ticket-100-r3@company.test",
+		Subject:     "Re: Ticket #100 Follow-up",
+		FromAddress: acc.Email,
+		ToAddress:   "customer@buyer.test",
+		Direction:   "outbound",
+		ReceivedAt:  now.Add(time.Minute),
+		TextBody:    "We have resolved the issue.",
+	})
+	if err != nil || dupInserted || mergedID != outSummary.ID {
+		t.Fatalf("远端 Sent 回拉合并异常: id=%d, inserted=%v, err=%v", mergedID, dupInserted, err)
+	}
+	afterMerge, err := st.GetMessage(outSummary.ID)
+	if err != nil || afterMerge.References != wantOutRefs || afterMerge.InReplyTo != "<ticket-100-r2@helpdesk.test>" {
+		t.Fatalf("远端 Sent 合并后不应丢失本地已存 References 链: %+v, err=%v", afterMerge, err)
 	}
 }
