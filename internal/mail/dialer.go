@@ -36,6 +36,9 @@ const InvalidCustomProxySentinel = "invalid://invalid-custom-proxy"
 // testHTTPSProxyRootCAs 仅供同包单测注入本地自签 HTTPS 代理根证书池，生产运行态恒为 nil（使用系统根证书池）
 var testHTTPSProxyRootCAs *x509.CertPool
 
+// testIMAPTLSRootCAs 仅供同包单测注入本地自签 IMAP TLS 测试证书池，生产运行态恒为 nil
+var testIMAPTLSRootCAs *x509.CertPool
+
 // bufferedConn 保证 HTTP CONNECT 握手期间 bufio.Reader 预读的字节不丢失
 type bufferedConn struct {
 	net.Conn
@@ -136,6 +139,7 @@ func DialIMAPTLS(ctx context.Context, host string, port int, proxyURL string, un
 		ServerName: host,
 		MinVersion: tls.VersionTLS12,
 		NextProtos: []string{"imap"},
+		RootCAs:    testIMAPTLSRootCAs,
 	}
 	tlsConn := tls.Client(rawConn, tlsCfg)
 	if err := tlsConn.HandshakeContext(dialCtx); err != nil {

@@ -33,12 +33,80 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, list)
 }
 
+func (s *Server) prepareAccountOAuthInput(r *http.Request, in *store.AccountInput, existing *store.Account) (string, error) {
+	if in == nil {
+		return "", nil
+	}
+	ticketID := strings.TrimSpace(in.OAuthTicket)
+	if ticketID != "" {
+		if s.manager == nil {
+			return "", fmt.Errorf("邮件管理器尚未就绪")
+		}
+		if _, err := s.manager.ResolveOAuthCredentialsFromInput(r.Context(), in, false); err != nil {
+			return "", err
+		}
+		return ticketID, nil
+	}
+
+	if strings.TrimSpace(in.OAuthRefreshToken) != "" {
+		if strings.TrimSpace(in.AuthType) == "" {
+			in.AuthType = store.AuthTypeOAuth2
+		}
+		settings, _ := s.store.GetSettings()
+		if strings.TrimSpace(in.OAuthClientID) == "" {
+			if existing != nil && strings.TrimSpace(existing.OAuthClientID) != "" {
+				in.OAuthClientID = existing.OAuthClientID
+			} else if strings.TrimSpace(settings.OutlookClientID) != "" {
+				in.OAuthClientID = settings.OutlookClientID
+			} else {
+				in.OAuthClientID = mail.DefaultOutlookClientID()
+			}
+		}
+		if strings.TrimSpace(in.OAuthClientID) == "" {
+			return "", fmt.Errorf("OAuth2 模式需要填写 Microsoft Entra 应用 Client ID")
+		}
+		if strings.TrimSpace(in.OAuthTenant) == "" {
+			if existing != nil && strings.TrimSpace(existing.OAuthTenant) != "" {
+				in.OAuthTenant = existing.OAuthTenant
+			} else if strings.TrimSpace(settings.OutlookTenant) != "" {
+				in.OAuthTenant = settings.OutlookTenant
+			} else {
+				in.OAuthTenant = "common"
+			}
+		}
+	}
+	return "", nil
+}
+
+func (s *Server) rememberDefaultOutlookClientIfEmpty(acc *store.Account) {
+	if acc == nil || acc.AuthType != store.AuthTypeOAuth2 || strings.TrimSpace(acc.OAuthClientID) == "" {
+		return
+	}
+	cfg, err := s.store.GetSettings()
+	if err != nil {
+		return
+	}
+	if strings.TrimSpace(cfg.OutlookClientID) != "" {
+		return
+	}
+	cfg.OutlookClientID = strings.TrimSpace(acc.OAuthClientID)
+	if strings.TrimSpace(cfg.OutlookTenant) == "" && strings.TrimSpace(acc.OAuthTenant) != "" {
+		cfg.OutlookTenant = strings.TrimSpace(acc.OAuthTenant)
+	}
+	_ = s.store.SaveSettings(cfg)
+}
+
 func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRemoteAdminAuth(w, r, "添加邮箱账号") {
 		return
 	}
 	var in store.AccountInput
 	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &in, false, "请求参数格式错误") {
+		return
+	}
+	ticketToConsume, err := s.prepareAccountOAuthInput(r, &in, nil)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	applyPresetDefaults(&in)
@@ -48,6 +116,10 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if ticketToConsume != "" && s.manager != nil {
+		_, _, _ = s.manager.ConsumeOAuthTicket(ticketToConsume)
+	}
+	s.rememberDefaultOutlookClientIfEmpty(acc)
 	if s.manager != nil {
 		go s.manager.ReloadAccount(acc.ID)
 	}
@@ -90,6 +162,16 @@ func (s *Server) handleBatchImportAccounts(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
+	settings, _ := s.store.GetSettings()
+	defaultClientID := strings.TrimSpace(settings.OutlookClientID)
+	if defaultClientID == "" {
+		defaultClientID = mail.DefaultOutlookClientID()
+	}
+	defaultTenant := strings.TrimSpace(settings.OutlookTenant)
+	if defaultTenant == "" {
+		defaultTenant = "common"
+	}
+
 	type itemFailure struct {
 		Line  string `json:"line"`
 		Error string `json:"error"`
@@ -98,24 +180,41 @@ func (s *Server) handleBatchImportAccounts(w http.ResponseWriter, r *http.Reques
 	var failed []itemFailure
 
 	for _, line := range validLines {
-		email, secret, proxySpec := parseBatchLineWithProxy(line)
-		if email == "" || secret == "" {
+		parsed := parseBatchAccountLine(line)
+		if parsed.email == "" || (parsed.secret == "" && parsed.refreshToken == "") {
 			failed = append(failed, itemFailure{
 				Line:  maskBatchLine(line),
-				Error: "无法识别「邮箱 + 密码/授权码」格式",
+				Error: "无法识别「邮箱 + 密码/授权码」或「邮箱 + RefreshToken + ClientID」格式",
 			})
 			continue
 		}
 
 		in := store.AccountInput{
-			Email:             email,
-			Password:          secret,
+			Email:             parsed.email,
+			Password:          parsed.secret,
 			InitialFetchLimit: req.InitialFetchLimit,
+		}
+		if parsed.isOAuth2 {
+			in.AuthType = store.AuthTypeOAuth2
+			in.OAuthProvider = "microsoft"
+			in.OAuthRefreshToken = parsed.refreshToken
+			in.OAuthClientID = parsed.clientID
+			if in.OAuthClientID == "" {
+				in.OAuthClientID = defaultClientID
+			}
+			in.OAuthTenant = defaultTenant
+			if in.OAuthClientID == "" {
+				failed = append(failed, itemFailure{
+					Line:  parsed.email,
+					Error: "OAuth2 账号缺少 Client ID（请在行末补充或先在设置中配置全局 Outlook Client ID）",
+				})
+				continue
+			}
 		}
 		applyPresetDefaults(&in)
 
-		if proxySpec != "" {
-			switch strings.ToLower(proxySpec) {
+		if parsed.proxySpec != "" {
+			switch strings.ToLower(parsed.proxySpec) {
 			case "direct":
 				in.ProxyMode = "direct"
 				in.CustomProxy = ""
@@ -123,14 +222,14 @@ func (s *Server) handleBatchImportAccounts(w http.ResponseWriter, r *http.Reques
 				in.ProxyMode = "auto_proxy"
 				in.CustomProxy = ""
 			default:
-				normalizedProxy, pErr := mail.ValidateProxyURL(proxySpec)
+				normalizedProxy, pErr := mail.ValidateProxyURL(parsed.proxySpec)
 				if pErr != nil || normalizedProxy == "" {
 					errText := "无效的自定义代理地址"
 					if pErr != nil {
 						errText = pErr.Error()
 					}
 					failed = append(failed, itemFailure{
-						Line:  email,
+						Line:  parsed.email,
 						Error: errText,
 					})
 					continue
@@ -143,11 +242,12 @@ func (s *Server) handleBatchImportAccounts(w http.ResponseWriter, r *http.Reques
 		acc, err := s.store.CreateAccount(in)
 		if err != nil {
 			failed = append(failed, itemFailure{
-				Line:  email,
+				Line:  parsed.email,
 				Error: err.Error(),
 			})
 			continue
 		}
+		s.rememberDefaultOutlookClientIfEmpty(acc)
 		created = append(created, *acc)
 		if s.manager != nil {
 			go s.manager.ReloadAccount(acc.ID)
@@ -221,8 +321,18 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "无效的账号 ID")
 		return
 	}
+	existing, err := s.store.GetAccount(id)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	var in store.AccountInput
 	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &in, false, "请求参数格式错误") {
+		return
+	}
+	ticketToConsume, err := s.prepareAccountOAuthInput(r, &in, existing)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	acc, err := s.store.UpdateAccount(id, in)
@@ -230,6 +340,10 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if ticketToConsume != "" && s.manager != nil {
+		_, _, _ = s.manager.ConsumeOAuthTicket(ticketToConsume)
+	}
+	s.rememberDefaultOutlookClientIfEmpty(acc)
 	if s.manager != nil {
 		if acc.Enabled && acc.InitialFetchLimit == store.FullSyncFetchLimit {
 			s.manager.DecorateAccount(acc)
@@ -321,6 +435,10 @@ func (s *Server) handleSyncAll(w http.ResponseWriter, r *http.Request) {
 
 func applyPresetDefaults(in *store.AccountInput) {
 	preset := mail.InferPreset(in.Email)
+	if strings.EqualFold(strings.TrimSpace(in.AuthType), store.AuthTypeOAuth2) && preset.Provider == "custom" {
+		// 企业自定义域名走 Microsoft OAuth2 时，默认使用 Microsoft 365 官方统一 IMAP 网关
+		preset = mail.InferPreset("user@outlook.com")
+	}
 	if strings.TrimSpace(in.Provider) == "" {
 		in.Provider = preset.Provider
 	}
@@ -337,6 +455,118 @@ func applyPresetDefaults(in *store.AccountInput) {
 		in.InitialFetchLimit = 50
 	} else if in.InitialFetchLimit < 0 {
 		in.InitialFetchLimit = store.FullSyncFetchLimit
+	}
+}
+
+type parsedBatchAccount struct {
+	email        string
+	secret       string
+	proxySpec    string
+	isOAuth2     bool
+	refreshToken string
+	clientID     string
+}
+
+func looksLikeRefreshToken(s string) bool {
+	t := strings.TrimSpace(s)
+	if len(t) < 16 || strings.ContainsAny(t, " \t\r\n") {
+		return false
+	}
+	if strings.HasPrefix(t, "M.") || strings.HasPrefix(t, "0.A") || strings.HasPrefix(t, "1.A") {
+		return true
+	}
+	return len(t) >= 48
+}
+
+func extractOAuthPair(a, b string) (refreshToken, clientID string, ok bool) {
+	ta := strings.TrimSpace(a)
+	tb := strings.TrimSpace(b)
+	if mail.IsValidUUID(tb) && looksLikeRefreshToken(ta) {
+		return ta, tb, true
+	}
+	if mail.IsValidUUID(ta) && looksLikeRefreshToken(tb) {
+		return tb, ta, true
+	}
+	return "", "", false
+}
+
+func splitBatchColumns(trimmed string) []string {
+	if strings.Contains(trimmed, "----") {
+		parts := strings.Split(trimmed, "----")
+		out := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if s := strings.TrimSpace(p); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	for _, sep := range []string{"|", ",", "\t"} {
+		if strings.Contains(trimmed, sep) {
+			parts := strings.Split(trimmed, sep)
+			out := make([]string, 0, len(parts))
+			for _, p := range parts {
+				if s := strings.TrimSpace(p); s != "" {
+					out = append(out, s)
+				}
+			}
+			return out
+		}
+	}
+	return nil
+}
+
+// parseBatchAccountLine 支持普通「邮箱 + 密码/授权码 [+ 代理]」及 Outlook OAuth2 导出格式：
+//   - email----password----refresh_token----client_id[----proxy]
+//   - email----password----client_id----refresh_token[----proxy]
+//   - email----refresh_token----client_id[----proxy]
+func parseBatchAccountLine(line string) parsedBatchAccount {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return parsedBatchAccount{}
+	}
+	cols := splitBatchColumns(trimmed)
+	if len(cols) == 0 {
+		if fields := strings.Fields(trimmed); len(fields) >= 3 && strings.Contains(fields[0], "@") {
+			cols = fields
+		}
+	}
+	if len(cols) >= 3 && strings.Contains(cols[0], "@") {
+		email := cols[0]
+		work := cols[1:]
+		proxySpec := ""
+		if len(work) >= 3 && looksLikeBatchProxyToken(work[len(work)-1]) {
+			proxySpec = work[len(work)-1]
+			work = work[:len(work)-1]
+		}
+		if len(work) == 2 {
+			if rt, cid, ok := extractOAuthPair(work[0], work[1]); ok {
+				return parsedBatchAccount{
+					email:        email,
+					proxySpec:    proxySpec,
+					isOAuth2:     true,
+					refreshToken: rt,
+					clientID:     cid,
+				}
+			}
+		} else if len(work) == 3 {
+			if rt, cid, ok := extractOAuthPair(work[1], work[2]); ok {
+				return parsedBatchAccount{
+					email:        email,
+					secret:       work[0],
+					proxySpec:    proxySpec,
+					isOAuth2:     true,
+					refreshToken: rt,
+					clientID:     cid,
+				}
+			}
+		}
+	}
+	em, sec, prx := parseBatchLineWithProxy(line)
+	return parsedBatchAccount{
+		email:     em,
+		secret:    sec,
+		proxySpec: prx,
 	}
 }
 

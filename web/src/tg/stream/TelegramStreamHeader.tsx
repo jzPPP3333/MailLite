@@ -261,6 +261,15 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                   </span>
                 )}
               </div>
+            ) : activeChat.kind === 'channel' &&
+              meta.channelAccount &&
+              isOfficialFeedbackEmail(meta.channelAccount.email) ? (
+              <SenderAvatar
+                address={meta.channelAccount.email}
+                name="MailLite"
+                sizeClass="w-7.5 h-7.5 shadow-2xs"
+                roundedClass="rounded-full"
+              />
             ) : null}
 
             <div className="min-w-0">

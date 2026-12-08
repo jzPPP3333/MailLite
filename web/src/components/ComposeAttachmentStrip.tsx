@@ -161,38 +161,63 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
 
   return (
     <>
-      <div className={isDock ? 'px-3 pt-2 space-y-1.5' : 'pt-1 space-y-2'}>
-        {/* 图片附件直显缩略图（带“图 1 / 图 2”编号角标 + 点击查看大图） */}
+      <div className={isDock ? 'px-3 pt-1.5 space-y-1.5' : 'pt-1 space-y-1.5'}>
+        {/* 图片附件紧凑直显缩略图（对齐微信引用图片高度：小小的也能看清，带贴边“图1 / 图2”角标 + 点击查看大图） */}
         {imageItems.length > 0 && (
           <div
             className={
               isDock
-                ? 'flex items-center gap-2 overflow-x-auto pb-0.5'
-                : 'flex flex-wrap gap-2 max-h-[212px] overflow-y-auto pr-0.5'
+                ? 'flex items-center gap-2.5 overflow-x-auto pt-1.5 pb-0.5 pr-1.5'
+                : 'flex flex-wrap items-center gap-2.5 pt-1.5 pr-1.5 max-h-[144px] overflow-y-auto'
             }
           >
             {imageItems.map((item) => {
               const src = urlMap.get(item.file);
               const badgeText = tr(`图 ${item.imageOrder}`, `Img ${item.imageOrder}`);
+              const compactBadgeText = tr(
+                `图${item.imageOrder}`,
+                `#${item.imageOrder}`
+              );
               const sizeText = formatTGBytes(item.file.size);
               return (
                 <div
                   key={`${item.file.name}-${item.originalIndex}`}
                   data-compose-image-order={item.imageOrder}
-                  className={`group/cimg relative flex flex-col rounded-xl border transition-colors overflow-hidden shrink-0 ${
-                    isDock
-                      ? 'w-[104px] bg-[#f6f6f8] hover:bg-[#efeff2] dark:bg-white/[0.06] dark:hover:bg-white/[0.09] border-black/[0.09] dark:border-white/[0.12]'
-                      : 'w-[136px] sm:w-[152px] bg-slate-100/90 hover:bg-slate-200/75 dark:bg-tg-input dark:hover:bg-tg-elevated border-slate-200/90 dark:border-tg-border'
-                  }`}
+                  className="group/cimg relative shrink-0"
                 >
-                  {/* 左上角图片序号徽标（方便对照编写“如图1”、“如图2”） */}
-                  <span
-                    className="pointer-events-none absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded-md bg-slate-900/72 dark:bg-black/75 text-white text-[10px] font-semibold leading-none tracking-tight backdrop-blur-[2px] tabular-nums shadow-2xs"
+                  {/* 图片缩略图画布：固定紧凑高度、按原图比例自然舒展宽度，无冗余底栏 */}
+                  <button
+                    type="button"
+                    onClick={() => setPreviewFile(item.file)}
+                    title={tr(
+                      `点击查看大图（${badgeText} · ${item.file.name} · ${sizeText}）`,
+                      `Click to view full image (${badgeText} · ${item.file.name} · ${sizeText})`
+                    )}
+                    className={`relative flex items-center justify-center overflow-hidden border transition-colors cursor-zoom-in ${
+                      isDock
+                        ? 'h-[40px] min-w-[40px] max-w-[88px] rounded-[8px] bg-black/[0.035] dark:bg-white/[0.07] border-black/[0.10] hover:border-tg-accent/65 dark:border-white/[0.14] dark:hover:border-tg-accent-soft/70'
+                        : 'h-[48px] sm:h-[52px] min-w-[48px] max-w-[112px] rounded-[9px] bg-slate-100/90 dark:bg-white/[0.07] border-slate-200/90 hover:border-blue-500/60 dark:border-white/[0.14] dark:hover:border-tg-accent-soft/70'
+                    }`}
                   >
-                    {badgeText}
-                  </span>
+                    {src ? (
+                      <img
+                        src={src}
+                        alt={`${badgeText} ${item.file.name}`}
+                        decoding="async"
+                        onError={() => handleImageError(item.file)}
+                        className="block max-h-full max-w-full w-auto h-auto object-contain"
+                      />
+                    ) : (
+                      <ImageIcon className="w-4 h-4 text-slate-400/70 dark:text-tg-subtle" />
+                    )}
 
-                  {/* 右上角移除按钮 */}
+                    {/* 左下角极简贴边编号角标（不遮挡画面主体，方便对照编写“如图1 / 如图2”） */}
+                    <span className="pointer-events-none absolute bottom-0 left-0 px-1 py-[1.5px] rounded-tr-[5px] bg-slate-950/72 dark:bg-black/78 text-white text-[9.5px] font-semibold leading-none tracking-tight tabular-nums">
+                      {compactBadgeText}
+                    </span>
+                  </button>
+
+                  {/* 右上角轻巧外挂移除按钮（外挂边沿，绝不挡住小缩略图内部画面） */}
                   <button
                     type="button"
                     onClick={(e) => {
@@ -204,57 +229,9 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
                       `移除${badgeText} ${item.file.name}`,
                       `Remove ${badgeText} ${item.file.name}`
                     )}
-                    className="absolute top-1.5 right-1.5 z-10 w-5 h-5 rounded-full bg-slate-900/62 hover:bg-rose-500 text-white/95 flex items-center justify-center backdrop-blur-[2px] transition-colors cursor-pointer shadow-2xs"
+                    className="absolute -top-1.5 -right-1.5 z-10 w-4 h-4 rounded-full bg-slate-800/85 hover:bg-rose-500 dark:bg-[#2c2c2e] dark:hover:bg-rose-500 text-white border border-white/85 dark:border-[#1c1c1e] flex items-center justify-center shadow-xs transition-colors cursor-pointer"
                   >
-                    <X className="w-3 h-3" />
-                  </button>
-
-                  {/* 图片缩略图画布（object-contain 完整展示内容，点击放大查看） */}
-                  <button
-                    type="button"
-                    onClick={() => setPreviewFile(item.file)}
-                    title={tr(
-                      `点击查看大图（${badgeText} · ${item.file.name}）`,
-                      `Click to view full image (${badgeText} · ${item.file.name})`
-                    )}
-                    className={`w-full flex items-center justify-center overflow-hidden cursor-zoom-in ${
-                      isDock
-                        ? 'h-[62px] bg-white/90 dark:bg-tg-canvas-deep'
-                        : 'h-[82px] sm:h-[90px] bg-white/95 dark:bg-tg-canvas-deep'
-                    }`}
-                  >
-                    {src ? (
-                      <img
-                        src={src}
-                        alt={`${badgeText} ${item.file.name}`}
-                        decoding="async"
-                        onError={() => handleImageError(item.file)}
-                        className="max-w-full max-h-full w-auto h-auto object-contain"
-                      />
-                    ) : (
-                      <ImageIcon className="w-5 h-5 text-slate-400/70 dark:text-tg-subtle" />
-                    )}
-                  </button>
-
-                  {/* 底部极简信息栏 */}
-                  <button
-                    type="button"
-                    onClick={() => setPreviewFile(item.file)}
-                    title={`${item.file.name} (${sizeText})`}
-                    className={`w-full text-left flex items-center justify-between gap-1 border-t cursor-zoom-in ${
-                      isDock
-                        ? 'px-1.5 py-1 border-black/[0.06] dark:border-white/[0.08] text-[10px] text-[#3a3a3c] dark:text-tg-text'
-                        : 'px-2 py-1 border-slate-200/80 dark:border-tg-border text-[10.5px] text-slate-700 dark:text-slate-200'
-                    }`}
-                  >
-                    <span className="truncate font-medium min-w-0">
-                      {item.file.name}
-                    </span>
-                    {!isDock && (
-                      <span className="text-[10px] text-slate-400 dark:text-tg-subtle shrink-0 tabular-nums">
-                        {sizeText}
-                      </span>
-                    )}
+                    <X className="w-2.5 h-2.5 stroke-[2.5]" />
                   </button>
                 </div>
               );

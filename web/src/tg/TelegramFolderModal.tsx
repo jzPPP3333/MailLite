@@ -23,7 +23,9 @@ import type {
   TGCustomFolder,
   TGCustomFolderInput,
 } from '../api/client';
+import { SenderAvatar } from '../components/SenderAvatar';
 import { useI18n } from '../i18n';
+import { isOfficialFeedbackEmail } from '../utils/officialFeedback';
 import {
   extractRootDomainPattern,
   getAvatarGradient,
@@ -830,11 +832,23 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
                         className="px-2.5 py-2 flex items-center justify-between gap-2.5 hover:bg-slate-100/80 dark:hover:bg-tg-panel-alt cursor-pointer transition-colors"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div
-                            className={`w-7 h-7 rounded-full bg-gradient-to-br ${grad} text-white font-bold text-[11px] flex items-center justify-center shrink-0`}
-                          >
-                            {ini}
-                          </div>
+                          <SenderAvatar
+                            address={item.address || item.key}
+                            name={
+                              isOfficialFeedbackEmail(item.address || item.key)
+                                ? 'MailLite'
+                                : item.name
+                            }
+                            sizeClass="w-7 h-7"
+                            roundedClass="rounded-full"
+                            tgFallback={
+                              <div
+                                className={`w-7 h-7 rounded-full bg-gradient-to-br ${grad} text-white font-bold text-[11px] flex items-center justify-center shrink-0`}
+                              >
+                                {ini}
+                              </div>
+                            }
+                          />
                           <div className="min-w-0">
                             <div className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
                               {item.name}

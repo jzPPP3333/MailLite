@@ -51,6 +51,10 @@ import { shouldAutoLoadNextOnScroll } from '../utils/pagination';
 import { formatLocalizedRelativeTime } from '../utils/time';
 import { getProviderDotColor } from './ProviderBadge';
 import { SenderAvatar } from './SenderAvatar';
+import {
+  FeedbackVersionPicker,
+  useFeedbackVersionState,
+} from './FeedbackVersionPicker';
 
 interface MessageListProps {
   messages: MessageSummary[];
@@ -144,6 +148,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   const { isEn, tr } = useI18n();
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [copiedFeedbackAddr, setCopiedFeedbackAddr] = useState(false);
+  const liteFeedbackVersion = useFeedbackVersionState();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const onLoadMoreRef = useRef(onLoadMore);
@@ -893,36 +898,50 @@ export const MessageList: React.FC<MessageListProps> = ({
                       )}
                 </p>
                 {IS_LITE_EDITION ? (
-                  <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await copyText(OFFICIAL_FEEDBACK_EMAIL);
-                        setCopiedFeedbackAddr(true);
-                        setTimeout(() => setCopiedFeedbackAddr(false), 1800);
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
-                    >
-                      {copiedFeedbackAddr ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-500" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      <span>
-                        {copiedFeedbackAddr
-                          ? tr('已复制', 'Copied')
-                          : tr('复制邮箱', 'Copy Email')}
-                      </span>
-                    </button>
-                    <a
-                      href={buildOfficialFeedbackMailto(
-                        tr('[MailLite 反馈] ', '[MailLite Feedback] ')
-                      )}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>{tr('系统邮件写信', 'System Mail')}</span>
-                    </a>
+                  <div className="mt-3 flex flex-col items-center gap-2">
+                    <FeedbackVersionPicker
+                      selection={liteFeedbackVersion.selection}
+                      detected={liteFeedbackVersion.detected}
+                      versionOptions={liteFeedbackVersion.versionOptions}
+                      onChange={liteFeedbackVersion.setSelection}
+                      onReset={liteFeedbackVersion.resetToDetected}
+                      placement="bottom"
+                      align="center"
+                      size="sm"
+                    />
+                    <div className="flex flex-wrap items-center justify-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await copyText(OFFICIAL_FEEDBACK_EMAIL);
+                          setCopiedFeedbackAddr(true);
+                          setTimeout(() => setCopiedFeedbackAddr(false), 1800);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
+                      >
+                        {copiedFeedbackAddr ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-500" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {copiedFeedbackAddr
+                            ? tr('已复制', 'Copied')
+                            : tr('复制邮箱', 'Copy Email')}
+                        </span>
+                      </button>
+                      <a
+                        href={buildOfficialFeedbackMailto(
+                          tr('[MailLite 反馈]', '[MailLite Feedback]'),
+                          liteFeedbackVersion.selection,
+                          tr
+                        )}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>{tr('系统邮件写信', 'System Mail')}</span>
+                      </a>
+                    </div>
                   </div>
                 ) : (
                   onOpenFeedbackCompose && (

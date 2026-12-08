@@ -13,6 +13,10 @@ import {
   type PreviewAttachmentTarget,
 } from '../components/AttachmentPreviewModal';
 import { SenderAvatar } from '../components/SenderAvatar';
+import {
+  FeedbackVersionPicker,
+  useFeedbackVersionState,
+} from '../components/FeedbackVersionPicker';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs, type DefaultMailBodyMode } from '../mailPrefs';
@@ -25,7 +29,9 @@ import {
   buildOfficialFeedbackMailto,
   getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
+  isOfficialFeedbackOutbound,
   resolveOfficialFeedbackDisplayName,
+  type FeedbackVersionSelection,
 } from '../utils/officialFeedback';
 import { shouldAutoLoadOlderOnScrollUp } from '../utils/pagination';
 import {
@@ -100,6 +106,7 @@ export interface ComposeDraftOptions {
   replyToMsgId?: number;
   forwardFromMsgId?: number;
   forwardedAttachmentsHint?: Attachment[];
+  feedbackVersion?: FeedbackVersionSelection;
 }
 
 interface TelegramBubbleStreamProps {
@@ -222,13 +229,17 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const [newBelowCount, setNewBelowCount] = useState(0);
   const [searchBarOpen, setSearchBarOpen] = useState(false);
   const [bubbleCtxMenu, setBubbleCtxMenu] = useState<BubbleContextMenuState | null>(null);
-  const [quotedMsg, setQuotedMsg] = useState<ChatBubbleMessage | null>(null);
+  const [quotedState, setQuotedState] = useState<{
+    chatIdentity: string;
+    msg: ChatBubbleMessage;
+  } | null>(null);
   const [richModeOverrideIds, setRichModeOverrideIds] = useState<Record<number, DefaultMailBodyMode>>({});
   const [previewTarget, setPreviewTarget] = useState<PreviewAttachmentTarget | null>(null);
   const [presetSubjectRequest, setPresetSubjectRequest] = useState<{
     text: string;
     nonce: number;
   } | null>(null);
+  const liteFeedbackVersion = useFeedbackVersionState();
 
   const [copiedId, setCopiedId] = useState<string | number | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
@@ -274,6 +285,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     return `sender:${activeChat.senderKey}`;
   }, [activeChat]);
 
+  const quotedMsg =
+    quotedState && quotedState.chatIdentity === chatIdentity
+      ? quotedState.msg
+      : null;
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -294,7 +310,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
       clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
-    setQuotedMsg(null);
+    setQuotedState(null);
     setPreviewTarget(null);
     setPresetSubjectRequest(null);
     setFullHTMLById({});
@@ -1101,7 +1117,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   const handleQuoteReply = (msg: ChatBubbleMessage) => {
     if (IS_LITE_EDITION) return;
-    setQuotedMsg(msg);
+    setQuotedState({ chatIdentity, msg });
     setTimeout(() => replyInputRef.current?.focus(), 20);
   };
 
@@ -1521,6 +1537,16 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
           {IS_LITE_EDITION ? (
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              <FeedbackVersionPicker
+                selection={liteFeedbackVersion.selection}
+                detected={liteFeedbackVersion.detected}
+                versionOptions={liteFeedbackVersion.versionOptions}
+                onChange={liteFeedbackVersion.setSelection}
+                onReset={liteFeedbackVersion.resetToDetected}
+                placement="bottom"
+                align="left"
+                size="sm"
+              />
               <button
                 type="button"
                 onClick={() =>
@@ -1544,7 +1570,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
               </button>
               <a
                 href={buildOfficialFeedbackMailto(
-                  tr('[MailLite 反馈] ', '[MailLite Feedback] ')
+                  tr('[MailLite 反馈]', '[MailLite Feedback]'),
+                  liteFeedbackVersion.selection,
+                  tr
                 )}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:text-tg-accent-soft text-[11.5px] font-medium transition-colors"
               >
@@ -1956,6 +1984,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
               const isOfficialSender =
                 isOfficialFeedbackEmail(msg.from_address) ||
                 isOfficialFeedbackEmail(msg.from_name);
+              const isOfficialOutbound = isOfficialFeedbackOutbound(
+                msg.account_email,
+                msg.from_address
+              );
 
               const avatarSeed = isOutbound
                 ? msg.account_email || 'me'
@@ -1996,13 +2028,22 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
                           {isOutbound ? (
-                            <div
-                              className={`w-9 h-9 rounded-full bg-gradient-to-br ${getAvatarGradient(
-                                avatarSeed
-                              )} text-white font-bold text-xs flex items-center justify-center shrink-0`}
-                            >
-                              {avatarInitials}
-                            </div>
+                            isOfficialOutbound ? (
+                              <SenderAvatar
+                                address={msg.account_email || msg.from_address || OFFICIAL_FEEDBACK_EMAIL}
+                                name="MailLite"
+                                sizeClass="w-9 h-9 shadow-2xs"
+                                roundedClass="rounded-full"
+                              />
+                            ) : (
+                              <div
+                                className={`w-9 h-9 rounded-full bg-gradient-to-br ${getAvatarGradient(
+                                  avatarSeed
+                                )} text-white font-bold text-xs flex items-center justify-center shrink-0`}
+                              >
+                                {avatarInitials}
+                              </div>
+                            )
                           ) : (
                             <SenderAvatar
                               address={msg.from_address || avatarSeed}
@@ -2158,18 +2199,36 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                           />
                         </div>
 
-                        <div
-                          title={
-                            msg.account_email
-                              ? tr(`发件邮箱: ${msg.account_email}`, `Sent from: ${msg.account_email}`)
-                              : undefined
-                          }
-                          className={`w-6.5 h-6.5 rounded-full bg-gradient-to-br ${getAvatarGradient(
-                            avatarSeed
-                          )} text-white font-bold text-[10px] flex items-center justify-center shrink-0 mb-0.5 shadow-2xs`}
-                        >
-                          {avatarInitials}
-                        </div>
+                        {isOfficialOutbound ? (
+                          <div
+                            title={
+                              msg.account_email
+                                ? tr(`发件邮箱: ${msg.account_email}`, `Sent from: ${msg.account_email}`)
+                                : undefined
+                            }
+                            className="shrink-0 mb-0.5"
+                          >
+                            <SenderAvatar
+                              address={msg.account_email || msg.from_address || OFFICIAL_FEEDBACK_EMAIL}
+                              name="MailLite"
+                              sizeClass="w-6.5 h-6.5 shadow-2xs"
+                              roundedClass="rounded-full"
+                            />
+                          </div>
+                        ) : (
+                          <div
+                            title={
+                              msg.account_email
+                                ? tr(`发件邮箱: ${msg.account_email}`, `Sent from: ${msg.account_email}`)
+                                : undefined
+                            }
+                            className={`w-6.5 h-6.5 rounded-full bg-gradient-to-br ${getAvatarGradient(
+                              avatarSeed
+                            )} text-white font-bold text-[10px] flex items-center justify-center shrink-0 mb-0.5 shadow-2xs`}
+                          >
+                            {avatarInitials}
+                          </div>
+                        )}
                       </div>
 
                       <div className="mt-1 pr-9 py-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-normal text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
@@ -2599,7 +2658,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
           copiedId={copiedId} quotedMsg={quotedMsg} replyInputRef={replyInputRef}
           inspectorOpen={inspectorOpen} presetSubjectRequest={presetSubjectRequest}
           onToggleInspector={onToggleInspector}
-          onClearQuotedMsg={() => setQuotedMsg(null)} onCopyTextWithKey={handleCopyTextWithKey}
+          onClearQuotedMsg={() => setQuotedState(null)}
+          onPreviewQuotedAttachment={(messageId, att) =>
+            setPreviewTarget({ messageId, attachment: att })
+          }
+          onCopyTextWithKey={handleCopyTextWithKey}
           onPrefAction={onPrefAction} onMarkChatAllRead={onMarkChatAllRead}
           onOpenComposeWithDraft={onOpenComposeWithDraft} onSentMessage={onSentMessage}
         />

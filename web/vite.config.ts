@@ -7,6 +7,58 @@ import tailwindcss from '@tailwindcss/vite';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
+function readBuildVersionMeta(): {
+  appVersion: string;
+  releaseVersions: string[];
+} {
+  let appVersion = 'v0.0.0';
+  try {
+    const pkgPath = path.join(rootDir, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+      version?: string;
+    };
+    const raw = (pkg.version || '').trim();
+    if (raw) {
+      appVersion = /^[vV]/.test(raw) ? `v${raw.slice(1)}` : `v${raw}`;
+    }
+  } catch {
+    // 忽略读取异常，交由运行时接口兜底
+  }
+
+  const releaseVersions: string[] = [];
+  const seen = new Set<string>();
+  const addVer = (ver: string) => {
+    const clean = ver.trim();
+    if (!clean) return;
+    const normalized = /^[vV]/.test(clean) ? `v${clean.slice(1)}` : `v${clean}`;
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    releaseVersions.push(normalized);
+  };
+
+  if (appVersion !== 'v0.0.0') {
+    addVer(appVersion);
+  }
+
+  try {
+    const changelogPath = path.resolve(rootDir, '../CHANGELOG.md');
+    if (fs.existsSync(changelogPath)) {
+      const md = fs.readFileSync(changelogPath, 'utf8');
+      const regex = /^##\s+\[(v[0-9][^\]]*)\]/gm;
+      let match: RegExpExecArray | null;
+      while ((match = regex.exec(md)) !== null) {
+        addVer(match[1]);
+        if (releaseVersions.length >= 12) break;
+      }
+    }
+  } catch {
+    // Docker 等裁剪构建上下文不含 CHANGELOG.md 时安全回退
+  }
+
+  return { appVersion, releaseVersions };
+}
+
 function mailliteEditionHtmlPlugin(isLite: boolean, outDir: string): Plugin {
   return {
     name: 'maillite-edition-html',
@@ -43,12 +95,19 @@ function mailliteEditionHtmlPlugin(isLite: boolean, outDir: string): Plugin {
 
 export default defineConfig(() => {
   const isLite = process.env.VITE_EDITION === 'lite';
+  const buildVersionMeta = readBuildVersionMeta();
   const outDir = path.resolve(
     rootDir,
     isLite ? '../internal/server/dist_lite' : '../internal/server/dist'
   );
   return {
     publicDir: 'public',
+    define: {
+      __MAILLITE_APP_VERSION__: JSON.stringify(buildVersionMeta.appVersion),
+      __MAILLITE_RELEASE_VERSIONS__: JSON.stringify(
+        buildVersionMeta.releaseVersions
+      ),
+    },
     plugins: [react(), tailwindcss(), mailliteEditionHtmlPlugin(isLite, outDir)],
     build: {
       outDir,

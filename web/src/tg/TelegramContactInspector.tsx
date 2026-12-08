@@ -376,6 +376,13 @@ export const TelegramContactInspector: React.FC<
                 </span>
               )}
             </div>
+          ) : isOfficialFeedbackEmail(channelAccount?.email) ? (
+            <SenderAvatar
+              address={channelAccount?.email || OFFICIAL_FEEDBACK_EMAIL}
+              name="MailLite"
+              sizeClass="w-16 h-16 shadow-xs"
+              roundedClass="rounded-full"
+            />
           ) : (
             <div
               className={`w-16 h-16 rounded-full bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-lg shadow-xs`}

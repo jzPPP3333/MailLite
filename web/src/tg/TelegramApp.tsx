@@ -183,6 +183,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [composeForwardedAttachmentsHint, setComposeForwardedAttachmentsHint] = useState<
     Attachment[] | undefined
   >(undefined);
+  const [composeInitialFeedbackVersion, setComposeInitialFeedbackVersion] =
+    useState<import('../utils/officialFeedback').FeedbackVersionSelection | null>(
+      null
+    );
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [triageOpen, setTriageOpen] = useState(false);
@@ -759,6 +763,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       setComposeReplyToMsgId(options?.replyToMsgId);
       setComposeForwardFromMsgId(options?.forwardFromMsgId);
       setComposeForwardedAttachmentsHint(options?.forwardedAttachmentsHint);
+      setComposeInitialFeedbackVersion(options?.feedbackVersion ?? null);
       setComposeOpen(true);
     },
     [activeChat, accountScopeId, roomAccountScopeId]
@@ -1740,6 +1745,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             replyToMsgId={composeReplyToMsgId}
             forwardFromMsgId={composeForwardFromMsgId}
             forwardedAttachmentsHint={composeForwardedAttachmentsHint}
+            initialFeedbackVersion={composeInitialFeedbackVersion}
             onClose={() => {
               setComposeOpen(false);
               setComposeMode('compose');
@@ -1750,6 +1756,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
               setComposeReplyToMsgId(undefined);
               setComposeForwardFromMsgId(undefined);
               setComposeForwardedAttachmentsHint(undefined);
+              setComposeInitialFeedbackVersion(null);
             }}
             onSent={handleSentMessage}
           />

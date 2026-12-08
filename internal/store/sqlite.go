@@ -38,6 +38,8 @@ type SystemSettings struct {
 	TOTPEnabled            bool   `json:"totp_enabled"`
 	TOTPSecret             string `json:"totp_secret,omitempty"`
 	SessionEpoch           int    `json:"session_epoch"`
+	OutlookClientID        string `json:"outlook_client_id"`
+	OutlookTenant          string `json:"outlook_tenant"`
 }
 
 // DefaultSettings 返回开箱即用的默认系统配置（默认零正文外传：关闭后台静默预翻译）
@@ -59,6 +61,8 @@ func DefaultSettings() SystemSettings {
 		DisableOnlineTranslate: false,
 		TGOnlyOTP:              false,
 		SessionEpoch:           1,
+		OutlookClientID:        strings.TrimSpace(os.Getenv("MAILBOX_OUTLOOK_CLIENT_ID")),
+		OutlookTenant:          "common",
 	}
 }
 
@@ -141,7 +145,10 @@ CREATE TABLE IF NOT EXISTS accounts (
 	imap_port INTEGER NOT NULL DEFAULT 993,
 	smtp_host TEXT NOT NULL DEFAULT '',
 	smtp_port INTEGER NOT NULL DEFAULT 0,
-	encrypted_password TEXT NOT NULL,
+	auth_type TEXT NOT NULL DEFAULT 'password',
+	encrypted_password TEXT NOT NULL DEFAULT '',
+	encrypted_oauth TEXT NOT NULL DEFAULT '',
+	oauth_meta TEXT NOT NULL DEFAULT '',
 	proxy_mode TEXT NOT NULL DEFAULT 'auto_proxy',
 	custom_proxy TEXT NOT NULL DEFAULT '',
 	initial_fetch_limit INTEGER NOT NULL DEFAULT 50,
@@ -275,6 +282,15 @@ END;
 		return err
 	}
 	if err := s.ensureColumn("accounts", "smtp_port", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("accounts", "auth_type", "TEXT NOT NULL DEFAULT 'password'"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("accounts", "encrypted_oauth", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("accounts", "oauth_meta", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	if err := s.ensureColumn("messages", "cc_address", "TEXT NOT NULL DEFAULT ''"); err != nil {
@@ -966,6 +982,14 @@ func (s *Store) GetSettings() (SystemSettings, error) {
 	}
 	if cfg.SessionEpoch <= 0 {
 		cfg.SessionEpoch = 1
+	}
+	if strings.TrimSpace(cfg.OutlookClientID) == "" {
+		if envCID := strings.TrimSpace(os.Getenv("MAILBOX_OUTLOOK_CLIENT_ID")); envCID != "" {
+			cfg.OutlookClientID = envCID
+		}
+	}
+	if strings.TrimSpace(cfg.OutlookTenant) == "" {
+		cfg.OutlookTenant = "common"
 	}
 	return cfg, nil
 }
