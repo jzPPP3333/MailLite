@@ -350,3 +350,30 @@ func TestTGBotPollerReloadAndStopRaceFree(t *testing.T) {
 		t.Fatalf("unexpected getUpdates calls after Stop(): before=%d after=%d", pollsAtStop, totalPolls.Load())
 	}
 }
+
+func TestTelegramCopyTextButtonMarkup(t *testing.T) {
+	text, markup := formatTGIncomingMessage(store.MessageSummary{
+		AccountEmail: "dev@example.com",
+		FromName:     "GitHub",
+		FromAddress:  "noreply@github.com",
+		ToAddress:    "dev@example.com",
+		Subject:      "GitHub Code",
+		OTPCode:      "849201",
+		VerifyURL:    "https://github.com/login/device",
+	}, "https://mail.example.com")
+	if !strings.Contains(text, "849201") || markup == nil {
+		t.Fatalf("expected OTP text and inline markup, got text=%q markup=%v", text, markup)
+	}
+	mMap, ok := markup.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected markup type: %T", markup)
+	}
+	kb, ok := mMap["inline_keyboard"].([][]map[string]any)
+	if !ok || len(kb) < 2 {
+		t.Fatalf("expected 2 rows in inline_keyboard, got %+v", mMap)
+	}
+	copyObj, ok := kb[0][0]["copy_text"].(map[string]string)
+	if !ok || copyObj["text"] != "849201" {
+		t.Fatalf("expected Bot API 7.11 copy_text=849201 in row 0, got %+v", kb[0][0])
+	}
+}

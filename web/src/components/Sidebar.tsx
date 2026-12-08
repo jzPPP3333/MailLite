@@ -589,17 +589,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
               title={
                 feedbackUnread > 0
                   ? tr(
-                      `MailLite 官方反馈 · ${feedbackUnread} 封未读官方回复`,
-                      `MailLite Official Feedback · ${feedbackUnread} unread`
+                      `MailLite 官方反馈 Bot · ${feedbackUnread} 封未读官方回复`,
+                      `MailLite Feedback Bot · ${feedbackUnread} unread`
                     )
                   : feedbackTotal > 0
                   ? tr(
-                      `查看与 MailLite 官方的 ${feedbackTotal} 封反馈往来`,
-                      `View ${feedbackTotal} feedback emails with MailLite`
+                      `查看与 MailLite 官方反馈 Bot 的 ${feedbackTotal} 封对话往来`,
+                      `View ${feedbackTotal} emails with MailLite Feedback Bot`
                     )
                   : tr(
-                      '给 MailLite 官方提反馈或建议 (feedback@maillite.dev)',
-                      'Send feedback or suggestions to MailLite (feedback@maillite.dev)'
+                      '与 MailLite 官方反馈 Bot 对话 (feedback@maillite.dev)',
+                      'Chat with MailLite Feedback Bot (feedback@maillite.dev)'
                     )
               }
               className={`relative px-2.5 py-2 rounded-[10px] border text-xs font-semibold transition-all flex items-center gap-1.5 shrink-0 cursor-pointer ${

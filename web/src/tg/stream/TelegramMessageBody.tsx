@@ -350,6 +350,7 @@ interface TelegramMessageBodyProps {
   allowRemoteImages: boolean;
   transErr?: string;
   copiedId: string | number | null;
+  hideInlineOTPActions?: boolean;
   onToggleExpand: () => void;
   onContentResize: () => void;
   onCopyTextWithKey: (val: string, key: string | number) => void;
@@ -360,7 +361,7 @@ interface TelegramMessageBodyProps {
 
 export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
   variant, isOutbound = false, msg, bodyState, expanded, hasCachedFullHTML, loadingFullContent,
-  resolvedTheme, allowRemoteImages, transErr, copiedId, onToggleExpand,
+  resolvedTheme, allowRemoteImages, transErr, copiedId, hideInlineOTPActions = false, onToggleExpand,
   onContentResize, onCopyTextWithKey, onChangeModeOverride, onOpenHTMLModal,
   onPreviewAttachment,
 }) => {
@@ -490,7 +491,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
         />
       )}
 
-      {msg.otp_code && (
+      {msg.otp_code && !hideInlineOTPActions && (
         <div className="mt-2 rounded-xl overflow-hidden border border-emerald-200/90 dark:border-emerald-800/60 bg-emerald-50/90 dark:bg-emerald-950/45">
           <div className="px-3 py-1.5 flex items-center justify-between gap-3">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -522,7 +523,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
         </div>
       )}
 
-      {smartActionLink && (
+      {smartActionLink && !hideInlineOTPActions && (
         <div className="mt-2 grid grid-cols-5 gap-1.5">
           <a
             href={smartActionLink.url}

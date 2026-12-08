@@ -230,8 +230,8 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 
-		// 外部自动化接码只读接口走独立的 Bearer / Query APIToken 校验
-		if strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		// 外部自动化接码只读接口与零正文子 Bot 隔离舱接口走独立的 Bearer / Query Token 校验
+		if strings.HasPrefix(r.URL.Path, "/api/v1/") || strings.HasPrefix(r.URL.Path, "/api/bot/v1/") {
 			s.mux.ServeHTTP(w, r)
 			return
 		}
@@ -952,6 +952,19 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/otp/latest", s.handleAutomationLatestOTP)
 	s.mux.HandleFunc("GET /api/v1/messages", s.handleAutomationListMessages)
 	s.mux.HandleFunc("GET /api/tg/otp-bot/audit", s.handleOTPBotAudit)
+	s.mux.HandleFunc("POST /api/tg/otp-bot/interact", s.handleTGOTPBotInteract)
+
+	// 零信件内容隔离舱（Zero-Content Airlock · mhb_* 子 Bot 专属只读网关）与站内子 Bot 管理接口
+	s.mux.HandleFunc("GET /api/bot/v1/getMe", s.handleBotAirlockGetMe)
+	s.mux.HandleFunc("GET /api/bot/v1/otp/wait", s.handleBotAirlockWaitOTP)
+	s.mux.HandleFunc("GET /api/bot/v1/otp/list", s.handleBotAirlockListOTP)
+	s.mux.HandleFunc("GET /api/bot/v1/getUpdates", s.handleBotAirlockGetUpdates)
+	s.mux.HandleFunc("GET /api/tg/bots", s.handleListAgentBots)
+	s.mux.HandleFunc("POST /api/tg/bots", s.handleCreateAgentBot)
+	s.mux.HandleFunc("PUT /api/tg/bots/{id}", s.handleUpdateAgentBot)
+	s.mux.HandleFunc("POST /api/tg/bots/{id}/rotate", s.handleRotateAgentBot)
+	s.mux.HandleFunc("DELETE /api/tg/bots/{id}", s.handleDeleteAgentBot)
+	s.mux.HandleFunc("GET /api/tg/bots/audit", s.handleListAgentBotAudit)
 
 	// 原生宿主极薄桥接路由（动态读取 s.hostBridge，普通 Web/Docker 模式下安全降级且严格限本机回环）
 	ServeHostBridgeRoutes(s.mux, &dynamicHostBridgeProxy{srv: s}, s.redirectSigner, s.fetchAttachmentBytes)

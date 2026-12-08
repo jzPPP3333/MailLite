@@ -8,6 +8,23 @@ import (
 // SenderKeyExpr SQL 层双向对话对象索引列：写入与迁移阶段已按收发方向归一化至 m.sender_key
 const SenderKeyExpr = `m.sender_key`
 
+// OfficialFeedbackBotName 官方反馈会话的统一规范化 Bot 名称
+const OfficialFeedbackBotName = "MailLite 官方反馈 Bot"
+
+// IsOfficialFeedbackAddress 判断邮箱或会话标识是否属于 MailLite 官方反馈 Bot 地址集
+func IsOfficialFeedbackAddress(raw string) bool {
+	primary := ExtractPrimaryEmail(raw)
+	if primary == "" {
+		primary = strings.ToLower(strings.Trim(strings.TrimSpace(raw), " \t\r\n\"'<>"))
+	}
+	switch primary {
+	case "feedback@maillite.dev", "support@maillite.dev", "hi@maillite.dev":
+		return true
+	default:
+		return false
+	}
+}
+
 // ComputeSenderKey 计算收件场景的发件人会话标识
 func ComputeSenderKey(fromAddress, fromName string) string {
 	return ComputeConversationKey("inbound", fromAddress, fromName, "")

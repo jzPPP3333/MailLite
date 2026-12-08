@@ -90,6 +90,31 @@ func MaskBotToken(raw string) string {
 	return "****"
 }
 
+// SyncTelegramBotCommands 向 Telegram 注册左下角蓝色 Menu 指令列表（仅在测试连接或配置变更时按需调用，避免轮询重连触发 429 限流）
+func SyncTelegramBotCommands(ctx context.Context, cfg TGBotConfig) error {
+	token := strings.TrimSpace(cfg.BotToken)
+	if token == "" {
+		return nil
+	}
+	if err := validateBotToken(token); err != nil {
+		return err
+	}
+	cli, err := newTGHTTPClient(cfg.ProxyURL)
+	if err != nil {
+		return sanitizeTGError(err, token)
+	}
+	defer closeHTTPClientIdle(cli)
+	cli.Timeout = 10 * time.Second
+	return postTGAPIMethod(ctx, cli, token, "setMyCommands", map[string]any{
+		"commands": []map[string]string{
+			{"command": "otp", "description": "查看最近 5 条验证码与一键复制"},
+			{"command": "latest", "description": "查看最新 5 封收件摘要"},
+			{"command": "status", "description": "查看全部邮箱在线监听状态"},
+			{"command": "help", "description": "查看指令说明"},
+		},
+	})
+}
+
 // SendTelegramBotNotifications 将新到达邮件推送到真实的手机/桌面 Telegram Bot 会话
 func SendTelegramBotNotifications(ctx context.Context, msgs []store.MessageSummary, cfg TGBotConfig) error {
 	token := strings.TrimSpace(cfg.BotToken)
@@ -167,25 +192,38 @@ func formatTGIncomingMessage(m store.MessageSummary, publicURL string) (string, 
 		sb.WriteString(fmt.Sprintf("\n\n<i>%s</i>", html.EscapeString(truncateRunes(m.Snippet, 120))))
 	}
 
-	var row []map[string]string
+	var rows [][]map[string]any
+	if m.OTPCode != "" {
+		// Telegram Bot API 7.11 原生 CopyTextButton：手机/桌面端点击零延迟写入系统剪贴板
+		rows = append(rows, []map[string]any{
+			{
+				"text":      "📋 一键复制 " + m.OTPCode,
+				"copy_text": map[string]string{"text": m.OTPCode},
+			},
+		})
+	}
+	var linkRow []map[string]any
 	if strings.HasPrefix(strings.ToLower(m.VerifyURL), "http") {
-		row = append(row, map[string]string{
+		linkRow = append(linkRow, map[string]any{
 			"text": "🔗 打开确认/验证链接",
 			"url":  m.VerifyURL,
 		})
 	}
 	pub := strings.TrimRight(strings.TrimSpace(publicURL), "/")
 	if strings.HasPrefix(strings.ToLower(pub), "http") {
-		row = append(row, map[string]string{
+		linkRow = append(linkRow, map[string]any{
 			"text": "💬 打开 TeleMail",
 			"url":  pub + "/tg",
 		})
 	}
-	if len(row) == 0 {
+	if len(linkRow) > 0 {
+		rows = append(rows, linkRow)
+	}
+	if len(rows) == 0 {
 		return sb.String(), nil
 	}
 	return sb.String(), map[string]any{
-		"inline_keyboard": [][]map[string]string{row},
+		"inline_keyboard": rows,
 	}
 }
 
@@ -318,7 +356,19 @@ type tgUpdate struct {
 			ID int64 `json:"id"`
 		} `json:"chat"`
 	} `json:"message"`
+	CallbackQuery *struct {
+		ID      string `json:"id"`
+		Data    string `json:"data"`
+		Message *struct {
+			MessageID int64 `json:"message_id"`
+			Chat      struct {
+				ID int64 `json:"id"`
+			} `json:"chat"`
+		} `json:"message"`
+	} `json:"callback_query"`
 }
+
+const tgLastUpdateKVKey = "tg_last_update_id"
 
 func (p *TGBotPoller) loop(ctx context.Context, token, allowedChatID, proxyURL string) {
 	cli, err := newTGHTTPClient(proxyURL)
@@ -330,6 +380,14 @@ func (p *TGBotPoller) loop(ctx context.Context, token, allowedChatID, proxyURL s
 	cli.Timeout = 35 * time.Second
 
 	var offset int64
+	if p.store != nil {
+		if saved := p.store.GetRuntimeKV(tgLastUpdateKVKey); saved != "" {
+			if parsed, pErr := strconv.ParseInt(saved, 10, 64); pErr == nil && parsed > 0 {
+				offset = parsed
+			}
+		}
+	}
+
 	backoff := 2 * time.Second
 
 	for {
@@ -359,6 +417,37 @@ func (p *TGBotPoller) loop(ctx context.Context, token, allowedChatID, proxyURL s
 			}
 			if u.UpdateID >= offset {
 				offset = u.UpdateID + 1
+				if p.store != nil {
+					_ = p.store.SetRuntimeKV(tgLastUpdateKVKey, strconv.FormatInt(offset, 10))
+				}
+			}
+			if u.CallbackQuery != nil && u.CallbackQuery.Message != nil {
+				cbChatID := strconv.FormatInt(u.CallbackQuery.Message.Chat.ID, 10)
+				if cbChatID == allowedChatID && strings.HasPrefix(u.CallbackQuery.Data, "otp:refresh") {
+					arg := strings.TrimPrefix(u.CallbackQuery.Data, "otp:refresh:")
+					if arg == "otp:refresh" {
+						arg = ""
+					}
+					text, markup := p.handleCommandWithMarkup("/otp " + arg)
+					_ = postTGAPIMethod(ctx, cli, token, "answerCallbackQuery", map[string]any{
+						"callback_query_id": u.CallbackQuery.ID,
+						"text":              "已刷新最新验证码",
+					})
+					if text != "" && ctx.Err() == nil {
+						editPayload := map[string]any{
+							"chat_id":                  allowedChatID,
+							"message_id":               u.CallbackQuery.Message.MessageID,
+							"text":                     text + fmt.Sprintf("\n<i>已刷新 %s</i>", time.Now().Local().Format("15:04:05")),
+							"parse_mode":               "HTML",
+							"disable_web_page_preview": true,
+						}
+						if markup != nil {
+							editPayload["reply_markup"] = markup
+						}
+						_ = postTGAPIMethod(ctx, cli, token, "editMessageText", editPayload)
+					}
+				}
+				continue
 			}
 			if u.Message == nil {
 				continue
@@ -372,19 +461,39 @@ func (p *TGBotPoller) loop(ctx context.Context, token, allowedChatID, proxyURL s
 			if !strings.HasPrefix(text, "/") {
 				continue
 			}
-			reply := p.handleCommand(text)
+			reply, markup := p.handleCommandWithMarkup(text)
 			if reply != "" && ctx.Err() == nil {
-				_ = postTGSendMessage(ctx, cli, token, allowedChatID, reply, nil)
+				_ = postTGSendMessage(ctx, cli, token, allowedChatID, reply, markup)
 			}
 		}
 	}
+}
+
+func postTGAPIMethod(ctx context.Context, cli *http.Client, token, method string, payload any) error {
+	if err := validateBotToken(token); err != nil {
+		return err
+	}
+	bodyBytes, _ := json.Marshal(payload)
+	endpoint := fmt.Sprintf("%s/bot%s/%s", tgAPIBase, token, method)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return sanitizeTGError(err, token)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := cli.Do(req)
+	if err != nil {
+		return sanitizeTGError(err, token)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return nil
 }
 
 func fetchTGUpdates(ctx context.Context, cli *http.Client, token string, offset int64) ([]tgUpdate, error) {
 	if err := validateBotToken(token); err != nil {
 		return nil, err
 	}
-	endpoint := fmt.Sprintf("%s/bot%s/getUpdates?timeout=25&allowed_updates=%%5B%%22message%%22%%5D", tgAPIBase, token)
+	endpoint := fmt.Sprintf("%s/bot%s/getUpdates?timeout=25&allowed_updates=%%5B%%22message%%22,%%22callback_query%%22%%5D", tgAPIBase, token)
 	if offset > 0 {
 		endpoint += fmt.Sprintf("&offset=%d", offset)
 	}
@@ -413,9 +522,14 @@ func fetchTGUpdates(ctx context.Context, cli *http.Client, token string, offset 
 }
 
 func (p *TGBotPoller) handleCommand(rawText string) string {
+	text, _ := p.handleCommandWithMarkup(rawText)
+	return text
+}
+
+func (p *TGBotPoller) handleCommandWithMarkup(rawText string) (string, any) {
 	fields := strings.Fields(rawText)
 	if len(fields) == 0 {
-		return ""
+		return "", nil
 	}
 	cmd := strings.ToLower(fields[0])
 	if at := strings.IndexByte(cmd, '@'); at > 0 {
@@ -429,12 +543,27 @@ func (p *TGBotPoller) handleCommand(rawText string) string {
 	switch cmd {
 	case "/otp", "/code":
 		items, err := p.store.QueryAutomationMessages(arg, "", time.Time{}, true, false, 5)
+		cbData := "otp:refresh"
+		if arg != "" && len(arg) <= 48 {
+			cbData = "otp:refresh:" + arg
+		}
 		if err != nil || len(items) == 0 {
-			return "📭 暂无匹配的验证码或验证链接记录。"
+			return "📭 暂无匹配的验证码或验证链接记录。", map[string]any{
+				"inline_keyboard": [][]map[string]any{
+					{{"text": "🔄 原地刷新", "callback_data": cbData}},
+				},
+			}
 		}
 		var sb strings.Builder
 		sb.WriteString("🔑 <b>最近验证码与验证信</b>\n\n")
+		var rows [][]map[string]any
+		topCode := ""
+		topURL := ""
 		for i, m := range items {
+			if i == 0 {
+				topCode = m.OTPCode
+				topURL = m.VerifyURL
+			}
 			sender := m.FromName
 			if sender == "" {
 				sender = m.FromAddress
@@ -449,12 +578,34 @@ func (p *TGBotPoller) handleCommand(rawText string) string {
 				sb.WriteString(fmt.Sprintf("   <a href=\"%s\">打开验证链接</a>\n", html.EscapeString(m.VerifyURL)))
 			}
 		}
-		return sb.String()
+		if topCode != "" {
+			rows = append(rows, []map[string]any{
+				{
+					"text":      "📋 一键复制最新码 " + topCode,
+					"copy_text": map[string]string{"text": topCode},
+				},
+			})
+		}
+		var bottomRow []map[string]any
+		if strings.HasPrefix(strings.ToLower(topURL), "http") {
+			bottomRow = append(bottomRow, map[string]any{
+				"text": "🔗 确认链接",
+				"url":  topURL,
+			})
+		}
+		bottomRow = append(bottomRow, map[string]any{
+			"text":          "🔄 原地刷新",
+			"callback_data": cbData,
+		})
+		rows = append(rows, bottomRow)
+		return sb.String(), map[string]any{
+			"inline_keyboard": rows,
+		}
 
 	case "/latest":
 		items, err := p.store.QueryAutomationMessages(arg, "", time.Time{}, false, false, 5)
 		if err != nil || len(items) == 0 {
-			return "📭 暂无最近收件记录。"
+			return "📭 暂无最近收件记录。", nil
 		}
 		var sb strings.Builder
 		sb.WriteString("📬 <b>最新 5 封收件</b>\n\n")
@@ -471,12 +622,12 @@ func (p *TGBotPoller) handleCommand(rawText string) string {
 				m.ReceivedAt.Local().Format("01-02 15:04"),
 			))
 		}
-		return sb.String()
+		return sb.String(), nil
 
 	case "/status", "/accounts":
 		accs, err := p.store.ListAccounts()
 		if err != nil || len(accs) == 0 {
-			return "尚未绑定任何邮箱账号。"
+			return "尚未绑定任何邮箱账号。", nil
 		}
 		counts, _ := p.store.GetOverviewCounts()
 		var sb strings.Builder
@@ -492,12 +643,12 @@ func (p *TGBotPoller) handleCommand(rawText string) string {
 			}
 			sb.WriteString(fmt.Sprintf("%s <code>%s</code> (未读 %d)\n", dot, html.EscapeString(a.Email), a.UnreadCount))
 		}
-		return sb.String()
+		return sb.String(), nil
 
 	case "/start", "/help":
-		return "🤖 <b>TeleMail 接码助手已连接</b>\n\n可用指令：\n• <code>/otp</code> — 查看最近 5 条验证码/验证链接（可加邮箱过滤如 <code>/otp foo@gmail.com</code>）\n• <code>/latest</code> — 查看最新 5 封邮件摘要\n• <code>/status</code> — 查看全部挂载邮箱在线监听状态"
+		return "🤖 <b>TeleMail 接码助手已连接</b>\n\n可用指令：\n• <code>/otp</code> — 查看最近 5 条验证码/验证链接（可加邮箱过滤如 <code>/otp foo@example.com</code>）\n• <code>/latest</code> — 查看最新 5 封邮件摘要\n• <code>/status</code> — 查看全部挂载邮箱在线监听状态", nil
 	}
-	return ""
+	return "", nil
 }
 
 func formatTGRecipientHTML(m store.MessageSummary) string {

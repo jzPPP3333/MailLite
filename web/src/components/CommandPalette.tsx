@@ -835,14 +835,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       commands.push({
         id: 'cmd-official-feedback',
         keywords:
-          'feedback official support bug suggest maillite 官方 反馈 建议 客服 报错 联系开发者',
+          'feedback official support bug suggest bot maillite 官方 反馈 机器人 建议 客服 报错 联系开发者',
         title: tr(
-          '给 MailLite 官方提反馈 / 查看官方回信',
-          'Send Feedback to MailLite / View Replies'
+          '与 MailLite 官方反馈 Bot 对话 / 查看官方回信',
+          'Chat with MailLite Feedback Bot / View Replies'
         ),
         subtitle: tr(
-          `${OFFICIAL_FEEDBACK_EMAIL} · 纯标准邮件双向沟通，无第三方上报`,
-          `${OFFICIAL_FEEDBACK_EMAIL} · Direct email feedback with zero telemetry`
+          `@feedback_bot · ${OFFICIAL_FEEDBACK_EMAIL} · 纯标准邮件双向沟通，无第三方上报`,
+          `@feedback_bot · ${OFFICIAL_FEEDBACK_EMAIL} · Direct email feedback with zero telemetry`
         ),
         icon: <MessageCircleMore className={`w-4 h-4 ${accentIconText}`} />,
         run: () => {

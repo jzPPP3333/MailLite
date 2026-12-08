@@ -31,6 +31,7 @@ import {
   type FocusedMessageTarget,
   type UnreadBannerSnapshot,
 } from './TelegramBubbleStream';
+import type { OTPBotSubFilter } from './stream/TelegramBotComposer';
 import {
   TelegramChatList, type ActiveChatTarget, type TGFolderFilter, type TGViewMode,
 } from './TelegramChatList';
@@ -147,6 +148,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   const [chatSearchInput, setChatSearchInput] = useState('');
   const [debouncedChatSearch, setDebouncedChatSearch] = useDebouncedTrimmed(chatSearchInput, 200);
+  const [otpBotSubFilter, setOtpBotSubFilter] = useState<OTPBotSubFilter>('all');
 
   const [messagesDesc, setMessagesDesc] = useState<ChatBubbleMessage[]>([]);
   const [messagesChatIdentity, setMessagesChatIdentity] = useState('');
@@ -457,7 +459,12 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         target,
         viewMode,
         accountScopeId: roomAccountScopeId,
-        folder: target.kind === 'channel' ? channelFilter : 'all',
+        folder:
+          target.kind === 'channel'
+            ? channelFilter
+            : target.kind === 'otp_bot'
+            ? (otpBotSubFilter as unknown as TGFolderFilter)
+            : 'all',
         search: debouncedChatSearch,
       });
 
@@ -511,7 +518,14 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         };
 
         if (target.kind === 'otp_bot') {
-          params.filter = 'otp';
+          params.filter =
+            otpBotSubFilter === 'fresh'
+              ? 'otp_fresh'
+              : otpBotSubFilter === 'unconsumed'
+              ? 'otp_unconsumed'
+              : otpBotSubFilter === 'magic'
+              ? 'otp_all'
+              : 'otp';
           if (roomAccountScopeId > 0) params.account_id = roomAccountScopeId;
         } else if (target.kind === 'channel') {
           params.account_id = target.accountId;
@@ -649,7 +663,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         }
       }
     },
-    [debouncedChatSearch, viewMode, roomAccountScopeId, channelFilter]
+    [debouncedChatSearch, viewMode, roomAccountScopeId, channelFilter, otpBotSubFilter]
   );
 
   useEffect(() => {
@@ -669,7 +683,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   useEffect(() => {
     loadChatMessages(activeChat, true, 0);
-  }, [activeChat, debouncedChatSearch, roomAccountScopeId, channelFilter, loadChatMessages]);
+  }, [activeChat, debouncedChatSearch, roomAccountScopeId, channelFilter, otpBotSubFilter, loadChatMessages]);
 
   const handleSelectChat = useCallback(
     (target: ActiveChatTarget) => {
@@ -1470,10 +1484,15 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         target: activeChat,
         viewMode,
         accountScopeId: roomAccountScopeId,
-        folder: activeChat?.kind === 'channel' ? channelFilter : 'all',
+        folder:
+          activeChat?.kind === 'channel'
+            ? channelFilter
+            : activeChat?.kind === 'otp_bot'
+            ? (otpBotSubFilter as unknown as TGFolderFilter)
+            : 'all',
         search: debouncedChatSearch,
       }),
-    [activeChat, viewMode, roomAccountScopeId, channelFilter, debouncedChatSearch]
+    [activeChat, viewMode, roomAccountScopeId, channelFilter, otpBotSubFilter, debouncedChatSearch]
   );
 
   const isLiveStreamSynced = Boolean(targetStreamKey && loadedStreamKey === targetStreamKey);
@@ -1579,6 +1598,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       <div className={`${mobileInRoom && activeChat ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full`}>
         <TelegramBubbleStream
           activeChat={activeChat}
+          otpBotSummary={otpBot}
+          otpBotSubFilter={otpBotSubFilter}
+          onChangeOTPBotSubFilter={setOtpBotSubFilter}
+          onBotsChanged={() => void loadThreads(true)}
           viewMode={viewMode} viewingArchived={viewingArchived}
           activeCustomFolderName={activeCustomFolder?.name}
           currentSenderThread={currentSenderThread}
@@ -1621,6 +1644,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onMarkChatAllRead={handleMarkChatAllRead}
           onOpenComposeTo={!IS_LITE_EDITION ? handleOpenComposeModal : undefined}
           onSyncAccount={handleSyncSingleAccount} onEditAccount={openEditAccountModal}
+          onBotsChanged={() => void loadThreads(true)}
         />
       </div>
 

@@ -1334,7 +1334,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         case 'spam':
           return tr('垃圾邮件', 'Spam');
         case 'feedback':
-          return tr('官方反馈', 'Official Feedback');
+          return tr('官方反馈 Bot', 'Feedback Bot');
         default:
           return tr('全部收件', 'Inbox');
       }

@@ -49,6 +49,14 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 		where = append(where, "m.is_read = 0")
 	case "otp":
 		where = append(where, "m.otp_code != ''")
+	case "otp_all":
+		where = append(where, "(m.otp_code != '' OR m.verify_url != '')")
+	case "otp_fresh":
+		where = append(where, "(m.otp_code != '' OR m.verify_url != '')")
+		where = append(where, "(strftime('%s','now') - strftime('%s', m.received_at)) <= (CASE WHEN m.otp_ttl_sec > 0 THEN m.otp_ttl_sec ELSE 600 END)")
+	case "otp_unconsumed":
+		where = append(where, "(m.otp_code != '' OR m.verify_url != '')")
+		where = append(where, "m.otp_consumed_at = 0")
 	case "starred":
 		where = append(where, "m.is_starred = 1")
 	}

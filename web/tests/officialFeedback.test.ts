@@ -1,10 +1,13 @@
 import {
+  OFFICIAL_FEEDBACK_BOT_HANDLE,
   OFFICIAL_FEEDBACK_EMAIL,
   buildOfficialFeedbackMailto,
   findBoundOfficialFeedbackAccount,
+  getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
   normalizeEmailAddr,
   pickFeedbackSenderAccountId,
+  resolveOfficialFeedbackDisplayName,
   shouldHideFeedbackBotForOfficialSelf,
 } from '../src/utils/officialFeedback.ts';
 import type { Account } from '../src/api/client.ts';
@@ -93,11 +96,28 @@ assert(
   'should preserve preferred non-official mailbox'
 );
 
-// 4. Lite 版 mailto 生成
+// 4. Lite 版 mailto 生成与官方反馈 Bot 规范命名
 assert(
   buildOfficialFeedbackMailto('[Bug] ') ===
     'mailto:feedback@maillite.dev?subject=%5BBug%5D',
   'should build encoded mailto URI'
+);
+assert(
+  OFFICIAL_FEEDBACK_BOT_HANDLE === '@feedback_bot',
+  'should expose @feedback_bot handle'
+);
+assert(
+  getOfficialFeedbackBotName((zh) => zh) === 'MailLite 官方反馈 Bot' &&
+    getOfficialFeedbackBotName((_zh, en) => en) === 'MailLite Feedback Bot',
+  'should return bilingual Bot name'
+);
+assert(
+  resolveOfficialFeedbackDisplayName(
+    'feedback@maillite.dev',
+    'feedback@maillite.dev',
+    (zh) => zh
+  ) === 'MailLite 官方反馈 Bot',
+  'should normalize bare email display name to MailLite 官方反馈 Bot'
 );
 
 console.log('officialFeedback.test.ts: all assertions passed');

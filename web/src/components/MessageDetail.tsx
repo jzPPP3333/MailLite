@@ -53,6 +53,10 @@ import {
   splitPlainTextWithLinks,
 } from '../utils/mailActionLink';
 import {
+  getOfficialFeedbackBotName,
+  isOfficialFeedbackEmail,
+} from '../utils/officialFeedback';
+import {
   detectMailTargetLang,
   isStaleSameLangTranslation,
 } from '../utils/mailLanguage';
@@ -892,8 +896,15 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       {/* 邮件头部信息区（严格锁定 24px 垂直基准线 + 按需 36px 紧凑单行胶囊条；未命中缓存加载期亦以 0ms 瞬切渲染新邮件摘要表头） */}
       {(() => {
         const isOutboundDetail = activeMail.direction === 'outbound';
+        const isFromFeedbackBot = isOfficialFeedbackEmail(activeMail.from_address);
+        const isToFeedbackBot = isOfficialFeedbackEmail(activeMail.to_address);
         const avatarAddr = isOutboundDetail ? activeMail.to_address : activeMail.from_address;
-        const avatarLabel = isOutboundDetail ? activeMail.to_address : activeMail.from_name;
+        const avatarLabel =
+          (isOutboundDetail && isToFeedbackBot) || (!isOutboundDetail && isFromFeedbackBot)
+            ? 'MailLite'
+            : isOutboundDetail
+            ? activeMail.to_address
+            : activeMail.from_name;
         const showBlockedImgHint = Boolean(
           detail && viewMode === 'html' && detail.has_remote_images && !allowRemoteImages
         );
@@ -924,12 +935,19 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-tg-muted">
-                  <span className="truncate max-w-full">
+                  <span className="inline-flex items-center gap-1.5 truncate max-w-full">
                     <strong className="font-semibold text-slate-800 dark:text-tg-text">
-                      {activeMail.from_name || activeMail.from_address}
+                      {isFromFeedbackBot
+                        ? getOfficialFeedbackBotName(tr)
+                        : activeMail.from_name || activeMail.from_address}
                     </strong>
-                    {activeMail.from_name && activeMail.from_address && (
-                      <span className="text-slate-400 dark:text-tg-subtle ml-1">
+                    {isFromFeedbackBot && (
+                      <span className="px-1.5 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9.5px] font-bold tracking-wider uppercase">
+                        BOT
+                      </span>
+                    )}
+                    {(isFromFeedbackBot || activeMail.from_name) && activeMail.from_address && (
+                      <span className="text-slate-400 dark:text-tg-subtle">
                         &lt;{activeMail.from_address}&gt;
                       </span>
                     )}
@@ -951,8 +969,18 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                     {activeMail.to_address &&
                       activeMail.to_address.trim().toLowerCase() !==
                         activeMail.account_email.trim().toLowerCase() && (
-                        <span className="text-slate-500 dark:text-tg-muted">
-                          → {activeMail.to_address}
+                        <span className="inline-flex items-center gap-1 text-slate-500 dark:text-tg-muted">
+                          <span>
+                            →{' '}
+                            {isToFeedbackBot
+                              ? `${getOfficialFeedbackBotName(tr)} <${activeMail.to_address}>`
+                              : activeMail.to_address}
+                          </span>
+                          {isToFeedbackBot && (
+                            <span className="px-1 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9px] font-bold tracking-wider uppercase">
+                              BOT
+                            </span>
+                          )}
                         </span>
                       )}
                   </span>
