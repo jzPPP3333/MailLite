@@ -1376,8 +1376,9 @@ func remapColorForDark(raw string, isBackground bool) (string, bool) {
 		return "", false
 	}
 
+	chroma := maxC - minC
 	if lum <= 0.48 {
-		if sat <= 0.24 {
+		if sat <= 0.24 || (lum <= 0.24 && chroma <= 36) {
 			if lum <= 0.28 {
 				return "#f2f2f7", true
 			}

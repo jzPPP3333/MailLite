@@ -1034,10 +1034,11 @@ func darkCtxRemapFgToken(raw string, allowBareHex bool) (string, bool) {
 	if !ok || a < 0.15 {
 		return "", false
 	}
+	chroma := maxInt(r, maxInt(g, b)) - minInt(r, minInt(g, b))
 	sat := darkCtxSaturation(r, g, b)
 	lum := darkCtxLuminance(r, g, b)
 	if lum <= 0.48 {
-		if sat <= 0.24 {
+		if sat <= 0.24 || (lum <= 0.24 && chroma <= 36) {
 			if lum <= 0.28 {
 				return "#f2f2f7", true
 			}
