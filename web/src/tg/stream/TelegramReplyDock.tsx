@@ -201,6 +201,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   const userEditedReplyToRef = useRef(false);
   const userEditedSubjectRef = useRef(false);
   const replyLoadGenRef = useRef(0);
+  const sendingIdentitiesRef = useRef<Set<string>>(new Set());
   const latestChatIdentityRef = useRef(chatIdentity);
   latestChatIdentityRef.current = chatIdentity;
 
@@ -233,7 +234,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     setIsNewTopicMode(false);
     setShowRecipientEdit(false);
     setSendErr('');
-    setSendingReply(false);
+    setSendingReply(sendingIdentitiesRef.current.has(chatIdentity));
     setIsDraggingFiles(false);
     userEditedReplyFromRef.current = false;
     userEditedReplyToRef.current = false;
@@ -558,7 +559,14 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
 
   const handleSendReply = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (IS_LITE_EDITION || sendingReply) return;
+    const originIdentity = chatIdentity;
+    if (
+      IS_LITE_EDITION ||
+      sendingReply ||
+      sendingIdentitiesRef.current.has(originIdentity)
+    ) {
+      return;
+    }
     const cleanSubject = replySubject.trim();
     if (!cleanSubject) {
       setSendErr(tr('请填写邮件主题', 'Please enter an email subject'));
@@ -580,7 +588,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       return;
     }
 
-    const originIdentity = chatIdentity;
+    sendingIdentitiesRef.current.add(originIdentity);
     setSendingReply(true);
     setSendErr('');
     try {
@@ -637,6 +645,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         );
       }
     } finally {
+      sendingIdentitiesRef.current.delete(originIdentity);
       if (latestChatIdentityRef.current === originIdentity) {
         setSendingReply(false);
       }

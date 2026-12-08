@@ -2219,3 +2219,197 @@ func TestStoreReplyToAndMultiTurnReferencesPersistence(t *testing.T) {
 		t.Fatalf("远端 Sent 合并后不应丢失本地已存 References 链: %+v, err=%v", afterMerge, err)
 	}
 }
+
+func TestOutboundDedupeForRewrittenMessageIDAndStartupMigration(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "outbound_rewrite_dedupe.db")
+	vault := mustTestVault(t, dir)
+
+	st, err := Open(dbPath, vault)
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:       "feedback@maillite.dev",
+		DisplayName: "MailLite 官方反馈",
+		Provider:    "exmail_qq",
+		IMAPHost:    "imap.exmail.qq.com",
+		IMAPPort:    993,
+		SMTPHost:    "smtp.exmail.qq.com",
+		SMTPPort:    465,
+		Password:    "secret-pass",
+		ProxyMode:   "direct",
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// 场景 1：腾讯企业邮在自动保存至 Sent Messages 时，为客户端 Message-ID 拼接 16 位十六进制前缀 + "+"
+	origMsgID := "1796734068894534000.76305d6605b661a61fb7@maillite.dev"
+	rewrittenMsgID := "84AEE79770A6DF24+" + origMsgID
+	local1, err := st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		MessageID:   origMsgID,
+		Subject:     "已收到反馈",
+		FromName:    acc.DisplayName,
+		FromAddress: acc.Email,
+		ToAddress:   "reporter@example.com",
+		ReceivedAt:  now,
+		Snippet:     "马上修复",
+		TextBody:    "马上修复",
+	})
+	if err != nil {
+		t.Fatalf("SaveOutboundMessage 失败: %v", err)
+	}
+	if st.IsMessageBoundToRemoteUID(local1.ID) {
+		t.Fatalf("未绑定远端 UID 时 IsMessageBoundToRemoteUID 应为 false")
+	}
+
+	mergedID, insertedNew, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "Sent Messages",
+		UID:         1,
+		MessageID:   rewrittenMsgID,
+		Subject:     "已收到反馈",
+		FromName:    acc.DisplayName,
+		FromAddress: acc.Email,
+		ToAddress:   "reporter@example.com",
+		ReceivedAt:  now,
+		Snippet:     "马上修复",
+		TextBody:    "马上修复",
+		Direction:   "outbound",
+		IsRead:      true,
+	})
+	if err != nil || insertedNew || mergedID != local1.ID {
+		t.Fatalf("腾讯企业邮前缀改写 Message-ID 应原地合并: mergedID=%d(want %d), insertedNew=%v, err=%v", mergedID, local1.ID, insertedNew, err)
+	}
+	if !st.IsMessageBoundToRemoteUID(local1.ID) {
+		t.Fatalf("原地升级后 IsMessageBoundToRemoteUID 应为 true")
+	}
+	if !st.HasRemoteOutboundByMessageID(acc.ID, origMsgID) || !st.HasRemoteOutboundByMessageID(acc.ID, rewrittenMsgID) {
+		t.Fatalf("HasRemoteOutboundByMessageID 应对原 Message-ID 与前缀改写后 ID 均返回 true")
+	}
+	upgraded1, err := st.GetMessage(local1.ID)
+	if err != nil || upgraded1.Mailbox != "Sent Messages" || upgraded1.UID != 1 || upgraded1.MessageID != rewrittenMsgID {
+		t.Fatalf("原地升级结果不符: %+v, err=%v", upgraded1, err)
+	}
+
+	// 场景 2：服务端彻底重写 Message-ID，同时验证连续发出两封相同内容的邮件执行 1-to-1 消费绝不误吞第二封
+	t2 := now.Add(2 * time.Minute)
+	dupA, err := st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		MessageID:   "client-dup-a@maillite.dev",
+		Subject:     "Re: 已收到反馈",
+		FromAddress: acc.Email,
+		ToAddress:   "reporter@example.com",
+		ReceivedAt:  t2,
+		TextBody:    "收到",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dupB, err := st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		MessageID:   "client-dup-b@maillite.dev",
+		Subject:     "Re: 已收到反馈",
+		FromAddress: acc.Email,
+		ToAddress:   "reporter@example.com",
+		ReceivedAt:  t2.Add(5 * time.Second),
+		TextBody:    "收到",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mA, insA, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "Sent Messages",
+		UID:         2,
+		MessageID:   "tencent_completely_new_001@qq.com",
+		Subject:     "Re: 已收到反馈",
+		FromAddress: acc.Email,
+		ToAddress:   "reporter@example.com",
+		ReceivedAt:  t2.Add(1 * time.Second),
+		TextBody:    "收到\r\n",
+		Direction:   "outbound",
+		IsRead:      true,
+	})
+	if err != nil || insA || mA != dupA.ID {
+		t.Fatalf("第 1 封完全重写 Message-ID 应 1-to-1 绑定 dupA: id=%d(want %d), ins=%v, err=%v", mA, dupA.ID, insA, err)
+	}
+	mB, insB, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "Sent Messages",
+		UID:         3,
+		MessageID:   "tencent_completely_new_002@qq.com",
+		Subject:     "Re: 已收到反馈",
+		FromAddress: acc.Email,
+		ToAddress:   "reporter@example.com",
+		ReceivedAt:  t2.Add(6 * time.Second),
+		TextBody:    "收到",
+		Direction:   "outbound",
+		IsRead:      true,
+	})
+	if err != nil || insB || mB != dupB.ID {
+		t.Fatalf("第 2 封完全重写 Message-ID 应 1-to-1 绑定 dupB: id=%d(want %d), ins=%v, err=%v", mB, dupB.ID, insB, err)
+	}
+
+	_, sentTotal, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Filter: "sent"})
+	if err != nil || sentTotal != 3 {
+		t.Fatalf("期望已发送总数严格为 3（1 封前缀改写 + 2 封连发同内容），实际 got=%d, err=%v", sentTotal, err)
+	}
+
+	// 场景 3：模拟升级前旧版数据库已遗留的两条重复记录（本地未绑定 uid<0 + 远端带前缀 remote_uid>0），重启 Open 自动自愈合并
+	_ = st.Close()
+	rawDB, err := sqlOpenForTest(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyOrigID := "1796739999000000000.abcdef0123456789abcd@maillite.dev"
+	legacyPrefixedID := "99BBCCDD11223344+" + legacyOrigID
+	legacyTime := now.Add(10 * time.Minute)
+	_, err = rawDB.Exec(`
+		INSERT INTO messages (
+			account_id, mailbox, uid, remote_uid, message_id, subject, from_name, from_address,
+			to_address, in_reply_to, references_header, sender_key, received_at, snippet, text_body,
+			direction, is_read, is_starred, is_deleted, has_attachments, raw_size
+		) VALUES
+		(?, 'Sent', -99, 0, ?, '历史重复气泡', 'MailLite', 'feedback@maillite.dev', 'reporter@example.com', '<root@example.com>', '<root@example.com>', 'reporter@example.com', ?, '马上修复', '马上修复', 'outbound', 1, 1, 0, 0, 364),
+		(?, 'Sent Messages', ?, 44, ?, '历史重复气泡', 'MailLite', 'feedback@maillite.dev', 'reporter@example.com', '', '', 'reporter@example.com', ?, '马上修复', '马上修复', 'outbound', 1, 0, 0, 0, 744)
+	`, acc.ID, legacyOrigID, legacyTime, acc.ID, computeStorageUID("Sent Messages", 44), legacyPrefixedID, legacyTime)
+	_ = rawDB.Close()
+	if err != nil {
+		t.Fatalf("写入历史重复记录失败: %v", err)
+	}
+
+	reopened, err := Open(dbPath, vault)
+	if err != nil {
+		t.Fatalf("重新打开并自愈存量重复记录失败: %v", err)
+	}
+	defer reopened.Close()
+
+	sentList, sentAfterHeal, err := reopened.ListMessages(MessageQuery{AccountID: acc.ID, Filter: "sent", Limit: 20})
+	if err != nil || sentAfterHeal != 4 {
+		t.Fatalf("重启自愈后已发送总数应收敛为 4（消除 1 条冗余本地临时行），实际 got=%d, err=%v", sentAfterHeal, err)
+	}
+	var healedID int64
+	for _, item := range sentList {
+		if item.Subject == "历史重复气泡" {
+			healedID = item.ID
+			if item.UID != 44 || !item.IsStarred {
+				t.Fatalf("自愈保留的远端记录应保留 UID=44 并继承星标: %+v", item)
+			}
+		}
+	}
+	if healedID == 0 {
+		t.Fatalf("未找到自愈保留的远端记录")
+	}
+	healedDetail, err := reopened.GetMessage(healedID)
+	if err != nil || healedDetail.InReplyTo != "<root@example.com>" || healedDetail.References != "<root@example.com>" {
+		t.Fatalf("自愈后应无损继承原本地临时记录的线程头: %+v, err=%v", healedDetail, err)
+	}
+}

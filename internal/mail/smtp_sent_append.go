@@ -213,7 +213,7 @@ func (m *Manager) enqueueOrRunSentAppend(
 	if wk != nil {
 		go func(accountID int64, delayedOp sentAppendOp) {
 			defer m.bgWG.Done()
-			timer := time.NewTimer(900 * time.Millisecond)
+			timer := time.NewTimer(2500 * time.Millisecond)
 			defer timer.Stop()
 			select {
 			case <-parentCtx.Done():
@@ -240,7 +240,7 @@ func (m *Manager) enqueueOrRunSentAppend(
 	accCopy := *acc
 	delay := time.Duration(0)
 	if deferCheck {
-		delay = 900 * time.Millisecond
+		delay = 2500 * time.Millisecond
 	}
 	go func() {
 		defer m.bgWG.Done()
@@ -314,6 +314,9 @@ func (w *AccountWorker) flushSentAppendOps(
 			w.prependSentAppendOps(ops[idx:])
 			return nil, sentMailbox, ctx.Err()
 		}
+		if op.localMsgID > 0 && w.store.IsMessageBoundToRemoteUID(op.localMsgID) {
+			continue
+		}
 		if op.messageID != "" && w.store.HasRemoteOutboundByMessageID(acc.ID, op.messageID) {
 			continue
 		}
@@ -374,6 +377,9 @@ func (w *AccountWorker) flushSentAppendOps(
 
 func (m *Manager) appendSentViaShortConn(parentCtx context.Context, acc *store.Account, op sentAppendOp) {
 	if acc == nil || strings.TrimSpace(acc.IMAPHost) == "" {
+		return
+	}
+	if op.localMsgID > 0 && m.store.IsMessageBoundToRemoteUID(op.localMsgID) {
 		return
 	}
 	if op.messageID != "" && m.store.HasRemoteOutboundByMessageID(acc.ID, op.messageID) {
