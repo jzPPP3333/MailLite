@@ -31,6 +31,11 @@ import {
   deduplicateAttachmentFiles,
   defaultDraftAttachmentStore,
 } from '../../utils/composeDraftStore';
+import {
+  extractEmailAddresses,
+  resolveInboundReplyAddress,
+  resolveReplyDockTargetEmail,
+} from '../../utils/mailReply';
 import type { ActiveChatTarget } from '../TelegramChatList';
 
 interface StoredReplyDockDraft {
@@ -307,13 +312,16 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     });
   };
 
-  // 主动点击引用某条消息时，自动同步该消息对应的发件号与收件人
+  // 主动点击引用某条消息时，自动同步该消息对应的发件号与收件人（优先使用有效 Reply-To）
   useEffect(() => {
     if (quotedMsg) {
       userEditedReplyFromRef.current = false;
       userEditedReplyToRef.current = false;
-      if (quotedMsg.from_address && quotedMsg.direction !== 'outbound') {
-        setReplyToEmail(quotedMsg.from_address);
+      if (quotedMsg.direction !== 'outbound') {
+        const nextReplyTo = resolveInboundReplyAddress(quotedMsg);
+        if (nextReplyTo) {
+          setReplyToEmail(nextReplyTo);
+        }
       }
       if (quotedMsg.account_id) {
         setReplyFromAccountId(quotedMsg.account_id);
@@ -321,7 +329,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     }
   }, [quotedMsg]);
 
-  // 自动匹配最合理的发件邮箱账号与回复目标地址
+  // 自动匹配最合理的发件邮箱账号与回复目标地址（入站邮件优先匹配 Reply-To，回退 From / senderAddress）
   useEffect(() => {
     if (IS_LITE_EDITION || isOTPBot) return;
     if (activeChat.kind === 'channel') {
@@ -332,20 +340,23 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         setReplyFromAccountId(activeChat.accountId);
       }
       if (!userEditedReplyToRef.current) {
-        const targetMsg =
-          quotedMsg ||
-          [...orderedMessages]
-            .reverse()
-            .find((m) => m.direction !== 'outbound' && m.from_address);
-        setReplyToEmail(targetMsg?.from_address || '');
+        setReplyToEmail(
+          resolveReplyDockTargetEmail({
+            activeChat,
+            orderedMessages,
+            quotedMsg,
+          })
+        );
       }
     } else if (activeChat.kind === 'sender') {
       if (!userEditedReplyToRef.current) {
-        const targetAddr =
-          (quotedMsg?.direction !== 'outbound' && quotedMsg?.from_address) ||
-          activeChat.senderAddress ||
-          (activeChat.senderKey.includes('@') ? activeChat.senderKey : '');
-        setReplyToEmail(targetAddr);
+        setReplyToEmail(
+          resolveReplyDockTargetEmail({
+            activeChat,
+            orderedMessages,
+            quotedMsg,
+          })
+        );
       }
 
       const refMsg = quotedMsg || orderedMessages[orderedMessages.length - 1];
@@ -400,7 +411,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       setSendErr(tr('请选择发件邮箱账号', 'Please select a sender mailbox'));
       return;
     }
-    if (!replyToEmail.trim() || !replyToEmail.includes('@')) {
+    if (extractEmailAddresses(replyToEmail).length === 0) {
       setShowRecipientEdit(true);
       setSendErr(
         tr(
@@ -693,9 +704,14 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
 
             {(activeChat.kind === 'channel' ||
               !replyToEmail ||
-              showRecipientEdit) && (
+              showRecipientEdit ||
+              (activeChat.kind === 'sender' &&
+                Boolean(activeChat.senderAddress) &&
+                replyToEmail.trim().toLowerCase() !==
+                  activeChat.senderAddress.trim().toLowerCase())) && (
               <input
-                type="email"
+                type="text"
+                inputMode="email"
                 value={replyToEmail}
                 onChange={(e) => {
                   userEditedReplyToRef.current = true;

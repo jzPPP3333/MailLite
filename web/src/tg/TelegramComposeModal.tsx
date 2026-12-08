@@ -14,7 +14,6 @@ import {
   api,
   type Account,
   type Attachment,
-  type MessageDetail,
   type MessageSummary,
   type OutgoingAttachmentInput,
 } from '../api/client';
@@ -24,9 +23,22 @@ import {
   deduplicateAttachmentFiles,
   defaultDraftAttachmentStore,
 } from '../utils/composeDraftStore';
+import {
+  buildComposePresetFromDetail,
+  canMessageReplyAll,
+  extractEmailAddresses,
+  type ComposeMode,
+  type ComposePresetState,
+} from '../utils/mailReply';
 import { formatTGBytes } from './tgUtils';
 
-export type ComposeMode = 'compose' | 'reply' | 'reply_all' | 'forward';
+export {
+  buildComposePresetFromDetail,
+  canMessageReplyAll,
+  extractEmailAddresses,
+  type ComposeMode,
+  type ComposePresetState,
+};
 
 export interface TelegramComposeModalProps {
   open: boolean;
@@ -55,173 +67,6 @@ interface StoredComposeDraft {
   body: string;
   attachmentCount?: number;
   updatedAt: number;
-}
-
-export function extractEmailAddresses(raw?: string): string[] {
-  if (!raw) return [];
-  const parts = raw.split(/[,;]+/);
-  const result: string[] = [];
-  const seen = new Set<string>();
-  for (const part of parts) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const angleMatch = trimmed.match(/<([^<>@\s]+@[^<>@\s]+)>/);
-    const candidate = angleMatch
-      ? angleMatch[1].trim()
-      : trimmed.replace(/^["']+|["']+$/g, '').trim();
-    if (candidate.includes('@')) {
-      const lower = candidate.toLowerCase();
-      if (!seen.has(lower)) {
-        seen.add(lower);
-        result.push(candidate);
-      }
-    }
-  }
-  return result;
-}
-
-export function canMessageReplyAll(
-  detail: Pick<
-    MessageSummary,
-    'account_email' | 'from_address' | 'to_address' | 'cc_address' | 'direction'
-  >
-): boolean {
-  if (Boolean(detail.cc_address && detail.cc_address.trim())) {
-    return true;
-  }
-  const self = (detail.account_email || '').trim().toLowerCase();
-  const toList = extractEmailAddresses(detail.to_address).filter(
-    (addr) => addr.toLowerCase() !== self
-  );
-  if (detail.direction === 'outbound') {
-    return toList.length > 1;
-  }
-  const primaryReplyTo = (detail.from_address || '').trim().toLowerCase();
-  const extraRecipients = toList.filter(
-    (addr) => addr.toLowerCase() !== primaryReplyTo
-  );
-  return extraRecipients.length > 0;
-}
-
-export interface ComposePresetState {
-  mode: ComposeMode;
-  defaultAccountId: number;
-  defaultTo: string;
-  initialCc: string;
-  initialSubject: string;
-  initialBody: string;
-  replyToMsgId?: number;
-  forwardFromMsgId?: number;
-  forwardedAttachmentsHint?: Attachment[];
-}
-
-export function buildComposePresetFromDetail(
-  detail: MessageDetail,
-  mode: 'reply' | 'reply_all' | 'forward',
-  isEn: boolean
-): ComposePresetState {
-  const self = (detail.account_email || '').trim().toLowerCase();
-  const rawSubject = (detail.subject || '').trim();
-  const dateStr = new Date(detail.received_at).toLocaleString(
-    isEn ? 'en-US' : 'zh-CN',
-    { hour12: false }
-  );
-  const senderLine = detail.from_name
-    ? `${detail.from_name} <${detail.from_address}>`
-    : detail.from_address;
-  const plainSrc = (detail.text_body || detail.snippet || '').trim();
-
-  if (mode === 'forward') {
-    const subject = /^\s*(fwd?|转发)\s*[:：]/i.test(rawSubject)
-      ? rawSubject
-      : rawSubject
-      ? `Fwd: ${rawSubject}`
-      : 'Fwd:';
-    const fwdHeader = isEn
-      ? '---------- Forwarded message ----------'
-      : '---------- 转发的邮件 ----------';
-    const metaLines = [
-      fwdHeader,
-      `${isEn ? 'From' : '发件人'}: ${senderLine}`,
-      `${isEn ? 'Date' : '时间'}: ${dateStr}`,
-      `${isEn ? 'Subject' : '主题'}: ${rawSubject}`,
-      `${isEn ? 'To' : '收件人'}: ${detail.to_address || ''}`,
-      ...(detail.cc_address?.trim()
-        ? [`${isEn ? 'Cc' : '抄送'}: ${detail.cc_address.trim()}`]
-        : []),
-    ].join('\n');
-    const nonInlineAtts = (detail.attachments || []).filter((a) => !a.is_inline);
-
-    return {
-      mode: 'forward',
-      defaultAccountId: detail.account_id,
-      defaultTo: '',
-      initialCc: '',
-      initialSubject: subject,
-      initialBody: `\n\n${metaLines}\n\n${plainSrc}`,
-      forwardFromMsgId: detail.id,
-      forwardedAttachmentsHint: nonInlineAtts,
-    };
-  }
-
-  const subject = /^\s*(re|回复|答复)\s*[:：]/i.test(rawSubject)
-    ? rawSubject
-    : rawSubject
-    ? `Re: ${rawSubject}`
-    : 'Re:';
-
-  let defaultTo = '';
-  let initialCc = '';
-  if (detail.direction === 'outbound') {
-    const outToList = extractEmailAddresses(detail.to_address);
-    defaultTo = outToList.join(', ') || detail.to_address || '';
-    if (mode === 'reply_all' && detail.cc_address?.trim()) {
-      initialCc = extractEmailAddresses(detail.cc_address)
-        .filter((a) => a.toLowerCase() !== self)
-        .join(', ');
-    }
-  } else {
-    const primary = (detail.from_address || '').trim();
-    defaultTo = primary;
-    if (mode === 'reply_all') {
-      const primaryLower = primary.toLowerCase();
-      const combined = [
-        ...extractEmailAddresses(detail.to_address),
-        ...extractEmailAddresses(detail.cc_address),
-      ];
-      const seen = new Set<string>([self, primaryLower]);
-      const ccList: string[] = [];
-      for (const addr of combined) {
-        const low = addr.toLowerCase();
-        if (!seen.has(low)) {
-          seen.add(low);
-          ccList.push(addr);
-        }
-      }
-      initialCc = ccList.join(', ');
-    }
-  }
-
-  const quoteHeader = isEn
-    ? `On ${dateStr}, ${senderLine} wrote:`
-    : `在 ${dateStr}，${senderLine} 写道：`;
-  const quotedBody = plainSrc
-    ? plainSrc
-        .split('\n')
-        .slice(0, 120)
-        .map((line) => `> ${line}`)
-        .join('\n')
-    : '';
-
-  return {
-    mode,
-    defaultAccountId: detail.account_id,
-    defaultTo,
-    initialCc,
-    initialSubject: subject,
-    initialBody: quotedBody ? `\n\n${quoteHeader}\n${quotedBody}` : '',
-    replyToMsgId: detail.id,
-  };
 }
 
 export function extractClipboardImageFiles(

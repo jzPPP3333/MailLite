@@ -102,6 +102,9 @@ type ParsedMessage struct {
 	FromAddress    string
 	ToAddress      string
 	CcAddress      string
+	ReplyTo        string
+	InReplyTo      string
+	References     string
 	ReceivedAt     time.Time
 	Snippet        string
 	TextBody       string
@@ -189,6 +192,15 @@ func parseRawMessageDepth(raw []byte, attachmentsDir string, accountID int64, ui
 				parsed.VerifyURL = fallback.VerifyURL
 			}
 		}
+		if parsed.ReplyTo == "" {
+			parsed.ReplyTo = fallback.ReplyTo
+		}
+		if parsed.InReplyTo == "" {
+			parsed.InReplyTo = fallback.InReplyTo
+		}
+		if parsed.References == "" {
+			parsed.References = fallback.References
+		}
 		return parsed, nil
 	}
 	if len(bytes.TrimSpace(raw)) > 0 {
@@ -255,29 +267,267 @@ func populateMessageHeaderFields(out *ParsedMessage, hdr gomail.Header) {
 	if out.ToAddress == "" {
 		out.ToAddress = extractFallbackRecipient(hdr)
 	}
-	if ccList, err := hdr.AddressList("Cc"); err == nil && len(ccList) > 0 {
-		addrs := make([]string, 0, len(ccList))
-		for _, addr := range ccList {
-			if a := strings.TrimSpace(addr.Address); a != "" {
-				addrs = append(addrs, a)
-			}
+	out.CcAddress = extractUniqueHeaderEmails(hdr, "Cc")
+	out.ReplyTo = extractUniqueHeaderEmails(hdr, "Reply-To")
+	out.InReplyTo = NormalizeMessageIDHeader(hdr.Values("In-Reply-To")...)
+	out.References = NormalizeMessageIDHeader(hdr.Values("References")...)
+}
+
+const maxReferencesTokens = 25
+
+func dedupeEmailsPreserveCase(matches []string) []string {
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(matches))
+	uniq := make([]string, 0, len(matches))
+	for _, raw := range matches {
+		a := strings.TrimSpace(raw)
+		if a == "" {
+			continue
 		}
-		out.CcAddress = strings.Join(addrs, ", ")
-	} else if rawCc := strings.TrimSpace(hdr.Get("Cc")); rawCc != "" {
-		decoded := decodeFallbackHeader(rawCc)
-		if matches := reFallbackHeaderEmail.FindAllString(decoded, -1); len(matches) > 0 {
-			seen := make(map[string]struct{}, len(matches))
-			uniq := make([]string, 0, len(matches))
-			for _, m := range matches {
-				lower := strings.ToLower(m)
-				if _, exists := seen[lower]; !exists {
-					seen[lower] = struct{}{}
-					uniq = append(uniq, m)
-				}
-			}
-			out.CcAddress = strings.Join(uniq, ", ")
+		lower := strings.ToLower(a)
+		if _, exists := seen[lower]; !exists {
+			seen[lower] = struct{}{}
+			uniq = append(uniq, a)
 		}
 	}
+	return uniq
+}
+
+// extractUniqueHeaderEmails 提取指定地址头（如 Cc / Reply-To）中的有效邮箱列表，兼容多同名头、RFC 2047 编码与非标 <addr> 回退提取
+func extractUniqueHeaderEmails(hdr gomail.Header, key string) string {
+	vals := hdr.Values(key)
+	if len(vals) == 0 {
+		return ""
+	}
+	var rawAddrs []string
+	allParsed := true
+	for _, v := range vals {
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
+		if list, err := gomail.ParseAddressList(v); err == nil && len(list) > 0 {
+			for _, addr := range list {
+				if a := strings.TrimSpace(addr.Address); a != "" {
+					rawAddrs = append(rawAddrs, a)
+				}
+			}
+		} else {
+			allParsed = false
+			decoded := decodeFallbackHeader(v)
+			rawAddrs = append(rawAddrs, reFallbackHeaderEmail.FindAllString(decoded, -1)...)
+		}
+	}
+	if len(rawAddrs) == 0 && allParsed {
+		for _, v := range vals {
+			decoded := decodeFallbackHeader(v)
+			rawAddrs = append(rawAddrs, reFallbackHeaderEmail.FindAllString(decoded, -1)...)
+		}
+	}
+	return strings.Join(dedupeEmailsPreserveCase(rawAddrs), ", ")
+}
+
+// stripOutsideAngleComments 剥离尖括号 <...> 外部的 RFC 5322 圆括号注释 (...)，避免将注释文本误识别为裸 Message-ID
+func stripOutsideAngleComments(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inAngle := false
+	commentDepth := 0
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if commentDepth > 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == '(' {
+				commentDepth++
+			} else if ch == ')' {
+				commentDepth--
+			}
+			continue
+		}
+		if !inAngle && ch == '(' {
+			commentDepth = 1
+			b.WriteByte(' ')
+			continue
+		}
+		if ch == '<' {
+			inAngle = true
+		} else if ch == '>' && inAngle {
+			inAngle = false
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+func sanitizeBareMsgIDToken(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if ch <= 0x20 || ch >= 0x7f {
+			continue
+		}
+		switch ch {
+		case '<', '>', '"', '\'', ',', ';', '(', ')':
+			continue
+		default:
+			b.WriteByte(ch)
+		}
+	}
+	return b.String()
+}
+
+// ParseMessageIDTokens 从 In-Reply-To / References 原始邮件头中按顺序提取并去重规范化 <msg-id> 列表；
+// 兼容跨多行折叠空白、逗号分隔以及偶发不带尖括号的非标 Message-ID token
+func ParseMessageIDTokens(rawValues ...string) []string {
+	var tokens []string
+	seen := make(map[string]struct{})
+	push := func(cleanID string) {
+		if cleanID == "" {
+			return
+		}
+		tok := "<" + cleanID + ">"
+		if _, exists := seen[tok]; !exists {
+			seen[tok] = struct{}{}
+			tokens = append(tokens, tok)
+		}
+	}
+	isTokenDelim := func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == ',' || r == ';'
+	}
+
+	for _, rawVal := range rawValues {
+		if strings.TrimSpace(rawVal) == "" {
+			continue
+		}
+		stripped := stripOutsideAngleComments(rawVal)
+		hasAngleToken := false
+		if lt := strings.IndexByte(stripped, '<'); lt >= 0 && strings.IndexByte(stripped[lt+1:], '>') >= 0 {
+			hasAngleToken = true
+		}
+
+		for i := 0; i < len(stripped); {
+			lt := strings.IndexByte(stripped[i:], '<')
+			if lt < 0 {
+				for _, f := range strings.FieldsFunc(stripped[i:], isTokenDelim) {
+					clean := sanitizeBareMsgIDToken(f)
+					if clean != "" && (!hasAngleToken || strings.ContainsRune(clean, '@')) {
+						push(clean)
+					}
+				}
+				break
+			}
+			if lt > 0 {
+				for _, f := range strings.FieldsFunc(stripped[i:i+lt], isTokenDelim) {
+					clean := sanitizeBareMsgIDToken(f)
+					if clean != "" && (!hasAngleToken || strings.ContainsRune(clean, '@')) {
+						push(clean)
+					}
+				}
+			}
+			gt := strings.IndexByte(stripped[i+lt+1:], '>')
+			if gt < 0 {
+				for _, f := range strings.FieldsFunc(stripped[i+lt+1:], isTokenDelim) {
+					clean := sanitizeBareMsgIDToken(f)
+					if clean != "" && (!hasAngleToken || strings.ContainsRune(clean, '@')) {
+						push(clean)
+					}
+				}
+				break
+			}
+			inside := stripped[i+lt+1 : i+lt+1+gt]
+			push(sanitizeBareMsgIDToken(inside))
+			i = i + lt + 1 + gt + 1
+		}
+	}
+	return tokens
+}
+
+// NormalizeMessageIDHeader 将一个或多个 In-Reply-To / References 头值清洗为单个空格分隔的规范 "<id1> <id2>" 格式
+func NormalizeMessageIDHeader(rawValues ...string) string {
+	return strings.Join(ParseMessageIDTokens(rawValues...), " ")
+}
+
+// BuildReplyThreadHeaders 按 RFC 5322 §3.6.4 构造回复邮件的 In-Reply-To 与累积 References 祖先链；
+// 优先以原邮件 References 为基础链（缺失时回退原邮件 In-Reply-To），保序去重追加 <origMessageID>，
+// 并在超过 25 个节点时保留第 1 个根 ID + 最近 24 个 ID 防止邮件头超长
+func BuildReplyThreadHeaders(origMessageID, origInReplyTo, origReferences string) (inReplyTo string, references string) {
+	var parentToken string
+	if parentList := ParseMessageIDTokens(origMessageID); len(parentList) > 0 {
+		parentToken = parentList[0]
+	}
+	inReplyTo = parentToken
+
+	baseTokens := ParseMessageIDTokens(origReferences)
+	if len(baseTokens) == 0 && strings.TrimSpace(origInReplyTo) != "" {
+		baseTokens = ParseMessageIDTokens(origInReplyTo)
+	}
+
+	chain := make([]string, 0, len(baseTokens)+1)
+	seen := make(map[string]struct{}, len(baseTokens)+1)
+	for _, tok := range baseTokens {
+		if _, exists := seen[tok]; !exists {
+			seen[tok] = struct{}{}
+			chain = append(chain, tok)
+		}
+	}
+	if parentToken != "" {
+		if _, exists := seen[parentToken]; !exists {
+			chain = append(chain, parentToken)
+		}
+	}
+	if len(chain) > maxReferencesTokens {
+		trimmed := make([]string, 0, maxReferencesTokens)
+		trimmed = append(trimmed, chain[0])
+		trimmed = append(trimmed, chain[len(chain)-(maxReferencesTokens-1):]...)
+		chain = trimmed
+	}
+	references = strings.Join(chain, " ")
+	return inReplyTo, references
+}
+
+// writeFoldedMsgIDHeader 写出 In-Reply-To / References 等空格分隔 <msg-id> 邮件头，接近 RFC 5322 998 字节上限时自动安全折行
+func writeFoldedMsgIDHeader(buf *bytes.Buffer, headerName, normalized string) {
+	cleaned := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(normalized, "\r", ""), "\n", ""))
+	if cleaned == "" {
+		return
+	}
+	prefix := headerName + ": "
+	if len(prefix)+len(cleaned) <= 900 {
+		buf.WriteString(prefix)
+		buf.WriteString(cleaned)
+		buf.WriteString("\r\n")
+		return
+	}
+	tokens := strings.Fields(cleaned)
+	buf.WriteString(prefix)
+	lineLen := len(prefix)
+	for i, tok := range tokens {
+		if i == 0 {
+			buf.WriteString(tok)
+			lineLen += len(tok)
+			continue
+		}
+		if lineLen+1+len(tok) > 900 {
+			buf.WriteString("\r\n\t")
+			buf.WriteString(tok)
+			lineLen = 1 + len(tok)
+		} else {
+			buf.WriteByte(' ')
+			buf.WriteString(tok)
+			lineLen += 1 + len(tok)
+		}
+	}
+	buf.WriteString("\r\n")
 }
 
 func extractInlineExplicitFilename(h *gomail.InlineHeader) string {
@@ -1100,9 +1350,24 @@ func populateLooseHeaderLines(out *ParsedMessage, rawHeader []byte) (transferEnc
 		case "cc":
 			if out.CcAddress == "" {
 				dec := decodeFallbackHeader(v)
-				if matches := reFallbackHeaderEmail.FindAllString(dec, -1); len(matches) > 0 {
+				if matches := dedupeEmailsPreserveCase(reFallbackHeaderEmail.FindAllString(dec, -1)); len(matches) > 0 {
 					out.CcAddress = strings.Join(matches, ", ")
 				}
+			}
+		case "reply-to":
+			if out.ReplyTo == "" {
+				dec := decodeFallbackHeader(v)
+				if matches := dedupeEmailsPreserveCase(reFallbackHeaderEmail.FindAllString(dec, -1)); len(matches) > 0 {
+					out.ReplyTo = strings.Join(matches, ", ")
+				}
+			}
+		case "in-reply-to":
+			if merged := NormalizeMessageIDHeader(out.InReplyTo, v); merged != "" {
+				out.InReplyTo = merged
+			}
+		case "references":
+			if merged := NormalizeMessageIDHeader(out.References, v); merged != "" {
+				out.References = merged
 			}
 		case "message-id":
 			if out.MessageID == "" {

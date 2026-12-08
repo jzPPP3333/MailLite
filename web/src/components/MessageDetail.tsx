@@ -56,6 +56,10 @@ import {
   detectMailTargetLang,
   isStaleSameLangTranslation,
 } from '../utils/mailLanguage';
+import {
+  canMessageReplyAll,
+  extractEmailAddresses,
+} from '../utils/mailReply';
 import { NativeRichMailBody } from '../tg/NativeRichMailBody';
 import {
   AttachmentPreviewModal,
@@ -64,39 +68,6 @@ import {
 } from './AttachmentPreviewModal';
 import { MailSandboxFrame } from './MailSandboxFrame';
 import { SenderAvatar } from './SenderAvatar';
-
-function parseRecipientEmails(raw?: string): string[] {
-  if (!raw) return [];
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const part of raw.split(/[,;]+/)) {
-    const t = part.trim();
-    if (!t) continue;
-    const m = t.match(/<([^<>@\s]+@[^<>@\s]+)>/);
-    const addr = (m ? m[1] : t.replace(/^["']+|["']+$/g, '')).trim();
-    if (addr.includes('@')) {
-      const low = addr.toLowerCase();
-      if (!seen.has(low)) {
-        seen.add(low);
-        out.push(addr);
-      }
-    }
-  }
-  return out;
-}
-
-function hasMultipleReplyRecipients(detail: MessageDetailType): boolean {
-  if (Boolean(detail.cc_address && detail.cc_address.trim())) return true;
-  const self = (detail.account_email || '').trim().toLowerCase();
-  const toAddrs = parseRecipientEmails(detail.to_address).filter(
-    (a) => a.toLowerCase() !== self
-  );
-  if (detail.direction === 'outbound') {
-    return toAddrs.length > 1;
-  }
-  const sender = (detail.from_address || '').trim().toLowerCase();
-  return toAddrs.some((a) => a.toLowerCase() !== sender);
-}
 
 export interface MailTranslationPatch {
   translated_subject: string;
@@ -355,7 +326,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     : [];
   const effectiveMailDark = resolvedTheme === 'dark' && !forceLightMail;
   const showReplyAllItem = Boolean(
-    !IS_LITE_EDITION && detail && hasMultipleReplyRecipients(detail)
+    !IS_LITE_EDITION && detail && canMessageReplyAll(detail)
   );
 
   const handleCopyCode = async () => {
@@ -990,6 +961,25 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                     <span>{activeMail.cc_address}</span>
                   </div>
                 )}
+
+                {activeMail.direction !== 'outbound' &&
+                  (() => {
+                    const rtList = extractEmailAddresses(activeMail.reply_to);
+                    if (rtList.length === 0) return null;
+                    const rtJoined = rtList.join(', ');
+                    const fromNorm = (activeMail.from_address || '').trim().toLowerCase();
+                    if (rtList.length === 1 && rtList[0].toLowerCase() === fromNorm) {
+                      return null;
+                    }
+                    return (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
+                        <span className="font-medium text-slate-600 dark:text-slate-300">
+                          {tr('回复至 (Reply-To):', 'Reply-To:')}
+                        </span>{' '}
+                        <span>{rtJoined}</span>
+                      </div>
+                    );
+                  })()}
               </div>
             </div>
 

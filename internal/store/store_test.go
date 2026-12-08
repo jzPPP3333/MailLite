@@ -2064,3 +2064,158 @@ func TestAccountProxyValidationAndNormalization(t *testing.T) {
 		t.Fatalf("切换回 direct 模式并清空代理失败: %+v, err=%v", directAcc, err)
 	}
 }
+
+func TestStoreReplyToAndMultiTurnReferencesPersistence(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "reply_thread_migrate.db")
+
+	// 先模拟升级前不含 reply_to / in_reply_to / references_header 列的存量旧版 messages 表，验证 ensureColumn 无损迁移
+	legacyDB, err := sqlOpenForTest(dbPath)
+	if err != nil {
+		t.Fatalf("打开模拟旧库失败: %v", err)
+	}
+	if _, err := legacyDB.Exec(`
+		CREATE TABLE messages (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			account_id INTEGER NOT NULL,
+			uid INTEGER NOT NULL,
+			message_id TEXT NOT NULL DEFAULT '',
+			subject TEXT NOT NULL DEFAULT '',
+			from_name TEXT NOT NULL DEFAULT '',
+			from_address TEXT NOT NULL DEFAULT '',
+			to_address TEXT NOT NULL DEFAULT '',
+			cc_address TEXT NOT NULL DEFAULT '',
+			sender_key TEXT NOT NULL DEFAULT '',
+			received_at DATETIME NOT NULL,
+			snippet TEXT NOT NULL DEFAULT '',
+			text_body TEXT NOT NULL DEFAULT '',
+			html_body TEXT NOT NULL DEFAULT '',
+			otp_code TEXT NOT NULL DEFAULT '',
+			is_read INTEGER NOT NULL DEFAULT 0,
+			is_starred INTEGER NOT NULL DEFAULT 0,
+			is_deleted INTEGER NOT NULL DEFAULT 0,
+			has_attachments INTEGER NOT NULL DEFAULT 0,
+			raw_size INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE(account_id, uid)
+		);
+	`); err != nil {
+		_ = legacyDB.Close()
+		t.Fatalf("创建模拟旧表失败: %v", err)
+	}
+	_ = legacyDB.Close()
+
+	vault := mustTestVault(t, dir)
+	st, err := Open(dbPath, vault)
+	if err != nil {
+		t.Fatalf("存量旧库 ensureColumn 迁移打开失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:     "agent@company.test",
+		Provider:  "custom",
+		IMAPHost:  "imap.company.test",
+		IMAPPort:  993,
+		Password:  "secret",
+		ProxyMode: "direct",
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	inID, inserted, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         11,
+		MessageID:   "<ticket-100-r2@helpdesk.test>",
+		Subject:     "Ticket #100 Follow-up",
+		FromName:    "Helpdesk Bot",
+		FromAddress: "noreply@helpdesk.test",
+		ToAddress:   "agent@company.test",
+		ReplyTo:     "customer@buyer.test, manager@buyer.test",
+		InReplyTo:   "<ticket-100-r1@company.test>",
+		References:  "<ticket-100-root@buyer.test> <ticket-100-r1@company.test>",
+		ReceivedAt:  now,
+		Snippet:     "Customer replied",
+		TextBody:    "Customer replied with details.",
+	})
+	if err != nil || !inserted {
+		t.Fatalf("SaveMessage 失败: inserted=%v, err=%v", inserted, err)
+	}
+
+	detail, err := st.GetMessage(inID)
+	if err != nil {
+		t.Fatalf("GetMessage 失败: %v", err)
+	}
+	if detail.ReplyTo != "customer@buyer.test, manager@buyer.test" {
+		t.Fatalf("GetMessage ReplyTo 不符: got=%q", detail.ReplyTo)
+	}
+	if detail.InReplyTo != "<ticket-100-r1@company.test>" {
+		t.Fatalf("GetMessage InReplyTo 不符: got=%q", detail.InReplyTo)
+	}
+	if detail.References != "<ticket-100-root@buyer.test> <ticket-100-r1@company.test>" {
+		t.Fatalf("GetMessage References 不符: got=%q", detail.References)
+	}
+
+	list, total, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Limit: 10})
+	if err != nil || total != 1 || list[0].ReplyTo != detail.ReplyTo {
+		t.Fatalf("ListMessages 未携带 ReplyTo: total=%d, list=%+v, err=%v", total, list, err)
+	}
+
+	bubbles, chatTotal, err := st.ListChatMessages(ChatMessageQuery{
+		AccountID: acc.ID,
+		SenderKey: "noreply@helpdesk.test",
+	})
+	if err != nil || chatTotal != 1 || bubbles[0].ReplyTo != detail.ReplyTo {
+		t.Fatalf("ListChatMessages 气泡未携带 ReplyTo: total=%d, bubbles=%+v, err=%v", chatTotal, bubbles, err)
+	}
+
+	// 验证 SaveOutboundMessage 落库保存 InReplyTo 与多轮 References，且远端 Sent 同 Message-ID 合并时不丢失
+	outSummary, err := st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		MessageID:   "ticket-100-r3@company.test",
+		Subject:     "Re: Ticket #100 Follow-up",
+		FromName:    "Support Agent",
+		FromAddress: acc.Email,
+		ToAddress:   "customer@buyer.test",
+		InReplyTo:   "<ticket-100-r2@helpdesk.test>",
+		References:  "<ticket-100-root@buyer.test> <ticket-100-r1@company.test> <ticket-100-r2@helpdesk.test>",
+		ReceivedAt:  now.Add(time.Minute),
+		Snippet:     "Resolved",
+		TextBody:    "We have resolved the issue.",
+	})
+	if err != nil {
+		t.Fatalf("SaveOutboundMessage 失败: %v", err)
+	}
+
+	outDetail, err := st.GetMessage(outSummary.ID)
+	if err != nil {
+		t.Fatalf("GetMessage 读取出站邮件失败: %v", err)
+	}
+	wantOutRefs := "<ticket-100-root@buyer.test> <ticket-100-r1@company.test> <ticket-100-r2@helpdesk.test>"
+	if outDetail.InReplyTo != "<ticket-100-r2@helpdesk.test>" || outDetail.References != wantOutRefs {
+		t.Fatalf("SaveOutboundMessage 未完整持久化线程头: inReplyTo=%q, refs=%q", outDetail.InReplyTo, outDetail.References)
+	}
+
+	mergedID, dupInserted, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "Sent",
+		UID:         305,
+		MessageID:   "ticket-100-r3@company.test",
+		Subject:     "Re: Ticket #100 Follow-up",
+		FromAddress: acc.Email,
+		ToAddress:   "customer@buyer.test",
+		Direction:   "outbound",
+		ReceivedAt:  now.Add(time.Minute),
+		TextBody:    "We have resolved the issue.",
+	})
+	if err != nil || dupInserted || mergedID != outSummary.ID {
+		t.Fatalf("远端 Sent 回拉合并异常: id=%d, inserted=%v, err=%v", mergedID, dupInserted, err)
+	}
+	afterMerge, err := st.GetMessage(outSummary.ID)
+	if err != nil || afterMerge.References != wantOutRefs || afterMerge.InReplyTo != "<ticket-100-r2@helpdesk.test>" {
+		t.Fatalf("远端 Sent 合并后不应丢失本地已存 References 链: %+v, err=%v", afterMerge, err)
+	}
+}

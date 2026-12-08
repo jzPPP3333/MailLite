@@ -162,6 +162,9 @@ CREATE TABLE IF NOT EXISTS messages (
 	from_address TEXT NOT NULL DEFAULT '',
 	to_address TEXT NOT NULL DEFAULT '',
 	cc_address TEXT NOT NULL DEFAULT '',
+	reply_to TEXT NOT NULL DEFAULT '',
+	in_reply_to TEXT NOT NULL DEFAULT '',
+	references_header TEXT NOT NULL DEFAULT '',
 	sender_key TEXT NOT NULL DEFAULT '',
 	received_at DATETIME NOT NULL,
 	snippet TEXT NOT NULL DEFAULT '',
@@ -271,6 +274,15 @@ END;
 		return err
 	}
 	if err := s.ensureColumn("messages", "cc_address", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "reply_to", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "in_reply_to", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "references_header", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	if _, err := s.writeDB.Exec(`

@@ -496,6 +496,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         from_name: full.from_name,
         from_address: full.from_address,
         to_address: full.to_address,
+        cc_address: full.cc_address,
+        reply_to: full.reply_to,
         snippet: full.snippet,
         otp_code: full.otp_code,
         verify_url: full.verify_url,

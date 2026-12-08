@@ -222,14 +222,7 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 	var inReplyTo, references string
 	if in.ReplyToMsgID > 0 {
 		if orig, gErr := m.store.GetMessage(in.ReplyToMsgID); gErr == nil && orig != nil {
-			if orig.MessageID != "" {
-				msgIDClean := orig.MessageID
-				if !strings.HasPrefix(msgIDClean, "<") {
-					msgIDClean = "<" + msgIDClean + ">"
-				}
-				inReplyTo = msgIDClean
-				references = msgIDClean
-			}
+			inReplyTo, references = BuildReplyThreadHeaders(orig.MessageID, orig.InReplyTo, orig.References)
 			if subject == "" && strings.TrimSpace(orig.Subject) != "" {
 				if strings.HasPrefix(strings.ToLower(orig.Subject), "re:") {
 					subject = orig.Subject
@@ -401,6 +394,8 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 		FromAddress:    acc.Email,
 		ToAddress:      toPlain,
 		CcAddress:      ccPlain,
+		InReplyTo:      inReplyTo,
+		References:     references,
 		ReceivedAt:     now,
 		Snippet:        snippet,
 		TextBody:       bodyText,
@@ -609,10 +604,10 @@ func buildOutgoingMIME(
 	fmt.Fprintf(&buf, "Date: %s\r\n", sentAt.Format(time.RFC1123Z))
 	fmt.Fprintf(&buf, "Message-ID: %s\r\n", msgID)
 	if inReplyTo != "" {
-		fmt.Fprintf(&buf, "In-Reply-To: %s\r\n", inReplyTo)
+		writeFoldedMsgIDHeader(&buf, "In-Reply-To", inReplyTo)
 	}
 	if references != "" {
-		fmt.Fprintf(&buf, "References: %s\r\n", references)
+		writeFoldedMsgIDHeader(&buf, "References", references)
 	}
 	buf.WriteString("MIME-Version: 1.0\r\n")
 
