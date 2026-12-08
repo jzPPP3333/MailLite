@@ -674,7 +674,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         {showArchiveBanner && (
           <div
             onClick={() => onToggleArchivedView(true)}
-            className="flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] hover:bg-black/[0.045] dark:hover:bg-white/[0.055] cursor-pointer transition-colors"
+            className="tg-chat-row flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer"
           >
             <div className="w-10 h-10 rounded-full bg-black/[0.06] dark:bg-white/[0.08] text-[#6e6e73] dark:text-tg-muted flex items-center justify-center shrink-0">
               <Archive className="w-4 h-4" />

@@ -996,7 +996,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                   onMouseEnter={() => onPrefetchMessage?.(msg)}
                   onPointerDown={() => onPrefetchMessage?.(msg)}
                   onClick={() => onSelectMessage(msg)}
-                  className={`group px-2.5 py-2.5 rounded-[11px] border ${
+                  className={`classic-mail-row group px-2.5 py-2.5 rounded-[11px] border ${
                     highlighted
                       ? 'transition-all duration-300'
                       : 'transition-colors duration-75'
@@ -1070,7 +1070,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                           )}
                       </div>
 
-                      <span className="text-[11px] text-slate-400 dark:text-tg-subtle shrink-0 tabular-nums md:group-hover:opacity-0 transition-opacity">
+                      <span className="classic-mail-row-time text-[11px] text-slate-400 dark:text-tg-subtle shrink-0 tabular-nums">
                         {formatLocalizedRelativeTime(msg.received_at, isEn)}
                       </span>
                     </div>
@@ -1135,7 +1135,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                   {/* 桌面端行悬停原地快捷操作组 */}
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="hidden md:group-hover:flex items-center gap-0.5 absolute right-2 top-1.5 bg-white dark:bg-tg-elevated border border-slate-200/95 dark:border-white/[0.12] rounded-[7px] px-1 py-0.5 shadow-xs z-10"
+                    className="classic-mail-row-actions hidden md:flex items-center gap-0.5 absolute right-2 top-1.5 bg-white dark:bg-tg-elevated border border-slate-200/95 dark:border-white/[0.12] rounded-[7px] px-1 py-0.5 shadow-xs z-10"
                   >
                     {msg.otp_code && (
                       <button
