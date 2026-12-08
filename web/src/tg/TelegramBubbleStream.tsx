@@ -19,6 +19,11 @@ import type { ResolvedTheme } from '../theme';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { isStaleSameLangTranslation } from '../utils/mailLanguage';
 import {
+  decideStreamLayoutScrollAction,
+  shouldKeepStickToBottomOnScroll,
+  type StreamScrollTrackerState,
+} from '../utils/tgScrollState';
+import {
   TelegramBodyModeSwitcher,
   TelegramMessageAccountBadge,
   TelegramMessageActions,
@@ -52,6 +57,7 @@ export interface FocusedMessageTarget {
 
 interface TelegramBubbleStreamProps {
   activeChat: ActiveChatTarget | null;
+  streamScopeKey?: string;
   currentSenderThread?: SenderThread | null;
   accounts: Account[];
   accountScopeId?: number;
@@ -99,7 +105,7 @@ interface TelegramBubbleStreamProps {
 
 export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props) => {
   const {
-    activeChat, currentSenderThread, accounts, accountScopeId = 0,
+    activeChat, streamScopeKey, currentSenderThread, accounts, accountScopeId = 0,
     onChangeAccountScope, messagesDesc, total, loading, loadingOlder,
     unreadBanner, focusedMessageTarget, chatDisplayMode, onChangeChatDisplayMode, inspectorOpen,
     sidebarCollapsed, onExpandSidebar, onSwitchClassic, onOpenPalette, onToggleInspector,
@@ -115,11 +121,16 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const orderedMessages = useMemo(() => [...messagesDesc].reverse(), [messagesDesc]);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef<boolean>(true);
   const lastKnownScrollHeightRef = useRef<number>(0);
+  const lastKnownClientHeightRef = useRef<number>(0);
   const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const prevChatKeyRef = useRef<string>('');
-  const prevLatestIdRef = useRef<number>(0);
+  const scrollTrackerRef = useRef<StreamScrollTrackerState>({
+    settledScopeKey: '',
+    prevLatestId: 0,
+    lastHandledFocusNonce: 0,
+  });
   const prependAnchorRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(null);
   const edgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -175,6 +186,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     if (activeChat.kind === 'channel') return `channel:${activeChat.accountId}`;
     return `sender:${activeChat.senderKey}`;
   }, [activeChat]);
+  const effectiveScopeKey = streamScopeKey ?? chatIdentity;
 
   useEffect(() => {
     return () => {
@@ -194,7 +206,6 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     setExpandedIds({});
   }, [chatIdentity]);
 
-  const lastHandledFocusNonceRef = useRef<number>(0);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRefineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<number | null>(null);
@@ -206,101 +217,147 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     };
   }, []);
 
+  const pinScrollToBottomImmediate = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    lastKnownScrollHeightRef.current = el.scrollHeight;
+    lastKnownClientHeightRef.current = el.clientHeight;
+    stickToBottomRef.current = true;
+    setShowScrollBottom((prev) => (prev ? false : prev));
+  };
+
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
 
-    if (prependAnchorRef.current) {
-      const { prevScrollHeight, prevScrollTop } = prependAnchorRef.current;
-      el.scrollTop = prevScrollTop + Math.max(0, el.scrollHeight - prevScrollHeight);
-      prependAnchorRef.current = null;
-      return;
-    }
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const decision = decideStreamLayoutScrollAction({
+      tracker: scrollTrackerRef.current,
+      chatIdentity,
+      scopeKey: effectiveScopeKey,
+      loading,
+      orderedMessageIds: orderedMessages.map((m) => m.id),
+      hasPrependAnchor: Boolean(prependAnchorRef.current),
+      focusedMessageTarget,
+      stickToBottom: stickToBottomRef.current,
+      distFromBottom,
+    });
+    scrollTrackerRef.current = decision.nextTracker;
 
-    const latestId = orderedMessages.length > 0 ? orderedMessages[orderedMessages.length - 1].id : 0;
-    const hasPendingFocus = Boolean(
-      !loading &&
-        focusedMessageTarget &&
-        focusedMessageTarget.nonce !== lastHandledFocusNonceRef.current &&
-        orderedMessages.some((m) => m.id === focusedMessageTarget.id)
-    );
-
-    const applyFocusScrollAndHighlight = (targetId: number, nonce: number) => {
-      lastHandledFocusNonceRef.current = nonce;
-      stickToBottomRef.current = false;
-      setHighlightedMsgId(targetId);
-      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
-      highlightTimerRef.current = setTimeout(() => {
-        setHighlightedMsgId((prev) => (prev === targetId ? null : prev));
-      }, 2600);
-
-      const targetNode = document.getElementById(`tg-msg-${targetId}`);
-      targetNode?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      if (scrollRefineTimerRef.current) clearTimeout(scrollRefineTimerRef.current);
-      scrollRefineTimerRef.current = setTimeout(() => {
-        document
-          .getElementById(`tg-msg-${targetId}`)
-          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }, 180);
-    };
-
-    if (prevChatKeyRef.current !== chatIdentity) {
-      if (!loading) {
-        prevChatKeyRef.current = chatIdentity;
-        prevLatestIdRef.current = latestId;
-        setNewBelowCount(0);
-        if (hasPendingFocus && focusedMessageTarget) {
-          applyFocusScrollAndHighlight(focusedMessageTarget.id, focusedMessageTarget.nonce);
-        } else {
-          el.scrollTop = el.scrollHeight;
+    switch (decision.action.kind) {
+      case 'restore_prepend_anchor': {
+        if (prependAnchorRef.current) {
+          const { prevScrollHeight, prevScrollTop } = prependAnchorRef.current;
+          el.scrollTop = prevScrollTop + Math.max(0, el.scrollHeight - prevScrollHeight);
           lastKnownScrollHeightRef.current = el.scrollHeight;
-          stickToBottomRef.current = true;
-          setShowScrollBottom(false);
+          lastKnownClientHeightRef.current = el.clientHeight;
+          prependAnchorRef.current = null;
         }
+        return;
       }
-      return;
-    }
+      case 'wait_scope_ready':
+        return;
+      case 'reset_to_bottom': {
+        setNewBelowCount((prev) => (prev !== 0 ? 0 : prev));
+        pinScrollToBottomImmediate();
+        return;
+      }
+      case 'focus_target': {
+        const { targetId } = decision.action;
+        setNewBelowCount((prev) => (prev !== 0 ? 0 : prev));
+        stickToBottomRef.current = false;
+        setHighlightedMsgId(targetId);
+        if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = setTimeout(() => {
+          setHighlightedMsgId((prev) => (prev === targetId ? null : prev));
+        }, 2600);
 
-    if (hasPendingFocus && focusedMessageTarget) {
-      prevLatestIdRef.current = Math.max(prevLatestIdRef.current, latestId);
-      applyFocusScrollAndHighlight(focusedMessageTarget.id, focusedMessageTarget.nonce);
-      return;
-    }
-
-    if (latestId > prevLatestIdRef.current) {
-      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-      prevLatestIdRef.current = latestId;
-      if (distFromBottom < 260) {
+        const targetNode = document.getElementById(`tg-msg-${targetId}`);
+        targetNode?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (scrollRefineTimerRef.current) clearTimeout(scrollRefineTimerRef.current);
+        scrollRefineTimerRef.current = setTimeout(() => {
+          document
+            .getElementById(`tg-msg-${targetId}`)
+            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 180);
+        return;
+      }
+      case 'smooth_to_bottom': {
         stickToBottomRef.current = true;
         el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-        setNewBelowCount(0);
-      } else {
-        setNewBelowCount((c) => c + 1);
+        lastKnownScrollHeightRef.current = el.scrollHeight;
+        lastKnownClientHeightRef.current = el.clientHeight;
+        setNewBelowCount((prev) => (prev !== 0 ? 0 : prev));
+        return;
       }
+      case 'increment_new_below': {
+        setNewBelowCount((c) => c + 1);
+        return;
+      }
+      case 'none':
+      default:
+        return;
     }
-  }, [orderedMessages, chatIdentity, loading, focusedMessageTarget]);
+  }, [orderedMessages, chatIdentity, effectiveScopeKey, loading, focusedMessageTarget]);
+
+  // 监听消息流内容高度变化（异步图片/字体折行/展开等）与滚动视口尺寸变化（底部回复框变高/侧栏开关/移动端显隐），在吸附底部时实时保持贴底
+  useEffect(() => {
+    const scrollEl = scrollRef.current;
+    const contentEl = contentRef.current;
+    if (!scrollEl || typeof ResizeObserver === 'undefined') return;
+
+    let prevContentH = contentEl ? contentEl.getBoundingClientRect().height : scrollEl.scrollHeight;
+    let prevClientH = scrollEl.clientHeight;
+
+    const ro = new ResizeObserver(() => {
+      const curScrollEl = scrollRef.current;
+      if (!curScrollEl || prependAnchorRef.current) return;
+      const curContentH = contentRef.current
+        ? contentRef.current.getBoundingClientRect().height
+        : curScrollEl.scrollHeight;
+      const curClientH = curScrollEl.clientHeight;
+      const sizeChanged =
+        Math.abs(curContentH - prevContentH) >= 1 || Math.abs(curClientH - prevClientH) >= 1;
+      prevContentH = curContentH;
+      prevClientH = curClientH;
+      if (!sizeChanged || curClientH <= 0) return;
+
+      if (stickToBottomRef.current) {
+        curScrollEl.scrollTop = curScrollEl.scrollHeight;
+        lastKnownScrollHeightRef.current = curScrollEl.scrollHeight;
+        lastKnownClientHeightRef.current = curClientH;
+        setShowScrollBottom((prev) => (prev ? false : prev));
+      }
+    });
+
+    ro.observe(scrollEl);
+    if (contentEl) ro.observe(contentEl);
+    return () => ro.disconnect();
+  }, [Boolean(activeChat)]);
 
   const handleRichContentResize = () => {
     const el = scrollRef.current;
     if (!el || prependAnchorRef.current) return;
     if (stickToBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-      lastKnownScrollHeightRef.current = el.scrollHeight;
+      pinScrollToBottomImmediate();
     }
   };
 
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
-    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    // 若 scrollHeight 刚因图片异步加载而陡增，不因瞬时 distFromBottom 增大误判用户脱离底部
-    const grewByAsyncContent =
-      lastKnownScrollHeightRef.current > 0 &&
-      el.scrollHeight > lastKnownScrollHeightRef.current + 8;
-    if (!grewByAsyncContent) {
-      stickToBottomRef.current = distFromBottom < 140;
-    }
+    stickToBottomRef.current = shouldKeepStickToBottomOnScroll({
+      prevStickToBottom: stickToBottomRef.current,
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      lastKnownScrollHeight: lastKnownScrollHeightRef.current,
+      lastKnownClientHeight: lastKnownClientHeightRef.current,
+    });
     lastKnownScrollHeightRef.current = el.scrollHeight;
+    lastKnownClientHeightRef.current = el.clientHeight;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     const farFromBottom = distFromBottom > 220;
     setShowScrollBottom(farFromBottom);
     if (!farFromBottom && newBelowCount > 0) setNewBelowCount(0);
@@ -309,7 +366,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const scrollToBottom = (smooth = true) => {
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    stickToBottomRef.current = true;
+    if (smooth) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+    lastKnownScrollHeightRef.current = el.scrollHeight;
+    lastKnownClientHeightRef.current = el.clientHeight;
+    setShowScrollBottom(false);
     setNewBelowCount(0);
   };
 
@@ -576,7 +641,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         }}
         className="flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-6 lg:px-8 pt-4 pb-6 desktop-no-drag"
       >
-        <div className="max-w-[812px] mx-auto space-y-3.5">
+        <div ref={contentRef} className="max-w-[812px] mx-auto space-y-3.5">
           {orderedMessages.length < total && (
             <div className="flex justify-center pb-1">
               <button

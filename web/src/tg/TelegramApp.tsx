@@ -40,6 +40,10 @@ import {
   useDebouncedTrimmed, usePersistedState,
   useTelegramShortcuts, useTelegramUndoToast,
 } from './useTelegramShortcuts';
+import {
+  buildTGStreamScopeKey,
+  resolveActiveRoomStreamSnapshot,
+} from '../utils/tgScrollState';
 
 const LazyTelegramComposeModal = !IS_LITE_EDITION
   ? React.lazy(() => import('./TelegramComposeModal').then((m) => ({ default: m.TelegramComposeModal })))
@@ -114,6 +118,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [debouncedChatSearch, setDebouncedChatSearch] = useDebouncedTrimmed(chatSearchInput, 200);
 
   const [messagesDesc, setMessagesDesc] = useState<ChatBubbleMessage[]>([]);
+  const [messagesChatIdentity, setMessagesChatIdentity] = useState('');
+  const [messagesStreamKey, setMessagesStreamKey] = useState('');
   const [totalChatMessages, setTotalChatMessages] = useState(0);
   const [unreadBanner, setUnreadBanner] = useState<UnreadBannerSnapshot | null>(null);
   const [loadingChat, setLoadingChat] = useState(false);
@@ -261,18 +267,32 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const chatReqSeqRef = useRef(0);
   const messagesDescRef = useRef(messagesDesc);
   messagesDescRef.current = messagesDesc;
+  const messagesChatIdentityRef = useRef(messagesChatIdentity);
+  messagesChatIdentityRef.current = messagesChatIdentity;
 
   const loadChatMessages = useCallback(
     async (target: ActiveChatTarget | null, resetOffset = true, currentLen = 0) => {
       const seq = ++chatReqSeqRef.current;
       if (!target) {
         setMessagesDesc([]);
+        setMessagesChatIdentity('');
+        setMessagesStreamKey('');
         setTotalChatMessages(0);
         setUnreadBanner(null);
         setLoadingChat(false);
         setLoadingOlder(false);
         return;
       }
+
+      const targetIdentity = getChatIdentity(target);
+      const targetScopeKey = buildTGStreamScopeKey({
+        chatIdentity: targetIdentity,
+        chatKind: target.kind,
+        viewMode,
+        accountScopeId,
+        channelFilter: target.kind === 'channel' ? folder : 'all',
+        search: debouncedChatSearch,
+      });
 
       if (resetOffset) setLoadingChat(true);
       else setLoadingOlder(true);
@@ -310,7 +330,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         let normalizedItems = res.items;
 
         if (resetOffset) {
-          const targetIdentity = getChatIdentity(target);
           if (unreadIds.length > 0) {
             setUnreadBanner({
               chatKey: targetIdentity,
@@ -339,12 +358,21 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             }
             pendingFocusBubbleRef.current = null;
           }
+          setMessagesChatIdentity(targetIdentity);
+          setMessagesStreamKey(targetScopeKey);
           setMessagesDesc(normalizedItems);
         } else {
           setMessagesDesc((prev) => {
             const seen = new Set(prev.map((p) => p.id));
             return [...prev, ...normalizedItems.filter((x) => !seen.has(x.id))];
           });
+        }
+      } catch {
+        if (resetOffset && seq === chatReqSeqRef.current) {
+          setMessagesChatIdentity(targetIdentity);
+          setMessagesStreamKey(targetScopeKey);
+          setMessagesDesc([]);
+          setTotalChatMessages(0);
         }
       } finally {
         if (seq === chatReqSeqRef.current) {
@@ -370,6 +398,40 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   }, [refreshTriageBadge]);
 
   const channelFilter = activeChat?.kind === 'channel' ? folder : 'all';
+  const activeChatIdentity = useMemo(() => getChatIdentity(activeChat), [activeChat]);
+  const activeStreamScopeKey = useMemo(
+    () =>
+      buildTGStreamScopeKey({
+        chatIdentity: activeChatIdentity,
+        chatKind: activeChat?.kind ?? null,
+        viewMode,
+        accountScopeId,
+        channelFilter,
+        search: debouncedChatSearch,
+      }),
+    [activeChatIdentity, activeChat?.kind, viewMode, accountScopeId, channelFilter, debouncedChatSearch]
+  );
+  const roomStreamSnapshot = useMemo(
+    () =>
+      resolveActiveRoomStreamSnapshot({
+        activeChatIdentity,
+        targetScopeKey: activeStreamScopeKey,
+        loadedChatIdentity: messagesChatIdentity,
+        loadedScopeKey: messagesStreamKey,
+        loadingChat,
+        messagesDesc,
+        totalChatMessages,
+      }),
+    [
+      activeChatIdentity,
+      activeStreamScopeKey,
+      messagesChatIdentity,
+      messagesStreamKey,
+      loadingChat,
+      messagesDesc,
+      totalChatMessages,
+    ]
+  );
   useEffect(() => {
     loadChatMessages(activeChat, true, 0);
   }, [activeChat, debouncedChatSearch, accountScopeId, channelFilter, loadChatMessages]);
@@ -480,7 +542,12 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         .getMessage(incoming.id, incoming.direction !== 'outbound')
         .then((detail) => {
           const latest = runtimeRef.current;
-          if (getChatIdentity(latest.activeChat) !== targetIdentityAtFetch || latest.accountScopeId !== scopeAtFetch || latest.debouncedChatSearch) {
+          if (
+            getChatIdentity(latest.activeChat) !== targetIdentityAtFetch ||
+            messagesChatIdentityRef.current !== targetIdentityAtFetch ||
+            latest.accountScopeId !== scopeAtFetch ||
+            latest.debouncedChatSearch
+          ) {
             return;
           }
           const bubble: ChatBubbleMessage = {
@@ -585,7 +652,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         const nextChatKey = getChatIdentity(nextChat);
         pendingFocusBubbleRef.current = { chatKey: nextChatKey, bubble };
 
-        if (getChatIdentity(activeChatRef.current) === nextChatKey) {
+        if (
+          getChatIdentity(activeChatRef.current) === nextChatKey &&
+          messagesChatIdentityRef.current === nextChatKey
+        ) {
           setMessagesDesc((prev) => {
             if (prev.some((m) => m.id === bubble.id)) {
               return prev.map((m) => (m.id === bubble.id ? { ...m, is_read: bubble.is_read } : m));
@@ -1063,11 +1133,12 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
       <div className={`${mobileInRoom && activeChat ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full`}>
         <TelegramBubbleStream
-          activeChat={activeChat} currentSenderThread={currentSenderThread}
+          activeChat={activeChat} streamScopeKey={activeStreamScopeKey}
+          currentSenderThread={currentSenderThread}
           accounts={accounts} accountScopeId={accountScopeId}
           onChangeAccountScope={(id) => { if (viewMode === 'sender') setAccountScopeId(id); }}
-          messagesDesc={messagesDesc} total={totalChatMessages}
-          loading={loadingChat} loadingOlder={loadingOlder} unreadBanner={unreadBanner}
+          messagesDesc={roomStreamSnapshot.visibleMessagesDesc} total={roomStreamSnapshot.visibleTotal}
+          loading={roomStreamSnapshot.effectiveLoading} loadingOlder={loadingOlder} unreadBanner={unreadBanner}
           focusedMessageTarget={focusedMessageTarget}
           chatDisplayMode={chatDisplayMode} onChangeChatDisplayMode={setChatDisplayMode}
           inspectorOpen={Boolean(activeChat && inspectorOpen)}
@@ -1078,7 +1149,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
           resolvedTheme={resolvedTheme} chatSearch={chatSearchInput} onChatSearchChange={setChatSearchInput}
           onBackMobile={handleBackMobileRoom}
-          onLoadOlder={() => loadChatMessages(activeChat, false, messagesDesc.length)}
+          onLoadOlder={() => loadChatMessages(activeChat, false, roomStreamSnapshot.visibleMessagesDesc.length)}
           onOpenHTMLModal={handleOpenHTMLModal}
           onOpenComposeWithDraft={!IS_LITE_EDITION ? handleOpenComposeModal : undefined}
           onToggleStar={handleToggleStar} onToggleRead={handleToggleRead}
@@ -1092,7 +1163,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           open={Boolean(activeChat && inspectorOpen)} activeChat={activeChat}
           currentSenderThread={currentSenderThread} customFolders={customFolders}
           accounts={accounts} accountScopeId={accountScopeId}
-          messagesDesc={messagesDesc} total={totalChatMessages}
+          messagesDesc={roomStreamSnapshot.visibleMessagesDesc} total={roomStreamSnapshot.visibleTotal}
           onClose={() => setInspectorOpen(false)}
           onChangeAccountScope={(id) => { if (viewMode === 'sender') setAccountScopeId(id); }}
           onPrefAction={handlePrefAction} onToggleFolderMembership={handleToggleFolderMembership}
