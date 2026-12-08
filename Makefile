@@ -1,4 +1,4 @@
-.PHONY: all web web-lite build build-full build-lite build-both reload release-lite release-full release-all test run run-lite bump version-check sync-formula status release-preview wt-sync cockpit cockpit-tern cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build-full desktop-build-lite desktop-build-both desktop-dmg-both desktop-run
+.PHONY: all web web-lite build build-full build-lite build-both reload reload-app release-lite release-full release-all test run run-lite bump version-check doc-check sync-formula status release-preview wt-sync cockpit cockpit-tern feedback-intake feedback-intake-watch feedback-intake-install feedback-intake-imap cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build-full desktop-build-lite desktop-build-both desktop-dmg-both desktop-run
 
 BINARY      := bin/mailbox-hub
 BINARY_LITE := bin/mailbox-hub-lite
@@ -30,7 +30,7 @@ build-lite: web-lite
 # 同时编译 Lite 纯收件版与 Full 完整版两个独立单文件（前端产物分别独立嵌入 internal/server/dist_lite 与 internal/server/dist）
 build-both: build-lite build-full
 
-# 平滑热更新本机 18888 常驻服务（仅允许在主工作树 dev / main 分支执行）
+# 平滑热更新本机 18888 常驻服务与 /Applications/MailLite.app 主用桌面端（仅允许在主工作树 dev / main 分支执行）
 reload:
 	@branch="$$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"; \
 	if [ "$${branch}" != "dev" ] && [ "$${branch}" != "main" ]; then \
@@ -39,22 +39,40 @@ reload:
 	fi
 	$(MAKE) build-full
 	@uid="$$(id -u)"; \
+	has_launchd=0; \
+	has_desktop=0; \
 	if launchctl print "gui/$${uid}/com.local.mailboxhub" >/dev/null 2>&1; then \
+		has_launchd=1; \
 		launchctl kickstart -k "gui/$${uid}/com.local.mailboxhub"; \
+	fi; \
+	if [ -d "/Applications/MailLite.app" ]; then \
+		has_desktop=1; \
+		SKIP_WEB_BUILD=1 ./scripts/build-desktop-macos.sh full "$$(go env GOARCH)" "$(VERSION)" --reload-installed; \
+	fi; \
+	if [ "$${has_launchd}" -eq 1 ] || [ "$${has_desktop}" -eq 1 ]; then \
 		i=0; \
-		while [ "$${i}" -lt 25 ]; do \
+		while [ "$${i}" -lt 30 ]; do \
 			if curl -fsS http://127.0.0.1:18888/api/health >/dev/null 2>&1; then \
-				echo "==> [OK] 本机常驻服务 (127.0.0.1:18888) 已平滑热更新并就绪"; \
+				echo "==> [OK] 本机主用环境 (MailLite.app / 127.0.0.1:18888) 已平滑热更新并就绪"; \
 				exit 0; \
 			fi; \
 			sleep 0.2; \
 			i=$$((i + 1)); \
 		done; \
-		echo "Error: 18888 热更新后未在 5s 内通过 /api/health 健康检查" >&2; \
+		echo "Error: 热更新后 127.0.0.1:18888 未在 6s 内通过 /api/health 健康检查" >&2; \
 		exit 1; \
 	else \
-		echo "==> [SKIP] 未检测到 com.local.mailboxhub launchd 服务，已完成二进制原子更新"; \
+		echo "==> [SKIP] 未检测到 /Applications/MailLite.app 或 com.local.mailboxhub 服务，已完成二进制原子更新"; \
 	fi
+
+# 单独重编并同步刷新本机 /Applications/MailLite.app 桌面客户端（仅允许在 dev / main 主线执行）
+reload-app:
+	@branch="$$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"; \
+	if [ "$${branch}" != "dev" ] && [ "$${branch}" != "main" ]; then \
+		printf "Error: 'make reload-app' 仅允许在 dev 或 main 主线分支执行（当前分支: %s）。\n" "$${branch}" >&2; \
+		exit 1; \
+	fi
+	./scripts/build-desktop-macos.sh full $(shell go env GOARCH) $(VERSION) --install-app
 
 release-lite: web-lite
 	@mkdir -p dist
@@ -93,6 +111,9 @@ bump:
 version-check:
 	./scripts/bump-version.sh --check
 
+doc-check:
+	./scripts/check-doc-tone.sh
+
 sync-formula:
 	./scripts/bump-version.sh --sync-formula $(V)
 
@@ -126,6 +147,25 @@ cockpit-pip:
 
 cockpit-stop:
 	@python3 ./scripts/release-cockpit.py --stop
+
+# 拉取 feedback@maillite.dev 的新邮件并落成看板待办（--watch 常驻，--install 装 launchd 定时）
+feedback-intake:
+	@python3 ./scripts/feedback-intake.py --once
+
+feedback-intake-watch:
+	@python3 ./scripts/feedback-intake.py --watch
+
+feedback-intake-install:
+	@python3 ./scripts/feedback-intake.py --install
+
+# 把反馈拉取切到真实邮箱（Purelymail 等）：make feedback-intake-imap IMAP_USER=feedback@maillite.dev IMAP_PASS=***
+feedback-intake-imap:
+	@test -n "$(IMAP_USER)" || { echo "用法: make feedback-intake-imap IMAP_USER=feedback@maillite.dev IMAP_PASS=*** [IMAP_HOST=imap.purelymail.com]"; exit 1; }
+	@python3 ./scripts/feedback-intake.py \
+		--imap-host "$${IMAP_HOST:-imap.purelymail.com}" \
+		--imap-user "$(IMAP_USER)" \
+		--imap-password "$(IMAP_PASS)" \
+		--source imap --status
 
 # ---------- 独立 Wails v3 桌面子模块（隔离于根模块，保持根模块 100% 纯 Go 无 CGO） ----------
 desktop-icons:

@@ -2,7 +2,7 @@
 
 ## 1. 工作树、常驻分支与专属端口分工
 
-本机生产常驻服务由 `launchd`（`com.local.mailboxhub`）固定占用 **`18888`** 端口与真实数据目录 `~/.mailbox-hub`。**任何子工作树（`fix/*`、`feat/*`）严禁擅自终止/覆盖 `18888` 进程或将测试数据写入 `~/.mailbox-hub`**，请按所在工作树使用专属调试端口与隔离 `--data-dir`；主线工作树（`dev` / `main`）在修改或合入验证通过后统一通过 `make reload` 平滑热更新 `18888`：
+用户日常主用入口为 macOS 原生桌面客户端 **`/Applications/MailLite.app`**，本机生产常驻端口 **`18888`** 与真实数据目录 `~/.mailbox-hub` 默认由 `/Applications/MailLite.app`（或 `launchd` 服务 `com.local.mailboxhub`）托管。**任何子工作树（`fix/*`、`feat/*`）严禁擅自覆盖 `/Applications/MailLite.app`、终止/覆盖 `18888` 进程或将测试数据写入 `~/.mailbox-hub`**，请按所在工作树使用专属调试端口与隔离 `--data-dir`；主线工作树（`dev` / `main`）在修改或合入验证通过后统一通过 `make reload` 同步热更新 `/Applications/MailLite.app` 桌面端与本机 `18888` 服务：
 
 | 工作树目录 | 常驻分支 | 后端调试端口 | Vite 端口 | 职责边界 |
 | :--- | :--- | :---: | :---: | :--- |
@@ -26,17 +26,17 @@ cd web && VITE_DEV_PORT=5175 VITE_API_TARGET=http://127.0.0.1:18893 npm run dev
 
 每次完成代码、样式或配置修改并通过必要校验后，**必须自动完成对应环境的本地热更新并确认探针存活，严禁只改源码不刷新本地运行态被动等用户手动重启**：
 
-1. **主线工作树（`<PROJECTS_DIR>/mailbox` · `dev` / `main`）**：
-   - 在主线完成修改，或将 `fix/*` / `feat/*` 合入 `dev` 并通过验证后，**必须立即执行 `make reload`**：
+1. **主线工作树（`<PROJECTS_DIR>/mailbox` · `dev` / `main`）—— 必达 `/Applications/MailLite.app` 桌面端**：
+   - **用户日常主要在 macOS 桌面客户端（`/Applications/MailLite.app`）中使用 MailLite**。在主线完成前后端或宿主修改，或将 `fix/*` / `feat/*` 合入 `dev` 并通过验证后，**必须立即执行 `make reload`（或单独桌面刷新 `make reload-app`），严禁仅更新 CLI 二进制而遗漏刷新 `/Applications/MailLite.app`**：
      - 自动构建最新前端并采用 `.tmp -> mv` 原子替换 `bin/mailbox-hub`（规避 macOS 运行中二进制原地覆写引发的 `Code Signature SIGKILL`）；
-     - 自动执行 `launchctl kickstart -k gui/$(id -u)/com.local.mailboxhub` 平滑重启本机 **`18888`** 常驻服务，并轮询校验 `http://127.0.0.1:18888/api/health` 就绪；
-     - 若本工作树同时运行着 `18891` 调试后端且涉及 Go 改动，一并重编重启 `18891`。
+     - 自动复用最新前端重编 Wails 桌面包 `desktop/dist/MailLite.app`，在预签名就绪后优雅退出运行中的 `/Applications/MailLite.app`（精准匹配 `/Applications` 路径，绝不误杀子工作树隔离预览实例）、将旧包安全移入 `~/.Trash` 回收站并原子替换，随后 `open -g` 无抢焦点后台平滑重启桌面客户端；
+     - 若本机同时配置了 `com.local.mailboxhub` `launchd` 服务则一并 `kickstart`，并轮询校验 `http://127.0.0.1:18888/api/health` 就绪；若本工作树同时运行着 `18891` 调试后端且涉及 Go 改动，一并重编重启 `18891`。
 2. **特性与热修子工作树（`mailbox-fix` / `MailLite-ui` / `MailLite-desktop` / `MailLite-mobile`）**：
-   - 未合入 `dev` 前严禁覆盖 `18888`（`make reload` 内置分支护栏会自动拒绝非 `dev`/`main` 执行），但每次修改完必须自动热更新**本工作树专属预览环境**：
+   - 未合入 `dev` 前严禁覆盖 `/Applications/MailLite.app` 或 `18888`（`make reload` / `make reload-app` 内置分支护栏会自动拒绝非 `dev`/`main` 执行），但每次修改完必须自动热更新**本工作树专属预览环境**：
      - **纯前端改动**：确认本工作树专属端口 Vite Dev Server（`5174`~`5176`）在线并经 HMR 热更新生效；若需本地预览但尚未启动，按上表专属端口与 `VITE_API_TARGET` 自动拉起。
      - **Go 后端或单二进制内嵌前端改动**：以 `.tmp -> mv` 原子重编本工作树 `./bin/mailbox-hub`，重启本工作树专属后端端口（`18892`~`18895`，绑定 `/tmp/maillite-*-dev` 隔离目录），并校验对应端口 `/api/health` 返回 `200`。
-     - **桌面客户端（`MailLite-desktop`）**：按宿主开发模式热重载或重编刷新 `desktop/dist/MailLite.app` 预览实例（保持调试数据目录隔离）。
-   - 子分支审核通过合入 `dev` 后，由执行合入的主控会话紧接着在 `<PROJECTS_DIR>/mailbox` 运行 `make reload`，确保本机 `18888` 同步生效。
+     - **桌面客户端（`MailLite-desktop`）**：按宿主开发模式热重载或重编刷新本工作树 `desktop/dist/MailLite.app` 预览实例（保持 `--port 18894 --data-dir /tmp/maillite-desktop-dev` 隔离，不覆盖 `/Applications/MailLite.app`）。
+   - 子分支审核通过合入 `dev` 后，由执行合入的主控会话紧接着在 `<PROJECTS_DIR>/mailbox` 运行 `make reload`，确保本机 `/Applications/MailLite.app` 与 `18888` 同步生效。
 
 ## 3. 分支治理与 Bug 隔离审核合入闭环
 
@@ -69,7 +69,12 @@ make build-both
    - **全局雷达与可视化发版驾驶舱**：日常开工或发版前运行 `make status`（5 工作树全局雷达）、`make release-preview`（待发版 `feat/fix`/模块变更自动分拣账单），或执行 `make cockpit` 打开本地可视化驾驶舱（固定端口 `127.0.0.1:18899`，直观审查本版已修 Bug、新增功能、已修改模块/文件 Diff 及三栏待办）。
 2. **版本锚点与发版步骤**：
    - 版本号唯一真源为 `cmd/mailbox-hub/main.go` 中的 `var version = "vX.Y.Z"`，禁止手动散改各处版本号。
-   - 发版前先结合 `make release-preview` / `make cockpit` 账单在 `CHANGELOG.md` 的 `## [Unreleased]` 补齐中英双语（`### 🇨🇳` / `### 🌐`）分类说明，再运行 `./scripts/bump-version.sh <patch|minor|major>` 自动更新全仓 12 处锚点并盖章日期；GitHub Release 构建完成后运行 `./scripts/bump-version.sh --sync-formula vX.Y.Z` 同步 Homebrew Formulae。
+   - 发版前先结合 `make release-preview` / `make cockpit` 账单在 `CHANGELOG.md` 的 `## [Unreleased]` 补齐中英双语（`### 🇨🇳` / `### 🌐`）分类说明，运行 `make doc-check` 确认无 AI 腔后，再执行 `./scripts/bump-version.sh <patch|minor|major>` 自动更新全仓 12 处锚点并盖章日期；GitHub Release 构建完成后运行 `./scripts/bump-version.sh --sync-formula vX.Y.Z` 同步 Homebrew Formulae。
+3. **对外文档与更新说明平实写作规范（去 AI 味红线）**：
+   - **一件事一行、控制句长**：编写 `README.md`、`README.en.md`、`EDITIONS.md` 与 `CHANGELOG.md` 时，禁止把多个无关特性用分号和多重括号揉成 200+ 字长句（中文列表单条控制在 150 字以内，英文单条控制在 270 字符以内，连用分号不超过 2 个），禁止机械套用 `- **标题** — 说明` 破折号八股。
+   - **禁用浮夸黑话与内部口号外溢**：严禁在对外文档和更新说明中使用「赋能 / 心智负担 / 全方位 / 全链路 / 极致 / 丝滑 / 零门槛 / 无缝 / 彻底杜绝 / 根治 / 专为…打造 / seamlessly / zero-friction / ultra-low / debuted」等 AI 腔词汇，也不要将内部设计原则术语（如「极简 × 完备」「渐进式披露」）直接搬进用户文档。
+   - **克制使用 Emoji 与内部符号**：除 `CHANGELOG.md` 前后端解析协议锚点 `### 🇨🇳 更新说明（简体中文）` 与 `### 🌐 What's New (English)` 外，小标题统一使用纯文字 `#### 新增与改进` / `#### 问题修复`（英文 `#### Added & Changed` / `#### Fixed`），不贴 `✨ / 🐛 / 🚀 / 🎉` 等装饰 Emoji；面向用户的更新日志只写行为变化，不堆砌内部 Hook 或私有函数名。
+   - **自动化门禁核验**：每次修改对外文档或起草发版日志后，必须运行 `make doc-check`（`./scripts/check-doc-tone.sh`）与 `make version-check` 通过校验。
 
 ## 6. 极简 × 完备产品设计铁律（Minimalist Yet Complete）
 
@@ -80,5 +85,6 @@ make build-both
 2. **核心刚需零缺席与零臃肿依赖**：
    - **收发与防丢闭环（Full 版）**：经典三栏（`/`）与 TeleMail（`/tg`）共享统一的写信/回复/转发、`Cc / Bcc`、本地草稿自动防丢及粘贴截图/拖拽附件能力。
    - **信箱隔离与邮件基本功（双版本通用）**：主收件箱默认隔离 `Spam/Junk` 垃圾箱并提供独立「已发送 / 垃圾邮件」视图（验证码箱跨箱兜底防漏码）；删除标配 5 秒底部 `Undo` 数据库级无损恢复；附件支持零第三方重库的图片/PDF 原生轻预览与标准 `.eml` 原信导出。
-3. **UI 方案选卡前强制先出预览图（No Preview, No Card）**：
-   - 凡在 UI 优化会话或前端视觉/布局/配色/组件交互迭代中需要用户做方案选择时，在调用 `ask_question` 弹出选择卡片（或询问多方案取舍）**之前**，**必须先产出并向用户展示各候选方案的真实可视化预览图**（如基于 `18893 / 5175` 隔离环境或高保真原型的浏览器实机渲染截图、前后对比图或同屏交互预览），确保用户先看图后选卡，**严禁无预览图仅凭文字描述让用户盲选卡片**。
+3. **UI 方案选卡前强制原位先给图再出卡（No Preview, No Card · 零自动开窗）**：
+   - 凡在 UI 优化会话或前端视觉/布局/配色/组件交互迭代中需要用户做方案选择时，在调用 `ask_question` 弹出选择卡片**之前**，**必须先用浏览器实机渲染出各候选方案的高清预览截图（`.png` / `.webp`）存入当前会话 Artifact 目录，并先在当前对话正文中原位输出终端可见的可点击预览对比链接（`http://127.0.0.1:18898/view/<conversation-id>`）与不带 `!` 的截图文件链接 `[preview.png](file:///.../preview.png)`**（避免终端 TUI 折叠 `.md` Artifact 或吞掉 `![alt](file:///...)` 路径），再调用 `ask_question` 并在题干附上预览链接（禁与 `write_file` / `run_command` 同轮抢跑并发）。
+   - **严禁无预览图盲选卡片，且严禁自动调用 `tern browser` / `tern split` / `tern rename` / `open` 新开分屏窗格、修改会话标签名或自动弹出外部窗口**。

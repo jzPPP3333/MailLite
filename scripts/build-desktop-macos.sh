@@ -1,21 +1,44 @@
 #!/bin/sh
-# 构建并打包 MailLite macOS 桌面应用 (.app 及可选 .dmg)
+# 构建并打包 MailLite macOS 桌面应用 (.app 及可选 .dmg / 本机 /Applications 同步热更新)
 # 用法:
-#   ./scripts/build-desktop-macos.sh [full|lite] [arm64|amd64] [vX.Y.Z] [--dmg]
+#   ./scripts/build-desktop-macos.sh [full|lite] [arm64|amd64] [vX.Y.Z] [--dmg] [--reload-installed] [--install-app]
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 ROOT_DIR="$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)"
 cd "$ROOT_DIR"
 
-EDITION="${1:-full}"
-ARCH="${2:-$(go env GOARCH)}"
-VERSION="${3:-$(sed -n 's/^var version = "\(v[^"]*\)"/\1/p' cmd/mailbox-hub/main.go | head -n 1)}"
+EDITION="full"
+ARCH="$(go env GOARCH)"
+VERSION="$(sed -n 's/^var version = "\(v[^"]*\)"/\1/p' cmd/mailbox-hub/main.go | head -n 1)"
 MAKE_DMG=0
+RELOAD_INSTALLED=0
+INSTALL_APP=0
+POS_IDX=0
 for arg in "$@"; do
-  if [ "$arg" = "--dmg" ]; then
-    MAKE_DMG=1
-  fi
+  case "$arg" in
+    --dmg)
+      MAKE_DMG=1
+      ;;
+    --reload-installed)
+      RELOAD_INSTALLED=1
+      ;;
+    --install-app)
+      INSTALL_APP=1
+      ;;
+    --*)
+      echo "Unknown option: $arg" >&2
+      exit 1
+      ;;
+    *)
+      POS_IDX=$((POS_IDX + 1))
+      case "$POS_IDX" in
+        1) EDITION="$arg" ;;
+        2) ARCH="$arg" ;;
+        3) VERSION="$arg" ;;
+      esac
+      ;;
+  esac
 done
 
 VER_NUM="${VERSION#v}"
@@ -33,11 +56,15 @@ if [ "$EDITION" = "lite" ]; then
   ARTIFACT_PREFIX="MailLite-Lite"
 fi
 
-echo "==> Building frontend (${EDITION}) ..."
-if [ "$EDITION" = "lite" ]; then
-  (cd web && npm run build:lite)
+if [ "${SKIP_WEB_BUILD:-0}" = "1" ]; then
+  echo "==> Reusing freshly built frontend (${EDITION}) ..."
 else
-  (cd web && npm run build)
+  echo "==> Building frontend (${EDITION}) ..."
+  if [ "$EDITION" = "lite" ]; then
+    (cd web && npm run build:lite)
+  else
+    (cd web && npm run build)
+  fi
 fi
 
 TRASH_SEQ=0
@@ -130,6 +157,48 @@ mv "${TMP_BUNDLE}" "${APP_BUNDLE}"
 
 echo "==> Built macOS App Bundle: ${APP_BUNDLE}"
 du -sh "${APP_BUNDLE}"
+
+INSTALLED_APP="/Applications/${APP_NAME}.app"
+INSTALLED_BIN="${INSTALLED_APP}/Contents/MacOS/${EXEC_NAME}"
+if [ "$INSTALL_APP" -eq 1 ] || { [ "$RELOAD_INSTALLED" -eq 1 ] && [ -d "${INSTALLED_APP}" ]; }; then
+  echo "==> Syncing desktop app bundle to ${INSTALLED_APP} ..."
+  WAS_RUNNING=0
+  if pgrep -f "^${INSTALLED_BIN}( |$)" >/dev/null 2>&1; then
+    WAS_RUNNING=1
+  fi
+  INSTALLED_TMP="/Applications/.${EXEC_NAME}.app.tmp.$$"
+  move_to_trash "${INSTALLED_TMP}"
+  cp -R "${APP_BUNDLE}" "${INSTALLED_TMP}"
+  if command -v codesign >/dev/null 2>&1; then
+    codesign --force --deep --sign - "${INSTALLED_TMP}" >/dev/null 2>&1 || true
+  fi
+  if [ "$WAS_RUNNING" -eq 1 ]; then
+    osascript -e "tell application id \"${BUNDLE_ID}\" to quit" >/dev/null 2>&1 || true
+    q=0
+    while pgrep -f "^${INSTALLED_BIN}( |$)" >/dev/null 2>&1 && [ "$q" -lt 25 ]; do
+      if [ "$q" -eq 5 ]; then
+        pkill -TERM -f "^${INSTALLED_BIN}( |$)" >/dev/null 2>&1 || true
+      fi
+      sleep 0.2
+      q=$((q + 1))
+    done
+  fi
+  move_to_trash "${INSTALLED_APP}"
+  mv "${INSTALLED_TMP}" "${INSTALLED_APP}"
+  echo "    [OK] Updated ${INSTALLED_APP} (previous bundle archived to ~/.Trash)"
+  if [ "$WAS_RUNNING" -eq 1 ] || [ "$INSTALL_APP" -eq 1 ] || [ "$RELOAD_INSTALLED" -eq 1 ]; then
+    if [ "$WAS_RUNNING" -eq 1 ]; then
+      sleep 0.4
+    fi
+    if ! launchctl asuser "$(id -u)" open -g "${INSTALLED_APP}" >/dev/null 2>&1; then
+      sleep 0.5
+      if ! open -g -n "${INSTALLED_APP}" >/dev/null 2>&1; then
+        nohup "${INSTALLED_BIN}" >/dev/null 2>&1 </dev/null &
+      fi
+    fi
+    echo "    [OK] Relaunched ${INSTALLED_APP} in background"
+  fi
+fi
 
 if [ "$MAKE_DMG" -eq 1 ] && command -v hdiutil >/dev/null 2>&1; then
   DMG_ARCH="${ARCH}"
