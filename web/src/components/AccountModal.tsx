@@ -101,7 +101,12 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/45 dark:bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
+    <div
+      data-mh-modal-open="1"
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 bg-black/45 dark:bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 desktop-no-drag"
+    >
       <div className="bg-white dark:bg-tg-panel rounded-2xl shadow-xl border border-slate-200 dark:border-tg-elevated w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]">
         {/* 弹窗头部 */}
         <div className="px-6 py-4 border-b border-slate-100 dark:border-tg-border flex items-center justify-between gap-3 shrink-0">

@@ -466,7 +466,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       onClick={() => {
         if (!applying && !restarting) onClose();
       }}
-      className="fixed inset-0 z-[70] bg-black/50 dark:bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-[70] bg-black/50 dark:bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 desktop-no-drag"
     >
       <div
         onClick={(e) => e.stopPropagation()}

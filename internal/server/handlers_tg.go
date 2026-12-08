@@ -143,9 +143,9 @@ func (s *Server) handleTGSendMail(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRemoteAdminAuth(w, r, "发送外部邮件") {
 		return
 	}
-	// 允许最多 28MB 请求体以支持 Base64 附件上传
+	// 允许最多 30MB 请求体以支持 20MB 附件（含录屏视频）经 Base64 编码及正文/邮件头开销后的完整上传
 	var in mail.SendMailInput
-	if !decodeJSONRequest(w, r, 28*1024*1024, &in, false, "发信参数解析失败或附件超出限制") {
+	if !decodeJSONRequest(w, r, 30*1024*1024, &in, false, "发信参数解析失败或附件超出限制") {
 		return
 	}
 	if s.manager == nil {

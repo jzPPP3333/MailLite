@@ -21,6 +21,11 @@ import { IS_LITE_EDITION } from '../edition';
 import { trStatic, useI18n } from '../i18n';
 import { extractClipboardImageFiles } from '../utils/composeAttachments';
 import {
+  MAX_OUTGOING_ATTACHMENT_BYTES,
+  resolveClipboardFilePaste,
+  validateOutgoingAttachmentAddition,
+} from '../utils/clipboardFiles';
+import {
   deduplicateAttachmentFiles,
   defaultDraftAttachmentStore,
 } from '../utils/composeDraftStore';
@@ -32,6 +37,7 @@ import {
   type ComposePresetState,
 } from '../utils/mailReply';
 import { isOfficialFeedbackEmail } from '../utils/officialFeedback';
+import { formatTGBytes } from './tgUtils';
 
 export {
   buildComposePresetFromDetail,
@@ -619,6 +625,34 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     });
   };
 
+  const appendIncomingAttachments = (incoming: File[]) => {
+    if (incoming.length === 0) return;
+    const { accepted, rejected, reason } = validateOutgoingAttachmentAddition(
+      latestDraftStateRef.current.files,
+      incoming,
+      MAX_OUTGOING_ATTACHMENT_BYTES
+    );
+    if (accepted.length > 0) {
+      updateAttachments((prev) => deduplicateAttachmentFiles(prev, accepted));
+    }
+    if (rejected.length > 0) {
+      const first = rejected[0];
+      setErrMsg(
+        reason === 'single_too_large'
+          ? tr(
+              `附件「${first.name}」(${formatTGBytes(first.size)}) 超过 20 MB 限制`,
+              `Attachment "${first.name}" (${formatTGBytes(first.size)}) exceeds the 20 MB limit`
+            )
+          : tr(
+              `邮件附件总大小超过 20 MB 限制，已跳过「${first.name}」`,
+              `Total attachments exceed 20 MB; skipped "${first.name}"`
+            )
+      );
+    } else if (errMsg) {
+      setErrMsg('');
+    }
+  };
+
   const submitMail = async () => {
     if (sending || sendingRef.current) return;
     if (!fromAccountId) {
@@ -733,29 +767,24 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   return (
     <div
       data-mh-modal-open="1"
+      role="dialog"
+      aria-modal="true"
       onClick={handleRequestClose}
-      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 desktop-no-drag"
     >
       <form
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
         onPaste={(e) => {
-          const pastedImages = extractClipboardImageFiles(e.clipboardData);
-          if (pastedImages.length === 0) return;
-          const plainText = e.clipboardData?.getData('text/plain') || '';
           const target = e.target as HTMLElement | null;
           const isBodyArea = target === bodyTextareaRef.current;
-          // 单行输入框粘贴富文本（如 Excel 复制邮箱附带单元格位图）时仅保留纯文本，不误挂位图；
-          // 纯截图/图片（无 text/plain）在弹窗任意焦点位置按 ⌘V 均直接添加为附件。
-          if (plainText.trim() && !isBodyArea) {
-            return;
-          }
-          if (!plainText) {
+          const { files: pastedFiles, shouldPreventDefault } =
+            resolveClipboardFilePaste(e.clipboardData, { isBodyArea });
+          if (pastedFiles.length === 0) return;
+          if (shouldPreventDefault) {
             e.preventDefault();
           }
-          updateAttachments((prev) =>
-            deduplicateAttachmentFiles(prev, pastedImages)
-          );
+          appendIncomingAttachments(pastedFiles);
         }}
         onDragEnter={(e) => {
           if (!hasFileDrag(e.dataTransfer)) return;
@@ -784,9 +813,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           setIsDraggingFiles(false);
           const dropped = Array.from(e.dataTransfer.files || []);
           if (dropped.length > 0) {
-            updateAttachments((prev) =>
-              deduplicateAttachmentFiles(prev, dropped)
-            );
+            appendIncomingAttachments(dropped);
           }
         }}
         className={`relative w-full max-w-xl rounded-2xl bg-white dark:bg-tg-panel border shadow-2xl overflow-hidden flex flex-col max-h-[90vh] transition-all tg-pop-in ${
@@ -1069,8 +1096,8 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                 }
               }}
               placeholder={tr(
-                '输入邮件正文（可选，支持 ⌘V 粘贴截图、拖拽文件上传附件，⌘+Enter 发送）',
-                'Message body (optional — paste screenshots with ⌘V, drag & drop files, ⌘+Enter to send)'
+                '输入邮件正文（可选，支持 ⌘V 粘贴截图/视频/文件、拖拽上传附件，⌘+Enter 发送）',
+                'Message body (optional — paste screenshots, videos or files, drag & drop, ⌘+Enter to send)'
               )}
               className="w-full min-h-[168px] py-1.5 bg-transparent text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none resize-y leading-relaxed"
             />
@@ -1119,9 +1146,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               onChange={(e) => {
                 const picked = Array.from(e.target.files || []);
                 if (picked.length > 0) {
-                  updateAttachments((prev) =>
-                    deduplicateAttachmentFiles(prev, picked)
-                  );
+                  appendIncomingAttachments(picked);
                 }
                 e.target.value = '';
               }}
@@ -1129,7 +1154,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              title={tr('添加文件或直接粘贴截图 (⌘V)', 'Attach files or paste screenshots (⌘V)')}
+              title={tr('添加附件或直接粘贴截图/视频/文件 (⌘V)', 'Attach files or paste screenshots, videos & files (⌘V)')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-tg-muted hover:bg-slate-200/70 dark:hover:bg-tg-hover transition-colors cursor-pointer"
             >
               <Paperclip className="w-3.5 h-3.5" />

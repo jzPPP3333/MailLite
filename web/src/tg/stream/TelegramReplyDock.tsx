@@ -28,11 +28,16 @@ import { ComposeAttachmentStrip } from '../../components/ComposeAttachmentStrip'
 import { getProviderDotColor } from '../../components/ProviderBadge';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
-import { extractClipboardImageFiles } from '../../utils/composeAttachments';
+import {
+  MAX_OUTGOING_ATTACHMENT_BYTES,
+  resolveClipboardFilePaste,
+  validateOutgoingAttachmentAddition,
+} from '../../utils/clipboardFiles';
 import {
   deduplicateAttachmentFiles,
   defaultDraftAttachmentStore,
 } from '../../utils/composeDraftStore';
+import { formatTGBytes } from '../tgUtils';
 import {
   extractEmailAddresses,
   formatReplySubject,
@@ -382,6 +387,34 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       }
       return next;
     });
+  };
+
+  const appendIncomingReplyFiles = (incoming: File[]) => {
+    if (incoming.length === 0) return;
+    const { accepted, rejected, reason } = validateOutgoingAttachmentAddition(
+      replyFiles,
+      incoming,
+      MAX_OUTGOING_ATTACHMENT_BYTES
+    );
+    if (accepted.length > 0) {
+      applyReplyFilesUpdate((prev) => deduplicateAttachmentFiles(prev, accepted));
+    }
+    if (rejected.length > 0) {
+      const first = rejected[0];
+      setSendErr(
+        reason === 'single_too_large'
+          ? tr(
+              `附件「${first.name}」(${formatTGBytes(first.size)}) 超过 20 MB 限制`,
+              `Attachment "${first.name}" (${formatTGBytes(first.size)}) exceeds the 20 MB limit`
+            )
+          : tr(
+              `邮件附件总大小超过 20 MB 限制，已跳过「${first.name}」`,
+              `Total attachments exceed 20 MB; skipped "${first.name}"`
+            )
+      );
+    } else if (sendErr) {
+      setSendErr('');
+    }
   };
 
   useEffect(() => {
@@ -818,9 +851,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         setIsDraggingFiles(false);
         const dropped = Array.from(e.dataTransfer.files || []);
         if (dropped.length > 0) {
-          applyReplyFilesUpdate((prev) =>
-            deduplicateAttachmentFiles(prev, dropped)
-          );
+          appendIncomingReplyFiles(dropped);
         }
       }}
       className="px-3 sm:px-6 pb-3 pt-1.5 safe-area-bottom shrink-0 z-10"
@@ -840,14 +871,15 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             value={replySubject}
             onChange={(e) => updateDraftSubject(e.target.value)}
             onPaste={(e) => {
-              const pasted = extractClipboardImageFiles(e.clipboardData);
+              const { files: pasted, shouldPreventDefault } =
+                resolveClipboardFilePaste(e.clipboardData, {
+                  isBodyArea: false,
+                });
               if (pasted.length === 0) return;
-              const plainText = e.clipboardData?.getData('text/plain') || '';
-              if (plainText.trim()) return;
-              e.preventDefault();
-              applyReplyFilesUpdate((prev) =>
-                deduplicateAttachmentFiles(prev, pasted)
-              );
+              if (shouldPreventDefault) {
+                e.preventDefault();
+              }
+              appendIncomingReplyFiles(pasted);
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -1075,9 +1107,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             onChange={(e) => {
               const picked = Array.from(e.target.files || []);
               if (picked.length > 0) {
-                applyReplyFilesUpdate((prev) =>
-                  deduplicateAttachmentFiles(prev, picked)
-                );
+                appendIncomingReplyFiles(picked);
               }
               e.target.value = '';
             }}
@@ -1089,15 +1119,15 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             value={replyText}
             onChange={(e) => updateDraftText(e.target.value)}
             onPaste={(e) => {
-              const pasted = extractClipboardImageFiles(e.clipboardData);
+              const { files: pasted, shouldPreventDefault } =
+                resolveClipboardFilePaste(e.clipboardData, {
+                  isBodyArea: true,
+                });
               if (pasted.length === 0) return;
-              const plainText = e.clipboardData?.getData('text/plain') || '';
-              if (!plainText) {
+              if (shouldPreventDefault) {
                 e.preventDefault();
               }
-              applyReplyFilesUpdate((prev) =>
-                deduplicateAttachmentFiles(prev, pasted)
-              );
+              appendIncomingReplyFiles(pasted);
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -1107,8 +1137,8 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
               }
             }}
             placeholder={tr(
-              '邮件正文（可选，支持 ⌘V 粘贴截图）',
-              'Message body (optional, ⌘V to paste screenshot)'
+              '邮件正文（可选，支持 ⌘V 粘贴截图/视频/文件）',
+              'Message body (optional, ⌘V to paste screenshots, videos or files)'
             )}
             className="flex-1 max-h-28 py-1.5 px-1 bg-transparent text-[13.5px] text-[#1d1d1f] dark:text-tg-text placeholder:text-[#8e8e93] outline-none resize-none leading-relaxed"
           />
@@ -1144,7 +1174,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            title={tr('添加附件或粘贴截图', 'Add attachment or paste screenshot')}
+            title={tr('添加附件或粘贴截图/视频/文件', 'Add attachment or paste screenshots, videos & files')}
             aria-label={tr('添加附件', 'Add attachment')}
             className="w-8 h-8 rounded-full bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
           >

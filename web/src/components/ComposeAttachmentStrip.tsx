@@ -9,6 +9,7 @@ import { createPortal } from 'react-dom';
 import {
   ChevronLeft,
   ChevronRight,
+  Film,
   Image as ImageIcon,
   Paperclip,
   Trash2,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { formatTGBytes } from '../tg/tgUtils';
+import { isVideoFile } from '../utils/clipboardFiles';
 import {
   createFileObjectUrlPool,
   partitionOutgoingFiles,
@@ -267,29 +269,37 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
 
             {fileItems.map((item) =>
               isDock ? (
-                <span
-                  key={`${item.file.name}-${item.originalIndex}`}
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[11px] text-[#3a3a3c] dark:text-tg-text"
-                >
-                  <Paperclip className="w-3 h-3 text-tg-accent shrink-0" />
-                  <span className="max-w-[140px] truncate">
-                    {item.file.name}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onRemoveFile(item.originalIndex)}
-                    title={tr('移除附件', 'Remove attachment')}
-                    className="text-[#8e8e93] hover:text-rose-500 cursor-pointer"
+                  <span
+                    key={`${item.file.name}-${item.originalIndex}`}
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[11px] text-[#3a3a3c] dark:text-tg-text"
                   >
-                    <X className="w-3 h-3" />
-                  </button>
-                </span>
-              ) : (
-                <span
-                  key={`${item.file.name}-${item.originalIndex}`}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-tg-input border border-slate-200/70 dark:border-tg-border text-slate-700 dark:text-slate-200"
-                >
-                  <Paperclip className="w-3 h-3 text-blue-600 dark:text-tg-accent-soft shrink-0" />
+                    {isVideoFile(item.file) ? (
+                      <Film className="w-3 h-3 text-tg-accent shrink-0" />
+                    ) : (
+                      <Paperclip className="w-3 h-3 text-tg-accent shrink-0" />
+                    )}
+                    <span className="max-w-[140px] truncate">
+                      {item.file.name}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveFile(item.originalIndex)}
+                      title={tr('移除附件', 'Remove attachment')}
+                      className="text-[#8e8e93] hover:text-rose-500 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ) : (
+                  <span
+                    key={`${item.file.name}-${item.originalIndex}`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-tg-input border border-slate-200/70 dark:border-tg-border text-slate-700 dark:text-slate-200"
+                  >
+                    {isVideoFile(item.file) ? (
+                      <Film className="w-3 h-3 text-blue-600 dark:text-tg-accent-soft shrink-0" />
+                    ) : (
+                      <Paperclip className="w-3 h-3 text-blue-600 dark:text-tg-accent-soft shrink-0" />
+                    )}
                   <span className="max-w-[160px] truncate">
                     {item.file.name}
                   </span>
@@ -325,12 +335,12 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
               e.stopPropagation();
               setPreviewFile(null);
             }}
-            className="fixed inset-0 z-[80] bg-black/82 backdrop-blur-md flex flex-col select-none"
+            className="fixed inset-0 z-[80] bg-black/82 backdrop-blur-md flex flex-col select-none desktop-no-drag"
           >
             {/* 顶部极简控制栏（对齐 AttachmentPreviewModal 与桌面端交通灯留空） */}
             <div
               onClick={(e) => e.stopPropagation()}
-              className="h-14 px-4 sm:px-6 flex items-center justify-between gap-3 border-b border-white/10 bg-tg-canvas-deep/80 text-white shrink-0 desktop-modal-topbar desktop-drag-region"
+              className="h-14 px-4 sm:px-6 flex items-center justify-between gap-3 border-b border-white/10 bg-tg-canvas-deep/80 text-white shrink-0 desktop-modal-topbar desktop-no-drag"
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="w-8 h-8 rounded-lg bg-white/10 flex items-center justify-center shrink-0">

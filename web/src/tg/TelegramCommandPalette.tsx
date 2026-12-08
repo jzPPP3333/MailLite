@@ -949,7 +949,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={tr('聚光灯全文搜索与快捷指令面板', 'Spotlight Command Palette')}
-      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-start justify-center pt-[10vh] px-3 sm:px-6"
+      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-start justify-center pt-[10vh] px-3 sm:px-6 desktop-no-drag"
     >
       <div
         onClick={(e) => e.stopPropagation()}

@@ -1,4 +1,5 @@
 import { shouldInlineDisplayAttachment } from './attachmentPreview.ts';
+import { extractClipboardFiles } from './clipboardFiles.ts';
 
 export interface ComposeImageAttachmentItem {
   file: File;
@@ -13,40 +14,12 @@ export interface ComposeFileAttachmentItem {
 }
 
 /**
- * 从剪贴板 DataTransfer 提取图片文件（自动按时间戳生成易辨识文件名）。
- * 供写信弹窗与 TeleMail 快捷回复栏共享，保持两处粘贴体验完全一致。
+ * 从剪贴板 DataTransfer 提取文件（兼容图片截图、录屏视频与磁盘文件，复用统一剪贴板提取器）。
  */
 export function extractClipboardImageFiles(
   clipboardData: DataTransfer | null
 ): File[] {
-  if (!clipboardData || !clipboardData.items) return [];
-  const extracted: File[] = [];
-  const now = new Date();
-  const stamp = `${String(now.getHours()).padStart(2, '0')}${String(
-    now.getMinutes()
-  ).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
-
-  for (let i = 0; i < clipboardData.items.length; i++) {
-    const item = clipboardData.items[i];
-    if (item.kind === 'file' && item.type.startsWith('image/')) {
-      const blob = item.getAsFile();
-      if (!blob) continue;
-      const subType = (blob.type.split('/')[1] || 'png')
-        .toLowerCase()
-        .replace('jpeg', 'jpg')
-        .replace(/[^a-z0-9]/g, '');
-      const ext = subType || 'png';
-      const suffix = extracted.length > 0 ? `-${extracted.length + 1}` : '';
-      const filename = `screenshot-${stamp}${suffix}.${ext}`;
-      extracted.push(
-        new File([blob], filename, {
-          type: blob.type || 'image/png',
-          lastModified: Date.now(),
-        })
-      );
-    }
-  }
-  return extracted;
+  return extractClipboardFiles(clipboardData);
 }
 
 /**
