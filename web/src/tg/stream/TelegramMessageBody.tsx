@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Check, Copy, Download, ExternalLink, Eye, FileText, Image as ImageIcon, KeyRound, Languages, Link2,
-  Loader2, Mail, MailOpen, Reply, Star, Trash2,
+  Check, Copy, Download, ExternalLink, Eye, Image as ImageIcon, KeyRound, Link2,
 } from 'lucide-react';
 import { api, type Attachment, type ChatBubbleMessage } from '../../api/client';
 import {
@@ -9,7 +8,6 @@ import {
   partitionMessageAttachments,
 } from '../../components/AttachmentPreviewModal';
 import { getProviderDotColor } from '../../components/ProviderBadge';
-import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
 import { handleAttachmentLinkClick } from '../../platform/bridge';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
@@ -19,7 +17,6 @@ import {
   resolveSmartMailActionLink,
   type SmartMailActionLink,
 } from '../../utils/mailActionLink';
-import { detectMailTargetLang } from '../../utils/mailLanguage';
 import { NativeRichMailBody } from '../NativeRichMailBody';
 import {
   estimateBubbleVisualLength, extractDistinctToAddress, formatTGBytes,
@@ -113,99 +110,6 @@ export function resolveMessageBodyState(params: {
     smartActionLink,
   };
 }
-
-export const TelegramMessageActions: React.FC<{
-  msg: ChatBubbleMessage;
-  isOutbound: boolean;
-  isTranslatedOpen: boolean;
-  isTranslating: boolean;
-  onQuoteReply: () => void;
-  onToggleTranslate: () => void;
-  onOpenHTMLModal: () => void;
-  onToggleStar: () => void;
-  onToggleRead: () => void;
-  onDelete: () => void;
-}> = ({
-  msg, isOutbound, isTranslatedOpen, isTranslating, onQuoteReply,
-  onToggleTranslate, onOpenHTMLModal, onToggleStar, onToggleRead, onDelete,
-}) => {
-  const { tr } = useI18n();
-  const btnCls =
-    'p-1.5 rounded-full text-slate-500 hover:text-tg-accent-ink hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover transition-colors cursor-pointer';
-
-  return (
-    <div
-      onClick={(e) => e.stopPropagation()}
-      className="inline-flex items-center gap-0.5 p-0.5 rounded-full tg-mac-menu"
-    >
-      {!IS_LITE_EDITION && !isOutbound && (
-        <button type="button" onClick={onQuoteReply} title={tr('引用回复此邮件', 'Reply to this email')} className={btnCls}>
-          <Reply className="w-3.5 h-3.5" />
-        </button>
-      )}
-
-      {!IS_LITE_EDITION && (
-        <button
-          type="button"
-          disabled={isTranslating}
-          onClick={onToggleTranslate}
-          title={
-            isTranslatedOpen
-              ? tr('切回原文', 'Show original')
-              : detectMailTargetLang(msg.subject, msg.text_body, msg.html_body) === 'en'
-              ? tr('原位译为英文', 'Translate to English')
-              : tr('原位译为中文', 'Translate to Chinese')
-          }
-          className={`p-1.5 rounded-full transition-colors cursor-pointer ${
-            isTranslatedOpen
-              ? 'bg-tg-accent text-white'
-              : 'text-slate-500 hover:text-tg-accent-ink hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover'
-          }`}
-        >
-          {isTranslating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Languages className="w-3.5 h-3.5" />}
-        </button>
-      )}
-
-      <button
-        type="button"
-        onClick={onOpenHTMLModal}
-        title={msg.has_html ? tr('打开原信富文本排版', 'Open original HTML view') : tr('查看邮件详情', 'View email details')}
-        className={btnCls}
-      >
-        {msg.has_html ? <ExternalLink className="w-3.5 h-3.5" /> : <FileText className="w-3.5 h-3.5" />}
-      </button>
-
-      <button
-        type="button"
-        onClick={onToggleStar}
-        title={msg.is_starred ? tr('取消星标', 'Unstar') : tr('加星标', 'Star')}
-        className="p-1.5 rounded-full text-slate-500 hover:text-amber-500 hover:bg-slate-100 dark:text-tg-muted dark:hover:bg-tg-hover transition-colors cursor-pointer"
-      >
-        <Star className={`w-3.5 h-3.5 ${msg.is_starred ? 'fill-amber-400 text-amber-400' : ''}`} />
-      </button>
-
-      {!isOutbound && (
-        <button
-          type="button"
-          onClick={onToggleRead}
-          title={msg.is_read ? tr('标为未读', 'Mark as unread') : tr('标为已读', 'Mark as read')}
-          className={btnCls}
-        >
-          {msg.is_read ? <Mail className="w-3.5 h-3.5" /> : <MailOpen className="w-3.5 h-3.5 text-tg-accent" />}
-        </button>
-      )}
-
-      <button
-        type="button"
-        onClick={onDelete}
-        title={tr('删除此消息', 'Delete message')}
-        className="p-1.5 rounded-full text-slate-500 hover:text-rose-500 hover:bg-rose-50 dark:text-tg-muted dark:hover:text-rose-300 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
-      >
-        <Trash2 className="w-3.5 h-3.5" />
-      </button>
-    </div>
-  );
-};
 
 export const TelegramMessageAccountBadge: React.FC<{
   msg: ChatBubbleMessage;
