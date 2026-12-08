@@ -12,5 +12,8 @@ services:
       - MAILBOX_ACCESS_PIN=${MAILBOX_ACCESS_PIN:?请先设置环境变量 MAILBOX_ACCESS_PIN（例如 MAILBOX_ACCESS_PIN=你的安全口令 docker compose up -d）}
       # 可选：固定主加密密钥（未设置时自动在 /data/.master.key 生成并持久化）
       - MAILBOX_MASTER_KEY=${MAILBOX_MASTER_KEY:-}
+      # 可选：自定义运行用户 UID/GID（飞牛 fnOS / 群晖 / 绿联等 NAS 未设置时会自动跟随宿主机挂载目录属主降权运行）
+      - PUID=${PUID:-}
+      - PGID=${PGID:-}
     volumes:
       - ./data:/data
