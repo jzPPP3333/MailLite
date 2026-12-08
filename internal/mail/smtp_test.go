@@ -943,3 +943,129 @@ func TestSendMailMultiTurnReplyPreservesReferencesChain(t *testing.T) {
 		t.Fatalf("第 5 轮落库 References 不符: %+v, err=%v", storedE, err)
 	}
 }
+
+func TestFlushSentAppendOpsSkipsAppendWhenServerRewritesMessageID(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "sent_append_rewrite.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:       "feedback@maillite.dev",
+		DisplayName: "MailLite 官方反馈",
+		Provider:    "exmail_qq",
+		IMAPHost:    "imap.exmail.qq.com",
+		IMAPPort:    993,
+		SMTPHost:    "smtp.exmail.qq.com",
+		SMTPPort:    465,
+		Password:    "secret-pass",
+		ProxyMode:   "direct",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sentAt := time.Now().UTC().Truncate(time.Second)
+	origID1 := "1796734068894534000.76305d6605b661a61fb7@maillite.dev"
+	prefixedID1 := "84AEE79770A6DF24+" + origID1
+	local1, err := st.SaveOutboundMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		MessageID:   origID1,
+		Subject:     "已收到反馈",
+		FromName:    acc.DisplayName,
+		FromAddress: acc.Email,
+		ToAddress:   "reporter@example.com",
+		ReceivedAt:  sentAt,
+		TextBody:    "马上修复",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawLocal1, err := buildOutgoingMIME(acc.DisplayName, acc.Email, "reporter@example.com", "", "已收到反馈", "马上修复", "<"+origID1+">", "", "", sentAt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawServer1, err := buildOutgoingMIME(acc.DisplayName, acc.Email, "reporter@example.com", "", "已收到反馈", "马上修复", "<"+prefixedID1+">", "", "", sentAt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var appendCalls int
+	serveRewrittenSentIMAP := func(conn net.Conn) {
+		_, _ = conn.Write([]byte("* OK [CAPABILITY IMAP4rev1 UIDPLUS SPECIAL-USE] Mock ready\r\n"))
+		br := textproto.NewReader(newBufioReader(conn))
+		for {
+			line, rErr := br.ReadLine()
+			if rErr != nil {
+				return
+			}
+			parts := strings.SplitN(line, " ", 2)
+			if len(parts) < 2 {
+				continue
+			}
+			tag, rest := parts[0], parts[1]
+			upper := strings.ToUpper(rest)
+			switch {
+			case (strings.HasPrefix(upper, "SELECT ") || strings.HasPrefix(upper, "EXAMINE ")) && strings.Contains(upper, "SENT MESSAGES"):
+				_, _ = conn.Write([]byte("* 1 EXISTS\r\n* OK [UIDVALIDITY 88] ok\r\n* OK [UIDNEXT 2] ok\r\n" + tag + " OK [READ-ONLY] SELECT completed\r\n"))
+			case (strings.HasPrefix(upper, "SELECT ") || strings.HasPrefix(upper, "EXAMINE ")) && strings.Contains(upper, "INBOX"):
+				_, _ = conn.Write([]byte("* 0 EXISTS\r\n* OK [UIDVALIDITY 11] ok\r\n* OK [UIDNEXT 1] ok\r\n" + tag + " OK [READ-WRITE] SELECT completed\r\n"))
+			case strings.HasPrefix(upper, "FETCH "):
+				if strings.Contains(upper, "BODY.PEEK[]") {
+					_, _ = conn.Write([]byte(
+						"* 1 FETCH (UID 1 FLAGS (\\Seen) RFC822.SIZE " + itoaInt(len(rawServer1)) + " BODY[] {" + itoaInt(len(rawServer1)) + "}\r\n" +
+							string(rawServer1) + ")\r\n" + tag + " OK FETCH completed\r\n",
+					))
+				} else {
+					_, _ = conn.Write([]byte("* 1 FETCH (UID 1)\r\n" + tag + " OK FETCH completed\r\n"))
+				}
+			case strings.HasPrefix(upper, "UID FETCH ") && strings.Contains(upper, "RFC822.SIZE"):
+				_, _ = conn.Write([]byte(itoaFetchSizeLine(1, 1, len(rawServer1)) + tag + " OK UID FETCH completed\r\n"))
+			case strings.HasPrefix(upper, "APPEND "):
+				appendCalls++
+				lb := strings.LastIndexByte(rest, '{')
+				rb := strings.LastIndexByte(rest, '}')
+				litLen := parseDecInt(rest[lb+1 : rb])
+				_, _ = conn.Write([]byte("+ Ready\r\n"))
+				buf := make([]byte, litLen+2)
+				_, _ = io.ReadFull(br.R, buf)
+				_, _ = conn.Write([]byte(tag + " OK [APPENDUID 88 2] APPEND completed\r\n"))
+			default:
+				_, _ = conn.Write([]byte(tag + " OK completed\r\n"))
+			}
+		}
+	}
+
+	wk := newAccountWorker(acc.ID, st, notify.NewHub(), dir, nil)
+	wk.enqueueSentAppend(sentAppendOp{
+		localMsgID: local1.ID,
+		messageID:  local1.MessageID,
+		rawMIME:    rawLocal1,
+		sentAt:     sentAt,
+	})
+
+	cli, rawConn := dialMockIMAPSession(t, serveRewrittenSentIMAP)
+	defer cli.Close()
+
+	if _, _, err := wk.flushSentAppendOps(context.Background(), cli, rawConn, acc, "Sent Messages"); err != nil {
+		t.Fatalf("flushSentAppendOps 失败: %v", err)
+	}
+	if appendCalls != 0 {
+		t.Fatalf("服务端已自动保存改写 Message-ID 的邮件后不应再次 APPEND，实际 appendCalls=%d", appendCalls)
+	}
+
+	_, sentTotal, err := st.ListMessages(store.MessageQuery{AccountID: acc.ID, Filter: "sent"})
+	if err != nil || sentTotal != 1 {
+		t.Fatalf("本地已发送列表应严格去重为 1 条，实际 got=%d, err=%v", sentTotal, err)
+	}
+	detail, err := st.GetMessage(local1.ID)
+	if err != nil || detail.Mailbox != "Sent Messages" || detail.UID != 1 || detail.MessageID != prefixedID1 {
+		t.Fatalf("本地记录应原地升级绑定 UID=1 与远端改写 Message-ID: %+v, err=%v", detail, err)
+	}
+}

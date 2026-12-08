@@ -187,6 +187,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   const prevSavedFilesRef = useRef<File[]>(files);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragDepthRef = useRef(0);
+  const sendingRef = useRef(false);
 
   const draftStorageKey = getComposeDraftStorageKey(
     replyToMsgId,
@@ -651,7 +652,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   };
 
   const submitMail = async () => {
-    if (sending) return;
+    if (sending || sendingRef.current) return;
     if (!fromAccountId) {
       setErrMsg(
         tr(
@@ -678,6 +679,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       return;
     }
 
+    sendingRef.current = true;
     setSending(true);
     setErrMsg('');
     try {
@@ -723,6 +725,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           : tr('发送邮件失败', 'Failed to send email')
       );
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   };
