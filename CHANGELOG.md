@@ -8,6 +8,32 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.2] - 2026-12-08
+
+### 🇨🇳 更新说明（简体中文）
+
+#### 新增与改进
+- **验证码 Bot 斜杠命令与鲜码栏**：`/tg` 置顶验证码 Bot 新增底部菜单、`/` 命令补全（`/newbot`、`/mybots`、`/fresh`、`/audit`、`/help`）、顶栏鲜码轮播条与外置复制按钮；Full 版外部 Telegram Bot 新增复制与刷新按钮。
+- **子 Bot 令牌与零正文接口**：通过 `/newbot` 签发限定邮箱或域名白名单的 `mhb_*` 令牌，调用 `/api/bot/v1/*` 仅返回验证码、链接与有效期（不含主题与正文），支持 `?consume=1` 锁定。
+- **`/tg` 邮件正文字号上调与单列自动折行**：将 `/tg` 气泡与卡片默认字号提升至 `15px`（原信纸张保持 `14px`）；外层定宽的单列 HTML 通知邮件在窄分屏下自动折行，多列宽表格保持等比微缩。
+
+#### 问题修复
+- **官方反馈 Bot 名称与标识统一**：修复用户首次向 `feedback@maillite.dev` 发信后会话退化显示为纯邮箱地址的问题，在 `/` 与 `/tg` 统一显示为「MailLite 官方反馈 Bot」（`@feedback_bot`）。
+- **README 波浪号删除线渲染修复**：将文档正文中的半角波浪号数值区间替换为全角波浪线或连接号，修复 GitHub Markdown 误渲染跨句删除线的问题，并在 `make doc-check` 中加入检查规则。
+
+### 🌐 What's New (English)
+
+#### Added & Changed
+- **OTP Bot Slash Commands & Fresh Bar**: Added a command menu, `/` autocomplete (`/newbot`, `/mybots`, `/fresh`, `/audit`, `/help`), a pinned fresh-code bar, and copy buttons in `/tg`; external Telegram Bot alerts (Full) add copy and refresh buttons.
+- **Scoped Sub-Bot Tokens (`mhb_*`) & Zero-Content API**: Issue mailbox- or domain-scoped `mhb_*` tokens via `/newbot` for `/api/bot/v1/{getMe,otp/wait,otp/list,getUpdates}`, returning only OTPs, URLs, and TTLs (no subjects or bodies) with `?consume=1` locking.
+- **15px `/tg` Mail Font Size & Single-Column Reflow**: Raised default `/tg` bubble and card font size to `15px` (keeping Original Paper at `14px`), and reflowed fixed-width single-column HTML notification emails in narrow panes instead of shrinking via zoom.
+
+#### Fixed
+- **Unified Official Feedback Bot Identity**: Kept the `MailLite Feedback Bot` (`@feedback_bot`) display name and `BOT` badge consistent across `/` and `/tg` even when the thread starts with an outbound email to `feedback@maillite.dev`.
+- **GitHub README Strikethrough Formatting**: Replaced bare ASCII tildes in prose numeric ranges so GitHub Flavored Markdown no longer renders accidental cross-sentence strikethroughs, and added a `make doc-check` lint rule.
+
+---
+
 ## [v1.3.1] - 2026-12-08
 
 ### 🇨🇳 更新说明（简体中文）

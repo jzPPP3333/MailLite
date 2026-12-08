@@ -54,7 +54,7 @@ func sortSenderThreads(list []SenderThread, sortBy string) {
 }
 
 func (s *Store) fillLatestOTPBotFields(accountID int64, out *OTPBotSummary) {
-	if out == nil || out.TotalCount <= 0 {
+	if out == nil {
 		return
 	}
 	var accFilter string
@@ -63,6 +63,46 @@ func (s *Store) fillLatestOTPBotFields(accountID int64, out *OTPBotSummary) {
 		accFilter = " AND m.account_id = ?"
 		args = append(args, accountID)
 	}
+
+	_ = s.readDB.QueryRow(`SELECT COUNT(*) FROM agent_bots WHERE enabled = 1`).Scan(&out.ActiveBotCount)
+	_ = s.readDB.QueryRow(fmt.Sprintf(`
+		SELECT COUNT(*)
+		FROM messages m
+		WHERE m.is_deleted = 0 AND m.otp_code = '' AND m.verify_url != ''%s
+	`, accFilter), args...).Scan(&out.VerifyOnlyCount)
+
+	if out.TotalCount <= 0 && out.VerifyOnlyCount <= 0 {
+		return
+	}
+
+	// 统计当前仍处于有效期内的验证码与确认链接条数（默认未声明按 600s 计算，仅扫描最近 24 小时避免全表时间换算）
+	cutoff24h := time.Now().Add(-24 * time.Hour).UTC()
+	freshArgs := append([]any{cutoff24h}, args...)
+	freshRows, fErr := s.readDB.Query(fmt.Sprintf(`
+		SELECT m.received_at, m.otp_ttl_sec
+		FROM messages m
+		WHERE m.is_deleted = 0 AND (m.otp_code != '' OR m.verify_url != '') AND m.received_at >= ?%s
+	`, accFilter), freshArgs...)
+	if fErr == nil {
+		now := time.Now()
+		fresh := 0
+		for freshRows.Next() {
+			var rAt time.Time
+			var ttl int
+			if freshRows.Scan(&rAt, &ttl) == nil {
+				if _, _, ok := ComputeMessageFreshness(rAt, ttl, now); ok {
+					fresh++
+				}
+			}
+		}
+		_ = freshRows.Close()
+		out.FreshCount = fresh
+	}
+
+	if out.TotalCount <= 0 {
+		return
+	}
+
 	var recvAt time.Time
 	var fromName, fromAddr string
 	err := s.readDB.QueryRow(fmt.Sprintf(`
@@ -105,7 +145,7 @@ func (s *Store) GetOTPBotSummary(accountID int64) (OTPBotSummary, error) {
 		FROM messages m
 		WHERE m.is_deleted = 0 AND m.otp_code != ''%s
 	`, accFilter), args...).Scan(&out.TotalCount, &out.UnreadCount)
-	if err != nil || out.TotalCount == 0 {
+	if err != nil {
 		return out, err
 	}
 
@@ -204,6 +244,9 @@ func normalizeSenderPeerFields(t *SenderThread, peerName, peerAddr, latestFromNa
 		if t.SenderName == "" {
 			t.SenderName = t.SenderAddress
 		}
+	}
+	if IsOfficialFeedbackAddress(t.SenderKey) || IsOfficialFeedbackAddress(t.SenderAddress) {
+		t.SenderName = OfficialFeedbackBotName
 	}
 	if t.SenderName == "" {
 		t.SenderName = "未知联系人"

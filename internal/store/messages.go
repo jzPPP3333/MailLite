@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"mailbox-hub/internal/otp"
 )
 
 var (
@@ -151,6 +153,10 @@ type MessageSummary struct {
 	Snippet         string    `json:"snippet"`
 	OTPCode         string    `json:"otp_code"`
 	VerifyURL       string    `json:"verify_url"`
+	OTPTTLSec       int       `json:"otp_ttl_sec,omitempty"`
+	OTPPlatform     string    `json:"otp_platform,omitempty"`
+	OTPConsumedAt   int64     `json:"otp_consumed_at,omitempty"`
+	OTPConsumedBy   string    `json:"otp_consumed_by,omitempty"`
 	Direction       string    `json:"direction"`
 	IsRead          bool      `json:"is_read"`
 	IsStarred       bool      `json:"is_starred"`
@@ -193,6 +199,8 @@ type MessageInsert struct {
 	HTMLBody       string
 	OTPCode        string
 	VerifyURL      string
+	OTPTTLSec      int
+	OTPPlatform    string
 	Direction      string
 	IsRead         bool
 	IsStarred      bool
@@ -365,13 +373,24 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 		}
 	}
 
+	otpTTL := in.OTPTTLSec
+	otpPlatform := strings.TrimSpace(in.OTPPlatform)
+	if !strings.EqualFold(direction, "outbound") && (in.OTPCode != "" || in.VerifyURL != "") {
+		if otpTTL <= 0 {
+			otpTTL = otp.ExtractTTLSeconds(in.Subject, in.TextBody, in.HTMLBody)
+		}
+		if otpPlatform == "" && strings.TrimSpace(in.FromAddress) != "" {
+			otpPlatform, _ = otp.InferPlatformAndDomain(in.FromAddress)
+		}
+	}
+
 	res, err := tx.Exec(`
 		INSERT INTO messages (
 			account_id, mailbox, uid, remote_uid, message_id, subject, from_name, from_address,
 			to_address, cc_address, reply_to, in_reply_to, references_header, sender_key, received_at,
-			snippet, text_body, html_body, otp_code, verify_url, direction, is_read, is_starred,
+			snippet, text_body, html_body, otp_code, verify_url, otp_ttl_sec, otp_platform, direction, is_read, is_starred,
 			is_deleted, has_attachments, raw_size, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
 	`,
 		in.AccountID,
 		mbox,
@@ -393,6 +412,8 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 		in.HTMLBody,
 		in.OTPCode,
 		in.VerifyURL,
+		otpTTL,
+		otpPlatform,
 		direction,
 		boolToInt(in.IsRead),
 		boolToInt(in.IsStarred),
@@ -609,7 +630,8 @@ func messageSummaryColumns(msgAlias, accAlias string) string {
 	return fmt.Sprintf(
 		"%[1]s.id, %[1]s.account_id, %[2]s.email, %[2]s.display_name, %[2]s.provider, "+
 			"%[1]s.mailbox, %[1]s.uid, %[1]s.remote_uid, %[1]s.message_id, %[1]s.subject, %[1]s.from_name, %[1]s.from_address, "+
-			"%[1]s.to_address, %[1]s.cc_address, %[1]s.reply_to, %[1]s.received_at, %[1]s.snippet, %[1]s.otp_code, %[1]s.verify_url, %[1]s.direction, "+
+			"%[1]s.to_address, %[1]s.cc_address, %[1]s.reply_to, %[1]s.received_at, %[1]s.snippet, %[1]s.otp_code, %[1]s.verify_url, "+
+			"%[1]s.otp_ttl_sec, %[1]s.otp_platform, %[1]s.otp_consumed_at, %[1]s.otp_consumed_by, %[1]s.direction, "+
 			"%[1]s.is_read, %[1]s.is_starred, %[1]s.has_attachments, %[1]s.raw_size",
 		msgAlias, accAlias,
 	)
@@ -619,11 +641,12 @@ func scanMessageSummary(sc rowScanner, extraDest ...any) (MessageSummary, error)
 	var item MessageSummary
 	var uid, remoteUID int64
 	var isRead, isStarred, hasAtt int
-	dest := make([]any, 0, 24+len(extraDest))
+	dest := make([]any, 0, 28+len(extraDest))
 	dest = append(dest,
 		&item.ID, &item.AccountID, &item.AccountEmail, &item.AccountName, &item.AccountProvider,
 		&item.Mailbox, &uid, &remoteUID, &item.MessageID, &item.Subject, &item.FromName, &item.FromAddress,
-		&item.ToAddress, &item.CcAddress, &item.ReplyTo, &item.ReceivedAt, &item.Snippet, &item.OTPCode, &item.VerifyURL, &item.Direction,
+		&item.ToAddress, &item.CcAddress, &item.ReplyTo, &item.ReceivedAt, &item.Snippet, &item.OTPCode, &item.VerifyURL,
+		&item.OTPTTLSec, &item.OTPPlatform, &item.OTPConsumedAt, &item.OTPConsumedBy, &item.Direction,
 		&isRead, &isStarred, &hasAtt, &item.RawSize,
 	)
 	dest = append(dest, extraDest...)

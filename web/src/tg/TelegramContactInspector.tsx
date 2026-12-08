@@ -50,6 +50,12 @@ import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import { handleAttachmentLinkClick } from '../platform/bridge';
 import { OTPBotConnectPanel } from './OTPBotConnectPanel';
+import {
+  OFFICIAL_FEEDBACK_BOT_HANDLE,
+  OFFICIAL_FEEDBACK_EMAIL,
+  getOfficialFeedbackBotName,
+  isOfficialFeedbackEmail,
+} from '../utils/officialFeedback';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { renderTGFolderIcon } from './TelegramFolderModal';
 import {
@@ -87,6 +93,8 @@ interface TelegramContactInspectorProps {
   onOpenComposeTo?: (toEmail: string, defaultAccountId?: number) => void;
   onSyncAccount: (id: number) => void;
   onEditAccount: (acc: Account) => void;
+  botsRefreshTick?: number;
+  onBotsChanged?: () => void;
 }
 
 export const TelegramContactInspector: React.FC<
@@ -110,6 +118,8 @@ export const TelegramContactInspector: React.FC<
   onOpenComposeTo,
   onSyncAccount,
   onEditAccount,
+  botsRefreshTick,
+  onBotsChanged,
 }) => {
   const { tr } = useI18n();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -220,6 +230,9 @@ export const TelegramContactInspector: React.FC<
 
   const isOTPBot = activeChat.kind === 'otp_bot';
   const isChannel = activeChat.kind === 'channel';
+  const isOfficialFeedbackBot =
+    activeChat.kind === 'sender' &&
+    isOfficialFeedbackEmail(activeChat.senderAddress || activeChat.senderKey);
   const channelAccount = isChannel
     ? accounts.find((a) => a.id === activeChat.accountId)
     : undefined;
@@ -245,14 +258,15 @@ export const TelegramContactInspector: React.FC<
     emailAddr = channelAccount?.email || '';
     avatarSeed = emailAddr || String(activeChat.accountId);
   } else {
-    title =
-      currentSenderThread?.sender_name ||
-      activeChat.senderName ||
-      messagesDesc.find(
-        (m) => m.direction !== 'outbound' && m.from_name?.trim()
-      )?.from_name ||
-      activeChat.senderAddress ||
-      activeChat.senderKey;
+    title = isOfficialFeedbackBot
+      ? getOfficialFeedbackBotName(tr)
+      : currentSenderThread?.sender_name ||
+        activeChat.senderName ||
+        messagesDesc.find(
+          (m) => m.direction !== 'outbound' && m.from_name?.trim()
+        )?.from_name ||
+        activeChat.senderAddress ||
+        activeChat.senderKey;
     emailAddr =
       activeChat.senderAddress ||
       (activeChat.senderKey.includes('@') ? activeChat.senderKey : '');
@@ -303,7 +317,7 @@ export const TelegramContactInspector: React.FC<
       {/* 极简顶栏（高度 h-13.5 与左栏交通灯行及中栏会话顶栏严格一字水平对齐） */}
       <div className="h-13.5 px-3.5 flex items-center justify-between shrink-0 desktop-drag-region">
         <span className="text-[11.5px] font-semibold text-[#86868b] dark:text-tg-subtle">
-          {isOTPBot
+          {isOTPBot || isOfficialFeedbackBot
             ? tr('Bot 详情', 'Bot Info')
             : isChannel
             ? tr('频道信息', 'Channel Info')
@@ -327,21 +341,41 @@ export const TelegramContactInspector: React.FC<
               <KeyRound className="w-7 h-7" />
             </div>
           ) : !isChannel ? (
-            <SenderAvatar
-              address={emailAddr || avatarSeed}
-              name={title}
-              sizeClass="w-16 h-16 shadow-xs"
-              roundedClass={resolvedCat === 'feeds' ? 'rounded-2xl' : 'rounded-full'}
-              tgFallback={
-                <div
-                  className={`w-16 h-16 ${
-                    resolvedCat === 'feeds' ? 'rounded-2xl' : 'rounded-full'
-                  } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-lg shadow-xs`}
+            <div className="relative">
+              <SenderAvatar
+                address={emailAddr || avatarSeed}
+                name={isOfficialFeedbackBot ? 'MailLite' : title}
+                sizeClass="w-16 h-16 shadow-xs"
+                roundedClass={
+                  isOfficialFeedbackBot
+                    ? 'rounded-full'
+                    : resolvedCat === 'feeds'
+                    ? 'rounded-2xl'
+                    : 'rounded-full'
+                }
+                tgFallback={
+                  <div
+                    className={`w-16 h-16 ${
+                      isOfficialFeedbackBot
+                        ? 'rounded-full'
+                        : resolvedCat === 'feeds'
+                        ? 'rounded-2xl'
+                        : 'rounded-full'
+                    } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-lg shadow-xs`}
+                  >
+                    {initials}
+                  </div>
+                }
+              />
+              {isOfficialFeedbackBot && (
+                <span
+                  aria-hidden="true"
+                  className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-tg-accent border-2 border-tg-sidebar-light dark:border-tg-panel text-white flex items-center justify-center shadow-2xs"
                 >
-                  {initials}
-                </div>
-              }
-            />
+                  <Check className="w-3 h-3 stroke-[3]" />
+                </span>
+              )}
+            </div>
           ) : (
             <div
               className={`w-16 h-16 rounded-full bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-lg shadow-xs`}
@@ -350,14 +384,31 @@ export const TelegramContactInspector: React.FC<
             </div>
           )}
 
-          <div className="mt-2.5 text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text break-all px-2 leading-snug">
-            {title}
+          <div className="mt-2.5 flex items-center justify-center gap-1.5 flex-wrap px-2">
+            <span className="text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text break-all leading-snug">
+              {title}
+            </span>
+            {(isOTPBot || isOfficialFeedbackBot) && (
+              <span className="px-1.5 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9.5px] font-bold tracking-wider uppercase">
+                BOT
+              </span>
+            )}
           </div>
 
-          {emailDomain && (
-            <div className="mt-0.5 text-xs text-[#86868b] dark:text-tg-subtle">
-              {emailDomain}
+          {isOTPBot ? (
+            <div className="mt-0.5 text-xs font-mono text-[#86868b] dark:text-tg-subtle">
+              @otp_bot · {tr('本地确定性接码中枢', 'Local Offline OTP Hub')}
             </div>
+          ) : isOfficialFeedbackBot ? (
+            <div className="mt-0.5 text-xs font-mono text-[#86868b] dark:text-tg-subtle">
+              {OFFICIAL_FEEDBACK_BOT_HANDLE} · {OFFICIAL_FEEDBACK_EMAIL}
+            </div>
+          ) : (
+            emailDomain && (
+              <div className="mt-0.5 text-xs text-[#86868b] dark:text-tg-subtle">
+                {emailDomain}
+              </div>
+            )
           )}
 
           <div className="mt-1 text-[11px] text-[#8e8e93] dark:text-tg-faint tabular-nums">
@@ -371,7 +422,10 @@ export const TelegramContactInspector: React.FC<
 
           {isOTPBot && (
             <div className="w-full text-left mt-3.5">
-              <OTPBotConnectPanel />
+              <OTPBotConnectPanel
+                refreshTick={botsRefreshTick}
+                onBotsChanged={onBotsChanged}
+              />
             </div>
           )}
         </div>

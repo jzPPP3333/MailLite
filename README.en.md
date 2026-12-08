@@ -21,7 +21,7 @@
 
 MailLite is a self-hosted multi-mailbox client and verification-code (OTP) aggregator that runs on your own machine. It is built for managing multiple IMAP accounts in one place and pulling OTP codes into test or signup scripts without exposing private mail to third-party services.
 
-The server compiles into a single ~14–15 MB binary (`CGO_ENABLED=0`, embedding the React frontend and pure-Go SQLite FTS5) and typically uses 30–50 MB of RAM with dozens of active IMAP accounts. Alongside the CLI binary and Docker image, native desktop apps (Wails v3) are available for macOS, Windows, and Linux. All credentials and messages stay encrypted on local disk.
+The server compiles into a single 14–15 MB binary (`CGO_ENABLED=0`, embedding the React frontend and pure-Go SQLite FTS5) and typically uses 30–50 MB of RAM with dozens of active IMAP accounts. Alongside the CLI binary and Docker image, native desktop apps (Wails v3) are available for macOS, Windows, and Linux. All credentials and messages stay encrypted on local disk.
 
 | Three-Pane Inbox (`/`) | `TeleMail` Chat View (`/tg`) & OTP Audit | Lite Read-Only `TeleMail` (`/tg`) |
 | :---: | :---: | :---: |
@@ -105,7 +105,7 @@ brew services start maillite
 
 Or download a standalone binary archive from [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest):
 ```bash
-tar -xzf maillite-full-v1.3.1-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.2-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # Listens on 18888 (loopback guard active); opens http://127.0.0.1:18888
 ./maillite-full-darwin-arm64 service install     # macOS LaunchAgent service: install | status | uninstall
@@ -216,6 +216,18 @@ Response example with `redact=1` (omitting `redact=1` also includes a `"snippet"
 ### 2. List Recent Messages: `GET /api/v1/messages`
 
 Accepts `to` (or `email`), `sender` (or `from`), `within`, `only_otp=1`, `unread_only=1`, `redact=1` (omits `snippet` per item), and `limit=10`.
+
+### 3. Scoped Sub-Bot Zero-Content API (`mhb_*`): `/api/bot/v1/*`
+
+Send `/newbot` inside the pinned **OTP Bot** in `/tg` (or use the `Connect & Audit` drawer) to issue a mailbox- or domain-scoped `mhb_*` token (e.g. `*@catchall.dev`). Authenticated strictly via `Authorization: Bearer mhb_xxx` or `X-Bot-Token: mhb_xxx` headers, these endpoints never read or return email subjects, snippets, bodies, or attachments:
+
+```bash
+# Wait up to 25s for a fresh GitHub OTP within the token's allowed scope and atomically claim it with consume=1
+curl -s -H "Authorization: Bearer mhb_your_sub_bot_token" \
+  "http://127.0.0.1:18888/api/bot/v1/otp/wait?to=reg%2B01@catchall.dev&platform=github&wait=25s&consume=1"
+```
+
+Also provides `GET /api/bot/v1/getMe` (inspect token scope), `GET /api/bot/v1/otp/list`, and cursor-based polling via `GET /api/bot/v1/getUpdates?offset=0&timeout=20`.
 
 > **Local CLI & AI Agent Extension Hook**: Official Full and Lite releases do not include CLI subcommands for AI coding agents (Claude Code, Codex, Antigravity, OpenClaw, etc.) so private email bodies are never exposed to agents by default. For automation, use the HTTP endpoints above with `?redact=1`. If you want to compile custom local CLI subcommands on your own machine, see the `//go:build custom_agent_cli` hook documented in [docs/local-agent-extension.md](docs/local-agent-extension.md).
 

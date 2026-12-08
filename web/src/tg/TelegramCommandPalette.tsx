@@ -53,8 +53,12 @@ import { openExternalUrl } from '../platform/bridge';
 import type { ResolvedTheme } from '../theme';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { renderTGFolderIcon } from './TelegramFolderModal';
+import { SenderAvatar } from '../components/SenderAvatar';
 import {
+  OFFICIAL_FEEDBACK_BOT_HANDLE,
   OFFICIAL_FEEDBACK_EMAIL,
+  getOfficialFeedbackBotName,
+  isOfficialFeedbackEmail,
   shouldHideFeedbackBotForOfficialSelf,
 } from '../utils/officialFeedback';
 import {
@@ -286,6 +290,12 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     // 2. 联系人对话与邮箱频道
     const sourceSenders = kw ? remoteSenders : senders.slice(0, 8);
     for (const s of sourceSenders) {
+      const isFeedbackBot = isOfficialFeedbackEmail(
+        s.sender_address || s.sender_key
+      );
+      const displayName = isFeedbackBot
+        ? getOfficialFeedbackBotName(tr)
+        : s.sender_name;
       const cat =
         s.category ||
         inferLocalSenderCategory(
@@ -297,17 +307,24 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
           s.outbound_count || 0
         );
       const grad = getAvatarGradient(s.sender_key);
-      const ini = getAvatarInitials(s.sender_name, s.sender_address);
+      const ini = getAvatarInitials(displayName, s.sender_address);
       list.push({
         id: `sender:${s.sender_key}`,
         section: 'threads',
-        title: s.sender_name,
+        title: isFeedbackBot ? `${displayName} · BOT` : displayName,
         subtitle:
           cleanPreviewText(s.last_subject) ||
           s.sender_address ||
           cleanPreviewText(s.last_snippet),
         badge: formatTGChatListTime(s.last_received_at),
-        icon: (
+        icon: isFeedbackBot ? (
+          <SenderAvatar
+            address={OFFICIAL_FEEDBACK_EMAIL}
+            name="MailLite"
+            sizeClass="w-8 h-8 shrink-0"
+            roundedClass="rounded-full"
+          />
+        ) : (
           <div
             className={`w-8 h-8 ${
               cat === 'feeds' ? 'rounded-xl' : 'rounded-full'
@@ -320,7 +337,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
           onSelectChat({
             kind: 'sender',
             senderKey: s.sender_key,
-            senderName: s.sender_name,
+            senderName: displayName,
             senderAddress: s.sender_address,
           });
           onClose();
@@ -743,14 +760,14 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
             {
               id: 'cmd-official-feedback',
               keywords:
-                'feedback official support bug suggest maillite 官方 反馈 建议 客服 报错 联系开发者',
+                'feedback official support bug suggest bot maillite 官方 反馈 机器人 建议 客服 报错 联系开发者',
               title: tr(
-                '与 MailLite 官方对话（反馈 / 建议）',
-                'Chat with MailLite Official (Feedback)'
+                '与 MailLite 官方反馈 Bot 对话（报 Bug / 提建议）',
+                'Chat with MailLite Feedback Bot'
               ),
               subtitle: tr(
-                `${OFFICIAL_FEEDBACK_EMAIL} · 纯标准邮件双向沟通，支持粘贴截图`,
-                `${OFFICIAL_FEEDBACK_EMAIL} · Direct email chat with the developer`
+                `${OFFICIAL_FEEDBACK_BOT_HANDLE} · ${OFFICIAL_FEEDBACK_EMAIL} · 纯标准邮件双向沟通，支持粘贴截图`,
+                `${OFFICIAL_FEEDBACK_BOT_HANDLE} · ${OFFICIAL_FEEDBACK_EMAIL} · Direct email chat with the developer`
               ),
               icon: (
                 <MessageCircleMore className="w-4 h-4 text-tg-accent dark:text-tg-accent-soft" />
@@ -759,7 +776,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
                 onSelectChat({
                   kind: 'sender',
                   senderKey: OFFICIAL_FEEDBACK_EMAIL,
-                  senderName: tr('MailLite 官方反馈', 'MailLite Official'),
+                  senderName: getOfficialFeedbackBotName(tr),
                   senderAddress: OFFICIAL_FEEDBACK_EMAIL,
                 });
                 onClose();

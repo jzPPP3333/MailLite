@@ -115,6 +115,10 @@ export interface MessageSummary {
   snippet: string;
   otp_code: string;
   verify_url?: string;
+  otp_ttl_sec?: number;
+  otp_platform?: string;
+  otp_consumed_at?: number;
+  otp_consumed_by?: string;
   direction?: 'inbound' | 'outbound' | string;
   is_read: boolean;
   is_starred: boolean;
@@ -249,6 +253,9 @@ export interface ChannelThread {
 export interface OTPBotSummary {
   total_count: number;
   unread_count: number;
+  fresh_count?: number;
+  verify_only_count?: number;
+  active_bot_count?: number;
   last_message_id: number;
   last_sender_name: string;
   last_account: string;
@@ -832,7 +839,136 @@ export const api = {
     request<{ ok: boolean; count: number; items: OTPAuditEntry[] }>(
       '/api/tg/otp-bot/audit'
     ),
+
+  listAgentBots: () =>
+    request<{ ok: boolean; count: number; items: AgentBot[] }>('/api/tg/bots'),
+
+  createAgentBot: (input: AgentBotCreateInput) =>
+    request<{ ok: boolean; bot: AgentBot; token: string }>('/api/tg/bots', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateAgentBot: (
+    id: number,
+    patch: { name?: string; allowed_targets?: string; enabled?: boolean }
+  ) =>
+    request<{ ok: boolean; bot: AgentBot }>(`/api/tg/bots/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+
+  rotateAgentBot: (id: number) =>
+    request<{ ok: boolean; bot: AgentBot; token: string }>(
+      `/api/tg/bots/${id}/rotate`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    ),
+
+  deleteAgentBot: (id: number) =>
+    request<{ ok: boolean }>(`/api/tg/bots/${id}`, {
+      method: 'DELETE',
+    }),
+
+  listAgentBotAudit: (botId = 0, limit = 25) =>
+    request<{ ok: boolean; count: number; items: BotAuditLog[] }>(
+      `/api/tg/bots/audit?bot_id=${botId}&limit=${limit}`
+    ),
+
+  interactOTPBot: (payload: {
+    command?: string;
+    callback_data?: string;
+    card_id?: string;
+    wizard_step?: string;
+    wizard_draft?: Record<string, string>;
+    account_id?: number;
+    lang?: string;
+    origin?: string;
+  }) =>
+    request<BotInteractResponse>('/api/tg/otp-bot/interact', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
+
+export interface AgentBot {
+  id: number;
+  name: string;
+  username: string;
+  token_masked: string;
+  allowed_targets: string;
+  enabled: boolean;
+  last_offset: number;
+  extract_count: number;
+  last_used_at?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentBotCreateInput {
+  name: string;
+  username?: string;
+  allowed_targets?: string;
+}
+
+export interface BotAuditLog {
+  id: number;
+  bot_id: number;
+  bot_username: string;
+  action: string;
+  client_ip: string;
+  target_filter?: string;
+  domain_filter?: string;
+  matched_to?: string;
+  platform?: string;
+  message_id?: number;
+  found: boolean;
+  consumed: boolean;
+  blocked: boolean;
+  block_reason?: string;
+  created_at: string;
+}
+
+export interface BotInlineButton {
+  text: string;
+  copy_text?: string;
+  url?: string;
+  callback_data?: string;
+  danger?: boolean;
+  accent?: boolean;
+}
+
+export interface BotCardKVRow {
+  label: string;
+  value: string;
+  highlight?: '' | 'code' | 'emerald' | 'amber' | 'rose';
+}
+
+export interface BotInteractCard {
+  id: string;
+  title: string;
+  badge?: string;
+  body_lines?: string[];
+  kv_rows?: BotCardKVRow[];
+  code_block?: string;
+  airlock_note?: string;
+  edited_at?: string;
+  keyboard?: BotInlineButton[][];
+}
+
+export interface BotInteractResponse {
+  ok: boolean;
+  mode: 'append' | 'edit';
+  toast?: string;
+  filter_patch?: 'all' | 'fresh' | 'unconsumed' | 'magic' | string;
+  search_patch?: string;
+  next_wizard?: string;
+  wizard_hint?: string;
+  wizard_draft?: Record<string, string>;
+  card: BotInteractCard;
+}
 
 export interface OTPAuditEntry {
   time: string;

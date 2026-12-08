@@ -30,10 +30,10 @@ const COLLAPSE_CHAR_LIMIT = 900;
 const COLLAPSE_CHAR_TRIGGER = 1150;
 const COLLAPSE_LINE_LIMIT = 18;
 const COLLAPSE_LINE_TRIGGER = 24;
-const BUBBLE_RICH_COLLAPSE_MAX_PX = 480;
-const BUBBLE_RICH_COLLAPSE_TRIGGER_PX = 620;
-const CARD_RICH_COLLAPSE_MAX_PX = 580;
-const CARD_RICH_COLLAPSE_TRIGGER_PX = 740;
+const BUBBLE_RICH_COLLAPSE_MAX_PX = 540;
+const BUBBLE_RICH_COLLAPSE_TRIGGER_PX = 680;
+const CARD_RICH_COLLAPSE_MAX_PX = 640;
+const CARD_RICH_COLLAPSE_TRIGGER_PX = 800;
 
 export interface ResolvedMessageBodyState {
   effectiveBodyMode: DefaultMailBodyMode;
@@ -350,6 +350,7 @@ interface TelegramMessageBodyProps {
   allowRemoteImages: boolean;
   transErr?: string;
   copiedId: string | number | null;
+  hideInlineOTPActions?: boolean;
   onToggleExpand: () => void;
   onContentResize: () => void;
   onCopyTextWithKey: (val: string, key: string | number) => void;
@@ -360,7 +361,7 @@ interface TelegramMessageBodyProps {
 
 export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
   variant, isOutbound = false, msg, bodyState, expanded, hasCachedFullHTML, loadingFullContent,
-  resolvedTheme, allowRemoteImages, transErr, copiedId, onToggleExpand,
+  resolvedTheme, allowRemoteImages, transErr, copiedId, hideInlineOTPActions = false, onToggleExpand,
   onContentResize, onCopyTextWithKey, onChangeModeOverride, onOpenHTMLModal,
   onPreviewAttachment,
 }) => {
@@ -449,7 +450,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                   : isOutbound
                   ? 'text-[#14263b] dark:text-[#eef5ff]'
                   : 'text-[#1d1d1f] dark:text-tg-text'
-              } text-[14px] leading-[1.55] whitespace-pre-wrap break-words ${
+              } text-[15px] leading-[1.6] whitespace-pre-wrap break-words ${
                 isLongText && !expanded ? 'tg-fade-mask pb-2' : ''
               }`}
             >
@@ -490,7 +491,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
         />
       )}
 
-      {msg.otp_code && (
+      {msg.otp_code && !hideInlineOTPActions && (
         <div className="mt-2 rounded-xl overflow-hidden border border-emerald-200/90 dark:border-emerald-800/60 bg-emerald-50/90 dark:bg-emerald-950/45">
           <div className="px-3 py-1.5 flex items-center justify-between gap-3">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -522,7 +523,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
         </div>
       )}
 
-      {smartActionLink && (
+      {smartActionLink && !hideInlineOTPActions && (
         <div className="mt-2 grid grid-cols-5 gap-1.5">
           <a
             href={smartActionLink.url}

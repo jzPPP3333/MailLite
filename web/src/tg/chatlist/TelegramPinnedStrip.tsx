@@ -9,7 +9,9 @@ import { useI18n } from '../../i18n';
 import type { ActiveChatTarget, TGViewMode } from '../TelegramChatList';
 import { SenderAvatar } from '../../components/SenderAvatar';
 import {
+  OFFICIAL_FEEDBACK_BOT_HANDLE,
   OFFICIAL_FEEDBACK_EMAIL,
+  getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
 } from '../../utils/officialFeedback';
 import {
@@ -69,71 +71,69 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
 
   return (
     <div className="px-3 py-2.5 border-b border-black/[0.07] dark:border-white/[0.08] flex items-center gap-2.5 overflow-x-auto no-scrollbar tg-scroll-fade-right shrink-0">
-      {/* 置顶槽位 1：验证码速递 Bot + 最新码直拷胶囊 */}
-      {otpBot.total_count > 0 && (
-        <div className="shrink-0 flex items-center gap-2">
+      {/* 置顶槽位 1：验证码速递 Bot（常驻入口，支持 /newbot 创建零正文子 Bot）+ 最新码直拷胶囊 */}
+      <div className="shrink-0 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => onSelectChat({ kind: 'otp_bot' })}
+          title={tr(
+            `验证码速递 Bot (@otp_bot) · 共 ${otpBot.total_count} 条 · 支持 /newbot 创建零正文子 Bot`,
+            `OTP Express Bot (@otp_bot) · ${otpBot.total_count} items · Supports /newbot`
+          )}
+          className="relative cursor-pointer group shrink-0"
+        >
+          <div
+            className={`w-10.5 h-10.5 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white transition-all ${
+              isOTPBotSelected
+                ? 'ring-2 ring-tg-accent ring-offset-2 ring-offset-tg-sidebar-light dark:ring-offset-tg-panel'
+                : 'shadow-2xs group-hover:brightness-105'
+            }`}
+          >
+            <KeyRound className="w-4 h-4" />
+          </div>
+          {otpBot.unread_count > 0 && (
+            <span className="absolute -top-0.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent border-2 border-tg-sidebar-light dark:border-tg-panel text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+              {otpBot.unread_count > 99 ? '99+' : otpBot.unread_count}
+            </span>
+          )}
+        </button>
+
+        {otpBot.last_otp_code && (
           <button
             type="button"
-            onClick={() => onSelectChat({ kind: 'otp_bot' })}
+            onClick={handleQuickCopyBotOTP}
             title={tr(
-              `验证码速递 Bot · 共 ${otpBot.total_count} 条`,
-              `OTP Express Bot · ${otpBot.total_count} items`
+              `一键复制最新验证码 ${otpBot.last_otp_code}`,
+              `Copy latest OTP ${otpBot.last_otp_code}`
             )}
-            className="relative cursor-pointer group shrink-0"
+            className={`px-2 py-1 rounded-xl text-[11px] font-mono font-bold flex flex-col items-start leading-tight transition-colors cursor-pointer ${
+              copiedBotOTP
+                ? 'bg-emerald-600 text-white'
+                : 'bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:bg-emerald-500/18 dark:text-emerald-300'
+            }`}
           >
-            <div
-              className={`w-10.5 h-10.5 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white transition-all ${
-                isOTPBotSelected
-                  ? 'ring-2 ring-tg-accent ring-offset-2 ring-offset-tg-sidebar-light dark:ring-offset-tg-panel'
-                  : 'shadow-2xs group-hover:brightness-105'
-              }`}
-            >
-              <KeyRound className="w-4 h-4" />
-            </div>
-            {otpBot.unread_count > 0 && (
-              <span className="absolute -top-0.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent border-2 border-tg-sidebar-light dark:border-tg-panel text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                {otpBot.unread_count > 99 ? '99+' : otpBot.unread_count}
-              </span>
-            )}
-          </button>
-
-          {otpBot.last_otp_code && (
-            <button
-              type="button"
-              onClick={handleQuickCopyBotOTP}
-              title={tr(
-                `一键复制最新验证码 ${otpBot.last_otp_code}`,
-                `Copy latest OTP ${otpBot.last_otp_code}`
+            <span className="inline-flex items-center gap-1 tabular-nums">
+              {copiedBotOTP ? (
+                <Check className="w-3 h-3" />
+              ) : (
+                <Copy className="w-3 h-3" />
               )}
-              className={`px-2 py-1 rounded-xl text-[11px] font-mono font-bold flex flex-col items-start leading-tight transition-colors cursor-pointer ${
-                copiedBotOTP
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:bg-emerald-500/18 dark:text-emerald-300'
-              }`}
-            >
-              <span className="inline-flex items-center gap-1 tabular-nums">
-                {copiedBotOTP ? (
-                  <Check className="w-3 h-3" />
-                ) : (
-                  <Copy className="w-3 h-3" />
-                )}
-                <span>{otpBot.last_otp_code}</span>
-              </span>
-              <span className="text-[9.5px] font-sans font-normal opacity-80 max-w-[72px] truncate">
-                {copiedBotOTP
-                  ? tr('已复制', 'Copied')
-                  : otpBot.last_sender_name || tr('最新码', 'Latest')}
-              </span>
-            </button>
-          )}
+              <span>{otpBot.last_otp_code}</span>
+            </span>
+            <span className="text-[9.5px] font-sans font-normal opacity-80 max-w-[72px] truncate">
+              {copiedBotOTP
+                ? tr('已复制', 'Copied')
+                : otpBot.last_sender_name || tr('最新码', 'Latest')}
+            </span>
+          </button>
+        )}
 
-          {!showFeedbackBot &&
-            viewMode === 'sender' &&
-            visiblePinnedSenders.length > 0 && (
-              <span className="w-px h-6 bg-black/[0.08] dark:bg-white/[0.1] ml-0.5" />
-            )}
-        </div>
-      )}
+        {!showFeedbackBot &&
+          viewMode === 'sender' &&
+          visiblePinnedSenders.length > 0 && (
+            <span className="w-px h-6 bg-black/[0.08] dark:bg-white/[0.1] ml-0.5" />
+          )}
+      </div>
 
       {/* 置顶槽位 2：MailLite 官方反馈 Bot（纯圆原装徽标 + 官方蓝勾 + 未读回复角标） */}
       {showFeedbackBot && (
@@ -144,13 +144,13 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
               onSelectChat({
                 kind: 'sender',
                 senderKey: OFFICIAL_FEEDBACK_EMAIL,
-                senderName: tr('MailLite 官方反馈', 'MailLite Official'),
+                senderName: getOfficialFeedbackBotName(tr),
                 senderAddress: OFFICIAL_FEEDBACK_EMAIL,
               })
             }
             title={tr(
-              `MailLite 官方反馈 (${OFFICIAL_FEEDBACK_EMAIL}) · 点击直接对话提建议或报 Bug`,
-              `MailLite Official Feedback (${OFFICIAL_FEEDBACK_EMAIL}) · Chat with us`
+              `MailLite 官方反馈 Bot (${OFFICIAL_FEEDBACK_BOT_HANDLE} · ${OFFICIAL_FEEDBACK_EMAIL}) · 点击直接对话提建议或报 Bug`,
+              `MailLite Feedback Bot (${OFFICIAL_FEEDBACK_BOT_HANDLE} · ${OFFICIAL_FEEDBACK_EMAIL}) · Chat with us`
             )}
             className="relative cursor-pointer group shrink-0"
           >

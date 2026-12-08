@@ -103,15 +103,18 @@ type ChannelThread struct {
 
 // OTPBotSummary 表示置顶虚拟会话「验证码速递 Bot」的聚合预览
 type OTPBotSummary struct {
-	TotalCount     int        `json:"total_count"`
-	UnreadCount    int        `json:"unread_count"`
-	LastMessageID  int64      `json:"last_message_id"`
-	LastSenderName string     `json:"last_sender_name"`
-	LastAccount    string     `json:"last_account"`
-	LastSubject    string     `json:"last_subject"`
-	LastOTPCode    string     `json:"last_otp_code"`
-	LastVerifyURL  string     `json:"last_verify_url"`
-	LastReceivedAt *time.Time `json:"last_received_at,omitempty"`
+	TotalCount      int        `json:"total_count"`
+	UnreadCount     int        `json:"unread_count"`
+	FreshCount      int        `json:"fresh_count,omitempty"`
+	VerifyOnlyCount int        `json:"verify_only_count,omitempty"`
+	ActiveBotCount  int        `json:"active_bot_count,omitempty"`
+	LastMessageID   int64      `json:"last_message_id"`
+	LastSenderName  string     `json:"last_sender_name"`
+	LastAccount     string     `json:"last_account"`
+	LastSubject     string     `json:"last_subject"`
+	LastOTPCode     string     `json:"last_otp_code"`
+	LastVerifyURL   string     `json:"last_verify_url"`
+	LastReceivedAt  *time.Time `json:"last_received_at,omitempty"`
 }
 
 // ArchivedSummary 统计归档夹内的会话总数与未读总数

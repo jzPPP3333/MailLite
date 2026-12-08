@@ -17,8 +17,8 @@ MailLite 在同一套源码下通过编译条件（Go `-tags lite` 与前端 `VI
 | 双视图界面（`/` 三栏 + `/tg` 对话视图）、统一石墨灰深色主题与离线品牌 SVG 图标 | 内置（首次默认打开 `/tg`，记住上次选择） | 内置（首次默认打开 `/`，记住上次选择） |
 | `TeleMail (/tg)` 分类文件夹、触底/上滑分页、图片内联缩略图、5 秒 `Undo`、图片/PDF 预览与 `.eml` 导出 | 内置（底部无回复输入框） | 内置（底部支持多轮连续回复并粘贴截图或拖拽附件） |
 | Wails v3 桌面客户端（`Local / Attach / Remote` 切换、`Attach` 内置前端与一键接管旧服务、三端系统通知与托盘拷码） | 内置 | 内置 |
-| 本地正则提取 4~8 位数字或字母数字验证码与确认链接（含 Catch-All 子地址匹配） | 内置 | 内置 |
-| `/tg` 验证码 Bot「接码连接与审计」（`Alt+I`）、`?redact=1` 脱敏 API 与 50 条内存记录 | 内置（`/api/v1/otp/latest` & `/api/v1/messages`） | 内置（`/api/v1/otp/latest` & `/api/v1/messages`） |
+| 本地正则提取 4～8 位数字或字母数字验证码与确认链接（含 Catch-All 子地址匹配） | 内置 | 内置 |
+| `/tg` 验证码 Bot 斜杠命令、`mhb_*` 子 Bot 零正文接口、`?redact=1` 脱敏 API 与审计记录 | 内置（`/api/bot/v1/*` & `/api/v1/*`） | 内置（`/api/bot/v1/*` & `/api/v1/*`） |
 | HTML 无脚本隔离渲染、深浅色主题跟随与追踪像素拦截 | 内置 | 内置 |
 | 手机单次二维码配对与移动端 PWA | 内置 | 内置 |
 | 面向 AI Coding Agent 的 CLI 读信子命令 | 不内置（保留 `custom_agent_cli` 本地自建钩子） | 不内置（保留 `custom_agent_cli` 本地自建钩子） |
@@ -52,7 +52,7 @@ MailLite 在同一套源码下通过编译条件（Go `-tags lite` 与前端 `VI
 ```bash
 make build-lite
 ./bin/mailbox-hub-lite version
-# 输出: mailbox-hub v1.3.1 [lite] (darwin/arm64)
+# 输出: mailbox-hub v1.3.2 [lite] (darwin/arm64)
 
 strings ./bin/mailbox-hub-lite | grep -E "(translate\.google|api\.telegram\.org|api\.day\.app|net/smtp)" || echo "CLEAN: 未检出外发模块符号"
 ```

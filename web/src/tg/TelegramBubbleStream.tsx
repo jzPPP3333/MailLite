@@ -1,11 +1,12 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive, ArrowDown, ArrowUp, Bug, Check, Copy, ExternalLink, Folder, HelpCircle, Lightbulb,
-  Loader2, Mail, MessageSquare, MoreHorizontal, PanelLeft, Radio, ShieldCheck, Sparkles, Star,
+  Archive, ArrowDown, ArrowUp, Bug, Check, Copy, ExternalLink, Folder, HelpCircle,
+  KeyRound, Lightbulb, Loader2, Mail, MessageSquare, MoreHorizontal, PanelLeft, Radio,
+  ShieldCheck, Sparkles, Star,
 } from 'lucide-react';
 import {
-  api, copyText, type Account, type ChatBubbleMessage, type MessageSummary,
-  type SenderThread, type TGPrefAction,
+  api, copyText, type Account, type BotInlineButton, type ChatBubbleMessage,
+  type MessageSummary, type OTPBotSummary, type SenderThread, type TGPrefAction,
 } from '../api/client';
 import {
   AttachmentPreviewModal,
@@ -19,9 +20,12 @@ import type { ResolvedTheme } from '../theme';
 import type { ActiveChatTarget, TGViewMode } from './TelegramChatList';
 import { isStaleSameLangTranslation } from '../utils/mailLanguage';
 import {
+  OFFICIAL_FEEDBACK_BOT_HANDLE,
   OFFICIAL_FEEDBACK_EMAIL,
   buildOfficialFeedbackMailto,
+  getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
+  resolveOfficialFeedbackDisplayName,
 } from '../utils/officialFeedback';
 import { shouldAutoLoadOlderOnScrollUp } from '../utils/pagination';
 import {
@@ -42,6 +46,20 @@ import {
   resolveMessageBodyState,
 } from './stream/TelegramMessageBody';
 import { TelegramReplyDock } from './stream/TelegramReplyDock';
+import {
+  TelegramBotComposer,
+  type OTPBotSubFilter,
+} from './stream/TelegramBotComposer';
+import {
+  TelegramBotCardStream,
+  TelegramBotInfoWelcomeCard,
+  type BotStreamEntry,
+} from './stream/TelegramBotCardStream';
+import {
+  TelegramHeaderPinnedBar,
+  type FreshPinnedCandidate,
+} from './stream/TelegramHeaderPinnedBar';
+import { TelegramInlineButtons } from './stream/TelegramInlineButtons';
 import {
   TelegramStreamHeader,
   TelegramUnreadDivider,
@@ -68,6 +86,10 @@ export interface FocusedMessageTarget {
 
 interface TelegramBubbleStreamProps {
   activeChat: ActiveChatTarget | null;
+  otpBotSummary?: OTPBotSummary;
+  otpBotSubFilter?: OTPBotSubFilter;
+  onChangeOTPBotSubFilter?: (next: OTPBotSubFilter) => void;
+  onBotsChanged?: () => void;
   viewMode?: TGViewMode;
   viewingArchived?: boolean;
   activeCustomFolderName?: string;
@@ -123,7 +145,8 @@ interface TelegramBubbleStreamProps {
 
 export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props) => {
   const {
-    activeChat, viewMode = 'sender', viewingArchived = false, activeCustomFolderName,
+    activeChat, otpBotSummary, otpBotSubFilter = 'all', onChangeOTPBotSubFilter, onBotsChanged,
+    viewMode = 'sender', viewingArchived = false, activeCustomFolderName,
     currentSenderThread, accounts, accountScopeId = 0, sidebarAccountScopeId,
     onChangeAccountScope, streamKey, streamReady, snapBottomRequest,
     messagesDesc, total, hasMoreOlder, loading, loadingOlder, loadOlderFailed = false,
@@ -135,7 +158,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     onSyncAccount, onEditAccount, onUpdateCachedTranslation,
   } = props;
 
-  const { tr } = useI18n();
+  const { tr, lang } = useI18n();
   const { defaultBodyMode, allowRemoteImages, setDefaultBodyMode, setAllowRemoteImages } =
     useMailDisplayPrefs();
   const orderedMessages = useMemo(() => [...messagesDesc].reverse(), [messagesDesc]);
@@ -787,6 +810,252 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     [orderedMessages]
   );
 
+  // ==================== 验证码速递 Bot 2.0 (@otp_bot & @BotFather) 交互状态 ====================
+  const [botEntries, setBotEntries] = useState<BotStreamEntry[]>([]);
+  const botEntriesRef = useRef<BotStreamEntry[]>([]);
+  botEntriesRef.current = botEntries;
+  const [botWizardStep, setBotWizardStep] = useState('');
+  const [botWizardHint, setBotWizardHint] = useState('');
+  const [botWizardDraft, setBotWizardDraft] = useState<Record<string, string>>({});
+  const [botBusy, setBotBusy] = useState(false);
+  const [pendingCallbackKey, setPendingCallbackKey] = useState<string | null>(null);
+  const [botToast, setBotToast] = useState('');
+  const botToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const botHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [pinCycleIdx, setPinCycleIdx] = useState(0);
+  const [unreadKeyCursor, setUnreadKeyCursor] = useState(0);
+  const [nowUnixMs, setNowUnixMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    setBotWizardStep('');
+    setBotWizardHint('');
+    setBotWizardDraft({});
+    setPinCycleIdx(0);
+    setUnreadKeyCursor(0);
+    setBotToast('');
+    if (botToastTimerRef.current) {
+      clearTimeout(botToastTimerRef.current);
+      botToastTimerRef.current = null;
+    }
+  }, [chatIdentity]);
+
+  const showBotToast = (msg: string) => {
+    if (!msg) return;
+    setBotToast(msg);
+    if (botToastTimerRef.current) clearTimeout(botToastTimerRef.current);
+    botToastTimerRef.current = setTimeout(() => setBotToast(''), 2400);
+  };
+
+  const flashHighlightMessage = (msgId: number) => {
+    setHighlightedMsgId(msgId);
+    if (botHighlightTimerRef.current) clearTimeout(botHighlightTimerRef.current);
+    botHighlightTimerRef.current = setTimeout(() => {
+      setHighlightedMsgId((prev) => (prev === msgId ? null : prev));
+    }, 1700);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (botToastTimerRef.current) clearTimeout(botToastTimerRef.current);
+      if (botHighlightTimerRef.current) clearTimeout(botHighlightTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeChat?.kind !== 'otp_bot') return;
+    setNowUnixMs(Date.now());
+    const timer = window.setInterval(() => setNowUnixMs(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, [activeChat?.kind]);
+
+  const freshPinnedCandidates = useMemo<FreshPinnedCandidate[]>(() => {
+    if (activeChat?.kind !== 'otp_bot') return [];
+    const out: FreshPinnedCandidate[] = [];
+    for (let i = orderedMessages.length - 1; i >= 0; i--) {
+      const m = orderedMessages[i];
+      if (!m.otp_code && !m.verify_url) continue;
+      const effTTL = m.otp_ttl_sec && m.otp_ttl_sec > 0 ? m.otp_ttl_sec : 600;
+      const recvMs = new Date(m.received_at).getTime();
+      if (!Number.isFinite(recvMs)) continue;
+      const ageSec = Math.max(0, Math.floor((nowUnixMs - recvMs) / 1000));
+      const remainingSec = effTTL - ageSec;
+      if (remainingSec > 0) {
+        out.push({
+          msg: m,
+          remainingSec,
+          platform: m.otp_platform || m.from_name || m.from_address || 'OTP',
+        });
+      }
+    }
+    return out;
+  }, [activeChat?.kind, orderedMessages, nowUnixMs]);
+
+  const unreadOTPMessages = useMemo(
+    () =>
+      activeChat?.kind === 'otp_bot'
+        ? orderedMessages.filter((m) => !m.is_read && (m.otp_code || m.verify_url))
+        : [],
+    [activeChat?.kind, orderedMessages]
+  );
+
+  const handleCycleFreshPin = () => {
+    if (freshPinnedCandidates.length === 0) return;
+    const idx = pinCycleIdx % freshPinnedCandidates.length;
+    const target = freshPinnedCandidates[idx];
+    setPinCycleIdx((prev) => (prev + 1) % freshPinnedCandidates.length);
+    stickToBottomRef.current = false;
+    document
+      .getElementById(`tg-msg-${target.msg.id}`)
+      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    flashHighlightMessage(target.msg.id);
+  };
+
+  const handleJumpNextUnreadOTP = () => {
+    if (unreadOTPMessages.length === 0) return;
+    const idx = unreadKeyCursor % unreadOTPMessages.length;
+    const target = unreadOTPMessages[idx];
+    setUnreadKeyCursor((prev) => (prev + 1) % unreadOTPMessages.length);
+    stickToBottomRef.current = false;
+    document
+      .getElementById(`tg-msg-${target.id}`)
+      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    flashHighlightMessage(target.id);
+  };
+
+  const applyBotInteractResult = (
+    res: Awaited<ReturnType<typeof api.interactOTPBot>>,
+    userCommand?: string
+  ) => {
+    if (res.toast) {
+      showBotToast(res.toast);
+    }
+    if (
+      res.filter_patch &&
+      onChangeOTPBotSubFilter &&
+      (res.filter_patch === 'all' ||
+        res.filter_patch === 'fresh' ||
+        res.filter_patch === 'unconsumed' ||
+        res.filter_patch === 'magic')
+    ) {
+      onChangeOTPBotSubFilter(res.filter_patch);
+    }
+    if (res.search_patch !== undefined) {
+      onChatSearchChange(res.search_patch);
+    }
+    setBotWizardStep(res.next_wizard || '');
+    setBotWizardHint(res.wizard_hint || '');
+    setBotWizardDraft(res.wizard_draft || {});
+
+    const nowHM = new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    if (res.mode === 'edit') {
+      const curEntries = botEntriesRef.current;
+      const hitIdx = curEntries.findIndex((e) => e.card.id === res.card.id);
+      const shouldSnapBottom =
+        hitIdx === -1 ||
+        (hitIdx === curEntries.length - 1 && stickToBottomRef.current);
+
+      setBotEntries((prev) => {
+        const hit = prev.some((e) => e.card.id === res.card.id);
+        if (!hit) {
+          return [
+            ...prev.slice(-19),
+            {
+              id: `be-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              userCommand,
+              sentAt: nowHM,
+              card: res.card,
+            },
+          ];
+        }
+        return prev.map((e) =>
+          e.card.id === res.card.id ? { ...e, card: res.card } : e
+        );
+      });
+      if (shouldSnapBottom) {
+        window.requestAnimationFrame(() => scrollToBottom(true));
+      }
+    } else {
+      setBotEntries((prev) => [
+        ...prev.slice(-19),
+        {
+          id: `be-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          userCommand,
+          sentAt: nowHM,
+          card: res.card,
+        },
+      ]);
+      window.requestAnimationFrame(() => scrollToBottom(true));
+    }
+  };
+
+  const handleSendBotCommand = async (rawCmd: string) => {
+    const trimmed = rawCmd.trim();
+    if (!trimmed || botBusy) return;
+    setBotBusy(true);
+    try {
+      const res = await api.interactOTPBot({
+        command: trimmed,
+        wizard_step: botWizardStep || undefined,
+        wizard_draft: botWizardDraft,
+        account_id: accountScopeId,
+        lang,
+        origin: typeof window !== 'undefined' ? window.location.origin : undefined,
+      });
+      applyBotInteractResult(res, trimmed);
+      if (
+        trimmed.startsWith('/newbot') ||
+        botWizardStep.startsWith('newbot') ||
+        botWizardStep.startsWith('edit_targets')
+      ) {
+        onBotsChanged?.();
+      }
+    } catch (err) {
+      showBotToast(
+        err instanceof Error
+          ? err.message
+          : tr('Bot 指令执行失败', 'Bot command failed')
+      );
+    } finally {
+      setBotBusy(false);
+    }
+  };
+
+  const handleTriggerBotCallback = async (cardId: string, callbackData: string) => {
+    if (!callbackData || pendingCallbackKey) return;
+    setPendingCallbackKey(callbackData);
+    try {
+      const res = await api.interactOTPBot({
+        callback_data: callbackData,
+        card_id: cardId,
+        account_id: accountScopeId,
+        lang,
+        origin: typeof window !== 'undefined' ? window.location.origin : undefined,
+      });
+      applyBotInteractResult(res);
+      if (
+        callbackData.startsWith('wiz:create:') ||
+        callbackData.startsWith('bot:toggle:') ||
+        callbackData.startsWith('bot:del_ok:') ||
+        callbackData.startsWith('bot:rotate:') ||
+        callbackData.startsWith('bot:targets_set:')
+      ) {
+        onBotsChanged?.();
+      }
+    } catch (err) {
+      showBotToast(
+        err instanceof Error
+          ? err.message
+          : tr('卡片操作失败', 'Card action failed')
+      );
+    } finally {
+      setPendingCallbackKey(null);
+    }
+  };
+
   const handleCopyTextWithKey = async (val: string, key: string | number) => {
     if (!val) return;
     await copyText(val);
@@ -1082,10 +1351,13 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[13.5px] font-semibold text-[#1d1d1f] dark:text-tg-text">
-              {tr('MailLite 官方反馈', 'MailLite Official Feedback')}
+              {getOfficialFeedbackBotName(tr)}
+            </span>
+            <span className="px-1.5 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9.5px] font-bold tracking-wider uppercase">
+              BOT
             </span>
             <span className="text-[11px] font-mono text-[#86868b] dark:text-tg-subtle">
-              {OFFICIAL_FEEDBACK_EMAIL}
+              {OFFICIAL_FEEDBACK_BOT_HANDLE} · {OFFICIAL_FEEDBACK_EMAIL}
             </span>
           </div>
           <p className="mt-1 text-[12px] leading-relaxed text-[#6e6e73] dark:text-tg-muted">
@@ -1206,6 +1478,22 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         onSyncAccount={onSyncAccount} onEditAccount={onEditAccount} onJumpToFirstUnread={jumpToFirstUnread}
       />
 
+      {headerMeta.isOTPBot && (
+        <TelegramHeaderPinnedBar
+          otpSummary={otpBotSummary}
+          freshItems={freshPinnedCandidates}
+          activeIndex={pinCycleIdx}
+          onCyclePin={handleCycleFreshPin}
+          onOpenMyBots={() => void handleSendBotCommand('/mybots')}
+        />
+      )}
+
+      {botToast && headerMeta.isOTPBot && (
+        <div className="absolute top-26 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-[#18181b]/92 dark:bg-tg-elevated/95 backdrop-blur-md border border-white/12 text-white text-xs font-medium shadow-lg pointer-events-none">
+          {botToast}
+        </div>
+      )}
+
       {/* 对话正序滚动主视口（纯净无壁纸画布，禁用原生 overflow-anchor 由 DOM 锚点精确接管零跳动历史拼接） */}
       <div
         ref={scrollRef}
@@ -1312,6 +1600,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
           )}
 
           {!loading &&
+            headerMeta.isOTPBot &&
+            !chatSearch.trim() && (
+              <TelegramBotInfoWelcomeCard
+                onTriggerCommand={(cmd) => void handleSendBotCommand(cmd)}
+              />
+            )}
+
+          {!loading &&
             orderedMessages.length > 0 &&
             isOfficialFeedbackChat &&
             !chatSearch.trim() &&
@@ -1330,10 +1626,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
           ) : orderedMessages.length === 0 ? (
             isOfficialFeedbackChat && !chatSearch.trim() ? (
               renderOfficialFeedbackCard(false)
-            ) : (
-              <div className="py-16 flex justify-center">
+            ) : headerMeta.isOTPBot && botEntries.length > 0 ? null : (
+              <div className="py-10 flex justify-center">
                 <div className="px-5 py-3 rounded-2xl bg-[#f6f6f8] dark:bg-tg-bubble-in text-[#6e6e73] dark:text-tg-muted border border-black/[0.06] dark:border-white/[0.08] text-xs">
-                  {tr('当前会话暂无邮件消息', 'No messages in this chat yet')}
+                  {headerMeta.isOTPBot
+                    ? tr(
+                        '当前筛选条件下暂无验证码邮件 · 可在下方输入 /newbot 创建零正文 Agent 子 Bot',
+                        'No matching OTP messages · Send /newbot below to create a zero-content sub-bot'
+                      )
+                    : tr('当前会话暂无邮件消息', 'No messages in this chat yet')}
                 </div>
               </div>
             )
@@ -1456,12 +1757,21 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                   ? headerMeta.headerTitle
                   : msg.to_address || tr('收件人', 'Recipient');
 
+              const resolvedSenderName = resolveOfficialFeedbackDisplayName(
+                msg.from_name,
+                msg.from_address,
+                tr
+              );
+              const isOfficialSender =
+                isOfficialFeedbackEmail(msg.from_address) ||
+                isOfficialFeedbackEmail(msg.from_name);
+
               const avatarSeed = isOutbound
                 ? msg.account_email || 'me'
                 : msg.from_address || msg.sender_key;
               const avatarInitials = isOutbound
                 ? getAvatarInitials(msg.account_name || msg.account_email || tr('我', 'Me'), msg.account_email)
-                : getAvatarInitials(msg.from_name || headerMeta.headerTitle, msg.from_address);
+                : getAvatarInitials(resolvedSenderName || headerMeta.headerTitle, msg.from_address);
 
               const isFocusedHighlight = highlightedMsgId === msg.id;
               const focusRingClass = isFocusedHighlight
@@ -1495,7 +1805,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                           ) : (
                             <SenderAvatar
                               address={msg.from_address || avatarSeed}
-                              name={msg.from_name}
+                              name={isOfficialSender ? 'MailLite' : msg.from_name}
                               sizeClass="w-9 h-9"
                               roundedClass={headerMeta.isFeedSender ? 'rounded-[9px]' : 'rounded-full'}
                               tgFallback={
@@ -1512,7 +1822,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                             />
                           )}
                           <div className="min-w-0">
-                            <div className="text-[14px] font-bold text-[#1d1d1f] dark:text-tg-text break-words leading-snug">
+                            <div className="text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text break-words leading-snug">
                               {isTranslatedOpen && msg.translated_subject
                                 ? msg.translated_subject
                                 : msg.subject || tr('（无主题）', '(No subject)')}
@@ -1529,8 +1839,12 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                                         : msg.account_email
                                     } · ${tr('已发送', 'Sent')}`
                                   : `${tr('发给', 'To')} ${peerLabel} (${msg.account_email})`
-                                : `${msg.from_name || msg.from_address}${
-                                    msg.from_name && msg.from_address ? ` <${msg.from_address}>` : ''
+                                : `${resolvedSenderName || msg.from_address}${
+                                    resolvedSenderName &&
+                                    msg.from_address &&
+                                    resolvedSenderName !== msg.from_address
+                                      ? ` <${msg.from_address}>`
+                                      : ''
                                   }`}
                             </div>
                           </div>
@@ -1606,7 +1920,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                             >
                               <div className="flex items-center gap-1.5 min-w-0">
                                 <Mail className="w-3.5 h-3.5 text-tg-accent-ink dark:text-tg-accent-soft shrink-0" />
-                                <span className="text-[13px] font-semibold text-[#14263b] dark:text-white leading-snug break-words">
+                                <span className="text-[14.5px] font-semibold text-[#14263b] dark:text-white leading-snug break-words">
                                   {isTranslatedOpen && msg.translated_subject
                                     ? msg.translated_subject
                                     : msg.subject}
@@ -1710,15 +2024,57 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                     /* 对标 ChatInbox 收件气泡：左下侧对方小头像 + 18px 柔灰圆角气泡 + 外侧左下方时间戳与追踪器防护微标 */
                     <div className="group/msg flex flex-col items-start">
                       {showSenderHeader && (
-                        <div className="mb-1 pl-9 text-[11px] font-semibold text-[#6e6e73] dark:text-tg-muted truncate max-w-full">
-                          {msg.from_name || msg.from_address || tr('未知发件人', 'Unknown sender')}
+                        <div className="mb-1 pl-9 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#6e6e73] dark:text-tg-muted max-w-full">
+                          <span className="truncate">
+                            {isOfficialSender
+                              ? resolvedSenderName
+                              : msg.otp_platform ||
+                                resolvedSenderName ||
+                                tr('未知发件人', 'Unknown sender')}
+                          </span>
+                          {headerMeta.isOTPBot &&
+                            (() => {
+                              const effTTL =
+                                msg.otp_ttl_sec && msg.otp_ttl_sec > 0
+                                  ? msg.otp_ttl_sec
+                                  : 600;
+                              const recvMs = new Date(msg.received_at).getTime();
+                              const remSec = Number.isFinite(recvMs)
+                                ? effTTL - Math.max(0, Math.floor((nowUnixMs - recvMs) / 1000))
+                                : 0;
+                              const fresh = remSec > 0;
+                              const mins = Math.max(1, Math.ceil(remSec / 60));
+                              return (
+                                <>
+                                  <span
+                                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-medium tabular-nums ${
+                                      fresh
+                                        ? 'bg-emerald-500/14 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                        : 'bg-black/[0.05] text-[#8e8e93] dark:bg-white/[0.07] dark:text-tg-subtle'
+                                    }`}
+                                  >
+                                    {fresh
+                                      ? tr(`● 有效 · 约 ${mins}m`, `● Fresh · ~${mins}m`)
+                                      : tr('已过有效期', 'Expired')}
+                                  </span>
+                                  {msg.otp_consumed_by && (
+                                    <span className="px-1.5 py-0.2 rounded-full bg-indigo-500/14 text-indigo-700 dark:bg-indigo-500/22 dark:text-indigo-300 text-[10px] font-mono font-medium">
+                                      {tr(
+                                        `🤖 已由 @${msg.otp_consumed_by} 提取`,
+                                        `🤖 Claimed by @${msg.otp_consumed_by}`
+                                      )}
+                                    </span>
+                                  )}
+                                </>
+                              );
+                            })()}
                         </div>
                       )}
 
                       <div className="flex items-end justify-start gap-2 max-w-full">
                         <SenderAvatar
                           address={msg.from_address || avatarSeed}
-                          name={msg.from_name}
+                          name={isOfficialSender ? 'MailLite' : msg.from_name}
                           sizeClass="w-6.5 h-6.5 mb-0.5 shadow-2xs"
                           roundedClass={headerMeta.isFeedSender ? 'rounded-[7px]' : 'rounded-full'}
                           tgFallback={
@@ -1734,63 +2090,122 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                           }
                         />
 
-                        <div
-                          className={`relative w-fit ${
-                            bodyState.showNativeRich
-                              ? 'min-w-[256px] sm:min-w-[366px] max-w-[88vw] sm:max-w-[656px] md:max-w-[696px]'
-                              : bodyState.hasRichExtras
-                              ? 'min-w-[250px] sm:min-w-[320px] max-w-[85vw] sm:max-w-[550px]'
-                              : 'max-w-[85vw] sm:max-w-[550px]'
-                          } rounded-[18px] bg-tg-bubble-in-light dark:bg-tg-bubble-in px-4 py-2.5 transition-all duration-300${focusRingClass}`}
-                        >
+                        <div className="flex flex-col min-w-0 max-w-full">
                           <div
-                            className={`${
-                              showMobileActions ? 'flex' : 'hidden md:group-hover/msg:flex'
-                            } absolute -top-4 right-2 z-20`}
+                            className={`relative w-fit ${
+                              bodyState.showNativeRich
+                                ? 'min-w-[256px] sm:min-w-[366px] max-w-[88vw] sm:max-w-[656px] md:max-w-[696px]'
+                                : bodyState.hasRichExtras
+                                ? 'min-w-[250px] sm:min-w-[320px] max-w-[85vw] sm:max-w-[550px]'
+                                : 'max-w-[85vw] sm:max-w-[550px]'
+                            } rounded-[18px] bg-tg-bubble-in-light dark:bg-tg-bubble-in px-4 py-2.5 transition-all duration-300${focusRingClass}`}
                           >
-                            {actionButtons}
+                            <div
+                              className={`${
+                                showMobileActions ? 'flex' : 'hidden md:group-hover/msg:flex'
+                              } absolute -top-4 right-2 z-20`}
+                            >
+                              {actionButtons}
+                            </div>
+
+                            {!isRepeatedSubject && (
+                              <div
+                                className={`flex items-center justify-between gap-2 ${
+                                  hasBubbleBodySection
+                                    ? 'mb-2 pb-1.5 border-b border-black/[0.07] dark:border-white/[0.09]'
+                                    : ''
+                                }`}
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <Mail className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted shrink-0" />
+                                  <span className="text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text leading-snug break-words">
+                                    {isTranslatedOpen && msg.translated_subject
+                                      ? msg.translated_subject
+                                      : msg.subject || tr('（无主题）', '(No subject)')}
+                                  </span>
+                                </div>
+                              </div>
+                            )}
+
+                            <TelegramMessageBody
+                              variant="bubble"
+                              isOutbound={false}
+                              msg={msg}
+                              bodyState={bodyState}
+                              expanded={expanded}
+                              hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
+                              loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
+                              resolvedTheme={resolvedTheme}
+                              allowRemoteImages={allowRemoteImages}
+                              transErr={transErr}
+                              copiedId={copiedId}
+                              hideInlineOTPActions={headerMeta.isOTPBot}
+                              onToggleExpand={() => handleExpandText(msg, expanded)}
+                              onContentResize={handleRichContentResize}
+                              onCopyTextWithKey={handleCopyTextWithKey}
+                              onChangeModeOverride={changeModeOverride}
+                              onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                              onPreviewAttachment={(att) =>
+                                setPreviewTarget({ messageId: msg.id, attachment: att })
+                              }
+                            />
                           </div>
 
-                          {!isRepeatedSubject && (
-                            <div
-                              className={`flex items-center justify-between gap-2 ${
-                                hasBubbleBodySection
-                                  ? 'mb-2 pb-1.5 border-b border-black/[0.07] dark:border-white/[0.09]'
-                                  : ''
-                              }`}
-                            >
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <Mail className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted shrink-0" />
-                                <span className="text-[13.5px] font-bold text-[#1d1d1f] dark:text-tg-text leading-snug break-words">
-                                  {isTranslatedOpen && msg.translated_subject
-                                    ? msg.translated_subject
-                                    : msg.subject || tr('（无主题）', '(No subject)')}
-                                </span>
-                              </div>
-                            </div>
-                          )}
-
-                          <TelegramMessageBody
-                            variant="bubble"
-                            isOutbound={false}
-                            msg={msg}
-                            bodyState={bodyState}
-                            expanded={expanded}
-                            hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
-                            loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
-                            resolvedTheme={resolvedTheme}
-                            allowRemoteImages={allowRemoteImages}
-                            transErr={transErr}
-                            copiedId={copiedId}
-                            onToggleExpand={() => handleExpandText(msg, expanded)}
-                            onContentResize={handleRichContentResize}
-                            onCopyTextWithKey={handleCopyTextWithKey}
-                            onChangeModeOverride={changeModeOverride}
-                            onOpenHTMLModal={() => onOpenHTMLModal(msg)}
-                            onPreviewAttachment={(att) =>
-                              setPreviewTarget({ messageId: msg.id, attachment: att })
-                            }
-                          />
+                          {/* 复刻 Telegram Web A 气泡外置毛玻璃 InlineButtons（一键拷码 + 打开/复制确认链接） */}
+                          {headerMeta.isOTPBot &&
+                            (msg.otp_code ||
+                              bodyState.smartActionLink?.url ||
+                              msg.verify_url) &&
+                            (() => {
+                              const row: BotInlineButton[] = [];
+                              if (msg.otp_code) {
+                                row.push({
+                                  text: msg.otp_consumed_by
+                                    ? tr(
+                                        `📋 复制验证码 ${msg.otp_code}（已由 @${msg.otp_consumed_by} 提取）`,
+                                        `📋 Copy ${msg.otp_code} (@${msg.otp_consumed_by})`
+                                      )
+                                    : tr(
+                                        `📋 复制验证码 ${msg.otp_code}`,
+                                        `📋 Copy OTP ${msg.otp_code}`
+                                      ),
+                                  copy_text: msg.otp_code,
+                                  accent: !msg.otp_consumed_by,
+                                });
+                              }
+                              const linkUrl =
+                                bodyState.smartActionLink?.url || msg.verify_url;
+                              if (linkUrl && /^https?:\/\//i.test(linkUrl)) {
+                                row.push({
+                                  text: tr('🔗 打开确认链接', '🔗 Open Verify Link'),
+                                  url: linkUrl,
+                                });
+                                if (!msg.otp_code) {
+                                  row.push({
+                                    text: tr('📋 复制链接', '📋 Copy Link'),
+                                    copy_text: linkUrl,
+                                  });
+                                }
+                              }
+                              return row.length > 0 ? (
+                                <TelegramInlineButtons
+                                  rows={[row]}
+                                  onCopied={(copiedText) =>
+                                    showBotToast(
+                                      msg.otp_code && copiedText === msg.otp_code
+                                        ? tr(
+                                            `✓ 已复制验证码 ${msg.otp_code}`,
+                                            `✓ Copied OTP ${msg.otp_code}`
+                                          )
+                                        : tr(
+                                            '✓ 已复制确认链接',
+                                            '✓ Copied verification link'
+                                          )
+                                    )
+                                  }
+                                />
+                              ) : null;
+                            })()}
                         </div>
                       </div>
 
@@ -1858,6 +2273,16 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
             })
           )}
 
+          {/* 流内 @BotFather & @otp_bot 原地交互卡片流 */}
+          {headerMeta.isOTPBot && botEntries.length > 0 && (
+            <TelegramBotCardStream
+              entries={botEntries}
+              pendingCallbackKey={pendingCallbackKey}
+              onCallback={(cardId, cb) => void handleTriggerBotCallback(cardId, cb)}
+              onToast={showBotToast}
+            />
+          )}
+
           {/* 对标 ChatInbox 标志性「✦ 等你回复」100% 本地确定性智能待办卡 */}
           {showWaitingCard && activeChat.kind === 'sender' && (
             <div className="mt-4 rounded-[14px] bg-[#f8f8fa] dark:bg-tg-dock-dark border border-black/[0.08] dark:border-white/[0.11] px-4 py-3 tg-pop-in">
@@ -1917,34 +2342,83 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         </div>
       </div>
 
-      {(showScrollBottom || newBelowCount > 0) && (
-        <button
-          type="button"
-          onClick={() => scrollToBottom(true)}
-          title={tr('回到底部最新消息', 'Jump to latest message')}
-          className="absolute right-5 bottom-23 z-20 w-9.5 h-9.5 rounded-full tg-mac-icon-btn flex items-center justify-center hover:scale-105 transition-transform cursor-pointer"
-        >
-          <ArrowDown className="w-4 h-4" />
-          {newBelowCount > 0 && (
-            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-              {newBelowCount}
-            </span>
+      {/* 右下角双层浮动导航球栈：未读验证码钥匙圆球 + 回到底部圆球 */}
+      {(headerMeta.isOTPBot && unreadOTPMessages.length > 0) ||
+      showScrollBottom ||
+      newBelowCount > 0 ? (
+        <div className="absolute right-5 bottom-27 z-20 flex flex-col items-center gap-2.5">
+          {headerMeta.isOTPBot && unreadOTPMessages.length > 0 && (
+            <button
+              type="button"
+              onClick={handleJumpNextUnreadOTP}
+              title={tr(
+                `逐条跳读未读验证码 (${unreadOTPMessages.length})`,
+                `Jump to unread OTP (${unreadOTPMessages.length})`
+              )}
+              className="relative w-9.5 h-9.5 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 text-white shadow-md flex items-center justify-center hover:scale-105 transition-transform cursor-pointer"
+            >
+              <KeyRound className="w-4 h-4" />
+              <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-700 border border-white/30 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                {unreadOTPMessages.length > 99 ? '99+' : unreadOTPMessages.length}
+              </span>
+            </button>
           )}
-        </button>
-      )}
 
-      <TelegramReplyDock
-        activeChat={activeChat} chatIdentity={chatIdentity} headerTitle={headerMeta.headerTitle}
-        isOTPBot={headerMeta.isOTPBot} total={total} unreadInLoaded={unreadInLoaded}
-        currentSenderThread={currentSenderThread} accounts={accounts} orderedMessages={orderedMessages}
-        latestOTPMessage={latestOTPMessage} latestVerifyMessage={latestVerifyMessage}
-        copiedId={copiedId} quotedMsg={quotedMsg} replyInputRef={replyInputRef}
-        inspectorOpen={inspectorOpen} presetSubjectRequest={presetSubjectRequest}
-        onToggleInspector={onToggleInspector}
-        onClearQuotedMsg={() => setQuotedMsg(null)} onCopyTextWithKey={handleCopyTextWithKey}
-        onPrefAction={onPrefAction} onMarkChatAllRead={onMarkChatAllRead}
-        onOpenComposeWithDraft={onOpenComposeWithDraft} onSentMessage={onSentMessage}
-      />
+          {(showScrollBottom || newBelowCount > 0) && (
+            <button
+              type="button"
+              onClick={() => scrollToBottom(true)}
+              title={tr('回到底部最新消息', 'Jump to latest message')}
+              className="relative w-9.5 h-9.5 rounded-full tg-mac-icon-btn flex items-center justify-center hover:scale-105 transition-transform cursor-pointer"
+            >
+              <ArrowDown className="w-4 h-4" />
+              {newBelowCount > 0 && (
+                <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                  {newBelowCount}
+                </span>
+              )}
+            </button>
+          )}
+        </div>
+      ) : null}
+
+      {headerMeta.isOTPBot ? (
+        <TelegramBotComposer
+          otpSummary={otpBotSummary}
+          subFilter={otpBotSubFilter}
+          unreadInLoaded={unreadInLoaded}
+          latestOTPMessage={latestOTPMessage}
+          copiedId={copiedId}
+          inspectorOpen={inspectorOpen}
+          busy={botBusy}
+          wizardStep={botWizardStep}
+          wizardHint={botWizardHint}
+          onChangeSubFilter={(next) => onChangeOTPBotSubFilter?.(next)}
+          onSendCommand={(txt) => void handleSendBotCommand(txt)}
+          onCancelWizard={() => {
+            setBotWizardStep('');
+            setBotWizardHint('');
+            setBotWizardDraft({});
+            void handleSendBotCommand('/cancel');
+          }}
+          onCopyTextWithKey={handleCopyTextWithKey}
+          onToggleInspector={onToggleInspector}
+          onMarkChatAllRead={onMarkChatAllRead}
+        />
+      ) : (
+        <TelegramReplyDock
+          activeChat={activeChat} chatIdentity={chatIdentity} headerTitle={headerMeta.headerTitle}
+          isOTPBot={headerMeta.isOTPBot} total={total} unreadInLoaded={unreadInLoaded}
+          currentSenderThread={currentSenderThread} accounts={accounts} orderedMessages={orderedMessages}
+          latestOTPMessage={latestOTPMessage} latestVerifyMessage={latestVerifyMessage}
+          copiedId={copiedId} quotedMsg={quotedMsg} replyInputRef={replyInputRef}
+          inspectorOpen={inspectorOpen} presetSubjectRequest={presetSubjectRequest}
+          onToggleInspector={onToggleInspector}
+          onClearQuotedMsg={() => setQuotedMsg(null)} onCopyTextWithKey={handleCopyTextWithKey}
+          onPrefAction={onPrefAction} onMarkChatAllRead={onMarkChatAllRead}
+          onOpenComposeWithDraft={onOpenComposeWithDraft} onSentMessage={onSentMessage}
+        />
+      )}
 
       <AttachmentPreviewModal
         target={previewTarget}

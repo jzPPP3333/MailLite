@@ -1,6 +1,24 @@
 import type { Account } from '../api/client';
 
 export const OFFICIAL_FEEDBACK_EMAIL = 'feedback@maillite.dev';
+export const OFFICIAL_FEEDBACK_BOT_HANDLE = '@feedback_bot';
+
+export function getOfficialFeedbackBotName(
+  tr: (zh: string, en: string) => string
+): string {
+  return tr('MailLite 官方反馈 Bot', 'MailLite Feedback Bot');
+}
+
+export function resolveOfficialFeedbackDisplayName(
+  rawName: string | undefined,
+  rawAddr: string | undefined,
+  tr: (zh: string, en: string) => string
+): string {
+  if (isOfficialFeedbackEmail(rawAddr) || isOfficialFeedbackEmail(rawName)) {
+    return getOfficialFeedbackBotName(tr);
+  }
+  return rawName?.trim() || rawAddr?.trim() || '';
+}
 
 const OFFICIAL_FEEDBACK_ADDR_SET = new Set([
   'feedback@maillite.dev',

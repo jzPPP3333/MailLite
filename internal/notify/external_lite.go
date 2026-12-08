@@ -55,3 +55,7 @@ func SendBarkNotifications(_ context.Context, _ []store.MessageSummary, _ BarkCo
 func SendTelegramBotNotifications(_ context.Context, _ []store.MessageSummary, _ TGBotConfig) error {
 	return nil
 }
+
+func SyncTelegramBotCommands(_ context.Context, _ TGBotConfig) error {
+	return nil
+}

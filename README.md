@@ -21,7 +21,7 @@
 
 MailLite 是一个运行在本地的多邮箱管理与验证码聚合工具，适合手头有多个国内外邮箱、需要集中看信或用脚本自动接码的场景。
 
-服务端编译后是约 14~15 MB 的单个可执行文件（无 CGO，内置 React 前端与纯 Go SQLite FTS5 全文检索），同时挂几十个 IMAP 邮箱时内存占用通常在 30~50 MB 左右。除命令行与 Docker 部署外，也提供基于 Wails v3 的 macOS、Windows、Linux 桌面客户端。账号密码与邮件数据加密保存在本地。
+服务端编译后是约 14～15 MB 的单个可执行文件（无 CGO，内置 React 前端与纯 Go SQLite FTS5 全文检索），同时挂几十个 IMAP 邮箱时内存占用通常在 30～50 MB 左右。除命令行与 Docker 部署外，也提供基于 Wails v3 的 macOS、Windows、Linux 桌面客户端。账号密码与邮件数据加密保存在本地。
 
 | 三栏收件视图（`/`） | `TeleMail` 对话视图（`/tg`）与接码审计 | Lite 只读版 `TeleMail`（`/tg`） |
 | :---: | :---: | :---: |
@@ -63,7 +63,7 @@ strings ./maillite-lite-* | grep -E "(translate\.google|api\.telegram\.org|api\.
 - **关闭窗口行为可选**：可设为隐藏窗口、销毁前端 WebView 仅留后台收信内核省内存，或直接退出。Windows 便携版自带 `maillite.portable` 标记，数据全部写在程序目录 `./data/` 下，不写系统盘。
 
 ### 本地隐私与安全边界
-- **本地正则提码**：不集成大模型 SDK，不上传分析数据；`/tg` 置顶的「验证码速递 Bot」在本地提取 4~8 位数字或字母数字验证码与确认链接。
+- **本地正则提码**：不集成大模型 SDK，不上传分析数据；`/tg` 置顶的「验证码速递 Bot」在本地提取 4～8 位数字或字母数字验证码与确认链接。
 - **脱敏接码与内存审计**：右侧「接码连接与审计」（`Alt+I`）抽屉可生成或吊销只读 `mht_*` 令牌、复制 `?redact=1`（不返回正文和摘要）命令，并查看最近 50 条仅驻留内存的调用记录。
 - **HTML 隔离渲染与反追踪**：邮件正文在禁用脚本的隔离容器中渲染，默认拦截外链追踪图片、远程 CSS 背景图与外部字体；支持跟随界面深浅色主题，切换邮件不闪白。
 - **翻译前本地打码（Full 版）**：调用在线中英互译前，先在本地把验证码、带参数链接和长 Token 替换为 `[[MHS_0]]` 占位符，安全类邮件默认跳过自动翻译。
@@ -105,7 +105,7 @@ brew services start maillite
 
 也可以从 [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest) 手动下载压缩包直接运行：
 ```bash
-tar -xzf maillite-full-v1.3.1-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.2-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # 默认监听 18888（仅允许本机回环直连），访问 http://127.0.0.1:18888
 ./maillite-full-darwin-arm64 service install     # 注册 macOS LaunchAgent 开机自启：install | status | uninstall
@@ -216,6 +216,18 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
 ### 2. 查询最近邮件列表：`GET /api/v1/messages`
 
 支持参数 `to`（或 `email`）、`sender`（或 `from`）、`within`、`only_otp=1`、`unread_only=1`、`redact=1`（剥离每条记录的 `snippet` 摘要）与 `limit=10`。
+
+### 3. 子 Bot 零正文接码接口（`mhb_*`）：`/api/bot/v1/*`
+
+在 `/tg` 置顶的「验证码速递 Bot」发送 `/newbot`（或打开右侧接码面板），可创建限定邮箱或域名白名单（如 `*@catchall.dev`）的子 Bot 令牌 `mhb_*`。该组接口仅通过 `Authorization: Bearer mhb_xxx` 或 `X-Bot-Token: mhb_xxx` 请求头鉴权，物理不读取也不返回邮件主题、摘要、正文与附件，适合交由自动化测试或 AI Agent 脚本安全取码：
+
+```bash
+# 挂起最多 25 秒等待白名单范围内的 GitHub 新验证码，并用 consume=1 原子锁定防并发脚本重领
+curl -s -H "Authorization: Bearer mhb_你的子Bot令牌" \
+  "http://127.0.0.1:18888/api/bot/v1/otp/wait?to=reg%2B01@catchall.dev&platform=github&wait=25s&consume=1"
+```
+
+同步提供 `GET /api/bot/v1/getMe`（查看当前子 Bot 白名单作用域）、`GET /api/bot/v1/otp/list` 与游标增量拉取 `GET /api/bot/v1/getUpdates?offset=0&timeout=20`。
 
 > **关于本地 CLI 与 AI Agent 扩展**：官方 Full / Lite 发行版默认不让 AI 工具直接读取私人邮件正文，因此不内置面向 AI Coding Agent（如 Claude Code、Codex、Antigravity、OpenClaw 等）的读信 CLI 子命令。脚本接码建议直接用上面的 `?redact=1` HTTP 接口；如果你确实需要在自己的机器上编译带自定义子命令的二进制，可参考 [本地自建 CLI / AI Agent 扩展指南](docs/local-agent-extension.md) 使用 `//go:build custom_agent_cli` 扩展钩子。
 

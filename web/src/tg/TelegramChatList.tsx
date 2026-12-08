@@ -356,7 +356,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     !viewingArchived &&
     !searchQuery.trim() &&
     activeFolderId === 0 &&
-    (otpBot.total_count > 0 ||
+    (accounts.length > 0 ||
+      otpBot.total_count > 0 ||
       showFeedbackBot ||
       (viewMode === 'sender' && pinnedSenders.length > 0));
 
