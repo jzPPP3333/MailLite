@@ -210,8 +210,8 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
 
   return (
     <>
-      {/* 第一行：对标 ChatInbox Mac 顶栏（左侧轻量连接态势 + 右侧 4 颗微凸圆形动作胶囊按钮） */}
-      <div className="h-12 px-3 pt-1 flex items-center justify-between gap-2 shrink-0 desktop-drag-region">
+      {/* 第一行：对标 ChatInbox Mac 顶栏（macOS 桌面态原位融合左侧红黄绿交通灯 + 轻量连接态势 + 右侧圆形动作胶囊按钮） */}
+      <div className="h-12 px-3 pt-1 flex items-center justify-between gap-2 shrink-0 desktop-tg-topbar desktop-drag-region">
         {viewingArchived ? (
           <div className="flex items-center gap-2 min-w-0">
             <button

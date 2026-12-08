@@ -73,6 +73,7 @@ type HostState struct {
 	AutostartSupport bool   `json:"autostart_support"`  // 当前平台是否支持自启
 	Language         string `json:"language"`           // zh | en
 	Theme            string `json:"theme"`              // light | dark | system
+	Fullscreen       bool   `json:"fullscreen"`         // 当前窗口是否处于全屏态（全屏时 macOS 自动隐藏左上角交通灯）
 	AttachedNotice   string `json:"attached_notice"`    // 附着模式下的提示说明
 	CLIAutostartWarn bool   `json:"cli_autostart_warn"` // macOS 检测到旧版 CLI LaunchAgent 时的冲突提示
 }
@@ -83,6 +84,7 @@ type HostPrefsUpdate struct {
 	Autostart   *bool   `json:"autostart,omitempty"`
 	Language    *string `json:"language,omitempty"`
 	Theme       *string `json:"theme,omitempty"`
+	Route       *string `json:"route,omitempty"`
 }
 
 // ConnectionSwitchReq 描述切换本地托管与远程服务器模式的参数

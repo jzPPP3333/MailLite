@@ -516,7 +516,13 @@ func (c *DesktopController) GetHostState(_ context.Context) (server.HostState, e
 	dataDir := c.activeDataDir
 	notice := c.attachedNotice
 	wailsApp := c.wailsApp
+	win := c.mainWin
 	c.mu.RUnlock()
+
+	isFullscreen := false
+	if win != nil {
+		isFullscreen = win.IsFullscreen()
+	}
 
 	autostartEnabled := false
 	autostartSupported := true
@@ -550,6 +556,7 @@ func (c *DesktopController) GetHostState(_ context.Context) (server.HostState, e
 		AutostartSupport: autostartSupported,
 		Language:         cfg.Language,
 		Theme:            cfg.Theme,
+		Fullscreen:       isFullscreen,
 		AttachedNotice:   notice,
 		CLIAutostartWarn: cliWarn,
 	}, nil
@@ -743,6 +750,7 @@ func (c *DesktopController) RevealPath(target string) error {
 func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.HostPrefsUpdate) (server.HostState, error) {
 	c.mu.Lock()
 	langChanged := false
+	routeChanged := false
 	if req.CloseAction != nil {
 		switch *req.CloseAction {
 		case closeActionHide, closeActionDestroyWebview, closeActionQuit:
@@ -758,9 +766,16 @@ func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.Host
 	if req.Theme != nil && (*req.Theme == "light" || *req.Theme == "dark" || *req.Theme == "system") {
 		c.cfg.Theme = *req.Theme
 	}
+	if req.Route != nil && (*req.Route == "/" || *req.Route == "/tg") {
+		if c.cfg.LastRoute != *req.Route {
+			c.cfg.LastRoute = *req.Route
+			routeChanged = true
+		}
+	}
 	cfgCopy := c.cfg
 	paths := c.paths
 	wailsApp := c.wailsApp
+	win := c.mainWin
 	c.mu.Unlock()
 
 	if err := saveDesktopConfig(paths, cfgCopy); err != nil {
@@ -787,8 +802,11 @@ func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.Host
 		c.refreshTrayMenu()
 		c.installAppMenu()
 	}
-	if req.Theme != nil {
+	if req.Theme != nil || routeChanged {
 		c.applyWindowTheme(cfgCopy.Theme)
+	}
+	if req.Route != nil && (*req.Route == "/" || *req.Route == "/tg") && win != nil {
+		syncMacTrafficLights(win, *req.Route)
 	}
 
 	return c.GetHostState(ctx)

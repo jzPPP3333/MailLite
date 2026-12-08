@@ -427,6 +427,7 @@ func serveProxyFallbackPage(w http.ResponseWriter, upstreamURL, errMsg string, i
 </style>
 </head>
 <body>
+  <div style="position:fixed;inset:0 0 auto 0;height:48px;z-index:10" onmousedown="if(event.button===0&&event.detail===1&&window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.external)window.webkit.messageHandlers.external.postMessage('wails:drag')" ondblclick="if(event.button===0&&window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.external)window.webkit.messageHandlers.external.postMessage('wails:drag:doubleclick')"></div>
   <div class="card">
     <h2>%s</h2>
     <p>目标地址：<code>%s</code></p>

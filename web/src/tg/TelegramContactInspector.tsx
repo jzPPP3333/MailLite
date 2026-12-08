@@ -286,10 +286,10 @@ export const TelegramContactInspector: React.FC<
   const panelBody = (
     <aside
       aria-label={tr('联系人信息侧栏', 'Contact inspector')}
-      className="w-[296px] sm:w-[308px] h-full bg-tg-sidebar-light dark:bg-tg-panel border-l border-black/[0.08] dark:border-white/[0.09] flex flex-col shrink-0 select-none overflow-hidden desktop-titlebar-pad"
+      className="w-[296px] sm:w-[308px] h-full bg-tg-sidebar-light dark:bg-tg-panel border-l border-black/[0.08] dark:border-white/[0.09] flex flex-col shrink-0 select-none overflow-hidden safe-area-top"
     >
-      {/* 极简顶栏（仅保留右侧轻巧收起按钮，让大头像成为视觉焦点，对标 ChatInbox 右栏） */}
-      <div className="h-11 px-3.5 pt-1 flex items-center justify-between shrink-0 desktop-drag-region">
+      {/* 极简顶栏（高度 h-13.5 与左栏交通灯行及中栏会话顶栏严格一字水平对齐） */}
+      <div className="h-13.5 px-3.5 flex items-center justify-between shrink-0 desktop-drag-region">
         <span className="text-[11.5px] font-semibold text-[#86868b] dark:text-tg-subtle">
           {isOTPBot
             ? tr('Bot 详情', 'Bot Info')

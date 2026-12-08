@@ -423,10 +423,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const listeningCount = accounts.filter((a) => a.status === 'listening').length;
 
   const content = (
-    <aside className="w-64 h-full shrink-0 bg-[#fafbfd] dark:bg-tg-canvas text-slate-700 dark:text-tg-text flex flex-col border-r border-black/[0.08] dark:border-white/[0.09] md:border md:border-[#dce1e9] md:dark:border-white/[0.10] md:rounded-2xl md:shadow-2xs md:dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)] md:overflow-hidden select-none safe-area-top safe-area-bottom">
-      {/* 顶部标题栏（严格 h-14 px-3 与中岛、右岛顶栏水平贯通对齐） */}
-      <div className="h-14 px-3 flex items-center justify-between gap-1 border-b border-[#eef1f6] dark:border-white/[0.08] shrink-0 desktop-drag-region">
-        <div className="flex items-center gap-2 min-w-0 flex-1">
+    <aside className="w-64 h-full shrink-0 bg-[#fafbfd] dark:bg-tg-canvas text-slate-700 dark:text-tg-text flex flex-col border-r border-black/[0.08] dark:border-white/[0.09] md:border md:border-[#dce1e9] md:dark:border-white/[0.10] md:rounded-2xl md:shadow-2xs md:dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)] md:overflow-hidden select-none safe-area-top safe-area-bottom desktop-classic-sidebar">
+      {/* 顶部标题栏（严格 h-14 px-3 与中岛、右岛顶栏水平贯通对齐；macOS 桌面窗口态原位内嵌左侧红黄绿交通灯） */}
+      <div className="h-14 px-3 flex items-center justify-between gap-1 border-b border-[#eef1f6] dark:border-white/[0.08] shrink-0 desktop-classic-sidebar-topbar desktop-drag-region">
+        <div className="flex items-center gap-2 min-w-0 flex-1 desktop-classic-brand-full">
           <img
             src="/icon.svg?v=2"
             alt="MailLite"
@@ -451,6 +451,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </span>
             </div>
           </div>
+        </div>
+
+        {/* macOS 桌面窗口态：左上角由原生红黄绿三点坐镇，同轴展示轻量实时在线指示胶囊（保持空白区可丝滑拖窗） */}
+        <div
+          title={
+            !sseConnected
+              ? tr('MailLite · 实时通道重连中...', 'MailLite · Reconnecting...')
+              : tr(
+                  `MailLite · ${listeningCount} / ${accounts.length} 个邮箱在线监听中`,
+                  `MailLite · ${listeningCount} / ${accounts.length} mailboxes online`
+                )
+          }
+          className="items-center gap-1.5 shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full bg-black/[0.035] dark:bg-white/[0.055] border border-black/[0.05] dark:border-white/[0.07] text-[11px] font-medium text-slate-600 dark:text-tg-muted tabular-nums desktop-classic-brand-compact"
+        >
+          <span
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              sseConnected
+                ? 'bg-emerald-500 dark:bg-emerald-400'
+                : 'bg-amber-500 dark:bg-amber-400 animate-pulse'
+            }`}
+          />
+          <span>
+            {!sseConnected
+              ? tr('重连中', 'Syncing')
+              : tr(`${accounts.length} 邮箱`, `${accounts.length} boxes`)}
+          </span>
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">

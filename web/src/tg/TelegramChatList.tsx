@@ -348,7 +348,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   };
 
   return (
-    <aside className="w-full md:w-[336px] lg:w-[356px] shrink-0 h-full bg-tg-sidebar-light dark:bg-tg-panel border-r border-black/[0.08] dark:border-white/[0.09] flex flex-col select-none relative desktop-titlebar-pad">
+    <aside className="w-full md:w-[344px] lg:w-[356px] shrink-0 h-full bg-tg-sidebar-light dark:bg-tg-panel border-r border-black/[0.08] dark:border-white/[0.09] flex flex-col select-none relative safe-area-top">
       <TelegramChatTopBar
         viewMode={viewMode}
         category={category}
