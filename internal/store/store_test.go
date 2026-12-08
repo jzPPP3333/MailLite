@@ -268,12 +268,36 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 	}
 	_ = st.Close()
 
-	// 模拟升级前状态：清除 migration_otp_v3 标记后重新打开触发自动修复
+	// 模拟升级前状态：仅存在旧版 migration_otp_v3='1' 标记且尚未写入新版 otpBackfillMigrationKey 时，重新打开应自动增量回填（包括小写混合验证码 6634f0）
+	spaceshipID, _, err := func() (int64, bool, error) {
+		tmpSt, oErr := Open(dbFile, vault)
+		if oErr != nil {
+			return 0, false, oErr
+		}
+		defer tmpSt.Close()
+		return tmpSt.SaveMessage(MessageInsert{
+			AccountID:   acc.ID,
+			UID:         568,
+			Subject:     "安全警报：检测到新设备或新位置登录尝试",
+			FromName:    "Spaceship",
+			FromAddress: "alert@spaceship.com",
+			ToAddress:   "1815974036@qq.com",
+			ReceivedAt:  time.Now(),
+			Snippet:     "只需将临时验证码复制并粘贴到 Spaceship 网站上的验证表单中。",
+			TextBody:    "只需将临时验证码复制并粘贴到 Spaceship 网站上的验证表单中。\n\n6634f0\n\n该代码将在发出请求后三十分钟失效。\n\n用户名：\n\nUser3333",
+			OTPCode:     "",
+		})
+	}()
+	if err != nil {
+		t.Fatalf("插入 Spaceship 待回填邮件失败: %v", err)
+	}
+
 	rawConn, err := sqlOpenForTest(dbFile)
 	if err != nil {
 		t.Fatalf("打开测试连接失败: %v", err)
 	}
-	_, _ = rawConn.Exec(`DELETE FROM settings WHERE key = 'migration_otp_v3'`)
+	_, _ = rawConn.Exec(`INSERT OR REPLACE INTO settings(key, value) VALUES('migration_otp_v3', '1')`)
+	_, _ = rawConn.Exec(`DELETE FROM settings WHERE key = ?`, otpBackfillMigrationKey)
 	_ = rawConn.Close()
 
 	reopened, err := Open(dbFile, vault)
@@ -291,6 +315,14 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 	}
 	if fixed.Snippet == "" || fixed.Snippet[:4] == "body" {
 		t.Fatalf("期望修复后摘要已剥离 CSS, 实际得到 %q", fixed.Snippet)
+	}
+
+	fixedSpaceship, err := reopened.GetMessage(spaceshipID)
+	if err != nil {
+		t.Fatalf("读取回填后 Spaceship 邮件失败: %v", err)
+	}
+	if fixedSpaceship.OTPCode != "6634f0" {
+		t.Fatalf("期望旧库升级自动回填小写混合验证码 6634f0, 实际得到 %q", fixedSpaceship.OTPCode)
 	}
 }
 
@@ -1087,7 +1119,7 @@ func TestBackfillOTPBatchedPagination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("打开测试连接失败: %v", err)
 	}
-	_, _ = rawConn.Exec(`DELETE FROM settings WHERE key = 'migration_otp_v3'`)
+	_, _ = rawConn.Exec(`DELETE FROM settings WHERE key = ?`, otpBackfillMigrationKey)
 	_ = rawConn.Close()
 
 	reopened, err := Open(dbFile, vault)
