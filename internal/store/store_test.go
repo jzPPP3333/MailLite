@@ -1951,3 +1951,116 @@ func TestUpdateAccountClearsStaleErrorOnReauthOrDisable(t *testing.T) {
 		t.Fatalf("停用账号后应为 disabled 且清空 last_error: status=%q, last_error=%q", disabledAcc.Status, disabledAcc.LastError)
 	}
 }
+
+func TestAccountProxyValidationAndNormalization(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "proxy_validation.db"), mustTestVault(t, dir))
+	if err != nil {
+		t.Fatalf("初始化数据库失败: %v", err)
+	}
+	defer st.Close()
+
+	// 1. CreateAccount 拒绝非法 proxy_mode
+	if _, err := st.CreateAccount(AccountInput{
+		Email:     "badmode@gmail.com",
+		Provider:  "gmail",
+		IMAPHost:  "imap.gmail.com",
+		IMAPPort:  993,
+		Password:  "abcd efgh ijkl mnop",
+		ProxyMode: "tunnel_only",
+	}); err == nil || !strings.Contains(err.Error(), "不支持的代理模式") {
+		t.Fatalf("期望拒绝非法 proxy_mode, 实际 err=%v", err)
+	}
+
+	// 2. CreateAccount 在 custom 模式下拒绝空 custom_proxy
+	if _, err := st.CreateAccount(AccountInput{
+		Email:       "emptycustom@gmail.com",
+		Provider:    "gmail",
+		IMAPHost:    "imap.gmail.com",
+		IMAPPort:    993,
+		Password:    "abcd efgh ijkl mnop",
+		ProxyMode:   "custom",
+		CustomProxy: "   ",
+	}); err == nil || !strings.Contains(err.Error(), "单独指定代理模式下必须填写自定义代理地址") {
+		t.Fatalf("期望拦截空 custom 代理, 实际 err=%v", err)
+	}
+
+	// 3. CreateAccount 拒绝缺少端口号或非法协议的 custom_proxy（含非 custom 模式附带的脏代理串）
+	for _, badProxy := range []string{"http://127.0.0.1", "127.0.0.1", "ftp://1.2.3.4:21", "socks5://1.2.3.4:70000"} {
+		if _, err := st.CreateAccount(AccountInput{
+			Email:       "badproxy@gmail.com",
+			Provider:    "gmail",
+			IMAPHost:    "imap.gmail.com",
+			IMAPPort:    993,
+			Password:    "abcd efgh ijkl mnop",
+			ProxyMode:   "custom",
+			CustomProxy: badProxy,
+		}); err == nil {
+			t.Fatalf("期望拒绝非法 custom_proxy %q", badProxy)
+		}
+	}
+
+	// 4. CreateAccount 支持静态住宅四段格式 host:port:user:pass 并规范化落库
+	acc, err := st.CreateAccount(AccountInput{
+		Email:       "residential@gmail.com",
+		Provider:    "gmail",
+		IMAPHost:    "imap.gmail.com",
+		IMAPPort:    993,
+		Password:    "abcd efgh ijkl mnop",
+		ProxyMode:   "CUSTOM",
+		CustomProxy: "socks5://198.51.100.25:1080:ispuser:pa#ss?1",
+	})
+	if err != nil {
+		t.Fatalf("创建四段自定义代理账号失败: %v", err)
+	}
+	const wantNormProxy = "socks5://ispuser:pa%23ss%3F1@198.51.100.25:1080"
+	if acc.ProxyMode != "custom" || acc.CustomProxy != wantNormProxy {
+		t.Fatalf("落库代理字段规范化不符: mode=%q, proxy=%q, want %q", acc.ProxyMode, acc.CustomProxy, wantNormProxy)
+	}
+
+	// 5. UpdateAccount 显式传 custom 且清空 custom_proxy 必须报错且不污染已存代理配置
+	if _, err := st.UpdateAccount(acc.ID, AccountInput{
+		Email:       acc.Email,
+		Provider:    acc.Provider,
+		IMAPHost:    acc.IMAPHost,
+		IMAPPort:    acc.IMAPPort,
+		ProxyMode:   "custom",
+		CustomProxy: "",
+	}); err == nil || !strings.Contains(err.Error(), "单独指定代理模式下必须填写自定义代理地址") {
+		t.Fatalf("UpdateAccount 未拦截置空 custom_proxy: %v", err)
+	}
+	reloaded, err := st.GetAccount(acc.ID)
+	if err != nil || reloaded.CustomProxy != wantNormProxy {
+		t.Fatalf("拦截失败的更新不应覆盖原 custom_proxy: got %+v, err=%v", reloaded, err)
+	}
+
+	// 6. UpdateAccount 拒绝非法 proxy_mode 与无端口 custom_proxy
+	if _, err := st.UpdateAccount(acc.ID, AccountInput{
+		ProxyMode: "invalid",
+	}); err == nil {
+		t.Fatalf("UpdateAccount 应拒绝非法 proxy_mode")
+	}
+	if _, err := st.UpdateAccount(acc.ID, AccountInput{
+		ProxyMode:   "custom",
+		CustomProxy: "127.0.0.1",
+	}); err == nil || !strings.Contains(err.Error(), "缺少端口号") {
+		t.Fatalf("UpdateAccount 应拒绝无端口 custom_proxy, err=%v", err)
+	}
+
+	// 7. UpdateAccount 局部更新非网络属性（未传 ProxyMode/CustomProxy）时保留原合法 custom 代理
+	renamed, err := st.UpdateAccount(acc.ID, AccountInput{
+		DisplayName: "美区独立住宅 IP",
+	})
+	if err != nil || renamed.ProxyMode != "custom" || renamed.CustomProxy != wantNormProxy {
+		t.Fatalf("局部更新 DisplayName 不应丢失原 custom 代理: %+v, err=%v", renamed, err)
+	}
+
+	// 8. UpdateAccount 切换为 direct 并清空 custom_proxy 应正常生效
+	directAcc, err := st.UpdateAccount(acc.ID, AccountInput{
+		ProxyMode:   "direct",
+		CustomProxy: "",
+	})
+	if err != nil || directAcc.ProxyMode != "direct" || directAcc.CustomProxy != "" {
+		t.Fatalf("切换回 direct 模式并清空代理失败: %+v, err=%v", directAcc, err)
+	}
+}

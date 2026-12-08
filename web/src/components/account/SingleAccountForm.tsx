@@ -267,6 +267,17 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   };
 
   const handleTest = async () => {
+    if (proxyMode === 'custom' && !customProxy.trim()) {
+      setAdvancedOpen(true);
+      setTestResult(null);
+      setErrorMsg(
+        tr(
+          '请填写自定义代理地址（单独指定代理模式下不可留空）',
+          'Please enter a custom proxy URL (cannot be empty in custom proxy mode)'
+        )
+      );
+      return;
+    }
     setTesting(true);
     setTestResult(null);
     setErrorMsg('');
@@ -308,6 +319,16 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       setErrorMsg(tr('请填写 IMAP 服务器主机名', 'Please enter IMAP server hostname'));
       return;
     }
+    if (proxyMode === 'custom' && !customProxy.trim()) {
+      setAdvancedOpen(true);
+      setErrorMsg(
+        tr(
+          '请填写自定义代理地址（单独指定代理模式下不可留空）',
+          'Please enter a custom proxy URL (cannot be empty in custom proxy mode)'
+        )
+      );
+      return;
+    }
     setSaving(true);
     setErrorMsg('');
     try {
@@ -335,7 +356,21 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   };
 
   const handleForceSaveWithoutVerify = async () => {
-    if (!imapHost.trim()) return;
+    if (!imapHost.trim()) {
+      setAdvancedOpen(true);
+      setErrorMsg(tr('请填写 IMAP 服务器主机名', 'Please enter IMAP server hostname'));
+      return;
+    }
+    if (proxyMode === 'custom' && !customProxy.trim()) {
+      setAdvancedOpen(true);
+      setErrorMsg(
+        tr(
+          '请填写自定义代理地址（单独指定代理模式下不可留空）',
+          'Please enter a custom proxy URL (cannot be empty in custom proxy mode)'
+        )
+      );
+      return;
+    }
     setSaving(true);
     setErrorMsg('');
     try {
@@ -763,7 +798,10 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
               </label>
               <select
                 value={proxyMode}
-                onChange={(e) => setProxyMode(e.target.value)}
+                onChange={(e) => {
+                  setProxyMode(e.target.value);
+                  if (allowForceSave) setAllowForceSave(false);
+                }}
                 className={inputCls}
               >
                 <option value="auto_proxy">
@@ -792,10 +830,13 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                 <input
                   type="text"
                   value={customProxy}
-                  onChange={(e) => setCustomProxy(e.target.value)}
+                  onChange={(e) => {
+                    setCustomProxy(e.target.value);
+                    if (allowForceSave) setAllowForceSave(false);
+                  }}
                   placeholder={tr(
-                    'http://127.0.0.1:7890 或 socks5://127.0.0.1:10808',
-                    'http://127.0.0.1:7890 or socks5://127.0.0.1:10808'
+                    'socks5://user:pass@ip:port 或 http://127.0.0.1:7890（兼容 ip:port:user:pass）',
+                    'socks5://user:pass@ip:port or http://127.0.0.1:7890 (also ip:port:user:pass)'
                   )}
                   className={`${inputCls} font-mono`}
                 />
