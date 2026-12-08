@@ -1,6 +1,7 @@
 import {
   createFileObjectUrlPool,
   extractClipboardImageFiles,
+  extractQuotedMessagePreview,
   partitionOutgoingFiles,
 } from '../src/utils/composeAttachments.ts';
 import { MAX_INLINE_IMAGE_PREVIEW_BYTES } from '../src/utils/attachmentPreview.ts';
@@ -171,6 +172,58 @@ assert(
 assert(
   /^screenshot-\d{6}-2\.jpg$/.test(pasted[1].name),
   `Unexpected second pasted filename: ${pasted[1].name}`
+);
+
+// 5. 引用回复紧凑预览提取（微信风格小高度引用图片 + 安全过滤 + 失败回退）
+const quotedInbound = extractQuotedMessagePreview({
+  direction: 'inbound',
+  from_name: 'Alice',
+  from_address: 'alice@example.com',
+  subject: '界面截图参考',
+  snippet: '  请看下面\n\n这两张对比截图  ',
+  attachments: [
+    { id: 101, filename: 'doc.pdf', content_type: 'application/pdf', size: 12000 },
+    { id: 102, filename: 'shot-1.png', content_type: 'image/png', size: 54000 },
+    { id: 103, filename: 'icon.svg', content_type: 'image/svg+xml', size: 1200 },
+    { id: 104, filename: 'shot-2.jpg', content_type: 'application/octet-stream', size: 61000 },
+  ],
+});
+assert(quotedInbound.senderLabel === 'Alice', 'Quoted senderLabel should prefer from_name');
+assert(
+  quotedInbound.summaryText === '请看下面 这两张对比截图',
+  `Unexpected collapsed quoted summary: ${quotedInbound.summaryText}`
+);
+assert(
+  quotedInbound.inlineImages.length === 2 &&
+    quotedInbound.inlineImages[0].id === 102 &&
+    quotedInbound.inlineImages[1].id === 104 &&
+    quotedInbound.extraImageCount === 1,
+  'Quoted preview should only keep safe raster images and compute extraImageCount'
+);
+
+// 首图加载失败时自动降级展示下一张可用图片
+const quotedFallback = extractQuotedMessagePreview(
+  {
+    direction: 'outbound',
+    account_name: 'Me',
+    account_email: 'me@example.com',
+    subject: '纯图消息',
+    snippet: '',
+    text_body: '',
+    attachments: [
+      { id: 102, filename: 'shot-1.png', content_type: 'image/png', size: 54000 },
+      { id: 104, filename: 'shot-2.jpg', content_type: 'image/jpeg', size: 61000 },
+    ],
+  },
+  { 102: true }
+);
+assert(
+  quotedFallback.senderLabel === 'Me' &&
+    quotedFallback.summaryText === '纯图消息' &&
+    quotedFallback.inlineImages.length === 1 &&
+    quotedFallback.inlineImages[0].id === 104 &&
+    quotedFallback.extraImageCount === 0,
+  'Failed first quoted image should fallback to next valid image and subject summary'
 );
 
 console.log('composeAttachments tests passed');

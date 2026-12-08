@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   Bell,
@@ -14,10 +14,12 @@ import {
   Plus,
   ShieldCheck,
   SquarePen,
+  X,
 } from 'lucide-react';
 import {
   api,
   type Account,
+  type Attachment,
   type ChatBubbleMessage,
   type MessageSummary,
   type OutgoingAttachmentInput,
@@ -28,7 +30,10 @@ import { ComposeAttachmentStrip } from '../../components/ComposeAttachmentStrip'
 import { getProviderDotColor } from '../../components/ProviderBadge';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
-import { extractClipboardImageFiles } from '../../utils/composeAttachments';
+import {
+  extractClipboardImageFiles,
+  extractQuotedMessagePreview,
+} from '../../utils/composeAttachments';
 import {
   deduplicateAttachmentFiles,
   defaultDraftAttachmentStore,
@@ -138,6 +143,7 @@ interface TelegramReplyDockProps {
   presetSubjectRequest?: { text: string; nonce: number } | null;
   onToggleInspector?: () => void;
   onClearQuotedMsg: () => void;
+  onPreviewQuotedAttachment?: (messageId: number, att: Attachment) => void;
   onCopyTextWithKey: (val: string, key: string | number) => void;
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
   onMarkChatAllRead: () => void;
@@ -173,6 +179,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   presetSubjectRequest,
   onToggleInspector,
   onClearQuotedMsg,
+  onPreviewQuotedAttachment,
   onCopyTextWithKey,
   onPrefAction,
   onMarkChatAllRead,
@@ -196,6 +203,21 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   const [sendingReply, setSendingReply] = useState(false);
   const [sendErr, setSendErr] = useState('');
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [failedQuotedImageIds, setFailedQuotedImageIds] = useState<
+    Record<number, boolean>
+  >({});
+
+  useEffect(() => {
+    setFailedQuotedImageIds({});
+  }, [quotedMsg?.id]);
+
+  const quotedPreview = useMemo(
+    () =>
+      quotedMsg
+        ? extractQuotedMessagePreview(quotedMsg, failedQuotedImageIds)
+        : null,
+    [quotedMsg, failedQuotedImageIds]
+  );
   const senderMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const userEditedReplyFromRef = useRef(false);
   const userEditedReplyToRef = useRef(false);
@@ -823,7 +845,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             : 'border-black/[0.10] dark:border-white/[0.14]'
         }`}
       >
-        {/* 必填主题行 + 低频账号/收件人/独立写信窗入口（即时通讯模式下无需绿色收件引用条） */}
+        {/* 必填主题行 + 低频账号/收件人/独立写信窗入口 */}
         <div className="px-3.5 py-2 border-b border-black/[0.06] dark:border-white/[0.08] flex flex-wrap items-center gap-2">
           <input
             ref={subjectInputRef}
@@ -1041,6 +1063,96 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             </div>
           )}
         </div>
+
+        {/* 按需微信风格引用条：仅主动点击某条邮件「引用回复」时出现，含 36px 小巧清晰引用图片缩略图 */}
+        {quotedMsg && quotedPreview && (() => {
+          const firstImg = quotedPreview.inlineImages[0] || null;
+          const imgCount = quotedPreview.inlineImages.length;
+          const fallbackSummary =
+            quotedPreview.summaryText ||
+            (imgCount > 1
+              ? tr(`[${imgCount} 张图片]`, `[${imgCount} images]`)
+              : imgCount === 1
+              ? tr('[图片]', '[Image]')
+              : tr('（无内容）', '(No content)'));
+          const senderName =
+            quotedPreview.senderLabel || tr('该邮件', 'This message');
+          return (
+            <div
+              data-reply-quoted-bar="1"
+              className="mx-3 mt-1.5 px-2.5 py-1.5 rounded-[10px] bg-black/[0.04] dark:bg-white/[0.06] border border-black/[0.06] dark:border-white/[0.08] flex items-center gap-2 min-w-0"
+            >
+              <span className="w-[2.5px] self-stretch min-h-[26px] rounded-full bg-tg-accent/75 shrink-0" />
+              <button
+                type="button"
+                onClick={() => {
+                  document
+                    .getElementById(`tg-msg-${quotedMsg.id}`)
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }}
+                title={tr('点击定位到被引用的邮件', 'Jump to quoted email')}
+                className="flex-1 min-w-0 text-left cursor-pointer group/qbar"
+              >
+                <div className="text-[11px] font-semibold text-tg-accent-ink dark:text-tg-accent-soft truncate leading-tight">
+                  {tr(`引用 · ${senderName}`, `Replying to ${senderName}`)}
+                </div>
+                <div className="text-[11.5px] text-[#55555a] dark:text-[#b5b5bc] group-hover/qbar:text-[#1d1d1f] dark:group-hover/qbar:text-white truncate leading-snug mt-0.5 transition-colors">
+                  {fallbackSummary}
+                </div>
+              </button>
+
+              {firstImg && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onPreviewQuotedAttachment?.(quotedMsg.id, firstImg)
+                  }
+                  title={
+                    onPreviewQuotedAttachment
+                      ? tr(
+                          `点击查看引用图片（${firstImg.filename}）`,
+                          `Click to view quoted image (${firstImg.filename})`
+                        )
+                      : firstImg.filename
+                  }
+                  className={`relative shrink-0 h-[36px] min-w-[36px] max-w-[68px] rounded-[6px] overflow-hidden border border-black/[0.09] dark:border-white/[0.14] bg-black/[0.04] dark:bg-white/[0.07] flex items-center justify-center ${
+                    onPreviewQuotedAttachment
+                      ? 'cursor-zoom-in hover:border-tg-accent/70 transition-colors'
+                      : 'cursor-default'
+                  }`}
+                >
+                  <img
+                    src={api.getAttachmentUrl(quotedMsg.id, firstImg.id, true)}
+                    alt={firstImg.filename}
+                    loading="lazy"
+                    decoding="async"
+                    onError={() =>
+                      setFailedQuotedImageIds((prev) =>
+                        prev[firstImg.id] ? prev : { ...prev, [firstImg.id]: true }
+                      )
+                    }
+                    className="block max-h-full max-w-full w-auto h-auto object-contain"
+                  />
+                  {quotedPreview.extraImageCount > 0 && (
+                    <span className="pointer-events-none absolute bottom-0 right-0 px-1 py-[1px] rounded-tl-[4px] bg-black/75 text-white text-[9px] font-semibold leading-none tabular-nums">
+                      +{quotedPreview.extraImageCount}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onClearQuotedMsg}
+                title={tr('取消引用', 'Clear quote')}
+                aria-label={tr('取消引用', 'Clear quote')}
+                className="p-1 rounded-full text-[#8e8e93] hover:text-[#1d1d1f] hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.10] shrink-0 transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          );
+        })()}
 
         <ComposeAttachmentStrip
           files={replyFiles}

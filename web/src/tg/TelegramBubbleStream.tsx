@@ -2446,7 +2446,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
           copiedId={copiedId} quotedMsg={quotedMsg} replyInputRef={replyInputRef}
           inspectorOpen={inspectorOpen} presetSubjectRequest={presetSubjectRequest}
           onToggleInspector={onToggleInspector}
-          onClearQuotedMsg={() => setQuotedMsg(null)} onCopyTextWithKey={handleCopyTextWithKey}
+          onClearQuotedMsg={() => setQuotedMsg(null)}
+          onPreviewQuotedAttachment={(messageId, att) =>
+            setPreviewTarget({ messageId, attachment: att })
+          }
+          onCopyTextWithKey={handleCopyTextWithKey}
           onPrefAction={onPrefAction} onMarkChatAllRead={onMarkChatAllRead}
           onOpenComposeWithDraft={onOpenComposeWithDraft} onSentMessage={onSentMessage}
         />
