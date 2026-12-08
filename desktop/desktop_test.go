@@ -26,6 +26,7 @@ import (
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/notify"
 	"mailbox-hub/internal/server"
+	"mailbox-hub/internal/service"
 )
 
 type mockDesktopHostBridge struct {
@@ -101,6 +102,9 @@ func (m *mockDesktopHostBridge) OpenNotificationSettings() error {
 	err := m.openNotifSettingsErr
 	m.mu.Unlock()
 	return err
+}
+func (m *mockDesktopHostBridge) TakeoverCLIService(_ context.Context) (server.HostState, error) {
+	return server.HostState{IsHost: true, Mode: "local"}, nil
 }
 
 func TestPortableModeDetection(t *testing.T) {
@@ -1095,5 +1099,241 @@ func TestDesktopNotifyPermissionCheckAndOpenSettings(t *testing.T) {
 	}
 	if openedCmd == nil {
 		t.Fatal("预期调用 execStarter 打开系统通知设置")
+	}
+}
+
+func TestAttachProxyServesDesktopEmbeddedFrontendAndRespectsRequireAuth(t *testing.T) {
+	var requireAuth atomic.Bool
+	const validToken = "desktop_attach_token_ok"
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/lan-auth" && r.Method == http.MethodPost {
+			http.SetCookie(w, &http.Cookie{
+				Name:     "mh_lan_auth",
+				Value:    validToken,
+				Path:     "/",
+				HttpOnly: true,
+			})
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		if requireAuth.Load() {
+			ck, err := r.Cookie("mh_lan_auth")
+			if err != nil || ck.Value != validToken {
+				if strings.HasPrefix(r.URL.Path, "/api/") {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+					return
+				}
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write([]byte("UPSTREAM_PIN_LOGIN_PAGE"))
+				return
+			}
+		}
+		switch r.URL.Path {
+		case "/api/settings":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"settings":{}}`))
+		case "/api/overview":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"from_upstream":true}`))
+		default:
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte("OLD_UPSTREAM_FRONTEND_V1"))
+		}
+	}))
+	defer upstream.Close()
+
+	embeddedUI := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/assets/index-new.js" {
+			w.Header().Set("Content-Type", "application/javascript")
+			_, _ = w.Write([]byte("console.log('NEW_DESKTOP_BUNDLE');"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("NEW_DESKTOP_EMBEDDED_FRONTEND_V2"))
+	})
+
+	bridge := &mockDesktopHostBridge{mode: "attach"}
+	px, err := startLocalHostProxyWithFrontend(upstream.URL, bridge, false, embeddedUI)
+	if err != nil {
+		t.Fatalf("启动 attach 反代失败: %v", err)
+	}
+	defer px.Close(context.Background())
+
+	client := &http.Client{Timeout: 4 * time.Second}
+
+	// 1. 常规免密附着模式：/ 与 /assets/* 必须优先返回桌面内置最新前端，/api/* 正常反代至上游
+	for _, route := range []string{"/", "/tg"} {
+		resp, gErr := client.Get(px.BaseURL() + route)
+		if gErr != nil {
+			t.Fatalf("GET %s 失败: %v", route, gErr)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if string(raw) != "NEW_DESKTOP_EMBEDDED_FRONTEND_V2" {
+			t.Fatalf("attach 模式 %s 应返回桌面内置最新前端而非旧版上游页面，实际=%q", route, string(raw))
+		}
+	}
+
+	jsResp, err := client.Get(px.BaseURL() + "/assets/index-new.js")
+	if err != nil {
+		t.Fatalf("GET /assets/index-new.js 失败: %v", err)
+	}
+	jsBody, _ := io.ReadAll(jsResp.Body)
+	_ = jsResp.Body.Close()
+	if !strings.Contains(string(jsBody), "NEW_DESKTOP_BUNDLE") {
+		t.Fatalf("attach 模式静态资源未走内置前端: %q", string(jsBody))
+	}
+
+	apiResp, err := client.Get(px.BaseURL() + "/api/overview")
+	if err != nil {
+		t.Fatalf("GET /api/overview 失败: %v", err)
+	}
+	apiBody, _ := io.ReadAll(apiResp.Body)
+	_ = apiResp.Body.Close()
+	if !strings.Contains(string(apiBody), `"from_upstream":true`) {
+		t.Fatalf("/api/overview 未正常转发至上游后台服务: %q", string(apiBody))
+	}
+
+	// 2. 上游开启 --require-auth 且尚未登录时，/ 应回退展示上游 PIN 登录页；登录成功后恢复返回桌面内置最新前端
+	requireAuth.Store(true)
+	unauthResp, err := client.Get(px.BaseURL() + "/")
+	if err != nil {
+		t.Fatalf("未登录请求 / 失败: %v", err)
+	}
+	unauthBody, _ := io.ReadAll(unauthResp.Body)
+	_ = unauthResp.Body.Close()
+	if string(unauthBody) != "UPSTREAM_PIN_LOGIN_PAGE" {
+		t.Fatalf("--require-auth 未登录时应回退展示上游 PIN 登录页，实际=%q", string(unauthBody))
+	}
+
+	loginReq, _ := http.NewRequest(http.MethodPost, px.BaseURL()+"/api/lan-auth", strings.NewReader(`{"pin":"1234"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.Header.Set("Origin", px.BaseURL())
+	loginReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	loginResp, err := client.Do(loginReq)
+	if err != nil || loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("反代登录失败: resp=%v err=%v", loginResp, err)
+	}
+	_ = loginResp.Body.Close()
+
+	authedResp, err := client.Get(px.BaseURL() + "/")
+	if err != nil {
+		t.Fatalf("登录后请求 / 失败: %v", err)
+	}
+	authedBody, _ := io.ReadAll(authedResp.Body)
+	_ = authedResp.Body.Close()
+	if string(authedBody) != "NEW_DESKTOP_EMBEDDED_FRONTEND_V2" {
+		t.Fatalf("--require-auth 登录后应立即恢复加载桌面内置最新前端，实际=%q", string(authedBody))
+	}
+}
+
+func TestTakeoverCLIServiceFromAttachViaHTTPNoDeadlock(t *testing.T) {
+	dir := t.TempDir()
+	legacyEng, err := app.Start(app.Options{
+		Config: &config.Config{
+			Host:       "127.0.0.1",
+			Port:       0,
+			DataDir:    dir,
+			DisableKey: true,
+		},
+		SkipRuntimeFile: true,
+	})
+	if err != nil {
+		t.Fatalf("启动模拟旧版后台服务失败: %v", err)
+	}
+	defer legacyEng.Close(context.Background())
+
+	legacyPort := legacyEng.Port()
+	paths := DesktopPaths{
+		ConfigFile:     filepath.Join(dir, "desktop.json"),
+		DefaultDataDir: dir,
+	}
+	ctrl := newDesktopController(paths, dir)
+	ctrl.cfg.LocalPort = legacyPort
+
+	var legacyInstalled atomic.Bool
+	legacyInstalled.Store(true)
+	ctrl.serviceStatusGetter = func() service.Status {
+		return service.Status{
+			Supported: true,
+			Installed: legacyInstalled.Load(),
+		}
+	}
+	ctrl.serviceUninstaller = func() error {
+		legacyInstalled.Store(false)
+		// 模拟 launchctl unload 触发旧版后台服务异步退出释放端口
+		go func() {
+			time.Sleep(80 * time.Millisecond)
+			_ = legacyEng.Close(context.Background())
+		}()
+		return nil
+	}
+
+	if err := ctrl.startBackend(); err != nil {
+		t.Fatalf("桌面控制器启动失败: %v", err)
+	}
+	defer ctrl.stopBackend(context.Background())
+
+	if ctrl.activeMode != "attach" {
+		t.Fatalf("初始应进入 attach 模式，实际=%s", ctrl.activeMode)
+	}
+	attachBase := ctrl.CurrentBaseURL()
+
+	type httpRes struct {
+		code int
+		body []byte
+		err  error
+	}
+	done := make(chan httpRes, 1)
+	go func() {
+		client := &http.Client{Timeout: 4 * time.Second}
+		req, rErr := http.NewRequest(http.MethodPost, attachBase+"/api/host/takeover-cli-service", strings.NewReader(`{}`))
+		if rErr != nil {
+			done <- httpRes{err: rErr}
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", attachBase)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		resp, dErr := client.Do(req)
+		if dErr != nil {
+			done <- httpRes{err: dErr}
+			return
+		}
+		raw, rErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		done <- httpRes{code: resp.StatusCode, body: raw, err: rErr}
+	}()
+
+	var res httpRes
+	select {
+	case res = <-done:
+	case <-time.After(4 * time.Second):
+		t.Fatal("死锁回归失败：POST /api/host/takeover-cli-service 超过 4 秒未返回")
+	}
+	if res.err != nil || res.code != http.StatusOK {
+		t.Fatalf("一键接管请求失败: code=%d err=%v body=%s", res.code, res.err, string(res.body))
+	}
+
+	var st server.HostState
+	if err := json.Unmarshal(res.body, &st); err != nil {
+		t.Fatalf("解析接管后 HostState 失败: %v", err)
+	}
+	if st.Mode != "local" || st.CLIAutostartWarn {
+		t.Fatalf("接管后应切至 local 模式且消除 CLIAutostartWarn: %+v", st)
+	}
+
+	localBase := ctrl.CurrentBaseURL()
+	hResp, err := http.Get(localBase + "/api/health")
+	if err != nil {
+		t.Fatalf("接管后请求新桌面单进程内核 /api/health 失败: %v", err)
+	}
+	_ = hResp.Body.Close()
+	if hResp.StatusCode != http.StatusOK {
+		t.Fatalf("接管后新内核 /api/health 状态异常: %d", hResp.StatusCode)
 	}
 }

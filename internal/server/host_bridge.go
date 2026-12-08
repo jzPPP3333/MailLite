@@ -107,6 +107,7 @@ type HostBridge interface {
 	DispatchDesktopNotify(payload notify.DesktopNotifyPayload)
 	SendTestNotification(ctx context.Context, sound bool) error
 	OpenNotificationSettings() error
+	TakeoverCLIService(ctx context.Context) (HostState, error)
 }
 
 // RedirectSigner 为沙箱 iframe 外链提供基于进程级随机密钥的 HMAC 签名与验签，彻底杜绝开放重定向漏洞
@@ -602,6 +603,26 @@ func ServeHostBridgeRoutes(
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
+
+	mux.HandleFunc("POST /api/host/takeover-cli-service", func(w http.ResponseWriter, r *http.Request) {
+		if !guardLoopback(w, r) {
+			return
+		}
+		if isRemoteMode(r.Context()) {
+			writeError(w, http.StatusForbidden, "远程连接模式下禁止通过网页端停用或接管本机后台服务")
+			return
+		}
+		st, err := bridge.TakeoverCLIService(WithHostHTTPInFlight(r.Context()))
+		if err != nil {
+			if errors.Is(err, ErrHostPermissionDenied) {
+				writeError(w, http.StatusForbidden, err.Error())
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+	})
 }
 
 func (s *Server) fetchAttachmentBytes(ctx context.Context, _ *http.Request, msgID, attID int64) (string, []byte, error) {
@@ -734,4 +755,12 @@ func (d *dynamicHostBridgeProxy) OpenNotificationSettings() error {
 		return errors.New("当前未运行在原生宿主模式下")
 	}
 	return b.OpenNotificationSettings()
+}
+
+func (d *dynamicHostBridgeProxy) TakeoverCLIService(ctx context.Context) (HostState, error) {
+	b := d.active()
+	if b == nil {
+		return HostState{}, errors.New("当前未运行在原生宿主模式下")
+	}
+	return b.TakeoverCLIService(ctx)
 }

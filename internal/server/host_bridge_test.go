@@ -37,6 +37,9 @@ type fakeHostBridge struct {
 	testNotifyErr          error
 	openNotifSettingsCalls int
 	openNotifSettingsErr   error
+	takeoverCalls          int
+	lastTakeoverInHTTP     bool
+	takeoverErr            error
 }
 
 func (f *fakeHostBridge) GetHostState(_ context.Context) (HostState, error) {
@@ -129,6 +132,21 @@ func (f *fakeHostBridge) OpenNotificationSettings() error {
 	err := f.openNotifSettingsErr
 	f.mu.Unlock()
 	return err
+}
+func (f *fakeHostBridge) TakeoverCLIService(ctx context.Context) (HostState, error) {
+	f.mu.Lock()
+	f.takeoverCalls++
+	f.lastTakeoverInHTTP = IsHostHTTPInFlight(ctx)
+	err := f.takeoverErr
+	if err == nil {
+		f.mode = "local"
+	}
+	mode := f.mode
+	f.mu.Unlock()
+	if err != nil {
+		return HostState{}, err
+	}
+	return HostState{IsHost: true, Platform: "macos", Mode: mode, CLIAutostartWarn: false}, nil
 }
 
 func TestRewriteExternalLinksAndHMACRedirect(t *testing.T) {
@@ -751,6 +769,19 @@ func TestHostBridgeTestNotifyAndOpenSettingsEndpoints(t *testing.T) {
 	rrOpen := postHostJSON("/api/host/notification-settings/open", `{}`)
 	if rrOpen.Code != http.StatusOK || fb.openNotifSettingsCalls != 1 {
 		t.Fatalf("打开宿主通知设置预期 200 且调用 1 次: code=%d calls=%d body=%s", rrOpen.Code, fb.openNotifSettingsCalls, rrOpen.Body.String())
+	}
+
+	// 5b. takeover-cli-service 在 remote 模式下必须 403 拒绝；在 attach/local 模式下放行并传入 WithHostHTTPInFlight
+	rrTakeoverRemote := postHostJSON("/api/host/takeover-cli-service", `{}`)
+	if rrTakeoverRemote.Code != http.StatusForbidden || fb.takeoverCalls != 0 {
+		t.Fatalf("remote 模式下 takeover-cli-service 预期 403，实际=%d calls=%d", rrTakeoverRemote.Code, fb.takeoverCalls)
+	}
+	fb.mu.Lock()
+	fb.mode = "attach"
+	fb.mu.Unlock()
+	rrTakeoverOK := postHostJSON("/api/host/takeover-cli-service", `{}`)
+	if rrTakeoverOK.Code != http.StatusOK || fb.takeoverCalls != 1 || !fb.lastTakeoverInHTTP {
+		t.Fatalf("attach 模式下 takeover-cli-service 预期 200 且 inFlight=true: code=%d calls=%d inFlight=%v body=%s", rrTakeoverOK.Code, fb.takeoverCalls, fb.lastTakeoverInHTTP, rrTakeoverOK.Body.String())
 	}
 
 	// 6. 独立后台模式 /api/notify/open-settings 必须拦截非回环请求

@@ -120,9 +120,43 @@ cat > "${TMP_BUNDLE}/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# 执行本机 ad-hoc 签名，防止 macOS 报“应用已损坏”
+# 优先使用显式传入的 CODESIGN_IDENTITY；未指定时自动探测本机有效 Developer ID Application 或 Apple Development 证书指纹（40位 SHA-1），无可用证书回退 ad-hoc (-)
+SIGN_ID="${CODESIGN_IDENTITY:-}"
+SIGN_SOURCE="env"
+if [ -z "$SIGN_ID" ]; then
+  SIGN_SOURCE="auto"
+  if command -v security >/dev/null 2>&1; then
+    IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+    SIGN_ID="$(printf '%s\n' "$IDENTITIES" | awk '/"Developer ID Application/ { print $2; exit }')"
+    if [ -z "$SIGN_ID" ]; then
+      SIGN_ID="$(printf '%s\n' "$IDENTITIES" | awk '/"Apple Development/ { print $2; exit }')"
+    fi
+    if [ -n "$SIGN_ID" ] && ! printf '%s' "$SIGN_ID" | grep -Eq '^[0-9A-Fa-f]{40}$'; then
+      SIGN_ID=""
+    fi
+  fi
+fi
+if [ -z "$SIGN_ID" ]; then
+  SIGN_ID="-"
+  SIGN_SOURCE="adhoc"
+fi
+
 if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "${TMP_BUNDLE}" >/dev/null 2>&1 || true
+  if [ "$SIGN_ID" != "-" ]; then
+    echo "==> Signing App Bundle with developer certificate (${SIGN_SOURCE}) ..."
+    if ! codesign --force --deep --sign "$SIGN_ID" "${TMP_BUNDLE}"; then
+      if [ "$SIGN_SOURCE" = "env" ]; then
+        echo "ERROR: codesign failed with explicit CODESIGN_IDENTITY" >&2
+        move_to_trash "${TMP_BUNDLE}"
+        exit 1
+      fi
+      echo "WARN: Developer certificate signing failed, falling back to ad-hoc signature (-)" >&2
+      codesign --force --deep --sign - "${TMP_BUNDLE}"
+    fi
+  else
+    echo "==> Signing App Bundle with ad-hoc signature (-) ..."
+    codesign --force --deep --sign - "${TMP_BUNDLE}"
+  fi
 fi
 
 move_to_trash "${APP_BUNDLE}"

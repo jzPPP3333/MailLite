@@ -406,7 +406,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
             </div>
           )}
 
-          {isLoopback && serviceStatus?.supported && (
+          {!isHost && isLoopback && serviceStatus?.supported && (
             <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
