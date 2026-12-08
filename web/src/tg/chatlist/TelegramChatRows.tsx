@@ -14,6 +14,10 @@ import type { ActiveChatTarget } from '../TelegramChatList';
 import { renderTGFolderIcon } from '../TelegramFolderModal';
 import { SenderAvatar } from '../../components/SenderAvatar';
 import {
+  getOfficialFeedbackBotName,
+  isOfficialFeedbackEmail,
+} from '../../utils/officialFeedback';
+import {
   TG_SCENE_ORDER, cleanPreviewText, formatSceneShortLabel, formatTGChatListTime,
   getAvatarGradient, getAvatarInitials, getFolderColorStyles,
   inferLocalSenderCategory, inferLocalSenderScene,
@@ -74,8 +78,14 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
   const { tr } = useI18n();
   const touchStartRef = useRef<{ x: number; y: number; key: string } | null>(null);
 
+  const isFeedbackBot = isOfficialFeedbackEmail(
+    item.sender_address || item.sender_key
+  );
+  const displaySenderName = isFeedbackBot
+    ? getOfficialFeedbackBotName(tr)
+    : item.sender_name;
   const grad = getAvatarGradient(item.sender_key);
-  const initials = getAvatarInitials(item.sender_name, item.sender_address);
+  const initials = getAvatarInitials(displaySenderName, item.sender_address);
   const cat =
     item.category ||
     inferLocalSenderCategory(
@@ -162,7 +172,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
           onSelectChat({
             kind: 'sender',
             senderKey: item.sender_key,
-            senderName: item.sender_name,
+            senderName: displaySenderName,
             senderAddress: item.sender_address,
           });
         }}
@@ -174,25 +184,45 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
             : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.055]'
         }`}
       >
-        {/* 优先匹配零外联离线品牌矢量图标，未命中则回退人物圆头像 / 订阅圆角方形渐变头像 */}
-        <SenderAvatar
-          address={item.sender_address || item.sender_key}
-          name={item.sender_name}
-          sizeClass="w-10.5 h-10.5 shadow-2xs"
-          roundedClass={cat === 'feeds' ? 'rounded-[10px]' : 'rounded-full'}
-          tgFallback={
-            <div
-              className={`w-10.5 h-10.5 ${
-                cat === 'feeds' ? 'rounded-[10px]' : 'rounded-full'
-              } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-[13px] shadow-2xs shrink-0`}
+        {/* 优先匹配零外联离线品牌矢量图标，官方反馈 Bot 叠加认证蓝勾，其余未命中则回退人物圆头像 / 订阅圆角方形渐变头像 */}
+        <div className="relative shrink-0">
+          <SenderAvatar
+            address={item.sender_address || item.sender_key}
+            name={isFeedbackBot ? 'MailLite' : displaySenderName}
+            sizeClass="w-10.5 h-10.5 shadow-2xs"
+            roundedClass={
+              isFeedbackBot
+                ? 'rounded-full'
+                : cat === 'feeds'
+                ? 'rounded-[10px]'
+                : 'rounded-full'
+            }
+            tgFallback={
+              <div
+                className={`w-10.5 h-10.5 ${
+                  isFeedbackBot
+                    ? 'rounded-full'
+                    : cat === 'feeds'
+                    ? 'rounded-[10px]'
+                    : 'rounded-full'
+                } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-[13px] shadow-2xs shrink-0`}
+              >
+                {initials}
+              </div>
+            }
+          />
+          {isFeedbackBot && (
+            <span
+              aria-hidden="true"
+              className="absolute -bottom-0.5 -right-0.5 w-[15px] h-[15px] rounded-full bg-tg-accent border-[1.5px] border-tg-sidebar-light dark:border-tg-panel text-white flex items-center justify-center shadow-2xs"
             >
-              {initials}
-            </div>
-          }
-        />
+              <Check className="w-2.5 h-2.5 stroke-[3]" />
+            </span>
+          )}
+        </div>
 
         <div className="min-w-0 flex-1">
-          {/* 第一行：联系人名 + 文件夹微标/状态图标 + 时间 / 悬停快捷操作条 */}
+          {/* 第一行：联系人名 + BOT/文件夹微标/状态图标 + 时间 / 悬停快捷操作条 */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1 min-w-0">
               <span
@@ -200,8 +230,13 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
                   item.unread_count > 0 ? 'font-bold' : 'font-semibold'
                 }`}
               >
-                {item.sender_name}
+                {displaySenderName}
               </span>
+              {isFeedbackBot && (
+                <span className="shrink-0 px-1.5 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9.5px] font-bold tracking-wider uppercase">
+                  BOT
+                </span>
+              )}
               {primaryFolder && (
                 <span
                   className={`shrink-0 inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full text-[9.5px] font-medium max-w-[78px] ${

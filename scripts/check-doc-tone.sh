@@ -59,6 +59,16 @@ DECORATIVE_EMOJI_RE = re.compile(r"[✨🐛🚀🎉🌱📦🔥💡🎯⚡🛡�
 # 3. 典型 AI 排比列表句式：- **加粗长标题** — 说明
 DASH_TEMPLATE_RE = re.compile(r"^\s*[-*]\s+\*\*[^*]+\*\*\s+—\s+")
 
+# 4. GFM 单波浪号删除线防误伤（GitHub GFM 支持单波浪号 ~text~ 删除线，同段出现两个半角 ~ 会吞掉 ~ 如 14~15 变 1415 并画上整段删除线）
+INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+MD_LINK_URL_RE = re.compile(r"(\[[^\]]*\])\([^)\n]+\)")
+HTML_ATTR_URL_RE = re.compile(r'\b(?:href|src)="[^"]*"')
+DOUBLE_TILDE_RE = re.compile(r"~~[^~\n]+~~")
+ASCII_TILDE_RANGE_RE = re.compile(r"(?:\d|__CODE__)\s*~\s*(?:\d|__CODE__)")
+RAW_TILDE_RANGE_RE = re.compile(r"(?:`[^`\n]+`|\d+)\s*~\s*(?:`[^`\n]+`|\d+)")
+SINGLE_TILDE_RE = re.compile(r"(?<!~)~(?!~)")
+LIST_OR_NUM_BULLET_RE = re.compile(r"^(?:[-*+]|\d+\.)\s+")
+
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 URL_OR_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)|https?://\S+")
 
@@ -72,18 +82,59 @@ for arg in sys.argv[1:]:
 
     text = path.read_text(encoding="utf-8", errors="replace")
     in_code_block = False
+    para_tilde_lines = []
+
+    def flush_para_tildes():
+        if len(para_tilde_lines) >= 2:
+            first_ln = para_tilde_lines[0]
+            lines_desc = ", ".join(str(x) for x in para_tilde_lines)
+            issues.append(
+                f"{arg}:{first_ln}: 同一段落/行内检出 {len(para_tilde_lines)} 个裸半角波浪号「~」（行 {lines_desc}） -> GitHub GFM 会将成对单波浪号 `~...~` 渲染为删除线并吞掉 `~`，请改用全角「～」/半字线「–」或放入反引号代码内"
+            )
+        para_tilde_lines.clear()
 
     for lineno, raw_line in enumerate(text.splitlines(), start=1):
         stripped = raw_line.strip()
         if stripped.startswith("```"):
+            flush_para_tildes()
             in_code_block = not in_code_block
             continue
         if in_code_block:
             continue
 
+        if not stripped or stripped.startswith("#") or stripped == "---":
+            flush_para_tildes()
+            if not stripped:
+                continue
+
+        is_table_row = stripped.startswith("|")
+        if is_table_row or LIST_OR_NUM_BULLET_RE.match(stripped):
+            flush_para_tildes()
+
         # 跳过纯 HTML 徽章 img 行
         if "<img " in raw_line and "shields.io" in raw_line:
             continue
+
+        # 检查非代码正文中是否存在半角 ~ 数值区间或成对裸 ~（.sh 脚本仅检查内嵌文档说明行）
+        if path.suffix != ".sh" or CJK_RE.search(raw_line) or stripped.startswith(("-", "*", "<")):
+            cleaned_tilde = INLINE_CODE_RE.sub("__CODE__", raw_line)
+            cleaned_tilde = MD_LINK_URL_RE.sub(r"\1()", cleaned_tilde)
+            cleaned_tilde = HTML_ATTR_URL_RE.sub("", cleaned_tilde)
+            cleaned_tilde = DOUBLE_TILDE_RE.sub("", cleaned_tilde)
+
+            m_range = ASCII_TILDE_RANGE_RE.search(cleaned_tilde)
+            if m_range:
+                orig_m = RAW_TILDE_RANGE_RE.search(raw_line)
+                sample = orig_m.group(0) if orig_m else m_range.group(0)
+                issues.append(
+                    f"{arg}:{lineno}: 检出半角波浪号区间「{sample}」 -> GitHub GFM 支持单波浪号 `~...~` 删除线（同段两个 `~` 会吞掉波浪号如 14~15 变 1415 并画删除线），中文区间请改用全角「～」，英文请改用半字线「–」"
+                )
+
+            for _ in SINGLE_TILDE_RE.findall(cleaned_tilde):
+                para_tilde_lines.append(lineno)
+
+            if is_table_row:
+                flush_para_tildes()
 
         for pat, hint in ZH_BANNED_PATTERNS:
             m = re.search(pat, raw_line)
@@ -130,11 +181,13 @@ for arg in sys.argv[1:]:
                         f"{arg}:{lineno}: English bullet chains {semi_count} semicolons -> split into separate bullets"
                     )
 
+    flush_para_tildes()
+
 if issues:
-    print(f"[FAIL] 文档去 AI 味体检发现 {len(issues)} 处待优化项：", file=sys.stderr)
+    print(f"[FAIL] 文档去 AI 味与排版体检发现 {len(issues)} 处待优化项：", file=sys.stderr)
     for item in issues:
         print(f"  - {item}", file=sys.stderr)
     sys.exit(1)
 
-print(f"[OK] 文档去 AI 味体检通过（共核验 {len(sys.argv) - 1} 个文件：句长克制、无浮夸黑话、无装饰 Emoji 堆砌）")
+print(f"[OK] 文档去 AI 味与排版体检通过（共核验 {len(sys.argv) - 1} 个文件：句长克制、无浮夸黑话、无装饰 Emoji、无 GFM 单波浪号删除线隐患）")
 PY

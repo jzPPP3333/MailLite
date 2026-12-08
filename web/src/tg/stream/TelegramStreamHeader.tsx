@@ -12,6 +12,12 @@ import { parseAccountConnectionError } from '../../utils/accountError';
 import type { ActiveChatTarget, TGViewMode } from '../TelegramChatList';
 import { getAvatarGradient, getAvatarInitials, inferLocalSenderCategory } from '../tgUtils';
 import { SenderAvatar } from '../../components/SenderAvatar';
+import {
+  OFFICIAL_FEEDBACK_BOT_HANDLE,
+  OFFICIAL_FEEDBACK_EMAIL,
+  getOfficialFeedbackBotName,
+  isOfficialFeedbackEmail,
+} from '../../utils/officialFeedback';
 
 export interface UnreadBannerSnapshot {
   chatKey: string;
@@ -25,6 +31,7 @@ export interface StreamHeaderMeta {
   avatarGrad: string;
   avatarInitials: string;
   isOTPBot: boolean;
+  isOfficialFeedbackBot?: boolean;
   isFeedSender: boolean;
   channelAccount?: Account;
 }
@@ -44,6 +51,7 @@ export function resolveStreamHeaderMeta(params: {
   let headerSubtitle = '';
   let avatarSeed = '';
   let isOTPBot = false;
+  let isOfficialFeedbackBot = false;
   let channelAccount: Account | undefined;
   let isFeedSender = false;
 
@@ -56,12 +64,12 @@ export function resolveStreamHeaderMeta(params: {
         : undefined;
     headerSubtitle = otpScopedAcc
       ? tr(
-          `仅 ${otpScopedAcc.display_name || otpScopedAcc.email} 验证码 · 共 ${params.total} 条`,
-          `OTPs in ${otpScopedAcc.display_name || otpScopedAcc.email} · ${params.total} items`
+          `@otp_bot · 仅 ${otpScopedAcc.display_name || otpScopedAcc.email} 验证码 · 共 ${params.total} 条`,
+          `@otp_bot · OTPs in ${otpScopedAcc.display_name || otpScopedAcc.email} · ${params.total} items`
         )
       : tr(
-          `自动汇总全部邮箱验证码 · 共 ${params.total} 条`,
-          `Auto-collected OTPs across all mailboxes · ${params.total} items`
+          `@otp_bot · 本地规则离线提码 · 共 ${params.total} 条`,
+          `@otp_bot · Local offline OTP engine · ${params.total} items`
         );
     avatarSeed = 'otp_bot';
   } else if (activeChat.kind === 'channel') {
@@ -78,12 +86,16 @@ export function resolveStreamHeaderMeta(params: {
     headerSubtitle = `${channelAccount?.email || ''} · ${statusLabel}`;
     avatarSeed = channelAccount?.email || String(activeChat.accountId);
   } else {
-    headerTitle =
-      currentSenderThread?.sender_name ||
-      activeChat.senderName ||
-      orderedMessages.find((m) => m.direction !== 'outbound' && m.from_name?.trim())?.from_name ||
-      activeChat.senderAddress ||
-      activeChat.senderKey;
+    isOfficialFeedbackBot = isOfficialFeedbackEmail(
+      activeChat.senderAddress || activeChat.senderKey
+    );
+    headerTitle = isOfficialFeedbackBot
+      ? getOfficialFeedbackBotName(tr)
+      : currentSenderThread?.sender_name ||
+        activeChat.senderName ||
+        orderedMessages.find((m) => m.direction !== 'outbound' && m.from_name?.trim())?.from_name ||
+        activeChat.senderAddress ||
+        activeChat.senderKey;
     const cat =
       currentSenderThread?.category ||
       inferLocalSenderCategory(
@@ -94,7 +106,7 @@ export function resolveStreamHeaderMeta(params: {
         Boolean(currentSenderThread?.last_verify_url),
         currentSenderThread?.outbound_count || 0
       );
-    isFeedSender = cat === 'feeds';
+    isFeedSender = isOfficialFeedbackBot ? false : cat === 'feeds';
 
     const crossHint =
       accountScopeId <= 0 && (currentSenderThread?.account_count || 0) > 1
@@ -103,7 +115,9 @@ export function resolveStreamHeaderMeta(params: {
     const peerEmail =
       activeChat.senderAddress ||
       (activeChat.senderKey.includes('@') ? activeChat.senderKey : '');
-    headerSubtitle = peerEmail
+    headerSubtitle = isOfficialFeedbackBot
+      ? `${OFFICIAL_FEEDBACK_BOT_HANDLE} · ${OFFICIAL_FEEDBACK_EMAIL}${crossHint}`
+      : peerEmail
       ? `${peerEmail}${crossHint}`
       : tr(`共 ${params.total} 封邮件${crossHint}`, `${params.total} messages${crossHint}`);
     avatarSeed = activeChat.senderKey;
@@ -115,6 +129,7 @@ export function resolveStreamHeaderMeta(params: {
     avatarGrad: getAvatarGradient(avatarSeed),
     avatarInitials: getAvatarInitials(headerTitle, avatarSeed),
     isOTPBot,
+    isOfficialFeedbackBot,
     isFeedSender,
     channelAccount,
   };
@@ -223,23 +238,44 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                 <KeyRound className="w-3.5 h-3.5" />
               </div>
             ) : activeChat.kind === 'sender' ? (
-              <SenderAvatar
-                address={activeChat.senderAddress || activeChat.senderKey}
-                name={headerTitle}
-                sizeClass="w-7.5 h-7.5 shadow-2xs"
-                roundedClass={meta.isFeedSender ? 'rounded-[8px]' : 'rounded-full'}
-                tgFallback={null}
-              />
+              <div className="relative shrink-0">
+                <SenderAvatar
+                  address={activeChat.senderAddress || activeChat.senderKey}
+                  name={meta.isOfficialFeedbackBot ? 'MailLite' : headerTitle}
+                  sizeClass="w-7.5 h-7.5 shadow-2xs"
+                  roundedClass={
+                    meta.isOfficialFeedbackBot
+                      ? 'rounded-full'
+                      : meta.isFeedSender
+                      ? 'rounded-[8px]'
+                      : 'rounded-full'
+                  }
+                  tgFallback={null}
+                />
+                {meta.isOfficialFeedbackBot && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-tg-accent border-[1.5px] border-white dark:border-tg-canvas text-white flex items-center justify-center"
+                  >
+                    <Check className="w-2 h-2 stroke-[3]" />
+                  </span>
+                )}
+              </div>
             ) : null}
 
             <div className="min-w-0">
               <div
                 data-allhub-header-email={channelAccount?.email || undefined}
-                className="flex items-center gap-1 min-w-0"
+                className="flex items-center gap-1.5 min-w-0"
               >
                 <span className="text-[14px] font-bold text-[#1d1d1f] dark:text-tg-text truncate leading-tight">
                   {headerTitle}
                 </span>
+                {(isOTPBot || meta.isOfficialFeedbackBot) && (
+                  <span className="shrink-0 px-1.5 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9.5px] font-bold tracking-wider uppercase">
+                    BOT
+                  </span>
+                )}
                 <ChevronDown className="w-3.5 h-3.5 text-[#8e8e93] shrink-0" />
                 {currentSenderThread?.is_muted && (
                   <BellOff className="w-3.5 h-3.5 text-amber-500 shrink-0" />

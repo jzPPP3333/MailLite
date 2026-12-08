@@ -101,6 +101,10 @@ func Open(dbPath string, vault *crypto.Vault) (*Store, error) {
 		_ = s.Close()
 		return nil, err
 	}
+	if err := s.backfillOTPMetadataOnce(); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -285,6 +289,18 @@ END;
 	if err := s.ensureColumn("messages", "references_header", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("messages", "otp_ttl_sec", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "otp_platform", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "otp_consumed_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("messages", "otp_consumed_by", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	if _, err := s.writeDB.Exec(`
 		UPDATE accounts SET sort_order = id WHERE sort_order = 0;
 		CREATE INDEX IF NOT EXISTS idx_accounts_sort ON accounts(sort_order ASC, id ASC);
@@ -349,6 +365,38 @@ END;
 			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY (account_id, mailbox)
 		);
+		CREATE TABLE IF NOT EXISTS agent_bots (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL,
+			username TEXT NOT NULL UNIQUE,
+			token_hash TEXT NOT NULL UNIQUE,
+			token_masked TEXT NOT NULL,
+			allowed_targets TEXT NOT NULL DEFAULT '*',
+			enabled INTEGER NOT NULL DEFAULT 1,
+			last_offset INTEGER NOT NULL DEFAULT 0,
+			extract_count INTEGER NOT NULL DEFAULT 0,
+			last_used_at INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE TABLE IF NOT EXISTS bot_audit_logs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			bot_id INTEGER NOT NULL DEFAULT 0,
+			bot_username TEXT NOT NULL DEFAULT '',
+			action TEXT NOT NULL DEFAULT 'wait',
+			client_ip TEXT NOT NULL DEFAULT '',
+			target_filter TEXT NOT NULL DEFAULT '',
+			domain_filter TEXT NOT NULL DEFAULT '',
+			matched_to TEXT NOT NULL DEFAULT '',
+			platform TEXT NOT NULL DEFAULT '',
+			message_id INTEGER NOT NULL DEFAULT 0,
+			found INTEGER NOT NULL DEFAULT 0,
+			consumed INTEGER NOT NULL DEFAULT 0,
+			blocked INTEGER NOT NULL DEFAULT 0,
+			block_reason TEXT NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE INDEX IF NOT EXISTS idx_bot_audit_created ON bot_audit_logs(id DESC);
 	`); err != nil {
 		return fmt.Errorf("创建辅助表失败: %w", err)
 	}
@@ -502,6 +550,109 @@ func (s *Store) applyOTPBackfillBatch(patches []otpBackfillPatch) error {
 		return fmt.Errorf("提交邮件回填批次事务失败: %w", err)
 	}
 	return nil
+}
+
+const otpMetaBackfillKey = "migration_otp_meta_v2"
+
+type otpMetaPatch struct {
+	id       int64
+	ttl      int
+	platform string
+}
+
+func (s *Store) applyOTPMetaBackfillBatch(patches []otpMetaPatch) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启 OTP 元数据回填批次事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, p := range patches {
+		if _, err := tx.Exec(
+			`UPDATE messages SET otp_ttl_sec = ?, otp_platform = ? WHERE id = ?`,
+			p.ttl, p.platform, p.id,
+		); err != nil {
+			return fmt.Errorf("更新邮件 #%d OTP 元数据失败: %w", p.id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交 OTP 元数据回填批次事务失败: %w", err)
+	}
+	return nil
+}
+
+// backfillOTPMetadataOnce 为存量验证码与确认链接邮件一次性重算补齐/纠偏 otp_ttl_sec 与 otp_platform 字段
+func (s *Store) backfillOTPMetadataOnce() error {
+	var done string
+	err := s.readDB.QueryRow(`SELECT value FROM settings WHERE key = ?`, otpMetaBackfillKey).Scan(&done)
+	if err == nil && done == "1" {
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+
+	var lastID int64
+	for {
+		rows, qErr := s.readDB.Query(`
+			SELECT id, from_address, subject, text_body, html_body, otp_ttl_sec, otp_platform
+			FROM messages
+			WHERE id > ? AND is_deleted = 0 AND direction != 'outbound'
+			  AND (otp_code != '' OR verify_url != '')
+			ORDER BY id ASC
+			LIMIT ?
+		`, lastID, otpBackfillBatchSize)
+		if qErr != nil {
+			return qErr
+		}
+		var patches []otpMetaPatch
+		count := 0
+		for rows.Next() {
+			var id int64
+			var fromAddr, subj, textB, htmlB, curPlat string
+			var curTTL int
+			if scanErr := rows.Scan(&id, &fromAddr, &subj, &textB, &htmlB, &curTTL, &curPlat); scanErr != nil {
+				_ = rows.Close()
+				return scanErr
+			}
+			count++
+			lastID = id
+			ttl := otp.ExtractTTLSeconds(subj, textB, htmlB)
+			plat, _ := otp.InferPlatformAndDomain(fromAddr)
+			if plat == "" {
+				plat = curPlat
+			}
+			if ttl != curTTL || plat != curPlat {
+				patches = append(patches, otpMetaPatch{id: id, ttl: ttl, platform: plat})
+			}
+		}
+		rowsErr := rows.Err()
+		_ = rows.Close()
+		if rowsErr != nil {
+			return rowsErr
+		}
+
+		if len(patches) > 0 {
+			if err := s.applyOTPMetaBackfillBatch(patches); err != nil {
+				return err
+			}
+		}
+		if count < otpBackfillBatchSize {
+			break
+		}
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err = s.writeDB.Exec(`
+		INSERT INTO settings(key, value, updated_at)
+		VALUES(?, '1', ?)
+		ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at
+	`, otpMetaBackfillKey, time.Now().UTC())
+	return err
 }
 
 func (s *Store) ensureColumn(table, col, def string) error {

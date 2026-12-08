@@ -350,3 +350,101 @@ func TestTGBotPollerReloadAndStopRaceFree(t *testing.T) {
 		t.Fatalf("unexpected getUpdates calls after Stop(): before=%d after=%d", pollsAtStop, totalPolls.Load())
 	}
 }
+
+func TestTelegramCopyTextButtonMarkup(t *testing.T) {
+	text, markup := formatTGIncomingMessage(store.MessageSummary{
+		AccountEmail: "dev@example.com",
+		FromName:     "GitHub",
+		FromAddress:  "noreply@github.com",
+		ToAddress:    "dev@example.com",
+		Subject:      "GitHub Code",
+		OTPCode:      "849201",
+		VerifyURL:    "https://github.com/login/device",
+	}, "https://mail.example.com")
+	if !strings.Contains(text, "849201") || markup == nil {
+		t.Fatalf("expected OTP text and inline markup, got text=%q markup=%v", text, markup)
+	}
+	mMap, ok := markup.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected markup type: %T", markup)
+	}
+	kb, ok := mMap["inline_keyboard"].([][]map[string]any)
+	if !ok || len(kb) < 2 {
+		t.Fatalf("expected 2 rows in inline_keyboard, got %+v", mMap)
+	}
+	copyObj, ok := kb[0][0]["copy_text"].(map[string]string)
+	if !ok || copyObj["text"] != "849201" {
+		t.Fatalf("expected Bot API 7.11 copy_text=849201 in row 0, got %+v", kb[0][0])
+	}
+}
+
+func TestTGBotOffsetTokenIsolationAndPostMethodCheck(t *testing.T) {
+	tokA := "111111111:AAHFirstBotSecret_TokenA"
+	tokB := "222222222:AAHSecondBotSecret_TokenB"
+
+	keyA := tgUpdateOffsetKVKey(tokA)
+	keyB := tgUpdateOffsetKVKey(tokB)
+	if !strings.HasPrefix(keyA, "tg_last_update_id:") || len(keyA) != len("tg_last_update_id:")+16 {
+		t.Fatalf("unexpected offset kv key format: %q", keyA)
+	}
+	if keyA == keyB || strings.Contains(keyA, "AAHFirst") {
+		t.Fatalf("expected distinct hashed offset keys without raw secret: keyA=%q keyB=%q", keyA, keyB)
+	}
+
+	var statusToReturn atomic.Int32
+	var bodyToReturn atomic.Value
+	statusToReturn.Store(http.StatusUnauthorized)
+	bodyToReturn.Store(`{"ok":false,"description":"Unauthorized: bad token 111111111:AAHFirstBotSecret_TokenA"}`)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(int(statusToReturn.Load()))
+		_, _ = w.Write([]byte(bodyToReturn.Load().(string)))
+	}))
+	defer ts.Close()
+
+	origBase := tgAPIBase
+	origFactory := newTGHTTPClient
+	tgAPIBase = ts.URL
+	newTGHTTPClient = func(_ string) (*http.Client, error) {
+		return &http.Client{Transport: &http.Transport{}}, nil
+	}
+	t.Cleanup(func() {
+		tgAPIBase = origBase
+		newTGHTTPClient = origFactory
+	})
+
+	// 1. HTTP 401 或 ok=false 必须返回经 sanitizeTGError 脱敏的错误
+	err := SyncTelegramBotCommands(context.Background(), TGBotConfig{
+		Enabled:  true,
+		BotToken: tokA,
+		ChatID:   "10001",
+	})
+	if err == nil {
+		t.Fatalf("expected SyncTelegramBotCommands to fail on 401/ok=false")
+	}
+	if strings.Contains(err.Error(), tokA) || strings.Contains(err.Error(), "AAHFirstBotSecret") {
+		t.Fatalf("postTGAPIMethod leaked raw bot token in error: %v", err)
+	}
+
+	// 2. HTTP 200 但 ok=false 同样必须返回错误
+	statusToReturn.Store(http.StatusOK)
+	bodyToReturn.Store(`{"ok":false,"description":"Bad Request: commands invalid"}`)
+	if err := SyncTelegramBotCommands(context.Background(), TGBotConfig{
+		Enabled:  true,
+		BotToken: tokA,
+		ChatID:   "10001",
+	}); err == nil {
+		t.Fatalf("expected SyncTelegramBotCommands to fail on HTTP 200 with ok=false")
+	}
+
+	// 3. HTTP 200 且 ok=true 正常成功
+	bodyToReturn.Store(`{"ok":true,"result":true}`)
+	if err := SyncTelegramBotCommands(context.Background(), TGBotConfig{
+		Enabled:  true,
+		BotToken: tokA,
+		ChatID:   "10001",
+	}); err != nil {
+		t.Fatalf("expected SyncTelegramBotCommands to succeed on ok=true, got: %v", err)
+	}
+}

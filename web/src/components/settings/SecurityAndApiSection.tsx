@@ -517,7 +517,7 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
                 const base = (
                   settings.public_url || window.location.origin
                 ).replace(/\/$/, '');
-                const cmd = `curl -s -H "Authorization: Bearer ${freshApiToken}" "${base}/api/v1/otp/latest?within=10m&wait=25s"`;
+                const cmd = `curl -s -H "Authorization: Bearer ${freshApiToken}" "${base}/api/v1/otp/latest?within=10m&redact=1&wait=25s"`;
                 await copyText(cmd);
                 triggerCopiedTokenType('curl', 1800);
               }}
@@ -544,10 +544,17 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
             {tr('长轮询接码接口:', 'Long-poll endpoint:')}{' '}
             <code className="font-mono">
               {tr(
-                'GET /api/v1/otp/latest?to=邮箱&wait=25s&after_id=0',
-                'GET /api/v1/otp/latest?to=EMAIL&wait=25s&after_id=0'
+                'GET /api/v1/otp/latest?to=邮箱&redact=1&wait=25s&after_id=0',
+                'GET /api/v1/otp/latest?to=EMAIL&redact=1&wait=25s&after_id=0'
               )}
             </code>
+            <br />
+            <span className="text-slate-500 dark:text-slate-400">
+              {tr(
+                '提示：如需创建受独立邮箱白名单隔离的零正文子 Bot 令牌（mhb_*），可在 TeleMail (/tg)「验证码速递 Bot」中发送 /newbot 创建。',
+                'Tip: For whitelist-isolated zero-content sub-bot tokens (mhb_*), open TeleMail (/tg) → OTP Express Bot and send /newbot.'
+              )}
+            </span>
           </div>
         ) : (
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">

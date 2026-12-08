@@ -41,8 +41,11 @@ import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import { parseAccountConnectionError } from '../utils/accountError';
 import {
+  OFFICIAL_FEEDBACK_BOT_HANDLE,
   OFFICIAL_FEEDBACK_EMAIL,
   buildOfficialFeedbackMailto,
+  getOfficialFeedbackBotName,
+  isOfficialFeedbackEmail,
 } from '../utils/officialFeedback';
 import { shouldAutoLoadNextOnScroll } from '../utils/pagination';
 import { formatLocalizedRelativeTime } from '../utils/time';
@@ -334,10 +337,10 @@ export const MessageList: React.FC<MessageListProps> = ({
               type="button"
               onClick={onClickFeedback}
               title={tr(
-                'MailLite 官方反馈 (feedback@maillite.dev)',
-                'MailLite Official Feedback (feedback@maillite.dev)'
+                'MailLite 官方反馈 Bot (feedback@maillite.dev)',
+                'MailLite Feedback Bot (feedback@maillite.dev)'
               )}
-              aria-label={tr('官方反馈', 'Official Feedback')}
+              aria-label={tr('官方反馈 Bot', 'Feedback Bot')}
               className={`${
                 sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'
               } relative p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-white/[0.07] transition-colors cursor-pointer`}
@@ -537,7 +540,7 @@ export const MessageList: React.FC<MessageListProps> = ({
                 {selectedFilter === 'spam'
                   ? tr('垃圾邮件', 'Spam')
                   : selectedFilter === 'feedback'
-                  ? tr('官方反馈', 'Feedback')
+                  ? tr('官方反馈 Bot', 'Feedback Bot')
                   : tr('已发送', 'Sent')}
               </span>
             )}
@@ -869,11 +872,14 @@ export const MessageList: React.FC<MessageListProps> = ({
                   sizeClass="w-10 h-10 mb-2.5"
                   roundedClass="rounded-xl"
                 />
-                <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                  {tr('MailLite 官方反馈', 'MailLite Official Feedback')}
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  <span>{getOfficialFeedbackBotName(tr)}</span>
+                  <span className="px-1.5 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9.5px] font-bold tracking-wider uppercase">
+                    BOT
+                  </span>
                 </div>
                 <div className="mt-0.5 text-[11px] font-mono text-slate-400 dark:text-slate-500">
-                  {OFFICIAL_FEEDBACK_EMAIL}
+                  {OFFICIAL_FEEDBACK_BOT_HANDLE} · {OFFICIAL_FEEDBACK_EMAIL}
                 </div>
                 <p className="mt-2 text-[11.5px] leading-relaxed text-slate-500 dark:text-slate-400">
                   {IS_LITE_EDITION
@@ -955,15 +961,26 @@ export const MessageList: React.FC<MessageListProps> = ({
             {messages.map((msg) => {
               const selected = selectedMessageId === msg.id;
               const isOutbound = msg.direction === 'outbound';
+              const isPeerFeedbackBot = isOutbound
+                ? isOfficialFeedbackEmail(msg.to_address)
+                : isOfficialFeedbackEmail(msg.from_address);
               const sender = isOutbound
                 ? `${tr('发至: ', 'To: ')}${
-                    msg.to_address || tr('未知收件人', 'Unknown')
+                    isPeerFeedbackBot
+                      ? getOfficialFeedbackBotName(tr)
+                      : msg.to_address || tr('未知收件人', 'Unknown')
                   }`
+                : isPeerFeedbackBot
+                ? getOfficialFeedbackBotName(tr)
                 : msg.from_name ||
                   msg.from_address ||
                   tr('未知发件人', 'Unknown Sender');
               const avatarAddress = isOutbound ? msg.to_address : msg.from_address;
-              const avatarName = isOutbound ? msg.to_address : msg.from_name;
+              const avatarName = isPeerFeedbackBot
+                ? 'MailLite'
+                : isOutbound
+                ? msg.to_address
+                : msg.from_name;
               const isCopied = copiedId === msg.id;
               const shortAcc =
                 msg.account_name ||
@@ -1024,6 +1041,11 @@ export const MessageList: React.FC<MessageListProps> = ({
                         >
                           {sender}
                         </span>
+                        {isPeerFeedbackBot && (
+                          <span className="shrink-0 px-1 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9px] font-bold tracking-wider uppercase">
+                            BOT
+                          </span>
+                        )}
 
                         {shortAcc && (
                           <span className="inline-flex items-center gap-1 text-[10.5px] text-slate-400 dark:text-tg-subtle shrink-0 max-w-[106px] truncate">

@@ -195,23 +195,25 @@ func (s *Server) handleTestTelegramBot(w http.ResponseWriter, r *http.Request) {
 		pubURL = saved.PublicURL
 	}
 
-	err = notify.SendTelegramBotNotifications(r.Context(), []store.MessageSummary{
-		{
-			AccountEmail: "demo@gmail.com",
-			FromName:     "TeleMail Bot",
-			FromAddress:  "bot@mailbox.local",
-			Subject:      "Telegram Bot 实时推送与查码通道已打通（支持发送 /otp 随时查码）",
-			OTPCode:      "886420",
-			VerifyURL:    "https://example.com/verify?token=demo",
-		},
-	}, notify.TGBotConfig{
+	tgCfg := notify.TGBotConfig{
 		Enabled:   true,
 		BotToken:  token,
 		ChatID:    chatID,
 		OnlyOTP:   false,
 		PublicURL: pubURL,
 		ProxyURL:  mail.ResolveEffectiveProxy("auto_proxy", "", saved.GlobalProxy),
-	})
+	}
+	_ = notify.SyncTelegramBotCommands(r.Context(), tgCfg)
+	err = notify.SendTelegramBotNotifications(r.Context(), []store.MessageSummary{
+		{
+			AccountEmail: "demo@example.com",
+			FromName:     "TeleMail Bot",
+			FromAddress:  "bot@mailbox.local",
+			Subject:      "Telegram Bot 实时推送与查码通道已打通（支持发送 /otp 随时查码与一键复制）",
+			OTPCode:      "886420",
+			VerifyURL:    "https://example.com/verify?token=demo",
+		},
+	}, tgCfg)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
