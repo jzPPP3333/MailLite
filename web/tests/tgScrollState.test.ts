@@ -402,7 +402,7 @@ function assert(cond: unknown, msg: string): void {
 
 // 9. 还原核心 Bug 现场：从无滚动条短对话切换到长对话，首帧阻断提前消费 settledScopeKey 并在新消息到达帧可靠置底
 {
-  const shortIdentity = 'sender:254674432@qq.com';
+  const shortIdentity = 'sender:10002@qq.com';
   const shortScope = buildTGStreamScopeKey({
     chatIdentity: shortIdentity,
     chatKind: 'sender',
@@ -444,7 +444,7 @@ function assert(cond: unknown, msg: string): void {
     accountScopeId: 0,
   });
 
-  // Render #1：activeChat 已切到 Microsoft，但父组件 useEffect 尚未触发 loadChatMessages（loadingChat 仍为 false，messagesDesc 仍是雪山的 2 封）
+  // Render #1：activeChat 已切到 Microsoft，但父组件 useEffect 尚未触发 loadChatMessages（loadingChat 仍为 false，messagesDesc 仍是联系人甲的 2 封）
   const frame1Snapshot = resolveActiveRoomStreamSnapshot({
     activeChatIdentity: longIdentity,
     targetScopeKey: longScope,

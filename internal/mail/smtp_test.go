@@ -468,7 +468,7 @@ func TestFlushSentAppendOpsIdempotentWithServerAutoSaveAndUIDPlus(t *testing.T) 
 	defer st.Close()
 
 	acc, err := st.CreateAccount(store.AccountInput{
-		Email:     "hadeweix@foxmail.com",
+		Email:     "alex.demo@foxmail.com",
 		Provider:  "qq",
 		IMAPHost:  "imap.qq.com",
 		IMAPPort:  993,
@@ -485,14 +485,14 @@ func TestFlushSentAppendOpsIdempotentWithServerAutoSaveAndUIDPlus(t *testing.T) 
 		MessageID:   "msg-append-1@foxmail.com",
 		Subject:     "Need client APPEND",
 		FromAddress: acc.Email,
-		ToAddress:   "feedback@pixpin.cn",
+		ToAddress:   "support@example.org",
 		ReceivedAt:  time.Now(),
 		TextBody:    "Hello via TeleMail",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw1, err := buildOutgoingMIME("Peace", acc.Email, "feedback@pixpin.cn", "", "Need client APPEND", "Hello via TeleMail", "<msg-append-1@foxmail.com>", "", "", time.Now(), nil)
+	raw1, err := buildOutgoingMIME("Alex", acc.Email, "support@example.org", "", "Need client APPEND", "Hello via TeleMail", "<msg-append-1@foxmail.com>", "", "", time.Now(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -503,14 +503,14 @@ func TestFlushSentAppendOpsIdempotentWithServerAutoSaveAndUIDPlus(t *testing.T) 
 		MessageID:   "msg-autosaved-2@foxmail.com",
 		Subject:     "Already saved by QQ SMTP",
 		FromAddress: acc.Email,
-		ToAddress:   "feedback@pixpin.cn",
+		ToAddress:   "support@example.org",
 		ReceivedAt:  time.Now(),
 		TextBody:    "Server saved copy",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw2, err := buildOutgoingMIME("Peace", acc.Email, "feedback@pixpin.cn", "", "Already saved by QQ SMTP", "Server saved copy", "<msg-autosaved-2@foxmail.com>", "", "", time.Now(), nil)
+	raw2, err := buildOutgoingMIME("Alex", acc.Email, "support@example.org", "", "Already saved by QQ SMTP", "Server saved copy", "<msg-autosaved-2@foxmail.com>", "", "", time.Now(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

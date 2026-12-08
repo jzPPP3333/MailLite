@@ -235,10 +235,10 @@ func TestParseRawMessageWithAccountHintSinglePass(t *testing.T) {
 		"MIME-Version: 1.0",
 		"Content-Type: text/plain; charset=utf-8",
 		"",
-		"1815974036，您好：您的登录验证码是 739104，请在 10 分钟内使用。",
+		"1234567890，您好：您的登录验证码是 739104，请在 10 分钟内使用。",
 	}, "\r\n")
 
-	parsed, err := ParseRawMessage([]byte(raw), t.TempDir(), 1, 77, time.Now(), "1815974036@qq.com")
+	parsed, err := ParseRawMessage([]byte(raw), t.TempDir(), 1, 77, time.Now(), "1234567890@qq.com")
 	if err != nil {
 		t.Fatalf("ParseRawMessage 失败: %v", err)
 	}
@@ -294,7 +294,7 @@ func TestSyncFullHistoryIgnoresMalformedQQBodyStructureAndConvergesOnExpunge(t *
 	defer st.Close()
 
 	acc, err := st.CreateAccount(store.AccountInput{
-		Email:             "1815974036@qq.com",
+		Email:             "1234567890@qq.com",
 		Provider:          "qq",
 		IMAPHost:          "imap.qq.com",
 		IMAPPort:          993,
@@ -308,7 +308,7 @@ func TestSyncFullHistoryIgnoresMalformedQQBodyStructureAndConvergesOnExpunge(t *
 
 	raw101 := strings.Join([]string{
 		"From: Security <security@example.com>",
-		"To: 1815974036@qq.com",
+		"To: 1234567890@qq.com",
 		"Subject: 登录验证码",
 		"MIME-Version: 1.0",
 		"Content-Type: text/plain; charset=utf-8",
@@ -317,7 +317,7 @@ func TestSyncFullHistoryIgnoresMalformedQQBodyStructureAndConvergesOnExpunge(t *
 	}, "\r\n")
 	raw102 := strings.Join([]string{
 		"From: Postmaster <postmaster@qq.com>",
-		"To: 1815974036@qq.com",
+		"To: 1234567890@qq.com",
 		"Subject: 历史系统退信（含嵌套 message/rfc822）",
 		"MIME-Version: 1.0",
 		"Content-Type: multipart/mixed; boundary=\"qq-bound\"",
@@ -421,7 +421,7 @@ func TestSyncFullHistoryLargeMailMalformedBodyStructureFallback(t *testing.T) {
 	defer st.Close()
 
 	acc, err := st.CreateAccount(store.AccountInput{
-		Email:             "1815974036@qq.com",
+		Email:             "1234567890@qq.com",
 		Provider:          "qq",
 		IMAPHost:          "imap.qq.com",
 		IMAPPort:          993,
@@ -435,7 +435,7 @@ func TestSyncFullHistoryLargeMailMalformedBodyStructureFallback(t *testing.T) {
 
 	rawLarge := strings.Join([]string{
 		"From: Archive <archive@qq.com>",
-		"To: 1815974036@qq.com",
+		"To: 1234567890@qq.com",
 		"Subject: 超大历史邮件非标结构降级验证",
 		"MIME-Version: 1.0",
 		"Content-Type: text/plain; charset=utf-8",
@@ -786,7 +786,7 @@ func TestSyncIncrementalFoxmailTrailingSpaceFetchAndOutboundUIDNextConvergence(t
 	defer st.Close()
 
 	acc, err := st.CreateAccount(store.AccountInput{
-		Email:     "hadeweix@foxmail.com",
+		Email:     "alex.demo@foxmail.com",
 		Provider:  "qq",
 		IMAPHost:  "imap.qq.com",
 		IMAPPort:  993,
@@ -804,7 +804,7 @@ func TestSyncIncrementalFoxmailTrailingSpaceFetchAndOutboundUIDNextConvergence(t
 
 	rawReply102 := strings.Join([]string{
 		"From: Friend <friend@example.com>",
-		"To: hadeweix@foxmail.com",
+		"To: alex.demo@foxmail.com",
 		"Subject: Re: 你好，收到你的邮件了",
 		"MIME-Version: 1.0",
 		"Content-Type: text/plain; charset=utf-8",
@@ -1052,7 +1052,7 @@ func TestDiscoverAndSyncSentMailboxAsOutboundReadWithoutOTPNoise(t *testing.T) {
 	defer st.Close()
 
 	acc, err := st.CreateAccount(store.AccountInput{
-		Email:             "hadeweix@foxmail.com",
+		Email:             "alex.demo@foxmail.com",
 		Provider:          "qq",
 		IMAPHost:          "imap.qq.com",
 		IMAPPort:          993,
@@ -1066,8 +1066,8 @@ func TestDiscoverAndSyncSentMailboxAsOutboundReadWithoutOTPNoise(t *testing.T) {
 
 	// 故意在已发送邮件正文中放入形似验证码的 6 位数字且不带 \Seen 标志，验证同步后强制 outbound + 已读 + 清空 OTP
 	sentRaw := strings.Join([]string{
-		`From: "" <hadeweix@foxmail.com>`,
-		`To: "feedback" <feedback@pixpin.cn>`,
+		`From: "" <alex.demo@foxmail.com>`,
+		`To: "support" <support@example.org>`,
 		"Subject: Callout suggestion",
 		"Date: Sat, 01 Aug 2026 23:58:00 +0800",
 		"Message-ID: <qq-sent-501@foxmail.com>",

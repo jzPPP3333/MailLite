@@ -241,7 +241,7 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 		t.Fatalf("初始化库失败: %v", err)
 	}
 	acc, err := st.CreateAccount(AccountInput{
-		Email:    "1815974036@qq.com",
+		Email:    "1234567890@qq.com",
 		Provider: "qq",
 		IMAPHost: "imap.qq.com",
 		IMAPPort: 993,
@@ -253,15 +253,15 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 	msgID, _, err := st.SaveMessage(MessageInsert{
 		AccountID:   acc.ID,
 		UID:         567,
-		Subject:     "[OpenMinds 公益站] 邮箱验证码",
-		FromName:    "OpenMinds 公益站",
-		FromAddress: "noreply@openminds.one",
-		ToAddress:   "1815974036@qq.com",
+		Subject:     "[示例服务站] 邮箱验证码",
+		FromName:    "示例服务站",
+		FromAddress: "noreply@service.example.com",
+		ToAddress:   "1234567890@qq.com",
 		ReceivedAt:  time.Now(),
 		Snippet:     `body { margin: 0; padding: 24px; background: #f4f4f5; }`,
-		TextBody:    `body { margin: 0; padding: 24px; background: #f4f4f5; } 邮箱验证码 1815974036，您好： 您的验证码是： 271099 验证码将在 15 分钟后失效。`,
-		HTMLBody:    `<!DOCTYPE html><html><head><style>body { margin: 0; padding: 24px; background: #f4f4f5; }</style></head><body><div><h1>邮箱验证码</h1><p>1815974036，您好：</p><p>您的验证码是：</p><p>271099</p><p>验证码将在 15 分钟后失效。</p></div></body></html>`,
-		OTPCode:     "18159740",
+		TextBody:    `body { margin: 0; padding: 24px; background: #f4f4f5; } 邮箱验证码 1234567890，您好： 您的验证码是： 271099 验证码将在 15 分钟后失效。`,
+		HTMLBody:    `<!DOCTYPE html><html><head><style>body { margin: 0; padding: 24px; background: #f4f4f5; }</style></head><body><div><h1>邮箱验证码</h1><p>1234567890，您好：</p><p>您的验证码是：</p><p>271099</p><p>验证码将在 15 分钟后失效。</p></div></body></html>`,
+		OTPCode:     "12345678",
 	})
 	if err != nil {
 		t.Fatalf("插入污染测试邮件失败: %v", err)
@@ -281,7 +281,7 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 			Subject:     "安全警报：检测到新设备或新位置登录尝试",
 			FromName:    "Spaceship",
 			FromAddress: "alert@spaceship.com",
-			ToAddress:   "1815974036@qq.com",
+			ToAddress:   "1234567890@qq.com",
 			ReceivedAt:  time.Now(),
 			Snippet:     "只需将临时验证码复制并粘贴到 Spaceship 网站上的验证表单中。",
 			TextBody:    "只需将临时验证码复制并粘贴到 Spaceship 网站上的验证表单中。\n\n6634f0\n\n该代码将在发出请求后三十分钟失效。\n\n用户名：\n\nUser3333",
@@ -1078,7 +1078,7 @@ func TestBackfillOTPBatchedPagination(t *testing.T) {
 		t.Fatalf("初始化库失败: %v", err)
 	}
 	acc, err := st.CreateAccount(AccountInput{
-		Email:    "1815974036@qq.com",
+		Email:    "1234567890@qq.com",
 		Provider: "qq",
 		IMAPHost: "imap.qq.com",
 		IMAPPort: 993,
@@ -1100,12 +1100,12 @@ func TestBackfillOTPBatchedPagination(t *testing.T) {
 			Subject:     fmt.Sprintf("验证码 #%d", i),
 			FromName:    "VerifyBot",
 			FromAddress: "noreply@verify.example",
-			ToAddress:   "1815974036@qq.com",
+			ToAddress:   "1234567890@qq.com",
 			ReceivedAt:  now.Add(-time.Duration(i) * time.Second),
 			Snippet:     `body { margin: 0; padding: 12px; }`,
-			TextBody:    fmt.Sprintf(`body { margin: 0; padding: 12px; } 1815974036 您好，验证码是 %s`, code),
-			HTMLBody:    fmt.Sprintf(`<html><head><style>body { margin: 0; padding: 12px; }</style></head><body><p>1815974036，您好：</p><p>您的验证码是：%s</p></body></html>`, code),
-			OTPCode:     "18159740",
+			TextBody:    fmt.Sprintf(`body { margin: 0; padding: 12px; } 1234567890 您好，验证码是 %s`, code),
+			HTMLBody:    fmt.Sprintf(`<html><head><style>body { margin: 0; padding: 12px; }</style></head><body><p>1234567890，您好：</p><p>您的验证码是：%s</p></body></html>`, code),
+			OTPCode:     "12345678",
 		})
 		if err != nil {
 			t.Fatalf("插入第 %d 封测试邮件失败: %v", i, err)
@@ -1641,8 +1641,8 @@ func TestSentSyncConversationMergeAndMessageIDDedupe(t *testing.T) {
 	defer st.Close()
 
 	acc, err := st.CreateAccount(AccountInput{
-		Email:       "hadeweix@foxmail.com",
-		DisplayName: "Peace",
+		Email:       "alex.demo@foxmail.com",
+		DisplayName: "Alex",
 		Provider:    "qq",
 		IMAPHost:    "imap.qq.com",
 		IMAPPort:    993,
@@ -1664,8 +1664,8 @@ func TestSentSyncConversationMergeAndMessageIDDedupe(t *testing.T) {
 		MessageID:   "<sent-aug01@foxmail.com>",
 		Subject:     "【功能建议】希望标注工具支持带引线/指针的卡片文本框",
 		FromName:    "",
-		FromAddress: "hadeweix@foxmail.com",
-		ToAddress:   `"feedback" <feedback@pixpin.cn>`,
+		FromAddress: "alex.demo@foxmail.com",
+		ToAddress:   `"support" <support@example.org>`,
 		ReceivedAt:  sentTime,
 		Snippet:     "在做软件教程、产品需求文档、UI 设计反馈时用的引线卡片标注",
 		TextBody:    "在做软件教程、产品需求文档、UI 设计反馈时用的引线卡片标注",
@@ -1681,11 +1681,11 @@ func TestSentSyncConversationMergeAndMessageIDDedupe(t *testing.T) {
 		AccountID:   acc.ID,
 		Mailbox:     "INBOX",
 		UID:         12,
-		MessageID:   "<reply-aug03@pixpin.cn>",
+		MessageID:   "<reply-aug03@example.org>",
 		Subject:     "回复：【功能建议】希望标注工具支持带引线/指针的卡片文本框",
-		FromName:    "PixPin反馈与建议",
-		FromAddress: "feedback@pixpin.cn",
-		ToAddress:   "hadeweix@foxmail.com",
+		FromName:    "示例产品反馈与建议",
+		FromAddress: "support@example.org",
+		ToAddress:   "alex.demo@foxmail.com",
 		ReceivedAt:  replyTime,
 		Snippet:     "感谢反馈，这个功能需求我们已经记录下来",
 		TextBody:    "感谢反馈，这个功能需求我们已经记录下来，后续会结合整体规划持续评估。",
@@ -1696,7 +1696,7 @@ func TestSentSyncConversationMergeAndMessageIDDedupe(t *testing.T) {
 		t.Fatalf("同步 INBOX 回复入库异常: id=%d, inserted=%v, err=%v", inboxReplyID, insertedReply, err)
 	}
 
-	// 验证 TeleMail 对话视图：自动合并为同一个 feedback@pixpin.cn 会话，共 2 封往来，且联系人显示对方名字而非自己
+	// 验证 TeleMail 对话视图：自动合并为同一个 support@example.org 会话，共 2 封往来，且联系人显示对方名字而非自己
 	bundle, err := st.QueryTGThreadsView("sender", ThreadQuery{AccountID: acc.ID})
 	if err != nil {
 		t.Fatalf("QueryTGThreadsView 失败: %v", err)
@@ -1705,13 +1705,13 @@ func TestSentSyncConversationMergeAndMessageIDDedupe(t *testing.T) {
 		t.Fatalf("期望收发合并为 1 个联系人对话，实际 got=%d (%+v)", len(bundle.Senders), bundle.Senders)
 	}
 	th := bundle.Senders[0]
-	if th.SenderKey != "feedback@pixpin.cn" || th.SenderName != "PixPin反馈与建议" || th.TotalCount != 2 || th.OutboundCount != 1 {
+	if th.SenderKey != "support@example.org" || th.SenderName != "示例产品反馈与建议" || th.TotalCount != 2 || th.OutboundCount != 1 {
 		t.Fatalf("会话聚合元数据不预期: %+v", th)
 	}
 
 	bubbles, chatTotal, err := st.ListChatMessages(ChatMessageQuery{
 		AccountID: acc.ID,
-		SenderKey: "feedback@pixpin.cn",
+		SenderKey: "support@example.org",
 	})
 	if err != nil || chatTotal != 2 || len(bubbles) != 2 {
 		t.Fatalf("ListChatMessages 往来气泡数量不符: total=%d, len=%d, err=%v", chatTotal, len(bubbles), err)
@@ -1733,9 +1733,9 @@ func TestSentSyncConversationMergeAndMessageIDDedupe(t *testing.T) {
 		AccountID:   acc.ID,
 		MessageID:   "smtp-local-99@foxmail.com",
 		Subject:     "追加补充使用场景",
-		FromName:    "Peace",
-		FromAddress: "hadeweix@foxmail.com",
-		ToAddress:   "feedback@pixpin.cn, pm@pixpin.cn",
+		FromName:    "Alex",
+		FromAddress: "alex.demo@foxmail.com",
+		ToAddress:   "support@example.org, pm@example.org",
 		ReceivedAt:  replyTime.Add(10 * time.Minute),
 		Snippet:     "补充一张示意图",
 		TextBody:    "补充一张示意图",
@@ -1753,9 +1753,9 @@ func TestSentSyncConversationMergeAndMessageIDDedupe(t *testing.T) {
 		UID:         89,
 		MessageID:   "<smtp-local-99@foxmail.com>",
 		Subject:     "追加补充使用场景",
-		FromName:    "Peace",
-		FromAddress: "hadeweix@foxmail.com",
-		ToAddress:   "feedback@pixpin.cn, pm@pixpin.cn",
+		FromName:    "Alex",
+		FromAddress: "alex.demo@foxmail.com",
+		ToAddress:   "support@example.org, pm@example.org",
 		ReceivedAt:  replyTime.Add(10 * time.Minute),
 		Snippet:     "补充一张示意图",
 		TextBody:    "补充一张示意图",
@@ -1777,10 +1777,10 @@ func TestSentSyncConversationMergeAndMessageIDDedupe(t *testing.T) {
 		t.Fatalf("合并后已发送总数应为 2（无重复双份），实际 got=%d", sentAfterMerge)
 	}
 
-	// 多收件人发信同样提取主收件人 feedback@pixpin.cn 并入原会话，此时往来总数升至 3
+	// 多收件人发信同样提取主收件人 support@example.org 并入原会话，此时往来总数升至 3
 	_, chatTotalAfter, _ := st.ListChatMessages(ChatMessageQuery{
 		AccountID: acc.ID,
-		SenderKey: "feedback@pixpin.cn",
+		SenderKey: "support@example.org",
 	})
 	if chatTotalAfter != 3 {
 		t.Fatalf("多收件人已发邮件应并入主收件人对话 (want 3), got=%d", chatTotalAfter)
@@ -1791,8 +1791,8 @@ func TestSentSyncConversationMergeAndMessageIDDedupe(t *testing.T) {
 		AccountID:   acc.ID,
 		MessageID:   "self-note-1@foxmail.com",
 		Subject:     "备忘录",
-		FromAddress: "hadeweix@foxmail.com",
-		ToAddress:   "hadeweix@foxmail.com",
+		FromAddress: "alex.demo@foxmail.com",
+		ToAddress:   "alex.demo@foxmail.com",
 		ReceivedAt:  replyTime.Add(20 * time.Minute),
 		TextBody:    "发给自己的备忘",
 	})
@@ -1805,8 +1805,8 @@ func TestSentSyncConversationMergeAndMessageIDDedupe(t *testing.T) {
 		UID:         99,
 		MessageID:   "self-note-1@foxmail.com",
 		Subject:     "备忘录",
-		FromAddress: "hadeweix@foxmail.com",
-		ToAddress:   "hadeweix@foxmail.com",
+		FromAddress: "alex.demo@foxmail.com",
+		ToAddress:   "alex.demo@foxmail.com",
 		ReceivedAt:  replyTime.Add(20 * time.Minute),
 		TextBody:    "发给自己的备忘",
 		Direction:   "inbound",
@@ -1821,8 +1821,8 @@ func TestSentSyncConversationMergeAndMessageIDDedupe(t *testing.T) {
 		AccountID:   acc.ID,
 		MessageID:   "quick-delete-1@foxmail.com",
 		Subject:     "发错秒删测试",
-		FromAddress: "hadeweix@foxmail.com",
-		ToAddress:   "feedback@pixpin.cn",
+		FromAddress: "alex.demo@foxmail.com",
+		ToAddress:   "support@example.org",
 		ReceivedAt:  replyTime.Add(25 * time.Minute),
 		TextBody:    "秒删不应复活",
 		Attachments: []Attachment{
@@ -1842,8 +1842,8 @@ func TestSentSyncConversationMergeAndMessageIDDedupe(t *testing.T) {
 		UID:         105,
 		MessageID:   "quick-delete-1@foxmail.com",
 		Subject:     "发错秒删测试",
-		FromAddress: "hadeweix@foxmail.com",
-		ToAddress:   "feedback@pixpin.cn",
+		FromAddress: "alex.demo@foxmail.com",
+		ToAddress:   "support@example.org",
 		ReceivedAt:  replyTime.Add(25 * time.Minute),
 		TextBody:    "秒删不应复活",
 		Direction:   "outbound",
@@ -1902,7 +1902,7 @@ func TestUpdateAccountClearsStaleErrorOnReauthOrDisable(t *testing.T) {
 	defer st.Close()
 
 	acc, err := st.CreateAccount(AccountInput{
-		Email:    "ilikegeminiai@gmail.com",
+		Email:    "demo.reader@gmail.com",
 		Provider: "gmail",
 		IMAPHost: "imap.gmail.com",
 		IMAPPort: 993,

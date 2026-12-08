@@ -28,20 +28,20 @@ func TestExtractOTP(t *testing.T) {
 			want:    "481920",
 		},
 		{
-			name:    "OpenMinds 公益站：10位QQ号称呼与CSS污染绝不截断误判为18159740",
-			subject: "[OpenMinds 公益站] 邮箱验证码",
-			text:    `body { margin: 0; padding: 24px; background: #f4f4f5; } .container { max-width: 640px; } 邮箱验证码 1815974036，您好： 您的验证码是： 271099 验证码将在 15 分钟后失效。`,
+			name:    "示例服务站：10位QQ号称呼与CSS污染绝不截断误判为12345678",
+			subject: "[示例服务站] 邮箱验证码",
+			text:    `body { margin: 0; padding: 24px; background: #f4f4f5; } .container { max-width: 640px; } 邮箱验证码 1234567890，您好： 您的验证码是： 271099 验证码将在 15 分钟后失效。`,
 			html: `<!DOCTYPE html><html><head><style>body { margin: 0; padding: 24px; background: #f4f4f5; }</style></head><body>
 				<div class="container">
 					<div class="header"><h1>邮箱验证码</h1></div>
 					<div class="content">
-						<p>1815974036，您好：</p>
+						<p>1234567890，您好：</p>
 						<p>您的验证码是：</p>
 						<p style="font-size: 32px; font-weight: 700; letter-spacing: 8px;">271099</p>
 						<p>验证码将在 <strong>15</strong> 分钟后失效。</p>
 					</div>
 				</div></body></html>`,
-			hints: []string{"1815974036@qq.com"},
+			hints: []string{"1234567890@qq.com"},
 			want:  "271099",
 		},
 		{
