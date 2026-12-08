@@ -5,8 +5,8 @@ import {
   ShieldCheck, Sparkles, Star,
 } from 'lucide-react';
 import {
-  api, copyText, type Account, type BotInlineButton, type ChatBubbleMessage,
-  type MessageSummary, type OTPBotSummary, type SenderThread, type TGPrefAction,
+  api, copyText, type Account, type Attachment, type BotInlineButton, type ChatBubbleMessage,
+  type MessageDetail, type MessageSummary, type OTPBotSummary, type SenderThread, type TGPrefAction,
 } from '../api/client';
 import {
   AttachmentPreviewModal,
@@ -38,13 +38,23 @@ import {
   type PrependAnchorSnapshot,
   type SnapBottomRequest,
 } from '../utils/tgScrollState';
+import { buildComposePresetFromDetail, type ComposeMode } from '../utils/mailReply';
+import {
+  extractBubbleSelectedText,
+  isEditableContextMenuTarget,
+  normalizeContextMenuLinkHref,
+  shouldFetchFullDetailForForward,
+} from '../utils/tgBubbleContextMenu';
 import {
   TelegramBodyModeSwitcher,
   TelegramMessageAccountBadge,
-  TelegramMessageActions,
   TelegramMessageBody,
   resolveMessageBodyState,
 } from './stream/TelegramMessageBody';
+import {
+  TelegramMessageContextMenu,
+  type BubbleContextMenuState,
+} from './stream/TelegramMessageContextMenu';
 import { TelegramReplyDock } from './stream/TelegramReplyDock';
 import {
   TelegramBotComposer,
@@ -82,6 +92,14 @@ export type { UnreadBannerSnapshot };
 export interface FocusedMessageTarget {
   id: number;
   nonce: number;
+}
+
+export interface ComposeDraftOptions {
+  mode?: ComposeMode;
+  initialCc?: string;
+  replyToMsgId?: number;
+  forwardFromMsgId?: number;
+  forwardedAttachmentsHint?: Attachment[];
 }
 
 interface TelegramBubbleStreamProps {
@@ -127,7 +145,8 @@ interface TelegramBubbleStreamProps {
     defaultAccountId?: number,
     draftBody?: string,
     draftSubject?: string,
-    draftFiles?: File[]
+    draftFiles?: File[],
+    options?: ComposeDraftOptions
   ) => void;
   onToggleStar: (msg: ChatBubbleMessage) => void;
   onToggleRead: (msg: ChatBubbleMessage) => void;
@@ -189,6 +208,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   loadingOlderLiveRef.current = loadingOlder;
   const edgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+  const forwardReqSeqRef = useRef<number>(0);
 
   const canLoadOlder =
     (hasMoreOlder ?? orderedMessages.length < total) &&
@@ -198,7 +221,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [newBelowCount, setNewBelowCount] = useState(0);
   const [searchBarOpen, setSearchBarOpen] = useState(false);
-  const [mobileMenuMsgId, setMobileMenuMsgId] = useState<number | null>(null);
+  const [bubbleCtxMenu, setBubbleCtxMenu] = useState<BubbleContextMenuState | null>(null);
   const [quotedMsg, setQuotedMsg] = useState<ChatBubbleMessage | null>(null);
   const [richModeOverrideIds, setRichModeOverrideIds] = useState<Record<number, DefaultMailBodyMode>>({});
   const [previewTarget, setPreviewTarget] = useState<PreviewAttachmentTarget | null>(null);
@@ -252,16 +275,25 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   }, [activeChat]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      forwardReqSeqRef.current += 1;
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
     };
   }, []);
 
   useEffect(() => {
+    forwardReqSeqRef.current += 1;
     setSearchBarOpen(false);
     setNewBelowCount(0);
     setShowScrollBottom(false);
-    setMobileMenuMsgId(null);
+    setBubbleCtxMenu(null);
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
     setQuotedMsg(null);
     setPreviewTarget(null);
     setPresetSubjectRequest(null);
@@ -1058,7 +1090,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   const handleCopyTextWithKey = async (val: string, key: string | number) => {
     if (!val) return;
-    await copyText(val);
+    const ok = await copyText(val);
+    if (!ok) return;
     setCopiedId(key);
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     copyTimerRef.current = setTimeout(() => {
@@ -1070,6 +1103,120 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     if (IS_LITE_EDITION) return;
     setQuotedMsg(msg);
     setTimeout(() => replyInputRef.current?.focus(), 20);
+  };
+
+  const handleForwardMessage = async (msg: ChatBubbleMessage) => {
+    if (IS_LITE_EDITION || !onOpenComposeWithDraft) return;
+    const originChat = activeChatIdentityRef.current;
+    const reqSeq = ++forwardReqSeqRef.current;
+
+    let detailSource: MessageDetail = {
+      ...msg,
+      text_body: fullTextById[msg.id] ?? msg.text_body,
+      html_body: fullHTMLById[msg.id] ?? msg.html_body ?? '',
+    };
+    if (shouldFetchFullDetailForForward(msg, fullTextById, fullHTMLById)) {
+      try {
+        const fetched = await api.getMessage(msg.id, false);
+        if (
+          !isMountedRef.current ||
+          reqSeq !== forwardReqSeqRef.current ||
+          activeChatIdentityRef.current !== originChat
+        ) {
+          return;
+        }
+        if (fetched.text_body) {
+          setFullTextById((prev) => ({ ...prev, [msg.id]: fetched.text_body }));
+        }
+        if (fetched.html_body) {
+          setFullHTMLById((prev) => ({ ...prev, [msg.id]: fetched.html_body }));
+        }
+        detailSource = fetched;
+      } catch {
+        if (
+          !isMountedRef.current ||
+          reqSeq !== forwardReqSeqRef.current ||
+          activeChatIdentityRef.current !== originChat
+        ) {
+          return;
+        }
+        // 网络或后端暂不可用时回退使用当前已加载文本转发
+      }
+    }
+    const preset = buildComposePresetFromDetail(
+      detailSource,
+      'forward',
+      lang === 'en'
+    );
+    onOpenComposeWithDraft(
+      preset.defaultTo,
+      preset.defaultAccountId,
+      preset.initialBody,
+      preset.initialSubject,
+      [],
+      {
+        mode: preset.mode,
+        initialCc: preset.initialCc,
+        forwardFromMsgId: preset.forwardFromMsgId,
+        forwardedAttachmentsHint: preset.forwardedAttachmentsHint,
+      }
+    );
+  };
+
+  const extractBubbleSelectionAndLink = (
+    nativeEv: Event | null,
+    msgRootEl: HTMLElement | null
+  ): { selectedText: string; linkHref: string } => {
+    let linkHref = '';
+    const path = nativeEv?.composedPath?.() || [];
+    for (const node of path) {
+      if (node instanceof Element && node.tagName.toLowerCase() === 'a') {
+        const candidate = normalizeContextMenuLinkHref(node.getAttribute('href'));
+        if (candidate) {
+          linkHref = candidate;
+          break;
+        }
+      }
+    }
+
+    const selectedText = extractBubbleSelectedText(msgRootEl);
+
+    return { selectedText, linkHref };
+  };
+
+  const cancelTouchLongPress = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  };
+
+  const changeMessageBodyMode = (
+    targetMsg: ChatBubbleMessage,
+    mode: DefaultMailBodyMode
+  ) => {
+    captureBodyToggleAnchor(targetMsg.id, 'auto');
+    setRichModeOverrideIds((prev) => ({ ...prev, [targetMsg.id]: mode }));
+    if (mode !== 'plain') {
+      void ensureFullMessageBodies(targetMsg);
+    }
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        const scrollEl = scrollRef.current;
+        const msgEl = document.getElementById(`tg-msg-${targetMsg.id}`);
+        if (!scrollEl || !msgEl) return;
+        const scrollRect = scrollEl.getBoundingClientRect();
+        const msgRect = msgEl.getBoundingClientRect();
+        const bottomOverflow = msgRect.bottom - (scrollRect.bottom - 12);
+        if (bottomOverflow > 0 && bottomOverflow < 180) {
+          scrollEl.scrollBy({
+            top: bottomOverflow + 8,
+            behavior: 'smooth',
+          });
+        }
+      });
+    }
   };
 
   const captureVisibleMessageExpandAnchor = (messageId: number) => {
@@ -1488,8 +1635,12 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         />
       )}
 
-      {botToast && headerMeta.isOTPBot && (
-        <div className="absolute top-26 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-[#18181b]/92 dark:bg-tg-elevated/95 backdrop-blur-md border border-white/12 text-white text-xs font-medium shadow-lg pointer-events-none">
+      {botToast && (
+        <div
+          className={`absolute ${
+            headerMeta.isOTPBot ? 'top-26' : 'top-16'
+          } left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-[#18181b]/92 dark:bg-tg-elevated/95 backdrop-blur-md border border-white/12 text-white text-xs font-medium shadow-lg pointer-events-none`}
+        >
           {botToast}
         </div>
       )}
@@ -1553,9 +1704,6 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
             userUpIntentUntilRef.current = Date.now() + 360;
             stickToBottomRef.current = false;
           }
-        }}
-        onClick={() => {
-          if (mobileMenuMsgId !== null) setMobileMenuMsgId(null);
         }}
         className="flex-1 min-h-0 overflow-y-auto [overflow-anchor:none] px-3.5 sm:px-6 lg:px-8 pt-4 pb-6 desktop-no-drag"
       >
@@ -1652,7 +1800,6 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
               const showRecipientHeader = isOutbound && activeChat.kind !== 'sender';
 
               const isTranslatedOpen = Boolean(translatedOpenIds[msg.id]);
-              const isTranslating = Boolean(translatingIds[msg.id]);
               const transErr = translateErrById[msg.id];
               const expanded = Boolean(expandedIds[msg.id]);
 
@@ -1689,32 +1836,6 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                   ? countRemoteImagesInHTML(fullHTMLById[msg.id] || msg.html_body)
                   : 0;
 
-              const showMobileActions = mobileMenuMsgId === msg.id;
-
-              const actionButtons = (
-                <TelegramMessageActions
-                  msg={msg}
-                  isOutbound={isOutbound}
-                  isTranslatedOpen={isTranslatedOpen}
-                  isTranslating={isTranslating}
-                  onQuoteReply={() => {
-                    handleQuoteReply(msg);
-                    setMobileMenuMsgId(null);
-                  }}
-                  onToggleTranslate={() => handleToggleBubbleTranslate(msg)}
-                  onOpenHTMLModal={() => {
-                    onOpenHTMLModal(msg);
-                    setMobileMenuMsgId(null);
-                  }}
-                  onToggleStar={() => onToggleStar(msg)}
-                  onToggleRead={() => onToggleRead(msg)}
-                  onDelete={() => {
-                    onDeleteMessage(msg);
-                    setMobileMenuMsgId(null);
-                  }}
-                />
-              );
-
               const accountBadgeNode =
                 !isOutbound && accounts.length > 1 && activeChat.kind !== 'channel' ? (
                   <TelegramMessageAccountBadge
@@ -1728,27 +1849,97 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                 richModeOverrideIds[msg.id] !== undefined &&
                 richModeOverrideIds[msg.id] !== defaultBodyMode;
 
-              const changeModeOverride = (mode: DefaultMailBodyMode) => {
-                captureBodyToggleAnchor(msg.id, 'auto');
-                setRichModeOverrideIds((prev) => ({ ...prev, [msg.id]: mode }));
-                if (mode !== 'plain') {
-                  void ensureFullMessageBodies(msg);
+              const changeModeOverride = (mode: DefaultMailBodyMode) =>
+                changeMessageBodyMode(msg, mode);
+
+              const openMenuAtPoint = (
+                anchorX: number,
+                anchorY: number,
+                nativeEv: Event | null,
+                msgRootEl: HTMLElement | null
+              ) => {
+                const { selectedText, linkHref } = extractBubbleSelectionAndLink(
+                  nativeEv,
+                  msgRootEl
+                );
+                setBubbleCtxMenu({
+                  anchorX,
+                  anchorY,
+                  msg,
+                  isOutbound,
+                  effectiveBodyMode: bodyState.effectiveBodyMode,
+                  rawBody: bodyState.rawBody,
+                  selectedText,
+                  linkHref,
+                });
+              };
+
+              const handleBubbleContextMenu = (e: React.MouseEvent<HTMLElement>) => {
+                if (
+                  e.shiftKey ||
+                  isEditableContextMenuTarget(
+                    e.target,
+                    e.nativeEvent?.composedPath?.()
+                  )
+                ) {
+                  return;
                 }
-                if (typeof window !== 'undefined') {
-                  window.requestAnimationFrame(() => {
-                    const scrollEl = scrollRef.current;
-                    const msgEl = document.getElementById(`tg-msg-${msg.id}`);
-                    if (!scrollEl || !msgEl) return;
-                    const scrollRect = scrollEl.getBoundingClientRect();
-                    const msgRect = msgEl.getBoundingClientRect();
-                    const bottomOverflow = msgRect.bottom - (scrollRect.bottom - 12);
-                    if (bottomOverflow > 0 && bottomOverflow < 180) {
-                      scrollEl.scrollBy({
-                        top: bottomOverflow + 8,
-                        behavior: 'smooth',
-                      });
-                    }
-                  });
+                e.preventDefault();
+                e.stopPropagation();
+                openMenuAtPoint(
+                  e.clientX,
+                  e.clientY,
+                  e.nativeEvent,
+                  e.currentTarget
+                );
+              };
+
+              const handleOpenMenuFromButton = (
+                e: React.MouseEvent<HTMLButtonElement>
+              ) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const rect = e.currentTarget.getBoundingClientRect();
+                openMenuAtPoint(rect.left, rect.bottom + 4, null, null);
+              };
+
+              const handleBubblePointerDown = (
+                e: React.PointerEvent<HTMLElement>
+              ) => {
+                if (
+                  e.pointerType !== 'touch' ||
+                  isEditableContextMenuTarget(
+                    e.target,
+                    e.nativeEvent?.composedPath?.()
+                  )
+                ) {
+                  return;
+                }
+                cancelTouchLongPress();
+                const startX = e.clientX;
+                const startY = e.clientY;
+                const targetEl = e.currentTarget;
+                longPressStartRef.current = { x: startX, y: startY };
+                longPressTimerRef.current = setTimeout(() => {
+                  longPressTimerRef.current = null;
+                  longPressStartRef.current = null;
+                  const existingSel =
+                    typeof window !== 'undefined'
+                      ? window.getSelection()?.toString().trim()
+                      : '';
+                  if (existingSel) return;
+                  openMenuAtPoint(startX, startY, null, targetEl);
+                }, 460);
+              };
+
+              const handleBubblePointerMove = (
+                e: React.PointerEvent<HTMLElement>
+              ) => {
+                if (e.pointerType !== 'touch' || !longPressStartRef.current) return;
+                const dx = e.clientX - longPressStartRef.current.x;
+                const dy = e.clientY - longPressStartRef.current.y;
+                if (Math.hypot(dx, dy) > 10) {
+                  cancelTouchLongPress();
                 }
               };
 
@@ -1774,8 +1965,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                 : getAvatarInitials(resolvedSenderName || headerMeta.headerTitle, msg.from_address);
 
               const isFocusedHighlight = highlightedMsgId === msg.id;
+              const isMenuActive = bubbleCtxMenu?.msg.id === msg.id;
               const focusRingClass = isFocusedHighlight
                 ? ' ring-2 ring-tg-accent ring-offset-2 ring-offset-white dark:ring-offset-tg-canvas shadow-[0_0_20px_rgba(36,129,204,0.28)]'
+                : isMenuActive
+                ? ' ring-1 ring-tg-accent/45 dark:ring-tg-accent-soft/55'
                 : '';
 
               return (
@@ -1791,7 +1985,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                   {showUnreadDivider && <TelegramUnreadDivider count={activeUnreadBanner.count} />}
 
                   {chatDisplayMode === 'card' ? (
-                    <div className={`group/msg relative w-full rounded-[18px] bg-[#f8f8fa] dark:bg-tg-bubble-in border border-black/[0.07] dark:border-white/[0.08] p-4 transition-all duration-300${focusRingClass}`}>
+                    <div
+                      onContextMenu={handleBubbleContextMenu}
+                      onPointerDown={handleBubblePointerDown}
+                      onPointerMove={handleBubblePointerMove}
+                      onPointerUp={cancelTouchLongPress}
+                      onPointerCancel={cancelTouchLongPress}
+                      className={`group/msg relative w-full rounded-[18px] bg-[#f8f8fa] dark:bg-tg-bubble-in border border-black/[0.07] dark:border-white/[0.08] p-4 transition-all duration-300${focusRingClass}`}
+                    >
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
                           {isOutbound ? (
@@ -1850,14 +2051,22 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                           </div>
                         </div>
 
-                        <div className="flex flex-col items-end gap-1 shrink-0">
-                          <div className="flex items-center gap-1.5">
-                            {accountBadgeNode}
-                            <span className="text-[11px] text-[#86868b] dark:text-tg-subtle tabular-nums">
-                              {formatTGBubbleTime(msg.received_at)}
-                            </span>
-                          </div>
-                          <div className="opacity-95">{actionButtons}</div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {accountBadgeNode}
+                          {msg.is_starred && (
+                            <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400 shrink-0" />
+                          )}
+                          <span className="text-[11px] text-[#86868b] dark:text-tg-subtle tabular-nums">
+                            {formatTGBubbleTime(msg.received_at)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleOpenMenuFromButton}
+                            title={tr('消息操作（也可直接右键卡片）', 'Message actions (or right-click card)')}
+                            className="p-1 rounded-lg text-[#8e8e93] hover:text-[#1d1d1f] hover:bg-black/[0.06] dark:text-tg-subtle dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                          >
+                            <MoreHorizontal className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
 
@@ -1896,20 +2105,17 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
                       <div className="flex items-end justify-end gap-2 max-w-full">
                         <div
+                          onContextMenu={handleBubbleContextMenu}
+                          onPointerDown={handleBubblePointerDown}
+                          onPointerMove={handleBubblePointerMove}
+                          onPointerUp={cancelTouchLongPress}
+                          onPointerCancel={cancelTouchLongPress}
                           className={`relative w-fit ${
                             bodyState.showNativeRich
                               ? 'min-w-[256px] sm:min-w-[360px] max-w-[88vw] sm:max-w-[648px] md:max-w-[688px]'
                               : 'max-w-[85vw] sm:max-w-[540px]'
                           } rounded-[18px] bg-tg-bubble-out-light dark:bg-tg-bubble-out px-4 py-2.5 transition-all duration-300${focusRingClass}`}
                         >
-                          <div
-                            className={`${
-                              showMobileActions ? 'flex' : 'hidden md:group-hover/msg:flex'
-                            } absolute -top-4 left-2 z-20`}
-                          >
-                            {actionButtons}
-                          </div>
-
                           {!isRepeatedSubject && msg.subject && (
                             <div
                               className={`flex items-center justify-between gap-2 ${
@@ -1967,14 +2173,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                       </div>
 
                       <div className="mt-1 pr-9 py-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-normal text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
-                        {msg.has_html && (
-                          <span
-                            className={`${
-                              hasModeOverride
-                                ? 'inline-flex'
-                                : 'hidden group-hover/msg:inline-flex'
-                            } items-center gap-1.5`}
-                          >
+                        {msg.has_html && hasModeOverride && (
+                          <span className="inline-flex items-center gap-1.5">
                             <TelegramBodyModeSwitcher
                               variant="bubble"
                               effectiveBodyMode={bodyState.effectiveBodyMode}
@@ -2010,10 +2210,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         </span>
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setMobileMenuMsgId((prev) => (prev === msg.id ? null : msg.id));
-                          }}
+                          onClick={handleOpenMenuFromButton}
                           className="md:hidden p-0.5 rounded text-[#8e8e93]"
                         >
                           <MoreHorizontal className="w-3.5 h-3.5" />
@@ -2092,6 +2289,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
                         <div className="flex flex-col min-w-0 max-w-full">
                           <div
+                            onContextMenu={handleBubbleContextMenu}
+                            onPointerDown={handleBubblePointerDown}
+                            onPointerMove={handleBubblePointerMove}
+                            onPointerUp={cancelTouchLongPress}
+                            onPointerCancel={cancelTouchLongPress}
                             className={`relative w-fit ${
                               bodyState.showNativeRich
                                 ? 'min-w-[256px] sm:min-w-[366px] max-w-[88vw] sm:max-w-[656px] md:max-w-[696px]'
@@ -2100,14 +2302,6 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                                 : 'max-w-[85vw] sm:max-w-[550px]'
                             } rounded-[18px] bg-tg-bubble-in-light dark:bg-tg-bubble-in px-4 py-2.5 transition-all duration-300${focusRingClass}`}
                           >
-                            <div
-                              className={`${
-                                showMobileActions ? 'flex' : 'hidden md:group-hover/msg:flex'
-                              } absolute -top-4 right-2 z-20`}
-                            >
-                              {actionButtons}
-                            </div>
-
                             {!isRepeatedSubject && (
                               <div
                                 className={`flex items-center justify-between gap-2 ${
@@ -2238,14 +2432,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                           </button>
                         )}
 
-                        {msg.has_html && (
-                          <span
-                            className={`${
-                              hasModeOverride
-                                ? 'inline-flex'
-                                : 'hidden group-hover/msg:inline-flex'
-                            } items-center gap-1.5`}
-                          >
+                        {msg.has_html && hasModeOverride && (
+                          <span className="inline-flex items-center gap-1.5">
                             <TelegramBodyModeSwitcher
                               variant="bubble"
                               effectiveBodyMode={bodyState.effectiveBodyMode}
@@ -2257,10 +2445,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setMobileMenuMsgId((prev) => (prev === msg.id ? null : msg.id));
-                          }}
+                          onClick={handleOpenMenuFromButton}
                           className="md:hidden p-0.5 rounded text-[#8e8e93]"
                         >
                           <MoreHorizontal className="w-3.5 h-3.5" />
@@ -2417,6 +2602,32 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
           onClearQuotedMsg={() => setQuotedMsg(null)} onCopyTextWithKey={handleCopyTextWithKey}
           onPrefAction={onPrefAction} onMarkChatAllRead={onMarkChatAllRead}
           onOpenComposeWithDraft={onOpenComposeWithDraft} onSentMessage={onSentMessage}
+        />
+      )}
+
+      {bubbleCtxMenu && (
+        <TelegramMessageContextMenu
+          menu={bubbleCtxMenu}
+          isTranslatedOpen={Boolean(translatedOpenIds[bubbleCtxMenu.msg.id])}
+          isTranslating={Boolean(translatingIds[bubbleCtxMenu.msg.id])}
+          onClose={() => setBubbleCtxMenu(null)}
+          onQuoteReply={handleQuoteReply}
+          onForward={
+            !IS_LITE_EDITION && onOpenComposeWithDraft
+              ? (target) => void handleForwardMessage(target)
+              : undefined
+          }
+          onCopyText={(txt, toastLabel) => {
+            void copyText(txt).then((ok) => {
+              if (ok) showBotToast(toastLabel);
+            });
+          }}
+          onToggleTranslate={(target) => void handleToggleBubbleTranslate(target)}
+          onOpenHTMLModal={onOpenHTMLModal}
+          onToggleStar={onToggleStar}
+          onToggleRead={onToggleRead}
+          onChangeBodyMode={changeMessageBodyMode}
+          onDelete={onDeleteMessage}
         />
       )}
 
