@@ -27,6 +27,10 @@ import {
   type TGPrefAction,
 } from '../../api/client';
 import { ComposeAttachmentStrip } from '../../components/ComposeAttachmentStrip';
+import {
+  FeedbackVersionPicker,
+  useFeedbackVersionState,
+} from '../../components/FeedbackVersionPicker';
 import { getProviderDotColor } from '../../components/ProviderBadge';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
@@ -47,8 +51,11 @@ import {
   resolveReplyDockTargetEmail,
 } from '../../utils/mailReply';
 import {
+  applyFeedbackVersionToOutgoing,
+  isFeedbackVersionCustomized,
   isOfficialFeedbackEmail,
   pickFeedbackSenderAccountId,
+  type FeedbackVersionSelection,
 } from '../../utils/officialFeedback';
 import type { ActiveChatTarget } from '../TelegramChatList';
 
@@ -56,6 +63,7 @@ interface StoredReplyDockDraft {
   text: string;
   subject?: string;
   attachmentCount?: number;
+  feedbackVersion?: FeedbackVersionSelection;
   updatedAt: number;
 }
 
@@ -75,7 +83,8 @@ function readReplyDockDraft(identity: string): StoredReplyDockDraft | null {
       parsed &&
       (parsed.text?.trim() ||
         parsed.subject?.trim() ||
-        (parsed.attachmentCount ?? 0) > 0)
+        (parsed.attachmentCount ?? 0) > 0 ||
+        Boolean(parsed.feedbackVersion))
     ) {
       return parsed;
     }
@@ -89,12 +98,18 @@ function writeReplyDockDraft(
   identity: string,
   text: string,
   subject: string,
-  attachmentCount = 0
+  attachmentCount = 0,
+  feedbackVersion?: FeedbackVersionSelection
 ): void {
   if (!identity) return;
   const key = getReplyDockDraftKey(identity);
   try {
-    if (!text.trim() && !subject.trim() && attachmentCount <= 0) {
+    if (
+      !text.trim() &&
+      !subject.trim() &&
+      attachmentCount <= 0 &&
+      !feedbackVersion
+    ) {
       sessionStorage.removeItem(key);
       localStorage.removeItem(key);
     } else {
@@ -102,6 +117,7 @@ function writeReplyDockDraft(
         text,
         subject,
         attachmentCount,
+        feedbackVersion,
         updatedAt: Date.now(),
       } satisfies StoredReplyDockDraft);
       sessionStorage.setItem(key, serialized);
@@ -152,7 +168,8 @@ interface TelegramReplyDockProps {
     defaultAccountId?: number,
     draftBody?: string,
     draftSubject?: string,
-    draftFiles?: File[]
+    draftFiles?: File[],
+    draftFeedbackVersion?: FeedbackVersionSelection
   ) => void;
   onSentMessage: (
     sent: MessageSummary,
@@ -203,6 +220,18 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   const [sendingReply, setSendingReply] = useState(false);
   const [sendErr, setSendErr] = useState('');
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const feedbackVersionState = useFeedbackVersionState();
+  const isOfficialFeedbackTarget =
+    isOfficialFeedbackEmail(replyToEmail) ||
+    (activeChat.kind === 'sender' &&
+      isOfficialFeedbackEmail(
+        activeChat.senderAddress || activeChat.senderKey
+      ) &&
+      !replyToEmail.trim());
+  const persistedFeedbackVersion =
+    isOfficialFeedbackTarget && feedbackVersionState.isCustomized
+      ? feedbackVersionState.selection
+      : undefined;
   const [failedQuotedImageIds, setFailedQuotedImageIds] = useState<
     Record<number, boolean>
   >({});
@@ -299,14 +328,23 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         const savedSubj = saved.subject || '';
         setReplySubject(savedSubj);
         userEditedSubjectRef.current = Boolean(savedSubj.trim());
+        feedbackVersionState.applyExternalSelection(
+          saved.feedbackVersion ?? null
+        );
         return;
       }
     } else {
       setReplyFiles([]);
     }
+    feedbackVersionState.resetToDetected();
     setReplyText('');
     setReplySubject('');
-  }, [chatIdentity, isOTPBot]);
+  }, [
+    chatIdentity,
+    isOTPBot,
+    feedbackVersionState.applyExternalSelection,
+    feedbackVersionState.resetToDetected,
+  ]);
 
   // 点击外部区域或按下 Esc 时收起发件邮箱上弹菜单
   useEffect(() => {
@@ -364,7 +402,8 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         chatIdentity,
         nextText,
         persistedSubject,
-        replyFiles.length
+        replyFiles.length,
+        persistedFeedbackVersion
       );
     }
   };
@@ -380,7 +419,33 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         chatIdentity,
         replyText,
         nextSubject,
-        replyFiles.length
+        replyFiles.length,
+        persistedFeedbackVersion
+      );
+    }
+  };
+
+  const updateDraftFeedbackVersion = (
+    nextVersion: FeedbackVersionSelection | null
+  ) => {
+    const customizedNext =
+      nextVersion &&
+      isFeedbackVersionCustomized(nextVersion, feedbackVersionState.detected)
+        ? nextVersion
+        : null;
+    if (customizedNext) {
+      feedbackVersionState.setSelection(customizedNext);
+    } else {
+      feedbackVersionState.resetToDetected();
+    }
+    if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
+      const persistedSubject = userEditedSubjectRef.current ? replySubject : '';
+      writeReplyDockDraft(
+        chatIdentity,
+        replyText,
+        persistedSubject,
+        replyFiles.length,
+        customizedNext ?? undefined
       );
     }
   };
@@ -397,7 +462,8 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
           chatIdentity,
           replyText,
           persistedSubject,
-          next.length
+          next.length,
+          persistedFeedbackVersion
         );
         void defaultDraftAttachmentStore.saveFiles(draftKey, next);
       }
@@ -424,7 +490,8 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         chatIdentity,
         replyText,
         presetSubjectRequest.text,
-        replyFiles.length
+        replyFiles.length,
+        persistedFeedbackVersion
       );
     }
     setTimeout(() => {
@@ -442,6 +509,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     replyText,
     replyFiles.length,
     sendErr,
+    persistedFeedbackVersion,
   ]);
 
   const handleToggleNewTopic = () => {
@@ -459,7 +527,13 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       setReplySubject('');
       setSendErr('');
       if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
-        writeReplyDockDraft(chatIdentity, replyText, '', replyFiles.length);
+        writeReplyDockDraft(
+          chatIdentity,
+          replyText,
+          '',
+          replyFiles.length,
+          persistedFeedbackVersion
+        );
       }
       setTimeout(() => subjectInputRef.current?.focus(), 20);
       return;
@@ -470,7 +544,13 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       userEditedSubjectRef.current = false;
       setSendErr('');
       if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
-        writeReplyDockDraft(chatIdentity, replyText, '', replyFiles.length);
+        writeReplyDockDraft(
+          chatIdentity,
+          replyText,
+          '',
+          replyFiles.length,
+          persistedFeedbackVersion
+        );
       }
       setTimeout(() => replyInputRef.current?.focus(), 20);
     } else {
@@ -622,11 +702,23 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         isNewTopicMode,
       });
 
+      const outgoing = isOfficialFeedbackTarget
+        ? applyFeedbackVersionToOutgoing(
+            cleanSubject,
+            replyText,
+            feedbackVersionState.selection,
+            {
+              isReply: Boolean(matchedReplyToMsgId),
+              tr,
+            }
+          )
+        : { subject: cleanSubject, body: replyText };
+
       const sent = await api.sendTGMail({
         account_id: replyFromAccountId,
         to: replyToEmail.trim(),
-        subject: cleanSubject,
-        text_body: replyText,
+        subject: outgoing.subject,
+        text_body: outgoing.body,
         reply_to_msg_id: matchedReplyToMsgId,
         attachments: atts,
       });
@@ -884,6 +976,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
           />
 
           {(accounts.length > 1 ||
+            isOfficialFeedbackTarget ||
             activeChat.kind === 'channel' ||
             !replyToEmail ||
             showRecipientEdit ||
@@ -893,6 +986,19 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                 activeChat.senderAddress.trim().toLowerCase()) ||
             Boolean(onOpenComposeWithDraft)) && (
             <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+              {isOfficialFeedbackTarget && (
+                <FeedbackVersionPicker
+                  selection={feedbackVersionState.selection}
+                  detected={feedbackVersionState.detected}
+                  versionOptions={feedbackVersionState.versionOptions}
+                  onChange={(next) => updateDraftFeedbackVersion(next)}
+                  onReset={() => updateDraftFeedbackVersion(null)}
+                  placement="top"
+                  align="right"
+                  size="xs"
+                />
+              )}
+
               {accounts.length > 1 && (() => {
                 const selectedAcc =
                   accounts.find((a) => a.id === replyFromAccountId) ||
@@ -1039,7 +1145,8 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                           chatIdentity,
                           replyText,
                           persistedSubject,
-                          0
+                          0,
+                          persistedFeedbackVersion
                         );
                         void defaultDraftAttachmentStore.removeFiles(
                           getReplyDockDraftKey(chatIdentity)
@@ -1051,7 +1158,10 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                       replyFromAccountId,
                       replyText,
                       replySubject,
-                      carriedFiles
+                      carriedFiles,
+                      isOfficialFeedbackTarget
+                        ? feedbackVersionState.selection
+                        : undefined
                     );
                   }}
                   title={tr('在窗口中打开完整写信器', 'Open in compose window')}

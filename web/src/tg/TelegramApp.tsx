@@ -174,6 +174,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [composeInitialSubject, setComposeInitialSubject] = useState('');
   const [composeInitialBody, setComposeInitialBody] = useState('');
   const [composeInitialFiles, setComposeInitialFiles] = useState<File[]>([]);
+  const [composeInitialFeedbackVersion, setComposeInitialFeedbackVersion] =
+    useState<import('../utils/officialFeedback').FeedbackVersionSelection | null>(
+      null
+    );
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [triageOpen, setTriageOpen] = useState(false);
@@ -732,7 +736,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       accId?: number,
       draftBody = '',
       draftSubject = '',
-      draftFiles: File[] = []
+      draftFiles: File[] = [],
+      draftFeedbackVersion?: import('../utils/officialFeedback').FeedbackVersionSelection
     ) => {
       setComposeDefaultTo(toEmail);
       setComposeDefaultAccountId(
@@ -744,6 +749,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       setComposeInitialBody(draftBody);
       setComposeInitialSubject(draftSubject);
       setComposeInitialFiles(draftFiles);
+      setComposeInitialFeedbackVersion(draftFeedbackVersion ?? null);
       setComposeOpen(true);
     },
     [activeChat, accountScopeId, roomAccountScopeId]
@@ -1720,11 +1726,13 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             initialSubject={composeInitialSubject}
             initialBody={composeInitialBody}
             initialFiles={composeInitialFiles}
+            initialFeedbackVersion={composeInitialFeedbackVersion}
             onClose={() => {
               setComposeOpen(false);
               setComposeInitialSubject('');
               setComposeInitialBody('');
               setComposeInitialFiles([]);
+              setComposeInitialFeedbackVersion(null);
             }}
             onSent={handleSentMessage}
           />

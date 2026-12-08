@@ -17,6 +17,10 @@ import {
   type OutgoingAttachmentInput,
 } from '../api/client';
 import { ComposeAttachmentStrip } from '../components/ComposeAttachmentStrip';
+import {
+  FeedbackVersionPicker,
+  useFeedbackVersionState,
+} from '../components/FeedbackVersionPicker';
 import { IS_LITE_EDITION } from '../edition';
 import { trStatic, useI18n } from '../i18n';
 import { extractClipboardImageFiles } from '../utils/composeAttachments';
@@ -31,7 +35,11 @@ import {
   type ComposeMode,
   type ComposePresetState,
 } from '../utils/mailReply';
-import { isOfficialFeedbackEmail } from '../utils/officialFeedback';
+import {
+  applyFeedbackVersionToOutgoing,
+  isOfficialFeedbackEmail,
+  type FeedbackVersionSelection,
+} from '../utils/officialFeedback';
 
 export {
   buildComposePresetFromDetail,
@@ -52,6 +60,7 @@ export interface TelegramComposeModalProps {
   initialSubject?: string;
   initialBody?: string;
   initialFiles?: File[];
+  initialFeedbackVersion?: FeedbackVersionSelection | null;
   replyToMsgId?: number;
   forwardFromMsgId?: number;
   forwardedAttachmentsHint?: Attachment[];
@@ -68,6 +77,7 @@ interface StoredComposeDraft {
   subject: string;
   body: string;
   attachmentCount?: number;
+  feedbackVersion?: FeedbackVersionSelection;
   updatedAt: number;
 }
 
@@ -119,6 +129,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   initialSubject = '',
   initialBody = '',
   initialFiles,
+  initialFeedbackVersion = null,
   replyToMsgId,
   forwardFromMsgId,
   forwardedAttachmentsHint,
@@ -139,6 +150,10 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [sending, setSending] = useState(false);
   const [errMsg, setErrMsg] = useState('');
+  const feedbackVersionState = useFeedbackVersionState(initialFeedbackVersion);
+  const isFeedbackRecipient = extractEmailAddresses(to).some((addr) =>
+    isOfficialFeedbackEmail(addr)
+  );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const toInputRef = useRef<HTMLInputElement | null>(null);
@@ -172,6 +187,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     body,
     files,
     draftStorageKey,
+    feedbackVersion: feedbackVersionState.selection,
+    feedbackVersionCustomized: feedbackVersionState.isCustomized,
+    isFeedbackRecipient,
   });
   latestDraftStateRef.current = {
     mode,
@@ -183,6 +201,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     body,
     files,
     draftStorageKey,
+    feedbackVersion: feedbackVersionState.selection,
+    feedbackVersionCustomized: feedbackVersionState.isCustomized,
+    isFeedbackRecipient,
   };
 
   const commitDraftSnapshot = () => {
@@ -229,6 +250,10 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           subject: snap.subject,
           body: snap.body,
           attachmentCount: effectiveAttachmentCount,
+          feedbackVersion:
+            snap.isFeedbackRecipient && snap.feedbackVersionCustomized
+              ? snap.feedbackVersion
+              : undefined,
           updatedAt: Date.now(),
         };
         localStorage.setItem(snap.draftStorageKey, JSON.stringify(payload));
@@ -403,6 +428,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               : loadedDraft.body || ''
             : loadedDraft.body || ''
         );
+        feedbackVersionState.applyExternalSelection(
+          initialFeedbackVersion ?? loadedDraft.feedbackVersion ?? null
+        );
         setRestoredDraft(!hasExplicitInlineDraft);
       } else {
         setFromAccountId(preferred);
@@ -413,6 +441,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         setShowBcc(false);
         setSubject(initialSubject);
         setBody(initialBody);
+        feedbackVersionState.applyExternalSelection(
+          initialFeedbackVersion ?? null
+        );
         setRestoredDraft(
           !hasExplicitInlineDraft && cachedDraftFiles.length > 0
         );
@@ -506,11 +537,13 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     initialSubject,
     initialBody,
     initialFiles,
+    initialFeedbackVersion,
     replyToMsgId,
     forwardFromMsgId,
     draftStorageKey,
     accounts,
     fromAccountId,
+    feedbackVersionState.applyExternalSelection,
   ]);
 
   // 附件变更立即落盘，文本输入走 250ms 防抖保存本地草稿
@@ -548,6 +581,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     body,
     files,
     draftStorageKey,
+    feedbackVersionState.selection,
   ]);
 
   // 支持 Esc 关闭写信窗（严格守卫 IME 输入法，并在关闭前强制落盘草稿）
@@ -599,6 +633,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     setShowBcc(false);
     setSubject(initialSubject);
     setBody(initialBody);
+    feedbackVersionState.resetToDetected();
   };
 
   const markDirty = () => {
@@ -653,13 +688,27 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       for (const f of files) {
         atts.push(await fileToOutgoingAttachment(f));
       }
+      const outgoing = isFeedbackRecipient
+        ? applyFeedbackVersionToOutgoing(
+            subject.trim(),
+            body,
+            feedbackVersionState.selection,
+            {
+              isReply:
+                mode === 'reply' ||
+                mode === 'reply_all' ||
+                Boolean(replyToMsgId),
+              tr,
+            }
+          )
+        : { subject: subject.trim(), body };
       const sent = await api.sendMail({
         account_id: fromAccountId,
         to: to.trim(),
         cc: showCc && cc.trim() ? cc.trim() : undefined,
         bcc: showBcc && bcc.trim() ? bcc.trim() : undefined,
-        subject: subject.trim(),
-        text_body: body,
+        subject: outgoing.subject,
+        text_body: outgoing.body,
         reply_to_msg_id: replyToMsgId || undefined,
         forward_from_msg_id: forwardFromMsgId || undefined,
         attachments: atts.length > 0 ? atts : undefined,
@@ -1004,9 +1053,11 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               placeholder={tr('请输入邮件主题（必填）', 'Subject (required)')}
               className="flex-1 min-w-0 py-1 bg-transparent text-slate-900 dark:text-white font-medium placeholder:font-normal placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none"
             />
-            {extractEmailAddresses(to).some((addr) =>
-              isOfficialFeedbackEmail(addr)
-            ) && (
+          </div>
+
+          {/* 官方反馈专用辅助栏：快捷分类标签 + 版本/端型选择（仅收件人含官方反馈邮箱时显示） */}
+          {isFeedbackRecipient && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-tg-border">
               <div className="flex items-center gap-1 shrink-0">
                 {[
                   { tag: '[Bug]', label: tr('Bug', 'Bug') },
@@ -1034,7 +1085,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                           }
                         }, 15);
                       }}
-                      className={`px-1.5 py-0.5 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
                         activeTag
                           ? 'bg-blue-600 border-blue-600 text-white'
                           : 'bg-slate-100 hover:bg-slate-200/80 border-slate-200/80 text-slate-600 dark:bg-tg-input dark:hover:bg-tg-hover dark:border-tg-border dark:text-tg-muted'
@@ -1045,8 +1096,25 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                   );
                 })}
               </div>
-            )}
-          </div>
+
+              <FeedbackVersionPicker
+                selection={feedbackVersionState.selection}
+                detected={feedbackVersionState.detected}
+                versionOptions={feedbackVersionState.versionOptions}
+                onChange={(next) => {
+                  markDirty();
+                  feedbackVersionState.setSelection(next);
+                }}
+                onReset={() => {
+                  markDirty();
+                  feedbackVersionState.resetToDetected();
+                }}
+                placement="bottom"
+                align="right"
+                size="xs"
+              />
+            </div>
+          )}
 
           {/* 正文输入区（支持粘贴截图加附件 + ⌘Enter 发送） */}
           <div className="pt-1">

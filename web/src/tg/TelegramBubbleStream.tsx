@@ -13,6 +13,10 @@ import {
   type PreviewAttachmentTarget,
 } from '../components/AttachmentPreviewModal';
 import { SenderAvatar } from '../components/SenderAvatar';
+import {
+  FeedbackVersionPicker,
+  useFeedbackVersionState,
+} from '../components/FeedbackVersionPicker';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs, type DefaultMailBodyMode } from '../mailPrefs';
@@ -27,6 +31,7 @@ import {
   isOfficialFeedbackEmail,
   isOfficialFeedbackOutbound,
   resolveOfficialFeedbackDisplayName,
+  type FeedbackVersionSelection,
 } from '../utils/officialFeedback';
 import { shouldAutoLoadOlderOnScrollUp } from '../utils/pagination';
 import {
@@ -128,7 +133,8 @@ interface TelegramBubbleStreamProps {
     defaultAccountId?: number,
     draftBody?: string,
     draftSubject?: string,
-    draftFiles?: File[]
+    draftFiles?: File[],
+    draftFeedbackVersion?: FeedbackVersionSelection
   ) => void;
   onToggleStar: (msg: ChatBubbleMessage) => void;
   onToggleRead: (msg: ChatBubbleMessage) => void;
@@ -207,6 +213,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     text: string;
     nonce: number;
   } | null>(null);
+  const liteFeedbackVersion = useFeedbackVersionState();
 
   const [copiedId, setCopiedId] = useState<string | number | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
@@ -1375,6 +1382,16 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
           {IS_LITE_EDITION ? (
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              <FeedbackVersionPicker
+                selection={liteFeedbackVersion.selection}
+                detected={liteFeedbackVersion.detected}
+                versionOptions={liteFeedbackVersion.versionOptions}
+                onChange={liteFeedbackVersion.setSelection}
+                onReset={liteFeedbackVersion.resetToDetected}
+                placement="bottom"
+                align="left"
+                size="sm"
+              />
               <button
                 type="button"
                 onClick={() =>
@@ -1398,7 +1415,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
               </button>
               <a
                 href={buildOfficialFeedbackMailto(
-                  tr('[MailLite 反馈] ', '[MailLite Feedback] ')
+                  tr('[MailLite 反馈]', '[MailLite Feedback]'),
+                  liteFeedbackVersion.selection,
+                  tr
                 )}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:text-tg-accent-soft text-[11.5px] font-medium transition-colors"
               >

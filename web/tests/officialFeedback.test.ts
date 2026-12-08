@@ -1,15 +1,24 @@
 import {
   OFFICIAL_FEEDBACK_BOT_HANDLE,
   OFFICIAL_FEEDBACK_EMAIL,
+  applyFeedbackVersionToOutgoing,
+  buildDefaultFeedbackVersionSelection,
+  buildFeedbackVersionOptions,
   buildOfficialFeedbackMailto,
+  detectDefaultFeedbackPlatform,
   findBoundOfficialFeedbackAccount,
+  formatFeedbackVersionCompactLabel,
+  formatFeedbackVersionSummary,
   getOfficialFeedbackBotName,
+  isFeedbackVersionCustomized,
   isOfficialFeedbackEmail,
   isOfficialFeedbackOutbound,
   normalizeEmailAddr,
+  normalizeFeedbackVersionTag,
   pickFeedbackSenderAccountId,
   resolveOfficialFeedbackDisplayName,
   shouldHideFeedbackBotForOfficialSelf,
+  type FeedbackVersionSelection,
 } from '../src/utils/officialFeedback.ts';
 import type { Account } from '../src/api/client.ts';
 
@@ -137,6 +146,199 @@ assert(
 assert(
   !isOfficialFeedbackOutbound('alice@gmail.com', 'alice@gmail.com'),
   'should keep personal outbound accounts on personal avatar'
+);
+
+// 6. 官方反馈版本规范化、候选列表去重与环境自动探测
+assert(
+  normalizeFeedbackVersionTag('1.3.2') === 'v1.3.2',
+  'should auto-prefix bare semver with v'
+);
+assert(
+  normalizeFeedbackVersionTag('V1.3.1-rc.1') === 'v1.3.1-rc.1',
+  'should normalize uppercase V prefix'
+);
+assert(
+  normalizeFeedbackVersionTag('  dev\nbranch  ') === 'dev branch',
+  'should strip control characters from custom version input'
+);
+
+const verOpts = buildFeedbackVersionOptions('v1.3.3-beta.1', [
+  'v1.3.2',
+  'V1.3.2',
+  'v1.3.1',
+]);
+assert(
+  verOpts[0] === 'v1.3.3-beta.1' &&
+    verOpts[1] === 'v1.3.2' &&
+    verOpts[2] === 'v1.3.1' &&
+    verOpts.filter((v) => v.toLowerCase() === 'v1.3.2').length === 1,
+  'should pin detected version first and deduplicate case-insensitively'
+);
+
+assert(
+  detectDefaultFeedbackPlatform(
+    { install_method: 'standalone', os: 'linux' },
+    { is_host: true, platform: 'macos' }
+  ) === 'macos_desktop',
+  'desktop host platform should take precedence over backend install_method'
+);
+assert(
+  detectDefaultFeedbackPlatform(
+    { install_method: 'docker', os: 'linux' },
+    { is_host: false, platform: 'web' }
+  ) === 'docker',
+  'should detect docker when running inside container'
+);
+assert(
+  detectDefaultFeedbackPlatform(
+    { install_method: 'standalone', os: 'darwin' },
+    { is_host: false, platform: 'web' }
+  ) === 'web',
+  'browser session against standalone binary should default to web'
+);
+
+const detectedMac = buildDefaultFeedbackVersionSelection(
+  {
+    current_version: 'v1.3.2',
+    edition: 'full',
+    os: 'darwin',
+    arch: 'arm64',
+    install_method: 'desktop',
+  },
+  { is_host: true, platform: 'macos', mode: 'local', version: 'v1.3.2' },
+  false
+);
+assert(
+  detectedMac.enabled &&
+    detectedMac.version === 'v1.3.2' &&
+    detectedMac.edition === 'full' &&
+    detectedMac.platform === 'macos_desktop' &&
+    detectedMac.arch === 'arm64',
+  'should build accurate default selection for macOS desktop'
+);
+
+const detectedRemote = buildDefaultFeedbackVersionSelection(
+  {
+    current_version: 'v1.3.1',
+    edition: 'full',
+    os: 'linux',
+    arch: 'amd64',
+    install_method: 'docker',
+  },
+  { is_host: true, platform: 'macos', mode: 'remote', version: 'v1.3.2' },
+  false
+);
+assert(
+  detectedRemote.version === 'v1.3.2' &&
+    detectedRemote.platform === 'macos_desktop' &&
+    detectedRemote.arch === undefined,
+  'remote desktop mode should prefer host version and omit mismatched server arch'
+);
+
+// 7. 版本摘要、自定义对比与发信主题/正文注入
+const trZh = (zh: string) => zh;
+const trEn = (_zh: string, en: string) => en;
+
+assert(
+  formatFeedbackVersionSummary(detectedMac, trZh) ===
+    'v1.3.2 · Full · macOS 桌面 (arm64)',
+  'should format Chinese version summary with arch'
+);
+assert(
+  formatFeedbackVersionCompactLabel(detectedMac, trZh) === 'v1.3.2 · Full',
+  'should format compact pill label'
+);
+
+const customDockerLite: FeedbackVersionSelection = {
+  enabled: true,
+  version: 'v1.3.1',
+  edition: 'lite',
+  platform: 'docker',
+  arch: 'arm64',
+  isCustomPlatform: true,
+};
+assert(
+  isFeedbackVersionCustomized(customDockerLite, detectedMac),
+  'should detect customized version selection'
+);
+assert(
+  formatFeedbackVersionSummary(customDockerLite, trEn) ===
+    'v1.3.1 · Lite · Docker',
+  'should omit host arch when user switched to another platform'
+);
+
+const bugOutgoing = applyFeedbackVersionToOutgoing(
+  '[Bug] 搜索框无法输入',
+  '点击搜索框无反应',
+  detectedMac,
+  { tr: trZh }
+);
+assert(
+  bugOutgoing.subject === '[Bug] [v1.3.2] 搜索框无法输入' &&
+    bugOutgoing.body ===
+      '点击搜索框无反应\n\n---\nMailLite 版本：v1.3.2 · Full · macOS 桌面 (arm64)',
+  'should insert version tag after category prefix and append footer to body'
+);
+
+const plainOutgoing = applyFeedbackVersionToOutgoing(
+  '希望支持快捷键',
+  '',
+  detectedMac,
+  { tr: trZh }
+);
+assert(
+  plainOutgoing.subject === '[v1.3.2] 希望支持快捷键' &&
+    plainOutgoing.body === 'MailLite 版本：v1.3.2 · Full · macOS 桌面 (arm64)',
+  'should prepend version tag for uncategorized subject and use clean line for empty body'
+);
+
+const alreadyTaggedOutgoing = applyFeedbackVersionToOutgoing(
+  '[Bug] v1.3.2 闪退',
+  '复现步骤\n\n---\nMailLite 版本：v1.3.2 · Full · macOS 桌面 (arm64)',
+  detectedMac,
+  { tr: trZh }
+);
+assert(
+  alreadyTaggedOutgoing.subject === '[Bug] v1.3.2 闪退' &&
+    alreadyTaggedOutgoing.body ===
+      '复现步骤\n\n---\nMailLite 版本：v1.3.2 · Full · macOS 桌面 (arm64)',
+  'should not duplicate version tag in subject or summary in body'
+);
+
+const replyOutgoing = applyFeedbackVersionToOutgoing(
+  'Re: [Bug] 搜索框无法输入',
+  '我刚刚升级重测了一下',
+  detectedMac,
+  { isReply: true, tr: trZh }
+);
+assert(
+  replyOutgoing.subject === 'Re: [Bug] 搜索框无法输入' &&
+    replyOutgoing.body.includes('MailLite 版本：v1.3.2 · Full · macOS 桌面 (arm64)'),
+  'should preserve reply subject intact to avoid breaking email threads'
+);
+
+const disabledOutgoing = applyFeedbackVersionToOutgoing(
+  '[Bug] 隐私测试',
+  '正文',
+  { ...detectedMac, enabled: false },
+  { tr: trZh }
+);
+assert(
+  disabledOutgoing.subject === '[Bug] 隐私测试' &&
+    disabledOutgoing.body === '正文',
+  'should leave subject and body untouched when version attachment is disabled'
+);
+
+const mailtoWithVer = buildOfficialFeedbackMailto(
+  '[MailLite 反馈]',
+  customDockerLite,
+  trZh
+);
+assert(
+  mailtoWithVer.startsWith('mailto:feedback@maillite.dev?') &&
+    mailtoWithVer.includes(encodeURIComponent('[v1.3.1]')) &&
+    mailtoWithVer.includes('body='),
+  'should include version tag and footer in Lite mailto URI when selection is provided'
 );
 
 console.log('officialFeedback.test.ts: all assertions passed');
