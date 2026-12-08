@@ -34,7 +34,11 @@ import { TelegramContactInspector } from './TelegramContactInspector';
 import { TelegramFolderModal } from './TelegramFolderModal';
 import { TelegramHTMLModal } from './TelegramHTMLModal';
 import { TelegramTriageModal, type TriageExecutionResult } from './TelegramTriageModal';
-import { computeConversationKey } from './tgUtils';
+import {
+  computeConversationKey,
+  inferLocalSenderCategory,
+  matchAnyFolderPattern,
+} from './tgUtils';
 import {
   doesMessageMatchActiveRoom, getChatIdentity, parseInitialChatFromLocation,
   useDebouncedTrimmed, usePersistedState,
@@ -44,6 +48,15 @@ import {
   buildTGStreamScopeKey,
   resolveActiveRoomStreamSnapshot,
 } from '../utils/tgScrollState';
+import {
+  resolveInitialTGViewMode,
+  resolveViewModeForSelectedChat,
+  resolveViewModeTransition,
+  shouldClearChatOnQuickFilterChange,
+  shouldClearEmptyScopedSenderChat,
+  shouldClearSenderOnCategoryChange,
+  shouldClearSenderOnCustomFolderChange,
+} from '../utils/tgViewSwitchState';
 
 const LazyTelegramComposeModal = !IS_LITE_EDITION
   ? React.lazy(() => import('./TelegramComposeModal').then((m) => ({ default: m.TelegramComposeModal })))
@@ -65,9 +78,14 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
 
+  const initialRoute = useMemo(() => parseInitialChatFromLocation(), []);
   const [viewMode, setViewModePersisted] = usePersistedState<TGViewMode>(
     'mh_tg_view_mode',
-    (raw) => (raw === 'channel' ? 'channel' : 'sender')
+    (raw) =>
+      resolveInitialTGViewMode(
+        raw === 'channel' ? 'channel' : 'sender',
+        initialRoute.activeChat
+      )
   );
   const [category, setCategory] = useState<TGSenderCategoryFilter>('all');
   const [categoryCounts, setCategoryCounts] = useState<TGCategoryCounts>(INITIAL_CAT_COUNTS);
@@ -108,7 +126,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [syncingAll, setSyncingAll] = useState(false);
 
-  const initialRoute = useMemo(() => parseInitialChatFromLocation(), []);
   const [activeChat, setActiveChat] = useState<ActiveChatTarget | null>(initialRoute.activeChat);
   const activeChatRef = useRef<ActiveChatTarget | null>(activeChat);
   activeChatRef.current = activeChat;
@@ -159,12 +176,43 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     };
   }, []);
 
+  const clearActiveChatSelection = useCallback(() => {
+    setActiveChat(null);
+    setChatSearchInput('');
+    setDebouncedChatSearch('');
+    setUnreadBanner(null);
+    setFocusedMessageTarget(null);
+    setMobileInRoom(false);
+  }, [setDebouncedChatSearch]);
+
   const setViewMode = useCallback(
     (next: TGViewMode) => {
+      const transition = resolveViewModeTransition({
+        prevMode: viewMode,
+        nextMode: next,
+        activeChat: activeChatRef.current,
+        folder,
+        accountScopeId,
+      });
       setViewModePersisted(next);
-      setViewingArchived(false);
+      setViewingArchived(transition.nextViewingArchived);
+      if (transition.nextFolder !== folder) {
+        setFolder(transition.nextFolder);
+      }
+      if (transition.nextAccountScopeId !== accountScopeId) {
+        setAccountScopeId(transition.nextAccountScopeId);
+      }
+      if (transition.clearedActiveChat) {
+        clearActiveChatSelection();
+      }
     },
-    [setViewModePersisted]
+    [
+      viewMode,
+      folder,
+      accountScopeId,
+      setViewModePersisted,
+      clearActiveChatSelection,
+    ]
   );
 
   const loadOverview = useCallback(async () => {
@@ -220,7 +268,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         if (seq !== threadsReqSeqRef.current) return;
         setOtpBot(res.otp_bot || INITIAL_OTP_BOT);
         if (res.archived) setArchivedSummary(res.archived);
-        if (res.category_counts) setCategoryCounts(res.category_counts);
+        if (res.mode === 'sender' && res.category_counts) setCategoryCounts(res.category_counts);
         if (res.custom_folders) {
           setCustomFolders(res.custom_folders);
           if (targetFolderId > 0 && !res.custom_folders.some((f) => f.id === targetFolderId)) {
@@ -325,6 +373,25 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         const res = await api.listTGMessages(params);
         if (seq !== chatReqSeqRef.current) return;
         setTotalChatMessages(res.total);
+        if (
+          resetOffset &&
+          shouldClearEmptyScopedSenderChat({
+            activeChat: target,
+            accountScopeId,
+            chatSearch: debouncedChatSearch,
+            fetchedTotal: res.total,
+          })
+        ) {
+          if (getChatIdentity(activeChatRef.current) === targetIdentity) {
+            clearActiveChatSelection();
+          }
+          setMessagesDesc([]);
+          setMessagesChatIdentity('');
+          setMessagesStreamKey('');
+          setTotalChatMessages(0);
+          setUnreadBanner(null);
+          return;
+        }
 
         const unreadIds = res.items.filter((m) => !m.is_read).map((m) => m.id);
         let normalizedItems = res.items;
@@ -381,7 +448,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         }
       }
     },
-    [debouncedChatSearch, viewMode, accountScopeId, folder, loadThreads]
+    [debouncedChatSearch, viewMode, accountScopeId, folder, loadThreads, clearActiveChatSelection]
   );
 
   useEffect(() => {
@@ -438,6 +505,14 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   const handleSelectChat = useCallback(
     (target: ActiveChatTarget) => {
+      const alignedMode = resolveViewModeForSelectedChat(viewMode, target);
+      if (alignedMode !== viewMode) {
+        setViewModePersisted(alignedMode);
+        setViewingArchived(false);
+        if (alignedMode === 'channel' && folder !== 'all') {
+          setFolder('all');
+        }
+      }
       setChatSearchInput('');
       setDebouncedChatSearch('');
       setUnreadBanner(null);
@@ -447,7 +522,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       }
       setMobileInRoom(true);
     },
-    [setDebouncedChatSearch]
+    [viewMode, folder, setViewModePersisted, setDebouncedChatSearch]
   );
 
   const handleOpenComposeModal = useCallback(
@@ -730,6 +805,103 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     );
   }, [activeChat, senders, pinnedSenders, allKnownSenders]);
 
+  const activeCustomFolder = useMemo(
+    () =>
+      activeFolderId > 0
+        ? customFolders.find((f) => f.id === activeFolderId) || null
+        : null,
+    [activeFolderId, customFolders]
+  );
+
+  const handleChangeCategory = useCallback(
+    (nextCat: TGSenderCategoryFilter) => {
+      setCategory(nextCat);
+      const cur = activeChatRef.current;
+      const resolvedCat =
+        cur?.kind === 'sender'
+          ? currentSenderThread?.category ||
+            inferLocalSenderCategory(
+              cur.senderAddress,
+              cur.senderKey,
+              currentSenderThread?.category_override,
+              currentSenderThread?.otp_count || 0,
+              Boolean(currentSenderThread?.last_verify_url),
+              currentSenderThread?.outbound_count || 0
+            )
+          : null;
+      if (
+        shouldClearSenderOnCategoryChange({
+          nextCategory: nextCat,
+          activeChat: cur,
+          resolvedCategory: resolvedCat,
+        })
+      ) {
+        clearActiveChatSelection();
+      }
+    },
+    [currentSenderThread, clearActiveChatSelection]
+  );
+
+  const handleChangeFolder = useCallback(
+    (nextFolder: TGFolderFilter) => {
+      setFolder(nextFolder);
+      if (
+        shouldClearChatOnQuickFilterChange({
+          nextFolder,
+          activeChat: activeChatRef.current,
+          currentSenderThread,
+          hasUnreadInLoadedMessages: messagesDescRef.current.some((m) => !m.is_read),
+        })
+      ) {
+        clearActiveChatSelection();
+      }
+    },
+    [currentSenderThread, clearActiveChatSelection]
+  );
+
+  const handleChangeActiveFolder = useCallback(
+    (nextFolderId: number, explicitFolder?: TGCustomFolder) => {
+      setActiveFolderId(nextFolderId);
+      const targetFolder =
+        explicitFolder ||
+        (nextFolderId > 0
+          ? customFolders.find((f) => f.id === nextFolderId)
+          : undefined);
+      const cur = activeChatRef.current;
+      const matchesPatterns =
+        cur?.kind === 'sender' && targetFolder
+          ? matchAnyFolderPattern(
+              targetFolder.patterns,
+              cur.senderKey,
+              cur.senderAddress
+            )
+          : false;
+      if (
+        shouldClearSenderOnCustomFolderChange({
+          nextFolderId,
+          activeChat: cur,
+          currentSenderThread,
+          targetFolder,
+          matchesFolderPatterns: matchesPatterns,
+        })
+      ) {
+        clearActiveChatSelection();
+      }
+    },
+    [customFolders, currentSenderThread, clearActiveChatSelection]
+  );
+
+  const handleChangeAccountScopeFromRoom = useCallback(
+    (nextAccountId: number) => {
+      if (viewMode !== 'sender') {
+        setViewModePersisted('sender');
+        setViewingArchived(false);
+      }
+      setAccountScopeId(nextAccountId);
+    },
+    [viewMode, setViewModePersisted]
+  );
+
   const handlePrefAction = async (senderKey: string, action: TGPrefAction) => {
     await api.updateTGPref(senderKey, action);
     if (action === 'archive') {
@@ -764,9 +936,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       await loadThreads(true, activeFolderId);
     } else {
       const created = await api.createTGFolder(input);
-      setViewModePersisted('sender');
-      setViewingArchived(false);
-      setActiveFolderId(created.id);
+      setViewMode('sender');
+      handleChangeActiveFolder(created.id, created);
       await loadThreads(true, created.id);
     }
   };
@@ -1113,11 +1284,11 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           themeMode={themeMode} resolvedTheme={resolvedTheme}
           onToggleSidebar={() => setSidebarCollapsed(true)}
           onChangeViewMode={(m) => { setViewMode(m); setMobileInRoom(false); }}
-          onChangeCategory={setCategory} onChangeFolder={setFolder}
-          onChangeActiveFolder={setActiveFolderId} onChangeGroupSortMode={setGroupSortMode}
+          onChangeCategory={handleChangeCategory} onChangeFolder={handleChangeFolder}
+          onChangeActiveFolder={(fid) => handleChangeActiveFolder(fid)} onChangeGroupSortMode={setGroupSortMode}
           onOpenCreateFolder={handleOpenCreateFolder} onEditFolder={handleOpenEditFolder}
           onReorderFolders={handleReorderCustomFolders} onToggleFolderMembership={handleToggleFolderMembership}
-          onToggleArchivedView={(open) => { setViewingArchived(open); setActiveChat(null); setMobileInRoom(false); }}
+          onToggleArchivedView={(open) => { setViewingArchived(open); clearActiveChatSelection(); }}
           onChangeAccountScope={setAccountScopeId} onSearchChange={setSearchInput}
           onSearchEnterFirst={handleSearchEnterFirst} onOpenPalette={() => setPaletteOpen(true)}
           onOpenTriage={() => setTriageOpen(true)} onRefreshTriage={refreshTriageBadge} onSelectChat={handleSelectChat}
@@ -1134,9 +1305,11 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       <div className={`${mobileInRoom && activeChat ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full`}>
         <TelegramBubbleStream
           activeChat={activeChat} streamScopeKey={activeStreamScopeKey}
+          viewMode={viewMode} viewingArchived={viewingArchived}
+          activeCustomFolderName={activeCustomFolder?.name}
           currentSenderThread={currentSenderThread}
           accounts={accounts} accountScopeId={accountScopeId}
-          onChangeAccountScope={(id) => { if (viewMode === 'sender') setAccountScopeId(id); }}
+          onChangeAccountScope={handleChangeAccountScopeFromRoom}
           messagesDesc={roomStreamSnapshot.visibleMessagesDesc} total={roomStreamSnapshot.visibleTotal}
           loading={roomStreamSnapshot.effectiveLoading} loadingOlder={loadingOlder} unreadBanner={unreadBanner}
           focusedMessageTarget={focusedMessageTarget}
@@ -1165,7 +1338,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           accounts={accounts} accountScopeId={accountScopeId}
           messagesDesc={roomStreamSnapshot.visibleMessagesDesc} total={roomStreamSnapshot.visibleTotal}
           onClose={() => setInspectorOpen(false)}
-          onChangeAccountScope={(id) => { if (viewMode === 'sender') setAccountScopeId(id); }}
+          onChangeAccountScope={handleChangeAccountScopeFromRoom}
           onPrefAction={handlePrefAction} onToggleFolderMembership={handleToggleFolderMembership}
           onOpenCreateFolderForSender={handleOpenCreateFolder} onEditFolder={handleOpenEditFolder}
           onMarkChatAllRead={handleMarkChatAllRead}
@@ -1202,7 +1375,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         resolvedTheme={resolvedTheme} chatDisplayMode={chatDisplayMode}
         onClose={() => setPaletteOpen(false)} onSelectChat={handleSelectChat}
         onFocusMessage={(mid) => focusMessageById(mid)}
-        onSelectCustomFolder={(fid) => { setViewMode('sender'); setActiveFolderId(fid); setMobileInRoom(false); }}
+        onSelectCustomFolder={(fid) => { setViewMode('sender'); handleChangeActiveFolder(fid); setMobileInRoom(false); }}
         onOpenCreateFolder={() => handleOpenCreateFolder('')}
         onChangeGroupSortMode={setGroupSortMode} onOpenTriage={() => setTriageOpen(true)}
         onSyncAll={handleSyncAll}

@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowUp, Columns3, Loader2, Mail, MessageSquare, MoreHorizontal,
-  PanelLeft, ShieldCheck, Sparkles, Star,
+  Archive, ArrowDown, ArrowUp, Columns3, Folder, Loader2, Mail, MessageSquare,
+  MoreHorizontal, PanelLeft, Radio, ShieldCheck, Sparkles, Star,
 } from 'lucide-react';
 import {
   api, copyText, type Account, type ChatBubbleMessage, type MessageSummary,
@@ -16,7 +16,7 @@ import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs, type DefaultMailBodyMode } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
-import type { ActiveChatTarget } from './TelegramChatList';
+import type { ActiveChatTarget, TGViewMode } from './TelegramChatList';
 import { isStaleSameLangTranslation } from '../utils/mailLanguage';
 import {
   computeBodyToggleScrollTop,
@@ -60,6 +60,9 @@ export interface FocusedMessageTarget {
 
 interface TelegramBubbleStreamProps {
   activeChat: ActiveChatTarget | null;
+  viewMode?: TGViewMode;
+  viewingArchived?: boolean;
+  activeCustomFolderName?: string;
   streamScopeKey?: string;
   currentSenderThread?: SenderThread | null;
   accounts: Account[];
@@ -108,7 +111,8 @@ interface TelegramBubbleStreamProps {
 
 export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props) => {
   const {
-    activeChat, streamScopeKey, currentSenderThread, accounts, accountScopeId = 0,
+    activeChat, viewMode = 'sender', viewingArchived = false, activeCustomFolderName,
+    streamScopeKey, currentSenderThread, accounts, accountScopeId = 0,
     onChangeAccountScope, messagesDesc, total, loading, loadingOlder,
     unreadBanner, focusedMessageTarget, chatDisplayMode, onChangeChatDisplayMode, inspectorOpen,
     sidebarCollapsed, onExpandSidebar, onSwitchClassic, onOpenPalette, onToggleInspector,
@@ -691,27 +695,78 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
           </div>
         )}
 
-        <div className="w-12 h-12 rounded-2xl bg-[#f6f6f8] dark:bg-tg-bubble-in border border-black/[0.06] dark:border-white/[0.08] flex items-center justify-center text-tg-accent dark:text-tg-accent-soft mb-3">
-          <MessageSquare className="w-5 h-5" />
-        </div>
-        <div className="text-[14px] font-semibold text-[#1d1d1f] dark:text-tg-text">
-          {tr(
-            '在左侧选择一个联系人或订阅对话',
-            'Select a conversation on the left to start reading'
-          )}
-        </div>
-        <div className="mt-1.5 text-xs text-[#86868b] dark:text-tg-subtle">
-          {tr(
-            '⌘K 聚光灯全文检索 · Alt+↑/↓ 快速切换对话 · Alt+I 联系人信息侧栏',
-            '⌘K Spotlight Search · Alt+↑/↓ Switch Chat · Alt+I Contact Info'
-          )}
-        </div>
+        {(() => {
+          const scopedAcc =
+            viewMode === 'sender' && accountScopeId > 0
+              ? accounts.find((a) => a.id === accountScopeId)
+              : undefined;
+          const emptyIcon =
+            viewMode === 'channel' ? (
+              <Radio className="w-5 h-5" />
+            ) : viewingArchived ? (
+              <Archive className="w-5 h-5" />
+            ) : activeCustomFolderName ? (
+              <Folder className="w-5 h-5" />
+            ) : (
+              <MessageSquare className="w-5 h-5" />
+            );
+          const emptyTitle =
+            viewMode === 'channel'
+              ? tr(
+                  '在左侧选择一个邮箱频道',
+                  'Select a mailbox channel on the left'
+                )
+              : viewingArchived
+              ? tr(
+                  '在左侧选择一个已归档会话',
+                  'Select an archived conversation on the left'
+                )
+              : activeCustomFolderName
+              ? tr(
+                  `在左侧选择「${activeCustomFolderName}」中的对话`,
+                  `Select a conversation in "${activeCustomFolderName}"`
+                )
+              : scopedAcc
+              ? tr(
+                  `在左侧选择「${scopedAcc.display_name || scopedAcc.email}」下的对话`,
+                  `Select a conversation in ${scopedAcc.display_name || scopedAcc.email}`
+                )
+              : tr(
+                  '在左侧选择一个联系人或订阅对话',
+                  'Select a conversation on the left to start reading'
+                );
+          const emptySubtitle =
+            viewMode === 'channel'
+              ? tr(
+                  `共 ${accounts.length} 个邮箱频道 · 按收件箱独立浏览邮件流 · Alt+↑/↓ 切换频道`,
+                  `${accounts.length} mailbox channels · Browse per-inbox feed · Alt+↑/↓ Switch Channel`
+                )
+              : tr(
+                  '⌘K 聚光灯全文检索 · Alt+↑/↓ 快速切换对话 · Alt+I 联系人信息侧栏',
+                  '⌘K Spotlight Search · Alt+↑/↓ Switch Chat · Alt+I Contact Info'
+                );
+
+          return (
+            <>
+              <div className="w-12 h-12 rounded-2xl bg-[#f6f6f8] dark:bg-tg-bubble-in border border-black/[0.06] dark:border-white/[0.08] flex items-center justify-center text-tg-accent dark:text-tg-accent-soft mb-3">
+                {emptyIcon}
+              </div>
+              <div className="text-[14px] font-semibold text-[#1d1d1f] dark:text-tg-text text-center">
+                {emptyTitle}
+              </div>
+              <div className="mt-1.5 text-xs text-[#86868b] dark:text-tg-subtle text-center">
+                {emptySubtitle}
+              </div>
+            </>
+          );
+        })()}
       </main>
     );
   }
 
   const headerMeta = resolveStreamHeaderMeta({
     activeChat,
+    viewMode,
     currentSenderThread,
     accounts,
     accountScopeId,
@@ -753,7 +808,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
       className="flex-1 min-w-0 min-h-0 overflow-hidden h-full flex flex-col relative tg-chat-wallpaper desktop-titlebar-pad"
     >
       <TelegramStreamHeader
-        activeChat={activeChat} meta={headerMeta} currentSenderThread={currentSenderThread}
+        activeChat={activeChat} viewMode={viewMode} meta={headerMeta} currentSenderThread={currentSenderThread}
         accounts={accounts} accountScopeId={accountScopeId} latestOTPMessage={latestOTPMessage}
         copiedId={copiedId} chatDisplayMode={chatDisplayMode} defaultBodyMode={defaultBodyMode}
         allowRemoteImages={allowRemoteImages} searchBarOpen={searchBarOpen} chatSearch={chatSearch}

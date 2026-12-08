@@ -9,7 +9,7 @@ import type { Account, ChatBubbleMessage, SenderThread } from '../../api/client'
 import { useI18n } from '../../i18n';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
 import { parseAccountConnectionError } from '../../utils/accountError';
-import type { ActiveChatTarget } from '../TelegramChatList';
+import type { ActiveChatTarget, TGViewMode } from '../TelegramChatList';
 import { getAvatarGradient, getAvatarInitials, inferLocalSenderCategory } from '../tgUtils';
 import { SenderAvatar } from '../../components/SenderAvatar';
 
@@ -31,6 +31,7 @@ export interface StreamHeaderMeta {
 
 export function resolveStreamHeaderMeta(params: {
   activeChat: ActiveChatTarget;
+  viewMode?: TGViewMode;
   currentSenderThread?: SenderThread | null;
   accounts: Account[];
   accountScopeId: number;
@@ -49,10 +50,19 @@ export function resolveStreamHeaderMeta(params: {
   if (activeChat.kind === 'otp_bot') {
     isOTPBot = true;
     headerTitle = tr('验证码速递 Bot', 'OTP Express Bot');
-    headerSubtitle = tr(
-      `自动汇总全部邮箱验证码 · 共 ${params.total} 条`,
-      `Auto-collected OTPs across all mailboxes · ${params.total} items`
-    );
+    const otpScopedAcc =
+      params.viewMode !== 'channel' && accountScopeId > 0
+        ? accounts.find((a) => a.id === accountScopeId)
+        : undefined;
+    headerSubtitle = otpScopedAcc
+      ? tr(
+          `仅 ${otpScopedAcc.display_name || otpScopedAcc.email} 验证码 · 共 ${params.total} 条`,
+          `OTPs in ${otpScopedAcc.display_name || otpScopedAcc.email} · ${params.total} items`
+        )
+      : tr(
+          `自动汇总全部邮箱验证码 · 共 ${params.total} 条`,
+          `Auto-collected OTPs across all mailboxes · ${params.total} items`
+        );
     avatarSeed = 'otp_bot';
   } else if (activeChat.kind === 'channel') {
     channelAccount = accounts.find((a) => a.id === activeChat.accountId);
@@ -115,6 +125,7 @@ export function resolveStreamHeaderMeta(params: {
 
 interface TelegramStreamHeaderProps {
   activeChat: ActiveChatTarget;
+  viewMode?: TGViewMode;
   meta: StreamHeaderMeta;
   currentSenderThread?: SenderThread | null;
   accounts: Account[];
@@ -151,7 +162,7 @@ interface TelegramStreamHeaderProps {
 
 export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props) => {
   const {
-    activeChat, meta, currentSenderThread, accounts, accountScopeId,
+    activeChat, viewMode, meta, currentSenderThread, accounts, accountScopeId,
     latestOTPMessage, copiedId, chatDisplayMode, defaultBodyMode,
     allowRemoteImages, searchBarOpen, chatSearch, inspectorOpen,
     sidebarCollapsed, activeUnreadBanner, showUnreadJumpBar, onBackMobile,
@@ -253,7 +264,10 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
             </div>
           </button>
 
-          {activeChat.kind === 'sender' && accountScopeId > 0 && onChangeAccountScope && (
+          {(activeChat.kind === 'sender' ||
+            (activeChat.kind === 'otp_bot' && viewMode !== 'channel')) &&
+            accountScopeId > 0 &&
+            onChangeAccountScope && (
             <button
               type="button"
               onClick={() => onChangeAccountScope(0)}

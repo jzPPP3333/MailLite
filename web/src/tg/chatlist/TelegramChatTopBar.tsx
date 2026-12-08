@@ -941,8 +941,25 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                 <span className="w-px h-3.5 bg-black/[0.1] dark:bg-white/[0.12] mx-0.5 shrink-0" />
               )}
 
-              {accounts.length > 1 &&
-                accounts.map((acc) => {
+              {accounts.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChangeAccountScope(0);
+                      if (folder !== 'all') onChangeFolder('all');
+                    }}
+                    title={tr('查看全部收件邮箱的会话', 'Show conversations across all mailboxes')}
+                    className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                      accountScopeId === 0
+                        ? 'bg-white dark:bg-tg-selected text-[#1d1d1f] dark:text-tg-text shadow-[0_1px_2px_rgba(0,0,0,0.1)]'
+                        : 'bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] text-[#6e6e73] dark:text-tg-muted'
+                    }`}
+                  >
+                    <Inbox className="w-3 h-3" />
+                    <span>{tr('全部邮箱', 'All Boxes')}</span>
+                  </button>
+                  {accounts.map((acc) => {
                   const isScoped = accountScopeId === acc.id;
                   const isScopedUnread = isScoped && folder === 'unread';
                   const showUnreadPill = acc.unread_count > 0 || isScopedUnread;
@@ -1063,7 +1080,9 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                       )}
                     </div>
                   );
-                })}
+                  })}
+                </>
+              )}
             </div>
           )}
         </div>
