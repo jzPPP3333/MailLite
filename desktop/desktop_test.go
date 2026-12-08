@@ -1337,3 +1337,76 @@ func TestTakeoverCLIServiceFromAttachViaHTTPNoDeadlock(t *testing.T) {
 		t.Fatalf("接管后新内核 /api/health 状态异常: %d", hResp.StatusCode)
 	}
 }
+
+func TestBuildDesktopNotificationOptionsCrossPlatform(t *testing.T) {
+	basePayload := notify.DesktopNotifyPayload{
+		Title:    "验证码 884820 · GitHub",
+		Subtitle: "收件号: dev@example.com",
+		Body:     "Sign in verification code",
+		Sound:    true,
+	}
+
+	// 1. Windows: 必须清空 ThreadID 防止非法 <header> 触发「新通知」降级，并将 Subtitle 合并进 Body、清空 Subtitle
+	winOpts := buildDesktopNotificationOptions("windows", "notif-win-1", basePayload)
+	if winOpts.ID != "notif-win-1" || winOpts.Title != basePayload.Title {
+		t.Fatalf("Windows 基础字段异常: %+v", winOpts)
+	}
+	if winOpts.ThreadID != "" {
+		t.Fatalf("Windows ThreadID 必须为空以规避无 arguments 的非法 <header>，实际=%q", winOpts.ThreadID)
+	}
+	if winOpts.Subtitle != "" {
+		t.Fatalf("Windows Subtitle 应清空避免激活载荷冗余，实际=%q", winOpts.Subtitle)
+	}
+	wantWinBody := "收件号: dev@example.com\nSign in verification code"
+	if winOpts.Body != wantWinBody {
+		t.Fatalf("Windows Body 应合并 Subtitle 与 Body: got=%q want=%q", winOpts.Body, wantWinBody)
+	}
+	if winOpts.Sound != nil {
+		t.Fatalf("Sound=true 时不应设置 Silent，实际=%+v", winOpts.Sound)
+	}
+
+	// Windows 边界场景：仅 Subtitle、仅 Body、Body 已包含 Subtitle 前缀防重、以及静音透传
+	winOnlySub := buildDesktopNotificationOptions("windows", "notif-win-2", notify.DesktopNotifyPayload{
+		Title:    "新邮件",
+		Subtitle: "  收件号: only-sub@example.com  ",
+		Body:     "   ",
+		Sound:    false,
+	})
+	if winOnlySub.Body != "收件号: only-sub@example.com" || winOnlySub.Subtitle != "" {
+		t.Fatalf("Windows 仅 Subtitle 边界异常: %+v", winOnlySub)
+	}
+	if winOnlySub.Sound == nil || !winOnlySub.Sound.Silent {
+		t.Fatalf("Sound=false 时必须透传 Silent=true，实际=%+v", winOnlySub.Sound)
+	}
+
+	winOnlyBody := buildDesktopNotificationOptions("windows", "notif-win-3", notify.DesktopNotifyPayload{
+		Title: "新邮件",
+		Body:  "仅正文通知",
+		Sound: true,
+	})
+	if winOnlyBody.Body != "仅正文通知" || winOnlyBody.Subtitle != "" {
+		t.Fatalf("Windows 仅 Body 边界异常: %+v", winOnlyBody)
+	}
+
+	winAlreadyPrefixed := buildDesktopNotificationOptions("windows", "notif-win-4", notify.DesktopNotifyPayload{
+		Title:    "新邮件",
+		Subtitle: "收件号: dev@example.com",
+		Body:     "收件号: dev@example.com\n已有前缀正文",
+		Sound:    true,
+	})
+	if winAlreadyPrefixed.Body != "收件号: dev@example.com\n已有前缀正文" {
+		t.Fatalf("Windows Body 已含 Subtitle 前缀时不应重复拼接: %q", winAlreadyPrefixed.Body)
+	}
+
+	// 2. macOS (darwin): 保留三层原生字段与 maillite-inbox 分组聚合标识
+	macOpts := buildDesktopNotificationOptions("darwin", "notif-mac-1", basePayload)
+	if macOpts.ThreadID != "maillite-inbox" || macOpts.Subtitle != basePayload.Subtitle || macOpts.Body != basePayload.Body {
+		t.Fatalf("macOS 应保留独立 Subtitle/Body 与 maillite-inbox ThreadID: %+v", macOpts)
+	}
+
+	// 3. Linux: 保留独立 Subtitle/Body 交由 Wails D-Bus 层拼接，并将 ThreadID 设为 freedesktop 标准 email.arrived
+	linuxOpts := buildDesktopNotificationOptions("linux", "notif-linux-1", basePayload)
+	if linuxOpts.ThreadID != "email.arrived" || linuxOpts.Subtitle != basePayload.Subtitle || linuxOpts.Body != basePayload.Body {
+		t.Fatalf("Linux 应保留独立 Subtitle/Body 与 email.arrived ThreadID: %+v", linuxOpts)
+	}
+}

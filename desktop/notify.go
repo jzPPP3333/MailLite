@@ -7,6 +7,7 @@ import (
 	"log"
 	"os/exec"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
@@ -100,6 +101,47 @@ func (c *DesktopController) setupNotificationCallbacks() {
 	})
 }
 
+func buildDesktopNotificationOptions(goos string, notifID string, payload notify.DesktopNotifyPayload) notifications.NotificationOptions {
+	title := strings.TrimSpace(payload.Title)
+	sub := strings.TrimSpace(payload.Subtitle)
+	body := strings.TrimSpace(payload.Body)
+
+	opts := notifications.NotificationOptions{
+		ID:       notifID,
+		Title:    title,
+		Subtitle: sub,
+		Body:     body,
+		ThreadID: "maillite-inbox",
+	}
+
+	switch goos {
+	case "windows":
+		// Wails v3.1.0 在 Windows 下为非空 ThreadID 生成的 <header> 缺少必填的 arguments 属性，
+		// 会导致 Windows 11 Toast XML 校验失败并降级为「新通知」；同时 Windows 忽略 Subtitle，需合并入 Body。
+		opts.ThreadID = ""
+		opts.Subtitle = ""
+		if sub != "" && body != "" {
+			if !strings.HasPrefix(body, sub) {
+				opts.Body = sub + "\n" + body
+			} else {
+				opts.Body = body
+			}
+		} else if sub != "" {
+			opts.Body = sub
+		} else {
+			opts.Body = body
+		}
+	case "linux":
+		// Wails Linux 端原生拼接 Subtitle + "\n" + Body，并将 ThreadID 作为 freedesktop category hint
+		opts.ThreadID = "email.arrived"
+	}
+
+	if !payload.Sound {
+		opts.Sound = &notifications.NotificationSound{Silent: true}
+	}
+	return opts
+}
+
 func (c *DesktopController) sendDesktopNotificationPayload(svc desktopNotificationBackend, payload notify.DesktopNotifyPayload) error {
 	notifID := fmt.Sprintf("maillite-%d-%d", payload.MessageID, time.Now().UnixNano())
 	c.mu.Lock()
@@ -109,16 +151,7 @@ func (c *DesktopController) sendDesktopNotificationPayload(svc desktopNotificati
 	c.notifTargets[notifID] = payload
 	c.mu.Unlock()
 
-	opts := notifications.NotificationOptions{
-		ID:       notifID,
-		Title:    payload.Title,
-		Subtitle: payload.Subtitle,
-		Body:     payload.Body,
-		ThreadID: "maillite-inbox",
-	}
-	if !payload.Sound {
-		opts.Sound = &notifications.NotificationSound{Silent: true}
-	}
+	opts := buildDesktopNotificationOptions(runtime.GOOS, notifID, payload)
 	return svc.SendNotification(opts)
 }
 
