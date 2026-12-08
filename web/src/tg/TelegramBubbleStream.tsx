@@ -19,8 +19,11 @@ import type { ResolvedTheme } from '../theme';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { isStaleSameLangTranslation } from '../utils/mailLanguage';
 import {
+  computeBodyToggleScrollTop,
   decideStreamLayoutScrollAction,
   shouldKeepStickToBottomOnScroll,
+  type BodyToggleScrollAnchor,
+  type BodyToggleScrollMode,
   type StreamScrollTrackerState,
 } from '../utils/tgScrollState';
 import {
@@ -132,6 +135,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     lastHandledFocusNonce: 0,
   });
   const prependAnchorRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(null);
+  const bodyToggleAnchorRef = useRef<BodyToggleScrollAnchor | null>(null);
+  const programmaticScrollTopRef = useRef<number | null>(null);
+  const activeChatIdentityRef = useRef<string>('');
+  const expandedIdsRef = useRef<Record<number, boolean>>({});
   const edgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -204,7 +211,12 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     setFullTextById({});
     setFullTransHTMLById({});
     setExpandedIds({});
+    bodyToggleAnchorRef.current = null;
+    programmaticScrollTopRef.current = null;
   }, [chatIdentity]);
+
+  activeChatIdentityRef.current = chatIdentity;
+  expandedIdsRef.current = expandedIds;
 
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRefineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -220,11 +232,71 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const pinScrollToBottomImmediate = () => {
     const el = scrollRef.current;
     if (!el) return;
+    bodyToggleAnchorRef.current = null;
+    programmaticScrollTopRef.current = null;
     el.scrollTop = el.scrollHeight;
     lastKnownScrollHeightRef.current = el.scrollHeight;
     lastKnownClientHeightRef.current = el.clientHeight;
     stickToBottomRef.current = true;
     setShowScrollBottom((prev) => (prev ? false : prev));
+  };
+
+  const captureBodyToggleAnchor = (messageId: number, mode: BodyToggleScrollMode) => {
+    stickToBottomRef.current = false;
+    const scrollEl = scrollRef.current;
+    const msgEl =
+      typeof document !== 'undefined' ? document.getElementById(`tg-msg-${messageId}`) : null;
+    if (!scrollEl || !msgEl) {
+      bodyToggleAnchorRef.current = null;
+      return;
+    }
+    const scrollRect = scrollEl.getBoundingClientRect();
+    const msgRect = msgEl.getBoundingClientRect();
+    bodyToggleAnchorRef.current = {
+      messageId,
+      mode,
+      beforeTopOffset: msgRect.top - scrollRect.top,
+      beforeBottomOffset: msgRect.bottom - scrollRect.top,
+    };
+  };
+
+  const applyPendingBodyToggleAnchor = () => {
+    const anchor = bodyToggleAnchorRef.current;
+    const el = scrollRef.current;
+    if (!anchor || !el) return;
+    const msgEl =
+      typeof document !== 'undefined'
+        ? document.getElementById(`tg-msg-${anchor.messageId}`)
+        : null;
+    if (!msgEl) {
+      bodyToggleAnchorRef.current = null;
+      return;
+    }
+    const scrollRect = el.getBoundingClientRect();
+    const msgRect = msgEl.getBoundingClientRect();
+    const nextScrollTop = computeBodyToggleScrollTop({
+      mode: anchor.mode,
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      beforeTopOffset: anchor.beforeTopOffset,
+      beforeBottomOffset: anchor.beforeBottomOffset,
+      afterTopOffset: msgRect.top - scrollRect.top,
+      afterHeight: msgRect.height,
+    });
+    stickToBottomRef.current = false;
+    if (Math.abs(el.scrollTop - nextScrollTop) >= 0.5) {
+      el.scrollTop = nextScrollTop;
+    }
+    programmaticScrollTopRef.current = el.scrollTop;
+    lastKnownScrollHeightRef.current = el.scrollHeight;
+    lastKnownClientHeightRef.current = el.clientHeight;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const farFromBottom = distFromBottom > 220;
+    setShowScrollBottom((prev) => (prev !== farFromBottom ? farFromBottom : prev));
+    if (!farFromBottom) {
+      setNewBelowCount((prev) => (prev !== 0 ? 0 : prev));
+    }
   };
 
   useLayoutEffect(() => {
@@ -265,6 +337,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
       }
       case 'focus_target': {
         const { targetId } = decision.action;
+        bodyToggleAnchorRef.current = null;
+        programmaticScrollTopRef.current = null;
         setNewBelowCount((prev) => (prev !== 0 ? 0 : prev));
         stickToBottomRef.current = false;
         setHighlightedMsgId(targetId);
@@ -284,6 +358,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         return;
       }
       case 'smooth_to_bottom': {
+        bodyToggleAnchorRef.current = null;
+        programmaticScrollTopRef.current = null;
         stickToBottomRef.current = true;
         el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
         lastKnownScrollHeightRef.current = el.scrollHeight;
@@ -301,7 +377,28 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     }
   }, [orderedMessages, chatIdentity, effectiveScopeKey, loading, focusedMessageTarget]);
 
-  // 监听消息流内容高度变化（异步图片/字体折行/展开等）与滚动视口尺寸变化（底部回复框变高/侧栏开关/移动端显隐），在吸附底部时实时保持贴底
+  // 单条消息展开/收起正文、切换译文或单条排版模式后，同帧同步锚定阅读位置，阻止高度坍缩触底钳制或被 ResizeObserver 强拉至最新邮件
+  useLayoutEffect(() => {
+    if (!bodyToggleAnchorRef.current) return;
+    applyPendingBodyToggleAnchor();
+    const activeAnchor = bodyToggleAnchorRef.current;
+    queueMicrotask(() => {
+      if (bodyToggleAnchorRef.current === activeAnchor) {
+        applyPendingBodyToggleAnchor();
+        bodyToggleAnchorRef.current = null;
+      }
+    });
+  }, [
+    expandedIds,
+    fullTextById,
+    fullHTMLById,
+    fullTransHTMLById,
+    translatedOpenIds,
+    richModeOverrideIds,
+    chatDisplayMode,
+  ]);
+
+  // 监听消息流内容高度变化（异步图片/字体折行等）与滚动视口尺寸变化（底部回复框变高/侧栏开关/移动端显隐），在吸附底部时实时保持贴底
   useEffect(() => {
     const scrollEl = scrollRef.current;
     const contentEl = contentRef.current;
@@ -312,7 +409,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
     const ro = new ResizeObserver(() => {
       const curScrollEl = scrollRef.current;
-      if (!curScrollEl || prependAnchorRef.current) return;
+      if (!curScrollEl || prependAnchorRef.current || bodyToggleAnchorRef.current) return;
       const curContentH = contentRef.current
         ? contentRef.current.getBoundingClientRect().height
         : curScrollEl.scrollHeight;
@@ -338,7 +435,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   const handleRichContentResize = () => {
     const el = scrollRef.current;
-    if (!el || prependAnchorRef.current) return;
+    if (!el || prependAnchorRef.current || bodyToggleAnchorRef.current) return;
     if (stickToBottomRef.current) {
       pinScrollToBottomImmediate();
     }
@@ -347,6 +444,20 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
+    if (
+      programmaticScrollTopRef.current !== null &&
+      Math.abs(el.scrollTop - programmaticScrollTopRef.current) <= 2
+    ) {
+      programmaticScrollTopRef.current = null;
+      lastKnownScrollHeightRef.current = el.scrollHeight;
+      lastKnownClientHeightRef.current = el.clientHeight;
+      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      const farFromBottom = distFromBottom > 220;
+      setShowScrollBottom(farFromBottom);
+      if (!farFromBottom && newBelowCount > 0) setNewBelowCount(0);
+      return;
+    }
+    programmaticScrollTopRef.current = null;
     stickToBottomRef.current = shouldKeepStickToBottomOnScroll({
       prevStickToBottom: stickToBottomRef.current,
       scrollTop: el.scrollTop,
@@ -366,6 +477,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const scrollToBottom = (smooth = true) => {
     const el = scrollRef.current;
     if (!el) return;
+    bodyToggleAnchorRef.current = null;
+    programmaticScrollTopRef.current = null;
     stickToBottomRef.current = true;
     if (smooth) {
       el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
@@ -380,6 +493,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   const handleClickLoadOlder = () => {
     const el = scrollRef.current;
+    bodyToggleAnchorRef.current = null;
+    programmaticScrollTopRef.current = null;
     if (el) {
       prependAnchorRef.current = { prevScrollHeight: el.scrollHeight, prevScrollTop: el.scrollTop };
     }
@@ -426,6 +541,20 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     setTimeout(() => replyInputRef.current?.focus(), 20);
   };
 
+  const captureVisibleMessageExpandAnchor = (messageId: number) => {
+    const scrollEl = scrollRef.current;
+    const msgEl =
+      typeof document !== 'undefined' ? document.getElementById(`tg-msg-${messageId}`) : null;
+    if (!scrollEl || !msgEl) return;
+    const scrollRect = scrollEl.getBoundingClientRect();
+    const msgRect = msgEl.getBoundingClientRect();
+    if (msgRect.bottom > scrollRect.top && msgRect.top < scrollRect.bottom) {
+      captureBodyToggleAnchor(messageId, 'expand');
+    } else {
+      stickToBottomRef.current = false;
+    }
+  };
+
   const ensureFullMessageBodies = async (msg: ChatBubbleMessage) => {
     if (loadingFullTextIds[msg.id]) return;
     const needText = msg.text_truncated && fullTextById[msg.id] === undefined;
@@ -434,9 +563,17 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
       msg.has_translated_html && !msg.translated_html && fullTransHTMLById[msg.id] === undefined;
     if (!needText && !needHTML && !needTransHTML) return;
 
+    const originChat = activeChatIdentityRef.current;
     setLoadingFullTextIds((prev) => ({ ...prev, [msg.id]: true }));
     try {
       const detail = await api.getMessage(msg.id, false);
+      if (
+        activeChatIdentityRef.current === originChat &&
+        expandedIdsRef.current[msg.id] &&
+        (detail.text_body || detail.html_body || detail.translated_html)
+      ) {
+        captureVisibleMessageExpandAnchor(msg.id);
+      }
       if (detail.text_body) setFullTextById((prev) => ({ ...prev, [msg.id]: detail.text_body }));
       if (detail.html_body) setFullHTMLById((prev) => ({ ...prev, [msg.id]: detail.html_body }));
       if (detail.translated_html) {
@@ -452,6 +589,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const handleToggleBubbleTranslate = async (msg: ChatBubbleMessage) => {
     if (IS_LITE_EDITION) return;
     if (translatedOpenIds[msg.id]) {
+      captureBodyToggleAnchor(msg.id, 'auto');
       setTranslatedOpenIds((prev) => ({ ...prev, [msg.id]: false }));
       return;
     }
@@ -482,14 +620,20 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         (!wantsRichHTML || msg.has_translated_html)
     );
     if (hasReadyTranslation) {
+      captureBodyToggleAnchor(msg.id, 'auto');
       setTranslatedOpenIds((prev) => ({ ...prev, [msg.id]: true }));
       return;
     }
 
+    const originChat = activeChatIdentityRef.current;
+    stickToBottomRef.current = false;
     setTranslatingIds((prev) => ({ ...prev, [msg.id]: true }));
     setTranslateErrById((prev) => ({ ...prev, [msg.id]: '' }));
     try {
       const res = await api.translateMessage(msg.id, false);
+      if (activeChatIdentityRef.current === originChat) {
+        captureVisibleMessageExpandAnchor(msg.id);
+      }
       onUpdateCachedTranslation(
         msg.id,
         res.translated_subject || '',
@@ -513,6 +657,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   const handleExpandText = async (msg: ChatBubbleMessage, currentlyExpanded: boolean) => {
     const nextExpanded = !currentlyExpanded;
+    captureBodyToggleAnchor(msg.id, nextExpanded ? 'expand' : 'collapse');
     setExpandedIds((prev) => ({ ...prev, [msg.id]: nextExpanded }));
     if (nextExpanded) await ensureFullMessageBodies(msg);
   };
@@ -762,6 +907,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                 richModeOverrideIds[msg.id] !== defaultBodyMode;
 
               const changeModeOverride = (mode: DefaultMailBodyMode) => {
+                captureBodyToggleAnchor(msg.id, 'auto');
                 setRichModeOverrideIds((prev) => ({ ...prev, [msg.id]: mode }));
                 if (mode !== 'plain') {
                   void ensureFullMessageBodies(msg);

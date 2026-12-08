@@ -1,5 +1,6 @@
 import {
   buildTGStreamScopeKey,
+  computeBodyToggleScrollTop,
   decideStreamLayoutScrollAction,
   resolveActiveRoomStreamSnapshot,
   shouldKeepStickToBottomOnScroll,
@@ -263,6 +264,109 @@ function assert(cond: unknown, msg: string): void {
     lastKnownClientHeight: 700,
   });
   assert(releaseOnUserScrollUp === false, '用户主动向上滚动离开底部区域后应立即解除吸附');
+}
+
+// 5. 展开正文与收起正文视口锚定：防止长邮件收起高度坍缩时自动跳到最新邮件
+{
+  // 5a. 核心 Bug 现场：20 封长对话中展开历史第 10 封长邮件（顶部 offset=1500，展开高 3500px，折叠高 520px），
+  // 用户下滑读完到该邮件末尾（scrollTop=4340, beforeTop=-2840, beforeBottom=660），点击「收起正文 ▴」。
+  // 收起瞬间整个流 scrollHeight 从 6780 坍缩回 3800（视口 800，maxScrollTop=3000），浏览器将 scrollTop 钳制到了最底部 3000（即跳到最新邮件，此时第 10 封 afterTop = 1500 - 3000 = -1500）。
+  // computeBodyToggleScrollTop 必须把第 10 封平稳拉回视口 140px~660px（收起/展开按钮留在 y=660 原位），算得 scrollTop = 1500 - 140 = 1360。
+  const collapsedScrollTop = computeBodyToggleScrollTop({
+    mode: 'collapse',
+    scrollTop: 3000, // 已被浏览器错误触底钳制到 maxScrollTop
+    scrollHeight: 3800,
+    clientHeight: 800,
+    beforeTopOffset: -2840,
+    beforeBottomOffset: 660,
+    afterTopOffset: -1500, // 1500 - 3000
+    afterHeight: 520,
+  });
+  assert(
+    collapsedScrollTop === 1360,
+    `收起历史长邮件后应精准锚定回该邮件（期望 1360，实际 ${collapsedScrollTop}），严禁跳到最底部最新邮件`
+  );
+
+  // 5b. 用户将长邮件末尾滚到视口偏上方（beforeBottom=200）时点击「收起正文 ▴」：
+  // rawTop = 200 - 520 = -320 < 16，应自动将折叠卡片顶部夹紧对齐到视口顶部 16px 留白处（scrollTop = 1500 - 16 = 1484），避免整张卡缩进视口上方消失
+  const collapsedNearTopClick = computeBodyToggleScrollTop({
+    mode: 'collapse',
+    scrollTop: 3000,
+    scrollHeight: 3800,
+    clientHeight: 800,
+    beforeTopOffset: -3300,
+    beforeBottomOffset: 200,
+    afterTopOffset: -1500,
+    afterHeight: 520,
+  });
+  assert(
+    collapsedNearTopClick === 1484,
+    `在视口上方点击收起时应将折叠卡片顶部对齐 16px 留白（期望 1484，实际 ${collapsedNearTopClick}）`
+  );
+
+  // 5c. 收起前邮件顶部原本就在视口内（beforeTop=110 >= 16）：保持顶部固定在 110px 不动，底边自然向上收拢
+  const collapsedTopVisible = computeBodyToggleScrollTop({
+    mode: 'collapse',
+    scrollTop: 1450,
+    scrollHeight: 3800,
+    clientHeight: 800,
+    beforeTopOffset: 110,
+    beforeBottomOffset: 790,
+    afterTopOffset: 50, // offset=1500, 1500 - 1450 = 50
+    afterHeight: 500,
+  });
+  assert(
+    collapsedTopVisible === 1390, // 1500 - 110 = 1390
+    `顶部已在视口内收起时应保持消息顶部不动（期望 1390，实际 ${collapsedTopVisible}）`
+  );
+
+  // 5d. 点击「展开正文 ▾」（expand）：锁定当前消息顶部视口偏移不变，正文向下自然展开
+  const expandedKeepTop = computeBodyToggleScrollTop({
+    mode: 'expand',
+    scrollTop: 1800, // 假设浏览器误锚定下方节点发生偏移
+    scrollHeight: 6780,
+    clientHeight: 800,
+    beforeTopOffset: 96,
+    beforeBottomOffset: 616,
+    afterTopOffset: -300, // offset=1500, 1500 - 1800 = -300
+    afterHeight: 3500,
+  });
+  assert(
+    expandedKeepTop === 1404, // 1500 - 96 = 1404
+    `展开正文时应保持该消息顶部视口位置不变（期望 1404，实际 ${expandedKeepTop}）`
+  );
+
+  // 5e. 矮视口（clientHeight=460）下收起高卡片（afterHeight=540 > availHeight）：顶部对齐 16px 留白
+  const collapsedShortViewport = computeBodyToggleScrollTop({
+    mode: 'collapse',
+    scrollTop: 3340,
+    scrollHeight: 3800,
+    clientHeight: 460,
+    beforeTopOffset: -2900,
+    beforeBottomOffset: 420,
+    afterTopOffset: -1840, // 1500 - 3340
+    afterHeight: 540,
+  });
+  assert(
+    collapsedShortViewport === 1484, // 1500 - 16 = 1484
+    `矮视口收起高卡片时应将消息顶部对齐 16px（期望 1484，实际 ${collapsedShortViewport}）`
+  );
+
+  // 5f. auto 模式（切换排版/关闭译文）：高度大幅缩小时按 collapse 锚定回视口
+  const autoShrinkScrollTop = computeBodyToggleScrollTop({
+    mode: 'auto',
+    scrollTop: 3000,
+    scrollHeight: 3800,
+    clientHeight: 800,
+    beforeTopOffset: -2200,
+    beforeBottomOffset: 620,
+    afterTopOffset: -1500,
+    afterHeight: 420,
+  });
+  assert(
+    autoShrinkScrollTop === 1300, // rawTop = 620 - 420 = 200 -> 1500 - 200 = 1300
+    `auto 模式高度大幅缩小时应按收起策略锚定（期望 1300，实际 ${autoShrinkScrollTop}）`
+  );
 }
 
 console.log('tgScrollState tests passed');

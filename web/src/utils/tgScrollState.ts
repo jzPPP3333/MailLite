@@ -289,3 +289,76 @@ export function shouldKeepStickToBottomOnScroll(
   }
   return distFromBottom < 140;
 }
+
+export type BodyToggleScrollMode = 'expand' | 'collapse' | 'auto';
+
+export interface BodyToggleScrollAnchor {
+  messageId: number;
+  mode: BodyToggleScrollMode;
+  /** 操作前消息节点顶部相对于滚动容器视口顶部的偏移 (msgRect.top - scrollRect.top) */
+  beforeTopOffset: number;
+  /** 操作前消息节点底部相对于滚动容器视口顶部的偏移 (msgRect.bottom - scrollRect.top) */
+  beforeBottomOffset: number;
+}
+
+export interface BodyToggleScrollCalcInput {
+  mode: BodyToggleScrollMode;
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  beforeTopOffset: number;
+  beforeBottomOffset: number;
+  afterTopOffset: number;
+  afterHeight: number;
+  viewportPadding?: number;
+}
+
+/**
+ * 计算单条消息原位「展开正文 / 收起正文 / 切换译文或排版」提交后的目标 scrollTop：
+ * - 展开（expand）：锁定该消息顶部在视口中的纵坐标不变，使展开内容顺滑向下延伸，不跳往底部最新邮件；
+ * - 收起（collapse）：
+ *   1) 若收起前消息顶部已在视口内（>= pad），保持顶部原位不动、底边自然向上收拢；
+ *   2) 若用户已下滑至长邮件尾部点击收起（顶部已滚出视口上方 < pad），以点击前的消息底边为基准保持操作按钮
+ *      尽量留在指针原位，并夹紧到视口可见区内（矮视口装不下整卡时对齐顶部留白 pad），彻底消除收起后因
+ *      Shadow DOM / 文本高度坍缩与浏览器触底钳制导致的“自动跳到最新邮件”。
+ */
+export function computeBodyToggleScrollTop(
+  input: BodyToggleScrollCalcInput
+): number {
+  const pad = input.viewportPadding ?? 16;
+  const maxScrollTop = Math.max(0, input.scrollHeight - input.clientHeight);
+  if (input.clientHeight <= 0) {
+    return Math.max(0, Math.min(maxScrollTop, input.scrollTop));
+  }
+
+  const beforeHeight = Math.max(
+    0,
+    input.beforeBottomOffset - input.beforeTopOffset
+  );
+  const effectiveMode: 'expand' | 'collapse' =
+    input.mode === 'auto'
+      ? input.afterHeight < beforeHeight - 4
+        ? 'collapse'
+        : 'expand'
+      : input.mode;
+
+  let targetTopOffset: number;
+  if (effectiveMode === 'expand') {
+    targetTopOffset = input.beforeTopOffset;
+  } else if (input.beforeTopOffset >= pad) {
+    targetTopOffset = input.beforeTopOffset;
+  } else {
+    const rawTop = input.beforeBottomOffset - input.afterHeight;
+    const availHeight = input.clientHeight - pad * 2;
+    targetTopOffset =
+      input.afterHeight <= availHeight
+        ? Math.min(
+            Math.max(rawTop, pad),
+            input.clientHeight - pad - input.afterHeight
+          )
+        : pad;
+  }
+
+  const delta = input.afterTopOffset - targetTopOffset;
+  return Math.max(0, Math.min(maxScrollTop, input.scrollTop + delta));
+}
