@@ -105,7 +105,7 @@ brew services start maillite
 
 也可以从 [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest) 手动下载压缩包直接运行：
 ```bash
-tar -xzf maillite-full-v1.3.1-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.2-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # 默认监听 18888（仅允许本机回环直连），访问 http://127.0.0.1:18888
 ./maillite-full-darwin-arm64 service install     # 注册 macOS LaunchAgent 开机自启：install | status | uninstall
@@ -216,6 +216,18 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
 ### 2. 查询最近邮件列表：`GET /api/v1/messages`
 
 支持参数 `to`（或 `email`）、`sender`（或 `from`）、`within`、`only_otp=1`、`unread_only=1`、`redact=1`（剥离每条记录的 `snippet` 摘要）与 `limit=10`。
+
+### 3. 子 Bot 零正文接码接口（`mhb_*`）：`/api/bot/v1/*`
+
+在 `/tg` 置顶的「验证码速递 Bot」发送 `/newbot`（或打开右侧接码面板），可创建限定邮箱或域名白名单（如 `*@catchall.dev`）的子 Bot 令牌 `mhb_*`。该组接口仅通过 `Authorization: Bearer mhb_xxx` 或 `X-Bot-Token: mhb_xxx` 请求头鉴权，物理不读取也不返回邮件主题、摘要、正文与附件，适合交由自动化测试或 AI Agent 脚本安全取码：
+
+```bash
+# 挂起最多 25 秒等待白名单范围内的 GitHub 新验证码，并用 consume=1 原子锁定防并发脚本重领
+curl -s -H "Authorization: Bearer mhb_你的子Bot令牌" \
+  "http://127.0.0.1:18888/api/bot/v1/otp/wait?to=reg%2B01@catchall.dev&platform=github&wait=25s&consume=1"
+```
+
+同步提供 `GET /api/bot/v1/getMe`（查看当前子 Bot 白名单作用域）、`GET /api/bot/v1/otp/list` 与游标增量拉取 `GET /api/bot/v1/getUpdates?offset=0&timeout=20`。
 
 > **关于本地 CLI 与 AI Agent 扩展**：官方 Full / Lite 发行版默认不让 AI 工具直接读取私人邮件正文，因此不内置面向 AI Coding Agent（如 Claude Code、Codex、Antigravity、OpenClaw 等）的读信 CLI 子命令。脚本接码建议直接用上面的 `?redact=1` HTTP 接口；如果你确实需要在自己的机器上编译带自定义子命令的二进制，可参考 [本地自建 CLI / AI Agent 扩展指南](docs/local-agent-extension.md) 使用 `//go:build custom_agent_cli` 扩展钩子。
 
