@@ -3,7 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import { IS_LITE_EDITION } from './edition';
 import { getCurrentLocale, I18nProvider, useI18n } from './i18n';
-import { initPlatformBridge, onHostNavigate } from './platform/bridge';
+import { initPlatformBridge, onHostNavigate, syncHostRoute } from './platform/bridge';
 import { TelegramApp } from './tg/TelegramApp';
 import './index.css';
 
@@ -140,6 +140,7 @@ const RootRouter: React.FC = () => {
     }
 
     syncRouteHeadBranding(isTG, tr);
+    syncHostRoute(isTG ? '/tg' : '/');
     const prevState =
       window.history.state && typeof window.history.state === 'object'
         ? (window.history.state as Record<string, unknown>)
@@ -261,8 +262,8 @@ class AppErrorBoundary extends React.Component<
     };
 
     return (
-      <div className="h-dvh w-screen flex items-center justify-center p-6 bg-slate-50 text-slate-900 dark:bg-tg-canvas dark:text-tg-text desktop-titlebar-pad">
-        <div className="w-full max-w-md rounded-2xl bg-white dark:bg-tg-panel border border-slate-200 dark:border-tg-border-strong shadow-2xl p-6 space-y-4">
+      <div className="h-dvh w-screen flex items-center justify-center p-6 bg-slate-50 text-slate-900 dark:bg-tg-canvas dark:text-tg-text desktop-drag-region">
+        <div className="w-full max-w-md rounded-2xl bg-white dark:bg-tg-panel border border-slate-200 dark:border-tg-border-strong shadow-2xl p-6 space-y-4 desktop-no-drag">
           <div className="space-y-1">
             <h2 className="text-base font-semibold">
               {isEn ? 'Interface Rendering Error' : '界面加载或渲染发生异常'}

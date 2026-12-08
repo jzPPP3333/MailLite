@@ -209,10 +209,16 @@ export const MessageList: React.FC<MessageListProps> = ({
   return (
     <section
       style={{ '--mh-list-w': `${listWidth}px` } as React.CSSProperties}
-      className="w-full md:w-[var(--mh-list-w)] shrink-0 bg-white dark:bg-tg-canvas border-r border-black/[0.08] dark:border-white/[0.09] md:border md:border-[#dce1e9] md:dark:border-white/[0.10] md:rounded-2xl md:shadow-2xs md:dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)] md:overflow-hidden flex flex-col h-full safe-area-top"
+      className={`w-full md:w-[var(--mh-list-w)] shrink-0 bg-white dark:bg-tg-canvas border-r border-black/[0.08] dark:border-white/[0.09] md:border md:border-[#dce1e9] md:dark:border-white/[0.10] md:rounded-2xl md:shadow-2xs md:dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)] md:overflow-hidden flex flex-col h-full safe-area-top ${
+        sidebarCollapsed ? 'desktop-classic-collapsed-list' : ''
+      }`}
     >
-      {/* 顶部标题与全局动作栏（严格 h-14 px-3 与左右岛顶栏水平一字贯通） */}
-      <div className="h-14 px-3 flex items-center justify-between border-b border-[#eef1f6] dark:border-white/[0.08] shrink-0 desktop-drag-region">
+      {/* 顶部标题与全局动作栏（严格 h-14 px-3 与左右岛顶栏水平一字贯通；左岛收起时在 macOS 下自动避让交通灯） */}
+      <div
+        className={`h-14 px-3 flex items-center justify-between border-b border-[#eef1f6] dark:border-white/[0.08] shrink-0 desktop-drag-region ${
+          sidebarCollapsed ? 'desktop-classic-collapsed-topbar' : ''
+        }`}
+      >
         <div className="flex items-center gap-2 min-w-0">
           <button
             onClick={onOpenMobileMenu}

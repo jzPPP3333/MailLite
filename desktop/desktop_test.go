@@ -955,3 +955,36 @@ func TestSwitchConnectionModeRollbackOnFailure(t *testing.T) {
 		t.Fatalf("切换失败不应污染持久化 desktop.json: got=%s want=%s", persisted.Mode, connModeRemote)
 	}
 }
+
+func TestMacTrafficLightCoordsAndRouteSync(t *testing.T) {
+	classicLeft, classicY := resolveMacTrafficLightCoords("/")
+	if classicLeft != 22.0 || classicY != 38.0 {
+		t.Fatalf("经典三岛模式交通灯坐标不匹配: got=(%.1f, %.1f) want=(22.0, 38.0)", classicLeft, classicY)
+	}
+	tgLeft, tgY := resolveMacTrafficLightCoords("/tg")
+	if tgLeft != 16.0 || tgY != 27.0 {
+		t.Fatalf("TeleMail 分栏模式交通灯坐标不匹配: got=(%.1f, %.1f) want=(16.0, 27.0)", tgLeft, tgY)
+	}
+	defLeft, defY := resolveMacTrafficLightCoords("")
+	if config.IsLite {
+		if defLeft != 16.0 || defY != 27.0 {
+			t.Fatalf("Lite 版默认空路由应命中 /tg 交通灯坐标: got=(%.1f, %.1f)", defLeft, defY)
+		}
+	} else if defLeft != 22.0 || defY != 38.0 {
+		t.Fatalf("Full 版默认空路由应命中经典三岛交通灯坐标: got=(%.1f, %.1f)", defLeft, defY)
+	}
+
+	tmp := t.TempDir()
+	paths := DesktopPaths{
+		ConfigFile:     filepath.Join(tmp, "desktop.json"),
+		DefaultDataDir: tmp,
+	}
+	ctrl := newDesktopController(paths, tmp)
+	routeTG := "/tg"
+	if _, err := ctrl.UpdateHostPrefs(context.Background(), server.HostPrefsUpdate{Route: &routeTG}); err != nil {
+		t.Fatalf("UpdateHostPrefs 同步 /tg 路由失败: %v", err)
+	}
+	if ctrl.cfg.LastRoute != "/tg" || loadDesktopConfig(paths).LastRoute != "/tg" {
+		t.Fatalf("前端切换 /tg 后未持久化同步 LastRoute: mem=%q disk=%q", ctrl.cfg.LastRoute, loadDesktopConfig(paths).LastRoute)
+	}
+}

@@ -78,32 +78,64 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* 桌面端原生融合标题栏与窗口拖拽区（仅在宿主模式下激活，Web/移动端保持 0px 无侵入） */
-:root {
-  --desktop-titlebar-inset: 0px;
+/* 桌面端原生融合标题栏与 macOS 红黄绿交通灯内嵌适配（仅在宿主模式下激活，Web/移动端与全屏态 0px 零侵入） */
+.desktop-classic-brand-compact {
+  display: none;
 }
 
-html.maillite-desktop-macos {
-  --desktop-titlebar-inset: 38px;
-}
-
-.desktop-titlebar-pad {
-  padding-top: calc(env(safe-area-inset-top, 0px) + var(--desktop-titlebar-inset));
-}
-
-/* 悬浮三岛工作台：macOS 隐藏内嵌标题栏模式下由外层衬底带承托左上角红黄绿交通灯，保持三岛顶边与 h-14 分割线一字贯通 */
 @media (min-width: 768px) {
-  html.maillite-desktop-macos .desktop-workbench-shell {
-    padding-top: var(--desktop-titlebar-inset);
+  /* 经典三岛工作台 (/)：四周保持均匀对称的 10px (p-2.5) 呼吸边距，交通灯原位居中内嵌于最左侧岛的 h-14 顶栏 */
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-classic-sidebar {
+    width: 280px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-classic-sidebar-topbar {
+    padding-left: 74px;
+    padding-right: 10px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-classic-brand-full {
+    display: none;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-classic-brand-compact {
+    display: inline-flex;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-classic-collapsed-list {
+    min-width: 412px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-classic-collapsed-topbar {
+    padding-left: 74px;
+    padding-right: 10px;
+  }
+
+  /* TeleMail 对话视图 (/tg)：消除顶部悬空留白条，交通灯居中内嵌于左栏 54px (h-13.5) 顶栏，与中/右栏一字齐平 */
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-tg-topbar {
+    height: 54px;
+    padding-top: 0;
+    padding-left: 80px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-tg-collapsed-header {
+    padding-left: 82px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-tg-empty-expand {
+    top: 12px;
+    left: 82px;
   }
 }
 
-html.maillite-desktop-macos .desktop-modal-topbar {
-  padding-left: 82px;
+html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-modal-topbar {
+  padding-left: 84px;
 }
 
-html.maillite-desktop-macos .desktop-tg-empty-expand {
-  top: calc(var(--desktop-titlebar-inset) + 10px);
+html.maillite-route-classic.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-modal-topbar {
+  height: 66px;
+  padding-top: 10px;
+  padding-left: 88px;
 }
 
 html.maillite-desktop .desktop-drag-region {
