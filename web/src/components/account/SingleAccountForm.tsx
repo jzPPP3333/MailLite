@@ -87,6 +87,13 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     [editingAccount]
   );
   const isReauthError = parsedEditingError?.kind === 'auth';
+  const parsedTestError = useMemo(
+    () =>
+      testResult && !testResult.success && testResult.error
+        ? parseAccountConnectionError(testResult.error)
+        : null,
+    [testResult]
+  );
 
   useEffect(() => {
     const targetKey = editingAccount
@@ -473,10 +480,15 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           {parsedEditingError.kind === 'auth' ? (
             <div className="pt-1 border-t border-rose-200/70 dark:border-rose-500/20 space-y-2">
               <div className="text-[11.5px] text-rose-800 dark:text-rose-200/90 leading-relaxed">
-                {tr(
-                  '如何重新认证恢复收信：① 点击下方官方入口生成新的「应用专用密码 / 客户端授权码」（非邮箱网页登录密码）；② 粘贴到下方密码框，点击右下角「验证并重新连接」即可立即恢复。',
-                  'How to re-authenticate: ① Generate a new App Password / Auth Code via your provider link below (not your regular login password); ② Paste it into the password field below and click "Verify & Reconnect".'
-                )}
+                {parsedEditingError.basicAuthDisabled
+                  ? tr(
+                      '微软已对个人 Outlook / Hotmail 邮箱彻底停用基本认证（应用密码已失效，必须使用 OAuth2）。个人号可先在 Outlook 网页端开启自动转发至 Gmail / QQ 等已接入邮箱；若为企业 Exchange 邮箱，请先确认管理员已开启 Basic Auth 后再重新验证。',
+                      'Microsoft has disabled Basic Authentication (including App Passwords) for personal Outlook / Hotmail accounts in favor of OAuth2. For personal accounts, enable forwarding in Outlook Web to another connected mailbox; for enterprise Exchange mailboxes, ensure Basic Auth is enabled by your admin.'
+                    )
+                  : tr(
+                      '如何重新认证恢复收信：① 点击下方官方入口生成新的「应用专用密码 / 客户端授权码」（非邮箱网页登录密码）；② 粘贴到下方密码框，点击右下角「验证并重新连接」即可立即恢复。',
+                      'How to re-authenticate: ① Generate a new App Password / Auth Code via your provider link below (not your regular login password); ② Paste it into the password field below and click "Verify & Reconnect".'
+                    )}
               </div>
               {currentPreset &&
                 (currentPreset.auth_url || currentPreset.secondary_url) && (
@@ -524,6 +536,27 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         </div>
       )}
 
+      {/* Outlook / Hotmail 微软停用应用密码前置提示（避免用户生成无效应用密码后报错） */}
+      {provider === 'outlook' && !parsedEditingError?.basicAuthDisabled && (
+        <div className="p-3 rounded-xl border border-amber-200/90 bg-amber-50/85 text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-1 text-[11.5px] leading-relaxed">
+            <div className="font-semibold text-amber-900 dark:text-amber-200">
+              {tr(
+                '个人 Outlook / Hotmail 邮箱已不支持应用密码接入',
+                'Personal Outlook / Hotmail no longer accepts App Passwords'
+              )}
+            </div>
+            <p className="text-amber-900/90 dark:text-amber-100/85">
+              {tr(
+                '微软已对个人账户全面关闭 IMAP 基本认证（粘贴应用密码会返回 Basic authentication is disabled），强制要求 OAuth2。当前密码模式仅适用于仍开放基本认证的企业 Exchange 邮箱；个人号可先在 Outlook 网页端开启自动转发至 Gmail / QQ 等已接入邮箱（原生 OAuth2 登录已列入后续计划）。',
+                'Microsoft has disabled IMAP Basic Authentication for personal accounts (pasting an App Password returns "Basic authentication is disabled") and requires OAuth2. Password login only works for enterprise Exchange mailboxes with Basic Auth enabled. Personal accounts can forward mail from Outlook Web to another connected mailbox while native OAuth2 is being built.'
+              )}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* 核心第 1 项：邮箱地址（输入自动识别预设） */}
       <div>
         <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
@@ -542,6 +575,8 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
               ? '123456@qq.com'
               : provider === '163'
               ? 'example@163.com'
+              : provider === 'outlook'
+              ? 'name@outlook.com'
               : 'name@domain.com'
           }
           className={inputCls}
@@ -554,14 +589,21 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           <label className="font-medium text-slate-700 dark:text-slate-300">
             {provider === 'gmail'
               ? tr('16 位应用专用密码', '16-char App Password')
+              : provider === 'outlook'
+              ? tr('企业 Exchange 密码 / 应用密码', 'Enterprise Exchange / App Password')
               : tr('客户端授权码 / 应用密码', 'App Password / Auth Code')}
             {editingAccount &&
               (isReauthError ? (
                 <span className="text-rose-600 dark:text-rose-400 font-semibold ml-1.5">
-                  {tr(
-                    '（请粘贴新生成的专用密码以重新认证）',
-                    '(Paste new app password to re-authenticate)'
-                  )}
+                  {parsedEditingError?.basicAuthDisabled
+                    ? tr(
+                        '（个人号已停用应用密码，需 OAuth2）',
+                        '(Personal accounts require OAuth2)'
+                      )
+                    : tr(
+                        '（请粘贴新生成的专用密码以重新认证）',
+                        '(Paste new app password to re-authenticate)'
+                      )}
                 </span>
               ) : (
                 <span className="text-slate-400 dark:text-slate-500 font-normal ml-1">
@@ -662,11 +704,12 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           </button>
         </div>
 
-        {currentPreset?.auth_hint && (
-          <p className="mt-1.5 text-[11px] text-slate-400 dark:text-slate-500 leading-relaxed">
-            {currentPreset.auth_hint}
-          </p>
-        )}
+        {currentPreset?.auth_hint &&
+          !(provider === 'outlook' && !parsedEditingError?.basicAuthDisabled) && (
+            <p className="mt-1.5 text-[11px] text-slate-400 dark:text-slate-500 leading-relaxed">
+              {currentPreset.auth_hint}
+            </p>
+          )}
       </div>
 
       {/* 渐进式披露：高级选项可折叠面板 */}
@@ -909,7 +952,19 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                 </div>
               </>
             ) : (
-              <div>{testResult.error}</div>
+              <div className="space-y-1.5 min-w-0">
+                <div className="whitespace-pre-wrap break-words">
+                  {parsedTestError?.summary || testResult.error}
+                </div>
+                {parsedTestError?.rawDetail && (
+                  <div className="px-2 py-1 rounded-md bg-white/75 dark:bg-black/25 border border-rose-200/70 dark:border-rose-500/20 font-mono text-[10.5px] text-rose-800 dark:text-rose-200/90 break-all select-text">
+                    <span className="font-sans font-semibold mr-1 opacity-80">
+                      {tr('服务器原始响应:', 'Server response:')}
+                    </span>
+                    {parsedTestError.rawDetail}
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>

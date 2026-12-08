@@ -221,10 +221,11 @@ const EN_PRESETS: Record<string, PresetTrans> = {
   outlook: {
     label: 'Outlook / Hotmail',
     domain_desc: 'outlook.com / hotmail.com',
-    badge: 'App Password',
+    badge: 'OAuth2 Required',
     auth_hint:
-      'Generate an app password under Microsoft Account → Security → Advanced security options (note: some newer personal accounts require work/school or app password support enabled).',
-    auth_button_label: 'Open Microsoft Security Settings',
+      'Microsoft has disabled Basic Auth (including App Passwords) for personal Outlook / Hotmail accounts in favor of OAuth2. Password sign-in only works for enterprise Exchange mailboxes that still allow Basic Auth; personal accounts can temporarily enable forwarding in Outlook Web to another connected mailbox (native OAuth2 support is planned).',
+    auth_button_label: 'Open Outlook Forwarding & IMAP Settings',
+    secondary_label: 'Microsoft Policy Notice',
   },
   yahoo: {
     label: 'Yahoo Mail',

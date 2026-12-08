@@ -115,7 +115,7 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
         <pre className="mt-1.5 text-[11px] font-mono text-slate-700 dark:text-slate-300 overflow-x-auto">
           {`sub01@gmail.com----abcd efgh ijkl mnop
 sub02@gmail.com----wxyz abcd efgh ijkl----socks5://user:pass@1.2.3.4:1080
-sub03@outlook.com----app_password----1.2.3.5:8080:proxyuser:proxypass
+sub03@icloud.com----app-specific-password----1.2.3.5:8080:proxyuser:proxypass
 123456@qq.com----qq16charauthcode`}
         </pre>
       </div>

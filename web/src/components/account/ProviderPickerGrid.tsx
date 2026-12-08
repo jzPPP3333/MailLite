@@ -130,7 +130,13 @@ export const ProviderPickerGrid: React.FC<ProviderPickerGridProps> = ({
                 </div>
               </div>
 
-              <span className="shrink-0 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-600 dark:bg-tg-elevated dark:text-tg-muted group-hover:bg-tg-accent/12 group-hover:text-tg-accent-ink dark:group-hover:bg-tg-accent/22 dark:group-hover:text-tg-accent-bright">
+              <span
+                className={`shrink-0 px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                  p.provider === 'outlook'
+                    ? 'bg-amber-50 text-amber-700 border border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30'
+                    : 'bg-slate-100 text-slate-600 dark:bg-tg-elevated dark:text-tg-muted group-hover:bg-tg-accent/12 group-hover:text-tg-accent-ink dark:group-hover:bg-tg-accent/22 dark:group-hover:text-tg-accent-bright'
+                }`}
+              >
                 {p.badge || tr('授权码', 'App Password')}
               </span>
             </div>
@@ -138,7 +144,9 @@ export const ProviderPickerGrid: React.FC<ProviderPickerGridProps> = ({
             {p.auth_url && (
               <div className="pt-2 border-t border-slate-100 dark:border-white/[0.07] flex items-center justify-between text-[11px]">
                 <span className="text-slate-400 dark:text-tg-subtle">
-                  {tr('官方后台入口', 'Security Console')}
+                  {p.provider === 'outlook'
+                    ? tr('微软已停用个人号应用密码', 'Personal app password disabled')
+                    : tr('官方后台入口', 'Security Console')}
                 </span>
                 <a
                   href={p.auth_url}
@@ -148,7 +156,11 @@ export const ProviderPickerGrid: React.FC<ProviderPickerGridProps> = ({
                   className="inline-flex items-center gap-1 font-medium text-tg-accent-ink hover:text-tg-accent-hover dark:text-tg-accent-soft dark:hover:text-tg-accent-bright hover:underline"
                 >
                   <KeyRound className="w-3 h-3" />
-                  <span>{tr('获取授权码', 'Get App Password')}</span>
+                  <span>
+                    {p.provider === 'outlook'
+                      ? tr('转发与设置', 'Forwarding & IMAP')
+                      : tr('获取授权码', 'Get App Password')}
+                  </span>
                   <ExternalLink className="w-3 h-3" />
                 </a>
               </div>

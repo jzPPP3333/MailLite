@@ -8,6 +8,8 @@ export interface ParsedAccountError {
   rawDetail: string;
   /** 是否已触发后台鉴权熔断（暂停自动重试防锁号） */
   authFused: boolean;
+  /** 是否命中邮局停用基本认证（Basic Auth / 应用密码不可用，强制 OAuth2） */
+  basicAuthDisabled: boolean;
 }
 
 const FUSED_MARKER_RE = /\s*【已触发鉴权熔断[^】]*】\s*$/;
@@ -24,6 +26,7 @@ export function parseAccountConnectionError(lastError?: string | null): ParsedAc
       summary: '',
       rawDetail: '',
       authFused: false,
+      basicAuthDisabled: false,
     };
   }
 
@@ -63,8 +66,19 @@ export function parseAccountConnectionError(lastError?: string | null): ParsedAc
   }
 
   const lower = raw.toLowerCase();
+  const basicAuthDisabled =
+    lower.includes('basic authentication is disabled') ||
+    lower.includes('basic auth is disabled') ||
+    lower.includes('basicauthdisabled') ||
+    lower.includes('smtpclientauthentication is disabled') ||
+    lower.includes('modern authentication') ||
+    raw.includes('已停用基本认证') ||
+    raw.includes('停用应用密码') ||
+    raw.includes('应用密码不可用');
+
   let kind: AccountErrorKind = 'network';
   if (
+    basicAuthDisabled ||
     authFused ||
     raw.includes('认证失败') ||
     raw.includes('安全拦截') ||
@@ -76,7 +90,8 @@ export function parseAccountConnectionError(lastError?: string | null): ParsedAc
     lower.includes('unsafe login') ||
     lower.includes('username and password not accepted') ||
     lower.includes('login fail') ||
-    lower.includes('auth fail')
+    lower.includes('auth fail') ||
+    lower.includes('authenticate fail')
   ) {
     kind = 'auth';
   } else if (
@@ -95,5 +110,6 @@ export function parseAccountConnectionError(lastError?: string | null): ParsedAc
     summary: cleaned || raw,
     rawDetail,
     authFused,
+    basicAuthDisabled,
   };
 }

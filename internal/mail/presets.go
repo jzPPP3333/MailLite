@@ -104,14 +104,16 @@ var builtinPresets = map[string]ProviderPreset{
 		Label:            "Outlook / Hotmail",
 		DomainDesc:       "outlook.com / hotmail.com",
 		Category:         "personal",
-		Badge:            "应用密码",
+		Badge:            "需 OAuth2",
 		IMAPHost:         "outlook.office365.com",
 		IMAPPort:         993,
 		DefaultProxyMode: "auto_proxy",
 		NeedsIMAPID:      false,
-		AuthHint:         "在微软账户「安全 -> 高级安全选项」中生成应用密码接入（注：部分新个人号需企业或开启应用密码支持）。",
-		AuthURL:          "https://account.live.com/proofs/manage/additional",
-		AuthButtonLabel:  "直达微软安全中心生成密码",
+		AuthHint:         "微软已对个人 Outlook / Hotmail 邮箱彻底停用应用密码（Basic Auth）并强制要求 OAuth2；当前密码模式仅适用于仍开放基本认证的企业 Exchange 邮箱。个人号可先在 Outlook 网页端开启自动转发至 Gmail / QQ 等已接入邮箱（原生 OAuth2 登录已列入后续计划）。",
+		AuthURL:          "https://outlook.live.com/mail/0/options/mail/forwarding",
+		AuthButtonLabel:  "打开 Outlook 转发与 IMAP 设置",
+		SecondaryURL:     "https://support.microsoft.com/office/modern-authentication-methods-now-needed-to-continue-syncing-outlook-email-in-non-microsoft-email-apps-c5d65390-9676-4763-b41f-d7986499a90d",
+		SecondaryLabel:   "微软官方政策说明",
 	},
 	"yahoo": {
 		Provider:         "yahoo",
@@ -320,11 +322,37 @@ func InferPreset(email string) ProviderPreset {
 	}
 }
 
+// IsBasicAuthDisabled 判断报错是否因邮局已关闭基本认证（如微软 Outlook / Exchange 强制 OAuth2 导致应用密码失效）
+func IsBasicAuthDisabled(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "basic authentication is disabled") ||
+		strings.Contains(lower, "basic auth is disabled") ||
+		strings.Contains(lower, "basicauthdisabled") ||
+		strings.Contains(lower, "smtpclientauthentication is disabled") ||
+		strings.Contains(lower, "modern authentication")
+}
+
+func isOutlookEndpoint(provider, host string) bool {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	h := strings.ToLower(strings.TrimSpace(host))
+	return p == "outlook" ||
+		strings.Contains(h, "outlook.") ||
+		strings.Contains(h, "office365.") ||
+		strings.Contains(h, "hotmail.") ||
+		strings.Contains(h, "live.com")
+}
+
 // IsAuthFailure 判断错误是否属于明确的密码/授权码/服务未开启鉴权错误（触发熔断暂停自动重试防锁号）；
 // 严格排除全量回填高负载下的并发连接数超限、系统繁忙、带宽频控等临时性拒绝，避免误熔断停机
 func IsAuthFailure(err error) bool {
 	if err == nil {
 		return false
+	}
+	if IsBasicAuthDisabled(err) {
+		return true
 	}
 	var imapErr *imap.Error
 	if errors.As(err, &imapErr) {
@@ -356,6 +384,7 @@ func IsAuthFailure(err error) bool {
 		strings.Contains(lower, "unsafe login") ||
 		strings.Contains(lower, "login fail") ||
 		strings.Contains(lower, "auth fail") ||
+		strings.Contains(lower, "authenticate fail") ||
 		strings.Contains(lower, "err.login") ||
 		strings.Contains(lower, "username and password not accepted")
 }
@@ -383,9 +412,18 @@ func HumanizeError(provider, host, proxyUsed string, err error) string {
 	if strings.Contains(lower, "unsafe login") {
 		return fmt.Sprintf("网易安全拦截（Unsafe Login）：请登录网页端确认已开启 IMAP 服务并使用客户端授权码（原始信息: %s）", msg)
 	}
+	if IsBasicAuthDisabled(err) {
+		if isOutlookEndpoint(provider, host) {
+			return fmt.Sprintf("Outlook / Microsoft 邮箱已停用基本认证（应用密码不可用）：微软已对个人 Outlook / Hotmail 邮箱强制要求 OAuth2，应用密码已无法通过 IMAP 登录；仅仍开放基本认证的企业 Exchange 可使用密码接入。个人号可先在 Outlook 网页端「设置 → 邮件 → 转发与 IMAP」开启自动转发至其他已接入邮箱（原始信息: %s）", msg)
+		}
+		return fmt.Sprintf("邮件服务器已停用基本认证（Basic Auth / 应用密码不可用）：该邮箱当前强制要求 OAuth2 或已由管理员关闭 IMAP 基本登录，请检查邮局安全策略或改用自动转发接入（原始信息: %s）", msg)
+	}
 	if IsAuthFailure(err) {
 		if strings.ToLower(provider) == "gmail" || strings.Contains(strings.ToLower(host), "gmail") {
 			return fmt.Sprintf("Gmail 认证失败：请确认账号已开启两步验证，并填写 16 位「应用专用密码」而非普通登录密码（%s）", msg)
+		}
+		if isOutlookEndpoint(provider, host) {
+			return fmt.Sprintf("Outlook / Microsoft 认证失败：微软已对个人 Outlook / Hotmail 邮箱停用应用密码（Basic Auth）并强制要求 OAuth2，仅仍开启基本认证的企业 Exchange 可使用密码登录。个人号建议先在 Outlook 网页端开启自动转发至其他已接入邮箱（%s）", msg)
 		}
 		return fmt.Sprintf("邮箱认证失败：请确认已在网页端开启 IMAP 服务，并填写「客户端授权码/应用专用密码」而非登录密码（%s）", msg)
 	}

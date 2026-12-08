@@ -486,6 +486,9 @@ func dialAndSendSMTP(
 		host:     host,
 	}
 	if err := client.Auth(auth); err != nil {
+		if IsBasicAuthDisabled(err) {
+			return fmt.Errorf("SMTP 认证失败：邮件服务器已停用基本认证（Basic Auth / 应用密码不可用，需 OAuth2）: %w", err)
+		}
 		return fmt.Errorf("SMTP 认证失败: %w", err)
 	}
 	if err := client.Mail(fromEmail); err != nil {
