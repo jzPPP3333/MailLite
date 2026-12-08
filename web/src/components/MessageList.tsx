@@ -23,6 +23,11 @@ import {
   KeyRound,
   SlidersHorizontal,
   Settings,
+  Bug,
+  ExternalLink,
+  Lightbulb,
+  MessageCircleMore,
+  Plus,
 } from 'lucide-react';
 import {
   copyText,
@@ -35,6 +40,11 @@ import { IS_LITE_EDITION } from '../edition';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import { parseAccountConnectionError } from '../utils/accountError';
+import {
+  OFFICIAL_FEEDBACK_EMAIL,
+  buildOfficialFeedbackMailto,
+} from '../utils/officialFeedback';
+import { shouldAutoLoadNextOnScroll } from '../utils/pagination';
 import { formatLocalizedRelativeTime } from '../utils/time';
 import { getProviderDotColor } from './ProviderBadge';
 import { SenderAvatar } from './SenderAvatar';
@@ -64,6 +74,8 @@ interface MessageListProps {
   onOpenMobileMenu: () => void;
   onOpenPalette?: () => void;
   onOpenCompose?: () => void;
+  onClickFeedback?: () => void;
+  onOpenFeedbackCompose?: (subjectPrefix?: string) => void;
   onEditAccount?: (acc: Account) => void;
   onOpenSettings?: () => void;
   onSearchChange: (q: string) => void;
@@ -76,7 +88,10 @@ interface MessageListProps {
   onMarkAllRead: () => void;
   onSyncAll: () => void;
   onSyncAccount?: (accountId: number) => void;
-  onLoadMore: () => void;
+  loadingMore?: boolean;
+  hasMore?: boolean;
+  loadMoreFailed?: boolean;
+  onLoadMore: (manual?: boolean) => void;
 }
 
 export const MessageList: React.FC<MessageListProps> = ({
@@ -104,6 +119,8 @@ export const MessageList: React.FC<MessageListProps> = ({
   onOpenMobileMenu,
   onOpenPalette,
   onOpenCompose,
+  onClickFeedback,
+  onOpenFeedbackCompose,
   onEditAccount,
   onOpenSettings,
   onSearchChange,
@@ -116,17 +133,66 @@ export const MessageList: React.FC<MessageListProps> = ({
   onMarkAllRead,
   onSyncAll,
   onSyncAccount,
+  loadingMore = false,
+  hasMore,
+  loadMoreFailed = false,
   onLoadMore,
 }) => {
   const { isEn, tr } = useI18n();
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [copiedFeedbackAddr, setCopiedFeedbackAddr] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const onLoadMoreRef = useRef(onLoadMore);
+  onLoadMoreRef.current = onLoadMore;
+  const canLoadMore = (hasMore ?? messages.length < total) && messages.length < total;
 
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = 0;
     }
   }, [selectedAccountId, activeAccount?.id, selectedFilter]);
+  useEffect(() => {
+    if (!canLoadMore || loading || loadingMore || loadMoreFailed) return;
+    const rootEl = scrollRef.current;
+    const sentinelEl = loadMoreSentinelRef.current;
+    if (!rootEl || !sentinelEl || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        if (rootEl.clientHeight <= 0) return;
+        onLoadMoreRef.current(false);
+      },
+      {
+        root: rootEl,
+        rootMargin: '0px 0px 200px 0px',
+        threshold: 0,
+      }
+    );
+    observer.observe(sentinelEl);
+    return () => observer.disconnect();
+  }, [canLoadMore, loading, loadingMore, loadMoreFailed, messages.length]);
+
+  const handleListScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (
+      shouldAutoLoadNextOnScroll({
+        scrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        thresholdPx: 200,
+        hasMore: canLoadMore,
+        loading,
+        loadingMore,
+        failed: loadMoreFailed,
+      })
+    ) {
+      onLoadMoreRef.current(false);
+    }
+  };
 
   const activeAccountErr = React.useMemo(
     () =>
@@ -260,6 +326,26 @@ export const MessageList: React.FC<MessageListProps> = ({
               } p-1.5 rounded-lg text-tg-accent-ink hover:bg-tg-accent/10 dark:text-tg-accent-soft dark:hover:bg-white/[0.08] transition-colors cursor-pointer`}
             >
               <SquarePen className="w-4 h-4" />
+            </button>
+          )}
+
+          {onClickFeedback && (
+            <button
+              type="button"
+              onClick={onClickFeedback}
+              title={tr(
+                'MailLite 官方反馈 (feedback@maillite.dev)',
+                'MailLite Official Feedback (feedback@maillite.dev)'
+              )}
+              aria-label={tr('官方反馈', 'Official Feedback')}
+              className={`${
+                sidebarCollapsed ? 'inline-flex' : 'md:hidden inline-flex'
+              } relative p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-white/[0.07] transition-colors cursor-pointer`}
+            >
+              <MessageCircleMore className="w-4 h-4" />
+              {(counts?.feedback_unread || 0) > 0 && (
+                <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-blue-600" />
+              )}
             </button>
           )}
 
@@ -434,18 +520,50 @@ export const MessageList: React.FC<MessageListProps> = ({
               );
             })}
 
-            {(selectedFilter === 'sent' || selectedFilter === 'spam') && (
+            {(selectedFilter === 'sent' ||
+              selectedFilter === 'spam' ||
+              selectedFilter === 'feedback') && (
               <span
                 className={`px-2.5 py-1 rounded-[7px] text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 ${
                   selectedFilter === 'spam'
                     ? 'bg-rose-600 text-white'
+                    : selectedFilter === 'feedback'
+                    ? IS_LITE_EDITION
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-blue-600 text-white'
                     : 'bg-sky-600 text-white'
                 }`}
               >
                 {selectedFilter === 'spam'
                   ? tr('垃圾邮件', 'Spam')
+                  : selectedFilter === 'feedback'
+                  ? tr('官方反馈', 'Feedback')
                   : tr('已发送', 'Sent')}
               </span>
+            )}
+
+            {selectedFilter === 'feedback' && (
+              <div className="ml-auto flex items-center gap-1 shrink-0">
+                {!IS_LITE_EDITION && onOpenFeedbackCompose && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenFeedbackCompose()}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/16 dark:hover:bg-blue-500/25 dark:text-blue-300 text-[11px] font-semibold transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{tr('新反馈', 'New')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onSelectFilter('all', 0)}
+                  title={tr('返回全部收件', 'Back to Inbox')}
+                  aria-label={tr('返回全部收件', 'Back to Inbox')}
+                  className="inline-flex items-center justify-center w-6 h-6 rounded-[7px] bg-[#f4f6f9] hover:bg-slate-200/80 dark:bg-[#171c27] dark:hover:bg-white/[0.1] text-slate-500 dark:text-slate-400 transition-colors cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
             )}
 
             {activeAccount && (
@@ -709,6 +827,7 @@ export const MessageList: React.FC<MessageListProps> = ({
       {/* 邮件微卡列表流（严格锁定 px-3 垂直基准线，未读蓝点内置卡片中零越界） */}
       <div
         ref={scrollRef}
+        onScroll={handleListScroll}
         className="flex-1 overflow-y-auto px-3 py-2 space-y-1 safe-area-bottom"
       >
         {loading && messages.length === 0 ? (
@@ -742,6 +861,88 @@ export const MessageList: React.FC<MessageListProps> = ({
                   </button>
                 )}
               </>
+            ) : selectedFilter === 'feedback' && !searchQuery.trim() ? (
+              <div className="max-w-xs mx-auto flex flex-col items-center">
+                <SenderAvatar
+                  address={OFFICIAL_FEEDBACK_EMAIL}
+                  name="MailLite"
+                  sizeClass="w-10 h-10 mb-2.5"
+                  roundedClass="rounded-xl"
+                />
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  {tr('MailLite 官方反馈', 'MailLite Official Feedback')}
+                </div>
+                <div className="mt-0.5 text-[11px] font-mono text-slate-400 dark:text-slate-500">
+                  {OFFICIAL_FEEDBACK_EMAIL}
+                </div>
+                <p className="mt-2 text-[11.5px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  {IS_LITE_EDITION
+                    ? tr(
+                        '通过系统邮件客户端发信至官方邮箱，开发者回复后将自动同步至此处。',
+                        'Send feedback via your system mail app; official replies will sync right here.'
+                      )
+                    : tr(
+                        '纯标准邮件直连开发者，支持粘贴截图；发出的反馈与官方回信都会集中展示在这里。',
+                        'Direct standard email to the developer. Sent feedback and official replies appear here.'
+                      )}
+                </p>
+                {IS_LITE_EDITION ? (
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await copyText(OFFICIAL_FEEDBACK_EMAIL);
+                        setCopiedFeedbackAddr(true);
+                        setTimeout(() => setCopiedFeedbackAddr(false), 1800);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
+                    >
+                      {copiedFeedbackAddr ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {copiedFeedbackAddr
+                          ? tr('已复制', 'Copied')
+                          : tr('复制邮箱', 'Copy Email')}
+                      </span>
+                    </button>
+                    <a
+                      href={buildOfficialFeedbackMailto(
+                        tr('[MailLite 反馈] ', '[MailLite Feedback] ')
+                      )}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>{tr('系统邮件写信', 'System Mail')}</span>
+                    </a>
+                  </div>
+                ) : (
+                  onOpenFeedbackCompose && (
+                    <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onOpenFeedbackCompose('[Bug] ')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+                      >
+                        <Bug className="w-3.5 h-3.5" />
+                        <span>{tr('报个 Bug', 'Report Bug')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenFeedbackCompose(tr('[建议] ', '[Idea] '))
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
+                      >
+                        <Lightbulb className="w-3.5 h-3.5" />
+                        <span>{tr('提个建议', 'Suggestion')}</span>
+                      </button>
+                    </div>
+                  )
+                )}
+              </div>
             ) : (
               <>
                 <Inbox className="w-9 h-9 text-slate-300 dark:text-white/[0.18] mb-2 stroke-[1.5]" />
@@ -981,20 +1182,41 @@ export const MessageList: React.FC<MessageListProps> = ({
               );
             })}
 
-            {messages.length < total && (
-              <div className="p-3 text-center">
+            {canLoadMore && (
+              <div ref={loadMoreSentinelRef} className="p-3 text-center">
                 <button
-                  onClick={onLoadMore}
-                  className={`px-4 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    IS_LITE_EDITION
-                      ? 'text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/12'
-                      : 'text-tg-accent-ink hover:bg-tg-accent/10 dark:text-tg-accent-soft dark:hover:bg-white/[0.07]'
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={() => onLoadMore(true)}
+                  className={`inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors tabular-nums ${
+                    loadingMore
+                      ? 'text-slate-400 dark:text-tg-subtle cursor-default'
+                      : loadMoreFailed
+                      ? 'text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-500/12 cursor-pointer'
+                      : IS_LITE_EDITION
+                      ? 'text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/12 cursor-pointer'
+                      : 'text-tg-accent-ink hover:bg-tg-accent/10 dark:text-tg-accent-soft dark:hover:bg-white/[0.07] cursor-pointer'
                   }`}
                 >
-                  {tr(
-                    `加载更多 (${messages.length} / ${total})`,
-                    `Load more (${messages.length} / ${total})`
+                  {loadingMore && (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                   )}
+                  <span>
+                    {loadingMore
+                      ? tr(
+                          `正在加载更多... (${messages.length} / ${total})`,
+                          `Loading more... (${messages.length} / ${total})`
+                        )
+                      : loadMoreFailed
+                      ? tr(
+                          `加载失败，点击重试 (${messages.length} / ${total})`,
+                          `Load failed, tap to retry (${messages.length} / ${total})`
+                        )
+                      : tr(
+                          `加载更多 (${messages.length} / ${total})`,
+                          `Load more (${messages.length} / ${total})`
+                        )}
+                  </span>
                 </button>
               </div>
             )}

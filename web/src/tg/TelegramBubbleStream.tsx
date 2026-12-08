@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowUp, Columns3, Loader2, Mail, MessageSquare, MoreHorizontal,
-  PanelLeft, ShieldCheck, Sparkles, Star,
+  ArrowDown, ArrowUp, Bug, Check, Copy, ExternalLink, HelpCircle, Lightbulb,
+  Loader2, Mail, MessageSquare, MoreHorizontal, PanelLeft, ShieldCheck, Sparkles, Star,
 } from 'lucide-react';
 import {
   api, copyText, type Account, type ChatBubbleMessage, type MessageSummary,
@@ -18,6 +18,12 @@ import { useMailDisplayPrefs, type DefaultMailBodyMode } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { isStaleSameLangTranslation } from '../utils/mailLanguage';
+import {
+  OFFICIAL_FEEDBACK_EMAIL,
+  buildOfficialFeedbackMailto,
+  isOfficialFeedbackEmail,
+} from '../utils/officialFeedback';
+import { shouldAutoLoadOlderOnScrollUp } from '../utils/pagination';
 import {
   TelegramBodyModeSwitcher,
   TelegramMessageAccountBadge,
@@ -42,6 +48,13 @@ import {
   getDayKey,
   normalizeSubjectTopic,
 } from './tgUtils';
+import {
+  computePrependScrollCompensation,
+  evaluateStickyBottomOnScroll,
+  resolveInitialStreamScrollAction,
+  type PrependAnchorSnapshot,
+  type SnapBottomRequest,
+} from './tgScrollState';
 
 export type { UnreadBannerSnapshot };
 
@@ -56,10 +69,15 @@ interface TelegramBubbleStreamProps {
   accounts: Account[];
   accountScopeId?: number;
   onChangeAccountScope?: (accountId: number) => void;
+  streamKey: string;
+  streamReady: boolean;
+  snapBottomRequest?: SnapBottomRequest | null;
   messagesDesc: ChatBubbleMessage[];
   total: number;
+  hasMoreOlder?: boolean;
   loading: boolean;
   loadingOlder: boolean;
+  loadOlderFailed?: boolean;
   unreadBanner?: UnreadBannerSnapshot | null;
   focusedMessageTarget?: FocusedMessageTarget | null;
   chatDisplayMode: 'bubble' | 'card';
@@ -67,14 +85,13 @@ interface TelegramBubbleStreamProps {
   inspectorOpen: boolean;
   sidebarCollapsed?: boolean;
   onExpandSidebar?: () => void;
-  onSwitchClassic?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
   onOpenPalette?: () => void;
   onToggleInspector: () => void;
   resolvedTheme: ResolvedTheme;
   chatSearch: string;
   onChatSearchChange: (q: string) => void;
   onBackMobile: () => void;
-  onLoadOlder: () => void;
+  onLoadOlder: (manual?: boolean) => void;
   onOpenHTMLModal: (msg: ChatBubbleMessage) => void;
   onOpenComposeWithDraft?: (
     presetTo?: string,
@@ -100,9 +117,10 @@ interface TelegramBubbleStreamProps {
 export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props) => {
   const {
     activeChat, currentSenderThread, accounts, accountScopeId = 0,
-    onChangeAccountScope, messagesDesc, total, loading, loadingOlder,
+    onChangeAccountScope, streamKey, streamReady, snapBottomRequest,
+    messagesDesc, total, hasMoreOlder, loading, loadingOlder, loadOlderFailed = false,
     unreadBanner, focusedMessageTarget, chatDisplayMode, onChangeChatDisplayMode, inspectorOpen,
-    sidebarCollapsed, onExpandSidebar, onSwitchClassic, onOpenPalette, onToggleInspector,
+    sidebarCollapsed, onExpandSidebar, onOpenPalette, onToggleInspector,
     resolvedTheme, chatSearch, onChatSearchChange, onBackMobile, onLoadOlder,
     onOpenHTMLModal, onOpenComposeWithDraft, onToggleStar, onToggleRead,
     onDeleteMessage, onMarkChatAllRead, onPrefAction, onSentMessage,
@@ -115,15 +133,32 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const orderedMessages = useMemo(() => [...messagesDesc].reverse(), [messagesDesc]);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef<boolean>(true);
+  const lastKnownScrollTopRef = useRef<number>(0);
   const lastKnownScrollHeightRef = useRef<number>(0);
+  const lastKnownClientHeightRef = useRef<number>(0);
+  const userUpIntentUntilRef = useRef<number>(0);
+  const programmaticBottomUntilRef = useRef<number>(0);
+  const touchScrollYRef = useRef<number | null>(null);
   const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const prevChatKeyRef = useRef<string>('');
+  const settledStreamKeyRef = useRef<string>('');
   const prevLatestIdRef = useRef<number>(0);
-  const prependAnchorRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(null);
+  const lastHandledSnapNonceRef = useRef<number>(0);
+  const prependAnchorRef = useRef<PrependAnchorSnapshot | null>(null);
+  const prependSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const streamKeyLiveRef = useRef<string>(streamKey);
+  streamKeyLiveRef.current = streamKey;
+  const loadingOlderLiveRef = useRef<boolean>(loadingOlder);
+  loadingOlderLiveRef.current = loadingOlder;
   const edgeSwipeRef = useRef<{ x: number; y: number } | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const canLoadOlder =
+    (hasMoreOlder ?? orderedMessages.length < total) &&
+    orderedMessages.length < total;
+
+  const [viewportReadyTick, setViewportReadyTick] = useState(0);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [newBelowCount, setNewBelowCount] = useState(0);
   const [searchBarOpen, setSearchBarOpen] = useState(false);
@@ -131,6 +166,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const [quotedMsg, setQuotedMsg] = useState<ChatBubbleMessage | null>(null);
   const [richModeOverrideIds, setRichModeOverrideIds] = useState<Record<number, DefaultMailBodyMode>>({});
   const [previewTarget, setPreviewTarget] = useState<PreviewAttachmentTarget | null>(null);
+  const [presetSubjectRequest, setPresetSubjectRequest] = useState<{
+    text: string;
+    nonce: number;
+  } | null>(null);
 
   const [copiedId, setCopiedId] = useState<string | number | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
@@ -185,13 +224,16 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   useEffect(() => {
     setSearchBarOpen(false);
     setNewBelowCount(0);
+    setShowScrollBottom(false);
     setMobileMenuMsgId(null);
     setQuotedMsg(null);
     setPreviewTarget(null);
+    setPresetSubjectRequest(null);
     setFullHTMLById({});
     setFullTextById({});
     setFullTransHTMLById({});
     setExpandedIds({});
+    userUpIntentUntilRef.current = 0;
   }, [chatIdentity]);
 
   const lastHandledFocusNonceRef = useRef<number>(0);
@@ -199,33 +241,133 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const scrollRefineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<number | null>(null);
 
+  const clearPrependAnchor = () => {
+    prependAnchorRef.current = null;
+    if (prependSettleTimerRef.current) {
+      clearTimeout(prependSettleTimerRef.current);
+      prependSettleTimerRef.current = null;
+    }
+  };
+
   useEffect(() => {
     return () => {
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
       if (scrollRefineTimerRef.current) clearTimeout(scrollRefineTimerRef.current);
+      if (prependSettleTimerRef.current) clearTimeout(prependSettleTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (loadOlderFailed && !loadingOlder) {
+      clearPrependAnchor();
+    }
+  }, [loadOlderFailed, loadingOlder]);
+
+  const syncActivePrependAnchor = (targetEl: HTMLDivElement): boolean => {
+    const snap = prependAnchorRef.current;
+    if (!snap) return false;
+    if (
+      snap.streamKey !== streamKeyLiveRef.current ||
+      Date.now() > snap.settleUntil
+    ) {
+      clearPrependAnchor();
+      return false;
+    }
+
+    const anchorNode =
+      snap.anchorMessageId > 0
+        ? document.getElementById(`tg-msg-${snap.anchorMessageId}`)
+        : null;
+    const currentAnchorContentBottom = anchorNode
+      ? anchorNode.getBoundingClientRect().bottom -
+        targetEl.getBoundingClientRect().top +
+        targetEl.scrollTop
+      : null;
+
+    const comp = computePrependScrollCompensation({
+      currentScrollTop: targetEl.scrollTop,
+      currentScrollHeight: targetEl.scrollHeight,
+      currentAnchorContentBottom,
+      snapshot: snap,
+    });
+
+    if (Math.abs(comp.delta) >= 0.5) {
+      targetEl.scrollTop = comp.nextScrollTop;
+    }
+    if (comp.nextAnchorContentBottom > 0) {
+      snap.prevAnchorContentBottom = comp.nextAnchorContentBottom;
+    }
+    snap.prevScrollHeight = targetEl.scrollHeight;
+    snap.prevScrollTop = targetEl.scrollTop;
+    lastKnownScrollTopRef.current = targetEl.scrollTop;
+    lastKnownScrollHeightRef.current = targetEl.scrollHeight;
+    lastKnownClientHeightRef.current = targetEl.clientHeight;
+    return true;
+  };
+
+  const hasActiveChat = Boolean(activeChat);
+
+  // 同时监听消息总容器与滚动视口尺寸变化：覆盖富文本二阶段折叠收敛、内联/外链图片异步撑高、底部回复框换行长高及移动端房间显隐过渡
+  useEffect(() => {
+    if (!hasActiveChat) {
+      settledStreamKeyRef.current = '';
+      prevLatestIdRef.current = 0;
+      stickToBottomRef.current = true;
+      clearPrependAnchor();
+      return;
+    }
+    const scrollEl = scrollRef.current;
+    const contentEl = contentRef.current;
+    if (!scrollEl || typeof ResizeObserver === 'undefined') return;
+
+    let prevClientH = scrollEl.clientHeight;
+    const syncStickBottomOnResize = () => {
+      const curClientH = scrollEl.clientHeight;
+      if (prevClientH <= 0 && curClientH > 0) {
+        prevClientH = curClientH;
+        setViewportReadyTick((t) => t + 1);
+        return;
+      }
+      prevClientH = curClientH;
+      if (curClientH <= 0) return;
+      if (prependAnchorRef.current) {
+        if (!loadingOlderLiveRef.current) {
+          syncActivePrependAnchor(scrollEl);
+        }
+        return;
+      }
+      if (stickToBottomRef.current) {
+        if (Date.now() < programmaticBottomUntilRef.current) {
+          scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: 'smooth' });
+        } else {
+          scrollEl.scrollTop = scrollEl.scrollHeight;
+        }
+        lastKnownScrollTopRef.current = scrollEl.scrollTop;
+        lastKnownScrollHeightRef.current = scrollEl.scrollHeight;
+        lastKnownClientHeightRef.current = curClientH;
+      }
+    };
+
+    const ro = new ResizeObserver(syncStickBottomOnResize);
+    ro.observe(scrollEl);
+    if (contentEl) ro.observe(contentEl);
+    return () => ro.disconnect();
+  }, [hasActiveChat, streamKey]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
 
-    if (prependAnchorRef.current) {
-      const { prevScrollHeight, prevScrollTop } = prependAnchorRef.current;
-      el.scrollTop = prevScrollTop + Math.max(0, el.scrollHeight - prevScrollHeight);
-      prependAnchorRef.current = null;
-      return;
+    if (prependAnchorRef.current && prependAnchorRef.current.streamKey !== streamKey) {
+      clearPrependAnchor();
     }
 
-    const latestId = orderedMessages.length > 0 ? orderedMessages[orderedMessages.length - 1].id : 0;
-    const hasPendingFocus = Boolean(
-      !loading &&
-        focusedMessageTarget &&
-        focusedMessageTarget.nonce !== lastHandledFocusNonceRef.current &&
-        orderedMessages.some((m) => m.id === focusedMessageTarget.id)
-    );
+    const latestMsg = orderedMessages.length > 0 ? orderedMessages[orderedMessages.length - 1] : null;
+    const latestId = latestMsg ? latestMsg.id : 0;
+    const distFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
 
     const applyFocusScrollAndHighlight = (targetId: number, nonce: number) => {
+      clearPrependAnchor();
       lastHandledFocusNonceRef.current = nonce;
       stickToBottomRef.current = false;
       setHighlightedMsgId(targetId);
@@ -244,81 +386,258 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
       }, 180);
     };
 
-    if (prevChatKeyRef.current !== chatIdentity) {
-      if (!loading) {
-        prevChatKeyRef.current = chatIdentity;
-        prevLatestIdRef.current = latestId;
-        setNewBelowCount(0);
-        if (hasPendingFocus && focusedMessageTarget) {
-          applyFocusScrollAndHighlight(focusedMessageTarget.id, focusedMessageTarget.nonce);
-        } else {
-          el.scrollTop = el.scrollHeight;
-          lastKnownScrollHeightRef.current = el.scrollHeight;
-          stickToBottomRef.current = true;
-          setShowScrollBottom(false);
+    const decision = resolveInitialStreamScrollAction({
+      streamKey,
+      streamReady,
+      settledStreamKey: settledStreamKeyRef.current,
+      hasPrependAnchor: Boolean(prependAnchorRef.current),
+      prependAnchorStreamKey: prependAnchorRef.current?.streamKey,
+      viewportClientHeight: el.clientHeight,
+      latestId,
+      latestDirection: latestMsg?.direction,
+      prevLatestId: prevLatestIdRef.current,
+      distFromBottom,
+      stickToBottom: stickToBottomRef.current,
+      focusedMessageTarget,
+      lastHandledFocusNonce: lastHandledFocusNonceRef.current,
+      hasFocusedMessageInList: Boolean(
+        focusedMessageTarget && orderedMessages.some((m) => m.id === focusedMessageTarget.id)
+      ),
+      snapBottomRequest,
+      lastHandledSnapNonce: lastHandledSnapNonceRef.current,
+    });
+
+    if (decision.kind === 'restore_prepend_anchor' && prependAnchorRef.current) {
+      if (!loadingOlder) {
+        syncActivePrependAnchor(el);
+        const settleWindowMs = 380;
+        prependAnchorRef.current.settleUntil = Date.now() + settleWindowMs;
+        if (prependSettleTimerRef.current) {
+          clearTimeout(prependSettleTimerRef.current);
         }
+        prependSettleTimerRef.current = setTimeout(() => {
+          if (
+            prependAnchorRef.current &&
+            Date.now() >= prependAnchorRef.current.settleUntil
+          ) {
+            prependAnchorRef.current = null;
+          }
+          prependSettleTimerRef.current = null;
+        }, settleWindowMs + 30);
       }
       return;
     }
 
-    if (hasPendingFocus && focusedMessageTarget) {
-      prevLatestIdRef.current = Math.max(prevLatestIdRef.current, latestId);
-      applyFocusScrollAndHighlight(focusedMessageTarget.id, focusedMessageTarget.nonce);
+    if (decision.kind === 'wait_stream_ready') {
       return;
     }
 
-    if (latestId > prevLatestIdRef.current) {
-      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (decision.kind === 'focus_target_message') {
+      settledStreamKeyRef.current = streamKey;
+      prevLatestIdRef.current = Math.max(prevLatestIdRef.current, latestId);
+      if (snapBottomRequest) lastHandledSnapNonceRef.current = snapBottomRequest.nonce;
+      setNewBelowCount(0);
+      applyFocusScrollAndHighlight(decision.targetId, decision.nonce);
+      return;
+    }
+
+    const performScrollToBottom = (targetEl: HTMLDivElement, smooth: boolean) => {
+      clearPrependAnchor();
+      userUpIntentUntilRef.current = 0;
+      stickToBottomRef.current = true;
+      setNewBelowCount(0);
+      setShowScrollBottom(false);
+
+      const maxTop = Math.max(0, targetEl.scrollHeight - targetEl.clientHeight);
+      if (!smooth) {
+        programmaticBottomUntilRef.current = 0;
+        targetEl.scrollTop = targetEl.scrollHeight;
+      } else {
+        programmaticBottomUntilRef.current = Date.now() + 520;
+        if (maxTop - targetEl.scrollTop > 1600) {
+          targetEl.scrollTop = Math.max(0, maxTop - 420);
+        }
+        targetEl.scrollTo({ top: targetEl.scrollHeight, behavior: 'smooth' });
+      }
+      lastKnownScrollTopRef.current = targetEl.scrollTop;
+      lastKnownScrollHeightRef.current = targetEl.scrollHeight;
+      lastKnownClientHeightRef.current = targetEl.clientHeight;
+    };
+
+    if (decision.kind === 'snap_to_bottom') {
+      settledStreamKeyRef.current = streamKey;
       prevLatestIdRef.current = latestId;
-      if (distFromBottom < 260) {
-        stickToBottomRef.current = true;
-        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-        setNewBelowCount(0);
+      if (snapBottomRequest) lastHandledSnapNonceRef.current = snapBottomRequest.nonce;
+      performScrollToBottom(el, decision.smooth);
+      return;
+    }
+
+    if (decision.kind === 'new_message_arrived') {
+      prevLatestIdRef.current = latestId;
+      if (decision.shouldScroll) {
+        performScrollToBottom(el, true);
       } else {
         setNewBelowCount((c) => c + 1);
       }
     }
-  }, [orderedMessages, chatIdentity, loading, focusedMessageTarget]);
+  }, [
+    orderedMessages,
+    streamKey,
+    streamReady,
+    loadingOlder,
+    focusedMessageTarget,
+    snapBottomRequest,
+    viewportReadyTick,
+  ]);
 
   const handleRichContentResize = () => {
     const el = scrollRef.current;
-    if (!el || prependAnchorRef.current) return;
-    if (stickToBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-      lastKnownScrollHeightRef.current = el.scrollHeight;
+    if (!el || el.clientHeight <= 0) return;
+    if (prependAnchorRef.current) {
+      if (!loadingOlderLiveRef.current) {
+        syncActivePrependAnchor(el);
+      }
+      return;
     }
+    if (stickToBottomRef.current) {
+      if (Date.now() < programmaticBottomUntilRef.current) {
+        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
+      lastKnownScrollTopRef.current = el.scrollTop;
+      lastKnownScrollHeightRef.current = el.scrollHeight;
+      lastKnownClientHeightRef.current = el.clientHeight;
+    }
+  };
+
+  const capturePrependAnchor = (el: HTMLDivElement) => {
+    const scrollRect = el.getBoundingClientRect();
+    let anchorId = orderedMessages[0]?.id || 0;
+    let anchorContentBottom = 0;
+
+    for (let i = 0; i < orderedMessages.length; i++) {
+      const candidateId = orderedMessages[i].id;
+      const node = document.getElementById(`tg-msg-${candidateId}`);
+      if (!node) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.bottom > scrollRect.top + 8) {
+        anchorId = candidateId;
+        anchorContentBottom = rect.bottom - scrollRect.top + el.scrollTop;
+        break;
+      }
+    }
+
+    if (anchorContentBottom <= 0 && anchorId > 0) {
+      const fallbackNode = document.getElementById(`tg-msg-${anchorId}`);
+      if (fallbackNode) {
+        anchorContentBottom =
+          fallbackNode.getBoundingClientRect().bottom -
+          scrollRect.top +
+          el.scrollTop;
+      }
+    }
+
+    if (prependSettleTimerRef.current) {
+      clearTimeout(prependSettleTimerRef.current);
+      prependSettleTimerRef.current = null;
+    }
+    prependAnchorRef.current = {
+      streamKey,
+      anchorMessageId: anchorId,
+      prevAnchorContentBottom: anchorContentBottom,
+      prevScrollHeight: el.scrollHeight,
+      prevScrollTop: el.scrollTop,
+      settleUntil: Date.now() + 8000,
+    };
+  };
+
+  const triggerLoadOlder = (manual = false) => {
+    if (!canLoadOlder || loading || loadingOlder) return;
+    if (!manual && loadOlderFailed) return;
+    const el = scrollRef.current;
+    if (el) {
+      capturePrependAnchor(el);
+    }
+    onLoadOlder(manual);
   };
 
   const handleScroll = () => {
     const el = scrollRef.current;
-    if (!el) return;
-    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    // 若 scrollHeight 刚因图片异步加载而陡增，不因瞬时 distFromBottom 增大误判用户脱离底部
-    const grewByAsyncContent =
-      lastKnownScrollHeightRef.current > 0 &&
-      el.scrollHeight > lastKnownScrollHeightRef.current + 8;
-    if (!grewByAsyncContent) {
-      stickToBottomRef.current = distFromBottom < 140;
+    if (!el || el.clientHeight <= 0) return;
+    const now = Date.now();
+    const prevScrollTop = lastKnownScrollTopRef.current;
+    const userScrolledUp = now < userUpIntentUntilRef.current;
+    if (!userScrolledUp && now < programmaticBottomUntilRef.current) {
+      stickToBottomRef.current = true;
+      lastKnownScrollTopRef.current = el.scrollTop;
+      lastKnownScrollHeightRef.current = el.scrollHeight;
+      lastKnownClientHeightRef.current = el.clientHeight;
+      setShowScrollBottom(false);
+      if (newBelowCount > 0) setNewBelowCount(0);
+      return;
     }
+    const evaluation = evaluateStickyBottomOnScroll({
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      lastScrollTop: prevScrollTop,
+      lastScrollHeight: lastKnownScrollHeightRef.current,
+      lastClientHeight: lastKnownClientHeightRef.current,
+      prevStickToBottom: stickToBottomRef.current,
+      userScrolledUp,
+    });
+    stickToBottomRef.current = evaluation.stickToBottom;
+    lastKnownScrollTopRef.current = el.scrollTop;
     lastKnownScrollHeightRef.current = el.scrollHeight;
-    const farFromBottom = distFromBottom > 220;
-    setShowScrollBottom(farFromBottom);
-    if (!farFromBottom && newBelowCount > 0) setNewBelowCount(0);
+    lastKnownClientHeightRef.current = el.clientHeight;
+    setShowScrollBottom(evaluation.farFromBottom);
+    if (!evaluation.farFromBottom && newBelowCount > 0) setNewBelowCount(0);
+
+    if (
+      shouldAutoLoadOlderOnScrollUp({
+        scrollTop: el.scrollTop,
+        prevScrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        thresholdPx: 160,
+        chatReady: settledStreamKeyRef.current === streamKey && streamReady,
+        hasMore: canLoadOlder,
+        loading,
+        loadingOlder,
+        failed: loadOlderFailed,
+      })
+    ) {
+      triggerLoadOlder(false);
+    }
   };
 
   const scrollToBottom = (smooth = true) => {
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    clearPrependAnchor();
+    userUpIntentUntilRef.current = 0;
+    stickToBottomRef.current = true;
+    setShowScrollBottom(false);
     setNewBelowCount(0);
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (!smooth) {
+      programmaticBottomUntilRef.current = 0;
+      el.scrollTop = el.scrollHeight;
+    } else {
+      programmaticBottomUntilRef.current = Date.now() + 520;
+      if (maxTop - el.scrollTop > 1600) {
+        el.scrollTop = Math.max(0, maxTop - 420);
+      }
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    }
+    lastKnownScrollTopRef.current = el.scrollTop;
+    lastKnownScrollHeightRef.current = el.scrollHeight;
+    lastKnownClientHeightRef.current = el.clientHeight;
   };
 
   const handleClickLoadOlder = () => {
-    const el = scrollRef.current;
-    if (el) {
-      prependAnchorRef.current = { prevScrollHeight: el.scrollHeight, prevScrollTop: el.scrollTop };
-    }
-    onLoadOlder();
+    triggerLoadOlder(true);
   };
 
   const latestOTPMessage = useMemo(() => {
@@ -448,6 +767,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   const handleExpandText = async (msg: ChatBubbleMessage, currentlyExpanded: boolean) => {
     const nextExpanded = !currentlyExpanded;
+    if (nextExpanded) {
+      // 用户主动展开长文时保持当前阅读切口位置，防止 ResizeObserver 将视口跳至邮件最末尾跳过中间正文
+      stickToBottomRef.current = false;
+    }
     setExpandedIds((prev) => ({ ...prev, [msg.id]: nextExpanded }));
     if (nextExpanded) await ensureFullMessageBodies(msg);
   };
@@ -457,28 +780,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
       <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center justify-center p-6 select-none relative safe-area-top">
         <div className="hidden md:block absolute inset-x-0 top-0 h-13.5 desktop-drag-region" />
         {sidebarCollapsed && onExpandSidebar && (
-          <div className="hidden md:flex items-center gap-1.5 absolute left-4 top-3.5 desktop-tg-empty-expand z-10">
-            <button
-              type="button"
-              onClick={onExpandSidebar}
-              title={tr('显示边栏', 'Show sidebar')}
-              aria-label={tr('显示边栏', 'Show sidebar')}
-              className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center cursor-pointer"
-            >
-              <PanelLeft className="w-3.5 h-3.5" />
-            </button>
-            {onSwitchClassic && (
-              <a
-                href="/"
-                onClick={onSwitchClassic}
-                title={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
-                aria-label={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
-                className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer"
-              >
-                <Columns3 className="w-3.5 h-3.5" />
-              </a>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={onExpandSidebar}
+            title={tr('显示边栏', 'Show sidebar')}
+            aria-label={tr('显示边栏', 'Show sidebar')}
+            className="hidden md:flex w-7.5 h-7.5 rounded-full tg-mac-icon-btn items-center justify-center absolute left-4 top-3.5 desktop-tg-empty-expand z-10 cursor-pointer"
+          >
+            <PanelLeft className="w-3.5 h-3.5" />
+          </button>
         )}
 
         <div className="w-12 h-12 rounded-2xl bg-[#f6f6f8] dark:bg-tg-bubble-in border border-black/[0.06] dark:border-white/[0.08] flex items-center justify-center text-tg-accent dark:text-tg-accent-soft mb-3">
@@ -515,11 +825,140 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   const jumpToFirstUnread = () => {
     if (!activeUnreadBanner) return;
+    stickToBottomRef.current = false;
     document
       .getElementById(`tg-msg-${activeUnreadBanner.firstUnreadId}`)
       ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
+  const isOfficialFeedbackChat =
+    activeChat.kind === 'sender' &&
+    isOfficialFeedbackEmail(activeChat.senderAddress || activeChat.senderKey);
+
+  const feedbackQuickTopics = [
+    {
+      key: 'bug',
+      icon: Bug,
+      label: tr('报个 Bug', 'Report Bug'),
+      prefix: tr('[Bug] ', '[Bug] '),
+    },
+    {
+      key: 'idea',
+      icon: Lightbulb,
+      label: tr('功能建议', 'Suggestion'),
+      prefix: tr('[建议] ', '[Idea] '),
+    },
+    {
+      key: 'help',
+      icon: HelpCircle,
+      label: tr('配号 / 使用咨询', 'Setup / Help'),
+      prefix: tr('[咨询] ', '[Question] '),
+    },
+  ];
+
+  const renderOfficialFeedbackCard = (compact: boolean) => (
+    <div
+      className={`${
+        compact ? 'mb-1' : 'my-6 max-w-lg mx-auto'
+      } rounded-[16px] bg-white/95 dark:bg-tg-bubble-in border border-black/[0.07] dark:border-white/[0.09] px-4 py-3.5 shadow-2xs`}
+    >
+      <div className="flex items-start gap-3">
+        <div className="relative shrink-0 mt-0.5">
+          <SenderAvatar
+            address={OFFICIAL_FEEDBACK_EMAIL}
+            name="MailLite"
+            sizeClass="w-9 h-9"
+            roundedClass="rounded-full"
+          />
+          <span
+            aria-hidden="true"
+            className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-tg-accent border-[1.5px] border-white dark:border-tg-bubble-in text-white flex items-center justify-center"
+          >
+            <Check className="w-2 h-2 stroke-[3]" />
+          </span>
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[13.5px] font-semibold text-[#1d1d1f] dark:text-tg-text">
+              {tr('MailLite 官方反馈', 'MailLite Official Feedback')}
+            </span>
+            <span className="text-[11px] font-mono text-[#86868b] dark:text-tg-subtle">
+              {OFFICIAL_FEEDBACK_EMAIL}
+            </span>
+          </div>
+          <p className="mt-1 text-[12px] leading-relaxed text-[#6e6e73] dark:text-tg-muted">
+            {IS_LITE_EDITION
+              ? tr(
+                  'Lite 纯收件版不包含任何发信模块。你可以通过系统邮件客户端发信至官方邮箱，开发者回复后将自动同步回当前对话。',
+                  'Lite edition is receive-only. Send feedback via your system mail app; official replies will appear right here.'
+                )
+              : tr(
+                  '纯标准邮件直连开发者，无任何第三方数据上报。点选下方标签或在底部直接输入（支持 ⌘V 粘贴截图），官方回信将实时推送至此。',
+                  'Direct standard email to the developer with zero third-party telemetry. Pick a topic below or type directly (⌘V to paste screenshots).'
+                )}
+          </p>
+
+          {IS_LITE_EDITION ? (
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  handleCopyTextWithKey(
+                    OFFICIAL_FEEDBACK_EMAIL,
+                    'official-feedback-addr'
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[11.5px] font-medium text-[#1d1d1f] dark:text-tg-text transition-colors cursor-pointer"
+              >
+                {copiedId === 'official-feedback-addr' ? (
+                  <Check className="w-3 h-3 text-emerald-500" />
+                ) : (
+                  <Copy className="w-3 h-3 text-[#6e6e73] dark:text-tg-muted" />
+                )}
+                <span>
+                  {copiedId === 'official-feedback-addr'
+                    ? tr('已复制官方邮箱', 'Copied address')
+                    : tr(`复制 ${OFFICIAL_FEEDBACK_EMAIL}`, `Copy ${OFFICIAL_FEEDBACK_EMAIL}`)}
+                </span>
+              </button>
+              <a
+                href={buildOfficialFeedbackMailto(
+                  tr('[MailLite 反馈] ', '[MailLite Feedback] ')
+                )}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:text-tg-accent-soft text-[11.5px] font-medium transition-colors"
+              >
+                <ExternalLink className="w-3 h-3" />
+                <span>{tr('调用系统邮件写信', 'Open System Mail')}</span>
+              </a>
+            </div>
+          ) : (
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+              {feedbackQuickTopics.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() =>
+                      setPresetSubjectRequest({
+                        text: item.prefix,
+                        nonce: Date.now(),
+                      })
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/[0.045] hover:bg-tg-accent/14 dark:bg-white/[0.07] dark:hover:bg-tg-accent/22 text-[11.5px] font-medium text-[#3a3a3c] hover:text-tg-accent-ink dark:text-tg-text dark:hover:text-tg-accent-soft border border-black/[0.06] dark:border-white/[0.08] transition-colors cursor-pointer"
+                  >
+                    <Icon className="w-3 h-3 opacity-80" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
   const showWaitingCard =
     activeChat.kind === 'sender' &&
     !headerMeta.isFeedSender &&
@@ -551,7 +990,6 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         activeUnreadBanner={activeUnreadBanner}
         showUnreadJumpBar={Boolean(activeUnreadBanner && activeUnreadBanner.count > 1)}
         onBackMobile={onBackMobile} onExpandSidebar={onExpandSidebar}
-        onSwitchClassic={onSwitchClassic}
         onOpenPalette={onOpenPalette} onToggleInspector={onToggleInspector}
         onChangeAccountScope={onChangeAccountScope}
         onCopyHeaderOTP={(code) => handleCopyTextWithKey(code, 'header')}
@@ -567,28 +1005,102 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         onSyncAccount={onSyncAccount} onEditAccount={onEditAccount} onJumpToFirstUnread={jumpToFirstUnread}
       />
 
-      {/* 对话正序滚动主视口（纯净无壁纸画布） */}
+      {/* 对话正序滚动主视口（纯净无壁纸画布，禁用原生 overflow-anchor 由 DOM 锚点精确接管零跳动历史拼接） */}
       <div
         ref={scrollRef}
         onScroll={handleScroll}
+        onWheel={(e) => {
+          if (e.deltaY < -1) {
+            userUpIntentUntilRef.current = Date.now() + 360;
+            stickToBottomRef.current = false;
+            const el = scrollRef.current;
+            if (
+              e.deltaY < -8 &&
+              el &&
+              el.clientHeight > 0 &&
+              el.scrollTop <= 24 &&
+              settledStreamKeyRef.current === streamKey &&
+              streamReady &&
+              canLoadOlder &&
+              !loading &&
+              !loadingOlder &&
+              !loadOlderFailed
+            ) {
+              triggerLoadOlder(false);
+            }
+          }
+        }}
+        onTouchStart={(e) => {
+          touchScrollYRef.current = e.touches[0]?.clientY ?? null;
+        }}
+        onTouchMove={(e) => {
+          const prevY = touchScrollYRef.current;
+          const curY = e.touches[0]?.clientY;
+          if (prevY !== null && curY !== undefined) {
+            if (curY - prevY > 3) {
+              userUpIntentUntilRef.current = Date.now() + 360;
+              stickToBottomRef.current = false;
+              const el = scrollRef.current;
+              if (
+                curY - prevY > 12 &&
+                el &&
+                el.clientHeight > 0 &&
+                el.scrollTop <= 24 &&
+                settledStreamKeyRef.current === streamKey &&
+                streamReady &&
+                canLoadOlder &&
+                !loading &&
+                !loadingOlder &&
+                !loadOlderFailed
+              ) {
+                triggerLoadOlder(false);
+              }
+            }
+            touchScrollYRef.current = curY;
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') {
+            userUpIntentUntilRef.current = Date.now() + 360;
+            stickToBottomRef.current = false;
+          }
+        }}
         onClick={() => {
           if (mobileMenuMsgId !== null) setMobileMenuMsgId(null);
         }}
-        className="flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-6 lg:px-8 pt-4 pb-6 desktop-no-drag"
+        className="flex-1 min-h-0 overflow-y-auto [overflow-anchor:none] px-3.5 sm:px-6 lg:px-8 pt-4 pb-6 desktop-no-drag"
       >
-        <div className="max-w-[812px] mx-auto space-y-3.5">
-          {orderedMessages.length < total && (
-            <div className="flex justify-center pb-1">
+        <div ref={contentRef} className="max-w-[812px] mx-auto space-y-3.5">
+          {canLoadOlder && (
+            <div className="flex justify-center pb-1 min-h-[34px]">
               <button
                 type="button"
                 disabled={loadingOlder}
                 onClick={handleClickLoadOlder}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#f6f6f8] hover:bg-black/[0.07] dark:bg-tg-bubble-in dark:hover:bg-tg-hover text-[#3a3a3c] dark:text-tg-text border border-black/[0.07] dark:border-white/[0.09] text-xs font-medium transition-colors cursor-pointer tabular-nums"
+                className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full border text-xs font-medium transition-colors tabular-nums ${
+                  loadingOlder
+                    ? 'bg-[#f6f6f8] dark:bg-tg-bubble-in text-[#86868b] dark:text-tg-subtle border-black/[0.06] dark:border-white/[0.08] cursor-default'
+                    : loadOlderFailed
+                    ? 'bg-amber-50/90 hover:bg-amber-100/80 dark:bg-amber-950/35 dark:hover:bg-amber-950/55 text-amber-700 dark:text-amber-300 border-amber-300/80 dark:border-amber-500/35 cursor-pointer'
+                    : 'bg-[#f6f6f8] hover:bg-black/[0.07] dark:bg-tg-bubble-in dark:hover:bg-tg-hover text-[#3a3a3c] dark:text-tg-text border-black/[0.07] dark:border-white/[0.09] cursor-pointer'
+                }`}
               >
-                {loadingOlder ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUp className="w-3.5 h-3.5" />}
+                {loadingOlder ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <ArrowUp className="w-3.5 h-3.5 shrink-0" />
+                )}
                 <span>
                   {loadingOlder
-                    ? tr('正在拉取更早邮件...', 'Loading older messages...')
+                    ? tr(
+                        `正在加载更早邮件... (${orderedMessages.length} / ${total})`,
+                        `Loading older messages... (${orderedMessages.length} / ${total})`
+                      )
+                    : loadOlderFailed
+                    ? tr(
+                        `加载失败，点击重试 (${orderedMessages.length} / ${total})`,
+                        `Load failed, tap to retry (${orderedMessages.length} / ${total})`
+                      )
                     : tr(
                         `加载更早历史消息（已显示 ${orderedMessages.length} / ${total}）`,
                         `Load older messages (${orderedMessages.length} of ${total})`
@@ -598,6 +1110,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
             </div>
           )}
 
+          {!loading &&
+            orderedMessages.length > 0 &&
+            isOfficialFeedbackChat &&
+            !chatSearch.trim() &&
+            renderOfficialFeedbackCard(true)}
           {loading && orderedMessages.length === 0 ? (
             <div className="py-12 space-y-3.5 max-w-md mx-auto">
               {[1, 2, 3].map((k) => (
@@ -610,11 +1127,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
               ))}
             </div>
           ) : orderedMessages.length === 0 ? (
-            <div className="py-16 flex justify-center">
-              <div className="px-5 py-3 rounded-2xl bg-[#f6f6f8] dark:bg-tg-bubble-in text-[#6e6e73] dark:text-tg-muted border border-black/[0.06] dark:border-white/[0.08] text-xs">
-                {tr('当前会话暂无邮件消息', 'No messages in this chat yet')}
+            isOfficialFeedbackChat && !chatSearch.trim() ? (
+              renderOfficialFeedbackCard(false)
+            ) : (
+              <div className="py-16 flex justify-center">
+                <div className="px-5 py-3 rounded-2xl bg-[#f6f6f8] dark:bg-tg-bubble-in text-[#6e6e73] dark:text-tg-muted border border-black/[0.06] dark:border-white/[0.08] text-xs">
+                  {tr('当前会话暂无邮件消息', 'No messages in this chat yet')}
+                </div>
               </div>
-            </div>
+            )
           ) : (
             orderedMessages.map((msg, idx) => {
               const prevMsg = idx > 0 ? orderedMessages[idx - 1] : null;
@@ -626,20 +1147,12 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
               const isOutbound = msg.direction === 'outbound';
               const showSenderHeader =
                 !isOutbound && (activeChat.kind === 'channel' || activeChat.kind === 'otp_bot');
+              const showRecipientHeader = isOutbound && activeChat.kind !== 'sender';
 
               const isTranslatedOpen = Boolean(translatedOpenIds[msg.id]);
               const isTranslating = Boolean(translatingIds[msg.id]);
               const transErr = translateErrById[msg.id];
               const expanded = Boolean(expandedIds[msg.id]);
-
-              const curTopic = normalizeSubjectTopic(msg.subject);
-              const prevTopic = prevMsg ? normalizeSubjectTopic(prevMsg.subject) : '';
-              const isRepeatedSubject =
-                chatDisplayMode === 'bubble' &&
-                activeChat.kind === 'sender' &&
-                Boolean(curTopic) &&
-                curTopic === prevTopic &&
-                !isTranslatedOpen;
 
               const bodyState = resolveMessageBodyState({
                 msg,
@@ -651,6 +1164,23 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                 fullHTML: fullHTMLById[msg.id],
                 fullTransHTML: fullTransHTMLById[msg.id],
               });
+              const hasBubbleBodySection = Boolean(
+                bodyState.showNativeRich ||
+                  bodyState.displayedText ||
+                  bodyState.isLongText ||
+                  bodyState.hasRichExtras ||
+                  transErr
+              );
+
+              const curTopic = normalizeSubjectTopic(msg.subject);
+              const prevTopic = prevMsg ? normalizeSubjectTopic(prevMsg.subject) : '';
+              const isRepeatedSubject =
+                chatDisplayMode === 'bubble' &&
+                activeChat.kind === 'sender' &&
+                hasBubbleBodySection &&
+                Boolean(curTopic) &&
+                curTopic === prevTopic &&
+                !isTranslatedOpen;
 
               const remoteTrackerCount =
                 !isOutbound && !allowRemoteImages
@@ -790,7 +1320,13 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                               className="text-[11.5px] text-[#86868b] dark:text-tg-muted truncate mt-0.5"
                             >
                               {isOutbound
-                                ? `${tr('发给', 'To')} ${peerLabel} (${msg.account_email})`
+                                ? activeChat.kind === 'sender'
+                                  ? `${
+                                      msg.account_name
+                                        ? `${msg.account_name} <${msg.account_email}>`
+                                        : msg.account_email
+                                    } · ${tr('已发送', 'Sent')}`
+                                  : `${tr('发给', 'To')} ${peerLabel} (${msg.account_email})`
                                 : `${msg.from_name || msg.from_address}${
                                     msg.from_name && msg.from_address ? ` <${msg.from_address}>` : ''
                                   }`}
@@ -832,18 +1368,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                       />
                     </div>
                   ) : isOutbound ? (
-                    /* 对标 ChatInbox 发件气泡：右上方「发给 xxx」+ 柔和蓝底气泡 + 右侧个人小头像 + 右下方「HH:mm · 已发送」 */
+                    /* 对标 ChatInbox 发件气泡：柔和蓝底气泡 + 右侧个人小头像 + 右下方「HH:mm · 已发送」（单人会话免除冗余「发给 xxx」） */
                     <div className="group/msg flex flex-col items-end">
-                      <div className="mb-1 pr-9 flex items-center gap-1.5 text-[11px] text-[#86868b] dark:text-tg-subtle">
-                        <span data-allhub-outbound-account={msg.account_email} className="truncate">
-                          {accounts.length > 1
-                            ? tr(
-                                `通过 ${msg.account_name || msg.account_email.split('@')[0]} 发给 ${peerLabel}`,
-                                `To ${peerLabel} via ${msg.account_name || msg.account_email.split('@')[0]}`
-                              )
-                            : tr(`发给 ${peerLabel}`, `To ${peerLabel}`)}
-                        </span>
-                      </div>
+                      {showRecipientHeader && (
+                        <div className="mb-1 pr-9 flex items-center gap-1.5 text-[11px] text-[#86868b] dark:text-tg-subtle">
+                          <span data-allhub-outbound-account={msg.account_email} className="truncate">
+                            {tr(`发给 ${peerLabel}`, `To ${peerLabel}`)}
+                          </span>
+                        </div>
+                      )}
 
                       <div className="flex items-end justify-end gap-2 max-w-full">
                         <div
@@ -862,7 +1395,13 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                           </div>
 
                           {!isRepeatedSubject && msg.subject && (
-                            <div className="flex items-center justify-between gap-2 mb-1.5 pb-1.5 border-b border-[#14263b]/10 dark:border-white/12">
+                            <div
+                              className={`flex items-center justify-between gap-2 ${
+                                hasBubbleBodySection
+                                  ? 'mb-1.5 pb-1.5 border-b border-[#14263b]/10 dark:border-white/12'
+                                  : ''
+                              }`}
+                            >
                               <div className="flex items-center gap-1.5 min-w-0">
                                 <Mail className="w-3.5 h-3.5 text-tg-accent-ink dark:text-tg-accent-soft shrink-0" />
                                 <span className="text-[13px] font-semibold text-[#14263b] dark:text-white leading-snug break-words">
@@ -898,6 +1437,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         </div>
 
                         <div
+                          title={
+                            msg.account_email
+                              ? tr(`发件邮箱: ${msg.account_email}`, `Sent from: ${msg.account_email}`)
+                              : undefined
+                          }
                           className={`w-6.5 h-6.5 rounded-full bg-gradient-to-br ${getAvatarGradient(
                             avatarSeed
                           )} text-white font-bold text-[10px] flex items-center justify-center shrink-0 mb-0.5 shadow-2xs`}
@@ -933,8 +1477,20 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                           </button>
                         )}
                         {msg.is_starred && <Star className="w-3 h-3 fill-amber-400 text-amber-400" />}
-                        <span>
+                        <span
+                          data-allhub-outbound-account={
+                            !showRecipientHeader ? msg.account_email : undefined
+                          }
+                          title={
+                            accounts.length > 1 && activeChat.kind === 'sender' && msg.account_email
+                              ? tr(`发件邮箱: ${msg.account_email}`, `Sent from: ${msg.account_email}`)
+                              : undefined
+                          }
+                        >
                           {formatTGBubbleTime(msg.received_at)} · {tr('已发送', 'Sent')}
+                          {accounts.length > 1 && activeChat.kind === 'sender' && msg.account_email
+                            ? ` · ${msg.account_name || msg.account_email.split('@')[0]}`
+                            : ''}
                         </span>
                         <button
                           type="button"
@@ -994,7 +1550,13 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                           </div>
 
                           {!isRepeatedSubject && (
-                            <div className="flex items-center justify-between gap-2 mb-2 pb-1.5 border-b border-black/[0.07] dark:border-white/[0.09]">
+                            <div
+                              className={`flex items-center justify-between gap-2 ${
+                                hasBubbleBodySection
+                                  ? 'mb-2 pb-1.5 border-b border-black/[0.07] dark:border-white/[0.09]'
+                                  : ''
+                              }`}
+                            >
                               <div className="flex items-center gap-1.5 min-w-0">
                                 <Mail className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted shrink-0" />
                                 <span className="text-[13.5px] font-bold text-[#1d1d1f] dark:text-tg-text leading-snug break-words">
@@ -1175,11 +1737,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         currentSenderThread={currentSenderThread} accounts={accounts} orderedMessages={orderedMessages}
         latestOTPMessage={latestOTPMessage} latestVerifyMessage={latestVerifyMessage}
         copiedId={copiedId} quotedMsg={quotedMsg} replyInputRef={replyInputRef}
-        inspectorOpen={inspectorOpen} onToggleInspector={onToggleInspector}
+        inspectorOpen={inspectorOpen} presetSubjectRequest={presetSubjectRequest}
+        onToggleInspector={onToggleInspector}
         onClearQuotedMsg={() => setQuotedMsg(null)} onCopyTextWithKey={handleCopyTextWithKey}
         onPrefAction={onPrefAction} onMarkChatAllRead={onMarkChatAllRead}
         onOpenComposeWithDraft={onOpenComposeWithDraft} onSentMessage={onSentMessage}
-        onScrollToBottom={scrollToBottom}
       />
 
       <AttachmentPreviewModal

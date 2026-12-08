@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Archive,
   ChevronRight,
   Code2,
   KeyRound,
+  Loader2,
   Receipt,
   ShieldCheck,
   SlidersHorizontal,
@@ -29,6 +30,11 @@ import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import { parseAccountConnectionError } from '../utils/accountError';
+import {
+  isOfficialFeedbackEmail,
+  shouldHideFeedbackBotForOfficialSelf,
+} from '../utils/officialFeedback';
+import { shouldAutoLoadNextOnScroll } from '../utils/pagination';
 import {
   TelegramChannelRow,
   TelegramChatContextMenu,
@@ -71,6 +77,10 @@ interface TelegramChatListProps {
   accounts: Account[];
   counts: OverviewCounts;
   senders: SenderThread[];
+  totalSenders?: number;
+  hasMoreThreads?: boolean;
+  loadingMoreThreads?: boolean;
+  loadMoreThreadsFailed?: boolean;
   pinnedSenders: SenderThread[];
   channels: ChannelThread[];
   otpBot: OTPBotSummary;
@@ -99,7 +109,9 @@ interface TelegramChatListProps {
   onSearchEnterFirst: () => void;
   onOpenPalette: () => void;
   onOpenTriage: () => void;
+  onRefreshTriage?: () => void;
   onSelectChat: (chat: ActiveChatTarget) => void;
+  onLoadMoreThreads?: (manual?: boolean) => void;
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
   onMarkSenderRead: (senderKey: string) => void;
   onOpenCompose: () => void;
@@ -127,6 +139,10 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   accounts,
   counts,
   senders,
+  totalSenders,
+  hasMoreThreads,
+  loadingMoreThreads = false,
+  loadMoreThreadsFailed = false,
   pinnedSenders,
   channels,
   otpBot,
@@ -155,7 +171,9 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   onSearchEnterFirst,
   onOpenPalette,
   onOpenTriage,
+  onRefreshTriage,
   onSelectChat,
+  onLoadMoreThreads,
   onPrefAction,
   onMarkSenderRead,
   onOpenCompose,
@@ -171,6 +189,18 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   const { tr } = useI18n();
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [swipedKey, setSwipedKey] = useState<string | null>(null);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const onLoadMoreThreadsRef = useRef(onLoadMoreThreads);
+  onLoadMoreThreadsRef.current = onLoadMoreThreads;
+
+  const effectiveTotalSenders = totalSenders ?? senders.length;
+  const canLoadMoreThreads =
+    viewMode === 'sender' &&
+    Boolean(onLoadMoreThreads) &&
+    (hasMoreThreads ?? senders.length < effectiveTotalSenders) &&
+    senders.length < effectiveTotalSenders;
+
   const [collapsedScenes, setCollapsedScenes] = useState<
     Record<string, boolean>
   >(() => {
@@ -186,6 +216,99 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
       return {};
     }
   });
+
+  // 切换列表过滤范围或排序模式时回到顶部
+  useEffect(() => {
+    if (listScrollRef.current) {
+      listScrollRef.current.scrollTop = 0;
+    }
+  }, [
+    viewMode,
+    category,
+    folder,
+    activeFolderId,
+    groupSortMode,
+    viewingArchived,
+    accountScopeId,
+  ]);
+
+  // 键盘 J/K 或 Alt+↑/↓ 切换对话时保持选中项在滚动视口内可见，并自然衔接底部自动加载
+  const activeSelectionKey =
+    !activeChat
+      ? ''
+      : activeChat.kind === 'sender'
+      ? `sender:${activeChat.senderKey}`
+      : activeChat.kind === 'channel'
+      ? `channel:${activeChat.accountId}`
+      : 'otp_bot';
+
+  useEffect(() => {
+    if (!activeSelectionKey) return;
+    const rootEl = listScrollRef.current;
+    if (!rootEl || rootEl.clientHeight <= 0) return;
+    const selectedEl = rootEl.querySelector<HTMLElement>(
+      '[data-tg-selected="1"]'
+    );
+    selectedEl?.scrollIntoView({ block: 'nearest' });
+  }, [activeSelectionKey]);
+
+  // 底部哨兵观察器：覆盖常规滚动、高分屏首屏未满及场景分组折叠后高度收缩的自动加载
+  useEffect(() => {
+    if (
+      !canLoadMoreThreads ||
+      loading ||
+      loadingMoreThreads ||
+      loadMoreThreadsFailed
+    ) {
+      return;
+    }
+    const rootEl = listScrollRef.current;
+    const sentinelEl = loadMoreSentinelRef.current;
+    if (!rootEl || !sentinelEl || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        if (rootEl.clientHeight <= 0) return;
+        onLoadMoreThreadsRef.current?.(false);
+      },
+      {
+        root: rootEl,
+        rootMargin: '0px 0px 220px 0px',
+        threshold: 0,
+      }
+    );
+    observer.observe(sentinelEl);
+    return () => observer.disconnect();
+  }, [
+    canLoadMoreThreads,
+    loading,
+    loadingMoreThreads,
+    loadMoreThreadsFailed,
+    senders.length,
+    groupSortMode,
+    collapsedScenes,
+  ]);
+
+  const handleListScroll = () => {
+    const el = listScrollRef.current;
+    if (!el) return;
+    if (
+      shouldAutoLoadNextOnScroll({
+        scrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        thresholdPx: 220,
+        hasMore: canLoadMoreThreads,
+        loading,
+        loadingMore: loadingMoreThreads,
+        failed: loadMoreThreadsFailed,
+      })
+    ) {
+      onLoadMoreThreadsRef.current?.(false);
+    }
+  };
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -218,11 +341,23 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     });
   };
 
+  const showFeedbackBot =
+    accounts.length > 0 &&
+    !shouldHideFeedbackBotForOfficialSelf(accounts, accountScopeId);
+  const feedbackSenderThread = useMemo(
+    () => senders.find((s) => isOfficialFeedbackEmail(s.sender_key)),
+    [senders]
+  );
+  const feedbackUnreadCount = feedbackSenderThread
+    ? feedbackSenderThread.unread_count
+    : counts.feedback_unread || 0;
+
   const showPinnedRail =
     !viewingArchived &&
     !searchQuery.trim() &&
     activeFolderId === 0 &&
     (otpBot.total_count > 0 ||
+      showFeedbackBot ||
       (viewMode === 'sender' && pinnedSenders.length > 0));
 
   const showArchiveBanner =
@@ -384,6 +519,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         onSearchEnterFirst={onSearchEnterFirst}
         onOpenPalette={onOpenPalette}
         onOpenTriage={onOpenTriage}
+        onRefreshTriage={onRefreshTriage}
         onOpenCompose={onOpenCompose}
         onSyncAll={onSyncAll}
         onOpenAddAccount={onOpenAddAccount}
@@ -398,6 +534,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
           viewMode={viewMode}
           otpBot={otpBot}
           pinnedSenders={pinnedSenders}
+          showFeedbackBot={showFeedbackBot}
+          feedbackUnreadCount={feedbackUnreadCount}
           activeChat={activeChat}
           onSelectChat={onSelectChat}
           onOpenContextMenu={openContextMenu}
@@ -405,7 +543,11 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
       )}
 
       {/* 会话主滚动列表 */}
-      <div className="flex-1 overflow-y-auto px-2 py-1.5 space-y-0.5 safe-area-bottom">
+      <div
+        ref={listScrollRef}
+        onScroll={handleListScroll}
+        className="flex-1 overflow-y-auto px-2 py-1.5 space-y-0.5 safe-area-bottom"
+      >
         {/* 联系人视图下的邮箱连接异常提示与逐项一键重认证入口 */}
         {viewMode === 'sender' && (() => {
           const targetErrors =
@@ -721,6 +863,43 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
               />
             );
           })
+        )}
+
+        {canLoadMoreThreads && (
+          <div ref={loadMoreSentinelRef} className="py-2.5 px-2 text-center">
+            <button
+              type="button"
+              disabled={loadingMoreThreads}
+              onClick={() => onLoadMoreThreads?.(true)}
+              className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full text-[11.5px] font-medium transition-colors tabular-nums ${
+                loadingMoreThreads
+                  ? 'text-[#86868b] dark:text-tg-subtle cursor-default'
+                  : loadMoreThreadsFailed
+                  ? 'text-amber-600 hover:bg-amber-500/10 dark:text-amber-400 dark:hover:bg-amber-500/15 cursor-pointer'
+                  : 'text-tg-accent-ink hover:bg-black/[0.045] dark:text-tg-accent-soft dark:hover:bg-white/[0.07] cursor-pointer'
+              }`}
+            >
+              {loadingMoreThreads && (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              )}
+              <span>
+                {loadingMoreThreads
+                  ? tr(
+                      `正在加载更多会话... (${senders.length} / ${effectiveTotalSenders})`,
+                      `Loading more chats... (${senders.length} / ${effectiveTotalSenders})`
+                    )
+                  : loadMoreThreadsFailed
+                  ? tr(
+                      `加载失败，点击重试 (${senders.length} / ${effectiveTotalSenders})`,
+                      `Load failed, tap to retry (${senders.length} / ${effectiveTotalSenders})`
+                    )
+                  : tr(
+                      `加载更多会话 (${senders.length} / ${effectiveTotalSenders})`,
+                      `Load more chats (${senders.length} / ${effectiveTotalSenders})`
+                    )}
+              </span>
+            </button>
+          </div>
         )}
       </div>
 

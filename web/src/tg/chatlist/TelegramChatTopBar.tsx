@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle, Archive, ArrowLeft, ArrowUpDown, Check, ChevronDown, Clock,
   Columns3, Folder, FolderPlus, Inbox, KeyRound, Layers, LayoutGrid,
@@ -53,6 +53,7 @@ interface TelegramChatTopBarProps {
   onSearchEnterFirst: () => void;
   onOpenPalette: () => void;
   onOpenTriage: () => void;
+  onRefreshTriage?: () => void;
   onOpenCompose: () => void;
   onSyncAll: () => void;
   onOpenAddAccount: () => void;
@@ -70,7 +71,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
     themeMode, resolvedTheme, onToggleSidebar, onChangeViewMode, onChangeCategory,
     onChangeFolder, onChangeActiveFolder, onChangeGroupSortMode, onOpenCreateFolder,
     onEditFolder, onReorderFolders, onToggleArchivedView, onChangeAccountScope,
-    onSearchChange, onSearchEnterFirst, onOpenPalette, onOpenTriage, onOpenCompose,
+    onSearchChange, onSearchEnterFirst, onOpenPalette, onOpenTriage, onRefreshTriage, onOpenCompose,
     onSyncAll, onOpenAddAccount, onEditAccount, onOpenSettings, onToggleTheme, onSwitchClassic,
   } = props;
 
@@ -81,6 +82,26 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [draggingFolderId, setDraggingFolderId] = useState<number | null>(null);
   const [dragOverFolderId, setDragOverFolderId] = useState<number | null>(null);
+  const chipsScrollRef = useRef<HTMLDivElement | null>(null);
+  const [chipsFadeRight, setChipsFadeRight] = useState(false);
+
+  const updateChipsFade = useCallback(() => {
+    const el = chipsScrollRef.current;
+    if (!el) {
+      setChipsFadeRight(false);
+      return;
+    }
+    setChipsFadeRight(el.scrollWidth - el.scrollLeft - el.clientWidth > 2);
+  }, []);
+
+  useEffect(() => {
+    updateChipsFade();
+    const el = chipsScrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => updateChipsFade());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [updateChipsFade, viewMode, customFolders.length, accounts.length]);
 
   useEffect(() => {
     if (!filterMenuOpen && !appMenuOpen) return;
@@ -263,39 +284,29 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
           </div>
         )}
 
-        {/* 右侧 ChatInbox 标志性胶囊与圆形动作按钮组（含一键切换经典三栏按钮） */}
-        <div className="flex items-center gap-1.5 shrink-0 relative">
-          {/* 0. 直接切换到经典三栏视图 */}
-          <a
-            href="/"
-            onClick={onSwitchClassic}
-            title={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
-            aria-label={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
-            className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer shrink-0"
-          >
-            <Columns3 className="w-3.5 h-3.5" />
-          </a>
-
+        {/* 右侧 ChatInbox 标志性圆形动作按钮组（经典三栏切换统一收纳于 App 与功能菜单） */}
+        <div className="flex items-center gap-1 shrink-0 relative">
           {/* 1. App 与功能菜单 */}
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
               setFilterMenuOpen(false);
-              setAppMenuOpen((v) => !v);
+              setAppMenuOpen((prev) => {
+                const next = !prev;
+                if (next) onRefreshTriage?.();
+                return next;
+              });
             }}
             title={tr('App 与功能菜单', 'App & Features')}
             aria-label={tr('App 与功能菜单', 'App & Features')}
-            className={`relative w-7.5 h-7.5 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+            className={`w-7.5 h-7.5 rounded-full flex items-center justify-center transition-all cursor-pointer ${
               appMenuOpen
                 ? 'bg-tg-accent text-white shadow-xs'
                 : 'tg-mac-icon-btn'
             }`}
           >
             <LayoutGrid className="w-3.5 h-3.5" />
-            {triageBadgeCount > 0 && !appMenuOpen && (
-              <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-tg-accent ring-2 ring-tg-sidebar-light dark:ring-tg-panel" />
-            )}
           </button>
 
           {/* 2. 新邮件（Full 版）或 快速分拣（Lite 版） */}
@@ -315,14 +326,9 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
               onClick={onOpenTriage}
               title={tr('一分钟快速分拣', 'Quick Triage')}
               aria-label={tr('一分钟快速分拣', 'Quick Triage')}
-              className="relative w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer"
+              className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer"
             >
               <ListChecks className="w-3.5 h-3.5" />
-              {triageBadgeCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-1 rounded-full bg-tg-accent text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
-                  {triageBadgeCount > 99 ? '99+' : triageBadgeCount}
-                </span>
-              )}
             </button>
           )}
 
@@ -380,7 +386,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                   <span>{tr('一分钟快速分拣', 'Quick Triage')}</span>
                 </span>
                 {triageBadgeCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-tg-accent text-white text-[10px] font-semibold tabular-nums">
+                  <span className="px-1.5 py-0.5 rounded-full bg-tg-accent/14 text-tg-accent-ink dark:bg-white/[0.12] dark:text-tg-accent-soft text-[10px] font-semibold tabular-nums">
                     {triageBadgeCount}
                   </span>
                 )}
@@ -616,9 +622,9 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                       aria-selected={active}
                       title={tab.title}
                       onClick={() => onChangeCategory(tab.key)}
-                      className={`w-8 h-6.5 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+                      className={`w-9.5 h-6.5 rounded-full flex items-center justify-center transition-all cursor-pointer ${
                         active
-                          ? 'bg-white dark:bg-tg-selected text-[#1d1d1f] dark:text-tg-text shadow-[0_1px_2.5px_rgba(0,0,0,0.13)]'
+                          ? 'bg-white dark:bg-tg-elevated-alt text-[#1d1d1f] dark:text-tg-text shadow-[0_1px_2.5px_rgba(0,0,0,0.16)] dark:ring-1 dark:ring-white/[0.08]'
                           : 'text-[#6e6e73] dark:text-tg-subtle hover:text-[#1d1d1f] dark:hover:text-tg-text'
                       }`}
                     >
@@ -819,7 +825,13 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
 
           {/* 存在自定义文件夹或多邮箱时保留的一行超紧凑柔和胶囊条（支持拖拽排序与单邮箱未读一键筛选） */}
           {viewMode === 'sender' && (customFolders.length > 0 || accounts.length > 1) && (
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar tg-scroll-fade-right pr-3">
+            <div
+              ref={chipsScrollRef}
+              onScroll={updateChipsFade}
+              className={`flex items-center gap-1 overflow-x-auto no-scrollbar ${
+                chipsFadeRight ? 'tg-scroll-fade-right pr-2' : ''
+              }`}
+            >
               {customFolders.length > 0 && (
                 <>
                   <button

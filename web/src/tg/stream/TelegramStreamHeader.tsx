@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle, ArrowDown, ArrowLeft, BellOff, Check, CheckCheck, ChevronDown, Code2,
-  Columns3, FileText, Filter, Image as ImageIcon, KeyRound, LayoutList, ListFilter,
+  FileText, Filter, Image as ImageIcon, KeyRound, LayoutList, ListFilter,
   MailOpen, MessageSquare, PanelLeft, PanelRight, RefreshCw, Search,
   ShieldCheck, SlidersHorizontal, X,
 } from 'lucide-react';
@@ -86,12 +86,9 @@ export function resolveStreamHeaderMeta(params: {
       );
     isFeedSender = cat === 'feeds';
 
-    const scopedAcc = accountScopeId > 0 ? accounts.find((a) => a.id === accountScopeId) : undefined;
     const crossHint =
-      !scopedAcc && (currentSenderThread?.account_count || 0) > 1
+      accountScopeId <= 0 && (currentSenderThread?.account_count || 0) > 1
         ? tr(` · 跨 ${currentSenderThread?.account_count} 邮箱`, ` · ${currentSenderThread?.account_count} mailboxes`)
-        : scopedAcc
-        ? tr(` · 仅 ${scopedAcc.display_name || scopedAcc.email}`, ` · ${scopedAcc.display_name || scopedAcc.email}`)
         : '';
     const peerEmail =
       activeChat.senderAddress ||
@@ -132,7 +129,6 @@ interface TelegramStreamHeaderProps {
   showUnreadJumpBar: boolean;
   onBackMobile: () => void;
   onExpandSidebar?: () => void;
-  onSwitchClassic?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
   onOpenPalette?: () => void;
   onToggleInspector: () => void;
   onChangeAccountScope?: (accountId: number) => void;
@@ -155,7 +151,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
     latestOTPMessage, copiedId, chatDisplayMode, defaultBodyMode,
     allowRemoteImages, searchBarOpen, chatSearch, inspectorOpen,
     sidebarCollapsed, activeUnreadBanner, showUnreadJumpBar, onBackMobile,
-    onExpandSidebar, onSwitchClassic, onOpenPalette, onToggleInspector, onChangeAccountScope,
+    onExpandSidebar, onOpenPalette, onToggleInspector, onChangeAccountScope,
     onCopyHeaderOTP, onChangeChatDisplayMode, onChangeDefaultBodyMode,
     onToggleAllowRemoteImages, onToggleSearchBar, onCloseSearchBar,
     onChatSearchChange, onMarkChatAllRead, onSyncAccount, onEditAccount,
@@ -185,28 +181,15 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
         {/* 左侧：展开边栏按钮（边栏收起时同步露出三栏切换胶囊）+ 移动端返回 + 联系人标题与邮箱副标题 */}
         <div className="flex items-center gap-2 min-w-0">
           {sidebarCollapsed && onExpandSidebar && (
-            <div className="hidden md:flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={onExpandSidebar}
-                title={tr('显示边栏', 'Show sidebar')}
-                aria-label={tr('显示边栏', 'Show sidebar')}
-                className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center shrink-0 cursor-pointer"
-              >
-                <PanelLeft className="w-3.5 h-3.5" />
-              </button>
-              {onSwitchClassic && (
-                <a
-                  href="/"
-                  onClick={onSwitchClassic}
-                  title={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
-                  aria-label={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
-                  className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer shrink-0"
-                >
-                  <Columns3 className="w-3.5 h-3.5" />
-                </a>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={onExpandSidebar}
+              title={tr('显示边栏', 'Show sidebar')}
+              aria-label={tr('显示边栏', 'Show sidebar')}
+              className="hidden md:flex w-7.5 h-7.5 rounded-full tg-mac-icon-btn items-center justify-center shrink-0 cursor-pointer"
+            >
+              <PanelLeft className="w-3.5 h-3.5" />
+            </button>
           )}
 
           <button
@@ -262,7 +245,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
               type="button"
               onClick={() => onChangeAccountScope(0)}
               title={tr('取消单邮箱过滤，显示全部收件箱消息', 'Clear mailbox filter')}
-              className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[10.5px] font-medium shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[10.5px] font-medium shrink-0 cursor-pointer"
             >
               <Filter className="w-2.5 h-2.5" />
               <span className="max-w-[96px] truncate">
