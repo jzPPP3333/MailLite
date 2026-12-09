@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Image as ImageIcon } from 'lucide-react';
 import { api, type Attachment } from '../api/client';
 import { useI18n } from '../i18n';
+import { useMailDisplayPrefs } from '../mailPrefs';
 import { handleAttachmentLinkClick } from '../platform/bridge';
 import {
+  computeAttachmentThumbMetrics,
   filterVisibleMessageAttachments,
   getAttachmentPreviewKind,
   partitionMessageAttachments,
@@ -56,8 +58,32 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
   onPointerCancel,
 }) => {
   const { tr } = useI18n();
+  const { attachmentThumbHeight } = useMailDisplayPrefs();
   const [failedMediaIds, setFailedMediaIds] = useState<Record<number, boolean>>({});
   const [loadedImageIds, setLoadedImageIds] = useState<Record<number, boolean>>({});
+  const onContentResizeRef = useRef(onContentResize);
+  onContentResizeRef.current = onContentResize;
+
+  const thumbMetrics = useMemo(
+    () => computeAttachmentThumbMetrics(attachmentThumbHeight, variant),
+    [attachmentThumbHeight, variant]
+  );
+
+  const prevThumbHeightRef = useRef(thumbMetrics.height);
+  useEffect(() => {
+    if (prevThumbHeightRef.current === thumbMetrics.height) return;
+    prevThumbHeightRef.current = thumbMetrics.height;
+    const rafId = window.requestAnimationFrame(() => {
+      onContentResizeRef.current?.();
+    });
+    const timerId = window.setTimeout(() => {
+      onContentResizeRef.current?.();
+    }, 170);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+    };
+  }, [thumbMetrics.height]);
 
   useEffect(() => {
     setFailedMediaIds({});
@@ -84,13 +110,7 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
 
   const rowAlignCls = isAlignEnd ? 'justify-end' : 'justify-start';
   const colAlignCls = isAlignEnd ? 'items-end' : 'items-start';
-  const mediaRadiusCls = isDetail ? 'rounded-[12px]' : 'rounded-[14px]';
-  const mediaHeightCls = isDetail ? 'h-[72px]' : 'h-[78px]';
-  const imageWidthBoundsCls = isDetail
-    ? 'min-w-[72px] max-w-[128px]'
-    : 'min-w-[78px] max-w-[136px]';
-  const imageSkeletonWidthCls = isDetail ? 'w-[78px]' : 'w-[84px]';
-  const videoWidthCls = isDetail ? 'w-[116px]' : 'w-[124px]';
+  const { compactOverlay } = thumbMetrics;
 
   // 统一 zcode 净白/深灰精致浮卡材质（亮色白底细描边微影，暗色柔和浮层底）
   const mediaCardSurfaceCls =
@@ -123,8 +143,14 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
       {inlineMedia.length > 0 && (
         <div
           data-allhub-inline-images-layout="zcode-tray"
+          data-allhub-thumb-height={thumbMetrics.height}
+          style={
+            isDetail
+              ? { maxHeight: `${thumbMetrics.detailListMaxHeight}px` }
+              : undefined
+          }
           className={`flex flex-wrap items-start ${rowAlignCls} gap-2 max-w-full ${
-            isDetail ? 'max-h-[164px] overflow-y-auto py-0.5 pr-1' : ''
+            isDetail ? 'overflow-y-auto py-0.5 pr-1' : ''
           }`}
         >
           {inlineMedia.map((att) => {
@@ -152,14 +178,27 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                 key={att.id}
                 data-bubble-image-order={isVideo ? undefined : order}
                 data-bubble-video-order={isVideo ? order : undefined}
+                style={
+                  isVideo
+                    ? {
+                        height: `${thumbMetrics.height}px`,
+                        width: `min(100%, ${thumbMetrics.videoWidth}px)`,
+                        borderRadius: `${thumbMetrics.borderRadius}px`,
+                      }
+                    : {
+                        height: `${thumbMetrics.height}px`,
+                        minWidth: `min(100%, ${thumbMetrics.minWidth}px)`,
+                        maxWidth: `min(100%, ${thumbMetrics.maxWidth}px)`,
+                        width: isLoaded
+                          ? undefined
+                          : `min(100%, ${thumbMetrics.skeletonWidth}px)`,
+                        borderRadius: `${thumbMetrics.borderRadius}px`,
+                      }
+                }
                 className={`${
                   isVideo ? 'group/attvid' : 'group/attimg'
-                } relative ${mediaHeightCls} shrink-0 ${mediaRadiusCls} overflow-hidden ${mediaCardSurfaceCls} ${
-                  isVideo
-                    ? `${videoWidthCls} bg-slate-900/95 dark:bg-black/80`
-                    : `${imageWidthBoundsCls} ${
-                        isLoaded ? 'w-auto' : imageSkeletonWidthCls
-                      }`
+                } relative shrink-0 max-w-full overflow-hidden ${mediaCardSurfaceCls} ${
+                  isVideo ? 'bg-slate-900/95 dark:bg-black/80' : ''
                 }`}
               >
                 <a
@@ -205,7 +244,7 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                   {isVideo ? (
                     <VideoThumbnailPreview
                       src={inlineUrl}
-                      variant="detail"
+                      variant={thumbMetrics.videoThumbVariant}
                       fillContainer
                       onReady={onContentResize}
                       onError={() => {
@@ -252,7 +291,12 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                           );
                           onContentResize?.();
                         }}
-                        className={`block ${mediaHeightCls} w-auto ${imageWidthBoundsCls} object-cover transition-all duration-150 group-hover/attimg:scale-[1.03] ${
+                        style={{
+                          height: `${thumbMetrics.height}px`,
+                          minWidth: `min(100%, ${thumbMetrics.minWidth}px)`,
+                          maxWidth: `min(100%, ${thumbMetrics.maxWidth}px)`,
+                        }}
+                        className={`block w-auto max-w-full object-cover transition-all duration-150 group-hover/attimg:scale-[1.03] ${
                           isLoaded ? 'opacity-100' : 'opacity-0'
                         }`}
                       />
@@ -260,7 +304,13 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                   )}
 
                   {/* 左下角极简毛玻璃微编号角标（不压画面，方便对照正文「如图1/图2」） */}
-                  <span className="pointer-events-none absolute bottom-1 left-1 px-1.5 py-[2px] rounded-[6px] bg-slate-950/58 dark:bg-black/70 text-white/95 text-[9.5px] font-medium leading-none tracking-tight tabular-nums backdrop-blur-[4px]">
+                  <span
+                    className={`pointer-events-none absolute bg-slate-950/58 dark:bg-black/70 text-white/95 font-medium leading-none tracking-tight tabular-nums backdrop-blur-[4px] ${
+                      compactOverlay
+                        ? 'bottom-0.5 left-0.5 px-1 py-[1.5px] rounded-[5px] text-[9px]'
+                        : 'bottom-1 left-1 px-1.5 py-[2px] rounded-[6px] text-[9.5px]'
+                    }`}
+                  >
                     {badgeText}
                   </span>
                 </a>
@@ -274,13 +324,17 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                   }}
                   title={tr('下载原文件', 'Download original file')}
                   aria-label={tr('下载原文件', 'Download original file')}
-                  className={`absolute top-1.5 right-1.5 w-6 h-6 rounded-[8px] bg-slate-950/60 hover:bg-slate-950/82 border border-white/15 text-white backdrop-blur-xs flex items-center justify-center opacity-0 pointer-events-none ${
+                  className={`absolute bg-slate-950/60 hover:bg-slate-950/82 border border-white/15 text-white backdrop-blur-xs flex items-center justify-center opacity-0 pointer-events-none ${
+                    compactOverlay
+                      ? 'top-1 right-1 w-5 h-5 rounded-[6px]'
+                      : 'top-1.5 right-1.5 w-6 h-6 rounded-[8px]'
+                  } ${
                     isVideo
                       ? 'group-hover/attvid:opacity-100 group-hover/attvid:pointer-events-auto'
                       : 'group-hover/attimg:opacity-100 group-hover/attimg:pointer-events-auto'
                   } focus-visible:opacity-100 focus-visible:pointer-events-auto transition-opacity`}
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className={compactOverlay ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
                 </a>
               </div>
             );

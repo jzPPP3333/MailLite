@@ -54,6 +54,10 @@ import { useMailDisplayPrefs } from '../mailPrefs';
 import { openExternalUrl } from '../platform/bridge';
 import type { ResolvedTheme } from '../theme';
 import {
+  cycleAttachmentThumbHeightPreset,
+  resolveAttachmentThumbPresetKey,
+} from '../utils/attachmentPreview';
+import {
   formatUpdateBadgeHint,
   formatUpdateShortLabel,
 } from '../utils/updateAvailability';
@@ -151,8 +155,10 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   const {
     defaultBodyMode,
     allowRemoteImages,
+    attachmentThumbHeight,
     setDefaultBodyMode,
     setAllowRemoteImages,
+    setAttachmentThumbHeight,
   } = useMailDisplayPrefs();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -663,6 +669,45 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
         },
       },
       {
+        id: 'cmd-attachment-thumb-height',
+        keywords:
+          'image thumbnail height size photo attachment 图片 缩略图 高度 规格 大小 小图 紧凑 清晰',
+        title: (() => {
+          const preset = resolveAttachmentThumbPresetKey(attachmentThumbHeight);
+          const presetLabelZh =
+            preset === 'compact'
+              ? '紧凑'
+              : preset === 'standard'
+              ? '标准'
+              : preset === 'large'
+              ? '清晰'
+              : '自定义';
+          const presetLabelEn =
+            preset === 'compact'
+              ? 'Compact'
+              : preset === 'standard'
+              ? 'Standard'
+              : preset === 'large'
+              ? 'Large'
+              : 'Custom';
+          return tr(
+            `切换附件缩略图高度（当前：${attachmentThumbHeight}px · ${presetLabelZh}）`,
+            `Cycle Attachment Thumbnail Height (Current: ${attachmentThumbHeight}px · ${presetLabelEn})`
+          );
+        })(),
+        subtitle: tr(
+          '在紧凑 (48px)、标准 (78px)、清晰 (128px) 间切换，或在系统设置中精确自定义高度',
+          'Cycle between Compact (48px), Standard (78px), and Large (128px), or customize in Settings'
+        ),
+        icon: <ImageIcon className="w-4 h-4 text-tg-accent" />,
+        run: () => {
+          setAttachmentThumbHeight(
+            cycleAttachmentThumbHeightPreset(attachmentThumbHeight)
+          );
+          onClose();
+        },
+      },
+      {
         id: 'cmd-sync-all',
         keywords: 'sync refresh 同步 刷新 收信',
         title: tr('立即同步全部邮箱', 'Sync All Mailboxes Now'),
@@ -957,11 +1002,13 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     resolvedTheme,
     defaultBodyMode,
     allowRemoteImages,
+    attachmentThumbHeight,
     isEn,
     tr,
     toggleLang,
     setDefaultBodyMode,
     setAllowRemoteImages,
+    setAttachmentThumbHeight,
     onClose,
     onSelectChat,
     onSelectCustomFolder,

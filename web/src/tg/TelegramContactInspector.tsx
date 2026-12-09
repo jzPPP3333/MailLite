@@ -51,7 +51,9 @@ import { SenderAvatar } from '../components/SenderAvatar';
 import { VideoThumbnailPreview } from '../components/VideoThumbnailPreview';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
+import { useMailDisplayPrefs } from '../mailPrefs';
 import { handleAttachmentLinkClick } from '../platform/bridge';
+import { computeAttachmentThumbMetrics } from '../utils/attachmentPreview';
 import { OTPBotConnectPanel } from './OTPBotConnectPanel';
 import {
   OFFICIAL_FEEDBACK_BOT_HANDLE,
@@ -137,6 +139,11 @@ export const TelegramContactInspector: React.FC<
   onBotsChanged,
 }) => {
   const { tr } = useI18n();
+  const { attachmentThumbHeight } = useMailDisplayPrefs();
+  const inspectorThumbMetrics = useMemo(
+    () => computeAttachmentThumbMetrics(attachmentThumbHeight, 'inspector'),
+    [attachmentThumbHeight]
+  );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [previewTarget, setPreviewTarget] =
     useState<PreviewAttachmentTarget | null>(null);
@@ -1312,11 +1319,18 @@ export const TelegramContactInspector: React.FC<
                       className="p-2 flex flex-col justify-between gap-1.5 h-full min-w-0 cursor-pointer"
                     >
                       {showInlineMedia ? (
-                        <div className="h-20 w-full rounded-md bg-slate-50/90 dark:bg-black/35 border border-black/[0.05] dark:border-white/[0.07] flex items-center justify-center overflow-hidden">
+                        <div
+                          style={{ height: `${inspectorThumbMetrics.height}px` }}
+                          className="w-full rounded-md bg-slate-50/90 dark:bg-black/35 border border-black/[0.05] dark:border-white/[0.07] flex items-center justify-center overflow-hidden"
+                        >
                           {isVideo ? (
                             <VideoThumbnailPreview
                               src={inlineUrl}
-                              variant="inspector"
+                              variant={
+                                inspectorThumbMetrics.compactOverlay
+                                  ? 'compose'
+                                  : 'inspector'
+                              }
                               onError={() =>
                                 setFailedImageKeys((prev) =>
                                   prev[itemKey] ? prev : { ...prev, [itemKey]: true }
