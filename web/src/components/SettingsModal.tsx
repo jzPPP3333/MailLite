@@ -15,6 +15,10 @@ import {
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { LangSwitchButton, useI18n } from '../i18n';
+import {
+  OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
+  isPublicCompatOutlookClientId,
+} from '../utils/outlookOAuthState';
 import type { ThemeMode } from '../theme';
 import { DesktopSettingsCard } from './DesktopSettingsCard';
 import { UpdateModal } from './UpdateModal';
@@ -316,7 +320,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </span>
                   </span>
                   <span className="text-[11px] font-mono text-slate-500 dark:text-tg-subtle truncate">
-                    {settings.outlook_client_id?.trim()
+                    {isPublicCompatOutlookClientId(settings.outlook_client_id)
+                      ? `${tr('Thunderbird 公共兼容', 'Thunderbird Compat')} · ${
+                          settings.outlook_tenant || 'common'
+                        }`
+                      : settings.outlook_client_id?.trim()
                       ? `${settings.outlook_client_id.trim().slice(0, 8)}… · ${
                           settings.outlook_tenant || 'common'
                         }`
@@ -326,12 +334,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 {outlookAppOpen && (
                   <div className="mt-3 p-3 rounded-xl bg-slate-50 dark:bg-tg-canvas/60 border border-slate-200 dark:border-tg-border space-y-2.5">
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      {tr(
-                        '全局默认 Microsoft Entra ID Client ID 与租户。添加第一个 Outlook 账号时也会自动记住并同步到这里，供后续账号一键授权复用。',
-                        'Global default Microsoft Entra ID Client ID & Tenant. Adding your first Outlook OAuth2 account also saves it here automatically.'
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed flex-1 min-w-[200px]">
+                        {isPublicCompatOutlookClientId(settings.outlook_client_id)
+                          ? tr(
+                              '当前使用 Mozilla Thunderbird 开源公共兼容 Client ID（授权确认页将显示「Mozilla Thunderbird」，数据本地直连微软）；您随时可改填自建 Microsoft Entra ID 应用。',
+                              'Currently using Mozilla Thunderbird’s public Client ID (consent screen displays "Mozilla Thunderbird"; direct local connection to Microsoft). You can switch to your own Entra app anytime.'
+                            )
+                          : tr(
+                              '全局默认 Microsoft Entra ID Client ID 与租户。无 Azure 目录的个人 Outlook / Hotmail 用户可一键填入 Thunderbird 公共兼容 ID 免注册登录，或填写自建 Entra 应用。',
+                              'Global default Microsoft Entra ID Client ID & Tenant. Personal Outlook / Hotmail users without an Azure directory can fill the Mozilla Thunderbird public Client ID, or enter their own Entra app.'
+                            )}
+                      </p>
+                      {!isPublicCompatOutlookClientId(settings.outlook_client_id) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handlePatchSettings({
+                              outlook_client_id: OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
+                              outlook_tenant: 'common',
+                            })
+                          }
+                          className="shrink-0 px-2.5 py-1 rounded-lg bg-white hover:bg-blue-50 dark:bg-tg-elevated dark:hover:bg-white/10 border border-slate-200 dark:border-tg-border-strong text-[11px] font-medium text-blue-600 dark:text-blue-400 transition-colors cursor-pointer"
+                        >
+                          {tr('填入 Thunderbird 公共兼容 ID', 'Use Thunderbird Public ID')}
+                        </button>
                       )}
-                    </p>
+                    </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       <div className="sm:col-span-2">
                         <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1 text-[11px]">

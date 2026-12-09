@@ -83,6 +83,9 @@ func TestOutlookPresetReflectsOAuth2Policy(t *testing.T) {
 	if !strings.Contains(p.AuthHint, "OAuth2") || p.SecondaryURL == "" {
 		t.Fatalf("expected outlook hint and Microsoft policy secondary URL, got hint=%q secondary=%q", p.AuthHint, p.SecondaryURL)
 	}
+	if strings.Contains(strings.ToLower(p.SecondaryURL), "ismsaapp") {
+		t.Fatalf("outlook preset secondary URL must not use deprecated isMSAApp deep link: %s", p.SecondaryURL)
+	}
 }
 
 func TestPresetsBasicAuthAndTransientNoFalseFuse(t *testing.T) {

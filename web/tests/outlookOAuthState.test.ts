@@ -1,10 +1,15 @@
 import {
+  OUTLOOK_ENTRA_REGISTER_URL,
+  OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
   hasNonCommonGlobalTenant,
   isOutlookAccountEndpoint,
+  isPublicCompatOutlookClientId,
+  resolveEffectiveOutlookClientId,
   resolveEffectiveTenantLabel,
   resolveTenantForSubmit,
   resolveTenantSelectValue,
   shouldAcceptOAuthFlowPollResult,
+  shouldAutoCollapseAppConfig,
   shouldAutoSwitchToOutlookOAuth,
   shouldCommitStartedOAuthFlow,
   shouldSubmitManualCallbackOnKeyDown,
@@ -266,6 +271,114 @@ function assert(cond: unknown, msg: string): void {
     }) === false,
     'custom non-M365 IMAP server with basicAuthDisabled must not auto-switch to Microsoft OAuth2'
   );
+}
+
+// 6. 公共兼容配置（Thunderbird）识别、废弃注册链接防回归与面板防误折叠
+{
+  assert(
+    !OUTLOOK_ENTRA_REGISTER_URL.toLowerCase().includes('ismsaapp'),
+    'Entra registration URL must never use deprecated isMSAApp=true deep link'
+  );
+  assert(
+    OUTLOOK_ENTRA_REGISTER_URL.startsWith('https://entra.microsoft.com/'),
+    'Entra registration URL should point to Microsoft Entra admin center'
+  );
+  assert(
+    isPublicCompatOutlookClientId(OUTLOOK_PUBLIC_COMPAT_CLIENT_ID) === true,
+    'exact public compat client id should be recognized'
+  );
+  assert(
+    isPublicCompatOutlookClientId(`  ${OUTLOOK_PUBLIC_COMPAT_CLIENT_ID.toUpperCase()}  `) === true,
+    'public compat client id matching should be case- and whitespace-insensitive'
+  );
+  assert(
+    isPublicCompatOutlookClientId('11111111-2222-3333-4444-555555555555') === false,
+    'custom Entra client id must not be treated as public compat id'
+  );
+
+  // 空表单手动打字输入首字符时，不能把应用配置面板突然折叠掉
+  assert(
+    shouldAutoCollapseAppConfig({
+      alreadyAutoCollapsed: false,
+      inputClientId: 'a',
+      editingAccountClientId: '',
+      globalClientId: '',
+    }) === false,
+    'typing into empty form must not auto-collapse app config panel'
+  );
+  // 异步拉取到全局 Client ID 且用户未开始手动输入时，应自动折叠面板保持简洁
+  assert(
+    shouldAutoCollapseAppConfig({
+      alreadyAutoCollapsed: false,
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
+    }) === true,
+    'loading global default client id should auto-collapse panel once'
+  );
+  // 已经自动折叠过后，不再重复强行折叠
+  assert(
+    shouldAutoCollapseAppConfig({
+      alreadyAutoCollapsed: true,
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
+    }) === false,
+    'already auto-collapsed panel must not be re-collapsed'
+  );
+
+  // 开箱零注册默认解析：浏览器模式未配置时自动回落 Thunderbird 公共兼容 ID；导入 Token 模式不隐式填充
+  {
+    const freshBrowser = resolveEffectiveOutlookClientId({
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: '',
+      inputSource: 'browser',
+      preferCustomApp: false,
+    });
+    assert(
+      freshBrowser.clientId === OUTLOOK_PUBLIC_COMPAT_CLIENT_ID &&
+        freshBrowser.isImplicitPublicCompat === true,
+      'fresh browser flow without clientId should default to public compat profile'
+    );
+
+    const customOptIn = resolveEffectiveOutlookClientId({
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: '',
+      inputSource: 'browser',
+      preferCustomApp: true,
+    });
+    assert(
+      customOptIn.clientId === '' && customOptIn.isImplicitPublicCompat === false,
+      'preferCustomApp=true must allow entering custom Entra client id without implicit fallback'
+    );
+
+    const tokenMode = resolveEffectiveOutlookClientId({
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: '',
+      inputSource: 'token',
+      preferCustomApp: false,
+    });
+    assert(
+      tokenMode.clientId === '' && tokenMode.isImplicitPublicCompat === false,
+      'import refresh token mode must never implicitly inject third-party client id'
+    );
+
+    const withGlobal = resolveEffectiveOutlookClientId({
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: '11111111-2222-3333-4444-555555555555',
+      inputSource: 'browser',
+      preferCustomApp: false,
+    });
+    assert(
+      withGlobal.clientId === '11111111-2222-3333-4444-555555555555' &&
+        withGlobal.isImplicitPublicCompat === false,
+      'configured global/official clientId must always take precedence over public compat fallback'
+    );
+  }
 }
 
 console.log('outlookOAuthState tests passed');

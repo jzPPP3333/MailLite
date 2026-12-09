@@ -223,9 +223,9 @@ const EN_PRESETS: Record<string, PresetTrans> = {
     domain_desc: 'outlook.com / hotmail.com',
     badge: 'OAuth2 Sign-In',
     auth_hint:
-      'Connect personal Outlook / Hotmail and Microsoft 365 mailboxes passwordlessly via native OAuth2 (XOAUTH2) with automatic token refresh, or switch to password mode for Exchange accounts with Basic Auth enabled.',
+      'Connect personal Outlook / Hotmail and Microsoft 365 mailboxes passwordlessly via native OAuth2 (XOAUTH2) using either the no-setup public compatibility profile or your own Entra app, or switch to password mode for Exchange accounts with Basic Auth enabled.',
     auth_button_label: 'Check Outlook IMAP Setting',
-    secondary_label: 'Register Entra App ID',
+    secondary_label: 'Entra App Registration (Tenant Required)',
   },
   yahoo: {
     label: 'Yahoo Mail',

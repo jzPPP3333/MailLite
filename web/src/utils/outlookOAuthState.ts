@@ -1,3 +1,17 @@
+/**
+ * Mozilla Thunderbird 公开的 Microsoft Entra ID 公共客户端 ID。
+ * 供没有 Azure / Entra 目录的个人 Outlook / Hotmail 用户免注册快速接入（支持 PKCE 回环与设备码）。
+ * 使用时须在界面透明告知用户授权确认页将显示 "Mozilla Thunderbird"。
+ */
+export const OUTLOOK_PUBLIC_COMPAT_CLIENT_ID =
+  '9e5f94bc-e8a4-4e73-b8be-63364c29d753';
+
+/**
+ * Microsoft Entra 管理中心现行应用注册入口（已弃用的 portal.azure.com isMSAApp=true 直链不可再用）。
+ */
+export const OUTLOOK_ENTRA_REGISTER_URL =
+  'https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade';
+
 export const OUTLOOK_TENANT_PRESETS = [
   'common',
   'consumers',
@@ -8,6 +22,69 @@ export type OutlookTenantPreset = (typeof OUTLOOK_TENANT_PRESETS)[number];
 
 export function isOutlookTenantPreset(value: string): value is OutlookTenantPreset {
   return (OUTLOOK_TENANT_PRESETS as readonly string[]).includes(value);
+}
+
+/**
+ * 判断指定 Client ID 是否为内置标注的 Mozilla Thunderbird 开源公共兼容客户端 ID。
+ */
+export function isPublicCompatOutlookClientId(clientId?: string | null): boolean {
+  return (
+    (clientId || '').trim().toLowerCase() ===
+    OUTLOOK_PUBLIC_COMPAT_CLIENT_ID.toLowerCase()
+  );
+}
+
+/**
+ * 解析当前表单实际生效的 Microsoft OAuth2 Client ID：
+ * - 优先使用用户显式输入 > 编辑账号已存 > 全局/编译注入默认值；
+ * - 若均为空且处于浏览器/设备码交互登录模式、用户未主动切为「自建应用」，
+ *   自动回落到透明标注的 Mozilla Thunderbird 公共兼容 Client ID，实现个人账号开箱零注册直登；
+ * - 导入 Refresh Token 模式绝不隐式填充第三方 Client ID，避免与签发该令牌的 Client ID 不匹配。
+ */
+export function resolveEffectiveOutlookClientId(params: {
+  inputClientId: string;
+  editingAccountClientId?: string | null;
+  globalClientId?: string | null;
+  inputSource: 'browser' | 'token';
+  preferCustomApp: boolean;
+}): { clientId: string; isImplicitPublicCompat: boolean } {
+  const explicit =
+    (params.inputClientId || '').trim() ||
+    (params.editingAccountClientId || '').trim() ||
+    (params.globalClientId || '').trim();
+  if (explicit) {
+    return { clientId: explicit, isImplicitPublicCompat: false };
+  }
+  if (params.inputSource === 'browser' && !params.preferCustomApp) {
+    return {
+      clientId: OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
+      isImplicitPublicCompat: true,
+    };
+  }
+  return { clientId: '', isImplicitPublicCompat: false };
+}
+
+/**
+ * 判断应用配置折叠面板是否应在首次异步拉取到全局默认 Client ID 时自动收起：
+ * 仅当尚未自动收起、用户输入框为空且已存在全局/已存账号 Client ID 时才收起，
+ * 避免用户在空表单手动输入 Client ID 首字符时面板突然折叠打断输入。
+ */
+export function shouldAutoCollapseAppConfig(params: {
+  alreadyAutoCollapsed: boolean;
+  inputClientId: string;
+  editingAccountClientId?: string | null;
+  globalClientId?: string | null;
+}): boolean {
+  if (params.alreadyAutoCollapsed) {
+    return false;
+  }
+  if ((params.inputClientId || '').trim() !== '') {
+    return false;
+  }
+  return Boolean(
+    (params.editingAccountClientId || '').trim() ||
+      (params.globalClientId || '').trim()
+  );
 }
 
 /**

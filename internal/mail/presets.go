@@ -109,11 +109,11 @@ var builtinPresets = map[string]ProviderPreset{
 		IMAPPort:         993,
 		DefaultProxyMode: "auto_proxy",
 		NeedsIMAPID:      false,
-		AuthHint:         "支持个人 Outlook / Hotmail 及 Microsoft 365 邮箱通过原生 OAuth2 (XOAUTH2) 免密码登录，后台自动刷新令牌；仍开放基本认证的企业 Exchange 也可切为密码模式。",
+		AuthHint:         "支持个人 Outlook / Hotmail 及 Microsoft 365 邮箱通过原生 OAuth2 (XOAUTH2) 免密码登录，个人号支持免注册公共兼容配置或自建 Entra 应用；仍开放基本认证的企业 Exchange 也可切为密码模式。",
 		AuthURL:          "https://outlook.live.com/mail/0/options/mail/forwarding",
 		AuthButtonLabel:  "检查 Outlook IMAP 开关",
 		SecondaryURL:     "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade",
-		SecondaryLabel:   "注册 Entra 应用 ID",
+		SecondaryLabel:   "Entra 应用注册（需已有目录）",
 	},
 	"yahoo": {
 		Provider:         "yahoo",
