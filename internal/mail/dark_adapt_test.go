@@ -108,3 +108,35 @@ func TestAdaptHTMLColorsRemapsCoolCharcoalTextWithoutBleachingBrandColors(t *tes
 		t.Fatalf("正则回退分支应提亮深蓝链接并保留深红品牌色:\n%s", fallback)
 	}
 }
+
+func TestAdaptHTMLColorsStripsLightPaperSlicesAndLiftsLockupWordmark(t *testing.T) {
+	// 1. 还原真实 Google Play 取消订阅通知邮件：
+	// - 三段式白色信纸切图（email_top.png / email_mid.png / Gmail 代理 #...email_bottom.png 50px 空封边条）
+	// - 顶部仅声明 width=162、文件名内嵌 w688px-h140px 的透明底 #5f6368 品牌标志 lockup
+	gplayHTML := `<html lang=en><body dir=ltr style="font-family: verdana; font-size: 14px; color: #555555; line-height: 21px;"><div style="max-width: 590px; width: 100%;"><div style="background: url(&#39;http://www.gstatic.com/android/market_images/email/email_top.png&#39;) no-repeat;width:100%; height: 75px; display:block"><div><img alt="Google Play" title="Google Play" width=162 src=https://www.gstatic.com/gumdrop/files/google-play-crm-lockup-ic-h-transparent-w688px-h140px-2x.png style=border:none;></div></div><div style="background: url(&#39;http://www.gstatic.com/android/market_images/email/email_mid.png&#39;) repeat-y;width:100%; display:block"><div>Your Google One subscription has been canceled.</div></div></div><div style="background:url(&#39;https://ci5.googleusercontent.com/proxy/u6KYrqu=s0-d-e1-ft#http://www.gstatic.com/android/market_images/email/email_bottom.png&#39;) no-repeat;width:100%;height:50px;display:block" class=adL></div></body></html>`
+
+	adapted := adaptHTMLColorsWithBgContext(gplayHTML)
+	if strings.Contains(adapted, "email_top.png") || strings.Contains(adapted, "email_mid.png") || strings.Contains(adapted, "email_bottom.png") {
+		t.Fatalf("暗色模式下应剥离 Google Play 三段式纯白信纸背景切图，杜绝底部刺眼纯白长条与白底白字:\n%s", adapted)
+	}
+	if !strings.Contains(adapted, "height: 0px") {
+		t.Fatalf("剥离底部信纸封边 email_bottom.png 后应同步折叠 50px 空封边高度:\n%s", adapted)
+	}
+	if !strings.Contains(adapted, `class="mh-dark-logo"`) {
+		t.Fatalf("仅声明 width=162 且 URL 带 w688px-h140px 尺寸标记的 Google Play lockup 品牌标志应自动注入 mh-dark-logo:\n%s", adapted)
+	}
+
+	// 2. 还原真实 Spaceship 防暗色纯白贴图（bgcolor="#FFFFFF" + legacy background 属性 + inline background-image）及彩色 Hero 保护
+	mixedBgImgHTML := `<table><tr><td bgcolor="#FFFFFF" background="https://mktg.spaceship.com/marketing/common/header/white-bg_580x88px.png" style="background-image: url('https://cdn.spaceship.com/tile_hash.png'); width: 580px;"><span style="color:#111111">Header</span></td></tr><tr><td style="background: #ffffff url('https://cdn.example.com/white/badge.png') no-repeat right center;">Badge</td></tr><tr><td><div class="masthead-bg" style="background: url('https://services.google.com/fh/files/emails/g1_ai_lite_mod1_hero_bg_d_2x_720x248.png'); background-size: 100% 170px; background-repeat: no-repeat;">Hero</div></td></tr></table>`
+
+	adaptedMixed := adaptHTMLColorsWithBgContext(mixedBgImgHTML)
+	if strings.Contains(adaptedMixed, "white-bg_580x88px.png") || strings.Contains(adaptedMixed, "tile_hash.png") {
+		t.Fatalf("显式浅白 bgcolor 容器上的防反色平铺贴图（含 HTML background 属性与 CSS background-image）应同步剥离:\n%s", adaptedMixed)
+	}
+	if !strings.Contains(adaptedMixed, `background: #1e1e20 url('https://cdn.example.com/white/badge.png') no-repeat right center`) {
+		t.Fatalf("带 no-repeat 的局部装饰图标应压暗 #ffffff 底色且不破坏 URL 路径内的 /white/:\n%s", adaptedMixed)
+	}
+	if !strings.Contains(adaptedMixed, "g1_ai_lite_mod1_hero_bg_d_2x_720x248.png") {
+		t.Fatalf("Google One 彩色 Hero 横幅背景图应原样保留:\n%s", adaptedMixed)
+	}
+}
