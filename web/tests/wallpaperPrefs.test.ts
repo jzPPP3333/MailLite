@@ -7,6 +7,7 @@ import {
   computeWallpaperOpacityTokens,
   computeWallpaperScrimAlpha,
   cycleWallpaperSelection,
+  isSafeLocalWallpaperUrl,
   isWallpaperActive,
   normalizeWallpaperPrefs,
 } from '../src/utils/wallpaperPrefs.ts';
@@ -92,4 +93,14 @@ test('cycleWallpaperSelection loops through custom items, builtin presets, and n
   state = cycleWallpaperSelection(state, customs);
   assert.equal(state.sourceKind, 'none');
   assert.equal(isWallpaperActive(state), false);
+});
+
+test('isSafeLocalWallpaperUrl allows local blob/data images and rejects remote or script URLs', () => {
+  assert.equal(isSafeLocalWallpaperUrl('blob:http://127.0.0.1:18888/abc-123'), true);
+  assert.equal(isSafeLocalWallpaperUrl('data:image/jpeg;base64,/9j/4AAQ'), true);
+  assert.equal(isSafeLocalWallpaperUrl('data:image/svg+xml;utf8,<svg/>'), true);
+  assert.equal(isSafeLocalWallpaperUrl('https://evil.example/track.png'), false);
+  assert.equal(isSafeLocalWallpaperUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeLocalWallpaperUrl('data:text/html;base64,PHNjcmlwdD4='), false);
+  assert.equal(isSafeLocalWallpaperUrl(''), false);
 });

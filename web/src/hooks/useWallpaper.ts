@@ -25,6 +25,14 @@ let cachedCustomObjectId = '';
 let cachedCustomObjectUrl = '';
 let resolvingCustomPromise: Promise<string> | null = null;
 let resolvingCustomTargetId = '';
+let customResolveSeq = 0;
+
+function invalidateCustomResolution(nextTargetId = ''): number {
+  resolvingCustomTargetId = nextTargetId;
+  resolvingCustomPromise = null;
+  customResolveSeq += 1;
+  return customResolveSeq;
+}
 
 function setGlobalCustomObjectUrl(id: string, nextUrl: string): void {
   if (cachedCustomObjectUrl && cachedCustomObjectUrl !== nextUrl) {
@@ -40,6 +48,7 @@ function setGlobalCustomObjectUrl(id: string, nextUrl: string): void {
 
 async function resolveCustomWallpaperUrl(customId: string): Promise<string> {
   if (!customId) {
+    invalidateCustomResolution('');
     setGlobalCustomObjectUrl('', '');
     return '';
   }
@@ -50,32 +59,41 @@ async function resolveCustomWallpaperUrl(customId: string): Promise<string> {
     return resolvingCustomPromise;
   }
 
-  resolvingCustomTargetId = customId;
-  resolvingCustomPromise = (async () => {
+  const seq = invalidateCustomResolution(customId);
+  const promise = (async () => {
     const item = await getCustomWallpaperById(customId);
+    const isCurrent =
+      seq === customResolveSeq && resolvingCustomTargetId === customId;
     if (!item) {
-      if (resolvingCustomTargetId === customId) {
+      if (isCurrent) {
         setGlobalCustomObjectUrl('', '');
       }
       return '';
     }
-    if (item.thumbDataUrl) {
+    if (isCurrent && item.thumbDataUrl) {
       writeCachedActiveThumb(item.thumbDataUrl);
     }
     const url = item.blob ? URL.createObjectURL(item.blob) : item.thumbDataUrl;
-    if (resolvingCustomTargetId === customId) {
+    if (seq === customResolveSeq && resolvingCustomTargetId === customId) {
       setGlobalCustomObjectUrl(customId, url);
-    } else if (item.blob && url.startsWith('blob:')) {
-      URL.revokeObjectURL(url);
+      return url;
     }
-    return cachedCustomObjectId === customId ? cachedCustomObjectUrl : url;
+    if (item.blob && url.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
+    }
+    return cachedCustomObjectId === customId ? cachedCustomObjectUrl : '';
   })().finally(() => {
-    if (resolvingCustomTargetId === customId) {
+    if (seq === customResolveSeq && resolvingCustomTargetId === customId) {
       resolvingCustomPromise = null;
     }
   });
 
-  return resolvingCustomPromise;
+  resolvingCustomPromise = promise;
+  return promise;
 }
 
 export function applyWallpaperTokensToDOM(
@@ -156,6 +174,8 @@ export function useWallpaper() {
   useEffect(() => {
     let cancelled = false;
     if (prefs.sourceKind !== 'custom' || !prefs.customId) {
+      invalidateCustomResolution('');
+      setGlobalCustomObjectUrl('', '');
       setCustomImageUrl('');
       return;
     }
@@ -236,6 +256,7 @@ export function useWallpaper() {
   const importAndActivateFile = useCallback(
     async (file: File): Promise<CustomWallpaperItem> => {
       const saved = await saveCustomWallpaperFile(file);
+      invalidateCustomResolution(saved.id);
       writeCachedActiveThumb(saved.thumbDataUrl);
       if (saved.blob) {
         const objUrl = URL.createObjectURL(saved.blob);
