@@ -368,3 +368,88 @@ export function resolveReplyDockReplyToMsgId(params: {
     : 0;
 }
 
+// 解析 TeleMail 回复栏提交时最终使用的邮件主题：
+// - 用户手动输入了主题时优先使用手填主题；
+// - 用户未输入且未处于新话题模式时，自动回退至默认续接主题（如 Re: 原主题）。
+export function resolveReplyDockEffectiveSubject(params: {
+  manualSubject: string;
+  defaultContinuedSubject?: string;
+  isNewTopicMode?: boolean;
+}): string {
+  const manual = (params.manualSubject || '').trim();
+  if (manual) return manual;
+  if (params.isNewTopicMode) return '';
+  return (params.defaultContinuedSubject || '').trim();
+}
+
+// 判断 TeleMail 回复栏当前是否满足可发送条件：
+// - 用户手填了主题：正文可选，直接允许发送；
+// - 用户留空主题但存在默认续接 Re: 主题：需具备正文或附件，避免空白误发；
+// - 无手填主题且无默认续接主题：不允许发送。
+export function canSubmitReplyDock(params: {
+  manualSubject: string;
+  defaultContinuedSubject?: string;
+  replyText: string;
+  attachmentCount: number;
+  isNewTopicMode?: boolean;
+  sending?: boolean;
+}): boolean {
+  if (params.sending) return false;
+  if ((params.manualSubject || '').trim()) return true;
+  if (params.isNewTopicMode) return false;
+  const fallback = (params.defaultContinuedSubject || '').trim();
+  if (!fallback) return false;
+  return Boolean((params.replyText || '').trim() || params.attachmentCount > 0);
+}
+
+// 解析写信/回复弹窗的初始输入框主题与留空回退主题：
+// - 回复 / 全部回复模式下默认不把 Re: 预填进输入框，避免用户改主题时全选删除，留空发送自动使用默认 Re: 主题；
+// - 独立写信模式若透传了 fallbackSubject（例如从底部回复栏展开），同样保持留空自动回退；
+// - 转发与普通新邮件保持原有 initialSubject 行为。
+export function resolveComposeSubjectDefaults(params: {
+  mode: ComposeMode;
+  initialSubject?: string;
+  fallbackSubject?: string;
+}): { initialInputSubject: string; fallbackSubject: string } {
+  const rawInitial = params.initialSubject || '';
+  const rawFallback = (params.fallbackSubject || '').trim();
+  if (params.mode === 'reply' || params.mode === 'reply_all') {
+    return {
+      initialInputSubject: '',
+      fallbackSubject: rawFallback || rawInitial.trim(),
+    };
+  }
+  if (rawFallback) {
+    return {
+      initialInputSubject: rawInitial,
+      fallbackSubject: rawFallback,
+    };
+  }
+  return {
+    initialInputSubject: rawInitial,
+    fallbackSubject: '',
+  };
+}
+
+// 计算独立写信弹窗提交时应携带的 reply_to_msg_id：
+// - 显式回复 / 全部回复模式直接保留 replyToMsgId；
+// - 从底部回复栏展开为 compose 且带入默认续接主题时，仅在最终主题仍属同一话题时保留关联，改写为新话题则自动断链。
+export function resolveComposeSubmitReplyToMsgId(params: {
+  mode: ComposeMode;
+  effectiveSubject: string;
+  fallbackSubject?: string;
+  replyToMsgId?: number;
+}): number | undefined {
+  const { mode, effectiveSubject, fallbackSubject, replyToMsgId } = params;
+  if (!replyToMsgId || replyToMsgId <= 0) return undefined;
+  if (mode === 'reply' || mode === 'reply_all') {
+    return replyToMsgId;
+  }
+  const fallbackTopic = normalizeMailSubjectTopic(fallbackSubject);
+  const effectiveTopic = normalizeMailSubjectTopic(effectiveSubject);
+  if (fallbackTopic && effectiveTopic && fallbackTopic === effectiveTopic) {
+    return replyToMsgId;
+  }
+  return undefined;
+}
+

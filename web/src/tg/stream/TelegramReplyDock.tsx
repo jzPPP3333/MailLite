@@ -51,9 +51,11 @@ import {
 } from '../../utils/composeDraftStore';
 import { formatTGBytes } from '../tgUtils';
 import {
+  canSubmitReplyDock,
   extractEmailAddresses,
   formatReplySubject,
   resolveReplyDockContinuationAnchor,
+  resolveReplyDockEffectiveSubject,
   resolveReplyDockReplyToMsgId,
   resolveReplyDockTargetEmail,
 } from '../../utils/mailReply';
@@ -176,7 +178,11 @@ interface TelegramReplyDockProps {
     draftBody?: string,
     draftSubject?: string,
     draftFiles?: File[],
-    options?: { feedbackVersion?: FeedbackVersionSelection }
+    options?: {
+      feedbackVersion?: FeedbackVersionSelection;
+      fallbackSubject?: string;
+      replyToMsgId?: number;
+    }
   ) => void;
   onSentMessage: (
     sent: MessageSummary,
@@ -400,29 +406,6 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [senderMenuOpen]);
-  // 默认自动续接当前联系人最新一轮邮件会话主题（用户未手改主题且未切新话题模式时生效，不静默污染空草稿）
-  useEffect(() => {
-    if (
-      IS_LITE_EDITION ||
-      isOTPBot ||
-      isNewTopicMode ||
-      quotedMsg ||
-      userEditedSubjectRef.current
-    ) {
-      return;
-    }
-    if (defaultContinuedSubject && replySubject !== defaultContinuedSubject) {
-      setReplySubject(defaultContinuedSubject);
-      if (sendErr) setSendErr('');
-    }
-  }, [
-    isOTPBot,
-    isNewTopicMode,
-    quotedMsg,
-    defaultContinuedSubject,
-    replySubject,
-    sendErr,
-  ]);
 
   const updateDraftText = (nextText: string) => {
     setReplyText(nextText);
@@ -586,14 +569,14 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     persistedFeedbackVersion,
   ]);
 
-  const handleToggleNewTopic = () => {
-    const canResumeThread =
-      activeChat.kind === 'sender' &&
-      Boolean(
-        orderedMessages.some((m) => m.id > 0 && m.subject?.trim()) ||
-          currentSenderThread?.last_subject?.trim()
-      );
+  const canResumeThread =
+    activeChat.kind === 'sender' &&
+    Boolean(
+      orderedMessages.some((m) => m.id > 0 && m.subject?.trim()) ||
+        currentSenderThread?.last_subject?.trim()
+    );
 
+  const handleToggleNewTopic = () => {
     if (!isNewTopicMode) {
       onClearQuotedMsg();
       setIsNewTopicMode(true);
@@ -613,26 +596,29 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       return;
     }
 
-    if (canResumeThread) {
-      setIsNewTopicMode(false);
-      userEditedSubjectRef.current = false;
-      setSendErr('');
-      if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
-        writeReplyDockDraft(
-          chatIdentity,
-          replyText,
-          '',
-          replyFiles.length,
-          persistedFeedbackVersion
-        );
-      }
-      setTimeout(() => replyInputRef.current?.focus(), 20);
-    } else {
-      subjectInputRef.current?.focus();
+    setIsNewTopicMode(false);
+    userEditedSubjectRef.current = false;
+    setSendErr('');
+    if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
+      writeReplyDockDraft(
+        chatIdentity,
+        replyText,
+        '',
+        replyFiles.length,
+        persistedFeedbackVersion
+      );
     }
+    setTimeout(() => {
+      if (canResumeThread) {
+        replyInputRef.current?.focus();
+      } else {
+        subjectInputRef.current?.focus();
+      }
+    }, 20);
   };
 
-  // 主动点击引用某条具体消息时，退出新话题模式，同步发件号、清除手改收件人（自动回退至 quotedMsg 的 Reply-To）并预填 Re: 主题
+  // 主动点击引用某条具体消息时，退出新话题模式，同步发件号、清除手改收件人（自动回退至 quotedMsg 的 Reply-To）；
+  // 主题框默认保持为空，由 defaultContinuedSubject 作为占位与留空回退的 Re: 主题，方便直接改写新主题
   useEffect(() => {
     if (!quotedMsg) {
       lastAppliedQuotedIdRef.current = null;
@@ -647,12 +633,11 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     if (lastAppliedQuotedIdRef.current !== quotedMsg.id) {
       lastAppliedQuotedIdRef.current = quotedMsg.id;
       userEditedSubjectRef.current = false;
+      setReplySubject('');
       const nextSubj = formatReplySubject(quotedMsg.subject);
       if (nextSubj) {
-        setReplySubject(nextSubj);
         setSendErr('');
       } else {
-        setReplySubject('');
         setTimeout(() => subjectInputRef.current?.focus(), 30);
       }
     }
@@ -717,10 +702,25 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     ) {
       return;
     }
-    const cleanSubject = replySubject.trim();
+    const manualSubject = replySubject.trim();
+    const cleanSubject = resolveReplyDockEffectiveSubject({
+      manualSubject: replySubject,
+      defaultContinuedSubject,
+      isNewTopicMode,
+    });
     if (!cleanSubject) {
       setSendErr(tr('请填写邮件主题', 'Please enter an email subject'));
       subjectInputRef.current?.focus();
+      return;
+    }
+    if (!manualSubject && !replyText.trim() && replyFiles.length === 0) {
+      setSendErr(
+        tr(
+          '请输入回复内容、添加附件或填写邮件主题',
+          'Enter a reply, attach files, or type a subject'
+        )
+      );
+      replyInputRef.current?.focus();
       return;
     }
     if (!replyFromAccountId) {
@@ -791,11 +791,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         onClearQuotedMsg();
         setIsNewTopicMode(false);
         userEditedSubjectRef.current = false;
-        if (activeChat.kind === 'sender') {
-          setReplySubject(formatReplySubject(sent.subject || cleanSubject));
-        } else {
-          setReplySubject('');
-        }
+        setReplySubject('');
       }
       onSentMessage(sent, { stillInOriginChat });
     } catch (err: unknown) {
@@ -956,7 +952,14 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     );
   }
 
-  const canSend = !sendingReply && Boolean(replySubject.trim());
+  const canSend = canSubmitReplyDock({
+    manualSubject: replySubject,
+    defaultContinuedSubject,
+    replyText,
+    attachmentCount: replyFiles.length,
+    isNewTopicMode,
+    sending: sendingReply,
+  });
   const hasFileDrag = (dt: React.DragEvent['dataTransfer']) =>
     Array.from(dt?.types || []).includes('Files');
 
@@ -1025,9 +1028,31 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             placeholder={
               isNewTopicMode
                 ? tr('新话题邮件主题（必填）', 'New topic subject (required)')
+                : defaultContinuedSubject
+                ? tr(
+                    `留空自动使用：${defaultContinuedSubject}`,
+                    `Default: ${defaultContinuedSubject}`
+                  )
                 : tr('邮件主题（必填）', 'Subject (required)')
             }
-            aria-label={tr('邮件主题（必填）', 'Subject (required)')}
+            title={
+              !isNewTopicMode && defaultContinuedSubject
+                ? tr(
+                    `留空将自动使用「${defaultContinuedSubject}」回复；直接输入即可改写主题`,
+                    `Leave blank to auto-use "${defaultContinuedSubject}"; type to override`
+                  )
+                : undefined
+            }
+            aria-label={
+              isNewTopicMode
+                ? tr('新话题邮件主题（必填）', 'New topic subject (required)')
+                : defaultContinuedSubject
+                ? tr(
+                    `邮件主题（留空自动使用 ${defaultContinuedSubject}）`,
+                    `Subject (defaults to ${defaultContinuedSubject})`
+                  )
+                : tr('邮件主题（必填）', 'Subject (required)')
+            }
             className="flex-1 min-w-[160px] py-0.5 bg-transparent text-[13px] font-medium text-[#1d1d1f] dark:text-tg-text placeholder:font-normal placeholder:text-[#8e8e93] outline-none"
           />
 
@@ -1216,14 +1241,33 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                         );
                       }
                     }
+                    const composeOptions: {
+                      feedbackVersion?: FeedbackVersionSelection;
+                      fallbackSubject?: string;
+                      replyToMsgId?: number;
+                    } = {};
+                    if (isOfficialFeedbackTarget) {
+                      composeOptions.feedbackVersion =
+                        feedbackVersionState.selection;
+                    }
+                    if (
+                      !replySubject.trim() &&
+                      !isNewTopicMode &&
+                      defaultContinuedSubject
+                    ) {
+                      composeOptions.fallbackSubject = defaultContinuedSubject;
+                      if (continuationAnchor?.id) {
+                        composeOptions.replyToMsgId = continuationAnchor.id;
+                      }
+                    }
                     onOpenComposeWithDraft(
                       replyToEmail,
                       replyFromAccountId,
                       replyText,
                       replySubject,
                       carriedFiles,
-                      isOfficialFeedbackTarget
-                        ? { feedbackVersion: feedbackVersionState.selection }
+                      Object.keys(composeOptions).length > 0
+                        ? composeOptions
                         : undefined
                     );
                   }}
@@ -1429,33 +1473,35 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             className="flex-1 max-h-28 py-1.5 px-1 bg-transparent text-[13.5px] text-[#1d1d1f] dark:text-tg-text placeholder:text-[#8e8e93] outline-none resize-none leading-relaxed"
           />
 
-          {activeChat.kind === 'sender' && (
-            <button
-              type="button"
-              onClick={handleToggleNewTopic}
-              title={
-                isNewTopicMode
+          <button
+            type="button"
+            onClick={handleToggleNewTopic}
+            title={
+              isNewTopicMode
+                ? canResumeThread
                   ? tr(
                       '新话题模式（点击切回续接当前会话）',
                       'New topic mode (click to resume current thread)'
                     )
-                  : tr('另起新话题邮件', 'Start a new email topic')
-              }
-              aria-label={
-                isNewTopicMode
+                  : tr('新话题模式（点击退出）', 'New topic mode (click to exit)')
+                : tr('另起新话题邮件', 'Start a new email topic')
+            }
+            aria-label={
+              isNewTopicMode
+                ? canResumeThread
                   ? tr('切回续接当前会话', 'Resume current thread')
-                  : tr('另起新话题邮件', 'Start a new email topic')
-              }
-              aria-pressed={isNewTopicMode}
-              className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
-                isNewTopicMode
-                  ? 'bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft'
-                  : 'bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white'
-              }`}
-            >
-              <SquarePen className="w-4 h-4" />
-            </button>
-          )}
+                  : tr('退出新话题模式', 'Exit new topic mode')
+                : tr('另起新话题邮件', 'Start a new email topic')
+            }
+            aria-pressed={isNewTopicMode}
+            className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+              isNewTopicMode
+                ? 'bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft'
+                : 'bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white'
+            }`}
+          >
+            <SquarePen className="w-4 h-4" />
+          </button>
 
           <button
             type="button"

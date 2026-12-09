@@ -104,6 +104,7 @@ export interface FocusedMessageTarget {
 export interface ComposeDraftOptions {
   mode?: ComposeMode;
   initialCc?: string;
+  fallbackSubject?: string;
   replyToMsgId?: number;
   forwardFromMsgId?: number;
   forwardedAttachmentsHint?: Attachment[];
