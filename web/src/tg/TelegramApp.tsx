@@ -63,6 +63,11 @@ import {
   resolveViewModeTransition,
   shouldFallbackEmptyScopedRoom,
 } from '../utils/tgViewSwitchState';
+import {
+  TG_PINNED_STRIP_COLLAPSED_KEY,
+  parsePinnedStripCollapsed,
+  serializePinnedStripCollapsed,
+} from '../utils/tgPinnedStripState';
 
 const LazyTelegramComposeModal = !IS_LITE_EDITION
   ? React.lazy(() => import('./TelegramComposeModal').then((m) => ({ default: m.TelegramComposeModal })))
@@ -122,6 +127,12 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     (raw) => raw === '1',
     (val) => (val ? '1' : '0')
   );
+  const [pinnedStripCollapsed, setPinnedStripCollapsed] =
+    usePersistedState<boolean>(
+      TG_PINNED_STRIP_COLLAPSED_KEY,
+      parsePinnedStripCollapsed,
+      serializePinnedStripCollapsed
+    );
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch] = useDebouncedTrimmed(searchInput, 200);
@@ -1714,6 +1725,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           searchQuery={searchInput} searchInputRef={searchInputRef} loading={loadingThreads}
           syncingAll={syncingAll} sseConnected={sseConnected}
           themeMode={themeMode} resolvedTheme={resolvedTheme}
+          pinnedStripCollapsed={pinnedStripCollapsed}
+          onTogglePinnedStrip={() =>
+            setPinnedStripCollapsed(!pinnedStripCollapsed)
+          }
           onToggleSidebar={() => setSidebarCollapsed(true)}
           onChangeViewMode={(m) => { setViewMode(m); setMobileInRoom(false); }}
           onChangeCategory={setCategory} onChangeFolder={setFolder}
@@ -1824,6 +1839,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         customFolders={customFolders} groupSortMode={groupSortMode}
         accounts={accounts} otpBot={otpBot} accountScopeId={accountScopeId}
         resolvedTheme={resolvedTheme} chatDisplayMode={chatDisplayMode}
+        pinnedStripCollapsed={pinnedStripCollapsed}
         onClose={() => setPaletteOpen(false)} onSelectChat={handleSelectChat}
         onFocusMessage={(mid) => focusMessageById(mid)}
         onSelectCustomFolder={(fid) => { setViewMode('sender'); setActiveFolderId(fid); setMobileInRoom(false); }}
@@ -1831,6 +1847,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         onChangeGroupSortMode={setGroupSortMode} onOpenTriage={() => setTriageOpen(true)}
         onSyncAll={handleSyncAll}
         onToggleChatDisplayMode={() => setChatDisplayMode(chatDisplayMode === 'bubble' ? 'card' : 'bubble')}
+        onTogglePinnedStrip={() =>
+          setPinnedStripCollapsed(!pinnedStripCollapsed)
+        }
         onToggleTheme={toggleQuickTheme}
         onOpenCompose={!IS_LITE_EDITION ? () => handleOpenComposeModal('', undefined) : undefined}
         onOpenAddAccount={openAddAccountModal}

@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
   Check,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Columns3,
   Copy,
@@ -92,6 +94,7 @@ interface TelegramCommandPaletteProps {
   accountScopeId: number;
   resolvedTheme: ResolvedTheme;
   chatDisplayMode: 'bubble' | 'card';
+  pinnedStripCollapsed?: boolean;
   onClose: () => void;
   onSelectChat: (target: ActiveChatTarget) => void;
   onFocusMessage?: (messageId: number) => void;
@@ -101,6 +104,7 @@ interface TelegramCommandPaletteProps {
   onOpenTriage: () => void;
   onSyncAll: () => void;
   onToggleChatDisplayMode: () => void;
+  onTogglePinnedStrip?: () => void;
   onToggleTheme: () => void;
   onOpenCompose?: () => void;
   onOpenAddAccount?: () => void;
@@ -131,6 +135,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   accountScopeId,
   resolvedTheme,
   chatDisplayMode,
+  pinnedStripCollapsed = false,
   onClose,
   onSelectChat,
   onFocusMessage,
@@ -140,6 +145,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   onOpenTriage,
   onSyncAll,
   onToggleChatDisplayMode,
+  onTogglePinnedStrip,
   onToggleTheme,
   onOpenCompose,
   onOpenAddAccount,
@@ -606,6 +612,31 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
           onClose();
         },
       },
+      ...(onTogglePinnedStrip
+        ? [
+            {
+              id: 'cmd-toggle-pinned-strip',
+              keywords:
+                'pinned strip collapse fold hide show top bar otp bot 折叠 收起 展开 隐藏 显示 顶部 快捷 圆形 聚合 置顶 验证码',
+              title: pinnedStripCollapsed
+                ? tr('展开顶部快捷置顶栏', 'Expand Top Quick-Access Strip')
+                : tr('折叠顶部快捷置顶栏', 'Collapse Top Quick-Access Strip'),
+              subtitle: tr(
+                '折叠或展开列表顶部的验证码 Bot、官方反馈与置顶头像条',
+                'Toggle the top strip for OTP Bot, Feedback Bot, and pinned avatars'
+              ),
+              icon: pinnedStripCollapsed ? (
+                <ChevronDown className="w-4 h-4 text-tg-accent" />
+              ) : (
+                <ChevronUp className="w-4 h-4 text-tg-accent" />
+              ),
+              run: () => {
+                onTogglePinnedStrip();
+                onClose();
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-body-mode',
         keywords:
@@ -999,6 +1030,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     accountScopeId,
     remoteMessages,
     chatDisplayMode,
+    pinnedStripCollapsed,
     resolvedTheme,
     defaultBodyMode,
     allowRemoteImages,
@@ -1016,6 +1048,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     onChangeGroupSortMode,
     onOpenTriage,
     onToggleChatDisplayMode,
+    onTogglePinnedStrip,
     onSyncAll,
     onToggleTheme,
     onOpenCompose,
