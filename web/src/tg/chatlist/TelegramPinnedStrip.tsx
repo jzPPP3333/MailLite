@@ -20,7 +20,10 @@ import {
   getAvatarInitials,
   inferLocalSenderCategory,
 } from '../tgUtils';
-import { resolvePinnedStripWheelHandoff } from '../../utils/tgPinnedStripState';
+import {
+  resolvePinnedStripWheelHandoff,
+  scrollChildIntoContainerNearest,
+} from '../../utils/tgPinnedStripState';
 
 interface TelegramPinnedStripProps {
   viewMode: TGViewMode;
@@ -131,15 +134,37 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
   const feedbackSlotIdx = 1;
   const senderSlotBaseIdx = showFeedbackBot ? 2 : 1;
 
+  const activeStripKey = !activeChat
+    ? ''
+    : activeChat.kind === 'otp_bot'
+    ? 'otp_bot'
+    : activeChat.kind === 'sender'
+    ? `sender:${activeChat.senderKey}`
+    : '';
+
+  useEffect(() => {
+    if (!open || !activeStripKey) return;
+    const el = scrollRef.current;
+    if (!el || el.clientWidth <= 0) return;
+    const selectedSlot = el.querySelector<HTMLElement>(
+      '[data-tg-strip-selected="1"]'
+    );
+    if (selectedSlot) {
+      scrollChildIntoContainerNearest(el, selectedSlot, 'x', 12);
+    }
+  }, [open, activeStripKey]);
+
   return (
     <div
       data-tg-pinned-strip="1"
       data-genie-open={open ? '1' : '0'}
       aria-hidden={!open}
+      inert={!open || undefined}
       className="tg-genie-card absolute inset-x-0 top-0 z-20 bg-[#f1f2f6] dark:bg-[#2a2a2e]"
     >
       <div
         ref={scrollRef}
+        data-tg-strip-scroll="1"
         onScroll={updateFadeRight}
         onWheel={handleWheelScroll}
         onDoubleClick={handleStripDoubleClick}
@@ -149,6 +174,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
       >
         {/* 置顶槽位 1：验证码速递 Bot（常驻入口，支持 /newbot 创建零正文子 Bot）+ 最新码直拷胶囊 */}
         <div
+          data-tg-strip-selected={isOTPBotSelected ? '1' : undefined}
           style={{ '--slot-idx': 0 } as React.CSSProperties}
           className="tg-pinned-slot shrink-0 flex items-center gap-2"
         >
@@ -217,6 +243,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
         {/* 置顶槽位 2：MailLite 官方反馈 Bot（纯圆原装徽标 + 官方蓝勾 + 未读回复角标） */}
         {showFeedbackBot && (
           <div
+            data-tg-strip-selected={isFeedbackBotSelected ? '1' : undefined}
             style={{ '--slot-idx': feedbackSlotIdx } as React.CSSProperties}
             className="tg-pinned-slot shrink-0 flex items-center gap-2"
           >
@@ -293,6 +320,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
               <button
                 key={`rail-${p.sender_key}`}
                 type="button"
+                data-tg-strip-selected={selected ? '1' : undefined}
                 style={{ '--slot-idx': slotIdx } as React.CSSProperties}
                 onContextMenu={(e) => onOpenContextMenu(e, p)}
                 onClick={() =>

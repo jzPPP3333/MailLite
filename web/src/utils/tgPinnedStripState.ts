@@ -302,3 +302,149 @@ export function resolvePinnedDialogsWheelForwardDelta(
   }
   return deltaY;
 }
+export type ActivePinnedScrollHost = 'strip' | 'dialogs' | 'main';
+
+/**
+ * 解析当前置顶舞台可见的滚动宿主：
+ * - 横向置顶栏展开时仅允许在横向头像轨 ('strip') 内水平对齐选中项，绝不触碰底层隐藏的纵向置顶列表；
+ * - 纵向置顶对话框可见时优先在纵向置顶列表 ('dialogs') 内局部对齐；
+ * - 其余状态仅在下方主会话列表 ('main') 内局部对齐。
+ */
+export function resolveActivePinnedScrollHost(params: {
+  pinnedRailOpen: boolean;
+  showPinnedDialogs: boolean;
+}): ActivePinnedScrollHost {
+  if (params.pinnedRailOpen) return 'strip';
+  if (params.showPinnedDialogs) return 'dialogs';
+  return 'main';
+}
+
+export interface ContainerNearestScrollParams {
+  currentScroll: number;
+  containerStart: number;
+  containerSize: number;
+  contentScrollSize: number;
+  targetStart: number;
+  targetSize: number;
+  paddingPx?: number;
+}
+
+/**
+ * 计算仅在指定滚动容器内部将目标子元素滚入可视范围（nearest 策略）的目标 scrollTop / scrollLeft。
+ * 当容器无溢出空间或目标已在可视区间内时返回 null，从源头杜绝原生 scrollIntoView 向上冒泡改写 overflow:hidden 祖先容器的 scrollTop。
+ */
+export function computeContainerNearestScrollOffset(
+  params: ContainerNearestScrollParams
+): number | null {
+  const {
+    currentScroll,
+    containerStart,
+    containerSize,
+    contentScrollSize,
+    targetStart,
+    targetSize,
+    paddingPx = 0,
+  } = params;
+
+  if (
+    !Number.isFinite(containerSize) ||
+    containerSize <= 0 ||
+    !Number.isFinite(contentScrollSize)
+  ) {
+    return null;
+  }
+
+  const maxScroll = Math.max(0, contentScrollSize - containerSize);
+  if (maxScroll <= 1) {
+    return null;
+  }
+
+  const safePad = Math.max(
+    0,
+    Math.min(paddingPx, Math.max(0, (containerSize - Math.max(0, targetSize)) / 2))
+  );
+  const visibleStart = containerStart + safePad;
+  const visibleEnd = containerStart + containerSize - safePad;
+  const targetEnd = targetStart + Math.max(0, targetSize);
+
+  let nextScroll: number | null = null;
+  if (targetStart < visibleStart - 0.5) {
+    nextScroll = currentScroll - (visibleStart - targetStart);
+  } else if (targetEnd > visibleEnd + 0.5) {
+    if (targetSize > visibleEnd - visibleStart) {
+      nextScroll = currentScroll - (visibleStart - targetStart);
+    } else {
+      nextScroll = currentScroll + (targetEnd - visibleEnd);
+    }
+  }
+
+  if (nextScroll === null || !Number.isFinite(nextScroll)) {
+    return null;
+  }
+  const clamped = Math.max(
+    0,
+    Math.min(maxScroll, Math.round(nextScroll * 2) / 2)
+  );
+  return Math.abs(clamped - currentScroll) > 0.5 ? clamped : null;
+}
+
+export interface ScrollContainerBoxLike {
+  scrollTop: number;
+  scrollLeft: number;
+  scrollHeight: number;
+  scrollWidth: number;
+  clientHeight: number;
+  clientWidth: number;
+  getBoundingClientRect: () => {
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+  };
+}
+
+export interface ScrollTargetBoxLike {
+  getBoundingClientRect: () => {
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+  };
+}
+
+/**
+ * 仅在指定滚动容器自身内部滚动使目标子元素可见，绝不跨层级冒泡改写任何外层裁切舞台的 scrollTop / scrollLeft。
+ */
+export function scrollChildIntoContainerNearest(
+  container: ScrollContainerBoxLike | null | undefined,
+  target: ScrollTargetBoxLike | null | undefined,
+  axis: 'y' | 'x' = 'y',
+  paddingPx = 4
+): boolean {
+  if (!container || !target) return false;
+  const containerSize =
+    axis === 'y' ? container.clientHeight : container.clientWidth;
+  const contentScrollSize =
+    axis === 'y' ? container.scrollHeight : container.scrollWidth;
+  if (containerSize <= 0 || contentScrollSize <= containerSize + 1) {
+    return false;
+  }
+  const cRect = container.getBoundingClientRect();
+  const tRect = target.getBoundingClientRect();
+  const nextOffset = computeContainerNearestScrollOffset({
+    currentScroll: axis === 'y' ? container.scrollTop : container.scrollLeft,
+    containerStart: axis === 'y' ? cRect.top : cRect.left,
+    containerSize,
+    contentScrollSize,
+    targetStart: axis === 'y' ? tRect.top : tRect.left,
+    targetSize: axis === 'y' ? tRect.height : tRect.width,
+    paddingPx,
+  });
+  if (nextOffset === null) return false;
+  if (axis === 'y') {
+    container.scrollTop = nextOffset;
+  } else {
+    container.scrollLeft = nextOffset;
+  }
+  return true;
+}
