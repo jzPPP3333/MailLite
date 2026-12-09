@@ -474,7 +474,14 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
   animation: tgToastUp 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* 置顶栏与置顶对话框原位融转（In-Place Morph，常驻双 GPU 合成层：槽位级联铺展 + 零重排 + 随时无缝折返） */
+/* 顶部常驻置顶舞台（置顶栏 ↔ 置顶对话框原位融转，独立于下方滚动容器稳固吸顶） */
+.tg-pinned-dock-stage {
+  will-change: height;
+}
+
+.tg-genie-stage[data-genie-ready="1"] .tg-pinned-dock-stage {
+  transition: height 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
 .tg-genie-card {
   transform-origin: 28px center;
   backface-visibility: hidden;
@@ -541,23 +548,7 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
     opacity 0.15s ease-out 0s;
 }
 
-.tg-list-genie {
-  backface-visibility: hidden;
-  will-change: transform;
-  transform: translate3d(0, 0, 0);
-}
-
-.tg-list-genie[data-genie-open="1"] {
-  transform: translate3d(0, var(--tg-pinned-offset, 63px), 0);
-}
-
-.tg-genie-stage[data-genie-ready="1"] .tg-list-genie {
-  transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.tg-genie-stage[data-genie-ready="1"] .tg-list-genie[data-genie-open="0"] {
-  transition: transform 0.28s cubic-bezier(0.32, 0.72, 0, 1);
-}
+/* 置顶舞台下方主会话滚动列表独立 flex-1 滚动，不再使用整体容器位移避免遮挡与裁切 */
 
 /* 置顶对话框与顶部置顶栏同位交叉融转（均锚定在 y = 0 同一区域，逐行柔和瀑布展开/叠合） */
 .tg-pinned-rows-group {
@@ -614,23 +605,7 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
     opacity 0.14s ease-out 0s;
 }
 
-.tg-unpinned-rows-group {
-  backface-visibility: hidden;
-  will-change: transform;
-  transform: translate3d(0, var(--tg-strip-h, 62px), 0);
-}
-
-.tg-unpinned-rows-group[data-pinned-rows-visible="1"] {
-  transform: translate3d(0, var(--tg-pinned-rows-h, 0px), 0);
-}
-
-.tg-genie-stage[data-genie-ready="1"] .tg-unpinned-rows-group {
-  transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.tg-genie-stage[data-genie-ready="1"] .tg-unpinned-rows-group[data-pinned-rows-visible="1"] {
-  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
-}
+/* 普通会话层直接位于下方独立滚动容器，高度随顶部置顶舞台自然衔接 */
 
 /* TeleMail 底部真悬浮毛玻璃输入岛（1A：离底留白 + 羽化底层 + 双层柔影） */
 .tg-floating-dock-veil {
@@ -1108,16 +1083,13 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
     animation: none;
   }
 
+  .tg-genie-stage[data-genie-ready="1"] .tg-pinned-dock-stage,
   .tg-genie-stage[data-genie-ready="1"] .tg-genie-card,
   .tg-genie-stage[data-genie-ready="1"] .tg-genie-card[data-genie-open="0"],
-  .tg-genie-stage[data-genie-ready="1"] .tg-list-genie,
-  .tg-genie-stage[data-genie-ready="1"] .tg-list-genie[data-genie-open="0"],
   .tg-genie-stage[data-genie-ready="1"] .tg-pinned-rows-group,
   .tg-genie-stage[data-genie-ready="1"] .tg-pinned-rows-group[data-pinned-rows-visible="0"],
   .tg-genie-stage[data-genie-ready="1"] .tg-pinned-row-item,
   .tg-genie-stage[data-genie-ready="1"] .tg-pinned-slot,
-  .tg-genie-stage[data-genie-ready="1"] .tg-unpinned-rows-group,
-  .tg-genie-stage[data-genie-ready="1"] .tg-unpinned-rows-group[data-pinned-rows-visible="1"],
   .tg-menu-spring,
   .tg-menu-spring[data-menu-open="1"],
   .tg-floating-island,
