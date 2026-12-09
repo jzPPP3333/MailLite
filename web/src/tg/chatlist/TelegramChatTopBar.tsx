@@ -1,8 +1,15 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   AlertCircle, Archive, ArrowLeft, ArrowUpDown, Check, Clock,
   Columns3, Folder, FolderPlus, Inbox, KeyRound, Layers, LayoutGrid,
-  ListChecks, Mail, Moon, PanelLeft, Plus, Radio, RefreshCw, Search,
+  ListChecks, Mail, Moon, PanelLeft, PanelLeftOpen, Plus, Radio, RefreshCw, Search,
   Settings, SlidersHorizontal, Sparkles, SquarePen, Star, Sun, X,
 } from 'lucide-react';
 import {
@@ -20,14 +27,26 @@ import type { ResolvedTheme, ThemeMode } from '../../theme';
 import { parseAccountConnectionError } from '../../utils/accountError';
 import {
   TG_DISMISSED_OTP_PILL_ID_KEY,
+  computeOTPPillExpireDelayMs,
   shouldShowDynamicOTPPill,
 } from '../../utils/tgPinnedStripState';
 import { formatAccountCompactLabel } from '../../utils/tgViewSwitchState';
+import {
+  TG_ORBIT_NUM_ARM_MS,
+  TG_ORBIT_SETTLE_HOLD_MS,
+  computeOrbitSettleDelayMs,
+  estimateRefreshDigitWidthPx,
+} from '../../utils/tgRefreshOrbit';
 import {
   formatUpdateBadgeHint,
   formatUpdateShortLabel,
 } from '../../utils/updateAvailability';
 import type { TGFolderFilter, TGViewMode } from '../TelegramChatList';
+import {
+  OpticalMailboxCapsule,
+  useMagneticMenuTrack,
+  type OpticalCapsuleVisual,
+} from '../OpticalMailboxCapsule';
 import { renderTGFolderIcon } from '../TelegramFolderModal';
 import { getFolderColorStyles } from '../tgUtils';
 
@@ -55,8 +74,10 @@ interface TelegramChatTopBarProps {
   pinnedStripToggleTitle?: string;
   otpBot?: OTPBotSummary;
   pinnedPreviewDots?: Array<{ gradient: string; pulse?: boolean }>;
+  desktopCollapsed?: boolean;
   onTogglePinnedStrip?: () => void;
   onToggleSidebar?: () => void;
+  onExpandSidebar?: () => void;
   onChangeViewMode: (mode: TGViewMode) => void;
   onChangeFolder: (folder: TGFolderFilter) => void;
   onChangeActiveFolder: (folderId: number) => void;
@@ -72,8 +93,8 @@ interface TelegramChatTopBarProps {
   onOpenTriage: () => void;
   onRefreshTriage?: () => void;
   onOpenCompose: () => void;
-  onSyncAll: () => void;
-  onSyncAccount?: (id: number) => void;
+  onSyncAll: () => void | Promise<unknown>;
+  onSyncAccount?: (id: number) => void | Promise<unknown>;
   onOpenAddAccount: () => void;
   onEditAccount?: (acc: Account) => void;
   onOpenSettings: () => void;
@@ -88,7 +109,8 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
     groupSortMode, viewingArchived, archived, accountScopeId, accounts, counts,
     triageBadgeCount, searchQuery, searchInputRef, syncingAll, sseConnected,
     themeMode, resolvedTheme, canShowPinnedStrip = false, pinnedStripCollapsed = true,
-    pinnedStripToggleTitle, otpBot, pinnedPreviewDots, onTogglePinnedStrip, onToggleSidebar, onChangeViewMode,
+    pinnedStripToggleTitle, otpBot, pinnedPreviewDots, desktopCollapsed = false,
+    onTogglePinnedStrip, onToggleSidebar, onExpandSidebar, onChangeViewMode,
     onChangeFolder, onChangeActiveFolder, onChangeGroupSortMode,
     onOpenCreateFolder, onEditFolder, onReorderFolders, onToggleArchivedView,
     onChangeAccountScope, onSearchChange, onSearchEnterFirst, onOpenPalette,
@@ -109,17 +131,30 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
   const [draggingFolderId, setDraggingFolderId] = useState<number | null>(null);
   const [dragOverFolderId, setDragOverFolderId] = useState<number | null>(null);
   const [refreshPhase, setRefreshPhase] = useState<'idle' | 'syncing' | 'settling'>('idle');
-  const minSpinUntilRef = useRef<number>(0);
+  const [refreshNumArmed, setRefreshNumArmed] = useState(false);
+  const [localClickSyncing, setLocalClickSyncing] = useState(false);
+  const [numWidthPx, setNumWidthPx] = useState<number>(() =>
+    estimateRefreshDigitWidthPx(accounts.length)
+  );
+  const cometGradId = `tgCometGrad-${useId().replace(/:/g, '')}`;
+  const numMeasureRef = useRef<HTMLSpanElement | null>(null);
+  const spinStartedAtRef = useRef<number>(0);
+  const numArmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const spinSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const settleDoneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const prevTriggerSyncingRef = useRef<boolean>(false);
+  const prevEffectiveSyncingRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
   const foldersScrollRef = useRef<HTMLDivElement | null>(null);
   const chatMenuRef = useRef<HTMLDivElement | null>(null);
   const mailboxMenuRef = useRef<HTMLDivElement | null>(null);
   const appMenuRef = useRef<HTMLDivElement | null>(null);
   const [foldersFadeRight, setFoldersFadeRight] = useState(false);
+  const mailboxTrack = useMagneticMenuTrack(
+    mailboxMenuOpen,
+    `${viewMode}:${accountScopeId}:${accounts.length}`
+  );
 
-  // 右上角灵动岛胶囊：新验证码到达/新鲜未读时丝滑膨胀为一键复制验证码胶囊，复制完自动液态收回
+  // 右上角灵动岛胶囊：仅在 15 分钟新鲜窗口内的新验证码激活为一键复制胶囊，复制或满 15 分钟自动液态收回
   const [dismissedOtpId, setDismissedOtpId] = useState<number>(() => {
     try {
       const raw = localStorage.getItem(TG_DISMISSED_OTP_PILL_ID_KEY);
@@ -129,9 +164,9 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
       return 0;
     }
   });
-  const [liveOtpArrivalId, setLiveOtpArrivalId] = useState<number>(0);
   const [otpCopied, setOtpCopied] = useState(false);
   const [otpPillArmed, setOtpPillArmed] = useState(false);
+  const [otpNowMs, setOtpNowMs] = useState<number>(() => Date.now());
   const prevOtpMsgIdRef = useRef<number>(otpBot?.last_message_id || 0);
   const otpCopyDismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -150,36 +185,59 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
     };
   }, []);
 
-  // 首帧挂载 380ms 后再允许新鲜/未读验证码丝滑膨胀出来，避免静态进页瞬间失去液态变形过程
+  // 首帧挂载 380ms 后再允许 15 分钟内的新鲜验证码丝滑膨胀出来，避免静态进页瞬间失去液态变形过程
   useEffect(() => {
-    const t = setTimeout(() => setOtpPillArmed(true), 380);
+    const t = setTimeout(() => {
+      setOtpNowMs(Date.now());
+      setOtpPillArmed(true);
+    }, 380);
     return () => clearTimeout(t);
   }, []);
 
-  // 监测运行期实时到达的新验证码消息
+  // 监测运行期新验证码变化：刷新当前判定时钟并重置上一条的复制过渡态
   useEffect(() => {
+    setOtpNowMs(Date.now());
     const curId = otpBot?.last_message_id || 0;
     const prevId = prevOtpMsgIdRef.current;
     prevOtpMsgIdRef.current = curId;
-    if (curId > 0 && prevId > 0 && curId !== prevId && otpBot?.last_otp_code?.trim()) {
-      setLiveOtpArrivalId(curId);
+    if (curId > 0 && curId !== prevId && otpBot?.last_otp_code?.trim()) {
+      if (otpCopyDismissTimerRef.current) {
+        clearTimeout(otpCopyDismissTimerRef.current);
+        otpCopyDismissTimerRef.current = null;
+      }
       setOtpCopied(false);
     }
-  }, [otpBot?.last_message_id, otpBot?.last_otp_code]);
+  }, [otpBot?.last_message_id, otpBot?.last_otp_code, otpBot?.last_received_at]);
 
   const rawOtpCode = (otpBot?.last_otp_code || '').trim();
   const rawOtpMsgId = otpBot?.last_message_id || 0;
+  const rawOtpReceivedAt = otpBot?.last_received_at || '';
+  const evalOtpNowMs = Math.max(otpNowMs, Date.now());
   const isOtpIslandActive =
     otpPillArmed &&
     shouldShowDynamicOTPPill({
       lastMessageId: rawOtpMsgId,
       lastOtpCode: rawOtpCode,
       unreadCount: otpBot?.unread_count || 0,
-      lastReceivedAt: otpBot?.last_received_at || '',
+      lastReceivedAt: rawOtpReceivedAt,
       dismissedMessageId: dismissedOtpId,
       pinnedStripCollapsed,
-      isLiveArrival: liveOtpArrivalId > 0 && liveOtpArrivalId === rawOtpMsgId,
+      nowMs: evalOtpNowMs,
     });
+
+  // 15 分钟新鲜窗口到期准点缩回三圆点置顶切换按钮（仅在胶囊激活期间挂单次定时器，零常驻轮询开销）
+  useEffect(() => {
+    if (!isOtpIslandActive) return;
+    const delayMs = computeOTPPillExpireDelayMs(rawOtpReceivedAt, Date.now());
+    if (delayMs <= 0) {
+      setOtpNowMs(Date.now());
+      return;
+    }
+    const timer = setTimeout(() => {
+      setOtpNowMs(Date.now());
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [isOtpIslandActive, rawOtpMsgId, rawOtpReceivedAt]);
 
   const handleCopyIslandOTP = async () => {
     if (!rawOtpCode) return;
@@ -211,6 +269,16 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
     ro.observe(el);
     return () => ro.disconnect();
   }, [updateFoldersFade, viewMode, customFolders.length]);
+
+  useEffect(() => {
+    if (!desktopCollapsed) return;
+    setChatMenuOpen(false);
+    setMailboxMenuOpen(false);
+    setAppMenuOpen(false);
+    if (!searchQuery) {
+      setSearchOpen(false);
+    }
+  }, [desktopCollapsed, searchQuery]);
 
   useEffect(() => {
     if (!chatMenuOpen && !mailboxMenuOpen && !appMenuOpen) return;
@@ -379,45 +447,102 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
 
   const isTriggerSyncing =
     syncingAll || Boolean(scopedAccount && scopedAccount.status === 'syncing');
+  const effectiveSyncing = localClickSyncing || isTriggerSyncing;
 
-  // 融合刷新徽章状态机：保底完整旋转，同步结束后进入 settling 顺时针往前追收弧线再平滑落回 [● N]
+  const nowTimestamp = () =>
+    typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+
+  const beginOrbitSpin = useCallback(() => {
+    if (spinSettleTimerRef.current) {
+      clearTimeout(spinSettleTimerRef.current);
+      spinSettleTimerRef.current = null;
+    }
+    if (settleDoneTimerRef.current) {
+      clearTimeout(settleDoneTimerRef.current);
+      settleDoneTimerRef.current = null;
+    }
+    if (numArmTimerRef.current) {
+      clearTimeout(numArmTimerRef.current);
+      numArmTimerRef.current = null;
+    }
+    spinStartedAtRef.current = nowTimestamp();
+    setRefreshNumArmed(false);
+    setRefreshPhase('syncing');
+    numArmTimerRef.current = setTimeout(() => {
+      numArmTimerRef.current = null;
+      if (mountedRef.current) {
+        setRefreshNumArmed(true);
+      }
+    }, TG_ORBIT_NUM_ARM_MS);
+  }, []);
+
+  // 测量精确数字像素宽度供胶囊 width 线性插值，避免 max-width 空转死区与首帧闪烁
+  useLayoutEffect(() => {
+    const el = numMeasureRef.current;
+    if (isDefaultMailboxTrigger && el && el.offsetWidth > 0) {
+      const measured = Math.round(el.offsetWidth * 2) / 2;
+      setNumWidthPx((prev) => (Math.abs(prev - measured) > 0.2 ? measured : prev));
+    } else {
+      const estimated = estimateRefreshDigitWidthPx(accounts.length);
+      setNumWidthPx((prev) => (Math.abs(prev - estimated) > 0.2 ? estimated : prev));
+    }
+  }, [accounts.length, isDefaultMailboxTrigger]);
+
+  // 融合刷新徽章状态机：整圈相位对齐后再进入 settling，在 3 点钟切点顺时针追收弧线并无断帧滑落回 [● N]
   useEffect(() => {
     const startSettling = () => {
+      if (!mountedRef.current) return;
+      if (numArmTimerRef.current) {
+        clearTimeout(numArmTimerRef.current);
+        numArmTimerRef.current = null;
+      }
+      setRefreshNumArmed(true);
       setRefreshPhase('settling');
       if (settleDoneTimerRef.current) clearTimeout(settleDoneTimerRef.current);
       settleDoneTimerRef.current = setTimeout(() => {
         settleDoneTimerRef.current = null;
+        if (!mountedRef.current) return;
         setRefreshPhase('idle');
-      }, 360);
+        setRefreshNumArmed(false);
+      }, TG_ORBIT_SETTLE_HOLD_MS);
     };
 
-    if (isTriggerSyncing) {
-      if (spinSettleTimerRef.current) {
-        clearTimeout(spinSettleTimerRef.current);
-        spinSettleTimerRef.current = null;
+    if (effectiveSyncing) {
+      if (!prevEffectiveSyncingRef.current && refreshPhase !== 'syncing') {
+        beginOrbitSpin();
+      } else {
+        if (spinSettleTimerRef.current) {
+          clearTimeout(spinSettleTimerRef.current);
+          spinSettleTimerRef.current = null;
+        }
+        if (settleDoneTimerRef.current) {
+          clearTimeout(settleDoneTimerRef.current);
+          settleDoneTimerRef.current = null;
+        }
       }
-      if (settleDoneTimerRef.current) {
-        clearTimeout(settleDoneTimerRef.current);
-        settleDoneTimerRef.current = null;
-      }
-      setRefreshPhase('syncing');
-    } else if (prevTriggerSyncingRef.current || refreshPhase === 'syncing') {
-      const remaining = Math.max(0, minSpinUntilRef.current - Date.now());
+    } else if (prevEffectiveSyncingRef.current) {
+      const elapsed = Math.max(0, nowTimestamp() - spinStartedAtRef.current);
+      const delayMs = computeOrbitSettleDelayMs(elapsed);
       if (spinSettleTimerRef.current) clearTimeout(spinSettleTimerRef.current);
-      if (remaining > 0) {
+      if (delayMs > 0) {
         spinSettleTimerRef.current = setTimeout(() => {
           spinSettleTimerRef.current = null;
           startSettling();
-        }, remaining);
+        }, delayMs);
       } else {
         startSettling();
       }
     }
-    prevTriggerSyncingRef.current = isTriggerSyncing;
-  }, [isTriggerSyncing, refreshPhase]);
+    prevEffectiveSyncingRef.current = effectiveSyncing;
+  }, [effectiveSyncing, refreshPhase, beginOrbitSpin]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      if (numArmTimerRef.current) clearTimeout(numArmTimerRef.current);
       if (spinSettleTimerRef.current) clearTimeout(spinSettleTimerRef.current);
       if (settleDoneTimerRef.current) clearTimeout(settleDoneTimerRef.current);
     };
@@ -448,18 +573,28 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
       onOpenAddAccount();
       return;
     }
-    if (isTriggerSyncing || refreshPhase === 'syncing') return;
-    if (settleDoneTimerRef.current) {
-      clearTimeout(settleDoneTimerRef.current);
-      settleDoneTimerRef.current = null;
-    }
-    minSpinUntilRef.current = Date.now() + 1140;
-    setRefreshPhase('syncing');
-    if (scopedAccount && onSyncAccount) {
-      onSyncAccount(scopedAccount.id);
-    } else {
-      onSyncAll();
-    }
+    if (effectiveSyncing || refreshPhase === 'syncing') return;
+    beginOrbitSpin();
+    setLocalClickSyncing(true);
+    const syncTask =
+      scopedAccount && onSyncAccount
+        ? onSyncAccount(scopedAccount.id)
+        : onSyncAll();
+    Promise.resolve(syncTask)
+      .catch(() => undefined)
+      .finally(() => {
+        if (!mountedRef.current) return;
+        if (
+          typeof window !== 'undefined' &&
+          typeof window.requestAnimationFrame === 'function'
+        ) {
+          window.requestAnimationFrame(() => {
+            if (mountedRef.current) setLocalClickSyncing(false);
+          });
+        } else {
+          setLocalClickSyncing(false);
+        }
+      });
   };
 
   const scopedAccountLabel = scopedAccount
@@ -470,11 +605,100 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
       ? 'bg-rose-500'
       : getProviderDotColor(scopedAccount.provider)
     : '';
+  const mailboxCapsuleVisual: OpticalCapsuleVisual = React.useMemo(
+    () =>
+      scopedAccount
+        ? {
+            key: `acc:${scopedAccount.id}:${folder === 'unread' ? 'u' : 'a'}:${
+              isEn ? 'en' : 'zh'
+            }`,
+            icon: (
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${scopedAccountDotCls}`}
+              />
+            ),
+            label: scopedAccountLabel,
+            suffix:
+              folder === 'unread'
+                ? `· ${tr('未读', 'Unread')}`
+                : undefined,
+          }
+        : {
+            key: `all:${isEn ? 'en' : 'zh'}`,
+            icon: <Inbox className="w-3 h-3 shrink-0" />,
+            label: tr('全部邮箱', 'All Boxes'),
+            showErrorDot: hasAnyAccountError,
+          },
+    [
+      scopedAccount,
+      scopedAccountDotCls,
+      scopedAccountLabel,
+      folder,
+      isEn,
+      tr,
+      hasAnyAccountError,
+    ]
+  );
+
+  const hasSidebarToggle = Boolean(onToggleSidebar || onExpandSidebar);
 
   return (
-    <div className="border-b border-black/[0.08] dark:border-white/[0.09] shrink-0">
+    <div className="tg-topbar-root relative z-35 border-b border-black/[0.08] dark:border-white/[0.09] shrink-0">
+      {/* 单颗常驻锚定收合按钮：随左栏右边缘同步连续滑行至窄轨居中位（macOS 桌面非全屏窗口态滑落至交通灯正下方），消除按钮闪断 */}
+      {hasSidebarToggle && (
+        <button
+          type="button"
+          data-tg-sidebar-toggle="1"
+          onClick={(e) => {
+            e.stopPropagation();
+            setChatMenuOpen(false);
+            setMailboxMenuOpen(false);
+            setAppMenuOpen(false);
+            if (!searchQuery) setSearchOpen(false);
+            if (desktopCollapsed) {
+              onExpandSidebar?.();
+            } else {
+              onToggleSidebar?.();
+            }
+          }}
+          title={
+            desktopCollapsed
+              ? updateHint
+                ? `${tr('展开会话边栏 (Alt+B)', 'Expand chat sidebar (Alt+B)')} · ${updateHint}`
+                : tr('展开会话边栏 (Alt+B)', 'Expand chat sidebar (Alt+B)')
+              : tr('收起为窄轨 (Alt+B)', 'Collapse to mini rail (Alt+B)')
+          }
+          aria-label={
+            desktopCollapsed
+              ? tr('展开会话边栏', 'Expand chat sidebar')
+              : tr('收起为窄轨', 'Collapse to mini rail')
+          }
+          className="tg-top-collapse-anchor hidden md:flex rounded-full tg-mac-icon-btn items-center justify-center cursor-pointer desktop-no-drag"
+        >
+          {desktopCollapsed ? (
+            <PanelLeftOpen className="w-3.5 h-3.5" />
+          ) : (
+            <PanelLeft className="w-3.5 h-3.5" />
+          )}
+          {desktopCollapsed && updateState.hasUpdate && (
+            <span
+              aria-hidden="true"
+              data-update-dot="1"
+              className="pointer-events-none absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-tg-accent dark:bg-tg-accent-soft ring-[1.5px] ring-white dark:ring-tg-panel"
+            />
+          )}
+        </button>
+      )}
+
       {/* 第一行：54px (h-13.5) 顶栏，左侧「邮箱 × 聊天」点击开聊天功能表 + 右侧紧贴刷新按钮 */}
       <div className="h-13.5 px-3 flex items-center justify-between gap-2 shrink-0 desktop-tg-topbar desktop-drag-region">
+        <div
+          aria-hidden={desktopCollapsed || undefined}
+          inert={desktopCollapsed || undefined}
+          className={`tg-top-collapsible-row relative z-20 flex items-center justify-between gap-2 w-full min-w-0 ${
+            hasSidebarToggle ? 'md:pr-[34px]' : ''
+          }`}
+        >
         {viewingArchived ? (
           <div className="flex items-center gap-2 min-w-0">
             <button
@@ -505,7 +729,13 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                 type="button"
                 data-tg-sync-trigger="1"
                 data-rf-state={refreshPhase}
+                data-rf-armed={refreshNumArmed ? '1' : '0'}
                 data-compact={isDefaultMailboxTrigger ? '0' : '1'}
+                style={
+                  {
+                    '--tg-sync-num-w': `${numWidthPx}px`,
+                  } as React.CSSProperties
+                }
                 onClick={handleRefreshClick}
                 title={
                   accounts.length === 0
@@ -531,43 +761,46 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                     : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.09] text-[#1d1d1f] dark:text-white'
                 }`}
               >
-                {/* 左侧固定 26×26 同心舞台：绿点死锁圆心 (13,13)，渐变彗星单弧从正右侧数字切点 (22.5,13) 抽丝生长绕绿点旋转 */}
+                {/* 左侧固定 26×26 同心舞台：绿点死锁圆心 (13,13)，HTML 硬件合成转子包裹渐变彗星单弧匀速旋转 */}
                 <span className="tg-count-orbit-stage" aria-hidden="true">
                   <span
                     className={`tg-count-sync-dot rounded-full ${
                       isDefaultMailboxTrigger ? 'w-1.5 h-1.5' : 'w-2 h-2'
                     } ${statusDotCls}`}
                   />
-                  <svg
-                    data-google-cycle={sseConnected && !hasAnyAccountError ? '1' : '0'}
-                    className={`tg-count-orbit-svg ${
-                      !sseConnected
-                        ? 'text-amber-500 dark:text-amber-300'
-                        : hasAnyAccountError
-                        ? 'text-rose-500 dark:text-rose-400'
-                        : 'text-[#4285f4]'
-                    }`}
-                    viewBox="0 0 26 26"
-                  >
-                    <defs>
-                      <linearGradient id="tgCometGrad" x1="95%" y1="52%" x2="32%" y2="10%">
-                        <stop offset="0%" stopColor="currentColor" stopOpacity="0.16" />
-                        <stop offset="52%" stopColor="currentColor" stopOpacity="0.62" />
-                        <stop offset="100%" stopColor="currentColor" stopOpacity="1" />
-                      </linearGradient>
-                    </defs>
-                    <g className="tg-count-orbit-rotor">
+                  <span className="tg-count-orbit-rotor">
+                    <svg
+                      data-google-cycle={sseConnected && !hasAnyAccountError ? '1' : '0'}
+                      className={`tg-count-orbit-svg ${
+                        !sseConnected
+                          ? 'text-amber-500 dark:text-amber-300'
+                          : hasAnyAccountError
+                          ? 'text-rose-500 dark:text-rose-400'
+                          : 'text-[#4285f4]'
+                      }`}
+                      viewBox="0 0 26 26"
+                    >
+                      <defs>
+                        <linearGradient id={cometGradId} x1="95%" y1="52%" x2="32%" y2="10%">
+                          <stop offset="0%" stopColor="currentColor" stopOpacity="0.16" />
+                          <stop offset="52%" stopColor="currentColor" stopOpacity="0.62" />
+                          <stop offset="100%" stopColor="currentColor" stopOpacity="1" />
+                        </linearGradient>
+                      </defs>
                       <path
                         className="tg-count-comet-arc"
-                        stroke="url(#tgCometGrad)"
+                        stroke={`url(#${cometGradId})`}
                         d="M 22.5 13 A 9.5 9.5 0 1 1 9.75 4.07"
                       />
-                    </g>
-                  </svg>
+                    </svg>
+                  </span>
                 </span>
-                {/* 邮箱计数数字：点击变形收束进同心圆轨，同步结束直接丝滑还原 */}
+                {/* 邮箱计数数字：点击顺时针入轨，整圈切点处沿单一 GPU transition 顺时针丝滑回落 */}
                 {isDefaultMailboxTrigger && (
-                  <span className="tg-count-sync-num text-[11.5px] font-bold leading-none">
+                  <span
+                    ref={numMeasureRef}
+                    className="tg-count-sync-num text-[11.5px] font-bold leading-none"
+                  >
                     {accounts.length}
                   </span>
                 )}
@@ -621,7 +854,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                 data-menu-open={chatMenuOpen ? '1' : '0'}
                 aria-hidden={!chatMenuOpen}
                 onClick={(e) => e.stopPropagation()}
-                className="absolute left-0 top-9 z-40 w-[264px] max-w-[88vw] max-h-[78vh] overflow-y-auto p-1.5 rounded-2xl tg-mac-menu tg-menu-spring text-xs text-[#1d1d1f] dark:text-tg-text desktop-no-drag"
+                className="absolute left-0 top-9 z-50 w-[264px] max-w-[88vw] max-h-[78vh] overflow-y-auto p-1.5 rounded-2xl tg-mac-menu tg-menu-spring text-xs text-[#1d1d1f] dark:text-tg-text desktop-no-drag"
               >
                 {/* 1. 聊天视图筛选 */}
                 {quickFilters.map((f) => {
@@ -898,19 +1131,6 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
             <Search className="w-3.5 h-3.5" />
           </button>
 
-          {/* 4. 隐藏边栏 */}
-          {onToggleSidebar && (
-            <button
-              type="button"
-              onClick={onToggleSidebar}
-              title={tr('隐藏边栏', 'Hide sidebar')}
-              aria-label={tr('隐藏边栏', 'Hide sidebar')}
-              className="hidden md:flex w-7.5 h-7.5 rounded-full tg-mac-icon-btn items-center justify-center transition-all cursor-pointer"
-            >
-              <PanelLeft className="w-3.5 h-3.5" />
-            </button>
-          )}
-
           {/* App 与功能下拉面板（同源 2A 双向弹簧弹出，锚点对齐右上角四宫格按钮） */}
           <div
             ref={appMenuRef}
@@ -919,7 +1139,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
             aria-hidden={!appMenuOpen}
             style={{ '--tg-menu-origin': 'calc(100% - 14px) -6px' } as React.CSSProperties}
             onClick={(e) => e.stopPropagation()}
-            className="absolute right-0 top-9 z-40 w-58 p-1.5 rounded-2xl tg-mac-menu tg-menu-spring text-xs text-[#1d1d1f] dark:text-tg-text desktop-no-drag"
+            className="absolute right-0 top-9 z-50 w-58 p-1.5 rounded-2xl tg-mac-menu tg-menu-spring text-xs text-[#1d1d1f] dark:text-tg-text desktop-no-drag"
           >
               <button
                 type="button"
@@ -1093,8 +1313,21 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
               </button>
             </div>
         </div>
+        </div>
       </div>
 
+      {/* macOS 桌面非全屏窗口窄轨态：顶栏 54px 留给居中红黄绿交通灯，平滑撑开正下方首格承接滑落的收合按钮 */}
+      {hasSidebarToggle && (
+        <div aria-hidden="true" className="tg-mac-rail-toggle-slot" />
+      )}
+
+      {/* 第二行搜索与紧凑控制条：展开静止态保持 overflow:visible 不裁切下拉菜单，收起态经 CSS Grid 0fr 平滑收拢 */}
+      <div
+        aria-hidden={desktopCollapsed || undefined}
+        inert={desktopCollapsed || undefined}
+        className="tg-subbar-collapse-grid relative z-10"
+      >
+        <div className="tg-subbar-collapse-inner">
       {/* 按需滑出的内联过滤框（默认折叠，点击右上放大镜或有词时展开） */}
       {showInlineSearch && (
         <div className="px-3 pb-2 shrink-0 tg-pop-in">
@@ -1116,7 +1349,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                 }
               }}
               placeholder={tr('过滤列表，或点 ⌘K 全文搜索...', 'Filter list, or click ⌘K...')}
-              className="w-full pl-8.5 pr-16 py-1.5 text-xs rounded-xl bg-black/[0.055] dark:bg-tg-input text-[#1d1d1f] dark:text-tg-text placeholder:text-[#8e8e93] border border-transparent focus:bg-white dark:focus:bg-tg-input focus:border-tg-accent outline-none transition-all"
+              className="tg-left-search-input w-full pl-8.5 pr-16 py-1.5 text-xs rounded-xl bg-black/[0.055] dark:bg-tg-input text-[#1d1d1f] dark:text-tg-text placeholder:text-[#8e8e93] border border-transparent focus:bg-white dark:focus:bg-tg-input focus:border-tg-accent outline-none transition-all"
             />
             <div className="absolute right-1.5 flex items-center gap-1">
               {searchQuery && (
@@ -1148,252 +1381,203 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
             {accounts.length > 0 && (
               <div className="relative shrink-0">
-                {scopedAccount ? (
-                  <div className="inline-flex items-center rounded-full bg-tg-accent/14 dark:bg-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft text-[11px] font-medium">
-                    <button
-                      type="button"
-                      data-tg-mailbox-picker-trigger="1"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setChatMenuOpen(false);
-                        setAppMenuOpen(false);
-                        setMailboxMenuOpen((prev) => !prev);
-                      }}
-                      title={tr('切换筛选邮箱', 'Switch mailbox filter')}
-                      className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-l-full hover:bg-tg-accent/15 dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-                    >
-                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${scopedAccountDotCls}`} />
-                      <span className="max-w-[120px] truncate">{scopedAccountLabel}</span>
-                      {folder === 'unread' && (
-                        <span className="text-[10px] opacity-80">· {tr('未读', 'Unread')}</span>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setMailboxMenuOpen(false);
-                        onChangeAccountScope(0);
-                        if (folder === 'unread') onChangeFolder('all');
-                      }}
-                      title={tr('切回全部邮箱', 'Show all mailboxes')}
-                      aria-label={tr('切回全部邮箱', 'Show all mailboxes')}
-                      className="pr-2 pl-0.5 py-1 rounded-r-full hover:bg-tg-accent/20 dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    data-tg-mailbox-picker-trigger="1"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setChatMenuOpen(false);
-                      setAppMenuOpen(false);
-                      setMailboxMenuOpen((prev) => !prev);
-                    }}
-                    title={tr('点击从列表选择收件邮箱', 'Select a mailbox from the list')}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium transition-all duration-150 active:scale-[0.97] cursor-pointer ${
-                      mailboxMenuOpen
-                        ? 'bg-tg-accent text-white shadow-2xs'
-                        : 'bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-[#3a3a3c] dark:text-tg-text'
-                    }`}
-                  >
-                    <Inbox className="w-3 h-3 shrink-0" />
-                    <span>{tr('全部邮箱', 'All Boxes')}</span>
-                    {hasAnyAccountError && !mailboxMenuOpen && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
-                    )}
-                  </button>
-                )}
+                <OpticalMailboxCapsule
+                  visual={mailboxCapsuleVisual}
+                  scoped={Boolean(scopedAccount)}
+                  open={mailboxMenuOpen}
+                  dataTriggerAttr
+                  title={
+                    scopedAccount
+                      ? tr('点击切换其他邮箱', 'Switch to another mailbox')
+                      : tr('点击从列表选择收件邮箱', 'Select a mailbox from the list')
+                  }
+                  clearTitle={tr('切回全部邮箱', 'Show all mailboxes')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setChatMenuOpen(false);
+                    setAppMenuOpen(false);
+                    setMailboxMenuOpen((prev) => !prev);
+                  }}
+                  onClear={() => {
+                    setMailboxMenuOpen(false);
+                    onChangeAccountScope(0);
+                    if (folder === 'unread') onChangeFolder('all');
+                  }}
+                />
 
-                {/* 对标右侧对话顶栏的纵向毛玻璃「全部邮箱」下拉选择器（2A 双向弹簧弹出） */}
+                {/* 精简邮箱列表（已省去冗余「全部邮箱」项 + 120fps 原生 DOM 零滞后光影跟随） */}
                 <div
                   ref={mailboxMenuRef}
                   role="menu"
                   data-menu-open={mailboxMenuOpen ? '1' : '0'}
                   aria-hidden={!mailboxMenuOpen}
                   onClick={(e) => e.stopPropagation()}
-                  className="absolute left-0 top-8 z-40 w-[268px] max-w-[84vw] p-1.5 rounded-2xl tg-mac-menu tg-menu-spring text-xs text-[#1d1d1f] dark:text-tg-text desktop-no-drag"
+                  className="absolute left-0 top-8 z-50 w-[264px] max-w-[84vw] p-1.5 rounded-2xl tg-mac-menu tg-mailbox-lens-menu text-xs text-[#1d1d1f] dark:text-tg-text desktop-no-drag"
                 >
-                    <div className="px-2.5 py-1 flex items-center justify-between gap-2 text-[10.5px] font-semibold text-[#8e8e93]">
-                      <span>
-                        {tr(
-                          `按收件邮箱筛选 (${accounts.length})`,
-                          `Filter by Mailbox (${accounts.length})`
-                        )}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMailboxMenuOpen(false);
-                          onOpenAddAccount();
-                        }}
-                        className="inline-flex items-center gap-0.5 text-tg-accent-ink dark:text-tg-accent-soft hover:underline cursor-pointer"
-                      >
-                        <Plus className="w-3 h-3" />
-                        <span>{tr('添加', 'Add')}</span>
-                      </button>
-                    </div>
-
+                  <div className="px-2.5 py-1 flex items-center justify-between gap-2 text-[10.5px] font-semibold text-[#8e8e93]">
+                    <span>
+                      {tr(
+                        `选择收件邮箱 (${accounts.length})`,
+                        `Select Mailbox (${accounts.length})`
+                      )}
+                    </span>
                     <button
                       type="button"
                       onClick={() => {
-                        onChangeViewMode('sender');
-                        onChangeAccountScope(0);
-                        if (folder !== 'all') onChangeFolder('all');
                         setMailboxMenuOpen(false);
+                        onOpenAddAccount();
                       }}
-                      className={`w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                        accountScopeId === 0
-                          ? 'bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft font-semibold'
-                          : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.09]'
-                      }`}
+                      className="inline-flex items-center gap-0.5 text-tg-accent-ink dark:text-tg-accent-soft hover:underline cursor-pointer"
                     >
-                      <span className="inline-flex items-center gap-2 min-w-0">
-                        <Inbox className="w-3.5 h-3.5 shrink-0 opacity-80" />
-                        <span className="truncate">{tr('全部邮箱', 'All Mailboxes')}</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1.5 shrink-0 tabular-nums">
-                        {counts.unread > 0 && (
-                          <span className="text-[10.5px] text-[#8e8e93]">
-                            {counts.unread > 99 ? '99+' : counts.unread}
-                          </span>
-                        )}
-                        {accountScopeId === 0 && <Check className="w-3.5 h-3.5 shrink-0" />}
-                      </span>
+                      <Plus className="w-3 h-3" />
+                      <span>{tr('添加', 'Add')}</span>
                     </button>
-
-                    <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
-
-                    <div className="max-h-[52vh] overflow-y-auto space-y-0.5 pr-0.5">
-                      {accounts.map((acc) => {
-                        const isScoped = viewMode === 'sender' && accountScopeId === acc.id;
-                        const isScopedUnread = isScoped && folder === 'unread';
-                        const isErr = acc.status === 'error' && Boolean(acc.last_error);
-                        const parsedErr = isErr ? parseAccountConnectionError(acc.last_error) : null;
-                        const primaryLabel = formatAccountCompactLabel(acc, accounts) || acc.email;
-                        const showSubEmail =
-                          primaryLabel.toLowerCase() !== acc.email.toLowerCase();
-                        const dotCls = isErr ? 'bg-rose-500' : getProviderDotColor(acc.provider);
-
-                        return (
-                          <div
-                            key={acc.id}
-                            role="menuitem"
-                            onClick={() => {
-                              onChangeViewMode('sender');
-                              if (!isScoped) {
-                                onChangeAccountScope(acc.id);
-                                onChangeFolder('all');
-                              } else if (folder !== 'all') {
-                                onChangeFolder('all');
-                              } else {
-                                onChangeAccountScope(0);
-                              }
-                              setMailboxMenuOpen(false);
-                            }}
-                            onContextMenu={(e) => {
-                              if (!onEditAccount) return;
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setMailboxMenuOpen(false);
-                              onEditAccount(acc);
-                            }}
-                            title={
-                              parsedErr
-                                ? `${acc.email} · ${parsedErr.summary}`
-                                : tr(
-                                    `${acc.email} · 点击筛选此邮箱（右键查看详情）`,
-                                    `${acc.email} · Click to filter (right-click for details)`
-                                  )
-                            }
-                            className={`w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
-                              isScoped
-                                ? 'bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft font-semibold'
-                                : isErr
-                                ? 'bg-rose-500/6 hover:bg-rose-500/12'
-                                : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.09]'
-                            }`}
-                          >
-                            <span className="flex items-center gap-2 min-w-0 flex-1">
-                              <span className={`w-2 h-2 rounded-full shrink-0 ${dotCls}`} />
-                              <span className="min-w-0 flex-1">
-                                <span className="block truncate leading-tight">{primaryLabel}</span>
-                                {parsedErr ? (
-                                  <span className="block text-[10px] font-normal text-rose-500 dark:text-rose-400 truncate mt-0.5">
-                                    {parsedErr.summary}
-                                  </span>
-                                ) : (
-                                  showSubEmail && (
-                                    <span className="block text-[10px] font-normal text-[#86868b] dark:text-tg-subtle truncate mt-0.5">
-                                      {acc.email}
-                                    </span>
-                                  )
-                                )}
-                              </span>
-                            </span>
-
-                            <span
-                              onClick={(e) => e.stopPropagation()}
-                              className="inline-flex items-center gap-1 shrink-0"
-                            >
-                              {isErr && onEditAccount && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setMailboxMenuOpen(false);
-                                    onEditAccount(acc);
-                                  }}
-                                  title={tr('查看并修复连接异常', 'Fix connection error')}
-                                  className="p-0.5 rounded text-rose-500 hover:bg-rose-500/15 cursor-pointer"
-                                >
-                                  <AlertCircle className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                              {acc.unread_count > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onChangeViewMode('sender');
-                                    onChangeAccountScope(acc.id);
-                                    onChangeFolder(isScopedUnread ? 'all' : 'unread');
-                                    setMailboxMenuOpen(false);
-                                  }}
-                                  title={tr(
-                                    `仅看此邮箱未读 (${acc.unread_count})`,
-                                    `Show unread in this mailbox (${acc.unread_count})`
-                                  )}
-                                  className={`px-1.5 py-[1px] rounded-full text-[10px] font-semibold tabular-nums transition-colors cursor-pointer ${
-                                    isScopedUnread
-                                      ? 'bg-tg-accent text-white'
-                                      : 'bg-tg-accent/14 hover:bg-tg-accent hover:text-white text-tg-accent-ink dark:bg-white/[0.12] dark:text-tg-accent-soft'
-                                  }`}
-                                >
-                                  {acc.unread_count > 99 ? '99+' : acc.unread_count}
-                                </button>
-                              )}
-                              {onEditAccount && !isErr && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setMailboxMenuOpen(false);
-                                    onEditAccount(acc);
-                                  }}
-                                  title={tr('查看邮箱详情与配置', 'Mailbox details & settings')}
-                                  className="p-0.5 rounded text-[#8e8e93] hover:text-[#1d1d1f] dark:hover:text-white cursor-pointer"
-                                >
-                                  <SlidersHorizontal className="w-3 h-3" />
-                                </button>
-                              )}
-                              {isScoped && <Check className="w-3.5 h-3.5 shrink-0" />}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
                   </div>
+
+                  <div
+                    ref={mailboxTrack.trackRef}
+                    onMouseLeave={mailboxTrack.handleTrackMouseLeave}
+                    className="relative max-h-[56vh] overflow-y-auto pr-0.5 space-y-0.5"
+                  >
+                    <div
+                      ref={mailboxTrack.activeBgRef}
+                      aria-hidden="true"
+                      className="tg-mailbox-active-bg"
+                    />
+                    <div
+                      ref={mailboxTrack.hoverMagnetRef}
+                      aria-hidden="true"
+                      className="tg-mailbox-hover-magnet"
+                    />
+
+                    {accounts.map((acc) => {
+                      const isScoped = viewMode === 'sender' && accountScopeId === acc.id;
+                      const isScopedUnread = isScoped && folder === 'unread';
+                      const isErr = acc.status === 'error' && Boolean(acc.last_error);
+                      const parsedErr = isErr ? parseAccountConnectionError(acc.last_error) : null;
+                      const primaryLabel = formatAccountCompactLabel(acc, accounts) || acc.email;
+                      const showSubEmail =
+                        primaryLabel.toLowerCase() !== acc.email.toLowerCase();
+                      const dotCls = isErr ? 'bg-rose-500' : getProviderDotColor(acc.provider);
+
+                      return (
+                        <div
+                          key={acc.id}
+                          role="menuitem"
+                          data-active-option={isScoped ? '1' : '0'}
+                          onMouseEnter={mailboxTrack.handleOptionMouseEnter}
+                          onClick={() => {
+                            onChangeViewMode('sender');
+                            if (!isScoped) {
+                              onChangeAccountScope(acc.id);
+                              onChangeFolder('all');
+                            } else if (folder !== 'all') {
+                              onChangeFolder('all');
+                            } else {
+                              onChangeAccountScope(0);
+                            }
+                            setMailboxMenuOpen(false);
+                          }}
+                          onContextMenu={(e) => {
+                            if (!onEditAccount) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setMailboxMenuOpen(false);
+                            onEditAccount(acc);
+                          }}
+                          title={
+                            parsedErr
+                              ? `${acc.email} · ${parsedErr.summary}`
+                              : tr(
+                                  `${acc.email} · 点击筛选此邮箱（再点切回全部，右键查看详情）`,
+                                  `${acc.email} · Click to filter (click again for all, right-click for details)`
+                                )
+                          }
+                          className={`relative z-[1] w-full px-2.5 py-1.5 rounded-[11px] flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                            isScoped
+                              ? 'text-tg-accent-ink dark:text-[#8cc8ff] font-semibold'
+                              : isErr
+                              ? 'bg-rose-500/6'
+                              : ''
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0 flex-1">
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${dotCls}`} />
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate leading-tight">{primaryLabel}</span>
+                              {parsedErr ? (
+                                <span className="block text-[10px] font-normal text-rose-500 dark:text-rose-400 truncate mt-0.5">
+                                  {parsedErr.summary}
+                                </span>
+                              ) : (
+                                showSubEmail && (
+                                  <span className="block text-[10px] font-normal text-[#86868b] dark:text-tg-subtle truncate mt-0.5">
+                                    {acc.email}
+                                  </span>
+                                )
+                              )}
+                            </span>
+                          </span>
+
+                          <span
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 shrink-0"
+                          >
+                            {isErr && onEditAccount && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMailboxMenuOpen(false);
+                                  onEditAccount(acc);
+                                }}
+                                title={tr('查看并修复连接异常', 'Fix connection error')}
+                                className="p-0.5 rounded text-rose-500 hover:bg-rose-500/15 cursor-pointer"
+                              >
+                                <AlertCircle className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {acc.unread_count > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onChangeViewMode('sender');
+                                  onChangeAccountScope(acc.id);
+                                  onChangeFolder(isScopedUnread ? 'all' : 'unread');
+                                  setMailboxMenuOpen(false);
+                                }}
+                                title={tr(
+                                  `仅看此邮箱未读 (${acc.unread_count})`,
+                                  `Show unread in this mailbox (${acc.unread_count})`
+                                )}
+                                className={`px-1.5 py-[1px] rounded-full text-[10px] font-semibold tabular-nums transition-colors cursor-pointer ${
+                                  isScopedUnread
+                                    ? 'bg-tg-accent text-white'
+                                    : 'bg-tg-accent/14 hover:bg-tg-accent hover:text-white text-tg-accent-ink dark:bg-white/[0.12] dark:text-tg-accent-soft'
+                                }`}
+                              >
+                                {acc.unread_count > 99 ? '99+' : acc.unread_count}
+                              </button>
+                            )}
+                            {onEditAccount && !isErr && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMailboxMenuOpen(false);
+                                  onEditAccount(acc);
+                                }}
+                                title={tr('查看邮箱详情与配置', 'Mailbox details & settings')}
+                                className="p-0.5 rounded text-[#8e8e93] hover:text-[#1d1d1f] dark:hover:text-white cursor-pointer"
+                              >
+                                <SlidersHorizontal className="w-3 h-3" />
+                              </button>
+                            )}
+                            {isScoped && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             )}
 
@@ -1626,6 +1810,8 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
           })()}
         </div>
       )}
+        </div>
+      </div>
 
       {!onOpenUpdates && (
         <UpdateModal open={updateModalOpen} onClose={() => setUpdateModalOpen(false)} />

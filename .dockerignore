@@ -29,5 +29,9 @@ internal/server/dist_lite/*
 !internal/server/dist_lite/.gitkeep
 README*.md
 EDITIONS.md
+TODO.md
+AGENTS.md
+.cockpit.json
+desktop
 Makefile
 docker-compose*.yml

@@ -30,7 +30,7 @@ import {
 } from '../components/AttachmentPreviewModal';
 import { IS_LITE_EDITION } from '../edition';
 import { MailSandboxFrame } from '../components/MailSandboxFrame';
-import { buildMailSandboxUrl } from '../hooks/useMailTranslation';
+import { buildMailSandboxUrl } from '../hooks/useMailSandboxUrl';
 import { useI18n } from '../i18n';
 import {
   handleAttachmentLinkClick,

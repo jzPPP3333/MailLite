@@ -4,8 +4,7 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh -s -- --lite
-#   curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh -s -- --version v1.3.8 --dir ~/.local/bin
+#   curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh -s -- --version v1.3.9 --dir ~/.local/bin
 
 set -eu
 
@@ -13,18 +12,16 @@ REPO="${MAILLITE_REPO:-jzPPP3333/MailLite}"
 EDITION="${EDITION:-full}"
 VERSION="${VERSION:-}"
 INSTALL_DIR="${INSTALL_DIR:-}"
-BIN_NAME="${BIN_NAME:-}"
+BIN_NAME="${BIN_NAME:-maillite}"
 
 usage() {
   cat <<'EOF'
 MailLite Installer (macOS & Linux · SHA-256 Verified)
 
 Options:
-  --full              Install Full Flagship Edition (default)
-  --lite              Install Lite Pure-Inbox Edition (zero outbound SMTP/push/translate)
   --version <vX.Y.Z>  Install a specific release tag (default: latest release)
   --dir <path>        Target directory (default: /usr/local/bin if writable, else ~/.local/bin)
-  --bin-name <name>   Installed executable name (default: maillite, or maillite-lite for --lite)
+  --bin-name <name>   Installed executable name (default: maillite)
   -h, --help          Show this help message
 EOF
 }
@@ -36,11 +33,13 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --lite)
-      EDITION="lite"
-      shift
+      echo "Error: Read-only edition has moved to standalone repository 'jzPPP3333/maillite-onlyin'." >&2
+      echo "Install pure read-only edition via:" >&2
+      echo "  curl -fsSL https://raw.githubusercontent.com/jzPPP3333/maillite-onlyin/main/install.sh | sh" >&2
+      exit 1
       ;;
     --version|-v)
-      [ $# -ge 2 ] || { echo "Error: --version requires a value (e.g. v1.3.8)" >&2; exit 1; }
+      [ $# -ge 2 ] || { echo "Error: --version requires a value (e.g. v1.3.9)" >&2; exit 1; }
       VERSION="$2"
       shift 2
       ;;
@@ -65,20 +64,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-case "$EDITION" in
-  full|lite) ;;
-  *)
-    echo "Error: invalid EDITION '$EDITION' (expected 'full' or 'lite')" >&2
-    exit 1
-    ;;
-esac
-
-if [ -z "$BIN_NAME" ]; then
-  if [ "$EDITION" = "lite" ]; then
-    BIN_NAME="maillite-lite"
-  else
-    BIN_NAME="maillite"
-  fi
+if [ "$EDITION" != "full" ]; then
+  echo "Error: unsupported EDITION '$EDITION' (this repository publishes the unified MailLite release only)." >&2
+  exit 1
 fi
 
 need_cmd() {
@@ -160,7 +148,7 @@ if [ -z "$VERSION" ]; then
   fetch_url "https://api.github.com/repos/${REPO}/releases/latest" "$API_JSON"
   VERSION="$(tr -d '\r\n' < "$API_JSON" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
   if [ -z "$VERSION" ]; then
-    echo "Error: failed to resolve latest release tag from GitHub API. Pass --version v1.3.8 explicitly." >&2
+    echo "Error: failed to resolve latest release tag from GitHub API. Pass --version v1.3.9 explicitly." >&2
     exit 1
   fi
 fi
@@ -170,19 +158,28 @@ case "$VERSION" in
   *) VERSION="v${VERSION}" ;;
 esac
 
-ARCHIVE="maillite-${EDITION}-${VERSION}-${OS}-${ARCH}.tar.gz"
-INNER_BIN="maillite-${EDITION}-${OS}-${ARCH}"
 BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
-
-echo "==> Downloading ${ARCHIVE} (${OS}/${ARCH}, edition=${EDITION})..."
-fetch_url "${BASE_URL}/${ARCHIVE}" "${TMP_DIR}/${ARCHIVE}"
 fetch_url "${BASE_URL}/SHA256SUMS.txt" "${TMP_DIR}/SHA256SUMS.txt"
 
-EXPECTED_HASH="$(awk -v target="$ARCHIVE" '$2 == target || $2 == "*"target {print $1; exit}' "${TMP_DIR}/SHA256SUMS.txt")"
-if [ -z "$EXPECTED_HASH" ]; then
-  echo "Error: '${ARCHIVE}' not found in official SHA256SUMS.txt — aborting installation." >&2
+# Support both current maillite-full-<tag>-* and streamlined maillite-<tag>-* archive names
+ARCHIVE=""
+EXPECTED_HASH=""
+for cand_arc in "maillite-full-${VERSION}-${OS}-${ARCH}.tar.gz" "maillite-${VERSION}-${OS}-${ARCH}.tar.gz"; do
+  h="$(awk -v target="$cand_arc" '$2 == target || $2 == "*"target {print $1; exit}' "${TMP_DIR}/SHA256SUMS.txt")"
+  if [ -n "$h" ]; then
+    ARCHIVE="$cand_arc"
+    EXPECTED_HASH="$h"
+    break
+  fi
+done
+
+if [ -z "$ARCHIVE" ] || [ -z "$EXPECTED_HASH" ]; then
+  echo "Error: archive for ${OS}/${ARCH} (${VERSION}) not found in official SHA256SUMS.txt — aborting installation." >&2
   exit 1
 fi
+
+echo "==> Downloading ${ARCHIVE} (${OS}/${ARCH})..."
+fetch_url "${BASE_URL}/${ARCHIVE}" "${TMP_DIR}/${ARCHIVE}"
 
 ACTUAL_HASH="$(compute_sha256 "${TMP_DIR}/${ARCHIVE}")"
 if [ "$ACTUAL_HASH" != "$EXPECTED_HASH" ]; then
@@ -194,8 +191,15 @@ fi
 echo "==> SHA-256 verified: ${ACTUAL_HASH}"
 
 tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
-if [ ! -f "${TMP_DIR}/${INNER_BIN}" ]; then
-  echo "Error: expected binary '${INNER_BIN}' not found in archive." >&2
+INNER_BIN=""
+for cand_bin in "maillite-full-${OS}-${ARCH}" "maillite-${OS}-${ARCH}" "maillite"; do
+  if [ -f "${TMP_DIR}/${cand_bin}" ]; then
+    INNER_BIN="$cand_bin"
+    break
+  fi
+done
+if [ -z "$INNER_BIN" ]; then
+  echo "Error: expected executable not found in archive '${ARCHIVE}'." >&2
   exit 1
 fi
 chmod 0755 "${TMP_DIR}/${INNER_BIN}"

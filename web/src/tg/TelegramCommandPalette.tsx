@@ -28,6 +28,7 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   SquarePen,
   Sun,
   Users,
@@ -46,15 +47,20 @@ import {
 } from '../api/client';
 import {
   GITHUB_ISSUES_URL,
+  GITHUB_REPO_PATH,
   GITHUB_REPO_URL,
   GitHubIcon,
 } from '../components/GitHubIcon';
 import { IS_LITE_EDITION } from '../edition';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
+import { useTGSeamStyle } from '../hooks/useTGSeamStyle';
+import { useWallpaper } from '../hooks/useWallpaper';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs } from '../mailPrefs';
 import { openExternalUrl } from '../platform/bridge';
 import type { ResolvedTheme } from '../theme';
+import { TG_SEAM_OPTIONS } from '../utils/tgSeamPrefs';
+import { resolveBuiltinPreset } from '../utils/wallpaperPrefs';
 import {
   cycleAttachmentThumbHeightPreset,
   resolveAttachmentThumbPresetKey,
@@ -166,6 +172,13 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     setAllowRemoteImages,
     setAttachmentThumbHeight,
   } = useMailDisplayPrefs();
+  const { seamStyle, setSeamStyle } = useTGSeamStyle();
+  const {
+    prefs: wallpaperPrefs,
+    active: wallpaperActive,
+    cycleNextWallpaper,
+    toggleWallpaperEnabled,
+  } = useWallpaper();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -753,6 +766,77 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
         },
       },
       {
+        id: 'cmd-cycle-wallpaper',
+        keywords:
+          'wallpaper background backdrop image glass acrylic 壁纸 背景 换图 磨砂 微透 毛玻璃 画布',
+        title: (() => {
+          const curDesc = !wallpaperActive
+            ? tr('纯净无图', 'None')
+            : wallpaperPrefs.sourceKind === 'custom'
+            ? tr('自定义图片', 'Custom Image')
+            : (() => {
+                const p = resolveBuiltinPreset(wallpaperPrefs.presetId);
+                return tr(p.nameZh, p.nameEn);
+              })();
+          return tr(
+            `切换背景壁纸（当前：${curDesc}）`,
+            `Cycle Background Wallpaper (Current: ${curDesc})`
+          );
+        })(),
+        subtitle: tr(
+          '在已上传的本地壁纸、内置精选渐变与纯净默认间循环切换，或在系统设置中上传新图',
+          'Cycle through uploaded wallpapers, curated presets & pure canvas, or upload in Settings'
+        ),
+        icon: <Sparkles className="w-4 h-4 text-violet-500" />,
+        run: () => {
+          void cycleNextWallpaper();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-toggle-wallpaper',
+        keywords:
+          'wallpaper toggle enable disable off pure 壁纸 开关 开启 关闭 纯净 背景',
+        title: wallpaperActive
+          ? tr('关闭背景壁纸（恢复纯净默认画布）', 'Disable Wallpaper (Pure Default Canvas)')
+          : tr('开启背景壁纸（微透磨砂模式）', 'Enable Background Wallpaper (Subtle Tint)'),
+        subtitle: tr(
+          '一键在微透壁纸氛围与纯净无壁纸界面间切换',
+          'Quickly toggle between subtle wallpaper ambiance and solid default canvas'
+        ),
+        icon: <ImageIcon className="w-4 h-4 text-indigo-500" />,
+        run: () => {
+          toggleWallpaperEnabled();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-cycle-seam',
+        keywords:
+          'seam border island floating atmospheric split 分栏 交界 边框 双岛 悬浮 渐融',
+        title: (() => {
+          const cur =
+            TG_SEAM_OPTIONS.find((o) => o.key === seamStyle) ||
+            TG_SEAM_OPTIONS[0];
+          return tr(
+            `切换分栏交界衔接样式（当前：${cur.shortZh}）`,
+            `Cycle Pane Seam Style (Current: ${cur.shortEn})`
+          );
+        })(),
+        subtitle: tr(
+          '在 1 渐融无界、2 悬浮左岛、4 对称双岛与 0 经典细线间循环（Alt+1/2/4/0）',
+          'Cycle between 1 Seamless, 2 Floating Rail, 4 Twin Islands & 0 Classic (Alt+1/2/4/0)'
+        ),
+        icon: <Columns3 className="w-4 h-4 text-sky-500" />,
+        run: () => {
+          const idx = TG_SEAM_OPTIONS.findIndex((o) => o.key === seamStyle);
+          const next =
+            TG_SEAM_OPTIONS[(idx + 1 + TG_SEAM_OPTIONS.length) % TG_SEAM_OPTIONS.length];
+          setSeamStyle(next.key);
+          onClose();
+        },
+      },
+      {
         id: 'cmd-theme',
         keywords: 'theme dark light 夜间 日间 主题 深色 浅色',
         title:
@@ -969,8 +1053,8 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
         keywords: 'github repo repository star source 开源 仓库 源码 项目',
         title: tr('打开 MailLite GitHub 开源仓库', 'Open MailLite GitHub Repository'),
         subtitle: tr(
-          'github.com/jzPPP3333/MailLite · 查看源码、文档或点亮 Star',
-          'github.com/jzPPP3333/MailLite · Source code, docs & Star'
+          `github.com/${GITHUB_REPO_PATH} · 查看源码、文档或点亮 Star`,
+          `github.com/${GITHUB_REPO_PATH} · Source code, docs & Star`
         ),
         icon: <GitHubIcon className="w-4 h-4 text-slate-700 dark:text-tg-text" />,
         run: () => {
@@ -983,8 +1067,8 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
         keywords: 'github issue bug feedback report 反馈 问题 建议 报错',
         title: tr('提交 Bug 或功能反馈 (GitHub Issues)', 'Report Issue or Feedback on GitHub'),
         subtitle: tr(
-          'github.com/jzPPP3333/MailLite/issues · 反馈问题或提出新建议',
-          'github.com/jzPPP3333/MailLite/issues · Submit bug report or feature request'
+          `github.com/${GITHUB_REPO_PATH}/issues · 反馈问题或提出新建议`,
+          `github.com/${GITHUB_REPO_PATH}/issues · Submit bug report or feature request`
         ),
         icon: <MessageSquareWarning className="w-4 h-4 text-amber-500" />,
         run: () => {
@@ -1041,6 +1125,10 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     setDefaultBodyMode,
     setAllowRemoteImages,
     setAttachmentThumbHeight,
+    wallpaperPrefs,
+    wallpaperActive,
+    cycleNextWallpaper,
+    toggleWallpaperEnabled,
     onClose,
     onSelectChat,
     onSelectCustomFolder,

@@ -17,6 +17,9 @@ import {
   normalizeAttachmentThumbHeight,
   resolveAttachmentThumbPresetKey,
 } from '../../utils/attachmentPreview';
+import { useTGSeamStyle } from '../../hooks/useTGSeamStyle';
+import { TG_SEAM_OPTIONS } from '../../utils/tgSeamPrefs';
+import { WallpaperPrefsCard } from './WallpaperPrefsCard';
 
 export interface AppearancePrefsSectionProps {
   settings: SystemSettings;
@@ -32,6 +35,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
     attachmentThumbHeight,
     setAttachmentThumbHeight,
   } = useMailDisplayPrefs();
+  const { seamStyle, setSeamStyle } = useTGSeamStyle();
 
   const [thumbHeightDraft, setThumbHeightDraft] = useState(() =>
     String(attachmentThumbHeight)
@@ -69,6 +73,53 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
 
   return (
     <>
+      {/* 0. 自定义背景壁纸与双视图微透调节 */}
+      <WallpaperPrefsCard />
+
+      {/* 0.5 TeleMail (/tg) 左栏与中栏交界衔接样式 */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
+            {tr('TeleMail 分栏交界衔接', 'TeleMail Pane Seam')}
+          </span>
+          <span className="text-[11px] text-slate-400 dark:text-slate-500 font-mono">
+            Alt+1 / 2 / 4 / 0
+          </span>
+        </div>
+        <div className="rounded-xl bg-slate-50/90 dark:bg-tg-input/70 border border-slate-200/80 dark:border-tg-border p-2 space-y-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            {TG_SEAM_OPTIONS.map((opt) => {
+              const active = seamStyle === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setSeamStyle(opt.key)}
+                  aria-pressed={active}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer text-center ${
+                    active
+                      ? 'bg-white text-tg-accent-ink dark:bg-tg-elevated dark:text-white ring-1 ring-tg-accent/35 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/60 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-white/[0.06]'
+                  }`}
+                >
+                  {tr(opt.shortZh, opt.shortEn)}
+                </button>
+              );
+            })}
+          </div>
+          {(() => {
+            const cur =
+              TG_SEAM_OPTIONS.find((o) => o.key === seamStyle) ||
+              TG_SEAM_OPTIONS[0];
+            return (
+              <p className="px-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                {tr(cur.descZh, cur.descEn)}
+              </p>
+            );
+          })()}
+        </div>
+      </div>
+
       {/* 1. 附件图片/视频缩略图自定义高度 */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">

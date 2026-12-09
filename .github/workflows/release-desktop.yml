@@ -1,4 +1,4 @@
-name: Release Desktop (Wails v3 Dual Editions)
+name: Release Desktop (Wails v3)
 
 on:
   push:
@@ -19,7 +19,7 @@ env:
 
 jobs:
   build-macos:
-    name: macOS (arm64 + x64 / Full + Lite)
+    name: macOS (arm64 + x64)
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -33,10 +33,12 @@ jobs:
         with:
           go-version-file: 'go.mod'
           check-latest: true
-      - name: Install frontend dependencies
+      - name: Install frontend dependencies & build web bundle
         working-directory: web
-        run: npm ci --no-audit --no-fund
-      - name: Build macOS .app bundles and .dmg installers (Full & Lite · arm64 & amd64)
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Build macOS .app bundles and .dmg installers (arm64 & amd64)
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
@@ -59,10 +61,8 @@ jobs:
             echo "ERROR: Invalid version tag format: ${VER}" >&2
             exit 1
           fi
-          for edition in full lite; do
-            for arch in arm64 amd64; do
-              sh ./scripts/build-desktop-macos.sh "${edition}" "${arch}" "${VER}" --dmg
-            done
+          for arch in arm64 amd64; do
+            SKIP_WEB_BUILD=1 sh ./scripts/build-desktop-macos.sh full "${arch}" "${VER}" --dmg
           done
           ls -lh desktop/dist/*.dmg
       - uses: actions/upload-artifact@v4
@@ -71,7 +71,7 @@ jobs:
           path: desktop/dist/*.dmg
 
   build-windows:
-    name: Windows (x64 / Full + Lite)
+    name: Windows (x64)
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -104,7 +104,7 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Install wails3 CLI for Windows icon resource embedding
         run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
-      - name: Build Windows NSIS Setup & Portable ZIP (Full & Lite)
+      - name: Build Windows NSIS Setup & Portable ZIP
         shell: pwsh
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -125,12 +125,15 @@ jobs:
             Write-Error "ERROR: Invalid version tag format: $ver"
             exit 1
           }
-          foreach ($ed in @("full", "lite")) {
-            ./scripts/package-desktop-windows.ps1 -Edition $ed -Version $ver
-          }
+          ./scripts/package-desktop-windows.ps1 -Edition full -Version $ver
           $setups = @(Get-ChildItem -Path "desktop/dist/*-windows-x64-setup.exe" -ErrorAction SilentlyContinue)
-          if ($setups.Count -lt 2) {
-            Write-Error "ERROR: Expected 2 Windows NSIS installers (*-windows-x64-setup.exe), found $($setups.Count)"
+          if ($setups.Count -ne 1) {
+            Write-Error "ERROR: Expected 1 Windows NSIS installer (*-windows-x64-setup.exe), found $($setups.Count)"
+            exit 1
+          }
+          $portables = @(Get-ChildItem -Path "desktop/dist/*-windows-x64-portable.zip" -ErrorAction SilentlyContinue)
+          if ($portables.Count -ne 1) {
+            Write-Error "ERROR: Expected 1 Windows portable archive (*-windows-x64-portable.zip), found $($portables.Count)"
             exit 1
           }
       - uses: actions/upload-artifact@v4
@@ -141,7 +144,7 @@ jobs:
             desktop/dist/*-windows-x64-portable.zip
 
   build-linux:
-    name: Linux (amd64 / Full + Lite)
+    name: Linux (amd64)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -162,7 +165,7 @@ jobs:
       - name: Install frontend dependencies
         working-directory: web
         run: npm ci --no-audit --no-fund
-      - name: Build Linux .deb and Portable Tarball (Full & Lite)
+      - name: Build Linux .deb and Portable Tarball
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
@@ -185,9 +188,7 @@ jobs:
             echo "ERROR: Invalid version tag format: ${VER}" >&2
             exit 1
           fi
-          for edition in full lite; do
-            sh ./scripts/package-desktop-linux.sh "${edition}" "${VER}"
-          done
+          sh ./scripts/package-desktop-linux.sh full "${VER}"
           ls -lh desktop/dist/*.deb desktop/dist/*-portable.tar.gz
       - uses: actions/upload-artifact@v4
         with:

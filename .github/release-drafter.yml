@@ -62,7 +62,7 @@ version-resolver:
       - enhancement
   default: patch
 template: |
-  ### 🌐 Draft Changes (PR Summary)
+  ### Draft Changes (PR Summary)
 
   $CHANGES
 

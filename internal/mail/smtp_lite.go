@@ -29,7 +29,7 @@ func (w *AccountWorker) flushSentAppendOps(
 	return nil, sentMailbox, nil
 }
 
-// OutgoingAttachment 保持结构体类型兼容（Lite 版不编译 net/smtp 发信实现）
+// OutgoingAttachment 保持结构体类型兼容（纯收件版不编译 SMTP 发信实现）
 type OutgoingAttachment struct {
 	Filename    string `json:"filename"`
 	ContentType string `json:"content_type"`

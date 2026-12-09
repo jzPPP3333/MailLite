@@ -30,6 +30,10 @@ import (
 )
 
 const (
+	// PublicCompatOutlookClientID 为 Mozilla Thunderbird 公开的开源 Microsoft Entra 公共客户端 ID，
+	// 供无 Azure 目录的个人 Outlook / Hotmail 用户免注册交互登录；注意绝不自动覆盖写入系统全局默认 Client ID。
+	PublicCompatOutlookClientID = "9e5f94bc-e8a4-4e73-b8be-63364c29d753"
+
 	// ScopeOutlookIMAP 为微软官方规定的 IMAP OAuth2 委派权限作用域
 	ScopeOutlookIMAP = "https://outlook.office.com/IMAP.AccessAsUser.All"
 	// ScopeOutlookSMTP 为微软官方规定的 SMTP OAuth2 委派权限作用域
@@ -58,12 +62,17 @@ var (
 	reUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 )
 
-// DefaultOutlookClientID 返回当前环境可用的全局默认 Microsoft Entra Client ID
+// DefaultOutlookClientID 返回当前环境显式注入的全局默认 Microsoft Entra Client ID（环境变量或编译期 ldflags）
 func DefaultOutlookClientID() string {
 	if env := strings.TrimSpace(os.Getenv("MAILBOX_OUTLOOK_CLIENT_ID")); env != "" {
 		return env
 	}
 	return strings.TrimSpace(defaultOutlookClientID)
+}
+
+// IsPublicCompatOutlookClientID 判断给定 Client ID 是否为内置免注册公共兼容配置（Thunderbird）
+func IsPublicCompatOutlookClientID(raw string) bool {
+	return strings.EqualFold(strings.TrimSpace(raw), PublicCompatOutlookClientID)
 }
 
 // IsValidUUID 判断字符串是否为合法 UUID（用于识别 Microsoft Entra Client ID / Tenant ID）
@@ -119,7 +128,7 @@ func (e *OAuthError) Error() string {
 	return e.Raw
 }
 
-// IsOAuthReauthRequired 判断错误是否表示 OAuth2 Refresh Token 已失效/被撤销或需重新交互授权
+// IsOAuthReauthRequired 判断错误是否表示 OAuth2 Refresh Token 已失效/被撤销、Client ID 不匹配或需重新交互授权
 func IsOAuthReauthRequired(err error) bool {
 	if err == nil {
 		return false
@@ -133,11 +142,19 @@ func IsOAuthReauthRequired(err error) bool {
 		strings.Contains(lower, "invalid_grant") ||
 		strings.Contains(lower, "interaction_required") ||
 		strings.Contains(lower, "consent_required") ||
+		strings.Contains(lower, "unauthorized_client") ||
+		strings.Contains(lower, "invalid_client") ||
 		strings.Contains(lower, "aadsts70008") ||
 		strings.Contains(lower, "aadsts65001") ||
 		strings.Contains(lower, "aadsts50076") ||
 		strings.Contains(lower, "aadsts50079") ||
-		strings.Contains(lower, "aadsts7000218")
+		strings.Contains(lower, "aadsts50173") ||
+		strings.Contains(lower, "aadsts70000") ||
+		strings.Contains(lower, "aadsts700016") ||
+		strings.Contains(lower, "aadsts7000218") ||
+		strings.Contains(lower, "aadsts50020") ||
+		strings.Contains(lower, "aadsts53003") ||
+		strings.Contains(lower, "aadsts50011")
 }
 
 // XOAuth2Client 实现基于 RFC/Microsoft 规范的 SASL XOAUTH2 认证机制
@@ -265,8 +282,8 @@ func parseMicrosoftTokenError(status int, body []byte) *OAuthError {
 	}
 	for _, marker := range []string{
 		"aadsts70008", "aadsts65001", "aadsts50076", "aadsts50079",
-		"aadsts50173", "aadsts70000", "aadsts7000218", "aadsts50020",
-		"aadsts53003", "aadsts50011",
+		"aadsts50173", "aadsts70000", "aadsts700016", "aadsts7000218",
+		"aadsts50020", "aadsts53003", "aadsts50011", "aadsts50057",
 	} {
 		if strings.Contains(lowerDesc, marker) {
 			reauth = true
@@ -351,7 +368,8 @@ func stripOIDCScopes(raw string) string {
 
 func hasIMAPScope(raw string) bool {
 	lower := strings.ToLower(raw)
-	return strings.Contains(lower, "imap.accessasuser.all")
+	return strings.Contains(lower, "imap.accessasuser.all") ||
+		strings.Contains(lower, "wl.imap")
 }
 
 func decodeJWTPayload(token string) map[string]any {
@@ -846,6 +864,7 @@ type pkceExchangeParams struct {
 	tenant       string
 	redirectURI  string
 	codeVerifier string
+	state        string
 	scope        string
 	proxyMode    string
 	customProxy  string
@@ -1062,6 +1081,7 @@ func (f *outlookOAuthFlow) tryConsumePKCE(requireState bool, providedState strin
 		tenant:       f.tenant,
 		redirectURI:  f.redirectURI,
 		codeVerifier: f.codeVerifier,
+		state:        f.state,
 		scope:        f.scope,
 		proxyMode:    f.proxyMode,
 		customProxy:  f.customProxy,
@@ -1579,11 +1599,17 @@ func (m *Manager) CompleteOutlookAuthCodeCallback(ctx context.Context, flowID, r
 	}
 
 	err := m.exchangeAuthorizationCode(ctx, fl, code, params)
-	// 手动回调换票完成或失败均立即关闭本地回调端口并清零敏感字段
-	fl.stop()
 	if err != nil {
+		// 若换票仅因本机网络/代理超时未送达微软令牌端点（非 OAuth 协议级 4xx 拒绝），保留 pending 会话供用户开启代理后直接重试同一回调链接
+		var oauthErr *OAuthError
+		if !errors.As(err, &oauthErr) && fl.restorePKCEAfterTransientError(params) {
+			return fl.snapshot(), err
+		}
+		fl.stop()
 		return fl.snapshot(), err
 	}
+	// 手动回调换票成功后立即关闭本地回调端口并清零敏感字段
+	fl.stop()
 	return fl.snapshot(), nil
 }
 
@@ -1676,6 +1702,23 @@ func (m *Manager) handleLocalPKCECallbackHTTP(fl *outlookOAuthFlow, w http.Respo
 	}
 	writeOAuthResultHTML(w, http.StatusOK, true, "MailLite 授权成功", msg)
 	go fl.stop()
+}
+
+func (f *outlookOAuthFlow) restorePKCEAfterTransientError(params pkceExchangeParams) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mode != "pkce" || time.Now().UTC().After(f.expiresAt) {
+		return false
+	}
+	if f.status != "failed" && f.status != "exchanging" {
+		return false
+	}
+	f.status = "pending"
+	f.errMsg = ""
+	f.state = params.state
+	f.codeVerifier = params.codeVerifier
+	f.clientSecret = params.clientSecret
+	return true
 }
 
 func (m *Manager) exchangeAuthorizationCode(ctx context.Context, fl *outlookOAuthFlow, code string, params pkceExchangeParams) error {
@@ -1849,7 +1892,19 @@ func (m *Manager) finalizeFlowWithTokenResponse(ctx context.Context, httpCli *ht
 	if httpCli != nil && !isTokenSuitableForOutlookIMAP(cred.AccessToken, cred.Scope) {
 		mailCred := *cred
 		mailCred.Scope = stripOIDCScopes(flowScope)
-		if refreshed, rErr := refreshOutlookCredentialsWithClient(ctx, httpCli, &mailCred, clientID, tenant); rErr == nil && refreshed != nil {
+		refreshed, rErr := refreshOutlookCredentialsWithClient(ctx, httpCli, &mailCred, clientID, tenant)
+		if rErr != nil {
+			fl.mu.Lock()
+			if fl.status == "pending" || fl.status == "exchanging" {
+				fl.status = "failed"
+				fl.errMsg = rErr.Error()
+			}
+			fl.clientSecret = ""
+			fl.mu.Unlock()
+			m.notifyOAuthFlowUpdated(fl.id, "failed")
+			return rErr
+		}
+		if refreshed != nil {
 			cred = refreshed
 			if !refreshed.ExpiresAt.IsZero() {
 				exp = refreshed.ExpiresAt

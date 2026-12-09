@@ -413,9 +413,7 @@ func (m *Manager) appendSentViaShortConn(parentCtx context.Context, acc *store.A
 		if acc.AuthType == store.AuthTypeOAuth2 {
 			loginErr = authenticateIMAPWithToken(ctx, raw, c, acc.Email, token)
 		} else {
-			loginErr = runWithConnTimeout(ctx, raw, 15*time.Second, func() error {
-				return c.Login(acc.Email, pwd).Wait()
-			})
+			loginErr = authenticateIMAPWithPassword(ctx, raw, c, acc.Email, pwd, 15*time.Second)
 		}
 		if loginErr != nil {
 			_ = raw.SetDeadline(time.Now().Add(2 * time.Second))
@@ -438,7 +436,7 @@ func (m *Manager) appendSentViaShortConn(parentCtx context.Context, acc *store.A
 		_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
 		_ = client.Close()
 	}()
-	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || (!isOutlookEndpoint(acc.Provider, acc.IMAPHost) && client.Caps().Has(imap.CapID)) {
+	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) {
 		_ = sendClientID(ctx, client, rawConn)
 	}
 

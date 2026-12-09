@@ -105,7 +105,7 @@ import {
   assert.ok(!mirrorFallbackNotice.includes('官方源交叉'));
 }
 
-// 3. Lite 浏览器直查：超时拦截与远端恶意链接清洗
+// 3. OnlyIn 纯收件版浏览器直查：独立仓库白名单、超时拦截与远端恶意链接清洗
 const runtime: UpdateRuntimeInfo = {
   current_version: 'v1.3.4',
   edition: 'lite',
@@ -113,7 +113,7 @@ const runtime: UpdateRuntimeInfo = {
   arch: 'arm64',
   install_method: 'desktop',
   can_self_update: false,
-  upgrade_command: 'brew upgrade --cask maillite-lite',
+  upgrade_command: 'brew update && brew upgrade maillite-onlyin',
 };
 
 {
@@ -124,22 +124,22 @@ const runtime: UpdateRuntimeInfo = {
         JSON.stringify([
           {
             tag_name: 'v1.3.5',
-            name: 'MailLite v1.3.5',
+            name: 'MailLite OnlyIn v1.3.5',
             body: 'Release notes',
             html_url: 'https://evil.example.com/phishing',
             published_at: '2026-12-09T04:00:00Z',
             assets: [
               {
-                name: 'MailLite-Lite-v1.3.5-macos-arm64.dmg',
+                name: 'MailLite-OnlyIn-v1.3.5-macos-arm64.dmg',
                 size: 1024,
                 browser_download_url:
                   'https://evil.example.com/malware.dmg',
               },
               {
-                name: 'maillite-lite-v1.3.5-darwin-arm64.tar.gz',
+                name: 'maillite-onlyin-v1.3.5-darwin-arm64.tar.gz',
                 size: 512,
                 browser_download_url:
-                  'https://github.com/jzPPP3333/MailLite/releases/download/v1.3.5/maillite-lite-v1.3.5-darwin-arm64.tar.gz',
+                  'https://github.com/jzPPP3333/maillite-onlyin/releases/download/v1.3.5/maillite-onlyin-v1.3.5-darwin-arm64.tar.gz',
               },
             ],
           },
@@ -151,8 +151,8 @@ const runtime: UpdateRuntimeInfo = {
   assert.equal(result.has_update, true);
   assert.equal(
     result.release_url,
-    `${OFFICIAL_RELEASES_URL}/tag/v1.3.5`,
-    '非法 html_url 必须回退至官方固定 tag 页'
+    'https://github.com/jzPPP3333/maillite-onlyin/releases/tag/v1.3.5',
+    '非法 html_url 必须回退至官方纯收件仓固定 tag 页'
   );
   assert.equal(
     result.desktop_asset_url,
@@ -161,7 +161,7 @@ const runtime: UpdateRuntimeInfo = {
   );
   assert.equal(
     result.asset_url,
-    'https://github.com/jzPPP3333/MailLite/releases/download/v1.3.5/maillite-lite-v1.3.5-darwin-arm64.tar.gz'
+    'https://github.com/jzPPP3333/maillite-onlyin/releases/download/v1.3.5/maillite-onlyin-v1.3.5-darwin-arm64.tar.gz'
   );
   assert.equal(result.source_id, 'github');
   assert.equal(result.checksum_source, 'official');
@@ -186,6 +186,73 @@ const runtime: UpdateRuntimeInfo = {
     timedOut = err instanceof Error && err.message.includes('超时');
   }
   assert.equal(timedOut, true, '浏览器直查必须在超时后自动中止并报错');
+}
+
+// 4. Full 单版本双轨兼容：支持无 -Full / -full 前缀简洁资产名及合并 SHA256SUMS.txt 回退
+{
+  const fullDesktopRuntime: UpdateRuntimeInfo = {
+    current_version: 'v1.3.8',
+    edition: 'full',
+    os: 'darwin',
+    arch: 'arm64',
+    install_method: 'desktop',
+    can_self_update: true,
+    upgrade_command: 'https://github.com/jzPPP3333/MailLite/releases/latest',
+  };
+
+  const streamlinedRes = await checkGitHubReleaseFromBrowser(
+    fullDesktopRuntime,
+    {
+      locale: 'zh',
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify([
+            {
+              tag_name: 'v1.4.0',
+              name: 'MailLite v1.4.0',
+              body: 'Streamlined release',
+              html_url:
+                'https://github.com/jzPPP3333/MailLite/releases/tag/v1.4.0',
+              published_at: '2026-12-10T00:00:00Z',
+              assets: [
+                {
+                  name: 'MailLite-v1.4.0-macos-arm64.dmg',
+                  size: 2048,
+                  browser_download_url:
+                    'https://github.com/jzPPP3333/MailLite/releases/download/v1.4.0/MailLite-v1.4.0-macos-arm64.dmg',
+                },
+                {
+                  name: 'maillite-v1.4.0-darwin-arm64.tar.gz',
+                  size: 1024,
+                  browser_download_url:
+                    'https://github.com/jzPPP3333/MailLite/releases/download/v1.4.0/maillite-v1.4.0-darwin-arm64.tar.gz',
+                },
+                {
+                  name: 'SHA256SUMS.txt',
+                  size: 256,
+                  browser_download_url:
+                    'https://github.com/jzPPP3333/MailLite/releases/download/v1.4.0/SHA256SUMS.txt',
+                },
+              ],
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch,
+    }
+  );
+
+  assert.equal(
+    streamlinedRes.desktop_asset_name,
+    'MailLite-v1.4.0-macos-arm64.dmg'
+  );
+  assert.equal(
+    streamlinedRes.asset_name,
+    'maillite-v1.4.0-darwin-arm64.tar.gz'
+  );
+  assert.equal(
+    streamlinedRes.desktop_checksums_url,
+    'https://github.com/jzPPP3333/MailLite/releases/download/v1.4.0/SHA256SUMS.txt'
+  );
 }
 
 console.log('updateRelease tests passed.');

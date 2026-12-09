@@ -16,32 +16,18 @@
 
 <p align="left">
   <strong>English</strong> | <a href="README.md">简体中文</a> &nbsp;·&nbsp;
-  <a href="#editions">Editions</a> · <a href="#features">Features</a> · <a href="#quick-start">Quick Start</a> · <a href="#keyboard-shortcuts">Shortcuts</a> · <a href="#otp-and-query-api">OTP API</a> · <a href="#provider-presets">Presets</a> · <a href="#cli-flags-and-environment-variables">Configuration</a>
+  <a href="#features">Features</a> · <a href="#quick-start">Quick Start</a> · <a href="#keyboard-shortcuts">Shortcuts</a> · <a href="#otp-and-query-api">OTP API</a> · <a href="#provider-presets">Presets</a> · <a href="#cli-flags-and-environment-variables">Configuration</a>
 </p>
 
-MailLite is a self-hosted multi-mailbox client and verification-code (OTP) aggregator that runs on your own machine. It is built for managing multiple IMAP accounts in one place and pulling OTP codes into test or signup scripts without exposing private mail to third-party services.
+MailLite is a self-hosted multi-mailbox client and verification-code (OTP) aggregator that runs on your own machine. It is built for managing multiple IMAP/SMTP accounts in one place and pulling OTP codes into test or signup scripts without exposing private mail to third-party services.
 
 The server compiles into a single 14–15 MB binary (`CGO_ENABLED=0`, embedding the React frontend and pure-Go SQLite FTS5) and typically uses 30–50 MB of RAM with dozens of active IMAP accounts. Alongside the CLI binary and Docker image, native desktop apps (Wails v3) are available for macOS, Windows, and Linux. All credentials and messages stay encrypted on local disk.
 
-| Three-Pane Inbox (`/`) | `TeleMail` Chat View (`/tg`) & OTP Audit | Lite Read-Only `TeleMail` (`/tg`) |
-| :---: | :---: | :---: |
-| ![Three-Pane Inbox](docs/screenshots/classic-workbench-en-v1.3.1.webp) | ![TeleMail OTP Bot & Audit Drawer](docs/screenshots/telemail-otp-bot-en-v1.3.1.webp) | ![Lite TeleMail](docs/screenshots/lite-telemail-en-v1.3.1.webp) |
+> **Need a read-only zero-outbound build?** The pure read-only edition (with all SMTP, online translation, external push, and self-update source files physically removed) now lives in its own repository: **[`maillite-onlyin`](https://github.com/jzPPP3333/maillite-onlyin)** (see [EDITIONS.md](EDITIONS.md)).
 
----
-
-## Editions
-
-Every release builds two separate binaries using Go build tags (`-tags lite`) and frontend tree-shaking. Both ship as single-binary CLI executables, Docker images, and desktop installers (see [EDITIONS.md](EDITIONS.md) for compile-time details).
-
-| Edition | When to Use | Included Features | Excluded at Compile Time |
-| --- | --- | --- | --- |
-| **Lite Edition** (`maillite-lite-*` / `MailLite-Lite-*`) | Read-only inbox aggregation and OTP extraction; the binary connects only to your configured IMAP servers | `IMAP IDLE` sync, `/` 3-pane and `/tg` chat views, `Inbox / Sent / Spam` separation, split proxy routing, offline SVG brand icons, 5-second delete `Undo`, Image/PDF preview, `.eml` export, `?redact=1` OTP API, mobile QR PWA | Excludes SMTP sending, online translation, iOS Bark, Telegram Bot, and self-update code & HTTP routes |
-| **Full Edition** (`maillite-full-*` / `MailLite-Full-*`) | Daily two-way email, message translation, and mobile notifications | Everything in Lite + SMTP compose/reply/forward (`Cc/Bcc`, local draft recovery, clipboard image paste, remote `Sent` sync), `zh-CN ⇄ en` translation, Bark/TG alerts, TOTP 2FA, `SHA256SUMS.txt` verified self-update | Nothing excluded; auto pre-translation is off by default and translation can be disabled entirely |
-
-You can verify that a `Lite` binary (CLI or desktop) contains no SMTP, push, or translation client symbols:
-```bash
-strings ./maillite-lite-* | grep -E "(translate\.google|api\.telegram\.org|api\.day\.app|net/smtp)" || echo "CLEAN: no outbound SMTP/push/translation symbols"
-```
+| Three-Pane Inbox (`/`) | `TeleMail` Chat View (`/tg`) & OTP Audit |
+| :---: | :---: |
+| ![Three-Pane Inbox](docs/screenshots/classic-workbench-en-v1.3.1.webp) | ![TeleMail OTP Bot & Audit Drawer](docs/screenshots/telemail-otp-bot-en-v1.3.1.webp) |
 
 ---
 
@@ -52,7 +38,7 @@ strings ./maillite-lite-* | grep -E "(translate\.google|api\.telegram\.org|api\.
 - **Separate Inbox, Sent, and Spam**: Spam is kept out of the main inbox by default, while the OTP view still checks across folders so verification emails caught by spam filters are not missed.
 - **Simple forms & secondary menus**: Adding an account asks only for email and app password up front (host, port, and proxy fold under Advanced Options); layout switches, image rules, and `.eml` export live in `⋯` and `⌘K`.
 - **Offline icons, context menu & media strip**: Shares a graphite dark palette with 26 offline SVG brand icons; `/tg` adds right-click menus, a 76px image/video strip with index badges, lightbox playback, contact aliases, and 5-second `Undo`.
-- **Two-way compose, threading & drafts (Full)**: `/` and `/tg` share a composer where replies leave the subject blank and auto-fill `Re:` on send, with `Reply-To` and `References`, `Cc / Bcc`, draft image thumbnails, video/file paste, `Sent` sync, and direct feedback.
+- **Two-way compose, threading & drafts**: `/` and `/tg` share a composer where replies leave the subject blank and auto-fill `Re:` on send, with `Reply-To` and `References`, `Cc / Bcc`, draft image thumbnails, video/file paste, `Sent` sync, and direct feedback.
 
 ### Cross-Platform Desktop App (Wails v3)
 - **Three connection modes switchable at runtime** (rolls back automatically if a target fails to connect):
@@ -66,13 +52,13 @@ strings ./maillite-lite-* | grep -E "(translate\.google|api\.telegram\.org|api\.
 - **Local regex OTP extraction**: No LLM SDKs and no telemetry; the pinned **OTP Bot** in `/tg` extracts 4–8 character numeric or alphanumeric verification codes and confirmation links locally.
 - **Redacted tokens & RAM audit log**: The `Connect & Audit` (`Alt+I`) drawer manages read-only `mht_*` tokens, provides `?redact=1` commands (omitting bodies and snippets), and keeps the last 50 API calls in RAM only.
 - **Sandboxed HTML & tracker blocking**: Renders HTML mail in script-disabled containers, blocks tracking pixels, remote CSS URLs, and external fonts by default, adapts dark-mode rules, and avoids white flashes on switch.
-- **Secret masking before translation (Full)**: Replaces OTPs, tokenized links, and long secrets locally with `[[MHS_0]]` placeholders before `zh-CN ⇄ en` translation (security mail skips auto-translation).
+- **Secret masking before translation**: Replaces OTPs, tokenized links, and long secrets locally with `[[MHS_0]]` placeholders before `zh-CN ⇄ en` translation (security mail skips auto-translation, and translation can be disabled in Settings).
 - **Encrypted storage & HTTP guards**: Encrypts account credentials with `AES-256-GCM`, paired with same-origin CSRF checks, loopback/DNS-rebinding guards, and per-IP failed-login cooldowns.
 
 ### Proxy Split Routing & Mobile Access
 - **Split routing & fail-closed custom proxies**: International providers route via HTTP/SOCKS5 proxy while Chinese providers connect `DIRECT`; accounts with a custom proxy fail closed instead of falling back to direct if unreachable.
 - **Preserves unread state & backfills history**: Fetches mail with `BODY.PEEK[]` so messages remain unread on the origin server; supports batched newest-to-oldest historical sync that resumes after restarts and yields priority to incoming OTP mail.
-- **Single-use QR PWA & mobile alerts**: Scan a 120s one-time QR code for a revocable 30-day `HMAC-SHA256` mobile session; Full Edition adds iOS Bark auto-copy and Telegram Bot (`/otp`, `/latest`, `/status`).
+- **Single-use QR PWA & mobile alerts**: Scan a 120s one-time QR code for a revocable 30-day `HMAC-SHA256` mobile session, with optional iOS Bark auto-copy and Telegram Bot (`/otp`, `/latest`, `/status`).
 
 ---
 
@@ -80,32 +66,30 @@ strings ./maillite-lite-* | grep -E "(translate\.google|api\.telegram\.org|api\.
 
 ### 1. Desktop App (GUI)
 
-Download `Full` or `Lite` packages for your OS from [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest):
+Download desktop packages for your OS from [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest):
 
 | Platform | Package Files | Notes |
 | --- | --- | --- |
-| **macOS** (11.0+) | `MailLite-*-macos-arm64.dmg` (Apple Silicon)<br/>`MailLite-*-macos-x64.dmg` (Intel) | Drag into `Applications`; if macOS Gatekeeper blocks first launch, run `xattr -cr "/Applications/MailLite.app"` (`MailLite Lite.app` for Lite) |
-| **Windows** (10/11 x64) | `MailLite-*-windows-x64-setup.exe` (Installer)<br/>`MailLite-*-windows-x64-portable.zip` (Portable) | Installer allows choosing the target directory; Portable stores all data in `./data/` |
-| **Linux** (x86_64) | `MailLite-*-linux-amd64.deb` (Debian / Ubuntu)<br/>`MailLite-*-linux-amd64-portable.tar.gz` (Portable) | On Ubuntu 24.04+, `sudo apt install ./MailLite-*.deb` pulls GTK4 / WebKitGTK 6.0 dependencies automatically |
+| **macOS** (11.0+) | `MailLite-Full-*-macos-arm64.dmg` (Apple Silicon)<br/>`MailLite-Full-*-macos-x64.dmg` (Intel) | Drag into `Applications`; if macOS Gatekeeper blocks first launch, run `xattr -cr "/Applications/MailLite.app"` |
+| **Windows** (10/11 x64) | `MailLite-Full-*-windows-x64-setup.exe` (Installer)<br/>`MailLite-Full-*-windows-x64-portable.zip` (Portable) | Installer allows choosing the target directory; Portable stores all data in `./data/` |
+| **Linux** (x86_64) | `MailLite-Full-*-linux-amd64.deb` (Debian / Ubuntu)<br/>`MailLite-Full-*-linux-amd64-portable.tar.gz` (Portable) | On Ubuntu 24.04+, `sudo apt install ./MailLite-Full-*.deb` pulls GTK4 / WebKitGTK 6.0 dependencies automatically |
 
 ### 2. Single-Binary CLI / Background Service
 
 ```bash
 # One-line installer (macOS & Linux · verifies SHA256SUMS.txt)
 curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh
-curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh -s -- --lite
-maillite serve --open          # Start Full Edition and open browser
-maillite-lite serve --open     # Start Lite Edition and open browser
+maillite serve --open          # Start server and open browser
 
 # Homebrew (macOS & Linuxbrew)
 brew tap jzPPP3333/maillite https://github.com/jzPPP3333/MailLite
-brew install maillite          # Read-only Lite: brew install maillite-lite
+brew install maillite
 brew services start maillite
 ```
 
 Or download a standalone binary archive from [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest):
 ```bash
-tar -xzf maillite-full-v1.3.8-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.9-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # Listens on 18888 (loopback guard active); opens http://127.0.0.1:18888
 ./maillite-full-darwin-arm64 service install     # macOS LaunchAgent service: install | status | uninstall
@@ -117,17 +101,16 @@ xattr -cr maillite-full-darwin-arm64
 Works out of the box on Linux servers and NAS platforms (fnOS, Synology, UGREEN, Unraid) via Docker or Compose. On startup, the container detects the host `/data` bind-mount `UID:GID` and drops root privileges automatically (optional `PUID` / `PGID` overrides are also supported); the desktop app can attach to your NAS instance in `Remote` mode.
 
 ```bash
-# GHCR multi-arch image (use :lite instead of :latest for Lite Edition)
+# GHCR multi-arch image
 docker run -d --name maillite --restart unless-stopped -p 18888:18888 \
   -e TZ=UTC -e MAILBOX_ACCESS_PIN="your-passcode" -v ./maillite-data:/data ghcr.io/jzppp3333/maillite:latest
 
-# Docker Compose for Full or Lite (open :18888 or :18888/tg)
+# Docker Compose (open :18888 or :18888/tg)
 MAILBOX_ACCESS_PIN="your-passcode" docker compose up -d
-MAILBOX_ACCESS_PIN="your-passcode" docker compose -f docker-compose.lite.yml up -d
 ```
 
 > **Running behind Cloudflare Tunnel (`cloudflared`), Nginx, or Caddy**:
-> 1. Bind only to loopback and require authentication (`-p 127.0.0.1:18888:18888` in Docker, or `--host 127.0.0.1 --require-auth` with `MAILBOX_ACCESS_PIN`). Enable TOTP 2FA on Full Edition when exposed publicly:
+> 1. Bind only to loopback and require authentication (`-p 127.0.0.1:18888:18888` in Docker, or `--host 127.0.0.1 --require-auth` with `MAILBOX_ACCESS_PIN`). Enable TOTP 2FA when exposed publicly:
 >    ```bash
 >    MAILBOX_ACCESS_PIN="your-passcode" maillite serve --host 127.0.0.1 --port 18888 --require-auth
 >    cloudflared tunnel --url http://127.0.0.1:18888
@@ -139,13 +122,14 @@ MAILBOX_ACCESS_PIN="your-passcode" docker compose -f docker-compose.lite.yml up 
 
 ```bash
 # CLI / Server (pure Go, CGO_ENABLED=0)
-make build-both         # Build bin/mailbox-hub-lite and bin/mailbox-hub
-make run                # Build & run Full Edition (Lite: make run-lite)
-make test               # Run Full + Lite test suites with -race
-make release-all        # Cross-compile all 10 single-binary targets into dist/
+make build              # Build bin/mailbox-hub standalone binary
+make run                # Build & run server
+make test               # Run Go test suite with -race
+make release            # Cross-compile all 5 single-binary CLI targets into dist/
+make sync-lite          # Sync stripped read-only source tree to ../maillite-onlyin
 
 # Wails v3 Desktop App (separate desktop/ Go module)
-make desktop-dmg-both   # macOS: build Full + Lite .app bundles & .dmg files (tests: make desktop-test)
+make desktop-dmg        # macOS: build .app bundle & .dmg installer (tests: make desktop-test)
 ./scripts/package-desktop-windows.ps1 -Edition full   # Windows: build NSIS installer + portable .zip
 ./scripts/package-desktop-linux.sh full               # Linux: build .deb package + portable .tar.gz
 ```
@@ -160,8 +144,8 @@ Three-pane (`/`) and `TeleMail` (`/tg`) share the same shortcuts (automatically 
 | --- | --- | --- |
 | `⌘K` / `Ctrl + K` | `/` & `/tg` | Open search & command palette (FTS5 search, copy latest OTP, switch reading mode & remote images) |
 | `J` / `K` (or `Alt + ↓ / ↑`) | `/` & `/tg` | Move to next / previous message or thread |
-| `C` | `/` & `/tg` *(Full)* | Open compose window |
-| `R` / `A` / `F` | `/` *(Full)* | Reply / Reply All / Forward current message |
+| `C` | `/` & `/tg` | Open compose window |
+| `R` / `A` / `F` | `/` | Reply / Reply All / Forward current message |
 | `S` / `U` | `/` | Toggle Star / toggle Read & Unread |
 | `#` | `/` | Delete current message (shows 5-second `Undo` bar) |
 | `Alt + I` | `/tg` | Toggle right-hand sender OTP/attachment drawer (or `Connect & Audit` inside OTP Bot) |
@@ -229,7 +213,7 @@ curl -s -H "Authorization: Bearer mhb_your_sub_bot_token" \
 
 Also provides `GET /api/bot/v1/getMe` (inspect token scope), `GET /api/bot/v1/otp/list`, and cursor-based polling via `GET /api/bot/v1/getUpdates?offset=0&timeout=20`.
 
-> **Local CLI & AI Agent Extension Hook**: Official Full and Lite releases do not include CLI subcommands for AI coding agents (Claude Code, Codex, Antigravity, OpenClaw, etc.) so private email bodies are never exposed to agents by default. For automation, use the HTTP endpoints above with `?redact=1`. If you want to compile custom local CLI subcommands on your own machine, see the `//go:build custom_agent_cli` hook documented in [docs/local-agent-extension.md](docs/local-agent-extension.md).
+> **Local CLI & AI Agent Extension Hook**: Official releases do not include CLI subcommands for AI coding agents (Claude Code, Codex, Antigravity, OpenClaw, etc.) so private email bodies are never exposed to agents by default. For automation, use the HTTP endpoints above with `?redact=1`. If you want to compile custom local CLI subcommands on your own machine, see the `//go:build custom_agent_cli` hook documented in [docs/local-agent-extension.md](docs/local-agent-extension.md).
 
 ---
 

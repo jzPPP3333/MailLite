@@ -1,23 +1,26 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle, ArrowDown, ArrowLeft, BellOff, Check, CheckCheck, ChevronDown, Code2,
-  FileText, Filter, Image as ImageIcon, Inbox, KeyRound, LayoutList, ListFilter,
-  MailOpen, MessageSquare, PanelLeft, PanelRight, RefreshCw, Search,
+  FileText, Filter, Image as ImageIcon, KeyRound, LayoutList, ListFilter,
+  MailOpen, MessageSquare, PanelRight, RefreshCw, Search,
   ShieldCheck, SlidersHorizontal, X,
 } from 'lucide-react';
 import type { Account, ChatBubbleMessage, SenderThread } from '../../api/client';
 import { getProviderDotColor } from '../../components/ProviderBadge';
-import { useUpdateAvailability } from '../../hooks/useUpdateAvailability';
 import { useI18n } from '../../i18n';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
 import { parseAccountConnectionError } from '../../utils/accountError';
-import { formatUpdateBadgeHint } from '../../utils/updateAvailability';
 import {
   collectThreadAccountIds,
   formatAccountCompactLabel,
   shouldSuppressDuplicateEmailSubtitle,
 } from '../../utils/tgViewSwitchState';
 import type { ActiveChatTarget, TGViewMode } from '../TelegramChatList';
+import {
+  OpticalMailboxCapsule,
+  useMagneticMenuTrack,
+  type OpticalCapsuleVisual,
+} from '../OpticalMailboxCapsule';
 import { getAvatarGradient, getAvatarInitials, inferLocalSenderCategory } from '../tgUtils';
 import { SenderAvatar } from '../../components/SenderAvatar';
 import {
@@ -221,17 +224,15 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
     linkedAccountIds,
     latestOTPMessage, copiedId, chatDisplayMode, defaultBodyMode,
     allowRemoteImages, attachmentThumbHeight, searchBarOpen, chatSearch, inspectorOpen,
-    sidebarCollapsed, activeUnreadBanner, showUnreadJumpBar, onBackMobile,
-    onExpandSidebar, onOpenPalette, onToggleInspector, onChangeAccountScope,
+    activeUnreadBanner, showUnreadJumpBar, onBackMobile,
+    onOpenPalette, onToggleInspector, onChangeAccountScope,
     onCopyHeaderOTP, onChangeChatDisplayMode, onChangeDefaultBodyMode,
     onToggleAllowRemoteImages, onChangeAttachmentThumbHeight, onToggleSearchBar, onCloseSearchBar,
     onChatSearchChange, onMarkChatAllRead, onSyncAccount, onEditAccount,
     onJumpToFirstUnread,
   } = props;
   const activeThumbPreset = resolveAttachmentThumbPresetKey(attachmentThumbHeight);
-  const { tr } = useI18n();
-  const updateState = useUpdateAvailability();
-  const updateHint = formatUpdateBadgeHint(updateState, tr);
+  const { tr, isEn } = useI18n();
   const { headerTitle, headerSubtitle, isOTPBot, channelAccount } = meta;
   const scopedAccount = accountScopeId > 0 ? accounts.find((a) => a.id === accountScopeId) : undefined;
   const [viewFilterOpen, setViewFilterOpen] = useState(false);
@@ -255,14 +256,54 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
     Boolean(onChangeAccountScope) &&
     (accountScopeId > 0 || scopeAccounts.length > 1);
 
+  const scopeTrack = useMagneticMenuTrack(
+    scopeMenuOpen,
+    `${accountScopeId}:${scopeAccounts.length}`
+  );
+
+  const streamScopeVisual: OpticalCapsuleVisual = useMemo(() => {
+    if (accountScopeId > 0) {
+      const dotCls = scopedAccount
+        ? scopedAccount.status === 'error'
+          ? 'bg-rose-500'
+          : getProviderDotColor(scopedAccount.provider)
+        : 'bg-tg-accent';
+      const label = scopedAccount
+        ? formatAccountCompactLabel(scopedAccount, accounts) || tr('已过滤', 'Filtered')
+        : tr('已过滤', 'Filtered');
+      return {
+        key: `acc:${accountScopeId}:${isEn ? 'en' : 'zh'}`,
+        icon: <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} />,
+        label,
+      };
+    }
+    return {
+      key: `all:${isEn ? 'en' : 'zh'}`,
+      icon: <Filter className="w-2.5 h-2.5 shrink-0" />,
+      label: tr('全部邮箱', 'All Boxes'),
+    };
+  }, [accountScopeId, scopedAccount, accounts, isEn, tr]);
+
   useEffect(() => {
     if (!viewFilterOpen && !scopeMenuOpen) return;
     const closeMenus = () => {
       setViewFilterOpen(false);
       setScopeMenuOpen(false);
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenus();
+      }
+    };
     window.addEventListener('click', closeMenus);
-    return () => window.removeEventListener('click', closeMenus);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      window.removeEventListener('click', closeMenus);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
   }, [viewFilterOpen, scopeMenuOpen]);
 
   useEffect(() => {
@@ -274,38 +315,10 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
   return (
     <>
       <header
-        className={`h-13.5 px-3.5 sm:px-5 bg-white/95 dark:bg-tg-canvas/95 backdrop-blur-md border-b border-black/[0.08] dark:border-white/[0.09] flex items-center justify-between gap-2.5 shrink-0 z-20 desktop-drag-region ${
-          sidebarCollapsed ? 'desktop-tg-collapsed-header' : ''
-        }`}
+        className="tg-stream-header h-13.5 px-3.5 sm:px-5 bg-white/95 dark:bg-tg-canvas/95 backdrop-blur-md border-b border-black/[0.08] dark:border-white/[0.09] flex items-center justify-between gap-2.5 shrink-0 z-35 desktop-drag-region"
       >
-        {/* 左侧：展开边栏按钮（边栏收起时同步露出三栏切换胶囊）+ 移动端返回 + 联系人标题与邮箱副标题 */}
+        {/* 左侧：移动端返回 + 联系人标题与邮箱副标题（左栏原位卷帘收拢时，顶栏与底边线一体连续跟进） */}
         <div className="flex items-center gap-2 min-w-0">
-          {sidebarCollapsed && onExpandSidebar && (
-            <button
-              type="button"
-              onClick={onExpandSidebar}
-              title={
-                updateHint
-                  ? `${tr('显示边栏', 'Show sidebar')} · ${updateHint}`
-                  : tr('显示边栏', 'Show sidebar')
-              }
-              aria-label={
-                updateHint
-                  ? `${tr('显示边栏', 'Show sidebar')} · ${updateHint}`
-                  : tr('显示边栏', 'Show sidebar')
-              }
-              className="relative hidden md:flex w-7.5 h-7.5 rounded-full tg-mac-icon-btn items-center justify-center shrink-0 cursor-pointer"
-            >
-              <PanelLeft className="w-3.5 h-3.5" />
-              {updateState.hasUpdate && (
-                <span
-                  aria-hidden="true"
-                  data-update-dot="1"
-                  className="pointer-events-none absolute top-0 right-0 w-2 h-2 rounded-full bg-tg-accent dark:bg-tg-accent-soft ring-[1.5px] ring-white dark:ring-tg-canvas"
-                />
-              )}
-            </button>
-          )}
 
           <button
             type="button"
@@ -318,6 +331,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
 
           <button
             type="button"
+            data-tg-inspector-toggle="1"
             onClick={onToggleInspector}
             title={tr('点击查看联系人详情、待办与往来附件 (Alt+I)', 'Toggle contact inspector (Alt+I)')}
             className="flex items-center gap-2 py-1 px-2 -ml-1.5 rounded-xl hover:bg-black/[0.045] dark:hover:bg-white/[0.06] transition-colors cursor-pointer min-w-0 text-left"
@@ -386,96 +400,61 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
           </button>
 
           {showHeaderScopeControl && onChangeAccountScope && (
-            <div className="relative shrink-0">
-              {accountScopeId > 0 ? (
-                <div className="inline-flex items-center rounded-full bg-tg-accent/12 dark:bg-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft text-[10.5px] font-medium">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setViewFilterOpen(false);
-                      setScopeMenuOpen((v) => !v);
-                    }}
-                    title={tr(
-                      '点击切换当前对话的收件邮箱筛选范围',
-                      'Switch mailbox filter for this conversation'
-                    )}
-                    className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-l-full hover:bg-tg-accent/15 dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-                  >
-                    <Filter className="w-2.5 h-2.5 shrink-0" />
-                    <span className="max-w-[104px] truncate">
-                      {formatAccountCompactLabel(scopedAccount, accounts) || tr('已过滤', 'Filtered')}
-                    </span>
-                    <ChevronDown className="w-2.5 h-2.5 opacity-75 shrink-0" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setScopeMenuOpen(false);
-                      onChangeAccountScope(0);
-                    }}
-                    title={tr('取消单邮箱过滤，显示全部收件箱消息', 'Clear mailbox filter')}
-                    aria-label={tr('取消单邮箱过滤', 'Clear mailbox filter')}
-                    className="pr-1.5 pl-0.5 py-0.5 rounded-r-full hover:bg-tg-accent/18 dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
-                  >
-                    <X className="w-2.5 h-2.5" />
-                  </button>
+            <div className="relative shrink-0 desktop-no-drag">
+              <OpticalMailboxCapsule
+                visual={streamScopeVisual}
+                scoped={accountScopeId > 0}
+                open={scopeMenuOpen}
+                size="sm"
+                title={
+                  accountScopeId > 0
+                    ? tr(
+                        '点击切换当前对话的其他关联邮箱',
+                        'Switch mailbox filter for this conversation'
+                      )
+                    : tr(
+                        `按单个收件邮箱筛选本会话（共 ${scopeAccounts.length} 个关联邮箱）`,
+                        `Filter this conversation by mailbox (${scopeAccounts.length} mailboxes)`
+                      )
+                }
+                clearTitle={tr('取消单邮箱过滤，返回全部邮箱', 'Clear mailbox filter')}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setViewFilterOpen(false);
+                  setScopeMenuOpen((v) => !v);
+                }}
+                onClear={() => {
+                  setScopeMenuOpen(false);
+                  onChangeAccountScope(0);
+                }}
+              />
+
+              <div
+                role="menu"
+                data-menu-open={scopeMenuOpen ? '1' : '0'}
+                aria-hidden={!scopeMenuOpen}
+                onClick={(e) => e.stopPropagation()}
+                className="absolute left-0 top-7.5 z-40 w-60 p-1.5 rounded-2xl tg-mac-menu tg-mailbox-lens-menu text-xs text-[#1d1d1f] dark:text-tg-text desktop-no-drag"
+              >
+                <div className="px-2.5 py-1 text-[10.5px] font-semibold text-[#8e8e93]">
+                  {tr('选择收件邮箱筛选本对话', 'Select Mailbox for Conversation')}
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setViewFilterOpen(false);
-                    setScopeMenuOpen((v) => !v);
-                  }}
-                  title={tr(
-                    `按单个收件邮箱筛选本会话（共 ${scopeAccounts.length} 个关联邮箱）`,
-                    `Filter this conversation by mailbox (${scopeAccounts.length} mailboxes)`
-                  )}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium transition-colors cursor-pointer ${
-                    scopeMenuOpen
-                      ? 'bg-tg-accent text-white shadow-2xs'
-                      : 'bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#6e6e73] dark:text-tg-muted'
-                  }`}
-                >
-                  <Filter className="w-2.5 h-2.5 shrink-0" />
-                  <span>{tr('全部邮箱', 'All Boxes')}</span>
-                  <ChevronDown className="w-2.5 h-2.5 opacity-75 shrink-0" />
-                </button>
-              )}
 
-              {scopeMenuOpen && (
                 <div
-                  onClick={(e) => e.stopPropagation()}
-                  className="absolute left-0 top-7.5 z-40 w-60 p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in"
+                  ref={scopeTrack.trackRef}
+                  onMouseLeave={scopeTrack.handleTrackMouseLeave}
+                  className="relative space-y-0.5"
                 >
-                  <div className="px-2.5 py-1 text-[10.5px] font-semibold text-[#8e8e93]">
-                    {tr('按收件邮箱筛选本对话', 'Filter Conversation by Mailbox')}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onChangeAccountScope(0);
-                      setScopeMenuOpen(false);
-                    }}
-                    className={`w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                      accountScopeId === 0
-                        ? 'bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft font-semibold'
-                        : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.09]'
-                    }`}
-                  >
-                    <span className="inline-flex items-center gap-2 min-w-0">
-                      <Inbox className="w-3.5 h-3.5 shrink-0 opacity-80" />
-                      <span className="truncate">
-                        {tr('全部关联邮箱', 'All Connected Mailboxes')}
-                      </span>
-                    </span>
-                    {accountScopeId === 0 && <Check className="w-3.5 h-3.5 shrink-0" />}
-                  </button>
-
-                  <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
+                  <div
+                    ref={scopeTrack.activeBgRef}
+                    aria-hidden="true"
+                    className="tg-mailbox-active-bg"
+                  />
+                  <div
+                    ref={scopeTrack.hoverMagnetRef}
+                    aria-hidden="true"
+                    className="tg-mailbox-hover-magnet"
+                  />
 
                   {scopeAccounts.map((acc) => {
                     const active = accountScopeId === acc.id;
@@ -490,22 +469,25 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                       <button
                         key={acc.id}
                         type="button"
+                        role="menuitem"
+                        data-active-option={active ? '1' : '0'}
+                        onMouseEnter={scopeTrack.handleOptionMouseEnter}
                         onClick={() => {
                           onChangeAccountScope(active ? 0 : acc.id);
                           setScopeMenuOpen(false);
                         }}
-                        className={`w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                        className={`relative z-[1] w-full px-2.5 py-1.5 rounded-[11px] flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
                           active
-                            ? 'bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft font-semibold'
-                            : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.09]'
+                            ? 'text-tg-accent-ink dark:text-[#8cc8ff] font-semibold'
+                            : ''
                         }`}
                       >
                         <span className="flex items-center gap-2 min-w-0">
                           <span className={`w-2 h-2 rounded-full shrink-0 ${dotCls}`} />
                           <span className="min-w-0">
-                            <span className="block truncate">{primaryLabel}</span>
+                            <span className="block truncate leading-tight">{primaryLabel}</span>
                             {showSubEmail && (
-                              <span className="block text-[10px] font-normal text-[#86868b] dark:text-tg-subtle truncate">
+                              <span className="block text-[10px] font-normal text-[#86868b] dark:text-tg-subtle truncate mt-0.5">
                                 {acc.email}
                               </span>
                             )}
@@ -515,19 +497,19 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                       </button>
                     );
                   })}
-
-                  {activeChat.kind === 'sender' &&
-                    scopeAccounts.length <= 1 &&
-                    accounts.length > 1 && (
-                      <div className="mt-1 px-2.5 py-1 text-[10.5px] text-[#86868b] dark:text-tg-subtle border-t border-black/[0.06] dark:border-white/[0.08]">
-                        {tr(
-                          '此联系人目前仅在上述邮箱有往来邮件',
-                          'This contact only has messages in the mailbox above'
-                        )}
-                      </div>
-                    )}
                 </div>
-              )}
+
+                {activeChat.kind === 'sender' &&
+                  scopeAccounts.length <= 1 &&
+                  accounts.length > 1 && (
+                    <div className="mt-1 px-2.5 py-1 text-[10.5px] text-[#86868b] dark:text-tg-subtle border-t border-black/[0.06] dark:border-white/[0.08]">
+                      {tr(
+                        '此联系人目前仅在上述邮箱有往来邮件',
+                        'This contact only has messages in the mailbox above'
+                      )}
+                    </div>
+                  )}
+              </div>
             </div>
           )}
 
@@ -829,19 +811,21 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
             </button>
           )}
 
-          {/* 3. 右侧联系人信息侧栏开关 */}
+          {/* 3. 右侧联系人信息侧栏开关（方案 B 全高右岛展开时原位交棒给右栏右上角同坐标开关，消除相邻双关闭按钮冗余） */}
           <button
             type="button"
+            data-tg-inspector-toggle="1"
+            data-tg-header-inspector-btn="1"
             onClick={onToggleInspector}
             title={tr('显示/隐藏联系人信息 (Alt+I)', 'Toggle contact info (Alt+I)')}
             aria-label={tr('显示联系人信息', 'Show contact info')}
-            className={`w-7.5 h-7.5 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+            className={`tg-header-inspector-btn w-7.5 h-7.5 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
               inspectorOpen
                 ? 'bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft ring-1 ring-tg-accent/30'
                 : 'tg-mac-icon-btn'
             }`}
           >
-            <PanelRight className="w-3.5 h-3.5" />
+            <PanelRight className="w-3.5 h-3.5 shrink-0" />
           </button>
         </div>
       </header>
@@ -849,7 +833,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
       {channelAccount && channelAccount.status === 'error' && channelAccount.last_error && (() => {
         const parsedErr = parseAccountConnectionError(channelAccount.last_error);
         return (
-          <div className="px-4 py-2.5 bg-rose-50/95 dark:bg-rose-950/40 border-b border-rose-200/85 dark:border-rose-500/30 flex flex-wrap items-start justify-between gap-2.5 shrink-0 z-10 text-xs">
+          <div className="tg-channel-error-bar px-4 py-2.5 bg-rose-50/95 dark:bg-rose-950/40 border-b border-rose-200/85 dark:border-rose-500/30 flex flex-wrap items-start justify-between gap-2.5 shrink-0 z-10 text-xs">
             <div className="min-w-0 flex-1 flex items-start gap-2">
               <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
               <div className="min-w-0 space-y-1">
@@ -894,7 +878,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
       })()}
 
       {activeUnreadBanner && showUnreadJumpBar && (
-        <div className="px-4 py-1.5 bg-white/95 dark:bg-tg-canvas/95 border-b border-black/[0.07] dark:border-white/[0.08] flex items-center justify-between gap-2 shrink-0 z-10 text-xs">
+        <div className="tg-unread-jump-bar px-4 py-1.5 bg-white/95 dark:bg-tg-canvas/95 backdrop-blur-md border-b border-black/[0.07] dark:border-white/[0.08] flex items-center justify-between gap-2 shrink-0 z-15 text-xs">
           <span className="text-tg-accent-ink dark:text-tg-accent-soft font-medium truncate tabular-nums">
             {tr(
               `本次打开共有 ${activeUnreadBanner.count} 封未读新消息`,

@@ -32,12 +32,12 @@ func TestCompareSemVerAndExpectedNames(t *testing.T) {
 	if got := ExpectedAssetName("full", "1.2.0", "darwin", "arm64"); got != "maillite-full-v1.2.0-darwin-arm64.tar.gz" {
 		t.Fatalf("unexpected darwin asset name: %q", got)
 	}
-	if got := ExpectedAssetName("lite", "v1.2.0", "windows", "amd64"); got != "maillite-lite-v1.2.0-windows-amd64.zip" {
+	if got := ExpectedAssetName("lite", "v1.2.0", "windows", "amd64"); got != "maillite-onlyin-v1.2.0-windows-amd64.zip" {
 		t.Fatalf("unexpected windows asset name: %q", got)
 	}
 
 	cmdBrewLite := BuildUpgradeCommand(InstallHomebrew, "lite", "darwin")
-	if cmdBrewLite != "brew update && brew upgrade maillite-lite" {
+	if cmdBrewLite != "brew update && brew upgrade maillite-onlyin" {
 		t.Fatalf("unexpected brew lite upgrade command: %q", cmdBrewLite)
 	}
 	cmdDockerFull := BuildUpgradeCommand(InstallDocker, "full", "linux")
@@ -53,7 +53,7 @@ func TestCompareSemVerAndExpectedNames(t *testing.T) {
 	if cmdWinLite == cmdWinFull {
 		t.Fatalf("Windows Lite 与 Full 升级指引应明确区分: %q", cmdWinLite)
 	}
-	if !strings.Contains(cmdWinLite, "maillite-lite-") || !strings.Contains(cmdWinFull, "maillite-full-") {
+	if !strings.Contains(cmdWinLite, "maillite-onlyin-") || !strings.Contains(cmdWinFull, "maillite-full-") {
 		t.Fatalf("Windows 升级指引应指明对应发行版压缩包: lite=%q, full=%q", cmdWinLite, cmdWinFull)
 	}
 
@@ -62,7 +62,7 @@ func TestCompareSemVerAndExpectedNames(t *testing.T) {
 		t.Fatalf("unexpected desktop upgrade command: %q", cmdDesktopFull)
 	}
 	cmdDesktopLite := BuildUpgradeCommand(InstallDesktop, "lite", "windows")
-	if cmdDesktopLite != "https://github.com/jzPPP3333/MailLite/releases/latest" {
+	if cmdDesktopLite != "https://github.com/jzPPP3333/maillite-onlyin/releases/latest" {
 		t.Fatalf("unexpected desktop lite upgrade command: %q", cmdDesktopLite)
 	}
 }

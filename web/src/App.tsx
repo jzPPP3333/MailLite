@@ -28,6 +28,7 @@ import { AccountModal } from './components/AccountModal';
 import { CommandPalette } from './components/CommandPalette';
 import { SettingsModal } from './components/SettingsModal';
 import { UpdateModal } from './components/UpdateModal';
+import { WallpaperStage } from './components/WallpaperStage';
 import { IS_LITE_EDITION } from './edition';
 import {
   createMessageDetailCache,
@@ -38,6 +39,7 @@ import {
   mergeSilentRefreshSnapshot,
   mergeUniquePage,
 } from './utils/pagination';
+import { startPaneCollapseTransition } from './utils/paneMotionCoordinator';
 import {
   clearFocusMessageFromLocation,
   peekFocusMessageFromLocation,
@@ -213,14 +215,15 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   });
   filterRef.current = { selectedFilter, selectedAccountId, debouncedSearch };
 
-  const toggleDesktopSidebar = (collapsed: boolean) => {
+  const toggleDesktopSidebar = useCallback((collapsed: boolean) => {
+    startPaneCollapseTransition(410);
     setSidebarCollapsed(collapsed);
     try {
       localStorage.setItem('mh_sidebar_collapsed', collapsed ? '1' : '0');
     } catch {
       // ignore
     }
-  };
+  }, []);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -1174,6 +1177,25 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       };
 
       if (
+        !isEditable &&
+        ((ev.altKey && (ev.key.toLowerCase() === 'b' || ev.code === 'KeyB')) ||
+          ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && ev.key === '\\'))
+      ) {
+        ev.preventDefault();
+        startPaneCollapseTransition(410);
+        setSidebarCollapsed((prev) => {
+          const next = !prev;
+          try {
+            localStorage.setItem('mh_sidebar_collapsed', next ? '1' : '0');
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+        return;
+      }
+
+      if (
         ev.altKey &&
         !isEditable &&
         (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') &&
@@ -1371,10 +1393,11 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   return (
     <div className="h-dvh w-screen flex overflow-hidden bg-white md:bg-[#ebeef3] text-[#1d1d1f] dark:bg-tg-canvas md:dark:bg-[#111113] dark:text-tg-text md:p-2.5 md:gap-2.5 relative desktop-workbench-shell">
+      <WallpaperStage target="classic" resolvedTheme={resolvedTheme} />
       {/* 仅在顶部 10px 外沿缝隙提供原生拖窗热区，避免根容器挂载 desktop-drag-region 导致子面板与所有弹窗继承拖拽属性 */}
       <div
         aria-hidden="true"
-        className="hidden md:block absolute inset-x-0 top-0 h-2.5 z-0 desktop-drag-region"
+        className="hidden md:block absolute inset-x-0 top-0 h-2.5 z-1 desktop-drag-region"
       />
       <Sidebar
         counts={counts}
@@ -1390,6 +1413,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         onCollapseDesktop={() => toggleDesktopSidebar(true)}
+        onExpandDesktop={() => toggleDesktopSidebar(false)}
         onSelectFilter={handleSelectFilter}
         onOpenCompose={!IS_LITE_EDITION ? handleOpenNewCompose : undefined}
         onClickFeedback={handleSidebarFeedbackClick}
@@ -1492,7 +1516,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       <div
         className={`${
           mobileReading ? 'flex' : 'hidden md:flex'
-        } flex-1 min-w-0 h-full`}
+        } flex-1 min-w-0 h-full relative z-10`}
       >
         <MessageDetail
           detail={detail}

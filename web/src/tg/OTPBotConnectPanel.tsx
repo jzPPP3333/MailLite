@@ -214,7 +214,7 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
   const legacyCurl = `curl -s -H "Authorization: Bearer ${legacyPlaceholder}" "${origin}/api/v1/otp/latest?redact=1&wait=25s"`;
 
   return (
-    <div className="space-y-3.5">
+    <div className="tg-otp-connect-panel space-y-3.5">
       {/* 1. 已签发零正文 Agent 子 Bot 列表与 + 新建 /newbot */}
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2 px-0.5">

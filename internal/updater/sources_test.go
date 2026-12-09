@@ -71,7 +71,7 @@ func TestExpectedDesktopAssetNamesAndStagedManifest(t *testing.T) {
 	if got := ExpectedDesktopAssetName("full", "1.3.4", "darwin", "arm64", false); got != "MailLite-Full-v1.3.4-macos-arm64.dmg" {
 		t.Fatalf("unexpected darwin arm64 desktop asset: %q", got)
 	}
-	if got := ExpectedDesktopAssetName("lite", "v1.3.4", "darwin", "amd64", false); got != "MailLite-Lite-v1.3.4-macos-x64.dmg" {
+	if got := ExpectedDesktopAssetName("lite", "v1.3.4", "darwin", "amd64", false); got != "MailLite-OnlyIn-v1.3.4-macos-x64.dmg" {
 		t.Fatalf("unexpected darwin amd64 lite desktop asset: %q", got)
 	}
 	if got := ExpectedDesktopAssetName("full", "v1.3.4", "windows", "amd64", true); got != "MailLite-Full-v1.3.4-windows-x64-portable.zip" {

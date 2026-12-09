@@ -16,6 +16,7 @@ import {
   KeyRound,
   Link2,
   Mail,
+  PanelRight,
   Paperclip,
   Pencil,
   Pin,
@@ -59,6 +60,12 @@ import {
   getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
 } from '../utils/officialFeedback';
+import { markQuietPaneScrolling } from '../utils/paneMotionCoordinator';
+import {
+  isEditableTextEntryElement,
+  shouldAutoDismissInspectorOnFocusOrInput,
+  shouldAutoDismissInspectorOnPointerUp,
+} from '../utils/tgInspectorDismiss';
 import {
   collectThreadAccountIds,
   formatAccountCompactLabel,
@@ -153,6 +160,7 @@ export const TelegramContactInspector: React.FC<
   const [savingAlias, setSavingAlias] = useState(false);
   const [aliasErr, setAliasErr] = useState('');
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
   const inspectorScrollRef = useRef<HTMLDivElement | null>(null);
   const aliasInputRef = useRef<HTMLInputElement | null>(null);
   const unscopedAccountCountsRef = useRef<Record<string, Record<number, number>>>({});
@@ -340,21 +348,170 @@ export const TelegramContactInspector: React.FC<
     currentSenderThread?.account_ids,
   ]);
 
+  const [drawerReady, setDrawerReady] = useState(false);
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => setDrawerReady(true));
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  const lastActiveChatRef = useRef<ActiveChatTarget | null>(activeChat);
+  const lastSenderThreadRef = useRef<SenderThread | null | undefined>(
+    currentSenderThread
+  );
+  if (activeChat) {
+    lastActiveChatRef.current = activeChat;
+    lastSenderThreadRef.current = currentSenderThread;
+  }
+  const displayChat = activeChat ?? lastActiveChatRef.current;
+  const displaySenderThread = activeChat
+    ? currentSenderThread
+    : lastSenderThreadRef.current;
+  const effectiveOpen = Boolean(open && activeChat && drawerReady);
+  const hasPreviewOpen = previewTarget !== null;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // 桌面端右上角短舱悬浮荚：聚焦底部回复/搜索输入框打字，或在对话区空白处轻点时自动轻盈收起
+  useEffect(() => {
+    if (!effectiveOpen || typeof window === 'undefined' || typeof document === 'undefined') {
+      return;
+    }
+    if (window.innerWidth > 0 && window.innerWidth < 768) {
+      return;
+    }
+
+    let downPos: { x: number; y: number } | null = null;
+
+    const isInsideModalOrMenu = (el: Element | null): boolean =>
+      Boolean(
+        el?.closest(
+          '[role="dialog"], [aria-modal="true"], [data-mh-modal-open="1"], [role="menu"]'
+        )
+      );
+
+    const isInsideNonOverlappingReplyDock = (
+      el: Element,
+      drawerEl: HTMLElement | null
+    ): boolean => {
+      const dockEl = el.closest<HTMLElement>('[data-tg-reply-dock="1"]');
+      if (!dockEl) return false;
+      if (!drawerEl) return true;
+      const islandEl =
+        dockEl.querySelector<HTMLElement>('.tg-dock-shrinkable-island') ||
+        dockEl;
+      const dockRect = islandEl.getBoundingClientRect();
+      const drawerRect = drawerEl.getBoundingClientRect();
+      if (drawerRect.width <= 0 || dockRect.width <= 0) return true;
+      return dockRect.right <= drawerRect.left + 4;
+    };
+
+    const handlePointerDown = (ev: PointerEvent) => {
+      if (ev.button !== 0) {
+        downPos = null;
+        return;
+      }
+      downPos = { x: ev.clientX, y: ev.clientY };
+    };
+
+    const handlePointerUp = (ev: PointerEvent) => {
+      const start = downPos;
+      downPos = null;
+      if (!start || ev.button !== 0) return;
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!target) return;
+
+      const drawerEl = drawerRef.current;
+      const travel = Math.hypot(ev.clientX - start.x, ev.clientY - start.y);
+      const selectionText =
+        typeof window.getSelection === 'function'
+          ? window.getSelection()?.toString().trim() || ''
+          : '';
+
+      const textEntryTarget = target.closest(
+        'textarea, input, [contenteditable="true"]'
+      );
+      const isTextEntry = isEditableTextEntryElement(textEntryTarget);
+
+      const roomStage = target.closest<HTMLElement>('[data-tg-room-stage="1"]');
+      const insideAvoidedReplyDock = isInsideNonOverlappingReplyDock(
+        target,
+        drawerEl
+      );
+      const shouldDismiss = shouldAutoDismissInspectorOnPointerUp({
+        insideDrawer: Boolean(drawerEl?.contains(target)),
+        insideRoomStage: Boolean(roomStage),
+        insideToggleTrigger: Boolean(
+          target.closest('[data-tg-inspector-toggle="1"]')
+        ),
+        insideAvoidedReplyDock,
+        isTextEntryTarget: isTextEntry,
+        insideNonInputInteractiveControl:
+          !isTextEntry &&
+          Boolean(
+            target.closest(
+              'button, a, select, label, summary, [role="button"]'
+            )
+          ),
+        insideModalOrMenu: isInsideModalOrMenu(target),
+        hasAttachmentPreviewOpen: hasPreviewOpen,
+        pointerTravelPx: travel,
+        hasActiveTextSelection: selectionText.length > 0,
+      });
+
+      if (shouldDismiss) {
+        onCloseRef.current();
+      }
+    };
+
+    const handleFocusOrInput = (ev: Event) => {
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!target) return;
+      const drawerEl = drawerRef.current;
+      const roomStage = target.closest<HTMLElement>('[data-tg-room-stage="1"]');
+      const insideAvoidedReplyDock = isInsideNonOverlappingReplyDock(
+        target,
+        drawerEl
+      );
+      if (
+        shouldAutoDismissInspectorOnFocusOrInput({
+          insideDrawer: Boolean(drawerEl?.contains(target)),
+          insideRoomStage: Boolean(roomStage),
+          insideModalOrMenu: isInsideModalOrMenu(target),
+          insideAvoidedReplyDock,
+          isTextEntryTarget: isEditableTextEntryElement(target),
+        })
+      ) {
+        onCloseRef.current();
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    document.addEventListener('pointerup', handlePointerUp, true);
+    document.addEventListener('focusin', handleFocusOrInput, true);
+    document.addEventListener('input', handleFocusOrInput, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      document.removeEventListener('pointerup', handlePointerUp, true);
+      document.removeEventListener('focusin', handleFocusOrInput, true);
+      document.removeEventListener('input', handleFocusOrInput, true);
+    };
+  }, [effectiveOpen, hasPreviewOpen]);
+
   // 本地零外联提取「等待中」对方提问与我方跟进承诺
   const waitingEntries = useMemo(
     () => extractWaitingInspectorItems(messagesDesc, 4),
     [messagesDesc]
   );
 
-  if (!open || !activeChat) return null;
+  if (!displayChat) return null;
 
-  const isOTPBot = activeChat.kind === 'otp_bot';
-  const isChannel = activeChat.kind === 'channel';
+  const isOTPBot = displayChat.kind === 'otp_bot';
+  const isChannel = displayChat.kind === 'channel';
   const isOfficialFeedbackBot =
-    activeChat.kind === 'sender' &&
-    isOfficialFeedbackEmail(activeChat.senderAddress || activeChat.senderKey);
+    displayChat.kind === 'sender' &&
+    isOfficialFeedbackEmail(displayChat.senderAddress || displayChat.senderKey);
   const channelAccount = isChannel
-    ? accounts.find((a) => a.id === activeChat.accountId)
+    ? accounts.find((a) => a.id === displayChat.accountId)
     : undefined;
 
   let title = '';
@@ -376,45 +533,45 @@ export const TelegramContactInspector: React.FC<
       channelAccount?.email ||
       tr('邮箱频道', 'Mailbox Channel');
     emailAddr = channelAccount?.email || '';
-    avatarSeed = emailAddr || String(activeChat.accountId);
+    avatarSeed = emailAddr || String(displayChat.accountId);
   } else {
     title = isOfficialFeedbackBot
       ? getOfficialFeedbackBotName(tr)
-      : currentSenderThread?.custom_name?.trim() ||
-        currentSenderThread?.sender_name?.trim() ||
-        activeChat.senderName?.trim() ||
+      : displaySenderThread?.custom_name?.trim() ||
+        displaySenderThread?.sender_name?.trim() ||
+        displayChat.senderName?.trim() ||
         messagesDesc.find(
           (m) => m.direction !== 'outbound' && m.from_name?.trim()
         )?.from_name ||
-        activeChat.senderAddress ||
-        activeChat.senderKey;
+        displayChat.senderAddress ||
+        displayChat.senderKey;
     emailAddr =
-      activeChat.senderAddress ||
-      (activeChat.senderKey.includes('@') ? activeChat.senderKey : '');
-    avatarSeed = activeChat.senderKey;
-    catOverride = currentSenderThread?.category_override || '';
-    sceneOverride = currentSenderThread?.scene_override || '';
+      displayChat.senderAddress ||
+      (displayChat.senderKey.includes('@') ? displayChat.senderKey : '');
+    avatarSeed = displayChat.senderKey;
+    catOverride = displaySenderThread?.category_override || '';
+    sceneOverride = displaySenderThread?.scene_override || '';
     resolvedCat =
-      currentSenderThread?.category ||
+      displaySenderThread?.category ||
       inferLocalSenderCategory(
         emailAddr,
-        activeChat.senderKey,
+        displayChat.senderKey,
         catOverride,
-        currentSenderThread?.otp_count || 0,
-        Boolean(currentSenderThread?.last_verify_url),
-        currentSenderThread?.outbound_count || 0
+        displaySenderThread?.otp_count || 0,
+        Boolean(displaySenderThread?.last_verify_url),
+        displaySenderThread?.outbound_count || 0
       );
     resolvedScene =
-      currentSenderThread?.scene ||
+      displaySenderThread?.scene ||
       inferLocalSenderScene(
         emailAddr,
-        activeChat.senderKey,
+        displayChat.senderKey,
         title,
-        currentSenderThread?.last_subject,
+        displaySenderThread?.last_subject,
         resolvedCat,
         sceneOverride,
-        currentSenderThread?.otp_count || 0,
-        Boolean(currentSenderThread?.last_verify_url)
+        displaySenderThread?.otp_count || 0,
+        Boolean(displaySenderThread?.last_verify_url)
       );
   }
 
@@ -426,10 +583,10 @@ export const TelegramContactInspector: React.FC<
     messagesDesc.length > 0 ? messagesDesc[messagesDesc.length - 1] : null;
 
   const canEditAlias =
-    activeChat.kind === 'sender' &&
+    displayChat.kind === 'sender' &&
     !isOfficialFeedbackBot &&
     Boolean(onUpdateSenderAlias);
-  const currentAlias = currentSenderThread?.custom_name?.trim() || '';
+  const currentAlias = displaySenderThread?.custom_name?.trim() || '';
 
   const startEditAlias = () => {
     if (!canEditAlias) return;
@@ -443,7 +600,7 @@ export const TelegramContactInspector: React.FC<
   };
 
   const commitAlias = async (nextVal: string) => {
-    if (!canEditAlias || !onUpdateSenderAlias || activeChat.kind !== 'sender' || savingAlias) {
+    if (!canEditAlias || !onUpdateSenderAlias || displayChat.kind !== 'sender' || savingAlias) {
       return;
     }
     const clean = nextVal.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80);
@@ -456,7 +613,7 @@ export const TelegramContactInspector: React.FC<
     setSavingAlias(true);
     setAliasErr('');
     try {
-      await onUpdateSenderAlias(activeChat.senderKey, clean);
+      await onUpdateSenderAlias(displayChat.senderKey, clean);
       if (mountedRef.current && activeChatKeyRef.current === targetKey) {
         setEditingAlias(false);
       }
@@ -476,17 +633,21 @@ export const TelegramContactInspector: React.FC<
   };
 
   const cardSurfaceCls =
-    'rounded-2xl bg-white dark:bg-tg-canvas border border-black/[0.06] dark:border-white/[0.07]';
+    'tg-inspector-card rounded-2xl bg-white dark:bg-tg-canvas border border-black/[0.06] dark:border-white/[0.07]';
   const tileBtnBase =
-    'flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-[12px] bg-white hover:bg-black/[0.035] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] border border-black/[0.06] dark:border-white/[0.07] text-[11px] font-medium transition-colors cursor-pointer';
+    'tg-inspector-tile flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-[12px] bg-white hover:bg-black/[0.035] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] border border-black/[0.06] dark:border-white/[0.07] text-[11px] font-medium transition-colors cursor-pointer';
 
   const panelBody = (
     <aside
+      ref={drawerRef}
+      data-open={effectiveOpen ? '1' : '0'}
+      aria-hidden={!effectiveOpen}
+      inert={!effectiveOpen || undefined}
       aria-label={tr('联系人信息侧栏', 'Contact inspector')}
-      className="w-[296px] sm:w-[308px] h-full bg-tg-sidebar-light dark:bg-tg-panel border-l border-black/[0.08] dark:border-white/[0.09] flex flex-col shrink-0 select-none overflow-hidden safe-area-top"
+      className="tg-inspector-floating-drawer flex flex-col select-none overflow-hidden max-md:safe-area-top desktop-no-drag"
     >
-      {/* 极简顶栏（高度 h-13.5 与左栏交通灯行及中栏会话顶栏严格一字水平对齐） */}
-      <div className="h-13.5 px-3.5 flex items-center justify-between shrink-0 desktop-drag-region">
+      {/* 悬浮抽屉紧凑顶栏：桌面端与左栏等高对称，右上角原位承接会话顶栏的 PanelRight 侧栏开关（免移位连点开/关） */}
+      <div className="tg-inspector-topbar h-13.5 md:h-11 px-3.5 border-b border-black/[0.055] dark:border-white/[0.07] flex items-center justify-between shrink-0">
         <span className="text-[11.5px] font-semibold text-[#86868b] dark:text-tg-subtle">
           {isOTPBot || isOfficialFeedbackBot
             ? tr('Bot 详情', 'Bot Info')
@@ -496,15 +657,31 @@ export const TelegramContactInspector: React.FC<
         </span>
         <button
           type="button"
+          data-tg-inspector-close="1"
           onClick={onClose}
-          title={tr('收起侧栏 (Alt+I)', 'Close inspector (Alt+I)')}
-          className="w-6.5 h-6.5 rounded-full hover:bg-black/[0.07] dark:hover:bg-white/[0.1] text-[#86868b] dark:text-tg-muted flex items-center justify-center transition-colors cursor-pointer"
+          title={tr('收起侧栏 (Alt+I / Esc)', 'Close inspector (Alt+I / Esc)')}
+          aria-label={tr('收起联系人信息', 'Close contact info')}
+          className="md:hidden w-6.5 h-6.5 rounded-full hover:bg-black/[0.07] dark:hover:bg-white/[0.1] text-[#86868b] dark:text-tg-muted flex items-center justify-center transition-colors cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
         </button>
+        <button
+          type="button"
+          data-tg-inspector-docked-toggle="1"
+          onClick={onClose}
+          title={tr('收起联系人信息 (Alt+I / Esc)', 'Close contact info (Alt+I / Esc)')}
+          aria-label={tr('收起联系人信息', 'Close contact info')}
+          className="tg-inspector-docked-toggle hidden md:inline-flex w-7.5 h-7.5 rounded-full bg-tg-accent/14 hover:bg-tg-accent/22 text-tg-accent-ink dark:bg-tg-accent/25 dark:hover:bg-tg-accent/35 dark:text-tg-accent-soft ring-1 ring-tg-accent/30 items-center justify-center transition-colors cursor-pointer shrink-0"
+        >
+          <PanelRight className="w-3.5 h-3.5 shrink-0" />
+        </button>
       </div>
 
-      <div ref={inspectorScrollRef} className="flex-1 overflow-y-auto px-3.5 pb-5 pt-1 space-y-4 safe-area-bottom">
+      <div
+        ref={inspectorScrollRef}
+        onScroll={(e) => markQuietPaneScrolling(e.currentTarget)}
+        className="pane-quiet-scrollbar flex-1 min-h-0 overflow-y-auto px-3.5 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] space-y-4"
+      >
         {/* 身份头像头 */}
         <div className="flex flex-col items-center text-center">
           {isOTPBot ? (
@@ -624,7 +801,7 @@ export const TelegramContactInspector: React.FC<
         </div>
 
         {/* 对标 ChatInbox 右栏 4 颗苹果蓝圆角快捷操作瓦片 */}
-        {activeChat.kind === 'sender' && (
+        {displayChat.kind === 'sender' && (
           <div
             className={`grid ${
               IS_LITE_EDITION ? 'grid-cols-3' : 'grid-cols-4'
@@ -636,7 +813,7 @@ export const TelegramContactInspector: React.FC<
                 onClick={() =>
                   onOpenComposeTo(
                     emailAddr,
-                    currentSenderThread?.last_account_id
+                    displaySenderThread?.last_account_id
                   )
                 }
                 className={`${tileBtnBase} text-tg-accent dark:text-tg-accent-soft`}
@@ -650,23 +827,23 @@ export const TelegramContactInspector: React.FC<
               type="button"
               onClick={() =>
                 onPrefAction(
-                  activeChat.senderKey,
-                  currentSenderThread?.is_pinned ? 'unpin' : 'pin'
+                  displayChat.senderKey,
+                  displaySenderThread?.is_pinned ? 'unpin' : 'pin'
                 )
               }
               className={`${tileBtnBase} ${
-                currentSenderThread?.is_pinned
+                displaySenderThread?.is_pinned
                   ? 'ring-1 ring-tg-accent/40 text-tg-accent dark:text-tg-accent-soft'
                   : 'text-tg-accent dark:text-tg-accent-soft'
               }`}
             >
-              {currentSenderThread?.is_pinned ? (
+              {displaySenderThread?.is_pinned ? (
                 <PinOff className="w-4 h-4" />
               ) : (
                 <Pin className="w-4 h-4" />
               )}
               <span>
-                {currentSenderThread?.is_pinned
+                {displaySenderThread?.is_pinned
                   ? tr('取置', 'Unpin')
                   : tr('置顶', 'Pin')}
               </span>
@@ -676,23 +853,23 @@ export const TelegramContactInspector: React.FC<
               type="button"
               onClick={() =>
                 onPrefAction(
-                  activeChat.senderKey,
-                  currentSenderThread?.is_muted ? 'unmute' : 'mute'
+                  displayChat.senderKey,
+                  displaySenderThread?.is_muted ? 'unmute' : 'mute'
                 )
               }
               className={`${tileBtnBase} ${
-                currentSenderThread?.is_muted
+                displaySenderThread?.is_muted
                   ? 'text-amber-600 dark:text-amber-300'
                   : 'text-tg-accent dark:text-tg-accent-soft'
               }`}
             >
-              {currentSenderThread?.is_muted ? (
+              {displaySenderThread?.is_muted ? (
                 <Bell className="w-4 h-4" />
               ) : (
                 <BellOff className="w-4 h-4" />
               )}
               <span>
-                {currentSenderThread?.is_muted
+                {displaySenderThread?.is_muted
                   ? tr('提醒', 'Unmute')
                   : tr('静音', 'Mute')}
               </span>
@@ -702,19 +879,19 @@ export const TelegramContactInspector: React.FC<
               type="button"
               onClick={() =>
                 onPrefAction(
-                  activeChat.senderKey,
-                  currentSenderThread?.is_archived ? 'unarchive' : 'archive'
+                  displayChat.senderKey,
+                  displaySenderThread?.is_archived ? 'unarchive' : 'archive'
                 )
               }
               className={`${tileBtnBase} text-tg-accent dark:text-tg-accent-soft`}
             >
-              {currentSenderThread?.is_archived ? (
+              {displaySenderThread?.is_archived ? (
                 <ArchiveRestore className="w-4 h-4" />
               ) : (
                 <Archive className="w-4 h-4" />
               )}
               <span>
-                {currentSenderThread?.is_archived
+                {displaySenderThread?.is_archived
                   ? tr('还原', 'Restore')
                   : tr('归档', 'Archive')}
               </span>
@@ -757,7 +934,7 @@ export const TelegramContactInspector: React.FC<
         )}
 
         {/* 对标 ChatInbox 右栏「等待中」上下文洞察组（100% 本地提取对方问题与我方承诺） */}
-        {activeChat.kind === 'sender' &&
+        {displayChat.kind === 'sender' &&
           resolvedCat === 'people' &&
           waitingEntries.length > 0 && (
             <div>
@@ -931,7 +1108,7 @@ export const TelegramContactInspector: React.FC<
               </div>
             )}
 
-            {activeChat.kind === 'sender' && (
+            {displayChat.kind === 'sender' && (
               <div className="px-3 py-2.5 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[#86868b] dark:text-tg-subtle shrink-0">
@@ -941,7 +1118,7 @@ export const TelegramContactInspector: React.FC<
                     <button
                       type="button"
                       onClick={() =>
-                        onPrefAction(activeChat.senderKey, 'clear_category')
+                        onPrefAction(displayChat.senderKey, 'clear_category')
                       }
                       title={tr('恢复自动识别', 'Reset to automatic')}
                       className="inline-flex items-center gap-0.5 text-[10.5px] text-[#8e8e93] hover:text-tg-accent cursor-pointer"
@@ -961,7 +1138,7 @@ export const TelegramContactInspector: React.FC<
                         type="button"
                         onClick={() =>
                           onPrefAction(
-                            activeChat.senderKey,
+                            displayChat.senderKey,
                             `set_scene:${sc}` as TGPrefAction
                           )
                         }
@@ -982,7 +1159,7 @@ export const TelegramContactInspector: React.FC<
         </div>
 
         {/* 所属自定义会话文件夹（一键勾选归入或新建） */}
-        {activeChat.kind === 'sender' &&
+        {displayChat.kind === 'sender' &&
           (onToggleFolderMembership || onOpenCreateFolderForSender) && (
             <div>
               <div className="flex items-center justify-between text-[11px] font-semibold text-[#86868b] dark:text-tg-subtle mb-1.5 px-1">
@@ -991,7 +1168,7 @@ export const TelegramContactInspector: React.FC<
                   <button
                     type="button"
                     onClick={() =>
-                      onOpenCreateFolderForSender(activeChat.senderKey)
+                      onOpenCreateFolderForSender(displayChat.senderKey)
                     }
                     className="inline-flex items-center gap-0.5 text-[11px] font-medium text-tg-accent-ink dark:text-tg-accent-soft hover:underline cursor-pointer"
                   >
@@ -1006,7 +1183,7 @@ export const TelegramContactInspector: React.FC<
                   <button
                     type="button"
                     onClick={() =>
-                      onOpenCreateFolderForSender?.(activeChat.senderKey)
+                      onOpenCreateFolderForSender?.(displayChat.senderKey)
                     }
                     className="w-full py-1.5 px-2.5 rounded-xl border border-dashed border-black/[0.14] dark:border-white/[0.16] text-[11px] text-[#6e6e73] hover:text-tg-accent-ink hover:border-tg-accent dark:text-tg-muted dark:hover:text-tg-accent-soft flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
@@ -1021,13 +1198,13 @@ export const TelegramContactInspector: React.FC<
                 ) : (
                   <div className="flex flex-wrap gap-1.5">
                     {customFolders.map((f) => {
-                      const skNorm = activeChat.senderKey.trim().toLowerCase();
+                      const skNorm = displayChat.senderKey.trim().toLowerCase();
                       const explicitMember = (f.sender_keys || []).includes(
                         skNorm
                       );
                       const viaAutoRule =
                         !explicitMember &&
-                        (currentSenderThread?.folder_ids || []).includes(f.id);
+                        (displaySenderThread?.folder_ids || []).includes(f.id);
                       const active = explicitMember || viaAutoRule;
                       const st = getFolderColorStyles(f.color);
 
@@ -1041,7 +1218,7 @@ export const TelegramContactInspector: React.FC<
                             } else {
                               onToggleFolderMembership?.(
                                 f.id,
-                                activeChat.senderKey
+                                displayChat.senderKey
                               );
                             }
                           }}
@@ -1370,21 +1547,16 @@ export const TelegramContactInspector: React.FC<
 
   return (
     <>
-      {/* 桌面端常驻挤压式侧栏 */}
-      <div className="hidden lg:flex h-full shrink-0">{panelBody}</div>
-
-      {/* 移动端与窄屏平板右侧覆盖抽屉 */}
+      {/* 移动端半透明渐隐遮罩（桌面端自动隐藏，不阻挡边看右侧信息边滚左侧对话） */}
       <div
+        data-open={effectiveOpen ? '1' : '0'}
+        aria-hidden="true"
         onClick={onClose}
-        className="lg:hidden fixed inset-0 z-40 bg-black/45 backdrop-blur-xs flex justify-end"
-      >
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="h-full shadow-2xl tg-pop-in"
-        >
-          {panelBody}
-        </div>
-      </div>
+        className="tg-inspector-mobile-backdrop"
+      />
+
+      {/* 常驻 DOM 零重排悬浮抽屉（桌面端贴右圆角毛玻璃悬浮不挤压气泡流，移动端全高侧滑） */}
+      {panelBody}
 
       <AttachmentPreviewModal
         target={previewTarget}

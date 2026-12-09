@@ -20,11 +20,11 @@ WM_CLASS="com.maillite.desktop"
 
 if [ "$EDITION" = "lite" ]; then
   BUILD_TAGS="-tags lite"
-  PKG_NAME="maillite-lite-desktop"
-  APP_NAME="MailLite Lite"
-  BIN_NAME="maillite-lite-desktop"
-  PREFIX="MailLite-Lite"
-  WM_CLASS="com.maillite.desktop.lite"
+  PKG_NAME="maillite-onlyin-desktop"
+  APP_NAME="MailLite OnlyIn"
+  BIN_NAME="maillite-onlyin-desktop"
+  PREFIX="MailLite-OnlyIn"
+  WM_CLASS="com.maillite.onlyin"
 fi
 
 if [ "$EDITION" = "lite" ]; then

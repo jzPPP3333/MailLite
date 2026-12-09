@@ -50,10 +50,10 @@ ARTIFACT_PREFIX="MailLite-Full"
 
 if [ "$EDITION" = "lite" ]; then
   BUILD_TAGS="-tags lite"
-  APP_NAME="MailLite Lite"
-  EXEC_NAME="MailLite-Lite"
-  BUNDLE_ID="com.maillite.desktop.lite"
-  ARTIFACT_PREFIX="MailLite-Lite"
+  APP_NAME="MailLite OnlyIn"
+  EXEC_NAME="MailLite-OnlyIn"
+  BUNDLE_ID="com.maillite.onlyin"
+  ARTIFACT_PREFIX="MailLite-OnlyIn"
 fi
 
 if [ "${SKIP_WEB_BUILD:-0}" = "1" ]; then

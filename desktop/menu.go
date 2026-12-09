@@ -91,21 +91,22 @@ func (c *DesktopController) installAppMenu() {
 		}
 	})
 
+	repoBaseURL := "https://github.com/" + config.OfficialRepo
 	helpMenu := menu.AddSubmenu(tr("帮助", "Help"))
 	helpMenu.Add(tr("检查软件更新...", "Check for Updates...")).OnClick(func(_ *application.Context) {
 		c.ensureMainWindow("")
 		c.emitHostNavigate(map[string]any{"open_updates": true})
 	})
 	helpMenu.AddSeparator()
-	helpMenu.Add(tr("MailLite GitHub 开源仓库", "MailLite on GitHub")).OnClick(func(_ *application.Context) {
-		go func() { _ = c.OpenExternal("https://github.com/jzPPP3333/MailLite") }()
+	helpMenu.Add(tr(desktopAppName+" GitHub 开源仓库", desktopAppName+" on GitHub")).OnClick(func(_ *application.Context) {
+		go func() { _ = c.OpenExternal(repoBaseURL) }()
 	})
 	helpMenu.Add(tr("提交问题与建议 (GitHub Issues)", "Report an Issue on GitHub...")).OnClick(func(_ *application.Context) {
-		go func() { _ = c.OpenExternal("https://github.com/jzPPP3333/MailLite/issues") }()
+		go func() { _ = c.OpenExternal(repoBaseURL + "/issues") }()
 	})
 	helpMenu.AddSeparator()
 	helpMenu.Add(tr("查看版本发布记录 (Releases)", "Release Notes...")).OnClick(func(_ *application.Context) {
-		go func() { _ = c.OpenExternal("https://github.com/jzPPP3333/MailLite/releases") }()
+		go func() { _ = c.OpenExternal(repoBaseURL + "/releases") }()
 	})
 
 	wailsApp.Menu.SetApplicationMenu(menu)

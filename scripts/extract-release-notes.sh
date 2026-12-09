@@ -91,10 +91,11 @@ fi
 
 cat <<'EOF'
 <details>
-<summary><strong>版本与安装包说明 / Edition & Package Guide</strong></summary>
+<summary><strong>安装包选型说明 / Package Guide</strong></summary>
 
-- **Lite 纯收件版 (`maillite-lite-*` / `MailLite-Lite-*`)**：仅用于多邮箱只读收信与提取验证码（含 `/` 三栏与 `/tg` 对话视图）；编译期移除了 SMTP 发信、在线翻译、Bark/Telegram 推送与自更新代码，程序只连接你配置的 IMAP 服务器。 / *Read-only inbox & OTP hub (`/` & `/tg`); excludes SMTP, online translation, Bark/TG push, and self-update code at compile time.*
-- **Full 完整版 (`maillite-full-*` / `MailLite-Full-*`)**：包含 Lite 全部功能，以及 SMTP 双向收发、远端 `Sent` 同步、中英互译（本地先遮罩验证码与密钥）、Bark/Telegram 推送、TOTP 两步验证与 `SHA256SUMS.txt` 校验自更新。 / *Adds two-way SMTP compose (`Sent` sync), secret-masked `zh-CN ⇄ en` translation, Bark/TG alerts, TOTP 2FA, and `SHA256SUMS.txt` verified self-update.*
+- **桌面客户端 (`MailLite-Full-*`)**：提供 macOS (`macos-arm64.dmg` / `macos-x64.dmg`)、Windows (`windows-x64-setup.exe` 安装版 / `windows-x64-portable.zip` 便携版) 与 Linux (`linux-amd64.deb` / `linux-amd64-portable.tar.gz`)，校验清单为 `SHA256SUMS-desktop.txt`。 / *Native desktop apps for macOS, Windows, and Linux; checksums in `SHA256SUMS-desktop.txt`.*
+- **命令行与服务端单文件 (`maillite-full-*`)**：无 CGO 纯静态单文件（内置 Web 界面，支持 `serve`、`service` 与 `SHA256SUMS.txt` 校验原地自更新），适合服务器、Homebrew 与 `install.sh` 一键部署。 / *Zero-CGO standalone server & CLI binaries with `SHA256SUMS.txt` verified self-update.*
+- **纯收件独立版 (`maillite-onlyin`)**：物理移除全部 SMTP 发信、在线翻译、外部推送与自更新源码的只读收信接码版本已独立至 [jzPPP3333/maillite-onlyin](https://github.com/jzPPP3333/maillite-onlyin)。 / *Pure read-only edition lives in [jzPPP3333/maillite-onlyin](https://github.com/jzPPP3333/maillite-onlyin).*
 
 </details>
 EOF

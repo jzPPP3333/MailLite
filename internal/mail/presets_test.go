@@ -1,7 +1,9 @@
 package mail
 
 import (
+	"context"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 
@@ -155,5 +157,162 @@ func TestOutlookUserAuthenticatedButNotConnectedHumanize(t *testing.T) {
 	msg := HumanizeError("outlook", "outlook.office365.com", "", rawErr)
 	if !strings.Contains(msg, "允许设备和应用使用 IMAP") || !strings.Contains(msg, "User is authenticated but not connected") {
 		t.Fatalf("unexpected humanized message: %s", msg)
+	}
+}
+
+func TestComprehensiveProviderPresetsAndMXAutodiscover(t *testing.T) {
+	// 1. 全球多国个人 Outlook / Hotmail / Live / MSN 后缀与世纪互联 / M365 企业云后缀
+	for _, em := range []string{
+		"user@outlook.jp",
+		"user@outlook.co.uk",
+		"user@outlook.com.au",
+		"user@hotmail.co.uk",
+		"user@hotmail.fr",
+		"user@live.cn",
+		"user@live.jp",
+		"user@msn.cn",
+	} {
+		if !IsPersonalMicrosoftDomain(em) {
+			t.Fatalf("expected IsPersonalMicrosoftDomain(%q)=true", em)
+		}
+		p := InferPreset(em)
+		if p.Provider != "outlook" || p.IMAPHost != "outlook.office365.com" || !p.PersonalMicrosoft || p.RecommendedAuthType != "oauth2" {
+			t.Fatalf("unexpected personal Microsoft preset for %q: %+v", em, p)
+		}
+	}
+
+	m365Cloud := InferPreset("admin@contoso.onmicrosoft.com")
+	if m365Cloud.Provider != "outlook" || m365Cloud.PersonalMicrosoft || m365Cloud.IMAPHost != "outlook.office365.com" {
+		t.Fatalf("unexpected onmicrosoft.com preset: %+v", m365Cloud)
+	}
+
+	vianet := InferPreset("ops@corp.partner.onmschina.cn")
+	if vianet.Provider != "outlook" || vianet.IMAPHost != "partner.outlook.cn" || vianet.DefaultProxyMode != "direct" {
+		t.Fatalf("unexpected 21Vianet M365 preset: %+v", vianet)
+	}
+
+	// 2. 国内外主流细分域名精确匹配（严防阿里云个人邮误入企业邮、日本 Yahoo 误入国际 Yahoo）
+	staticCases := []struct {
+		email     string
+		wantHost  string
+		wantPort  int
+		wantProxy string
+		wantID    bool
+	}{
+		{"dev@aliyun.com", "imap.aliyun.com", 993, "direct", false},
+		{"dev@qiye.aliyun.com", "imap.qiye.aliyun.com", 993, "direct", false},
+		{"jp@yahoo.co.jp", "imap.mail.yahoo.co.jp", 993, "auto_proxy", false},
+		{"uk@yahoo.co.uk", "imap.mail.yahoo.com", 993, "auto_proxy", false},
+		{"us@aol.com", "imap.aol.com", 993, "auto_proxy", false},
+		{"cn@zoho.com.cn", "imap.zoho.com.cn", 993, "direct", false},
+		{"vip@vip.126.com", "imap.vip.126.com", 993, "direct", true},
+		{"corp@qiye.163.com", "imap.qiye.163.com", 993, "direct", true},
+		{"global@larksuite.com", "imap.larksuite.com", 993, "auto_proxy", false},
+		{"user@sina.cn", "imap.sina.cn", 993, "direct", false},
+		{"user@139.com", "imap.139.com", 993, "direct", false},
+		{"user@189.cn", "imap.189.cn", 993, "direct", false},
+		{"user@mail.ru", "imap.mail.ru", 993, "auto_proxy", false},
+		{"user@gmx.de", "imap.gmx.net", 993, "auto_proxy", false},
+		{"user@naver.com", "imap.naver.com", 993, "auto_proxy", false},
+		{"sec@proton.me", "127.0.0.1", 1143, "direct", false},
+	}
+	for _, tc := range staticCases {
+		p := InferPreset(tc.email)
+		if p.IMAPHost != tc.wantHost || p.IMAPPort != tc.wantPort || p.DefaultProxyMode != tc.wantProxy {
+			t.Fatalf("InferPreset(%q) = (%s:%d, %s), want (%s:%d, %s)",
+				tc.email, p.IMAPHost, p.IMAPPort, p.DefaultProxyMode, tc.wantHost, tc.wantPort, tc.wantProxy)
+		}
+		if gotID := NeedsNeteaseID(p.Provider, p.IMAPHost); gotID != tc.wantID {
+			t.Fatalf("NeedsNeteaseID(%q -> %s/%s) = %v, want %v", tc.email, p.Provider, p.IMAPHost, gotID, tc.wantID)
+		}
+	}
+
+	// 3. DNS MX 企业自定义域名自动发现 + 纯转发路由预警 + 保留域名零外联守卫
+	origLookup := mxLookupFunc
+	mxCacheMu.Lock()
+	mxCache = make(map[string]mxCacheEntry)
+	mxCacheMu.Unlock()
+	t.Cleanup(func() {
+		mxLookupFunc = origLookup
+		mxCacheMu.Lock()
+		mxCache = make(map[string]mxCacheEntry)
+		mxCacheMu.Unlock()
+	})
+
+	var lookupCalls int
+	mockMX := map[string][]*net.MX{
+		"gws-corp.io":      {{Host: "aspmx.l.google.com.", Pref: 1}},
+		"m365-corp.io":     {{Host: "m365-corp-io.mail.protection.outlook.com.", Pref: 0}},
+		"tx-corp.cn":       {{Host: "mxbiz1.qq.com.", Pref: 5}, {Host: "mxbiz2.qq.com.", Pref: 10}},
+		"ali-corp.cn":      {{Host: "mxn.hichina.com.", Pref: 5}},
+		"ntes-corp.cn":     {{Host: "qiye163mx01.mxmail.netease.com.", Pref: 10}},
+		"icloud-dev.me":    {{Host: "mx01.mail.icloud.com.", Pref: 10}},
+		"zoho-corp.io":     {{Host: "mx.zoho.com.", Pref: 10}},
+		"cf-forward.dev":   {{Host: "route1.mx.cloudflare.net.", Pref: 12}},
+	}
+	mxLookupFunc = func(_ context.Context, domain string) ([]*net.MX, error) {
+		lookupCalls++
+		if recs, ok := mockMX[domain]; ok {
+			return recs, nil
+		}
+		return nil, errors.New("no mx")
+	}
+
+	// .test 保留后缀绝不触发外部 DNS 查询
+	_ = ResolvePresetWithMX(context.Background(), "ci@company.test")
+	if lookupCalls != 0 {
+		t.Fatalf("reserved .test domain must not trigger MX lookup, calls=%d", lookupCalls)
+	}
+
+	mxAssertions := []struct {
+		email        string
+		wantProvider string
+		wantHost     string
+		wantProxy    string
+		wantForward  bool
+	}{
+		{"cto@gws-corp.io", "gmail", "imap.gmail.com", "auto_proxy", false},
+		{"ceo@m365-corp.io", "outlook", "outlook.office365.com", "auto_proxy", false},
+		{"hr@tx-corp.cn", "exmail_qq", "imap.exmail.qq.com", "direct", false},
+		{"ops@ali-corp.cn", "aliyun_qiye", "imap.qiye.aliyun.com", "direct", false},
+		{"it@ntes-corp.cn", "163", "imap.qiye.163.com", "direct", false},
+		{"me@icloud-dev.me", "icloud", "imap.mail.me.com", "auto_proxy", false},
+		{"sales@zoho-corp.io", "zoho", "imappro.zoho.com", "auto_proxy", false},
+		{"hi@cf-forward.dev", "custom", "imap.cf-forward.dev", "direct", true},
+	}
+	for _, tc := range mxAssertions {
+		got := ResolvePresetWithMX(context.Background(), tc.email)
+		if !got.DetectedViaMX || got.Provider != tc.wantProvider || got.IMAPHost != tc.wantHost || got.DefaultProxyMode != tc.wantProxy {
+			t.Fatalf("ResolvePresetWithMX(%q) = %+v, want provider=%s host=%s proxy=%s",
+				tc.email, got, tc.wantProvider, tc.wantHost, tc.wantProxy)
+		}
+		if (got.ForwardingOnlyHint != "") != tc.wantForward {
+			t.Fatalf("ResolvePresetWithMX(%q) forwarding hint=%q, wantForward=%v", tc.email, got.ForwardingOnlyHint, tc.wantForward)
+		}
+	}
+
+	// 4. 细分错误翻译校验
+	clientMismatch := HumanizeError("outlook", "outlook.office365.com", "", &OAuthError{
+		Code:           "unauthorized_client",
+		Description:    "The client does not exist or is not enabled for consumers",
+		ReauthRequired: true,
+	})
+	if !strings.Contains(clientMismatch, "Client ID") || !strings.Contains(clientMismatch, "不匹配") {
+		t.Fatalf("expected client mismatch humanize, got: %s", clientMismatch)
+	}
+
+	noHostMsg := HumanizeError("custom", "imap.unknown-corp.io", "", errors.New("dial tcp: lookup imap.unknown-corp.io: no such host"))
+	if !strings.Contains(noHostMsg, "无法解析邮件服务器域名") {
+		t.Fatalf("expected DNS no such host guidance, got: %s", noHostMsg)
+	}
+
+	tlsMismatchMsg := HumanizeError("custom", "mail.corp.io", "", errors.New("TLS 握手失败: tls: first record does not look like a TLS handshake"))
+	if !strings.Contains(tlsMismatchMsg, "143") {
+		t.Fatalf("expected STARTTLS port 143 hint on TLS record mismatch, got: %s", tlsMismatchMsg)
+	}
+
+	overseasTimeout := HumanizeError("icloud", "imap.mail.me.com", "", errors.New("dial tcp 17.57.144.1:993: i/o timeout"))
+	if !strings.Contains(overseasTimeout, "直连海外邮件服务器") || !strings.Contains(overseasTimeout, "代理") {
+		t.Fatalf("expected overseas direct timeout proxy guidance for iCloud, got: %s", overseasTimeout)
 	}
 }

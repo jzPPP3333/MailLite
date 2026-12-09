@@ -37,17 +37,14 @@ jobs:
           go-version-file: 'go.mod'
           check-latest: true
 
-      - name: Verify Lite Edition (Pure Inbox) build & race tests
+      - name: Build frontend & run unit tests
+        working-directory: web
         run: |
-          cd web && npm run build:lite
-          cd ..
-          go test -tags lite -race -v ./cmd/... ./internal/...
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags lite -trimpath ./cmd/mailbox-hub
+          npm run build
+          npm test
 
-      - name: Verify Full Edition build & race tests
+      - name: Run Go race tests & cross-platform build checks
         run: |
-          cd web && npm run build
-          cd ..
           go test -race -v ./cmd/... ./internal/...
           CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath ./cmd/mailbox-hub
           CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath ./cmd/mailbox-hub

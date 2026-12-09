@@ -1,11 +1,11 @@
-.PHONY: all web web-lite build build-full build-lite build-both reload reload-app seed-demo release-lite release-full release-all test run run-lite bump version-check doc-check changelog-draft release-notes-preview sync-formula status release-preview wt-sync cockpit cockpit-tern feedback-intake feedback-intake-watch feedback-intake-install feedback-intake-imap cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build-full desktop-build-lite desktop-build-both desktop-dmg-both desktop-run
+.PHONY: all web web-lite build build-full build-lite build-both reload reload-app seed-demo release release-lite release-full release-all test test-lite run run-lite sync-lite bump version-check doc-check changelog-draft release-notes-preview sync-formula status release-preview wt-sync cockpit cockpit-tern feedback-intake feedback-intake-watch feedback-intake-install feedback-intake-imap cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build desktop-build-full desktop-build-lite desktop-build-both desktop-dmg desktop-dmg-both desktop-run
 
 BINARY      := bin/mailbox-hub
 BINARY_LITE := bin/mailbox-hub-lite
-VERSION     ?= v1.3.8
+VERSION     ?= v1.3.9
 LDFLAGS     := -s -w -X main.version=$(VERSION)
 
-all: build-both
+all: build
 
 web:
 	cd web && npm run build
@@ -90,11 +90,20 @@ release-full: web
 	CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/maillite-full-linux-arm64 ./cmd/mailbox-hub
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/maillite-full-windows-amd64.exe ./cmd/mailbox-hub
 
-# 一次性产出 Lite 纯收件版 + Full 完整版 全平台共 10 个发行二进制
-release-all: release-lite release-full
+# 产出跨平台 5 个 CLI 单文件发行二进制（纯收件版已拆分至独立仓库 maillite-onlyin）
+release: release-full
+
+release-all: release-full
+
+# 一键将最新收信内核与 UI 修复物理裁剪（剥离全部 SMTP/翻译/推送/自更新源码）同步至独立纯收件仓库 maillite-onlyin
+LITE_REPO_DIR ?= ../maillite-onlyin
+sync-lite:
+	./scripts/sync-lite-repo.sh "$(LITE_REPO_DIR)"
 
 test:
 	go test -race -v ./cmd/... ./internal/...
+
+test-lite:
 	go test -tags lite -race -v ./cmd/... ./internal/...
 
 run: build-full
@@ -196,7 +205,9 @@ desktop-icons:
 	python3 ./scripts/generate-desktop-icons.py
 
 desktop-test:
-	cd desktop && go test -race -v ./... && go test -tags lite -race -v ./...
+	cd desktop && go test -race -v ./...
+
+desktop-build: desktop-build-full
 
 desktop-build-full:
 	sh ./scripts/build-desktop-macos.sh full $(shell go env GOARCH) $(VERSION)
@@ -205,6 +216,9 @@ desktop-build-lite:
 	sh ./scripts/build-desktop-macos.sh lite $(shell go env GOARCH) $(VERSION)
 
 desktop-build-both: desktop-build-lite desktop-build-full
+
+desktop-dmg:
+	sh ./scripts/build-desktop-macos.sh full $(shell go env GOARCH) $(VERSION) --dmg
 
 desktop-dmg-both:
 	sh ./scripts/build-desktop-macos.sh lite $(shell go env GOARCH) $(VERSION) --dmg

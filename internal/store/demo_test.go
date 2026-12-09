@@ -80,6 +80,27 @@ func TestSeedDemoDataPopulatesInteractiveTemplatesIdempotently(t *testing.T) {
 	if len(threads) < 5 || catCounts.People < 2 || catCounts.Feeds < 2 {
 		t.Fatalf("TeleMail 分类计数应同时覆盖人物与订阅通知: threads=%d, counts=%+v", len(threads), catCounts)
 	}
+	var hasSpamOTP, hasSpamPromo bool
+	for _, th := range threads {
+		if th.SenderKey == "security@discord-alert.example" {
+			hasSpamOTP = true
+		}
+		if th.SenderKey == "promo@deals-newsletter.example" {
+			hasSpamPromo = true
+		}
+	}
+	if !hasSpamOTP || hasSpamPromo {
+		t.Fatalf("TeleMail 默认主列表应保留垃圾箱验证码兜底并隔离普通推广垃圾邮件: hasSpamOTP=%v, hasSpamPromo=%v", hasSpamOTP, hasSpamPromo)
+	}
+	// 全局搜索时仍可检索并打开该垃圾箱推广邮件会话
+	searchedThreads, _, _, err := st.ListSenderThreadsWithCounts(ThreadQuery{Search: "Cloud Deals", Limit: 20})
+	if err != nil || len(searchedThreads) != 1 || searchedThreads[0].SenderKey != "promo@deals-newsletter.example" {
+		t.Fatalf("TeleMail 全局搜索应允许命中垃圾箱推广邮件: got=%+v, err=%v", searchedThreads, err)
+	}
+	spamChatMsgs, spamChatTotal, err := st.ListChatMessages(ChatMessageQuery{SenderKey: "promo@deals-newsletter.example", Limit: 20})
+	if err != nil || spamChatTotal != 1 || len(spamChatMsgs) != 1 {
+		t.Fatalf("点击打开全局搜出的垃圾箱发件人会话时不应出现空白: total=%d, len=%d, err=%v", spamChatTotal, len(spamChatMsgs), err)
+	}
 
 	for _, name := range []string{"hero-wireframe-v2.png", "dark-mode-palette.png", "ui-interaction-demo.mp4", "release-checklist.pdf", "invoice-fg-2026.pdf"} {
 		p := filepath.Join(attDir, "demo_seed", name)

@@ -78,12 +78,20 @@ export interface UpdateReleaseCheckResult extends UpdateRuntimeInfo {
   staged_update?: UpdateStagedInfo | null;
 }
 
-export const OFFICIAL_GITHUB_REPO = 'jzPPP3333/MailLite';
+export const OFFICIAL_FULL_GITHUB_REPO = 'jzPPP3333/MailLite';
+export const OFFICIAL_LITE_GITHUB_REPO = 'jzPPP3333/maillite-onlyin';
+export const OFFICIAL_GITHUB_REPO = OFFICIAL_FULL_GITHUB_REPO;
 export const OFFICIAL_GITHUB_PATH_PREFIX = `/${OFFICIAL_GITHUB_REPO}/`;
 export const OFFICIAL_RELEASES_URL = `https://github.com/${OFFICIAL_GITHUB_REPO}/releases`;
 export const OFFICIAL_LATEST_RELEASE_URL = `${OFFICIAL_RELEASES_URL}/latest`;
 export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${OFFICIAL_GITHUB_REPO}/releases?per_page=12`;
 export const BROWSER_UPDATE_CHECK_TIMEOUT_MS = 15_000;
+
+export function resolveOfficialRepoForEdition(edition?: string): string {
+  return edition === 'lite'
+    ? OFFICIAL_LITE_GITHUB_REPO
+    : OFFICIAL_FULL_GITHUB_REPO;
+}
 
 export const OFFICIAL_GITHUB_SOURCE: UpdateSourceItem = {
   id: 'github',
@@ -95,9 +103,12 @@ export const OFFICIAL_GITHUB_SOURCE: UpdateSourceItem = {
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 /**
- * 严格校验 URL 是否属于官方 GitHub 仓库（https://github.com/jzPPP3333/MailLite/...）
+ * 严格校验 URL 是否属于指定官方 GitHub 仓库
  */
-export function isTrustedOfficialGitHubUrl(raw?: string): boolean {
+export function isTrustedOfficialGitHubUrl(
+  raw?: string,
+  repo = OFFICIAL_GITHUB_REPO
+): boolean {
   const cleaned = (raw || '').trim();
   if (!cleaned || CONTROL_CHAR_RE.test(cleaned)) {
     return false;
@@ -108,7 +119,7 @@ export function isTrustedOfficialGitHubUrl(raw?: string): boolean {
     if (u.hostname.toLowerCase() !== 'github.com') return false;
     if (u.username || u.password) return false;
     if (u.port && u.port !== '443') return false;
-    if (!u.pathname.startsWith(OFFICIAL_GITHUB_PATH_PREFIX)) return false;
+    if (!u.pathname.startsWith(`/${repo}/`)) return false;
     return true;
   } catch {
     return false;
@@ -120,9 +131,10 @@ export function isTrustedOfficialGitHubUrl(raw?: string): boolean {
  */
 export function sanitizeOfficialGitHubUrl(
   raw?: string,
-  fallback = OFFICIAL_RELEASES_URL
+  fallback = OFFICIAL_RELEASES_URL,
+  repo = OFFICIAL_GITHUB_REPO
 ): string {
-  if (isTrustedOfficialGitHubUrl(raw)) {
+  if (isTrustedOfficialGitHubUrl(raw, repo)) {
     return new URL((raw || '').trim()).toString();
   }
   return fallback;
@@ -131,12 +143,15 @@ export function sanitizeOfficialGitHubUrl(
 /**
  * 严格校验 GitHub Release 资产下载地址；不符合官方下载路径则直接过滤返回空串
  */
-export function sanitizeOfficialDownloadUrl(raw?: string): string {
-  if (!isTrustedOfficialGitHubUrl(raw)) {
+export function sanitizeOfficialDownloadUrl(
+  raw?: string,
+  repo = OFFICIAL_GITHUB_REPO
+): string {
+  if (!isTrustedOfficialGitHubUrl(raw, repo)) {
     return '';
   }
   const parsed = new URL((raw || '').trim());
-  const expectedPrefix = `${OFFICIAL_GITHUB_PATH_PREFIX}releases/download/`;
+  const expectedPrefix = `/${repo}/releases/download/`;
   if (!parsed.pathname.startsWith(expectedPrefix)) {
     return '';
   }
@@ -216,15 +231,13 @@ export function rewriteUrlWithUpdateSource(
   return `${base.replace(/\/+$/, '')}/${target.replace(/^\/+/, '')}`;
 }
 
-export function expectedDesktopAssetName(
-  edition: string,
-  tag: string,
+function formatDesktopAssetWithPrefix(
+  prefix: string,
+  normTag: string,
   goos: string,
   goarch: string,
   portable?: boolean
 ): string {
-  const normTag = normalizeSemVerTag(tag);
-  const prefix = edition === 'lite' ? 'MailLite-Lite' : 'MailLite-Full';
   if (goos === 'darwin') {
     const arch = goarch === 'amd64' ? 'x64' : goarch;
     return `${prefix}-${normTag}-macos-${arch}.dmg`;
@@ -240,8 +253,82 @@ export function expectedDesktopAssetName(
       ? `${prefix}-${normTag}-linux-${arch}-portable.tar.gz`
       : `${prefix}-${normTag}-linux-${arch}.deb`;
   }
-  const ed = edition === 'lite' ? 'lite' : 'full';
+  return '';
+}
+
+export function expectedDesktopAssetName(
+  edition: string,
+  tag: string,
+  goos: string,
+  goarch: string,
+  portable?: boolean
+): string {
+  const normTag = normalizeSemVerTag(tag);
+  const prefix = edition === 'lite' ? 'MailLite-OnlyIn' : 'MailLite-Full';
+  const formatted = formatDesktopAssetWithPrefix(
+    prefix,
+    normTag,
+    goos,
+    goarch,
+    portable
+  );
+  if (formatted) return formatted;
+  const ed = edition === 'lite' ? 'onlyin' : 'full';
   return `maillite-${ed}-${normTag}-${goos}-${goarch}.tar.gz`;
+}
+
+export function candidateCliAssetNames(
+  edition: string,
+  tag: string,
+  goos: string,
+  goarch: string
+): string[] {
+  const normTag = normalizeSemVerTag(tag);
+  const ext = goos === 'windows' ? 'zip' : 'tar.gz';
+  const ed = edition === 'lite' ? 'onlyin' : 'full';
+  const primary = `maillite-${ed}-${normTag}-${goos}-${goarch}.${ext}`;
+  if (edition === 'lite') {
+    return [primary, `maillite-lite-${normTag}-${goos}-${goarch}.${ext}`];
+  }
+  return [primary, `maillite-${normTag}-${goos}-${goarch}.${ext}`];
+}
+
+export function candidateDesktopAssetNames(
+  edition: string,
+  tag: string,
+  goos: string,
+  goarch: string,
+  portable?: boolean
+): string[] {
+  const primary = expectedDesktopAssetName(
+    edition,
+    tag,
+    goos,
+    goarch,
+    portable
+  );
+  if (edition === 'lite') {
+    const legacy = formatDesktopAssetWithPrefix(
+      'MailLite-Lite',
+      normalizeSemVerTag(tag),
+      goos,
+      goarch,
+      portable
+    );
+    return legacy && legacy !== primary ? [primary, legacy] : [primary];
+  }
+  const normTag = normalizeSemVerTag(tag);
+  const streamlined = formatDesktopAssetWithPrefix(
+    'MailLite',
+    normTag,
+    goos,
+    goarch,
+    portable
+  );
+  if (streamlined && streamlined !== primary) {
+    return [primary, streamlined];
+  }
+  return candidateCliAssetNames(edition, normTag, goos, goarch);
 }
 
 /**
@@ -321,9 +408,13 @@ export async function checkGitHubReleaseFromBrowser(
     controller.abort();
   }, timeoutMs);
 
+  const targetRepo = resolveOfficialRepoForEdition(localInfo.edition);
+  const targetReleasesUrl = `https://github.com/${targetRepo}/releases`;
+  const targetApiUrl = `https://api.github.com/repos/${targetRepo}/releases?per_page=12`;
+
   let res: Response;
   try {
-    res = await fetchFn(GITHUB_RELEASES_API_URL, {
+    res = await fetchFn(targetApiUrl, {
       headers: { Accept: 'application/vnd.github+json' },
       signal: controller.signal,
     });
@@ -402,19 +493,22 @@ export async function checkGitHubReleaseFromBrowser(
     );
   }
 
-  const ed = localInfo.edition === 'lite' ? 'lite' : 'full';
-  const ext = localInfo.os === 'windows' ? 'zip' : 'tar.gz';
-
   const releases: UpdateReleaseItem[] = list.map((data, idx) => {
     const tag = normalizeSemVerTag(data.tag_name || '');
-    const safeTagFallback = `${OFFICIAL_RELEASES_URL}/tag/${encodeURIComponent(tag)}`;
+    const safeTagFallback = `${targetReleasesUrl}/tag/${encodeURIComponent(tag)}`;
     const releaseUrl = sanitizeOfficialGitHubUrl(
       data.html_url,
-      safeTagFallback
+      safeTagFallback,
+      targetRepo
     );
 
-    const expectedAsset = `maillite-${ed}-${tag}-${localInfo.os}-${localInfo.arch}.${ext}`;
-    const expectedDesktop = expectedDesktopAssetName(
+    const cliCandidates = candidateCliAssetNames(
+      localInfo.edition,
+      tag,
+      localInfo.os,
+      localInfo.arch
+    );
+    const desktopCandidates = candidateDesktopAssetNames(
       localInfo.edition,
       tag,
       localInfo.os,
@@ -422,24 +516,32 @@ export async function checkGitHubReleaseFromBrowser(
       localInfo.desktop_portable
     );
     const assets = Array.isArray(data.assets) ? data.assets : [];
-    const matchedBin = assets.find((a) => a.name === expectedAsset);
-    const matchedDesktop = assets.find((a) => a.name === expectedDesktop);
-    const matchedSums = assets.find((a) => a.name === 'SHA256SUMS.txt');
-    const matchedDesktopSums = assets.find(
-      (a) => a.name === 'SHA256SUMS-desktop.txt'
+    const matchedBin = assets.find((a) => cliCandidates.includes(a.name));
+    const matchedDesktop = assets.find((a) =>
+      desktopCandidates.includes(a.name)
     );
+    const matchedSums = assets.find((a) => a.name === 'SHA256SUMS.txt');
+    const matchedDesktopSums =
+      assets.find((a) => a.name === 'SHA256SUMS-desktop.txt') || matchedSums;
+
+    const expectedAsset = matchedBin?.name || cliCandidates[0];
+    const expectedDesktop = matchedDesktop?.name || desktopCandidates[0];
 
     const assetUrl = sanitizeOfficialDownloadUrl(
-      matchedBin?.browser_download_url
+      matchedBin?.browser_download_url,
+      targetRepo
     );
     const desktopUrl = sanitizeOfficialDownloadUrl(
-      matchedDesktop?.browser_download_url
+      matchedDesktop?.browser_download_url,
+      targetRepo
     );
     const checksumsUrl = sanitizeOfficialDownloadUrl(
-      matchedSums?.browser_download_url
+      matchedSums?.browser_download_url,
+      targetRepo
     );
     const desktopChecksumsUrl = sanitizeOfficialDownloadUrl(
-      matchedDesktopSums?.browser_download_url
+      matchedDesktopSums?.browser_download_url,
+      targetRepo
     );
 
     const directUrl =

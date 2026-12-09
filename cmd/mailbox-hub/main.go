@@ -24,7 +24,7 @@ import (
 	"mailbox-hub/internal/updater"
 )
 
-var version = "v1.3.8"
+var version = "v1.3.9"
 
 var startupExePath string
 
@@ -253,9 +253,9 @@ func formatCLIReleaseNotes(raw string) string {
 	if idx := strings.Index(s, "<details>"); idx >= 0 {
 		s = strings.TrimSpace(s[:idx])
 	}
-	// 终端输出默认优先截取简体中文段；若系统环境明确为英文 locale 则截取英文段
-	zhIdx := strings.Index(s, "### 🇨🇳")
-	enIdx := strings.Index(s, "### 🌐")
+	// 终端输出默认优先截取简体中文段；若系统环境明确为英文 locale 则截取英文段（兼容纯文字标题与历史旧版标签）
+	zhIdx := findHeadingIndex(s, "### 更新说明", "### 🇨🇳")
+	enIdx := findHeadingIndex(s, "### What's New", "### 🌐")
 	if zhIdx >= 0 && enIdx >= 0 {
 		preferEn := false
 		for _, envKey := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
@@ -278,6 +278,15 @@ func formatCLIReleaseNotes(raw string) string {
 		return strings.TrimSpace(s[zhIdx:])
 	}
 	return s
+}
+
+func findHeadingIndex(s string, prefixes ...string) int {
+	for _, p := range prefixes {
+		if idx := strings.Index(s, p); idx >= 0 {
+			return idx
+		}
+	}
+	return -1
 }
 
 func runServiceCmd(args []string) {

@@ -162,37 +162,37 @@ func BuildUpgradeCommand(method InstallMethod, edition, goos string) string {
 	isLite := strings.EqualFold(edition, "lite")
 	switch method {
 	case InstallDocker:
-		if isLite {
-			return "docker compose -f docker-compose.lite.yml pull && docker compose -f docker-compose.lite.yml up -d"
-		}
 		return "docker compose pull && docker compose up -d"
 	case InstallHomebrew:
 		if isLite {
-			return "brew update && brew upgrade maillite-lite"
+			return "brew update && brew upgrade maillite-onlyin"
 		}
 		return "brew update && brew upgrade maillite"
 	case InstallDesktop:
+		if isLite {
+			return "https://github.com/jzPPP3333/maillite-onlyin/releases/latest"
+		}
 		return "https://github.com/jzPPP3333/MailLite/releases/latest"
 	default:
 		if goos == "windows" {
 			if isLite {
-				return "https://github.com/jzPPP3333/MailLite/releases/latest (download maillite-lite-*-windows-*.zip)"
+				return "https://github.com/jzPPP3333/maillite-onlyin/releases/latest (download maillite-onlyin-*-windows-*.zip)"
 			}
 			return "https://github.com/jzPPP3333/MailLite/releases/latest (download maillite-full-*-windows-*.zip)"
 		}
 		if isLite {
-			return "curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh -s -- --lite"
+			return "curl -fsSL https://raw.githubusercontent.com/jzPPP3333/maillite-onlyin/main/install.sh | sh"
 		}
 		return "curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh"
 	}
 }
 
-// ExpectedAssetName 返回当前平台与版本形态对应的官方 Release 压缩包文件名
+// ExpectedAssetName 返回当前平台与版本形态对应的官方 Release 默认压缩包文件名
 func ExpectedAssetName(edition, tag, goos, goarch string) string {
 	normTag := NormalizeTag(tag)
 	ed := "full"
 	if strings.EqualFold(edition, "lite") {
-		ed = "lite"
+		ed = "onlyin"
 	}
 	ext := "tar.gz"
 	if goos == "windows" {
@@ -201,11 +201,26 @@ func ExpectedAssetName(edition, tag, goos, goarch string) string {
 	return "maillite-" + ed + "-" + normTag + "-" + goos + "-" + goarch + "." + ext
 }
 
-// ExpectedBinaryNameInArchive 返回官方压缩包内部的可执行文件名称
+// CandidateAssetNames 返回按优先级匹配的官方 CLI 压缩包候选文件名（Full 版同时兼容无 -full 简洁命名）
+func CandidateAssetNames(edition, tag, goos, goarch string) []string {
+	primary := ExpectedAssetName(edition, tag, goos, goarch)
+	if strings.EqualFold(edition, "lite") {
+		return []string{primary}
+	}
+	normTag := NormalizeTag(tag)
+	ext := "tar.gz"
+	if goos == "windows" {
+		ext = "zip"
+	}
+	streamlined := "maillite-" + normTag + "-" + goos + "-" + goarch + "." + ext
+	return []string{primary, streamlined}
+}
+
+// ExpectedBinaryNameInArchive 返回官方压缩包内部的默认可执行文件名称
 func ExpectedBinaryNameInArchive(edition, goos, goarch string) string {
 	ed := "full"
 	if strings.EqualFold(edition, "lite") {
-		ed = "lite"
+		ed = "onlyin"
 	}
 	name := "maillite-" + ed + "-" + goos + "-" + goarch
 	if goos == "windows" {
@@ -214,13 +229,24 @@ func ExpectedBinaryNameInArchive(edition, goos, goarch string) string {
 	return name
 }
 
-// ExpectedDesktopAssetName 返回当前平台、版本与形态（Full/Lite、便携/安装）对应的官方桌面端安装包文件名
-func ExpectedDesktopAssetName(edition, tag, goos, goarch string, portable bool) string {
-	normTag := NormalizeTag(tag)
-	prefix := "MailLite-Full"
+// CandidateBinaryNamesInArchive 返回官方压缩包内部可接受的可执行文件候选名（Full 版兼容无 -full 简洁名）
+func CandidateBinaryNamesInArchive(edition, goos, goarch string) []string {
+	primary := ExpectedBinaryNameInArchive(edition, goos, goarch)
 	if strings.EqualFold(edition, "lite") {
-		prefix = "MailLite-Lite"
+		return []string{primary}
 	}
+	suffix := ""
+	if goos == "windows" {
+		suffix = ".exe"
+	}
+	return []string{
+		primary,
+		"maillite-" + goos + "-" + goarch + suffix,
+		"maillite" + suffix,
+	}
+}
+
+func formatDesktopAssetName(prefix, normTag, goos, goarch string, portable bool) string {
 	switch goos {
 	case "darwin":
 		arch := goarch
@@ -243,8 +269,34 @@ func ExpectedDesktopAssetName(edition, tag, goos, goarch string, portable bool) 
 		}
 		return fmt.Sprintf("%s-%s-linux-%s.deb", prefix, normTag, arch)
 	default:
-		return ExpectedAssetName(edition, tag, goos, goarch)
+		return ""
 	}
+}
+
+// ExpectedDesktopAssetName 返回当前平台、版本与形态（Full/OnlyIn、便携/安装）对应的官方桌面端默认安装包文件名
+func ExpectedDesktopAssetName(edition, tag, goos, goarch string, portable bool) string {
+	normTag := NormalizeTag(tag)
+	prefix := "MailLite-Full"
+	if strings.EqualFold(edition, "lite") {
+		prefix = "MailLite-OnlyIn"
+	}
+	if name := formatDesktopAssetName(prefix, normTag, goos, goarch, portable); name != "" {
+		return name
+	}
+	return ExpectedAssetName(edition, tag, goos, goarch)
+}
+
+// CandidateDesktopAssetNames 返回按优先级匹配的官方桌面端安装包候选名（Full 版同时兼容无 -Full 简洁名 MailLite-<tag>-*）
+func CandidateDesktopAssetNames(edition, tag, goos, goarch string, portable bool) []string {
+	primary := ExpectedDesktopAssetName(edition, tag, goos, goarch, portable)
+	if strings.EqualFold(edition, "lite") {
+		return []string{primary}
+	}
+	normTag := NormalizeTag(tag)
+	if streamlined := formatDesktopAssetName("MailLite", normTag, goos, goarch, portable); streamlined != "" && streamlined != primary {
+		return []string{primary, streamlined}
+	}
+	return CandidateAssetNames(edition, tag, goos, goarch)
 }
 
 var strictSemVerTagRe = regexp.MustCompile(`^[vV]?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?$`)

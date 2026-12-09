@@ -16,14 +16,8 @@ permissions:
 
 jobs:
   docker-multiarch:
-    name: Build & Push (${{ matrix.edition }})
+    name: Build & Push (linux/amd64 + linux/arm64)
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - edition: full
-          - edition: lite
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -44,24 +38,15 @@ jobs:
           IMAGE_LC=$(echo "${{ env.REGISTRY }}/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           REF_NAME="${{ github.ref_name }}"
           IS_TAG="${{ github.ref_type }}"
-          EDITION="${{ matrix.edition }}"
 
           if [ "$IS_TAG" = "tag" ]; then
             VER="${REF_NAME}"
             CLEAN_VER="${REF_NAME#v}"
-            if [ "$EDITION" = "lite" ]; then
-              TAGS="${IMAGE_LC}:lite,${IMAGE_LC}:${VER}-lite,${IMAGE_LC}:${CLEAN_VER}-lite"
-            else
-              TAGS="${IMAGE_LC}:latest,${IMAGE_LC}:full,${IMAGE_LC}:${VER},${IMAGE_LC}:${CLEAN_VER}"
-            fi
+            TAGS="${IMAGE_LC}:latest,${IMAGE_LC}:full,${IMAGE_LC}:${VER},${IMAGE_LC}:${CLEAN_VER}"
           else
             SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
             VER="main-${SHORT_SHA}"
-            if [ "$EDITION" = "lite" ]; then
-              TAGS="${IMAGE_LC}:lite"
-            else
-              TAGS="${IMAGE_LC}:latest,${IMAGE_LC}:full"
-            fi
+            TAGS="${IMAGE_LC}:latest,${IMAGE_LC}:full"
           fi
 
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
@@ -75,11 +60,11 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           build-args: |
-            EDITION=${{ matrix.edition }}
+            EDITION=full
             VERSION=${{ steps.meta.outputs.version }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha,scope=${{ matrix.edition }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.edition }}
+          cache-from: type=gha,scope=full
+          cache-to: type=gha,mode=max,scope=full

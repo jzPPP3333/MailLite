@@ -34,7 +34,7 @@ export const TelegramBotInfoWelcomeCard: React.FC<
   );
 
   return (
-    <div className="max-w-xl mx-auto my-2 rounded-[16px] bg-white/92 dark:bg-tg-bubble-in/95 backdrop-blur-md border border-black/[0.07] dark:border-white/[0.09] px-4 py-3 shadow-2xs">
+    <div className="tg-stream-surface-card max-w-xl mx-auto my-2 rounded-[16px] bg-white/92 dark:bg-tg-bubble-in/95 backdrop-blur-md border border-black/[0.07] dark:border-white/[0.09] px-4 py-3 shadow-2xs">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-1.5 text-[13px] font-bold text-[#1d1d1f] dark:text-tg-text">
           <Bot className="w-4 h-4 text-emerald-500 shrink-0" />

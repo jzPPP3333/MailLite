@@ -304,41 +304,62 @@ export async function refreshHostState(): Promise<HostState> {
 
 export function initPlatformBridge(): Promise<HostState> {
   if (!initPromise) {
-    initPromise = refreshHostState().then((st) => {
-      if (st.is_host && typeof document !== 'undefined') {
-        installHostLinkInterceptor(document);
-        installDesktopWindowDrag();
-        installHostFullscreenSync();
-        // 桌面端持久化语言优先于系统默认语言，避免重启 App 后重置为英文
-        if (st.language === 'zh' || st.language === 'en') {
-          try {
-            const current = localStorage.getItem('mh_lang');
-            if (current !== st.language) {
-              localStorage.setItem('mh_lang', st.language);
-              window.dispatchEvent(
-                new CustomEvent('maillite:sync-lang', { detail: st.language })
-              );
+    initPromise = (async () => {
+      try {
+        const res = await fetch('/api/host/state', {
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) {
+          initPromise = null;
+          setCachedState(DEFAULT_WEB_STATE);
+          return DEFAULT_WEB_STATE;
+        }
+        const data = (await res.json()) as HostState;
+        if (!data || !data.is_host) {
+          setCachedState(DEFAULT_WEB_STATE);
+          return DEFAULT_WEB_STATE;
+        }
+        setCachedState(data);
+        if (typeof document !== 'undefined') {
+          installHostLinkInterceptor(document);
+          installDesktopWindowDrag();
+          installHostFullscreenSync();
+          // 桌面端持久化语言优先于系统默认语言，避免重启 App 后重置为英文
+          if (data.language === 'zh' || data.language === 'en') {
+            try {
+              const current = localStorage.getItem('mh_lang');
+              if (current !== data.language) {
+                localStorage.setItem('mh_lang', data.language);
+                window.dispatchEvent(
+                  new CustomEvent('maillite:sync-lang', { detail: data.language })
+                );
+              }
+            } catch {
+              // ignore
             }
-          } catch {
-            // ignore
+          }
+          // 随机端口模式下本地无主题记录时，从宿主持久化偏好回填并同步主题状态
+          if (data.theme === 'light' || data.theme === 'dark' || data.theme === 'system') {
+            try {
+              if (!localStorage.getItem('mh_theme_mode')) {
+                localStorage.setItem('mh_theme_mode', data.theme);
+                window.dispatchEvent(
+                  new CustomEvent('maillite:sync-theme', { detail: data.theme })
+                );
+              }
+            } catch {
+              // ignore
+            }
           }
         }
-        // 随机端口模式下本地无主题记录时，从宿主持久化偏好回填并同步主题状态
-        if (st.theme === 'light' || st.theme === 'dark' || st.theme === 'system') {
-          try {
-            if (!localStorage.getItem('mh_theme_mode')) {
-              localStorage.setItem('mh_theme_mode', st.theme);
-              window.dispatchEvent(
-                new CustomEvent('maillite:sync-theme', { detail: st.theme })
-              );
-            }
-          } catch {
-            // ignore
-          }
-        }
+        return data;
+      } catch {
+        // 启动瞬间若请求偶发失败，清空缓存 Promise 允许下次交互自动重试
+        initPromise = null;
+        setCachedState(DEFAULT_WEB_STATE);
+        return DEFAULT_WEB_STATE;
       }
-      return st;
-    });
+    })();
   }
   return initPromise;
 }

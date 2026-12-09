@@ -115,6 +115,20 @@ func sqlSpamCondition(alias string) string {
 	return fmt.Sprintf("COALESCE(%[1]sdirection, 'inbound') != 'outbound' AND UPPER(TRIM(COALESCE(%[1]smailbox, 'INBOX'))) NOT IN ('', 'INBOX')", p)
 }
 
+// sqlTGDefaultVisibleCondition 定义 TeleMail (/tg) 默认主视图（未携带搜索词时）的可见邮件范围：
+// 保留收件箱邮件、已发送往来邮件，以及垃圾箱中含有验证码、确认链接或已加星标的跨箱兜底邮件，
+// 默认隔离 Spam/Junk 中的普通推广与垃圾邮件，确保与经典三栏及顶栏未读统计口径一致。
+func sqlTGDefaultVisibleCondition(alias string) string {
+	p := ""
+	if alias != "" {
+		p = alias + "."
+	}
+	return fmt.Sprintf(
+		"(COALESCE(%[1]sdirection, 'inbound') = 'outbound' OR UPPER(TRIM(COALESCE(%[1]smailbox, 'INBOX'))) IN ('', 'INBOX') OR %[1]sotp_code != '' OR %[1]sverify_url != '' OR %[1]sis_starred = 1)",
+		p,
+	)
+}
+
 // Attachment 邮件附件或内联图片元数据
 type Attachment struct {
 	ID          int64  `json:"id"`

@@ -3,8 +3,8 @@
 package main
 
 const (
-	desktopAppName      = "MailLite Lite"
-	desktopBundleID     = "com.maillite.desktop.lite"
-	desktopSingleInstID = "com.maillite.desktop.lite"
-	desktopConfigName   = "desktop-lite.json"
+	desktopAppName      = "MailLite OnlyIn"
+	desktopBundleID     = "com.maillite.onlyin"
+	desktopSingleInstID = "com.maillite.onlyin"
+	desktopConfigName   = "desktop-onlyin.json"
 )

@@ -53,8 +53,9 @@ EN_BANNED_PATTERNS = [
     (r"\bdebuted\b", "Use 'Added' instead of 'Debuted' in changelogs"),
 ]
 
-# 2. 装饰性贴纸 Emoji（保留 CHANGELOG 双语解析协议锚点 ### 🇨🇳 与 ### 🌐）
+# 2. 装饰性贴纸 Emoji（CHANGELOG 与发版说明全程零 Emoji，包括不使用国旗/地球等标题 Emoji）
 DECORATIVE_EMOJI_RE = re.compile(r"[✨🐛🚀🎉🌱📦🔥💡🎯⚡🛡️🌟💎🎊🏆]")
+CHANGELOG_ANY_EMOJI_RE = re.compile(r"[\U0001F1E6-\U0001F1FF\U0001F300-\U0001FAFF\u2600-\u27BF]")
 
 # 3. 典型 AI 排比列表句式：- **加粗长标题** — 说明
 DASH_TEMPLATE_RE = re.compile(r"^\s*[-*]\s+\*\*[^*]+\*\*\s+—\s+")
@@ -146,9 +147,18 @@ for arg in sys.argv[1:]:
             if m:
                 issues.append(f"{arg}:{lineno}: AI-tone phrase '{m.group(0)}' -> {hint}")
 
-        em = DECORATIVE_EMOJI_RE.search(raw_line)
+        is_release_notes_doc = (
+            path.name.upper().startswith("CHANGELOG")
+            or "release-notes" in path.name.lower()
+            or "release_notes" in path.name.lower()
+        )
+        em = (
+            CHANGELOG_ANY_EMOJI_RE.search(raw_line)
+            if is_release_notes_doc
+            else DECORATIVE_EMOJI_RE.search(raw_line)
+        )
         if em:
-            issues.append(f"{arg}:{lineno}: 检出装饰性 Emoji「{em.group(0)}」 -> 请保持纯文字平实标题与列表（仅保留 ### 🇨🇳 / ### 🌐 语言锚点）")
+            issues.append(f"{arg}:{lineno}: 检出 Emoji「{em.group(0)}」 -> 更新说明与对外文档请保持纯文字标题与列表（使用 ### 更新说明（简体中文） / ### What's New (English)）")
 
         if DASH_TEMPLATE_RE.match(raw_line):
             issues.append(f"{arg}:{lineno}: 检出「- **标题** — 描述」破折号模板句式 -> 请改用自然短句或冒号「：」")

@@ -4,6 +4,7 @@ import {
   hasNonCommonGlobalTenant,
   isOutlookAccountEndpoint,
   isPublicCompatOutlookClientId,
+  isRemoteNonLoopbackWebOrigin,
   isTerminalOAuthPollError,
   resolveEffectiveOutlookClientId,
   resolveEffectiveTenantLabel,
@@ -495,6 +496,65 @@ function assert(cond: unknown, msg: string): void {
   assert(
     isTerminalOAuthPollError(new Error('Failed to fetch')) === false,
     'transient network error should not immediately abort polling'
+  );
+
+  // 9.8 导入 Refresh Token 模式下屏蔽旧版误存的全局 Thunderbird 公共 ID，且不自动折叠配置面板
+  const tokenWithLegacyGlobalCompat = resolveEffectiveOutlookClientId({
+    inputClientId: '',
+    editingAccountClientId: '',
+    globalClientId: OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
+    inputSource: 'token',
+    preferCustomApp: false,
+  });
+  assert(
+    tokenWithLegacyGlobalCompat.clientId === '' &&
+      tokenWithLegacyGlobalCompat.isImplicitPublicCompat === false,
+    'token mode must ignore legacy global Thunderbird compat client id so user sees Client ID prompt'
+  );
+  assert(
+    shouldAutoCollapseAppConfig({
+      alreadyAutoCollapsed: false,
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
+      inputSource: 'token',
+    }) === false,
+    'token mode must keep app config expanded when global client id is only Thunderbird public compat'
+  );
+
+  // 9.9 历史误存为密码模式的个人微软邮箱报认证失败时，打开编辑立即自动切至 OAuth2
+  assert(
+    shouldAutoSwitchToOutlookOAuth({
+      authType: 'password',
+      provider: 'custom',
+      imapHost: 'imap.outlook.jp',
+      email: 'ken@outlook.jp',
+      hasAuthError: true,
+    }) === true,
+    'personal Microsoft regional domain with auth error must auto-switch to OAuth2'
+  );
+
+  // 9.10 编辑已有 OAuth2 账号且重新授权同一邮箱无冲突时，自动保存恢复连接
+  const editingSameEmail = resolveOutlookPostAuthAction({
+    isEditing: true,
+    currentEmail: 'a@outlook.com',
+    editingAccountEmail: 'a@outlook.com',
+    resolvedEmail: 'A@outlook.com',
+  });
+  assert(
+    editingSameEmail.action === 'auto_save' && editingSameEmail.mismatch === false,
+    'editing account re-authorized with matching email should auto_save'
+  );
+
+  // 9.11 远程非本机回环 Web 访问检测
+  assert(
+    isRemoteNonLoopbackWebOrigin('192.168.1.50', false) === true &&
+      isRemoteNonLoopbackWebOrigin('mail.my-nas.lan', false) === true &&
+      isRemoteNonLoopbackWebOrigin('localhost', false) === false &&
+      isRemoteNonLoopbackWebOrigin('127.0.0.1', false) === false &&
+      isRemoteNonLoopbackWebOrigin('[::1]', false) === false &&
+      isRemoteNonLoopbackWebOrigin('192.168.1.50', true) === false,
+    'remote non-loopback web origin detection'
   );
 }
 

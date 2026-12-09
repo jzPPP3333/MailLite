@@ -130,6 +130,11 @@ export interface ProviderPreset {
   imap_port: number;
   default_proxy_mode: string;
   needs_imap_id: boolean;
+  recommended_auth_type?: string;
+  personal_microsoft?: boolean;
+  detected_via_mx?: boolean;
+  mx_host?: string;
+  forwarding_only_hint?: string;
   auth_hint: string;
   auth_url: string;
   auth_button_label: string;
@@ -490,6 +495,11 @@ export const api = {
     request<{ counts: OverviewCounts; accounts: Account[] }>('/api/overview'),
 
   getPresets: () => request<ProviderPreset[]>('/api/presets'),
+
+  resolvePreset: (email: string) =>
+    request<ProviderPreset>(
+      `/api/presets/resolve?email=${encodeURIComponent(email)}`
+    ),
 
   listMessages: (params: {
     account_id?: number;

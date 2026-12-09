@@ -1,4 +1,7 @@
-import { parseAccountConnectionError } from '../src/utils/accountError.ts';
+import {
+  localizeParsedErrorSummary,
+  parseAccountConnectionError,
+} from '../src/utils/accountError.ts';
 
 function assert(cond: unknown, msg: string): void {
   if (!cond) {
@@ -172,6 +175,36 @@ function assert(cond: unknown, msg: string): void {
       humanized.imapDisabledOnProvider === true &&
       humanized.rawDetail === 'imap: NO User is authenticated but not connected.',
     'humanized outlook mailbox not connected should extract rawDetail and flag imapDisabledOnProvider'
+  );
+  const enSummary = localizeParsedErrorSummary(humanized, true);
+  assert(
+    enSummary.includes('Let devices and apps use IMAP'),
+    `expected English localization for imapDisabledOnProvider, got: ${enSummary}`
+  );
+}
+
+// 8. OAuth2 Client ID / 应用凭据错配与海外直连被网络中断识别
+{
+  const mismatch = parseAccountConnectionError(
+    'Outlook OAuth2 客户端应用不匹配：签发该 Refresh Token 的 Client ID 与当前配置不一致（原始信息: unauthorized_client: AADSTS700016）'
+  );
+  assert(
+    mismatch.kind === 'auth' &&
+      mismatch.oauthClientConfigMismatch === true &&
+      mismatch.oauthReauthNeeded === true,
+    'unauthorized_client should flag both oauthClientConfigMismatch and oauthReauthNeeded'
+  );
+  assert(
+    localizeParsedErrorSummary(mismatch, true).includes('Client ID / Tenant configuration mismatch'),
+    'English localization for oauthClientConfigMismatch'
+  );
+
+  const directReset = parseAccountConnectionError(
+    '直连 imap.fastmail.com 被网络中断 (EOF / Reset)：海外邮箱直连受阻，请在「设置」配置本地代理并将邮箱设为「自动使用代理」（原始信息: EOF）'
+  );
+  assert(
+    directReset.kind === 'proxy',
+    `overseas direct reset should be classified as proxy kind, got: ${directReset.kind}`
   );
 }
 

@@ -13,7 +13,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -196,15 +198,109 @@ func (v *Vault) Decrypt(encoded string) (string, error) {
 	return string(plain), nil
 }
 
-// NormalizeSecret 清洗用户粘贴的授权码（例如自动剔除 Gmail / Yahoo 16 位应用专用密码中的分组空格）
+var (
+	reGrouped16AppPwd = regexp.MustCompile(`^[A-Za-z0-9]{4}(?:\s+[A-Za-z0-9]{4}){3}$`)
+	reAppleAppPwd     = regexp.MustCompile(`^[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]{4}$`)
+)
+
+func isZeroWidthFormatRune(r rune) bool {
+	switch r {
+	case '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff':
+		return true
+	default:
+		return false
+	}
+}
+
+func isASCIIAlphaNum(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+// NormalizeSecret 清洗用户从网页复制粘贴的授权码或应用专用密码：
+//   - 剥离首尾空白与不可见零宽字符（\u200b / \ufeff 等）；
+//   - 对任意服务商（含 Google Workspace custom 域名、Gmail、Fastmail、QQ、Yahoo、AOL 等）粘贴的 4×4 分组 16 位应用密码（含 \u00A0 不换行空格）自动剥离组间空白；
+//   - 对 iCloud App 专用密码（xxxx-xxxx-xxxx-xxxx）剥离连字符两侧误带空白并保留标准连字符；
+//   - 普通非分组含空格自设密码原样保留中间空格。
 func NormalizeSecret(provider, secret string) string {
-	trimmed := strings.TrimSpace(secret)
+	cleaned := strings.TrimFunc(secret, func(r rune) bool {
+		return unicode.IsSpace(r) || isZeroWidthFormatRune(r)
+	})
+	if cleaned == "" {
+		return ""
+	}
+
+	// 剔除密码内部可能混入的网页零宽格式字符，并将 NBSP (\u00A0) 视为空白检测分组形态
+	var normSpaceBuf strings.Builder
+	var strippedSpaceBuf strings.Builder
+	normSpaceBuf.Grow(len(cleaned))
+	strippedSpaceBuf.Grow(len(cleaned))
+	hadInnerSpace := false
+	hadZeroWidth := false
+
+	for _, r := range cleaned {
+		if isZeroWidthFormatRune(r) {
+			hadZeroWidth = true
+			continue
+		}
+		if unicode.IsSpace(r) || r == '\u00a0' {
+			hadInnerSpace = true
+			normSpaceBuf.WriteByte(' ')
+			continue
+		}
+		normSpaceBuf.WriteRune(r)
+		strippedSpaceBuf.WriteRune(r)
+	}
+
+	base := cleaned
+	if hadZeroWidth {
+		var keepSpaceBuf strings.Builder
+		keepSpaceBuf.Grow(len(cleaned))
+		for _, r := range cleaned {
+			if !isZeroWidthFormatRune(r) {
+				keepSpaceBuf.WriteRune(r)
+			}
+		}
+		base = keepSpaceBuf.String()
+	}
+
+	if !hadInnerSpace {
+		return base
+	}
+
+	normSpaced := normSpaceBuf.String()
+	noSpace := strippedSpaceBuf.String()
+
+	// 1. 通用 4×4 分组 16 位字母数字专用密码（覆盖 Gmail、Google Workspace 企业域名、Fastmail、Yahoo、QQ 等网页复制格式）
+	if len(noSpace) == 16 && isASCIIAlphaNum(noSpace) && reGrouped16AppPwd.MatchString(normSpaced) {
+		return noSpace
+	}
+
+	// 2. 明确采用 16 位无空格授权码的服务商：即便粘贴时在任意位置混入空格/NBSP/Tab，只要去白后恰好为 16 位字母数字即自动收敛
 	p := strings.ToLower(strings.TrimSpace(provider))
-	if p == "gmail" || p == "yahoo" || p == "qq" || p == "163" || p == "126" {
-		noSpace := strings.ReplaceAll(trimmed, " ", "")
-		if len(noSpace) == 16 && strings.Contains(trimmed, " ") {
+	switch p {
+	case "gmail", "yahoo", "qq", "163", "126", "fastmail", "yandex", "aol":
+		if len(noSpace) == 16 && isASCIIAlphaNum(noSpace) {
+			return noSpace
+		}
+	case "icloud":
+		if reAppleAppPwd.MatchString(noSpace) {
 			return noSpace
 		}
 	}
-	return trimmed
+
+	// 3. 任意 provider 下若去空白后命中标准 Apple xxxx-xxxx-xxxx-xxxx 形态（如 iCloud+ 自定义域名选了 custom），同样去除多余空白
+	if reAppleAppPwd.MatchString(noSpace) {
+		return noSpace
+	}
+
+	return base
 }
