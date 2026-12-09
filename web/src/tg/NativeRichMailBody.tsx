@@ -4,6 +4,10 @@ import type { Attachment } from '../api/client';
 import { installHostLinkInterceptor } from '../platform/bridge';
 import type { ResolvedTheme } from '../theme';
 import {
+  PANE_TRANSITION_SETTLED_EVENT,
+  isPaneTransitioning,
+} from '../utils/paneMotionCoordinator';
+import {
   adaptCssDeclarationsForDark,
   isOwnInlineAttachmentUrl,
   parseSimpleCssColor,
@@ -1513,8 +1517,28 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     }
 
     let ro: ResizeObserver | null = null;
+    let pendingAfterPaneAnim = false;
+    let settleRafId: number | null = null;
+    const onPaneSettled = () => {
+      if (!pendingAfterPaneAnim) return;
+      pendingAfterPaneAnim = false;
+      if (settleRafId !== null) cancelAnimationFrame(settleRafId);
+      settleRafId = requestAnimationFrame(() => {
+        settleRafId = null;
+        syncLayoutAndHeight(false);
+      });
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener(PANE_TRANSITION_SETTLED_EVENT, onPaneSettled);
+    }
     if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(() => syncLayoutAndHeight(false));
+      ro = new ResizeObserver(() => {
+        if (isPaneTransitioning()) {
+          pendingAfterPaneAnim = true;
+          return;
+        }
+        syncLayoutAndHeight(false);
+      });
       ro.observe(scrollWrap);
       ro.observe(bodyContainer);
     }
@@ -1561,6 +1585,10 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       });
       if (typeof window !== 'undefined') {
         window.removeEventListener('resize', onWindowResize);
+        window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onPaneSettled);
+      }
+      if (settleRafId !== null) {
+        cancelAnimationFrame(settleRafId);
       }
       ro?.disconnect();
     };

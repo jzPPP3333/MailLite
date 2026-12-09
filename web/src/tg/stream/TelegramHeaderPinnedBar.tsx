@@ -55,7 +55,7 @@ export const TelegramHeaderPinnedBar: React.FC<TelegramHeaderPinnedBarProps> = (
   const segmentCount = Math.min(Math.max(freshItems.length, 1), 5);
 
   return (
-    <div className="px-3.5 sm:px-5 py-1.5 bg-white/92 dark:bg-tg-panel/92 backdrop-blur-md border-b border-black/[0.07] dark:border-white/[0.08] flex items-center justify-between gap-3 shrink-0 z-10 select-none">
+    <div className="tg-header-pinned-bar px-3.5 sm:px-5 py-1.5 bg-white/92 dark:bg-tg-panel/92 backdrop-blur-md border-b border-black/[0.07] dark:border-white/[0.08] flex items-center justify-between gap-3 shrink-0 z-15 select-none">
       {current ? (
         <button
           type="button"
