@@ -738,7 +738,7 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
     visibility 0s linear 0s;
 }
 
-/* TeleMail 顶栏融合数字刷新徽章：Google 原生四色丝滑流转单弧 + 整圈相位精准对齐数字位 */
+/* TeleMail 顶栏融合数字刷新徽章：CoreAnimation 硬件匀速旋转单弧 + 整圈 3 点钟切点精准对齐数字位 */
 @keyframes tgCometSpin {
   0% {
     transform: rotate(0deg);
@@ -748,7 +748,7 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
   }
 }
 
-/* Google 原生四色柔和轮转：起步清透蓝 -> 柔红 -> 暖黄 -> 整圈回归 Google 绿呼应中心绿点 */
+/* Google 原生四色柔和轮转：两整圈（1.52s）平滑走完蓝 -> 红 -> 黄 -> 绿闭环 */
 @keyframes tgGoogleCycle {
   0% {
     color: #4285f4;
@@ -765,54 +765,29 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
   }
 }
 
-@keyframes tgNumLandCw {
-  0% {
-    opacity: 0;
-    filter: blur(1px);
-    transform: translate(-2px, -4px) rotate(-32deg) scaleX(0.5) scaleY(1.2);
-  }
-  100% {
-    opacity: 1;
-    filter: blur(0px);
-    transform: translate(0, 0) rotate(0deg) scale(1);
-  }
-}
-
-@keyframes tgCoreDotBreathe {
-  0%,
-  100% {
-    transform: translate(-50%, -50%) scale(1);
-  }
-  50% {
-    transform: translate(-50%, -50%) scale(1.15);
-  }
-}
-
 .tg-count-sync-btn {
   position: relative;
   height: 26px;
+  width: calc(33px + var(--tg-sync-num-w, 7.4px));
   min-width: 26px;
-  padding: 0 9px 0 24px;
+  padding: 0;
   border-radius: 999px;
   transition:
-    padding-right 0.3s cubic-bezier(0.22, 1.08, 0.36, 1) 0.06s,
-    padding-left 0.3s cubic-bezier(0.22, 1.08, 0.36, 1) 0.06s,
-    background-color 0.24s ease 0.05s,
-    box-shadow 0.24s ease 0.05s,
-    color 0.24s ease,
+    width 0.24s cubic-bezier(0.22, 1, 0.36, 1) 0s,
+    background-color 0.22s ease 0s,
+    box-shadow 0.22s ease 0s,
+    color 0.22s ease 0s,
     transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .tg-count-sync-btn[data-compact="1"],
 .tg-count-sync-btn[data-rf-state="syncing"] {
-  padding-left: 26px;
-  padding-right: 0;
+  width: 26px;
   transition:
-    padding-right 0.24s cubic-bezier(0.4, 0, 0.2, 1) 0s,
-    padding-left 0.24s cubic-bezier(0.4, 0, 0.2, 1) 0s,
-    background-color 0.22s ease 0.1s,
-    box-shadow 0.22s ease 0.1s,
-    color 0.22s ease 0.1s,
+    width 0.22s cubic-bezier(0.32, 0.72, 0, 1) 0s,
+    background-color 0.2s ease 0.06s,
+    box-shadow 0.2s ease 0.06s,
+    color 0.2s ease 0.06s,
     transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -830,56 +805,69 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
   position: absolute;
   left: 50%;
   top: 50%;
-  transform: translate(-50%, -50%) scale(1);
+  transform: translate3d(-50%, -50%, 0) scale(1);
   transition:
-    transform 0.28s cubic-bezier(0.22, 1.12, 0.36, 1),
+    transform 0.26s cubic-bezier(0.22, 1.08, 0.36, 1),
     box-shadow 0.24s ease;
 }
 
-.tg-count-sync-btn[data-rf-state="idle"]:hover .tg-count-sync-dot {
-  transform: translate(-50%, -50%) scale(1.16);
+.tg-count-sync-btn:not([data-rf-state="syncing"]):hover .tg-count-sync-dot {
+  transform: translate3d(-50%, -50%, 0) scale(1.15);
 }
 
 .tg-count-sync-btn[data-rf-state="syncing"] .tg-count-sync-dot {
-  animation: tgCoreDotBreathe 1.3s ease-in-out infinite;
+  transform: translate3d(-50%, -50%, 0) scale(1.1);
 }
 
-/* 数字 2 顺时针闭环：点击向下弯折入轨；结束 settling 时在正右侧原位顺势轻盈落回 */
+/* 数字顺时针闭环（纯 GPU transform + opacity，零 overflow 裁切、零 blur 滤镜层卸载掉帧、零 animation 卸载跳变） */
 .tg-count-sync-num {
+  position: absolute;
+  left: 24px;
+  top: 50%;
   display: inline-block;
-  max-width: 28px;
-  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
   transform-origin: 2px 50%;
-  filter: blur(0px);
+  opacity: 1;
+  transform: translate3d(0, -50%, 0) rotate(0deg) scale(1);
+  will-change: transform, opacity;
   transition:
-    max-width 0.3s cubic-bezier(0.22, 1.08, 0.36, 1) 0.06s,
-    transform 0.2s ease;
+    opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1) 0.02s,
+    transform 0.24s cubic-bezier(0.22, 1.06, 0.36, 1) 0.02s;
 }
 
-.tg-count-sync-btn[data-rf-state="idle"]:hover .tg-count-sync-num {
-  transform: translateX(0.5px);
-}
-
-.tg-count-sync-btn[data-rf-state="syncing"] .tg-count-sync-num {
-  max-width: 0;
+.tg-count-sync-btn[data-rf-state="syncing"][data-rf-armed="0"] .tg-count-sync-num {
   opacity: 0;
-  filter: blur(1.1px);
-  transform: translate(-2.5px, 4.5px) rotate(52deg) scaleX(0.4) scaleY(1.32);
+  transform: translate3d(-2.5px, calc(-50% + 4px), 0) rotate(36deg) scale(0.68);
   transition:
-    max-width 0.2s cubic-bezier(0.4, 0, 0.2, 1) 0.02s,
-    opacity 0.16s ease 0.02s,
-    transform 0.19s cubic-bezier(0.4, 0, 0.2, 1) 0s,
-    filter 0.15s ease 0s;
+    opacity 0.13s ease 0s,
+    transform 0.15s cubic-bezier(0.4, 0, 0.2, 1) 0s;
 }
 
-.tg-count-sync-btn[data-rf-state="settling"] .tg-count-sync-num {
-  animation: tgNumLandCw 0.24s cubic-bezier(0.22, 1.12, 0.36, 1) 0.08s both;
+.tg-count-sync-btn[data-rf-state="syncing"][data-rf-armed="1"] .tg-count-sync-num {
+  opacity: 0;
+  transform: translate3d(-2px, calc(-50% - 3.5px), 0) rotate(-20deg) scale(0.76);
+  transition: none;
 }
 
-/* 渐变彗星单弧：前 160ms 等数字 2 入轨；整圈回到正右侧时顺时针往前追收淡出，绝不倒车 */
-.tg-count-orbit-svg {
+/* 外层 HTML 26×26 转子容器：在 WKWebView / Chrome / Safari 中直接提升为独立硬件合成旋转层，纯 linear 匀速零顿挫 */
+.tg-count-orbit-rotor {
   position: absolute;
   inset: 0;
+  width: 26px;
+  height: 26px;
+  transform-origin: 50% 50%;
+  transform: translate3d(0, 0, 0) rotate(0deg);
+}
+
+.tg-count-sync-btn[data-rf-state="syncing"] .tg-count-orbit-rotor,
+.tg-count-sync-btn[data-rf-state="settling"] .tg-count-orbit-rotor {
+  will-change: transform;
+  animation: tgCometSpin 0.76s linear 0.14s infinite;
+}
+
+.tg-count-orbit-svg {
+  display: block;
   width: 26px;
   height: 26px;
   opacity: 0;
@@ -888,32 +876,21 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
 
 .tg-count-sync-btn[data-rf-state="syncing"] .tg-count-orbit-svg {
   opacity: 1;
-  transition: opacity 0.12s ease 0.16s;
+  transition: opacity 0.11s ease 0.05s;
 }
 
 .tg-count-sync-btn[data-rf-state="settling"] .tg-count-orbit-svg {
   opacity: 0;
-  transition: opacity 0.18s ease 0.05s;
+  transition: opacity 0.14s ease 0.07s;
 }
 
 /* 仅在线正常态启用 Google 四色轮转（蓝→红→黄→绿），异常/重连态保留对应警示色 */
 .tg-count-sync-btn[data-rf-state="syncing"] .tg-count-orbit-svg[data-google-cycle="1"],
 .tg-count-sync-btn[data-rf-state="settling"] .tg-count-orbit-svg[data-google-cycle="1"] {
-  animation: tgGoogleCycle 1.05s linear 0.16s infinite;
+  animation: tgGoogleCycle 1.52s linear 0.14s infinite;
 }
 
-.tg-count-orbit-rotor {
-  transform-origin: 13px 13px;
-  transform: rotate(0deg);
-}
-
-/* 220ms 起转 + 920ms 整圈 = 1140ms 精准回到正右侧原切点 */
-.tg-count-sync-btn[data-rf-state="syncing"] .tg-count-orbit-rotor,
-.tg-count-sync-btn[data-rf-state="settling"] .tg-count-orbit-rotor {
-  animation: tgCometSpin 0.92s cubic-bezier(0.42, 0.1, 0.28, 0.9) 0.22s infinite;
-}
-
-/* 弧长 250° (r=9.5 -> 弧长 ≈ 41.45)：进场 41.5 -> 0 顺时针拉长；settling 0 -> -41.5 顺时针往前追收 */
+/* 弧长 250° (r=9.5 -> 弧长 ≈ 41.45)：进场 41.5 -> 0 顺时针拉长；settling 0 -> -41.5 顺时针往前追收至 3 点钟切点 */
 .tg-count-comet-arc {
   fill: none;
   stroke-width: 2.15;
@@ -925,12 +902,12 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
 
 .tg-count-sync-btn[data-rf-state="syncing"] .tg-count-comet-arc {
   stroke-dashoffset: 0;
-  transition: stroke-dashoffset 0.24s cubic-bezier(0.22, 1, 0.36, 1) 0.16s;
+  transition: stroke-dashoffset 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.05s;
 }
 
 .tg-count-sync-btn[data-rf-state="settling"] .tg-count-comet-arc {
   stroke-dashoffset: -41.5;
-  transition: stroke-dashoffset 0.22s cubic-bezier(0.4, 0, 0.2, 1) 0s;
+  transition: stroke-dashoffset 0.2s cubic-bezier(0.32, 0.72, 0, 1) 0s;
 }
 
 /* 右上角单形态灵动岛变形胶囊：三圆圈 ⇄ 微缩卡片 物理形变；来验证码时液态膨胀为一键复制胶囊 */
@@ -1120,9 +1097,7 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
   .tg-count-sync-btn[data-rf-state="syncing"] .tg-count-orbit-rotor,
   .tg-count-sync-btn[data-rf-state="settling"] .tg-count-orbit-rotor,
   .tg-count-sync-btn[data-rf-state="syncing"] .tg-count-orbit-svg[data-google-cycle="1"],
-  .tg-count-sync-btn[data-rf-state="settling"] .tg-count-orbit-svg[data-google-cycle="1"],
-  .tg-count-sync-btn[data-rf-state="settling"] .tg-count-sync-num,
-  .tg-count-sync-btn[data-rf-state="syncing"] .tg-count-sync-dot {
+  .tg-count-sync-btn[data-rf-state="settling"] .tg-count-orbit-svg[data-google-cycle="1"] {
     animation: none;
   }
 
