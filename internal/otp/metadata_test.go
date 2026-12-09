@@ -62,6 +62,17 @@ func TestExtractMetadataAndDiagnose(t *testing.T) {
 			wantPlat: "Anthropic",
 			wantTier: "magic_link_only",
 		},
+		{
+			name:     "Microsoft Traditional Chinese OTP without privacy link false positive",
+			subj:     "您的一次性驗證碼",
+			text:     "您的一次性驗證碼為:555318\n有效時間為 15 分鐘。\n隱私權聲明: https://go.microsoft.com/fwlink/?LinkId=521839",
+			from:     "Microsoft 帳戶小組 <account-security-noreply@accountprotection.microsoft.com>",
+			wantCode: "555318",
+			wantTTL:  900,
+			wantDom:  "microsoft.com",
+			wantPlat: "Microsoft",
+			wantTier: "body_explicit_tier1",
+		},
 	}
 
 	for _, tc := range cases {

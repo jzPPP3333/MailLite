@@ -242,6 +242,7 @@ func InferSenderCategory(senderKey, peerAddr, categoryOverride string, otpCount,
 var sceneSecurityKeywords = []string{
 	"verify", "verification", "security", "2fa", "passcode", "login code",
 	"验证码", "安全中心", "安全提醒", "安全团队", "登录验证", "身份验证", "密保",
+	"驗證碼", "安全團隊", "登入驗證", "登錄驗證", "身份驗證",
 }
 
 var sceneBillingKeywords = []string{

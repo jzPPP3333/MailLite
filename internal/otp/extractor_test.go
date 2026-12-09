@@ -173,6 +173,38 @@ func TestExtractOTP(t *testing.T) {
 			text:    "你好，User3333，\n\n您的账户已启用 OAuth2 与 2FA 安全验证码保护。设备：Iphone16 (Win64 / Base64 / SHA256)。如非本人操作，请在 30mins 内检查活动。用户名：\n\nUser3333",
 			want:    "",
 		},
+		{
+			name:    "Microsoft 繁体中文一次性验证码与无空格冒号及华盛顿邮编抗干扰",
+			subject: "您的一次性驗證碼",
+			text:    "demo.user@example.com 您好，\n\n我們收到您要申請一次性驗證碼來與 Microsoft 帳戶搭配使用。\n\n您的一次性驗證碼為:555318\n\n僅在官方網站或應用程式上輸入此代碼。不要與任何人分享。我們絕不會在官方平台外詢問。\n\n謝謝您!\nMicrosoft 帳戶小組\n隱私權聲明: https://go.microsoft.com/fwlink/?LinkId=521839\nMicrosoft Corporation, One Microsoft Way, Redmond, WA 98052",
+			html:    `<div><p>demo.user@example.com 您好，</p><p>我們收到您要申請一次性驗證碼來與 Microsoft 帳戶搭配使用。</p><p>您的一次性驗證碼為:555318</p><p>僅在官方網站或應用程式上輸入此代碼。</p><p>隱私權聲明: <a href="https://go.microsoft.com/fwlink/?LinkId=521839">https://go.microsoft.com/fwlink/?LinkId=521839</a></p><p>Microsoft Corporation, One Microsoft Way, Redmond, WA 98052</p></div>`,
+			hints:   []string{"demo.user@example.com"},
+			want:    "555318",
+		},
+		{
+			name:    "繁体中文直角引号与跨行排版验证码提取及繁体非码字段抗干扰",
+			subject: "登入安全驗證碼",
+			text:    "親愛的用戶，訂單號：889900。\n您的登入驗證碼為「409821」，請於 15 分鐘內輸入此代碼完成驗證。",
+			want:    "409821",
+		},
+		{
+			name:    "繁体中文前置验证码句式",
+			subject: "Microsoft 帳戶安全驗證",
+			text:    "761204 為您的一次性驗證碼，請勿與任何人分享。",
+			want:    "761204",
+		},
+		{
+			name:    "日文認証コード与直角引号提取",
+			subject: "認証コードのお知らせ",
+			text:    "お客様の認証コードは「778899」です（10分間有効）。",
+			want:    "778899",
+		},
+		{
+			name:    "韩文인증번호提取",
+			subject: "로그인 인증번호 안내",
+			text:    "요청하신 인증번호: 482910 입니다. 5분 이내에 입력해 주세요.",
+			want:    "482910",
+		},
 	}
 
 	for _, tc := range cases {
@@ -250,6 +282,29 @@ func TestExtractVerifyURL(t *testing.T) {
 				<a href="https://myaccount.google.com/privacy">隐私权</a>
 			</div>`,
 			want: "https://accounts.google.com/RecoverAccount?fpOnly=1&continue=https://myaccount.google.com",
+		},
+		{
+			name:    "Microsoft 繁体中文验证码邮件中的隱私權聲明 fwlink 绝不误判为确认链接",
+			subject: "您的一次性驗證碼",
+			text:    "您的一次性驗證碼為:555318\n\n謝謝您!\nMicrosoft 帳戶小組\n隱私權聲明: https://go.microsoft.com/fwlink/?LinkId=521839",
+			html:    `<div><p>您的一次性驗證碼為:555318</p><p>隱私權聲明: <a href="https://go.microsoft.com/fwlink/?LinkId=521839">https://go.microsoft.com/fwlink/?LinkId=521839</a></p></div>`,
+			want:    "",
+		},
+		{
+			name:    "HTML 同行前置隱私權聲明紧跟裸链接即使含token参数也不误判为确认链接",
+			subject: "您的一次性驗證碼",
+			html:    `<div><p>您的一次性驗證碼為:555318</p><p>隱私權聲明: <a href="https://example.com/r?token=public_doc_token_12345">https://example.com/r?token=public_doc_token_12345</a></p></div>`,
+			want:    "",
+		},
+		{
+			name:    "繁体中文确认邮件按钮正常提取",
+			subject: "請驗證您的電子郵件地址",
+			html: `<div>
+				<p>請點擊下方按鈕以驗證您的帳戶：</p>
+				<a href="https://auth.example.tw/verify?token=tw9876543210abcdef">立即驗證帳戶</a>
+				<p>隱私權聲明: <a href="https://go.microsoft.com/fwlink/?LinkId=521839">隱私權聲明</a></p>
+			</div>`,
+			want: "https://auth.example.tw/verify?token=tw9876543210abcdef",
 		},
 	}
 

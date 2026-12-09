@@ -42,25 +42,31 @@ var (
 	// Google 专属 G-123456 格式，返回后面的 6 位纯数字方便直接粘贴至输入框
 	reGooglePrefixed = regexp.MustCompile(`\b[Gg]-(\d{6})\b`)
 
+	// 中日韩（简体/繁体/日文/韩文）通用验证码词表，统一供直连规则、关键词门控与窗口锚点复用
+	cjkOTPCodeTerms = `验证码|校验码|动态码|确认码|安全码|认证码|授权码|验证代码|校验代码|登录代码|安全代码|确认代码|认证代码|授权代码|临时代码|一次性代码|一次性密码|动态密码|单次密码|单次验证码|通行码|激活码|` +
+		`驗證碼|校驗碼|動態碼|確認碼|安全碼|認證碼|授權碼|驗證代碼|校驗代碼|登入代碼|登錄代碼|安全代碼|確認代碼|認證代碼|授權代碼|臨時代碼|一次性代碼|一次性密碼|動態密碼|單次密碼|單次驗證碼|通行碼|啟動碼|啟用碼|` +
+		`認証コード|確認コード|セキュリティコード|ワンタイムパスワード|ワンタイムコード|ログインコード|パスコード|認証番号|確認番号|` +
+		`인증\s*번호|인증\s*코드|확인\s*코드|보안\s*코드|일회용\s*비밀번호|일회용\s*코드|로그인\s*코드`
+
 	// 第一梯队：带显式系动词/冒号引导或明确前后置句式的强上下文直连匹配（高置信度，不被无引导词标题干扰）
 	reExplicitDirectPatterns = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)(?:验证码|校验码|动态码|确认码|安全码|认证码|授权码|验证代码|登录代码|安全代码|确认代码|临时代码|一次性代码|激活码|一次性密码)\s*(?:[为是;；:：]+|is|=)\s*[\[【(（"']?\s*(\b(?:[A-Za-z0-9][ \t]+){4,7}[A-Za-z0-9]\b|(?:\d[ \t]+){3,7}\d\b|\d{3}[ \t]\d{3}|[0-9]{4,8}|[A-Za-z0-9]{5,8}|[A-Za-z0-9]{2,4}-[A-Za-z0-9]{2,4})\s*[\]】)）"']?`),
-		regexp.MustCompile(`(?i)(?:verification|security|confirmation|login|sign-in|signin|access|auth|authentication|one-time|single-use|temporary|two-factor|2fa)\s+(?:code|passcode|password)\s*(?:is|:|=)\s*["'\[]?\s*(\b(?:[A-Za-z0-9][ \t]+){4,7}[A-Za-z0-9]\b|(?:\d[ \t]+){3,7}\d\b|\d{3}[ \t]\d{3}|[0-9]{4,8}|[A-Za-z0-9]{5,8}|[A-Za-z0-9]{3,4}-[A-Za-z0-9]{3,4})`),
-		regexp.MustCompile(`(?i)\b(?:code|passcode|otp)\s*(?:is|:|：|=)\s*["'\[]?\s*(\b(?:[A-Za-z0-9][ \t]+){4,7}[A-Za-z0-9]\b|(?:\d[ \t]+){3,7}\d\b|\d{3}[ \t]\d{3}|[0-9]{4,8}|[A-Za-z0-9]{5,8})`),
+		regexp.MustCompile(`(?i)(?:` + cjkOTPCodeTerms + `)\s*(?:[为為是;；:：]+|は|는|은|is|=)\s*[\[【(（「『"']?\s*(\b(?:[A-Za-z0-9][ \t]+){4,7}[A-Za-z0-9]\b|(?:\d[ \t]+){3,7}\d\b|\d{3}[ \t]\d{3}|[0-9]{4,8}|[A-Za-z0-9]{5,8}|[A-Za-z0-9]{2,4}-[A-Za-z0-9]{2,4})\s*[\]】)）」』"']?`),
+		regexp.MustCompile(`(?i)(?:verification|security|confirmation|login|sign-in|signin|access|auth|authentication|one-time|single-use|temporary|two-factor|2fa)\s+(?:code|passcode|password)\s*(?:is|:|=)\s*["'\[\(「『]?\s*(\b(?:[A-Za-z0-9][ \t]+){4,7}[A-Za-z0-9]\b|(?:\d[ \t]+){3,7}\d\b|\d{3}[ \t]\d{3}|[0-9]{4,8}|[A-Za-z0-9]{5,8}|[A-Za-z0-9]{3,4}-[A-Za-z0-9]{3,4})`),
+		regexp.MustCompile(`(?i)\b(?:code|passcode|otp)\s*(?:is|:|：|=)\s*["'\[\(「『]?\s*(\b(?:[A-Za-z0-9][ \t]+){4,7}[A-Za-z0-9]\b|(?:\d[ \t]+){3,7}\d\b|\d{3}[ \t]\d{3}|[0-9]{4,8}|[A-Za-z0-9]{5,8})`),
 		regexp.MustCompile(`(?i)((?:\d[ \t]+){3,7}\d|[0-9]{4,8}|[A-Za-z0-9]{5,8})\s+is\s+your\b[^.!\n]{0,45}\b(?:code|otp|passcode|pin)\b`),
-		regexp.MustCompile(`(?i)((?:\d[ \t]+){3,7}\d|[0-9]{4,8}|[A-Za-z0-9]{5,8})\s*(?:是您的|为您的|是你的)[^。！\n]{0,20}(?:验证码|校验码|动态码|安全码|认证码|授权码|代码)`),
+		regexp.MustCompile(`(?i)((?:\d[ \t]+){3,7}\d|[0-9]{4,8}|[A-Za-z0-9]{5,8})\s*(?:是您的|为您的|為您的|是你的|为你的|為你的)[^。！\n]{0,20}(?:验证码|驗證碼|校验码|校驗碼|动态码|動態碼|确认码|確認碼|安全码|安全碼|认证码|認證碼|授权码|授權碼|代码|代碼|密码|密碼)`),
 	}
 
 	// 第二梯队：紧邻但省略了“是/为/:”的紧凑句式（仅在所有显式引导均未命中时尝试，且严守词边界与称呼排除）
 	reLooseDirectPatterns = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)(?:验证码|校验码|动态码|确认码|安全码|认证码|授权码|验证代码|登录代码|安全代码|确认代码|临时代码|一次性代码|激活码)\s*[\[【(（"']\s*([0-9]{4,8}|[A-Za-z0-9]{5,8}|[A-Za-z0-9]{2,4}-[A-Za-z0-9]{2,4})\s*[\]】)）"']`),
-		regexp.MustCompile(`(?i)(?:verification|security|confirmation|login|sign-in|signin|access|auth|authentication|one-time|single-use|temporary|two-factor|2fa)\s+(?:code|passcode|password)\s+["'\[]?([0-9]{4,8}|[A-Za-z0-9]{5,8}|[A-Za-z0-9]{3,4}-[A-Za-z0-9]{3,4})`),
+		regexp.MustCompile(`(?i)(?:` + cjkOTPCodeTerms + `)\s*[\[【(（「『"']\s*([0-9]{4,8}|[A-Za-z0-9]{5,8}|[A-Za-z0-9]{2,4}-[A-Za-z0-9]{2,4})\s*[\]】)）」』"']`),
+		regexp.MustCompile(`(?i)(?:verification|security|confirmation|login|sign-in|signin|access|auth|authentication|one-time|single-use|temporary|two-factor|2fa)\s+(?:code|passcode|password)\s+["'\[\(「『]?([0-9]{4,8}|[A-Za-z0-9]{5,8}|[A-Za-z0-9]{3,4}-[A-Za-z0-9]{3,4})`),
 	}
 
-	reKeywordsGate = regexp.MustCompile(`(?i)(验证码|校验码|动态码|确认码|安全码|认证码|授权码|验证代码|登录代码|安全代码|确认代码|临时代码|一次性代码|一次性密码|激活码|verification\s*code|security\s*code|confirmation\s*code|login\s*code|sign-in\s*code|signin\s*code|access\s*code|auth\s*code|authentication\s*code|temporary\s*code|two-factor\s*code|2fa\s*code|one-time\s*(?:code|password)|single-use\s*code|passcode|\botp\b|your\s+code\s+is)`)
+	reKeywordsGate = regexp.MustCompile(`(?i)(` + cjkOTPCodeTerms + `|verification\s*code|security\s*code|confirmation\s*code|login\s*code|sign-in\s*code|signin\s*code|access\s*code|auth\s*code|authentication\s*code|temporary\s*code|two-factor\s*code|2fa\s*code|one-time\s*(?:code|password)|single-use\s*code|passcode|\botp\b|your\s+code\s+is)`)
 
-	reAnchorLoc        = regexp.MustCompile(`(?i)(验证码|校验码|动态码|确认码|安全码|认证码|授权码|验证代码|登录代码|安全代码|确认代码|临时代码|一次性代码|该代码|此代码|一次性密码|激活码|verification\s*code|security\s*code|confirmation\s*code|temporary\s*code|two-factor\s*code|2fa\s*code|sign-in\s*code|verification|security|confirmation|passcode|\botp\b|\bcode\b)`)
-	reExplicitFollow   = regexp.MustCompile(`^\s*(?:[为是;；:：]+|is\b|=)`)
+	reAnchorLoc        = regexp.MustCompile(`(?i)(` + cjkOTPCodeTerms + `|该代码|此代码|該代碼|此代碼|verification\s*code|security\s*code|confirmation\s*code|temporary\s*code|two-factor\s*code|2fa\s*code|sign-in\s*code|verification|security|confirmation|passcode|\botp\b|\bcode\b)`)
+	reExplicitFollow   = regexp.MustCompile(`^\s*(?:[为為是;；:：]+|は|는|은|is\b|=)`)
 	reSpacedDigitsCand = regexp.MustCompile(`\b(?:\d[ \t]+){3,7}\d\b`)
 	reSpacedAlnumCand  = regexp.MustCompile(`\b(?:[A-Za-z0-9][ \t]+){4,7}[A-Za-z0-9]\b`)
 	reSpacedLeadCell   = regexp.MustCompile(`\b[A-Za-z0-9][ \t]+$`)
@@ -89,19 +95,20 @@ var (
 	}
 
 	// 过滤称呼语（如“1234567890，您好：”）与时间/数量/样式单位（如“15 分钟”、“24px”、“8 hours”）
-	reGreetingSuffix = regexp.MustCompile(`(?i)^\s*[,，:：!！]?\s*(?:您好|你好|先生|女士|同学|用户|老师|会员|朋友|阁下)`)
-	reUnitSuffix     = regexp.MustCompile(`(?i)^\s*(?:分钟|秒钟?|小时|个?月|星期|天|日|周|年|元|角|分钱|次|位|封|条|个|折|倍|px\b|pt\b|em\b|rem\b|vh\b|vw\b|ms\b|min\b|mins\b|minutes?\b|hours?\b|hr\b|hrs\b|seconds?\b|sec\b|days?\b|kb\b|mb\b|gb\b)`)
-	reGreetingPrefix = regexp.MustCompile(`(?i)(?:尊敬的|亲爱的|致|你好|您好|\bhi\b|\bhello\b|\bhey\b|\bdear\b)[,，\s]*$`)
-	reNonCodePrefix  = regexp.MustCompile(`(?i)(?:手机(?:号|号码)?|尾号|账号|帐号|用户名|登录名|昵称|设备(?:名称|型号)?|qq号?|订单号?|工单号?|运单号?|单号|流水号?|交易号?|客服|群号?|总计|合计|金额|编号|\busername\b|\buser\s*(?:id|name)\b|\blogin\s*name\b|\baccount\s*(?:id|name|number)\b|\border\s*(?:id|no|number|#)\b|\bticket\s*(?:id|no|number|#)\b|\binvoice\s*(?:id|no|number|#)\b)\s*(?:为|是|:|：)?\s*$`)
+	reGreetingSuffix = regexp.MustCompile(`(?i)^\s*[,，:：!！]?\s*(?:您好|你好|先生|女士|同学|同學|用户|用戶|老师|老師|会员|會員|朋友|阁下|閣下)`)
+	reUnitSuffix     = regexp.MustCompile(`(?i)^\s*(?:分钟|分鐘|秒钟?|秒鐘?|小时|小時|个?月|個?月|星期|天|日|周|週|年|元|角|分钱|分錢|次|位|封|条|條|个|個|折|倍|px\b|pt\b|em\b|rem\b|vh\b|vw\b|ms\b|min\b|mins\b|minutes?\b|hours?\b|hr\b|hrs\b|seconds?\b|sec\b|days?\b|kb\b|mb\b|gb\b)`)
+	reGreetingPrefix = regexp.MustCompile(`(?i)(?:尊敬的|亲爱的|親愛的|致|你好|您好|\bhi\b|\bhello\b|\bhey\b|\bdear\b)[,，\s]*$`)
+	reNonCodePrefix  = regexp.MustCompile(`(?i)(?:手机(?:号|号码)?|手機(?:號|號碼)?|尾号|尾號|账号|帐号|帳號|帳戶|賬號|賬戶|用户名|用戶名|登录名|登錄名|登入名|昵称|暱稱|设备(?:名称|型号)?|設備(?:名稱|型號)?|qq号?|订单号?|訂單號?|工单号?|工單號?|运单号?|運單號?|单号|單號|流水号?|流水號?|交易号?|交易號?|客服|群号?|群號?|总计|總計|合计|合計|金额|金額|编号|編號|\busername\b|\buser\s*(?:id|name)\b|\blogin\s*name\b|\baccount\s*(?:id|name|number)\b|\border\s*(?:id|no|number|#)\b|\bticket\s*(?:id|no|number|#)\b|\binvoice\s*(?:id|no|number|#)\b)\s*(?:为|為|是|:|：)?\s*$`)
 
 	// Magic Link / 验证激活确认链接匹配规则
 	reAnchorTag      = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>`)
 	reRawHTTPURL     = regexp.MustCompile(`(?i)https?://[^\s<>"')\]}，。；！]+`)
-	reBadURLKeywords = regexp.MustCompile(`(?i)(unsubscribe|optout|opt-out|preferences|notification-settings|privacy|terms|legal|policy|helpcenter|support\.|careers|about|twitter\.com|facebook\.com|instagram\.com|linkedin\.com|youtube\.com|play\.google\.com|apps\.apple\.com|\.(?:png|jpg|jpeg|gif|svg|webp|ico|css|js|woff|woff2|ttf|pdf)(?:\?|$))`)
-	reBadAnchorLabel = regexp.MustCompile(`(?i)(退订|取消订阅|隐私|条款|帮助|支持|联系我们|了解详情|unsubscribe|privacy|terms|help|support|learn\s+more|view\s+in\s+browser|manage\s+preferences)`)
-	reGoodAnchorText = regexp.MustCompile(`(?i)(验证|确认|激活|校验|绑定|完成注册|立即登录|授权登录|重置密码|恢复账号|恢复帐户|检查活动|安全检查|批准|verify|confirm|activate|validate|authorize|approve|magic\s*link|sign\s*in|log\s*in|complete\s+registration|reset\s+password|recover\s+account|check\s+activity|review\s+activity)`)
-	reGoodURLPath    = regexp.MustCompile(`(?i)(verify|confirm|activate|validation|validate|bind|magic|authorize|approve|reset[-_]?password|safe/mail|token=|ticket=|code=|key=|auth[-_]?token|email[-_]?confirm|LinkID=)`)
-	reTextLinkCtx    = regexp.MustCompile(`(?i)(点击|链接|验证|确认|激活|校验|绑定|重置|click|verify|confirm|activate|follow\s+this\s+link)`)
+	reBadURLKeywords = regexp.MustCompile(`(?i)(unsubscribe|optout|opt-out|preferences|notification-settings|privacy|terms|legal|policy|helpcenter|support\.|careers|about|go\.microsoft\.com/fwlink|twitter\.com|facebook\.com|instagram\.com|linkedin\.com|youtube\.com|play\.google\.com|apps\.apple\.com|\.(?:png|jpg|jpeg|gif|svg|webp|ico|css|js|woff|woff2|ttf|pdf)(?:\?|$))`)
+	reBadAnchorLabel = regexp.MustCompile(`(?i)(退订|退訂|取消订阅|取消訂閱|隐私|隱私|隱私權|条款|條款|帮助|幫助|支持|联系我们|聯絡我們|聯繫我們|了解详情|瞭解詳情|了解詳情|法律声明|法律聲明|隐私声明|隱私聲明|隱私權聲明|unsubscribe|privacy|terms|help|support|learn\s+more|view\s+in\s+browser|manage\s+preferences|配信停止|プライバシー|利用規約|ヘルプ|お問い合わせ)`)
+	reGoodAnchorText = regexp.MustCompile(`(?i)(验证|驗證|确认|確認|激活|啟用|啟動|校验|校驗|绑定|綁定|完成注册|完成註冊|立即登录|立即登入|立即登錄|授权登录|授權登入|授權登錄|重置密码|重設密碼|重置密碼|恢复账号|恢复帐户|恢復帳號|恢復帳戶|检查活动|檢查活動|安全检查|安全檢查|批准|核准|verify|confirm|activate|validate|authorize|approve|magic\s*link|sign\s*in|log\s*in|complete\s+registration|reset\s+password|recover\s+account|check\s+activity|review\s+activity)`)
+	reGoodURLPath    = regexp.MustCompile(`(?i)(verify|confirm|activate|validation|validate|bind|magic|authorize|approve|reset[-_]?password|safe/mail|token=|ticket=|code=|key=|auth[-_]?token|email[-_]?confirm|LinkID=[A-Za-z0-9_-]{12,})`)
+	reTextLinkCtx    = regexp.MustCompile(`(?i)(点击|點擊|點選|链接|連結|验证|驗證|确认|確認|激活|啟用|啟動|校验|校驗|绑定|綁定|重置|重設|click|verify|confirm|activate|follow\s+this\s+link)`)
+	reBlockBreakTag  = regexp.MustCompile(`(?i)(?:</\s*(?:p|div|tr|td|th|li|h[1-6]|blockquote|section|article)\s*>|<\s*br\s*/?>)`)
 )
 
 // HTMLToPlainText 将富文本邮件 HTML 安全清洗为结构化可读纯文本（剥离 style/script/svg/MSO 注释与隐形填充符，保留段落换行）
@@ -342,18 +349,32 @@ func ExtractVerifyURL(subject, textBody, htmlBody string) string {
 
 	// 1. 优先扫描 HTML <a href="...">按钮文字</a>
 	if strings.TrimSpace(htmlBody) != "" {
-		matches := reAnchorTag.FindAllStringSubmatch(htmlBody, -1)
+		matches := reAnchorTag.FindAllStringSubmatchIndex(htmlBody, -1)
 		for _, m := range matches {
-			if len(m) < 3 {
+			if len(m) < 6 || m[2] < 0 || m[3] < 0 || m[4] < 0 || m[5] < 0 {
 				continue
 			}
-			rawHref := cleanExtractedURL(m[1])
+			rawHref := cleanExtractedURL(htmlBody[m[2]:m[3]])
 			if !isCandidateHTTPURL(rawHref) {
 				continue
 			}
-			label := strings.TrimSpace(html.UnescapeString(reHTMLTags.ReplaceAllString(m[2], " ")))
+			label := strings.TrimSpace(html.UnescapeString(reHTMLTags.ReplaceAllString(htmlBody[m[4]:m[5]], " ")))
 			if reBadAnchorLabel.MatchString(label) {
 				continue
+			}
+			// 若 <a> 锚文本本身是裸 URL 或为空（如 "隱私權聲明: <a href=...>https://...</a>"），检查同行前置短文本防误提隐私/条款声明链接
+			if label == "" || strings.HasPrefix(strings.ToLower(label), "http://") || strings.HasPrefix(strings.ToLower(label), "https://") {
+				beforeRaw, _ := sliceAroundUTF8(htmlBody, m[0], m[1], 120, 0)
+				if brLocs := reBlockBreakTag.FindAllStringIndex(beforeRaw, -1); len(brLocs) > 0 {
+					beforeRaw = beforeRaw[brLocs[len(brLocs)-1][1]:]
+				}
+				beforePlain := strings.TrimSpace(html.UnescapeString(reHTMLTags.ReplaceAllString(beforeRaw, " ")))
+				if nl := strings.LastIndexByte(beforePlain, '\n'); nl >= 0 {
+					beforePlain = strings.TrimSpace(beforePlain[nl+1:])
+				}
+				if reBadAnchorLabel.MatchString(beforePlain) {
+					continue
+				}
 			}
 
 			score := 0

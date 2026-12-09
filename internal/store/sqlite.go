@@ -440,7 +440,7 @@ END;
 
 const (
 	otpBackfillBatchSize    = 200
-	otpBackfillMigrationKey = "migration_otp_v4"
+	otpBackfillMigrationKey = "migration_otp_v5"
 )
 
 type otpBackfillPatch struct {
@@ -575,7 +575,7 @@ func (s *Store) applyOTPBackfillBatch(patches []otpBackfillPatch) error {
 	return nil
 }
 
-const otpMetaBackfillKey = "migration_otp_meta_v2"
+const otpMetaBackfillKey = "migration_otp_meta_v3"
 
 type otpMetaPatch struct {
 	id       int64

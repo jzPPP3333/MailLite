@@ -19,6 +19,9 @@ func TestIsSensitiveAuthMail(t *testing.T) {
 		{"explicit verify url", "Hello", "", "https://example.com/verify?token=abc", true},
 		{"english reset password", "Instructions to reset password for your account", "", "", true},
 		{"chinese verification subject", "您的登录安全码提醒", "", "", true},
+		{"traditional chinese otp subject", "您的一次性驗證碼", "", "", true},
+		{"japanese otp subject", "認証コードのお知らせ", "", "", true},
+		{"korean otp subject", "로그인 인증번호 안내", "", "", true},
 		{"normal newsletter", "Weekly Go Weekly Issue #512", "", "", false},
 	}
 

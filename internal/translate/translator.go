@@ -32,7 +32,7 @@ var (
 	reInlineSpaces   = regexp.MustCompile(`\s+`)
 	reCombinedSep    = regexp.MustCompile(`\s*\[\[\[\s*948201\s*\]\]\]\s*`)
 	reNodeMarker     = regexp.MustCompile(`\[\[\s*#\s*(\d+)\s*#\s*\]\]`)
-	reSensitiveSubj  = regexp.MustCompile(`(?i)(verification|security\s*code|passcode|one-time|\botp\b|two-factor|\b2fa\b|reset\s+password|recovery\s+code|backup\s+code|secret\s+key|private\s+key|验证码|安全码|动态码|重置密码|两步验证|恢复代码)`)
+	reSensitiveSubj  = regexp.MustCompile(`(?i)(verification|security\s*code|passcode|one-time|\botp\b|two-factor|\b2fa\b|reset\s+password|recovery\s+code|backup\s+code|secret\s+key|private\s+key|验证码|安全码|动态码|重置密码|两步验证|恢复代码|驗證碼|安全碼|動態碼|重設密碼|重置密碼|兩步驗證|兩步驟驗證|恢復代碼|復原碼|認証コード|確認コード|ワンタイムパスワード|인증번호|인증코드)`)
 	reSensitiveURL   = regexp.MustCompile(`(?i)https?://[^\s<>"')\]}]+`)
 	reEmailNoise     = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	reSensitiveToken = regexp.MustCompile(`\b(?:[Gg]-\d{6}|\d{4,8}|[A-Z0-9]{4}-[A-Z0-9]{4}|(?:sk|pk|rk|ghp|gho|mht)_[A-Za-z0-9_\-]{12,})\b`)

@@ -36,9 +36,9 @@ const DefaultOTPTTLSeconds = 600
 
 var (
 	reTTLPatterns = []*regexp.Regexp{
-		// 中文句式：5分钟内有效 / 10 分钟后失效 / 有效期为 15 分钟 / 有效时间：30分钟 / 24小时内有效
-		regexp.MustCompile(`(?i)(?:有效期(?:为|是)?|有效时间(?:为|是)?|请在|在)?\s*(\d{1,3})\s*(秒钟?|分钟|分|小时|个小时)\s*(?:之?内)?(?:有效|内输入|内完成|内使用|后失效|后过期|失效|过期)`),
-		regexp.MustCompile(`(?i)(?:有效期|有效时间)\s*(?:为|是|:|：)?\s*(\d{1,3})\s*(秒钟?|分钟|分|小时|个小时)`),
+		// 中文（简/繁）句式：5分钟内有效 / 10 分鐘後失效 / 有效期為 15 分鐘 / 有效时间：30分钟 / 24小時內有效
+		regexp.MustCompile(`(?i)(?:有效期(?:为|為|是)?|有效时间(?:为|是)?|有效時間(?:為|是)?|请在|請在|在)?\s*(\d{1,3})\s*(秒钟?|秒鐘?|分钟|分鐘|分|小时|小時|个小时|個小時)\s*(?:之?[内內])?(?:有效|[内內]输入|[内內]輸入|[内內]完成|[内內]使用|后失效|後失效|后过期|後過期|失效|过期|過期)`),
+		regexp.MustCompile(`(?i)(?:有效期|有效时间|有效時間)\s*(?:为|為|是|:|：)?\s*(\d{1,3})\s*(秒钟?|秒鐘?|分钟|分鐘|分|小时|小時|个小时|個小時)`),
 		// 英文句式：valid for 15 minutes / expires in 10 mins / expire in 30 minutes / within 5 minutes / good for 1 hour
 		regexp.MustCompile(`(?i)\b(?:valid\s+for|expires?\s+in|expiring\s+in|good\s+for|active\s+for|within|lasts?\s+for)\s+(\d{1,3})\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b`),
 		regexp.MustCompile(`(?i)\b(\d{1,3})[-\s]*(second|sec|minute|min|hour|hr)\s+(?:expiration|validity|window)\b`),
@@ -184,7 +184,7 @@ func ExtractTTLSeconds(subject, textBody, htmlBody string) int {
 				sec = val
 			case strings.HasPrefix(unit, "min") || strings.HasPrefix(unit, "分"):
 				sec = val * 60
-			case strings.HasPrefix(unit, "hour") || strings.HasPrefix(unit, "hr") || strings.Contains(unit, "时") || strings.Contains(unit, "時間"):
+			case strings.HasPrefix(unit, "hour") || strings.HasPrefix(unit, "hr") || strings.Contains(unit, "时") || strings.Contains(unit, "時"):
 				sec = val * 3600
 			}
 			if sec >= 60 && sec <= 86400 {
