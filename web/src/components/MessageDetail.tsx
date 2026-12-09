@@ -23,6 +23,7 @@ import {
   ReplyAll,
   Forward,
   Eye,
+  Film,
   Sun,
   Moon,
 } from 'lucide-react';
@@ -73,6 +74,7 @@ import {
 } from './AttachmentPreviewModal';
 import { MailSandboxFrame } from './MailSandboxFrame';
 import { SenderAvatar } from './SenderAvatar';
+import { VideoThumbnailPreview } from './VideoThumbnailPreview';
 
 export interface MailTranslationPatch {
   translated_subject: string;
@@ -1141,20 +1143,22 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               </div>
             )}
 
-            {/* 附件卡片列表（图片附件直接显示缩略图并支持放大预览；PDF 等文件保持紧凑胶囊） */}
+            {/* 附件卡片列表（图片与视频附件直接显示缩略图并支持灯箱预览/播放；PDF 等文件保持紧凑胶囊） */}
             {detail &&
               downloadableAttachments.length > 0 &&
               (() => {
-                const { inlineImages, fileAttachments } =
+                const { inlineMedia, fileAttachments } =
                   partitionMessageAttachments(
                     downloadableAttachments,
                     failedImageIds
                   );
                 return (
                   <div className="pt-0.5 space-y-2">
-                    {inlineImages.length > 0 && (
+                    {inlineMedia.length > 0 && (
                       <div className="flex flex-wrap gap-2 max-h-[140px] overflow-y-auto pr-1">
-                        {inlineImages.map((att) => {
+                        {inlineMedia.map((att) => {
+                          const isVideo =
+                            getAttachmentPreviewKind(att) === 'video';
                           const inlineUrl = api.getAttachmentUrl(
                             detail.id,
                             att.id,
@@ -1168,31 +1172,55 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                           return (
                             <div
                               key={att.id}
-                              className="group/mdimg w-[156px] sm:w-[172px] flex flex-col rounded-lg bg-slate-100/90 hover:bg-slate-200/75 dark:bg-tg-panel dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] text-xs text-slate-700 dark:text-tg-text transition-colors overflow-hidden shrink-0"
+                              className={`${
+                                isVideo ? 'group/attvid' : 'group/mdimg'
+                              } w-[156px] sm:w-[172px] flex flex-col rounded-lg bg-slate-100/90 hover:bg-slate-200/75 dark:bg-tg-panel dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] text-xs text-slate-700 dark:text-tg-text transition-colors overflow-hidden shrink-0`}
                             >
                               <a
                                 href={inlineUrl}
                                 onClick={(e) => handleAttachmentClick(e, att)}
-                                title={tr(
-                                  '点击查看大图',
-                                  'Click to view full image'
-                                )}
-                                className="relative h-[78px] sm:h-[86px] w-full bg-white/90 dark:bg-tg-canvas-deep flex items-center justify-center overflow-hidden cursor-zoom-in"
+                                title={
+                                  isVideo
+                                    ? tr('点击播放视频', 'Click to play video')
+                                    : tr(
+                                        '点击查看大图',
+                                        'Click to view full image'
+                                      )
+                                }
+                                className={`relative h-[78px] sm:h-[86px] w-full flex items-center justify-center overflow-hidden ${
+                                  isVideo
+                                    ? 'bg-slate-900/92 dark:bg-black/75 cursor-pointer'
+                                    : 'bg-white/90 dark:bg-tg-canvas-deep cursor-zoom-in'
+                                }`}
                               >
-                                <img
-                                  src={inlineUrl}
-                                  alt={att.filename}
-                                  loading="lazy"
-                                  decoding="async"
-                                  onError={() =>
-                                    setFailedImageIds((prev) =>
-                                      prev[att.id]
-                                        ? prev
-                                        : { ...prev, [att.id]: true }
-                                    )
-                                  }
-                                  className="max-w-full max-h-full w-auto h-auto object-contain"
-                                />
+                                {isVideo ? (
+                                  <VideoThumbnailPreview
+                                    src={inlineUrl}
+                                    variant="detail"
+                                    onError={() =>
+                                      setFailedImageIds((prev) =>
+                                        prev[att.id]
+                                          ? prev
+                                          : { ...prev, [att.id]: true }
+                                      )
+                                    }
+                                  />
+                                ) : (
+                                  <img
+                                    src={inlineUrl}
+                                    alt={att.filename}
+                                    loading="lazy"
+                                    decoding="async"
+                                    onError={() =>
+                                      setFailedImageIds((prev) =>
+                                        prev[att.id]
+                                          ? prev
+                                          : { ...prev, [att.id]: true }
+                                      )
+                                    }
+                                    className="max-w-full max-h-full w-auto h-auto object-contain"
+                                  />
+                                )}
                               </a>
                               <div className="flex items-center justify-between border-t border-slate-200/80 dark:border-white/[0.09]">
                                 <a
@@ -1257,13 +1285,17 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                                 download={previewKind ? undefined : att.filename}
                                 onClick={(e) => handleAttachmentClick(e, att)}
                                 title={
-                                  previewKind
+                                  previewKind === 'video'
+                                    ? tr('点击播放视频', 'Click to play video')
+                                    : previewKind
                                     ? tr('点击预览附件', 'Click to preview')
                                     : tr('点击下载附件', 'Click to download')
                                 }
                                 className="inline-flex items-center gap-2 pl-2.5 pr-2 py-1.5 cursor-pointer"
                               >
-                                {previewKind ? (
+                                {previewKind === 'video' ? (
+                                  <Film className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0" />
+                                ) : previewKind ? (
                                   <Eye className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0" />
                                 ) : (
                                   <Paperclip className="w-3.5 h-3.5 text-slate-500 dark:text-tg-muted shrink-0" />

@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	_ "embed"
 	"fmt"
 	"image"
 	"image/color"
@@ -11,6 +12,9 @@ import (
 	"strings"
 	"time"
 )
+
+//go:embed demo_assets/ui-interaction-demo.mp4
+var demoInteractionMP4 []byte
 
 const (
 	// DemoWorkEmail 默认示例主工作邮箱
@@ -257,6 +261,8 @@ type demoAssets struct {
 	invoiceSize   int64
 	badgePath     string
 	badgeSize     int64
+	videoDemoPath string
+	videoDemoSize int64
 }
 
 func ensureDemoAttachmentAssets(attachmentsDir string) (demoAssets, error) {
@@ -303,6 +309,14 @@ func ensureDemoAttachmentAssets(attachmentsDir string) (demoAssets, error) {
 		return out, err
 	}
 	out.invoiceSize = int64(len(invoiceBytes))
+
+	if len(demoInteractionMP4) > 0 {
+		out.videoDemoPath = filepath.Join(seedDir, "ui-interaction-demo.mp4")
+		if err := writeDemoAssetFile(out.videoDemoPath, demoInteractionMP4); err != nil {
+			return out, err
+		}
+		out.videoDemoSize = int64(len(demoInteractionMP4))
+	}
 
 	return out, nil
 }
@@ -421,7 +435,7 @@ func escapePDFLiteral(s string) string {
 func buildDemoMessages(workAcc, alertAcc *Account, assets demoAssets, now time.Time) []MessageInsert {
 	var list []MessageInsert
 
-	// 1. 人物往来双向对话（含 2 张可灯箱预览截图 + 1 份 PDF 附件）
+	// 1. 人物往来双向对话（含 2 张可灯箱预览截图 + 1 段演示录屏 MP4 + 1 份 PDF 附件）
 	var linneaAtts []Attachment
 	if assets.wireframePath != "" {
 		linneaAtts = append(linneaAtts,
@@ -439,14 +453,23 @@ func buildDemoMessages(workAcc, alertAcc *Account, assets demoAssets, now time.T
 				Size:        assets.paletteSize,
 				LocalPath:   assets.palettePath,
 			},
-			Attachment{
-				PartID:      "4",
-				Filename:    "release-checklist.pdf",
-				ContentType: "application/pdf",
-				Size:        assets.checklistSize,
-				LocalPath:   assets.checklistPath,
-			},
 		)
+		if assets.videoDemoPath != "" {
+			linneaAtts = append(linneaAtts, Attachment{
+				PartID:      "4",
+				Filename:    "ui-interaction-demo.mp4",
+				ContentType: "video/mp4",
+				Size:        assets.videoDemoSize,
+				LocalPath:   assets.videoDemoPath,
+			})
+		}
+		linneaAtts = append(linneaAtts, Attachment{
+			PartID:      "5",
+			Filename:    "release-checklist.pdf",
+			ContentType: "application/pdf",
+			Size:        assets.checklistSize,
+			LocalPath:   assets.checklistPath,
+		})
 	}
 	list = append(list,
 		MessageInsert{
@@ -459,8 +482,8 @@ func buildDemoMessages(workAcc, alertAcc *Account, assets demoAssets, now time.T
 			FromAddress:    "linnea.chen@studio-nord.io",
 			ToAddress:      workAcc.Email,
 			ReceivedAt:     now.Add(-120 * time.Minute),
-			Snippet:        "我把浅色/深色两版对比截图和上线检查单 PDF 附在信里了，点开缩略图可以直接切图 1 / 图 2 灯箱查看。",
-			TextBody:       "Hi，\n\n我把浅色/深色两版对比截图和上线检查单 PDF 附在信里了：\n1. hero-wireframe-v2.png（浅色双栏排版）\n2. dark-mode-palette.png（深色主题对比）\n3. release-checklist.pdf（上线核对清单）\n\n你可以直接在回复框粘贴截图或拖拽附件，测试缩略图编号与灯箱预览。",
+			Snippet:        "我把浅色/深色两版对比截图、交互录屏 MP4 和上线检查单 PDF 附在信里了，点击缩略图可以直接灯箱查看与播放。",
+			TextBody:       "Hi，\n\n我把浅色/深色两版对比截图、交互录屏 MP4 和上线检查单 PDF 附在信里了：\n1. hero-wireframe-v2.png（浅色双栏排版）\n2. dark-mode-palette.png（深色主题对比）\n3. ui-interaction-demo.mp4（新版交互录屏预览）\n4. release-checklist.pdf（上线核对清单）\n\n你可以直接在回复框粘贴截图、录屏或拖拽附件，测试缩略图预览与灯箱播放。",
 			Direction:      "inbound",
 			IsRead:         true,
 			IsStarred:      true,
@@ -469,21 +492,34 @@ func buildDemoMessages(workAcc, alertAcc *Account, assets demoAssets, now time.T
 			Attachments:    linneaAtts,
 		},
 		MessageInsert{
-			AccountID:   workAcc.ID,
-			Mailbox:     "Sent",
-			UID:         900102,
-			MessageID:   "demo-linnea-2@demo.maillite.local",
-			Subject:     "Re: UI 改版评审：新版气泡流与附件缩略图定稿",
-			FromName:    workAcc.DisplayName,
-			FromAddress: workAcc.Email,
-			ToAddress:   "linnea.chen@studio-nord.io",
-			InReplyTo:   "<demo-linnea-1@studio-nord.io>",
-			ReceivedAt:  now.Add(-90 * time.Minute),
-			Snippet:     "收到！图 1 和图 2 的层次感很清爽，快捷回复栏的本地沙箱发信我也正在测。",
-			TextBody:    "收到！图 1 和图 2 的层次感很清爽，PDF 内联预览也很快。我待会儿再发一封带新截图的回复确认最终边距。",
-			Direction:   "outbound",
-			IsRead:      true,
-			RawSize:     2140,
+			AccountID:      workAcc.ID,
+			Mailbox:        "Sent",
+			UID:            900102,
+			MessageID:      "demo-linnea-2@demo.maillite.local",
+			Subject:        "Re: UI 改版评审：新版气泡流与附件缩略图定稿",
+			FromName:       workAcc.DisplayName,
+			FromAddress:    workAcc.Email,
+			ToAddress:      "linnea.chen@studio-nord.io",
+			InReplyTo:      "<demo-linnea-1@studio-nord.io>",
+			ReceivedAt:     now.Add(-90 * time.Minute),
+			Snippet:        "收到！图 1、图 2 和录屏的层次感很清爽，我也回传了一段本地操作录屏方便核对。",
+			TextBody:       "收到！图 1、图 2 和录屏的层次感很清爽，PDF 内联预览也很快。我也附了一段本地操作录屏供确认最终细节。",
+			Direction:      "outbound",
+			IsRead:         true,
+			HasAttachments: assets.videoDemoPath != "",
+			RawSize:        4860,
+			Attachments: func() []Attachment {
+				if assets.videoDemoPath == "" {
+					return nil
+				}
+				return []Attachment{{
+					PartID:      "2",
+					Filename:    "PixPin_demo_recording.mp4",
+					ContentType: "video/mp4",
+					Size:        assets.videoDemoSize,
+					LocalPath:   assets.videoDemoPath,
+				}}
+			}(),
 		},
 		MessageInsert{
 			AccountID:   workAcc.ID,

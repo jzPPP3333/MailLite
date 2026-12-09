@@ -1,10 +1,16 @@
-export type AttachmentPreviewKind = 'image' | 'pdf';
+export type AttachmentPreviewKind = 'image' | 'video' | 'pdf';
 
 /**
  * 单张内联直显图片体积安全上限（15 MB），避免极端巨型未压缩位图拖慢列表滚动与带宽。
  * 超过此体积的图片仍保留文件卡片并支持点击弹窗预览或下载。
  */
 export const MAX_INLINE_IMAGE_PREVIEW_BYTES = 15 * 1024 * 1024;
+
+/**
+ * 单个内联直显视频缩略图体积安全上限（25 MB），避免极端超大视频在消息流中自动探测元数据时拖慢带宽。
+ * 超过此体积的视频仍保留文件卡片并支持点击弹窗播放或下载。
+ */
+export const MAX_INLINE_VIDEO_PREVIEW_BYTES = 25 * 1024 * 1024;
 
 export interface AttachmentPreviewMeta {
   filename?: string | null;
@@ -17,8 +23,12 @@ const SAFE_IMAGE_MIME_RE =
 
 const SAFE_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|avif|ico)$/i;
 
+const SAFE_VIDEO_MIME_RE = /^video\/(mp4|webm|quicktime|ogg|x-m4v)$/i;
+
+const SAFE_VIDEO_EXT_RE = /\.(mp4|m4v|webm|mov|ogv)$/i;
+
 /**
- * 判断附件是否支持内置安全预览（光栅图片或 PDF）。
+ * 判断附件是否支持内置安全预览（光栅图片、浏览器原生常见视频或 PDF）。
  * 当邮件客户端将 Content-Type 设为 application/octet-stream 或留空时，按已知安全后缀回退，严格排除 SVG/HTML。
  */
 export function getAttachmentPreviewKind(
@@ -35,6 +45,10 @@ export function getAttachmentPreviewKind(
     return 'image';
   }
 
+  if (SAFE_VIDEO_MIME_RE.test(baseCt)) {
+    return 'video';
+  }
+
   if (
     baseCt === '' ||
     baseCt === 'application/octet-stream' ||
@@ -47,13 +61,16 @@ export function getAttachmentPreviewKind(
     if (SAFE_IMAGE_EXT_RE.test(fname)) {
       return 'image';
     }
+    if (SAFE_VIDEO_EXT_RE.test(fname)) {
+      return 'video';
+    }
   }
 
   return null;
 }
 
 /**
- * 判断附件是否应在消息卡片/气泡中直接内联显示缩略图：
+ * 判断附件是否应在消息卡片/气泡中直接内联显示图片缩略图：
  * - 仅限安全光栅图片（PNG/JPG/GIF/WebP/BMP/AVIF/ICO）；
  * - PDF 等文档类型不在消息流内直接嵌 iframe 展开，保持紧凑文件卡片并支持点击弹窗预览。
  */
@@ -68,24 +85,97 @@ export function shouldInlineDisplayAttachment(
 }
 
 /**
- * 将附件列表拆分为「内联直显图片」与「紧凑文件卡片（含 PDF、文档、压缩包及失败降级图片）」。
+ * 判断附件是否应在消息卡片/气泡/待发附件条中直接内联显示视频封面缩略图：
+ * - 仅限浏览器原生高兼容视频格式（MP4/M4V/WebM/MOV/OGV）；
+ * - 超过 25 MB 的超大视频自动回退为紧凑文件卡片（仍保留点击灯箱播放与下载能力）。
+ */
+export function shouldInlineVideoAttachment(
+  att: AttachmentPreviewMeta
+): boolean {
+  if (getAttachmentPreviewKind(att) !== 'video') {
+    return false;
+  }
+  const size = typeof att.size === 'number' ? att.size : 0;
+  return size <= 0 || size <= MAX_INLINE_VIDEO_PREVIEW_BYTES;
+}
+
+/**
+ * 判断附件是否可内联展示视觉媒体缩略图（图片或视频）。
+ */
+export function shouldInlineMediaAttachment(
+  att: AttachmentPreviewMeta
+): boolean {
+  return shouldInlineDisplayAttachment(att) || shouldInlineVideoAttachment(att);
+}
+
+/**
+ * 为 `<video preload="metadata">` 附加 `#t=0.001` 媒体片段锚点，
+ * 促使 Safari / macOS WKWebView 与 Chromium 主动解码并绘制首帧画面而非空白黑框。
+ */
+export function buildVideoPosterSrc(url: string): string {
+  const trimmed = (url || '').trim();
+  if (!trimmed || trimmed.includes('#')) {
+    return trimmed;
+  }
+  return `${trimmed}#t=0.001`;
+}
+
+/**
+ * 将视频时长（秒）格式化为紧凑时钟字符串（如 `0:08`、`2:15`、`1:04:09`）。
+ */
+export function formatMediaDuration(seconds?: number | null): string {
+  if (
+    typeof seconds !== 'number' ||
+    !Number.isFinite(seconds) ||
+    seconds <= 0
+  ) {
+    return '';
+  }
+  const totalSec = Math.max(1, Math.round(seconds));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const secStr = String(secs).padStart(2, '0');
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${secStr}`;
+  }
+  return `${mins}:${secStr}`;
+}
+
+/**
+ * 将附件列表拆分为：
+ * - `inlineImages`：可直显的光栅图片
+ * - `inlineVideos`：可直显首帧缩略图的视频
+ * - `inlineMedia`：按原附件顺序保序排列的图片 + 视频混合列表
+ * - `fileAttachments`：紧凑文件卡片（含 PDF、文档、压缩包、超大媒体及解码失败降级项）
  */
 export function partitionMessageAttachments<
   T extends AttachmentPreviewMeta & { id: number },
 >(
   attachments: readonly T[],
-  failedImageIds?: Readonly<Record<number, boolean>>
-): { inlineImages: T[]; fileAttachments: T[] } {
+  failedMediaIds?: Readonly<Record<number, boolean>>
+): {
+  inlineImages: T[];
+  inlineVideos: T[];
+  inlineMedia: T[];
+  fileAttachments: T[];
+} {
   const inlineImages: T[] = [];
+  const inlineVideos: T[] = [];
+  const inlineMedia: T[] = [];
   const fileAttachments: T[] = [];
 
   for (const att of attachments) {
-    if (!failedImageIds?.[att.id] && shouldInlineDisplayAttachment(att)) {
+    if (!failedMediaIds?.[att.id] && shouldInlineDisplayAttachment(att)) {
       inlineImages.push(att);
+      inlineMedia.push(att);
+    } else if (!failedMediaIds?.[att.id] && shouldInlineVideoAttachment(att)) {
+      inlineVideos.push(att);
+      inlineMedia.push(att);
     } else {
       fileAttachments.push(att);
     }
   }
 
-  return { inlineImages, fileAttachments };
+  return { inlineImages, inlineVideos, inlineMedia, fileAttachments };
 }

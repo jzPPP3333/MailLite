@@ -1,5 +1,13 @@
-import React, { useEffect, useState } from 'react';
-import { Download, ExternalLink, FileText, Image as ImageIcon, Loader2, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Download,
+  ExternalLink,
+  FileText,
+  Film,
+  Image as ImageIcon,
+  Loader2,
+  X,
+} from 'lucide-react';
 import { api, formatBytes, type Attachment } from '../api/client';
 import { useI18n } from '../i18n';
 import { handleAttachmentLinkClick } from '../platform/bridge';
@@ -7,6 +15,8 @@ import {
   getAttachmentPreviewKind,
   partitionMessageAttachments,
   shouldInlineDisplayAttachment,
+  shouldInlineMediaAttachment,
+  shouldInlineVideoAttachment,
   type AttachmentPreviewKind,
 } from '../utils/attachmentPreview';
 
@@ -14,6 +24,8 @@ export {
   getAttachmentPreviewKind,
   partitionMessageAttachments,
   shouldInlineDisplayAttachment,
+  shouldInlineMediaAttachment,
+  shouldInlineVideoAttachment,
   type AttachmentPreviewKind,
 };
 
@@ -32,16 +44,17 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
   onClose,
 }) => {
   const { tr } = useI18n();
-  const [imgLoading, setImgLoading] = useState(true);
-  const [imgError, setImgError] = useState(false);
+  const [mediaLoading, setMediaLoading] = useState(true);
+  const [mediaError, setMediaError] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const att = target?.attachment ?? null;
   const msgId = target?.messageId ?? 0;
   const kind = att ? getAttachmentPreviewKind(att) : null;
 
   useEffect(() => {
-    setImgLoading(true);
-    setImgError(false);
+    setMediaLoading(true);
+    setMediaError(false);
   }, [msgId, att?.id]);
 
   useEffect(() => {
@@ -59,12 +72,25 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [target, onClose]);
 
+  useEffect(() => {
+    if (kind === 'video' && !mediaError && videoRef.current) {
+      videoRef.current.focus();
+    }
+  }, [kind, mediaError, msgId, att?.id]);
+
   if (!target || !att || !kind) return null;
 
   const inlineUrl = api.getAttachmentUrl(msgId, att.id, true);
   const downloadUrl = api.getAttachmentUrl(msgId, att.id, false);
   const sizeLabel =
     att.size > 0 ? formatBytes(att.size) : tr('未知大小', 'Unknown size');
+
+  const kindLabel =
+    kind === 'pdf'
+      ? 'PDF'
+      : kind === 'video'
+      ? tr('视频预览', 'Video Preview')
+      : tr('图片预览', 'Image Preview');
 
   return (
     <div
@@ -84,6 +110,8 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
           <div className="w-8 h-8 rounded-lg bg-white/10 flex items-center justify-center shrink-0">
             {kind === 'pdf' ? (
               <FileText className="w-4 h-4 text-rose-300" />
+            ) : kind === 'video' ? (
+              <Film className="w-4 h-4 text-sky-300" />
             ) : (
               <ImageIcon className="w-4 h-4 text-sky-300" />
             )}
@@ -93,7 +121,7 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
               {att.filename}
             </div>
             <div className="text-[11px] text-white/60 tabular-nums">
-              {kind === 'pdf' ? 'PDF' : tr('图片预览', 'Image Preview')} · {sizeLabel}
+              {kindLabel} · {sizeLabel}
             </div>
           </div>
         </div>
@@ -141,12 +169,12 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
             onClick={(e) => e.stopPropagation()}
             className="relative max-w-full max-h-full flex items-center justify-center"
           >
-            {imgLoading && !imgError && (
+            {mediaLoading && !mediaError && (
               <div className="absolute inset-0 flex items-center justify-center">
                 <Loader2 className="w-6 h-6 text-white/70 animate-spin" />
               </div>
             )}
-            {imgError ? (
+            {mediaError ? (
               <div className="px-6 py-5 rounded-2xl bg-tg-panel/95 border border-white/12 text-center space-y-3">
                 <p className="text-xs text-white/75">
                   {tr('该图片无法直接内联渲染', 'Unable to preview this image inline')}
@@ -165,14 +193,61 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
               <img
                 src={inlineUrl}
                 alt={att.filename}
-                onLoad={() => setImgLoading(false)}
+                onLoad={() => setMediaLoading(false)}
                 onError={() => {
-                  setImgLoading(false);
-                  setImgError(true);
+                  setMediaLoading(false);
+                  setMediaError(true);
                 }}
                 className={`max-w-[92vw] max-h-[82vh] object-contain rounded-lg shadow-2xl transition-opacity duration-150 ${
-                  imgLoading ? 'opacity-0' : 'opacity-100'
+                  mediaLoading ? 'opacity-0' : 'opacity-100'
                 }`}
+              />
+            )}
+          </div>
+        ) : kind === 'video' ? (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-full max-h-full flex items-center justify-center"
+          >
+            {mediaLoading && !mediaError && (
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
+                <Loader2 className="w-6 h-6 text-white/75 animate-spin" />
+              </div>
+            )}
+            {mediaError ? (
+              <div className="px-6 py-5 rounded-2xl bg-tg-panel/95 border border-white/12 text-center space-y-3 max-w-sm">
+                <p className="text-xs text-white/80 leading-relaxed">
+                  {tr(
+                    '当前浏览器暂不支持直接播放此视频编码，请下载后使用系统播放器打开',
+                    'This video codec cannot be played inline here. Please download and open it with your system player.'
+                  )}
+                </p>
+                <a
+                  href={downloadUrl}
+                  download={att.filename}
+                  onClick={(e) => handleAttachmentLinkClick(e, msgId, att.id, att.filename)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{tr('直接下载文件', 'Download File')}</span>
+                </a>
+              </div>
+            ) : (
+              <video
+                ref={videoRef}
+                key={`${msgId}-${att.id}`}
+                src={inlineUrl}
+                controls
+                autoPlay
+                playsInline
+                preload="metadata"
+                onLoadedData={() => setMediaLoading(false)}
+                onCanPlay={() => setMediaLoading(false)}
+                onError={() => {
+                  setMediaLoading(false);
+                  setMediaError(true);
+                }}
+                className="max-w-[92vw] max-h-[82vh] min-w-[260px] min-h-[160px] rounded-xl bg-black shadow-2xl outline-none"
               />
             )}
           </div>

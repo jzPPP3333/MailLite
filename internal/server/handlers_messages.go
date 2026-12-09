@@ -197,6 +197,9 @@ func inferSafeAttachmentContentType(rawContentType, filename string) string {
 	if semi := strings.IndexByte(rawCT, ';'); semi >= 0 {
 		rawCT = strings.TrimSpace(rawCT[:semi])
 	}
+	if rawCT == "video/x-m4v" {
+		return "video/mp4"
+	}
 	if rawCT == "" || rawCT == "application/octet-stream" || rawCT == "binary/octet-stream" {
 		switch strings.ToLower(filepath.Ext(strings.TrimSpace(filename))) {
 		case ".png":
@@ -215,6 +218,14 @@ func inferSafeAttachmentContentType(rawContentType, filename string) string {
 			return "image/x-icon"
 		case ".pdf":
 			return "application/pdf"
+		case ".mp4", ".m4v":
+			return "video/mp4"
+		case ".webm":
+			return "video/webm"
+		case ".mov":
+			return "video/quicktime"
+		case ".ogv":
+			return "video/ogg"
 		}
 	}
 	return rawCT
@@ -264,12 +275,20 @@ func (s *Server) handleDownloadAttachment(w http.ResponseWriter, r *http.Request
 	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/avif", "image/x-icon", "image/vnd.microsoft.icon":
 		safeInlineImage = true
 	}
+	safeInlineVideo := false
+	switch rawCT {
+	case "video/mp4", "video/webm", "video/quicktime", "video/ogg":
+		safeInlineVideo = r.URL.Query().Get("inline") == "1"
+	}
 	safeInlinePDF := rawCT == "application/pdf" && r.URL.Query().Get("inline") == "1"
 
 	dispType := "attachment"
 	outCT := "application/octet-stream"
 	if safeInlinePDF {
 		outCT = "application/pdf"
+		dispType = "inline"
+	} else if safeInlineVideo {
+		outCT = rawCT
 		dispType = "inline"
 	} else if safeInlineImage {
 		outCT = rawCT
@@ -286,6 +305,8 @@ func (s *Server) handleDownloadAttachment(w http.ResponseWriter, r *http.Request
 
 	if safeInlinePDF {
 		w.Header().Set("Content-Security-Policy", "default-src 'self' blob: data:; object-src 'self' blob:; style-src 'unsafe-inline'; script-src 'none';")
+	} else if safeInlineVideo {
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; media-src 'self' blob: data:; img-src 'self' data:; style-src 'unsafe-inline'; object-src 'none'; script-src 'none';")
 	} else {
 		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline';")
 	}

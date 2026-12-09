@@ -16,6 +16,7 @@ import {
   Link2,
   ExternalLink,
   Eye,
+  Film,
 } from 'lucide-react';
 import {
   api,
@@ -498,9 +499,18 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                             }
                             handleAttachmentLinkClick(e, message.id, att.id, att.filename);
                           }}
+                          title={
+                            previewKind === 'video'
+                              ? tr('点击播放视频', 'Click to play video')
+                              : previewKind
+                              ? tr('点击预览附件', 'Click to preview')
+                              : tr('点击下载附件', 'Click to download')
+                          }
                           className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 cursor-pointer"
                         >
-                          {previewKind ? (
+                          {previewKind === 'video' ? (
+                            <Film className="w-3 h-3 text-tg-accent" />
+                          ) : previewKind ? (
                             <Eye className="w-3 h-3 text-tg-accent" />
                           ) : (
                             <Paperclip className="w-3 h-3 text-tg-accent" />

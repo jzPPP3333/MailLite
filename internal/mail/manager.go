@@ -19,6 +19,12 @@ import (
 	"mailbox-hub/internal/store"
 )
 
+type attachmentFetchFlight struct {
+	done chan struct{}
+	path string
+	err  error
+}
+
 // Manager 协调所有邮箱账号的实时监听协程、连接测试与大附件按需回源下载
 type Manager struct {
 	store          *store.Store
@@ -41,6 +47,9 @@ type Manager struct {
 	oauthFlowMu       sync.Mutex
 	oauthFlows        map[string]*outlookOAuthFlow
 	oauthTickets      map[string]*outlookOAuthTicket
+
+	attFetchMu  sync.Mutex
+	attInFlight map[int64]*attachmentFetchFlight
 }
 
 // SetDesktopNotifier 配置桌面宿主通知回调；当 desktopManaged 为 true 时，由宿主接管系统通知与自动拷码，跳过旧版 osascript
@@ -796,6 +805,65 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 		return "", fmt.Errorf("附件缺少远端分片定位信息")
 	}
 
+	// 按 att.ID 单飞去重：视频预览时浏览器/WKWebView 会并发或连续发起多个 Range 请求，
+	// 共享同一趟 IMAP 下载并原子落盘，避免重复建立 IMAP 连接与竞态写坏本地缓存文件。
+	if att.ID > 0 {
+		m.attFetchMu.Lock()
+		if m.attInFlight == nil {
+			m.attInFlight = make(map[int64]*attachmentFetchFlight)
+		}
+		if existing, ok := m.attInFlight[att.ID]; ok {
+			m.attFetchMu.Unlock()
+			select {
+			case <-existing.done:
+				return existing.path, existing.err
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		flight := &attachmentFetchFlight{done: make(chan struct{})}
+		m.attInFlight[att.ID] = flight
+		m.attFetchMu.Unlock()
+
+		// 使用独立于单个 HTTP Range 探测请求的超时上下文（仅跟随 Manager 生命周期终止），
+		// 避免 WKWebView 取消首个 bytes=0-1 探测请求时连带掐断正在进行的附件拉取。
+		baseCtx := m.ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		fetchCtx, cancel := context.WithTimeout(baseCtx, 150*time.Second)
+		go func() {
+			defer cancel()
+			defer func() {
+				m.attFetchMu.Lock()
+				delete(m.attInFlight, att.ID)
+				m.attFetchMu.Unlock()
+				close(flight.done)
+			}()
+			// 二次确认数据库是否已由刚刚完成的并发请求写入缓存路径
+			if att.MessageID > 0 && m.store != nil {
+				if latest, gErr := m.store.GetAttachment(att.MessageID, att.ID); gErr == nil && latest.LocalPath != "" {
+					if _, sErr := os.Stat(latest.LocalPath); sErr == nil {
+						flight.path = latest.LocalPath
+						return
+					}
+				}
+			}
+			flight.path, flight.err = m.fetchAttachmentFromIMAP(fetchCtx, att)
+		}()
+
+		select {
+		case <-flight.done:
+			return flight.path, flight.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+
+	return m.fetchAttachmentFromIMAP(ctx, att)
+}
+
+func (m *Manager) fetchAttachmentFromIMAP(ctx context.Context, att *store.Attachment) (string, error) {
 	partPath, err := ParsePartPath(att.PartID)
 	if err != nil {
 		return "", err
@@ -944,8 +1012,28 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 
 	safeName := sanitizeFilename(att.Filename)
 	fullPath := filepath.Join(m.attachmentsDir, fmt.Sprintf("%d_%d_part_%d_%s", acc.ID, att.MessageUID, att.ID, safeName))
-	if err := os.WriteFile(fullPath, decoded, 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(m.attachmentsDir, fmt.Sprintf(".att-%d-*.tmp", att.ID))
+	if err != nil {
+		return "", fmt.Errorf("创建附件临时缓存文件失败: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write(decoded); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("写入附件缓存文件失败: %w", err)
+	}
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("设置附件缓存权限失败: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("关闭附件临时缓存文件失败: %w", err)
+	}
+	if err := os.Rename(tmpPath, fullPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("提交附件缓存文件失败: %w", err)
 	}
 
 	_ = m.store.UpdateAttachmentLocalPath(att.ID, fullPath, int64(len(decoded)))

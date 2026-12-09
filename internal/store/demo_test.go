@@ -81,7 +81,7 @@ func TestSeedDemoDataPopulatesInteractiveTemplatesIdempotently(t *testing.T) {
 		t.Fatalf("TeleMail 分类计数应同时覆盖人物与订阅通知: threads=%d, counts=%+v", len(threads), catCounts)
 	}
 
-	for _, name := range []string{"hero-wireframe-v2.png", "dark-mode-palette.png", "release-checklist.pdf", "invoice-fg-2026.pdf"} {
+	for _, name := range []string{"hero-wireframe-v2.png", "dark-mode-palette.png", "ui-interaction-demo.mp4", "release-checklist.pdf", "invoice-fg-2026.pdf"} {
 		p := filepath.Join(attDir, "demo_seed", name)
 		info, statErr := os.Stat(p)
 		if statErr != nil || info.Size() <= 0 {

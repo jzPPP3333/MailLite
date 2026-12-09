@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Check, Copy, Download, ExternalLink, Eye, Image as ImageIcon, KeyRound, Link2,
+  Check, Copy, Download, ExternalLink, Eye, Film, Image as ImageIcon, KeyRound, Link2,
 } from 'lucide-react';
 import { api, type Attachment, type ChatBubbleMessage } from '../../api/client';
 import {
   getAttachmentPreviewKind,
   partitionMessageAttachments,
 } from '../../components/AttachmentPreviewModal';
+import { VideoThumbnailPreview } from '../../components/VideoThumbnailPreview';
 import { getProviderDotColor } from '../../components/ProviderBadge';
 import { useI18n } from '../../i18n';
 import { handleAttachmentLinkClick } from '../../platform/bridge';
@@ -310,7 +311,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
     setLoadedImageIds({});
   }, [msg.id]);
 
-  const { inlineImages, fileAttachments } = useMemo(
+  const { inlineMedia, fileAttachments } = useMemo(
     () => partitionMessageAttachments(msg.attachments, failedImageIds),
     [msg.attachments, failedImageIds]
   );
@@ -460,18 +461,20 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
         </div>
       )}
 
-      {inlineImages.length > 0 && (
+      {inlineMedia.length > 0 && (
         <div
           className={`mt-2.5 ${
-            inlineImages.length > 1
+            inlineMedia.length > 1
               ? `grid grid-cols-2 gap-2 max-w-full ${
                   isCard ? 'sm:max-w-[500px]' : 'sm:max-w-[448px]'
                 }`
               : 'flex flex-wrap gap-2'
           }`}
         >
-          {inlineImages.map((att) => {
-            const isMultiImage = inlineImages.length > 1;
+          {inlineMedia.map((att) => {
+            const isMultiMedia = inlineMedia.length > 1;
+            const mediaKind = getAttachmentPreviewKind(att);
+            const isVideo = mediaKind === 'video';
             const inlineUrl = api.getAttachmentUrl(msg.id, att.id, true);
             const downloadUrl = api.getAttachmentUrl(msg.id, att.id, false);
             const canPreview = Boolean(onPreviewAttachment);
@@ -480,8 +483,10 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
             return (
               <div
                 key={att.id}
-                className={`group/attimg flex flex-col rounded-[12px] bg-white/88 hover:bg-white dark:bg-black/26 dark:hover:bg-black/36 border border-black/[0.08] dark:border-white/[0.11] shadow-2xs overflow-hidden transition-colors ${
-                  isMultiImage
+                className={`${
+                  isVideo ? 'group/attvid' : 'group/attimg'
+                } flex flex-col rounded-[12px] bg-white/88 hover:bg-white dark:bg-black/26 dark:hover:bg-black/36 border border-black/[0.08] dark:border-white/[0.11] shadow-2xs overflow-hidden transition-colors ${
+                  isMultiMedia
                     ? 'w-full min-w-[128px] sm:w-[216px]'
                     : isCard
                     ? 'max-w-full sm:max-w-[420px]'
@@ -501,52 +506,77 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                   }}
                   title={
                     canPreview
-                      ? tr('点击查看大图', 'Click to view full image')
+                      ? isVideo
+                        ? tr('点击播放视频', 'Click to play video')
+                        : tr('点击查看大图', 'Click to view full image')
                       : tr('点击下载附件', 'Click to download')
                   }
-                  className={`relative flex items-center justify-center bg-slate-50/90 dark:bg-slate-950/45 overflow-hidden ${
-                    canPreview ? 'cursor-zoom-in' : 'cursor-pointer'
+                  className={`relative flex items-center justify-center overflow-hidden ${
+                    isVideo
+                      ? 'bg-slate-900/92 dark:bg-black/75 cursor-pointer'
+                      : `bg-slate-50/90 dark:bg-slate-950/45 ${
+                          canPreview ? 'cursor-zoom-in' : 'cursor-pointer'
+                        }`
                   } ${
-                    isMultiImage
+                    isMultiMedia
                       ? 'h-[136px] sm:h-[148px] w-full'
+                      : isVideo
+                      ? 'w-[256px] sm:w-[288px] max-w-full h-[148px] sm:h-[164px]'
                       : `min-w-[180px] sm:min-w-[220px] ${
                           !isLoaded ? 'min-h-[112px]' : 'min-h-[64px]'
                         }`
                   }`}
                 >
-                  {!isLoaded && (
-                    <div className="absolute inset-0 flex items-center justify-center bg-black/[0.03] dark:bg-white/[0.04] animate-pulse pointer-events-none">
-                      <ImageIcon className="w-5 h-5 text-slate-400/70 dark:text-slate-500/70" />
-                    </div>
-                  )}
-                  <img
-                    src={inlineUrl}
-                    alt={att.filename}
-                    loading="lazy"
-                    decoding="async"
-                    onLoad={() => {
-                      setLoadedImageIds((prev) =>
-                        prev[att.id] ? prev : { ...prev, [att.id]: true }
-                      );
-                      onContentResize();
-                    }}
-                    onError={() => {
-                      setFailedImageIds((prev) =>
-                        prev[att.id] ? prev : { ...prev, [att.id]: true }
-                      );
-                      onContentResize();
-                    }}
-                    className={`block object-contain transition-opacity duration-150 ${
-                      isMultiImage
-                        ? 'max-w-full max-h-full w-auto h-auto'
-                        : 'max-w-full max-h-[240px] w-auto h-auto'
-                    } ${isLoaded ? 'opacity-100' : 'opacity-0'}`}
-                  />
-                  {canPreview && isLoaded && (
-                    <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-slate-950/55 text-white text-[10px] font-medium backdrop-blur-xs opacity-0 group-hover/attimg:opacity-100 transition-opacity pointer-events-none inline-flex items-center gap-1">
-                      <Eye className="w-3 h-3" />
-                      <span>{tr('预览', 'View')}</span>
-                    </span>
+                  {isVideo ? (
+                    <VideoThumbnailPreview
+                      src={inlineUrl}
+                      variant="bubble"
+                      fillContainer
+                      onReady={onContentResize}
+                      onError={() => {
+                        setFailedImageIds((prev) =>
+                          prev[att.id] ? prev : { ...prev, [att.id]: true }
+                        );
+                        onContentResize();
+                      }}
+                    />
+                  ) : (
+                    <>
+                      {!isLoaded && (
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/[0.03] dark:bg-white/[0.04] animate-pulse pointer-events-none">
+                          <ImageIcon className="w-5 h-5 text-slate-400/70 dark:text-slate-500/70" />
+                        </div>
+                      )}
+                      <img
+                        src={inlineUrl}
+                        alt={att.filename}
+                        loading="lazy"
+                        decoding="async"
+                        onLoad={() => {
+                          setLoadedImageIds((prev) =>
+                            prev[att.id] ? prev : { ...prev, [att.id]: true }
+                          );
+                          onContentResize();
+                        }}
+                        onError={() => {
+                          setFailedImageIds((prev) =>
+                            prev[att.id] ? prev : { ...prev, [att.id]: true }
+                          );
+                          onContentResize();
+                        }}
+                        className={`block object-contain transition-opacity duration-150 ${
+                          isMultiMedia
+                            ? 'max-w-full max-h-full w-auto h-auto'
+                            : 'max-w-full max-h-[240px] w-auto h-auto'
+                        } ${isLoaded ? 'opacity-100' : 'opacity-0'}`}
+                      />
+                      {canPreview && isLoaded && (
+                        <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-slate-950/55 text-white text-[10px] font-medium backdrop-blur-xs opacity-0 group-hover/attimg:opacity-100 transition-opacity pointer-events-none inline-flex items-center gap-1">
+                          <Eye className="w-3 h-3" />
+                          <span>{tr('预览', 'View')}</span>
+                        </span>
+                      )}
+                    </>
                   )}
                 </a>
 
@@ -593,7 +623,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
       )}
 
       {fileAttachments.length > 0 && (
-        <div className={`${inlineImages.length > 0 ? 'mt-2' : 'mt-2.5'} flex flex-wrap gap-2`}>
+        <div className={`${inlineMedia.length > 0 ? 'mt-2' : 'mt-2.5'} flex flex-wrap gap-2`}>
           {fileAttachments.map((att) => {
             const badge = getAttachmentKindBadge(att.filename, att.content_type);
             const previewKind = getAttachmentPreviewKind(att);
@@ -618,7 +648,9 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                   }}
                   title={
                     canPreview
-                      ? tr('点击预览附件', 'Click to preview')
+                      ? previewKind === 'video'
+                        ? tr('点击播放视频', 'Click to play video')
+                        : tr('点击预览附件', 'Click to preview')
                       : tr('点击下载附件', 'Click to download')
                   }
                   className="inline-flex items-center gap-2.5 pl-3 pr-2 py-2 min-w-0 cursor-pointer"
@@ -628,7 +660,12 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                     <div className="text-xs font-semibold text-[#1d1d1f] dark:text-tg-text truncate max-w-[180px]">{att.filename}</div>
                     <div className="text-[10.5px] text-[#86868b] dark:text-tg-muted tabular-nums flex items-center gap-1">
                       <span>{badge.ext} · {formatTGBytes(att.size)}</span>
-                      {canPreview && <Eye className="w-3 h-3 text-tg-accent dark:text-tg-accent-soft inline shrink-0" />}
+                      {canPreview &&
+                        (previewKind === 'video' ? (
+                          <Film className="w-3 h-3 text-tg-accent dark:text-tg-accent-soft inline shrink-0" />
+                        ) : (
+                          <Eye className="w-3 h-3 text-tg-accent dark:text-tg-accent-soft inline shrink-0" />
+                        ))}
                     </div>
                   </div>
                 </a>
