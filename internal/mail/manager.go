@@ -13,6 +13,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/emersion/go-sasl"
 
 	"mailbox-hub/internal/crypto"
 	"mailbox-hub/internal/notify"
@@ -447,6 +448,65 @@ type TestConnectionResult struct {
 	Error         string `json:"error,omitempty"`
 }
 
+func isLoginCommandRejectedForSASLFallback(err error) bool {
+	if err == nil {
+		return false
+	}
+	var imapErr *imap.Error
+	if errors.As(err, &imapErr) {
+		if imapErr.Type == imap.StatusResponseTypeBad {
+			return true
+		}
+		if imapErr.Code == imap.ResponseCodePrivacyRequired {
+			return true
+		}
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "logindisabled") ||
+		strings.Contains(lower, "login is disabled") ||
+		strings.Contains(lower, "login disabled") ||
+		strings.Contains(lower, "login command disabled") ||
+		strings.Contains(lower, "privacyrequired") ||
+		strings.Contains(lower, "use authenticate") ||
+		strings.Contains(lower, "command not supported") ||
+		strings.Contains(lower, "unknown command")
+}
+
+// authenticateIMAPWithPassword 兼容标准 LOGIN 命令与禁用 LOGIN 强制要求 SASL AUTHENTICATE PLAIN 的加固邮局（如 Dovecot / Cyrus / Proton Bridge）
+func authenticateIMAPWithPassword(
+	ctx context.Context,
+	rawConn net.Conn,
+	client *imapclient.Client,
+	email string,
+	password string,
+	timeout time.Duration,
+) error {
+	caps := client.Caps()
+	capAuthPlain := imap.AuthCap(sasl.Plain)
+	if caps.Has(imap.CapLoginDisabled) && caps.Has(capAuthPlain) {
+		return runWithConnTimeout(ctx, rawConn, timeout, func() error {
+			return client.Authenticate(sasl.NewPlainClient("", email, password))
+		})
+	}
+
+	loginErr := runWithConnTimeout(ctx, rawConn, timeout, func() error {
+		return client.Login(email, password).Wait()
+	})
+	if loginErr == nil {
+		return nil
+	}
+	if ctx.Err() == nil && !isClientClosed(client) && isLoginCommandRejectedForSASLFallback(loginErr) {
+		if len(caps) == 0 || caps.Has(capAuthPlain) {
+			if authErr := runWithConnTimeout(ctx, rawConn, timeout, func() error {
+				return client.Authenticate(sasl.NewPlainClient("", email, password))
+			}); authErr == nil {
+				return nil
+			}
+		}
+	}
+	return loginErr
+}
+
 func authenticateIMAPWithToken(ctx context.Context, rawConn net.Conn, client *imapclient.Client, email, accessToken string) error {
 	saslCli := NewXOAuth2Client(email, accessToken)
 	err := runWithConnTimeout(ctx, rawConn, 20*time.Second, func() error {
@@ -502,15 +562,37 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 	}
 
 	preset := InferPreset(email)
+	inIMAPHost := strings.TrimSpace(in.IMAPHost)
+	defaultBlindCustomHost := ""
+	if dom := extractEmailDomain(email); dom != "" {
+		defaultBlindCustomHost = "imap." + dom
+	}
+	// 新建测试未知自定义域名（未手动指定特殊主机，或仅带前端默认拼出的 imap.<domain>）时，通过 DNS MX 智能解析真实托管服务商
+	if existingAcc == nil && preset.Provider == "custom" &&
+		(inIMAPHost == "" || (defaultBlindCustomHost != "" && strings.EqualFold(inIMAPHost, defaultBlindCustomHost))) {
+		mxPreset := ResolvePresetWithMX(ctx, email)
+		if mxPreset.DetectedViaMX && mxPreset.ForwardingOnlyHint != "" && inIMAPHost == "" {
+			return TestConnectionResult{
+				Success:  false,
+				AuthType: authType,
+				Error:    mxPreset.ForwardingOnlyHint,
+			}
+		}
+		if mxPreset.DetectedViaMX && mxPreset.IMAPHost != "" && !strings.EqualFold(mxPreset.IMAPHost, defaultBlindCustomHost) {
+			preset = mxPreset
+			if strings.EqualFold(inIMAPHost, defaultBlindCustomHost) {
+				inIMAPHost = ""
+			}
+		}
+	}
 	provider := strings.TrimSpace(in.Provider)
-	if provider == "" {
-		if existingAcc != nil && existingAcc.Provider != "" {
+	if provider == "" || (existingAcc == nil && provider == "custom" && preset.DetectedViaMX && preset.Provider != "custom") {
+		if existingAcc != nil && existingAcc.Provider != "" && provider == "" {
 			provider = existingAcc.Provider
 		} else {
 			provider = preset.Provider
 		}
 	}
-	inIMAPHost := strings.TrimSpace(in.IMAPHost)
 	host := inIMAPHost
 	if host == "" {
 		if existingAcc != nil && existingAcc.IMAPHost != "" {
@@ -745,9 +827,7 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		if authType == store.AuthTypeOAuth2 {
 			loginErr = authenticateIMAPWithToken(ctx, raw, c, email, token)
 		} else {
-			loginErr = runWithConnTimeout(ctx, raw, 15*time.Second, func() error {
-				return c.Login(email, secret).Wait()
-			})
+			loginErr = authenticateIMAPWithPassword(ctx, raw, c, email, secret, 15*time.Second)
 		}
 		if loginErr != nil {
 			_ = raw.SetDeadline(time.Now().Add(2 * time.Second))
@@ -794,7 +874,7 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		closeClient(client, rawConn)
 	}()
 
-	if NeedsNeteaseID(provider, host) || (!isOutlookEndpoint(provider, host) && client.Caps().Has(imap.CapID)) {
+	if NeedsNeteaseID(provider, host) {
 		_ = sendClientID(ctx, client, rawConn)
 	}
 
@@ -805,6 +885,14 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 			box, innerErr = c.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait()
 			return innerErr
 		})
+		if sErr != nil && IsUnsafeLoginNeedID(sErr) && !isClientClosed(c) {
+			_ = sendClientID(ctx, c, r)
+			sErr = runWithConnTimeout(ctx, r, 15*time.Second, func() error {
+				var innerErr error
+				box, innerErr = c.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait()
+				return innerErr
+			})
+		}
 		return box, sErr
 	}
 
@@ -851,7 +939,7 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 
 func isMicrosoftOfficialIMAPHost(host string) bool {
 	switch strings.ToLower(strings.TrimSpace(host)) {
-	case "outlook.office365.com", "imap-mail.outlook.com", "outlook.office.com":
+	case "outlook.office365.com", "imap-mail.outlook.com", "outlook.office.com", "partner.outlook.cn":
 		return true
 	default:
 		return false
@@ -1098,9 +1186,7 @@ func (m *Manager) fetchAttachmentFromIMAP(ctx context.Context, att *store.Attach
 		if acc.AuthType == store.AuthTypeOAuth2 {
 			loginErr = authenticateIMAPWithToken(ctx, raw, c, acc.Email, token)
 		} else {
-			loginErr = runWithConnTimeout(ctx, raw, 15*time.Second, func() error {
-				return c.Login(acc.Email, pwd).Wait()
-			})
+			loginErr = authenticateIMAPWithPassword(ctx, raw, c, acc.Email, pwd, 15*time.Second)
 		}
 		if loginErr != nil {
 			_ = raw.SetDeadline(time.Now().Add(2 * time.Second))
@@ -1123,7 +1209,7 @@ func (m *Manager) fetchAttachmentFromIMAP(ctx context.Context, att *store.Attach
 		_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
 		_ = client.Close()
 	}()
-	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || (!isOutlookEndpoint(acc.Provider, acc.IMAPHost) && client.Caps().Has(imap.CapID)) {
+	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) {
 		_ = sendClientID(ctx, client, rawConn)
 	}
 	targetBox := strings.TrimSpace(att.Mailbox)
@@ -1134,7 +1220,16 @@ func (m *Manager) fetchAttachmentFromIMAP(ctx context.Context, att *store.Attach
 		_, sErr := client.Select(targetBox, &imap.SelectOptions{ReadOnly: true}).Wait()
 		return sErr
 	}); err != nil {
-		return "", err
+		if IsUnsafeLoginNeedID(err) && !isClientClosed(client) {
+			_ = sendClientID(ctx, client, rawConn)
+			err = runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
+				_, sErr := client.Select(targetBox, &imap.SelectOptions{ReadOnly: true}).Wait()
+				return sErr
+			})
+		}
+		if err != nil {
+			return "", err
+		}
 	}
 
 	var uSet imap.UIDSet

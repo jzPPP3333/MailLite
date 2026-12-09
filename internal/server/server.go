@@ -907,6 +907,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/pairing/claim", s.handleClaimPairing)
 	s.mux.HandleFunc("GET /api/events", s.handleSSE)
 	s.mux.HandleFunc("GET /api/presets", s.handlePresets)
+	s.mux.HandleFunc("GET /api/presets/resolve", s.handleResolvePreset)
 	s.mux.HandleFunc("GET /api/overview", s.handleOverview)
 
 	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)

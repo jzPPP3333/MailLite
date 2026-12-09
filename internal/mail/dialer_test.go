@@ -436,3 +436,190 @@ func TestParseSystemProxyFormats(t *testing.T) {
 		t.Fatalf("parseDarwinScutilProxy(disabled) = %q, want empty", got)
 	}
 }
+
+func TestIMAPStartTLSSASLFallbackAndAdaptiveUnsafeLoginID(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "compat_imap.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	mgr := NewManager(st, notify.NewHub(), dir)
+	defer mgr.Stop()
+
+	srvTLSCfg, certPool := generateLoopbackTLSConfig(t)
+	origRootCAs := testIMAPTLSRootCAs
+	testIMAPTLSRootCAs = certPool
+	defer func() { testIMAPTLSRootCAs = origRootCAs }()
+
+	// 场景 1：自定义端口明文 Greeting + STARTTLS 升级 + LOGINDISABLED 强制 SASL AUTHENTICATE PLAIN + 非网易邮局不盲发 ID
+	startTLSLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer startTLSLn.Close()
+	startTLSPort := startTLSLn.Addr().(*net.TCPAddr).Port
+
+	var plainAuthUsed atomic.Int32
+	var nonNeteaseIDCalls atomic.Int32
+	go func() {
+		for {
+			rawC, aErr := startTLSLn.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				r := bufio.NewReader(conn)
+				// 先检查首字节：若客户端尝试 Implicit TLS ClientHello (0x16)，故意吐出明文 Greeting 触发客户端 STARTTLS 自动回退！
+				peek, pErr := r.Peek(1)
+				if pErr == nil && len(peek) == 1 && peek[0] == 0x16 {
+					_, _ = io.WriteString(conn, "* OK Plaintext IMAP server use STARTTLS\r\n")
+					return
+				}
+				_, _ = io.WriteString(conn, "* OK [CAPABILITY IMAP4rev1 STARTTLS LOGINDISABLED] Dovecot ready\r\n")
+				var c net.Conn = conn
+				for {
+					line, rErr := r.ReadString('\n')
+					if rErr != nil {
+						return
+					}
+					parts := strings.Fields(strings.TrimSpace(line))
+					if len(parts) < 2 {
+						continue
+					}
+					tag, cmd := parts[0], strings.ToUpper(parts[1])
+					switch cmd {
+					case "STARTTLS":
+						_, _ = io.WriteString(c, tag+" OK Begin TLS negotiation now.\r\n")
+						tlsSrv := tls.Server(c, srvTLSCfg)
+						if hErr := tlsSrv.Handshake(); hErr != nil {
+							return
+						}
+						c = tlsSrv
+						r = bufio.NewReader(c)
+					case "CAPABILITY":
+						_, _ = io.WriteString(c, "* CAPABILITY IMAP4rev1 LOGINDISABLED AUTH=PLAIN ID IDLE\r\n"+tag+" OK CAPABILITY completed\r\n")
+					case "ID":
+						nonNeteaseIDCalls.Add(1)
+						_, _ = io.WriteString(c, tag+" OK ID completed\r\n")
+					case "LOGIN":
+						_, _ = io.WriteString(c, tag+" BAD [PRIVACYREQUIRED] LOGIN is disabled, use AUTHENTICATE PLAIN\r\n")
+					case "AUTHENTICATE":
+						plainAuthUsed.Add(1)
+						var b64 string
+						if len(parts) >= 4 {
+							b64 = parts[3]
+						} else {
+							_, _ = io.WriteString(c, "+ \r\n")
+							resp, _ := r.ReadString('\n')
+							b64 = strings.TrimSpace(resp)
+						}
+						rawAuth, _ := base64.StdEncoding.DecodeString(b64)
+						if string(rawAuth) == "\x00dovecot@corp.test\x00s3cr3t!" {
+							_, _ = io.WriteString(c, tag+" OK Logged in via SASL PLAIN\r\n")
+						} else {
+							_, _ = io.WriteString(c, tag+" NO [AUTHENTICATIONFAILED] Bad credentials\r\n")
+						}
+					case "SELECT", "EXAMINE":
+						_, _ = io.WriteString(c, "* 12 EXISTS\r\n"+tag+" OK [READ-ONLY] EXAMINE completed\r\n")
+					case "LOGOUT":
+						_, _ = io.WriteString(c, "* BYE\r\n"+tag+" OK LOGOUT\r\n")
+						return
+					default:
+						_, _ = io.WriteString(c, tag+" OK\r\n")
+					}
+				}
+			}(rawC)
+		}
+	}()
+
+	resStartTLS := mgr.TestConnection(context.Background(), TestConnectionInput{
+		Email:     "dovecot@corp.test",
+		Provider:  "custom",
+		IMAPHost:  "127.0.0.1",
+		IMAPPort:  startTLSPort,
+		Password:  "s3cr3t!",
+		ProxyMode: "direct",
+	})
+	if !resStartTLS.Success || resStartTLS.MessageCount != 12 {
+		t.Fatalf("STARTTLS + AUTHENTICATE PLAIN 自动升级测试失败: %+v", resStartTLS)
+	}
+	if plainAuthUsed.Load() == 0 {
+		t.Fatalf("预期 LOGINDISABLED 时自动使用 SASL AUTHENTICATE PLAIN")
+	}
+	if nonNeteaseIDCalls.Load() != 0 {
+		t.Fatalf("非网易邮局不应盲目发送 IMAP ID，实际发送了 %d 次", nonNeteaseIDCalls.Load())
+	}
+
+	// 场景 2：自定义域名反代 Coremail/网易邮局（主机名不含 163.com），SELECT INBOX 首次报 Unsafe Login 时自动补发 RFC 2971 ID 并重连成功
+	idLn, err := tls.Listen("tcp", "127.0.0.1:0", srvTLSCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idLn.Close()
+	idPort := idLn.Addr().(*net.TCPAddr).Port
+
+	var adaptiveIDSent atomic.Bool
+	go func() {
+		for {
+			conn, aErr := idLn.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, _ = io.WriteString(c, "* OK [CAPABILITY IMAP4rev1 ID] Coremail proxy ready\r\n")
+				r := bufio.NewReader(c)
+				gotID := false
+				for {
+					line, rErr := r.ReadString('\n')
+					if rErr != nil {
+						return
+					}
+					parts := strings.Fields(strings.TrimSpace(line))
+					if len(parts) < 2 {
+						continue
+					}
+					tag, cmd := parts[0], strings.ToUpper(parts[1])
+					switch cmd {
+					case "LOGIN":
+						_, _ = io.WriteString(c, tag+" OK LOGIN completed\r\n")
+					case "ID":
+						gotID = true
+						adaptiveIDSent.Store(true)
+						_, _ = io.WriteString(c, "* ID (\"name\" \"Coremail\")\r\n"+tag+" OK ID completed\r\n")
+					case "SELECT", "EXAMINE":
+						if !gotID {
+							_, _ = io.WriteString(c, tag+" NO SELECT Unsafe Login. Please contact kefu@188.com for help\r\n")
+						} else {
+							_, _ = io.WriteString(c, "* 5 EXISTS\r\n"+tag+" OK [READ-ONLY] EXAMINE completed\r\n")
+						}
+					case "LOGOUT":
+						_, _ = io.WriteString(c, "* BYE\r\n"+tag+" OK\r\n")
+						return
+					default:
+						_, _ = io.WriteString(c, tag+" OK\r\n")
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	resAdaptiveID := mgr.TestConnection(context.Background(), TestConnectionInput{
+		Email:     "staff@custom-netease-proxy.test",
+		Provider:  "custom",
+		IMAPHost:  "127.0.0.1",
+		IMAPPort:  idPort,
+		Password:  "authcode888",
+		ProxyMode: "direct",
+	})
+	if !resAdaptiveID.Success || !adaptiveIDSent.Load() || resAdaptiveID.MessageCount != 5 {
+		t.Fatalf("未知域名遇到 Unsafe Login 时应自动补发 IMAP ID 并成功打开收件箱，实际: %+v (idSent=%v)", resAdaptiveID, adaptiveIDSent.Load())
+	}
+}

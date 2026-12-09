@@ -91,6 +91,54 @@ func TestParseBatchAccountLineOAuth2AndSecretsMasking(t *testing.T) {
 			wantPass:  "abcd efgh ijkl mnop",
 			wantProxy: "direct",
 		},
+		{
+			name:      "冒号分隔多列Outlook格式 email:pass:refresh_token:client_id",
+			line:      "jp@outlook.jp:myPass:M.C501_BAY.0.U.-CgAAAA1234567890abcdef:9e5f94bc-e8a4-4e73-b8be-63364c29d753",
+			wantEmail: "jp@outlook.jp",
+			wantOAuth: true,
+			wantTok:   "M.C501_BAY.0.U.-CgAAAA1234567890abcdef",
+			wantCID:   "9e5f94bc-e8a4-4e73-b8be-63364c29d753",
+		},
+		{
+			name:      "冒号分隔多列互换顺序且末尾带socks5代理",
+			line:      "uk@hotmail.co.uk:myPass:11111111-2222-3333-4444-555555555555:M.C501_BAY.0.U.-CgAAAA1234567890abcdef:socks5://127.0.0.1:7890",
+			wantEmail: "uk@hotmail.co.uk",
+			wantOAuth: true,
+			wantTok:   "M.C501_BAY.0.U.-CgAAAA1234567890abcdef",
+			wantCID:   "11111111-2222-3333-4444-555555555555",
+			wantProxy: "socks5://127.0.0.1:7890",
+		},
+		{
+			name:      "5列带辅助邮箱后缀不误判为代理报错",
+			line:      "cn@live.cn----pw----11111111-2222-3333-4444-555555555555----M.C501_BAY.0.U.-CgAAAA1234567890abcdef----recovery@gmail.com",
+			wantEmail: "cn@live.cn",
+			wantOAuth: true,
+			wantTok:   "M.C501_BAY.0.U.-CgAAAA1234567890abcdef",
+			wantCID:   "11111111-2222-3333-4444-555555555555",
+		},
+		{
+			name:      "2列省略client_id的明确微软RefreshToken",
+			line:      "minimal@outlook.com----M.C501_BAY.0.U.-CgAAAA1234567890abcdef",
+			wantEmail: "minimal@outlook.com",
+			wantOAuth: true,
+			wantTok:   "M.C501_BAY.0.U.-CgAAAA1234567890abcdef",
+			wantCID:   "",
+		},
+		{
+			name:      "普通含冒号密码绝不误拆为OAuth2",
+			line:      "normal@corp.test:my:colon:pass123",
+			wantEmail: "normal@corp.test",
+			wantOAuth: false,
+			wantPass:  "my:colon:pass123",
+		},
+		{
+			name:      "分号分隔普通密码与代理",
+			line:      "semi@163.com;authcode12345678;direct",
+			wantEmail: "semi@163.com",
+			wantOAuth: false,
+			wantPass:  "authcode12345678",
+			wantProxy: "direct",
+		},
 	}
 
 	for _, tc := range cases {
@@ -223,7 +271,46 @@ func TestServerOutlookOAuthEndpointsAccountRedactionAndGlobalRemember(t *testing
 		t.Fatalf("/api/accounts 缺少 OAuth 状态字段: %s", rawJSON)
 	}
 
-	// 4. 通过 POST /api/accounts 提交明文 RefreshToken + ClientID 落库，校验自动记住全局 ClientID 与返回脱敏
+	// 3.5 验证内置 Thunderbird 公共兼容 Client ID 落库绝不污染全局 outlook_client_id，避免误伤后续导入第三方 Refresh Token
+	compatBody := `{
+		"email": "public.compat@outlook.jp",
+		"provider": "outlook",
+		"auth_type": "oauth2",
+		"oauth_client_id": "9e5f94bc-e8a4-4e73-b8be-63364c29d753",
+		"oauth_refresh_token": "M.C5xx_public_compat_token_123456",
+		"enabled": false
+	}`
+	respCompat, err := http.Post(ts.URL+"/api/accounts", "application/json", strings.NewReader(compatBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respCompat.Body.Close()
+	if respCompat.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/accounts public compat 应返回 201，实际 %d", respCompat.StatusCode)
+	}
+	cfgBeforeCustom, err := st.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfgBeforeCustom.OutlookClientID != "" {
+		t.Fatalf("内置 Thunderbird 公共兼容 Client ID 绝不应写入全局默认 outlook_client_id，实际=%q", cfgBeforeCustom.OutlookClientID)
+	}
+
+	// 验证 GET /api/presets/resolve 对多国 Outlook 与阿里云个人邮精确推断
+	respResolve, err := http.Get(ts.URL + "/api/presets/resolve?email=test@aliyun.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resolvedPreset mail.ProviderPreset
+	if err := json.NewDecoder(respResolve.Body).Decode(&resolvedPreset); err != nil {
+		t.Fatal(err)
+	}
+	_ = respResolve.Body.Close()
+	if resolvedPreset.IMAPHost != "imap.aliyun.com" {
+		t.Fatalf("GET /api/presets/resolve?email=test@aliyun.com 应返回 imap.aliyun.com，实际 %+v", resolvedPreset)
+	}
+
+	// 4. 通过 POST /api/accounts 提交明文 RefreshToken + 自定义 ClientID 落库，校验自动记住全局 ClientID 与返回脱敏
 	createBody := `{
 		"email": "direct.import@outlook.com",
 		"provider": "outlook",

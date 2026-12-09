@@ -22,13 +22,14 @@ import {
 } from '../../api/client';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
-import { openExternalUrl } from '../../platform/bridge';
+import { isHostApp, openExternalUrl } from '../../platform/bridge';
 import {
   OUTLOOK_ENTRA_REGISTER_URL,
   OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
   hasNonCommonGlobalTenant,
   isOutlookTenantPreset,
   isPublicCompatOutlookClientId,
+  isRemoteNonLoopbackWebOrigin,
   isTerminalOAuthPollError,
   resolveEffectiveOutlookClientId,
   resolveEffectiveTenantLabel,
@@ -83,6 +84,7 @@ export interface OutlookOAuthPanelProps {
     onUseResolvedEmail: () => void;
   } | null;
   isReauthNeeded?: boolean;
+  forceOpenAppConfig?: boolean;
   inputCls: string;
 }
 
@@ -135,6 +137,7 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
   autoSaving,
   emailMismatch,
   isReauthNeeded,
+  forceOpenAppConfig,
   inputCls,
 }) => {
   const { tr } = useI18n();
@@ -167,7 +170,10 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
     [effectiveClientId]
   );
 
-  const [appConfigOpen, setAppConfigOpen] = useState<boolean>(() => !effectiveClientId);
+  const [appConfigOpen, setAppConfigOpen] = useState<boolean>(
+    () => Boolean(forceOpenAppConfig) || !effectiveClientId
+  );
+  const [customRedirectUri, setCustomRedirectUri] = useState<string>('');
   const [selfHostGuideOpen, setSelfHostGuideOpen] = useState<boolean>(false);
   const [missingClientPromptMode, setMissingClientPromptMode] = useState<
     'pkce' | 'device_code' | null
@@ -202,18 +208,23 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
 
   // 首次异步拉取到全局 Client ID 且用户未手动输入时自动收起；避免用户手动输入首字符时面板意外折叠
   useEffect(() => {
+    if (forceOpenAppConfig) {
+      setAppConfigOpen(true);
+      return;
+    }
     if (
       shouldAutoCollapseAppConfig({
         alreadyAutoCollapsed: autoOpenedGlobalRef.current,
         inputClientId: clientId,
         editingAccountClientId: editingAccount?.oauth_client_id,
         globalClientId,
+        inputSource,
       })
     ) {
       autoOpenedGlobalRef.current = true;
       setAppConfigOpen(false);
     }
-  }, [clientId, editingAccount?.oauth_client_id, globalClientId]);
+  }, [clientId, editingAccount?.oauth_client_id, globalClientId, inputSource, forceOpenAppConfig]);
 
   useEffect(() => {
     if (effectiveClientId && missingClientPromptMode) {
@@ -435,6 +446,9 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
     if (clientSecret) {
       onClientSecretChange('');
     }
+    if (customRedirectUri) {
+      setCustomRedirectUri('');
+    }
     setFlowError('');
     setMissingClientPromptMode(null);
   };
@@ -524,6 +538,9 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
           );
 
     try {
+      const trimmedRedirectUri = isPublicCompatOutlookClientId(resolvedClientId)
+        ? ''
+        : customRedirectUri.trim();
       const snap = await api.startOutlookOAuth({
         mode,
         account_id: editingAccount?.id,
@@ -531,6 +548,7 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
         client_id: submitClientId,
         client_secret: submitClientSecret,
         tenant: submitTenant || undefined,
+        redirect_uri: trimmedRedirectUri || undefined,
         proxy_mode: proxyMode,
         custom_proxy: customProxy.trim() || undefined,
         include_smtp: !IS_LITE_EDITION,
@@ -552,8 +570,17 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
       flowRef.current = snap;
       activeFlowIdRef.current = snap.status === 'pending' ? snap.flow_id : null;
       setFlow(snap);
-      if (mode === 'pkce' && snap.auth_url) {
-        await openExternalUrl(snap.auth_url);
+      if (mode === 'pkce') {
+        const needsManualPaste =
+          Boolean(trimmedRedirectUri) ||
+          (typeof window !== 'undefined' &&
+            isRemoteNonLoopbackWebOrigin(window.location.hostname, isHostApp()));
+        if (needsManualPaste) {
+          setManualCallbackOpen(true);
+        }
+        if (snap.auth_url) {
+          await openExternalUrl(snap.auth_url);
+        }
       } else if (mode === 'device_code' && snap.verification_uri) {
         await openExternalUrl(snap.verification_uri);
       }
@@ -793,26 +820,31 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
           {emailMismatch && (
             <div className="p-2.5 rounded-xl border border-amber-200/90 bg-amber-50/90 text-amber-950 dark:border-amber-500/35 dark:bg-amber-500/12 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
               <span className="leading-relaxed">
-                {tr(
-                  `上方填写的邮箱（${emailMismatch.typedEmail}）与浏览器实际登录的 Microsoft 账号（${emailMismatch.resolvedEmail}）不一致，直接连接会被微软拒绝。`,
-                  `Entered email (${emailMismatch.typedEmail}) differs from the Microsoft account you signed in with (${emailMismatch.resolvedEmail}); IMAP auth will fail unless they match.`
-                )}
+                {editingAccount
+                  ? tr(
+                      `浏览器实际登录的 Microsoft 账号（${emailMismatch.resolvedEmail}）与当前待修复邮箱（${emailMismatch.typedEmail}）不一致，无法混用令牌。请点击右上角「重新授权」并使用 ${emailMismatch.typedEmail} 登录。`,
+                      `Signed-in Microsoft account (${emailMismatch.resolvedEmail}) does not match this mailbox (${emailMismatch.typedEmail}). Click "Re-auth" above and sign in as ${emailMismatch.typedEmail}.`
+                    )
+                  : tr(
+                      `上方填写的邮箱（${emailMismatch.typedEmail}）与浏览器实际登录的 Microsoft 账号（${emailMismatch.resolvedEmail}）不一致，直接连接会被微软拒绝。`,
+                      `Entered email (${emailMismatch.typedEmail}) differs from the Microsoft account you signed in with (${emailMismatch.resolvedEmail}); IMAP auth will fail unless they match.`
+                    )}
               </span>
-              <button
-                type="button"
-                disabled={autoSaving}
-                onClick={emailMismatch.onUseResolvedEmail}
-                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-              >
-                <span>
-                  {editingAccount
-                    ? tr(`改用 ${emailMismatch.resolvedEmail}`, `Use ${emailMismatch.resolvedEmail}`)
-                    : tr(
-                        `改用 ${emailMismatch.resolvedEmail} 并添加`,
-                        `Use ${emailMismatch.resolvedEmail} & Add`
-                      )}
-                </span>
-              </button>
+              {!editingAccount && (
+                <button
+                  type="button"
+                  disabled={autoSaving}
+                  onClick={emailMismatch.onUseResolvedEmail}
+                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <span>
+                    {tr(
+                      `改用 ${emailMismatch.resolvedEmail} 并添加`,
+                      `Use ${emailMismatch.resolvedEmail} & Add`
+                    )}
+                  </span>
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1427,6 +1459,37 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
                 className={`${inputCls} font-mono text-[11px]`}
               />
             </div>
+
+            {!usingPublicCompat && inputSource === 'browser' && (
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label className="font-medium text-slate-700 dark:text-slate-300 text-[11px]">
+                    {tr(
+                      '自定义 Redirect URI（选填，留空自动使用 http://localhost）',
+                      'Custom Redirect URI (Optional, defaults to http://localhost)'
+                    )}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCustomRedirectUri(
+                        'https://login.microsoftonline.com/common/oauth2/nativeclient'
+                      )
+                    }
+                    className="text-[10.5px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    {tr('填入 nativeclient 回调', 'Use nativeclient URI')}
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={customRedirectUri}
+                  onChange={(e) => setCustomRedirectUri(e.target.value)}
+                  placeholder="http://localhost 或 https://login.microsoftonline.com/common/oauth2/nativeclient"
+                  className={`${inputCls} font-mono text-[11px]`}
+                />
+              </div>
+            )}
           </div>
         )}
       </div>

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -16,6 +17,11 @@ import (
 
 func (s *Server) handlePresets(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, mail.AllPresets())
+}
+
+func (s *Server) handleResolvePreset(w http.ResponseWriter, r *http.Request) {
+	email := strings.TrimSpace(r.URL.Query().Get("email"))
+	writeJSON(w, http.StatusOK, mail.ResolvePresetWithMX(r.Context(), email))
 }
 
 func (s *Server) handleListAccounts(w http.ResponseWriter, _ *http.Request) {
@@ -82,6 +88,11 @@ func (s *Server) rememberDefaultOutlookClientIfEmpty(acc *store.Account) {
 	if acc == nil || acc.AuthType != store.AuthTypeOAuth2 || strings.TrimSpace(acc.OAuthClientID) == "" {
 		return
 	}
+	// 内置免注册公共兼容 Client ID（Thunderbird）仅用于交互式个人登录兜底，绝不写入系统全局默认设置，
+	// 防止污染后续「导入第三方 Refresh Token」模式的 Client ID 匹配与自动展开提醒。
+	if mail.IsPublicCompatOutlookClientID(acc.OAuthClientID) {
+		return
+	}
 	cfg, err := s.store.GetSettings()
 	if err != nil {
 		return
@@ -109,7 +120,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	applyPresetDefaults(&in)
+	applyPresetDefaults(r.Context(), &in)
 
 	acc, err := s.store.CreateAccount(in)
 	if err != nil {
@@ -202,16 +213,13 @@ func (s *Server) handleBatchImportAccounts(w http.ResponseWriter, r *http.Reques
 			if in.OAuthClientID == "" {
 				in.OAuthClientID = defaultClientID
 			}
-			in.OAuthTenant = defaultTenant
 			if in.OAuthClientID == "" {
-				failed = append(failed, itemFailure{
-					Line:  parsed.email,
-					Error: "OAuth2 账号缺少 Client ID（请在行末补充或先在设置中配置全局 Outlook Client ID）",
-				})
-				continue
+				// 2 列无显式 Client ID 的批量导入自动回落至公共兼容 Client ID，避免因全局未设默认而整行失败
+				in.OAuthClientID = mail.PublicCompatOutlookClientID
 			}
+			in.OAuthTenant = defaultTenant
 		}
-		applyPresetDefaults(&in)
+		applyPresetDefaults(r.Context(), &in)
 
 		if parsed.proxySpec != "" {
 			switch strings.ToLower(parsed.proxySpec) {
@@ -433,12 +441,42 @@ func (s *Server) handleSyncAll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func applyPresetDefaults(in *store.AccountInput) {
+func applyPresetDefaults(ctx context.Context, in *store.AccountInput) {
 	preset := mail.InferPreset(in.Email)
-	if strings.EqualFold(strings.TrimSpace(in.AuthType), store.AuthTypeOAuth2) && preset.Provider == "custom" {
-		// 企业自定义域名走 Microsoft OAuth2 时，默认使用 Microsoft 365 官方统一 IMAP 网关
-		preset = mail.InferPreset("user@outlook.com")
+	inHost := strings.TrimSpace(in.IMAPHost)
+	defaultBlindHost := ""
+	if at := strings.LastIndexByte(strings.ToLower(strings.TrimSpace(in.Email)), '@'); at >= 0 {
+		if dom := strings.TrimSuffix(strings.TrimSpace(strings.ToLower(strings.TrimSpace(in.Email))[at+1:]), "."); dom != "" {
+			defaultBlindHost = "imap." + dom
+		}
 	}
+
+	if strings.EqualFold(strings.TrimSpace(in.AuthType), store.AuthTypeOAuth2) && preset.Provider == "custom" {
+		// 企业自定义域名走 Microsoft OAuth2 时，优先检查是否为世纪互联中国区 MX，否则默认使用 Microsoft 365 全球统一 IMAP 网关
+		mxPreset := mail.ResolvePresetWithMX(ctx, in.Email)
+		if mxPreset.DetectedViaMX && mxPreset.Provider == "outlook" {
+			preset = mxPreset
+		} else {
+			preset = mail.InferPreset("user@outlook.com")
+		}
+		if defaultBlindHost != "" && strings.EqualFold(inHost, defaultBlindHost) {
+			in.IMAPHost = ""
+			inHost = ""
+		}
+	} else if preset.Provider == "custom" && (inHost == "" || (defaultBlindHost != "" && strings.EqualFold(inHost, defaultBlindHost))) {
+		// 未知自定义企业/个人域名自动通过 DNS MX 记录识别真实托管邮局（如腾讯/阿里/飞书/网易企业邮、Google Workspace、iCloud+、Zoho、Fastmail）
+		mxPreset := mail.ResolvePresetWithMX(ctx, in.Email)
+		if mxPreset.DetectedViaMX && mxPreset.ForwardingOnlyHint == "" && mxPreset.IMAPHost != "" {
+			preset = mxPreset
+			if defaultBlindHost != "" && strings.EqualFold(inHost, defaultBlindHost) {
+				in.IMAPHost = ""
+			}
+			if strings.EqualFold(strings.TrimSpace(in.Provider), "custom") && preset.Provider != "custom" {
+				in.Provider = preset.Provider
+			}
+		}
+	}
+
 	if strings.TrimSpace(in.Provider) == "" {
 		in.Provider = preset.Provider
 	}
@@ -469,7 +507,10 @@ type parsedBatchAccount struct {
 
 func looksLikeRefreshToken(s string) bool {
 	t := strings.TrimSpace(s)
-	if len(t) < 16 || strings.ContainsAny(t, " \t\r\n") {
+	if len(t) < 16 || strings.ContainsAny(t, " \t\r\n") || strings.Contains(t, "@") || strings.Contains(t, "://") {
+		return false
+	}
+	if mail.IsValidUUID(t) {
 		return false
 	}
 	if strings.HasPrefix(t, "M.") || strings.HasPrefix(t, "0.A") || strings.HasPrefix(t, "1.A") {
@@ -478,16 +519,78 @@ func looksLikeRefreshToken(s string) bool {
 	return len(t) >= 48
 }
 
-func extractOAuthPair(a, b string) (refreshToken, clientID string, ok bool) {
-	ta := strings.TrimSpace(a)
-	tb := strings.TrimSpace(b)
-	if mail.IsValidUUID(tb) && looksLikeRefreshToken(ta) {
-		return ta, tb, true
+// isUnambiguousStandaloneRefreshToken 判断在省略 Client ID 的 2 列导入（email----token）中是否属于确凿无疑的微软 OAuth2 刷新令牌，
+// 严格避免将普通长随机密码误判为 OAuth2 令牌。
+func isUnambiguousStandaloneRefreshToken(email, s string) bool {
+	t := strings.TrimSpace(s)
+	if len(t) < 24 || strings.ContainsAny(t, " \t\r\n") || strings.Contains(t, "://") || mail.IsValidUUID(t) {
+		return false
 	}
-	if mail.IsValidUUID(ta) && looksLikeRefreshToken(tb) {
-		return tb, ta, true
+	if strings.HasPrefix(t, "M.C") || strings.HasPrefix(t, "M.R") || strings.HasPrefix(t, "0.A") || strings.HasPrefix(t, "1.A") {
+		return true
 	}
-	return "", "", false
+	preset := mail.InferPreset(email)
+	return preset.Provider == "outlook" && len(t) >= 72
+}
+
+func extractOAuthFromWorkColumns(email string, work []string) (secret, refreshToken, clientID string, ok bool) {
+	if len(work) == 0 {
+		return "", "", "", false
+	}
+	if len(work) == 1 {
+		if isUnambiguousStandaloneRefreshToken(email, work[0]) {
+			return "", strings.TrimSpace(work[0]), "", true
+		}
+		return "", "", "", false
+	}
+
+	uuidIdx := -1
+	rtIdx := -1
+	for i, col := range work {
+		c := strings.TrimSpace(col)
+		if uuidIdx < 0 && mail.IsValidUUID(c) {
+			uuidIdx = i
+			continue
+		}
+		if rtIdx < 0 && looksLikeRefreshToken(c) {
+			// 若已有候选或后续有更长/更典型的 M. 前缀令牌，优先挑选典型令牌
+			rtIdx = i
+		} else if rtIdx >= 0 && looksLikeRefreshToken(c) {
+			prev := strings.TrimSpace(work[rtIdx])
+			if (strings.HasPrefix(c, "M.") && !strings.HasPrefix(prev, "M.")) || len(c) > len(prev) {
+				rtIdx = i
+			}
+		}
+	}
+
+	if rtIdx >= 0 && uuidIdx >= 0 && rtIdx != uuidIdx {
+		// 若第 0 列既不是 client_id 也不是 refresh_token（且不含 @ 辅邮），保留为账号备用密码
+		for i, col := range work {
+			if i == rtIdx || i == uuidIdx {
+				continue
+			}
+			cand := strings.TrimSpace(col)
+			if cand != "" && !strings.Contains(cand, "@") {
+				secret = cand
+				break
+			}
+		}
+		return secret, strings.TrimSpace(work[rtIdx]), strings.TrimSpace(work[uuidIdx]), true
+	}
+
+	// 未提供 UUID 列，但包含明确的独立微软 Refresh Token（如 email----pass----M.C5xx...）
+	for i, col := range work {
+		if isUnambiguousStandaloneRefreshToken(email, col) {
+			for j, other := range work {
+				if j != i && strings.TrimSpace(other) != "" && !strings.Contains(other, "@") {
+					secret = strings.TrimSpace(other)
+					break
+				}
+			}
+			return secret, strings.TrimSpace(col), "", true
+		}
+	}
+	return "", "", "", false
 }
 
 func splitBatchColumns(trimmed string) []string {
@@ -501,7 +604,7 @@ func splitBatchColumns(trimmed string) []string {
 		}
 		return out
 	}
-	for _, sep := range []string{"|", ",", "\t"} {
+	for _, sep := range []string{"|", ",", ";", "\t"} {
 		if strings.Contains(trimmed, sep) {
 			parts := strings.Split(trimmed, sep)
 			out := make([]string, 0, len(parts))
@@ -516,10 +619,75 @@ func splitBatchColumns(trimmed string) []string {
 	return nil
 }
 
-// parseBatchAccountLine 支持普通「邮箱 + 密码/授权码 [+ 代理]」及 Outlook OAuth2 导出格式：
-//   - email----password----refresh_token----client_id[----proxy]
-//   - email----password----client_id----refresh_token[----proxy]
-//   - email----refresh_token----client_id[----proxy]
+// tryParseColonOAuthBatchLine 专门解析冒号分隔的海外号商多列 OAuth2 格式：
+//   - email:pass:refresh_token:client_id[:proxy]
+//   - email:pass:client_id:refresh_token[:proxy]
+//   - email:refresh_token:client_id[:proxy]
+//   - email:M.C5xx_refresh_token[:proxy]
+// 仅在确凿命中 OAuth2 令牌时接管，绝不误拆含冒号的普通邮箱密码。
+func tryParseColonOAuthBatchLine(trimmed string) (parsedBatchAccount, bool) {
+	idxSpace := strings.IndexFunc(trimmed, unicode.IsSpace)
+	idxColon := strings.IndexByte(trimmed, ':')
+	if idxColon <= 0 || (idxSpace >= 0 && idxSpace < idxColon) {
+		return parsedBatchAccount{}, false
+	}
+	email := strings.TrimSpace(trimmed[:idxColon])
+	if !strings.Contains(email, "@") {
+		return parsedBatchAccount{}, false
+	}
+	rest := strings.TrimSpace(trimmed[idxColon+1:])
+	if rest == "" {
+		return parsedBatchAccount{}, false
+	}
+
+	proxySpec := ""
+	if strippedRest, prx := splitTrailingColonOrSpaceProxy(rest); prx != "" {
+		rest = strippedRest
+		proxySpec = prx
+	} else {
+		// 检查末尾是否附带了 4 段式静态代理 :ip:port:user:pass 或 2 段式 :ip:port
+		rawParts := strings.Split(rest, ":")
+		if len(rawParts) >= 6 {
+			tail4 := strings.Join(rawParts[len(rawParts)-4:], ":")
+			if looksLikeBatchProxyToken(tail4) {
+				proxySpec = tail4
+				rawParts = rawParts[:len(rawParts)-4]
+				rest = strings.Join(rawParts, ":")
+			}
+		}
+		if proxySpec == "" && len(rawParts) >= 4 {
+			tail2 := strings.Join(rawParts[len(rawParts)-2:], ":")
+			if looksLikeBatchProxyToken(tail2) {
+				proxySpec = tail2
+				rawParts = rawParts[:len(rawParts)-2]
+				rest = strings.Join(rawParts, ":")
+			}
+		}
+	}
+
+	parts := strings.Split(rest, ":")
+	work := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if s := strings.TrimSpace(p); s != "" {
+			work = append(work, s)
+		}
+	}
+	if sec, rt, cid, ok := extractOAuthFromWorkColumns(email, work); ok {
+		return parsedBatchAccount{
+			email:        email,
+			secret:       sec,
+			proxySpec:    proxySpec,
+			isOAuth2:     true,
+			refreshToken: rt,
+			clientID:     cid,
+		}, true
+	}
+	return parsedBatchAccount{}, false
+}
+
+// parseBatchAccountLine 支持普通「邮箱 + 密码/授权码 [+ 代理]」及全格式 Outlook OAuth2 导出文本：
+//   - 分隔符兼容 ----、|、,、;、Tab、冒号 : 与空白符
+//   - 列顺序兼容 2~6+ 列（自动忽略附带的辅助邮箱/状态列，自动识别末尾代理与 ClientID/RefreshToken 互换）
 func parseBatchAccountLine(line string) parsedBatchAccount {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
@@ -527,38 +695,30 @@ func parseBatchAccountLine(line string) parsedBatchAccount {
 	}
 	cols := splitBatchColumns(trimmed)
 	if len(cols) == 0 {
-		if fields := strings.Fields(trimmed); len(fields) >= 3 && strings.Contains(fields[0], "@") {
+		if colonParsed, ok := tryParseColonOAuthBatchLine(trimmed); ok {
+			return colonParsed
+		}
+		if fields := strings.Fields(trimmed); len(fields) >= 2 && strings.Contains(fields[0], "@") {
+			// 仅在多空白列中确实包含 OAuth2 令牌时才按空白列解析，避免拆碎 Gmail "abcd efgh ijkl mnop" 分组密码
 			cols = fields
 		}
 	}
-	if len(cols) >= 3 && strings.Contains(cols[0], "@") {
+	if len(cols) >= 2 && strings.Contains(cols[0], "@") {
 		email := cols[0]
 		work := cols[1:]
 		proxySpec := ""
-		if len(work) >= 3 && looksLikeBatchProxyToken(work[len(work)-1]) {
+		if len(work) >= 2 && looksLikeBatchProxyToken(work[len(work)-1]) {
 			proxySpec = work[len(work)-1]
 			work = work[:len(work)-1]
 		}
-		if len(work) == 2 {
-			if rt, cid, ok := extractOAuthPair(work[0], work[1]); ok {
-				return parsedBatchAccount{
-					email:        email,
-					proxySpec:    proxySpec,
-					isOAuth2:     true,
-					refreshToken: rt,
-					clientID:     cid,
-				}
-			}
-		} else if len(work) == 3 {
-			if rt, cid, ok := extractOAuthPair(work[1], work[2]); ok {
-				return parsedBatchAccount{
-					email:        email,
-					secret:       work[0],
-					proxySpec:    proxySpec,
-					isOAuth2:     true,
-					refreshToken: rt,
-					clientID:     cid,
-				}
+		if sec, rt, cid, ok := extractOAuthFromWorkColumns(email, work); ok {
+			return parsedBatchAccount{
+				email:        email,
+				secret:       sec,
+				proxySpec:    proxySpec,
+				isOAuth2:     true,
+				refreshToken: rt,
+				clientID:     cid,
 			}
 		}
 	}
@@ -594,8 +754,8 @@ func parseBatchLineWithProxy(line string) (email, secret, proxySpec string) {
 		}
 	}
 
-	// 2. 识别竖线、逗号或制表符分隔（最多拆为 3 列）
-	for _, sep := range []string{"|", ",", "\t"} {
+	// 2. 识别竖线、逗号、分号或制表符分隔（最多拆为 3 列）
+	for _, sep := range []string{"|", ",", ";", "\t"} {
 		if strings.Contains(trimmed, sep) {
 			parts := strings.SplitN(trimmed, sep, 3)
 			if len(parts) == 2 {

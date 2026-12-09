@@ -25,7 +25,15 @@ import {
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
 import { openExternalUrl } from '../../platform/bridge';
-import { parseAccountConnectionError } from '../../utils/accountError';
+import {
+  localizeParsedErrorSummary,
+  parseAccountConnectionError,
+} from '../../utils/accountError';
+import {
+  extractDomainFromEmail,
+  inferLocalProviderByEmail,
+  isPersonalMicrosoftEmail,
+} from '../../utils/mailProviderInfer';
 import {
   resolveOutlookPostAuthAction,
   resolveTenantForSubmit,
@@ -62,7 +70,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   onCompletedCurrentAccount,
   onClose,
 }) => {
-  const { tr } = useI18n();
+  const { isEn, tr } = useI18n();
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [provider, setProvider] = useState('gmail');
@@ -99,8 +107,15 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   const [allowForceSave, setAllowForceSave] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [detectedHint, setDetectedHint] = useState<{
+    tone: 'info' | 'warn';
+    text: string;
+    authUrl?: string;
+  } | null>(null);
 
   const initializedTargetKeyRef = useRef<string | null>(null);
+  const userEditedHostRef = useRef<boolean>(false);
+  const lastVerifiedSigRef = useRef<string>('');
   const emailInputRef = useRef<HTMLInputElement | null>(null);
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
@@ -157,6 +172,9 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     setTestResult(null);
     setAllowForceSave(false);
     setErrorMsg('');
+    setDetectedHint(null);
+    userEditedHostRef.current = false;
+    lastVerifiedSigRef.current = '';
     setShowPassword(false);
     setConfirmingDelete(false);
     setOauthTicket('');
@@ -195,8 +213,10 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         authType: editingAccount.auth_type,
         provider: editingAccount.provider,
         imapHost: editingAccount.imap_host,
+        email: editingAccount.email,
         basicAuthDisabled: errInfo?.basicAuthDisabled,
         oauthReauthNeeded: errInfo?.oauthReauthNeeded,
+        hasAuthError: errInfo?.kind === 'auth',
       })
         ? 'oauth2'
         : 'password';
@@ -244,76 +264,106 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   }, [editingAccount, selectedPreset]);
 
   const currentPreset = localizedPresets.find((x) => x.provider === provider);
+  const isPersonalMsAccount = useMemo(() => isPersonalMicrosoftEmail(email), [email]);
 
   const applyPresetByEmail = (nextEmail: string) => {
     setEmail(nextEmail);
+    if (allowForceSave) setAllowForceSave(false);
     if (editingAccount) return;
 
-    const lower = nextEmail.toLowerCase().trim();
-    const at = lower.lastIndexOf('@');
-    if (at < 0) return;
-    const domain = lower.slice(at + 1);
+    const inferred = inferLocalProviderByEmail(nextEmail, presets);
+    if (!inferred) {
+      setDetectedHint(null);
+      return;
+    }
 
-    let matched = '';
-    if (domain === 'gmail.com' || domain === 'googlemail.com') matched = 'gmail';
-    else if (domain === 'qq.com' || domain === 'foxmail.com') matched = 'qq';
-    else if (domain === '163.com' || domain === 'yeah.net') matched = '163';
-    else if (domain === '126.com') matched = '126';
-    else if (
-      domain === 'icloud.com' ||
-      domain === 'me.com' ||
-      domain === 'mac.com'
-    )
-      matched = 'icloud';
-    else if (
-      domain === 'outlook.com' ||
-      domain === 'hotmail.com' ||
-      domain === 'live.com' ||
-      domain === 'msn.com'
-    )
-      matched = 'outlook';
-    else if (domain === 'yahoo.com' || domain === 'ymail.com')
-      matched = 'yahoo';
-    else if (domain === 'yandex.com' || domain === 'yandex.ru')
-      matched = 'yandex';
-    else if (domain === 'exmail.qq.com') matched = 'exmail_qq';
-    else if (domain === 'aliyun.com' || domain === 'qiye.aliyun.com')
-      matched = 'aliyun_qiye';
-    else if (domain === 'feishu.cn' || domain === 'larksuite.com')
-      matched = 'feishu';
-    else if (domain === 'fastmail.com' || domain === 'fastmail.fm')
-      matched = 'fastmail';
-    else if (
-      domain === 'zoho.com' ||
-      domain === 'zohomail.com' ||
-      domain === 'zohomail.cn'
-    )
-      matched = 'zoho';
-
-    if (matched) {
-      const p = presets.find((x) => x.provider === matched);
-      if (p) {
-        setProvider(p.provider);
-        if (domain === 'yeah.net') {
-          setImapHost('imap.yeah.net');
-        } else if (domain === 'zohomail.cn') {
-          setImapHost('imap.zoho.com.cn');
-        } else {
-          setImapHost(p.imap_host);
-        }
-        setImapPort(p.imap_port || 993);
-        setProxyMode(p.default_proxy_mode);
-        setAuthType(p.provider === 'outlook' ? 'oauth2' : 'password');
-      }
-    } else if (provider === 'custom' && domain.includes('.')) {
+    setProvider(inferred.provider);
+    if (!userEditedHostRef.current || !imapHost.trim()) {
       setImapHost(
-        authType === 'oauth2' ? 'outlook.office365.com' : `imap.${domain}`
+        inferred.provider === 'custom' && authType === 'oauth2'
+          ? 'outlook.office365.com'
+          : inferred.imapHost
       );
+      setImapPort(inferred.imapPort || 993);
+    }
+    setProxyMode(inferred.proxyMode);
+    if (inferred.personalMicrosoft || inferred.provider === 'outlook') {
+      setAuthType('oauth2');
+    } else if (inferred.matchedKnownDomain) {
+      setAuthType(inferred.authType);
+    }
+
+    if (inferred.customHintZh || inferred.customHintEn) {
+      setDetectedHint({
+        tone: 'info',
+        text: tr(
+          inferred.customHintZh || inferred.customHintEn || '',
+          inferred.customHintEn || inferred.customHintZh || ''
+        ),
+        authUrl: inferred.customAuthUrl,
+      });
+    } else {
+      setDetectedHint(null);
     }
   };
 
+  // 对未知自定义企业/个人域名异步执行 DNS MX 探测，自动匹配腾讯/阿里/飞书/Google/M365/iCloud+/Zoho/Fastmail 托管主机
+  useEffect(() => {
+    if (editingAccount) return;
+    const domain = extractDomainFromEmail(email);
+    if (!domain || !domain.includes('.')) return;
+    const localInferred = inferLocalProviderByEmail(email, presets);
+    if (!localInferred || localInferred.matchedKnownDomain) {
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      api
+        .resolvePreset(email.trim())
+        .then((resolved) => {
+          if (cancelled || !resolved.detected_via_mx) return;
+          if (resolved.forwarding_only_hint) {
+            setDetectedHint({
+              tone: 'warn',
+              text: isEn
+                ? `Detected pure email forwarding service (${resolved.mx_host || 'MX routing'}) which has no IMAP inbox. Please add the destination mailbox that receives forwarded emails instead.`
+                : resolved.forwarding_only_hint,
+            });
+            return;
+          }
+          if (!userEditedHostRef.current && resolved.imap_host) {
+            setProvider(resolved.provider || 'custom');
+            setImapHost(resolved.imap_host);
+            setImapPort(resolved.imap_port || 993);
+            if (resolved.default_proxy_mode) {
+              setProxyMode(resolved.default_proxy_mode);
+            }
+            if (resolved.recommended_auth_type === 'oauth2') {
+              setAuthType('oauth2');
+            }
+            setDetectedHint({
+              tone: 'info',
+              text: tr(
+                `已通过域名 MX 自动识别托管服务商：${resolved.label} (${resolved.imap_host})`,
+                `Auto-detected mail host via MX: ${resolved.label} (${resolved.imap_host})`
+              ),
+              authUrl: resolved.auth_url || undefined,
+            });
+          }
+        })
+        .catch(() => null);
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [email, editingAccount, presets, isEn, tr]);
+
   const advancedSummary = useMemo(() => {
-    const portPart = `IMAP ${imapPort || 993}`;
+    const hostLabel = imapHost.trim() || tr('未填主机', 'Host required');
+    const portPart = `${hostLabel}:${imapPort || 993}`;
     const proxyPart =
       proxyMode === 'direct'
         ? tr('直连', 'Direct')
@@ -325,7 +375,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         ? ` · SMTP ${Number(smtpPortInput) > 0 ? Number(smtpPortInput) : 465}`
         : '';
     return `${portPart} · ${proxyPart}${smtpPart}`;
-  }, [imapPort, proxyMode, smtpHost, smtpPortInput, tr]);
+  }, [imapHost, imapPort, proxyMode, smtpHost, smtpPortInput, tr]);
 
   const handleSwitchAuthType = (next: 'password' | 'oauth2') => {
     setAuthType(next);
@@ -570,6 +620,23 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     };
   }, [oauthTicket, email, oauthAuthorizedMeta?.resolvedEmail]);
 
+  const computePayloadSignature = (p: AccountInput): string =>
+    JSON.stringify({
+      e: p.email,
+      pr: p.provider,
+      h: p.imap_host,
+      pt: p.imap_port,
+      a: p.auth_type,
+      pw: p.password,
+      tk: p.oauth_ticket,
+      rt: p.oauth_refresh_token,
+      cid: p.oauth_client_id,
+      cs: p.oauth_client_secret,
+      tn: p.oauth_tenant,
+      pm: p.proxy_mode,
+      cp: p.custom_proxy,
+    });
+
   const handleTest = async () => {
     if (proxyMode === 'custom' && !customProxy.trim()) {
       setAdvancedOpen(true);
@@ -592,12 +659,23 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         account_id: editingAccount?.id,
       });
       setTestResult(res);
+      if (res.success) {
+        lastVerifiedSigRef.current = computePayloadSignature(payload);
+      } else if (
+        res.error &&
+        (res.error.includes('授权票据已过期') || res.error.includes('票据已过期或不存在'))
+      ) {
+        handleClearOAuthAuthorized();
+      }
     } catch (err: unknown) {
-      setErrorMsg(
+      const msg =
         err instanceof Error
           ? err.message
-          : tr('测试请求失败', 'Connection test failed')
-      );
+          : tr('测试请求失败', 'Connection test failed');
+      if (msg.includes('授权票据已过期') || msg.includes('票据已过期或不存在')) {
+        handleClearOAuthAuthorized();
+      }
+      setErrorMsg(msg);
     } finally {
       setTesting(false);
     }
@@ -615,6 +693,15 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         tr(
           '请填写自定义代理地址（单独指定代理模式下不可留空）',
           'Please enter a custom proxy URL (cannot be empty in custom proxy mode)'
+        )
+      );
+      return false;
+    }
+    if (authType === 'password' && isPersonalMsAccount) {
+      setErrorMsg(
+        tr(
+          '微软已对全球个人 Outlook / Hotmail / Live / MSN 邮箱永久停用密码与旧版应用密码登录，请切换至上方「Microsoft OAuth2（推荐）」登录或导入 Refresh Token。',
+          'Microsoft has permanently disabled password and legacy app-password IMAP login for personal Outlook / Hotmail / Live / MSN accounts. Please switch to "Microsoft OAuth2" above.'
         )
       );
       return false;
@@ -642,6 +729,29 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     return true;
   };
 
+  const shouldPreVerifyBeforeSave = (payload: AccountInput): boolean => {
+    if (!enabled) return false;
+    if (lastVerifiedSigRef.current === computePayloadSignature(payload)) {
+      return false;
+    }
+    if (!editingAccount) {
+      return true;
+    }
+    if (editingAccount.status === 'error') {
+      return true;
+    }
+    const connMutated =
+      Boolean(payload.password) ||
+      Boolean(payload.oauth_ticket) ||
+      Boolean(payload.oauth_refresh_token) ||
+      payload.auth_type !== (editingAccount.auth_type || 'password') ||
+      payload.imap_host !== editingAccount.imap_host ||
+      payload.imap_port !== editingAccount.imap_port ||
+      payload.proxy_mode !== editingAccount.proxy_mode ||
+      (payload.custom_proxy || '') !== (editingAccount.custom_proxy || '');
+    return connMutated;
+  };
+
   const handleSaveSingle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submittingRef.current || !validateBeforeSubmit()) {
@@ -652,23 +762,37 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     setErrorMsg('');
     try {
       const payload = buildAccountPayload();
-      // 当修复异常账号且账号处于启用态时，先实测新凭据/新网络配置是否已可连上，避免填错密码后盲目关窗又变红
-      if (editingAccount && editingAccount.status === 'error' && enabled) {
+      // 启用态新建账号、修复异常账号或修改了认证/网络参数时，保存前先实测连接，避免填错配置后盲目关窗在后台标红
+      if (shouldPreVerifyBeforeSave(payload)) {
         const res = await api.testAccount({
           ...payload,
-          account_id: editingAccount.id,
+          account_id: editingAccount?.id,
         });
         setTestResult(res);
         if (!res.success) {
+          if (
+            res.error &&
+            (res.error.includes('授权票据已过期') || res.error.includes('票据已过期或不存在'))
+          ) {
+            handleClearOAuthAuthorized();
+          }
+          const errParsed = res.error ? parseAccountConnectionError(res.error) : null;
+          if (errParsed?.kind === 'proxy' || errParsed?.kind === 'network') {
+            setAdvancedOpen(true);
+          }
           setAllowForceSave(true);
           return;
         }
+        lastVerifiedSigRef.current = computePayloadSignature(payload);
       }
       await persistAccount(payload);
     } catch (err: unknown) {
-      setErrorMsg(
-        err instanceof Error ? err.message : tr('保存失败', 'Failed to save')
-      );
+      const msg =
+        err instanceof Error ? err.message : tr('保存失败', 'Failed to save');
+      if (msg.includes('授权票据已过期') || msg.includes('票据已过期或不存在')) {
+        handleClearOAuthAuthorized();
+      }
+      setErrorMsg(msg);
     } finally {
       submittingRef.current = false;
       if (mountedRef.current) {
@@ -780,7 +904,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           </div>
 
           <div className="text-xs leading-relaxed whitespace-pre-wrap break-words text-rose-900 dark:text-rose-100/95">
-            {parsedEditingError.summary}
+            {localizeParsedErrorSummary(parsedEditingError, isEn)}
           </div>
 
           {parsedEditingError.rawDetail && (
@@ -810,10 +934,20 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                       '您的 Microsoft OAuth2 登录本身已经成功，但微软服务器拒绝打开邮箱会话。请点击下方按钮登录网页版 Outlook，进入「设置 → 邮件 → 转发和 IMAP」，打开「允许设备和应用使用 IMAP」并保存（新注册账号需先进入网页版邮箱初始化），随后回到此处点「验证并重新连接」。',
                       'Your Microsoft OAuth2 sign-in succeeded, but Microsoft rejected the IMAP mailbox session. Click below to open Outlook on the web → Settings → Mail → Forwarding and IMAP, enable "Let devices and apps use IMAP", save, and then click "Verify & Reconnect".'
                     )
+                  : parsedEditingError.oauthClientConfigMismatch
+                  ? tr(
+                      '当前账号配置的 Microsoft Entra 应用 Client ID 或 Tenant 与签发 Refresh Token 的应用不匹配。已在下方自动展开应用凭据配置，请核对 Client ID，或直接点击「重新通过 Microsoft 浏览器登录」一键重绑。',
+                      'The configured Microsoft Entra Client ID or Tenant does not match the app that issued this Refresh Token. Verify Client ID below or click "Re-authenticate in Browser" to re-bind directly.'
+                    )
                   : parsedEditingError.oauthReauthNeeded
                   ? tr(
                       '该账号的 Microsoft OAuth2 授权或 Refresh Token 已失效（如修改过密码、被管理员撤销或长期未刷新）。请点击下方「重新通过 Microsoft 浏览器登录」或更换有效 Refresh Token 后点击保存。',
                       'This Microsoft OAuth2 grant or Refresh Token is no longer valid (password changed, revoked, or expired). Re-authenticate in browser or update the Refresh Token below, then click Save.'
+                    )
+                  : authType === 'oauth2'
+                  ? tr(
+                      'Microsoft OAuth2 登录校验未通过：① 请确认上方邮箱地址与该微软账户的主登录别名一致；② 点击下方「重新通过 Microsoft 浏览器登录」获取最新令牌，并确认网页版 Outlook 已开启 IMAP 开关。',
+                      'Microsoft OAuth2 verification failed: ① Ensure the email address above matches your Microsoft primary login alias; ② Click "Re-authenticate in Browser" below and confirm IMAP access is enabled in Outlook web settings.'
                     )
                   : tr(
                       '如何重新认证恢复收信：① 点击下方官方入口生成新的「应用专用密码 / 客户端授权码」（非邮箱网页登录密码）；② 粘贴到下方密码框，点击右下角「验证并重新连接」即可立即恢复。',
@@ -893,14 +1027,30 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       {provider === 'outlook' &&
         authType === 'password' &&
         !parsedEditingError?.basicAuthDisabled && (
-          <div className="p-2.5 rounded-xl border border-amber-200/90 bg-amber-50/85 text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100 flex items-start gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-            <div className="text-[11.5px] leading-relaxed">
-              {tr(
-                '密码模式仅适用于仍开放 Basic Auth 的企业 Exchange 邮箱；个人 Outlook / Hotmail / Live / MSN 请切换到下方的「Microsoft OAuth2（推荐）」登录。',
-                'Password mode only works for enterprise Exchange mailboxes with Basic Auth enabled. Personal Outlook / Hotmail / Live / MSN accounts should use Microsoft OAuth2 below.'
-              )}
+          <div className="p-2.5 rounded-xl border border-amber-200/90 bg-amber-50/85 text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0 flex-1">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="text-[11.5px] leading-relaxed">
+                {isPersonalMsAccount
+                  ? tr(
+                      '微软已永久停用个人 Outlook / Hotmail / Live / MSN 邮箱的密码与旧版应用密码登录，请切换至「Microsoft OAuth2」完成接入。',
+                      'Microsoft has permanently disabled password and app-password login for personal Outlook / Hotmail / Live / MSN accounts. Switch to Microsoft OAuth2.'
+                    )
+                  : tr(
+                      '密码模式仅适用于仍开放 Basic Auth 的企业自建 Exchange（或世纪互联企业邮）；常规 Microsoft 365 与个人 Outlook 请使用 Microsoft OAuth2。',
+                      'Password mode only works for enterprise Exchange with Basic Auth enabled. Standard Microsoft 365 and personal Outlook accounts require Microsoft OAuth2.'
+                    )}
+              </div>
             </div>
+            {isPersonalMsAccount && (
+              <button
+                type="button"
+                onClick={() => handleSwitchAuthType('oauth2')}
+                className="shrink-0 px-2.5 py-1 rounded-lg bg-[#0078d4] hover:bg-[#106ebe] text-white text-[11px] font-semibold cursor-pointer"
+              >
+                {tr('切换至 OAuth2', 'Switch to OAuth2')}
+              </button>
+            )}
           </div>
         )}
 
@@ -929,6 +1079,28 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           }
           className={inputCls}
         />
+        {detectedHint && (
+          <div
+            className={`mt-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] leading-relaxed flex flex-wrap items-center justify-between gap-2 ${
+              detectedHint.tone === 'warn'
+                ? 'border-amber-200/90 bg-amber-50/85 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200'
+                : 'border-blue-200/75 bg-blue-50/70 text-blue-900 dark:border-blue-500/30 dark:bg-blue-950/25 dark:text-blue-200'
+            }`}
+          >
+            <span>{detectedHint.text}</span>
+            {detectedHint.authUrl && (
+              <a
+                href={detectedHint.authUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-0.5 font-medium text-blue-700 dark:text-blue-300 hover:underline shrink-0"
+              >
+                <span>{tr('官方设置', 'Settings')}</span>
+                <ExternalLink className="w-2.5 h-2.5" />
+              </a>
+            )}
+          </div>
+        )}
       </div>
 
       {/* 认证方式切换（Microsoft 域名或自定义域名企业 M365 可按需切换 OAuth2） */}
@@ -1007,7 +1179,11 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           autoSaving={autoSavingOAuth}
           emailMismatch={oauthEmailMismatch}
           isReauthNeeded={Boolean(
-            parsedEditingError?.basicAuthDisabled || parsedEditingError?.oauthReauthNeeded
+            parsedEditingError?.kind === 'auth' &&
+              !parsedEditingError?.imapDisabledOnProvider
+          )}
+          forceOpenAppConfig={Boolean(
+            parsedEditingError?.oauthClientConfigMismatch
           )}
           inputCls={inputCls}
         />
@@ -1216,20 +1392,28 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                   type="text"
                   required
                   value={imapHost}
-                  onChange={(e) => setImapHost(e.target.value)}
+                  onChange={(e) => {
+                    userEditedHostRef.current = true;
+                    setImapHost(e.target.value);
+                    if (allowForceSave) setAllowForceSave(false);
+                  }}
                   placeholder="imap.example.com"
                   className={inputCls}
                 />
               </div>
               <div>
                 <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {tr('IMAP SSL 端口', 'IMAP Port')}
+                  {tr('IMAP 端口', 'IMAP Port')}
                 </label>
                 <input
                   type="number"
                   required
                   value={imapPort}
-                  onChange={(e) => setImapPort(Number(e.target.value))}
+                  onChange={(e) => {
+                    setImapPort(Number(e.target.value));
+                    if (allowForceSave) setAllowForceSave(false);
+                  }}
+                  placeholder="993 / 143"
                   className={inputCls}
                 />
               </div>
@@ -1388,7 +1572,9 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
             ) : (
               <div className="space-y-1.5 min-w-0">
                 <div className="whitespace-pre-wrap break-words">
-                  {parsedTestError?.summary || testResult.error}
+                  {parsedTestError
+                    ? localizeParsedErrorSummary(parsedTestError, isEn)
+                    : testResult.error}
                 </div>
                 {parsedTestError?.rawDetail && (
                   <div className="px-2 py-1 rounded-md bg-white/75 dark:bg-black/25 border border-rose-200/70 dark:border-rose-500/20 font-mono text-[10.5px] text-rose-800 dark:text-rose-200/90 break-all select-text">
@@ -1468,7 +1654,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          {allowForceSave && editingAccount && (
+          {allowForceSave && (
             <button
               type="button"
               disabled={saving || testing}
@@ -1503,6 +1689,8 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
               {saving
                 ? parsedEditingError && enabled
                   ? tr('正在验证并重连...', 'Verifying & Reconnecting...')
+                  : enabled
+                  ? tr('正在验证并保存...', 'Verifying & Saving...')
                   : tr('保存中...', 'Saving...')
                 : parsedEditingError && enabled
                 ? tr('验证并重新连接', 'Verify & Reconnect')
