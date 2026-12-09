@@ -1,26 +1,26 @@
 class MailliteLite < Formula
   desc "Privacy-first read-only multi-mailbox inbox & OTP hub (Lite Pure-Inbox Edition)"
   homepage "https://github.com/jzPPP3333/MailLite"
-  version "1.3.7"
+  version "1.3.8"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/jzPPP3333/MailLite/releases/download/v1.3.7/maillite-lite-v1.3.7-darwin-arm64.tar.gz"
-      sha256 "cca21aaf1943b11b11f127dfc242705b73e29a619f5f1c6d3c416d1e6dab4289"
+      url "https://github.com/jzPPP3333/MailLite/releases/download/v1.3.8/maillite-lite-v1.3.8-darwin-arm64.tar.gz"
+      sha256 "e74a5997c512febb9a025534940d59dd8ae683354a94a70887232d33baa085c3"
     else
-      url "https://github.com/jzPPP3333/MailLite/releases/download/v1.3.7/maillite-lite-v1.3.7-darwin-amd64.tar.gz"
-      sha256 "6c8c25b6b99f2338bae1b5c4b804e6f94815d03bbe30732ed7507fef174b0b78"
+      url "https://github.com/jzPPP3333/MailLite/releases/download/v1.3.8/maillite-lite-v1.3.8-darwin-amd64.tar.gz"
+      sha256 "2e378bf1811814140310c83f84da0f5e98ec1e0ef0848c8f978da649acbd9fe2"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/jzPPP3333/MailLite/releases/download/v1.3.7/maillite-lite-v1.3.7-linux-arm64.tar.gz"
-      sha256 "a23b9d0cf37b260929ebdf5ca711b1310e3ab3177ce4d997d31a50e8087610ee"
+      url "https://github.com/jzPPP3333/MailLite/releases/download/v1.3.8/maillite-lite-v1.3.8-linux-arm64.tar.gz"
+      sha256 "16d43f557e9dfb9c3133314707ee262d04daf317ed90e99735d5fd75311258bb"
     else
-      url "https://github.com/jzPPP3333/MailLite/releases/download/v1.3.7/maillite-lite-v1.3.7-linux-amd64.tar.gz"
-      sha256 "35c94942ca7e939645b9ad607078496dd83e4b53940c85604b1a8533e6d7f552"
+      url "https://github.com/jzPPP3333/MailLite/releases/download/v1.3.8/maillite-lite-v1.3.8-linux-amd64.tar.gz"
+      sha256 "e3b70e9ac1b907d00ff86dfb13d6308deb75e21ebd482098e0701fa97f3b2670"
     end
   end
 
