@@ -1664,3 +1664,81 @@ func TestTestConnectionOutlookNotConnectedRetryAndHumanize(t *testing.T) {
 		t.Fatalf("预期返回清晰的 Outlook IMAP 开关中文指引，实际: %+v", resFail)
 	}
 }
+
+func TestOutlookLegacyWLIMAPScopeAndTransientCallbackRetry(t *testing.T) {
+	// 1. 验证老版 Microsoft Live Connect wl.imap 紧凑令牌被判定为可用于 IMAP XOAUTH2，而 Graph 受众 JWT 被拦截
+	if !isTokenSuitableForOutlookIMAP("EwB4A8l6BAAU...", "wl.imap wl.offline_access") {
+		t.Fatalf("老版 wl.imap 作用域应当被判定为支持 Outlook IMAP XOAUTH2")
+	}
+	graphHeader := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
+	graphPayload := base64.RawURLEncoding.EncodeToString([]byte(`{"aud":"https://graph.microsoft.com","scp":"Mail.Read"}`))
+	graphJWT := graphHeader + "." + graphPayload + ".sig"
+	if isTokenSuitableForOutlookIMAP(graphJWT, ScopeOutlookIMAP) {
+		t.Fatalf("aud 为 graph.microsoft.com 的 JWT 绝不能用于 IMAP XOAUTH2")
+	}
+
+	// 2. 验证 PKCE 手动回调遇到本地瞬时网络/代理断连时保留 pending 会话不误毁授权码
+	_, mgr, _ := setupMailOAuthTestEnv(t)
+	clientID := "11111111-2222-3333-4444-555555555555"
+
+	var shouldRefuse atomic.Bool
+	shouldRefuse.Store(true)
+
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if shouldRefuse.Load() {
+			// 强制关闭底层 TCP 连接模拟瞬时网络/代理中断（非 HTTP 4xx OAuth 错误）
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token_type":    "Bearer",
+			"scope":         DefaultOutlookScopes(false),
+			"expires_in":    3600,
+			"access_token":  "recovered-access-tok",
+			"refresh_token": "M.C5xx_recovered_rt",
+			"id_token":      buildFakeJWTWithEmail("retry.ok@outlook.jp"),
+		})
+	}))
+	defer mockSrv.Close()
+
+	origBase := outlookOAuthBaseURL
+	outlookOAuthBaseURL = mockSrv.URL
+	defer func() {
+		mgr.Stop()
+		outlookOAuthBaseURL = origBase
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	snap, err := mgr.StartOutlookOAuthFlow(ctx, StartOutlookAuthInput{
+		Mode:      "pkce",
+		ClientID:  clientID,
+		ProxyMode: "direct",
+	})
+	if err != nil {
+		t.Fatalf("StartOutlookOAuthFlow 失败: %v", err)
+	}
+
+	// 第一次兑换因网络瞬断失败，但 Flow 状态应保持 pending，codeVerifier 不丢失
+	if _, err := mgr.CompleteOutlookAuthCodeCallback(ctx, snap.FlowID, "retryable-auth-code"); err == nil {
+		t.Fatalf("网络中断时第一次回调应当返回错误")
+	}
+	stillPending, err := mgr.GetOutlookOAuthFlow(snap.FlowID)
+	if err != nil || stillPending.Status != "pending" {
+		t.Fatalf("瞬时网络错误后 Flow 应保持 pending 以便重试，实际: %+v, err=%v", stillPending, err)
+	}
+
+	// 网络恢复后，使用同一授权码重试应当直接成功
+	shouldRefuse.Store(false)
+	doneSnap, err := mgr.CompleteOutlookAuthCodeCallback(ctx, snap.FlowID, "retryable-auth-code")
+	if err != nil || doneSnap.Status != "authorized" || doneSnap.ResolvedEmail != "retry.ok@outlook.jp" {
+		t.Fatalf("网络恢复后重试同一 PKCE 会话应当成功，实际: %+v, err=%v", doneSnap, err)
+	}
+}

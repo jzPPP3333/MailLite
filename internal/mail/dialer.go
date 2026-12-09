@@ -117,23 +117,16 @@ func ResolveEffectiveProxy(proxyMode, customProxy, globalProxy string) string {
 	}
 }
 
-// DialIMAPTLS 按指定的代理路由建立底层 TCP/代理隧道、完成 TLS 握手并等待 IMAP Greeting
+func isLoopbackDialHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "127.0.0.1" || h == "::1" || h == "localhost"
+}
+
+// DialIMAPTLS 按指定的代理路由建立底层 TCP/代理隧道、完成隐式 SSL/TLS（993）或显式 STARTTLS（143 / 本地桥接 1143）加密握手并等待 IMAP Greeting
 func DialIMAPTLS(ctx context.Context, host string, port int, proxyURL string, unilateral *imapclient.UnilateralDataHandler) (*imapclient.Client, net.Conn, error) {
 	targetAddr := net.JoinHostPort(host, strconv.Itoa(port))
 	dialCtx, cancel := context.WithTimeout(ctx, 14*time.Second)
 	defer cancel()
-
-	rawConn, err := dialRawOrProxy(dialCtx, targetAddr, proxyURL)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	if tcpC, ok := rawConn.(*net.TCPConn); ok {
-		_ = tcpC.SetKeepAlive(true)
-		_ = tcpC.SetKeepAlivePeriod(30 * time.Second)
-	}
-
-	_ = rawConn.SetDeadline(time.Now().Add(12 * time.Second))
 
 	tlsCfg := &tls.Config{
 		ServerName: host,
@@ -141,9 +134,31 @@ func DialIMAPTLS(ctx context.Context, host string, port int, proxyURL string, un
 		NextProtos: []string{"imap"},
 		RootCAs:    testIMAPTLSRootCAs,
 	}
+
+	// 标准 STARTTLS 明文升级端口（143）及本地桥接端口（Proton Mail Bridge / DavMail 默认 1143）
+	if port == 143 || port == 1143 {
+		return dialIMAPStartTLS(dialCtx, host, port, targetAddr, proxyURL, tlsCfg, unilateral)
+	}
+
+	rawConn, err := dialRawOrProxy(dialCtx, targetAddr, proxyURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	if tcpC, ok := rawConn.(*net.TCPConn); ok {
+		_ = tcpC.SetKeepAlive(true)
+		_ = tcpC.SetKeepAlivePeriod(30 * time.Second)
+	}
+	_ = rawConn.SetDeadline(time.Now().Add(12 * time.Second))
+
 	tlsConn := tls.Client(rawConn, tlsCfg)
 	if err := tlsConn.HandshakeContext(dialCtx); err != nil {
 		_ = rawConn.Close()
+		// 若用户在非 993 自定义端口上遇到明文 IMAP Greeting（"first record does not look like a TLS handshake"），自动尝试一次强制加密的 STARTTLS 升级
+		if port != 993 && strings.Contains(strings.ToLower(err.Error()), "first record does not look like a tls handshake") && dialCtx.Err() == nil {
+			if stCli, stConn, stErr := dialIMAPStartTLS(dialCtx, host, port, targetAddr, proxyURL, tlsCfg, unilateral); stErr == nil {
+				return stCli, stConn, nil
+			}
+		}
 		return nil, nil, fmt.Errorf("TLS 握手失败: %w", err)
 	}
 
@@ -161,6 +176,77 @@ func DialIMAPTLS(ctx context.Context, host string, port int, proxyURL string, un
 	// 清除握手期超时，后续交由各命令单独控制与 IDLE 心跳管理
 	_ = tlsConn.SetDeadline(time.Time{})
 	return client, tlsConn, nil
+}
+
+func dialIMAPStartTLS(
+	dialCtx context.Context,
+	host string,
+	port int,
+	targetAddr string,
+	proxyURL string,
+	baseTLSCfg *tls.Config,
+	unilateral *imapclient.UnilateralDataHandler,
+) (*imapclient.Client, net.Conn, error) {
+	tryStartTLS := func(cfg *tls.Config) (*imapclient.Client, net.Conn, error) {
+		rawConn, err := dialRawOrProxy(dialCtx, targetAddr, proxyURL)
+		if err != nil {
+			return nil, nil, err
+		}
+		if tcpC, ok := rawConn.(*net.TCPConn); ok {
+			_ = tcpC.SetKeepAlive(true)
+			_ = tcpC.SetKeepAlivePeriod(30 * time.Second)
+		}
+		_ = rawConn.SetDeadline(time.Now().Add(12 * time.Second))
+
+		opts := &imapclient.Options{
+			TLSConfig:             cfg,
+			WordDecoder:           NewWordDecoder(),
+			UnilateralDataHandler: unilateral,
+		}
+		client, sErr := imapclient.NewStartTLS(rawConn, opts)
+		if sErr != nil {
+			_ = rawConn.Close()
+			return nil, nil, sErr
+		}
+		_ = rawConn.SetDeadline(time.Time{})
+		return client, rawConn, nil
+	}
+
+	client, conn, err := tryStartTLS(baseTLSCfg)
+	if err == nil {
+		return client, conn, nil
+	}
+
+	// 仅对严格本机回环桥接（如 Proton Mail Bridge 127.0.0.1:1143）兼容本机随机自签证书或本地纯回环无 TLS 模式；
+	// 任何非回环外部/局域网服务器严禁跳过证书校验或明文连接。
+	if isLoopbackDialHost(host) && port == 1143 && dialCtx.Err() == nil {
+		lowerErr := strings.ToLower(err.Error())
+		if testIMAPTLSRootCAs == nil && (strings.Contains(lowerErr, "x509:") || strings.Contains(lowerErr, "certificate")) {
+			loopbackBridgeTLS := baseTLSCfg.Clone()
+			loopbackBridgeTLS.InsecureSkipVerify = true //nolint:gosec // 严格限定 127.0.0.1/::1/localhost:1143 本地邮件桥接进程
+			if c2, conn2, err2 := tryStartTLS(loopbackBridgeTLS); err2 == nil {
+				return c2, conn2, nil
+			}
+		}
+		if strings.Contains(lowerErr, "starttls") {
+			rawConn, dErr := dialRawOrProxy(dialCtx, targetAddr, "")
+			if dErr == nil {
+				_ = rawConn.SetDeadline(time.Now().Add(10 * time.Second))
+				opts := &imapclient.Options{
+					WordDecoder:           NewWordDecoder(),
+					UnilateralDataHandler: unilateral,
+				}
+				plainCli := imapclient.New(newIMAPWireNormalizerConn(rawConn), opts)
+				if gErr := plainCli.WaitGreeting(); gErr == nil {
+					_ = rawConn.SetDeadline(time.Time{})
+					return plainCli, rawConn, nil
+				}
+				_ = rawConn.Close()
+			}
+		}
+	}
+
+	return nil, nil, fmt.Errorf("IMAP STARTTLS 加密升级失败: %w", err)
 }
 
 func dialRawOrProxy(ctx context.Context, targetAddr, proxyURL string) (net.Conn, error) {

@@ -873,9 +873,7 @@ func (w *AccountWorker) dialAndAuthenticateSession(
 		if isOAuth {
 			loginErr = authenticateIMAPWithToken(ctx, rawConn, client, acc.Email, oauthToken)
 		} else {
-			loginErr = runWithConnTimeout(ctx, rawConn, 20*time.Second, func() error {
-				return client.Login(acc.Email, pwd).Wait()
-			})
+			loginErr = authenticateIMAPWithPassword(ctx, rawConn, client, acc.Email, pwd, 20*time.Second)
 		}
 		if loginErr != nil {
 			cleanup()
@@ -923,9 +921,13 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 	if err != nil {
 		return err
 	}
-	defer cleanupSession()
+	defer func() {
+		if cleanupSession != nil {
+			cleanupSession()
+		}
+	}()
 
-	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || (!isOutlookEndpoint(acc.Provider, acc.IMAPHost) && client.Caps().Has(imap.CapID)) {
+	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) {
 		_ = sendClientID(ctx, client, rawConn)
 	}
 
@@ -936,13 +938,47 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 	lastSpamCheck := time.Time{}
 	lastSentCheck := time.Time{}
 
-	var mbox *imap.SelectData
-	if err := runWithConnTimeout(ctx, rawConn, 20*time.Second, func() error {
-		var sErr error
-		mbox, sErr = client.Select("INBOX", nil).Wait()
-		return sErr
-	}); err != nil {
-		return fmt.Errorf("打开收件箱 INBOX 失败: %w", err)
+	selectInboxRW := func(c *imapclient.Client, r net.Conn) (*imap.SelectData, error) {
+		var box *imap.SelectData
+		sErr := runWithConnTimeout(ctx, r, 20*time.Second, func() error {
+			var innerErr error
+			box, innerErr = c.Select("INBOX", nil).Wait()
+			return innerErr
+		})
+		if sErr != nil && IsUnsafeLoginNeedID(sErr) && !isClientClosed(c) {
+			_ = sendClientID(ctx, c, r)
+			sErr = runWithConnTimeout(ctx, r, 20*time.Second, func() error {
+				var innerErr error
+				box, innerErr = c.Select("INBOX", nil).Wait()
+				return innerErr
+			})
+		}
+		return box, sErr
+	}
+
+	mbox, selectErr := selectInboxRW(client, rawConn)
+	if selectErr != nil && acc.AuthType == store.AuthTypeOAuth2 && ctx.Err() == nil && IsOutlookMailboxNotConnected(selectErr) {
+		// 微软个人号前端节点偶发瞬时返回 "User is authenticated but not connected"，重建一次干净连接过滤单节点瞬态故障
+		cleanupSession()
+		cleanupSession = nil
+		retryTimer := time.NewTimer(350 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			retryTimer.Stop()
+		case <-retryTimer.C:
+			if c2, r2, cl2, dErr2 := w.dialAndAuthenticateSession(ctx, acc, proxyUsed, unilateral); dErr2 == nil {
+				client, rawConn, cleanupSession = c2, r2, cl2
+				if mbox2, sErr2 := selectInboxRW(client, rawConn); sErr2 == nil {
+					mbox = mbox2
+					selectErr = nil
+				} else {
+					selectErr = sErr2
+				}
+			}
+		}
+	}
+	if selectErr != nil {
+		return fmt.Errorf("打开收件箱 INBOX 失败: %w", selectErr)
 	}
 
 	// 2. 首次或重连后的增量同步（主收件箱 + 垃圾箱防漏码基线 + 已发送文件夹同步 + 按需执行全量历史回填）

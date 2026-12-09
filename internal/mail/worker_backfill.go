@@ -500,8 +500,12 @@ func (w *AccountWorker) discoverSpamMailbox(ctx context.Context, client *imapcli
 			"[gmail]/垃圾邮件": true,
 			"junk":         true,
 			"spam":         true,
+			"junk email":   true,
 			"junk e-mail":  true,
 			"junk mail":    true,
+			"spam mail":    true,
+			"bulk":         true,
+			"bulk mail":    true,
 			"垃圾邮件":         true,
 			"垃圾箱":          true,
 		}

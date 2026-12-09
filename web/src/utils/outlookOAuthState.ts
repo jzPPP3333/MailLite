@@ -1,3 +1,5 @@
+import { isPersonalMicrosoftEmail } from './mailProviderInfer.ts';
+
 /**
  * Mozilla Thunderbird 公开的 Microsoft Entra ID 公共客户端 ID。
  * 供没有 Azure / Entra 目录的个人 Outlook / Hotmail 用户免注册快速接入（支持 PKCE 回环与设备码）。
@@ -55,8 +57,11 @@ export function resolveEffectiveOutlookClientId(params: {
     params.preferCustomApp && isPublicCompatOutlookClientId(editing)
       ? ''
       : editing;
+  // 导入 Refresh Token 模式下，不将旧版曾误记入全局设置的 Thunderbird 公共兼容 ID 作为隐式默认，
+  // 从而自动展开 Client ID 输入区提醒用户匹配签发该 Token 的真实应用 ID。
   const fallbackGlobal =
-    params.preferCustomApp && isPublicCompatOutlookClientId(global)
+    (params.preferCustomApp || params.inputSource === 'token') &&
+    isPublicCompatOutlookClientId(global)
       ? ''
       : global;
   const explicit = input || fallbackEditing || fallbackGlobal;
@@ -74,7 +79,7 @@ export function resolveEffectiveOutlookClientId(params: {
 
 /**
  * 判断应用配置折叠面板是否应在首次异步拉取到全局默认 Client ID 时自动收起：
- * 仅当尚未自动收起、用户输入框为空且已存在全局/已存账号 Client ID 时才收起，
+ * 仅当尚未自动收起、用户输入框为空且已存在有效的全局/已存账号 Client ID 时才收起，
  * 避免用户在空表单手动输入 Client ID 首字符时面板突然折叠打断输入。
  */
 export function shouldAutoCollapseAppConfig(params: {
@@ -82,6 +87,7 @@ export function shouldAutoCollapseAppConfig(params: {
   inputClientId: string;
   editingAccountClientId?: string | null;
   globalClientId?: string | null;
+  inputSource?: 'browser' | 'token';
 }): boolean {
   if (params.alreadyAutoCollapsed) {
     return false;
@@ -89,10 +95,18 @@ export function shouldAutoCollapseAppConfig(params: {
   if ((params.inputClientId || '').trim() !== '') {
     return false;
   }
-  return Boolean(
-    (params.editingAccountClientId || '').trim() ||
-      (params.globalClientId || '').trim()
-  );
+  const editing = (params.editingAccountClientId || '').trim();
+  const global = (params.globalClientId || '').trim();
+  if (editing) {
+    return true;
+  }
+  if (!global) {
+    return false;
+  }
+  if (params.inputSource === 'token' && isPublicCompatOutlookClientId(global)) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -230,14 +244,23 @@ export function shouldAutoSwitchToOutlookOAuth(params: {
   authType?: string | null;
   provider?: string | null;
   imapHost?: string | null;
+  email?: string | null;
   basicAuthDisabled?: boolean;
   oauthReauthNeeded?: boolean;
+  hasAuthError?: boolean;
 }): boolean {
   if (params.authType === 'oauth2' || params.oauthReauthNeeded) {
     return true;
   }
   if (params.basicAuthDisabled) {
-    return isOutlookAccountEndpoint(params.provider, params.imapHost);
+    return (
+      isOutlookAccountEndpoint(params.provider, params.imapHost) ||
+      isPersonalMicrosoftEmail(params.email)
+    );
+  }
+  // 历史误存为密码模式的个人 Outlook/Hotmail/Live/MSN 账号一旦报认证失败（如 NO LOGIN failed.），立即自动切至 OAuth2
+  if (params.hasAuthError && isPersonalMicrosoftEmail(params.email)) {
+    return true;
   }
   return false;
 }
@@ -275,10 +298,17 @@ export function resolveOutlookPostAuthAction(params: {
     const mismatch = Boolean(
       target && resolved && target.toLowerCase() !== resolved.toLowerCase()
     );
+    if (mismatch || params.hasBlockingFormError || !(target || resolved)) {
+      return {
+        action: 'manual_save',
+        effectiveEmail: target || resolved,
+        mismatch,
+      };
+    }
     return {
-      action: 'manual_save',
+      action: 'auto_save',
       effectiveEmail: target || resolved,
-      mismatch,
+      mismatch: false,
     };
   }
 
@@ -310,6 +340,20 @@ export function resolveOutlookPostAuthAction(params: {
     effectiveEmail,
     mismatch: false,
   };
+}
+
+/**
+ * 判断当前前端是否运行于非本机回环的远程 Web 环境（如 Docker / NAS / 局域网 IP 浏览器访问），
+ * 此时 PKCE 回调 http://localhost:<port> 位于服务端本机而非用户浏览器所在机器，应自动展开手动粘贴回调框或提示设备码登录。
+ */
+export function isRemoteNonLoopbackWebOrigin(
+  hostname?: string | null,
+  isHostDesktop = false
+): boolean {
+  if (isHostDesktop) return false;
+  const h = (hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return false;
+  return h !== 'localhost' && h !== '127.0.0.1' && h !== '::1';
 }
 
 /**

@@ -1303,3 +1303,132 @@ func TestSendMailAttachmentCountLimit(t *testing.T) {
 		t.Fatalf("发送 50 个附件后摘要异常: %+v", sent50)
 	}
 }
+
+func TestInferSMTPTargetGlobalProvidersMatrix(t *testing.T) {
+	cases := []struct {
+		name     string
+		provider string
+		email    string
+		imapHost string
+		wantHost string
+		wantPort int
+		wantTLS  bool
+	}{
+		{
+			name:     "Yahoo Japan uses dedicated co.jp SMTP",
+			provider: "yahoo",
+			email:    "tanaka@yahoo.co.jp",
+			imapHost: "imap.mail.yahoo.co.jp",
+			wantHost: "smtp.mail.yahoo.co.jp",
+			wantPort: 465,
+			wantTLS:  true,
+		},
+		{
+			name:     "AOL uses smtp.aol.com",
+			provider: "yahoo",
+			email:    "user@aol.com",
+			imapHost: "imap.aol.com",
+			wantHost: "smtp.aol.com",
+			wantPort: 465,
+			wantTLS:  true,
+		},
+		{
+			name:     "Aliyun personal mail uses smtp.aliyun.com instead of qiye",
+			provider: "custom",
+			email:    "dev@aliyun.com",
+			imapHost: "imap.aliyun.com",
+			wantHost: "smtp.aliyun.com",
+			wantPort: 465,
+			wantTLS:  true,
+		},
+		{
+			name:     "Aliyun enterprise mail uses smtp.qiye.aliyun.com",
+			provider: "aliyun_qiye",
+			email:    "staff@corp.cn",
+			imapHost: "imap.qiye.aliyun.com",
+			wantHost: "smtp.qiye.aliyun.com",
+			wantPort: 465,
+			wantTLS:  true,
+		},
+		{
+			name:     "Zoho custom domain pro IMAP maps to smtppro",
+			provider: "zoho",
+			email:    "ceo@brand.io",
+			imapHost: "imappro.zoho.eu",
+			wantHost: "smtppro.zoho.eu",
+			wantPort: 465,
+			wantTLS:  true,
+		},
+		{
+			name:     "Zoho China maps to smtp.zoho.com.cn",
+			provider: "zoho",
+			email:    "cn@zoho.com.cn",
+			imapHost: "imap.zoho.com.cn",
+			wantHost: "smtp.zoho.com.cn",
+			wantPort: 465,
+			wantTLS:  true,
+		},
+		{
+			name:     "21Vianet Microsoft China maps to smtp.partner.outlook.cn",
+			provider: "outlook",
+			email:    "ops@corp.partner.onmschina.cn",
+			imapHost: "partner.outlook.cn",
+			wantHost: "smtp.partner.outlook.cn",
+			wantPort: 587,
+			wantTLS:  false,
+		},
+		{
+			name:     "Personal Outlook regional domain maps to smtp-mail.outlook.com",
+			provider: "outlook",
+			email:    "ken@outlook.jp",
+			imapHost: "outlook.office365.com",
+			wantHost: "smtp-mail.outlook.com",
+			wantPort: 587,
+			wantTLS:  false,
+		},
+		{
+			name:     "M365 tenant domain maps to smtp.office365.com",
+			provider: "outlook",
+			email:    "admin@contoso.onmicrosoft.com",
+			imapHost: "outlook.office365.com",
+			wantHost: "smtp.office365.com",
+			wantPort: 587,
+			wantTLS:  false,
+		},
+		{
+			name:     "Proton Mail Bridge maps to local 127.0.0.1:1025 STARTTLS",
+			provider: "custom",
+			email:    "privacy@proton.me",
+			imapHost: "127.0.0.1",
+			wantHost: "127.0.0.1",
+			wantPort: 1025,
+			wantTLS:  false,
+		},
+		{
+			name:     "WEB.DE maps to smtp.web.de:587 STARTTLS",
+			provider: "custom",
+			email:    "hans@web.de",
+			imapHost: "imap.web.de",
+			wantHost: "smtp.web.de",
+			wantPort: 587,
+			wantTLS:  false,
+		},
+		{
+			name:     "Lark international maps to smtp.larksuite.com",
+			provider: "feishu",
+			email:    "team@larksuite.com",
+			imapHost: "imap.larksuite.com",
+			wantHost: "smtp.larksuite.com",
+			wantPort: 465,
+			wantTLS:  true,
+		},
+	}
+
+	for _, tc := range cases {
+		gotHost, gotPort, gotTLS := InferSMTPTarget(tc.provider, tc.email, tc.imapHost)
+		if gotHost != tc.wantHost || gotPort != tc.wantPort || gotTLS != tc.wantTLS {
+			t.Fatalf("%s: got (%q, %d, %v), want (%q, %d, %v)",
+				tc.name, gotHost, gotPort, gotTLS, tc.wantHost, tc.wantPort, tc.wantTLS)
+		}
+	}
+}

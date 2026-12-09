@@ -52,42 +52,107 @@ type SendMailInput struct {
 	Attachments      []OutgoingAttachment `json:"attachments"`
 }
 
-// InferSMTPTarget 根据邮箱服务商与域名自动推导最佳 SMTP 主机、端口及是否直连 Implicit TLS (465)
+// InferSMTPTarget 根据邮箱服务商、域名与已配置的 IMAP 主机自动推导最佳 SMTP 主机、端口及是否直连 Implicit TLS (465)
 func InferSMTPTarget(provider, email, imapHost string) (host string, port int, implicitTLS bool) {
 	p := strings.ToLower(strings.TrimSpace(provider))
-	domain := ""
-	if at := strings.LastIndex(strings.ToLower(strings.TrimSpace(email)), "@"); at >= 0 {
-		domain = strings.ToLower(strings.TrimSpace(email[at+1:]))
+	domain := extractEmailDomain(email)
+	ih := strings.ToLower(strings.TrimSpace(imapHost))
+
+	// 0. 本地回环桥接（如 Proton Mail Bridge 默认 IMAP 127.0.0.1:1143 -> SMTP 127.0.0.1:1025）
+	if ih == "127.0.0.1" || ih == "localhost" || ih == "::1" ||
+		domain == "proton.me" || domain == "protonmail.com" || domain == "protonmail.ch" || domain == "pm.me" {
+		if ih == "127.0.0.1" || ih == "localhost" || ih == "::1" {
+			return ih, 1025, false
+		}
+		return "127.0.0.1", 1025, false
 	}
 
-	ih := strings.ToLower(strings.TrimSpace(imapHost))
 	switch {
-	case p == "gmail" || domain == "gmail.com" || domain == "googlemail.com":
+	case p == "gmail" || domain == "gmail.com" || domain == "googlemail.com" || strings.Contains(ih, "gmail.com"):
 		return "smtp.gmail.com", 465, true
-	case p == "qq" || domain == "qq.com" || domain == "foxmail.com" || domain == "vip.qq.com":
+
+	case p == "qq" || domain == "qq.com" || domain == "foxmail.com" || domain == "vip.qq.com" || ih == "imap.qq.com":
 		return "smtp.qq.com", 465, true
-	case domain == "vip.163.com":
-		return "smtp.vip.163.com", 465, true
-	case domain == "yeah.net":
-		return "smtp.yeah.net", 465, true
-	case p == "163" || domain == "163.com":
-		return "smtp.163.com", 465, true
-	case p == "126" || domain == "126.com":
-		return "smtp.126.com", 465, true
-	case p == "icloud" || domain == "icloud.com" || domain == "me.com" || domain == "mac.com":
-		return "smtp.mail.me.com", 587, false
-	case domain == "outlook.com" || domain == "hotmail.com" || domain == "live.com" || domain == "msn.com":
-		return "smtp-mail.outlook.com", 587, false
-	case p == "outlook" || strings.Contains(ih, "office365.com") || strings.Contains(ih, "outlook.office.com"):
-		return "smtp.office365.com", 587, false
-	case p == "yahoo" || strings.HasPrefix(domain, "yahoo.") || domain == "ymail.com":
-		return "smtp.mail.yahoo.com", 465, true
-	case p == "yandex" || strings.HasPrefix(domain, "yandex."):
-		return "smtp.yandex.com", 465, true
-	case p == "exmail_qq" || domain == "exmail.qq.com":
+	case p == "exmail_qq" || domain == "exmail.qq.com" || strings.Contains(ih, "exmail.qq.com"):
 		return "smtp.exmail.qq.com", 465, true
-	case p == "aliyun_qiye" || domain == "qiye.aliyun.com":
+
+	case domain == "vip.163.com" || ih == "imap.vip.163.com":
+		return "smtp.vip.163.com", 465, true
+	case domain == "vip.126.com" || ih == "imap.vip.126.com":
+		return "smtp.vip.126.com", 465, true
+	case domain == "188.com" || ih == "imap.188.com":
+		return "smtp.188.com", 465, true
+	case domain == "yeah.net" || ih == "imap.yeah.net":
+		return "smtp.yeah.net", 465, true
+	case domain == "ym.163.com" || strings.Contains(ih, "ym.163.com"):
+		return "smtp.ym.163.com", 465, true
+	case domain == "qiye.163.com" || strings.Contains(ih, "qiye.163.com"):
+		return "smtp.qiye.163.com", 465, true
+	case p == "163" || domain == "163.com" || ih == "imap.163.com":
+		return "smtp.163.com", 465, true
+	case p == "126" || domain == "126.com" || ih == "imap.126.com":
+		return "smtp.126.com", 465, true
+
+	case p == "icloud" || domain == "icloud.com" || domain == "me.com" || domain == "mac.com" || strings.Contains(ih, "mail.me.com"):
+		return "smtp.mail.me.com", 587, false
+
+	// 微软世纪互联中国版 -> 微软全球个人号 (含多国后缀) -> Microsoft 365 组织号
+	case ih == "partner.outlook.cn" || domain == "partner.outlook.cn" || strings.HasSuffix(domain, ".partner.onmschina.cn"):
+		return "smtp.partner.outlook.cn", 587, false
+	case IsPersonalMicrosoftDomain(domain):
+		return "smtp-mail.outlook.com", 587, false
+	case p == "outlook" || strings.HasSuffix(domain, ".onmicrosoft.com") ||
+		strings.Contains(ih, "office365.com") || strings.Contains(ih, "outlook.office.com") || strings.Contains(ih, "outlook.com"):
+		return "smtp.office365.com", 587, false
+
+	// Yahoo 日本与国际版、AOL 严格物理区分
+	case domain == "yahoo.co.jp" || domain == "ymail.ne.jp" || strings.Contains(ih, "yahoo.co.jp"):
+		return "smtp.mail.yahoo.co.jp", 465, true
+	case domain == "aol.com" || domain == "aim.com" || strings.Contains(ih, "aol.com"):
+		return "smtp.aol.com", 465, true
+	case p == "yahoo" || strings.HasPrefix(domain, "yahoo.") || domain == "ymail.com" || domain == "rocketmail.com" || strings.Contains(ih, "mail.yahoo.com"):
+		return "smtp.mail.yahoo.com", 465, true
+
+	case p == "yandex" || strings.HasPrefix(domain, "yandex.") || domain == "ya.ru" || strings.Contains(ih, "yandex."):
+		return "smtp.yandex.com", 465, true
+
+	case p == "fastmail" || strings.HasPrefix(domain, "fastmail.") || domain == "messagingengine.com" || strings.Contains(ih, "fastmail.com"):
+		return "smtp.fastmail.com", 465, true
+
+	// Zoho 全区域（自动兼容企业版 imappro.zoho.* -> smtppro.zoho.* 与个人版 imap.zoho.* -> smtp.zoho.*）
+	case strings.HasPrefix(ih, "imappro.zoho."):
+		return "smtppro." + strings.TrimPrefix(ih, "imappro."), 465, true
+	case strings.HasPrefix(ih, "imap.zoho."):
+		return "smtp." + strings.TrimPrefix(ih, "imap."), 465, true
+	case domain == "zoho.com.cn" || domain == "zohomail.cn":
+		return "smtp.zoho.com.cn", 465, true
+	case domain == "zoho.eu" || domain == "zohomail.eu":
+		return "smtp.zoho.eu", 465, true
+	case domain == "zoho.in" || domain == "zohomail.in":
+		return "smtp.zoho.in", 465, true
+	case domain == "zoho.com.au" || domain == "zohomail.com.au":
+		return "smtp.zoho.com.au", 465, true
+	case domain == "zoho.jp" || domain == "zohomail.jp":
+		return "smtp.zoho.jp", 465, true
+	case p == "zoho" || domain == "zoho.com" || domain == "zohomail.com":
+		return "smtp.zoho.com", 465, true
+
+	// 飞书国内版 vs 海外 Lark
+	case domain == "larksuite.com" || strings.Contains(ih, "larksuite.com"):
+		return "smtp.larksuite.com", 465, true
+	case p == "feishu" || domain == "feishu.cn" || strings.Contains(ih, "feishu.cn"):
+		return "smtp.feishu.cn", 465, true
+
+	// 阿里企业邮 vs 阿里云个人邮
+	case domain == "aliyun.com" && !strings.Contains(ih, "qiye.aliyun.com"):
+		return "smtp.aliyun.com", 465, true
+	case p == "aliyun_qiye" || domain == "qiye.aliyun.com" || strings.Contains(ih, "qiye.aliyun.com"):
 		return "smtp.qiye.aliyun.com", 465, true
+
+	// WEB.DE 官方要求 587 STARTTLS
+	case domain == "web.de" || ih == "imap.web.de":
+		return "smtp.web.de", 587, false
+
 	default:
 		if strings.HasPrefix(ih, "imap.") {
 			return "smtp." + strings.TrimPrefix(ih, "imap."), 465, true
@@ -430,8 +495,8 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 				}
 			}
 			if err != nil {
-				// 若未显式锁定 SMTP 端口且自定义邮箱默认推导的 465 直连失败，自动回退一次 587 STARTTLS
-				if acc.Provider == "custom" && acc.SMTPPort <= 0 && implicitTLS && smtpPort == 465 {
+				// 若用户未显式锁死 SMTP 端口且默认 465 直连在网络/TLS 建连阶段失败（排除明确密码错误避免二次撞库），自动回退一次 587 STARTTLS
+				if acc.SMTPPort <= 0 && implicitTLS && smtpPort == 465 && !IsAuthFailure(err) && ctx.Err() == nil {
 					cred := pwd
 					if isOAuth {
 						cred = oauthToken

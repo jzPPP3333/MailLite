@@ -3,7 +3,10 @@ import { X, Layers, UserPlus, Server, KeyRound, AlertCircle, CheckCircle2 } from
 import type { Account, ProviderPreset } from '../api/client';
 import { localizePreset, useI18n } from '../i18n';
 import { buildAccountSwitcherList } from '../utils/accountDetail';
-import { parseAccountConnectionError } from '../utils/accountError';
+import {
+  localizeParsedErrorSummary,
+  parseAccountConnectionError,
+} from '../utils/accountError';
 import { AccountStatusDot, ProviderBadge } from './ProviderBadge';
 import { BatchImportPanel } from './account/BatchImportPanel';
 import { ProviderPickerGrid } from './account/ProviderPickerGrid';
@@ -213,7 +216,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                         }}
                         title={
                           parsed
-                            ? `${acc.email} · ${parsed.summary}`
+                            ? `${acc.email} · ${localizeParsedErrorSummary(parsed, isEn)}`
                             : `${acc.email} · ${tr(`${acc.total_count} 封`, `${acc.total_count} msgs`)}`
                         }
                         className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition-all cursor-pointer ${

@@ -22,6 +22,25 @@ func TestVaultEncryptDecryptAndNormalize(t *testing.T) {
 		t.Fatalf("Gmail 应用密码去空格异常: got %q", normalized)
 	}
 
+	// 验证 Google Workspace 自定义域名 (custom)、Fastmail、NBSP (\u00A0)、零宽字符与 iCloud 连字符专用密码清洗
+	normCases := []struct {
+		provider string
+		raw      string
+		want     string
+	}{
+		{"custom", "\u200babcd\u00a0efgh\u00a0ijkl\u00a0mnop\ufeff", "abcdefghijklmnop"},
+		{"fastmail", "wxyz 1234 abcd 5678", "wxyz1234abcd5678"},
+		{"qq", "abcd efgh ijkl\tmnop", "abcdefghijklmnop"},
+		{"icloud", "  abcd - efgh - ijkl - mnop ", "abcd-efgh-ijkl-mnop"},
+		{"custom", "abcd - efgh - ijkl - mnop", "abcd-efgh-ijkl-mnop"},
+		{"custom", "my normal passphrase with spaces", "my normal passphrase with spaces"},
+	}
+	for _, tc := range normCases {
+		if got := NormalizeSecret(tc.provider, tc.raw); got != tc.want {
+			t.Fatalf("NormalizeSecret(%q, %q) = %q, want %q", tc.provider, tc.raw, got, tc.want)
+		}
+	}
+
 	enc1, err := vault.Encrypt(normalized)
 	if err != nil {
 		t.Fatalf("加密失败: %v", err)
