@@ -16,6 +16,7 @@ import {
   KeyRound,
   Link2,
   Mail,
+  PanelRight,
   Paperclip,
   Pencil,
   Pin,
@@ -627,8 +628,8 @@ export const TelegramContactInspector: React.FC<
       aria-label={tr('联系人信息侧栏', 'Contact inspector')}
       className="tg-inspector-floating-drawer flex flex-col select-none overflow-hidden max-md:safe-area-top desktop-no-drag"
     >
-      {/* 悬浮抽屉紧凑顶栏（桌面端悬浮于会话顶栏正下方不遮挡开关按钮，移动端对齐顶部状态栏） */}
-      <div className="h-13.5 md:h-11.5 px-3.5 border-b border-black/[0.055] dark:border-white/[0.07] flex items-center justify-between shrink-0">
+      {/* 悬浮抽屉紧凑顶栏：桌面端与左栏等高对称，右上角原位承接会话顶栏的 PanelRight 侧栏开关（免移位连点开/关） */}
+      <div className="tg-inspector-topbar h-13.5 md:h-11 px-3.5 border-b border-black/[0.055] dark:border-white/[0.07] flex items-center justify-between shrink-0">
         <span className="text-[11.5px] font-semibold text-[#86868b] dark:text-tg-subtle">
           {isOTPBot || isOfficialFeedbackBot
             ? tr('Bot 详情', 'Bot Info')
@@ -638,11 +639,23 @@ export const TelegramContactInspector: React.FC<
         </span>
         <button
           type="button"
+          data-tg-inspector-close="1"
           onClick={onClose}
           title={tr('收起侧栏 (Alt+I / Esc)', 'Close inspector (Alt+I / Esc)')}
-          className="w-6.5 h-6.5 rounded-full hover:bg-black/[0.07] dark:hover:bg-white/[0.1] text-[#86868b] dark:text-tg-muted flex items-center justify-center transition-colors cursor-pointer"
+          aria-label={tr('收起联系人信息', 'Close contact info')}
+          className="md:hidden w-6.5 h-6.5 rounded-full hover:bg-black/[0.07] dark:hover:bg-white/[0.1] text-[#86868b] dark:text-tg-muted flex items-center justify-center transition-colors cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          data-tg-inspector-docked-toggle="1"
+          onClick={onClose}
+          title={tr('收起联系人信息 (Alt+I / Esc)', 'Close contact info (Alt+I / Esc)')}
+          aria-label={tr('收起联系人信息', 'Close contact info')}
+          className="tg-inspector-docked-toggle hidden md:inline-flex w-7.5 h-7.5 rounded-full bg-tg-accent/14 hover:bg-tg-accent/22 text-tg-accent-ink dark:bg-tg-accent/25 dark:hover:bg-tg-accent/35 dark:text-tg-accent-soft ring-1 ring-tg-accent/30 items-center justify-center transition-colors cursor-pointer shrink-0"
+        >
+          <PanelRight className="w-3.5 h-3.5 shrink-0" />
         </button>
       </div>
 
