@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertCircle, Archive, ArrowLeft, ArrowUpDown, Check, ChevronDown, Clock,
+  AlertCircle, Archive, ArrowLeft, ArrowUpDown, Check, ChevronDown, ChevronUp, Clock,
   Columns3, Filter, Folder, FolderPlus, Inbox, KeyRound, Layers, LayoutGrid,
   ListChecks, Mail, Moon, PanelLeft, Plus, Radio, RefreshCw, Rss, Search,
   Settings, SlidersHorizontal, Sparkles, SquarePen, Star, Sun, Users, X,
@@ -50,6 +50,10 @@ interface TelegramChatTopBarProps {
   sseConnected: boolean;
   themeMode: ThemeMode;
   resolvedTheme: ResolvedTheme;
+  canShowPinnedStrip?: boolean;
+  pinnedStripCollapsed?: boolean;
+  pinnedStripExpandTitle?: string;
+  onTogglePinnedStrip?: () => void;
   onToggleSidebar?: () => void;
   onChangeViewMode: (mode: TGViewMode) => void;
   onChangeCategory: (cat: TGSenderCategoryFilter) => void;
@@ -82,7 +86,8 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
     viewMode, category, categoryCounts, folder, customFolders, activeFolderId,
     groupSortMode, viewingArchived, archived, accountScopeId, accounts, counts,
     triageBadgeCount, searchQuery, searchInputRef, syncingAll, sseConnected,
-    themeMode, resolvedTheme, onToggleSidebar, onChangeViewMode, onChangeCategory,
+    themeMode, resolvedTheme, canShowPinnedStrip = false, pinnedStripCollapsed = false,
+    pinnedStripExpandTitle, onTogglePinnedStrip, onToggleSidebar, onChangeViewMode, onChangeCategory,
     onChangeFolder, onChangeActiveFolder, onChangeGroupSortMode, onOpenCreateFolder,
     onEditFolder, onReorderFolders, onToggleArchivedView, onChangeAccountScope,
     onSearchChange, onSearchEnterFirst, onOpenPalette, onOpenTriage, onRefreshTriage, onOpenCompose,
@@ -696,6 +701,29 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                 <span>{tr('切换到经典三栏视图', 'Classic 3-Pane View')}</span>
               </a>
 
+              {onTogglePinnedStrip && (
+                <button
+                  type="button"
+                  data-tg-menu-toggle-pinned-strip="1"
+                  onClick={() => {
+                    onTogglePinnedStrip();
+                    setAppMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
+                >
+                  {pinnedStripCollapsed ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
+                  ) : (
+                    <ChevronUp className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted" />
+                  )}
+                  <span>
+                    {pinnedStripCollapsed
+                      ? tr('展开顶部快捷栏', 'Show Quick-Access Strip')
+                      : tr('折叠顶部快捷栏', 'Collapse Quick-Access Strip')}
+                  </span>
+                </button>
+              )}
+
               <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
 
               <button
@@ -880,51 +908,73 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
               )}
             </div>
 
-            {/* 右侧三段纯图标切换胶囊（全部 | 人物 | 订阅） */}
-            {viewMode === 'sender' && (
-              <div
-                role="tablist"
-                aria-label={tr('发件人类型分段', 'Sender category')}
-                className="inline-flex items-center p-[3px] rounded-full bg-black/[0.06] dark:bg-white/[0.07] shrink-0"
-              >
-                {(
-                  [
-                    {
-                      key: 'all',
-                      title: tr(`全部会话 (${categoryCounts.all})`, `All (${categoryCounts.all})`),
-                      icon: <Inbox className="w-3.5 h-3.5" />,
-                    },
-                    {
-                      key: 'people',
-                      title: tr(`人物往来 (${categoryCounts.people})`, `People (${categoryCounts.people})`),
-                      icon: <Users className="w-3.5 h-3.5" />,
-                    },
-                    {
-                      key: 'feeds',
-                      title: tr(`订阅与通知 (${categoryCounts.feeds})`, `Feeds (${categoryCounts.feeds})`),
-                      icon: <Rss className="w-3.5 h-3.5" />,
-                    },
-                  ] as const
-                ).map((tab) => {
-                  const active = category === tab.key;
-                  return (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      title={tab.title}
-                      onClick={() => onChangeCategory(tab.key)}
-                      className={`w-9.5 h-6.5 rounded-full flex items-center justify-center transition-all cursor-pointer ${
-                        active
-                          ? 'bg-white dark:bg-tg-elevated-alt text-[#1d1d1f] dark:text-tg-text shadow-[0_1px_2.5px_rgba(0,0,0,0.16)] dark:ring-1 dark:ring-white/[0.08]'
-                          : 'text-[#6e6e73] dark:text-tg-subtle hover:text-[#1d1d1f] dark:hover:text-tg-text'
-                      }`}
-                    >
-                      {tab.icon}
-                    </button>
-                  );
-                })}
+            {/* 右侧三段纯图标切换胶囊（全部 | 人物 | 订阅）+ 折叠态下的快捷栏展开按钮 */}
+            {(viewMode === 'sender' ||
+              (canShowPinnedStrip && pinnedStripCollapsed && onTogglePinnedStrip)) && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                {viewMode === 'sender' && (
+                  <div
+                    role="tablist"
+                    aria-label={tr('发件人类型分段', 'Sender category')}
+                    className="inline-flex items-center p-[3px] rounded-full bg-black/[0.06] dark:bg-white/[0.07] shrink-0"
+                  >
+                    {(
+                      [
+                        {
+                          key: 'all',
+                          title: tr(`全部会话 (${categoryCounts.all})`, `All (${categoryCounts.all})`),
+                          icon: <Inbox className="w-3.5 h-3.5" />,
+                        },
+                        {
+                          key: 'people',
+                          title: tr(`人物往来 (${categoryCounts.people})`, `People (${categoryCounts.people})`),
+                          icon: <Users className="w-3.5 h-3.5" />,
+                        },
+                        {
+                          key: 'feeds',
+                          title: tr(`订阅与通知 (${categoryCounts.feeds})`, `Feeds (${categoryCounts.feeds})`),
+                          icon: <Rss className="w-3.5 h-3.5" />,
+                        },
+                      ] as const
+                    ).map((tab) => {
+                      const active = category === tab.key;
+                      return (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          title={tab.title}
+                          onClick={() => onChangeCategory(tab.key)}
+                          className={`w-9.5 h-6.5 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+                            active
+                              ? 'bg-white dark:bg-tg-elevated-alt text-[#1d1d1f] dark:text-tg-text shadow-[0_1px_2.5px_rgba(0,0,0,0.16)] dark:ring-1 dark:ring-white/[0.08]'
+                              : 'text-[#6e6e73] dark:text-tg-subtle hover:text-[#1d1d1f] dark:hover:text-tg-text'
+                          }`}
+                        >
+                          {tab.icon}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {canShowPinnedStrip && pinnedStripCollapsed && onTogglePinnedStrip && (
+                  <button
+                    type="button"
+                    data-tg-pinned-strip-toggle="expand"
+                    aria-expanded={false}
+                    onClick={onTogglePinnedStrip}
+                    title={
+                      pinnedStripExpandTitle ||
+                      tr('展开顶部快捷栏', 'Expand quick-access strip')
+                    }
+                    aria-label={tr('展开顶部快捷栏', 'Expand quick-access strip')}
+                    className="w-7 h-7 rounded-full flex items-center justify-center text-[#86868b] hover:text-[#1d1d1f] hover:bg-black/[0.06] dark:text-tg-subtle dark:hover:text-white dark:hover:bg-white/[0.09] transition-colors cursor-pointer shrink-0"
+                  >
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             )}
 

@@ -36,6 +36,10 @@ import {
 } from '../utils/officialFeedback';
 import { shouldAutoLoadNextOnScroll } from '../utils/pagination';
 import {
+  buildPinnedStripToggleTitle,
+  shouldShowPinnedStripRail,
+} from '../utils/tgPinnedStripState';
+import {
   TelegramChannelRow,
   TelegramChatContextMenu,
   TelegramSenderRow,
@@ -93,6 +97,8 @@ interface TelegramChatListProps {
   sseConnected: boolean;
   themeMode: ThemeMode;
   resolvedTheme: ResolvedTheme;
+  pinnedStripCollapsed?: boolean;
+  onTogglePinnedStrip?: () => void;
   onToggleSidebar?: () => void;
   onChangeViewMode: (mode: TGViewMode) => void;
   onChangeCategory: (cat: TGSenderCategoryFilter) => void;
@@ -157,6 +163,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   sseConnected,
   themeMode,
   resolvedTheme,
+  pinnedStripCollapsed = false,
+  onTogglePinnedStrip,
   onToggleSidebar,
   onChangeViewMode,
   onChangeCategory,
@@ -356,14 +364,48 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     ? feedbackSenderThread.unread_count
     : counts.feedback_unread || 0;
 
-  const showPinnedRail =
-    !viewingArchived &&
-    !searchQuery.trim() &&
-    activeFolderId === 0 &&
-    (accounts.length > 0 ||
-      otpBot.total_count > 0 ||
-      showFeedbackBot ||
-      (viewMode === 'sender' && pinnedSenders.length > 0));
+  const visiblePinnedSendersCount = useMemo(
+    () =>
+      showFeedbackBot
+        ? pinnedSenders.filter((p) => !isOfficialFeedbackEmail(p.sender_key))
+            .length
+        : pinnedSenders.length,
+    [pinnedSenders, showFeedbackBot]
+  );
+
+  const canShowPinnedRail = shouldShowPinnedStripRail({
+    viewingArchived,
+    searchQuery,
+    activeFolderId,
+    accountsCount: accounts.length,
+    otpTotalCount: otpBot.total_count,
+    showFeedbackBot,
+    viewMode,
+    pinnedSendersCount: pinnedSenders.length,
+  });
+
+  const showPinnedRail = canShowPinnedRail && !pinnedStripCollapsed;
+
+  const pinnedStripExpandTitle = useMemo(
+    () =>
+      buildPinnedStripToggleTitle({
+        collapsed: true,
+        lastOtpCode: otpBot.last_otp_code,
+        otpUnreadCount: otpBot.unread_count,
+        feedbackUnreadCount: showFeedbackBot ? feedbackUnreadCount : 0,
+        pinnedSendersCount: viewMode === 'sender' ? visiblePinnedSendersCount : 0,
+        tr,
+      }),
+    [
+      otpBot.last_otp_code,
+      otpBot.unread_count,
+      showFeedbackBot,
+      feedbackUnreadCount,
+      viewMode,
+      visiblePinnedSendersCount,
+      tr,
+    ]
+  );
 
   const showArchiveBanner =
     viewMode === 'sender' &&
@@ -509,6 +551,10 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         sseConnected={sseConnected}
         themeMode={themeMode}
         resolvedTheme={resolvedTheme}
+        canShowPinnedStrip={canShowPinnedRail}
+        pinnedStripCollapsed={pinnedStripCollapsed}
+        pinnedStripExpandTitle={pinnedStripExpandTitle}
+        onTogglePinnedStrip={onTogglePinnedStrip}
         onToggleSidebar={onToggleSidebar}
         onChangeViewMode={onChangeViewMode}
         onChangeCategory={onChangeCategory}
@@ -546,6 +592,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
           activeChat={activeChat}
           onSelectChat={onSelectChat}
           onOpenContextMenu={openContextMenu}
+          onCollapse={onTogglePinnedStrip}
         />
       )}
 
