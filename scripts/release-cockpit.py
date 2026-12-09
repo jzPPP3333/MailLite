@@ -2972,8 +2972,8 @@ def generate_bilingual_changelog_draft(commits: list[dict[str, Any]]) -> str:
     fixes = [c for c in commits if c["category"] == "fix"]
     others = [c for c in commits if c["category"] not in ("feat", "perf", "fix")]
 
-    cn_lines: list[str] = ["### 🇨🇳 更新说明（简体中文）"]
-    en_lines: list[str] = ["### 🌐 What's New (English)"]
+    cn_lines: list[str] = ["### 更新说明（简体中文）"]
+    en_lines: list[str] = ["### What's New (English)"]
 
     if not commits:
         cn_lines.extend(
@@ -8537,7 +8537,7 @@ function renderPublishView() {
         </div>
       </div>
       <div style="padding:14px 18px;">
-        <textarea class="changelog-editor" id="changelogTextarea" placeholder="在此输入中英双语版本更新说明（### 🇨🇳 更新说明 & ### 🌐 What's New），发版时将自动提取作为 GitHub Release 正文..." ${pubRunning ? "readonly" : ""}>${esc(state.changelogDraftText)}</textarea>
+        <textarea class="changelog-editor" id="changelogTextarea" placeholder="在此输入中英双语版本更新说明（### 更新说明（简体中文） & ### What's New (English)），发版时将自动提取作为 GitHub Release 正文..." ${pubRunning ? "readonly" : ""}>${esc(state.changelogDraftText)}</textarea>
         <div style="font-size:12px;color:var(--text-muted);margin-top:6px;">提示：保存 CHANGELOG.md 已被防篡改代码锁豁免，保存后无需重跑上面的 Go 单测与双版本构建。</div>
       </div>
     </section>

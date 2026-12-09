@@ -2095,8 +2095,8 @@ jobs:
 \t\tt.Fatalf("extract-release-notes.sh %s failed: %v\\n%s", version, err, string(out))
 \t}
 \ts := string(out)
-\tif !strings.Contains(s, "### 🇨🇳 更新说明（简体中文）") ||
-\t\t!strings.Contains(s, "### 🌐 What's New (English)") ||
+\tif !strings.Contains(s, "### 更新说明（简体中文）") ||
+\t\t!strings.Contains(s, "### What's New (English)") ||
 \t\t!strings.Contains(s, "maillite-onlyin") ||
 \t\t!strings.Contains(s, "<details>") {
 \t\tt.Fatalf("unexpected %s extraction output:\\n%s", version, s)
@@ -2120,14 +2120,14 @@ jobs:
 
 ## [{version_tag}] - 2026-12-09
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 
 #### 新增与改进
 - **独立纯收件源码仓库初始化**：从 `MailLite` 拆分出 `maillite-onlyin` 独立代码库，物理移除全部 SMTP 发信、在线翻译、外部推送与自更新文件，默认 `go build` 与 `npm run build` 直接产出纯收件程序。
 - **双视图只读收信与本地提码**：保留多邮箱 `IMAP IDLE` 只读同步（`BODY.PEEK[]`）、`/` 三栏与 `/tg` 对话双视图、国内外代理分流、图片/PDF 预览、5 秒撤销删除以及 `?redact=1` / `mhb_*` 脱敏接码接口。
 - **三端桌面与单文件部署**：提供 Wails v3 桌面客户端（`MailLite OnlyIn`）、单文件 CLI（`maillite-onlyin`）、Homebrew Formula 与 Docker 镜像，内置 `strings` 零外联符号检查。
 
-### 🌐 What's New (English)
+### What's New (English)
 
 #### Added & Changed
 - **Standalone Read-Only Repository**: Split `maillite-onlyin` out of `MailLite` as a dedicated read-only codebase; source files for SMTP sending, online translation, Bark/Telegram push, and self-update are physically removed from the tree.

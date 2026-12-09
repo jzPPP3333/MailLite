@@ -72,11 +72,11 @@ make build
    - **全局雷达与可视化发版驾驶舱**：日常开工或发版前运行 `make status`（5 工作树全局雷达）、`make release-preview`（待发版 `feat/fix`/模块变更自动分拣账单），或执行 `make cockpit` 打开本地可视化驾驶舱（固定端口 `127.0.0.1:18899`，直观审查本版已修 Bug、新增功能、已修改模块/文件 Diff 及三栏待办）。
 2. **版本锚点与发版步骤**：
    - 版本号唯一真源为 `cmd/mailbox-hub/main.go` 中的 `var version = "vX.Y.Z"`，禁止手动散改各处版本号。
-   - 发版前先结合 `make release-preview` / `make cockpit` 账单在 `CHANGELOG.md` 的 `## [Unreleased]` 补齐中英双语（`### 🇨🇳` / `### 🌐`）分类说明，运行 `make doc-check` 确认无 AI 腔后，再执行 `./scripts/bump-version.sh <patch|minor|major>` 自动更新全仓锚点并盖章日期；GitHub Release 构建完成后运行 `./scripts/bump-version.sh --sync-formula vX.Y.Z` 同步 `Formula/maillite.rb`。
+   - 发版前先结合 `make release-preview` / `make cockpit` 账单在 `CHANGELOG.md` 的 `## [Unreleased]` 补齐中英双语（`### 更新说明（简体中文）` / `### What's New (English)`）分类说明，运行 `make doc-check` 确认无 AI 腔与无 Emoji 后，再执行 `./scripts/bump-version.sh <patch|minor|major>` 自动更新全仓锚点并盖章日期；GitHub Release 构建完成后运行 `./scripts/bump-version.sh --sync-formula vX.Y.Z` 同步 `Formula/maillite.rb`。
 3. **对外文档与更新说明平实写作规范（去 AI 味红线）**：
    - **一件事一行、控制句长**：编写 `README.md`、`README.en.md`、`EDITIONS.md` 与 `CHANGELOG.md` 时，禁止把多个无关特性用分号和多重括号揉成 200+ 字长句（中文列表单条控制在 150 字以内，英文单条控制在 270 字符以内，连用分号不超过 2 个），禁止机械套用 `- **标题** — 说明` 破折号八股。
    - **禁用浮夸黑话与内部口号外溢**：严禁在对外文档和更新说明中使用「赋能 / 心智负担 / 全方位 / 全链路 / 极致 / 丝滑 / 零门槛 / 无缝 / 彻底杜绝 / 根治 / 专为…打造 / seamlessly / zero-friction / ultra-low / debuted」等 AI 腔词汇，也不要将内部设计原则术语（如「极简 × 完备」「渐进式披露」）直接搬进用户文档。
-   - **克制使用 Emoji 与内部符号**：除 `CHANGELOG.md` 前后端解析协议锚点 `### 🇨🇳 更新说明（简体中文）` 与 `### 🌐 What's New (English)` 外，小标题统一使用纯文字 `#### 新增与改进` / `#### 问题修复`（英文 `#### Added & Changed` / `#### Fixed`），不贴 `✨ / 🐛 / 🚀 / 🎉` 等装饰 Emoji；面向用户的更新日志只写行为变化，不堆砌内部 Hook 或私有函数名。
+   - **更新日志全程零 Emoji 与去内部符号**：`CHANGELOG.md` 与 GitHub Release 更新说明全程不使用任何 Emoji（双语标题使用纯文字 `### 更新说明（简体中文）` 与 `### What's New (English)`，小标题使用纯文字 `#### 新增与改进` / `#### 问题修复`、英文 `#### Added & Changed` / `#### Fixed`，不贴 `🇨🇳 / 🌐 / ✨ / 🐛 / 🚀 / 🎉` 等任何 Emoji）；面向用户的更新日志只写行为变化，不堆砌内部 Hook 或私有函数名。
    - **自动化门禁核验**：每次修改对外文档或起草发版日志后，必须运行 `make doc-check`（`./scripts/check-doc-tone.sh`）与 `make version-check` 通过校验。
 
 ## 6. 极简 × 完备产品设计铁律（Minimalist Yet Complete）

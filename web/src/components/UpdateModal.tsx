@@ -75,19 +75,19 @@ function selectLocalizedNotes(raw: string, isEn: boolean): string {
     text = text.slice(0, detailsIdx).trim();
   }
 
-  const zhMarker = '### 🇨🇳';
-  const enMarker = '### 🌐';
-  const zhIdx = text.indexOf(zhMarker);
-  const enIdx = text.indexOf(enMarker);
+  const zhMatch = text.match(/^###\s+(?:🇨🇳\s*)?更新说明[^\n]*/m);
+  const enMatch = text.match(/^###\s+(?:🌐\s*)?What's New[^\n]*/im);
+  const zhIdx = zhMatch?.index ?? -1;
+  const enIdx = enMatch?.index ?? -1;
 
   if (zhIdx >= 0 && enIdx >= 0) {
     if (isEn) {
       const slice =
         enIdx > zhIdx ? text.slice(enIdx) : text.slice(enIdx, zhIdx);
-      return slice.replace(/^### 🌐[^\n]*\n?/, '').trim();
+      return slice.replace(/^###\s+(?:🌐\s*)?What's New[^\n]*\n?/i, '').trim();
     }
     const slice = zhIdx < enIdx ? text.slice(zhIdx, enIdx) : text.slice(zhIdx);
-    return slice.replace(/^### 🇨🇳[^\n]*\n?/, '').trim();
+    return slice.replace(/^###\s+(?:🇨🇳\s*)?更新说明[^\n]*\n?/, '').trim();
   }
 
   return text;

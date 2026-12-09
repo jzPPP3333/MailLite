@@ -6,11 +6,37 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [Unreleased]
 
+### 更新说明（简体中文）
+
+#### 新增与改进
+- **自定义背景壁纸与半透明层次**：支持在外观设置与 `⌘K` 命令面板中选择内置预设壁纸或上传本地图片，可分别调节背景模糊度、侧栏面板与阅读区半透明度，并随浅色/深色模式自动适配遮罩对比度。
+- **`/tg` 分栏接缝风格切换与光学邮箱胶囊**：支持在顶栏快捷开关或 `⌘K` 面板中实时切换经典细线、悬浮卡片与留白分栏风格；左栏「全部邮箱 ⇄ 单邮箱」升级为双层光学过渡胶囊与列表焦点切换动效。
+- **侧栏纵向滚筒导航与置顶区下滑自动缩略**：经典三栏侧边栏新增支持滚轮与惯性阻尼的纵向滚筒切换动效；`/tg` 置顶会话固定吸顶展示、超出数量自动折叠，并在向下滚动列表时自动缩略为紧凑圆圈头像坞。
+- **主仓库发布精简为纯 Full 完整版**：只收信 Lite 版本已独立拆分至 `maillite-onlyin` 仓库，本仓库 GitHub Releases、Docker 镜像与 Homebrew Formula 统一精简为 Full 完整版安装包，并加固自更新包名匹配校验。
+
+#### 问题修复
+- **Outlook OAuth2 与全球邮箱服务商连接加固**：补齐常见邮箱服务商 IMAP/SMTP 主机推断、端口回退与错误分类诊断，修复 Outlook OAuth2 令牌刷新及多账号接入时的连接失败问题。
+- **`/tg` 默认隔离非验证码垃圾邮件**：默认对话列表、文件夹计数与消息流自动过滤垃圾箱中的普通垃圾邮件，仅对含有效验证码的邮件保留跨箱提醒并标注垃圾箱来源角标。
+- **置顶区局部滚动裁剪、底部悬浮栏留白与同步圆环修复**：修复安全区样式覆盖导致的底部悬浮输入栏贴底、点击第 2 个起置顶会话触发的外层舞台裁剪，优化置顶区与主列表滚轮交接羽化及左上角同步圆环收尾相位对齐。
+
+### What's New (English)
+
+#### Added & Changed
+- **Custom Wallpaper Stage & Translucent Hierarchy**: Choose built-in presets or local images in Appearance settings and `⌘K`, with separate blur, panel, and reading-pane translucency sliders plus automatic light/dark scrim contrast.
+- **`/tg` Pane Seam Switcher & Optical Mailbox Capsule**: Switch pane seam styles (hairline, floating card, or spaced) from the quick switcher or `⌘K`, and transition between All Mailboxes and a single mailbox via an optical capsule.
+- **Vertical Dock Drum Physics & Auto-Compacting Pinned Dock**: Added inertial drum scrolling to the 3-pane sidebar, pinned `/tg` top chat rows with auto-folding on overflow, and auto-compacted them into an avatar strip while scrolling down.
+- **Streamlined Full-Only Repository Releases**: Split the read-only Lite edition into the standalone `maillite-onlyin` repository so this repository publishes clean Full-only CLI, Desktop, Docker, and Homebrew releases with hardened asset matching.
+
+#### Fixed
+- **Outlook OAuth2 & Global Mailbox Provider Connectivity**: Improved IMAP/SMTP host inference, fallback probing, and error diagnostics across global providers, resolving Outlook OAuth2 token refresh and connection issues.
+- **Non-OTP Spam Isolation in `/tg` Views**: Filtered non-OTP spam messages out of default `/tg` thread lists, folder counts, and bubble streams while keeping OTP fallback delivery with explicit spam-folder badges.
+- **Pinned Scroll Clipping, Floating Island Spacing & Orbit Settle**: Fixed safe-area CSS overriding bottom reply-island spacing, isolated pinned-row scrolling to prevent clipping on 2nd+ items, and aligned top-left sync orbit settle phases.
+
 ---
 
 ## [v1.3.8] - 2026-12-09
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 
 #### 新增与改进
 - **`/tg` 置顶会话浅灰底色区分**：置顶联系人对话在浅色与深色模式下均采用满宽淡灰底色与底部分隔线，与普通对话及蓝色选中态清晰区分。
@@ -18,7 +44,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **`/tg` 顶栏控制条整合与计数同步圆环**：左栏顶部整合在线状态与邮箱数量徽章（点击触发同步并展示环形进度动效），将邮箱筛选收纳至「全部邮箱」下拉菜单，并移除外观设置中已整合至顶栏与 `⌘K` 面板的重复项。
 - **`/tg` 底部悬浮毛玻璃输入栏**：底部回复栏与机器人指令栏改为离底悬浮毛玻璃卡片样式，消息流与右下角回到底部按钮随输入栏高度动态留白避让。
 
-### 🌐 What's New (English)
+### What's New (English)
 
 #### Added & Changed
 - **Tinted Pinned Conversation Rows in `/tg`**: Added a subtle full-width gray background tint and divider for pinned chats in both light and dark modes to distinguish them from unpinned and selected rows.
@@ -30,7 +56,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [v1.3.7] - 2026-12-09
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 
 #### 新增与改进
 - **附件缩略图高度自定义**：支持在外观设置、阅读与对话流 `⋯` 菜单及 `⌘K` 命令面板中将图片与视频缩略图在「小（48px）/ 中（78px）/ 大（128px）」预设与 `40–200px` 自由调节间实时切换，覆盖 `/` 与 `/tg` 全视图。
@@ -40,7 +66,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **暗黑模式邮件信纸背景与品牌字标显示修复**：自动剥离邮件中的浅色三段式信纸切图与平铺白底背景并折叠底部空装饰条高度，优化品牌标志滤镜以提亮深灰文字标并保留彩色徽标原色，同时修复 CSS 声明拆分截断 `data:` 图片与属性分号的问题。
 - **灯箱小图自动放大与缩放旋转**：打开小尺寸图片附件或草图时按视口自动适度放大（最高 4.5x），并在灯箱内提供滚轮/按键缩放、拖拽平移、90° 旋转与一键复位操作。
 
-### 🌐 What's New (English)
+### What's New (English)
 
 #### Added & Changed
 - **Customizable Attachment Thumbnail Height**: Added Small (48px), Standard (78px), and Large (128px) presets plus a 40–200px slider in Appearance settings, overflow menus, and `⌘K` across `/` and `/tg`.
@@ -54,7 +80,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [v1.3.6] - 2026-12-09
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 
 #### 新增与改进
 - **更新提醒蓝点与弹窗精简**：检测到新版本或后台预下载就绪时，在侧边栏、设置入口、菜单与命令面板显示蓝点提醒；移除版本回退与指定旧版安装，更新面板统一为向前升级至最新正式版。
@@ -65,7 +91,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **邮件收发路由显示统一修正**：区分发件与收件邮件头信息，发件原信窗与详情栏清晰标注「发件号 / 收件人」，收件转发别名改用括号说明替代易混淆箭头，并去除同名发件人重复邮箱显示。
 - **`/tg` 回复栏窄屏路由折叠防遮挡**：将底部回复栏的发件号、收件人与反馈版本选择收敛至紧凑路由胶囊弹出面板，修复多账号或频道视图下挤压遮挡主题输入框的问题。
 
-### 🌐 What's New (English)
+### What's New (English)
 
 #### Added & Changed
 - **Update Blue-Dot Indicator & Simpler Update Modal**: Added subtle blue-dot indicators across menus, settings, and command palettes when an update is available or staged; removed version rollback so in-app updates focus on upgrading forward.
@@ -80,7 +106,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [v1.3.5] - 2026-12-09
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 
 #### 新增与改进
 - **多下载源软件更新面板与自动预下载（Full 版）**：重构软件更新弹窗，支持在 GitHub 官方源、内置加速镜像与自定义 HTTPS 源间切换并配置定时后台预下载；支持选择最新或历史正式版直接安装。
@@ -91,7 +117,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **邮箱频道视图恢复「另起新话题邮件」按钮**：修复 `/tg` 邮箱频道视图下底部新话题按钮缺失的问题，现可在联系人与频道视图间一致切换新话题模式。
 - **更新供应链校验与 Lite 隔离加固**：第三方镜像下载优先向 GitHub 官方源交叉拉取 `SHA256SUMS` 校验，拦截异常版本标签、私网 SSRF 与非官方外链；Lite 版编译期剥离第三方代理源，仅通过浏览器直连官方源检查。
 
-### 🌐 What's New (English)
+### What's New (English)
 
 #### Added & Changed
 - **Multi-Source Update Modal & Background Staging (Full)**: Rebuilt the update dialog with switchable GitHub Official, built-in mirrors, and custom HTTPS sources, optional background staging, and switching across recent releases.
@@ -106,7 +132,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [v1.3.4] - 2026-12-09
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 
 #### 新增与改进
 - **全视图视频缩略图与灯箱播放**：`/` 与 `/tg` 支持 MP4 / WebM / MOV / OGG 附件首帧缩略图与灯箱内嵌播放，后端支持按需 Range 流式传输、目录边界校验与单附件 64 MB 体积护栏。
@@ -119,7 +145,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **繁体中文及日韩验证码提取与链接去误判**：补齐繁体中文（如微软一次性驗證碼）与日韩验证码及有效期识别，过滤 `go.microsoft.com/fwlink` 隐私链接误判，升级重启后自动回填存量邮件。
 - **`/tg` 多账号漏斗筛选修复**：修复跨箱联系人在单账号视图下漏斗仅显示单账号、切回全部邮箱污染分布计数及跨账号切换飞行期消息串扰的问题。
 
-### 🌐 What's New (English)
+### What's New (English)
 
 #### Added & Changed
 - **Inline Video Thumbnails & Lightbox Playback**: Added MP4 / WebM / MOV / OGG first-frame thumbnails and lightbox streaming across `/` and `/tg`, backed by HTTP Range streaming, directory boundary checks, and a 64 MB on-demand cap.
@@ -136,7 +162,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [v1.3.3] - 2026-12-08
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 
 #### 新增与改进
 - **Outlook / Hotmail 原生 OAuth2（XOAUTH2）**：支持 Outlook / Hotmail 与 Microsoft 365 通过 PKCE 浏览器、设备码或 Refresh Token 接入并自动刷新加密令牌（Lite 版仅申请 IMAP 权限）。
@@ -150,7 +176,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **`/tg` 列表悬停残影与时间戳重叠修复**：将列表行切换为不透明纯 CSS 悬浮与覆盖按钮，修复 macOS WKWebView 悬停残影与右上角时间重叠问题。
 - **Outlook 基本认证禁用识别与防误熔断**：准确区分微软停用基本认证与瞬时网络错误，避免后台同步死循环重试或误触发永久鉴权熔断。
 
-### 🌐 What's New (English)
+### What's New (English)
 
 #### Added & Changed
 - **Native Outlook / Hotmail OAuth2 (XOAUTH2)**: Added browser PKCE, device code, and refresh-token sign-in with encrypted auto-refresh for Outlook, Hotmail, and Microsoft 365 (IMAP-only scope in Lite).
@@ -168,7 +194,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [v1.3.2] - 2026-12-08
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 
 #### 新增与改进
 - **验证码 Bot 斜杠命令与鲜码栏**：`/tg` 置顶验证码 Bot 新增底部菜单、`/` 命令补全（`/newbot`、`/mybots`、`/fresh`、`/audit`、`/help`）、顶栏鲜码轮播条与外置复制按钮；Full 版外部 Telegram Bot 新增复制与刷新按钮。
@@ -179,7 +205,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **官方反馈 Bot 名称与标识统一**：修复用户首次向 `feedback@maillite.dev` 发信后会话退化显示为纯邮箱地址的问题，在 `/` 与 `/tg` 统一显示为「MailLite 官方反馈 Bot」（`@feedback_bot`）。
 - **README 波浪号删除线渲染修复**：将文档正文中的半角波浪号数值区间替换为全角波浪线或连接号，修复 GitHub Markdown 误渲染跨句删除线的问题，并在 `make doc-check` 中加入检查规则。
 
-### 🌐 What's New (English)
+### What's New (English)
 
 #### Added & Changed
 - **OTP Bot Slash Commands & Fresh Bar**: Added a command menu, `/` autocomplete (`/newbot`, `/mybots`, `/fresh`, `/audit`, `/help`), a pinned fresh-code bar, and copy buttons in `/tg`; external Telegram Bot alerts (Full) add copy and refresh buttons.
@@ -194,7 +220,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [v1.3.1] - 2026-12-08
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 
 #### 新增与改进
 - **列表触底分页与上滑加载更早邮件**：`/tg` 会话列表与 `/` 邮件列表支持触底自动加载下一页；`/tg` 对话流上滑到顶自动补拉历史邮件，并锁定当前视口位置防止画面跳动。
@@ -213,7 +239,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **深色邮件灰黑字提亮与 Windows 注册表读代理**：提亮深色背景下的低对比度炭黑文字且保留彩色品牌元素；Windows 端改为直接读取系统注册表获取代理，消除后台命令闪出黑框的问题。
 - **桌面打包配置与 IMAP 回退竞态修复**：补齐 Windows CI 的 NSIS 安装包构建与清单配置、修正 Linux GTK4 打包脚本，并修复 IMAP 协议解析回退时的并发竞态。
 
-### 🌐 What's New (English)
+### What's New (English)
 
 #### Added & Changed
 - **Infinite Scroll & History Anchoring**: Added bottom pagination to the `/tg` chat list and `/` message list; scrolling to the top of a `/tg` chat loads older mail while keeping the current reading position steady.
@@ -236,7 +262,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [v1.3.0] - 2026-12-07
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 
 #### 新增与改进
 - **桌面客户端（Full / Lite）**：新增基于 Wails v3 的 macOS（Apple Silicon / Intel）、Windows（安装版与便携 `.zip`）及 Linux（`.deb` 与便携 `.tar.gz`）桌面端。
@@ -254,7 +280,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **账号重认证与系统通知跳转**：展示具体 IMAP/SMTP 报错原因，支持多个失效邮箱依次重新验证；macOS 改用原生系统通知替代 `osascript` 弹窗，点击通知可直接打开对应邮件。
 - **外链校验与快捷键隔离**：收紧外部跳转 URL 协议白名单与本机回环 `Host` 校验；修复更新弹窗打开时底层快捷键误触发、底部提示条动画偏移及会话搜索框在中文输入法下按 `Esc` 误关闭的问题。
 
-### 🌐 What's New (English)
+### What's New (English)
 
 #### Added & Changed
 - **Desktop App (Full & Lite)**: Added Wails v3 desktop packages for macOS (Apple Silicon & Intel `.dmg`), Windows (NSIS installer & portable `.zip`), and Linux (`.deb` & portable `.tar.gz`).
@@ -276,13 +302,13 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [v1.2.3] - 2026-12-07
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 
 #### 问题修复
 - **QQ / Foxmail 发信后反复断连（[#1](https://github.com/jzPPP3333/MailLite/issues/1)）**：修复腾讯 `XMIMAP4Server` 发信后返回括号前带空格的 `FETCH` 响应（`* 1 FETCH (UID 100 )`）导致循环重连的问题，不改动邮件原始载荷。
 - **空 `UIDNEXT` 轮询收敛与企业邮预设**：非 IDLE 模式下若跨文件夹发信引起 `UIDNEXT` 增长但收件箱无新信，核实 2 次后恢复静默等待；补充 `@exmail.qq.com` 与 `@qiye.aliyun.com` 自动识别。
 
-### 🌐 What's New (English)
+### What's New (English)
 
 #### Fixed
 - **QQ / Foxmail `IMAP FETCH` Reconnect Loop ([#1](https://github.com/jzPPP3333/MailLite/issues/1))**: Fixed a disconnect loop on Tencent `XMIMAP4Server` after sending mail, caused by non-standard trailing spaces before closing parentheses (`* 1 FETCH (UID 100 )\r\n`), without altering message literals.
@@ -292,7 +318,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [v1.2.2] - 2026-12-07
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 
 #### 新增与改进
 - **切换邮件防闪白**：优化三栏「富文本」与「原信排版」渲染管线，切换邮件时保留底色缓冲，消除白屏闪烁；改进深色模式下的邮件配色映射，保留原有的深色背景块和彩色按钮。
@@ -303,7 +329,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **局域网管理鉴权与双版本数据目录兼容**：为修改设置与测试通知接口补上远程管理鉴权和代理 URL 格式检查；修复与 Full 版共用 `--data-dir` 时，已开启的 TOTP 配置导致 Lite 版无法登录的问题。
 - **编辑防覆盖与连接超时保护**：修复编辑账号时后台推送刷掉未保存密码、发信较慢时切换会话冲掉草稿、中文输入法选词误触发快捷键，以及连接测试和按需下载附件缺少硬超时的问题。
 
-### 🌐 What's New (English)
+### What's New (English)
 
 #### Added & Changed
 - **Flicker-Free Mail Switching**: Buffered `Rich` and `Original` HTML rendering so switching messages no longer flashes white, and replaced full-canvas `invert` dark mode with color remapping that keeps dark cards and button colors intact.
@@ -318,7 +344,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [v1.2.1] - 2026-12-07
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 
 #### 新增与改进
 - **三栏视图接入 `⌘K` 命令面板**：在 `/` 三栏界面支持 `⌘K / Ctrl+K` 全文搜索（SQLite FTS5）、复制最新验证码与阅读偏好切换；切换设置标签页时保留已生成的临时令牌与配对二维码。
@@ -328,7 +354,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **历史邮件回填兼容性**：修复 QQ / 163 部分老邮件非标准嵌套结构导致同步中断、Zoho / Exchange / Yahoo 将 `UID` 放在正文之后导致漏收，以及代理半开连接卡死同步队列的问题。
 - **反代扫码域名与鉴权兜底**：改进通过反向代理访问时手机扫码配对的域名取值顺序，为 `/api/events` 增加 `X-Accel-Buffering: no` 响应头，并在读取安全配置出错时默认拒绝放行。
 
-### 🌐 What's New (English)
+### What's New (English)
 
 #### Added & Changed
 - **`⌘K` Palette in 3-Pane View**: Added `⌘K / Ctrl+K` FTS5 search, latest OTP copy, and reading toggles to `/`, and preserved temporary tokens/QR codes when switching Settings tabs.
@@ -342,7 +368,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [v1.2.0] - 2026-12-07
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 
 #### 新增与改进
 - **历史邮件分批回填**：添加账号或对已有账号可选择拉取全部历史邮件，按 8MB 批次由近及远同步，支持断点续传与并发排队，新验证码到达时优先拉取。
@@ -357,7 +383,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **Catch-All 子地址匹配**：修复 `1@` 与 `21@` 等前缀包含子地址串码的问题，支持从 `X-Original-To` / `Envelope-To` / `Delivered-To` 提取并回显子地址；修复英文句尾带句号时漏提验证码的问题。
 - **大批量操作分片**：超千封邮件批量标已读或删除时按 500 条分批执行，避免超出 SQLite 参数上限；限制 `verify_url` 仅允许 `http(s)://` 链接，修复 macOS 中文输入法回车误发。
 
-### 🌐 What's New (English)
+### What's New (English)
 
 #### Added & Changed
 - **Historical Inbox Backfill**: Sync full mailbox history newest-to-oldest in 8 MB batches with crash/network resume, FIFO concurrency queuing, and priority preemption for incoming OTPs.
@@ -376,28 +402,28 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [v1.1.0] - 2026-12-06
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 - 网页界面支持中英文切换（`中文 ⇄ EN`）；新增校验 `SHA256SUMS.txt` 的安装脚本 `install.sh` 与 Homebrew Formulae（`maillite` / `maillite-lite`）。
 
-### 🌐 What's New (English)
+### What's New (English)
 - Added bilingual Web UI switching (`English ⇄ 中文`), `SHA256SUMS.txt`-verified `install.sh`, and Homebrew Formulae (`maillite` & `maillite-lite`).
 
 ---
 
 ## [v1.0.1] - 2026-12-06
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 - Lite 纯收件版加入 `TeleMail (/tg)` 多邮箱对话视图并改进验证码提取规则；新增英文说明 `README.en.md`。
 
-### 🌐 What's New (English)
+### What's New (English)
 - Enabled `TeleMail (/tg)` chat view and improved OTP extraction rules in Lite Edition; added `README.en.md`.
 
 ---
 
 ## [v1.0.0] - 2026-12-06
 
-### 🇨🇳 更新说明（简体中文）
+### 更新说明（简体中文）
 - 首次发布：提供编译期隔离的 `Lite` 只读版与 `Full` 完整版，包含三栏视图（`/`）、`TeleMail`（`/tg`）对话看信、国内外代理分流、HTML 隔离渲染、手机扫码 PWA 与长轮询接码 API。
 
-### 🌐 What's New (English)
+### What's New (English)
 - Initial release: Dual-edition single-binary builds (`Lite` read-only & `Full`), featuring 3-pane inbox (`/`), `TeleMail` (`/tg`) chat view, split-proxy routing, sandboxed HTML viewer, QR mobile PWA, and long-polling OTP API.
