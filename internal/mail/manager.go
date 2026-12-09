@@ -760,6 +760,7 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 	client, rawConn, err := dialAndAuth(oauthToken)
 	if err != nil && authType == store.AuthTypeOAuth2 && ctx.Err() == nil && isLikelyOAuthIMAPRejection(err) {
 		if freshTok, fErr := resolveOAuthToken(true); fErr == nil && freshTok != "" {
+			oauthToken = freshTok
 			client, rawConn, err = dialAndAuth(freshTok)
 		}
 	}

@@ -374,7 +374,9 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         editingAccount?.oauth_tenant
       );
       if (submitTenant) base.oauth_tenant = submitTenant;
-      if (oauthInputSource === 'browser' && effectiveTicket) {
+      if (overrides?.oauthTicket) {
+        base.oauth_ticket = overrides.oauthTicket;
+      } else if (oauthInputSource === 'browser' && effectiveTicket) {
         base.oauth_ticket = effectiveTicket;
       } else if (oauthInputSource === 'token' && oauthRefreshToken.trim()) {
         base.oauth_refresh_token = oauthRefreshToken.trim();
@@ -387,6 +389,8 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     }
     return base;
   };
+
+  const submittingRef = useRef(false);
 
   const persistAccount = async (payload: AccountInput) => {
     if (editingAccount) {
@@ -435,7 +439,11 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     if (decision.action !== 'auto_save') {
       return;
     }
+    if (submittingRef.current) {
+      return;
+    }
 
+    submittingRef.current = true;
     setAutoSavingOAuth(true);
     setSaving(true);
     setErrorMsg('');
@@ -455,6 +463,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           : tr('自动保存邮箱失败，请点击右下角「保存」重试', 'Failed to auto-save mailbox. Click Save below to retry.')
       );
     } finally {
+      submittingRef.current = false;
       if (mountedRef.current) {
         setAutoSavingOAuth(false);
         setSaving(false);
@@ -464,6 +473,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
 
   const handleOAuthAuthorized = useCallback(
     (res: OutlookOAuthAuthorizedPayload) => {
+      setOauthInputSource('browser');
       setOauthTicket(res.ticket);
       setOauthAuthorizedMeta({
         resolvedEmail: res.resolvedEmail,
@@ -499,6 +509,25 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     setErrorMsg('');
     setAllowForceSave(false);
     if (!editingAccount) {
+      if (!imapHost.trim()) {
+        setAdvancedOpen(true);
+        setErrorMsg(tr('请填写 IMAP 服务器地址', 'Please enter IMAP host'));
+        return;
+      }
+      if (proxyMode === 'custom' && !customProxy.trim()) {
+        setAdvancedOpen(true);
+        setErrorMsg(
+          tr(
+            '当前已选择自定义独立代理，请先填写有效的代理地址',
+            'Custom proxy mode requires a valid proxy URL'
+          )
+        );
+        return;
+      }
+      if (submittingRef.current) {
+        return;
+      }
+      submittingRef.current = true;
       setAutoSavingOAuth(true);
       setSaving(true);
       const payload = buildAccountPayload({
@@ -515,6 +544,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           );
         })
         .finally(() => {
+          submittingRef.current = false;
           if (mountedRef.current) {
             setAutoSavingOAuth(false);
             setSaving(false);
@@ -611,9 +641,10 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
 
   const handleSaveSingle = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!validateBeforeSubmit()) {
+    if (submittingRef.current || !validateBeforeSubmit()) {
       return;
     }
+    submittingRef.current = true;
     setSaving(true);
     setErrorMsg('');
     try {
@@ -636,14 +667,18 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         err instanceof Error ? err.message : tr('保存失败', 'Failed to save')
       );
     } finally {
-      setSaving(false);
+      submittingRef.current = false;
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 
   const handleForceSaveWithoutVerify = async () => {
-    if (!validateBeforeSubmit()) {
+    if (submittingRef.current || !validateBeforeSubmit()) {
       return;
     }
+    submittingRef.current = true;
     setSaving(true);
     setErrorMsg('');
     try {
@@ -653,7 +688,10 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         err instanceof Error ? err.message : tr('保存失败', 'Failed to save')
       );
     } finally {
-      setSaving(false);
+      submittingRef.current = false;
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 

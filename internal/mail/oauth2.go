@@ -1336,12 +1336,16 @@ func (m *Manager) StartOutlookOAuthFlow(ctx context.Context, in StartOutlookAuth
 				ReadHeaderTimeout: 10 * time.Second,
 			}
 			fl.callbackSrv = srv
+			// 先尽力同端口绑定 IPv6 回环 [::1] 并完成字段赋值，再并发启动 Serve，避免回调提前触发 fl.stop() 引发竞态或端口残留
+			var lnV6 net.Listener
+			if v6, v6Err := net.Listen("tcp6", fmt.Sprintf("[::1]:%d", port)); v6Err == nil {
+				lnV6 = v6
+				fl.callbackListenerV6 = lnV6
+			}
 			go func() {
 				_ = srv.Serve(ln)
 			}()
-			// 尽力同端口绑定 IPv6 回环 [::1]，避免部分系统/浏览器优先将 localhost 解析到 ::1 时回调受阻
-			if lnV6, v6Err := net.Listen("tcp6", fmt.Sprintf("[::1]:%d", port)); v6Err == nil {
-				fl.callbackListenerV6 = lnV6
+			if lnV6 != nil {
 				go func() {
 					_ = srv.Serve(lnV6)
 				}()
