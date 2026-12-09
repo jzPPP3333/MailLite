@@ -475,17 +475,21 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
           data-allhub-inline-images-layout="compact-strip"
           className={`${hasPrecedingBody ? 'mt-2' : 'mt-0.5'} flex flex-wrap items-start gap-1.5 max-w-full`}
         >
-          {inlineImages.map((att) => {
+          {inlineImages.map((att, idx) => {
+            const imageOrder = idx + 1;
             const inlineUrl = api.getAttachmentUrl(msg.id, att.id, true);
             const downloadUrl = api.getAttachmentUrl(msg.id, att.id, false);
             const canPreview = Boolean(onPreviewAttachment);
             const isLoaded = Boolean(loadedImageIds[att.id]);
             const sizeLabel =
               att.size > 0 ? formatTGBytes(att.size) : tr('图片', 'Image');
+            const badgeText = tr(`图${imageOrder}`, `#${imageOrder}`);
+            const fullBadgeText = tr(`图 ${imageOrder}`, `Img ${imageOrder}`);
 
             return (
               <div
                 key={att.id}
+                data-bubble-image-order={imageOrder}
                 className={`group/attimg relative h-[76px] min-w-[56px] max-w-[148px] shrink-0 rounded-[10px] bg-slate-100/90 dark:bg-black/35 shadow-2xs overflow-hidden transition-shadow hover:ring-1 hover:ring-tg-accent/60 dark:hover:ring-tg-accent-soft/65 ${compactTileBorderCls} ${
                   isLoaded ? 'w-auto' : 'w-[96px]'
                 }`}
@@ -503,13 +507,13 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                   }}
                   title={
                     canPreview
-                      ? `${att.filename} (${sizeLabel}) · ${tr('点击查看大图', 'Click to view full image')}`
-                      : `${att.filename} (${sizeLabel}) · ${tr('点击下载附件', 'Click to download')}`
+                      ? `${fullBadgeText} · ${att.filename} (${sizeLabel}) · ${tr('点击查看大图', 'Click to view full image')}`
+                      : `${fullBadgeText} · ${att.filename} (${sizeLabel}) · ${tr('点击下载附件', 'Click to download')}`
                   }
                   aria-label={
                     canPreview
-                      ? `${att.filename} (${sizeLabel})`
-                      : `${tr('下载附件', 'Download')} ${att.filename}`
+                      ? `${fullBadgeText} ${att.filename} (${sizeLabel})`
+                      : `${tr('下载附件', 'Download')} ${fullBadgeText} ${att.filename}`
                   }
                   className={`relative block h-full w-full overflow-hidden ${
                     canPreview ? 'cursor-zoom-in' : 'cursor-pointer'
@@ -534,7 +538,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                       }
                     }}
                     src={inlineUrl}
-                    alt={att.filename}
+                    alt={`${fullBadgeText} ${att.filename}`}
                     loading="lazy"
                     decoding="async"
                     onLoad={() => {
@@ -552,6 +556,10 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                       isLoaded ? 'opacity-100' : 'opacity-0'
                     }`}
                   />
+                  {/* 左下角极简贴边编号角标（对齐发信附件条样式，方便对照正文“图1 / 图2”） */}
+                  <span className="pointer-events-none absolute bottom-0 left-0 px-1.5 py-[2px] rounded-tr-[6px] bg-slate-950/72 dark:bg-black/78 text-white text-[10px] font-semibold leading-none tracking-tight tabular-nums backdrop-blur-[2px]">
+                    {badgeText}
+                  </span>
                 </a>
 
                 <a

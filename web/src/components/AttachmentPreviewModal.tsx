@@ -62,6 +62,17 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
   const msgId = target?.messageId ?? 0;
   const kind = att ? getAttachmentPreviewKind(att) : null;
   const hasGalleryNav = gallery.items.length > 1;
+  const imageOrder = useMemo(() => {
+    if (!att || kind !== 'image') return 0;
+    let order = 0;
+    for (const item of gallery.items) {
+      if (getAttachmentPreviewKind(item) === 'image') {
+        order += 1;
+        if (item.id === att.id) return order;
+      }
+    }
+    return 1;
+  }, [att, kind, gallery.items]);
 
   const stepGallery = (delta: -1 | 1) => {
     if (!hasGalleryNav) return;
@@ -132,6 +143,9 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
               {att.filename}
             </div>
             <div className="text-[11px] text-white/60 tabular-nums">
+              {kind === 'image' && imageOrder > 0
+                ? `${tr(`图${imageOrder}`, `Img ${imageOrder}`)} · `
+                : ''}
               {hasGalleryNav ? `${activeIndex + 1} / ${gallery.items.length} · ` : ''}
               {kind === 'pdf' ? 'PDF' : tr('图片预览', 'Image Preview')} · {sizeLabel}
             </div>
