@@ -680,7 +680,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
           ref={listScrollRef}
           onScroll={handleListScroll}
           data-genie-open={pinnedRailOpen && !enablePinnedRowsSwap ? '1' : '0'}
-          className="tg-list-genie h-full overflow-y-auto overflow-x-hidden px-2 pt-1.5 pb-16 space-y-0.5 safe-area-bottom"
+          className="tg-list-genie h-full overflow-y-auto overflow-x-hidden px-2 pt-1.5 pb-[calc(4rem+env(safe-area-inset-bottom,0px))] space-y-0.5"
         >
         {/* 联系人视图下的邮箱连接异常提示与逐项一键重认证入口 */}
         {viewMode === 'sender' && (() => {

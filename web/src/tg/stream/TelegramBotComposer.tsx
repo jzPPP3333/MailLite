@@ -241,7 +241,7 @@ export const TelegramBotComposer: React.FC<TelegramBotComposerProps> = ({
   return (
     <footer
       ref={containerRef}
-      className="pointer-events-none tg-floating-dock-veil px-3 sm:px-6 pt-5 pb-5 sm:pb-6 safe-area-bottom shrink-0 relative z-20"
+      className="pointer-events-none tg-floating-dock-veil px-3 sm:px-6 pt-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] shrink-0 relative z-20"
     >
       <div className="pointer-events-auto max-w-[760px] mx-auto relative">
         {/* 上弹斜杠指令匹配菜单 */}

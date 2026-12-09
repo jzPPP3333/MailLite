@@ -68,14 +68,15 @@
       font-size: 16px !important;
     }
   }
-}
 
-.safe-area-top {
-  padding-top: env(safe-area-inset-top, 0px);
-}
+  /* 置于 @layer base 作为无内边距工具类外框的安全区基线，避免未分层规则覆盖 Tailwind @layer utilities */
+  .safe-area-top {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
 
-.safe-area-bottom {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  .safe-area-bottom {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
 }
 
 /* 桌面端原生融合标题栏与 macOS 红黄绿交通灯内嵌适配（仅在宿主模式下激活，Web/移动端与全屏态 0px 零侵入） */

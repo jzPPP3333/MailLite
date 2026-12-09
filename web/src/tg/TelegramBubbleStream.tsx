@@ -1441,7 +1441,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   if (!activeChat) {
     return (
-      <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center justify-center p-6 select-none relative safe-area-top">
+      <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center justify-center px-6 pb-6 pt-[calc(1.5rem+env(safe-area-inset-top,0px))] select-none relative">
         <div className="hidden md:block absolute inset-x-0 top-0 h-13.5 desktop-drag-region" />
         {sidebarCollapsed && onExpandSidebar && (
           <button
