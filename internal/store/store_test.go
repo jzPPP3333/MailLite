@@ -268,14 +268,14 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 	}
 	_ = st.Close()
 
-	// 模拟升级前状态：仅存在旧版 migration_otp_v3='1' 标记且尚未写入新版 otpBackfillMigrationKey 时，重新打开应自动增量回填（包括小写混合验证码 6634f0）
-	spaceshipID, _, err := func() (int64, bool, error) {
+	// 模拟升级前状态：仅存在旧版 migration_otp_v4='1' 标记且尚未写入新版 otpBackfillMigrationKey 时，重新打开应自动增量回填（包括小写混合验证码 6634f0 与繁体中文一次性验证码 555318 并清除误判的微软隐私声明链接）
+	spaceshipID, msTradID, err := func() (int64, int64, error) {
 		tmpSt, oErr := Open(dbFile, vault)
 		if oErr != nil {
-			return 0, false, oErr
+			return 0, 0, oErr
 		}
 		defer tmpSt.Close()
-		return tmpSt.SaveMessage(MessageInsert{
+		spID, _, spErr := tmpSt.SaveMessage(MessageInsert{
 			AccountID:   acc.ID,
 			UID:         568,
 			Subject:     "安全警报：检测到新设备或新位置登录尝试",
@@ -287,17 +287,35 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 			TextBody:    "只需将临时验证码复制并粘贴到 Spaceship 网站上的验证表单中。\n\n6634f0\n\n该代码将在发出请求后三十分钟失效。\n\n用户名：\n\nUser3333",
 			OTPCode:     "",
 		})
+		if spErr != nil {
+			return 0, 0, spErr
+		}
+		tradID, _, tradErr := tmpSt.SaveMessage(MessageInsert{
+			AccountID:   acc.ID,
+			UID:         569,
+			Subject:     "您的一次性驗證碼",
+			FromName:    "Microsoft 帳戶小組",
+			FromAddress: "account-security-noreply@accountprotection.microsoft.com",
+			ToAddress:   "demo.user@example.com",
+			ReceivedAt:  time.Now(),
+			Snippet:     "您的一次性驗證碼為:555318",
+			TextBody:    "您的一次性驗證碼為:555318\n\n隱私權聲明: https://go.microsoft.com/fwlink/?LinkId=521839",
+			OTPCode:     "",
+			VerifyURL:   "https://go.microsoft.com/fwlink/?LinkId=521839",
+		})
+		return spID, tradID, tradErr
 	}()
 	if err != nil {
-		t.Fatalf("插入 Spaceship 待回填邮件失败: %v", err)
+		t.Fatalf("插入待回填邮件失败: %v", err)
 	}
 
 	rawConn, err := sqlOpenForTest(dbFile)
 	if err != nil {
 		t.Fatalf("打开测试连接失败: %v", err)
 	}
-	_, _ = rawConn.Exec(`INSERT OR REPLACE INTO settings(key, value) VALUES('migration_otp_v3', '1')`)
+	_, _ = rawConn.Exec(`INSERT OR REPLACE INTO settings(key, value) VALUES('migration_otp_v4', '1')`)
 	_, _ = rawConn.Exec(`DELETE FROM settings WHERE key = ?`, otpBackfillMigrationKey)
+	_, _ = rawConn.Exec(`DELETE FROM settings WHERE key = ?`, otpMetaBackfillKey)
 	_ = rawConn.Close()
 
 	reopened, err := Open(dbFile, vault)
@@ -323,6 +341,20 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 	}
 	if fixedSpaceship.OTPCode != "6634f0" {
 		t.Fatalf("期望旧库升级自动回填小写混合验证码 6634f0, 实际得到 %q", fixedSpaceship.OTPCode)
+	}
+
+	fixedMSTrad, err := reopened.GetMessage(msTradID)
+	if err != nil {
+		t.Fatalf("读取回填后 Microsoft 繁体验证码邮件失败: %v", err)
+	}
+	if fixedMSTrad.OTPCode != "555318" {
+		t.Fatalf("期望旧库升级自动回填繁体验证码 555318, 实际得到 %q", fixedMSTrad.OTPCode)
+	}
+	if fixedMSTrad.VerifyURL != "" {
+		t.Fatalf("期望旧库升级自动清除误判的微软隐私声明链接, 实际得到 %q", fixedMSTrad.VerifyURL)
+	}
+	if fixedMSTrad.OTPPlatform != "Microsoft" {
+		t.Fatalf("期望旧库升级自动补齐 OTPPlatform=Microsoft, 实际得到 %q", fixedMSTrad.OTPPlatform)
 	}
 }
 

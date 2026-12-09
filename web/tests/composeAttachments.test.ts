@@ -4,7 +4,10 @@ import {
   extractQuotedMessagePreview,
   partitionOutgoingFiles,
 } from '../src/utils/composeAttachments.ts';
-import { MAX_INLINE_IMAGE_PREVIEW_BYTES } from '../src/utils/attachmentPreview.ts';
+import {
+  MAX_INLINE_IMAGE_PREVIEW_BYTES,
+  MAX_INLINE_VIDEO_PREVIEW_BYTES,
+} from '../src/utils/attachmentPreview.ts';
 
 function assert(cond: unknown, msg: string): void {
   if (!cond) {
@@ -224,6 +227,65 @@ assert(
     quotedFallback.inlineImages[0].id === 104 &&
     quotedFallback.extraImageCount === 0,
   'Failed first quoted image should fallback to next valid image and subject summary'
+);
+
+// 6. 待发视频缩略图分组（保序 mediaItems、独立 videoOrder、超大/失败降级）与引用视频预览
+const vid1 = makeFile('PixPin_2026-12-08.mp4', 'video/mp4', 718_000);
+const vid2 = makeFile('demo.mov', 'application/octet-stream', 1_200_000);
+const hugeVid = makeFile(
+  'too-big.mp4',
+  'video/mp4',
+  MAX_INLINE_VIDEO_PREVIEW_BYTES + 2048
+);
+const mixedWithVideo = [img1, vid1, pdf1, vid2, hugeVid];
+const splitWithVideo = partitionOutgoingFiles(mixedWithVideo);
+assert(
+  splitWithVideo.imageItems.length === 1 &&
+    splitWithVideo.videoItems.length === 2 &&
+    splitWithVideo.videoItems[0].videoOrder === 1 &&
+    splitWithVideo.videoItems[0].originalIndex === 1 &&
+    splitWithVideo.videoItems[1].videoOrder === 2 &&
+    splitWithVideo.videoItems[1].originalIndex === 3 &&
+    splitWithVideo.mediaItems.length === 3 &&
+    splitWithVideo.mediaItems[0].kind === 'image' &&
+    splitWithVideo.mediaItems[1].kind === 'video' &&
+    splitWithVideo.mediaItems[2].kind === 'video' &&
+    splitWithVideo.fileItems.length === 2,
+  'Outgoing files should split inline videos with consecutive videoOrder and preserve mediaItems order'
+);
+
+const degradedVideoOutgoing = partitionOutgoingFiles(
+  mixedWithVideo,
+  new Set([vid1])
+);
+assert(
+  degradedVideoOutgoing.videoItems.length === 1 &&
+    degradedVideoOutgoing.videoItems[0].file === vid2 &&
+    degradedVideoOutgoing.videoItems[0].videoOrder === 1 &&
+    degradedVideoOutgoing.fileItems.some(
+      (item) => item.file === vid1 && item.originalIndex === 1
+    ),
+  'Failed outgoing video should gracefully fallback to fileItems'
+);
+
+const quotedVideo = extractQuotedMessagePreview({
+  direction: 'outbound',
+  account_name: 'HF',
+  subject: '录屏反馈',
+  snippet: '',
+  text_body: '',
+  attachments: [
+    { id: 201, filename: 'PixPin_2026-12-08.mp4', content_type: 'video/mp4', size: 718000 },
+    { id: 202, filename: 'shot.png', content_type: 'image/png', size: 42000 },
+  ],
+});
+assert(
+  quotedVideo.inlineVideos.length === 1 &&
+    quotedVideo.inlineImages.length === 1 &&
+    quotedVideo.inlineMedia.length === 2 &&
+    quotedVideo.inlineMedia[0].id === 201 &&
+    quotedVideo.extraMediaCount === 1,
+  'Quoted preview should preserve video and image media order and compute extraMediaCount'
 );
 
 console.log('composeAttachments tests passed');

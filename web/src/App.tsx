@@ -1577,6 +1577,10 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           setEditingAccount(null);
           setAccountModalOpen(true);
         }}
+        onEditAccount={(acc) => {
+          setEditingAccount(acc);
+          setAccountModalOpen(true);
+        }}
         onOpenSettings={() => setSettingsOpen(true)}
         onToggleTheme={toggleQuickTheme}
         onSwitchTelegram={onNavigateTelegram}
@@ -1609,6 +1613,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         editingAccount={liveEditingAccount}
         accounts={accounts}
         onSelectAccount={setEditingAccount}
+        onSyncAccount={handleSyncSingleAccount}
         presets={presets}
         onClose={() => setAccountModalOpen(false)}
         onSaved={() => {

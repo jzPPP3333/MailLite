@@ -34,21 +34,10 @@ import {
 import { IS_LITE_EDITION } from '../edition';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
+import { maskProxyEndpoint } from '../utils/accountDetail';
 import { parseAccountConnectionError } from '../utils/accountError';
 import { shouldHideFeedbackBotForOfficialSelf } from '../utils/officialFeedback';
 import { AccountStatusDot, ProviderBadge } from './ProviderBadge';
-
-function maskProxyEndpoint(raw: string): string {
-  const s = (raw || '').trim();
-  if (!s) return '';
-  try {
-    const withScheme = s.includes('://') ? s : `http://${s}`;
-    const u = new URL(withScheme);
-    return `${u.protocol}//${u.host}`;
-  } catch {
-    return s.replace(/\/\/[^/@]+@/, '//');
-  }
-}
 
 function buildAccountHoverTitle(
   acc: Account,
@@ -63,7 +52,9 @@ function buildAccountHoverTitle(
           acc.custom_proxy
         )}`
       : '';
-  const errHint = acc.last_error ? ` · ${acc.last_error}` : '';
+  const errHint = acc.last_error
+    ? ` · ${acc.last_error}`
+    : ` · ${tr('右键查看邮箱详情', 'Right-click for mailbox details')}`;
   return `${base}${proxyHint}${errHint}`;
 }
 
@@ -470,7 +461,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-tg-text leading-tight truncate">
               <span className="truncate">MailLite</span>
             </div>
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-tg-muted mt-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (accounts.length === 0) {
+                  onOpenAddAccount();
+                  return;
+                }
+                const target =
+                  (selectedAccountId > 0
+                    ? accounts.find((a) => a.id === selectedAccountId)
+                    : undefined) || accounts[0];
+                if (target) onEditAccount(target);
+              }}
+              title={
+                accounts.length === 0
+                  ? tr('尚未添加邮箱 · 点击添加', 'No mailbox yet · Click to add')
+                  : tr('点击查看已添加邮箱详情与配置', 'Click to view connected mailbox details')
+              }
+              className="flex items-center gap-1.5 text-[11px] text-slate-500 hover:text-slate-800 dark:text-tg-muted dark:hover:text-white mt-0.5 cursor-pointer transition-colors max-w-full"
+            >
               <span
                 className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                   sseConnected
@@ -483,21 +493,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   ? tr('重连中...', 'Reconnecting...')
                   : tr(`${accounts.length} 邮箱在线`, `${accounts.length} online`)}
               </span>
-            </div>
+            </button>
           </div>
         </div>
 
         {/* macOS 桌面窗口态：左上角由原生红黄绿三点坐镇，同轴展示轻量实时在线指示胶囊（保持空白区可丝滑拖窗） */}
-        <div
+        <button
+          type="button"
+          onClick={() => {
+            if (accounts.length === 0) {
+              onOpenAddAccount();
+              return;
+            }
+            const target =
+              (selectedAccountId > 0
+                ? accounts.find((a) => a.id === selectedAccountId)
+                : undefined) || accounts[0];
+            if (target) onEditAccount(target);
+          }}
           title={
             !sseConnected
               ? tr('MailLite · 实时通道重连中...', 'MailLite · Reconnecting...')
+              : accounts.length === 0
+              ? tr('MailLite · 点击添加第一个邮箱', 'MailLite · Click to add mailbox')
               : tr(
-                  `MailLite · ${listeningCount} / ${accounts.length} 个邮箱在线监听中`,
-                  `MailLite · ${listeningCount} / ${accounts.length} mailboxes online`
+                  `MailLite · ${listeningCount} / ${accounts.length} 个邮箱在线监听中 · 点击查看邮箱详情`,
+                  `MailLite · ${listeningCount} / ${accounts.length} mailboxes online · Click for details`
                 )
           }
-          className="items-center gap-1.5 shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full bg-black/[0.035] dark:bg-white/[0.055] border border-black/[0.05] dark:border-white/[0.07] text-[11px] font-medium text-slate-600 dark:text-tg-muted tabular-nums desktop-classic-brand-compact"
+          className="items-center gap-1.5 shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full bg-black/[0.035] hover:bg-black/[0.07] dark:bg-white/[0.055] dark:hover:bg-white/[0.1] border border-black/[0.05] dark:border-white/[0.07] text-[11px] font-medium text-slate-600 dark:text-tg-muted tabular-nums desktop-classic-brand-compact cursor-pointer transition-colors"
         >
           <span
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -511,7 +535,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ? tr('重连中', 'Syncing')
               : tr(`${accounts.length} 邮箱`, `${accounts.length} boxes`)}
           </span>
-        </div>
+        </button>
 
         <div className="flex items-center gap-0.5 shrink-0">
           <LangSwitchButton
@@ -877,6 +901,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       onSelectFilter('all', acc.id);
                       onCloseMobile();
                     }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onEditAccount(acc);
+                    }}
                     title={buildAccountHoverTitle(acc, tr)}
                     className={`group relative rounded-[10px] border p-2 flex flex-col gap-1.5 transition-all cursor-pointer overflow-hidden ${activeCls}`}
                   >
@@ -915,7 +944,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             </span>
                           </button>
                         ) : (
-                          <div className="hidden group-hover:flex items-center gap-0.5">
+                          <div
+                            className={`${
+                              active ? 'flex' : 'hidden group-hover:flex'
+                            } items-center gap-0.5`}
+                          >
                             <button
                               type="button"
                               onClick={(e) => {
@@ -939,7 +972,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 e.stopPropagation();
                                 onEditAccount(acc);
                               }}
-                              title={tr('修改账号配置', 'Edit mailbox settings')}
+                              title={tr('查看邮箱详情与配置', 'View mailbox details & settings')}
+                              aria-label={tr('查看邮箱详情与配置', 'View mailbox details & settings')}
                               className="p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-800 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
                             >
                               <SlidersHorizontal className="w-2.5 h-2.5" />
@@ -1062,6 +1096,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     onSelectFilter('all', acc.id);
                     onCloseMobile();
                   }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onEditAccount(acc);
+                  }}
                   title={buildAccountHoverTitle(acc, tr)}
                   className={`group relative flex flex-col gap-1.5 px-2 py-2 rounded-lg text-sm transition-all ${
                     anyDragging ? 'cursor-grabbing' : 'cursor-pointer'
@@ -1109,7 +1148,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                     <div className="flex items-center gap-1 ml-1 shrink-0">
                       {!anyDragging && !hasError && (
-                        <div className="hidden group-hover:flex items-center gap-0.5">
+                        <div
+                          className={`${
+                            active ? 'flex' : 'hidden group-hover:flex'
+                          } items-center gap-0.5`}
+                        >
                           {onFullSyncAccount && !acc.syncing_full && !acc.sync_queued && acc.enabled && (
                             <button
                               onClick={(e) => {
@@ -1153,7 +1196,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               e.stopPropagation();
                               onEditAccount(acc);
                             }}
-                            title={tr('修改账号配置', 'Edit mailbox settings')}
+                            title={tr('查看邮箱详情与配置', 'View mailbox details & settings')}
+                            aria-label={tr('查看邮箱详情与配置', 'View mailbox details & settings')}
                             className="p-1 rounded hover:bg-black/[0.07] text-slate-500 hover:text-slate-900 dark:hover:bg-white/[0.12] dark:text-tg-muted dark:hover:text-white cursor-pointer"
                           >
                             <SlidersHorizontal className="w-3 h-3" />

@@ -114,6 +114,7 @@ interface TelegramChatListProps {
   onLoadMoreThreads?: (manual?: boolean) => void;
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
   onMarkSenderRead: (senderKey: string) => void;
+  onEditSenderAlias?: (thread: SenderThread) => void;
   onOpenCompose: () => void;
   onSyncAll: () => void;
   onSyncAccount: (id: number) => void;
@@ -176,6 +177,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   onLoadMoreThreads,
   onPrefAction,
   onMarkSenderRead,
+  onEditSenderAlias,
   onOpenCompose,
   onSyncAll,
   onSyncAccount,
@@ -523,6 +525,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         onRefreshTriage={onRefreshTriage}
         onOpenCompose={onOpenCompose}
         onSyncAll={onSyncAll}
+        onSyncAccount={onSyncAccount}
         onOpenAddAccount={onOpenAddAccount}
         onEditAccount={onEditAccount}
         onOpenSettings={onOpenSettings}
@@ -914,6 +917,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
           onToggleFolderMembership={onToggleFolderMembership}
           onOpenCreateFolder={onOpenCreateFolder}
           onMarkSenderRead={onMarkSenderRead}
+          onEditSenderAlias={onEditSenderAlias}
         />
       )}
     </aside>

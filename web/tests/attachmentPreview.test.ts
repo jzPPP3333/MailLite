@@ -1,8 +1,15 @@
 import {
   MAX_INLINE_IMAGE_PREVIEW_BYTES,
+  MAX_INLINE_VIDEO_PREVIEW_BYTES,
+  buildVideoPosterSrc,
+  formatMediaDuration,
   getAttachmentPreviewKind,
   partitionMessageAttachments,
+  resolvePreviewGallery,
   shouldInlineDisplayAttachment,
+  shouldInlineMediaAttachment,
+  shouldInlineVideoAttachment,
+  stepPreviewGalleryIndex,
 } from '../src/utils/attachmentPreview.ts';
 
 function assert(cond: unknown, msg: string): void {
@@ -129,6 +136,203 @@ assert(
   degradedSplit.fileAttachments.length === 3 &&
     degradedSplit.fileAttachments[0].id === 102,
   'Failed image should gracefully fallback to fileAttachments card'
+);
+
+// 7. 视频识别、octet-stream 安全回退、超大体积降级与工具函数校验
+assert(
+  getAttachmentPreviewKind({
+    filename: 'PixPin_2026-12-08_21-00-14.mp4',
+    content_type: 'video/mp4',
+    size: 718745,
+  }) === 'video',
+  'MP4 should be recognized as video'
+);
+assert(
+  shouldInlineVideoAttachment({
+    filename: 'PixPin_2026-12-08_21-00-14.mp4',
+    content_type: 'application/octet-stream',
+    size: 718745,
+  }) === true,
+  'MP4 with octet-stream should fallback to inline video'
+);
+assert(
+  shouldInlineVideoAttachment({
+    filename: 'screen-capture.MOV',
+    content_type: '',
+    size: 2_048_000,
+  }) === true,
+  'MOV with empty MIME should fallback to inline video'
+);
+assert(
+  getAttachmentPreviewKind({
+    filename: 'clip.m4v',
+    content_type: 'video/x-m4v',
+    size: 1_024_000,
+  }) === 'video',
+  'video/x-m4v should be recognized as video'
+);
+assert(
+  getAttachmentPreviewKind({
+    filename: 'legacy.avi',
+    content_type: 'video/x-msvideo',
+    size: 1_024_000,
+  }) === null,
+  'Legacy AVI should not be treated as inline browser-safe video'
+);
+
+const hugeMp4 = {
+  id: 205,
+  filename: '4k-recording.mp4',
+  content_type: 'video/mp4',
+  size: MAX_INLINE_VIDEO_PREVIEW_BYTES + 4096,
+};
+assert(
+  getAttachmentPreviewKind(hugeMp4) === 'video',
+  'Oversized MP4 is still previewable in modal'
+);
+assert(
+  shouldInlineVideoAttachment(hugeMp4) === false &&
+    shouldInlineMediaAttachment(hugeMp4) === false,
+  'Oversized MP4 over 25MB should stay as compact file card'
+);
+
+const unknownSizeMp4 = {
+  id: 206,
+  filename: 'unknown-size.mp4',
+  content_type: 'video/mp4',
+  size: 0,
+};
+assert(
+  getAttachmentPreviewKind(unknownSizeMp4) === 'video',
+  'Unknown-size MP4 is still previewable in modal on explicit click'
+);
+assert(
+  shouldInlineVideoAttachment(unknownSizeMp4) === false &&
+    shouldInlineMediaAttachment(unknownSizeMp4) === false,
+  'Unknown-size (0) MP4 must NOT auto-inline probe metadata'
+);
+assert(
+  shouldInlineVideoAttachment({
+    filename: 'missing-size.mp4',
+    content_type: 'video/mp4',
+  }) === false &&
+    shouldInlineVideoAttachment({
+      filename: 'negative-size.mp4',
+      content_type: 'video/mp4',
+      size: -100,
+    }) === false,
+  'Missing or negative size video must NOT auto-inline probe'
+);
+
+const mixedMediaList = [
+  { id: 301, filename: 'shot.png', content_type: 'image/png', size: 120000 },
+  { id: 302, filename: 'demo.mp4', content_type: 'video/mp4', size: 700000 },
+  hugeMp4,
+  unknownSizeMp4,
+  pdfAtt,
+];
+const mixedSplit = partitionMessageAttachments(mixedMediaList);
+assert(
+  mixedSplit.inlineImages.length === 1 &&
+    mixedSplit.inlineVideos.length === 1 &&
+    mixedSplit.inlineMedia.length === 2 &&
+    mixedSplit.inlineMedia[0].id === 301 &&
+    mixedSplit.inlineMedia[1].id === 302 &&
+    mixedSplit.fileAttachments.length === 3,
+  'Mixed attachments should preserve inlineMedia order and keep oversized/unknown-size video & PDF in fileAttachments'
+);
+
+const failedVideoSplit = partitionMessageAttachments(mixedMediaList, { 302: true });
+assert(
+  failedVideoSplit.inlineVideos.length === 0 &&
+    failedVideoSplit.inlineMedia.length === 1 &&
+    failedVideoSplit.fileAttachments.some((a) => a.id === 302),
+  'Failed video thumbnail should gracefully degrade to fileAttachments'
+);
+
+assert(
+  buildVideoPosterSrc('/api/messages/1/attachments/2?inline=1') ===
+    '/api/messages/1/attachments/2?inline=1#t=0.001',
+  'buildVideoPosterSrc should append #t=0.001 for same-origin path'
+);
+assert(
+  buildVideoPosterSrc('/api/messages/1/attachments/2?inline=1#t=2') ===
+    '/api/messages/1/attachments/2?inline=1#t=2',
+  'buildVideoPosterSrc should not duplicate existing fragment'
+);
+assert(
+  buildVideoPosterSrc('blob:http://127.0.0.1:18893/0123-abcd') ===
+    'blob:http://127.0.0.1:18893/0123-abcd#t=0.001',
+  'buildVideoPosterSrc should allow blob: URLs and append #t=0.001'
+);
+assert(
+  buildVideoPosterSrc('blob:http://127.0.0.1:18893/0123-abcd#t=1') ===
+    'blob:http://127.0.0.1:18893/0123-abcd#t=1',
+  'buildVideoPosterSrc should preserve existing fragment on blob: URLs'
+);
+for (const unsafeUrl of [
+  '',
+  '   ',
+  'https://evil.example/video.mp4',
+  'http://evil.example/video.mp4',
+  '//evil.example/video.mp4',
+  '/\\evil.example/video.mp4',
+  'javascript:alert(1)',
+  'data:video/mp4;base64,AAAA',
+  'file:///etc/passwd',
+  'relative/video.mp4',
+  'blob:',
+]) {
+  assert(
+    buildVideoPosterSrc(unsafeUrl) === '',
+    `buildVideoPosterSrc should reject unsafe URL: ${JSON.stringify(unsafeUrl)}`
+  );
+}
+assert(formatMediaDuration(0) === '' && formatMediaDuration(NaN) === '', 'Invalid duration returns empty');
+assert(formatMediaDuration(0.4) === '0:01', 'Sub-second video clamps to 0:01');
+assert(formatMediaDuration(65) === '1:05', '65s formats as 1:05');
+assert(formatMediaDuration(3665) === '1:01:05', '3665s formats as 1:01:05');
+
+// 8. 灯箱多图/视频/多附件画廊筛选与循环翻页
+const galleryState = resolvePreviewGallery(sampleList, sampleList[1]);
+assert(
+  galleryState.items.length === 3 &&
+    galleryState.items.map((x) => x.id).join(',') === '101,102,3' &&
+    galleryState.activeIndex === 1,
+  'Gallery should include only previewable attachments (images + PDF) and locate active item'
+);
+
+const mixedGalleryItems = [
+  mixedMediaList[0],
+  mixedMediaList[1],
+  pdfAtt,
+  sampleList[3],
+];
+const mixedGallery = resolvePreviewGallery(mixedGalleryItems, mixedMediaList[1]);
+assert(
+  mixedGallery.items.length === 3 &&
+    mixedGallery.items.map((x) => x.id).join(',') === '301,302,3' &&
+    mixedGallery.activeIndex === 1,
+  'Mixed gallery should include image, video, and PDF while skipping ZIP'
+);
+
+const missingFallbackGallery = resolvePreviewGallery(
+  [sampleList[3]],
+  sampleList[0]
+);
+assert(
+  missingFallbackGallery.items.length === 1 &&
+    missingFallbackGallery.items[0].id === 101 &&
+    missingFallbackGallery.activeIndex === 0,
+  'Gallery should fallback to single active attachment when list has no previewables'
+);
+
+assert(
+  stepPreviewGalleryIndex(0, 3, -1) === 2 &&
+    stepPreviewGalleryIndex(2, 3, 1) === 0 &&
+    stepPreviewGalleryIndex(1, 3, 1) === 2 &&
+    stepPreviewGalleryIndex(0, 1, 1) === 0,
+  'Gallery index stepping should wrap around safely'
 );
 
 console.log('attachmentPreview tests passed');

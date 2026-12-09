@@ -107,6 +107,12 @@ export function useMailboxSSE(handlers: MailboxSSEHandlers): void {
             }
           } else if (pkt.type === 'host_navigate' && pkt.payload) {
             emitHostNavigateLocal(pkt.payload);
+          } else if (pkt.type === 'oauth_flow_updated' && pkt.payload) {
+            window.dispatchEvent(
+              new CustomEvent('maillite:oauth-flow-updated', {
+                detail: pkt.payload,
+              })
+            );
           }
         } catch {
           // 忽略格式异常的单帧事件

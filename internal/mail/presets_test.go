@@ -83,6 +83,9 @@ func TestOutlookPresetReflectsOAuth2Policy(t *testing.T) {
 	if !strings.Contains(p.AuthHint, "OAuth2") || p.SecondaryURL == "" {
 		t.Fatalf("expected outlook hint and Microsoft policy secondary URL, got hint=%q secondary=%q", p.AuthHint, p.SecondaryURL)
 	}
+	if strings.Contains(strings.ToLower(p.SecondaryURL), "ismsaapp") {
+		t.Fatalf("outlook preset secondary URL must not use deprecated isMSAApp deep link: %s", p.SecondaryURL)
+	}
 }
 
 func TestPresetsBasicAuthAndTransientNoFalseFuse(t *testing.T) {
@@ -141,5 +144,16 @@ func TestPresetsBasicAuthAndTransientNoFalseFuse(t *testing.T) {
 	}
 	if IsAuthFailure(tempOAuth) {
 		t.Fatalf("expected transient OAuthError(ReauthRequired=false) not to classify as auth failure")
+	}
+}
+
+func TestOutlookUserAuthenticatedButNotConnectedHumanize(t *testing.T) {
+	rawErr := errors.New("imap: NO User is authenticated but not connected.")
+	if !IsOutlookMailboxNotConnected(rawErr) {
+		t.Fatalf("expected IsOutlookMailboxNotConnected=true")
+	}
+	msg := HumanizeError("outlook", "outlook.office365.com", "", rawErr)
+	if !strings.Contains(msg, "允许设备和应用使用 IMAP") || !strings.Contains(msg, "User is authenticated but not connected") {
+		t.Fatalf("unexpected humanized message: %s", msg)
 	}
 }

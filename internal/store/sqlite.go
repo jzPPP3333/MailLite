@@ -343,6 +343,7 @@ END;
 			is_archived INTEGER NOT NULL DEFAULT 0,
 			category_override TEXT NOT NULL DEFAULT '',
 			scene_override TEXT NOT NULL DEFAULT '',
+			custom_name TEXT NOT NULL DEFAULT '',
 			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 		);
 		CREATE TABLE IF NOT EXISTS tg_folders (
@@ -425,6 +426,9 @@ END;
 	if err := s.ensureColumn("sender_prefs", "scene_override", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("sender_prefs", "custom_name", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	if err := s.normalizeOutboundMultiRecipientSenderKeys(); err != nil {
 		return err
 	}
@@ -436,7 +440,7 @@ END;
 
 const (
 	otpBackfillBatchSize    = 200
-	otpBackfillMigrationKey = "migration_otp_v4"
+	otpBackfillMigrationKey = "migration_otp_v5"
 )
 
 type otpBackfillPatch struct {
@@ -571,7 +575,7 @@ func (s *Store) applyOTPBackfillBatch(patches []otpBackfillPatch) error {
 	return nil
 }
 
-const otpMetaBackfillKey = "migration_otp_meta_v2"
+const otpMetaBackfillKey = "migration_otp_meta_v3"
 
 type otpMetaPatch struct {
 	id       int64

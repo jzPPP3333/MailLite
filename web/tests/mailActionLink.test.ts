@@ -138,6 +138,17 @@ assert(
   '纯文本通知邮件也应支持提取引导操作链接'
 );
 
+const msPrivacyPlainRes = resolveSmartMailActionLink({
+  subject: '您的一次性驗證碼',
+  htmlBody: '',
+  textBody:
+    '您的一次性驗證碼為:555318\n\n謝謝您!\nMicrosoft 帳戶小組\n隱私權聲明: https://go.microsoft.com/fwlink/?LinkId=521839',
+});
+assert(
+  msPrivacyPlainRes === null,
+  '繁体中文隱私權聲明与微软 fwlink 不应误提为顶部操作链接'
+);
+
 const segments = splitPlainTextWithLinks(
   '请访问 https://box.simular.ai/box?id=1。详情参见 (https://en.wikipedia.org/wiki/Box_(software))！'
 );

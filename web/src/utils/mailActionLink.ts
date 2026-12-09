@@ -30,19 +30,19 @@ const RE_STATIC_ASSET_EXT =
   /\.(?:png|jpe?g|gif|svg|webp|ico|bmp|avif|css|js|mjs|woff2?|ttf|eot|otf|pdf|zip|gz|mp4|mp3)(?:[?#]|$)/i;
 
 const RE_BAD_ACTION_URL_KEYWORDS =
-  /(?:unsubscribe|optout|opt-out|email[-_]?preferences|notification[-_]?settings|manage[-_]?preferences|list-unsubscribe|mailto:|tel:|twitter\.com|facebook\.com|instagram\.com|linkedin\.com|youtube\.com|tiktok\.com|play\.google\.com|apps\.apple\.com|itunes\.apple\.com)/i;
+  /(?:unsubscribe|optout|opt-out|email[-_]?preferences|notification[-_]?settings|manage[-_]?preferences|list-unsubscribe|go\.microsoft\.com\/fwlink|mailto:|tel:|twitter\.com|facebook\.com|instagram\.com|linkedin\.com|youtube\.com|tiktok\.com|play\.google\.com|apps\.apple\.com|itunes\.apple\.com)/i;
 
 const RE_BAD_ACTION_URL_PATH =
   /(?:^|\/)(?:privacy|privacy[-_]?policy|terms|terms[-_]?of[-_]?(?:service|use)|tos|legal|policy|policies|docs|documentation|help|help[-_]?center|support|about|careers|jobs|blog|press|contact|unsubscribe|preferences)(?:\/|$)/i;
 
 const RE_BAD_ANCHOR_EXACT_LABEL =
-  /^(?:退订|取消订阅|管理订阅|订阅偏好|邮件偏好|通知设置|隐私|隐私权|隐私政策|隐私声明|条款|服务条款|使用条款|条款与条件|条款及细则|销售条款|法律|法律声明|法律信息|文档|开发文档|帮助|帮助中心|支持|技术支持|联系我们|联系支持|联系支持部门|联系客服|报告问题|关于|关于我们|博客|加入我们|在浏览器中查看|浏览器中查看|网页版查看|查看网页版|了解更多|进一步了解|了解详情|点按此处|点击此处|点击这里|unsubscribe|manage\s+(?:preferences|subscriptions?)|email\s+preferences|notification\s+settings|privacy|privacy\s+(?:policy|notice|statement)|terms|terms\s+of\s+(?:service|use)|terms\s*(?:&|and)\s*conditions|legal|docs|documentation|help|help\s+center|support|contact|contact\s+(?:us|support)|report\s+(?:a\s+)?problem|about|about\s+us|blog|careers|view\s+in\s+browser|view\s+online|web\s+version|open\s+in\s+browser|learn\s+more|read\s+more|more\s+info|click\s+here|tap\s+here)$/i;
+  /^(?:退订|退訂|取消订阅|取消訂閱|管理订阅|管理訂閱|订阅偏好|訂閱偏好|邮件偏好|郵件偏好|通知设置|通知設定|隐私|隱私|隐私权|隱私權|隐私政策|隱私政策|隐私声明|隱私聲明|隱私權聲明|条款|條款|服务条款|服務條款|使用条款|使用條款|条款与条件|條款與條件|条款及细则|條款及細則|销售条款|銷售條款|法律|法律声明|法律聲明|法律信息|法律資訊|文档|文件|开发文档|開發文件|帮助|幫助|帮助中心|幫助中心|支持|技术支持|技術支援|联系我们|聯絡我們|聯繫我們|联系支持|联系支持部门|联系客服|聯繫客服|报告问题|回報問題|关于|關於|关于我们|關於我們|博客|部落格|加入我们|加入我們|在浏览器中查看|在瀏覽器中檢視|浏览器中查看|网页版查看|查看网页版|了解更多|瞭解更多|进一步了解|進一步瞭解|了解详情|瞭解詳情|点按此处|点击此处|點擊此處|点击这里|點擊這裡|unsubscribe|manage\s+(?:preferences|subscriptions?)|email\s+preferences|notification\s+settings|privacy|privacy\s+(?:policy|notice|statement)|terms|terms\s+of\s+(?:service|use)|terms\s*(?:&|and)\s*conditions|legal|docs|documentation|help|help\s+center|support|contact|contact\s+(?:us|support)|report\s+(?:a\s+)?problem|about|about\s+us|blog|careers|view\s+in\s+browser|view\s+online|web\s+version|open\s+in\s+browser|learn\s+more|read\s+more|more\s+info|click\s+here|tap\s+here)$/i;
 
 const RE_ACTION_VERB_LABEL =
-  /^(?:(?:create|open|view|go\s+to|get\s+started|start|launch|resume|continue|accept|join|manage|review|check|recover|reset|verify|confirm|activate|validate|authorize|approve|sign\s*in|log\s*in|complete|finish|set\s+up|upgrade|renew|download|reply|respond|visit|track|pay|claim|redeem|try|explore)\b|(?:创建|新建|打开|查看|访问|前往|进入|开始|立即(?:开始|体验|查看|前往|登录|处理|验证|确认|激活|续费|升级|创建|评价|回复|使用)|继续|恢复|重置|验证|确认|激活|校验|绑定|登录|授权|批准|接受|加入|管理|升级|续费|下载|回复|完成|设置))/i;
+  /^(?:(?:create|open|view|go\s+to|get\s+started|start|launch|resume|continue|accept|join|manage|review|check|recover|reset|verify|confirm|activate|validate|authorize|approve|sign\s*in|log\s*in|complete|finish|set\s+up|upgrade|renew|download|reply|respond|visit|track|pay|claim|redeem|try|explore)\b|(?:创建|建立|新建|打开|開啟|查看|檢視|访问|前往|进入|進入|开始|開始|立即(?:开始|開始|体验|體驗|查看|檢視|前往|登录|登入|登錄|处理|處理|验证|驗證|确认|確認|激活|啟用|啟動|续费|續費|升级|升級|创建|建立|评价|評價|回复|回覆|使用)|继续|繼續|恢复|恢復|重置|重設|验证|驗證|确认|確認|激活|啟用|啟動|校验|校驗|绑定|綁定|登录|登入|登錄|授权|授權|批准|核准|接受|加入|管理|升级|升級|续费|續費|下载|下載|回复|回覆|完成|设置|設定))/i;
 
 const RE_ZH_LEADING_VERB =
-  /^(?:打开|查看|访问|前往|进入|立即|创建|新建|开始|继续|恢复|重置|验证|确认|激活|校验|绑定|登录|授权|批准|接受|加入|管理|升级|续费|下载|回复|完成|设置)/;
+  /^(?:打开|開啟|查看|檢視|访问|前往|进入|進入|立即|创建|建立|新建|开始|開始|继续|繼續|恢复|恢復|重置|重設|验证|驗證|确认|確認|激活|啟用|啟動|校验|校驗|绑定|綁定|登录|登入|登錄|授权|授權|批准|核准|接受|加入|管理|升级|升級|续费|續費|下载|下載|回复|回覆|完成|设置|設定)/;
 
 const RE_INVISIBLE_CHARS =
   /[\u00ad\u034f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;

@@ -1,10 +1,17 @@
 import {
+  OUTLOOK_ENTRA_REGISTER_URL,
+  OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
   hasNonCommonGlobalTenant,
   isOutlookAccountEndpoint,
+  isPublicCompatOutlookClientId,
+  isTerminalOAuthPollError,
+  resolveEffectiveOutlookClientId,
   resolveEffectiveTenantLabel,
+  resolveOutlookPostAuthAction,
   resolveTenantForSubmit,
   resolveTenantSelectValue,
   shouldAcceptOAuthFlowPollResult,
+  shouldAutoCollapseAppConfig,
   shouldAutoSwitchToOutlookOAuth,
   shouldCommitStartedOAuthFlow,
   shouldSubmitManualCallbackOnKeyDown,
@@ -265,6 +272,229 @@ function assert(cond: unknown, msg: string): void {
       basicAuthDisabled: true,
     }) === false,
     'custom non-M365 IMAP server with basicAuthDisabled must not auto-switch to Microsoft OAuth2'
+  );
+}
+
+// 6. 公共兼容配置（Thunderbird）识别、废弃注册链接防回归与面板防误折叠
+{
+  assert(
+    !OUTLOOK_ENTRA_REGISTER_URL.toLowerCase().includes('ismsaapp'),
+    'Entra registration URL must never use deprecated isMSAApp=true deep link'
+  );
+  assert(
+    OUTLOOK_ENTRA_REGISTER_URL.startsWith('https://entra.microsoft.com/'),
+    'Entra registration URL should point to Microsoft Entra admin center'
+  );
+  assert(
+    isPublicCompatOutlookClientId(OUTLOOK_PUBLIC_COMPAT_CLIENT_ID) === true,
+    'exact public compat client id should be recognized'
+  );
+  assert(
+    isPublicCompatOutlookClientId(`  ${OUTLOOK_PUBLIC_COMPAT_CLIENT_ID.toUpperCase()}  `) === true,
+    'public compat client id matching should be case- and whitespace-insensitive'
+  );
+  assert(
+    isPublicCompatOutlookClientId('11111111-2222-3333-4444-555555555555') === false,
+    'custom Entra client id must not be treated as public compat id'
+  );
+
+  // 空表单手动打字输入首字符时，不能把应用配置面板突然折叠掉
+  assert(
+    shouldAutoCollapseAppConfig({
+      alreadyAutoCollapsed: false,
+      inputClientId: 'a',
+      editingAccountClientId: '',
+      globalClientId: '',
+    }) === false,
+    'typing into empty form must not auto-collapse app config panel'
+  );
+  // 异步拉取到全局 Client ID 且用户未开始手动输入时，应自动折叠面板保持简洁
+  assert(
+    shouldAutoCollapseAppConfig({
+      alreadyAutoCollapsed: false,
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
+    }) === true,
+    'loading global default client id should auto-collapse panel once'
+  );
+  // 已经自动折叠过后，不再重复强行折叠
+  assert(
+    shouldAutoCollapseAppConfig({
+      alreadyAutoCollapsed: true,
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
+    }) === false,
+    'already auto-collapsed panel must not be re-collapsed'
+  );
+
+  // 开箱零注册默认解析：浏览器模式未配置时自动回落 Thunderbird 公共兼容 ID；导入 Token 模式不隐式填充
+  {
+    const freshBrowser = resolveEffectiveOutlookClientId({
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: '',
+      inputSource: 'browser',
+      preferCustomApp: false,
+    });
+    assert(
+      freshBrowser.clientId === OUTLOOK_PUBLIC_COMPAT_CLIENT_ID &&
+        freshBrowser.isImplicitPublicCompat === true,
+      'fresh browser flow without clientId should default to public compat profile'
+    );
+
+    const customOptIn = resolveEffectiveOutlookClientId({
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: '',
+      inputSource: 'browser',
+      preferCustomApp: true,
+    });
+    assert(
+      customOptIn.clientId === '' && customOptIn.isImplicitPublicCompat === false,
+      'preferCustomApp=true must allow entering custom Entra client id without implicit fallback'
+    );
+
+    const tokenMode = resolveEffectiveOutlookClientId({
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: '',
+      inputSource: 'token',
+      preferCustomApp: false,
+    });
+    assert(
+      tokenMode.clientId === '' && tokenMode.isImplicitPublicCompat === false,
+      'import refresh token mode must never implicitly inject third-party client id'
+    );
+
+    const withGlobal = resolveEffectiveOutlookClientId({
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: '11111111-2222-3333-4444-555555555555',
+      inputSource: 'browser',
+      preferCustomApp: false,
+    });
+    assert(
+      withGlobal.clientId === '11111111-2222-3333-4444-555555555555' &&
+        withGlobal.isImplicitPublicCompat === false,
+      'configured global/official clientId must always take precedence over public compat fallback'
+    );
+
+    const switchFromGlobalCompat = resolveEffectiveOutlookClientId({
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
+      inputSource: 'browser',
+      preferCustomApp: true,
+    });
+    assert(
+      switchFromGlobalCompat.clientId === '' &&
+        switchFromGlobalCompat.isImplicitPublicCompat === false,
+      'preferCustomApp=true must escape saved global Thunderbird compat clientId'
+    );
+
+    const switchFromEditingCompat = resolveEffectiveOutlookClientId({
+      inputClientId: '',
+      editingAccountClientId: OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
+      globalClientId: OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
+      inputSource: 'browser',
+      preferCustomApp: true,
+    });
+    assert(
+      switchFromEditingCompat.clientId === '' &&
+        switchFromEditingCompat.isImplicitPublicCompat === false,
+      'preferCustomApp=true must escape editing account Thunderbird compat clientId'
+    );
+  }
+}
+
+// 9. 授权回调完成后的自动落库与邮箱冲突守卫 + 轮询终态错误识别
+{
+  // 9.1 新建账号未手填邮箱但微软返回了 resolvedEmail -> 自动回填并自动保存
+  const autoFillSave = resolveOutlookPostAuthAction({
+    isEditing: false,
+    currentEmail: '',
+    resolvedEmail: 'alice@outlook.com',
+  });
+  assert(
+    autoFillSave.action === 'auto_save' &&
+      autoFillSave.effectiveEmail === 'alice@outlook.com' &&
+      autoFillSave.mismatch === false,
+    'new account with resolvedEmail should auto-save with resolved email'
+  );
+
+  // 9.2 新建账号手填邮箱与授权邮箱一致（忽略大小写）-> 自动保存
+  const matchingSave = resolveOutlookPostAuthAction({
+    isEditing: false,
+    currentEmail: 'Alice@Outlook.com ',
+    resolvedEmail: 'alice@outlook.com',
+  });
+  assert(
+    matchingSave.action === 'auto_save' &&
+      matchingSave.effectiveEmail === 'Alice@Outlook.com' &&
+      matchingSave.mismatch === false,
+    'new account with case-insensitive matching email should auto-save'
+  );
+
+  // 9.3 新建账号手填邮箱与授权账号不一致 -> 阻止错配保存并提示冲突
+  const mismatch = resolveOutlookPostAuthAction({
+    isEditing: false,
+    currentEmail: 'wrong@outlook.com',
+    resolvedEmail: 'real@outlook.com',
+  });
+  assert(
+    mismatch.action === 'email_mismatch' && mismatch.mismatch === true,
+    'new account with mismatched typed vs authorized email must not auto-save blindly'
+  );
+
+  // 9.4 新建账号未手填且未返回邮箱 -> 提示补填邮箱
+  const needEmail = resolveOutlookPostAuthAction({
+    isEditing: false,
+    currentEmail: '',
+    resolvedEmail: '',
+  });
+  assert(
+    needEmail.action === 'need_email' && needEmail.effectiveEmail === '',
+    'missing both typed and resolved email should request email input'
+  );
+
+  // 9.5 新建账号存在表单阻断错误（如自定义代理留空）-> 保留手动保存
+  const blocked = resolveOutlookPostAuthAction({
+    isEditing: false,
+    currentEmail: 'alice@outlook.com',
+    resolvedEmail: 'alice@outlook.com',
+    hasBlockingFormError: true,
+  });
+  assert(
+    blocked.action === 'manual_save',
+    'blocking form error must defer to manual save'
+  );
+
+  // 9.6 编辑模式不自动提交，但仍检测授权账号不一致
+  const editingMismatch = resolveOutlookPostAuthAction({
+    isEditing: true,
+    currentEmail: 'a@outlook.com',
+    editingAccountEmail: 'a@outlook.com',
+    resolvedEmail: 'b@outlook.com',
+  });
+  assert(
+    editingMismatch.action === 'manual_save' && editingMismatch.mismatch === true,
+    'editing mode should stay manual_save and flag email mismatch'
+  );
+
+  // 9.7 轮询终态错误识别
+  assert(
+    isTerminalOAuthPollError(new Error('授权会话不存在或已过期')) === true,
+    'expired flow error should be treated as terminal'
+  );
+  assert(
+    isTerminalOAuthPollError(new Error('HTTP 404 Not Found')) === true,
+    '404 error should be treated as terminal'
+  );
+  assert(
+    isTerminalOAuthPollError(new Error('Failed to fetch')) === false,
+    'transient network error should not immediately abort polling'
   );
 }
 

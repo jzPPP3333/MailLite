@@ -8,6 +8,36 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.4] - 2026-12-09
+
+### 🇨🇳 更新说明（简体中文）
+
+#### 新增与改进
+- **全视图视频缩略图与灯箱播放**：`/` 与 `/tg` 支持 MP4 / WebM / MOV / OGG 附件首帧缩略图与灯箱内嵌播放，后端支持按需 Range 流式传输、目录边界校验与单附件 64 MB 体积护栏。
+- **76px 紧凑迷你图、`图1 / 视频1` 角标与多附件灯箱**：将 `/tg` 气泡内图片与视频收紧为 76px 限高横排迷你条，全视图统一左下角 `图1 / 视频1` 独立编号，支持灯箱 `← / →` 翻页。
+- **已添加邮箱详情卡片与多入口直达**：编辑弹窗顶部新增邮箱状态、认证、代理与同步详情总览卡片并开放全量切换；`/tg` 顶栏 `N 邮箱`、`/` 侧边栏与 `⌘K` 均可直接查看邮箱详情。
+- **`/tg` 联系人备注别名与顶栏去重**：支持在右侧详情抽屉为发件人设置或清除备注别名（清除后恢复原始发件人姓名），当显示名与邮箱一致时自动隐藏顶栏重复副标题。
+
+#### 问题修复
+- **Outlook 零配置直登、自动入库与令牌自愈**：替换废弃的 Entra 引导链接，默认提供可切回自建应用的 Thunderbird 公共兼容配置；授权回调后自动落库、补换纯 IMAP 令牌并跳过网易 IMAP ID 探测。
+- **繁体中文及日韩验证码提取与链接去误判**：补齐繁体中文（如微软一次性驗證碼）与日韩验证码及有效期识别，过滤 `go.microsoft.com/fwlink` 隐私链接误判，升级重启后自动回填存量邮件。
+- **`/tg` 多账号漏斗筛选修复**：修复跨箱联系人在单账号视图下漏斗仅显示单账号、切回全部邮箱污染分布计数及跨账号切换飞行期消息串扰的问题。
+
+### 🌐 What's New (English)
+
+#### Added & Changed
+- **Inline Video Thumbnails & Lightbox Playback**: Added MP4 / WebM / MOV / OGG first-frame thumbnails and lightbox streaming across `/` and `/tg`, backed by HTTP Range streaming, directory boundary checks, and a 64 MB on-demand cap.
+- **76px Compact Media Strip, Badges & Gallery Navigation**: Compacted `/tg` bubble images and videos into a 76px horizontal strip with `Img` / `Video` index badges across views and `← / →` lightbox gallery navigation.
+- **Mailbox Detail Summary Card & Unified Entries**: Added a top runtime/connection summary card and full account switcher in `AccountModal`, with direct access from `/tg` topbar popovers, `/` sidebar cards, and `⌘K`.
+- **`/tg` Contact Aliases & Header Deduplication**: Added editable per-sender aliases in the contact inspector (restoring the original sender name when cleared) and hid duplicate email subtitles in chat headers.
+
+#### Fixed
+- **Outlook Zero-Setup OAuth2, Auto-Save & Token Recovery**: Replaced the deprecated Entra link, defaulted to a Thunderbird compat profile (switchable to custom apps), auto-saved authorized accounts, refreshed IMAP tokens, and skipped NetEase IMAP ID.
+- **Traditional Chinese & CJK OTP Extraction**: Added Traditional Chinese and CJK verification code and TTL rules, filtered `go.microsoft.com/fwlink` privacy links from verify actions, and backfilled existing mail on restart.
+- **`/tg` Multi-Account Funnel Switcher**: Fixed cross-account threads showing only one account in scoped views, prevented stale breakdown cache writes on scope reset, and guarded SSE merges while switching scopes.
+
+---
+
 ## [v1.3.3] - 2026-12-08
 
 ### 🇨🇳 更新说明（简体中文）

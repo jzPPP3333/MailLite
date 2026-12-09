@@ -24,12 +24,15 @@ import {
 } from '../../api/client';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
+import { openExternalUrl } from '../../platform/bridge';
 import { parseAccountConnectionError } from '../../utils/accountError';
 import {
+  resolveOutlookPostAuthAction,
   resolveTenantForSubmit,
   shouldAutoSwitchToOutlookOAuth,
 } from '../../utils/outlookOAuthState';
 import { ProviderBadge } from '../ProviderBadge';
+import { AccountDetailSummaryCard } from './AccountDetailSummaryCard';
 import { FullSyncSection } from './FullSyncSection';
 import {
   OutlookOAuthPanel,
@@ -43,6 +46,7 @@ export interface SingleAccountFormProps {
   localizedPresets: ProviderPreset[];
   onBackToPicker: () => void;
   onSaved: () => void;
+  onSyncAccount?: (id: number) => void;
   onCompletedCurrentAccount?: (completedEmail: string) => boolean;
   onClose: () => void;
 }
@@ -54,6 +58,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   localizedPresets,
   onBackToPicker,
   onSaved,
+  onSyncAccount,
   onCompletedCurrentAccount,
   onClose,
 }) => {
@@ -90,12 +95,22 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     null
   );
   const [saving, setSaving] = useState(false);
+  const [autoSavingOAuth, setAutoSavingOAuth] = useState(false);
   const [allowForceSave, setAllowForceSave] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const initializedTargetKeyRef = useRef<string | null>(null);
+  const emailInputRef = useRef<HTMLInputElement | null>(null);
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const parsedEditingError = useMemo(
     () =>
@@ -326,8 +341,142 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     }
   };
 
+  const buildAccountPayload = (overrides?: {
+    email?: string;
+    oauthTicket?: string;
+    oauthClientId?: string;
+    oauthTenant?: string;
+  }): AccountInput => {
+    const limitNum = Number(initialFetchLimit);
+    const effectiveEmail = (overrides?.email ?? email).trim();
+    const effectiveClientId = (overrides?.oauthClientId ?? oauthClientId).trim();
+    const effectiveTenantInput = overrides?.oauthTenant ?? oauthTenant;
+    const effectiveTicket = overrides?.oauthTicket ?? oauthTicket;
+    const base: AccountInput = {
+      email: effectiveEmail,
+      display_name: displayName.trim(),
+      provider,
+      imap_host: imapHost.trim(),
+      imap_port: Number(imapPort) || 993,
+      auth_type: authType,
+      password: authType === 'password' ? password : '',
+      proxy_mode: proxyMode,
+      custom_proxy: customProxy.trim(),
+      initial_fetch_limit: limitNum < 0 ? -1 : limitNum || 50,
+      enabled,
+    };
+    if (authType === 'oauth2') {
+      base.oauth_provider = 'outlook';
+      if (effectiveClientId) base.oauth_client_id = effectiveClientId;
+      if (oauthClientSecret.trim()) {
+        base.oauth_client_secret = oauthClientSecret.trim();
+      }
+      const submitTenant = resolveTenantForSubmit(
+        effectiveTenantInput,
+        globalOutlookTenant,
+        editingAccount?.oauth_tenant
+      );
+      if (submitTenant) base.oauth_tenant = submitTenant;
+      if (overrides?.oauthTicket) {
+        base.oauth_ticket = overrides.oauthTicket;
+      } else if (oauthInputSource === 'browser' && effectiveTicket) {
+        base.oauth_ticket = effectiveTicket;
+      } else if (oauthInputSource === 'token' && oauthRefreshToken.trim()) {
+        base.oauth_refresh_token = oauthRefreshToken.trim();
+      }
+    }
+    if (!IS_LITE_EDITION) {
+      const parsedSmtpPort = Number(smtpPortInput);
+      base.smtp_host = smtpHost.trim();
+      base.smtp_port = parsedSmtpPort > 0 ? parsedSmtpPort : 0;
+    }
+    return base;
+  };
+
+  const submittingRef = useRef(false);
+
+  const persistAccount = async (payload: AccountInput) => {
+    if (editingAccount) {
+      await api.updateAccount(editingAccount.id, payload);
+    } else {
+      await api.createAccount(payload);
+    }
+    onSaved();
+    if (editingAccount && onCompletedCurrentAccount?.(editingAccount.email)) {
+      return;
+    }
+    onClose();
+  };
+
+  const autoSaveOAuthRef = useRef<
+    (res: OutlookOAuthAuthorizedPayload) => Promise<void>
+  >(async () => {});
+  autoSaveOAuthRef.current = async (res: OutlookOAuthAuthorizedPayload) => {
+    const hasBlockingFormError =
+      !imapHost.trim() || (proxyMode === 'custom' && !customProxy.trim());
+    const decision = resolveOutlookPostAuthAction({
+      isEditing: Boolean(editingAccount),
+      currentEmail: email,
+      editingAccountEmail: editingAccount?.email,
+      resolvedEmail: res.resolvedEmail,
+      hasBlockingFormError,
+    });
+
+    if (!editingAccount && !email.trim() && res.resolvedEmail) {
+      setEmail(res.resolvedEmail);
+    }
+
+    if (decision.action === 'need_email') {
+      setErrorMsg(
+        tr(
+          'Microsoft 授权已成功，但未自动返回邮箱地址。请在上方填写您的 Outlook 邮箱地址后点击右下角「保存」。',
+          'Microsoft sign-in succeeded, but no email address was returned. Please enter your Outlook email above and click Save.'
+        )
+      );
+      window.requestAnimationFrame(() => {
+        emailInputRef.current?.focus();
+      });
+      return;
+    }
+
+    if (decision.action !== 'auto_save') {
+      return;
+    }
+    if (submittingRef.current) {
+      return;
+    }
+
+    submittingRef.current = true;
+    setAutoSavingOAuth(true);
+    setSaving(true);
+    setErrorMsg('');
+    try {
+      const payload = buildAccountPayload({
+        email: decision.effectiveEmail,
+        oauthTicket: res.ticket,
+        oauthClientId: oauthClientId.trim() || res.clientId || '',
+        oauthTenant: oauthTenant.trim() || res.tenant || '',
+      });
+      await persistAccount(payload);
+    } catch (err: unknown) {
+      if (!mountedRef.current) return;
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : tr('自动保存邮箱失败，请点击右下角「保存」重试', 'Failed to auto-save mailbox. Click Save below to retry.')
+      );
+    } finally {
+      submittingRef.current = false;
+      if (mountedRef.current) {
+        setAutoSavingOAuth(false);
+        setSaving(false);
+      }
+    }
+  };
+
   const handleOAuthAuthorized = useCallback(
     (res: OutlookOAuthAuthorizedPayload) => {
+      setOauthInputSource('browser');
       setOauthTicket(res.ticket);
       setOauthAuthorizedMeta({
         resolvedEmail: res.resolvedEmail,
@@ -342,12 +491,10 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       if (res.tenant && !oauthTenant.trim()) {
         setOauthTenant(res.tenant);
       }
-      if (res.resolvedEmail) {
-        setEmail((prev) => (prev.trim() ? prev : res.resolvedEmail || ''));
-      }
       setTestResult(null);
       setErrorMsg('');
       setAllowForceSave(false);
+      void autoSaveOAuthRef.current(res);
     },
     [oauthClientId, oauthTenant]
   );
@@ -355,48 +502,73 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   const handleClearOAuthAuthorized = useCallback(() => {
     setOauthTicket('');
     setOauthAuthorizedMeta(null);
+    setAutoSavingOAuth(false);
   }, []);
 
-  const buildAccountPayload = (): AccountInput => {
-    const limitNum = Number(initialFetchLimit);
-    const base: AccountInput = {
-      email: email.trim(),
-      display_name: displayName.trim(),
-      provider,
-      imap_host: imapHost.trim(),
-      imap_port: Number(imapPort) || 993,
-      auth_type: authType,
-      password: authType === 'password' ? password : '',
-      proxy_mode: proxyMode,
-      custom_proxy: customProxy.trim(),
-      initial_fetch_limit: limitNum < 0 ? -1 : limitNum || 50,
-      enabled,
-    };
-    if (authType === 'oauth2') {
-      base.oauth_provider = 'outlook';
-      if (oauthClientId.trim()) base.oauth_client_id = oauthClientId.trim();
-      if (oauthClientSecret.trim()) {
-        base.oauth_client_secret = oauthClientSecret.trim();
+  const applyResolvedEmailRef = useRef<(resolved: string) => void>(() => {});
+  applyResolvedEmailRef.current = (resolved: string) => {
+    setEmail(resolved);
+    setTestResult(null);
+    setErrorMsg('');
+    setAllowForceSave(false);
+    if (!editingAccount) {
+      if (!imapHost.trim()) {
+        setAdvancedOpen(true);
+        setErrorMsg(tr('请填写 IMAP 服务器地址', 'Please enter IMAP host'));
+        return;
       }
-      const submitTenant = resolveTenantForSubmit(
-        oauthTenant,
-        globalOutlookTenant,
-        editingAccount?.oauth_tenant
-      );
-      if (submitTenant) base.oauth_tenant = submitTenant;
-      if (oauthInputSource === 'browser' && oauthTicket) {
-        base.oauth_ticket = oauthTicket;
-      } else if (oauthInputSource === 'token' && oauthRefreshToken.trim()) {
-        base.oauth_refresh_token = oauthRefreshToken.trim();
+      if (proxyMode === 'custom' && !customProxy.trim()) {
+        setAdvancedOpen(true);
+        setErrorMsg(
+          tr(
+            '当前已选择自定义独立代理，请先填写有效的代理地址',
+            'Custom proxy mode requires a valid proxy URL'
+          )
+        );
+        return;
       }
+      if (submittingRef.current) {
+        return;
+      }
+      submittingRef.current = true;
+      setAutoSavingOAuth(true);
+      setSaving(true);
+      const payload = buildAccountPayload({
+        email: resolved,
+        oauthTicket,
+        oauthClientId: oauthClientId.trim() || oauthAuthorizedMeta?.clientId || '',
+        oauthTenant: oauthTenant.trim() || oauthAuthorizedMeta?.tenant || '',
+      });
+      void persistAccount(payload)
+        .catch((err: unknown) => {
+          if (!mountedRef.current) return;
+          setErrorMsg(
+            err instanceof Error ? err.message : tr('保存失败', 'Failed to save')
+          );
+        })
+        .finally(() => {
+          submittingRef.current = false;
+          if (mountedRef.current) {
+            setAutoSavingOAuth(false);
+            setSaving(false);
+          }
+        });
     }
-    if (!IS_LITE_EDITION) {
-      const parsedSmtpPort = Number(smtpPortInput);
-      base.smtp_host = smtpHost.trim();
-      base.smtp_port = parsedSmtpPort > 0 ? parsedSmtpPort : 0;
-    }
-    return base;
   };
+
+  const oauthEmailMismatch = useMemo(() => {
+    if (!oauthTicket) return null;
+    const typed = email.trim();
+    const resolved = (oauthAuthorizedMeta?.resolvedEmail || '').trim();
+    if (!typed || !resolved || typed.toLowerCase() === resolved.toLowerCase()) {
+      return null;
+    }
+    return {
+      typedEmail: typed,
+      resolvedEmail: resolved,
+      onUseResolvedEmail: () => applyResolvedEmailRef.current(resolved),
+    };
+  }, [oauthTicket, email, oauthAuthorizedMeta?.resolvedEmail]);
 
   const handleTest = async () => {
     if (proxyMode === 'custom' && !customProxy.trim()) {
@@ -429,19 +601,6 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     } finally {
       setTesting(false);
     }
-  };
-
-  const persistAccount = async (payload: AccountInput) => {
-    if (editingAccount) {
-      await api.updateAccount(editingAccount.id, payload);
-    } else {
-      await api.createAccount(payload);
-    }
-    onSaved();
-    if (editingAccount && onCompletedCurrentAccount?.(editingAccount.email)) {
-      return;
-    }
-    onClose();
   };
 
   const validateBeforeSubmit = (): boolean => {
@@ -485,9 +644,10 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
 
   const handleSaveSingle = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!validateBeforeSubmit()) {
+    if (submittingRef.current || !validateBeforeSubmit()) {
       return;
     }
+    submittingRef.current = true;
     setSaving(true);
     setErrorMsg('');
     try {
@@ -510,14 +670,18 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         err instanceof Error ? err.message : tr('保存失败', 'Failed to save')
       );
     } finally {
-      setSaving(false);
+      submittingRef.current = false;
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 
   const handleForceSaveWithoutVerify = async () => {
-    if (!validateBeforeSubmit()) {
+    if (submittingRef.current || !validateBeforeSubmit()) {
       return;
     }
+    submittingRef.current = true;
     setSaving(true);
     setErrorMsg('');
     try {
@@ -527,7 +691,10 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         err instanceof Error ? err.message : tr('保存失败', 'Failed to save')
       );
     } finally {
-      setSaving(false);
+      submittingRef.current = false;
+      if (mountedRef.current) {
+        setSaving(false);
+      }
     }
   };
 
@@ -580,6 +747,14 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         </div>
       )}
 
+      {editingAccount && (
+        <AccountDetailSummaryCard
+          account={editingAccount}
+          preset={currentPreset}
+          onSyncAccount={onSyncAccount}
+        />
+      )}
+
       {/* 异常账号专属：完整失败原因诊断与分步重新认证引导卡（零省略号截断） */}
       {parsedEditingError && (
         <div className="p-3.5 rounded-xl border border-rose-200/90 bg-rose-50/85 text-rose-950 dark:border-rose-500/35 dark:bg-rose-950/35 dark:text-rose-100 space-y-2.5">
@@ -630,6 +805,11 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                         '该邮局服务器已停用基本认证（Basic Auth / 应用密码不可用）。请检查邮局安全设置或联系管理员确认是否强制要求 OAuth2；若为托管在 Microsoft 365 的自定义域名邮箱，可切换至下方「Microsoft OAuth2」登录恢复收信。',
                         'This mail provider has disabled Basic Authentication (app passwords are not accepted). Check your provider security settings or contact your mail administrator; if this custom domain is hosted on Microsoft 365, switch to Microsoft OAuth2 below to restore mail sync.'
                       )
+                  : parsedEditingError.imapDisabledOnProvider
+                  ? tr(
+                      '您的 Microsoft OAuth2 登录本身已经成功，但微软服务器拒绝打开邮箱会话。请点击下方按钮登录网页版 Outlook，进入「设置 → 邮件 → 转发和 IMAP」，打开「允许设备和应用使用 IMAP」并保存（新注册账号需先进入网页版邮箱初始化），随后回到此处点「验证并重新连接」。',
+                      'Your Microsoft OAuth2 sign-in succeeded, but Microsoft rejected the IMAP mailbox session. Click below to open Outlook on the web → Settings → Mail → Forwarding and IMAP, enable "Let devices and apps use IMAP", save, and then click "Verify & Reconnect".'
+                    )
                   : parsedEditingError.oauthReauthNeeded
                   ? tr(
                       '该账号的 Microsoft OAuth2 授权或 Refresh Token 已失效（如修改过密码、被管理员撤销或长期未刷新）。请点击下方「重新通过 Microsoft 浏览器登录」或更换有效 Refresh Token 后点击保存。',
@@ -640,6 +820,28 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                       'How to re-authenticate: ① Generate a new App Password / Auth Code via your provider link below (not your regular login password); ② Paste it into the password field below and click "Verify & Reconnect".'
                     )}
               </div>
+              {parsedEditingError.imapDisabledOnProvider && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void openExternalUrl(
+                        currentPreset?.auth_url ||
+                          'https://outlook.live.com/mail/0/options/mail/forwarding'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0078d4] hover:bg-[#106ebe] text-white text-[11.5px] font-semibold shadow-2xs transition-colors cursor-pointer"
+                  >
+                    <span>
+                      {tr(
+                        '前往 Outlook 开启 IMAP 开关',
+                        'Open Outlook IMAP Settings'
+                      )}
+                    </span>
+                    <ExternalLink className="w-3 h-3 opacity-90" />
+                  </button>
+                </div>
+              )}
               {authType === 'password' &&
                 currentPreset &&
                 (currentPreset.auth_url || currentPreset.secondary_url) && (
@@ -708,6 +910,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           {tr('邮箱地址', 'Email Address')}
         </label>
         <input
+          ref={emailInputRef}
           type="email"
           required
           autoFocus={!editingAccount}
@@ -801,6 +1004,8 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           authorizedMeta={oauthAuthorizedMeta}
           onAuthorized={handleOAuthAuthorized}
           onClearAuthorized={handleClearOAuthAuthorized}
+          autoSaving={autoSavingOAuth}
+          emailMismatch={oauthEmailMismatch}
           isReauthNeeded={Boolean(
             parsedEditingError?.basicAuthDisabled || parsedEditingError?.oauthReauthNeeded
           )}
@@ -1193,6 +1398,28 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                     {parsedTestError.rawDetail}
                   </div>
                 )}
+                {parsedTestError?.imapDisabledOnProvider && (
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void openExternalUrl(
+                          currentPreset?.auth_url ||
+                            'https://outlook.live.com/mail/0/options/mail/forwarding'
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0078d4] hover:bg-[#106ebe] text-white text-[11px] font-semibold shadow-2xs transition-colors cursor-pointer"
+                    >
+                      <span>
+                        {tr(
+                          '前往 Outlook 开启 IMAP 开关',
+                          'Open Outlook IMAP Settings'
+                        )}
+                      </span>
+                      <ExternalLink className="w-3 h-3 opacity-90" />
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1254,7 +1481,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
 
           <button
             type="button"
-            disabled={testing || saving || !email.trim()}
+            disabled={testing || saving || autoSavingOAuth || (!email.trim() && !oauthTicket)}
             onClick={handleTest}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium disabled:opacity-50 cursor-pointer"
           >
@@ -1268,7 +1495,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
 
           <button
             type="submit"
-            disabled={saving || testing}
+            disabled={saving || testing || autoSavingOAuth}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium disabled:opacity-50 cursor-pointer"
           >
             {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}

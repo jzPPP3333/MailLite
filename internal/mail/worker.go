@@ -799,7 +799,8 @@ func (w *AccountWorker) getOAuthAccessToken(ctx context.Context, acc *store.Acco
 		return "", err
 	}
 	if !forceRefresh && strings.TrimSpace(cred.AccessToken) != "" &&
-		!cred.ExpiresAt.IsZero() && time.Now().UTC().Add(oauthTokenRefreshLeadTime).Before(cred.ExpiresAt) {
+		!cred.ExpiresAt.IsZero() && time.Now().UTC().Add(oauthTokenRefreshLeadTime).Before(cred.ExpiresAt) &&
+		isTokenSuitableForOutlookIMAP(cred.AccessToken, cred.Scope) {
 		return cred.AccessToken, nil
 	}
 	settings, _ := w.store.GetSettings()
@@ -924,7 +925,7 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 	}
 	defer cleanupSession()
 
-	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || client.Caps().Has(imap.CapID) {
+	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || (!isOutlookEndpoint(acc.Provider, acc.IMAPHost) && client.Caps().Has(imap.CapID)) {
 		_ = sendClientID(ctx, client, rawConn)
 	}
 

@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func sortSenderThreads(list []SenderThread, sortBy string) {
@@ -257,6 +258,98 @@ func normalizeSenderPeerFields(t *SenderThread, peerName, peerAddr, latestFromNa
 	return peerAddr
 }
 
+func appendSenderThreadSearchCondition(where *[]string, args *[]any, rawSearch string) {
+	kw := strings.TrimSpace(rawSearch)
+	if kw == "" {
+		return
+	}
+	aliasSub := fmt.Sprintf("(%s) IN (SELECT sender_key FROM sender_prefs WHERE custom_name != '' AND LOWER(custom_name) LIKE ?)", SenderKeyExpr)
+	aliasLike := "%" + strings.ToLower(kw) + "%"
+	if utf8.RuneCountInString(kw) >= 3 {
+		escaped := `"` + strings.ReplaceAll(kw, `"`, `""`) + `"`
+		*where = append(*where, "(m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) OR a.email LIKE ? OR "+aliasSub+")")
+		*args = append(*args, escaped, "%"+kw+"%", aliasLike)
+	} else {
+		like := "%" + kw + "%"
+		*where = append(*where, "(m.subject LIKE ? OR m.from_name LIKE ? OR m.from_address LIKE ? OR m.to_address LIKE ? OR m.text_body LIKE ? OR m.otp_code LIKE ? OR a.email LIKE ? OR "+aliasSub+")")
+		*args = append(*args, like, like, like, like, like, like, like, aliasLike)
+	}
+}
+
+func sortUniqueAccountIDs(ids []int64) []int64 {
+	if len(ids) == 0 {
+		return nil
+	}
+	cp := make([]int64, len(ids))
+	copy(cp, ids)
+	sort.Slice(cp, func(i, j int) bool { return cp[i] < cp[j] })
+	out := cp[:0]
+	for _, id := range cp {
+		if id <= 0 {
+			continue
+		}
+		if len(out) == 0 || out[len(out)-1] != id {
+			out = append(out, id)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (s *Store) hydrateCrossAccountIDs(threads []SenderThread) {
+	if len(threads) == 0 {
+		return
+	}
+	placeholders := make([]string, 0, len(threads))
+	args := make([]any, 0, len(threads))
+	seen := make(map[string]struct{}, len(threads))
+	for i := range threads {
+		k := strings.ToLower(strings.TrimSpace(threads[i].SenderKey))
+		if k == "" {
+			continue
+		}
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		placeholders = append(placeholders, "?")
+		args = append(args, k)
+	}
+	if len(args) == 0 {
+		return
+	}
+	query := fmt.Sprintf(`
+		SELECT %s AS sender_key, GROUP_CONCAT(DISTINCT m.account_id) AS account_ids_csv
+		FROM messages m
+		WHERE m.is_deleted = 0 AND (%s) IN (%s)
+		GROUP BY sender_key
+	`, SenderKeyExpr, SenderKeyExpr, strings.Join(placeholders, ","))
+	rows, err := s.readDB.Query(query, args...)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+
+	byKey := make(map[string][]int64, len(seen))
+	for rows.Next() {
+		var sk, csv string
+		if scanErr := rows.Scan(&sk, &csv); scanErr == nil {
+			byKey[strings.ToLower(strings.TrimSpace(sk))] = sortUniqueAccountIDs(parseAccountIDsCSV(csv))
+		}
+	}
+	for i := range threads {
+		k := strings.ToLower(strings.TrimSpace(threads[i].SenderKey))
+		if fullIDs, ok := byKey[k]; ok && len(fullIDs) > 0 {
+			threads[i].AccountIDs = fullIDs
+			if len(fullIDs) > threads[i].AccountCount {
+				threads[i].AccountCount = len(fullIDs)
+			}
+		}
+	}
+}
+
 func (s *Store) scanSenderThreads(
 	q ThreadQuery,
 	baseSnaps []folderRuleSnapshot,
@@ -295,7 +388,7 @@ func (s *Store) scanSenderThreads(
 	filterSQL := ""
 	hasSearch := strings.TrimSpace(q.Search) != ""
 	if !collectSidebar {
-		appendSearchCondition(&where, &args, q.Search)
+		appendSenderThreadSearchCondition(&where, &args, q.Search)
 		var filterConds []string
 		switch q.Filter {
 		case "unread":
@@ -353,7 +446,7 @@ func (s *Store) scanSenderThreads(
 		SELECT
 			agg.sender_key, agg.peer_name, agg.peer_addr,
 			COALESCE(sp.is_pinned, 0), COALESCE(sp.is_muted, 0), COALESCE(sp.is_archived, 0),
-			COALESCE(sp.category_override, ''), COALESCE(sp.scene_override, ''),
+			COALESCE(sp.category_override, ''), COALESCE(sp.scene_override, ''), COALESCE(sp.custom_name, ''),
 			agg.total_count, agg.unread_count, agg.otp_count, agg.unread_otp_count,
 			agg.verify_count, agg.outbound_count, agg.starred_count, agg.account_count,
 			COALESCE(agg.account_ids_csv, ''),
@@ -382,10 +475,10 @@ func (s *Store) scanSenderThreads(
 
 	for rows.Next() {
 		var t SenderThread
-		var peerName, peerAddr, rawOverride, rawSceneOverride, accCSV, latestFromName, latestFromAddr, latestToAddr string
+		var peerName, peerAddr, rawOverride, rawSceneOverride, rawCustomName, accCSV, latestFromName, latestFromAddr, latestToAddr string
 		var pinned, muted, archived, unreadOTPCount, verifyCount, isRead, isStarred, hasAtt int
 		if err := rows.Scan(
-			&t.SenderKey, &peerName, &peerAddr, &pinned, &muted, &archived, &rawOverride, &rawSceneOverride,
+			&t.SenderKey, &peerName, &peerAddr, &pinned, &muted, &archived, &rawOverride, &rawSceneOverride, &rawCustomName,
 			&t.TotalCount, &t.UnreadCount, &t.OTPCount, &unreadOTPCount, &verifyCount, &t.OutboundCount,
 			&t.StarredCount, &t.AccountCount, &accCSV,
 			&t.LastMessageID, &t.LastAccountID, &t.LastAccountEmail, &t.LastAccountName, &t.LastAccountProvider,
@@ -406,8 +499,15 @@ func (s *Store) scanSenderThreads(
 		}
 
 		skNorm := strings.ToLower(strings.TrimSpace(t.SenderKey))
-		accIDs := parseAccountIDsCSV(accCSV)
+		accIDs := sortUniqueAccountIDs(parseAccountIDsCSV(accCSV))
+		t.AccountIDs = accIDs
 		addrForInfer := normalizeSenderPeerFields(&t, peerName, peerAddr, latestFromName, latestFromAddr, latestToAddr)
+		if customName := NormalizeSenderAlias(rawCustomName); customName != "" &&
+			!IsOfficialFeedbackAddress(t.SenderKey) &&
+			!IsOfficialFeedbackAddress(t.SenderAddress) {
+			t.CustomName = customName
+			t.SenderName = customName
+		}
 
 		folderIDs := make([]int64, 0)
 		inTargetFolder := q.FolderID <= 0
@@ -496,6 +596,9 @@ func (s *Store) scanSenderThreads(
 			end = total
 		}
 		paged = filtered[q.Offset:end]
+	}
+	if q.AccountID > 0 && len(paged) > 0 {
+		s.hydrateCrossAccountIDs(paged)
 	}
 
 	return &TGThreadsBundle{
