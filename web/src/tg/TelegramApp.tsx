@@ -10,6 +10,7 @@ import {
 import { AccountModal } from '../components/AccountModal';
 import { SettingsModal } from '../components/SettingsModal';
 import { UpdateModal } from '../components/UpdateModal';
+import { WallpaperStage } from '../components/WallpaperStage';
 import { IS_LITE_EDITION } from '../edition';
 import {
   applyAccountOrder,
@@ -27,6 +28,7 @@ import {
   mergeSilentRefreshSnapshot,
   mergeUniquePage,
 } from '../utils/pagination';
+import { startPaneCollapseTransition } from '../utils/paneMotionCoordinator';
 import {
   TelegramBubbleStream,
   type ComposeDraftOptions,
@@ -68,6 +70,12 @@ import {
   parsePinnedStripCollapsed,
   serializePinnedStripCollapsed,
 } from '../utils/tgPinnedStripState';
+import { useTGSeamStyle } from '../hooks/useTGSeamStyle';
+import {
+  parseTGSeamQueryOverride,
+  resolveSeamShortcutDigit,
+} from '../utils/tgSeamPrefs';
+import { TGSeamQuickSwitcher } from './TGSeamQuickSwitcher';
 
 const LazyTelegramComposeModal = !IS_LITE_EDITION
   ? React.lazy(() => import('./TelegramComposeModal').then((m) => ({ default: m.TelegramComposeModal })))
@@ -87,6 +95,12 @@ const INITIAL_OTP_BOT: OTPBotSummary = {
 export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNavigateClassic }) => {
   const { themeMode, resolvedTheme, toggleQuickTheme } = useTheme();
   const { tr } = useI18n();
+  const { seamStyle, setSeamStyle } = useTGSeamStyle();
+  const [seamLabVisible, setSeamLabVisible] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const { forceShowLab } = parseTGSeamQueryOverride(window.location.search);
+    return forceShowLab;
+  });
 
   const [counts, setCounts] = useState<OverviewCounts>(INITIAL_COUNTS);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -116,15 +130,18 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     'mh_tg_display_mode',
     (raw) => (raw === 'card' ? 'card' : 'bubble')
   );
-  const [inspectorOpen, setInspectorOpen] = usePersistedState<boolean>(
-    'mh_tg_inspector_open',
-    (raw) => raw === '1',
-    (val) => (val ? '1' : '0')
-  );
-  const [sidebarCollapsed, setSidebarCollapsed] = usePersistedState<boolean>(
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
+  const [sidebarCollapsed, setSidebarCollapsedRaw] = usePersistedState<boolean>(
     'mh_tg_sidebar_collapsed',
     (raw) => raw === '1',
     (val) => (val ? '1' : '0')
+  );
+  const setSidebarCollapsed = useCallback(
+    (next: boolean) => {
+      startPaneCollapseTransition(410);
+      setSidebarCollapsedRaw(next);
+    },
+    [setSidebarCollapsedRaw]
   );
   const [pinnedStripCollapsed, setPinnedStripCollapsed] =
     usePersistedState<boolean>(
@@ -230,6 +247,29 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       if (historyRefreshTimerRef.current) clearTimeout(historyRefreshTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    const onSeamKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (!ev.altKey || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
+      const target = ev.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const next = resolveSeamShortcutDigit(ev.code, ev.key);
+      if (!next) return;
+      ev.preventDefault();
+      setSeamStyle(next);
+    };
+    window.addEventListener('keydown', onSeamKeyDown);
+    return () => window.removeEventListener('keydown', onSeamKeyDown);
+  }, [setSeamStyle]);
 
   const setViewMode = useCallback(
     (next: TGViewMode) => {
@@ -1470,22 +1510,38 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     });
   }, [viewMode, accountScopeId, senders, pinnedSenders, allKnownSenders]);
 
+  const waitNextPaintAfterListCommit = useCallback(
+    () =>
+      new Promise<void>((resolve) => {
+        if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+          resolve();
+          return;
+        }
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => resolve());
+        });
+      }),
+    []
+  );
+
   const handleSyncAll = useCallback(async () => {
     setSyncingAll(true);
     try {
       await api.syncAll();
       await refreshAfterSync();
+      await waitNextPaintAfterListCommit();
     } finally {
-      setTimeout(() => setSyncingAll(false), 500);
+      setSyncingAll(false);
     }
-  }, [refreshAfterSync]);
+  }, [refreshAfterSync, waitNextPaintAfterListCommit]);
 
   const handleSyncSingleAccount = useCallback(
     async (id: number) => {
       await api.syncAccount(id);
       await refreshAfterSync();
+      await waitNextPaintAfterListCommit();
     },
-    [refreshAfterSync]
+    [refreshAfterSync, waitNextPaintAfterListCommit]
   );
 
   const handleFullSyncSingleAccount = useCallback(
@@ -1703,11 +1759,20 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   );
 
   return (
-    <div className="h-dvh w-screen flex overflow-hidden bg-white dark:bg-tg-canvas text-[#1d1d1f] dark:text-tg-text relative">
+    <div
+      data-tg-seam={seamStyle}
+      className="tg-workbench-shell h-dvh w-screen flex overflow-hidden bg-white dark:bg-tg-canvas text-[#1d1d1f] dark:text-tg-text relative"
+    >
+      <WallpaperStage target="tg-root" resolvedTheme={resolvedTheme} />
+      {/* 顶部 8px 底层外沿拖窗热区：当启用悬浮左岛或双圆角岛外边距时，外沿缝隙同样支持原生拖窗 */}
       <div
-        className={`${mobileInRoom && activeChat ? 'hidden' : 'flex'} ${
-          sidebarCollapsed ? 'md:hidden' : 'md:flex'
-        } w-full md:w-auto h-full shrink-0`}
+        aria-hidden="true"
+        className="hidden md:block absolute inset-x-0 top-0 h-2 z-1 desktop-drag-region"
+      />
+      <div
+        className={`tg-left-pane-slot ${
+          mobileInRoom && activeChat ? 'hidden' : 'flex'
+        } md:flex w-full md:w-auto h-full shrink-0 relative z-25`}
       >
         <TelegramChatList
           viewMode={viewMode} categoryCounts={categoryCounts}
@@ -1721,11 +1786,13 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           searchQuery={searchInput} searchInputRef={searchInputRef} loading={loadingThreads}
           syncingAll={syncingAll} sseConnected={sseConnected}
           themeMode={themeMode} resolvedTheme={resolvedTheme}
+          desktopCollapsed={sidebarCollapsed}
           pinnedStripCollapsed={pinnedStripCollapsed}
           onTogglePinnedStrip={() =>
             setPinnedStripCollapsed(!pinnedStripCollapsed)
           }
           onToggleSidebar={() => setSidebarCollapsed(true)}
+          onExpandSidebar={() => setSidebarCollapsed(false)}
           onChangeViewMode={(m) => { setViewMode(m); setMobileInRoom(false); }}
           onChangeFolder={setFolder}
           onChangeActiveFolder={setActiveFolderId} onChangeGroupSortMode={setGroupSortMode}
@@ -1746,9 +1813,32 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onToggleTheme={toggleQuickTheme}
           onSwitchClassic={handleSwitchClassicLink}
         />
+        {/* 桌面端左栏右边界隐形快捷收合热区：平时完全透明零侵入，悬停轻现柔光微条，点击在完整边栏与微缩窄轨间丝滑切换 */}
+        <button
+          type="button"
+          onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+          title={
+            sidebarCollapsed
+              ? tr('点击展开会话边栏 (Alt+B)', 'Expand chat sidebar (Alt+B)')
+              : tr('点击收起为微缩窄轨 (Alt+B)', 'Collapse to mini rail (Alt+B)')
+          }
+          aria-label={
+            sidebarCollapsed
+              ? tr('展开会话边栏', 'Expand chat sidebar')
+              : tr('收起为微缩窄轨', 'Collapse to mini rail')
+          }
+          data-tg-seam-toggle="1"
+          className="hidden md:flex items-center justify-center absolute -right-[5px] top-14 bottom-16 w-2.5 z-35 group cursor-pointer desktop-no-drag"
+        >
+          <span className="w-[3px] h-9 rounded-full bg-transparent group-hover:bg-tg-accent/45 dark:group-hover:bg-tg-accent-soft/50 transition-colors" />
+        </button>
       </div>
 
-      <div className={`${mobileInRoom && activeChat ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full`}>
+      <div
+        data-tg-room-stage="1"
+        data-inspector-open={activeChat && inspectorOpen ? '1' : '0'}
+        className={`${mobileInRoom && activeChat ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full relative z-10 overflow-hidden`}
+      >
         <TelegramBubbleStream
           activeChat={activeChat}
           otpBotSummary={otpBot}
@@ -1929,6 +2019,13 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       <UpdateModal
         open={updateModalOpen}
         onClose={() => setUpdateModalOpen(false)}
+      />
+
+      <TGSeamQuickSwitcher
+        visible={seamLabVisible}
+        seamStyle={seamStyle}
+        onSelect={setSeamStyle}
+        onDismiss={() => setSeamLabVisible(false)}
       />
     </div>
   );

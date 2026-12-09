@@ -28,6 +28,7 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   SquarePen,
   Sun,
   Users,
@@ -51,10 +52,14 @@ import {
 } from '../components/GitHubIcon';
 import { IS_LITE_EDITION } from '../edition';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
+import { useTGSeamStyle } from '../hooks/useTGSeamStyle';
+import { useWallpaper } from '../hooks/useWallpaper';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs } from '../mailPrefs';
 import { openExternalUrl } from '../platform/bridge';
 import type { ResolvedTheme } from '../theme';
+import { TG_SEAM_OPTIONS } from '../utils/tgSeamPrefs';
+import { resolveBuiltinPreset } from '../utils/wallpaperPrefs';
 import {
   cycleAttachmentThumbHeightPreset,
   resolveAttachmentThumbPresetKey,
@@ -166,6 +171,13 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     setAllowRemoteImages,
     setAttachmentThumbHeight,
   } = useMailDisplayPrefs();
+  const { seamStyle, setSeamStyle } = useTGSeamStyle();
+  const {
+    prefs: wallpaperPrefs,
+    active: wallpaperActive,
+    cycleNextWallpaper,
+    toggleWallpaperEnabled,
+  } = useWallpaper();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -753,6 +765,77 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
         },
       },
       {
+        id: 'cmd-cycle-wallpaper',
+        keywords:
+          'wallpaper background backdrop image glass acrylic 壁纸 背景 换图 磨砂 微透 毛玻璃 画布',
+        title: (() => {
+          const curDesc = !wallpaperActive
+            ? tr('纯净无图', 'None')
+            : wallpaperPrefs.sourceKind === 'custom'
+            ? tr('自定义图片', 'Custom Image')
+            : (() => {
+                const p = resolveBuiltinPreset(wallpaperPrefs.presetId);
+                return tr(p.nameZh, p.nameEn);
+              })();
+          return tr(
+            `切换背景壁纸（当前：${curDesc}）`,
+            `Cycle Background Wallpaper (Current: ${curDesc})`
+          );
+        })(),
+        subtitle: tr(
+          '在已上传的本地壁纸、内置精选渐变与纯净默认间循环切换，或在系统设置中上传新图',
+          'Cycle through uploaded wallpapers, curated presets & pure canvas, or upload in Settings'
+        ),
+        icon: <Sparkles className="w-4 h-4 text-violet-500" />,
+        run: () => {
+          void cycleNextWallpaper();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-toggle-wallpaper',
+        keywords:
+          'wallpaper toggle enable disable off pure 壁纸 开关 开启 关闭 纯净 背景',
+        title: wallpaperActive
+          ? tr('关闭背景壁纸（恢复纯净默认画布）', 'Disable Wallpaper (Pure Default Canvas)')
+          : tr('开启背景壁纸（微透磨砂模式）', 'Enable Background Wallpaper (Subtle Tint)'),
+        subtitle: tr(
+          '一键在微透壁纸氛围与纯净无壁纸界面间切换',
+          'Quickly toggle between subtle wallpaper ambiance and solid default canvas'
+        ),
+        icon: <ImageIcon className="w-4 h-4 text-indigo-500" />,
+        run: () => {
+          toggleWallpaperEnabled();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-cycle-seam',
+        keywords:
+          'seam border island floating atmospheric split 分栏 交界 边框 双岛 悬浮 渐融',
+        title: (() => {
+          const cur =
+            TG_SEAM_OPTIONS.find((o) => o.key === seamStyle) ||
+            TG_SEAM_OPTIONS[0];
+          return tr(
+            `切换分栏交界衔接样式（当前：${cur.shortZh}）`,
+            `Cycle Pane Seam Style (Current: ${cur.shortEn})`
+          );
+        })(),
+        subtitle: tr(
+          '在 1 渐融无界、2 悬浮左岛、4 对称双岛与 0 经典细线间循环（Alt+1/2/4/0）',
+          'Cycle between 1 Seamless, 2 Floating Rail, 4 Twin Islands & 0 Classic (Alt+1/2/4/0)'
+        ),
+        icon: <Columns3 className="w-4 h-4 text-sky-500" />,
+        run: () => {
+          const idx = TG_SEAM_OPTIONS.findIndex((o) => o.key === seamStyle);
+          const next =
+            TG_SEAM_OPTIONS[(idx + 1 + TG_SEAM_OPTIONS.length) % TG_SEAM_OPTIONS.length];
+          setSeamStyle(next.key);
+          onClose();
+        },
+      },
+      {
         id: 'cmd-theme',
         keywords: 'theme dark light 夜间 日间 主题 深色 浅色',
         title:
@@ -1041,6 +1124,10 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     setDefaultBodyMode,
     setAllowRemoteImages,
     setAttachmentThumbHeight,
+    wallpaperPrefs,
+    wallpaperActive,
+    cycleNextWallpaper,
+    toggleWallpaperEnabled,
     onClose,
     onSelectChat,
     onSelectCustomFolder,

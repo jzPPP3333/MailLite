@@ -59,6 +59,7 @@ interface TelegramSenderRowProps {
   item: SenderThread;
   selected: boolean;
   isSwiped: boolean;
+  collapsed?: boolean;
   primaryFolder?: TGCustomFolder;
   groupSortMode: TGListGroupSortMode;
   accountsCount: number;
@@ -71,7 +72,7 @@ interface TelegramSenderRowProps {
 }
 
 export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
-  item, selected, isSwiped, primaryFolder, groupSortMode, accountsCount,
+  item, selected, isSwiped, collapsed = false, primaryFolder, groupSortMode, accountsCount,
   accountScopeId, onSelectChat, onSwipeChange, onOpenContextMenu,
   onMarkSenderRead, onPrefAction,
 }) => {
@@ -102,9 +103,35 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
   const hoverBtnCls =
     'hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white';
 
+  const dockBadgeLabel =
+    item.unread_count > 0
+      ? tr(`${item.unread_count} 未读`, `${item.unread_count} unread`)
+      : accountsCount > 1 && (item.account_count || 0) > 1
+      ? tr(`跨 ${item.account_count} 邮箱`, `${item.account_count} boxes`)
+      : item.last_account_name ||
+        (item.last_account_email ? item.last_account_email.split('@')[0] : '');
+
+  const dockPreviewCore =
+    cleanPreviewText(item.last_subject) ||
+    cleanPreviewText(item.last_snippet) ||
+    item.sender_address;
+  const dockTimeStr = formatTGChatListTime(item.last_received_at);
+  const dockSummary = item.last_otp_code
+    ? `[${item.last_otp_code}] ${dockPreviewCore}`.trim()
+    : dockPreviewCore;
+  const dockSubLabel = dockTimeStr
+    ? `${dockSummary} · ${dockTimeStr}`
+    : dockSummary;
+
   return (
     <div
-      className={`relative ${item.is_pinned ? '-mx-2' : 'rounded-[10px]'} ${
+      data-drum-anchor="1"
+      data-dock-slot="1"
+      data-dock-title={displaySenderName}
+      data-dock-badge={dockBadgeLabel || undefined}
+      data-dock-sub={dockSubLabel || undefined}
+      data-pinned-outer={item.is_pinned ? '1' : undefined}
+      className={`tg-sender-row-outer relative rounded-[10px] ${
         isSwiped ? 'overflow-hidden' : ''
       }`}
     >
@@ -153,6 +180,8 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
       )}
 
       <div
+        data-drum-target="1"
+        data-dock-item="1"
         data-tg-selected={selected ? '1' : undefined}
         data-tg-pinned={item.is_pinned ? '1' : undefined}
         onContextMenu={(e) => onOpenContextMenu(e, item)}
@@ -181,9 +210,9 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
             senderAddress: item.sender_address,
           });
         }}
-        className={`tg-chat-row flex items-center gap-2.5 py-2 cursor-pointer ${
-          item.is_pinned ? 'px-[18px] rounded-none' : 'px-2.5 rounded-[10px]'
-        } ${isSwiped ? '-translate-x-36 md:translate-x-0' : ''}`}
+        className={`tg-chat-row flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer ${
+          isSwiped ? '-translate-x-36 md:translate-x-0' : ''
+        }`}
       >
         {/* 优先匹配零外联离线品牌矢量图标，官方反馈 Bot 叠加认证蓝勾，其余未命中则回退人物圆头像 / 订阅圆角方形渐变头像 */}
         <div className="relative shrink-0">
@@ -220,9 +249,29 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
               <Check className="w-2.5 h-2.5 stroke-[3]" />
             </span>
           )}
+          {!isFeedbackBot && item.is_pinned && item.unread_count === 0 && (
+            <span
+              aria-hidden="true"
+              className="tg-row-rail-pin pointer-events-none absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-white dark:bg-tg-elevated border border-black/[0.08] dark:border-white/[0.12] text-[#86868b] dark:text-tg-muted flex items-center justify-center shadow-2xs"
+            >
+              <Pin className="w-2 h-2 rotate-45" />
+            </span>
+          )}
+          {item.unread_count > 0 && (
+            <span
+              aria-hidden={!collapsed}
+              className={`tg-row-rail-badge pointer-events-none absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums border-[1.5px] border-[var(--tg-row-bg)] shadow-2xs ${
+                isPeopleUnread
+                  ? 'bg-tg-accent text-white'
+                  : 'bg-[#7c7c82] dark:bg-[#636366] text-white'
+              }`}
+            >
+              {item.unread_count > 99 ? '99+' : item.unread_count}
+            </span>
+          )}
         </div>
 
-        <div className="min-w-0 flex-1">
+        <div className="tg-row-detail-col min-w-0 flex-1 overflow-hidden">
           {/* 第一行：联系人名 + BOT/文件夹微标/状态图标 + 时间 / 悬停快捷操作条 */}
           <div className="relative flex items-center justify-between gap-2">
             <div className="flex items-center gap-1 min-w-0">
@@ -389,7 +438,8 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
                 </span>
               ) : (
                 accountsCount > 1 &&
-                !(accountScopeId === 0 && (item.account_count || 0) > 1) && (
+                accountScopeId === 0 &&
+                (item.account_count || 0) <= 1 && (
                   <span
                     data-allhub-sender-account={item.last_account_email}
                     title={tr(`关联收件邮箱: ${item.last_account_email}`, `Received by: ${item.last_account_email}`)}
@@ -411,6 +461,7 @@ interface TelegramChannelRowProps {
   channel: ChannelThread;
   rawAccount?: Account;
   selected: boolean;
+  collapsed?: boolean;
   onSelectChat: (chat: ActiveChatTarget) => void;
   onSyncAccount: (id: number) => void;
   onFullSyncAccount?: (id: number) => void;
@@ -418,7 +469,7 @@ interface TelegramChannelRowProps {
 }
 
 export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
-  channel: ch, rawAccount, selected, onSelectChat, onSyncAccount,
+  channel: ch, rawAccount, selected, collapsed = false, onSelectChat, onSyncAccount,
   onFullSyncAccount, onEditAccount,
 }) => {
   const { tr } = useI18n();
@@ -432,19 +483,45 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
       ? Math.min(100, Math.max(6, Math.round(((rawAccount.sync_synced || 0) / rawAccount.sync_total) * 100)))
       : 15;
 
+  const dockChannelBadge =
+    ch.unread_count > 0
+      ? tr(`${ch.unread_count} 未读`, `${ch.unread_count} unread`)
+      : ch.status === 'listening'
+      ? tr('实时监听', 'Live')
+      : ch.status === 'error'
+      ? tr('连接异常', 'Error')
+      : '';
+  const dockChannelSub =
+    cleanPreviewText(ch.last_subject) ||
+    cleanPreviewText(ch.last_snippet) ||
+    ch.email;
+
   return (
     <div
-      data-tg-selected={selected ? '1' : undefined}
-      onClick={() => onSelectChat({ kind: 'channel', accountId: ch.account_id })}
-      onContextMenu={(e) => {
-        if (!rawAccount) return;
-        e.preventDefault();
-        e.stopPropagation();
-        onEditAccount(rawAccount);
-      }}
-      title={tr('点击打开频道 · 右键查看邮箱详情与配置', 'Open channel · Right-click for mailbox details')}
-      className="tg-chat-row flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer"
+      data-drum-anchor="1"
+      data-dock-slot="1"
+      data-dock-title={title}
+      data-dock-badge={dockChannelBadge || undefined}
+      data-dock-sub={dockChannelSub || undefined}
     >
+      <div
+        data-drum-target="1"
+        data-dock-item="1"
+        data-tg-selected={selected ? '1' : undefined}
+        onClick={() => onSelectChat({ kind: 'channel', accountId: ch.account_id })}
+        onContextMenu={(e) => {
+          if (!rawAccount) return;
+          e.preventDefault();
+          e.stopPropagation();
+          onEditAccount(rawAccount);
+        }}
+        title={
+          collapsed
+            ? undefined
+            : tr('点击打开频道 · 右键查看邮箱详情与配置', 'Open channel · Right-click for mailbox details')
+        }
+        className="tg-chat-row flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer"
+      >
       <div className="relative shrink-0">
         {isOfficialChannel ? (
           <SenderAvatar
@@ -470,9 +547,17 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
               : 'bg-neutral-400'
           }`}
         />
+        {ch.unread_count > 0 && (
+          <span
+            aria-hidden={!collapsed}
+            className="tg-row-rail-badge pointer-events-none absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-tg-accent text-white text-[10px] font-bold flex items-center justify-center tabular-nums border-[1.5px] border-[var(--tg-row-bg)] shadow-2xs"
+          >
+            {ch.unread_count > 99 ? '99+' : ch.unread_count}
+          </span>
+        )}
       </div>
 
-      <div className="min-w-0 flex-1">
+      <div className="tg-row-detail-col min-w-0 flex-1">
         <div className="relative flex items-center justify-between gap-2">
           <div data-allhub-channel-email={ch.email} className="flex items-center gap-1.5 min-w-0">
             <Radio className="w-3.5 h-3.5 shrink-0 text-tg-accent dark:text-tg-accent-soft" />
@@ -636,6 +721,7 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
             </span>
           )}
         </div>
+      </div>
       </div>
     </div>
   );

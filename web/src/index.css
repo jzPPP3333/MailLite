@@ -103,29 +103,11 @@
     display: inline-flex;
   }
 
-  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-classic-collapsed-list {
-    min-width: 412px;
-  }
-
-  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-classic-collapsed-topbar {
-    padding-left: 74px;
-    padding-right: 10px;
-  }
-
-  /* TeleMail 对话视图 (/tg)：消除顶部悬空留白条，交通灯居中内嵌于左栏 54px (h-13.5) 顶栏，与中/右栏一字齐平 */
+  /* TeleMail 对话视图 (/tg)：消除顶部悬空留白条，交通灯居中内嵌于左栏 54px (h-13.5) 顶栏，与中栏一字齐平 */
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-tg-topbar {
     height: 54px;
     padding-top: 0;
     padding-left: 80px;
-  }
-
-  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-tg-collapsed-header {
-    padding-left: 82px;
-  }
-
-  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-tg-empty-expand {
-    top: 12px;
-    left: 82px;
   }
 }
 
@@ -246,6 +228,77 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.36);
 }
 
+/* 侧栏静默自动隐退滚动条：
+   注意在 Chromium 121+ 中严禁与 ::-webkit-scrollbar 同时设置 scrollbar-width: thin，
+   否则浏览器会禁用 ::-webkit-scrollbar 并回退至占 15px 布局宽度的经典滚动槽挤压窄轨内容 */
+@supports not selector(::-webkit-scrollbar) {
+  .pane-quiet-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+}
+
+.pane-quiet-scrollbar::-webkit-scrollbar,
+html.maillite-desktop-windows .pane-quiet-scrollbar::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.pane-quiet-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.pane-quiet-scrollbar::-webkit-scrollbar-thumb,
+.dark .pane-quiet-scrollbar::-webkit-scrollbar-thumb,
+html.maillite-desktop-windows .pane-quiet-scrollbar::-webkit-scrollbar-thumb,
+html.maillite-desktop-windows.dark .pane-quiet-scrollbar::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border-radius: 9999px;
+  border-right: 1.5px solid transparent;
+  border-left: 0.5px solid transparent;
+  background-clip: padding-box;
+}
+
+.pane-quiet-scrollbar[data-scrolling="1"]::-webkit-scrollbar-thumb,
+html.maillite-desktop-windows .pane-quiet-scrollbar[data-scrolling="1"]::-webkit-scrollbar-thumb {
+  background-color: rgba(100, 116, 139, 0.34);
+}
+
+.pane-quiet-scrollbar::-webkit-scrollbar-thumb:hover,
+.pane-quiet-scrollbar::-webkit-scrollbar-thumb:active,
+html.maillite-desktop-windows .pane-quiet-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(71, 85, 105, 0.54);
+}
+
+.dark .pane-quiet-scrollbar[data-scrolling="1"]::-webkit-scrollbar-thumb,
+html.maillite-desktop-windows.dark .pane-quiet-scrollbar[data-scrolling="1"]::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.dark .pane-quiet-scrollbar::-webkit-scrollbar-thumb:hover,
+.dark .pane-quiet-scrollbar::-webkit-scrollbar-thumb:active,
+html.maillite-desktop-windows.dark .pane-quiet-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 255, 255, 0.28);
+}
+
+/* 窄轨折叠态彻底归零滚动条轨道布局占位（0px），防止外接鼠标经典滚动条将 64px 窄轨头像向左挤扁裁切 */
+[data-collapsed="1"] .pane-quiet-scrollbar {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+
+[data-collapsed="1"] .pane-quiet-scrollbar::-webkit-scrollbar,
+html.maillite-desktop-windows [data-collapsed="1"] .pane-quiet-scrollbar::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+html[data-mh-pane-animating="1"] .pane-quiet-scrollbar::-webkit-scrollbar-thumb,
+html.dark[data-mh-pane-animating="1"] .pane-quiet-scrollbar::-webkit-scrollbar-thumb {
+  background-color: transparent !important;
+}
+
 /* 隐藏横向分组栏滚动条 */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
@@ -276,13 +329,61 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
   --tg-row-bg: var(--color-tg-panel);
 }
 
-/* 置顶会话：微信式满宽连贯灰区，与下方普通会话及柔蓝选中态三态解耦，一眼秒辨 */
+/* 置顶会话：圆角内聚微嵌托盘内的同构卡片行，告别满宽直角灰铁板，与下方普通会话及柔蓝选中态自然衔接 */
+.tg-pinned-tray-card {
+  background-color: rgba(15, 23, 42, 0.036);
+  border: 1px solid rgba(15, 23, 42, 0.055);
+}
+
+.dark .tg-pinned-tray-card {
+  background-color: rgba(255, 255, 255, 0.042);
+  border-color: rgba(255, 255, 255, 0.072);
+}
+
+/* 胶囊底微缩圆圈头像坞（下滑自动缩略常驻）：悬浮圆角毛玻璃胶囊底座 + 细腻高光微边 */
+.tg-pinned-capsule-dock {
+  background-color: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  border: 1px solid rgba(15, 23, 42, 0.075);
+  box-shadow:
+    0 6px 16px -8px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.78);
+}
+
+.dark .tg-pinned-capsule-dock {
+  background-color: rgba(45, 45, 50, 0.84);
+  border-color: rgba(255, 255, 255, 0.105);
+  box-shadow:
+    0 8px 20px -8px rgba(0, 0, 0, 0.54),
+    inset 0 1px 0 rgba(255, 255, 255, 0.075);
+}
+
+.tg-capsule-orb-tooltip {
+  background-color: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  box-shadow:
+    0 10px 26px -6px rgba(15, 23, 42, 0.18),
+    0 2px 6px rgba(15, 23, 42, 0.06);
+  animation: tgPopIn 0.13s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dark .tg-capsule-orb-tooltip {
+  background-color: rgba(41, 41, 46, 0.95);
+  border-color: rgba(255, 255, 255, 0.13);
+  box-shadow:
+    0 12px 28px -6px rgba(0, 0, 0, 0.58),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
 .tg-chat-row[data-tg-pinned="1"] {
-  --tg-row-bg: #e7e8ee;
+  --tg-row-bg: transparent;
 }
 
 .dark .tg-chat-row[data-tg-pinned="1"] {
-  --tg-row-bg: #323338;
+  --tg-row-bg: transparent;
 }
 
 .tg-chat-row[data-tg-selected="1"] {
@@ -293,18 +394,6 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
 .dark .tg-chat-row[data-tg-selected="1"] {
   --tg-row-bg: #20344b;
   box-shadow: inset 0 0 0 1px rgba(77, 163, 255, 0.24);
-}
-
-.tg-chat-row[data-tg-pinned="1"][data-tg-selected="1"] {
-  box-shadow:
-    inset 0 1px 0 rgba(18, 115, 222, 0.16),
-    inset 0 -1px 0 rgba(18, 115, 222, 0.16);
-}
-
-.dark .tg-chat-row[data-tg-pinned="1"][data-tg-selected="1"] {
-  box-shadow:
-    inset 0 1px 0 rgba(77, 163, 255, 0.24),
-    inset 0 -1px 0 rgba(77, 163, 255, 0.24);
 }
 
 .tg-chat-row-actions {
@@ -331,7 +420,7 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
   }
 
   .tg-chat-row[data-tg-pinned="1"]:not([data-tg-selected="1"]):hover {
-    --tg-row-bg: #dfe1e9;
+    --tg-row-bg: rgba(15, 23, 42, 0.048);
   }
 
   .dark .tg-chat-row:not([data-tg-selected="1"]):hover {
@@ -339,26 +428,26 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
   }
 
   .dark .tg-chat-row[data-tg-pinned="1"]:not([data-tg-selected="1"]):hover {
-    --tg-row-bg: #3a3b42;
+    --tg-row-bg: rgba(255, 255, 255, 0.065);
   }
 
-  .tg-chat-row:hover .tg-chat-row-time {
+  .tg-left-pane-shell:not([data-collapsed="1"]) .tg-chat-row:hover .tg-chat-row-time {
     opacity: 0;
     visibility: hidden;
   }
 
-  .tg-chat-row:hover .tg-chat-row-actions {
+  .tg-left-pane-shell:not([data-collapsed="1"]) .tg-chat-row:hover .tg-chat-row-actions {
     opacity: 1;
     visibility: visible;
     pointer-events: auto;
   }
 
-  .tg-chat-row:has(.tg-chat-row-actions :focus-visible) .tg-chat-row-time {
+  .tg-left-pane-shell:not([data-collapsed="1"]) .tg-chat-row:has(.tg-chat-row-actions :focus-visible) .tg-chat-row-time {
     opacity: 0;
     visibility: hidden;
   }
 
-  .tg-chat-row:has(.tg-chat-row-actions :focus-visible) .tg-chat-row-actions {
+  .tg-left-pane-shell:not([data-collapsed="1"]) .tg-chat-row:has(.tg-chat-row-actions :focus-visible) .tg-chat-row-actions {
     opacity: 1;
     visibility: visible;
     pointer-events: auto;
@@ -412,23 +501,25 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
 
 /* ChatInbox 半透明毛玻璃浮层下拉菜单 */
 .tg-mac-menu {
-  background-color: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  background-color: rgba(252, 253, 255, 0.96);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
   border: 1px solid rgba(0, 0, 0, 0.09);
   box-shadow:
-    0 12px 32px rgba(0, 0, 0, 0.12),
-    0 2px 6px rgba(0, 0, 0, 0.05);
+    0 14px 36px rgba(15, 23, 42, 0.14),
+    0 2px 8px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
 
 .dark .tg-mac-menu {
-  background-color: rgba(44, 44, 46, 0.95);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.11);
+  background-color: rgba(38, 39, 44, 0.95);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.125);
   box-shadow:
-    0 16px 38px rgba(0, 0, 0, 0.45),
-    0 2px 8px rgba(0, 0, 0, 0.25);
+    0 18px 42px rgba(0, 0, 0, 0.52),
+    0 3px 10px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 /* 横向可滚动筛选栏右侧柔和渐隐提示 */
@@ -476,59 +567,57 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
 }
 
 /* 顶部常驻置顶舞台（置顶栏 ↔ 置顶对话框原位融转，独立于下方滚动容器稳固吸顶） */
+.tg-genie-stage,
 .tg-pinned-dock-stage {
-  will-change: height;
+  overflow: hidden;
+  overflow: clip;
 }
 
-.tg-genie-stage[data-genie-ready="1"] .tg-pinned-dock-stage {
+html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg-pinned-dock-stage {
   transition: height 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* 置顶区与普通对话框滑动交界衔接：静止时仅呈温和微边，滚动时亮白硬线退隐并浮现 26px 五段余弦缓动羽化帷幕与悬浮微影 */
+/* 置顶区与普通对话框滑动交界衔接 + 滚动列表严格锁宽（防止 Blink 为 overflow-y:auto 计入 15px 固有最小滚动槽撑宽窄轨导致头像右偏与裁切） */
+.tg-genie-stage,
+.tg-scroll-seam-host,
+.tg-pane-list-scroll,
+.classic-accounts-rail-stage,
+.mh-rail-dock-scroll {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
 .tg-scroll-seam-host {
   --tg-seam-progress: 0;
 }
 
 .tg-pinned-dock-hairline {
   opacity: 0;
-  background-color: rgba(15, 23, 42, 0.055);
-}
-
-.tg-scroll-seam-host[data-pinned-dock-active="1"] .tg-pinned-dock-hairline {
-  opacity: 1;
-}
-
-.dark .tg-pinned-dock-hairline {
-  background-color: color-mix(
-    in srgb,
-    rgba(255, 255, 255, 0.05) calc((1 - var(--tg-seam-progress, 0)) * 100%),
-    rgba(0, 0, 0, 0.42) calc(var(--tg-seam-progress, 0) * 100%)
-  );
 }
 
 .tg-pinned-scroll-seam {
-  --tg-seam-rgb: 246 246 248;
-  opacity: var(--tg-seam-progress, 0);
-  will-change: opacity;
-  background: linear-gradient(
-    to bottom,
-    rgb(var(--tg-seam-rgb) / 0.96) 0%,
-    rgb(var(--tg-seam-rgb) / 0.78) 24%,
-    rgb(var(--tg-seam-rgb) / 0.44) 52%,
-    rgb(var(--tg-seam-rgb) / 0.14) 78%,
-    rgb(var(--tg-seam-rgb) / 0) 100%
-  );
-  box-shadow: inset 0 9px 14px -10px rgba(15, 23, 42, 0.11);
+  opacity: 0;
 }
 
-.dark .tg-pinned-scroll-seam {
-  --tg-seam-rgb: 38 38 40;
-  box-shadow: inset 0 11px 16px -10px rgba(0, 0, 0, 0.56);
+.tg-pane-list-scroll[data-top-masked="1"] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    rgba(0, 0, 0, 0.48) calc(var(--tg-top-mask-stop, 18px) * 0.46),
+    #000 var(--tg-top-mask-stop, 18px)
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    rgba(0, 0, 0, 0.48) calc(var(--tg-top-mask-stop, 18px) * 0.46),
+    #000 var(--tg-top-mask-stop, 18px)
+  );
 }
 .tg-genie-card {
   transform-origin: 28px center;
   backface-visibility: hidden;
-  will-change: transform, opacity;
   transform: translate3d(0, 0, 0) scale(1, 1);
   opacity: 1;
   visibility: visible;
@@ -597,7 +686,6 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
 .tg-pinned-rows-group {
   transform-origin: 28px 24px;
   backface-visibility: hidden;
-  will-change: transform, opacity;
   transform: translate3d(0, 0, 0) scale(1, 1);
   opacity: 1;
   visibility: visible;
@@ -716,7 +804,6 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
 .tg-menu-spring {
   transform-origin: var(--tg-menu-origin, 24px -6px);
   backface-visibility: hidden;
-  will-change: transform, opacity;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -738,7 +825,316 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
     visibility 0s linear 0s;
 }
 
-/* TeleMail 顶栏融合数字刷新徽章：Google 原生四色丝滑流转单弧 + 整圈相位精准对齐数字位 */
+/* ==========================================================================
+   顶部「全部邮箱 ⇄ 单邮箱」切换：A 款无 × 双层光学消融胶囊 + B 款光学虚焦磁吸列表 + 双缓冲会话过渡
+   ========================================================================== */
+
+@keyframes tgOpticalFocusIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.94);
+    filter: blur(2.5px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0px);
+  }
+}
+
+@keyframes tgOpticalDissolveOut {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0px);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.94);
+    filter: blur(2.5px);
+  }
+}
+
+.tg-optical-pill {
+  background-color: rgba(0, 0, 0, 0.048);
+  border-color: rgba(0, 0, 0, 0.045);
+  color: #3a3a3c;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease;
+}
+
+.tg-optical-trigger {
+  will-change: width;
+}
+
+.tg-optical-pill[data-motion-ready="1"] .tg-optical-trigger {
+  transition:
+    width 0.23s cubic-bezier(0.32, 0.72, 0, 1),
+    padding-right 0.2s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.tg-optical-pill:hover {
+  background-color: rgba(0, 0, 0, 0.085);
+}
+
+.tg-optical-pill[data-scoped="1"] {
+  background-color: rgba(18, 115, 222, 0.12);
+  border-color: rgba(18, 115, 222, 0.22);
+  color: var(--color-tg-accent-ink);
+}
+
+.tg-optical-pill[data-scoped="1"]:hover {
+  background-color: rgba(18, 115, 222, 0.17);
+}
+
+.tg-optical-pill[data-open="1"] {
+  background-color: rgba(0, 0, 0, 0.1);
+  border-color: rgba(0, 0, 0, 0.14);
+  color: #1d1d1f;
+}
+
+.tg-optical-pill[data-scoped="1"][data-open="1"] {
+  background-color: rgba(18, 115, 222, 0.2);
+  border-color: rgba(18, 115, 222, 0.34);
+  color: var(--color-tg-accent-ink);
+}
+
+.dark .tg-optical-pill {
+  background-color: rgba(255, 255, 255, 0.075);
+  border-color: rgba(255, 255, 255, 0.055);
+  color: #e5e7eb;
+}
+
+.dark .tg-optical-pill:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+.dark .tg-optical-pill[data-scoped="1"] {
+  background-color: rgba(18, 115, 222, 0.22);
+  border-color: rgba(120, 190, 255, 0.28);
+  color: #82c4ff;
+}
+
+.dark .tg-optical-pill[data-scoped="1"]:hover {
+  background-color: rgba(18, 115, 222, 0.28);
+}
+
+.dark .tg-optical-pill[data-open="1"] {
+  background-color: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+.dark .tg-optical-pill[data-scoped="1"][data-open="1"] {
+  background-color: rgba(18, 115, 222, 0.34);
+  border-color: rgba(120, 190, 255, 0.45);
+  color: #93ccff;
+}
+
+.tg-optical-stage {
+  display: inline-grid;
+  align-items: center;
+}
+
+.tg-optical-layer {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  will-change: opacity, transform, filter;
+}
+
+.tg-optical-entering {
+  animation: tgOpticalFocusIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tg-optical-leaving {
+  pointer-events: none;
+  animation: tgOpticalDissolveOut 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 款式 D：静止态极简对称隐藏，仅单邮箱态悬停（或聚焦/触控屏）时右侧丝滑滑出柔光微圆叉 */
+.tg-optical-reset-slot {
+  display: grid;
+  grid-template-columns: 0fr;
+  align-items: center;
+  transition: grid-template-columns 0.22s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.tg-optical-pill[data-scoped="1"]:hover .tg-optical-reset-slot,
+.tg-optical-pill[data-scoped="1"]:focus-within .tg-optical-reset-slot {
+  grid-template-columns: 1fr;
+}
+
+.tg-optical-pill[data-scoped="1"]:hover .tg-optical-trigger,
+.tg-optical-pill[data-scoped="1"]:focus-within .tg-optical-trigger {
+  padding-right: 4px;
+}
+
+.tg-optical-reset-inner {
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+}
+
+.tg-optical-reset-badge {
+  margin-right: 4px;
+  border-radius: 9999px;
+  border: none;
+  background-color: rgba(18, 115, 222, 0.16);
+  color: var(--color-tg-accent-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transform: scale(0.45);
+  transition:
+    opacity 0.17s ease,
+    transform 0.22s cubic-bezier(0.32, 0.72, 0, 1),
+    background-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.dark .tg-optical-reset-badge {
+  background-color: rgba(130, 196, 255, 0.2);
+  color: #a6d5ff;
+}
+
+.tg-optical-pill[data-scoped="1"]:hover .tg-optical-reset-badge,
+.tg-optical-pill[data-scoped="1"]:focus-within .tg-optical-reset-badge {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.tg-optical-reset-badge:hover {
+  background-color: var(--color-tg-accent) !important;
+  color: #ffffff !important;
+  transform: scale(1.08) !important;
+}
+
+.dark .tg-optical-reset-badge:hover {
+  background-color: #3b9eff !important;
+  color: #ffffff !important;
+}
+
+@media (hover: none) {
+  .tg-optical-pill[data-scoped="1"] .tg-optical-reset-slot {
+    grid-template-columns: 1fr;
+  }
+  .tg-optical-pill[data-scoped="1"] .tg-optical-trigger {
+    padding-right: 4px;
+  }
+  .tg-optical-pill[data-scoped="1"] .tg-optical-reset-badge {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* 120fps 满帧列表浮层：移除与 backdrop-filter 冲突的外层 filter:blur，纯 GPU transform + opacity 合成 */
+.tg-mailbox-lens-menu {
+  transform-origin: var(--tg-menu-origin, 28px -6px);
+  backface-visibility: hidden;
+  will-change: transform, opacity;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate3d(0, -6px, 0) scale(0.95);
+  transition:
+    transform 0.18s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.13s ease,
+    visibility 0s linear 0.18s;
+}
+
+.tg-mailbox-lens-menu[data-menu-open="1"] {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    transform 0.22s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.15s ease-out,
+    visibility 0s linear 0s;
+}
+
+.tg-mailbox-hover-magnet {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 38px;
+  opacity: 0;
+  border-radius: 11px;
+  background-color: rgba(0, 0, 0, 0.048);
+  pointer-events: none;
+  will-change: transform, height, opacity;
+  z-index: 0;
+}
+
+.dark .tg-mailbox-hover-magnet {
+  background-color: rgba(255, 255, 255, 0.075);
+}
+
+.tg-mailbox-active-bg {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 38px;
+  opacity: 0;
+  border-radius: 11px;
+  background-color: rgba(18, 115, 222, 0.11);
+  border: 1px solid rgba(18, 115, 222, 0.2);
+  pointer-events: none;
+  will-change: transform, height, opacity;
+  transition:
+    transform 0.18s cubic-bezier(0.32, 0.72, 0, 1),
+    height 0.18s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.14s ease;
+  z-index: 0;
+}
+
+.dark .tg-mailbox-active-bg {
+  background-color: rgba(18, 115, 222, 0.23);
+  border-color: rgba(120, 190, 255, 0.25);
+}
+
+/* 会话列表双缓冲叠化进退场（零左右晃动，亮度恒定零闪断） */
+@keyframes tgScopeStreamIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tgScopeStreamOut {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -3px, 0);
+  }
+}
+
+.tg-scope-stream-entering {
+  animation: tgScopeStreamIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tg-scope-stream-leaving {
+  pointer-events: none;
+  animation: tgScopeStreamOut 0.18s ease-out forwards;
+}
+
+/* TeleMail 顶栏融合数字刷新徽章：CoreAnimation 硬件匀速旋转单弧 + 整圈 3 点钟切点精准对齐数字位 */
 @keyframes tgCometSpin {
   0% {
     transform: rotate(0deg);
@@ -748,7 +1144,7 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
   }
 }
 
-/* Google 原生四色柔和轮转：起步清透蓝 -> 柔红 -> 暖黄 -> 整圈回归 Google 绿呼应中心绿点 */
+/* Google 原生四色柔和轮转：两整圈（1.52s）平滑走完蓝 -> 红 -> 黄 -> 绿闭环 */
 @keyframes tgGoogleCycle {
   0% {
     color: #4285f4;
@@ -765,54 +1161,29 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
   }
 }
 
-@keyframes tgNumLandCw {
-  0% {
-    opacity: 0;
-    filter: blur(1px);
-    transform: translate(-2px, -4px) rotate(-32deg) scaleX(0.5) scaleY(1.2);
-  }
-  100% {
-    opacity: 1;
-    filter: blur(0px);
-    transform: translate(0, 0) rotate(0deg) scale(1);
-  }
-}
-
-@keyframes tgCoreDotBreathe {
-  0%,
-  100% {
-    transform: translate(-50%, -50%) scale(1);
-  }
-  50% {
-    transform: translate(-50%, -50%) scale(1.15);
-  }
-}
-
 .tg-count-sync-btn {
   position: relative;
   height: 26px;
+  width: calc(33px + var(--tg-sync-num-w, 7.4px));
   min-width: 26px;
-  padding: 0 9px 0 24px;
+  padding: 0;
   border-radius: 999px;
   transition:
-    padding-right 0.3s cubic-bezier(0.22, 1.08, 0.36, 1) 0.06s,
-    padding-left 0.3s cubic-bezier(0.22, 1.08, 0.36, 1) 0.06s,
-    background-color 0.24s ease 0.05s,
-    box-shadow 0.24s ease 0.05s,
-    color 0.24s ease,
+    width 0.24s cubic-bezier(0.22, 1, 0.36, 1) 0s,
+    background-color 0.22s ease 0s,
+    box-shadow 0.22s ease 0s,
+    color 0.22s ease 0s,
     transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .tg-count-sync-btn[data-compact="1"],
 .tg-count-sync-btn[data-rf-state="syncing"] {
-  padding-left: 26px;
-  padding-right: 0;
+  width: 26px;
   transition:
-    padding-right 0.24s cubic-bezier(0.4, 0, 0.2, 1) 0s,
-    padding-left 0.24s cubic-bezier(0.4, 0, 0.2, 1) 0s,
-    background-color 0.22s ease 0.1s,
-    box-shadow 0.22s ease 0.1s,
-    color 0.22s ease 0.1s,
+    width 0.22s cubic-bezier(0.32, 0.72, 0, 1) 0s,
+    background-color 0.2s ease 0.06s,
+    box-shadow 0.2s ease 0.06s,
+    color 0.2s ease 0.06s,
     transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -830,56 +1201,69 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
   position: absolute;
   left: 50%;
   top: 50%;
-  transform: translate(-50%, -50%) scale(1);
+  transform: translate3d(-50%, -50%, 0) scale(1);
   transition:
-    transform 0.28s cubic-bezier(0.22, 1.12, 0.36, 1),
+    transform 0.26s cubic-bezier(0.22, 1.08, 0.36, 1),
     box-shadow 0.24s ease;
 }
 
-.tg-count-sync-btn[data-rf-state="idle"]:hover .tg-count-sync-dot {
-  transform: translate(-50%, -50%) scale(1.16);
+.tg-count-sync-btn:not([data-rf-state="syncing"]):hover .tg-count-sync-dot {
+  transform: translate3d(-50%, -50%, 0) scale(1.15);
 }
 
 .tg-count-sync-btn[data-rf-state="syncing"] .tg-count-sync-dot {
-  animation: tgCoreDotBreathe 1.3s ease-in-out infinite;
+  transform: translate3d(-50%, -50%, 0) scale(1.1);
 }
 
-/* 数字 2 顺时针闭环：点击向下弯折入轨；结束 settling 时在正右侧原位顺势轻盈落回 */
+/* 数字顺时针闭环（纯 GPU transform + opacity，零 overflow 裁切、零 blur 滤镜层卸载掉帧、零 animation 卸载跳变） */
 .tg-count-sync-num {
+  position: absolute;
+  left: 24px;
+  top: 50%;
   display: inline-block;
-  max-width: 28px;
-  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
   transform-origin: 2px 50%;
-  filter: blur(0px);
+  opacity: 1;
+  transform: translate3d(0, -50%, 0) rotate(0deg) scale(1);
+  will-change: transform, opacity;
   transition:
-    max-width 0.3s cubic-bezier(0.22, 1.08, 0.36, 1) 0.06s,
-    transform 0.2s ease;
+    opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1) 0.02s,
+    transform 0.24s cubic-bezier(0.22, 1.06, 0.36, 1) 0.02s;
 }
 
-.tg-count-sync-btn[data-rf-state="idle"]:hover .tg-count-sync-num {
-  transform: translateX(0.5px);
-}
-
-.tg-count-sync-btn[data-rf-state="syncing"] .tg-count-sync-num {
-  max-width: 0;
+.tg-count-sync-btn[data-rf-state="syncing"][data-rf-armed="0"] .tg-count-sync-num {
   opacity: 0;
-  filter: blur(1.1px);
-  transform: translate(-2.5px, 4.5px) rotate(52deg) scaleX(0.4) scaleY(1.32);
+  transform: translate3d(-2.5px, calc(-50% + 4px), 0) rotate(36deg) scale(0.68);
   transition:
-    max-width 0.2s cubic-bezier(0.4, 0, 0.2, 1) 0.02s,
-    opacity 0.16s ease 0.02s,
-    transform 0.19s cubic-bezier(0.4, 0, 0.2, 1) 0s,
-    filter 0.15s ease 0s;
+    opacity 0.13s ease 0s,
+    transform 0.15s cubic-bezier(0.4, 0, 0.2, 1) 0s;
 }
 
-.tg-count-sync-btn[data-rf-state="settling"] .tg-count-sync-num {
-  animation: tgNumLandCw 0.24s cubic-bezier(0.22, 1.12, 0.36, 1) 0.08s both;
+.tg-count-sync-btn[data-rf-state="syncing"][data-rf-armed="1"] .tg-count-sync-num {
+  opacity: 0;
+  transform: translate3d(-2px, calc(-50% - 3.5px), 0) rotate(-20deg) scale(0.76);
+  transition: none;
 }
 
-/* 渐变彗星单弧：前 160ms 等数字 2 入轨；整圈回到正右侧时顺时针往前追收淡出，绝不倒车 */
-.tg-count-orbit-svg {
+/* 外层 HTML 26×26 转子容器：在 WKWebView / Chrome / Safari 中直接提升为独立硬件合成旋转层，纯 linear 匀速零顿挫 */
+.tg-count-orbit-rotor {
   position: absolute;
   inset: 0;
+  width: 26px;
+  height: 26px;
+  transform-origin: 50% 50%;
+  transform: translate3d(0, 0, 0) rotate(0deg);
+}
+
+.tg-count-sync-btn[data-rf-state="syncing"] .tg-count-orbit-rotor,
+.tg-count-sync-btn[data-rf-state="settling"] .tg-count-orbit-rotor {
+  will-change: transform;
+  animation: tgCometSpin 0.76s linear 0.14s infinite;
+}
+
+.tg-count-orbit-svg {
+  display: block;
   width: 26px;
   height: 26px;
   opacity: 0;
@@ -888,32 +1272,21 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
 
 .tg-count-sync-btn[data-rf-state="syncing"] .tg-count-orbit-svg {
   opacity: 1;
-  transition: opacity 0.12s ease 0.16s;
+  transition: opacity 0.11s ease 0.05s;
 }
 
 .tg-count-sync-btn[data-rf-state="settling"] .tg-count-orbit-svg {
   opacity: 0;
-  transition: opacity 0.18s ease 0.05s;
+  transition: opacity 0.14s ease 0.07s;
 }
 
 /* 仅在线正常态启用 Google 四色轮转（蓝→红→黄→绿），异常/重连态保留对应警示色 */
 .tg-count-sync-btn[data-rf-state="syncing"] .tg-count-orbit-svg[data-google-cycle="1"],
 .tg-count-sync-btn[data-rf-state="settling"] .tg-count-orbit-svg[data-google-cycle="1"] {
-  animation: tgGoogleCycle 1.05s linear 0.16s infinite;
+  animation: tgGoogleCycle 1.52s linear 0.14s infinite;
 }
 
-.tg-count-orbit-rotor {
-  transform-origin: 13px 13px;
-  transform: rotate(0deg);
-}
-
-/* 220ms 起转 + 920ms 整圈 = 1140ms 精准回到正右侧原切点 */
-.tg-count-sync-btn[data-rf-state="syncing"] .tg-count-orbit-rotor,
-.tg-count-sync-btn[data-rf-state="settling"] .tg-count-orbit-rotor {
-  animation: tgCometSpin 0.92s cubic-bezier(0.42, 0.1, 0.28, 0.9) 0.22s infinite;
-}
-
-/* 弧长 250° (r=9.5 -> 弧长 ≈ 41.45)：进场 41.5 -> 0 顺时针拉长；settling 0 -> -41.5 顺时针往前追收 */
+/* 弧长 250° (r=9.5 -> 弧长 ≈ 41.45)：进场 41.5 -> 0 顺时针拉长；settling 0 -> -41.5 顺时针往前追收至 3 点钟切点 */
 .tg-count-comet-arc {
   fill: none;
   stroke-width: 2.15;
@@ -925,12 +1298,12 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
 
 .tg-count-sync-btn[data-rf-state="syncing"] .tg-count-comet-arc {
   stroke-dashoffset: 0;
-  transition: stroke-dashoffset 0.24s cubic-bezier(0.22, 1, 0.36, 1) 0.16s;
+  transition: stroke-dashoffset 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.05s;
 }
 
 .tg-count-sync-btn[data-rf-state="settling"] .tg-count-comet-arc {
   stroke-dashoffset: -41.5;
-  transition: stroke-dashoffset 0.22s cubic-bezier(0.4, 0, 0.2, 1) 0s;
+  transition: stroke-dashoffset 0.2s cubic-bezier(0.32, 0.72, 0, 1) 0s;
 }
 
 /* 右上角单形态灵动岛变形胶囊：三圆圈 ⇄ 微缩卡片 物理形变；来验证码时液态膨胀为一键复制胶囊 */
@@ -1113,16 +1486,1009 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
   transition-delay: 90ms;
 }
 
+/* ==========================================================================
+   方案 C（单 DOM 原位连续形变升级版）：
+   - 双视图左栏单 DOM 原位形变（同一个收合按钮、同一颗头像、同一块高亮底座连续收拢/舒展，零空灰板断层）
+   - 右缘 28px 同底色光学羽化帷幕（开合运动中自动柔化经过右边界的文字与胶囊，锁死窄轨左边界零侵占头像）
+   - 右栏联系人详情近场流体阻尼抽屉（告别 320px 厚板横砸与会话置空 0ms 硬卸载）
+   ========================================================================== */
+
+/* 侧栏过渡动画窗口期：隔离中岛定宽列表与气泡主列，确保一体式连续过渡零回流掉帧 */
+html[data-mh-pane-animating="1"] iframe {
+  pointer-events: none !important;
+}
+
+html[data-mh-pane-animating="1"] .tg-left-pane-shell,
+html[data-mh-pane-animating="1"] .classic-sidebar-shell {
+  will-change: width;
+  contain: layout paint;
+}
+
+@media (min-width: 768px) {
+  html[data-mh-pane-animating="1"] .classic-list-island {
+    contain: strict;
+  }
+
+  html[data-mh-pane-animating="1"] .tg-stream-content-col {
+    contain: layout style;
+  }
+}
+
+/* 右缘同底色光学羽化帷幕（避开顶栏 1px 贯通底边线，且通过 max(窄轨宽, 100%-28px) 保证永不遮挡窄轨头像区） */
+.pane-right-feather-veil {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  .pane-right-feather-veil {
+    display: block;
+    pointer-events: none;
+    position: absolute;
+    bottom: 0;
+    right: 0;
+    left: max(var(--pane-rail-w, 64px), calc(100% - 28px));
+    z-index: 25;
+    opacity: 0;
+    background: linear-gradient(
+      to right,
+      rgb(var(--pane-veil-rgb) / 0) 0%,
+      rgb(var(--pane-veil-rgb) / 0.56) 52%,
+      rgb(var(--pane-veil-rgb) / 0.92) 82%,
+      rgb(var(--pane-veil-rgb) / 1) 100%
+    );
+    transition: opacity 0.18s ease;
+  }
+
+  .tg-pane-feather-veil {
+    top: 55px;
+    --pane-veil-rgb: 246 246 248;
+  }
+
+  .dark .tg-pane-feather-veil {
+    --pane-veil-rgb: 38 38 40;
+  }
+
+  .classic-pane-feather-veil {
+    top: 57px;
+    --pane-veil-rgb: 250 251 253;
+  }
+
+  .dark .classic-pane-feather-veil {
+    --pane-veil-rgb: 30 30 32;
+  }
+
+  html[data-mh-pane-animating="1"] .pane-right-feather-veil {
+    opacity: 1;
+    transition: opacity 0.05s linear;
+  }
+}
+
+/* 1. TeleMail (/tg) 左栏：单 DOM 原位连续形变 */
+.tg-left-pane-shell {
+  --pane-rail-w: 64px;
+  width: 100%;
+  position: relative;
+}
+
+.tg-mac-rail-toggle-slot {
+  height: 0;
+  overflow: hidden;
+}
+
+.tg-subbar-collapse-grid {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.tg-subbar-collapse-inner {
+  min-height: 0;
+  overflow: visible;
+}
+
+.tg-rail-otp-collapse-grid,
+.tg-rail-bottom-dock-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.tg-rail-otp-collapse-inner,
+.tg-rail-bottom-dock-inner {
+  min-height: 0;
+  overflow: hidden;
+  transform: scale(0.88);
+  transform-origin: center top;
+}
+
+.tg-row-rail-badge,
+.tg-row-rail-pin {
+  opacity: 0;
+  transform: scale(0.55);
+}
+
+@media (min-width: 768px) {
+  .tg-left-pane-shell {
+    width: 344px;
+    overflow: hidden;
+    transform: translateZ(0);
+  }
+
+  /* 展开静止态有顶栏菜单打开时：解除 overflow:hidden 与 transform Backdrop Root，使下拉菜单及外阴影完整浮于全工作台最前并真实模糊底层 */
+  html:not([data-mh-pane-animating="1"])
+    .tg-left-pane-shell:not([data-collapsed="1"]):has([data-menu-open="1"]) {
+    overflow: visible;
+    transform: none;
+  }
+
+  .tg-topbar-root:has([data-menu-open="1"]),
+  .tg-top-collapsible-row:has([data-menu-open="1"]) {
+    z-index: 60;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] {
+    width: var(--pane-rail-w);
+  }
+
+  /* macOS 桌面窗口态：16pt 左边距 + 52pt 交通灯 + 16pt 右边距 = 84px 像素级居中包裹交通灯 */
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .tg-left-pane-shell {
+    --pane-rail-w: 84px;
+  }
+
+  /* 单颗常驻收合按钮：随右边界连续跟手滑行至窄轨居中位 */
+  .tg-top-collapse-anchor {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    width: 30px;
+    height: 30px;
+    z-index: 65;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-top-collapse-anchor {
+    top: 10px;
+    right: 14.5px;
+    width: 34px;
+    height: 34px;
+    border-radius: 11px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-left-pane-shell[data-collapsed="1"]
+    .tg-top-collapse-anchor {
+    top: 60px;
+    right: 24.5px;
+  }
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-left-pane-shell[data-collapsed="1"]
+    .tg-mac-rail-toggle-slot {
+    height: 44px;
+  }
+
+  /* 顶栏其余控件定宽防换行挤压，收起时柔和退隐；展开静止态不挂常驻 transform，避免劫持下拉菜单层叠上下文与 backdrop-filter */
+  .tg-top-collapsible-row {
+    min-width: 318px;
+    opacity: 1;
+    transform: none;
+  }
+
+  html[data-mh-pane-animating="1"] .tg-left-pane-shell:not([data-collapsed="1"]) .tg-top-collapsible-row {
+    transform: translate3d(0, 0, 0);
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .tg-top-collapsible-row {
+    min-width: 240px;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-top-collapsible-row {
+    opacity: 0;
+    pointer-events: none;
+    transform: translate3d(-8px, 0, 0);
+  }
+
+  /* 第二行控制条与窄轨顶部 OTP 快捷槽位同步 1fr ⇄ 0fr 互补过渡 */
+  .tg-left-pane-shell[data-collapsed="1"] .tg-subbar-collapse-grid {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-subbar-collapse-inner,
+  html[data-mh-pane-animating="1"] .tg-subbar-collapse-inner {
+    overflow: hidden;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-rail-otp-collapse-grid,
+  .tg-left-pane-shell[data-collapsed="1"] .tg-rail-bottom-dock-grid {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-rail-otp-collapse-inner,
+  .tg-left-pane-shell[data-collapsed="1"] .tg-rail-bottom-dock-inner {
+    transform: scale(1);
+  }
+
+  /* 会话行与频道行：同一颗 42px 头像仅微移 7px 落座窄轨正中央，蓝色选中背景连续收窄为 48px 圆角头像底座 */
+  .tg-row-detail-col {
+    min-width: 242px;
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-row-detail-col {
+    width: 0;
+    min-width: 0;
+    max-width: 0;
+    opacity: 0;
+    pointer-events: none;
+    transform: translate3d(-6px, 0, 0);
+  }
+
+  /* 开合过渡动画窗口期保持详情列定宽 242px 不换行，落定窄轨后归零宽度防撑宽 */
+  html[data-mh-pane-animating="1"] .tg-left-pane-shell[data-collapsed="1"] .tg-row-detail-col {
+    width: auto;
+    min-width: 242px;
+    max-width: none;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-sender-row-outer[data-pinned-outer="1"] {
+    margin-left: 0;
+    margin-right: 0;
+    border-radius: 14px;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-chat-row {
+    width: 47px;
+    min-width: 47px;
+    margin-left: auto;
+    margin-right: auto;
+    padding-left: 2.5px;
+    padding-right: 2.5px;
+    gap: 0;
+    border-radius: 14px;
+  }
+
+  html[data-mh-pane-animating="1"] .tg-left-pane-shell .tg-chat-row {
+    width: auto;
+    min-width: 47px;
+    gap: 10px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-left-pane-shell[data-collapsed="1"]
+    .tg-pane-list-scroll {
+    padding-left: 18px;
+    padding-right: 18px;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-pinned-fold-btn {
+    width: calc(100% - 16px);
+    margin-left: 8px;
+    margin-right: 8px;
+    margin-top: 2px;
+    padding-left: 16.5px;
+    padding-right: 16.5px;
+    border-radius: 10px;
+    border-top-color: transparent;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-scene-header-btn {
+    padding-left: 16.5px;
+    padding-right: 16.5px;
+    border-radius: 12px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-left-pane-shell[data-collapsed="1"]
+    .tg-pinned-fold-btn {
+    width: calc(100% - 36px);
+    margin-left: 18px;
+    margin-right: 18px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-left-pane-shell[data-collapsed="1"]
+    .tg-scene-header-btn {
+    padding-left: 26.5px;
+    padding-right: 26.5px;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-scene-chevron {
+    display: none;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-row-rail-badge,
+  .tg-left-pane-shell[data-collapsed="1"] .tg-row-rail-pin {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  .tg-list-full-only {
+    max-height: 280px;
+    opacity: 1;
+    overflow: hidden;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-list-full-only {
+    max-height: 0;
+    margin-top: 0 !important;
+    margin-bottom: 0 !important;
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+    border-width: 0 !important;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* 统一同源临界阻尼曲线：随时连点均可零跳变平滑折返 */
+  .tg-left-pane-shell[data-motion-ready="1"] {
+    transition: width 0.36s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-top-collapse-anchor {
+    transition:
+      top 0.36s cubic-bezier(0.32, 0.72, 0, 1),
+      right 0.36s cubic-bezier(0.32, 0.72, 0, 1),
+      width 0.3s cubic-bezier(0.32, 0.72, 0, 1),
+      height 0.3s cubic-bezier(0.32, 0.72, 0, 1),
+      border-radius 0.3s ease,
+      background-color 0.2s ease;
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-mac-rail-toggle-slot {
+    transition: height 0.36s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-top-collapsible-row {
+    transition:
+      opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.08s,
+      transform 0.28s cubic-bezier(0.22, 1, 0.36, 1) 0.08s;
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-top-collapsible-row {
+    transition:
+      opacity 0.14s ease-out,
+      transform 0.18s cubic-bezier(0.32, 0, 0.67, 0);
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-subbar-collapse-grid,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-otp-collapse-grid,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-bottom-dock-grid {
+    transition:
+      grid-template-rows 0.34s cubic-bezier(0.32, 0.72, 0, 1),
+      opacity 0.22s ease;
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-otp-collapse-inner,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-bottom-dock-inner {
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-pane-list-scroll {
+    transition:
+      padding-left 0.36s cubic-bezier(0.32, 0.72, 0, 1),
+      padding-right 0.36s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-sender-row-outer,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-chat-row {
+    transition:
+      margin 0.36s cubic-bezier(0.32, 0.72, 0, 1),
+      padding 0.36s cubic-bezier(0.32, 0.72, 0, 1),
+      border-radius 0.32s cubic-bezier(0.32, 0.72, 0, 1),
+      background-color 0.2s ease,
+      box-shadow 0.22s ease;
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-row-detail-col {
+    transition:
+      opacity 0.23s cubic-bezier(0.22, 1, 0.36, 1) 0.07s,
+      transform 0.28s cubic-bezier(0.22, 1, 0.36, 1) 0.07s;
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-row-detail-col {
+    transition:
+      opacity 0.15s ease-out,
+      transform 0.2s cubic-bezier(0.32, 0, 0.67, 0);
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-row-rail-badge,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-row-rail-pin {
+    transition:
+      opacity 0.16s ease,
+      transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-row-rail-badge,
+  .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-row-rail-pin {
+    transition:
+      opacity 0.2s ease 0.1s,
+      transform 0.24s cubic-bezier(0.22, 1, 0.36, 1) 0.1s;
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-list-full-only {
+    transition:
+      max-height 0.32s cubic-bezier(0.32, 0.72, 0, 1),
+      opacity 0.18s ease,
+      margin 0.32s cubic-bezier(0.32, 0.72, 0, 1),
+      padding 0.32s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+}
+
+@media (min-width: 1024px) {
+  .tg-left-pane-shell:not([data-collapsed="1"]) {
+    width: 356px;
+  }
+}
+
+/* 2. 经典三栏 (/) 左岛：一体圆角外框 + 单 DOM 原位连续形变 */
+.classic-mac-rail-toggle-slot {
+  height: 0;
+  overflow: hidden;
+}
+
+.classic-item-rail-badge {
+  opacity: 0;
+  transform: scale(0.55);
+}
+
+.classic-accounts-rail-stage {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate3d(0, 4px, 0);
+}
+
+.classic-rail-bottom-dock-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.classic-rail-bottom-dock-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+@media (min-width: 768px) {
+  .classic-sidebar-shell {
+    --pane-rail-w: 64px;
+    width: 256px;
+    position: relative;
+    transform: translateZ(0);
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .classic-sidebar-shell {
+    --pane-rail-w: 76px;
+    width: 280px;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] {
+    width: var(--pane-rail-w);
+  }
+
+  /* 顶栏单颗锚定收合按钮 */
+  .classic-top-collapse-anchor {
+    position: absolute;
+    top: 13px;
+    right: 10px;
+    width: 30px;
+    height: 30px;
+    z-index: 65;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-top-collapse-anchor {
+    top: 11px;
+    right: 14px;
+    width: 34px;
+    height: 34px;
+    border-radius: 11px;
+    background-color: rgba(0, 0, 0, 0.035);
+    border: 1px solid rgba(0, 0, 0, 0.05);
+  }
+
+  .dark .classic-sidebar-shell[data-collapsed="1"] .classic-top-collapse-anchor {
+    background-color: rgba(255, 255, 255, 0.055);
+    border-color: rgba(255, 255, 255, 0.07);
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .classic-sidebar-shell[data-collapsed="1"]
+    .classic-top-collapse-anchor {
+    top: 63px;
+    right: 20px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .classic-sidebar-shell[data-collapsed="1"]
+    .classic-mac-rail-toggle-slot {
+    height: 44px;
+  }
+
+  .classic-top-collapsible-row {
+    min-width: 230px;
+    opacity: 1;
+    transform: none;
+  }
+
+  html[data-mh-pane-animating="1"] .classic-sidebar-shell:not([data-collapsed="1"]) .classic-top-collapsible-row {
+    transform: translate3d(0, 0, 0);
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .classic-top-collapsible-row {
+    min-width: 180px;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-top-collapsible-row {
+    opacity: 0;
+    pointer-events: none;
+    transform: translate3d(-8px, 0, 0);
+  }
+
+  /* 写信主按钮与智能信箱导航列表：40px 居中轨道原位收束 */
+  .classic-primary-compose-btn,
+  .classic-primary-tg-btn {
+    min-width: 40px;
+  }
+
+  .classic-secondary-actions {
+    max-width: 190px;
+    opacity: 1;
+    overflow: visible;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-nav-section {
+    padding-left: 11px;
+    padding-right: 11px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .classic-sidebar-shell[data-collapsed="1"]
+    .classic-nav-section {
+    padding-left: 17px;
+    padding-right: 17px;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-action-row {
+    gap: 0;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-secondary-actions {
+    max-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-primary-compose-btn {
+    padding-left: 12px;
+    padding-right: 12px;
+    border-radius: 11px;
+    background-color: var(--color-tg-accent);
+    border-color: var(--color-tg-accent);
+    color: #ffffff;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-primary-compose-btn:hover {
+    background-color: var(--color-tg-accent-hover);
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-primary-compose-icon {
+    color: #ffffff !important;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-primary-tg-btn {
+    padding-left: 12px;
+    padding-right: 12px;
+    border-radius: 11px;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-section-caption {
+    height: 9px;
+    padding-top: 0;
+    padding-bottom: 0;
+    margin-top: 4px;
+    margin-bottom: 4px;
+    position: relative;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-section-caption::after {
+    content: "";
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    top: 4px;
+    height: 1px;
+    background-color: rgba(148, 163, 184, 0.25);
+  }
+
+  .dark .classic-sidebar-shell[data-collapsed="1"] .classic-section-caption::after {
+    background-color: rgba(255, 255, 255, 0.09);
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-nav-item-btn {
+    padding-left: 12px;
+    padding-right: 12px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+    border-radius: 11px;
+    overflow: visible;
+  }
+
+  .classic-item-detail {
+    opacity: 1;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-item-detail {
+    max-width: 0;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  html[data-mh-pane-animating="1"] .classic-sidebar-shell .classic-nav-item-btn {
+    overflow: hidden;
+  }
+
+  html[data-mh-pane-animating="1"] .classic-sidebar-shell .classic-item-detail {
+    max-width: none;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-item-rail-badge {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  /* 账号列表与窄轨服务商图标轨零换行同槽叠化 */
+  .classic-accounts-header {
+    max-height: 44px;
+  }
+
+  .classic-accounts-header-inner {
+    min-width: 228px;
+    opacity: 1;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-accounts-header {
+    max-height: 1px;
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-accounts-header-inner {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .classic-accounts-expanded-stage {
+    min-width: 254px;
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .classic-accounts-expanded-stage {
+    min-width: 278px;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-accounts-expanded-stage {
+    opacity: 0;
+    pointer-events: none;
+    transform: translate3d(-8px, 0, 0);
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-accounts-rail-stage {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate3d(0, 0, 0);
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"] .classic-rail-bottom-dock-grid {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* 经典左岛统一临界阻尼过渡曲线 */
+  .classic-sidebar-shell[data-motion-ready="1"] {
+    transition: width 0.36s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-top-collapse-anchor {
+    transition:
+      top 0.36s cubic-bezier(0.32, 0.72, 0, 1),
+      right 0.36s cubic-bezier(0.32, 0.72, 0, 1),
+      width 0.3s cubic-bezier(0.32, 0.72, 0, 1),
+      height 0.3s cubic-bezier(0.32, 0.72, 0, 1),
+      border-radius 0.3s ease,
+      background-color 0.2s ease,
+      border-color 0.2s ease;
+  }
+
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-mac-rail-toggle-slot {
+    transition: height 0.36s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-top-collapsible-row,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-accounts-expanded-stage {
+    transition:
+      opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.08s,
+      transform 0.28s cubic-bezier(0.22, 1, 0.36, 1) 0.08s;
+  }
+
+  .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-top-collapsible-row,
+  .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-accounts-expanded-stage {
+    transition:
+      opacity 0.14s ease-out,
+      transform 0.18s cubic-bezier(0.32, 0, 0.67, 0);
+  }
+
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-nav-section,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-action-row,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-secondary-actions,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-primary-compose-btn,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-primary-tg-btn,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-nav-item-btn,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-accounts-header {
+    transition:
+      padding 0.36s cubic-bezier(0.32, 0.72, 0, 1),
+      max-width 0.34s cubic-bezier(0.32, 0.72, 0, 1),
+      max-height 0.34s cubic-bezier(0.32, 0.72, 0, 1),
+      gap 0.34s cubic-bezier(0.32, 0.72, 0, 1),
+      border-radius 0.3s ease,
+      background-color 0.22s ease,
+      border-color 0.22s ease,
+      color 0.22s ease,
+      opacity 0.18s ease;
+  }
+
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-item-detail,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-accounts-header-inner {
+    transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.07s;
+  }
+
+  .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-item-detail,
+  .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-accounts-header-inner {
+    transition: opacity 0.14s ease-out;
+  }
+
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-item-rail-badge {
+    transition:
+      opacity 0.15s ease,
+      transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-item-rail-badge {
+    transition:
+      opacity 0.2s ease 0.1s,
+      transform 0.24s cubic-bezier(0.22, 1, 0.36, 1) 0.1s;
+  }
+
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-accounts-rail-stage {
+    transition:
+      opacity 0.14s ease-out,
+      transform 0.18s cubic-bezier(0.32, 0, 0.67, 0);
+  }
+
+  .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-accounts-rail-stage {
+    transition:
+      opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.11s,
+      transform 0.26s cubic-bezier(0.22, 1, 0.36, 1) 0.11s;
+  }
+
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-rail-bottom-dock-grid {
+    transition:
+      grid-template-rows 0.34s cubic-bezier(0.32, 0.72, 0, 1),
+      opacity 0.22s ease;
+  }
+}
+
+/* 3. TeleMail (/tg) 右栏联系人详情：桌面端近场流体阻尼滑入（告别 320px 厚板横砸），移动端全高侧滑 */
+.tg-inspector-mobile-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background-color: rgba(0, 0, 0, 0.42);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 0.22s ease,
+    visibility 0s linear 0.22s;
+}
+
+.tg-inspector-mobile-backdrop[data-open="1"] {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity 0.26s ease,
+    visibility 0s linear 0s;
+}
+
+@media (min-width: 768px) {
+  .tg-inspector-mobile-backdrop {
+    display: none;
+  }
+}
+
+.tg-inspector-floating-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(312px, 88vw);
+  z-index: 41;
+  background-color: var(--color-tg-sidebar-light);
+  border-left: 1px solid rgba(0, 0, 0, 0.085);
+  box-shadow: -16px 0 40px rgba(0, 0, 0, 0.2);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate3d(100%, 0, 0);
+  backface-visibility: hidden;
+  transition:
+    transform 0.26s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.2s ease,
+    visibility 0s linear 0.26s;
+}
+
+.dark .tg-inspector-floating-drawer {
+  background-color: var(--color-tg-panel);
+  border-left-color: rgba(255, 255, 255, 0.1);
+  box-shadow: -18px 0 48px rgba(0, 0, 0, 0.56);
+}
+
+.tg-inspector-floating-drawer[data-open="1"] {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 0.32s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.22s ease-out,
+    visibility 0s linear 0s;
+}
+
+/* 对话消息流主列与底部输入岛自适应右缘收缩容器（默认等效 max-w-[812px] / max-w-[760px] mx-auto） */
+.tg-stream-content-col {
+  max-width: 812px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.tg-dock-shrinkable-island {
+  max-width: 760px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+@media (min-width: 768px) {
+  /* 桌面端右栏悬浮卡：顶边动态避让顶栏及附属横条，底边与输入岛 24px 严格水平平齐，并与右缘收缩同频阻尼滑入 */
+  .tg-inspector-floating-drawer {
+    position: absolute;
+    top: var(--tg-inspector-top, 62px);
+    right: 12px;
+    bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px));
+    height: auto;
+    max-height: none;
+    width: 302px;
+    z-index: 30;
+    border-radius: 20px;
+    background-color: rgba(250, 250, 252, 0.93);
+    backdrop-filter: blur(24px) saturate(180%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    border: 1px solid rgba(0, 0, 0, 0.085);
+    box-shadow:
+      0 12px 28px rgba(15, 23, 42, 0.07),
+      0 2px 6px rgba(15, 23, 42, 0.03),
+      inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    transform: translate3d(calc(100% + 16px), 0, 0);
+    transition:
+      transform 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+      top 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.18s ease-out,
+      box-shadow 0.22s ease,
+      visibility 0s linear 0.24s;
+  }
+
+  .dark .tg-inspector-floating-drawer {
+    background-color: rgba(38, 38, 42, 0.93);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow:
+      -4px 14px 32px rgba(0, 0, 0, 0.34),
+      0 2px 8px rgba(0, 0, 0, 0.2),
+      inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  }
+
+  .tg-inspector-floating-drawer[data-open="1"] {
+    transform: translate3d(0, 0, 0);
+    box-shadow:
+      0 20px 46px rgba(15, 23, 42, 0.14),
+      0 4px 12px rgba(15, 23, 42, 0.06),
+      inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    transition:
+      transform 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+      top 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 0.28s ease,
+      visibility 0s linear 0s;
+  }
+
+  .dark .tg-inspector-floating-drawer[data-open="1"] {
+    box-shadow:
+      -8px 22px 52px rgba(0, 0, 0, 0.56),
+      0 4px 14px rgba(0, 0, 0, 0.3),
+      inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  }
+
+  /* 左边界锁死不动 + 右侧发送者气泡（消息列右界）与底部输入岛右端沿同一垂直线（距右栏 16px）同频向左内收，极端窄窗保底 380px 防挤爆 */
+  [data-tg-room-stage="1"] .tg-dock-shrinkable-island {
+    --tg-dock-right-reserve: min(306px, max(0px, calc(100% - 380px)));
+    max-width: none;
+    margin-left: max(0px, calc((100% - 760px) / 2));
+    margin-right: max(0px, calc((100% - 760px) / 2));
+    transition:
+      margin-right 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+      margin-left 0.24s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  [data-tg-room-stage="1"][data-inspector-open="1"] .tg-dock-shrinkable-island {
+    margin-left: min(
+      max(0px, calc((100% - 760px) / 2)),
+      max(0px, calc(100% - var(--tg-dock-right-reserve) - 480px))
+    );
+    margin-right: max(var(--tg-dock-right-reserve), calc((100% - 760px) / 2));
+    transition:
+      margin-right 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+      margin-left 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  [data-tg-room-stage="1"] .tg-stream-content-col {
+    --tg-col-right-target: 306px;
+    --tg-col-right-reserve: min(var(--tg-col-right-target), max(0px, calc(100% - 380px)));
+    max-width: none;
+    margin-left: max(0px, calc((100% - 812px) / 2));
+    margin-right: max(0px, calc((100% - 812px) / 2));
+    transition:
+      margin-right 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+      margin-left 0.24s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  @media (min-width: 1024px) {
+    [data-tg-room-stage="1"] .tg-stream-content-col {
+      --tg-col-right-target: 298px;
+    }
+  }
+
+  [data-tg-room-stage="1"][data-inspector-open="1"] .tg-stream-content-col {
+    margin-left: min(
+      max(0px, calc((100% - 812px) / 2)),
+      max(0px, calc(100% - var(--tg-col-right-reserve) - 480px))
+    );
+    margin-right: max(var(--tg-col-right-reserve), calc((100% - 812px) / 2));
+    transition:
+      margin-right 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+      margin-left 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .tg-pop-in,
   .tg-toast-up,
+  .tg-optical-entering,
+  .tg-optical-leaving,
+  .tg-scope-stream-entering,
+  .tg-scope-stream-leaving,
   .tg-count-orbit-rotor,
   .tg-count-sync-btn[data-rf-state="syncing"] .tg-count-orbit-rotor,
   .tg-count-sync-btn[data-rf-state="settling"] .tg-count-orbit-rotor,
   .tg-count-sync-btn[data-rf-state="syncing"] .tg-count-orbit-svg[data-google-cycle="1"],
-  .tg-count-sync-btn[data-rf-state="settling"] .tg-count-orbit-svg[data-google-cycle="1"],
-  .tg-count-sync-btn[data-rf-state="settling"] .tg-count-sync-num,
-  .tg-count-sync-btn[data-rf-state="syncing"] .tg-count-sync-dot {
+  .tg-count-sync-btn[data-rf-state="settling"] .tg-count-orbit-svg[data-google-cycle="1"] {
     animation: none;
   }
 
@@ -1135,6 +2501,14 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
   .tg-genie-stage[data-genie-ready="1"] .tg-pinned-slot,
   .tg-menu-spring,
   .tg-menu-spring[data-menu-open="1"],
+  .tg-optical-pill,
+  .tg-optical-pill[data-motion-ready="1"] .tg-optical-trigger,
+  .tg-optical-reset-slot,
+  .tg-optical-reset-badge,
+  .tg-mailbox-lens-menu,
+  .tg-mailbox-lens-menu[data-menu-open="1"],
+  .tg-mailbox-hover-magnet,
+  .tg-mailbox-active-bg,
   .tg-floating-island,
   .tg-count-sync-btn,
   .tg-count-sync-dot,
@@ -1146,7 +2520,1308 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
   .tg-island-shape,
   .tg-island-bar-tint,
   .tg-island-key-icon,
-  .tg-island-otp-text {
+  .tg-island-otp-text,
+  .pane-right-feather-veil,
+  .tg-left-pane-shell[data-motion-ready="1"],
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-top-collapse-anchor,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-mac-rail-toggle-slot,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-top-collapsible-row,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-subbar-collapse-grid,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-otp-collapse-grid,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-bottom-dock-grid,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-otp-collapse-inner,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-bottom-dock-inner,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-pane-list-scroll,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-sender-row-outer,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-chat-row,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-row-detail-col,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-row-rail-badge,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-row-rail-pin,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-list-full-only,
+  .classic-sidebar-shell[data-motion-ready="1"],
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-top-collapse-anchor,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-mac-rail-toggle-slot,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-top-collapsible-row,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-nav-section,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-action-row,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-secondary-actions,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-primary-compose-btn,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-primary-tg-btn,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-nav-item-btn,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-accounts-header,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-item-detail,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-accounts-header-inner,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-item-rail-badge,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-accounts-expanded-stage,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-accounts-rail-stage,
+  .classic-sidebar-shell[data-motion-ready="1"] .classic-rail-bottom-dock-grid,
+  .tg-inspector-floating-drawer,
+  .tg-inspector-floating-drawer[data-open="1"],
+  .tg-inspector-mobile-backdrop,
+  .tg-inspector-mobile-backdrop[data-open="1"],
+  [data-tg-room-stage="1"] .tg-stream-content-col,
+  [data-tg-room-stage="1"] .tg-dock-shrinkable-island,
+  [data-tg-room-stage="1"] .tg-stream-scroll-viewport,
+  [data-tg-room-stage="1"] .tg-floating-dock-slot {
     transition: none;
   }
 }
+
+/* ==========================================================================
+   自定义背景壁纸与双视图微透质感引擎（Wallpaper & Micro-Translucent Surfaces）
+   - 底层 <WallpaperStage /> 直接完成静态光学预模糊与日夜护眼遮罩，
+     上层面板与滚动列表采用精确 Alpha 实色混合，规避 macOS WKWebView 瓦片残影与 iframe 闪黑。
+   ========================================================================== */
+
+html[data-mh-wallpaper="both"] .desktop-workbench-shell,
+html[data-mh-wallpaper="both"] .tg-workbench-shell,
+html[data-mh-wallpaper="tg"] .tg-workbench-shell {
+  background-color: transparent;
+}
+
+/* 1. 经典三岛工作台 (/) 双视图微透面板（左栏 + 中栏含中栏顶栏/搜索/胶囊/选中行 + 右栏含右栏顶栏/内嵌条） */
+html[data-mh-wallpaper="both"] .classic-sidebar-shell,
+html[data-mh-wallpaper="both"] .classic-list-island {
+  background-color: rgba(248, 250, 253, var(--mh-wp-panel-light, 0.72));
+  border-color: rgba(255, 255, 255, 0.58);
+}
+
+html.dark[data-mh-wallpaper="both"] .classic-sidebar-shell,
+html.dark[data-mh-wallpaper="both"] .classic-list-island {
+  background-color: rgba(28, 29, 34, var(--mh-wp-panel-dark, 0.70));
+  border-color: rgba(255, 255, 255, 0.125);
+}
+
+html[data-mh-wallpaper="both"] .classic-sidebar-mini-rail {
+  background-color: transparent;
+}
+
+html[data-mh-wallpaper="both"] .classic-list-topbar,
+html[data-mh-wallpaper="both"] .classic-detail-topbar {
+  background-color: rgba(255, 255, 255, 0.22);
+  border-bottom-color: rgba(15, 23, 42, 0.065);
+}
+
+html.dark[data-mh-wallpaper="both"] .classic-list-topbar,
+html.dark[data-mh-wallpaper="both"] .classic-detail-topbar {
+  background-color: rgba(255, 255, 255, 0.025);
+  border-bottom-color: rgba(255, 255, 255, 0.085);
+}
+
+html[data-mh-wallpaper="both"] .classic-list-filterbar {
+  background-color: transparent;
+  border-bottom-color: rgba(15, 23, 42, 0.06);
+}
+
+html.dark[data-mh-wallpaper="both"] .classic-list-filterbar {
+  background-color: transparent;
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+html[data-mh-wallpaper="both"] .classic-list-search-input:not(:focus) {
+  background-color: rgba(15, 23, 42, 0.055);
+  border-color: rgba(15, 23, 42, 0.04);
+}
+
+html.dark[data-mh-wallpaper="both"] .classic-list-search-input:not(:focus) {
+  background-color: rgba(0, 0, 0, 0.24);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+html[data-mh-wallpaper="both"] .classic-filter-pill[data-pill-active="0"] {
+  background-color: rgba(15, 23, 42, 0.055);
+}
+
+html[data-mh-wallpaper="both"] .classic-filter-pill[data-pill-active="0"]:hover {
+  background-color: rgba(15, 23, 42, 0.095);
+}
+
+html.dark[data-mh-wallpaper="both"] .classic-filter-pill[data-pill-active="0"] {
+  background-color: rgba(255, 255, 255, 0.065);
+}
+
+html.dark[data-mh-wallpaper="both"] .classic-filter-pill[data-pill-active="0"]:hover {
+  background-color: rgba(255, 255, 255, 0.115);
+}
+
+html[data-mh-wallpaper="both"] .classic-mail-row[data-classic-selected="1"]:not([data-classic-highlighted="1"]) {
+  background-color: rgba(18, 115, 222, 0.14);
+  border-color: rgba(18, 115, 222, 0.24);
+}
+
+html.dark[data-mh-wallpaper="both"] .classic-mail-row[data-classic-selected="1"]:not([data-classic-highlighted="1"]) {
+  background-color: rgba(77, 163, 255, 0.20);
+  border-color: rgba(77, 163, 255, 0.28);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-mh-wallpaper="both"] .classic-mail-row[data-classic-selected="0"]:not([data-classic-highlighted="1"]):hover {
+    background-color: rgba(255, 255, 255, 0.42);
+    border-color: rgba(15, 23, 42, 0.07);
+  }
+
+  html.dark[data-mh-wallpaper="both"] .classic-mail-row[data-classic-selected="0"]:not([data-classic-highlighted="1"]):hover {
+    background-color: rgba(255, 255, 255, 0.075);
+    border-color: rgba(255, 255, 255, 0.09);
+  }
+}
+
+html[data-mh-wallpaper="both"] .classic-detail-island {
+  background-color: rgba(252, 253, 255, var(--mh-wp-reading-light, 0.78));
+  border-color: rgba(255, 255, 255, 0.62);
+}
+
+html.dark[data-mh-wallpaper="both"] .classic-detail-island {
+  background-color: rgba(28, 29, 34, var(--mh-wp-reading-dark, 0.76));
+  border-color: rgba(255, 255, 255, 0.125);
+}
+
+html[data-mh-wallpaper="both"] .classic-detail-surface {
+  background-color: transparent;
+}
+
+html[data-mh-wallpaper="both"] .classic-smart-strip,
+html[data-mh-wallpaper="both"] .classic-empty-badge,
+html[data-mh-wallpaper="both"] .classic-outline-chip,
+html[data-mh-wallpaper="both"] .classic-primary-compose-btn,
+html[data-mh-wallpaper="both"] .classic-account-grid-card[data-acc-active="0"][data-acc-err="0"] {
+  background-color: rgba(255, 255, 255, 0.50);
+  border-color: rgba(15, 23, 42, 0.075);
+}
+
+html[data-mh-wallpaper="both"] .classic-outline-chip:hover,
+html[data-mh-wallpaper="both"] .classic-primary-compose-btn:hover,
+html[data-mh-wallpaper="both"] .classic-account-grid-card[data-acc-active="0"][data-acc-err="0"]:hover {
+  background-color: rgba(255, 255, 255, 0.74);
+}
+
+html[data-mh-wallpaper="both"] .classic-account-grid-card[data-acc-active="1"] {
+  background-color: rgba(18, 115, 222, 0.14);
+}
+
+html.dark[data-mh-wallpaper="both"] .classic-smart-strip,
+html.dark[data-mh-wallpaper="both"] .classic-empty-badge,
+html.dark[data-mh-wallpaper="both"] .classic-outline-chip,
+html.dark[data-mh-wallpaper="both"] .classic-primary-compose-btn,
+html.dark[data-mh-wallpaper="both"] .classic-account-grid-card[data-acc-active="0"][data-acc-err="0"] {
+  background-color: rgba(255, 255, 255, 0.055);
+  border-color: rgba(255, 255, 255, 0.085);
+}
+
+html.dark[data-mh-wallpaper="both"] .classic-outline-chip:hover,
+html.dark[data-mh-wallpaper="both"] .classic-primary-compose-btn:hover,
+html.dark[data-mh-wallpaper="both"] .classic-account-grid-card[data-acc-active="0"][data-acc-err="0"]:hover {
+  background-color: rgba(255, 255, 255, 0.105);
+}
+
+html.dark[data-mh-wallpaper="both"] .classic-account-grid-card[data-acc-active="1"] {
+  background-color: rgba(77, 163, 255, 0.20);
+}
+
+/* 2. TeleMail (/tg) 左侧会话栏全链路清透适配（普通行零二次遮挡，整栏连贯透出底层光学磨砂壁纸） */
+html[data-mh-wallpaper] .tg-left-pane-shell {
+  background-color: rgba(248, 250, 253, var(--mh-wp-tg-sidebar-light, 0.62));
+  border-right-color: rgba(0, 0, 0, 0.085);
+}
+
+html.dark[data-mh-wallpaper] .tg-left-pane-shell {
+  background-color: rgba(28, 28, 32, var(--mh-wp-tg-sidebar-dark, 0.60));
+  border-right-color: rgba(255, 255, 255, 0.11);
+}
+
+html[data-mh-wallpaper] .tg-left-mini-rail,
+html[data-mh-wallpaper] .tg-pinned-rows-group {
+  background-color: transparent;
+}
+
+html[data-mh-wallpaper] .tg-genie-card {
+  background-color: transparent;
+}
+
+html.dark[data-mh-wallpaper] .tg-genie-card {
+  background-color: transparent;
+}
+
+html[data-mh-wallpaper] .tg-pinned-tray-card {
+  background-color: rgba(255, 255, 255, 0.28);
+  border-color: rgba(15, 23, 42, 0.07);
+}
+
+html.dark[data-mh-wallpaper] .tg-pinned-tray-card {
+  background-color: rgba(255, 255, 255, 0.055);
+  border-color: rgba(255, 255, 255, 0.09);
+}
+
+html[data-mh-wallpaper] .tg-pinned-capsule-dock {
+  background-color: rgba(255, 255, 255, 0.64);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+html.dark[data-mh-wallpaper] .tg-pinned-capsule-dock {
+  background-color: rgba(34, 34, 40, 0.68);
+  border-color: rgba(255, 255, 255, 0.13);
+}
+
+html[data-mh-wallpaper] .tg-pinned-fold-btn {
+  background-color: rgba(15, 23, 42, 0.06);
+}
+
+html[data-mh-wallpaper] .tg-pinned-fold-btn:hover {
+  background-color: rgba(15, 23, 42, 0.10);
+}
+
+html.dark[data-mh-wallpaper] .tg-pinned-fold-btn {
+  background-color: rgba(255, 255, 255, 0.07);
+}
+
+html.dark[data-mh-wallpaper] .tg-pinned-fold-btn:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+html.dark[data-mh-wallpaper] .tg-left-search-input:not(:focus) {
+  background-color: rgba(0, 0, 0, 0.24);
+}
+
+html[data-mh-wallpaper] .tg-pinned-scroll-seam {
+  background: linear-gradient(
+    to bottom,
+    rgba(15, 23, 42, 0.08) 0%,
+    rgba(15, 23, 42, 0.03) 48%,
+    transparent 100%
+  );
+  box-shadow: none;
+}
+
+html.dark[data-mh-wallpaper] .tg-pinned-scroll-seam {
+  background: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0.28) 0%,
+    rgba(0, 0, 0, 0.10) 48%,
+    transparent 100%
+  );
+  box-shadow: none;
+}
+
+/* 普通未选中会话行：0 二次底色遮挡，直接透出侧栏整体磨砂壁纸 */
+html[data-mh-wallpaper] .tg-chat-row:not([data-tg-selected="1"]):not([data-tg-pinned="1"]),
+html.dark[data-mh-wallpaper] .tg-chat-row:not([data-tg-selected="1"]):not([data-tg-pinned="1"]) {
+  --tg-row-bg: transparent;
+}
+
+/* 置顶会话行：极薄柔纱区分置顶分组，同时保留 93%~94% 壁纸透光率 */
+html[data-mh-wallpaper] .tg-chat-row[data-tg-pinned="1"]:not([data-tg-selected="1"]) {
+  --tg-row-bg: rgba(15, 23, 42, 0.06);
+}
+
+html.dark[data-mh-wallpaper] .tg-chat-row[data-tg-pinned="1"]:not([data-tg-selected="1"]) {
+  --tg-row-bg: rgba(255, 255, 255, 0.075);
+}
+
+/* 选中会话行：通透柔蓝玻璃选中态（替代原先不透明实色 #dceafe / #20344b） */
+html[data-mh-wallpaper] .tg-chat-row[data-tg-selected="1"] {
+  --tg-row-bg: rgba(18, 115, 222, 0.17);
+  box-shadow: inset 0 0 0 1px rgba(18, 115, 222, 0.22);
+}
+
+html.dark[data-mh-wallpaper] .tg-chat-row[data-tg-selected="1"] {
+  --tg-row-bg: rgba(77, 163, 255, 0.23);
+  box-shadow: inset 0 0 0 1px rgba(77, 163, 255, 0.30);
+}
+
+html[data-mh-wallpaper] .tg-chat-row-actions {
+  padding-left: 6px;
+  padding-right: 2px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.82);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
+html.dark[data-mh-wallpaper] .tg-chat-row-actions {
+  background: rgba(38, 38, 44, 0.86);
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.32);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-mh-wallpaper] .tg-chat-row:not([data-tg-selected="1"]):hover {
+    --tg-row-bg: rgba(255, 255, 255, 0.38);
+  }
+
+  html[data-mh-wallpaper] .tg-chat-row[data-tg-pinned="1"]:not([data-tg-selected="1"]):hover {
+    --tg-row-bg: rgba(255, 255, 255, 0.44);
+  }
+
+  html.dark[data-mh-wallpaper] .tg-chat-row:not([data-tg-selected="1"]):hover {
+    --tg-row-bg: rgba(255, 255, 255, 0.085);
+  }
+
+  html.dark[data-mh-wallpaper] .tg-chat-row[data-tg-pinned="1"]:not([data-tg-selected="1"]):hover {
+    --tg-row-bg: rgba(255, 255, 255, 0.12);
+  }
+}
+
+/* 3. TeleMail (/tg) 中栏对话舞台、微透顶栏/附属条/底部浮岛、消息气泡与右栏联系人详情抽屉（双视图与仅对话模式均激活） */
+html[data-mh-wallpaper="both"] .tg-chat-wallpaper,
+html[data-mh-wallpaper="tg"] .tg-chat-wallpaper,
+html.dark[data-mh-wallpaper="both"] .tg-chat-wallpaper,
+html.dark[data-mh-wallpaper="tg"] .tg-chat-wallpaper {
+  background-color: transparent;
+  background-image: none;
+}
+
+html[data-mh-wallpaper="both"] .tg-floating-dock-veil,
+html[data-mh-wallpaper="tg"] .tg-floating-dock-veil,
+html.dark[data-mh-wallpaper="both"] .tg-floating-dock-veil,
+html.dark[data-mh-wallpaper="tg"] .tg-floating-dock-veil {
+  background: transparent;
+}
+
+html[data-mh-wallpaper="both"] .tg-stream-header,
+html[data-mh-wallpaper="tg"] .tg-stream-header,
+html[data-mh-wallpaper="both"] .tg-header-pinned-bar,
+html[data-mh-wallpaper="tg"] .tg-header-pinned-bar,
+html[data-mh-wallpaper="both"] .tg-unread-jump-bar,
+html[data-mh-wallpaper="tg"] .tg-unread-jump-bar {
+  background-color: rgba(248, 250, 253, var(--mh-wp-chrome-light, 0.64));
+  border-bottom-color: rgba(0, 0, 0, 0.075);
+}
+
+html.dark[data-mh-wallpaper="both"] .tg-stream-header,
+html.dark[data-mh-wallpaper="tg"] .tg-stream-header,
+html.dark[data-mh-wallpaper="both"] .tg-header-pinned-bar,
+html.dark[data-mh-wallpaper="tg"] .tg-header-pinned-bar,
+html.dark[data-mh-wallpaper="both"] .tg-unread-jump-bar,
+html.dark[data-mh-wallpaper="tg"] .tg-unread-jump-bar {
+  background-color: rgba(28, 28, 32, var(--mh-wp-chrome-dark, 0.62));
+  border-bottom-color: rgba(255, 255, 255, 0.10);
+}
+
+html[data-mh-wallpaper="both"] .tg-floating-island,
+html[data-mh-wallpaper="tg"] .tg-floating-island {
+  background-color: rgba(250, 251, 254, var(--mh-wp-dock-light, 0.69));
+  border-color: rgba(255, 255, 255, 0.62);
+}
+
+html[data-mh-wallpaper="both"] .tg-floating-island:focus-within,
+html[data-mh-wallpaper="tg"] .tg-floating-island:focus-within {
+  background-color: rgba(253, 254, 255, var(--mh-wp-dock-focus-light, 0.76));
+}
+
+html.dark[data-mh-wallpaper="both"] .tg-floating-island,
+html.dark[data-mh-wallpaper="tg"] .tg-floating-island {
+  background-color: rgba(30, 31, 36, var(--mh-wp-dock-dark, 0.67));
+  border-color: rgba(255, 255, 255, 0.13);
+}
+
+html.dark[data-mh-wallpaper="both"] .tg-floating-island:focus-within,
+html.dark[data-mh-wallpaper="tg"] .tg-floating-island:focus-within {
+  background-color: rgba(34, 35, 41, var(--mh-wp-dock-focus-dark, 0.74));
+}
+
+/* 对话流内引导横卡（官方反馈快捷条、OTP Bot 欢迎卡、等你回复待办卡、加载历史胶囊）微透化 */
+html[data-mh-wallpaper="both"] .tg-stream-surface-card,
+html[data-mh-wallpaper="tg"] .tg-stream-surface-card,
+html[data-mh-wallpaper="both"] .tg-stream-pill-btn,
+html[data-mh-wallpaper="tg"] .tg-stream-pill-btn {
+  background-color: rgba(252, 253, 255, var(--mh-wp-dock-light, 0.69));
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border-color: rgba(255, 255, 255, 0.56);
+}
+
+html.dark[data-mh-wallpaper="both"] .tg-stream-surface-card,
+html.dark[data-mh-wallpaper="tg"] .tg-stream-surface-card,
+html.dark[data-mh-wallpaper="both"] .tg-stream-pill-btn,
+html.dark[data-mh-wallpaper="tg"] .tg-stream-pill-btn {
+  background-color: rgba(32, 33, 39, var(--mh-wp-dock-dark, 0.67));
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border-color: rgba(255, 255, 255, 0.11);
+}
+
+/* 右栏联系人/Bot/频道信息侧栏（桌面端悬浮玻璃卡 & 移动端侧滑栏）全链路微透明适配 */
+html[data-mh-wallpaper="both"] .tg-inspector-floating-drawer,
+html[data-mh-wallpaper="tg"] .tg-inspector-floating-drawer {
+  background-color: rgba(248, 250, 253, var(--mh-wp-inspector-light, 0.66));
+  backdrop-filter: blur(24px) saturate(175%);
+  -webkit-backdrop-filter: blur(24px) saturate(175%);
+  border-color: rgba(255, 255, 255, 0.58);
+}
+
+html.dark[data-mh-wallpaper="both"] .tg-inspector-floating-drawer,
+html.dark[data-mh-wallpaper="tg"] .tg-inspector-floating-drawer {
+  background-color: rgba(28, 29, 34, var(--mh-wp-inspector-dark, 0.64));
+  backdrop-filter: blur(24px) saturate(175%);
+  -webkit-backdrop-filter: blur(24px) saturate(175%);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+html[data-mh-wallpaper="both"] .tg-inspector-card,
+html[data-mh-wallpaper="tg"] .tg-inspector-card,
+html[data-mh-wallpaper="both"] .tg-inspector-tile,
+html[data-mh-wallpaper="tg"] .tg-inspector-tile,
+html[data-mh-wallpaper="both"] .tg-otp-connect-panel .bg-white,
+html[data-mh-wallpaper="tg"] .tg-otp-connect-panel .bg-white {
+  background-color: rgba(255, 255, 255, 0.48);
+  border-color: rgba(15, 23, 42, 0.07);
+}
+
+html[data-mh-wallpaper="both"] .tg-inspector-tile:hover,
+html[data-mh-wallpaper="tg"] .tg-inspector-tile:hover {
+  background-color: rgba(255, 255, 255, 0.72);
+}
+
+html.dark[data-mh-wallpaper="both"] .tg-inspector-card,
+html.dark[data-mh-wallpaper="tg"] .tg-inspector-card,
+html.dark[data-mh-wallpaper="both"] .tg-inspector-tile,
+html.dark[data-mh-wallpaper="tg"] .tg-inspector-tile,
+html.dark[data-mh-wallpaper="both"] .tg-otp-connect-panel .dark\:bg-tg-canvas,
+html.dark[data-mh-wallpaper="tg"] .tg-otp-connect-panel .dark\:bg-tg-canvas {
+  background-color: rgba(255, 255, 255, 0.055);
+  border-color: rgba(255, 255, 255, 0.085);
+}
+
+html.dark[data-mh-wallpaper="both"] .tg-inspector-tile:hover,
+html.dark[data-mh-wallpaper="tg"] .tg-inspector-tile:hover {
+  background-color: rgba(255, 255, 255, 0.11);
+}
+
+html[data-mh-wallpaper="both"] .tg-chat-wallpaper .bg-tg-bubble-in-light,
+html[data-mh-wallpaper="tg"] .tg-chat-wallpaper .bg-tg-bubble-in-light,
+html[data-mh-wallpaper="both"] .tg-chat-wallpaper .tg-card-msg-surface,
+html[data-mh-wallpaper="tg"] .tg-chat-wallpaper .tg-card-msg-surface {
+  background-color: rgba(255, 255, 255, var(--mh-wp-bubble-in-light, 0.79));
+  box-shadow:
+    0 2px 12px rgba(15, 23, 42, 0.08),
+    0 0 0 1px rgba(0, 0, 0, 0.045);
+}
+
+html[data-mh-wallpaper="both"] .tg-empty-stage-card,
+html[data-mh-wallpaper="tg"] .tg-empty-stage-card {
+  padding: 20px 28px;
+  border-radius: 22px;
+  background-color: rgba(252, 253, 255, var(--mh-wp-reading-light, 0.78));
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.09);
+}
+
+html.dark[data-mh-wallpaper="both"] .tg-empty-stage-card,
+html.dark[data-mh-wallpaper="tg"] .tg-empty-stage-card {
+  padding: 20px 28px;
+  border-radius: 22px;
+  background-color: rgba(32, 33, 38, var(--mh-wp-reading-dark, 0.76));
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.42);
+}
+
+html.dark[data-mh-wallpaper="both"] .tg-chat-wallpaper .dark\:bg-tg-bubble-in,
+html.dark[data-mh-wallpaper="tg"] .tg-chat-wallpaper .dark\:bg-tg-bubble-in {
+  background-color: rgba(40, 41, 46, var(--mh-wp-bubble-in-dark, 0.76));
+  box-shadow:
+    0 3px 14px rgba(0, 0, 0, 0.34),
+    0 0 0 1px rgba(255, 255, 255, 0.075);
+}
+
+html[data-mh-wallpaper="both"] .tg-chat-wallpaper .bg-tg-bubble-out-light,
+html[data-mh-wallpaper="tg"] .tg-chat-wallpaper .bg-tg-bubble-out-light {
+  background-color: rgba(214, 235, 255, var(--mh-wp-bubble-out-light, 0.81));
+  box-shadow:
+    0 2px 12px rgba(18, 115, 222, 0.12),
+    0 0 0 1px rgba(18, 115, 222, 0.09);
+}
+
+html.dark[data-mh-wallpaper="both"] .tg-chat-wallpaper .dark\:bg-tg-bubble-out,
+html.dark[data-mh-wallpaper="tg"] .tg-chat-wallpaper .dark\:bg-tg-bubble-out {
+  background-color: rgba(27, 54, 86, var(--mh-wp-bubble-out-dark, 0.78));
+  box-shadow:
+    0 3px 14px rgba(0, 0, 0, 0.36),
+    0 0 0 1px rgba(77, 163, 255, 0.15);
+}
+
+/* ==========================================================================
+   微距顶底曲面滚筒景深 & 收起态窄轨垂直 macOS 程序坞（Dock）跟随预览胶囊（无闪屏 GPU 2D 稳态版）
+   ========================================================================== */
+
+.tg-chat-row {
+  transform-origin: center center;
+  backface-visibility: hidden;
+}
+
+/* 窄轨态常驻稳定 2D GPU 合成层 & 透明无遮挡底板：
+   1. 避免滚动进出边缘带时反复创建/销毁 GPU 纹理瓦片引发首帧闪屏；
+   2. 窄轨未选中项去除不透明矩形底板，防止程序坞放大时实色方块压盖切掉相邻头像或选中框边线；
+   3. 滚动期间 ([data-scrolling="1"]) 冻结途经行的 :hover 跑马灯变色与隐藏动作条重绘。 */
+html:not([data-mh-pane-animating="1"]) .tg-left-pane-shell[data-collapsed="1"] [data-dock-item="1"],
+html:not([data-mh-pane-animating="1"]) .classic-sidebar-shell[data-collapsed="1"] [data-dock-item="1"] {
+  transform: translate3d(0, 0, 0);
+  transform-origin: center center;
+  backface-visibility: hidden;
+  will-change: transform, opacity;
+}
+
+.tg-left-pane-shell[data-collapsed="1"] .tg-chat-row-actions {
+  display: none !important;
+}
+
+.tg-left-pane-shell[data-collapsed="1"] .tg-chat-row:not([data-tg-selected="1"]):not(:hover),
+.tg-left-pane-shell[data-collapsed="1"] .pane-quiet-scrollbar[data-scrolling="1"] .tg-chat-row:not([data-tg-selected="1"]):hover {
+  background-color: transparent;
+}
+
+.tg-left-pane-shell:not([data-collapsed="1"]) .pane-quiet-scrollbar[data-scrolling="1"] .tg-chat-row:not([data-tg-selected="1"]):not([data-tg-pinned="1"]):hover {
+  --tg-row-bg: var(--color-tg-sidebar-light);
+}
+
+.dark .tg-left-pane-shell:not([data-collapsed="1"]) .pane-quiet-scrollbar[data-scrolling="1"] .tg-chat-row:not([data-tg-selected="1"]):not([data-tg-pinned="1"]):hover {
+  --tg-row-bg: var(--color-tg-panel);
+}
+
+html[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane-quiet-scrollbar[data-scrolling="1"] .tg-chat-row:not([data-tg-selected="1"]):not([data-tg-pinned="1"]):hover,
+html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane-quiet-scrollbar[data-scrolling="1"] .tg-chat-row:not([data-tg-selected="1"]):not([data-tg-pinned="1"]):hover {
+  --tg-row-bg: transparent;
+}
+
+.pane-quiet-scrollbar[data-scrolling="1"] .tg-chat-row:hover .tg-chat-row-actions {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+.pane-quiet-scrollbar[data-scrolling="1"] .tg-chat-row:hover .tg-chat-row-time {
+  opacity: 1 !important;
+  visibility: visible !important;
+}
+
+.mh-rail-dock-slot {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* 跟随预览胶囊：采用零 backdrop-filter 重采样的高质感光学实色微透层，杜绝滚动与沙箱 iframe 上方闪烁 */
+.mh-mini-dock-capsule {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 70;
+  pointer-events: none;
+  padding: 6px 11px;
+  border-radius: 11px;
+  background-color: rgba(255, 255, 255, 0.97);
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  box-shadow:
+    0 10px 28px rgba(15, 23, 42, 0.14),
+    0 2px 6px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  opacity: 0;
+  visibility: hidden;
+  backface-visibility: hidden;
+  will-change: transform, opacity;
+  transition:
+    opacity 0.12s ease,
+    visibility 0s linear 0.12s;
+}
+
+.mh-mini-dock-capsule[data-visible="1"] {
+  opacity: 1;
+  visibility: visible;
+  transition:
+    opacity 0.12s ease,
+    visibility 0s linear 0s;
+}
+
+.mh-mini-dock-capsule::before {
+  content: "";
+  position: absolute;
+  left: -4.5px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  transform: translateY(-50%) rotate(45deg);
+  background-color: rgba(255, 255, 255, 0.97);
+  border-left: 1px solid rgba(15, 23, 42, 0.09);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.09);
+}
+
+.dark .mh-mini-dock-capsule {
+  background-color: rgba(41, 41, 45, 0.97);
+  border-color: rgba(255, 255, 255, 0.13);
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.52),
+    0 2px 8px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+.dark .mh-mini-dock-capsule::before {
+  background-color: rgba(41, 41, 45, 0.97);
+  border-left-color: rgba(255, 255, 255, 0.13);
+  border-bottom-color: rgba(255, 255, 255, 0.13);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mh-mini-dock-capsule,
+  .mh-mini-dock-capsule[data-visible="1"] {
+    transition: none;
+  }
+}
+
+/* ==========================================================================
+   TeleMail (/tg) 左栏与中栏交界衔接三套增强样式（仅桌面分栏态 >= 768px 生效）
+   - 方案 1 (atmospheric)：同源渐融无界玻璃（去顶栏黑底与满宽硬横线 + 横向微渐变环境磨砂 + 顶底渐隐丝线）
+   - 方案 2 (floating-left)：悬浮侧栏水晶岛（画布全屏贯通，左栏离边 8px 圆角悬浮岛 / 窄轨侧边悬浮坞）
+   - 方案 4 (twin-islands)：对称微距双圆角岛（左右并立 16px 圆角双岛 + 8px 呼吸微缝，与经典三栏统一）
+   - 全部方案在顶栏与侧栏均采用零额外 backdrop-filter 实色/渐变混合，守护 macOS WKWebView 零闪黑。
+   ========================================================================== */
+
+@media (min-width: 768px) {
+  /* 三套新方案共性：去除左栏与中栏顶栏撞向边界的硬横线，中栏顶栏去除 backdrop-blur 矩形切痕并转为柔和纵向渐隐幕 */
+  .tg-workbench-shell[data-tg-seam="atmospheric"] .tg-topbar-root,
+  .tg-workbench-shell[data-tg-seam="floating-left"] .tg-topbar-root,
+  .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-topbar-root {
+    border-bottom-color: transparent;
+  }
+
+  .tg-workbench-shell[data-tg-seam="atmospheric"] .tg-stream-header,
+  .tg-workbench-shell[data-tg-seam="floating-left"] .tg-stream-header,
+  .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-stream-header,
+  html[data-mh-wallpaper="both"] .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-stream-header,
+  html[data-mh-wallpaper="tg"] .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-stream-header {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-bottom-color: transparent;
+    background-color: transparent;
+    background-image: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.92) 0%,
+      rgba(255, 255, 255, 0.56) 68%,
+      rgba(255, 255, 255, 0) 100%
+    );
+  }
+
+  html.dark .tg-workbench-shell[data-tg-seam="atmospheric"] .tg-stream-header,
+  html.dark .tg-workbench-shell[data-tg-seam="floating-left"] .tg-stream-header,
+  html.dark .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-stream-header {
+    background-color: transparent;
+    background-image: linear-gradient(
+      180deg,
+      rgba(30, 30, 32, 0.92) 0%,
+      rgba(30, 30, 32, 0.54) 68%,
+      rgba(30, 30, 32, 0) 100%
+    );
+  }
+
+  html[data-mh-wallpaper="both"] .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-stream-header,
+  html[data-mh-wallpaper="tg"] .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-stream-header {
+    background-image: linear-gradient(
+      180deg,
+      rgba(252, 253, 255, 0.54) 0%,
+      rgba(252, 253, 255, 0.18) 68%,
+      rgba(252, 253, 255, 0) 100%
+    );
+  }
+
+  html.dark[data-mh-wallpaper="both"] .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-stream-header,
+  html.dark[data-mh-wallpaper="tg"] .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-stream-header {
+    background-color: transparent;
+    border-bottom-color: transparent;
+    background-image: linear-gradient(
+      180deg,
+      rgba(12, 18, 28, 0.36) 0%,
+      rgba(12, 18, 28, 0.12) 68%,
+      rgba(12, 18, 28, 0) 100%
+    );
+  }
+
+  /* 消息滚动视口顶部 18px 柔和羽化消融：气泡向上滚入无底边顶栏时如水雾般自然隐去 */
+  .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-stream-scroll-viewport {
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      rgba(0, 0, 0, 0.56) 8px,
+      #000 18px
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      rgba(0, 0, 0, 0.56) 8px,
+      #000 18px
+    );
+  }
+
+  /* 顶栏下方附属横条（OTP 置顶巡航条 / 未读跳转条）同步转为左右内缩 14px 的轻巧圆角胶囊，绝不撞向左右交界 */
+  .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-header-pinned-bar,
+  .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-unread-jump-bar {
+    margin: 2px 14px 0;
+    border-radius: 12px;
+    border: 1px solid rgba(15, 23, 42, 0.075);
+  }
+
+  html.dark .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-header-pinned-bar,
+  html.dark .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-unread-jump-bar {
+    border-color: rgba(255, 255, 255, 0.105);
+  }
+
+  /* 无壁纸模式下普通未选中行同步去实心方块底色，使左栏横向微渐变或圆角岛底色连贯通透 */
+  .tg-workbench-shell:not([data-tg-seam="classic"])
+    .tg-chat-row:not([data-tg-selected="1"]):not([data-tg-pinned="1"]):not(:hover) {
+    --tg-row-bg: transparent;
+  }
+
+  .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-chat-row-actions {
+    padding-left: 6px;
+    padding-right: 2px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.88);
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+  }
+
+  html.dark .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-chat-row-actions {
+    background: rgba(40, 40, 45, 0.90);
+    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.32);
+  }
+
+  /* ----------------------------------------------------------------------
+     方案 1 (atmospheric)：同源渐融无界玻璃（Seamless Atmospheric Glass）
+     ---------------------------------------------------------------------- */
+  .tg-workbench-shell[data-tg-seam="atmospheric"] .tg-left-pane-shell {
+    border-right-color: transparent;
+    background-color: transparent;
+    background-image: linear-gradient(
+      90deg,
+      #f5f6f9 0%,
+      #f8f9fb 78%,
+      #fcfcfd 100%
+    );
+  }
+
+  html.dark .tg-workbench-shell[data-tg-seam="atmospheric"] .tg-left-pane-shell {
+    border-right-color: transparent;
+    background-color: transparent;
+    background-image: linear-gradient(
+      90deg,
+      #25262a 0%,
+      #222327 78%,
+      #1f2023 100%
+    );
+  }
+
+  html[data-mh-wallpaper] .tg-workbench-shell[data-tg-seam="atmospheric"] .tg-left-pane-shell {
+    border-right-color: transparent;
+    background-color: transparent;
+    background-image: linear-gradient(
+      90deg,
+      rgb(247 250 254 / calc(var(--mh-wp-tg-sidebar-light, 0.62) * 0.96)) 0%,
+      rgb(247 250 254 / calc(var(--mh-wp-tg-sidebar-light, 0.62) * 0.75)) 76%,
+      rgb(247 250 254 / calc(var(--mh-wp-tg-sidebar-light, 0.62) * 0.44)) 100%
+    );
+  }
+
+  html.dark[data-mh-wallpaper] .tg-workbench-shell[data-tg-seam="atmospheric"] .tg-left-pane-shell {
+    border-right-color: transparent;
+    background-color: transparent;
+    background-image: linear-gradient(
+      90deg,
+      rgb(18 24 34 / calc(var(--mh-wp-tg-sidebar-dark, 0.60) * 0.92)) 0%,
+      rgb(18 24 34 / calc(var(--mh-wp-tg-sidebar-dark, 0.60) * 0.70)) 76%,
+      rgb(18 24 34 / calc(var(--mh-wp-tg-sidebar-dark, 0.60) * 0.40)) 100%
+    );
+  }
+
+  /* 顶底两端各 16px 柔和消隐的垂向微光丝线：不撞顶栏也不撞底边，消除任何 T 字硬切感 */
+  .tg-workbench-shell[data-tg-seam="atmospheric"] .tg-left-pane-shell::after {
+    content: "";
+    pointer-events: none;
+    position: absolute;
+    top: 16px;
+    bottom: 16px;
+    right: 0;
+    width: 1px;
+    z-index: 26;
+    background: linear-gradient(
+      180deg,
+      transparent 0%,
+      rgba(15, 23, 42, 0.075) 18%,
+      rgba(15, 23, 42, 0.075) 82%,
+      transparent 100%
+    );
+  }
+
+  html.dark .tg-workbench-shell[data-tg-seam="atmospheric"] .tg-left-pane-shell::after {
+    background: linear-gradient(
+      180deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.068) 18%,
+      rgba(255, 255, 255, 0.068) 82%,
+      transparent 100%
+    );
+  }
+
+  /* ----------------------------------------------------------------------
+     方案 2 (floating-left · 默认)：悬浮侧栏水晶岛 & 左右两栏全链路对齐同源适配
+     ---------------------------------------------------------------------- */
+
+  /* 1) 无壁纸模式下提供精微阶梯主画布底色，自然托起左侧洁白/深灰悬浮水晶岛 */
+  html:not([data-mh-wallpaper]) .tg-workbench-shell[data-tg-seam="floating-left"] {
+    background-color: #f6f8fb;
+  }
+
+  html:not([data-mh-wallpaper])
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-chat-wallpaper {
+    background-color: transparent;
+  }
+
+  html.dark:not([data-mh-wallpaper]) .tg-workbench-shell[data-tg-seam="floating-left"] {
+    background-color: #1a1b1e;
+  }
+
+  html.dark:not([data-mh-wallpaper])
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-chat-wallpaper {
+    background-color: transparent;
+  }
+
+  html:not([data-mh-wallpaper])
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-stream-header {
+    background-image: linear-gradient(
+      180deg,
+      rgba(246, 248, 251, 0.94) 0%,
+      rgba(246, 248, 251, 0.58) 68%,
+      rgba(246, 248, 251, 0) 100%
+    );
+  }
+
+  html.dark:not([data-mh-wallpaper])
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-stream-header {
+    background-image: linear-gradient(
+      180deg,
+      rgba(26, 27, 30, 0.94) 0%,
+      rgba(26, 27, 30, 0.56) 68%,
+      rgba(26, 27, 30, 0) 100%
+    );
+  }
+
+  /* 日间无壁纸下收件气泡在 #f6f8fb 浅阶梯画布上升为纯白微边卡片，发件保持清透浅蓝 */
+  html:not([data-mh-wallpaper]):not(.dark)
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-chat-wallpaper
+    .bg-tg-bubble-in-light,
+  html:not([data-mh-wallpaper]):not(.dark)
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-chat-wallpaper
+    .tg-card-msg-surface {
+    background-color: #ffffff;
+    box-shadow:
+      0 2px 10px rgba(15, 23, 42, 0.045),
+      0 0 0 1px rgba(15, 23, 42, 0.055);
+  }
+
+  /* 2) 左栏悬浮岛外围呼吸边距 (10px) 与 20px 圆角水晶壳体（与右侧联系人详情抽屉 20px 圆角镜像对称） */
+  .tg-workbench-shell[data-tg-seam="floating-left"] .tg-left-pane-slot {
+    padding: 10px 4px 10px 10px;
+  }
+
+  .tg-workbench-shell[data-tg-seam="floating-left"] .tg-left-pane-shell {
+    border-radius: 20px;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    background-color: #ffffff;
+    box-shadow:
+      0 10px 28px rgba(15, 23, 42, 0.065),
+      0 2px 6px rgba(15, 23, 42, 0.03),
+      inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  }
+
+  html.dark .tg-workbench-shell[data-tg-seam="floating-left"] .tg-left-pane-shell {
+    border-color: rgba(255, 255, 255, 0.095);
+    background-color: #242529;
+    box-shadow:
+      0 14px 36px rgba(0, 0, 0, 0.38),
+      0 2px 8px rgba(0, 0, 0, 0.24),
+      inset 0 1px 0 rgba(255, 255, 255, 0.075);
+  }
+
+  html[data-mh-wallpaper] .tg-workbench-shell[data-tg-seam="floating-left"] .tg-left-pane-shell {
+    background-color: rgb(250 252 255 / calc(var(--mh-wp-tg-sidebar-light, 0.62) + 0.12));
+    border-color: rgba(255, 255, 255, 0.72);
+    box-shadow:
+      0 12px 32px rgba(15, 23, 42, 0.095),
+      0 0 0 0.5px rgba(15, 23, 42, 0.06),
+      inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  }
+
+  html.dark[data-mh-wallpaper] .tg-workbench-shell[data-tg-seam="floating-left"] .tg-left-pane-shell {
+    background-color: rgb(20 26 36 / calc(var(--mh-wp-tg-sidebar-dark, 0.60) + 0.04));
+    border-color: rgba(255, 255, 255, 0.12);
+    box-shadow:
+      0 16px 40px rgba(0, 0, 0, 0.40),
+      inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  }
+
+  /* 开合动画窗口期右缘光学羽化帷幕同步适配水晶岛色温 */
+  .tg-workbench-shell[data-tg-seam="floating-left"] .tg-pane-feather-veil {
+    --pane-veil-rgb: 255 255 255;
+  }
+
+  html.dark .tg-workbench-shell[data-tg-seam="floating-left"] .tg-pane-feather-veil {
+    --pane-veil-rgb: 36 37 41;
+  }
+
+  html.dark[data-mh-wallpaper] .tg-workbench-shell[data-tg-seam="floating-left"] .tg-pane-feather-veil {
+    --pane-veil-rgb: 20 26 36;
+  }
+
+  /* 中缝快捷收合手柄贴合悬浮岛右缘外侧 */
+  .tg-workbench-shell[data-tg-seam="floating-left"] [data-tg-seam-toggle="1"] {
+    right: -6px;
+  }
+
+  /* 3) 左右两栏第一行顶栏水平视觉中心线像素级一字齐平（Web / 全屏模式锁定 y = 33px） */
+  .tg-workbench-shell[data-tg-seam="floating-left"] .desktop-tg-topbar {
+    height: 46px;
+  }
+
+  .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-left-pane-shell:not([data-collapsed="1"])
+    .tg-top-collapse-anchor {
+    top: 8px;
+    right: 11px;
+  }
+
+  .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-left-pane-shell[data-collapsed="1"]
+    .tg-top-collapse-anchor {
+    top: 10px;
+    right: 15px;
+  }
+
+  .tg-workbench-shell[data-tg-seam="floating-left"] .tg-stream-header {
+    height: 58px;
+    padding-top: 8px;
+    padding-left: 18px;
+    padding-right: 18px;
+  }
+
+  /* 4) 左栏悬浮水晶岛内部同心圆角（20px 外弧 -> 12px 内行）与底端柔和羽化（消除底边硬切半个头像） */
+  .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-left-pane-shell:not([data-collapsed="1"])
+    .tg-chat-row {
+    border-radius: 12px;
+  }
+
+  .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-pane-list-scroll:not([data-top-masked="1"]),
+  .tg-workbench-shell[data-tg-seam="twin-islands"]
+    .tg-pane-list-scroll:not([data-top-masked="1"]) {
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      #000 0px,
+      #000 calc(100% - 14px),
+      rgba(0, 0, 0, 0.45) calc(100% - 5px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      #000 0px,
+      #000 calc(100% - 14px),
+      rgba(0, 0, 0, 0.45) calc(100% - 5px),
+      transparent 100%
+    );
+  }
+
+  .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-pane-list-scroll[data-top-masked="1"],
+  .tg-workbench-shell[data-tg-seam="twin-islands"]
+    .tg-pane-list-scroll[data-top-masked="1"] {
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      rgba(0, 0, 0, 0.48) calc(var(--tg-top-mask-stop, 18px) * 0.46),
+      #000 var(--tg-top-mask-stop, 18px),
+      #000 calc(100% - 14px),
+      rgba(0, 0, 0, 0.45) calc(100% - 5px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      rgba(0, 0, 0, 0.48) calc(var(--tg-top-mask-stop, 18px) * 0.46),
+      #000 var(--tg-top-mask-stop, 18px),
+      #000 calc(100% - 14px),
+      rgba(0, 0, 0, 0.45) calc(100% - 5px),
+      transparent 100%
+    );
+  }
+
+  /* 窄轨收起态底部快捷工具座：隐去撞边的满宽 border-t，改用居中 28px 微光短线与 20px 底弧同心嵌合 */
+  .tg-workbench-shell[data-tg-seam="floating-left"] .tg-rail-bottom-dock-inner > div,
+  .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-rail-bottom-dock-inner > div {
+    position: relative;
+    border-top-color: transparent;
+    padding-bottom: 10px;
+  }
+
+  .tg-workbench-shell[data-tg-seam="floating-left"] .tg-rail-bottom-dock-inner > div::before,
+  .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-rail-bottom-dock-inner > div::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 0;
+    width: 26px;
+    height: 1px;
+    transform: translateX(-50%);
+    border-radius: 999px;
+    background-color: rgba(15, 23, 42, 0.085);
+  }
+
+  html.dark .tg-workbench-shell[data-tg-seam="floating-left"] .tg-rail-bottom-dock-inner > div::before,
+  html.dark .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-rail-bottom-dock-inner > div::before {
+    background-color: rgba(255, 255, 255, 0.10);
+  }
+
+  .tg-workbench-shell[data-tg-seam="floating-left"] .tg-rail-bottom-dock-inner button,
+  .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-rail-bottom-dock-inner button {
+    border-radius: 13px;
+  }
+
+  /* 5) 右栏（对话顶栏控件 + 底部悬浮回复岛 + 右侧联系人悬浮抽屉）同色温材质与双翼镜像边距适配 */
+  html[data-mh-wallpaper]
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-stream-header
+    .tg-mac-icon-btn {
+    background-color: rgba(255, 255, 255, 0.78);
+    box-shadow:
+      0 0 0 0.5px rgba(15, 23, 42, 0.08),
+      0 2px 6px rgba(15, 23, 42, 0.06),
+      inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  }
+
+  html[data-mh-wallpaper]
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-stream-header
+    .tg-mac-icon-btn:hover {
+    background-color: rgba(255, 255, 255, 0.94);
+  }
+
+  html.dark[data-mh-wallpaper]
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-stream-header
+    .tg-mac-icon-btn {
+    background-color: rgba(24, 32, 46, 0.62);
+    box-shadow:
+      0 0 0 0.5px rgba(255, 255, 255, 0.13),
+      0 2px 8px rgba(0, 0, 0, 0.24),
+      inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  }
+
+  html.dark[data-mh-wallpaper]
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-stream-header
+    .tg-mac-icon-btn:hover {
+    background-color: rgba(34, 44, 62, 0.78);
+  }
+
+  /* 右下底部悬浮回复岛与右侧联系人悬浮抽屉同步对齐 10px/14px 呼吸基准与同色温水晶底色 */
+  .tg-workbench-shell[data-tg-seam="floating-left"] .tg-floating-dock-veil {
+    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .tg-workbench-shell[data-tg-seam="floating-left"] .tg-inspector-floating-drawer {
+    right: 10px;
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    border-radius: 20px;
+  }
+
+  html.dark[data-mh-wallpaper="both"]
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-floating-island,
+  html.dark[data-mh-wallpaper="tg"]
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-floating-island {
+    background-color: rgb(20 26 36 / var(--mh-wp-dock-dark, 0.68));
+    border-color: rgba(255, 255, 255, 0.13);
+  }
+
+  html.dark[data-mh-wallpaper="both"]
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-floating-island:focus-within,
+  html.dark[data-mh-wallpaper="tg"]
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-floating-island:focus-within {
+    background-color: rgb(23 30 42 / var(--mh-wp-dock-focus-dark, 0.76));
+  }
+
+  html.dark[data-mh-wallpaper="both"]
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-inspector-floating-drawer,
+  html.dark[data-mh-wallpaper="tg"]
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-inspector-floating-drawer {
+    background-color: rgb(20 26 36 / calc(var(--mh-wp-inspector-dark, 0.64) + 0.04));
+    border-color: rgba(255, 255, 255, 0.125);
+  }
+
+  /* ----------------------------------------------------------------------
+     方案 4 (twin-islands · 保留备选)：对称微距双圆角岛（Symmetric Twin Islands）
+     ---------------------------------------------------------------------- */
+  .tg-workbench-shell[data-tg-seam="twin-islands"] {
+    padding: 8px;
+    gap: 8px;
+    background-color: #ebeef3;
+  }
+
+  html.dark .tg-workbench-shell[data-tg-seam="twin-islands"] {
+    background-color: #111215;
+  }
+
+  html[data-mh-wallpaper="both"] .tg-workbench-shell[data-tg-seam="twin-islands"],
+  html[data-mh-wallpaper="tg"] .tg-workbench-shell[data-tg-seam="twin-islands"],
+  html.dark[data-mh-wallpaper="both"] .tg-workbench-shell[data-tg-seam="twin-islands"],
+  html.dark[data-mh-wallpaper="tg"] .tg-workbench-shell[data-tg-seam="twin-islands"] {
+    background-color: transparent;
+  }
+
+  .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-left-pane-shell {
+    border-radius: 16px;
+    border: 1px solid #dce1e9;
+    background-color: #f9fafc;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  }
+
+  html.dark .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-left-pane-shell {
+    border-color: rgba(255, 255, 255, 0.095);
+    background-color: #242529;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.36);
+  }
+
+  html[data-mh-wallpaper] .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-left-pane-shell {
+    background-color: rgb(250 251 254 / calc(var(--mh-wp-tg-sidebar-light, 0.62) + 0.10));
+    border-color: rgba(255, 255, 255, 0.64);
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.07);
+  }
+
+  html.dark[data-mh-wallpaper] .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-left-pane-shell {
+    background-color: rgb(20 26 36 / var(--mh-wp-tg-sidebar-dark, 0.60));
+    border-color: rgba(255, 255, 255, 0.115);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34);
+  }
+
+  .tg-workbench-shell[data-tg-seam="twin-islands"] [data-tg-room-stage="1"] {
+    border-radius: 16px;
+    border: 1px solid #dce1e9;
+    background-color: #ffffff;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  }
+
+  html.dark .tg-workbench-shell[data-tg-seam="twin-islands"] [data-tg-room-stage="1"] {
+    border-color: rgba(255, 255, 255, 0.095);
+    background-color: var(--color-tg-canvas);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.36);
+  }
+
+  html[data-mh-wallpaper="both"] .tg-workbench-shell[data-tg-seam="twin-islands"] [data-tg-room-stage="1"],
+  html[data-mh-wallpaper="tg"] .tg-workbench-shell[data-tg-seam="twin-islands"] [data-tg-room-stage="1"] {
+    background-color: rgba(255, 255, 255, 0.24);
+    border-color: rgba(255, 255, 255, 0.62);
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.07);
+  }
+
+  html.dark[data-mh-wallpaper="both"] .tg-workbench-shell[data-tg-seam="twin-islands"] [data-tg-room-stage="1"],
+  html.dark[data-mh-wallpaper="tg"] .tg-workbench-shell[data-tg-seam="twin-islands"] [data-tg-room-stage="1"] {
+    background-color: rgba(14, 20, 32, 0.20);
+    border-color: rgba(255, 255, 255, 0.11);
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.32);
+  }
+
+  .tg-workbench-shell[data-tg-seam="twin-islands"] [data-tg-seam-toggle="1"] {
+    right: -10px;
+  }
+
+  /* ----------------------------------------------------------------------
+     macOS 原生桌面非全屏窗口态交通灯 (left=16pt, centerY=27pt) 像素级对称校准
+     ---------------------------------------------------------------------- */
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-left-pane-slot {
+    padding: 7px 4px 10px 8px;
+  }
+
+  /* 左距 8px + 交通灯组 52px + 右距 8px = 68px 窄轨水晶坞绝对居中包裹红黄绿交通灯 */
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-left-pane-shell {
+    --pane-rail-w: 68px;
+  }
+
+  /* 顶距 7px + 顶栏高 40px/2 = 27px，与原生交通灯 centerY=27pt 及右侧 54px 顶栏中轴线 100% 重合 */
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .desktop-tg-topbar {
+    height: 40px;
+    padding-left: 68px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-left-pane-shell:not([data-collapsed="1"])
+    .tg-top-collapse-anchor {
+    top: 5px;
+    right: 11px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-left-pane-shell[data-collapsed="1"]
+    .tg-top-collapse-anchor {
+    top: 45px;
+    right: 17px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-left-pane-shell[data-collapsed="1"]
+    .tg-pane-list-scroll {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-stream-header {
+    height: 54px;
+    padding-top: 0;
+  }
+
+  /* 方案 4 在 macOS 桌面非全屏窗口态下的 8px 外边距补偿 */
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-workbench-shell[data-tg-seam="twin-islands"]
+    .tg-left-pane-shell {
+    --pane-rail-w: 76px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-workbench-shell[data-tg-seam="twin-islands"]
+    .desktop-tg-topbar {
+    height: 46px;
+    padding-left: 72px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-workbench-shell[data-tg-seam="twin-islands"]
+    .tg-left-pane-shell:not([data-collapsed="1"])
+    .tg-top-collapse-anchor {
+    top: 8px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-workbench-shell[data-tg-seam="twin-islands"]
+    .tg-left-pane-shell[data-collapsed="1"]
+    .tg-top-collapse-anchor {
+    top: 52px;
+    right: 21px;
+  }
+}
+
+

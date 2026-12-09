@@ -282,12 +282,12 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
       }
 
       if (
-        ev.altKey &&
         !anyModalOpen &&
         !paletteOpen &&
         !isEditable &&
         setSidebarCollapsed &&
-        (ev.key.toLowerCase() === 'b' || ev.code === 'KeyB')
+        ((ev.altKey && (ev.key.toLowerCase() === 'b' || ev.code === 'KeyB')) ||
+          ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && ev.key === '\\'))
       ) {
         ev.preventDefault();
         setSidebarCollapsed(!sidebarCollapsed);
@@ -363,7 +363,7 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
           setChatSearchInput('');
           return;
         }
-        if (inspectorOpen && window.innerWidth < 1024) {
+        if (inspectorOpen) {
           setInspectorOpen(false);
           return;
         }

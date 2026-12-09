@@ -42,10 +42,12 @@ import {
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
+import { useWallpaper } from '../hooks/useWallpaper';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs } from '../mailPrefs';
 import { openExternalUrl } from '../platform/bridge';
 import type { ResolvedTheme } from '../theme';
+import { resolveBuiltinPreset } from '../utils/wallpaperPrefs';
 import {
   cycleAttachmentThumbHeightPreset,
   resolveAttachmentThumbPresetKey,
@@ -147,6 +149,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     setAllowRemoteImages,
     setAttachmentThumbHeight,
   } = useMailDisplayPrefs();
+  const {
+    prefs: wallpaperPrefs,
+    active: wallpaperActive,
+    cycleNextWallpaper,
+    toggleWallpaperEnabled,
+  } = useWallpaper();
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -780,6 +788,51 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         },
       },
       {
+        id: 'cmd-cycle-wallpaper',
+        keywords:
+          'wallpaper background backdrop image glass acrylic 壁纸 背景 换图 磨砂 微透 毛玻璃 画布',
+        title: (() => {
+          const curDesc = !wallpaperActive
+            ? tr('纯净无图', 'None')
+            : wallpaperPrefs.sourceKind === 'custom'
+            ? tr('自定义图片', 'Custom Image')
+            : (() => {
+                const p = resolveBuiltinPreset(wallpaperPrefs.presetId);
+                return tr(p.nameZh, p.nameEn);
+              })();
+          return tr(
+            `切换背景壁纸（当前：${curDesc}）`,
+            `Cycle Background Wallpaper (Current: ${curDesc})`
+          );
+        })(),
+        subtitle: tr(
+          '在已上传的本地壁纸、内置精选渐变与纯净默认间循环切换，或在系统设置中精调微透度',
+          'Cycle through uploaded wallpapers, curated presets & pure canvas, or tune translucency in Settings'
+        ),
+        icon: <Sparkles className="w-4 h-4 text-violet-500" />,
+        run: () => {
+          void cycleNextWallpaper();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-toggle-wallpaper',
+        keywords:
+          'wallpaper toggle enable disable off pure 壁纸 开关 开启 关闭 纯净 背景',
+        title: wallpaperActive
+          ? tr('关闭背景壁纸（恢复纯净默认画布）', 'Disable Wallpaper (Pure Default Canvas)')
+          : tr('开启背景壁纸（微透磨砂模式）', 'Enable Background Wallpaper (Subtle Tint)'),
+        subtitle: tr(
+          '一键在微透壁纸氛围与纯净无壁纸界面间切换',
+          'Quickly toggle between subtle wallpaper ambiance and solid default canvas'
+        ),
+        icon: <ImageIcon className="w-4 h-4 text-indigo-500" />,
+        run: () => {
+          toggleWallpaperEnabled();
+          onClose();
+        },
+      },
+      {
         id: 'cmd-toggle-sidebar',
         keywords: 'sidebar panel 侧栏 侧边栏 折叠 展开 收起',
         title: sidebarCollapsed
@@ -1073,6 +1126,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     setDefaultBodyMode,
     setAllowRemoteImages,
     setAttachmentThumbHeight,
+    wallpaperPrefs,
+    wallpaperActive,
+    cycleNextWallpaper,
+    toggleWallpaperEnabled,
     onClose,
     onSelectMessage,
     onSelectFilter,

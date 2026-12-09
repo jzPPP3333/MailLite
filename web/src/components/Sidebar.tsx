@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronRight,
   PanelLeftClose,
+  PanelLeftOpen,
   Send,
   ShieldAlert,
   SquarePen,
@@ -33,11 +34,13 @@ import {
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
+import { useMiniRailDockDrum } from '../hooks/useVerticalDockDrum';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import { maskProxyEndpoint } from '../utils/accountDetail';
 import { parseAccountConnectionError } from '../utils/accountError';
 import { shouldHideFeedbackBotForOfficialSelf } from '../utils/officialFeedback';
+import { markQuietPaneScrolling } from '../utils/paneMotionCoordinator';
 import { formatUpdateBadgeHint } from '../utils/updateAvailability';
 import { AccountStatusDot, ProviderBadge } from './ProviderBadge';
 
@@ -74,6 +77,7 @@ interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onCollapseDesktop: () => void;
+  onExpandDesktop?: () => void;
   onSelectFilter: (filter: MailFilter, accountId?: number) => void;
   onOpenCompose?: () => void;
   onClickFeedback?: () => void;
@@ -113,6 +117,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mobileOpen,
   onCloseMobile,
   onCollapseDesktop,
+  onExpandDesktop,
   onSelectFilter,
   onOpenCompose,
   onClickFeedback,
@@ -132,6 +137,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
     } catch {
       return false;
     }
+  });
+
+  // 首帧绘制完成后再启用宽度与位移过渡，避免刷新页面时从展开态闪缩至窄轨
+  const [motionReady, setMotionReady] = useState(false);
+  useEffect(() => {
+    if (motionReady) return;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => setMotionReady(true));
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [motionReady]);
+
+  const classicAccountsRailScrollRef = useRef<HTMLDivElement | null>(null);
+  const {
+    railShellRef: classicRailShellRef,
+    handleDockMouseMove: handleClassicDockMouseMove,
+    handleDockMouseLeave: handleClassicDockMouseLeave,
+    dismissDockPreview: dismissClassicDockPreview,
+    renderDockTooltipPortal: renderClassicDockTooltipPortal,
+  } = useMiniRailDockDrum({
+    collapsed: desktopCollapsed,
+    depsKey: `${accounts.length}:${selectedFilter}:${selectedAccountId}`,
+    externalScrollRef: classicAccountsRailScrollRef,
   });
 
   const [accountsViewMode, setAccountsViewMode] = useState<'list' | 'grid'>(() => {
@@ -450,11 +482,66 @@ export const Sidebar: React.FC<SidebarProps> = ({
         );
 
   const listeningCount = accounts.filter((a) => a.status === 'listening').length;
+  const showFeedbackPill =
+    Boolean(onClickFeedback) &&
+    !shouldHideFeedbackBotForOfficialSelf(accounts, 0);
+  const feedbackActive =
+    selectedAccountId === 0 && selectedFilter === 'feedback';
+  const feedbackUnread = counts.feedback_unread || 0;
+  const feedbackTotal = counts.feedback || 0;
 
-  const content = (
-    <aside className="w-64 h-full shrink-0 bg-[#fafbfd] dark:bg-tg-canvas text-slate-700 dark:text-tg-text flex flex-col border-r border-black/[0.08] dark:border-white/[0.09] md:border md:border-[#dce1e9] md:dark:border-white/[0.10] md:rounded-2xl md:shadow-2xs md:dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)] md:overflow-hidden select-none safe-area-top safe-area-bottom desktop-classic-sidebar">
-      {/* 顶部标题栏（严格 h-14 px-3 与中岛、右岛顶栏水平贯通对齐；macOS 桌面窗口态原位内嵌左侧红黄绿交通灯） */}
-      <div className="h-14 px-3 flex items-center justify-between gap-1 border-b border-[#eef1f6] dark:border-white/[0.08] shrink-0 desktop-classic-sidebar-topbar desktop-drag-region">
+  const renderInnerBody = (allowDesktopMorph: boolean) => {
+    const isRail = allowDesktopMorph && desktopCollapsed;
+    const expandTitle = updateHint
+      ? `${tr('展开左侧邮箱栏 (Alt+B)', 'Expand sidebar (Alt+B)')} · ${updateHint}`
+      : tr('展开左侧邮箱栏 (Alt+B)', 'Expand sidebar (Alt+B)');
+
+    return (
+    <>
+      {/* 顶部标题栏（严格 h-14 px-3 与中岛、右岛顶栏水平贯通对齐；单颗收合按钮锚定右内缘全程连续跟手滑行） */}
+      <div className="classic-topbar-root relative border-b border-[#eef1f6] dark:border-white/[0.08] shrink-0">
+        {allowDesktopMorph && (
+          <button
+            type="button"
+            data-classic-sidebar-toggle="1"
+            onClick={() =>
+              desktopCollapsed ? onExpandDesktop?.() : onCollapseDesktop()
+            }
+            title={
+              desktopCollapsed
+                ? expandTitle
+                : tr('收起为窄轨 (Alt+B)', 'Collapse to mini rail (Alt+B)')
+            }
+            aria-label={
+              desktopCollapsed
+                ? tr('展开左侧邮箱栏', 'Expand sidebar')
+                : tr('收起为窄轨', 'Collapse to mini rail')
+            }
+            className="classic-top-collapse-anchor hidden md:flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09] transition-colors cursor-pointer desktop-no-drag"
+          >
+            {desktopCollapsed ? (
+              <PanelLeftOpen className="w-4 h-4" />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" />
+            )}
+            {desktopCollapsed && updateState.hasUpdate && (
+              <span
+                aria-hidden="true"
+                data-update-dot="1"
+                className="pointer-events-none absolute top-1 right-1 w-[7px] h-[7px] rounded-full bg-tg-accent dark:bg-tg-accent-soft ring-[1.5px] ring-[#fafbfd] dark:ring-tg-canvas"
+              />
+            )}
+          </button>
+        )}
+
+      <div className="h-14 px-3 flex items-center justify-between gap-1 shrink-0 desktop-classic-sidebar-topbar desktop-drag-region">
+        <div
+          aria-hidden={isRail || undefined}
+          inert={isRail || undefined}
+          className={`classic-top-collapsible-row flex items-center justify-between gap-1 w-full min-w-0 ${
+            allowDesktopMorph ? 'md:pr-[32px]' : ''
+          }`}
+        >
         <div className="flex items-center gap-2 min-w-0 flex-1 desktop-classic-brand-full">
           <img
             src="/icon.svg?v=3"
@@ -591,13 +678,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </button>
 
-          <button
-            onClick={onCollapseDesktop}
-            title={tr('收起左侧邮箱栏', 'Collapse sidebar')}
-            className="hidden md:inline-flex p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09] transition-colors cursor-pointer"
-          >
-            <PanelLeftClose className="w-4 h-4" />
-          </button>
+          {!allowDesktopMorph && (
+            <button
+              onClick={onCollapseDesktop}
+              title={tr('收起为窄轨 (Alt+B)', 'Collapse to mini rail (Alt+B)')}
+              aria-label={tr('收起为窄轨', 'Collapse to mini rail')}
+              className="hidden md:inline-flex p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09] transition-colors cursor-pointer"
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
+          )}
 
           <button
             onClick={onCloseMobile}
@@ -608,19 +698,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <X className="w-4 h-4" />
           </button>
         </div>
+        </div>
       </div>
 
-      {/* 顶部 K1 均衡三胶囊：写信（仅 Full 版） + 官方反馈 + TeleMail 视图切换 + 智能聚合视图 */}
-      <div className="p-3 space-y-1">
-        {(() => {
-          const showFeedbackPill =
-            Boolean(onClickFeedback) &&
-            !shouldHideFeedbackBotForOfficialSelf(accounts, 0);
-          const feedbackActive =
-            selectedAccountId === 0 && selectedFilter === 'feedback';
-          const feedbackUnread = counts.feedback_unread || 0;
-          const feedbackTotal = counts.feedback || 0;
+      {/* macOS 桌面非全屏窗口窄轨态：顶栏 h-14 留给居中原生红黄绿交通灯，正下方平滑撑开首格承接滑落的收合按钮 */}
+      {allowDesktopMorph && (
+        <div aria-hidden="true" className="classic-mac-rail-toggle-slot" />
+      )}
+      </div>
 
+      {/* 顶部 K1 均衡三胶囊：写信（仅 Full 版） + 官方反馈 + TeleMail 视图切换 + 智能聚合视图（单 DOM 原位连续收束） */}
+      <div className="classic-nav-section p-3 space-y-1 shrink-0">
+        {(() => {
           const feedbackBtnNode = showFeedbackPill ? (
             <button
               type="button"
@@ -644,14 +733,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       'Chat with MailLite Feedback Bot (feedback@maillite.dev)'
                     )
               }
-              className={`relative px-2.5 py-2 rounded-[10px] border text-xs font-semibold transition-all flex items-center gap-1.5 shrink-0 cursor-pointer ${
+              className={`relative ${
+                isEn ? 'px-2 gap-1' : 'px-2.5 gap-1.5'
+              } py-2 rounded-[10px] border text-xs font-semibold whitespace-nowrap transition-all flex items-center shrink-0 cursor-pointer ${
                 feedbackActive
                   ? IS_LITE_EDITION
                     ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
                     : 'bg-tg-accent border-tg-accent text-white shadow-xs'
                   : feedbackUnread > 0
                   ? 'bg-tg-accent/12 hover:bg-tg-accent/20 border-tg-accent/30 text-tg-accent-ink dark:text-tg-accent-soft'
-                  : 'bg-slate-100 hover:bg-slate-200/80 border-slate-200/90 text-slate-700 dark:bg-tg-panel dark:hover:bg-tg-panel-alt dark:border-white/[0.09] dark:text-tg-text'
+                  : 'classic-outline-chip bg-slate-100 hover:bg-slate-200/80 border-slate-200/90 text-slate-700 dark:bg-tg-panel dark:hover:bg-tg-panel-alt dark:border-white/[0.09] dark:text-tg-text'
               }`}
             >
               <MessageCircleMore
@@ -674,85 +765,136 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           if (!IS_LITE_EDITION && onOpenCompose) {
             return (
-              <div className="mb-2 flex items-center gap-1.5">
+              <div
+                data-dock-slot={allowDesktopMorph ? '1' : undefined}
+                data-dock-title={tr('撰写新邮件', 'Compose Email')}
+                data-dock-badge="C"
+                data-dock-sub={tr('打开写信窗口发送或自动存草稿', 'Compose a new message')}
+                className={`classic-action-row mb-2 flex items-center ${isEn ? 'gap-1' : 'gap-1.5'}`}
+              >
                 <button
                   type="button"
+                  data-dock-item={allowDesktopMorph ? '1' : undefined}
                   onClick={() => {
                     onCloseMobile();
                     onOpenCompose();
                   }}
-                  title={tr('撰写新邮件 (C)', 'Compose new email (C)')}
-                  className="flex-1 min-w-0 flex items-center justify-between px-2.5 py-2 rounded-[10px] bg-white dark:bg-tg-panel hover:bg-slate-50 dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] shadow-2xs text-xs font-semibold text-slate-800 dark:text-tg-text transition-all cursor-pointer"
+                  title={isRail ? undefined : tr('撰写新邮件 (C)', 'Compose new email (C)')}
+                  aria-label={tr('撰写新邮件', 'Compose new email')}
+                  className={`classic-primary-compose-btn flex-1 min-w-0 flex items-center justify-between overflow-hidden ${
+                    isEn ? 'px-2' : 'px-2.5'
+                  } py-2 rounded-[10px] bg-white dark:bg-tg-panel hover:bg-slate-50 dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] shadow-2xs text-xs font-semibold text-slate-800 dark:text-tg-text cursor-pointer`}
                 >
-                  <span className="inline-flex items-center gap-1.5 min-w-0">
-                    <SquarePen className="w-3.5 h-3.5 text-tg-accent-ink dark:text-tg-accent-soft shrink-0" />
-                    <span className="truncate">{isEn ? 'Write' : '写信'}</span>
+                  <span className={`inline-flex items-center ${isEn ? 'gap-1' : 'gap-1.5'} min-w-0`}>
+                    <SquarePen className="classic-primary-compose-icon w-3.5 h-3.5 text-tg-accent-ink dark:text-tg-accent-soft shrink-0" />
+                    <span className="classic-item-detail whitespace-nowrap">{isEn ? 'Write' : '写信'}</span>
                   </span>
                   {!isEn && (
-                    <kbd className="text-[10px] font-mono text-slate-400 dark:text-tg-subtle ml-1 shrink-0">
+                    <kbd className="classic-item-detail text-[10px] font-mono text-slate-400 dark:text-tg-subtle ml-1 shrink-0">
                       C
                     </kbd>
                   )}
                 </button>
 
-                {feedbackBtnNode}
-
-                <a
-                  href="/tg"
-                  onClick={(e) => {
-                    onSwitchTelegram?.(e);
-                    if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
-                      onCloseMobile();
-                    }
-                  }}
-                  title={tr('进入 TeleMail 对话看信视图 (/tg)', 'Switch to TeleMail Chat View (/tg)')}
-                  className="px-2.5 py-2 rounded-[10px] border text-xs font-semibold transition-all bg-sky-500/10 hover:bg-sky-500/18 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft flex items-center gap-1.5 shrink-0"
+                <div
+                  aria-hidden={isRail || undefined}
+                  inert={isRail || undefined}
+                  className={`classic-secondary-actions flex items-center shrink-0 ${isEn ? 'gap-1' : 'gap-1.5'}`}
                 >
-                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-                  <span>/tg</span>
-                </a>
+                  {feedbackBtnNode}
+
+                  <a
+                    href="/tg"
+                    onClick={(e) => {
+                      onSwitchTelegram?.(e);
+                      if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                        onCloseMobile();
+                      }
+                    }}
+                    title={tr('进入 TeleMail 对话看信视图 (/tg)', 'Switch to TeleMail Chat View (/tg)')}
+                    className={`${
+                      isEn ? 'px-2 gap-1' : 'px-2.5 gap-1.5'
+                    } py-2 rounded-[10px] border text-xs font-semibold whitespace-nowrap transition-all bg-sky-500/10 hover:bg-sky-500/18 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft flex items-center shrink-0`}
+                  >
+                    <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                    <span>/tg</span>
+                  </a>
+                </div>
               </div>
             );
           }
 
           return (
-            <div className="mb-2 flex items-center gap-1.5">
+            <div
+              data-dock-slot={allowDesktopMorph ? '1' : undefined}
+              data-dock-title={tr('TeleMail 对话视图', 'TeleMail Chat View')}
+              data-dock-badge="/tg"
+              data-dock-sub={tr('按联系人聚合像即时通讯一样读信', 'Chat-style email conversations')}
+              className="classic-action-row mb-2 flex items-center gap-1.5"
+            >
               <a
                 href="/tg"
+                data-dock-item={allowDesktopMorph ? '1' : undefined}
                 onClick={(e) => {
                   onSwitchTelegram?.(e);
                   if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
                     onCloseMobile();
                   }
                 }}
-                title={tr('进入 TeleMail 对话看信视图 (/tg)', 'Switch to TeleMail Chat View (/tg)')}
-                className="flex-1 min-w-0 flex items-center justify-between px-2.5 py-2 rounded-[10px] border text-xs font-semibold transition-all bg-sky-500/10 hover:bg-sky-500/18 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft"
+                title={isRail ? undefined : tr('进入 TeleMail 对话看信视图 (/tg)', 'Switch to TeleMail Chat View (/tg)')}
+                className="classic-primary-tg-btn flex-1 min-w-0 flex items-center justify-between overflow-hidden px-2.5 py-2 rounded-[10px] border text-xs font-semibold bg-sky-500/10 hover:bg-sky-500/18 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft"
               >
                 <span className="flex items-center gap-1.5 min-w-0">
                   <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{tr('TeleMail 对话', 'TeleMail Chat')}</span>
+                  <span className="classic-item-detail whitespace-nowrap truncate">{tr('TeleMail 对话', 'TeleMail Chat')}</span>
                 </span>
-                <span className="text-[10px] opacity-75 shrink-0 ml-1">/tg</span>
+                <span className="classic-item-detail text-[10px] opacity-75 shrink-0 ml-1">/tg</span>
               </a>
 
-              {feedbackBtnNode}
+              {feedbackBtnNode && (
+                <div
+                  aria-hidden={isRail || undefined}
+                  inert={isRail || undefined}
+                  className="classic-secondary-actions flex items-center shrink-0"
+                >
+                  {feedbackBtnNode}
+                </div>
+              )}
             </div>
           );
         })()}
 
-        <div className="px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-slate-400 dark:text-tg-subtle">
-          {tr('智能信箱', 'Mailboxes')}
+        <div className="classic-section-caption px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-slate-400 dark:text-tg-subtle whitespace-nowrap overflow-hidden">
+          <span className="classic-item-detail">{tr('智能信箱', 'Mailboxes')}</span>
         </div>
         {navItems.map((item) => {
           const active = selectedAccountId === 0 && selectedFilter === item.key;
+          const showRailBadge =
+            item.badge > 0 &&
+            (item.key === 'unread' ||
+              item.key === 'otp' ||
+              (item.key === 'spam' && hasUnreadSpam));
+          const navDockBadge =
+            item.badge > 0
+              ? item.key === 'unread'
+                ? tr(`${item.badge} 未读`, `${item.badge} unread`)
+                : `${item.badge}`
+              : undefined;
           return (
-            <button
+            <div
               key={item.key}
+              data-dock-slot={allowDesktopMorph ? '1' : undefined}
+              data-dock-title={item.label}
+              data-dock-badge={navDockBadge}
+            >
+            <button
+              data-dock-item={allowDesktopMorph ? '1' : undefined}
               onClick={() => {
                 onSelectFilter(item.key, 0);
                 onCloseMobile();
               }}
-              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-sm transition-colors cursor-pointer ${
+              aria-label={item.label}
+              className={`classic-nav-item-btn relative w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-sm overflow-hidden cursor-pointer ${
                 active
                   ? IS_LITE_EDITION
                     ? 'bg-emerald-600 text-white font-medium shadow-xs'
@@ -760,17 +902,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : 'text-slate-700 hover:bg-black/[0.055] hover:text-slate-900 dark:text-tg-text/90 dark:hover:bg-white/[0.075] dark:hover:text-white'
               }`}
             >
-              <span className="flex items-center gap-2.5">
-                {active ? (
-                  <span className="text-white">{item.icon}</span>
-                ) : (
-                  item.icon
-                )}
-                <span>{item.label}</span>
+              <span className="flex items-center gap-2.5 shrink-0">
+                <span className="relative inline-flex items-center justify-center shrink-0">
+                  {active ? (
+                    <span className="text-white">{item.icon}</span>
+                  ) : (
+                    item.icon
+                  )}
+                  {showRailBadge && (
+                    <span
+                      aria-hidden={!isRail}
+                      className={`classic-item-rail-badge pointer-events-none absolute -top-1.5 -right-2 min-w-[16px] h-[16px] px-1 rounded-full text-[9.5px] font-bold flex items-center justify-center tabular-nums border-[1.5px] border-[#fafbfd] dark:border-tg-canvas ${
+                        item.key === 'otp'
+                          ? 'bg-emerald-600 text-white'
+                          : item.key === 'spam'
+                          ? 'bg-rose-600 text-white'
+                          : IS_LITE_EDITION
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-tg-accent text-white'
+                      }`}
+                    >
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
+                  )}
+                </span>
+                <span className="classic-item-detail whitespace-nowrap">{item.label}</span>
               </span>
               {item.badge > 0 && (
                 <span
-                  className={`text-xs px-1.5 py-0.5 rounded-full font-medium tabular-nums ${
+                  className={`classic-item-detail text-xs px-1.5 py-0.5 rounded-full font-medium tabular-nums shrink-0 ${
                     active
                       ? 'bg-white/20 text-white'
                       : item.key === 'otp'
@@ -784,12 +944,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </span>
               )}
             </button>
+            </div>
           );
         })}
       </div>
 
-      {/* 邮箱账号分组标题（含列表 / 2×2 网格视图切换器） */}
-      <div className="px-3 pt-2.5 pb-1.5 border-t border-[#eef1f6] dark:border-white/[0.08] flex items-center justify-between gap-1">
+      {/* 邮箱账号分组标题（含列表 / 2×2 网格视图切换器；窄轨态柔和收拢为居中微线） */}
+      <div className="classic-accounts-header px-3 pt-2.5 pb-1.5 border-t border-[#eef1f6] dark:border-white/[0.08] flex items-center justify-between gap-1 shrink-0 overflow-hidden">
+        <div
+          aria-hidden={isRail || undefined}
+          inert={isRail || undefined}
+          className="classic-accounts-header-inner flex items-center justify-between gap-1 w-full min-w-0"
+        >
         <button
           type="button"
           onClick={toggleAccountsFold}
@@ -860,13 +1026,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span>{tr('添加', 'Add')}</span>
           </button>
         </div>
+        </div>
       </div>
 
-      {/* 邮箱账号滚动区：支持单列拖拽列表与 2×2 紧凑微卡自由切换 */}
+      {/* 邮箱账号滚动区：展开态支持单列拖拽与 2×2 微卡，收起时定宽无换行柔和叠化为单列服务商徽标轨 */}
+      <div className="flex-1 min-h-0 relative flex flex-col overflow-hidden">
+        <div
+          aria-hidden={isRail || undefined}
+          inert={isRail || undefined}
+          className="classic-accounts-expanded-stage flex-1 min-h-0 flex flex-col"
+        >
       {!accountsFolded ? (
         <div
           data-accounts-list
-          className="flex-1 overflow-y-auto px-3 pb-3 pt-0.5"
+          onScroll={(e) => markQuietPaneScrolling(e.currentTarget)}
+          className="pane-quiet-scrollbar flex-1 overflow-y-auto px-3 pb-3 pt-0.5"
         >
           {renderedAccounts.length === 0 ? (
             <div className="mt-3 p-4 rounded-xl bg-white dark:bg-tg-input border border-slate-200/90 dark:border-white/[0.08] text-center">
@@ -925,7 +1099,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       onEditAccount(acc);
                     }}
                     title={buildAccountHoverTitle(acc, tr)}
-                    className={`group relative rounded-[10px] border p-2 flex flex-col gap-1.5 transition-all cursor-pointer overflow-hidden ${activeCls}`}
+                    data-acc-active={active ? '1' : '0'}
+                    data-acc-err={hasError ? '1' : '0'}
+                    className={`classic-account-grid-card group relative rounded-[10px] border p-2 flex flex-col gap-1.5 transition-all cursor-pointer overflow-hidden ${activeCls}`}
                   >
                     <div className="flex items-center justify-between gap-1">
                       <ProviderBadge provider={acc.provider} />
@@ -1375,12 +1551,187 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
       )}
-    </aside>
-  );
+        </div>
 
-  if (desktopCollapsed && !mobileOpen) {
-    return null;
-  }
+        {allowDesktopMorph && (
+          <div
+            ref={classicAccountsRailScrollRef}
+            onScroll={(e) => markQuietPaneScrolling(e.currentTarget)}
+            aria-hidden={!isRail || undefined}
+            inert={!isRail || undefined}
+            className="classic-accounts-rail-stage mh-rail-dock-scroll pane-quiet-scrollbar overflow-y-auto py-1.5 flex flex-col items-center gap-1.5"
+          >
+            {renderedAccounts.map((acc) => {
+              const active = selectedAccountId === acc.id;
+              const label = acc.display_name || acc.email;
+              const accBadge =
+                acc.unread_count > 0
+                  ? tr(`${acc.unread_count} 未读`, `${acc.unread_count} unread`)
+                  : acc.status === 'listening'
+                  ? tr('实时监听', 'Live')
+                  : acc.status === 'error'
+                  ? tr('连接异常', 'Error')
+                  : undefined;
+              const accSub =
+                acc.status === 'error' && acc.last_error
+                  ? parseAccountConnectionError(acc.last_error).summary
+                  : acc.display_name
+                  ? `${acc.email} · ${tr('右键查看配置', 'Right-click for settings')}`
+                  : tr('点击筛选收件 · 右键查看邮箱配置', 'Click to filter · Right-click for settings');
+              return (
+                <div
+                  key={acc.id}
+                  data-dock-slot="1"
+                  data-dock-title={label}
+                  data-dock-badge={accBadge}
+                  data-dock-sub={accSub}
+                  className="mh-rail-dock-slot"
+                >
+                  <button
+                    type="button"
+                    data-dock-item="1"
+                    onClick={() => onSelectFilter('all', acc.id)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onEditAccount(acc);
+                    }}
+                    aria-label={label}
+                    className={`relative w-10 h-10 rounded-xl border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                      active
+                        ? IS_LITE_EDITION
+                          ? 'bg-white border-emerald-400 ring-2 ring-emerald-500/20 dark:bg-tg-surface dark:border-emerald-400/60'
+                          : 'bg-white border-tg-accent/60 ring-2 ring-tg-accent/20 dark:bg-tg-surface dark:border-tg-accent-soft/60'
+                        : 'bg-white hover:bg-slate-50 border-slate-200/85 dark:bg-tg-panel dark:hover:bg-tg-panel-alt dark:border-white/[0.08]'
+                    }`}
+                  >
+                    <ProviderBadge provider={acc.provider} size="md" />
+                    <span className="absolute -bottom-0.5 -right-0.5 p-[1.5px] rounded-full bg-[#fafbfd] dark:bg-tg-canvas">
+                      <AccountStatusDot status={acc.status} error={acc.last_error} />
+                    </span>
+                    {acc.unread_count > 0 && (
+                      <span
+                        className={`pointer-events-none absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full text-[9.5px] font-bold flex items-center justify-center tabular-nums text-white border-[1.5px] border-[#fafbfd] dark:border-tg-canvas ${
+                          IS_LITE_EDITION ? 'bg-emerald-600' : 'bg-tg-accent'
+                        }`}
+                      >
+                        {acc.unread_count > 99 ? '99+' : acc.unread_count}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+
+            <div
+              data-dock-slot="1"
+              data-dock-title={tr('添加新邮箱', 'Add Mailbox')}
+              data-dock-badge="+"
+              data-dock-sub={tr('连接 Gmail / Outlook / QQ / 163 / 企业邮箱', 'Connect IMAP / OAuth2 mailbox')}
+              className="mh-rail-dock-slot"
+            >
+              <button
+                type="button"
+                data-dock-item="1"
+                onClick={onOpenAddAccount}
+                aria-label={tr('添加新邮箱', 'Add mailbox')}
+                className="w-9.5 h-9.5 rounded-xl border border-dashed border-slate-300 hover:border-tg-accent text-slate-400 hover:text-tg-accent dark:border-white/[0.15] dark:hover:border-tg-accent-soft dark:text-tg-muted dark:hover:text-tg-accent-soft flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 窄轨态底部工具座：/tg 视图切换 + 官方反馈 + 主题切换 + 系统设置（展开态 0fr 隐藏零重复） */}
+      {allowDesktopMorph && (
+        <div
+          aria-hidden={!isRail || undefined}
+          inert={!isRail || undefined}
+          className="classic-rail-bottom-dock-grid shrink-0"
+        >
+          <div className="classic-rail-bottom-dock-inner">
+            <div className="w-full py-2 border-t border-[#eef1f6] dark:border-white/[0.08] flex flex-col items-center gap-1">
+              {!IS_LITE_EDITION && (
+                <a
+                  href="/tg"
+                  onClick={onSwitchTelegram}
+                  title={tr('进入 TeleMail 对话看信视图 (/tg)', 'Switch to TeleMail Chat View (/tg)')}
+                  aria-label="TeleMail (/tg)"
+                  className="w-9 h-9 rounded-xl text-tg-accent-ink hover:bg-sky-500/12 dark:text-tg-accent-soft dark:hover:bg-white/[0.09] flex items-center justify-center transition-colors"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                </a>
+              )}
+
+              {showFeedbackPill && (
+                <button
+                  type="button"
+                  onClick={onClickFeedback}
+                  title={tr(
+                    '与 MailLite 官方反馈 Bot 对话 (feedback@maillite.dev)',
+                    'Chat with MailLite Feedback Bot (feedback@maillite.dev)'
+                  )}
+                  aria-label={tr('官方反馈 Bot', 'Feedback Bot')}
+                  className={`relative w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                    feedbackActive
+                      ? IS_LITE_EDITION
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'bg-tg-accent text-white shadow-xs'
+                      : 'text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09]'
+                  }`}
+                >
+                  <MessageCircleMore className="w-4 h-4" />
+                  {feedbackUnread > 0 && !feedbackActive && (
+                    <span className="pointer-events-none absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-tg-accent text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                      {feedbackUnread > 99 ? '99+' : feedbackUnread}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                title={themeTooltip}
+                aria-label={tr('切换日夜主题', 'Toggle theme')}
+                className="w-9 h-9 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                {resolvedTheme === 'dark' ? (
+                  <Sun className="w-4 h-4 text-amber-400" />
+                ) : (
+                  <Moon className="w-4 h-4" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                title={
+                  updateHint
+                    ? `${tr('系统设置', 'Settings')} · ${updateHint}`
+                    : tr('系统设置', 'Settings')
+                }
+                aria-label={tr('系统设置', 'Settings')}
+                className="relative w-9 h-9 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <Settings className="w-4 h-4" />
+                {updateState.hasUpdate && (
+                  <span
+                    aria-hidden="true"
+                    data-update-dot="1"
+                    className="pointer-events-none absolute top-1.5 right-1.5 w-[7px] h-[7px] rounded-full bg-tg-accent dark:bg-tg-accent-soft ring-[1.5px] ring-[#fafbfd] dark:ring-tg-canvas"
+                  />
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+    );
+  };
 
   return (
     <>
@@ -1393,14 +1744,66 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={(e) => e.stopPropagation()}
             className="h-full w-64 shadow-2xl"
           >
-            {content}
+            <aside className="w-64 h-full shrink-0 bg-[#fafbfd] dark:bg-tg-canvas text-slate-700 dark:text-tg-text flex flex-col border-r border-black/[0.08] dark:border-white/[0.09] select-none safe-area-top safe-area-bottom">
+              {renderInnerBody(false)}
+            </aside>
           </div>
         </div>
       )}
 
-      {!desktopCollapsed && !mobileOpen && (
-        <div className="hidden md:flex h-full">{content}</div>
-      )}
+      <div className="hidden md:flex h-full shrink-0 relative z-10">
+        <aside
+          ref={classicRailShellRef as React.RefObject<HTMLElement>}
+          onMouseMove={handleClassicDockMouseMove}
+          onMouseLeave={handleClassicDockMouseLeave}
+          onClickCapture={() => {
+            if (desktopCollapsed) dismissClassicDockPreview();
+          }}
+          data-collapsed={desktopCollapsed ? '1' : '0'}
+          data-motion-ready={motionReady ? '1' : '0'}
+          className="classic-sidebar-shell h-full shrink-0 bg-[#fafbfd] dark:bg-tg-canvas text-slate-700 dark:text-tg-text border border-[#dce1e9] dark:border-white/[0.10] rounded-2xl shadow-2xs dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)] overflow-hidden select-none safe-area-top safe-area-bottom"
+        >
+          {/* 右缘同底色光学羽化帷幕：仅在开合动画期与窄轨态激活，柔化经过右边界的导航标签与胶囊 */}
+          <div
+            aria-hidden="true"
+            className="pane-right-feather-veil classic-pane-feather-veil"
+          />
+
+          <div className="classic-sidebar-morph-stage flex flex-col h-full w-full relative">
+            {renderInnerBody(true)}
+          </div>
+        </aside>
+
+        {/* 桌面端左岛与中岛间隙隐形快捷收合热区：平时完全透明，悬停轻现柔光微条，点击在完整左岛与微缩窄轨间丝滑切换 */}
+        <button
+          type="button"
+          onClick={() =>
+            desktopCollapsed ? onExpandDesktop?.() : onCollapseDesktop()
+          }
+          title={
+            desktopCollapsed
+              ? tr('点击展开左侧邮箱栏 (Alt+B)', 'Expand sidebar (Alt+B)')
+              : tr('点击收起为微缩窄轨 (Alt+B)', 'Collapse to mini rail (Alt+B)')
+          }
+          aria-label={
+            desktopCollapsed
+              ? tr('展开左侧邮箱栏', 'Expand sidebar')
+              : tr('收起为微缩窄轨', 'Collapse to mini rail')
+          }
+          data-classic-seam-toggle="1"
+          className="hidden md:flex items-center justify-center absolute -right-2.5 inset-y-6 w-2.5 cursor-pointer z-20 group desktop-no-drag"
+        >
+          <span
+            className={`w-[3px] h-9 rounded-full transition-colors bg-transparent ${
+              IS_LITE_EDITION
+                ? 'group-hover:bg-emerald-500/40'
+                : 'group-hover:bg-tg-accent/45'
+            }`}
+          />
+        </button>
+      </div>
+
+      {renderClassicDockTooltipPortal()}
     </>
   );
 };
