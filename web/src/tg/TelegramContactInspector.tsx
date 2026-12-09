@@ -23,10 +23,8 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  Rss,
   SlidersHorizontal,
   SquarePen,
-  Users,
   X,
 } from 'lucide-react';
 import {
@@ -937,52 +935,21 @@ export const TelegramContactInspector: React.FC<
               <div className="px-3 py-2.5 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[#86868b] dark:text-tg-subtle shrink-0">
-                    {tr('类型归属', 'Category')}
+                    {tr('智能场景', 'Smart Scene')}
                   </span>
-                  <div className="inline-flex items-center gap-1">
-                    <div className="inline-flex p-0.5 rounded-full bg-black/[0.055] dark:bg-white/[0.08] text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onPrefAction(activeChat.senderKey, 'set_people')
-                        }
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${
-                          resolvedCat === 'people'
-                            ? 'bg-white dark:bg-tg-panel text-[#1d1d1f] dark:text-white shadow-2xs'
-                            : 'text-[#6e6e73] dark:text-tg-subtle'
-                        }`}
-                      >
-                        <Users className="w-3 h-3" />
-                        <span>{tr('人物', 'People')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onPrefAction(activeChat.senderKey, 'set_feeds')
-                        }
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium transition-colors cursor-pointer ${
-                          resolvedCat === 'feeds'
-                            ? 'bg-white dark:bg-tg-panel text-[#1d1d1f] dark:text-white shadow-2xs'
-                            : 'text-[#6e6e73] dark:text-tg-subtle'
-                        }`}
-                      >
-                        <Rss className="w-3 h-3" />
-                        <span>{tr('订阅', 'Feeds')}</span>
-                      </button>
-                    </div>
-                    {(catOverride || sceneOverride) && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onPrefAction(activeChat.senderKey, 'clear_category')
-                        }
-                        title={tr('恢复自动识别', 'Reset to automatic')}
-                        className="p-1 rounded-full text-[#8e8e93] hover:text-tg-accent cursor-pointer"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
+                  {(catOverride || sceneOverride) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onPrefAction(activeChat.senderKey, 'clear_category')
+                      }
+                      title={tr('恢复自动识别', 'Reset to automatic')}
+                      className="inline-flex items-center gap-0.5 text-[10.5px] text-[#8e8e93] hover:text-tg-accent cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>{tr('自动', 'Auto')}</span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap gap-1 pt-0.5">

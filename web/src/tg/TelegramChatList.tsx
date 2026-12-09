@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -24,7 +24,6 @@ import type {
   TGListGroupSortMode,
   TGPrefAction,
   TGSceneKey,
-  TGSenderCategoryFilter,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
@@ -51,6 +50,7 @@ import { TelegramPinnedStrip } from './chatlist/TelegramPinnedStrip';
 import {
   TG_SCENE_ORDER,
   formatSceneLabel,
+  getAvatarGradient,
   getThreadTimeBucket,
 } from './tgUtils';
 
@@ -69,7 +69,6 @@ export type ActiveChatTarget =
 
 interface TelegramChatListProps {
   viewMode: TGViewMode;
-  category: TGSenderCategoryFilter;
   categoryCounts: TGCategoryCounts;
   folder: TGFolderFilter;
   customFolders: TGCustomFolder[];
@@ -101,7 +100,6 @@ interface TelegramChatListProps {
   onTogglePinnedStrip?: () => void;
   onToggleSidebar?: () => void;
   onChangeViewMode: (mode: TGViewMode) => void;
-  onChangeCategory: (cat: TGSenderCategoryFilter) => void;
   onChangeFolder: (folder: TGFolderFilter) => void;
   onChangeActiveFolder: (folderId: number) => void;
   onChangeGroupSortMode: (mode: TGListGroupSortMode) => void;
@@ -135,7 +133,6 @@ interface TelegramChatListProps {
 
 export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   viewMode,
-  category,
   categoryCounts,
   folder,
   customFolders,
@@ -163,11 +160,10 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   sseConnected,
   themeMode,
   resolvedTheme,
-  pinnedStripCollapsed = false,
+  pinnedStripCollapsed = true,
   onTogglePinnedStrip,
   onToggleSidebar,
   onChangeViewMode,
-  onChangeCategory,
   onChangeFolder,
   onChangeActiveFolder,
   onChangeGroupSortMode,
@@ -202,7 +198,9 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [swipedKey, setSwipedKey] = useState<string | null>(null);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const pinnedRowsRef = useRef<HTMLDivElement | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const [pinnedRowsHeight, setPinnedRowsHeight] = useState(0);
   const onLoadMoreThreadsRef = useRef(onLoadMoreThreads);
   onLoadMoreThreadsRef.current = onLoadMoreThreads;
 
@@ -236,7 +234,6 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     }
   }, [
     viewMode,
-    category,
     folder,
     activeFolderId,
     groupSortMode,
@@ -384,12 +381,20 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     pinnedSendersCount: pinnedSenders.length,
   });
 
-  const showPinnedRail = canShowPinnedRail && !pinnedStripCollapsed;
+  const pinnedRailOpen = canShowPinnedRail && !pinnedStripCollapsed;
 
-  const pinnedStripExpandTitle = useMemo(
+  // 仅在首帧绘制完成后激活 CSS transition，避免刷新页面时闪播过渡；后续点击切换零延迟 100% 走 GPU 合成层插值
+  const [genieReady, setGenieReady] = useState(false);
+  const prevPinnedRailOpenRef = useRef(pinnedRailOpen);
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => setGenieReady(true));
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  const pinnedStripToggleTitle = useMemo(
     () =>
       buildPinnedStripToggleTitle({
-        collapsed: true,
+        collapsed: pinnedStripCollapsed,
         lastOtpCode: otpBot.last_otp_code,
         otpUnreadCount: otpBot.unread_count,
         feedbackUnreadCount: showFeedbackBot ? feedbackUnreadCount : 0,
@@ -397,6 +402,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         tr,
       }),
     [
+      pinnedStripCollapsed,
       otpBot.last_otp_code,
       otpBot.unread_count,
       showFeedbackBot,
@@ -413,7 +419,6 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     !searchQuery.trim() &&
     activeFolderId === 0 &&
     folder === 'all' &&
-    category === 'all' &&
     archived.thread_count > 0;
 
   const folderMap = useMemo(() => {
@@ -424,7 +429,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     return m;
   }, [customFolders]);
 
-  // 计算带时间分段锚点的列表渲染流（默认 time 模式）
+  // 计算带时间分段锚点与置顶边界的列表渲染流（默认 time 模式）
   const senderRowsWithBuckets = useMemo(() => {
     return senders.map((item, idx) => {
       const bucket = getThreadTimeBucket(item.last_received_at);
@@ -432,11 +437,59 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
       const prevBucket = prev
         ? getThreadTimeBucket(prev.last_received_at)
         : null;
+      const showPinnedDivider = Boolean(prev?.is_pinned && !item.is_pinned);
       const showBucketHeader =
         !item.is_pinned && (prev?.is_pinned || bucket !== prevBucket);
-      return { item, bucket, showBucketHeader };
+      return { item, bucket, showBucketHeader, showPinnedDivider };
     });
   }, [senders]);
+
+  const pinnedRowsInList = useMemo(
+    () => senders.filter((item) => item.is_pinned),
+    [senders]
+  );
+  const unpinnedRowsInList = useMemo(
+    () => senders.filter((item) => !item.is_pinned),
+    [senders]
+  );
+
+  // 在常规主列表（time 排序）且存在置顶对话时，与顶部置顶栏互斥丝滑联动：放出置顶栏时收起列表置顶对话，收起时浮现
+  const enablePinnedRowsSwap =
+    viewMode === 'sender' &&
+    canShowPinnedRail &&
+    groupSortMode === 'time' &&
+    !loading &&
+    pinnedRowsInList.length > 0;
+
+  useLayoutEffect(() => {
+    if (!enablePinnedRowsSwap) {
+      setPinnedRowsHeight(0);
+      return;
+    }
+    const el = pinnedRowsRef.current;
+    if (!el) return;
+    const measure = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      setPinnedRowsHeight((prev) => (prev === h ? prev : h));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [enablePinnedRowsSwap, pinnedRowsInList.length, unpinnedRowsInList.length]);
+
+  // 列表滚离顶部后若从置顶栏切回置顶对话框，平滑带回顶部确保用户立刻看到原位融转出的置顶行
+  useEffect(() => {
+    const wasOpen = prevPinnedRailOpenRef.current;
+    prevPinnedRailOpenRef.current = pinnedRailOpen;
+    if (wasOpen && !pinnedRailOpen && enablePinnedRowsSwap) {
+      const el = listScrollRef.current;
+      if (el && el.scrollTop > 12) {
+        el.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
+  }, [pinnedRailOpen, enablePinnedRowsSwap]);
 
   // 计算智能场景 5 大可折叠分组（scene 模式）
   const sceneGroups = useMemo(() => {
@@ -533,7 +586,6 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     <aside className="w-full md:w-[344px] lg:w-[356px] shrink-0 h-full bg-tg-sidebar-light dark:bg-tg-panel border-r border-black/[0.08] dark:border-white/[0.09] flex flex-col select-none relative safe-area-top">
       <TelegramChatTopBar
         viewMode={viewMode}
-        category={category}
         categoryCounts={categoryCounts}
         folder={folder}
         customFolders={customFolders}
@@ -553,11 +605,31 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         resolvedTheme={resolvedTheme}
         canShowPinnedStrip={canShowPinnedRail}
         pinnedStripCollapsed={pinnedStripCollapsed}
-        pinnedStripExpandTitle={pinnedStripExpandTitle}
+        pinnedStripToggleTitle={pinnedStripToggleTitle}
+        otpBot={otpBot}
+        pinnedPreviewDots={(() => {
+          const dots: Array<{ gradient: string; pulse?: boolean }> = [
+            {
+              gradient: 'from-emerald-400 to-teal-500',
+              pulse: otpBot.unread_count > 0,
+            },
+          ];
+          const extra = pinnedSenders
+            .filter((p) => !showFeedbackBot || !isOfficialFeedbackEmail(p.sender_key))
+            .slice(0, 2);
+          for (const p of extra) {
+            dots.push({ gradient: getAvatarGradient(p.sender_key) });
+          }
+          const fallbacks = ['from-sky-400 to-blue-500', 'from-violet-400 to-indigo-500'];
+          let fi = 0;
+          while (dots.length < 3) {
+            dots.push({ gradient: fallbacks[fi++] });
+          }
+          return dots;
+        })()}
         onTogglePinnedStrip={onTogglePinnedStrip}
         onToggleSidebar={onToggleSidebar}
         onChangeViewMode={onChangeViewMode}
-        onChangeCategory={onChangeCategory}
         onChangeFolder={onChangeFolder}
         onChangeActiveFolder={onChangeActiveFolder}
         onChangeGroupSortMode={onChangeGroupSortMode}
@@ -582,26 +654,34 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         onSwitchClassic={onSwitchClassic}
       />
 
-      {showPinnedRail && (
-        <TelegramPinnedStrip
-          viewMode={viewMode}
-          otpBot={otpBot}
-          pinnedSenders={pinnedSenders}
-          showFeedbackBot={showFeedbackBot}
-          feedbackUnreadCount={feedbackUnreadCount}
-          activeChat={activeChat}
-          onSelectChat={onSelectChat}
-          onOpenContextMenu={openContextMenu}
-          onCollapse={onTogglePinnedStrip}
-        />
-      )}
-
-      {/* 会话主滚动列表 */}
+      {/* 置顶快捷栏 + 会话主滚动列表舞台（常驻双 GPU 合成层，绝对零重排、随时无缝折返） */}
       <div
-        ref={listScrollRef}
-        onScroll={handleListScroll}
-        className="flex-1 overflow-y-auto px-2 py-1.5 space-y-0.5 safe-area-bottom"
+        data-genie-ready={genieReady ? '1' : '0'}
+        data-morph-mode={enablePinnedRowsSwap ? 'swap' : 'slide'}
+        className="tg-genie-stage flex-1 min-h-0 relative overflow-hidden"
       >
+        {canShowPinnedRail && (
+          <TelegramPinnedStrip
+            viewMode={viewMode}
+            otpBot={otpBot}
+            pinnedSenders={pinnedSenders}
+            showFeedbackBot={showFeedbackBot}
+            feedbackUnreadCount={feedbackUnreadCount}
+            activeChat={activeChat}
+            open={pinnedRailOpen}
+            onToggleCollapse={onTogglePinnedStrip}
+            onSelectChat={onSelectChat}
+            onOpenContextMenu={openContextMenu}
+          />
+        )}
+
+        {/* 会话主滚动列表：存在置顶对话框原位融转时，列表容器保持在 y = 0 静止，由内部普通会话层承接平滑差值让位 */}
+        <div
+          ref={listScrollRef}
+          onScroll={handleListScroll}
+          data-genie-open={pinnedRailOpen && !enablePinnedRowsSwap ? '1' : '0'}
+          className="tg-list-genie h-full overflow-y-auto overflow-x-hidden px-2 pt-1.5 pb-16 space-y-0.5 safe-area-bottom"
+        >
         {/* 联系人视图下的邮箱连接异常提示与逐项一键重认证入口 */}
         {viewMode === 'sender' && (() => {
           const targetErrors =
@@ -806,13 +886,6 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                       '此自定义文件夹内暂无匹配的会话',
                       'No conversations in this custom folder yet'
                     )
-                  : category === 'people'
-                  ? tr(
-                      '暂无人物往来对话（可在通知列表中右键将发件人移入「人物」）',
-                      'No people conversations yet (right-click any sender to move to People)'
-                    )
-                  : category === 'feeds'
-                  ? tr('暂无机器通知或订阅邮件', 'No automated feeds or alerts')
                   : tr('暂无匹配的联系人对话', 'No matching conversations')}
               </div>
               {activeFolderId > 0 && folderMap.get(activeFolderId) && (
@@ -891,8 +964,106 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
             ))
           ) : groupSortMode === 'volume' ? (
             senders.map((item) => renderSenderRowItem(item))
+          ) : enablePinnedRowsSwap ? (
+            <div
+              className="relative"
+              style={
+                {
+                  '--tg-strip-h': '62px',
+                  '--tg-pinned-rows-h': `${pinnedRowsHeight}px`,
+                  paddingBottom: `${Math.max(62, pinnedRowsHeight)}px`,
+                } as React.CSSProperties
+              }
+            >
+              {/* 置顶对话框层：与顶部置顶栏重叠锚定于 y = 0，原位瀑布级联融转 */}
+              <div
+                ref={pinnedRowsRef}
+                data-pinned-rows-visible={pinnedRailOpen ? '0' : '1'}
+                aria-hidden={pinnedRailOpen}
+                className="tg-pinned-rows-group absolute inset-x-0 top-0 z-10 space-y-0.5"
+              >
+                {pinnedRowsInList.map((item, idx) => (
+                  <div
+                    key={item.sender_key}
+                    style={{ '--row-idx': Math.min(4, idx) } as React.CSSProperties}
+                    className="tg-pinned-row-item"
+                  >
+                    {renderSenderRowItem(item)}
+                  </div>
+                ))}
+                {unpinnedRowsInList.length > 0 && (
+                  <div
+                    role="separator"
+                    data-tg-pinned-divider="1"
+                    style={
+                      {
+                        '--row-idx': Math.min(4, pinnedRowsInList.length),
+                      } as React.CSSProperties
+                    }
+                    className="tg-pinned-row-item -mx-2 pt-0.5 pb-1.5"
+                  >
+                    <div className="h-px bg-black/[0.08] dark:bg-white/[0.11]" />
+                  </div>
+                )}
+              </div>
+
+              {/* 普通会话层（含底部加载更多）：纯 GPU translate3d 精准补齐置顶栏(62px)与置顶对话框(H)的高度差 */}
+              <div
+                data-pinned-rows-visible={pinnedRailOpen ? '0' : '1'}
+                className="tg-unpinned-rows-group space-y-0.5"
+              >
+                {unpinnedRowsInList.map((item) => renderSenderRowItem(item))}
+                {canLoadMoreThreads && (
+                  <div ref={loadMoreSentinelRef} className="py-2.5 px-2 text-center">
+                    <button
+                      type="button"
+                      disabled={loadingMoreThreads}
+                      onClick={() => onLoadMoreThreads?.(true)}
+                      className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full text-[11.5px] font-medium transition-colors tabular-nums ${
+                        loadingMoreThreads
+                          ? 'text-[#86868b] dark:text-tg-subtle cursor-default'
+                          : loadMoreThreadsFailed
+                          ? 'text-amber-600 hover:bg-amber-500/10 dark:text-amber-400 dark:hover:bg-amber-500/15 cursor-pointer'
+                          : 'text-tg-accent-ink hover:bg-black/[0.045] dark:text-tg-accent-soft dark:hover:bg-white/[0.07] cursor-pointer'
+                      }`}
+                    >
+                      {loadingMoreThreads && (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      )}
+                      <span>
+                        {loadingMoreThreads
+                          ? tr(
+                              `正在加载更多会话... (${senders.length} / ${effectiveTotalSenders})`,
+                              `Loading more chats... (${senders.length} / ${effectiveTotalSenders})`
+                            )
+                          : loadMoreThreadsFailed
+                          ? tr(
+                              `加载失败，点击重试 (${senders.length} / ${effectiveTotalSenders})`,
+                              `Load failed, tap to retry (${senders.length} / ${effectiveTotalSenders})`
+                            )
+                          : tr(
+                              `加载更多会话 (${senders.length} / ${effectiveTotalSenders})`,
+                              `Load more chats (${senders.length} / ${effectiveTotalSenders})`
+                            )}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
           ) : (
-            senderRowsWithBuckets.map(({ item }) => renderSenderRowItem(item))
+            senderRowsWithBuckets.map(({ item, showPinnedDivider }) => (
+              <React.Fragment key={item.sender_key}>
+                {showPinnedDivider && (
+                  <div
+                    role="separator"
+                    data-tg-pinned-divider="1"
+                    className="-mx-2 mt-0.5 mb-1.5 h-px bg-black/[0.08] dark:bg-white/[0.11]"
+                  />
+                )}
+                {renderSenderRowItem(item)}
+              </React.Fragment>
+            ))
           )
         ) : channels.length === 0 ? (
           <div className="py-12 text-center text-xs text-slate-400 dark:text-tg-faint">
@@ -919,7 +1090,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
           })
         )}
 
-        {canLoadMoreThreads && (
+        {canLoadMoreThreads && !enablePinnedRowsSwap && (
           <div ref={loadMoreSentinelRef} className="py-2.5 px-2 text-center">
             <button
               type="button"
@@ -955,6 +1126,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
             </button>
           </div>
         )}
+        </div>
       </div>
 
       {ctxMenu && (

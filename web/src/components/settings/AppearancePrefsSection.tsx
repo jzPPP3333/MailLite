@@ -1,13 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Sun,
-  Moon,
-  Monitor,
-  Languages,
-  Code2,
-  FileText,
-  MailOpen,
-  Image as ImageIcon,
   ShieldCheck,
   RotateCcw,
 } from 'lucide-react';
@@ -15,7 +7,6 @@ import type { SystemSettings } from '../../api/client';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
 import { useMailDisplayPrefs } from '../../mailPrefs';
-import type { ThemeMode } from '../../theme';
 import {
   ATTACHMENT_THUMB_HEIGHT_DEFAULT,
   ATTACHMENT_THUMB_HEIGHT_MAX,
@@ -28,25 +19,17 @@ import {
 } from '../../utils/attachmentPreview';
 
 export interface AppearancePrefsSectionProps {
-  themeMode: ThemeMode;
-  onChangeThemeMode: (mode: ThemeMode) => void;
   settings: SystemSettings;
   onPatchSettings: (patch: Partial<SystemSettings>) => void;
 }
 
 export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
-  themeMode,
-  onChangeThemeMode,
   settings,
   onPatchSettings,
 }) => {
-  const { lang, setLang, tr } = useI18n();
+  const { tr } = useI18n();
   const {
-    defaultBodyMode,
-    allowRemoteImages,
     attachmentThumbHeight,
-    setDefaultBodyMode,
-    setAllowRemoteImages,
     setAttachmentThumbHeight,
   } = useMailDisplayPrefs();
 
@@ -86,179 +69,9 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
 
   return (
     <>
-      {/* 1. 外观主题与界面语言 */}
-      <div className="space-y-2.5">
+      {/* 1. 附件图片/视频缩略图自定义高度 */}
+      <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-            {tr('界面外观主题', 'Appearance')}
-          </label>
-          <div className="flex items-center bg-slate-100 dark:bg-tg-input p-1 rounded-xl">
-            {(
-              [
-                {
-                  key: 'system',
-                  label: tr('跟随系统', 'System'),
-                  icon: <Monitor className="w-3.5 h-3.5" />,
-                },
-                {
-                  key: 'light',
-                  label: tr('浅色', 'Light'),
-                  icon: <Sun className="w-3.5 h-3.5" />,
-                },
-                {
-                  key: 'dark',
-                  label: tr('深色', 'Dark'),
-                  icon: <Moon className="w-3.5 h-3.5" />,
-                },
-              ] as const
-            ).map((opt) => {
-              const active = themeMode === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  onClick={() => onChangeThemeMode(opt.key)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
-                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-                  }`}
-                >
-                  {opt.icon}
-                  <span>{opt.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="font-semibold text-slate-900 dark:text-slate-100 text-sm flex items-center gap-1.5">
-            <Languages className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-            <span>{tr('界面显示语言', 'Language')}</span>
-          </label>
-          <div className="flex items-center bg-slate-100 dark:bg-tg-input p-1 rounded-xl">
-            {(
-              [
-                { key: 'zh', label: tr('简体中文', '中文') },
-                { key: 'en', label: 'English' },
-              ] as const
-            ).map((opt) => {
-              const active = lang === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  onClick={() => setLang(opt.key)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
-                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-                  }`}
-                >
-                  <span>{opt.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {/* 2. 默认邮件排版与外链图片策略 */}
-      <div className="pt-3.5 border-t border-slate-100 dark:border-tg-border space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-            {tr('默认打开排版', 'Default Mail View')}
-          </label>
-          <div className="flex items-center bg-slate-100 dark:bg-tg-input p-1 rounded-xl">
-            {(
-              [
-                {
-                  key: 'rich',
-                  label: tr('富文本', 'Rich'),
-                  icon: <Code2 className="w-3.5 h-3.5" />,
-                },
-                {
-                  key: 'original',
-                  label: tr('原信排版', 'Original'),
-                  icon: <MailOpen className="w-3.5 h-3.5" />,
-                },
-                {
-                  key: 'plain',
-                  label: tr('纯文本', 'Plain'),
-                  icon: <FileText className="w-3.5 h-3.5" />,
-                },
-              ] as const
-            ).map((opt) => {
-              const active = defaultBodyMode === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  onClick={() => setDefaultBodyMode(opt.key)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
-                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-                  }`}
-                >
-                  {opt.icon}
-                  <span>{opt.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-            {tr('邮件外链图片', 'Remote Images')}
-          </label>
-          <div className="flex items-center bg-slate-100 dark:bg-tg-input p-1 rounded-xl">
-            {(
-              [
-                {
-                  val: true,
-                  label: tr('默认展示图片', 'Show Images'),
-                  icon: <ImageIcon className="w-3.5 h-3.5" />,
-                },
-                {
-                  val: false,
-                  label: tr('默认屏蔽图片', 'Block Images'),
-                  icon: <ShieldCheck className="w-3.5 h-3.5" />,
-                },
-              ] as const
-            ).map((opt) => {
-              const active = allowRemoteImages === opt.val;
-              return (
-                <button
-                  key={String(opt.val)}
-                  type="button"
-                  onClick={() => setAllowRemoteImages(opt.val)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
-                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-                  }`}
-                >
-                  {opt.icon}
-                  <span>{opt.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-          {tr(
-            '富文本与经典原信排版均默认跟随日夜间面板自动切换；单封邮件仍可在阅读菜单中临时切回原色白纸。',
-            'Rich view and classic Original layout automatically follow light/dark panel switching; individual emails can still toggle light paper inline.'
-          )}
-        </p>
-
-        {/* 2.5 附件图片/视频缩略图自定义高度 */}
-        <div className="pt-2 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
             <label
               htmlFor="mh-thumb-height-range"
               className="font-semibold text-slate-900 dark:text-slate-100 text-sm"
@@ -495,10 +308,9 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
               )}
             </p>
           </div>
-        </div>
       </div>
 
-      {/* 3. 外文翻译与隐私保护（仅 Full 完整版展示） */}
+      {/* 2. 外文翻译与隐私保护（仅 Full 完整版展示） */}
       {!IS_LITE_EDITION && (
         <div className="pt-3.5 border-t border-slate-100 dark:border-tg-border space-y-2.5">
           <div className="flex items-center gap-2">
@@ -553,7 +365,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
         </div>
       )}
 
-      {/* 4. IMAP IDLE 心跳与垃圾箱巡检策略 */}
+      {/* 3. IMAP IDLE 心跳与垃圾箱巡检策略 */}
       <div className="pt-3.5 border-t border-slate-100 dark:border-tg-border">
         <div className="flex items-center justify-between gap-2">
           <div>

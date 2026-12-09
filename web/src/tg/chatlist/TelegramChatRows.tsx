@@ -2,7 +2,7 @@ import React, { useMemo, useRef } from 'react';
 import {
   AlertCircle, Archive, ArchiveRestore, ArrowUp, Bell, BellOff, Check, CheckCheck,
   Download, FolderPlus, KeyRound, Link2, MoreVertical, Paperclip, Pencil, Pin, PinOff,
-  Radio, RefreshCw, RotateCcw, Rss, SlidersHorizontal, Star, Users,
+  Radio, RefreshCw, RotateCcw, SlidersHorizontal, Star,
 } from 'lucide-react';
 import type {
   Account, ChannelThread, SenderThread, TGCustomFolder,
@@ -103,7 +103,11 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
     'hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white';
 
   return (
-    <div className={`relative rounded-[10px] ${isSwiped ? 'overflow-hidden' : ''}`}>
+    <div
+      className={`relative ${item.is_pinned ? '-mx-2' : 'rounded-[10px]'} ${
+        isSwiped ? 'overflow-hidden' : ''
+      }`}
+    >
       {/* 移动端左滑露出的快捷动作底栏 */}
       {isSwiped && (
         <div className="absolute inset-y-0 right-0 flex items-center gap-1 pr-1 z-10 md:hidden">
@@ -150,6 +154,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
 
       <div
         data-tg-selected={selected ? '1' : undefined}
+        data-tg-pinned={item.is_pinned ? '1' : undefined}
         onContextMenu={(e) => onOpenContextMenu(e, item)}
         onTouchStart={(e) => {
           const t = e.touches[0];
@@ -176,9 +181,9 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
             senderAddress: item.sender_address,
           });
         }}
-        className={`tg-chat-row flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer ${
-          isSwiped ? '-translate-x-36 md:translate-x-0' : ''
-        }`}
+        className={`tg-chat-row flex items-center gap-2.5 py-2 cursor-pointer ${
+          item.is_pinned ? 'px-[18px] rounded-none' : 'px-2.5 rounded-[10px]'
+        } ${isSwiped ? '-translate-x-36 md:translate-x-0' : ''}`}
       >
         {/* 优先匹配零外联离线品牌矢量图标，官方反馈 Bot 叠加认证蓝勾，其余未命中则回退人物圆头像 / 订阅圆角方形渐变头像 */}
         <div className="relative shrink-0">
@@ -210,7 +215,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
           {isFeedbackBot && (
             <span
               aria-hidden="true"
-              className="absolute -bottom-0.5 -right-0.5 w-[15px] h-[15px] rounded-full bg-tg-accent border-[1.5px] border-tg-sidebar-light dark:border-tg-panel text-white flex items-center justify-center shadow-2xs"
+              className="absolute -bottom-0.5 -right-0.5 w-[15px] h-[15px] rounded-full bg-tg-accent border-[1.5px] border-[var(--tg-row-bg)] text-white flex items-center justify-center shadow-2xs"
             >
               <Check className="w-2.5 h-2.5 stroke-[3]" />
             </span>
@@ -253,7 +258,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
 
             <div className="tg-chat-row-time flex items-center gap-1 shrink-0">
               {item.is_pinned && (
-                <Pin className="w-2.5 h-2.5 rotate-45 text-[#8e8e93] dark:text-tg-subtle" />
+                <Pin className="w-3 h-3 rotate-45 text-tg-accent/85 dark:text-tg-accent-soft/90" />
               )}
               <span
                 className={`text-[11px] tabular-nums ${
@@ -455,7 +460,7 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
         )}
         <span
           title={ch.status === 'listening' ? tr('IMAP IDLE 实时监听中', 'IMAP IDLE live listening') : ch.last_error || ch.status}
-          className={`absolute right-0 bottom-0 w-3 h-3 rounded-full border-2 border-tg-sidebar-light dark:border-tg-panel ${
+          className={`absolute right-0 bottom-0 w-3 h-3 rounded-full border-2 border-[var(--tg-row-bg)] ${
             ch.status === 'listening'
               ? 'bg-emerald-500'
               : ch.status === 'syncing' || ch.status === 'connecting'
@@ -656,20 +661,6 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
   const { tr } = useI18n();
   const thread = ctxMenu.thread;
 
-  const ctxResolvedCat = useMemo(
-    () =>
-      thread.category ||
-      inferLocalSenderCategory(
-        thread.sender_address,
-        thread.sender_key,
-        thread.category_override,
-        thread.otp_count,
-        Boolean(thread.last_verify_url),
-        thread.outbound_count || 0
-      ),
-    [thread]
-  );
-
   const ctxResolvedScene = useMemo<TGSceneKey>(() => resolveThreadScene(thread), [thread]);
   const menuItemCls =
     'w-full px-3 py-1.5 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer';
@@ -855,32 +846,6 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
           })}
         </div>
       </div>
-
-      {ctxResolvedCat === 'people' ? (
-        <button
-          type="button"
-          onClick={() => {
-            onPrefAction(thread.sender_key, 'set_feeds');
-            onClose();
-          }}
-          className={menuItemCls}
-        >
-          <Rss className="w-3.5 h-3.5 text-tg-accent" />
-          <span>{tr('移至「订阅与通知」', 'Move to Feeds')}</span>
-        </button>
-      ) : (
-        <button
-          type="button"
-          onClick={() => {
-            onPrefAction(thread.sender_key, 'set_people');
-            onClose();
-          }}
-          className={menuItemCls}
-        >
-          <Users className="w-3.5 h-3.5 text-tg-accent" />
-          <span>{tr('移至「人物」对话', 'Move to People')}</span>
-        </button>
-      )}
 
       {thread.unread_count > 0 && (
         <>

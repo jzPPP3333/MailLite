@@ -24,7 +24,6 @@ import {
   formatUpdateBadgeHint,
   formatUpdateShortLabel,
 } from '../utils/updateAvailability';
-import type { ThemeMode } from '../theme';
 import { DesktopSettingsCard } from './DesktopSettingsCard';
 import { UpdateModal } from './UpdateModal';
 import { AppearancePrefsSection } from './settings/AppearancePrefsSection';
@@ -36,8 +35,6 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 
 export interface SettingsModalProps {
   open: boolean;
-  themeMode: ThemeMode;
-  onChangeThemeMode: (mode: ThemeMode) => void;
   onClose: () => void;
 }
 
@@ -69,8 +66,6 @@ const INITIAL_SETTINGS: SystemSettings = {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
-  themeMode,
-  onChangeThemeMode,
   onClose,
 }) => {
   const { tr } = useI18n();
@@ -299,8 +294,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <DesktopSettingsCard />
 
               <AppearancePrefsSection
-                themeMode={themeMode}
-                onChangeThemeMode={onChangeThemeMode}
                 settings={settings}
                 onPatchSettings={handlePatchSettings}
               />

@@ -8,6 +8,26 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.8] - 2026-12-09
+
+### 🇨🇳 更新说明（简体中文）
+
+#### 新增与改进
+- **`/tg` 置顶会话浅灰底色区分**：置顶联系人对话在浅色与深色模式下均采用满宽淡灰底色与底部分隔线，与普通对话及蓝色选中态清晰区分。
+- **置顶头像栏原位切换与新验证码胶囊**：顶部快捷头像栏默认折叠并在展开时与列表置顶行原位过渡切换；收起态下收到新验证码或存在 15 分钟内未读验证码时，右上角胶囊自动展开支持一键复制。
+- **`/tg` 顶栏控制条整合与计数同步圆环**：左栏顶部整合在线状态与邮箱数量徽章（点击触发同步并展示环形进度动效），将邮箱筛选收纳至「全部邮箱」下拉菜单，并移除外观设置中已整合至顶栏与 `⌘K` 面板的重复项。
+- **`/tg` 底部悬浮毛玻璃输入栏**：底部回复栏与机器人指令栏改为离底悬浮毛玻璃卡片样式，消息流与右下角回到底部按钮随输入栏高度动态留白避让。
+
+### 🌐 What's New (English)
+
+#### Added & Changed
+- **Tinted Pinned Conversation Rows in `/tg`**: Added a subtle full-width gray background tint and divider for pinned chats in both light and dark modes to distinguish them from unpinned and selected rows.
+- **In-Place Pinned Strip Morph & Live OTP Pill**: Defaulted the top avatar strip to collapsed with in-place transitions against pinned list rows, and expanded the top-right toggle into a one-click OTP copy pill when fresh codes arrive.
+- **Unified `/tg` Top Bar & Orbit Sync Badge**: Merged live status and mailbox count into a clickable orbit sync badge, moved mailbox filtering into a compact dropdown picker, and removed duplicate appearance toggles already available in menus and `⌘K`.
+- **Floating Frosted Reply Island in `/tg`**: Restyled the bottom reply dock and bot composer as floating frosted-glass cards, dynamically adjusting stream bottom padding and scroll-to-bottom buttons as the dock resizes.
+
+---
+
 ## [v1.3.7] - 2026-12-09
 
 ### 🇨🇳 更新说明（简体中文）

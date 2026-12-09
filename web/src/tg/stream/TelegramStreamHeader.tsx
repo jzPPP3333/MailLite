@@ -588,7 +588,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
             </button>
           )}
 
-          {/* 1. 筛选对话与排版防护浮层菜单 */}
+          {/* 1. 筛选对话与排版防护浮层菜单（去掉冗余下拉箭头，与右侧工具圆钮保持一致） */}
           <div className="relative">
             <button
               type="button"
@@ -599,21 +599,23 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
               }}
               title={tr('对话视图、正文排版与追踪防护', 'Conversation view, layout & privacy shield')}
               aria-label={tr('筛选对话', 'Filter conversation')}
-              className={`h-7.5 px-2.5 rounded-full inline-flex items-center gap-1 text-xs font-medium transition-all cursor-pointer ${
+              className={`w-7.5 h-7.5 rounded-full inline-flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
                 viewFilterOpen
                   ? 'bg-tg-accent text-white shadow-xs'
                   : 'tg-mac-icon-btn'
               }`}
             >
               <ListFilter className="w-3.5 h-3.5" />
-              <ChevronDown className="w-3 h-3 opacity-70" />
             </button>
 
-            {viewFilterOpen && (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="absolute right-0 top-9.5 z-40 w-62 max-h-[calc(100vh-76px)] overflow-y-auto p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in"
-              >
+            <div
+              role="menu"
+              data-menu-open={viewFilterOpen ? '1' : '0'}
+              aria-hidden={!viewFilterOpen}
+              style={{ '--tg-menu-origin': 'calc(100% - 14px) -6px' } as React.CSSProperties}
+              onClick={(e) => e.stopPropagation()}
+              className="absolute right-0 top-9.5 z-40 w-62 max-h-[calc(100vh-76px)] overflow-y-auto p-1.5 rounded-2xl tg-mac-menu tg-menu-spring text-xs text-[#1d1d1f] dark:text-tg-text desktop-no-drag"
+            >
                 <div className="px-2.5 py-1 text-[10.5px] font-semibold text-[#8e8e93]">
                   {tr('对话呈现形式', 'Conversation Layout')}
                 </div>
@@ -777,13 +779,12 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                     <span>{tr('编辑邮箱频道连接', 'Configure Channel')}</span>
                   </button>
                 )}
-              </div>
-            )}
+            </div>
           </div>
 
-          {/* 2. ChatInbox 原位搜索胶囊（未输入时显示「搜索 ⌘K」，点击可当前会话过滤或点 ⌘K 全局检索） */}
+          {/* 2. 紧凑对话内搜索按钮（点击原位平滑展开搜索框，⌘K 全局聚光灯照常生效） */}
           {inlineSearchActive ? (
-            <div className="h-7.5 w-38 sm:w-52 px-2.5 rounded-full bg-black/[0.055] dark:bg-white/[0.08] border border-tg-accent/60 flex items-center gap-1.5">
+            <div className="h-7.5 w-40 sm:w-54 px-2.5 rounded-full bg-black/[0.055] dark:bg-white/[0.08] border border-tg-accent/60 flex items-center gap-1.5">
               <Search className="w-3.5 h-3.5 text-tg-accent shrink-0" />
               <input
                 type="text"
@@ -797,6 +798,16 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                 autoFocus
                 className="flex-1 min-w-0 text-xs bg-transparent text-[#1d1d1f] dark:text-tg-text placeholder:text-[#8e8e93] outline-none"
               />
+              {onOpenPalette && !chatSearch && (
+                <button
+                  type="button"
+                  onClick={onOpenPalette}
+                  title={tr('打开全局聚光灯搜索面板 (⌘K)', 'Open Spotlight Search (⌘K)')}
+                  className="hidden sm:inline-flex px-1 py-0.5 rounded bg-white/80 dark:bg-white/[0.1] text-[10px] font-mono text-[#6e6e73] dark:text-tg-muted hover:text-[#1d1d1f] dark:hover:text-white cursor-pointer shrink-0"
+                >
+                  ⌘K
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onCloseSearchBar}
@@ -807,27 +818,15 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
               </button>
             </div>
           ) : (
-            <div className="h-7.5 rounded-full bg-black/[0.045] hover:bg-black/[0.075] dark:bg-white/[0.07] dark:hover:bg-white/[0.11] border border-black/[0.05] dark:border-white/[0.06] inline-flex items-center transition-colors">
-              <button
-                type="button"
-                onClick={onToggleSearchBar}
-                title={tr('在当前对话中搜索关键词', 'Search within this conversation')}
-                className="h-full pl-2.5 pr-2 sm:pr-6 inline-flex items-center gap-1.5 text-xs text-[#86868b] dark:text-tg-subtle cursor-pointer"
-              >
-                <Search className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">{tr('搜索', 'Search')}</span>
-              </button>
-              {onOpenPalette && (
-                <button
-                  type="button"
-                  onClick={onOpenPalette}
-                  title={tr('打开全局聚光灯搜索面板 (⌘K)', 'Open Spotlight Search (⌘K)')}
-                  className="hidden sm:inline-flex pr-2.5 pl-1 h-full items-center text-[10.5px] font-mono text-[#8e8e93] hover:text-[#1d1d1f] dark:hover:text-white cursor-pointer"
-                >
-                  ⌘K
-                </button>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={onToggleSearchBar}
+              title={tr('在当前对话中搜索（按 ⌘K 全局搜索）', 'Search in this conversation (⌘K for Spotlight)')}
+              aria-label={tr('搜索本对话', 'Search conversation')}
+              className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer shrink-0"
+            >
+              <Search className="w-3.5 h-3.5" />
+            </button>
           )}
 
           {/* 3. 右侧联系人信息侧栏开关 */}

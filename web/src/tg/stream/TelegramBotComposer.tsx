@@ -241,9 +241,9 @@ export const TelegramBotComposer: React.FC<TelegramBotComposerProps> = ({
   return (
     <footer
       ref={containerRef}
-      className="px-3 sm:px-6 pb-3 pt-1.5 safe-area-bottom shrink-0 relative z-20"
+      className="pointer-events-none tg-floating-dock-veil px-3 sm:px-6 pt-5 pb-5 sm:pb-6 safe-area-bottom shrink-0 relative z-20"
     >
-      <div className="max-w-[812px] mx-auto relative">
+      <div className="pointer-events-auto max-w-[760px] mx-auto relative">
         {/* 上弹斜杠指令匹配菜单 */}
         {popupVisible && (
           <div className="absolute left-0 right-0 sm:right-auto sm:w-[460px] bottom-full mb-2 rounded-2xl bg-white/96 dark:bg-tg-panel/96 backdrop-blur-xl border border-black/[0.09] dark:border-white/[0.12] shadow-xl overflow-hidden select-none">
@@ -303,7 +303,7 @@ export const TelegramBotComposer: React.FC<TelegramBotComposerProps> = ({
           </div>
         )}
 
-        <div className="rounded-[20px] bg-[#f6f6f8] dark:bg-tg-dock-dark border border-black/[0.08] dark:border-white/[0.12] px-3 py-2 space-y-2 shadow-xs">
+        <div className="rounded-[24px] tg-floating-island border border-black/[0.09] dark:border-white/[0.13] focus-within:border-tg-accent/40 dark:focus-within:border-tg-accent-soft/45 px-3.5 py-2.5 space-y-2">
           {/* 向导状态提示条 或 快捷筛选与操作胶囊坞 */}
           {wizardStep ? (
             <div className="flex items-center justify-between gap-2 px-1 text-[11.5px]">
