@@ -37,6 +37,7 @@ import {
   type OverviewCounts,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import { parseAccountConnectionError } from '../utils/accountError';
@@ -49,6 +50,7 @@ import {
 } from '../utils/officialFeedback';
 import { shouldAutoLoadNextOnScroll } from '../utils/pagination';
 import { formatLocalizedRelativeTime } from '../utils/time';
+import { formatUpdateBadgeHint } from '../utils/updateAvailability';
 import { getProviderDotColor } from './ProviderBadge';
 import { SenderAvatar } from './SenderAvatar';
 import {
@@ -146,6 +148,8 @@ export const MessageList: React.FC<MessageListProps> = ({
   onLoadMore,
 }) => {
   const { isEn, tr } = useI18n();
+  const updateState = useUpdateAvailability();
+  const updateHint = formatUpdateBadgeHint(updateState, tr);
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [copiedFeedbackAddr, setCopiedFeedbackAddr] = useState(false);
   const liteFeedbackVersion = useFeedbackVersionState();
@@ -296,21 +300,51 @@ export const MessageList: React.FC<MessageListProps> = ({
         <div className="flex items-center gap-2 min-w-0">
           <button
             onClick={onOpenMobileMenu}
-            title={tr('打开邮箱导航', 'Open mailbox menu')}
-            aria-label={tr('打开邮箱导航', 'Open mailbox menu')}
-            className="md:hidden p-1.5 -ml-1 rounded-lg text-slate-600 dark:text-tg-muted hover:bg-black/[0.055] dark:hover:bg-white/[0.08] dark:hover:text-white cursor-pointer"
+            title={
+              updateHint
+                ? `${tr('打开邮箱导航', 'Open mailbox menu')} · ${updateHint}`
+                : tr('打开邮箱导航', 'Open mailbox menu')
+            }
+            aria-label={
+              updateHint
+                ? `${tr('打开邮箱导航', 'Open mailbox menu')} · ${updateHint}`
+                : tr('打开邮箱导航', 'Open mailbox menu')
+            }
+            className="relative md:hidden p-1.5 -ml-1 rounded-lg text-slate-600 dark:text-tg-muted hover:bg-black/[0.055] dark:hover:bg-white/[0.08] dark:hover:text-white cursor-pointer"
           >
             <Menu className="w-4 h-4" />
+            {updateState.hasUpdate && (
+              <span
+                aria-hidden="true"
+                data-update-dot="1"
+                className="pointer-events-none absolute top-1 right-1 w-[7px] h-[7px] rounded-full bg-tg-accent dark:bg-tg-accent-soft ring-[1.5px] ring-white dark:ring-tg-canvas"
+              />
+            )}
           </button>
 
           {sidebarCollapsed && (
             <button
               onClick={onExpandSidebar}
-              title={tr('展开左侧邮箱栏', 'Expand sidebar')}
-              aria-label={tr('展开左侧邮箱栏', 'Expand sidebar')}
-              className="hidden md:inline-flex p-1.5 -ml-0.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.055] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+              title={
+                updateHint
+                  ? `${tr('展开左侧邮箱栏', 'Expand sidebar')} · ${updateHint}`
+                  : tr('展开左侧邮箱栏', 'Expand sidebar')
+              }
+              aria-label={
+                updateHint
+                  ? `${tr('展开左侧邮箱栏', 'Expand sidebar')} · ${updateHint}`
+                  : tr('展开左侧邮箱栏', 'Expand sidebar')
+              }
+              className="relative hidden md:inline-flex p-1.5 -ml-0.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.055] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
             >
               <PanelLeftOpen className="w-4 h-4" />
+              {updateState.hasUpdate && (
+                <span
+                  aria-hidden="true"
+                  data-update-dot="1"
+                  className="pointer-events-none absolute top-1 right-1 w-[7px] h-[7px] rounded-full bg-tg-accent dark:bg-tg-accent-soft ring-[1.5px] ring-white dark:ring-tg-canvas"
+                />
+              )}
             </button>
           )}
 

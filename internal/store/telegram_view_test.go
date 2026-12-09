@@ -497,3 +497,168 @@ func TestNormalizeSenderAliasAndResolveOriginalName(t *testing.T) {
 		t.Fatalf("expected empty original name for unknown sender, got %q", got)
 	}
 }
+
+func TestListChatMessagesResolvesReplyToPreview(t *testing.T) {
+	dir := t.TempDir()
+	vault := mustTestVault(t, dir)
+	st, err := Open(filepath.Join(dir, "tg_reply_preview.db"), vault)
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:       "me@example.com",
+		DisplayName: "我",
+		Provider:    "custom",
+		IMAPHost:    "imap.example.com",
+		IMAPPort:    993,
+		Password:    "secretpassword",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	// 1. 原邮件（带一张非内联图片附件与一张内联 cid 图片）
+	rootID, _, err := st.SaveMessage(MessageInsert{
+		AccountID:      acc.ID,
+		UID:            101,
+		MessageID:      "<root-1@partner.test>",
+		FromName:       "HF",
+		FromAddress:    "hf@partner.test",
+		ToAddress:      acc.Email,
+		Subject:        "[v1.3.3] 图片把气泡撑得很高",
+		Snippet:        "左边是现在的版本，图片直接把气泡撑得很高",
+		TextBody:       "左边是现在的版本，图片直接把气泡撑得很高",
+		ReceivedAt:     now.Add(-40 * time.Minute),
+		HasAttachments: true,
+		Attachments: []Attachment{
+			{PartID: "2", Filename: "screenshot.png", ContentType: "image/png", Size: 27200, IsInline: false},
+			{PartID: "3", Filename: "cid.png", ContentType: "image/png", Size: 1200, IsInline: true, ContentID: "cid-1"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. 我发出的回复（带腾讯企业邮改写风格的 <HEX>+ 前缀 MessageID）
+	outSummary, err := st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		MessageID:   "9a8b7c6d+reply-2@example.com",
+		FromName:    acc.DisplayName,
+		FromAddress: acc.Email,
+		ToAddress:   "hf@partner.test",
+		Subject:     "Re: [v1.3.3] 图片把气泡撑得很高",
+		InReplyTo:   "<root-1@partner.test>",
+		References:  "<root-1@partner.test>",
+		Snippet:     "第二个是哪个没改到嘛？",
+		TextBody:    "第二个是哪个没改到嘛？",
+		ReceivedAt:  now.Add(-20 * time.Minute),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. 对方回复我（仅通过 References 末尾指向原始未加前缀的 reply-2@example.com）
+	inReplyID, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         102,
+		MessageID:   "<reply-3@partner.test>",
+		FromName:    "HF",
+		FromAddress: "hf@partner.test",
+		ToAddress:   acc.Email,
+		Subject:     "Re: [v1.3.3] 图片把气泡撑得很高",
+		References:  "<root-1@partner.test> <reply-2@example.com>",
+		Snippet:     "就是设置页那个多图网格预览",
+		TextBody:    "就是设置页那个多图网格预览",
+		ReceivedAt:  now.Add(-10 * time.Minute),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. 自引用异常数据防护（InReplyTo 指向自身不得生成 ReplyToPreview）
+	selfID, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         103,
+		MessageID:   "<self-loop@partner.test>",
+		FromName:    "HF",
+		FromAddress: "hf@partner.test",
+		ToAddress:   acc.Email,
+		Subject:     "独立新话题",
+		InReplyTo:   "<self-loop@partner.test>",
+		Snippet:     "新话题内容",
+		ReceivedAt:  now.Add(-5 * time.Minute),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 验证同页全量拉取：双向回复均精准解析出 ReplyToPreview
+	allItems, total, err := st.ListChatMessages(ChatMessageQuery{
+		SenderKey: "hf@partner.test",
+		Limit:     20,
+	})
+	if err != nil {
+		t.Fatalf("ListChatMessages 失败: %v", err)
+	}
+	if total != 4 || len(allItems) != 4 {
+		t.Fatalf("unexpected count: total=%d len=%d", total, len(allItems))
+	}
+	byID := make(map[int64]ChatBubbleMessage, len(allItems))
+	for _, it := range allItems {
+		byID[it.ID] = it
+	}
+
+	if byID[rootID].ReplyToPreview != nil {
+		t.Fatalf("根邮件不应有 ReplyToPreview, got %+v", byID[rootID].ReplyToPreview)
+	}
+	outPrev := byID[outSummary.ID].ReplyToPreview
+	if outPrev == nil || outPrev.ID != rootID || outPrev.FromName != "HF" {
+		t.Fatalf("发件回复未命中原邮件: got %+v", outPrev)
+	}
+	if len(outPrev.Attachments) != 1 || outPrev.Attachments[0].Filename != "screenshot.png" {
+		t.Fatalf("发件回复预览应仅携带非内联附件: got %+v", outPrev.Attachments)
+	}
+	inPrev := byID[inReplyID].ReplyToPreview
+	if inPrev == nil || inPrev.ID != outSummary.ID || inPrev.Direction != "outbound" {
+		t.Fatalf("收件回复应通过 References 倒序并兼容 <HEX>+ 前缀命中我方出站消息: got %+v", inPrev)
+	}
+	if byID[selfID].ReplyToPreview != nil {
+		t.Fatalf("自引用消息不得生成 ReplyToPreview: got %+v", byID[selfID].ReplyToPreview)
+	}
+
+	// 验证跨分页解析：只拉取第 2 条（outSummary，Limit=1, Offset=2）时，rootID 不在当前页仍应查出原邮件与非内联图片附件
+	pagedItems, _, err := st.ListChatMessages(ChatMessageQuery{
+		SenderKey: "hf@partner.test",
+		Limit:     1,
+		Offset:    2,
+	})
+	if err != nil {
+		t.Fatalf("跨分页 ListChatMessages 失败: %v", err)
+	}
+	if len(pagedItems) != 1 || pagedItems[0].ID != outSummary.ID {
+		t.Fatalf("跨分页目标消息不符: got %+v", pagedItems)
+	}
+	crossPrev := pagedItems[0].ReplyToPreview
+	if crossPrev == nil || crossPrev.ID != rootID {
+		t.Fatalf("跨分页未解析出父邮件: got %+v", crossPrev)
+	}
+	if len(crossPrev.Attachments) != 1 || crossPrev.Attachments[0].Filename != "screenshot.png" {
+		t.Fatalf("跨分页父邮件未附带非内联附件: got %+v", crossPrev.Attachments)
+	}
+
+	// 验证跨分页兼容腾讯企业邮 <HEX>+ 前缀（仅拉取 reply-3，outSummary 不在当前页）
+	pagedIn, _, err := st.ListChatMessages(ChatMessageQuery{
+		SenderKey: "hf@partner.test",
+		Limit:     1,
+		Offset:    1,
+	})
+	if err != nil {
+		t.Fatalf("跨分页前缀兼容 ListChatMessages 失败: %v", err)
+	}
+	if len(pagedIn) != 1 || pagedIn[0].ID != inReplyID || pagedIn[0].ReplyToPreview == nil || pagedIn[0].ReplyToPreview.ID != outSummary.ID {
+		t.Fatalf("跨分页未通过前缀剥离命中出站父邮件: got %+v", pagedIn)
+	}
+}

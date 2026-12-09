@@ -12,17 +12,24 @@ import {
   AttachmentPreviewModal,
   type PreviewAttachmentTarget,
 } from '../components/AttachmentPreviewModal';
+import { MessageAttachmentTray } from '../components/MessageAttachmentTray';
 import { SenderAvatar } from '../components/SenderAvatar';
+import {
+  filterVisibleMessageAttachments,
+  resolveBubbleTextShellState,
+} from '../utils/attachmentPreview';
 import {
   FeedbackVersionPicker,
   useFeedbackVersionState,
 } from '../components/FeedbackVersionPicker';
 import { IS_LITE_EDITION } from '../edition';
+import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs, type DefaultMailBodyMode } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
 import type { ActiveChatTarget, TGViewMode } from './TelegramChatList';
 import { isStaleSameLangTranslation } from '../utils/mailLanguage';
+import { formatUpdateBadgeHint } from '../utils/updateAvailability';
 import {
   OFFICIAL_FEEDBACK_BOT_HANDLE,
   OFFICIAL_FEEDBACK_EMAIL,
@@ -61,7 +68,12 @@ import {
   TelegramMessageContextMenu,
   type BubbleContextMenuState,
 } from './stream/TelegramMessageContextMenu';
+import { TelegramBubbleReplyQuote } from './stream/TelegramBubbleReplyQuote';
 import { TelegramReplyDock } from './stream/TelegramReplyDock';
+import {
+  buildReplyLookupIndex,
+  resolveBubbleReplyTarget,
+} from '../utils/tgReplyQuote';
 import {
   TelegramBotComposer,
   type OTPBotSubFilter,
@@ -148,6 +160,7 @@ interface TelegramBubbleStreamProps {
   onChatSearchChange: (q: string) => void;
   onBackMobile: () => void;
   onLoadOlder: (manual?: boolean) => void;
+  onFocusMessage?: (msgId: number) => void;
   onOpenHTMLModal: (msg: ChatBubbleMessage) => void;
   onOpenComposeWithDraft?: (
     presetTo?: string,
@@ -181,15 +194,21 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     unreadBanner, focusedMessageTarget, chatDisplayMode, onChangeChatDisplayMode, inspectorOpen,
     sidebarCollapsed, onExpandSidebar, onOpenPalette, onToggleInspector,
     resolvedTheme, chatSearch, onChatSearchChange, onBackMobile, onLoadOlder,
-    onOpenHTMLModal, onOpenComposeWithDraft, onToggleStar, onToggleRead,
+    onFocusMessage, onOpenHTMLModal, onOpenComposeWithDraft, onToggleStar, onToggleRead,
     onDeleteMessage, onMarkChatAllRead, onPrefAction, onSentMessage,
     onSyncAccount, onEditAccount, onUpdateCachedTranslation,
   } = props;
 
   const { tr, lang } = useI18n();
+  const updateState = useUpdateAvailability();
+  const updateHint = formatUpdateBadgeHint(updateState, tr);
   const { defaultBodyMode, allowRemoteImages, setDefaultBodyMode, setAllowRemoteImages } =
     useMailDisplayPrefs();
   const orderedMessages = useMemo(() => [...messagesDesc].reverse(), [messagesDesc]);
+  const replyLookupIndex = useMemo(
+    () => buildReplyLookupIndex(orderedMessages),
+    [orderedMessages]
+  );
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -337,6 +356,35 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
       clearTimeout(prependSettleTimerRef.current);
       prependSettleTimerRef.current = null;
     }
+  };
+
+  // 点击气泡内嵌引用条或右键「定位到原邮件」：本页已加载时零延迟平滑滚动并高亮 2.6s，跨页历史邮件自动拉取定位
+  const handleJumpToMessage = (targetId: number) => {
+    if (!targetId || targetId <= 0) return;
+    const localNode =
+      typeof document !== 'undefined'
+        ? document.getElementById(`tg-msg-${targetId}`)
+        : null;
+    if (localNode) {
+      clearPrependAnchor();
+      bodyToggleAnchorRef.current = null;
+      programmaticScrollTopRef.current = null;
+      stickToBottomRef.current = false;
+      setHighlightedMsgId(targetId);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = setTimeout(() => {
+        setHighlightedMsgId((prev) => (prev === targetId ? null : prev));
+      }, 2600);
+      localNode.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (scrollRefineTimerRef.current) clearTimeout(scrollRefineTimerRef.current);
+      scrollRefineTimerRef.current = setTimeout(() => {
+        document
+          .getElementById(`tg-msg-${targetId}`)
+          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 180);
+      return;
+    }
+    onFocusMessage?.(targetId);
   };
 
   useEffect(() => {
@@ -1366,11 +1414,26 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
           <button
             type="button"
             onClick={onExpandSidebar}
-            title={tr('显示边栏', 'Show sidebar')}
-            aria-label={tr('显示边栏', 'Show sidebar')}
+            title={
+              updateHint
+                ? `${tr('显示边栏', 'Show sidebar')} · ${updateHint}`
+                : tr('显示边栏', 'Show sidebar')
+            }
+            aria-label={
+              updateHint
+                ? `${tr('显示边栏', 'Show sidebar')} · ${updateHint}`
+                : tr('显示边栏', 'Show sidebar')
+            }
             className="hidden md:flex w-7.5 h-7.5 rounded-full tg-mac-icon-btn items-center justify-center absolute left-4 top-3.5 desktop-tg-empty-expand z-10 cursor-pointer"
           >
             <PanelLeft className="w-3.5 h-3.5" />
+            {updateState.hasUpdate && (
+              <span
+                aria-hidden="true"
+                data-update-dot="1"
+                className="pointer-events-none absolute top-0 right-0 w-2 h-2 rounded-full bg-tg-accent dark:bg-tg-accent-soft ring-[1.5px] ring-white dark:ring-tg-canvas"
+              />
+            )}
           </button>
         )}
 
@@ -1851,6 +1914,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                 fullHTML: fullHTMLById[msg.id],
                 fullTransHTML: fullTransHTMLById[msg.id],
               });
+              const visibleAttachments = filterVisibleMessageAttachments(msg.attachments);
               const hasBubbleBodySection = Boolean(
                 bodyState.showNativeRich ||
                   bodyState.displayedText ||
@@ -1861,6 +1925,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
               const curTopic = normalizeSubjectTopic(msg.subject);
               const prevTopic = prevMsg ? normalizeSubjectTopic(prevMsg.subject) : '';
+              const replyTarget = resolveBubbleReplyTarget(msg, replyLookupIndex);
               const isRepeatedSubject =
                 chatDisplayMode === 'bubble' &&
                 activeChat.kind === 'sender' &&
@@ -1868,6 +1933,24 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                 Boolean(curTopic) &&
                 curTopic === prevTopic &&
                 !isTranslatedOpen;
+
+              const bubbleShellState = resolveBubbleTextShellState({
+                isOutbound,
+                subject: isTranslatedOpen && msg.translated_subject ? msg.translated_subject : msg.subject,
+                isRepeatedSubject,
+                showNativeRich: bodyState.showNativeRich,
+                displayedText: bodyState.displayedText,
+                isLongText: bodyState.isLongText,
+                transErr,
+                otpCode: msg.otp_code,
+                hasSmartActionLink: Boolean(bodyState.smartActionLink),
+                hideInlineOTPActions: !isOutbound && headerMeta.isOTPBot,
+                hasExternalAttachments: visibleAttachments.length > 0,
+              });
+              const showTextBubble =
+                bubbleShellState.showTextBubble || Boolean(replyTarget);
+              const showSubjectDivider =
+                bubbleShellState.showSubjectDivider || Boolean(replyTarget);
 
               const remoteTrackerCount =
                 !isOutbound && !allowRemoteImages
@@ -1905,6 +1988,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                   anchorY,
                   msg,
                   isOutbound,
+                  replyTargetId: replyTarget?.id,
                   effectiveBodyMode: bodyState.effectiveBodyMode,
                   rawBody: bodyState.rawBody,
                   selectedText,
@@ -2121,6 +2205,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         </div>
                       </div>
 
+                      {replyTarget && (
+                        <TelegramBubbleReplyQuote
+                          target={replyTarget}
+                          variant="card"
+                          showAccountTag={accounts.length > 1}
+                          onJumpToMessage={handleJumpToMessage}
+                        />
+                      )}
+
                       <TelegramMessageBody
                         variant="card"
                         isOutbound={isOutbound}
@@ -2142,13 +2235,13 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                           setPreviewTarget({
                             messageId: msg.id,
                             attachment: att,
-                            attachments: msg.attachments,
+                            attachments: visibleAttachments,
                           })
                         }
                       />
                     </div>
                   ) : isOutbound ? (
-                    /* 对标 ChatInbox 发件气泡：柔和蓝底气泡 + 右侧个人小头像 + 右下方「HH:mm · 已发送」（单人会话免除冗余「发给 xxx」） */
+                    /* 对标 zcode + ChatInbox 发件气泡：上方独立右对齐附件/媒体卡片 + 下方柔和蓝底文字气泡 + 右侧贴底个人小头像 */
                     <div className="group/msg flex flex-col items-end">
                       {showRecipientHeader && (
                         <div className="mb-1 pr-9 flex items-center gap-1.5 text-[11px] text-[#86868b] dark:text-tg-subtle">
@@ -2159,62 +2252,104 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                       )}
 
                       <div className="flex items-end justify-end gap-2 max-w-full">
-                        <div
-                          onContextMenu={handleBubbleContextMenu}
-                          onPointerDown={handleBubblePointerDown}
-                          onPointerMove={handleBubblePointerMove}
-                          onPointerUp={cancelTouchLongPress}
-                          onPointerCancel={cancelTouchLongPress}
-                          className={`relative w-fit ${
-                            bodyState.showNativeRich
-                              ? 'min-w-[256px] sm:min-w-[360px] max-w-[88vw] sm:max-w-[648px] md:max-w-[688px]'
-                              : 'max-w-[85vw] sm:max-w-[540px]'
-                          } rounded-[18px] bg-tg-bubble-out-light dark:bg-tg-bubble-out px-4 py-2.5 transition-all duration-300${focusRingClass}`}
-                        >
-                          {!isRepeatedSubject && msg.subject && (
+                        <div className="flex flex-col items-end min-w-0 max-w-full">
+                          {showTextBubble && (
                             <div
-                              className={`flex items-center justify-between gap-2 ${
-                                hasBubbleBodySection
-                                  ? 'mb-1.5 pb-1.5 border-b border-[#14263b]/10 dark:border-white/12'
-                                  : ''
-                              }`}
+                              onContextMenu={handleBubbleContextMenu}
+                              onPointerDown={handleBubblePointerDown}
+                              onPointerMove={handleBubblePointerMove}
+                              onPointerUp={cancelTouchLongPress}
+                              onPointerCancel={cancelTouchLongPress}
+                              className={`relative w-fit ${
+                                bodyState.showNativeRich
+                                  ? 'min-w-[256px] sm:min-w-[360px] max-w-[88vw] sm:max-w-[648px] md:max-w-[688px]'
+                                  : 'max-w-[85vw] sm:max-w-[540px]'
+                              } rounded-[18px] bg-tg-bubble-out-light dark:bg-tg-bubble-out px-4 py-2.5 transition-all duration-300${focusRingClass}`}
                             >
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <Mail className="w-3.5 h-3.5 text-tg-accent-ink dark:text-tg-accent-soft shrink-0" />
-                                <span className="text-[14.5px] font-semibold text-[#14263b] dark:text-white leading-snug break-words">
-                                  {isTranslatedOpen && msg.translated_subject
-                                    ? msg.translated_subject
-                                    : msg.subject}
-                                </span>
-                              </div>
+                              {bubbleShellState.showSubjectHeader && (
+                                <div
+                                  className={`flex items-center justify-between gap-2 ${
+                                    showSubjectDivider
+                                      ? 'mb-1.5 pb-1.5 border-b border-[#14263b]/10 dark:border-white/12'
+                                      : ''
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <Mail className="w-3.5 h-3.5 text-tg-accent-ink dark:text-tg-accent-soft shrink-0" />
+                                    <span className="text-[14.5px] font-semibold text-[#14263b] dark:text-white leading-snug break-words">
+                                      {isTranslatedOpen && msg.translated_subject
+                                        ? msg.translated_subject
+                                        : msg.subject}
+                                    </span>
+                                  </div>
+                                </div>
+                              )}
+
+                              {replyTarget && (
+                                <TelegramBubbleReplyQuote
+                                  target={replyTarget}
+                                  variant="bubble-out"
+                                  showAccountTag={accounts.length > 1}
+                                  onJumpToMessage={handleJumpToMessage}
+                                />
+                              )}
+
+                              <TelegramMessageBody
+                                variant="bubble"
+                                isOutbound={true}
+                                msg={msg}
+                                bodyState={bodyState}
+                                expanded={expanded}
+                                hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
+                                loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
+                                resolvedTheme={resolvedTheme}
+                                allowRemoteImages={allowRemoteImages}
+                                transErr={transErr}
+                                copiedId={copiedId}
+                                hideAttachments={true}
+                                onToggleExpand={() => handleExpandText(msg, expanded)}
+                                onContentResize={handleRichContentResize}
+                                onCopyTextWithKey={handleCopyTextWithKey}
+                                onChangeModeOverride={changeModeOverride}
+                                onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                                onPreviewAttachment={(att) =>
+                                  setPreviewTarget({
+                                    messageId: msg.id,
+                                    attachment: att,
+                                    attachments: visibleAttachments,
+                                  })
+                                }
+                              />
                             </div>
                           )}
 
-                          <TelegramMessageBody
-                            variant="bubble"
-                            isOutbound={true}
-                            msg={msg}
-                            bodyState={bodyState}
-                            expanded={expanded}
-                            hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
-                            loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
-                            resolvedTheme={resolvedTheme}
-                            allowRemoteImages={allowRemoteImages}
-                            transErr={transErr}
-                            copiedId={copiedId}
-                            onToggleExpand={() => handleExpandText(msg, expanded)}
-                            onContentResize={handleRichContentResize}
-                            onCopyTextWithKey={handleCopyTextWithKey}
-                            onChangeModeOverride={changeModeOverride}
-                            onOpenHTMLModal={() => onOpenHTMLModal(msg)}
-                            onPreviewAttachment={(att) =>
-                              setPreviewTarget({
-                                messageId: msg.id,
-                                attachment: att,
-                                attachments: msg.attachments,
-                              })
-                            }
-                          />
+                          {visibleAttachments.length > 0 && (
+                            <MessageAttachmentTray
+                              messageId={msg.id}
+                              attachments={visibleAttachments}
+                              variant="bubble-tray"
+                              align="end"
+                              className={`${
+                                showTextBubble ? 'mt-1' : ''
+                              } max-w-[85vw] sm:max-w-[540px]`}
+                              standaloneFocusClass={
+                                !showTextBubble ? focusRingClass : ''
+                              }
+                              onContentResize={handleRichContentResize}
+                              onPreviewAttachment={(att) =>
+                                setPreviewTarget({
+                                  messageId: msg.id,
+                                  attachment: att,
+                                  attachments: visibleAttachments,
+                                })
+                              }
+                              onContextMenu={handleBubbleContextMenu}
+                              onPointerDown={handleBubblePointerDown}
+                              onPointerMove={handleBubblePointerMove}
+                              onPointerUp={cancelTouchLongPress}
+                              onPointerCancel={cancelTouchLongPress}
+                            />
+                          )}
                         </div>
 
                         {isOfficialOutbound ? (
@@ -2364,67 +2499,107 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                           }
                         />
 
-                        <div className="flex flex-col min-w-0 max-w-full">
-                          <div
-                            onContextMenu={handleBubbleContextMenu}
-                            onPointerDown={handleBubblePointerDown}
-                            onPointerMove={handleBubblePointerMove}
-                            onPointerUp={cancelTouchLongPress}
-                            onPointerCancel={cancelTouchLongPress}
-                            className={`relative w-fit ${
-                              bodyState.showNativeRich
-                                ? 'min-w-[256px] sm:min-w-[366px] max-w-[88vw] sm:max-w-[656px] md:max-w-[696px]'
-                                : msg.otp_code || bodyState.smartActionLink
-                                ? 'min-w-[250px] sm:min-w-[300px] max-w-[85vw] sm:max-w-[550px]'
-                                : 'max-w-[85vw] sm:max-w-[550px]'
-                            } rounded-[18px] bg-tg-bubble-in-light dark:bg-tg-bubble-in px-4 py-2.5 transition-all duration-300${focusRingClass}`}
-                          >
-                            {!isRepeatedSubject && (
-                              <div
-                                className={`flex items-center justify-between gap-2 ${
-                                  hasBubbleBodySection
-                                    ? 'mb-2 pb-1.5 border-b border-black/[0.07] dark:border-white/[0.09]'
-                                    : ''
-                                }`}
-                              >
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  <Mail className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted shrink-0" />
-                                  <span className="text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text leading-snug break-words">
-                                    {isTranslatedOpen && msg.translated_subject
-                                      ? msg.translated_subject
-                                      : msg.subject || tr('（无主题）', '(No subject)')}
-                                  </span>
+                        <div className="flex flex-col items-start min-w-0 max-w-full">
+                          {showTextBubble && (
+                            <div
+                              onContextMenu={handleBubbleContextMenu}
+                              onPointerDown={handleBubblePointerDown}
+                              onPointerMove={handleBubblePointerMove}
+                              onPointerUp={cancelTouchLongPress}
+                              onPointerCancel={cancelTouchLongPress}
+                              className={`relative w-fit ${
+                                bodyState.showNativeRich
+                                  ? 'min-w-[256px] sm:min-w-[366px] max-w-[88vw] sm:max-w-[656px] md:max-w-[696px]'
+                                  : msg.otp_code || bodyState.smartActionLink
+                                  ? 'min-w-[250px] sm:min-w-[300px] max-w-[85vw] sm:max-w-[550px]'
+                                  : 'max-w-[85vw] sm:max-w-[550px]'
+                              } rounded-[18px] bg-tg-bubble-in-light dark:bg-tg-bubble-in px-4 py-2.5 transition-all duration-300${focusRingClass}`}
+                            >
+                              {bubbleShellState.showSubjectHeader && (
+                                <div
+                                  className={`flex items-center justify-between gap-2 ${
+                                    showSubjectDivider
+                                      ? 'mb-2 pb-1.5 border-b border-black/[0.07] dark:border-white/[0.09]'
+                                      : ''
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <Mail className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted shrink-0" />
+                                    <span className="text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text leading-snug break-words">
+                                      {isTranslatedOpen && msg.translated_subject
+                                        ? msg.translated_subject
+                                        : msg.subject || tr('（无主题）', '(No subject)')}
+                                    </span>
+                                  </div>
                                 </div>
-                              </div>
-                            )}
+                              )}
 
-                            <TelegramMessageBody
-                              variant="bubble"
-                              isOutbound={false}
-                              msg={msg}
-                              bodyState={bodyState}
-                              expanded={expanded}
-                              hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
-                              loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
-                              resolvedTheme={resolvedTheme}
-                              allowRemoteImages={allowRemoteImages}
-                              transErr={transErr}
-                              copiedId={copiedId}
-                              hideInlineOTPActions={headerMeta.isOTPBot}
-                              onToggleExpand={() => handleExpandText(msg, expanded)}
+                              {replyTarget && (
+                                <TelegramBubbleReplyQuote
+                                  target={replyTarget}
+                                  variant="bubble-in"
+                                  showAccountTag={accounts.length > 1}
+                                  onJumpToMessage={handleJumpToMessage}
+                                />
+                              )}
+
+                              <TelegramMessageBody
+                                variant="bubble"
+                                isOutbound={false}
+                                msg={msg}
+                                bodyState={bodyState}
+                                expanded={expanded}
+                                hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
+                                loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
+                                resolvedTheme={resolvedTheme}
+                                allowRemoteImages={allowRemoteImages}
+                                transErr={transErr}
+                                copiedId={copiedId}
+                                hideInlineOTPActions={headerMeta.isOTPBot}
+                                hideAttachments={true}
+                                onToggleExpand={() => handleExpandText(msg, expanded)}
+                                onContentResize={handleRichContentResize}
+                                onCopyTextWithKey={handleCopyTextWithKey}
+                                onChangeModeOverride={changeModeOverride}
+                                onOpenHTMLModal={() => onOpenHTMLModal(msg)}
+                                onPreviewAttachment={(att) =>
+                                  setPreviewTarget({
+                                    messageId: msg.id,
+                                    attachment: att,
+                                    attachments: visibleAttachments,
+                                  })
+                                }
+                              />
+                            </div>
+                          )}
+
+                          {visibleAttachments.length > 0 && (
+                            <MessageAttachmentTray
+                              messageId={msg.id}
+                              attachments={visibleAttachments}
+                              variant="bubble-tray"
+                              align="start"
+                              className={`${
+                                showTextBubble ? 'mt-1' : ''
+                              } max-w-[85vw] sm:max-w-[550px]`}
+                              standaloneFocusClass={
+                                !showTextBubble ? focusRingClass : ''
+                              }
                               onContentResize={handleRichContentResize}
-                              onCopyTextWithKey={handleCopyTextWithKey}
-                              onChangeModeOverride={changeModeOverride}
-                              onOpenHTMLModal={() => onOpenHTMLModal(msg)}
                               onPreviewAttachment={(att) =>
                                 setPreviewTarget({
                                   messageId: msg.id,
                                   attachment: att,
-                                  attachments: msg.attachments,
+                                  attachments: visibleAttachments,
                                 })
                               }
+                              onContextMenu={handleBubbleContextMenu}
+                              onPointerDown={handleBubblePointerDown}
+                              onPointerMove={handleBubblePointerMove}
+                              onPointerUp={cancelTouchLongPress}
+                              onPointerCancel={cancelTouchLongPress}
                             />
-                          </div>
+                          )}
 
                           {/* 复刻 Telegram Web A 气泡外置毛玻璃 InlineButtons（一键拷码 + 打开/复制确认链接） */}
                           {headerMeta.isOTPBot &&
@@ -2581,9 +2756,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         if (!IS_LITE_EDITION && sourceMsg) {
                           handleQuoteReply(sourceMsg);
                         } else {
-                          document
-                            .getElementById(`tg-msg-${q.messageId}`)
-                            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          handleJumpToMessage(q.messageId);
                         }
                       }}
                       title={
@@ -2681,6 +2854,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
           inspectorOpen={inspectorOpen} presetSubjectRequest={presetSubjectRequest}
           onToggleInspector={onToggleInspector}
           onClearQuotedMsg={() => setQuotedState(null)}
+          onJumpToMessage={handleJumpToMessage}
           onPreviewQuotedAttachment={(messageId, att) =>
             setPreviewTarget({
               messageId,
@@ -2700,6 +2874,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
           isTranslatedOpen={Boolean(translatedOpenIds[bubbleCtxMenu.msg.id])}
           isTranslating={Boolean(translatingIds[bubbleCtxMenu.msg.id])}
           onClose={() => setBubbleCtxMenu(null)}
+          onJumpToReplyTarget={handleJumpToMessage}
           onQuoteReply={handleQuoteReply}
           onForward={
             !IS_LITE_EDITION && onOpenComposeWithDraft

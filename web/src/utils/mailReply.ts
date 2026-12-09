@@ -453,3 +453,97 @@ export function resolveComposeSubmitReplyToMsgId(params: {
   return undefined;
 }
 
+// 从邮箱地址提取紧凑前缀用于空间受限胶囊（如 "feedback@maillite.dev" -> "feedback"）
+export function extractCompactEmailLabel(rawEmail?: string): string {
+  const cleaned = (rawEmail || '').trim();
+  if (!cleaned) return '';
+  const parsed = extractEmailAddresses(cleaned)[0] || cleaned;
+  const atIdx = parsed.indexOf('@');
+  if (atIdx > 0) {
+    return parsed.slice(0, atIdx);
+  }
+  return parsed;
+}
+
+export interface ReplyDockRouteBadgeState {
+  visible: boolean;
+  needsAttention: boolean;
+  compactLabel: string;
+  hasCustomIndicator: boolean;
+}
+
+// 解析 TeleMail 回复栏顶行折叠路由胶囊的显隐、警示态与精简文案：
+// - 始终单行零增高，将发件号/收件人/反馈版本收纳进一枚精简胶囊与弹出浮层；
+// - 单账号普通联系人对话且收件人正常、非官方反馈时完全隐藏，释放 100% 宽度给主题。
+export function resolveReplyDockRouteBadge(params: {
+  senderEmail?: string;
+  recipientEmail?: string;
+  accountCount: number;
+  isChannelChat: boolean;
+  isOfficialFeedback: boolean;
+  isFeedbackCustomized?: boolean;
+  feedbackVersionLabel?: string;
+  showRecipientEdit?: boolean;
+  hasCustomRecipient?: boolean;
+}): ReplyDockRouteBadgeState {
+  const {
+    senderEmail,
+    recipientEmail,
+    accountCount,
+    isChannelChat,
+    isOfficialFeedback,
+    isFeedbackCustomized = false,
+    feedbackVersionLabel = '',
+    showRecipientEdit = false,
+    hasCustomRecipient = false,
+  } = params;
+
+  const hasValidRecipient = extractEmailAddresses(recipientEmail).length > 0;
+  const needsAttention = !hasValidRecipient || Boolean(showRecipientEdit && !hasValidRecipient);
+  const visible =
+    accountCount > 1 ||
+    isOfficialFeedback ||
+    isChannelChat ||
+    !hasValidRecipient ||
+    showRecipientEdit ||
+    hasCustomRecipient;
+
+  if (!visible) {
+    return {
+      visible: false,
+      needsAttention: false,
+      compactLabel: '',
+      hasCustomIndicator: false,
+    };
+  }
+
+  if (!hasValidRecipient) {
+    return {
+      visible: true,
+      needsAttention: true,
+      compactLabel: '',
+      hasCustomIndicator: false,
+    };
+  }
+
+  const senderShort = extractCompactEmailLabel(senderEmail);
+  const recipientShort = extractCompactEmailLabel(recipientEmail);
+  let compactLabel = '';
+  if (accountCount > 1 && senderShort) {
+    compactLabel = senderShort;
+  } else if (isOfficialFeedback && feedbackVersionLabel.trim()) {
+    compactLabel = feedbackVersionLabel.trim();
+  } else if (recipientShort) {
+    compactLabel = recipientShort;
+  } else {
+    compactLabel = senderShort;
+  }
+
+  return {
+    visible: true,
+    needsAttention,
+    compactLabel,
+    hasCustomIndicator: Boolean(hasCustomRecipient || isFeedbackCustomized),
+  };
+}
+

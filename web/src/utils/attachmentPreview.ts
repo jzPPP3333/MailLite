@@ -233,3 +233,251 @@ export function stepPreviewGalleryIndex(
   const normalized = ((currentIndex % total) + total) % total;
   return (normalized + delta + total) % total;
 }
+
+/**
+ * 过滤掉邮件正文中已通过 cid 内联引用的图片资源，仅保留面向用户展示的独立附件。
+ */
+export function filterVisibleMessageAttachments<
+  T extends { is_inline?: boolean },
+>(attachments: readonly T[] | undefined | null): T[] {
+  if (!attachments || attachments.length === 0) {
+    return [];
+  }
+  return attachments.filter((att) => !att.is_inline);
+}
+
+export interface BubbleTextShellInput {
+  isOutbound: boolean;
+  subject?: string | null;
+  isRepeatedSubject: boolean;
+  showNativeRich: boolean;
+  displayedText?: string | null;
+  isLongText: boolean;
+  transErr?: string | null;
+  otpCode?: string | null;
+  hasSmartActionLink: boolean;
+  hideInlineOTPActions?: boolean;
+  hasExternalAttachments: boolean;
+}
+
+export interface BubbleTextShellState {
+  /** 气泡内部除主题和外置附件外，是否包含实际正文、报错或内联操作卡片 */
+  hasInnerBody: boolean;
+  /** 是否渲染气泡顶部主题行 */
+  showSubjectHeader: boolean;
+  /** 主题行下方是否需要绘制底部分割线 */
+  showSubjectDivider: boolean;
+  /** 是否渲染文字气泡外壳（纯附件且折叠重复主题时隐藏多余空壳） */
+  showTextBubble: boolean;
+}
+
+/**
+ * 计算 zcode 风格外置附件布局下，消息文字气泡外壳的显隐与分割线状态：
+ * - 附件外置在文字气泡正下方时，避免纯附件消息或仅主题消息渲染空壳或悬空分割线；
+ * - 若一条消息既无外置附件又无正文，仍保留气泡外壳用于呈现主题/无主题兜底。
+ */
+export function resolveBubbleTextShellState(
+  input: BubbleTextShellInput
+): BubbleTextShellState {
+  const hasInnerBody = Boolean(
+    input.showNativeRich ||
+      (input.displayedText && input.displayedText.trim()) ||
+      input.isLongText ||
+      (input.transErr && input.transErr.trim()) ||
+      (!input.hideInlineOTPActions &&
+        (Boolean(input.otpCode) || input.hasSmartActionLink))
+  );
+
+  const hasSubjectText = Boolean(input.subject && input.subject.trim());
+  const showSubjectHeader = input.isOutbound
+    ? !input.isRepeatedSubject && hasSubjectText
+    : !input.isRepeatedSubject;
+
+  const showSubjectDivider = showSubjectHeader && hasInnerBody;
+  const showTextBubble =
+    hasInnerBody || showSubjectHeader || !input.hasExternalAttachments;
+
+  return {
+    hasInnerBody,
+    showSubjectHeader,
+    showSubjectDivider,
+    showTextBubble,
+  };
+}
+
+export type AttachmentIconTone =
+  | 'pdf'
+  | 'spreadsheet'
+  | 'document'
+  | 'archive'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'code'
+  | 'generic';
+
+export interface AttachmentChipMeta {
+  tone: AttachmentIconTone;
+  extLabel: string;
+  iconColorCls: string;
+}
+
+const PDF_EXT_SET = new Set(['PDF']);
+const SPREADSHEET_EXT_SET = new Set(['XLS', 'XLSX', 'CSV', 'ODS', 'NUMBERS']);
+const DOCUMENT_EXT_SET = new Set([
+  'DOC',
+  'DOCX',
+  'RTF',
+  'TXT',
+  'MD',
+  'PAGES',
+  'ODT',
+  'PPT',
+  'PPTX',
+  'KEY',
+]);
+const ARCHIVE_EXT_SET = new Set([
+  'ZIP',
+  'RAR',
+  '7Z',
+  'TAR',
+  'GZ',
+  'TGZ',
+  'BZ2',
+  'XZ',
+  'DMG',
+]);
+const IMAGE_EXT_SET = new Set([
+  'PNG',
+  'JPG',
+  'JPEG',
+  'WEBP',
+  'GIF',
+  'SVG',
+  'BMP',
+  'AVIF',
+  'ICO',
+  'HEIC',
+]);
+const VIDEO_EXT_SET = new Set(['MP4', 'M4V', 'MOV', 'WEBM', 'OGV', 'MKV', 'AVI']);
+const AUDIO_EXT_SET = new Set(['MP3', 'WAV', 'M4A', 'AAC', 'FLAC', 'OGG', 'OPUS']);
+const CODE_EXT_SET = new Set([
+  'JSON',
+  'XML',
+  'YAML',
+  'YML',
+  'HTML',
+  'HTM',
+  'CSS',
+  'JS',
+  'TS',
+  'PY',
+  'GO',
+  'SH',
+  'SQL',
+  'EML',
+  'ICS',
+]);
+
+/**
+ * 解析附件的语义化文件类型、后缀短标与图标色阶，
+ * 供 zcode 单行圆角药丸（气泡外置/卡片/详情/写信待发条）统一渲染语义化彩色图标。
+ */
+export function resolveAttachmentChipMeta(
+  filename?: string | null,
+  contentType?: string | null
+): AttachmentChipMeta {
+  const cleanName = (filename || '').trim();
+  const ct = (contentType || '').trim().toLowerCase().split(';')[0].trim();
+  const dotIdx = cleanName.lastIndexOf('.');
+  const rawExt =
+    dotIdx > 0 && dotIdx < cleanName.length - 1
+      ? cleanName.slice(dotIdx + 1).slice(0, 6).toUpperCase()
+      : '';
+
+  if (PDF_EXT_SET.has(rawExt) || ct === 'application/pdf') {
+    return {
+      tone: 'pdf',
+      extLabel: 'PDF',
+      iconColorCls: 'text-[#e13c39] dark:text-[#fb7185]',
+    };
+  }
+  if (
+    SPREADSHEET_EXT_SET.has(rawExt) ||
+    ct.includes('spreadsheet') ||
+    ct.includes('excel') ||
+    ct === 'text/csv'
+  ) {
+    return {
+      tone: 'spreadsheet',
+      extLabel: rawExt || 'XLS',
+      iconColorCls: 'text-[#16a34a] dark:text-[#4ade80]',
+    };
+  }
+  if (
+    ARCHIVE_EXT_SET.has(rawExt) ||
+    ct.includes('zip') ||
+    ct.includes('compressed') ||
+    ct.includes('archive') ||
+    ct.includes('tar')
+  ) {
+    return {
+      tone: 'archive',
+      extLabel: rawExt || 'ZIP',
+      iconColorCls: 'text-[#d97706] dark:text-[#fbbf24]',
+    };
+  }
+  if (IMAGE_EXT_SET.has(rawExt) || ct.startsWith('image/')) {
+    return {
+      tone: 'image',
+      extLabel: rawExt || 'IMG',
+      iconColorCls: 'text-[#0284c7] dark:text-[#38bdf8]',
+    };
+  }
+  if (VIDEO_EXT_SET.has(rawExt) || ct.startsWith('video/')) {
+    return {
+      tone: 'video',
+      extLabel: rawExt || 'VID',
+      iconColorCls: 'text-[#7c3aed] dark:text-[#a78bfa]',
+    };
+  }
+  if (AUDIO_EXT_SET.has(rawExt) || ct.startsWith('audio/')) {
+    return {
+      tone: 'audio',
+      extLabel: rawExt || 'AUD',
+      iconColorCls: 'text-[#0d9488] dark:text-[#2dd4bf]',
+    };
+  }
+  if (
+    DOCUMENT_EXT_SET.has(rawExt) ||
+    ct.includes('wordprocessing') ||
+    ct.includes('msword') ||
+    ct.includes('presentation') ||
+    ct === 'text/plain' ||
+    ct === 'text/markdown'
+  ) {
+    return {
+      tone: 'document',
+      extLabel: rawExt || 'DOC',
+      iconColorCls: 'text-[#2563eb] dark:text-[#60a5fa]',
+    };
+  }
+  if (
+    CODE_EXT_SET.has(rawExt) ||
+    ct.includes('json') ||
+    ct.includes('xml') ||
+    ct.startsWith('text/')
+  ) {
+    return {
+      tone: 'code',
+      extLabel: rawExt || 'CODE',
+      iconColorCls: 'text-[#475569] dark:text-[#94a3b8]',
+    };
+  }
+
+  return {
+    tone: 'generic',
+    extLabel: rawExt || 'FILE',
+    iconColorCls: 'text-[#64748b] dark:text-tg-muted',
+  };
+}

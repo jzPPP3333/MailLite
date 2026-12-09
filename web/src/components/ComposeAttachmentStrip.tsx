@@ -11,17 +11,16 @@ import {
   ChevronRight,
   Film,
   Image as ImageIcon,
-  Paperclip,
   Trash2,
   X,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { formatTGBytes } from '../tg/tgUtils';
-import { isVideoFile } from '../utils/clipboardFiles';
 import {
   createFileObjectUrlPool,
   partitionOutgoingFiles,
 } from '../utils/composeAttachments';
+import { AttachmentFileIcon } from './AttachmentFileIcon';
 import { VideoThumbnailPreview } from './VideoThumbnailPreview';
 
 export interface ComposeAttachmentStripProps {
@@ -247,16 +246,16 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
                             `Click to view full image (${badgeText} · ${item.file.name} · ${sizeText})`
                           )
                     }
-                    className={`relative flex items-center justify-center overflow-hidden border transition-colors ${
+                    className={`relative flex items-center justify-center overflow-hidden border transition-all duration-150 ${
                       isVideo ? 'cursor-pointer' : 'cursor-zoom-in'
                     } ${
                       isDock
                         ? isVideo
-                          ? 'h-[40px] w-[66px] rounded-[8px] bg-slate-900/90 border-black/[0.12] hover:border-tg-accent/65 dark:border-white/[0.16] dark:hover:border-tg-accent-soft/70'
-                          : 'h-[40px] min-w-[40px] max-w-[88px] rounded-[8px] bg-black/[0.035] dark:bg-white/[0.07] border-black/[0.10] hover:border-tg-accent/65 dark:border-white/[0.14] dark:hover:border-tg-accent-soft/70'
+                          ? 'h-[44px] w-[72px] rounded-[11px] bg-slate-900/92 border-black/[0.10] hover:border-black/[0.20] dark:border-white/[0.15] dark:hover:border-white/[0.26] shadow-[0_1px_3px_rgba(15,23,42,0.08)]'
+                          : 'h-[44px] min-w-[44px] max-w-[92px] rounded-[11px] bg-white dark:bg-[#2a2a2d] border-black/[0.09] hover:border-black/[0.18] dark:border-white/[0.13] dark:hover:border-white/[0.24] shadow-[0_1px_3px_rgba(15,23,42,0.06),0_2px_8px_rgba(15,23,42,0.04)] dark:shadow-[0_2px_8px_rgba(0,0,0,0.3)]'
                         : isVideo
-                        ? 'h-[48px] sm:h-[52px] w-[80px] sm:w-[88px] rounded-[9px] bg-slate-900/90 border-slate-200/90 hover:border-blue-500/60 dark:border-white/[0.16] dark:hover:border-tg-accent-soft/70'
-                        : 'h-[48px] sm:h-[52px] min-w-[48px] max-w-[112px] rounded-[9px] bg-slate-100/90 dark:bg-white/[0.07] border-slate-200/90 hover:border-blue-500/60 dark:border-white/[0.14] dark:hover:border-tg-accent-soft/70'
+                        ? 'h-[52px] sm:h-[56px] w-[86px] sm:w-[92px] rounded-[12px] bg-slate-900/92 border-black/[0.10] hover:border-black/[0.20] dark:border-white/[0.15] dark:hover:border-white/[0.26] shadow-[0_1px_3px_rgba(15,23,42,0.08)]'
+                        : 'h-[52px] sm:h-[56px] min-w-[52px] max-w-[116px] rounded-[12px] bg-white dark:bg-[#2a2a2d] border-black/[0.09] hover:border-black/[0.18] dark:border-white/[0.13] dark:hover:border-white/[0.24] shadow-[0_1px_3px_rgba(15,23,42,0.06),0_2px_8px_rgba(15,23,42,0.04)] dark:shadow-[0_2px_8px_rgba(0,0,0,0.3)]'
                     }`}
                   >
                     {isVideo ? (
@@ -275,14 +274,14 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
                         alt={`${badgeText} ${item.file.name}`}
                         decoding="async"
                         onError={() => handleMediaError(item.file)}
-                        className="block max-h-full max-w-full w-auto h-auto object-contain"
+                        className="block h-full w-auto max-w-full object-cover"
                       />
                     ) : (
                       <ImageIcon className="w-4 h-4 text-slate-400/70 dark:text-tg-subtle" />
                     )}
 
-                    {/* 左下角极简贴边编号角标 */}
-                    <span className="pointer-events-none absolute bottom-0 left-0 px-1 py-[1.5px] rounded-tr-[5px] bg-slate-950/72 dark:bg-black/78 text-white text-[9.5px] font-semibold leading-none tracking-tight tabular-nums">
+                    {/* 左下角极简毛玻璃编号角标 */}
+                    <span className="pointer-events-none absolute bottom-0.5 left-0.5 px-1 py-[1.5px] rounded-[5px] bg-slate-950/60 dark:bg-black/72 text-white/95 text-[9px] font-medium leading-none tracking-tight tabular-nums backdrop-blur-[3px]">
                       {compactBadgeText}
                     </span>
                   </button>
@@ -309,61 +308,48 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
           </div>
         )}
 
-        {/* 转发原信提示与普通文件附件（保持紧凑胶囊） */}
+        {/* 转发原信提示与普通文件附件（对齐 zcode 单行圆角药丸芯片与彩色语义图标） */}
         {(forwardedHint || fileItems.length > 0) && (
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {forwardedHint}
 
-            {fileItems.map((item) =>
-              isDock ? (
+            {fileItems.map((item) => {
+              const sizeText = formatTGBytes(item.file.size);
+              return (
                 <span
                   key={`${item.file.name}-${item.originalIndex}`}
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[11px] text-[#3a3a3c] dark:text-tg-text"
+                  title={`${item.file.name} (${sizeText})`}
+                  className={`inline-flex items-center gap-1.5 rounded-full bg-[#f2f3f5] dark:bg-white/[0.08] border border-black/[0.06] dark:border-white/[0.10] text-[#1d1d1f] dark:text-tg-text ${
+                    isDock ? 'h-[26px] pl-2.5 pr-1.5 text-[11px]' : 'h-[28px] pl-2.5 pr-2 text-xs'
+                  }`}
                 >
-                  {isVideoFile(item.file) ? (
-                    <Film className="w-3 h-3 text-tg-accent shrink-0" />
-                  ) : (
-                    <Paperclip className="w-3 h-3 text-tg-accent shrink-0" />
-                  )}
-                  <span className="max-w-[140px] truncate">
+                  <AttachmentFileIcon
+                    filename={item.file.name}
+                    contentType={item.file.type}
+                    className={isDock ? 'w-3 h-3' : 'w-3.5 h-3.5'}
+                  />
+                  <span
+                    className={`${
+                      isDock ? 'max-w-[144px]' : 'max-w-[168px]'
+                    } truncate font-medium leading-none`}
+                  >
                     {item.file.name}
+                  </span>
+                  <span className="text-[10px] text-[#86868b] dark:text-tg-muted tabular-nums shrink-0 leading-none">
+                    {sizeText}
                   </span>
                   <button
                     type="button"
                     onClick={() => onRemoveFile(item.originalIndex)}
                     title={tr('移除附件', 'Remove attachment')}
-                    className="text-[#8e8e93] hover:text-rose-500 cursor-pointer"
+                    aria-label={`${tr('移除附件', 'Remove attachment')} ${item.file.name}`}
+                    className="w-4 h-4 rounded-full flex items-center justify-center text-[#8e8e93] hover:text-rose-500 hover:bg-black/[0.06] dark:hover:bg-white/[0.10] transition-colors cursor-pointer shrink-0"
                   >
                     <X className="w-3 h-3" />
                   </button>
                 </span>
-              ) : (
-                <span
-                  key={`${item.file.name}-${item.originalIndex}`}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-tg-input border border-slate-200/70 dark:border-tg-border text-slate-700 dark:text-slate-200"
-                >
-                  {isVideoFile(item.file) ? (
-                    <Film className="w-3 h-3 text-blue-600 dark:text-tg-accent-soft shrink-0" />
-                  ) : (
-                    <Paperclip className="w-3 h-3 text-blue-600 dark:text-tg-accent-soft shrink-0" />
-                  )}
-                  <span className="max-w-[160px] truncate">
-                    {item.file.name}
-                  </span>
-                  <span className="text-[10px] text-slate-400 tabular-nums">
-                    ({formatTGBytes(item.file.size)})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onRemoveFile(item.originalIndex)}
-                    title={tr('移除附件', 'Remove attachment')}
-                    className="text-slate-400 hover:text-rose-500 cursor-pointer"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
-                </span>
-              )
-            )}
+              );
+            })}
           </div>
         )}
       </div>

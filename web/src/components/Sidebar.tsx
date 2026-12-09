@@ -32,11 +32,13 @@ import {
   type OverviewCounts,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import { maskProxyEndpoint } from '../utils/accountDetail';
 import { parseAccountConnectionError } from '../utils/accountError';
 import { shouldHideFeedbackBotForOfficialSelf } from '../utils/officialFeedback';
+import { formatUpdateBadgeHint } from '../utils/updateAvailability';
 import { AccountStatusDot, ProviderBadge } from './ProviderBadge';
 
 function buildAccountHoverTitle(
@@ -122,6 +124,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSettings,
 }) => {
   const { isEn, tr } = useI18n();
+  const updateState = useUpdateAvailability();
+  const updateHint = formatUpdateBadgeHint(updateState, tr);
   const [accountsFolded, setAccountsFolded] = useState<boolean>(() => {
     try {
       return localStorage.getItem('mh_accounts_folded') === '1';
@@ -557,8 +561,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <button
             onClick={onOpenSettings}
-            title={
-              IS_LITE_EDITION
+            data-classic-settings-trigger="1"
+            title={(() => {
+              const base = IS_LITE_EDITION
                 ? tr(
                     '外观主题、代理分流与手机扫码直连设置',
                     'Theme, Proxy Routing & Mobile QR Pairing'
@@ -566,11 +571,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 : tr(
                     '外观主题、代理分流与通知设置',
                     'Theme, Proxy Routing & Notifications'
-                  )
+                  );
+              return updateHint ? `${base} · ${updateHint}` : base;
+            })()}
+            aria-label={
+              updateHint
+                ? `${tr('系统设置', 'Settings')} · ${updateHint}`
+                : tr('系统设置', 'Settings')
             }
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09] transition-colors cursor-pointer"
+            className="relative p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09] transition-colors cursor-pointer"
           >
             <Settings className="w-4 h-4" />
+            {updateState.hasUpdate && (
+              <span
+                aria-hidden="true"
+                data-update-dot="1"
+                className="pointer-events-none absolute top-1 right-1 w-[7px] h-[7px] rounded-full bg-tg-accent dark:bg-tg-accent-soft ring-[1.5px] ring-[#fafbfd] dark:ring-tg-canvas"
+              />
+            )}
           </button>
 
           <button

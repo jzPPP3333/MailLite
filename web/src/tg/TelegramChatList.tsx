@@ -122,6 +122,7 @@ interface TelegramChatListProps {
   onOpenAddAccount: () => void;
   onEditAccount: (acc: Account) => void;
   onOpenSettings: () => void;
+  onOpenUpdates?: () => void;
   onToggleTheme: () => void;
   onSwitchClassic: (e: React.MouseEvent<HTMLAnchorElement>) => void;
 }
@@ -185,6 +186,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   onOpenAddAccount,
   onEditAccount,
   onOpenSettings,
+  onOpenUpdates,
   onToggleTheme,
   onSwitchClassic,
 }) => {
@@ -529,6 +531,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         onOpenAddAccount={onOpenAddAccount}
         onEditAccount={onEditAccount}
         onOpenSettings={onOpenSettings}
+        onOpenUpdates={onOpenUpdates}
         onToggleTheme={onToggleTheme}
         onSwitchClassic={onSwitchClassic}
       />

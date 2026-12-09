@@ -86,6 +86,7 @@ export interface VisibleBubbleMenuActionsInput {
   isLite: boolean;
   isOutbound: boolean;
   hasForwardHandler: boolean;
+  hasReplyTarget?: boolean;
   hasHTML: boolean;
   hasOTPCode: boolean;
   hasSelectedText: boolean;
@@ -97,6 +98,7 @@ export interface VisibleBubbleMenuActions {
   copySelection: boolean;
   copyLink: boolean;
   copyOTP: boolean;
+  jumpToReplyTarget: boolean;
   reply: boolean;
   forward: boolean;
   copyText: boolean;
@@ -119,6 +121,7 @@ export function resolveVisibleBubbleMenuActions(
     copySelection: input.hasSelectedText,
     copyLink: input.hasLinkHref,
     copyOTP: input.hasOTPCode,
+    jumpToReplyTarget: Boolean(input.hasReplyTarget),
     reply: !input.isLite && !input.isOutbound,
     forward: !input.isLite && input.hasForwardHandler,
     copyText: !input.hasSelectedText && input.hasCopyableBody,

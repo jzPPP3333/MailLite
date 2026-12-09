@@ -2,9 +2,12 @@ import {
   MAX_INLINE_IMAGE_PREVIEW_BYTES,
   MAX_INLINE_VIDEO_PREVIEW_BYTES,
   buildVideoPosterSrc,
+  filterVisibleMessageAttachments,
   formatMediaDuration,
   getAttachmentPreviewKind,
   partitionMessageAttachments,
+  resolveAttachmentChipMeta,
+  resolveBubbleTextShellState,
   resolvePreviewGallery,
   shouldInlineDisplayAttachment,
   shouldInlineMediaAttachment,
@@ -333,6 +336,143 @@ assert(
     stepPreviewGalleryIndex(1, 3, 1) === 2 &&
     stepPreviewGalleryIndex(0, 1, 1) === 0,
   'Gallery index stepping should wrap around safely'
+);
+
+// 9. 外置附件过滤内联 CID 图片 + zcode 风格气泡外壳与分割线状态判断
+const visibleOnly = filterVisibleMessageAttachments([
+  { id: 1, filename: 'logo.png', is_inline: true },
+  { id: 2, filename: 'shot1.png', is_inline: false },
+  { id: 3, filename: 'report.pdf' },
+]);
+assert(
+  visibleOnly.length === 2 &&
+    visibleOnly[0].id === 2 &&
+    visibleOnly[1].id === 3,
+  'filterVisibleMessageAttachments should exclude is_inline CID assets'
+);
+
+// 连续同话题纯附件发件：隐藏多余空文字气泡，仅呈上方独立附件托盘
+const pureAttachmentReply = resolveBubbleTextShellState({
+  isOutbound: true,
+  subject: 'Re: 需求讨论',
+  isRepeatedSubject: true,
+  showNativeRich: false,
+  displayedText: '   ',
+  isLongText: false,
+  transErr: '',
+  otpCode: '',
+  hasSmartActionLink: false,
+  hasExternalAttachments: true,
+});
+assert(
+  pureAttachmentReply.hasInnerBody === false &&
+    pureAttachmentReply.showSubjectHeader === false &&
+    pureAttachmentReply.showSubjectDivider === false &&
+    pureAttachmentReply.showTextBubble === false,
+  'Attachment-only repeated-topic bubble should hide empty text bubble shell'
+);
+
+// 新主题 + 纯附件（无正文）：保留气泡显示主题，但不画底部悬空分割线
+const subjectAndAttachmentOnly = resolveBubbleTextShellState({
+  isOutbound: false,
+  subject: '设计稿对比图',
+  isRepeatedSubject: false,
+  showNativeRich: false,
+  displayedText: '',
+  isLongText: false,
+  transErr: '',
+  otpCode: '',
+  hasSmartActionLink: false,
+  hasExternalAttachments: true,
+});
+assert(
+  subjectAndAttachmentOnly.hasInnerBody === false &&
+    subjectAndAttachmentOnly.showSubjectHeader === true &&
+    subjectAndAttachmentOnly.showSubjectDivider === false &&
+    subjectAndAttachmentOnly.showTextBubble === true,
+  'Subject + attachment without body should render subject without trailing divider'
+);
+
+// 有主题 + 正文 + 外置附件：主题与正文之间正常绘制分割线
+const fullMessageWithAtts = resolveBubbleTextShellState({
+  isOutbound: true,
+  subject: '数据统计调整',
+  isRepeatedSubject: false,
+  showNativeRich: false,
+  displayedText: '如图1左下角，需要加统计',
+  isLongText: false,
+  transErr: '',
+  otpCode: '',
+  hasSmartActionLink: false,
+  hasExternalAttachments: true,
+});
+assert(
+  fullMessageWithAtts.hasInnerBody === true &&
+    fullMessageWithAtts.showSubjectHeader === true &&
+    fullMessageWithAtts.showSubjectDivider === true &&
+    fullMessageWithAtts.showTextBubble === true,
+  'Message with subject and body should render divider and text bubble'
+);
+
+// 既无附件又无正文且主题折叠时，防御性保留气泡壳避免消息凭空消失
+const emptyFallback = resolveBubbleTextShellState({
+  isOutbound: false,
+  subject: '',
+  isRepeatedSubject: true,
+  showNativeRich: false,
+  displayedText: '',
+  isLongText: false,
+  transErr: '',
+  otpCode: '',
+  hasSmartActionLink: false,
+  hasExternalAttachments: false,
+});
+assert(
+  emptyFallback.showTextBubble === true,
+  'Empty message without external attachments should keep fallback bubble shell'
+);
+
+// 10. zcode 单行附件药丸语义化图标与类型映射
+const pdfChip = resolveAttachmentChipMeta('提单-TSNB44592-出口发票.pdf', 'application/octet-stream');
+assert(
+  pdfChip.tone === 'pdf' && pdfChip.extLabel === 'PDF' && pdfChip.iconColorCls.includes('#e13c39'),
+  'PDF filename should resolve to red PDF chip tone even with octet-stream MIME'
+);
+
+const pdfMimeOnly = resolveAttachmentChipMeta('invoice_without_ext', 'application/pdf; charset=binary');
+assert(
+  pdfMimeOnly.tone === 'pdf' && pdfMimeOnly.extLabel === 'PDF',
+  'application/pdf MIME should resolve to pdf tone without extension'
+);
+
+const sheetChip = resolveAttachmentChipMeta('财务台账.xlsx', '');
+assert(
+  sheetChip.tone === 'spreadsheet' && sheetChip.extLabel === 'XLSX',
+  'XLSX should resolve to spreadsheet tone'
+);
+
+const zipChip = resolveAttachmentChipMeta('提单打包.zip', 'application/zip');
+assert(
+  zipChip.tone === 'archive' && zipChip.extLabel === 'ZIP',
+  'ZIP should resolve to archive tone'
+);
+
+const docChip = resolveAttachmentChipMeta('说明文档.docx', '');
+assert(
+  docChip.tone === 'document' && docChip.extLabel === 'DOCX',
+  'DOCX should resolve to document tone'
+);
+
+const codeChip = resolveAttachmentChipMeta('original.eml', 'message/rfc822');
+assert(
+  codeChip.tone === 'code' && codeChip.extLabel === 'EML',
+  'EML should resolve to code tone'
+);
+
+const genericChip = resolveAttachmentChipMeta('README', 'application/octet-stream');
+assert(
+  genericChip.tone === 'generic' && genericChip.extLabel === 'FILE',
+  'Unknown file without extension should fallback to generic FILE tone'
 );
 
 console.log('attachmentPreview tests passed');

@@ -14,11 +14,16 @@ import {
   type SystemVersionInfo,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
 import { LangSwitchButton, useI18n } from '../i18n';
 import {
   OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
   isPublicCompatOutlookClientId,
 } from '../utils/outlookOAuthState';
+import {
+  formatUpdateBadgeHint,
+  formatUpdateShortLabel,
+} from '../utils/updateAvailability';
 import type { ThemeMode } from '../theme';
 import { DesktopSettingsCard } from './DesktopSettingsCard';
 import { UpdateModal } from './UpdateModal';
@@ -69,6 +74,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
 }) => {
   const { tr } = useI18n();
+  const updateState = useUpdateAvailability();
+  const updateHint = formatUpdateBadgeHint(updateState, tr);
+  const updateShortLabel = formatUpdateShortLabel(updateState, tr);
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [settings, setSettings] = useState<SystemSettings>(INITIAL_SETTINGS);
   const [maskedSecrets, setMaskedSecrets] = useState({
@@ -262,6 +270,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   >
                     {t.icon}
                     <span>{t.label}</span>
+                    {t.key === 'general' && updateState.hasUpdate && (
+                      <span
+                        aria-hidden="true"
+                        data-update-dot="1"
+                        className="w-1.5 h-1.5 rounded-full bg-tg-accent dark:bg-tg-accent-soft shrink-0"
+                      />
+                    )}
                   </button>
                 );
               })}
@@ -434,16 +449,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           : tr('Full 完整版', 'Full')}
                       </span>
                     )}
+                    {updateState.hasUpdate && (
+                      <span
+                        data-update-badge="1"
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-accent/24 dark:text-tg-accent-soft text-[11px] font-semibold tabular-nums"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="w-1.5 h-1.5 rounded-full bg-tg-accent dark:bg-tg-accent-soft shrink-0"
+                        />
+                        <span>{updateShortLabel}</span>
+                      </span>
+                    )}
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-tg-muted mt-0.5">
                     {IS_LITE_EDITION
                       ? tr(
-                          '支持切换官方/镜像下载源、查看历史正式版与手动下载；后端保持零非 IMAP 外联',
-                          'Switch download sources, browse releases & download manually; zero non-IMAP outbound backend calls'
+                          '支持直连 GitHub 官方源检查新版本与手动下载；后端保持零非 IMAP 外联',
+                          'Check latest releases directly from GitHub Official & download manually; zero non-IMAP outbound backend calls'
                         )
                       : tr(
-                          '支持切换官方/自定义镜像源、后台自动更新（默认关闭）、桌面端与服务端 SHA-256 验签升级及历史版本回退',
-                          'Switch download sources, opt-in auto-update, SHA-256 verified upgrades & version rollback'
+                          '支持切换官方/自定义镜像源、后台自动更新（默认关闭）与桌面端/服务端 SHA-256 验签升级',
+                          'Switch download sources, opt-in auto-update & SHA-256 verified upgrades'
                         )}
                   </div>
                 </div>
@@ -451,10 +478,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setUpdateModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-tg-border-strong bg-white hover:bg-slate-50 dark:bg-tg-elevated dark:hover:bg-tg-hover text-slate-700 dark:text-tg-text font-medium cursor-pointer shrink-0 transition-colors"
+                  title={updateHint || tr('检查更新', 'Check for Updates')}
+                  className="relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-tg-border-strong bg-white hover:bg-slate-50 dark:bg-tg-elevated dark:hover:bg-tg-hover text-slate-700 dark:text-tg-text font-medium cursor-pointer shrink-0 transition-colors"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
-                  <span>{tr('检查更新', 'Check for Updates')}</span>
+                  <span>
+                    {updateState.hasUpdate
+                      ? tr('查看更新', 'View Update')
+                      : tr('检查更新', 'Check for Updates')}
+                  </span>
+                  {updateState.hasUpdate && (
+                    <span
+                      aria-hidden="true"
+                      data-update-dot="1"
+                      className="pointer-events-none absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-tg-accent dark:bg-tg-accent-soft ring-[1.5px] ring-white dark:ring-tg-panel"
+                    />
+                  )}
                 </button>
               </div>
             </div>
@@ -523,11 +562,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <button
               type="button"
               onClick={() => setUpdateModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover cursor-pointer transition-colors"
+              title={updateHint || tr('检查更新', 'Check Updates')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
+                updateState.hasUpdate
+                  ? 'text-tg-accent-ink bg-tg-accent/10 hover:bg-tg-accent/16 dark:text-tg-accent-soft dark:bg-tg-accent/18 dark:hover:bg-tg-accent/26'
+                  : 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover'
+              }`}
             >
-              <RefreshCw className="w-3 h-3" />
+              {updateState.hasUpdate ? (
+                <span
+                  aria-hidden="true"
+                  data-update-dot="1"
+                  className="w-2 h-2 rounded-full bg-tg-accent dark:bg-tg-accent-soft shrink-0"
+                />
+              ) : (
+                <RefreshCw className="w-3 h-3" />
+              )}
               <span>
-                {systemVersion?.current_version
+                {updateState.hasUpdate
+                  ? updateHint
+                  : systemVersion?.current_version
                   ? `${systemVersion.current_version} · ${tr('检查更新', 'Check Updates')}`
                   : tr('检查更新', 'Check Updates')}
               </span>

@@ -89,6 +89,10 @@ func (s *Server) handleStageUpdate(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &body, true, "无效的预下载参数") {
 		return
 	}
+	if strings.TrimSpace(body.Version) != "" {
+		writeError(w, http.StatusBadRequest, "已移除版本回退与指定版本安装，仅支持升级至最新正式版")
+		return
+	}
 	proxyURL, src, dataDir, _ := s.resolveUpdaterContext(body.SourceID)
 	staged, checkRes, err := updater.StageUpdate(r.Context(), updater.ApplyOptions{
 		CheckOptions: updater.CheckOptions{
@@ -96,7 +100,6 @@ func (s *Server) handleStageUpdate(w http.ResponseWriter, r *http.Request) {
 			Source:   src,
 			DataDir:  dataDir,
 		},
-		TargetVersion: strings.TrimSpace(body.Version),
 	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
@@ -143,6 +146,10 @@ func (s *Server) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &body, true, "无效的升级参数") {
 		return
 	}
+	if strings.TrimSpace(body.Version) != "" {
+		writeError(w, http.StatusBadRequest, "已移除版本回退与指定版本安装，仅支持升级至最新正式版")
+		return
+	}
 	proxyURL, src, dataDir, _ := s.resolveUpdaterContext(body.SourceID)
 
 	res, err := updater.ApplySelfUpdate(r.Context(), updater.ApplyOptions{
@@ -151,7 +158,6 @@ func (s *Server) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 			Source:   src,
 			DataDir:  dataDir,
 		},
-		TargetVersion: strings.TrimSpace(body.Version),
 	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())

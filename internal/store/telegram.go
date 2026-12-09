@@ -127,21 +127,38 @@ type ArchivedSummary struct {
 	UnreadCount int `json:"unread_count"`
 }
 
-// ChatBubbleMessage 用于 Telegram 右侧气泡流一次渲染正文、原生富文本、译文、验证链接与附件的富摘要对象
+// ChatReplyPreview 表示气泡回信所指向的原邮件轻量摘要（支持跨分页直显与点击定位高亮）
+type ChatReplyPreview struct {
+	ID           int64        `json:"id"`
+	Direction    string       `json:"direction"`
+	FromName     string       `json:"from_name"`
+	FromAddress  string       `json:"from_address"`
+	AccountName  string       `json:"account_name"`
+	AccountEmail string       `json:"account_email"`
+	Subject      string       `json:"subject"`
+	Snippet      string       `json:"snippet"`
+	ReceivedAt   time.Time    `json:"received_at"`
+	Attachments  []Attachment `json:"attachments,omitempty"`
+}
+
+// ChatBubbleMessage 用于 Telegram 右侧气泡流一次渲染正文、原生富文本、译文、验证链接、回复引用与附件的富摘要对象
 type ChatBubbleMessage struct {
 	MessageSummary
-	SenderKey         string       `json:"sender_key"`
-	TextBody          string       `json:"text_body"`
-	TextTruncated     bool         `json:"text_truncated"`
-	HTMLBody          string       `json:"html_body,omitempty"`
-	HTMLTruncated     bool         `json:"html_truncated,omitempty"`
-	HasHTML           bool         `json:"has_html"`
-	HasRemoteImages   bool         `json:"has_remote_images"`
-	TranslatedSubject string       `json:"translated_subject"`
-	TranslatedBody    string       `json:"translated_body"`
-	TranslatedHTML    string       `json:"translated_html,omitempty"`
-	HasTranslatedHTML bool         `json:"has_translated_html"`
-	Attachments       []Attachment `json:"attachments"`
+	InReplyTo         string            `json:"in_reply_to,omitempty"`
+	References        string            `json:"references,omitempty"`
+	ReplyToPreview    *ChatReplyPreview `json:"reply_to_preview,omitempty"`
+	SenderKey         string            `json:"sender_key"`
+	TextBody          string            `json:"text_body"`
+	TextTruncated     bool              `json:"text_truncated"`
+	HTMLBody          string            `json:"html_body,omitempty"`
+	HTMLTruncated     bool              `json:"html_truncated,omitempty"`
+	HasHTML           bool              `json:"has_html"`
+	HasRemoteImages   bool              `json:"has_remote_images"`
+	TranslatedSubject string            `json:"translated_subject"`
+	TranslatedBody    string            `json:"translated_body"`
+	TranslatedHTML    string            `json:"translated_html,omitempty"`
+	HasTranslatedHTML bool              `json:"has_translated_html"`
+	Attachments       []Attachment      `json:"attachments"`
 }
 
 // ThreadQuery 发件人会话聚合查询参数

@@ -58,7 +58,7 @@ type ReleaseItem struct {
 	IsLatest            bool   `json:"is_latest"`
 }
 
-// ReleaseCheckResult 返回检查更新的完整比对结果（包含最新正式版、历史版本列表及本地暂存包状态）
+// ReleaseCheckResult 返回检查更新的完整比对结果（包含最新正式版元信息及本地暂存包状态）
 type ReleaseCheckResult struct {
 	RuntimeInfo
 	SourceID            string            `json:"source_id"`
@@ -109,11 +109,10 @@ type CheckOptions struct {
 	AllowCustomOrigin bool // 仅单测本地 httptest.Server 开启
 }
 
-// ApplyOptions 控制一键验签自更新参数
+// ApplyOptions 控制一键验签自更新参数（仅支持向前升级至最新正式版）
 type ApplyOptions struct {
 	CheckOptions
 	TargetExecutable string // 为空时默认替换当前 os.Executable()
-	TargetVersion    string // 为空时升级至最新版本；指定时可安装/切换任意历史正式版
 }
 
 func effectiveSource(src UpdateSource) UpdateSource {
@@ -492,35 +491,25 @@ func fetchMirrorWebReleases(
 	return nil, errors.New("镜像源未返回可解析的版本标签")
 }
 
-func selectReleaseTarget(checkRes *ReleaseCheckResult, targetVersion string) (ReleaseItem, error) {
-	want := strings.TrimSpace(targetVersion)
-	if want == "" {
-		if len(checkRes.Releases) > 0 {
-			return checkRes.Releases[0], nil
-		}
-		return ReleaseItem{
-			Version:             checkRes.LatestVersion,
-			Name:                checkRes.ReleaseName,
-			PublishedAt:         checkRes.PublishedAt,
-			ReleaseURL:          checkRes.ReleaseURL,
-			ReleaseNotes:        checkRes.ReleaseNotes,
-			AssetName:           checkRes.AssetName,
-			AssetURL:            checkRes.AssetURL,
-			AssetSize:           checkRes.AssetSize,
-			ChecksumsURL:        checkRes.ChecksumsURL,
-			DesktopAssetName:    checkRes.DesktopAssetName,
-			DesktopAssetURL:     checkRes.DesktopAssetURL,
-			DesktopAssetSize:    checkRes.DesktopAssetSize,
-			DesktopChecksumsURL: checkRes.DesktopChecksumsURL,
-		}, nil
+func latestReleaseItem(checkRes *ReleaseCheckResult) ReleaseItem {
+	if len(checkRes.Releases) > 0 {
+		return checkRes.Releases[0]
 	}
-	normWant := NormalizeTag(want)
-	for _, item := range checkRes.Releases {
-		if CompareSemVer(item.Version, normWant) == 0 {
-			return item, nil
-		}
+	return ReleaseItem{
+		Version:             checkRes.LatestVersion,
+		Name:                checkRes.ReleaseName,
+		PublishedAt:         checkRes.PublishedAt,
+		ReleaseURL:          checkRes.ReleaseURL,
+		ReleaseNotes:        checkRes.ReleaseNotes,
+		AssetName:           checkRes.AssetName,
+		AssetURL:            checkRes.AssetURL,
+		AssetSize:           checkRes.AssetSize,
+		ChecksumsURL:        checkRes.ChecksumsURL,
+		DesktopAssetName:    checkRes.DesktopAssetName,
+		DesktopAssetURL:     checkRes.DesktopAssetURL,
+		DesktopAssetSize:    checkRes.DesktopAssetSize,
+		DesktopChecksumsURL: checkRes.DesktopChecksumsURL,
 	}
-	return ReleaseItem{}, fmt.Errorf("在当前源的可选版本列表中未找到目标版本 %s", normWant)
 }
 
 // fetchChecksumsWithOfficialCrossCheck 获取目标版本的 SHA256SUMS 校验清单：
@@ -571,7 +560,7 @@ func fetchChecksumsWithOfficialCrossCheck(
 	return data, "mirror", nil
 }
 
-// StageUpdate 通过用户所选下载源下载安装包、强制校验 SHA-256 并暂存至本地 updates 目录（供自动更新下次启动安装或立即升级复用）
+// StageUpdate 通过用户所选下载源下载最新正式版安装包、强制校验 SHA-256 并暂存至本地 updates 目录（供自动更新下次启动安装或立即升级复用）
 func StageUpdate(ctx context.Context, opts ApplyOptions) (*StagedUpdateInfo, *ReleaseCheckResult, error) {
 	if strings.TrimSpace(opts.DataDir) == "" {
 		return nil, nil, errors.New("缺少更新暂存目录 DataDir")
@@ -580,13 +569,10 @@ func StageUpdate(ctx context.Context, opts ApplyOptions) (*StagedUpdateInfo, *Re
 	if err != nil {
 		return nil, nil, err
 	}
-	target, err := selectReleaseTarget(checkRes, opts.TargetVersion)
-	if err != nil {
-		return nil, checkRes, err
-	}
-	if strings.TrimSpace(opts.TargetVersion) == "" && !checkRes.HasUpdate {
+	if !checkRes.HasUpdate {
 		return nil, checkRes, nil
 	}
+	target := latestReleaseItem(checkRes)
 	return stageUpdateWithCheck(ctx, opts, checkRes, target)
 }
 
@@ -707,12 +693,7 @@ func tryApplyVerifiedStagedOffline(opts ApplyOptions) (*ReleaseCheckResult, bool
 	if !strings.EqualFold(staged.Edition, rt.Edition) {
 		return nil, false, nil
 	}
-	want := strings.TrimSpace(opts.TargetVersion)
-	if want != "" {
-		if !IsValidSemVerTag(want) || CompareSemVer(staged.Version, NormalizeTag(want)) != 0 {
-			return nil, false, nil
-		}
-	} else if CompareSemVer(rt.CurrentVersion, staged.Version) >= 0 {
+	if CompareSemVer(rt.CurrentVersion, staged.Version) >= 0 {
 		return nil, false, nil
 	}
 	if err := VerifyStagedFileSHA256(staged); err != nil {
@@ -767,7 +748,7 @@ func tryApplyVerifiedStagedOffline(opts ApplyOptions) (*ReleaseCheckResult, bool
 	return res, true, nil
 }
 
-// ApplySelfUpdate 执行「查询版本 -> 下载校验清单 -> 流式下载并强校验 SHA-256 -> 原子替换/安装」闭环
+// ApplySelfUpdate 执行「查询版本 -> 下载校验清单 -> 流式下载并强校验 SHA-256 -> 原子替换/安装」闭环（仅向前升级至最新正式版）
 func ApplySelfUpdate(ctx context.Context, opts ApplyOptions) (*ReleaseCheckResult, error) {
 	checkRes, err := CheckLatestRelease(ctx, opts.CheckOptions)
 	if err != nil {
@@ -777,19 +758,10 @@ func ApplySelfUpdate(ctx context.Context, opts ApplyOptions) (*ReleaseCheckResul
 		}
 		return nil, err
 	}
-	target, err := selectReleaseTarget(checkRes, opts.TargetVersion)
-	if err != nil {
-		return nil, err
-	}
-	explicitVersion := strings.TrimSpace(opts.TargetVersion) != ""
-	if !explicitVersion && !checkRes.HasUpdate {
+	if !checkRes.HasUpdate {
 		return checkRes, nil
 	}
-	if explicitVersion && CompareSemVer(checkRes.CurrentVersion, target.Version) == 0 {
-		checkRes.LatestVersion = target.Version
-		checkRes.HasUpdate = false
-		return checkRes, nil
-	}
+	target := latestReleaseItem(checkRes)
 
 	// 桌面客户端升级链路（macOS .dmg / Windows setup & portable / Linux portable）
 	if checkRes.InstallMethod == InstallDesktop && strings.TrimSpace(opts.TargetExecutable) == "" {

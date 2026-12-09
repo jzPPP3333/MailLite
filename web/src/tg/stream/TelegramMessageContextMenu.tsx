@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Copy,
+  CornerUpLeft,
   Download,
   ExternalLink,
   FileText,
@@ -35,6 +36,7 @@ export interface BubbleContextMenuState {
   anchorY: number;
   msg: ChatBubbleMessage;
   isOutbound: boolean;
+  replyTargetId?: number;
   effectiveBodyMode: DefaultMailBodyMode;
   rawBody: string;
   selectedText: string;
@@ -46,6 +48,7 @@ interface TelegramMessageContextMenuProps {
   isTranslatedOpen: boolean;
   isTranslating: boolean;
   onClose: () => void;
+  onJumpToReplyTarget?: (targetId: number) => void;
   onQuoteReply: (msg: ChatBubbleMessage) => void;
   onForward?: (msg: ChatBubbleMessage) => void;
   onCopyText: (text: string, toastLabel: string) => void;
@@ -67,6 +70,7 @@ export const TelegramMessageContextMenu: React.FC<
   isTranslatedOpen,
   isTranslating,
   onClose,
+  onJumpToReplyTarget,
   onQuoteReply,
   onForward,
   onCopyText,
@@ -170,6 +174,7 @@ export const TelegramMessageContextMenu: React.FC<
     isLite: IS_LITE_EDITION,
     isOutbound,
     hasForwardHandler: Boolean(onForward),
+    hasReplyTarget: Boolean(menu.replyTargetId && onJumpToReplyTarget),
     hasHTML: Boolean(msg.has_html),
     hasOTPCode: Boolean(msg.otp_code),
     hasSelectedText: copyPayload.isSelection,
@@ -267,6 +272,21 @@ export const TelegramMessageContextMenu: React.FC<
 
       {hasTopContextCopy && (
         <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
+      )}
+
+      {actions.jumpToReplyTarget && menu.replyTargetId && onJumpToReplyTarget && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onJumpToReplyTarget(menu.replyTargetId!);
+            onClose();
+          }}
+          className={itemCls}
+        >
+          <CornerUpLeft className="w-3.5 h-3.5 text-tg-accent shrink-0" />
+          <span>{tr('定位到原邮件', 'Jump to replied email')}</span>
+        </button>
       )}
 
       {!IS_LITE_EDITION && actions.reply && (

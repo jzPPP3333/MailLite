@@ -20,7 +20,6 @@ type CheckOptions struct {
 type ApplyOptions struct {
 	CheckOptions
 	TargetExecutable string
-	TargetVersion    string
 }
 
 type ReleaseItem struct {

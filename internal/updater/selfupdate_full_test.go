@@ -167,7 +167,7 @@ func TestSelfUpdateSHA256VerificationAndTamperGuard(t *testing.T) {
 	}
 }
 
-func TestReleaseListStageAndSelectTargetVersionViaMirror(t *testing.T) {
+func TestReleaseListStageAndApplyLatestViaMirror(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("tar.gz test targets unix archive format")
 	}
@@ -176,17 +176,12 @@ func TestReleaseListStageAndSelectTargetVersionViaMirror(t *testing.T) {
 	defer func() { config.Version = origVer }()
 
 	asset135 := ExpectedAssetName(config.Edition, "v1.3.5", runtime.GOOS, runtime.GOARCH)
-	asset120 := ExpectedAssetName(config.Edition, "v1.2.0", runtime.GOOS, runtime.GOARCH)
 	binEntry := ExpectedBinaryNameInArchive(config.Edition, runtime.GOOS, runtime.GOARCH)
 
 	payload135 := []byte("#!/bin/sh\necho maillite-v1.3.5\n")
-	payload120 := []byte("#!/bin/sh\necho maillite-v1.2.0-rollback\n")
 	arc135 := buildTestTarGz(t, binEntry, payload135)
-	arc120 := buildTestTarGz(t, binEntry, payload120)
 	sum135 := sha256.Sum256(arc135)
-	sum120 := sha256.Sum256(arc120)
 	hex135 := hex.EncodeToString(sum135[:])
-	hex120 := hex.EncodeToString(sum120[:])
 
 	var mirrorSrv *httptest.Server
 	mirrorSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -211,10 +206,6 @@ func TestReleaseListStageAndSelectTargetVersionViaMirror(t *testing.T) {
 					"body":         "### 🇨🇳 更新说明\n- 历史稳定版",
 					"html_url":     "https://github.com/jzPPP3333/MailLite/releases/tag/v1.2.0",
 					"published_at": "2026-12-01T00:00:00Z",
-					"assets": []map[string]any{
-						{"name": asset120, "size": len(arc120), "browser_download_url": "https://github.com/jzPPP3333/MailLite/releases/download/v1.2.0/" + asset120},
-						{"name": "SHA256SUMS.txt", "size": 128, "browser_download_url": "https://github.com/jzPPP3333/MailLite/releases/download/v1.2.0/SHA256SUMS.txt"},
-					},
 				},
 			}
 			_ = json.NewEncoder(w).Encode(list)
@@ -222,10 +213,6 @@ func TestReleaseListStageAndSelectTargetVersionViaMirror(t *testing.T) {
 			_, _ = fmt.Fprintf(w, "%s  %s\n", hex135, asset135)
 		case strings.HasSuffix(r.URL.Path, "/v1.3.5/"+asset135):
 			_, _ = w.Write(arc135)
-		case strings.HasSuffix(r.URL.Path, "/v1.2.0/SHA256SUMS.txt"):
-			_, _ = fmt.Fprintf(w, "%s  %s\n", hex120, asset120)
-		case strings.HasSuffix(r.URL.Path, "/v1.2.0/"+asset120):
-			_, _ = w.Write(arc120)
 		default:
 			http.NotFound(w, r)
 		}
@@ -239,7 +226,7 @@ func TestReleaseListStageAndSelectTargetVersionViaMirror(t *testing.T) {
 	}
 	dataDir := t.TempDir()
 
-	// 1. 通过镜像源拉取多版本列表并检查改写后的下载直链
+	// 1. 通过镜像源拉取版本列表并检查改写后的最新正式版下载直链
 	checkRes, err := CheckLatestRelease(context.Background(), CheckOptions{
 		Source:            mirrorSrc,
 		DataDir:           dataDir,
@@ -248,8 +235,8 @@ func TestReleaseListStageAndSelectTargetVersionViaMirror(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CheckLatestRelease via mirror failed: %v", err)
 	}
-	if checkRes.LatestVersion != "v1.3.5" || len(checkRes.Releases) != 2 {
-		t.Fatalf("unexpected mirror check result: latest=%q count=%d", checkRes.LatestVersion, len(checkRes.Releases))
+	if checkRes.LatestVersion != "v1.3.5" || !checkRes.HasUpdate {
+		t.Fatalf("unexpected mirror check result: latest=%q hasUpdate=%v", checkRes.LatestVersion, checkRes.HasUpdate)
 	}
 	if !strings.HasPrefix(checkRes.AssetURL, mirrorSrv.URL+"/") {
 		t.Fatalf("expected mirror-rewritten asset URL, got %q", checkRes.AssetURL)
@@ -270,7 +257,7 @@ func TestReleaseListStageAndSelectTargetVersionViaMirror(t *testing.T) {
 		t.Fatalf("VerifyStagedFileSHA256 failed: %v", err)
 	}
 
-	// 3. 指定目标历史版本 v1.2.0 执行验签回退安装
+	// 3. 应用已验签暂存的最新正式版 v1.3.5（复用暂存包并原子替换）
 	targetBin := filepath.Join(t.TempDir(), "maillite")
 	if err := os.WriteFile(targetBin, []byte("current-v1.3.0"), 0o755); err != nil {
 		t.Fatal(err)
@@ -282,16 +269,39 @@ func TestReleaseListStageAndSelectTargetVersionViaMirror(t *testing.T) {
 			AllowCustomOrigin: true,
 		},
 		TargetExecutable: targetBin,
-		TargetVersion:    "v1.2.0",
 	})
 	if err != nil {
-		t.Fatalf("ApplySelfUpdate rollback to v1.2.0 failed: %v", err)
+		t.Fatalf("ApplySelfUpdate to v1.3.5 failed: %v", err)
 	}
-	if applyRes.LatestVersion != "v1.2.0" || !applyRes.HasUpdate {
-		t.Fatalf("unexpected rollback result: %+v", applyRes)
+	if applyRes.LatestVersion != "v1.3.5" || !applyRes.HasUpdate {
+		t.Fatalf("unexpected apply result: %+v", applyRes)
 	}
 	gotBin, _ := os.ReadFile(targetBin)
-	if !bytes.Equal(gotBin, payload120) {
-		t.Fatalf("rollback binary mismatch: got %q, want %q", gotBin, payload120)
+	if !bytes.Equal(gotBin, payload135) {
+		t.Fatalf("upgraded binary mismatch: got %q, want %q", gotBin, payload135)
+	}
+
+	// 4. 当前版本已是最新或更高版本时，绝不降级覆写
+	config.Version = "v1.3.5"
+	if err := os.WriteFile(targetBin, []byte("keep-current-v1.3.5"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	noopRes, err := ApplySelfUpdate(context.Background(), ApplyOptions{
+		CheckOptions: CheckOptions{
+			Source:            mirrorSrc,
+			DataDir:           dataDir,
+			AllowCustomOrigin: true,
+		},
+		TargetExecutable: targetBin,
+	})
+	if err != nil {
+		t.Fatalf("ApplySelfUpdate noop failed: %v", err)
+	}
+	if noopRes.HasUpdate {
+		t.Fatalf("expected HasUpdate=false when already up to date, got %+v", noopRes)
+	}
+	gotAfterNoop, _ := os.ReadFile(targetBin)
+	if string(gotAfterNoop) != "keep-current-v1.3.5" {
+		t.Fatalf("expected binary untouched when up to date, got %q", gotAfterNoop)
 	}
 }

@@ -6,6 +6,7 @@ import {
   type TGSenderCategory,
 } from '../api/client';
 import { getCurrentLocale, trStatic } from '../i18n';
+import { extractDistinctRecipientTarget } from '../utils/mailRouteDisplay';
 import { formatCompactChatTime } from '../utils/time';
 
 // Telegram 官方风格的 7 组标志性渐变头像色盘
@@ -848,15 +849,7 @@ export function extractDistinctToAddress(
   accountEmail?: string,
   toAddress?: string
 ): string {
-  const rawTo = (toAddress || '').trim();
-  if (!rawTo) return '';
-  const acct = (accountEmail || '').trim().toLowerCase();
-  const angleMatch = rawTo.match(/<([^<>@\s]+@[^<>@\s]+)>/);
-  const cleanTo = (angleMatch ? angleMatch[1] : rawTo).trim();
-  if (!cleanTo || cleanTo.toLowerCase() === acct) {
-    return '';
-  }
-  return cleanTo;
+  return extractDistinctRecipientTarget(accountEmail, toAddress);
 }
 
 // 剥离邮件历史引用块与常见签名尾注，仅保留当前发言正文（100% 本地零外联确定性提取）
