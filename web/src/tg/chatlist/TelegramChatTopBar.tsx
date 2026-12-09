@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   AlertCircle, Archive, ArrowLeft, ArrowUpDown, Check, Clock,
   Columns3, Folder, FolderPlus, Inbox, KeyRound, Layers, LayoutGrid,
@@ -23,6 +30,12 @@ import {
   shouldShowDynamicOTPPill,
 } from '../../utils/tgPinnedStripState';
 import { formatAccountCompactLabel } from '../../utils/tgViewSwitchState';
+import {
+  TG_ORBIT_NUM_ARM_MS,
+  TG_ORBIT_SETTLE_HOLD_MS,
+  computeOrbitSettleDelayMs,
+  estimateRefreshDigitWidthPx,
+} from '../../utils/tgRefreshOrbit';
 import {
   formatUpdateBadgeHint,
   formatUpdateShortLabel,
@@ -72,8 +85,8 @@ interface TelegramChatTopBarProps {
   onOpenTriage: () => void;
   onRefreshTriage?: () => void;
   onOpenCompose: () => void;
-  onSyncAll: () => void;
-  onSyncAccount?: (id: number) => void;
+  onSyncAll: () => void | Promise<unknown>;
+  onSyncAccount?: (id: number) => void | Promise<unknown>;
   onOpenAddAccount: () => void;
   onEditAccount?: (acc: Account) => void;
   onOpenSettings: () => void;
@@ -109,10 +122,19 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
   const [draggingFolderId, setDraggingFolderId] = useState<number | null>(null);
   const [dragOverFolderId, setDragOverFolderId] = useState<number | null>(null);
   const [refreshPhase, setRefreshPhase] = useState<'idle' | 'syncing' | 'settling'>('idle');
-  const minSpinUntilRef = useRef<number>(0);
+  const [refreshNumArmed, setRefreshNumArmed] = useState(false);
+  const [localClickSyncing, setLocalClickSyncing] = useState(false);
+  const [numWidthPx, setNumWidthPx] = useState<number>(() =>
+    estimateRefreshDigitWidthPx(accounts.length)
+  );
+  const cometGradId = `tgCometGrad-${useId().replace(/:/g, '')}`;
+  const numMeasureRef = useRef<HTMLSpanElement | null>(null);
+  const spinStartedAtRef = useRef<number>(0);
+  const numArmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const spinSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const settleDoneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const prevTriggerSyncingRef = useRef<boolean>(false);
+  const prevEffectiveSyncingRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
   const foldersScrollRef = useRef<HTMLDivElement | null>(null);
   const chatMenuRef = useRef<HTMLDivElement | null>(null);
   const mailboxMenuRef = useRef<HTMLDivElement | null>(null);
@@ -379,45 +401,102 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
 
   const isTriggerSyncing =
     syncingAll || Boolean(scopedAccount && scopedAccount.status === 'syncing');
+  const effectiveSyncing = localClickSyncing || isTriggerSyncing;
 
-  // 融合刷新徽章状态机：保底完整旋转，同步结束后进入 settling 顺时针往前追收弧线再平滑落回 [● N]
+  const nowTimestamp = () =>
+    typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+
+  const beginOrbitSpin = useCallback(() => {
+    if (spinSettleTimerRef.current) {
+      clearTimeout(spinSettleTimerRef.current);
+      spinSettleTimerRef.current = null;
+    }
+    if (settleDoneTimerRef.current) {
+      clearTimeout(settleDoneTimerRef.current);
+      settleDoneTimerRef.current = null;
+    }
+    if (numArmTimerRef.current) {
+      clearTimeout(numArmTimerRef.current);
+      numArmTimerRef.current = null;
+    }
+    spinStartedAtRef.current = nowTimestamp();
+    setRefreshNumArmed(false);
+    setRefreshPhase('syncing');
+    numArmTimerRef.current = setTimeout(() => {
+      numArmTimerRef.current = null;
+      if (mountedRef.current) {
+        setRefreshNumArmed(true);
+      }
+    }, TG_ORBIT_NUM_ARM_MS);
+  }, []);
+
+  // 测量精确数字像素宽度供胶囊 width 线性插值，避免 max-width 空转死区与首帧闪烁
+  useLayoutEffect(() => {
+    const el = numMeasureRef.current;
+    if (isDefaultMailboxTrigger && el && el.offsetWidth > 0) {
+      const measured = Math.round(el.offsetWidth * 2) / 2;
+      setNumWidthPx((prev) => (Math.abs(prev - measured) > 0.2 ? measured : prev));
+    } else {
+      const estimated = estimateRefreshDigitWidthPx(accounts.length);
+      setNumWidthPx((prev) => (Math.abs(prev - estimated) > 0.2 ? estimated : prev));
+    }
+  }, [accounts.length, isDefaultMailboxTrigger]);
+
+  // 融合刷新徽章状态机：整圈相位对齐后再进入 settling，在 3 点钟切点顺时针追收弧线并无断帧滑落回 [● N]
   useEffect(() => {
     const startSettling = () => {
+      if (!mountedRef.current) return;
+      if (numArmTimerRef.current) {
+        clearTimeout(numArmTimerRef.current);
+        numArmTimerRef.current = null;
+      }
+      setRefreshNumArmed(true);
       setRefreshPhase('settling');
       if (settleDoneTimerRef.current) clearTimeout(settleDoneTimerRef.current);
       settleDoneTimerRef.current = setTimeout(() => {
         settleDoneTimerRef.current = null;
+        if (!mountedRef.current) return;
         setRefreshPhase('idle');
-      }, 360);
+        setRefreshNumArmed(false);
+      }, TG_ORBIT_SETTLE_HOLD_MS);
     };
 
-    if (isTriggerSyncing) {
-      if (spinSettleTimerRef.current) {
-        clearTimeout(spinSettleTimerRef.current);
-        spinSettleTimerRef.current = null;
+    if (effectiveSyncing) {
+      if (!prevEffectiveSyncingRef.current && refreshPhase !== 'syncing') {
+        beginOrbitSpin();
+      } else {
+        if (spinSettleTimerRef.current) {
+          clearTimeout(spinSettleTimerRef.current);
+          spinSettleTimerRef.current = null;
+        }
+        if (settleDoneTimerRef.current) {
+          clearTimeout(settleDoneTimerRef.current);
+          settleDoneTimerRef.current = null;
+        }
       }
-      if (settleDoneTimerRef.current) {
-        clearTimeout(settleDoneTimerRef.current);
-        settleDoneTimerRef.current = null;
-      }
-      setRefreshPhase('syncing');
-    } else if (prevTriggerSyncingRef.current || refreshPhase === 'syncing') {
-      const remaining = Math.max(0, minSpinUntilRef.current - Date.now());
+    } else if (prevEffectiveSyncingRef.current) {
+      const elapsed = Math.max(0, nowTimestamp() - spinStartedAtRef.current);
+      const delayMs = computeOrbitSettleDelayMs(elapsed);
       if (spinSettleTimerRef.current) clearTimeout(spinSettleTimerRef.current);
-      if (remaining > 0) {
+      if (delayMs > 0) {
         spinSettleTimerRef.current = setTimeout(() => {
           spinSettleTimerRef.current = null;
           startSettling();
-        }, remaining);
+        }, delayMs);
       } else {
         startSettling();
       }
     }
-    prevTriggerSyncingRef.current = isTriggerSyncing;
-  }, [isTriggerSyncing, refreshPhase]);
+    prevEffectiveSyncingRef.current = effectiveSyncing;
+  }, [effectiveSyncing, refreshPhase, beginOrbitSpin]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      if (numArmTimerRef.current) clearTimeout(numArmTimerRef.current);
       if (spinSettleTimerRef.current) clearTimeout(spinSettleTimerRef.current);
       if (settleDoneTimerRef.current) clearTimeout(settleDoneTimerRef.current);
     };
@@ -448,18 +527,28 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
       onOpenAddAccount();
       return;
     }
-    if (isTriggerSyncing || refreshPhase === 'syncing') return;
-    if (settleDoneTimerRef.current) {
-      clearTimeout(settleDoneTimerRef.current);
-      settleDoneTimerRef.current = null;
-    }
-    minSpinUntilRef.current = Date.now() + 1140;
-    setRefreshPhase('syncing');
-    if (scopedAccount && onSyncAccount) {
-      onSyncAccount(scopedAccount.id);
-    } else {
-      onSyncAll();
-    }
+    if (effectiveSyncing || refreshPhase === 'syncing') return;
+    beginOrbitSpin();
+    setLocalClickSyncing(true);
+    const syncTask =
+      scopedAccount && onSyncAccount
+        ? onSyncAccount(scopedAccount.id)
+        : onSyncAll();
+    Promise.resolve(syncTask)
+      .catch(() => undefined)
+      .finally(() => {
+        if (!mountedRef.current) return;
+        if (
+          typeof window !== 'undefined' &&
+          typeof window.requestAnimationFrame === 'function'
+        ) {
+          window.requestAnimationFrame(() => {
+            if (mountedRef.current) setLocalClickSyncing(false);
+          });
+        } else {
+          setLocalClickSyncing(false);
+        }
+      });
   };
 
   const scopedAccountLabel = scopedAccount
@@ -505,7 +594,13 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                 type="button"
                 data-tg-sync-trigger="1"
                 data-rf-state={refreshPhase}
+                data-rf-armed={refreshNumArmed ? '1' : '0'}
                 data-compact={isDefaultMailboxTrigger ? '0' : '1'}
+                style={
+                  {
+                    '--tg-sync-num-w': `${numWidthPx}px`,
+                  } as React.CSSProperties
+                }
                 onClick={handleRefreshClick}
                 title={
                   accounts.length === 0
@@ -531,43 +626,46 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                     : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.09] text-[#1d1d1f] dark:text-white'
                 }`}
               >
-                {/* 左侧固定 26×26 同心舞台：绿点死锁圆心 (13,13)，渐变彗星单弧从正右侧数字切点 (22.5,13) 抽丝生长绕绿点旋转 */}
+                {/* 左侧固定 26×26 同心舞台：绿点死锁圆心 (13,13)，HTML 硬件合成转子包裹渐变彗星单弧匀速旋转 */}
                 <span className="tg-count-orbit-stage" aria-hidden="true">
                   <span
                     className={`tg-count-sync-dot rounded-full ${
                       isDefaultMailboxTrigger ? 'w-1.5 h-1.5' : 'w-2 h-2'
                     } ${statusDotCls}`}
                   />
-                  <svg
-                    data-google-cycle={sseConnected && !hasAnyAccountError ? '1' : '0'}
-                    className={`tg-count-orbit-svg ${
-                      !sseConnected
-                        ? 'text-amber-500 dark:text-amber-300'
-                        : hasAnyAccountError
-                        ? 'text-rose-500 dark:text-rose-400'
-                        : 'text-[#4285f4]'
-                    }`}
-                    viewBox="0 0 26 26"
-                  >
-                    <defs>
-                      <linearGradient id="tgCometGrad" x1="95%" y1="52%" x2="32%" y2="10%">
-                        <stop offset="0%" stopColor="currentColor" stopOpacity="0.16" />
-                        <stop offset="52%" stopColor="currentColor" stopOpacity="0.62" />
-                        <stop offset="100%" stopColor="currentColor" stopOpacity="1" />
-                      </linearGradient>
-                    </defs>
-                    <g className="tg-count-orbit-rotor">
+                  <span className="tg-count-orbit-rotor">
+                    <svg
+                      data-google-cycle={sseConnected && !hasAnyAccountError ? '1' : '0'}
+                      className={`tg-count-orbit-svg ${
+                        !sseConnected
+                          ? 'text-amber-500 dark:text-amber-300'
+                          : hasAnyAccountError
+                          ? 'text-rose-500 dark:text-rose-400'
+                          : 'text-[#4285f4]'
+                      }`}
+                      viewBox="0 0 26 26"
+                    >
+                      <defs>
+                        <linearGradient id={cometGradId} x1="95%" y1="52%" x2="32%" y2="10%">
+                          <stop offset="0%" stopColor="currentColor" stopOpacity="0.16" />
+                          <stop offset="52%" stopColor="currentColor" stopOpacity="0.62" />
+                          <stop offset="100%" stopColor="currentColor" stopOpacity="1" />
+                        </linearGradient>
+                      </defs>
                       <path
                         className="tg-count-comet-arc"
-                        stroke="url(#tgCometGrad)"
+                        stroke={`url(#${cometGradId})`}
                         d="M 22.5 13 A 9.5 9.5 0 1 1 9.75 4.07"
                       />
-                    </g>
-                  </svg>
+                    </svg>
+                  </span>
                 </span>
-                {/* 邮箱计数数字：点击变形收束进同心圆轨，同步结束直接丝滑还原 */}
+                {/* 邮箱计数数字：点击顺时针入轨，整圈切点处沿单一 GPU transition 顺时针丝滑回落 */}
                 {isDefaultMailboxTrigger && (
-                  <span className="tg-count-sync-num text-[11.5px] font-bold leading-none">
+                  <span
+                    ref={numMeasureRef}
+                    className="tg-count-sync-num text-[11.5px] font-bold leading-none"
+                  >
                     {accounts.length}
                   </span>
                 )}

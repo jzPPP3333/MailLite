@@ -1470,22 +1470,38 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     });
   }, [viewMode, accountScopeId, senders, pinnedSenders, allKnownSenders]);
 
+  const waitNextPaintAfterListCommit = useCallback(
+    () =>
+      new Promise<void>((resolve) => {
+        if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+          resolve();
+          return;
+        }
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => resolve());
+        });
+      }),
+    []
+  );
+
   const handleSyncAll = useCallback(async () => {
     setSyncingAll(true);
     try {
       await api.syncAll();
       await refreshAfterSync();
+      await waitNextPaintAfterListCommit();
     } finally {
-      setTimeout(() => setSyncingAll(false), 500);
+      setSyncingAll(false);
     }
-  }, [refreshAfterSync]);
+  }, [refreshAfterSync, waitNextPaintAfterListCommit]);
 
   const handleSyncSingleAccount = useCallback(
     async (id: number) => {
       await api.syncAccount(id);
       await refreshAfterSync();
+      await waitNextPaintAfterListCommit();
     },
-    [refreshAfterSync]
+    [refreshAfterSync, waitNextPaintAfterListCommit]
   );
 
   const handleFullSyncSingleAccount = useCallback(

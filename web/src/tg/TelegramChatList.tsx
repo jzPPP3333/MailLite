@@ -125,8 +125,8 @@ interface TelegramChatListProps {
   onMarkSenderRead: (senderKey: string) => void;
   onEditSenderAlias?: (thread: SenderThread) => void;
   onOpenCompose: () => void;
-  onSyncAll: () => void;
-  onSyncAccount: (id: number) => void;
+  onSyncAll: () => void | Promise<unknown>;
+  onSyncAccount: (id: number) => void | Promise<unknown>;
   onFullSyncAccount?: (id: number) => void;
   onOpenAddAccount: () => void;
   onEditAccount: (acc: Account) => void;
