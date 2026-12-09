@@ -96,9 +96,9 @@ var (
 
 	// 过滤称呼语（如“1234567890，您好：”）与时间/数量/样式单位（如“15 分钟”、“24px”、“8 hours”）
 	reGreetingSuffix = regexp.MustCompile(`(?i)^\s*[,，:：!！]?\s*(?:您好|你好|先生|女士|同学|同學|用户|用戶|老师|老師|会员|會員|朋友|阁下|閣下)`)
-	reUnitSuffix     = regexp.MustCompile(`(?i)^\s*(?:分钟|分鐘|秒钟?|秒鐘?|小时|小時|个?月|個?月|星期|天|日|周|週|年|元|角|分钱|分錢|次|位|封|条|條|个|個|折|倍|px\b|pt\b|em\b|rem\b|vh\b|vw\b|ms\b|min\b|mins\b|minutes?\b|hours?\b|hr\b|hrs\b|seconds?\b|sec\b|days?\b|kb\b|mb\b|gb\b)`)
+	reUnitSuffix     = regexp.MustCompile(`(?i)^\s*(?:分钟|分鐘|分間|秒钟?|秒鐘?|秒間|小时|小時|時間|个?月|個?月|ヶ月|か月|星期|天|日|周|週|週間|年|元|角|分钱|分錢|円|次|位|封|条|條|个|個|折|倍|분간?|초간?|시간|개월|원|px\b|pt\b|em\b|rem\b|vh\b|vw\b|ms\b|min\b|mins\b|minutes?\b|hours?\b|hr\b|hrs\b|seconds?\b|sec\b|days?\b|kb\b|mb\b|gb\b)`)
 	reGreetingPrefix = regexp.MustCompile(`(?i)(?:尊敬的|亲爱的|親愛的|致|你好|您好|\bhi\b|\bhello\b|\bhey\b|\bdear\b)[,，\s]*$`)
-	reNonCodePrefix  = regexp.MustCompile(`(?i)(?:手机(?:号|号码)?|手機(?:號|號碼)?|尾号|尾號|账号|帐号|帳號|帳戶|賬號|賬戶|用户名|用戶名|登录名|登錄名|登入名|昵称|暱稱|设备(?:名称|型号)?|設備(?:名稱|型號)?|qq号?|订单号?|訂單號?|工单号?|工單號?|运单号?|運單號?|单号|單號|流水号?|流水號?|交易号?|交易號?|客服|群号?|群號?|总计|總計|合计|合計|金额|金額|编号|編號|\busername\b|\buser\s*(?:id|name)\b|\blogin\s*name\b|\baccount\s*(?:id|name|number)\b|\border\s*(?:id|no|number|#)\b|\bticket\s*(?:id|no|number|#)\b|\binvoice\s*(?:id|no|number|#)\b)\s*(?:为|為|是|:|：)?\s*$`)
+	reNonCodePrefix  = regexp.MustCompile(`(?i)(?:手机(?:号|号码)?|手機(?:號|號碼)?|尾号|尾號|账号|帐号|帳號|帳戶|賬號|賬戶|用户名|用戶名|登录名|登錄名|登入名|昵称|暱稱|设备(?:名称|型号)?|設備(?:名稱|型號)?|qq号?|订单号?|訂單號?|工单号?|工單號?|运单号?|運單號?|单号|單號|流水号?|流水號?|交易号?|交易號?|客服|群号?|群號?|总计|總計|合计|合計|金额|金額|编号|編號|注文番号|受付番号|予約番号|会員番号|顧客番号|お問い合わせ番号|問い合わせ番号|伝票番号|追跡番号|電話番号|ユーザー名|合計|주문번호|접수번호|예약번호|회원번호|고객번호|문의번호|운송장번호|전화번호|사용자명|금액|합계|\busername\b|\buser\s*(?:id|name)\b|\blogin\s*name\b|\baccount\s*(?:id|name|number)\b|\border\s*(?:id|no|number|#)\b|\bticket\s*(?:id|no|number|#)\b|\binvoice\s*(?:id|no|number|#)\b)\s*(?:为|為|是|は|는|은|:|：)?\s*$`)
 
 	// Magic Link / 验证激活确认链接匹配规则
 	reAnchorTag      = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>`)

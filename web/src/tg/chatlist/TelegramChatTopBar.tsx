@@ -92,6 +92,9 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
   const [draggingFolderId, setDraggingFolderId] = useState<number | null>(null);
   const [dragOverFolderId, setDragOverFolderId] = useState<number | null>(null);
   const chipsScrollRef = useRef<HTMLDivElement | null>(null);
+  const accountsMenuRef = useRef<HTMLDivElement | null>(null);
+  const appMenuRef = useRef<HTMLDivElement | null>(null);
+  const filterMenuRef = useRef<HTMLDivElement | null>(null);
   const [chipsFadeRight, setChipsFadeRight] = useState(false);
 
   const updateChipsFade = useCallback(() => {
@@ -119,13 +122,35 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
       setAppMenuOpen(false);
       setAccountsMenuOpen(false);
     };
+    const handleScroll = (e: Event) => {
+      const target = e.target;
+      if (
+        target instanceof Node &&
+        (accountsMenuRef.current?.contains(target) ||
+          appMenuRef.current?.contains(target) ||
+          filterMenuRef.current?.contains(target))
+      ) {
+        return;
+      }
+      closeMenus();
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenus();
+      }
+    };
     window.addEventListener('click', closeMenus);
     window.addEventListener('contextmenu', closeMenus);
-    window.addEventListener('scroll', closeMenus, true);
+    window.addEventListener('scroll', handleScroll, true);
+    window.addEventListener('keydown', handleKeyDown, true);
     return () => {
       window.removeEventListener('click', closeMenus);
       window.removeEventListener('contextmenu', closeMenus);
-      window.removeEventListener('scroll', closeMenus, true);
+      window.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [filterMenuOpen, appMenuOpen, accountsMenuOpen]);
 
@@ -320,8 +345,10 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
 
             {accountsMenuOpen && accounts.length > 0 && (
               <div
+                ref={accountsMenuRef}
+                role="menu"
                 onClick={(e) => e.stopPropagation()}
-                className="absolute left-0 top-9 z-40 w-[304px] max-w-[88vw] p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in"
+                className="absolute left-0 top-9 z-40 w-[304px] max-w-[88vw] p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in desktop-no-drag"
               >
                 <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 border-b border-black/[0.06] dark:border-white/[0.08]">
                   <span className="text-[11px] font-semibold text-[#6e6e73] dark:text-tg-muted">
@@ -364,6 +391,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                     return (
                       <div
                         key={acc.id}
+                        role="menuitem"
                         onClick={() => {
                           setAccountsMenuOpen(false);
                           onEditAccount?.(acc);
@@ -556,8 +584,10 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
           {/* App 与功能下拉面板 */}
           {appMenuOpen && (
             <div
+              ref={appMenuRef}
+              role="menu"
               onClick={(e) => e.stopPropagation()}
-              className="absolute right-0 top-9 z-40 w-58 p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in"
+              className="absolute right-0 top-9 z-40 w-58 p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in desktop-no-drag"
             >
               <button
                 type="button"
@@ -848,8 +878,10 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
             {/* ChatInbox 风格「聊天 ▾」半透明毛玻璃综合筛选浮层 */}
             {filterMenuOpen && (
               <div
+                ref={filterMenuRef}
+                role="menu"
                 onClick={(e) => e.stopPropagation()}
-                className="absolute left-0 top-8 z-40 w-64 max-h-[76vh] overflow-y-auto p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in"
+                className="absolute left-0 top-8 z-40 w-64 max-h-[76vh] overflow-y-auto p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in desktop-no-drag"
               >
                 {quickFilters.map((f) => {
                   const active = viewMode === 'sender' && activeFolderId === 0 && folder === f.key;

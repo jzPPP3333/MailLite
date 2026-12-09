@@ -697,10 +697,15 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
                 `查看已添加邮箱详情与配置 (${accounts.length})`,
                 `View Connected Mailbox Details (${accounts.length})`
               ),
-              subtitle: tr(
-                '查看 IMAP/SMTP、认证方式、同步状态、代理与编辑账号配置',
-                'Inspect IMAP/SMTP, auth method, sync status, proxy & settings'
-              ),
+              subtitle: IS_LITE_EDITION
+                ? tr(
+                    '查看 IMAP、认证方式、同步状态、代理与编辑账号配置',
+                    'Inspect IMAP, auth method, sync status, proxy & settings'
+                  )
+                : tr(
+                    '查看 IMAP/SMTP、认证方式、同步状态、代理与编辑账号配置',
+                    'Inspect IMAP/SMTP, auth method, sync status, proxy & settings'
+                  ),
               icon: <SlidersHorizontal className="w-4 h-4 text-tg-accent" />,
               run: () => {
                 onClose();

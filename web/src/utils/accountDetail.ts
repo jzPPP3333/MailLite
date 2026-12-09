@@ -13,30 +13,86 @@ export interface AccountAuthSummary {
   detail: string;
 }
 
+const REDACTED_PROXY_PLACEHOLDER = '[redacted proxy]';
+
+function isValidProxyPort(portStr: string): boolean {
+  if (!/^\d{1,5}$/.test(portStr)) return false;
+  const port = Number(portStr);
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+function extractSafeHostPort(authority: string): string | null {
+  const hostPart = authority.split(/[/?#]/, 1)[0].trim();
+  if (!hostPart) return null;
+
+  if (hostPart.startsWith('[')) {
+    const match = hostPart.match(/^(\[[0-9a-fA-F:]+\])(?::(\d{1,5}))?$/);
+    if (!match) return null;
+    if (match[2] !== undefined && !isValidProxyPort(match[2])) return null;
+    return match[2] !== undefined ? `${match[1]}:${match[2]}` : match[1];
+  }
+
+  // 非 IPv6 禁止多个冒号，防止把残留凭据片段原样返回
+  const colonCount = (hostPart.match(/:/g) || []).length;
+  if (colonCount > 1) return null;
+
+  const [host, port] = hostPart.split(':');
+  if (!host || !/^[A-Za-z0-9.-]+$/.test(host)) return null;
+  if (port !== undefined && !isValidProxyPort(port)) return null;
+  return port !== undefined ? `${host}:${port}` : host;
+}
+
 /**
- * 脱敏展示代理端点：隐藏凭据（user:pass@ 或 ip:port:user:pass），仅保留协议与主机端口。
+ * 脱敏展示代理端点（fail-closed）：隐藏凭据（user:pass@ 或 [scheme]ip:port:user:pass），仅保留协议与主机端口。
  */
 export function maskProxyEndpoint(raw?: string): string {
   const s = (raw || '').trim();
   if (!s) return '';
 
-  // 兼容静态代理四段导出格式 host:port:user:pass（非 URL 形式）
-  if (!s.includes('://') && !s.includes('@') && !s.startsWith('[')) {
-    const parts = s.split(':');
-    if (parts.length === 4 && parts[0] && /^\d{1,5}$/.test(parts[1])) {
-      return `${parts[0]}:${parts[1]}`;
+  const schemeMatch = s.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)(.*)$/);
+  const scheme = schemeMatch ? schemeMatch[1] : '';
+  const rest = schemeMatch ? schemeMatch[2] : s;
+
+  // 兼容带可选协议前缀及密码含冒号的静态代理四段+导出格式 [scheme]host:port:user:pass...
+  if (!rest.includes('@') && !rest.startsWith('[')) {
+    const cleanedRest = rest.replace(/\/+$/, '');
+    const parts = cleanedRest.split(':');
+    if (
+      parts.length >= 4 &&
+      parts[0] &&
+      /^[A-Za-z0-9.-]+$/.test(parts[0]) &&
+      isValidProxyPort(parts[1])
+    ) {
+      return `${scheme}${parts[0]}:${parts[1]}`;
     }
   }
 
   try {
-    const withScheme = s.includes('://') ? s : `http://${s}`;
+    const withScheme = scheme ? s : `http://${s}`;
     const u = new URL(withScheme);
-    if (!s.includes('://')) {
+    // 密码中若含斜杠导致 URL 解析错位（@ 落入路径/查询/锚点），转入 fail-closed 兜底剥离
+    if (
+      !u.host ||
+      u.pathname.includes('@') ||
+      u.search.includes('@') ||
+      u.hash.includes('@')
+    ) {
+      throw new Error('ambiguous proxy url');
+    }
+    if (!scheme) {
       return u.host;
     }
     return `${u.protocol}//${u.host}`;
   } catch {
-    return s.replace(/\/\/[^/@]+@/, '//');
+    const lastAt = rest.lastIndexOf('@');
+    if (lastAt >= 0) {
+      const stripped = rest.slice(lastAt + 1);
+      const safeHostPort = extractSafeHostPort(stripped);
+      if (safeHostPort) {
+        return `${scheme}${safeHostPort}`;
+      }
+    }
+    return REDACTED_PROXY_PLACEHOLDER;
   }
 }
 

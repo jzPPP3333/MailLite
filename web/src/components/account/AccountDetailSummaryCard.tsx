@@ -41,14 +41,28 @@ export const AccountDetailSummaryCard: React.FC<AccountDetailSummaryCardProps> =
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    if (syncTimerRef.current) {
+      clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
     setCopiedEmail(false);
     setTriggeringSync(false);
   }, [account.id]);
 
   useEffect(() => {
     return () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      if (syncTimerRef.current) {
+        clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -167,7 +181,7 @@ export const AccountDetailSummaryCard: React.FC<AccountDetailSummaryCardProps> =
             {authSummary.title}
           </div>
           <div
-            title={account.oauth_client_id || authSummary.detail}
+            title={authSummary.detail}
             className="text-[10.5px] text-slate-500 dark:text-tg-muted truncate"
           >
             {authSummary.detail}

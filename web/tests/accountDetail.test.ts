@@ -58,6 +58,31 @@ assert.equal(
 );
 assert.equal(maskProxyEndpoint(''), '');
 
+// 1b. 代理脱敏绕过回归（fail-closed：密码含 / 或 :、带协议四段格式、越界端口均绝不泄露凭据）
+const slashPwdMasked = maskProxyEndpoint('socks5://secretuser:p/ass@10.0.0.8:1080');
+assert.equal(slashPwdMasked, 'socks5://10.0.0.8:1080');
+assert.ok(!slashPwdMasked.includes('secretuser') && !slashPwdMasked.includes('p/ass'));
+
+const colonPwdMasked = maskProxyEndpoint('203.0.113.5:8080:myuser:my:pass');
+assert.equal(colonPwdMasked, '203.0.113.5:8080');
+assert.ok(!colonPwdMasked.includes('myuser') && !colonPwdMasked.includes('pass'));
+
+const schemeFourPartMasked = maskProxyEndpoint('socks5://203.0.113.5:8080:myuser:mypass');
+assert.equal(schemeFourPartMasked, 'socks5://203.0.113.5:8080');
+assert.ok(!schemeFourPartMasked.includes('myuser') && !schemeFourPartMasked.includes('mypass'));
+
+const badPortMasked = maskProxyEndpoint('secretuser:secretpass@10.0.0.8:99999');
+assert.equal(badPortMasked, '[redacted proxy]');
+assert.ok(!badPortMasked.includes('secretuser') && !badPortMasked.includes('secretpass'));
+
+const ambiguousSlashPortMasked = maskProxyEndpoint('socks5://secretuser:80/ass@10.0.0.8:1080');
+assert.equal(ambiguousSlashPortMasked, 'socks5://10.0.0.8:1080');
+assert.ok(!ambiguousSlashPortMasked.includes('secretuser') && !ambiguousSlashPortMasked.includes('ass'));
+
+const malformedMasked = maskProxyEndpoint('secretuser:secretpass');
+assert.equal(malformedMasked, '[redacted proxy]');
+assert.ok(!malformedMasked.includes('secretuser') && !malformedMasked.includes('secretpass'));
+
 // 2. OAuth Client ID 脱敏
 assert.equal(
   maskOAuthClientId('12345678-aaaa-bbbb-cccc-1234567890ab'),
