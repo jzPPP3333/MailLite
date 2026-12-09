@@ -51,7 +51,7 @@ strings ./maillite-lite-* | grep -E "(translate\.google|api\.telegram\.org|api\.
 - **Three-pane list and sender-grouped chat view**: Use `/` for a resizable 3-pane inbox or `/tg` (`TeleMail`) for sender-grouped threads; both paginate on scroll, and loading older mail in `/tg` keeps your reading position anchored.
 - **Separate Inbox, Sent, and Spam**: Spam is kept out of the main inbox by default, while the OTP view still checks across folders so verification emails caught by spam filters are not missed.
 - **Simple forms & secondary menus**: Adding an account asks only for email and app password up front (host, port, and proxy fold under Advanced Options); layout switches, image rules, and `.eml` export live in `⋯` and `⌘K`.
-- **Offline icons, context menu & thumbnails**: Shares a graphite dark palette across `/` and `/tg` with 26 offline SVG brand icons; `/tg` adds right-click bubble menus, compact quoted thumbnails, inline attachment previews, and a 5-second `Undo` bar.
+- **Offline icons, context menu & media strip**: Shares a graphite dark palette with 26 offline SVG brand icons; `/tg` adds right-click menus, a 76px image/video strip with index badges, lightbox playback, contact aliases, and 5-second `Undo`.
 - **Two-way compose, threading & drafts (Full)**: `/` and `/tg` share a composer (required subject) with `Reply-To` and multi-turn `References`, `Cc / Bcc` (`Bcc` stripped), numbered draft image thumbnails, video/file paste, `Sent` sync, and direct feedback.
 
 ### Cross-Platform Desktop App (Wails v3)
@@ -105,7 +105,7 @@ brew services start maillite
 
 Or download a standalone binary archive from [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest):
 ```bash
-tar -xzf maillite-full-v1.3.3-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.4-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # Listens on 18888 (loopback guard active); opens http://127.0.0.1:18888
 ./maillite-full-darwin-arm64 service install     # macOS LaunchAgent service: install | status | uninstall
