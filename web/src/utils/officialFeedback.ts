@@ -23,6 +23,7 @@ export interface FeedbackVersionSelection {
 }
 
 export const FEEDBACK_FALLBACK_RELEASE_VERSIONS: readonly string[] = [
+  'v1.3.6',
   'v1.3.5',
   'v1.3.4',
   'v1.3.3',
