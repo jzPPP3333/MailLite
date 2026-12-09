@@ -32,6 +32,7 @@ import {
   shouldAutoSwitchToOutlookOAuth,
 } from '../../utils/outlookOAuthState';
 import { ProviderBadge } from '../ProviderBadge';
+import { AccountDetailSummaryCard } from './AccountDetailSummaryCard';
 import { FullSyncSection } from './FullSyncSection';
 import {
   OutlookOAuthPanel,
@@ -45,6 +46,7 @@ export interface SingleAccountFormProps {
   localizedPresets: ProviderPreset[];
   onBackToPicker: () => void;
   onSaved: () => void;
+  onSyncAccount?: (id: number) => void;
   onCompletedCurrentAccount?: (completedEmail: string) => boolean;
   onClose: () => void;
 }
@@ -56,6 +58,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   localizedPresets,
   onBackToPicker,
   onSaved,
+  onSyncAccount,
   onCompletedCurrentAccount,
   onClose,
 }) => {
