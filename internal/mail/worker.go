@@ -799,7 +799,8 @@ func (w *AccountWorker) getOAuthAccessToken(ctx context.Context, acc *store.Acco
 		return "", err
 	}
 	if !forceRefresh && strings.TrimSpace(cred.AccessToken) != "" &&
-		!cred.ExpiresAt.IsZero() && time.Now().UTC().Add(oauthTokenRefreshLeadTime).Before(cred.ExpiresAt) {
+		!cred.ExpiresAt.IsZero() && time.Now().UTC().Add(oauthTokenRefreshLeadTime).Before(cred.ExpiresAt) &&
+		isTokenSuitableForOutlookIMAP(cred.AccessToken, cred.Scope) {
 		return cred.AccessToken, nil
 	}
 	settings, _ := w.store.GetSettings()

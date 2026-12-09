@@ -241,3 +241,87 @@ export function shouldAutoSwitchToOutlookOAuth(params: {
   }
   return false;
 }
+
+export type OutlookPostAuthAction =
+  | 'auto_save'
+  | 'email_mismatch'
+  | 'need_email'
+  | 'manual_save';
+
+/**
+ * 计算 Microsoft OAuth2 浏览器/设备码授权回调完成后的表单后续动作：
+ * - 新建账号且有明确无冲突邮箱（且无代理缺失等阻断）时，自动落库完成添加，避免用户回到 App 看不见邮箱；
+ * - 若表单手填邮箱与微软实际登录账号不一致，阻止盲目错配落库并提示用户一键采用实际授权账号；
+ * - 若未解析出邮箱且表单留空，聚焦邮箱框提醒补全；
+ * - 编辑已有账号时保留手动「验证并重新连接 / 保存」确认节奏。
+ */
+export function resolveOutlookPostAuthAction(params: {
+  isEditing: boolean;
+  currentEmail?: string | null;
+  editingAccountEmail?: string | null;
+  resolvedEmail?: string | null;
+  hasBlockingFormError?: boolean;
+}): {
+  action: OutlookPostAuthAction;
+  effectiveEmail: string;
+  mismatch: boolean;
+} {
+  const typed = (params.currentEmail || '').trim();
+  const resolved = (params.resolvedEmail || '').trim();
+  const editingEmail = (params.editingAccountEmail || '').trim();
+
+  if (params.isEditing) {
+    const target = typed || editingEmail;
+    const mismatch = Boolean(
+      target && resolved && target.toLowerCase() !== resolved.toLowerCase()
+    );
+    return {
+      action: 'manual_save',
+      effectiveEmail: target || resolved,
+      mismatch,
+    };
+  }
+
+  if (typed && resolved && typed.toLowerCase() !== resolved.toLowerCase()) {
+    return {
+      action: 'email_mismatch',
+      effectiveEmail: typed,
+      mismatch: true,
+    };
+  }
+
+  const effectiveEmail = typed || resolved;
+  if (!effectiveEmail) {
+    return {
+      action: 'need_email',
+      effectiveEmail: '',
+      mismatch: false,
+    };
+  }
+  if (params.hasBlockingFormError) {
+    return {
+      action: 'manual_save',
+      effectiveEmail,
+      mismatch: false,
+    };
+  }
+  return {
+    action: 'auto_save',
+    effectiveEmail,
+    mismatch: false,
+  };
+}
+
+/**
+ * 判断 OAuth 轮询接口抛出的异常是否属于明确不可恢复的终态错误（如会话已过期/不存在），
+ * 命中后应立即停止静默转圈并引导用户重新发起授权。
+ */
+export function isTerminalOAuthPollError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('授权会话不存在') ||
+    msg.includes('已过期') ||
+    msg.includes('404') ||
+    msg.includes('not found')
+  );
+}

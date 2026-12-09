@@ -29,6 +29,7 @@ import {
   hasNonCommonGlobalTenant,
   isOutlookTenantPreset,
   isPublicCompatOutlookClientId,
+  isTerminalOAuthPollError,
   resolveEffectiveOutlookClientId,
   resolveEffectiveTenantLabel,
   resolveTenantForSubmit,
@@ -75,6 +76,12 @@ export interface OutlookOAuthPanelProps {
   } | null;
   onAuthorized: (res: OutlookOAuthAuthorizedPayload) => void;
   onClearAuthorized: () => void;
+  autoSaving?: boolean;
+  emailMismatch?: {
+    typedEmail: string;
+    resolvedEmail: string;
+    onUseResolvedEmail: () => void;
+  } | null;
   isReauthNeeded?: boolean;
   inputCls: string;
 }
@@ -125,6 +132,8 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
   authorizedMeta,
   onAuthorized,
   onClearAuthorized,
+  autoSaving,
+  emailMismatch,
   isReauthNeeded,
   inputCls,
 }) => {
@@ -268,15 +277,16 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
     };
   }, []);
 
-  // 轮询待授权 Flow 状态（仅依赖 flow_id 与 status，避免重渲染反复重置定时器及竞态复活旧流）
+  // 轮询 + SSE 实时事件 + 切回窗口聚焦立即同步待授权 Flow 状态（规避桌面端后台定时器节流与静默失联）
   const activeFlowId = flow?.flow_id;
   const activeFlowStatus = flow?.status;
   useEffect(() => {
     if (!activeFlowId || activeFlowStatus !== 'pending') return;
     let disposed = false;
     let inFlight = false;
+    let consecutiveErrors = 0;
 
-    const timer = window.setInterval(async () => {
+    const pollOnce = async () => {
       if (
         disposed ||
         inFlight ||
@@ -292,6 +302,7 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
       inFlight = true;
       try {
         const snap = await api.getOutlookOAuthFlow(activeFlowId);
+        consecutiveErrors = 0;
         if (
           !shouldAcceptOAuthFlowPollResult({
             disposed,
@@ -325,16 +336,65 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
               )
           );
         }
-      } catch {
-        // 轮询偶发抖动忽略，等待下一次
+      } catch (err: unknown) {
+        consecutiveErrors += 1;
+        if (
+          (isTerminalOAuthPollError(err) || consecutiveErrors >= 6) &&
+          shouldAcceptOAuthFlowPollResult({
+            disposed,
+            mounted: mountedRef.current,
+            activeFlowId: activeFlowIdRef.current,
+            flowId: activeFlowId,
+          })
+        ) {
+          activeFlowIdRef.current = null;
+          flowRef.current = null;
+          setFlow(null);
+          setFlowError(
+            isTerminalOAuthPollError(err)
+              ? trRef.current(
+                  '授权会话已过期或服务已重启，请重新点击「使用 Microsoft 浏览器登录」。',
+                  'Authorization session expired or service restarted. Please click "Sign in with Microsoft" again.'
+                )
+              : trRef.current(
+                  '查询授权状态多次失败，请检查本地服务连接后重新授权。',
+                  'Failed to check authorization status repeatedly. Please retry sign-in.'
+                )
+          );
+        }
       } finally {
         inFlight = false;
       }
+    };
+
+    const onWindowFocus = () => {
+      void pollOnce();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void pollOnce();
+      }
+    };
+    const onFlowPush = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ flow_id?: string }>).detail;
+      if (!detail?.flow_id || detail.flow_id === activeFlowId) {
+        void pollOnce();
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void pollOnce();
     }, 1200);
+    window.addEventListener('focus', onWindowFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('maillite:oauth-flow-updated', onFlowPush);
 
     return () => {
       disposed = true;
       window.clearInterval(timer);
+      window.removeEventListener('focus', onWindowFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('maillite:oauth-flow-updated', onFlowPush);
     };
   }, [activeFlowId, activeFlowStatus]);
 
@@ -677,42 +737,84 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
 
       {/* 本轮刚完成浏览器/设备码授权的绿卡 */}
       {oauthTicket && (
-        <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/90 text-emerald-950 dark:border-emerald-500/35 dark:bg-emerald-950/35 dark:text-emerald-100 flex items-start justify-between gap-2">
-          <div className="flex items-start gap-2 min-w-0">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-            <div className="space-y-0.5 text-[11.5px] min-w-0">
-              <div className="font-semibold text-emerald-900 dark:text-emerald-200">
-                {tr(
-                  'Microsoft OAuth2 授权成功，凭证已就绪',
-                  'Microsoft OAuth2 Authorized'
-                )}
-              </div>
-              <div className="text-[11px] opacity-90 break-words">
-                {authorizedMeta?.resolvedEmail
-                  ? tr(
-                      `授权账号：${authorizedMeta.resolvedEmail}`,
-                      `Signed in as: ${authorizedMeta.resolvedEmail}`
-                    )
-                  : tr('点击右下角保存即可完成接入', 'Click Save below to finish setup')}
-                {authorizedMeta?.expiresAt
-                  ? ` · ${formatExpiryLabel(authorizedMeta.expiresAt, tr)}`
-                  : ''}
+        <div className="space-y-2">
+          <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/90 text-emerald-950 dark:border-emerald-500/35 dark:bg-emerald-950/35 dark:text-emerald-100 flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              {autoSaving ? (
+                <Loader2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5 animate-spin" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+              )}
+              <div className="space-y-0.5 text-[11.5px] min-w-0">
+                <div className="font-semibold text-emerald-900 dark:text-emerald-200">
+                  {autoSaving
+                    ? tr(
+                        'Microsoft OAuth2 授权成功，正在自动添加邮箱…',
+                        'Microsoft OAuth2 Authorized — adding mailbox…'
+                      )
+                    : tr(
+                        'Microsoft OAuth2 授权成功，尚未保存（请点击右下角保存）',
+                        'Microsoft OAuth2 Authorized (Click Save below to finish)'
+                      )}
+                </div>
+                <div className="text-[11px] opacity-90 break-words">
+                  {authorizedMeta?.resolvedEmail
+                    ? tr(
+                        `授权账号：${authorizedMeta.resolvedEmail}`,
+                        `Signed in as: ${authorizedMeta.resolvedEmail}`
+                      )
+                    : tr(
+                        '请确认上方邮箱地址后点击右下角「保存」完成接入',
+                        'Confirm email address above and click Save below'
+                      )}
+                  {authorizedMeta?.expiresAt
+                    ? ` · ${formatExpiryLabel(authorizedMeta.expiresAt, tr)}`
+                    : ''}
+                </div>
               </div>
             </div>
+            {!autoSaving && (
+              <button
+                type="button"
+                onClick={() => {
+                  startSeqRef.current += 1;
+                  activeFlowIdRef.current = null;
+                  flowRef.current = null;
+                  setFlow(null);
+                  onClearAuthorized();
+                }}
+                className="text-[11px] font-medium text-emerald-800 dark:text-emerald-200 hover:underline shrink-0 cursor-pointer"
+              >
+                {tr('重新授权', 'Re-auth')}
+              </button>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              startSeqRef.current += 1;
-              activeFlowIdRef.current = null;
-              flowRef.current = null;
-              setFlow(null);
-              onClearAuthorized();
-            }}
-            className="text-[11px] font-medium text-emerald-800 dark:text-emerald-200 hover:underline shrink-0 cursor-pointer"
-          >
-            {tr('重新授权', 'Re-auth')}
-          </button>
+
+          {emailMismatch && (
+            <div className="p-2.5 rounded-xl border border-amber-200/90 bg-amber-50/90 text-amber-950 dark:border-amber-500/35 dark:bg-amber-500/12 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+              <span className="leading-relaxed">
+                {tr(
+                  `上方填写的邮箱（${emailMismatch.typedEmail}）与浏览器实际登录的 Microsoft 账号（${emailMismatch.resolvedEmail}）不一致，直接连接会被微软拒绝。`,
+                  `Entered email (${emailMismatch.typedEmail}) differs from the Microsoft account you signed in with (${emailMismatch.resolvedEmail}); IMAP auth will fail unless they match.`
+                )}
+              </span>
+              <button
+                type="button"
+                disabled={autoSaving}
+                onClick={emailMismatch.onUseResolvedEmail}
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <span>
+                  {editingAccount
+                    ? tr(`改用 ${emailMismatch.resolvedEmail}`, `Use ${emailMismatch.resolvedEmail}`)
+                    : tr(
+                        `改用 ${emailMismatch.resolvedEmail} 并添加`,
+                        `Use ${emailMismatch.resolvedEmail} & Add`
+                      )}
+                </span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 

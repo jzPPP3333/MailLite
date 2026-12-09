@@ -1289,3 +1289,266 @@ func TestDeviceCodeFlowTTLClampAndTimeout(t *testing.T) {
 	cur, _ := mgr.GetOutlookOAuthFlow(snapShort.FlowID)
 	t.Fatalf("device_code expires_in=1s 应按期超时进入 failed，实际状态: %+v", cur)
 }
+
+func buildFakeJWTWithClaims(claims map[string]any) string {
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
+	body, _ := json.Marshal(claims)
+	return hdr + "." + base64.RawURLEncoding.EncodeToString(body) + ".sig"
+}
+
+func TestBuildRefreshScopeCandidatesStripsOIDCScopes(t *testing.T) {
+	raw := ScopeOutlookIMAP + " " + ScopeOutlookSMTP + " offline_access openid email profile"
+	cands := buildRefreshScopeCandidates(raw)
+	if len(cands) == 0 {
+		t.Fatal("buildRefreshScopeCandidates 不应为空")
+	}
+	for _, c := range cands {
+		lower := strings.ToLower(c)
+		if strings.Contains(lower, "openid") || strings.Contains(lower, " profile") || strings.Contains(lower, " email") {
+			t.Fatalf("刷新候选作用域不应混带 OIDC 身份 scope，避免污染 Outlook IMAP 受众: %q", c)
+		}
+	}
+}
+
+func TestExtractEmailFromTokensFallbacks(t *testing.T) {
+	// 1. id_token 仅含 unique_name 且带 base64 padding
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`))
+	paddedPayload := base64.URLEncoding.EncodeToString([]byte(`{"unique_name":"Padded.User@Outlook.com"}`))
+	if got := extractEmailFromTokens(hdr+"."+paddedPayload+".sig", ""); got != "padded.user@outlook.com" {
+		t.Fatalf("应兼容带 padding 的 unique_name claim，got %q", got)
+	}
+
+	// 2. id_token 含 emails 数组
+	emailsJWT := buildFakeJWTWithClaims(map[string]any{
+		"emails": []string{"array.user@hotmail.com"},
+	})
+	if got := extractEmailFromTokens(emailsJWT, ""); got != "array.user@hotmail.com" {
+		t.Fatalf("应支持 emails 数组提取，got %q", got)
+	}
+
+	// 3. id_token 为空时兜底从 access_token JWT 提取
+	accJWT := buildFakeJWTWithClaims(map[string]any{
+		"aud": "https://outlook.office.com",
+		"upn": "fallback.access@outlook.com",
+	})
+	if got := extractEmailFromTokens("", accJWT); got != "fallback.access@outlook.com" {
+		t.Fatalf("id_token 为空时应从 access_token JWT 兜底提取邮箱，got %q", got)
+	}
+}
+
+func TestFinalizeFlowAutoRefreshesGraphAudienceTokenAndBroadcastsSSE(t *testing.T) {
+	_, mgr, _ := setupMailOAuthTestEnv(t)
+
+	evCh, unsub := mgr.hub.Subscribe()
+	defer unsub()
+
+	graphToken := buildFakeJWTWithClaims(map[string]any{
+		"aud": "https://graph.microsoft.com",
+		"scp": "User.Read",
+	})
+	outlookToken := buildFakeJWTWithClaims(map[string]any{
+		"aud": "https://outlook.office.com",
+		"scp": "IMAP.AccessAsUser.All",
+	})
+
+	var refreshCalled atomic.Int32
+	var seenRefreshScope atomic.Value
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.FormValue("grant_type") {
+		case "authorization_code":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token_type":    "Bearer",
+				"scope":         "openid email profile offline_access",
+				"expires_in":    3600,
+				"access_token":  graphToken,
+				"refresh_token": "M.C5xx_initial_rt",
+				"id_token":      buildFakeJWTWithEmail("msa.personal@outlook.com"),
+			})
+		case "refresh_token":
+			refreshCalled.Add(1)
+			seenRefreshScope.Store(r.FormValue("scope"))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token_type":    "Bearer",
+				"scope":         ScopeOutlookIMAP + " offline_access",
+				"expires_in":    3600,
+				"access_token":  outlookToken,
+				"refresh_token": "M.C5xx_outlook_imap_rt",
+			})
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer mockSrv.Close()
+
+	origBase := outlookOAuthBaseURL
+	outlookOAuthBaseURL = mockSrv.URL
+	defer func() {
+		mgr.Stop()
+		outlookOAuthBaseURL = origBase
+	}()
+
+	ctx := context.Background()
+	snap, err := mgr.StartOutlookOAuthFlow(ctx, StartOutlookAuthInput{
+		Mode:      "pkce",
+		ClientID:  "9e5f94bc-e8a4-4e73-b8be-63364c29d753",
+		ProxyMode: "direct",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	authU, _ := url.Parse(snap.AuthURL)
+	state := authU.Query().Get("state")
+	resp, err := http.Get(snap.RedirectURI + "/?code=authcode-graph-test&state=" + url.QueryEscape(state))
+	if err != nil {
+		t.Fatalf("回调请求失败: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("预期回调 HTTP 200，got %d", resp.StatusCode)
+	}
+
+	if refreshCalled.Load() != 1 {
+		t.Fatalf("检测到 Graph 受众令牌时应自动触发 1 次纯邮件 scope 补换，实际 %d", refreshCalled.Load())
+	}
+	if sc, _ := seenRefreshScope.Load().(string); strings.Contains(strings.ToLower(sc), "openid") {
+		t.Fatalf("补换刷新请求不应再混入 openid scope，got %q", sc)
+	}
+
+	after, err := mgr.GetOutlookOAuthFlow(snap.FlowID)
+	if err != nil || after.Status != "authorized" || after.OAuthTicket == "" {
+		t.Fatalf("授权流应已完成，got %+v err=%v", after, err)
+	}
+	if after.ResolvedEmail != "msa.personal@outlook.com" {
+		t.Fatalf("补换后仍应保留 id_token 解析出的邮箱，got %q", after.ResolvedEmail)
+	}
+
+	cred, resolvedEmail, err := mgr.PeekOAuthTicket(after.OAuthTicket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cred.AccessToken != outlookToken || cred.RefreshToken != "M.C5xx_outlook_imap_rt" || resolvedEmail != "msa.personal@outlook.com" {
+		t.Fatalf("票据应保存补换后的 Outlook IMAP 令牌与邮箱，got cred=%+v email=%q", cred, resolvedEmail)
+	}
+
+	// 验证脱敏 SSE oauth_flow_updated 广播送达且不含任何凭据明文
+	gotSSE := false
+	deadline := time.After(2 * time.Second)
+	for !gotSSE {
+		select {
+		case raw := <-evCh:
+			s := string(raw)
+			if strings.Contains(s, "oauth_flow_updated") && strings.Contains(s, snap.FlowID) {
+				if strings.Contains(s, after.OAuthTicket) || strings.Contains(s, "M.C5xx_") {
+					t.Fatalf("SSE 广播绝不能泄漏 ticket 或 refresh_token: %s", s)
+				}
+				gotSSE = true
+			}
+		case <-deadline:
+			t.Fatal("未收到 oauth_flow_updated SSE 实时广播")
+		}
+	}
+}
+
+func TestTestConnectionEmailMismatchDiagnostic(t *testing.T) {
+	_, mgr, _ := setupMailOAuthTestEnv(t)
+
+	oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token_type":    "Bearer",
+			"scope":         ScopeOutlookIMAP + " offline_access",
+			"expires_in":    3600,
+			"access_token":  "valid-outlook-access-token",
+			"refresh_token": "M.C5xx_rt",
+		})
+	}))
+	defer oauthSrv.Close()
+
+	origBase := outlookOAuthBaseURL
+	outlookOAuthBaseURL = oauthSrv.URL
+	defer func() {
+		mgr.Stop()
+		outlookOAuthBaseURL = origBase
+	}()
+
+	srvTLSCfg, certPool := generateLoopbackTLSConfig(t)
+	origRootCAs := testIMAPTLSRootCAs
+	testIMAPTLSRootCAs = certPool
+	defer func() { testIMAPTLSRootCAs = origRootCAs }()
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", srvTLSCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	imapPort := ln.Addr().(*net.TCPAddr).Port
+
+	go func() {
+		for {
+			conn, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, _ = io.WriteString(c, "* OK [CAPABILITY IMAP4rev1 AUTH=XOAUTH2] Mock Outlook ready\r\n")
+				r := bufio.NewReader(c)
+				for {
+					line, rErr := r.ReadString('\n')
+					if rErr != nil {
+						return
+					}
+					parts := strings.Fields(strings.TrimSpace(line))
+					if len(parts) < 2 {
+						continue
+					}
+					tag, cmd := parts[0], strings.ToUpper(parts[1])
+					switch cmd {
+					case "AUTHENTICATE":
+						if len(parts) < 4 {
+							_, _ = io.WriteString(c, "+ \r\n")
+							_, _ = r.ReadString('\n')
+						}
+						_, _ = io.WriteString(c, tag+" NO AUTHENTICATE failed.\r\n")
+					case "CAPABILITY":
+						_, _ = io.WriteString(c, "* CAPABILITY IMAP4rev1 AUTH=XOAUTH2\r\n"+tag+" OK done\r\n")
+					default:
+						_, _ = io.WriteString(c, tag+" OK done\r\n")
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	ticketID, err := mgr.storeOAuthTicket(&store.OAuthCredentials{
+		Provider:     "microsoft",
+		ClientID:     "9e5f94bc-e8a4-4e73-b8be-63364c29d753",
+		Tenant:       "common",
+		RefreshToken: "M.C5xx_rt",
+		AccessToken:  "valid-outlook-access-token",
+		Scope:        ScopeOutlookIMAP + " offline_access",
+		ExpiresAt:    time.Now().Add(30 * time.Minute).UTC(),
+	}, "real.account@outlook.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res := mgr.TestConnection(context.Background(), TestConnectionInput{
+		Email:       "wrong.typed@outlook.com",
+		Provider:    "outlook",
+		IMAPHost:    "127.0.0.1",
+		IMAPPort:    imapPort,
+		AuthType:    store.AuthTypeOAuth2,
+		OAuthTicket: ticketID,
+		ProxyMode:   "direct",
+	})
+	if res.Success {
+		t.Fatalf("预期邮箱不一致时连接失败，实际成功: %+v", res)
+	}
+	if !strings.Contains(res.Error, "wrong.typed@outlook.com") || !strings.Contains(res.Error, "real.account@outlook.com") {
+		t.Fatalf("错误提示应明确指出填写邮箱与实际授权账号不一致，实际: %q", res.Error)
+	}
+}

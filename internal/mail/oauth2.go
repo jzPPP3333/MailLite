@@ -336,9 +336,60 @@ func stripSMTPScope(raw string) string {
 	return strings.Join(kept, " ")
 }
 
+func stripOIDCScopes(raw string) string {
+	var kept []string
+	for _, tok := range strings.Fields(raw) {
+		switch strings.ToLower(tok) {
+		case "openid", "email", "profile":
+			continue
+		default:
+			kept = append(kept, tok)
+		}
+	}
+	return strings.Join(kept, " ")
+}
+
 func hasIMAPScope(raw string) bool {
 	lower := strings.ToLower(raw)
 	return strings.Contains(lower, "imap.accessasuser.all")
+}
+
+func decodeJWTPayload(token string) map[string]any {
+	parts := strings.Split(strings.TrimSpace(token), ".")
+	if len(parts) < 2 {
+		return nil
+	}
+	seg := strings.TrimRight(parts[1], "=")
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(seg)
+	if err != nil {
+		return nil
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		return nil
+	}
+	return claims
+}
+
+func isTokenSuitableForOutlookIMAP(accessToken, grantedScope string) bool {
+	if claims := decodeJWTPayload(accessToken); claims != nil {
+		if aud, ok := claims["aud"].(string); ok {
+			lowerAud := strings.ToLower(strings.TrimSpace(aud))
+			if strings.Contains(lowerAud, "graph.microsoft.com") ||
+				lowerAud == "00000003-0000-0000-c000-000000000000" {
+				return false
+			}
+		}
+		if scp, ok := claims["scp"].(string); ok && strings.TrimSpace(scp) != "" {
+			if !hasIMAPScope(scp) {
+				return false
+			}
+		}
+	}
+	if sc := strings.TrimSpace(grantedScope); sc != "" && !hasIMAPScope(sc) {
+		return false
+	}
+	return true
 }
 
 func postOutlookTokenForm(ctx context.Context, httpCli *http.Client, endpoint string, form url.Values) (*outlookTokenResponse, error) {
@@ -474,10 +525,12 @@ func buildRefreshScopeCandidates(existingScope string) []string {
 		}
 	}
 
-	trimmed := strings.TrimSpace(existingScope)
+	trimmed := stripOIDCScopes(strings.TrimSpace(existingScope))
 	if trimmed != "" {
 		if config.IsLite {
-			add(stripSMTPScope(trimmed))
+			if stripped := stripSMTPScope(trimmed); stripped != "" {
+				add(stripped)
+			}
 		} else {
 			add(trimmed)
 			if stripped := stripSMTPScope(trimmed); stripped != "" && stripped != trimmed {
@@ -518,7 +571,8 @@ func (m *Manager) GetValidOAuthAccessToken(ctx context.Context, acc *store.Accou
 
 	now := time.Now().UTC()
 	if !forceRefresh && strings.TrimSpace(cred.AccessToken) != "" &&
-		!cred.ExpiresAt.IsZero() && now.Add(oauthTokenRefreshLeadTime).Before(cred.ExpiresAt) {
+		!cred.ExpiresAt.IsZero() && now.Add(oauthTokenRefreshLeadTime).Before(cred.ExpiresAt) &&
+		isTokenSuitableForOutlookIMAP(cred.AccessToken, cred.Scope) {
 		return cred.AccessToken, cred, nil
 	}
 
@@ -599,7 +653,8 @@ func (m *Manager) ResolveOAuthCredentialsFromInput(ctx context.Context, in *stor
 			in.OAuthExpiresAt = cred.ExpiresAt.UTC().Format(time.RFC3339)
 		}
 		if !forceRefresh && strings.TrimSpace(cred.AccessToken) != "" &&
-			!cred.ExpiresAt.IsZero() && time.Now().UTC().Add(oauthTokenRefreshLeadTime).Before(cred.ExpiresAt) {
+			!cred.ExpiresAt.IsZero() && time.Now().UTC().Add(oauthTokenRefreshLeadTime).Before(cred.ExpiresAt) &&
+			isTokenSuitableForOutlookIMAP(cred.AccessToken, cred.Scope) {
 			return cred, nil
 		}
 		httpCli, _, err := newOAuthHTTPClient(in.ProxyMode, in.CustomProxy, settings.GlobalProxy, 20*time.Second)
@@ -729,10 +784,11 @@ type outlookOAuthFlow struct {
 	errMsg           string
 	createdAt        time.Time
 	expiresAt        time.Time
-	cancel           context.CancelFunc
-	pollDone         chan struct{}
-	callbackSrv      *http.Server
-	callbackListener net.Listener
+	cancel             context.CancelFunc
+	pollDone           chan struct{}
+	callbackSrv        *http.Server
+	callbackListener   net.Listener
+	callbackListenerV6 net.Listener
 }
 
 func randomBase64URL(numBytes int) (string, error) {
@@ -748,30 +804,40 @@ func computePKCEChallenge(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-func extractEmailFromIDToken(idToken string) string {
-	parts := strings.Split(strings.TrimSpace(idToken), ".")
-	if len(parts) < 2 {
+func extractEmailFromJWTClaims(claims map[string]any) string {
+	if claims == nil {
 		return ""
 	}
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return ""
+	for _, key := range []string{"email", "preferred_username", "upn", "unique_name"} {
+		if v, ok := claims[key].(string); ok {
+			s := strings.ToLower(strings.TrimSpace(v))
+			if strings.Contains(s, "@") && !strings.ContainsAny(s, " \t\r\n") {
+				return s
+			}
+		}
 	}
-	var claims struct {
-		Email             string `json:"email"`
-		PreferredUsername string `json:"preferred_username"`
-		UPN               string `json:"upn"`
-	}
-	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
-		return ""
-	}
-	for _, cand := range []string{claims.Email, claims.PreferredUsername, claims.UPN} {
-		s := strings.ToLower(strings.TrimSpace(cand))
-		if strings.Contains(s, "@") && !strings.ContainsAny(s, " \t\r\n") {
-			return s
+	if arr, ok := claims["emails"].([]any); ok {
+		for _, item := range arr {
+			if v, ok := item.(string); ok {
+				s := strings.ToLower(strings.TrimSpace(v))
+				if strings.Contains(s, "@") && !strings.ContainsAny(s, " \t\r\n") {
+					return s
+				}
+			}
 		}
 	}
 	return ""
+}
+
+func extractEmailFromIDToken(idToken string) string {
+	return extractEmailFromJWTClaims(decodeJWTPayload(idToken))
+}
+
+func extractEmailFromTokens(idToken, accessToken string) string {
+	if em := extractEmailFromIDToken(idToken); em != "" {
+		return em
+	}
+	return extractEmailFromJWTClaims(decodeJWTPayload(accessToken))
 }
 
 type pkceExchangeParams struct {
@@ -871,10 +937,12 @@ func (f *outlookOAuthFlow) stop() {
 	pollDone := f.pollDone
 	srv := f.callbackSrv
 	ln := f.callbackListener
+	lnV6 := f.callbackListenerV6
 	f.cancel = nil
 	f.pollDone = nil
 	f.callbackSrv = nil
 	f.callbackListener = nil
+	f.callbackListenerV6 = nil
 	// 停止时立即清零内存中的临时敏感字段
 	f.codeVerifier = ""
 	f.clientSecret = ""
@@ -892,9 +960,22 @@ func (f *outlookOAuthFlow) stop() {
 	if ln != nil {
 		_ = ln.Close()
 	}
+	if lnV6 != nil {
+		_ = lnV6.Close()
+	}
 	if pollDone != nil {
 		<-pollDone
 	}
+}
+
+func (m *Manager) notifyOAuthFlowUpdated(flowID, status string) {
+	if m == nil || m.hub == nil || strings.TrimSpace(flowID) == "" {
+		return
+	}
+	m.hub.Broadcast("oauth_flow_updated", map[string]any{
+		"flow_id": flowID,
+		"status":  status,
+	})
 }
 
 func (f *outlookOAuthFlow) snapshot() OutlookAuthFlowSnapshot {
@@ -1258,6 +1339,13 @@ func (m *Manager) StartOutlookOAuthFlow(ctx context.Context, in StartOutlookAuth
 			go func() {
 				_ = srv.Serve(ln)
 			}()
+			// 尽力同端口绑定 IPv6 回环 [::1]，避免部分系统/浏览器优先将 localhost 解析到 ::1 时回调受阻
+			if lnV6, v6Err := net.Listen("tcp6", fmt.Sprintf("[::1]:%d", port)); v6Err == nil {
+				fl.callbackListenerV6 = lnV6
+				go func() {
+					_ = srv.Serve(lnV6)
+				}()
+			}
 			go func() {
 				<-flowCtx.Done()
 				fl.stop()
@@ -1521,9 +1609,9 @@ func (m *Manager) handleLocalPKCECallbackHTTP(fl *outlookOAuthFlow, w http.Respo
 		alreadyAuth, accepted, expiredNow, failErr := fl.failPKCEFromCallback(true, state, errText)
 		if alreadyAuth {
 			snap := fl.snapshot()
-			msg := "已完成 Outlook / Microsoft 365 OAuth2 授权，请关闭此页面返回 MailLite 保存或测试连接。"
+			msg := "已完成 Outlook / Microsoft 365 OAuth2 授权，请关闭此页面返回 MailLite 完成接入。"
 			if snap.ResolvedEmail != "" {
-				msg = fmt.Sprintf("账号 %s 已授权成功，请关闭此页面返回 MailLite。", snap.ResolvedEmail)
+				msg = fmt.Sprintf("账号 %s 已授权成功，MailLite 正在自动同步接入，请关闭此页面返回应用。", snap.ResolvedEmail)
 			}
 			writeOAuthResultHTML(w, http.StatusOK, true, "MailLite 授权成功", msg)
 			return
@@ -1531,12 +1619,14 @@ func (m *Manager) handleLocalPKCECallbackHTTP(fl *outlookOAuthFlow, w http.Respo
 		if failErr != nil {
 			writeOAuthResultHTML(w, http.StatusBadRequest, false, "授权状态校验失败", failErr.Error())
 			if expiredNow {
+				m.notifyOAuthFlowUpdated(fl.id, "failed")
 				go fl.stop()
 			}
 			return
 		}
 		writeOAuthResultHTML(w, http.StatusBadRequest, false, "Microsoft 授权未完成", errText)
 		if accepted {
+			m.notifyOAuthFlowUpdated(fl.id, "failed")
 			go fl.stop()
 		}
 		return
@@ -1551,9 +1641,9 @@ func (m *Manager) handleLocalPKCECallbackHTTP(fl *outlookOAuthFlow, w http.Respo
 	params, alreadyAuth, expiredNow, consumeErr := fl.tryConsumePKCE(true, state)
 	if alreadyAuth {
 		snap := fl.snapshot()
-		msg := "已完成 Outlook / Microsoft 365 OAuth2 授权，请关闭此页面返回 MailLite 保存或测试连接。"
+		msg := "已完成 Outlook / Microsoft 365 OAuth2 授权，请关闭此页面返回 MailLite 完成接入。"
 		if snap.ResolvedEmail != "" {
-			msg = fmt.Sprintf("账号 %s 已授权成功，请关闭此页面返回 MailLite。", snap.ResolvedEmail)
+			msg = fmt.Sprintf("账号 %s 已授权成功，MailLite 正在自动同步接入，请关闭此页面返回应用。", snap.ResolvedEmail)
 		}
 		writeOAuthResultHTML(w, http.StatusOK, true, "MailLite 授权成功", msg)
 		return
@@ -1561,20 +1651,24 @@ func (m *Manager) handleLocalPKCECallbackHTTP(fl *outlookOAuthFlow, w http.Respo
 	if consumeErr != nil {
 		writeOAuthResultHTML(w, http.StatusBadRequest, false, "授权状态校验失败", consumeErr.Error())
 		if expiredNow {
+			m.notifyOAuthFlowUpdated(fl.id, "failed")
 			go fl.stop()
 		}
 		return
 	}
 
-	if err := m.exchangeAuthorizationCode(r.Context(), fl, code, params); err != nil {
+	// 使用独立超时上下文换票，避免用户手快提前关闭浏览器标签导致 r.Context() 被取消而中断授权落盘
+	exchangeCtx, exchangeCancel := context.WithTimeout(m.ctx, 25*time.Second)
+	defer exchangeCancel()
+	if err := m.exchangeAuthorizationCode(exchangeCtx, fl, code, params); err != nil {
 		writeOAuthResultHTML(w, http.StatusBadGateway, false, "换取访问令牌失败", err.Error())
 		go fl.stop()
 		return
 	}
 	snap := fl.snapshot()
-	msg := "已完成 Outlook / Microsoft 365 OAuth2 授权，请关闭此页面返回 MailLite 保存或测试连接。"
+	msg := "已完成 Outlook / Microsoft 365 OAuth2 授权，请关闭此页面返回 MailLite 补充邮箱并保存。"
 	if snap.ResolvedEmail != "" {
-		msg = fmt.Sprintf("账号 %s 已授权成功，请关闭此页面返回 MailLite。", snap.ResolvedEmail)
+		msg = fmt.Sprintf("账号 %s 已授权成功，MailLite 正在自动同步接入，请关闭此页面返回应用。", snap.ResolvedEmail)
 	}
 	writeOAuthResultHTML(w, http.StatusOK, true, "MailLite 授权成功", msg)
 	go fl.stop()
@@ -1588,6 +1682,7 @@ func (m *Manager) exchangeAuthorizationCode(ctx context.Context, fl *outlookOAut
 			fl.errMsg = err.Error()
 		}
 		fl.mu.Unlock()
+		m.notifyOAuthFlowUpdated(fl.id, "failed")
 		return err
 	}
 
@@ -1614,7 +1709,7 @@ func (m *Manager) exchangeAuthorizationCode(ctx context.Context, fl *outlookOAut
 		return markFailed(err)
 	}
 
-	return m.finalizeFlowWithTokenResponse(fl, params.clientID, params.clientSecret, params.tenant, params.scope, tokResp)
+	return m.finalizeFlowWithTokenResponse(ctx, httpCli, fl, params.clientID, params.clientSecret, params.tenant, params.scope, tokResp)
 }
 
 func (m *Manager) pollDeviceCodeFlow(ctx context.Context, cancel context.CancelFunc, fl *outlookOAuthFlow, pollDone chan struct{}, deviceCode string, initialInterval int) {
@@ -1678,7 +1773,7 @@ func (m *Manager) pollDeviceCodeFlow(ctx context.Context, cancel context.CancelF
 
 		tokResp, tErr := postOutlookTokenForm(ctx, httpCli, buildOutlookTokenEndpoint(tenant), form)
 		if tErr == nil {
-			_ = m.finalizeFlowWithTokenResponse(fl, clientID, clientSecret, tenant, flowScope, tokResp)
+			_ = m.finalizeFlowWithTokenResponse(ctx, httpCli, fl, clientID, clientSecret, tenant, flowScope, tokResp)
 			return
 		}
 
@@ -1698,6 +1793,7 @@ func (m *Manager) pollDeviceCodeFlow(ctx context.Context, cancel context.CancelF
 				}
 				fl.clientSecret = ""
 				fl.mu.Unlock()
+				m.notifyOAuthFlowUpdated(fl.id, "failed")
 				return
 			}
 		}
@@ -1705,7 +1801,7 @@ func (m *Manager) pollDeviceCodeFlow(ctx context.Context, cancel context.CancelF
 	}
 }
 
-func (m *Manager) finalizeFlowWithTokenResponse(fl *outlookOAuthFlow, clientID, clientSecret, tenant, flowScope string, tokResp *outlookTokenResponse) error {
+func (m *Manager) finalizeFlowWithTokenResponse(ctx context.Context, httpCli *http.Client, fl *outlookOAuthFlow, clientID, clientSecret, tenant, flowScope string, tokResp *outlookTokenResponse) error {
 	if strings.TrimSpace(tokResp.RefreshToken) == "" {
 		err := errors.New("Microsoft 未返回 refresh_token，请确认已勾选 offline_access 权限后重试")
 		fl.mu.Lock()
@@ -1715,6 +1811,7 @@ func (m *Manager) finalizeFlowWithTokenResponse(fl *outlookOAuthFlow, clientID, 
 		}
 		fl.clientSecret = ""
 		fl.mu.Unlock()
+		m.notifyOAuthFlowUpdated(fl.id, "failed")
 		return err
 	}
 
@@ -1724,7 +1821,7 @@ func (m *Manager) finalizeFlowWithTokenResponse(fl *outlookOAuthFlow, clientID, 
 		expiresIn = 3600
 	}
 	exp := now.Add(time.Duration(expiresIn) * time.Second)
-	resolvedEmail := extractEmailFromIDToken(tokResp.IDToken)
+	resolvedEmail := extractEmailFromTokens(tokResp.IDToken, tokResp.AccessToken)
 
 	scope := strings.TrimSpace(tokResp.Scope)
 	if scope == "" {
@@ -1743,6 +1840,25 @@ func (m *Manager) finalizeFlowWithTokenResponse(fl *outlookOAuthFlow, clientID, 
 		UpdatedAt:    now,
 	}
 
+	// 若首次换票因附带 OIDC 作用域（openid/email/profile）被微软签出 Graph 受众或缺 IMAP 权限的访问令牌，
+	// 立即利用刚获取的 RefreshToken 按纯净邮件协议作用域补换一次真正可用于 Outlook IMAP/SMTP 的 AccessToken。
+	if httpCli != nil && !isTokenSuitableForOutlookIMAP(cred.AccessToken, cred.Scope) {
+		mailCred := *cred
+		mailCred.Scope = stripOIDCScopes(flowScope)
+		if refreshed, rErr := refreshOutlookCredentialsWithClient(ctx, httpCli, &mailCred, clientID, tenant); rErr == nil && refreshed != nil {
+			cred = refreshed
+			if !refreshed.ExpiresAt.IsZero() {
+				exp = refreshed.ExpiresAt
+			}
+			if strings.TrimSpace(refreshed.Scope) != "" {
+				scope = strings.TrimSpace(refreshed.Scope)
+			}
+			if resolvedEmail == "" {
+				resolvedEmail = extractEmailFromTokens("", refreshed.AccessToken)
+			}
+		}
+	}
+
 	ticketID, err := m.storeOAuthTicket(cred, resolvedEmail)
 	if err != nil {
 		fl.mu.Lock()
@@ -1752,6 +1868,7 @@ func (m *Manager) finalizeFlowWithTokenResponse(fl *outlookOAuthFlow, clientID, 
 		}
 		fl.clientSecret = ""
 		fl.mu.Unlock()
+		m.notifyOAuthFlowUpdated(fl.id, "failed")
 		return err
 	}
 
@@ -1776,6 +1893,7 @@ func (m *Manager) finalizeFlowWithTokenResponse(fl *outlookOAuthFlow, clientID, 
 	fl.codeVerifier = ""
 	fl.clientSecret = ""
 	fl.mu.Unlock()
+	m.notifyOAuthFlowUpdated(fl.id, "authorized")
 	return nil
 }
 

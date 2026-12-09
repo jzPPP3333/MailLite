@@ -4,8 +4,10 @@ import {
   hasNonCommonGlobalTenant,
   isOutlookAccountEndpoint,
   isPublicCompatOutlookClientId,
+  isTerminalOAuthPollError,
   resolveEffectiveOutlookClientId,
   resolveEffectiveTenantLabel,
+  resolveOutlookPostAuthAction,
   resolveTenantForSubmit,
   resolveTenantSelectValue,
   shouldAcceptOAuthFlowPollResult,
@@ -405,6 +407,95 @@ function assert(cond: unknown, msg: string): void {
       'preferCustomApp=true must escape editing account Thunderbird compat clientId'
     );
   }
+}
+
+// 9. 授权回调完成后的自动落库与邮箱冲突守卫 + 轮询终态错误识别
+{
+  // 9.1 新建账号未手填邮箱但微软返回了 resolvedEmail -> 自动回填并自动保存
+  const autoFillSave = resolveOutlookPostAuthAction({
+    isEditing: false,
+    currentEmail: '',
+    resolvedEmail: 'alice@outlook.com',
+  });
+  assert(
+    autoFillSave.action === 'auto_save' &&
+      autoFillSave.effectiveEmail === 'alice@outlook.com' &&
+      autoFillSave.mismatch === false,
+    'new account with resolvedEmail should auto-save with resolved email'
+  );
+
+  // 9.2 新建账号手填邮箱与授权邮箱一致（忽略大小写）-> 自动保存
+  const matchingSave = resolveOutlookPostAuthAction({
+    isEditing: false,
+    currentEmail: 'Alice@Outlook.com ',
+    resolvedEmail: 'alice@outlook.com',
+  });
+  assert(
+    matchingSave.action === 'auto_save' &&
+      matchingSave.effectiveEmail === 'Alice@Outlook.com' &&
+      matchingSave.mismatch === false,
+    'new account with case-insensitive matching email should auto-save'
+  );
+
+  // 9.3 新建账号手填邮箱与授权账号不一致 -> 阻止错配保存并提示冲突
+  const mismatch = resolveOutlookPostAuthAction({
+    isEditing: false,
+    currentEmail: 'wrong@outlook.com',
+    resolvedEmail: 'real@outlook.com',
+  });
+  assert(
+    mismatch.action === 'email_mismatch' && mismatch.mismatch === true,
+    'new account with mismatched typed vs authorized email must not auto-save blindly'
+  );
+
+  // 9.4 新建账号未手填且未返回邮箱 -> 提示补填邮箱
+  const needEmail = resolveOutlookPostAuthAction({
+    isEditing: false,
+    currentEmail: '',
+    resolvedEmail: '',
+  });
+  assert(
+    needEmail.action === 'need_email' && needEmail.effectiveEmail === '',
+    'missing both typed and resolved email should request email input'
+  );
+
+  // 9.5 新建账号存在表单阻断错误（如自定义代理留空）-> 保留手动保存
+  const blocked = resolveOutlookPostAuthAction({
+    isEditing: false,
+    currentEmail: 'alice@outlook.com',
+    resolvedEmail: 'alice@outlook.com',
+    hasBlockingFormError: true,
+  });
+  assert(
+    blocked.action === 'manual_save',
+    'blocking form error must defer to manual save'
+  );
+
+  // 9.6 编辑模式不自动提交，但仍检测授权账号不一致
+  const editingMismatch = resolveOutlookPostAuthAction({
+    isEditing: true,
+    currentEmail: 'a@outlook.com',
+    editingAccountEmail: 'a@outlook.com',
+    resolvedEmail: 'b@outlook.com',
+  });
+  assert(
+    editingMismatch.action === 'manual_save' && editingMismatch.mismatch === true,
+    'editing mode should stay manual_save and flag email mismatch'
+  );
+
+  // 9.7 轮询终态错误识别
+  assert(
+    isTerminalOAuthPollError(new Error('授权会话不存在或已过期')) === true,
+    'expired flow error should be treated as terminal'
+  );
+  assert(
+    isTerminalOAuthPollError(new Error('HTTP 404 Not Found')) === true,
+    '404 error should be treated as terminal'
+  );
+  assert(
+    isTerminalOAuthPollError(new Error('Failed to fetch')) === false,
+    'transient network error should not immediately abort polling'
+  );
 }
 
 console.log('outlookOAuthState tests passed');

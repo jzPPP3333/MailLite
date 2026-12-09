@@ -490,10 +490,14 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		}
 	}
 
-	// 若尚未填写邮箱但携带了 OAuth 票据，优先从票据提取邮箱便于准确推导服务商
-	if email == "" && strings.TrimSpace(in.OAuthTicket) != "" {
+	// 读取 OAuth 临时票据解析出的实际登录邮箱；若尚未填写邮箱则优先回填，便于准确推导服务商与排障
+	ticketResolvedEmail := ""
+	if strings.TrimSpace(in.OAuthTicket) != "" {
 		if _, resolvedEmail, tErr := m.PeekOAuthTicket(in.OAuthTicket); tErr == nil && resolvedEmail != "" {
-			email = resolvedEmail
+			ticketResolvedEmail = resolvedEmail
+			if email == "" {
+				email = resolvedEmail
+			}
 		}
 	}
 
@@ -686,6 +690,11 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 	if authType == store.AuthTypeOAuth2 {
 		var tErr error
 		oauthToken, tErr = resolveOAuthToken(false)
+		if tErr == nil && !isTokenSuitableForOutlookIMAP(oauthToken, "") {
+			if freshTok, fErr := resolveOAuthToken(true); fErr == nil && freshTok != "" {
+				oauthToken = freshTok
+			}
+		}
 		if tErr != nil {
 			return TestConnectionResult{
 				Success:        false,
@@ -755,11 +764,21 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		}
 	}
 	if err != nil {
+		errText := HumanizeError(provider, host, proxyUsed, err)
+		if authType == store.AuthTypeOAuth2 &&
+			ticketResolvedEmail != "" &&
+			!strings.EqualFold(email, ticketResolvedEmail) &&
+			isLikelyOAuthIMAPRejection(err) {
+			errText = fmt.Sprintf(
+				"当前填写的邮箱（%s）与浏览器实际授权登录的 Microsoft 账号（%s）不一致，请将邮箱地址改为 %s 或使用对应账号重新授权（原始信息: %s）",
+				email, ticketResolvedEmail, ticketResolvedEmail, err.Error(),
+			)
+		}
 		return TestConnectionResult{
 			Success:        false,
 			EffectiveRoute: routeDesc,
 			AuthType:       authType,
-			Error:          HumanizeError(provider, host, proxyUsed, err),
+			Error:          errText,
 		}
 	}
 	defer func() {
