@@ -79,6 +79,7 @@ interface CommandPaletteProps {
   onOpenAddAccount: () => void;
   onEditAccount?: (acc: Account) => void;
   onOpenSettings: () => void;
+  onOpenUpdates?: () => void;
   onToggleTheme: () => void;
   onSwitchTelegram?: () => void;
 }
@@ -121,6 +122,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenAddAccount,
   onEditAccount,
   onOpenSettings,
+  onOpenUpdates,
   onToggleTheme,
   onSwitchTelegram,
 }) => {
@@ -829,6 +831,27 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onOpenSettings();
         },
       },
+      ...(onOpenUpdates
+        ? [
+            {
+              id: 'cmd-updates',
+              keywords:
+                'update upgrade version release mirror source auto 更新 升级 版本 下载源 镜像 回退 自动更新',
+              title: tr('软件更新与下载源', 'Software Updates & Sources'),
+              subtitle: tr(
+                '切换下载源、检查新版本、自动更新与指定版本安装',
+                'Switch download sources, check updates, auto-update & version picker'
+              ),
+              icon: (
+                <RefreshCw className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              ),
+              run: () => {
+                onClose();
+                onOpenUpdates();
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-theme',
         keywords: 'theme dark light 夜间 日间 主题 深色 浅色 外观',
@@ -994,6 +1017,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenAddAccount,
     onEditAccount,
     onOpenSettings,
+    onOpenUpdates,
     onToggleTheme,
     onSwitchTelegram,
   ]);

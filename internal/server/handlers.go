@@ -85,8 +85,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) handleSystemVersion(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, updater.DetectRuntimeEnv())
+func (s *Server) handleSystemVersion(w http.ResponseWriter, r *http.Request) {
+	rt := updater.DetectRuntimeEnv()
+	if r != nil && !isLoopbackRequest(r) {
+		rt.AppBundlePath = ""
+		rt.ExecutablePath = ""
+	}
+	writeJSON(w, http.StatusOK, rt)
 }
 
 func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {

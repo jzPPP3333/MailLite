@@ -44,6 +44,7 @@ export interface HostNavigatePayload {
   message_id?: number;
   sender_key?: string;
   open_settings?: boolean;
+  open_updates?: boolean;
   open_palette?: boolean;
   compose?: boolean;
   fullscreen?: boolean;

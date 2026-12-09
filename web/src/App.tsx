@@ -27,6 +27,7 @@ import {
 import { AccountModal } from './components/AccountModal';
 import { CommandPalette } from './components/CommandPalette';
 import { SettingsModal } from './components/SettingsModal';
+import { UpdateModal } from './components/UpdateModal';
 import { IS_LITE_EDITION } from './edition';
 import {
   createMessageDetailCache,
@@ -181,6 +182,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
 
@@ -1060,6 +1062,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       if (payload.open_settings) {
         setSettingsOpen(true);
       }
+      if (payload.open_updates) {
+        setUpdateModalOpen(true);
+      }
       if (payload.open_palette) {
         setPaletteOpen(true);
       }
@@ -1582,6 +1587,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           setAccountModalOpen(true);
         }}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenUpdates={() => setUpdateModalOpen(true)}
         onToggleTheme={toggleQuickTheme}
         onSwitchTelegram={onNavigateTelegram}
       />
@@ -1627,6 +1633,11 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         themeMode={themeMode}
         onChangeThemeMode={setThemeMode}
         onClose={() => setSettingsOpen(false)}
+      />
+
+      <UpdateModal
+        open={updateModalOpen}
+        onClose={() => setUpdateModalOpen(false)}
       />
     </div>
   );

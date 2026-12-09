@@ -97,6 +97,7 @@ interface TelegramCommandPaletteProps {
   onOpenAddAccount?: () => void;
   onEditAccount?: (acc: Account) => void;
   onOpenSettings?: () => void;
+  onOpenUpdates?: () => void;
   onSwitchClassic: () => void;
 }
 
@@ -135,6 +136,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   onOpenAddAccount,
   onEditAccount,
   onOpenSettings,
+  onOpenUpdates,
   onSwitchClassic,
 }) => {
   const { isEn, toggleLang, tr } = useI18n();
@@ -783,6 +785,27 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
             },
           ]
         : []),
+      ...(onOpenUpdates
+        ? [
+            {
+              id: 'cmd-updates',
+              keywords:
+                'update upgrade version release mirror source auto 更新 升级 版本 下载源 镜像 回退 自动更新',
+              title: tr('软件更新与下载源', 'Software Updates & Sources'),
+              subtitle: tr(
+                '切换下载源、检查新版本、自动更新与指定版本安装',
+                'Switch download sources, check updates, auto-update & version picker'
+              ),
+              icon: (
+                <RefreshCw className="w-4 h-4 text-tg-accent" />
+              ),
+              run: () => {
+                onClose();
+                onOpenUpdates();
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-language',
         keywords: 'lang language english chinese 语言 中文 英文 切换',
@@ -932,6 +955,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     onOpenAddAccount,
     onEditAccount,
     onOpenSettings,
+    onOpenUpdates,
     onSwitchClassic,
   ]);
 

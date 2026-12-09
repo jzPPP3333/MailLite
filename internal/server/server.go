@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -45,9 +46,12 @@ type Server struct {
 	pairMu      sync.Mutex
 	pairTickets map[string]pairTicket
 
-	updating       atomic.Bool
-	restartFn      func()
-	hostBridgeMu   sync.RWMutex
+	updating          atomic.Bool
+	restartFn         func()
+	autoUpdateMu      sync.Mutex
+	autoUpdateCancel  context.CancelFunc
+	autoUpdateStopped bool
+	hostBridgeMu     sync.RWMutex
 	hostBridge     HostBridge
 	redirectSigner *RedirectSigner
 
@@ -923,6 +927,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/service/status", s.handleServiceStatus)
 	s.mux.HandleFunc("POST /api/service/toggle", s.handleServiceToggle)
 	s.mux.HandleFunc("GET /api/system/version", s.handleSystemVersion)
+	s.mux.HandleFunc("GET /api/system/update/config", s.handleGetUpdateConfig)
+	s.mux.HandleFunc("PUT /api/system/update/config", s.handleSaveUpdateConfig)
 
 	s.mux.HandleFunc("GET /api/accounts", s.handleListAccounts)
 	s.mux.HandleFunc("POST /api/accounts", s.handleCreateAccount)

@@ -52,7 +52,7 @@ strings ./maillite-lite-* | grep -E "(translate\.google|api\.telegram\.org|api\.
 - **Separate Inbox, Sent, and Spam**: Spam is kept out of the main inbox by default, while the OTP view still checks across folders so verification emails caught by spam filters are not missed.
 - **Simple forms & secondary menus**: Adding an account asks only for email and app password up front (host, port, and proxy fold under Advanced Options); layout switches, image rules, and `.eml` export live in `⋯` and `⌘K`.
 - **Offline icons, context menu & media strip**: Shares a graphite dark palette with 26 offline SVG brand icons; `/tg` adds right-click menus, a 76px image/video strip with index badges, lightbox playback, contact aliases, and 5-second `Undo`.
-- **Two-way compose, threading & drafts (Full)**: `/` and `/tg` share a composer (required subject) with `Reply-To` and multi-turn `References`, `Cc / Bcc` (`Bcc` stripped), numbered draft image thumbnails, video/file paste, `Sent` sync, and direct feedback.
+- **Two-way compose, threading & drafts (Full)**: `/` and `/tg` share a composer where replies leave the subject blank and auto-fill `Re:` on send, with `Reply-To` and `References`, `Cc / Bcc`, draft image thumbnails, video/file paste, `Sent` sync, and direct feedback.
 
 ### Cross-Platform Desktop App (Wails v3)
 - **Three connection modes switchable at runtime** (rolls back automatically if a target fails to connect):
@@ -105,7 +105,7 @@ brew services start maillite
 
 Or download a standalone binary archive from [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest):
 ```bash
-tar -xzf maillite-full-v1.3.4-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.5-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # Listens on 18888 (loopback guard active); opens http://127.0.0.1:18888
 ./maillite-full-darwin-arm64 service install     # macOS LaunchAgent service: install | status | uninstall

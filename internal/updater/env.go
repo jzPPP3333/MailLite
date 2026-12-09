@@ -1,8 +1,11 @@
 package updater
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -23,14 +26,62 @@ const (
 
 // RuntimeInfo 描述本地运行时的版本、发行版与自更新能力（100% 纯本地探测，零网络请求，Lite 与 Full 共享）
 type RuntimeInfo struct {
-	CurrentVersion string        `json:"current_version"`
-	Edition        string        `json:"edition"`
-	OS             string        `json:"os"`
-	Arch           string        `json:"arch"`
-	InstallMethod  InstallMethod `json:"install_method"`
-	ExecutablePath string        `json:"executable_path,omitempty"`
-	CanSelfUpdate  bool          `json:"can_self_update"`
-	UpgradeCommand string        `json:"upgrade_command"`
+	CurrentVersion  string        `json:"current_version"`
+	Edition         string        `json:"edition"`
+	OS              string        `json:"os"`
+	Arch            string        `json:"arch"`
+	InstallMethod   InstallMethod `json:"install_method"`
+	ExecutablePath  string        `json:"executable_path,omitempty"`
+	AppBundlePath   string        `json:"app_bundle_path,omitempty"`
+	DesktopPortable bool          `json:"desktop_portable,omitempty"`
+	CanSelfUpdate   bool          `json:"can_self_update"`
+	UpgradeCommand  string        `json:"upgrade_command"`
+}
+
+// DetectMacAppBundleRoot 若可执行文件位于 macOS .app 包内部，返回对应的 .app 根目录（如 /Applications/MailLite.app）
+func DetectMacAppBundleRoot(exePath string) string {
+	if strings.TrimSpace(exePath) == "" {
+		return ""
+	}
+	slash := filepath.ToSlash(exePath)
+	lower := strings.ToLower(slash)
+	marker := ".app/contents/macos/"
+	idx := strings.Index(lower, marker)
+	if idx <= 0 {
+		return ""
+	}
+	return filepath.FromSlash(slash[:idx+4])
+}
+
+func isDesktopPortableExe(exePath string) bool {
+	if strings.TrimSpace(exePath) == "" {
+		return false
+	}
+	dir := filepath.Dir(exePath)
+	if _, err := os.Stat(filepath.Join(dir, "maillite.portable")); err == nil {
+		return true
+	}
+	return false
+}
+
+func canDesktopSelfUpdate(exePath, appBundle string, portable bool) bool {
+	switch runtime.GOOS {
+	case "darwin":
+		if appBundle == "" {
+			return false
+		}
+		return isDirWritable(filepath.Dir(appBundle))
+	case "windows":
+		if portable {
+			return exePath != "" && isDirWritable(filepath.Dir(exePath))
+		}
+		// Windows 安装版可直接下载验签官方 setup.exe 并拉起安装向导
+		return true
+	case "linux":
+		return portable && exePath != "" && isDirWritable(filepath.Dir(exePath))
+	default:
+		return false
+	}
 }
 
 // DetectRuntimeEnv 纯离线检测当前运行环境与推荐升级方式
@@ -45,16 +96,27 @@ func DetectRuntimeEnv() RuntimeInfo {
 	}
 
 	method := detectInstallMethod(exePath)
-	canSelf := !config.IsLite && method == InstallStandalone
+	appBundle := DetectMacAppBundleRoot(exePath)
+	portable := isDesktopPortableExe(exePath)
+	canSelf := false
+	if !config.IsLite {
+		if method == InstallStandalone {
+			canSelf = true
+		} else if method == InstallDesktop {
+			canSelf = canDesktopSelfUpdate(exePath, appBundle, portable)
+		}
+	}
 
 	return RuntimeInfo{
-		CurrentVersion: NormalizeTag(config.Version),
-		Edition:        config.Edition,
-		OS:             runtime.GOOS,
-		Arch:           runtime.GOARCH,
-		InstallMethod:  method,
-		CanSelfUpdate:  canSelf,
-		UpgradeCommand: BuildUpgradeCommand(method, config.Edition, runtime.GOOS),
+		CurrentVersion:  NormalizeTag(config.Version),
+		Edition:         config.Edition,
+		OS:              runtime.GOOS,
+		Arch:            runtime.GOARCH,
+		InstallMethod:   method,
+		AppBundlePath:   appBundle,
+		DesktopPortable: portable,
+		CanSelfUpdate:   canSelf,
+		UpgradeCommand:  BuildUpgradeCommand(method, config.Edition, runtime.GOOS),
 	}
 }
 
@@ -150,6 +212,78 @@ func ExpectedBinaryNameInArchive(edition, goos, goarch string) string {
 		name += ".exe"
 	}
 	return name
+}
+
+// ExpectedDesktopAssetName 返回当前平台、版本与形态（Full/Lite、便携/安装）对应的官方桌面端安装包文件名
+func ExpectedDesktopAssetName(edition, tag, goos, goarch string, portable bool) string {
+	normTag := NormalizeTag(tag)
+	prefix := "MailLite-Full"
+	if strings.EqualFold(edition, "lite") {
+		prefix = "MailLite-Lite"
+	}
+	switch goos {
+	case "darwin":
+		arch := goarch
+		if arch == "amd64" {
+			arch = "x64"
+		}
+		return fmt.Sprintf("%s-%s-macos-%s.dmg", prefix, normTag, arch)
+	case "windows":
+		if portable {
+			return fmt.Sprintf("%s-%s-windows-x64-portable.zip", prefix, normTag)
+		}
+		return fmt.Sprintf("%s-%s-windows-x64-setup.exe", prefix, normTag)
+	case "linux":
+		arch := goarch
+		if arch == "" {
+			arch = "amd64"
+		}
+		if portable {
+			return fmt.Sprintf("%s-%s-linux-%s-portable.tar.gz", prefix, normTag, arch)
+		}
+		return fmt.Sprintf("%s-%s-linux-%s.deb", prefix, normTag, arch)
+	default:
+		return ExpectedAssetName(edition, tag, goos, goarch)
+	}
+}
+
+var strictSemVerTagRe = regexp.MustCompile(`^[vV]?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?$`)
+
+// IsValidSemVerTag 严格校验远端版本标签，防止目录穿越或路径注入字符混入 tag_name
+func IsValidSemVerTag(v string) bool {
+	s := strings.TrimSpace(v)
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	if strings.Contains(s, "..") || strings.ContainsAny(s, "/\\ \t\r\n") {
+		return false
+	}
+	return strictSemVerTagRe.MatchString(s)
+}
+
+// SanitizeSafeTag 严格校验并规范化 SemVer 标签
+func SanitizeSafeTag(v string) (string, error) {
+	if !IsValidSemVerTag(v) {
+		return "", errors.New("版本标签格式非法")
+	}
+	return NormalizeTag(v), nil
+}
+
+// isPathWithinDir 严格校验 targetPath 位于 baseDir 子树内（拒绝越界与根目录自身）
+func isPathWithinDir(baseDir, targetPath string) bool {
+	absBase, err1 := filepath.Abs(baseDir)
+	absTarget, err2 := filepath.Abs(targetPath)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
 }
 
 // NormalizeTag 统一补齐前导 v

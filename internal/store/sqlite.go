@@ -14,35 +14,45 @@ import (
 	"mailbox-hub/internal/otp"
 )
 
-// SystemSettings 保存全局网络代理、隐私保护与系统通知偏好
-type SystemSettings struct {
-	GlobalProxy            string `json:"global_proxy"`
-	DesktopNotify          bool   `json:"desktop_notify"`
-	NotifySound            bool   `json:"notify_sound"`
-	AutoCopyOTP            bool   `json:"auto_copy_otp"`
-	IdleKeepaliveSec       int    `json:"idle_keepalive_sec"`
-	AllowLAN               bool   `json:"allow_lan"`
-	AccessPIN              string `json:"access_pin"`
-	BarkEnabled            bool   `json:"bark_enabled"`
-	BarkURL                string `json:"bark_url"`
-	BarkOnlyOTP            bool   `json:"bark_only_otp"`
-	BarkAutoCopy           bool   `json:"bark_auto_copy"`
-	PublicURL              string `json:"public_url"`
-	AutoPretranslate       bool   `json:"auto_pretranslate"`
-	DisableOnlineTranslate bool   `json:"disable_online_translate"`
-	TGBotEnabled           bool   `json:"tg_bot_enabled"`
-	TGBotToken             string `json:"tg_bot_token"`
-	TGChatID               string `json:"tg_chat_id"`
-	TGOnlyOTP              bool   `json:"tg_only_otp"`
-	APIToken               string `json:"api_token"`
-	TOTPEnabled            bool   `json:"totp_enabled"`
-	TOTPSecret             string `json:"totp_secret,omitempty"`
-	SessionEpoch           int    `json:"session_epoch"`
-	OutlookClientID        string `json:"outlook_client_id"`
-	OutlookTenant          string `json:"outlook_tenant"`
+// CustomUpdateSource 表示用户自定义的软件更新镜像源
+type CustomUpdateSource struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	BaseURL string `json:"base_url"`
 }
 
-// DefaultSettings 返回开箱即用的默认系统配置（默认零正文外传：关闭后台静默预翻译）
+// SystemSettings 保存全局网络代理、隐私保护与系统通知偏好
+type SystemSettings struct {
+	GlobalProxy            string               `json:"global_proxy"`
+	DesktopNotify          bool                 `json:"desktop_notify"`
+	NotifySound            bool                 `json:"notify_sound"`
+	AutoCopyOTP            bool                 `json:"auto_copy_otp"`
+	IdleKeepaliveSec       int                  `json:"idle_keepalive_sec"`
+	AllowLAN               bool                 `json:"allow_lan"`
+	AccessPIN              string               `json:"access_pin"`
+	BarkEnabled            bool                 `json:"bark_enabled"`
+	BarkURL                string               `json:"bark_url"`
+	BarkOnlyOTP            bool                 `json:"bark_only_otp"`
+	BarkAutoCopy           bool                 `json:"bark_auto_copy"`
+	PublicURL              string               `json:"public_url"`
+	AutoPretranslate       bool                 `json:"auto_pretranslate"`
+	DisableOnlineTranslate bool                 `json:"disable_online_translate"`
+	TGBotEnabled           bool                 `json:"tg_bot_enabled"`
+	TGBotToken             string               `json:"tg_bot_token"`
+	TGChatID               string               `json:"tg_chat_id"`
+	TGOnlyOTP              bool                 `json:"tg_only_otp"`
+	APIToken               string               `json:"api_token"`
+	TOTPEnabled            bool                 `json:"totp_enabled"`
+	TOTPSecret             string               `json:"totp_secret,omitempty"`
+	SessionEpoch           int                  `json:"session_epoch"`
+	OutlookClientID        string               `json:"outlook_client_id"`
+	OutlookTenant          string               `json:"outlook_tenant"`
+	UpdateSourceID         string               `json:"update_source_id,omitempty"`
+	CustomUpdateSources    []CustomUpdateSource `json:"custom_update_sources,omitempty"`
+	AutoUpdate             bool                 `json:"auto_update"`
+}
+
+// DefaultSettings 返回开箱即用的默认系统配置（默认零正文外传：关闭后台静默预翻译与自动更新）
 func DefaultSettings() SystemSettings {
 	return SystemSettings{
 		GlobalProxy:            "",
@@ -63,6 +73,8 @@ func DefaultSettings() SystemSettings {
 		SessionEpoch:           1,
 		OutlookClientID:        strings.TrimSpace(os.Getenv("MAILBOX_OUTLOOK_CLIENT_ID")),
 		OutlookTenant:          "common",
+		UpdateSourceID:         "github",
+		AutoUpdate:             false,
 	}
 }
 
@@ -994,6 +1006,9 @@ func (s *Store) GetSettings() (SystemSettings, error) {
 	}
 	if strings.TrimSpace(cfg.OutlookTenant) == "" {
 		cfg.OutlookTenant = "common"
+	}
+	if strings.TrimSpace(cfg.UpdateSourceID) == "" {
+		cfg.UpdateSourceID = "github"
 	}
 	return cfg, nil
 }

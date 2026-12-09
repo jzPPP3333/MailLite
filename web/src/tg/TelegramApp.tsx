@@ -9,6 +9,7 @@ import {
 } from '../api/client';
 import { AccountModal } from '../components/AccountModal';
 import { SettingsModal } from '../components/SettingsModal';
+import { UpdateModal } from '../components/UpdateModal';
 import { IS_LITE_EDITION } from '../edition';
 import {
   applyAccountOrder,
@@ -179,6 +180,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [composeDefaultAccountId, setComposeDefaultAccountId] = useState<number | undefined>(undefined);
   const [composeInitialCc, setComposeInitialCc] = useState('');
   const [composeInitialSubject, setComposeInitialSubject] = useState('');
+  const [composeFallbackSubject, setComposeFallbackSubject] = useState('');
   const [composeInitialBody, setComposeInitialBody] = useState('');
   const [composeInitialFiles, setComposeInitialFiles] = useState<File[]>([]);
   const [composeReplyToMsgId, setComposeReplyToMsgId] = useState<number | undefined>(undefined);
@@ -206,6 +208,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [focusAliasNonce, setFocusAliasNonce] = useState(0);
   const [sseConnected, setSseConnected] = useState(false);
   const [focusedMessageTarget, setFocusedMessageTarget] = useState<FocusedMessageTarget | null>(null);
@@ -785,6 +788,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       setComposeInitialCc(options?.initialCc ?? '');
       setComposeInitialBody(draftBody);
       setComposeInitialSubject(draftSubject);
+      setComposeFallbackSubject(options?.fallbackSubject ?? '');
       setComposeInitialFiles(draftFiles);
       setComposeReplyToMsgId(options?.replyToMsgId);
       setComposeForwardFromMsgId(options?.forwardFromMsgId);
@@ -1419,6 +1423,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       if (payload.open_settings) {
         setSettingsOpen(true);
       }
+      if (payload.open_updates) {
+        setUpdateModalOpen(true);
+      }
       if (payload.open_palette) {
         setPaletteOpen(true);
       }
@@ -1826,7 +1833,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         onOpenCompose={!IS_LITE_EDITION ? () => handleOpenComposeModal('', undefined) : undefined}
         onOpenAddAccount={openAddAccountModal}
         onEditAccount={openEditAccountModal}
-        onOpenSettings={() => setSettingsOpen(true)} onSwitchClassic={onNavigateClassic}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenUpdates={() => setUpdateModalOpen(true)}
+        onSwitchClassic={onNavigateClassic}
       />
 
       <TelegramTriageModal
@@ -1857,6 +1866,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             defaultTo={composeDefaultTo}
             initialCc={composeInitialCc}
             initialSubject={composeInitialSubject}
+            fallbackSubject={composeFallbackSubject}
             initialBody={composeInitialBody}
             initialFiles={composeInitialFiles}
             replyToMsgId={composeReplyToMsgId}
@@ -1868,6 +1878,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
               setComposeMode('compose');
               setComposeInitialCc('');
               setComposeInitialSubject('');
+              setComposeFallbackSubject('');
               setComposeInitialBody('');
               setComposeInitialFiles([]);
               setComposeReplyToMsgId(undefined);
@@ -1896,6 +1907,11 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       <SettingsModal
         open={settingsOpen} themeMode={themeMode}
         onChangeThemeMode={setThemeMode} onClose={() => setSettingsOpen(false)}
+      />
+
+      <UpdateModal
+        open={updateModalOpen}
+        onClose={() => setUpdateModalOpen(false)}
       />
     </div>
   );

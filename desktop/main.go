@@ -16,9 +16,10 @@ import (
 
 	"mailbox-hub/desktop/assets"
 	"mailbox-hub/internal/config"
+	"mailbox-hub/internal/updater"
 )
 
-var version = "v1.3.4"
+var version = "v1.3.5"
 
 func main() {
 	config.Version = version
@@ -90,6 +91,15 @@ func main() {
 	})
 
 	ctrl.attachWailsServices(wailsApp, dockSvc, notifySvc)
+	if !config.IsLite && ctrl.cfg.Mode != connModeRemote {
+		targetDir := effectiveDataDir(cliDataDir, paths, ctrl.cfg)
+		if relaunching, stageErr := updater.ApplyStagedOnStartup(targetDir); stageErr != nil {
+			log.Printf("[desktop] 启动时应用暂存更新失败（将继续运行当前版本）: %v", stageErr)
+		} else if relaunching {
+			log.Printf("[desktop] 检测到已验签新版本暂存包，正在平滑替换并重新启动...")
+			return
+		}
+	}
 	if err := ctrl.startBackend(); err != nil {
 		log.Fatalf("启动 MailLite 桌面后端失败: %v", err)
 	}

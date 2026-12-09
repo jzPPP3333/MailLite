@@ -52,7 +52,7 @@ strings ./maillite-lite-* | grep -E "(translate\.google|api\.telegram\.org|api\.
 - **收件、已发、垃圾分箱**：主收件箱默认不混入垃圾邮件，但验证码视图会跨收件箱与垃圾箱提取，避免验证邮件被误判后漏收。
 - **界面克制，常用项直接点**：添加邮箱默认只需填地址和密码/授权码，服务器端口与代理折叠在高级选项中；排版切换（富文本 / 原信 / 纯文本）、外链图片开关与 `.eml` 导出收纳在 `⋯` 菜单和 `⌘K` 面板里。
 - **离线品牌头像、右键菜单与紧凑媒体预览**：`/` 与 `/tg` 统一采用石墨灰深色主题，内置 26 种离线矢量品牌图标；`/tg` 消息气泡支持右键菜单、76px 紧凑图片与视频缩略图（带 `图1 / 视频1` 编号）、多附件灯箱翻页、联系人备注及 5 秒 `Undo` 撤销删除。
-- **写信、多轮线索与草稿恢复（Full 版）**：`/` 与 `/tg` 共用写信功能（主题必填），支持 `Reply-To` 与多轮 `References` 线索、`Cc/Bcc`、带编号图片缩略图与视频粘贴、含附件草稿、远端 `Sent` 同步及邮件直达反馈。
+- **写信、多轮线索与草稿恢复（Full 版）**：`/` 与 `/tg` 共用写信功能，回复默认留空主题并自动补全 `Re:`，支持多轮 `References` 线索、`Cc/Bcc`、图片缩略图与视频粘贴、附件草稿及 `Sent` 同步。
 
 ### 跨平台桌面客户端（Wails v3）
 - **三种运行模式可在界面直接切换**（切换失败会自动退回原连接）：
@@ -105,7 +105,7 @@ brew services start maillite
 
 也可以从 [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest) 手动下载压缩包直接运行：
 ```bash
-tar -xzf maillite-full-v1.3.4-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.5-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # 默认监听 18888（仅允许本机回环直连），访问 http://127.0.0.1:18888
 ./maillite-full-darwin-arm64 service install     # 注册 macOS LaunchAgent 开机自启：install | status | uninstall

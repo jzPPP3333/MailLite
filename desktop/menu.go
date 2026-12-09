@@ -92,6 +92,11 @@ func (c *DesktopController) installAppMenu() {
 	})
 
 	helpMenu := menu.AddSubmenu(tr("帮助", "Help"))
+	helpMenu.Add(tr("检查软件更新...", "Check for Updates...")).OnClick(func(_ *application.Context) {
+		c.ensureMainWindow("")
+		c.emitHostNavigate(map[string]any{"open_updates": true})
+	})
+	helpMenu.AddSeparator()
 	helpMenu.Add(tr("MailLite GitHub 开源仓库", "MailLite on GitHub")).OnClick(func(_ *application.Context) {
 		go func() { _ = c.OpenExternal("https://github.com/jzPPP3333/MailLite") }()
 	})

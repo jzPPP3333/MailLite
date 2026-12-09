@@ -24,7 +24,7 @@ import (
 	"mailbox-hub/internal/updater"
 )
 
-var version = "v1.3.4"
+var version = "v1.3.5"
 
 var startupExePath string
 
@@ -98,6 +98,12 @@ func runServeCmd(args []string) {
 
 	if cfg.SeedDemo && config.IsSameDirPath(cfg.DataDir, defaultDataDir) {
 		log.Fatalf("拒绝在默认生产数据目录 (%s) 自动预置示例数据，请通过 --data-dir 指定隔离预览目录", cfg.DataDir)
+	}
+
+	if relaunching, stageErr := updater.ApplyStagedOnStartup(cfg.DataDir); stageErr != nil {
+		log.Printf("启动时应用已暂存更新失败（将继续运行当前版本）: %v", stageErr)
+	} else if relaunching {
+		os.Exit(0)
 	}
 
 	var restartRequested atomic.Bool

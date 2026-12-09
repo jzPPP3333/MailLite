@@ -176,6 +176,7 @@ func Start(opts Options) (*Engine, error) {
 		if path, wErr := writeRuntimeFile(cfg); wErr == nil {
 			eng.runtimeFile = path
 		}
+		srv.StartAutoUpdater()
 	}
 
 	go func() {
@@ -348,6 +349,9 @@ func (e *Engine) Close(ctx context.Context) error {
 					e.closeErr = err
 				}
 			}
+		}
+		if e.server != nil {
+			e.server.StopAutoUpdater()
 		}
 		if e.tgPoller != nil {
 			e.tgPoller.Stop()
