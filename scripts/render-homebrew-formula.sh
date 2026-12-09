@@ -1,5 +1,5 @@
 #!/bin/sh
-# Generate Homebrew Formula files (maillite.rb & maillite-lite.rb) from official SHA256SUMS.txt
+# Generate Homebrew Formula file (maillite.rb) from official SHA256SUMS.txt
 # Usage: ./scripts/render-homebrew-formula.sh <vX.Y.Z> <path/to/SHA256SUMS.txt> <output_dir>
 
 set -eu
@@ -13,57 +13,66 @@ case "$RAW_VER" in
   *)  TAG="v${RAW_VER}"; VER="$RAW_VER" ;;
 esac
 
-hash_of() {
-  name="$1"
-  h="$(awk -v t="$name" '$2 == t || $2 == "*"t {print $1; exit}' "$SUMS_FILE")"
-  if [ -z "$h" ]; then
-    echo "Error: missing checksum for $name in $SUMS_FILE" >&2
-    exit 1
-  fi
-  echo "$h"
+resolve_asset_and_hash() {
+  target_plat="$1"
+  for cand in "maillite-full-${TAG}-${target_plat}.tar.gz" "maillite-${TAG}-${target_plat}.tar.gz"; do
+    h="$(awk -v t="$cand" '$2 == t || $2 == "*"t {print $1; exit}' "$SUMS_FILE")"
+    if [ -n "$h" ]; then
+      printf '%s %s\n' "$cand" "$h"
+      return 0
+    fi
+  done
+  echo "Error: missing checksum for maillite[-full]-${TAG}-${target_plat}.tar.gz in $SUMS_FILE" >&2
+  exit 1
 }
 
-FULL_DARWIN_ARM64="$(hash_of "maillite-full-${TAG}-darwin-arm64.tar.gz")"
-FULL_DARWIN_AMD64="$(hash_of "maillite-full-${TAG}-darwin-amd64.tar.gz")"
-FULL_LINUX_ARM64="$(hash_of "maillite-full-${TAG}-linux-arm64.tar.gz")"
-FULL_LINUX_AMD64="$(hash_of "maillite-full-${TAG}-linux-amd64.tar.gz")"
+DARWIN_ARM64_PAIR="$(resolve_asset_and_hash "darwin-arm64")"
+DARWIN_ARM64_ASSET="${DARWIN_ARM64_PAIR%% *}"
+DARWIN_ARM64_SHA="${DARWIN_ARM64_PAIR#* }"
 
-LITE_DARWIN_ARM64="$(hash_of "maillite-lite-${TAG}-darwin-arm64.tar.gz")"
-LITE_DARWIN_AMD64="$(hash_of "maillite-lite-${TAG}-darwin-amd64.tar.gz")"
-LITE_LINUX_ARM64="$(hash_of "maillite-lite-${TAG}-linux-arm64.tar.gz")"
-LITE_LINUX_AMD64="$(hash_of "maillite-lite-${TAG}-linux-amd64.tar.gz")"
+DARWIN_AMD64_PAIR="$(resolve_asset_and_hash "darwin-amd64")"
+DARWIN_AMD64_ASSET="${DARWIN_AMD64_PAIR%% *}"
+DARWIN_AMD64_SHA="${DARWIN_AMD64_PAIR#* }"
+
+LINUX_ARM64_PAIR="$(resolve_asset_and_hash "linux-arm64")"
+LINUX_ARM64_ASSET="${LINUX_ARM64_PAIR%% *}"
+LINUX_ARM64_SHA="${LINUX_ARM64_PAIR#* }"
+
+LINUX_AMD64_PAIR="$(resolve_asset_and_hash "linux-amd64")"
+LINUX_AMD64_ASSET="${LINUX_AMD64_PAIR%% *}"
+LINUX_AMD64_SHA="${LINUX_AMD64_PAIR#* }"
 
 mkdir -p "$OUT_DIR"
 
 cat > "${OUT_DIR}/maillite.rb" <<EOF
 class Maillite < Formula
-  desc "Privacy-first lightweight multi-mailbox chat inbox & real-time OTP hub (Full Edition)"
+  desc "Privacy-first lightweight multi-mailbox chat inbox & real-time OTP hub"
   homepage "https://github.com/jzPPP3333/MailLite"
   version "${VER}"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/jzPPP3333/MailLite/releases/download/${TAG}/maillite-full-${TAG}-darwin-arm64.tar.gz"
-      sha256 "${FULL_DARWIN_ARM64}"
+      url "https://github.com/jzPPP3333/MailLite/releases/download/${TAG}/${DARWIN_ARM64_ASSET}"
+      sha256 "${DARWIN_ARM64_SHA}"
     else
-      url "https://github.com/jzPPP3333/MailLite/releases/download/${TAG}/maillite-full-${TAG}-darwin-amd64.tar.gz"
-      sha256 "${FULL_DARWIN_AMD64}"
+      url "https://github.com/jzPPP3333/MailLite/releases/download/${TAG}/${DARWIN_AMD64_ASSET}"
+      sha256 "${DARWIN_AMD64_SHA}"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/jzPPP3333/MailLite/releases/download/${TAG}/maillite-full-${TAG}-linux-arm64.tar.gz"
-      sha256 "${FULL_LINUX_ARM64}"
+      url "https://github.com/jzPPP3333/MailLite/releases/download/${TAG}/${LINUX_ARM64_ASSET}"
+      sha256 "${LINUX_ARM64_SHA}"
     else
-      url "https://github.com/jzPPP3333/MailLite/releases/download/${TAG}/maillite-full-${TAG}-linux-amd64.tar.gz"
-      sha256 "${FULL_LINUX_AMD64}"
+      url "https://github.com/jzPPP3333/MailLite/releases/download/${TAG}/${LINUX_AMD64_ASSET}"
+      sha256 "${LINUX_AMD64_SHA}"
     end
   end
 
   def install
-    target = Dir["maillite-full-*"].first
+    target = (Dir["maillite-full-*"] + Dir["maillite-*"]).first
     bin.install target => "maillite"
   end
 
@@ -80,49 +89,4 @@ class Maillite < Formula
 end
 EOF
 
-cat > "${OUT_DIR}/maillite-lite.rb" <<EOF
-class MailliteLite < Formula
-  desc "Privacy-first read-only multi-mailbox inbox & OTP hub (Lite Pure-Inbox Edition)"
-  homepage "https://github.com/jzPPP3333/MailLite"
-  version "${VER}"
-  license "MIT"
-
-  on_macos do
-    if Hardware::CPU.arm?
-      url "https://github.com/jzPPP3333/MailLite/releases/download/${TAG}/maillite-lite-${TAG}-darwin-arm64.tar.gz"
-      sha256 "${LITE_DARWIN_ARM64}"
-    else
-      url "https://github.com/jzPPP3333/MailLite/releases/download/${TAG}/maillite-lite-${TAG}-darwin-amd64.tar.gz"
-      sha256 "${LITE_DARWIN_AMD64}"
-    end
-  end
-
-  on_linux do
-    if Hardware::CPU.arm?
-      url "https://github.com/jzPPP3333/MailLite/releases/download/${TAG}/maillite-lite-${TAG}-linux-arm64.tar.gz"
-      sha256 "${LITE_LINUX_ARM64}"
-    else
-      url "https://github.com/jzPPP3333/MailLite/releases/download/${TAG}/maillite-lite-${TAG}-linux-amd64.tar.gz"
-      sha256 "${LITE_LINUX_AMD64}"
-    end
-  end
-
-  def install
-    target = Dir["maillite-lite-*"].first
-    bin.install target => "maillite-lite"
-  end
-
-  service do
-    run [opt_bin/"maillite-lite", "serve"]
-    keep_alive true
-    log_path var/"log/maillite-lite.log"
-    error_log_path var/"log/maillite-lite.log"
-  end
-
-  test do
-    assert_match version.to_s, shell_output("#{bin}/maillite-lite version")
-  end
-end
-EOF
-
-echo "Generated ${OUT_DIR}/maillite.rb and ${OUT_DIR}/maillite-lite.rb for ${TAG}"
+echo "Generated ${OUT_DIR}/maillite.rb for ${TAG}"

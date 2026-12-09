@@ -1,0 +1,154 @@
+{
+  "projectName": "MailLite",
+  "port": 18899,
+  "integrationBranch": "dev",
+  "releaseBranch": "main",
+  "remote": "origin",
+  "versionFile": "cmd/mailbox-hub/main.go",
+  "mediaDir": "private_cockpit_media",
+  "prodService": {
+    "port": "18888",
+    "label": "本机常驻邮箱 (18888)"
+  },
+  "bumpCmd": "sh ./scripts/bump-version.sh {tag}",
+  "reloadCmd": "make reload",
+  "enableOcr": true,
+  "defaultFixStation": "mailbox-fix",
+  "defaultFeatStation": "MailLite-ui",
+  "sourceTreeTargets": [
+    "HEAD:cmd",
+    "HEAD:internal",
+    "HEAD:desktop",
+    "HEAD:web",
+    "HEAD:Makefile",
+    "HEAD:Dockerfile",
+    "HEAD:install.sh",
+    "HEAD:scripts/bump-version.sh"
+  ],
+  "stations": [
+    {
+      "wtName": "mailbox",
+      "branch": "dev",
+      "title": "主线发版候车室",
+      "aiLabel": "主线统筹 AI (mailbox)",
+      "path": ".",
+      "usage": "主线集成、审核合入与一键发版（小改可直做，大功能别在这混改）",
+      "ports": [["18888", "生产服务"], ["18891", "调试后端"], ["5173", "前端预览"]],
+      "order": 1
+    },
+    {
+      "wtName": "mailbox-fix",
+      "branch": "fix/hotfix",
+      "title": "Bug 隔离快修工位",
+      "aiLabel": "Bug快修 AI (mailbox-fix)",
+      "path": "../mailbox-fix",
+      "usage": "专门修各类 Bug，修完自测通过立刻合入主线，绝不跟半成品新功能混在一起",
+      "ports": [["18892", "隔离后端"], ["5174", "前端预览"]],
+      "order": 2
+    },
+    {
+      "wtName": "MailLite-ui",
+      "branch": "feat/ui-polish",
+      "title": "界面视觉美化工位",
+      "aiLabel": "界面美化 AI (MailLite-ui)",
+      "path": "../MailLite-ui",
+      "usage": "专门改前端界面、动画与交互体验，整块改满意了再合入主线",
+      "ports": [["18893", "隔离后端"], ["5175", "前端预览"]],
+      "order": 3
+    },
+    {
+      "wtName": "MailLite-desktop",
+      "branch": "feat/desktop-app",
+      "title": "桌面客户端工位",
+      "aiLabel": "桌面端 AI (MailLite-desktop)",
+      "path": "../MailLite-desktop",
+      "usage": "开发 macOS / Windows 桌面客户端，未完工前不进主线、不卡发版",
+      "ports": [["18894", "隔离后端"]],
+      "order": 4
+    },
+    {
+      "wtName": "MailLite-mobile",
+      "branch": "feat/mobile-app",
+      "title": "手机客户端工位",
+      "aiLabel": "手机端 AI (MailLite-mobile)",
+      "path": "../MailLite-mobile",
+      "usage": "开发 iOS / Android 手机端，独立推进互不干扰",
+      "ports": [["18895", "隔离后端"], ["5176", "前端预览"]],
+      "order": 5
+    }
+  ],
+  "reviewSuites": [
+    {
+      "id": "anchors",
+      "type": "shell",
+      "title": "全仓版本锚点与对外文档文风校验",
+      "cmd": "sh ./scripts/bump-version.sh --check && sh ./scripts/check-doc-tone.sh",
+      "cmdDesc": "./scripts/bump-version.sh --check && ./scripts/check-doc-tone.sh",
+      "timeoutSec": 30
+    },
+    {
+      "id": "web_build",
+      "type": "shell",
+      "title": "前端生产构建与单元测试",
+      "cmd": "cd web && npm run build && npm test",
+      "cmdDesc": "cd web && npm run build && npm test",
+      "timeoutSec": 240
+    },
+    {
+      "id": "go_test",
+      "type": "shell",
+      "title": "Go 后端 -race 竞态与安全单测",
+      "cmd": "go test -race ./cmd/... ./internal/...",
+      "cmdDesc": "go test -race ./cmd/... ./internal/...",
+      "timeoutSec": 420
+    },
+    {
+      "id": "binary_build",
+      "type": "shell",
+      "title": "单文件生产二进制编译与版本自检",
+      "cmd": "make build-full && ./bin/mailbox-hub version",
+      "cmdDesc": "make build-full && ./bin/mailbox-hub version",
+      "timeoutSec": 300
+    }
+  ],
+  "postReleaseSync": {
+    "title": "一键同步 Homebrew Formula",
+    "buttonLabel": "同步 Homebrew Formula",
+    "description": "新标签推送后约 1~2 分钟，GitHub Actions 构建完 SHA256SUMS.txt 后点击按钮即可自动回填 Formula/maillite.rb 并推送。",
+    "cmd": "sh ./scripts/bump-version.sh --sync-formula {tag}",
+    "versionFile": "Formula/maillite.rb",
+    "versionPattern": "^\\s*version\\s+\"([^\"]+)\"",
+    "commitPaths": ["Formula/maillite.rb"],
+    "commitMessage": "chore(formula): sync Homebrew formula for {tag}"
+  },
+  "areaRules": [
+    {
+      "id": "tg_ui",
+      "prefix": "web/src/tg/",
+      "name": "TeleMail 聊天模式界面 (/tg)",
+      "desc": "TeleMail 聊天界面组件"
+    },
+    {
+      "id": "classic_ui",
+      "prefix": "web/",
+      "name": "经典三栏邮箱界面与公共前端",
+      "desc": "前端界面与交互代码"
+    },
+    {
+      "id": "imap",
+      "prefix": "internal/mail/",
+      "name": "邮箱收信、同步与验证码解析内核",
+      "desc": "IMAP 协议同步与邮件解析代码"
+    }
+  ],
+  "scopeMap": {
+    "tg": "TeleMail 聊天界面",
+    "rich": "富文本邮件阅读",
+    "detail": "邮件正文详情页",
+    "mail": "邮箱收信引擎",
+    "imap": "IMAP 邮件同步",
+    "notify": "消息推送通知",
+    "translate": "邮件双语翻译",
+    "updater": "版本检查与自更新"
+  }
+}

@@ -12,7 +12,7 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
-  release-dual-editions:
+  release:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository with full tag history
@@ -47,30 +47,26 @@ jobs:
           go-version-file: 'go.mod'
           check-latest: true
 
-      - name: Build Lite & Full frontend bundles
+      - name: Build frontend bundle
         working-directory: web
-        run: |
-          npm run build:lite
-          npm run build
+        run: npm run build
 
-      - name: Run Full & Lite test suites
+      - name: Run test suite
         run: make test
 
-      - name: Build both Lite & Full cross-platform binaries
-        run: make release-all VERSION=${GITHUB_REF_NAME}
+      - name: Build cross-platform CLI binaries
+        run: make release-full VERSION=${GITHUB_REF_NAME}
 
-      - name: Package Lite & Full archives with SHA-256 checksums
+      - name: Package CLI archives with SHA-256 checksums
         working-directory: dist
         run: |
-          for edition in lite full; do
-            for target in darwin-arm64 darwin-amd64 linux-amd64 linux-arm64; do
-              tar -czf maillite-${edition}-${GITHUB_REF_NAME}-${target}.tar.gz maillite-${edition}-${target}
-            done
-            zip -q maillite-${edition}-${GITHUB_REF_NAME}-windows-amd64.zip maillite-${edition}-windows-amd64.exe
+          for target in darwin-arm64 darwin-amd64 linux-amd64 linux-arm64; do
+            tar -czf maillite-full-${GITHUB_REF_NAME}-${target}.tar.gz maillite-full-${target}
           done
+          zip -q maillite-full-${GITHUB_REF_NAME}-windows-amd64.zip maillite-full-windows-amd64.exe
           sha256sum *.tar.gz *.zip > SHA256SUMS.txt
 
-      - name: Render Homebrew Formulae & validate release notes
+      - name: Validate Homebrew Formula rendering & release notes
         run: |
           sh ./scripts/render-homebrew-formula.sh "${GITHUB_REF_NAME}" dist/SHA256SUMS.txt dist
           sh ./scripts/extract-release-notes.sh "${GITHUB_REF_NAME}" > dist/RELEASE_NOTES.md
@@ -82,16 +78,12 @@ jobs:
           fi
           sh ./scripts/check-doc-tone.sh dist/RELEASE_NOTES.md
 
-      - name: Publish Dual-Edition GitHub Release
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           body_path: dist/RELEASE_NOTES.md
           files: |
-            dist/maillite-lite-*.tar.gz
-            dist/maillite-lite-*.zip
             dist/maillite-full-*.tar.gz
             dist/maillite-full-*.zip
             dist/SHA256SUMS.txt
-            dist/maillite.rb
-            dist/maillite-lite.rb
           generate_release_notes: false

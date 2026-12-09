@@ -1,5 +1,5 @@
 class Maillite < Formula
-  desc "Privacy-first lightweight multi-mailbox chat inbox & real-time OTP hub (Full Edition)"
+  desc "Privacy-first lightweight multi-mailbox chat inbox & real-time OTP hub"
   homepage "https://github.com/jzPPP3333/MailLite"
   version "1.3.8"
   license "MIT"
@@ -25,7 +25,7 @@ class Maillite < Formula
   end
 
   def install
-    target = Dir["maillite-full-*"].first
+    target = (Dir["maillite-full-*"] + Dir["maillite-*"]).first
     bin.install target => "maillite"
   end
 

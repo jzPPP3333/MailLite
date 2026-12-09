@@ -17,9 +17,9 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
   }
 }
 $VerNum = $Version.TrimStart("v")
-$AppName = if ($Edition -eq "lite") { "MailLite Lite" } else { "MailLite" }
-$ExecName = if ($Edition -eq "lite") { "MailLite-Lite.exe" } else { "MailLite.exe" }
-$Prefix = if ($Edition -eq "lite") { "MailLite-Lite" } else { "MailLite-Full" }
+$AppName = if ($Edition -eq "lite") { "MailLite OnlyIn" } else { "MailLite" }
+$ExecName = if ($Edition -eq "lite") { "MailLite-OnlyIn.exe" } else { "MailLite.exe" }
+$Prefix = if ($Edition -eq "lite") { "MailLite-OnlyIn" } else { "MailLite-Full" }
 $OutDir = Join-Path $RootDir "desktop\dist"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 

@@ -177,32 +177,32 @@ def _default_review_suites() -> list[dict[str, Any]]:
     return [
         {
             "id": "anchors",
-            "title": "全仓 10 处版本锚点一致性校验",
-            "cmdDesc": "./scripts/bump-version.sh --check",
+            "title": "全仓版本锚点与对外文档文风校验",
+            "cmdDesc": "./scripts/bump-version.sh --check && ./scripts/check-doc-tone.sh",
             "status": "idle",
             "durationSec": 0.0,
             "output": "",
         },
         {
             "id": "web_build",
-            "title": "前端双版本生产构建 (Lite & Full)",
-            "cmdDesc": "cd web && npm run build:lite && npm run build",
+            "title": "前端生产构建与单元测试",
+            "cmdDesc": "cd web && npm run build && npm test",
             "status": "idle",
             "durationSec": 0.0,
             "output": "",
         },
         {
             "id": "go_test",
-            "title": "Go 后端双版本 -race 竞态与安全单测",
-            "cmdDesc": "go test -tags lite -race ./cmd/... ./internal/... && go test -race ./cmd/... ./internal/...",
+            "title": "Go 后端 -race 竞态与安全单测",
+            "cmdDesc": "go test -race ./cmd/... ./internal/...",
             "status": "idle",
             "durationSec": 0.0,
             "output": "",
         },
         {
-            "id": "lite_isolation",
-            "title": "双版本二进制编译 & Lite 零非 IMAP 外联红线审计",
-            "cmdDesc": "make build-both && scan ./bin/mailbox-hub-lite forbidden outbound symbols",
+            "id": "binary_build",
+            "title": "单文件生产二进制与跨平台编译校验",
+            "cmdDesc": "make build-full && ./bin/mailbox-hub version",
             "status": "idle",
             "durationSec": 0.0,
             "output": "",
@@ -2898,7 +2898,7 @@ def collect_pending_sub_branches() -> list[dict[str, Any]]:
                 f"请按 AGENTS.md 主线合入准入规范，在主线 `{ROOT_DIR}` (`dev`) 审查并合入子工位 `{item['wtName']}` 的 `{item['branch']}` 分支（共 {item['aheadCount']} 个提交）：",
                 "1. 先核查主线当前工作区是否干净（如有未提交的独立改动请先妥善隔离或提交，严禁混改丢失）。" + dep_tip,
                 f"2. 运行增量代码审查（如已配置 OCR：`ocr delegate preview --from dev --to {item['branch']}`）并检视 `git diff dev...{item['branch']}`。",
-                "3. 执行双版本构建、Go `-race` 单测与 `Lite` 二进制零非 IMAP 外联红线校验。",
+                "3. 执行前端构建单测、Go `-race` 竞态单测与单文件生产二进制编译校验。",
                 f"4. 验证无误后执行 `git merge --no-ff {item['branch']}` 合入 `dev`，并运行 `make reload` 平滑热更新本机 18888 服务。",
             ]
         )
@@ -2979,27 +2979,27 @@ def generate_bilingual_changelog_draft(commits: list[dict[str, Any]]) -> str:
         cn_lines.extend(
             [
                 "",
-                "#### 🐛 问题修复与稳定性加固",
+                "#### 问题修复",
                 "- **待补充本版更新项**：请先将待发子工位分支合入 `dev`，然后点击「从待发提交生成双语草稿」自动填充并润色。",
             ]
         )
         en_lines.extend(
             [
                 "",
-                "#### 🐛 Bug Fixes & Hardening",
+                "#### Fixed",
                 "- **Pending Release Notes**: Merge ready sub-worktree branches into `dev` first, then regenerate or edit this bilingual summary.",
             ]
         )
     else:
         if feats:
-            cn_lines.extend(["", "#### ✨ 功能与体验优化"])
-            en_lines.extend(["", "#### ✨ Features & UX Enhancements"])
+            cn_lines.extend(["", "#### 新增与改进"])
+            en_lines.extend(["", "#### Added & Changed"])
             for c in feats:
                 cn_lines.append(f"- **{c['scopeCn']}**：{c['title']} (`{c['shortSha']}`)")
                 en_lines.append(f"- **{c['rawSubject']}** (`{c['shortSha']}`)")
         if fixes or (not feats and others):
-            cn_lines.extend(["", "#### 🐛 问题修复与稳定性加固"])
-            en_lines.extend(["", "#### 🐛 Bug Fixes & Resilience"])
+            cn_lines.extend(["", "#### 问题修复"])
+            en_lines.extend(["", "#### Fixed"])
             for c in (fixes or others):
                 cn_lines.append(f"- **{c['scopeCn']}**：{c['title']} (`{c['shortSha']}`)")
                 en_lines.append(f"- **{c['rawSubject']}** (`{c['shortSha']}`)")
@@ -3612,27 +3612,20 @@ def _run_shell_step(cmd_str: str, timeout: float = 420.0) -> tuple[bool, str]:
         return (False, f"执行异常: {exc}")
 
 
-def _audit_lite_binary_zero_outbound() -> tuple[bool, str]:
-    ok, build_out = _run_shell_step("make build-both", timeout=300.0)
+def _verify_production_binary_build() -> tuple[bool, str]:
+    ok, build_out = _run_shell_step("make build-full", timeout=300.0)
     if not ok:
-        return (False, build_out or "make build-both 编译失败")
-    lite_bin = ROOT_DIR / "bin" / "mailbox-hub-lite"
-    if not lite_bin.is_file():
-        return (False, f"{build_out}\n\n[FAIL] 未找到编译产物 ./bin/mailbox-hub-lite")
-    raw_bytes = lite_bin.read_bytes()
-    leaked: list[str] = []
-    for tok in FORBIDDEN_LITE_TOKENS:
-        if tok in raw_bytes:
-            leaked.append(tok.decode("utf-8"))
-    if leaked:
-        return (
-            False,
-            f"{build_out}\n\n[FAIL] Lite 纯收件版二进制检出禁止的非 IMAP 外联符号: {', '.join(leaked)}",
-        )
-    size_mb = len(raw_bytes) / (1024 * 1024)
+        return (False, build_out or "make build-full 编译失败")
+    full_bin = ROOT_DIR / "bin" / "mailbox-hub"
+    if not full_bin.is_file():
+        return (False, f"{build_out}\n\n[FAIL] 未找到编译产物 ./bin/mailbox-hub")
+    ok_ver, ver_out = _run_shell_step("./bin/mailbox-hub version", timeout=15.0)
+    if not ok_ver:
+        return (False, f"{build_out}\n\n[FAIL] 执行 ./bin/mailbox-hub version 失败: {ver_out}")
+    size_mb = full_bin.stat().st_size / (1024 * 1024)
     summary = (
         f"{build_out}\n\n"
-        f"[PASS] ./bin/mailbox-hub-lite ({size_mb:.2f} MB) 字节级扫描通过：零 translate.google / api.telegram.org / api.day.app / net/smtp 符号！"
+        f"[PASS] ./bin/mailbox-hub ({size_mb:.2f} MB) 编译与版本自检通过: {ver_out.strip()}"
     )
     return (True, summary.strip())
 
@@ -4518,19 +4511,19 @@ def dispatch_interactive_ocr_in_tern(from_ref: str, to_ref: str, focus_now: bool
 
 def _execute_single_review_suite(suite_id: str) -> tuple[bool, str, dict[str, Any] | None]:
     if suite_id == "anchors":
-        ok, out = _run_shell_step("sh ./scripts/bump-version.sh --check", timeout=30.0)
+        ok, out = _run_shell_step("sh ./scripts/bump-version.sh --check && sh ./scripts/check-doc-tone.sh", timeout=30.0)
         return (ok, out, None)
     if suite_id == "web_build":
-        ok, out = _run_shell_step("cd web && npm run build:lite && npm run build", timeout=240.0)
+        ok, out = _run_shell_step("cd web && npm run build && npm test", timeout=240.0)
         return (ok, out, None)
     if suite_id == "go_test":
         ok, out = _run_shell_step(
-            "go test -tags lite -race ./cmd/... ./internal/... && go test -race ./cmd/... ./internal/...",
+            "go test -race ./cmd/... ./internal/...",
             timeout=420.0,
         )
         return (ok, out, None)
-    if suite_id == "lite_isolation":
-        ok, out = _audit_lite_binary_zero_outbound()
+    if suite_id in ("binary_build", "lite_isolation"):
+        ok, out = _verify_production_binary_build()
         return (ok, out, None)
     if suite_id == "ocr_review":
         tags = get_tags()
@@ -4540,7 +4533,7 @@ def _execute_single_review_suite(suite_id: str) -> tuple[bool, str, dict[str, An
 
 
 def start_automated_review_run(target_suite: str = "all") -> dict[str, Any]:
-    valid_ids = {"anchors", "web_build", "go_test", "lite_isolation", "ocr_review"}
+    valid_ids = {"anchors", "web_build", "go_test", "binary_build", "ocr_review"}
     if target_suite != "all" and target_suite not in valid_ids:
         return {"ok": False, "error": "无效的审查套件编号"}
 
@@ -4561,7 +4554,7 @@ def start_automated_review_run(target_suite: str = "all") -> dict[str, Any]:
 
     def _worker() -> None:
         src_before = compute_source_signature()
-        suite_order = ["anchors", "web_build", "go_test", "lite_isolation", "ocr_review"]
+        suite_order = ["anchors", "web_build", "go_test", "binary_build", "ocr_review"]
         run_list = suite_order if target_suite == "all" else [target_suite]
 
         for sid in run_list:
@@ -4785,7 +4778,7 @@ def start_publish_pipeline(target_version: str, confirmed: bool) -> tuple[dict[s
         if not ok:
             _fail_pipeline("push", "推送远端 GitHub 失败，请检查网络或鉴权后重试", out)
             return
-        _set_step("push", "pass", f"已推送至 origin，GitHub Actions 正在构建 {clean_tag} 双版本产物", out)
+        _set_step("push", "pass", f"已推送至 origin，GitHub Actions 正在构建 {clean_tag} 跨平台发布产物", out)
 
         # Step 5: make reload + release-radar.sh sync
         _set_step("reload", "running", "正在执行 make reload 平滑热更新本机 18888 服务...")
@@ -4822,8 +4815,8 @@ def sync_homebrew_formula_action(tag: str) -> dict[str, Any]:
     diff_stat = run_git(["status", "--porcelain", "--", "Formula/"])
     if diff_stat.strip():
         push_cmd = (
-            f'git add Formula/maillite.rb Formula/maillite-lite.rb && '
-            f'git commit -m "chore(formula): sync Homebrew formulae for {clean_tag}" && '
+            f'git add Formula/maillite.rb && '
+            f'git commit -m "chore(formula): sync Homebrew formula for {clean_tag}" && '
             f'git merge-base --is-ancestor main dev && '
             f'git branch -f main dev && '
             f'git push origin dev main'
@@ -8019,7 +8012,7 @@ function renderReviewView() {
   let heroDesc = "";
   if (running) {
     heroBadge = "正在执行自动化质量体检与 OpenCodeReview 审查...";
-    heroTitle = `双版本构建、-race 竞态单测、Lite 零外联与 OpenCodeReview 运行中（已完成 ${rel.passedCount} / ${rel.totalChecks} 项）`;
+    heroTitle = `前后端构建、-race 竞态单测与 OpenCodeReview 运行中（已完成 ${rel.passedCount} / ${rel.totalChecks} 项）`;
     heroDesc = "实时控制台输出与行级代码审查结论将在下方自动刷新，无需手动刷新页面。";
   } else if (approved) {
     heroBadge = `全部 ${rel.totalChecks} 项审查已通过 · 发布界面已解锁`;
@@ -8027,7 +8020,7 @@ function renderReviewView() {
     heroDesc = "后续若修改任何源码或合入新提交，准发锁会自动失效防止漏测；编辑 CHANGELOG.md 更新日志不会影响准发锁。";
   } else {
     heroBadge = `发版门禁未全部通过（已就绪 ${rel.passedCount} / ${rel.totalChecks} 项）`;
-    heroTitle = `通过下方「前置准入 + 双版本红线体检 + OpenCodeReview 代码审查」全部 ${rel.totalChecks} 项后，将自动解锁「3. 发布新版本」界面`;
+    heroTitle = `通过下方「前置准入 + 构建单测体检 + OpenCodeReview 代码审查」全部 ${rel.totalChecks} 项后，将自动解锁「3. 发布新版本」界面`;
     heroDesc = rel.reviewRun.note || (rel.blockingReasons || []).join("；");
   }
 
@@ -8248,7 +8241,7 @@ function renderReviewView() {
       <div class="gate-card-hdr">
         <div class="gate-card-title">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-          <span>第三步：双版本构建、竞态单测、Lite 零外联与 OpenCodeReview 代码红线审查（${(rel.suites || []).length} 项实机校验）</span>
+          <span>第三步：前后端构建、竞态单测与 OpenCodeReview 代码红线审查（${(rel.suites || []).length} 项实机校验）</span>
         </div>
         <span class="gate-card-sub">主线干净且全部 ${rel.totalChecks} 项绿灯（OCR 零 Critical/High 阻断缺陷）时自动签发发布通行证</span>
       </div>
@@ -8428,7 +8421,7 @@ function renderPublishView() {
         <div>
           <div class="status-badge" style="background:var(--bg-surface);border:1px solid var(--green-border);color:var(--green);">发布流水线已圆满完成</div>
           <h1 class="status-headline">MailLite ${esc(pub.publishedTag)} 已正式推送至 GitHub Release 并完成本机 18888 热更新！</h1>
-          <p class="status-sub">GitHub Actions 正在后台编译 10 份双版本跨平台安装包与 Docker 镜像，稍候 1~2 分钟可在下方一键同步 Homebrew Formula。</p>
+          <p class="status-sub">GitHub Actions 正在后台编译跨平台桌面端/CLI 安装包与 GHCR 多架构镜像，稍候 1~2 分钟可在下方一键同步 Homebrew Formula。</p>
         </div>
       </section>`
     : (approved
@@ -8568,7 +8561,7 @@ function renderPublishView() {
     <section class="gate-card">
       <div class="gate-card-hdr">
         <div class="gate-card-title">
-          <span>步骤 4（Release 构建出炉后）：一键同步 Homebrew Formulae</span>
+          <span>步骤 4（Release 构建出炉后）：一键同步 Homebrew Formula</span>
           <span class="tag ${fm.synced ? "tag-done" : "tag-wip"}">当前 Formula: ${esc(fm.formulaVersion)}（线上最新 Tag: ${esc(rel.latestTag)}）</span>
         </div>
         <button type="button" class="action-btn" id="btnSyncFormula" ${state.formulaSyncing ? "disabled" : ""}>
@@ -8576,7 +8569,7 @@ function renderPublishView() {
         </button>
       </div>
       <div style="padding:12px 18px;font-size:12.8px;color:var(--text-sec);">
-        新标签推送后约 1~2 分钟，GitHub Actions 构建完 <code class="inline-code">SHA256SUMS.txt</code> 后点击右侧按钮即可自动回填 <code class="inline-code">Formula/maillite.rb</code> 与 <code class="inline-code">Formula/maillite-lite.rb</code> 并推送。
+        新标签推送后约 1~2 分钟，GitHub Actions 构建完 <code class="inline-code">SHA256SUMS.txt</code> 后点击右侧按钮即可自动回填 <code class="inline-code">Formula/maillite.rb</code> 并推送。
         ${state.formulaOutput ? `<pre class="suite-log-box mono" style="margin-left:0;margin-top:10px;">${esc(state.formulaOutput)}</pre>` : ""}
       </div>
     </section>
@@ -9432,7 +9425,8 @@ def start_daemon_if_needed(port: int, open_browser: bool) -> int:
 
 def main() -> int:
     standalone_pkg = ROOT_DIR.parent / "release-cockpit"
-    standalone_preset = standalone_pkg / "presets" / "maillite.cockpit.json"
+    local_preset = ROOT_DIR / ".cockpit.json"
+    standalone_preset = local_preset if local_preset.is_file() else (standalone_pkg / "presets" / "maillite.cockpit.json")
     if (standalone_pkg / "release_cockpit" / "cli.py").is_file() and standalone_preset.is_file():
         if PID_FILE.exists():
             stop_daemon()

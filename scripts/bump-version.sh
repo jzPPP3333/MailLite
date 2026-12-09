@@ -8,7 +8,7 @@
 #   ./scripts/bump-version.sh v1.2.3             # explicit target version
 #   ./scripts/bump-version.sh patch --dry-run    # preview changes without writing
 #   ./scripts/bump-version.sh --check            # verify all version anchors match main.go
-#   ./scripts/bump-version.sh --sync-formula [vX.Y.Z]  # update Formula/*.rb after GitHub Release is published
+#   ./scripts/bump-version.sh --sync-formula [vX.Y.Z]  # update Formula/maillite.rb after GitHub Release is published
 
 set -eu
 
@@ -37,7 +37,7 @@ Modes & Arguments:
   vX.Y.Z / X.Y.Z         Set an explicit SemVer version (e.g. v1.2.0 or v1.2.0-rc.1)
   -n, --dry-run          Preview target version and affected files without modifying disk
   -c, --check            Verify all source/doc version anchors match cmd/mailbox-hub/main.go
-  --sync-formula [ver]   Refresh Formula/maillite*.rb from dist/SHA256SUMS.txt or GitHub Release
+  --sync-formula [ver]   Refresh Formula/maillite.rb from dist/SHA256SUMS.txt or GitHub Release
   -h, --help             Show this help message
 EOF
 }
@@ -127,8 +127,8 @@ check_consistency() {
   lock_root="$(sed -n '1,6s/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' web/package-lock.json | head -n 1)"
   lock_pkg="$(sed -n '7,14s/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' web/package-lock.json | head -n 1)"
   ed_ver="$(sed -n 's/^# 输出: mailbox-hub \(v[^[:space:]]*\) \[lite\].*/\1/p' EDITIONS.md | head -n 1)"
-  rm_zh_ver="$(sed -n 's/.*maillite-full-\(v[0-9][^[:space:]]*\)-darwin-arm64\.tar\.gz.*/\1/p' README.md | head -n 1)"
-  rm_en_ver="$(sed -n 's/.*maillite-full-\(v[0-9][^[:space:]]*\)-darwin-arm64\.tar\.gz.*/\1/p' README.en.md | head -n 1)"
+  rm_zh_ver="$(sed -n 's/.*maillite\(-full\)\{0,1\}-\(v[0-9][^[:space:]]*\)-darwin-arm64\.tar\.gz.*/\2/p' README.md | head -n 1)"
+  rm_en_ver="$(sed -n 's/.*maillite\(-full\)\{0,1\}-\(v[0-9][^[:space:]]*\)-darwin-arm64\.tar\.gz.*/\2/p' README.en.md | head -n 1)"
   inst_ver="$(sed -n 's/.*--version \(v[0-9][0-9A-Za-z.-]*\).*/\1/p; s/.*(e\.g\. \(v[0-9][0-9A-Za-z.-]*\)).*/\1/p' install.sh | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
 
   check_item "internal/config/config.go" "$cfg_ver" "$CURRENT_TAG"
@@ -141,19 +141,20 @@ check_consistency() {
   check_item "web/package.json" "$pkg_ver" "$CURRENT_VER"
   check_item "web/package-lock.json (root)" "$lock_root" "$CURRENT_VER" "web/package-lock.json#root"
   check_item "web/package-lock.json (packages)" "$lock_pkg" "$CURRENT_VER" "web/package-lock.json#packages"
-  check_item "EDITIONS.md" "$ed_ver" "$CURRENT_TAG"
+  if [ -f EDITIONS.md ]; then
+    check_item "EDITIONS.md" "$ed_ver" "$CURRENT_TAG"
+  fi
   check_item "README.md" "$rm_zh_ver" "$CURRENT_TAG"
   check_item "README.en.md" "$rm_en_ver" "$CURRENT_TAG"
   check_item "install.sh" "$inst_ver" "$CURRENT_TAG" "install.sh (examples)"
 
-  if [ -f Formula/maillite.rb ] && [ -f Formula/maillite-lite.rb ]; then
+  if [ -f Formula/maillite.rb ]; then
     fm_full="$(sed -n 's/^[[:space:]]*version "\([^"]*\)".*/\1/p' Formula/maillite.rb | head -n 1)"
-    fm_lite="$(sed -n 's/^[[:space:]]*version "\([^"]*\)".*/\1/p' Formula/maillite-lite.rb | head -n 1)"
-    if [ "$fm_full" = "$CURRENT_VER" ] && [ "$fm_lite" = "$CURRENT_VER" ]; then
-      printf "  [OK]   %-34s %s\n" "Formula/maillite*.rb" "$fm_full"
+    if [ "$fm_full" = "$CURRENT_VER" ]; then
+      printf "  [OK]   %-34s %s\n" "Formula/maillite.rb" "$fm_full"
     else
-      printf "  [INFO] %-34s Formula=%s/%s (run --sync-formula after GitHub Release %s is live)\n" \
-        "Formula/maillite*.rb" "$fm_full" "$fm_lite" "$CURRENT_TAG"
+      printf "  [INFO] %-34s Formula=%s (run --sync-formula after GitHub Release %s is live)\n" \
+        "Formula/maillite.rb" "$fm_full" "$CURRENT_TAG"
     fi
   fi
 
@@ -168,7 +169,7 @@ sync_formula() {
   esac
   validate_semver "${f_tag#v}"
 
-  if [ -f "dist/SHA256SUMS.txt" ] && grep -q "maillite-full-${f_tag}-" "dist/SHA256SUMS.txt"; then
+  if [ -f "dist/SHA256SUMS.txt" ] && grep -Eq "maillite(-full)?-${f_tag}-" "dist/SHA256SUMS.txt"; then
     echo "==> Using local dist/SHA256SUMS.txt for ${f_tag}"
     sh ./scripts/render-homebrew-formula.sh "$f_tag" "dist/SHA256SUMS.txt" Formula
     return 0
@@ -261,7 +262,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   if [ -f "CHANGELOG.md" ] && ! grep -Fq "## [${NEW_TAG}]" "CHANGELOG.md"; then
     echo "  - CHANGELOG.md -> stamp ## [${NEW_TAG}] - $(date +%Y-%m-%d)"
   fi
-  echo "  - Formula/maillite*.rb skipped intentionally until Release ${NEW_TAG} publishes SHA256SUMS.txt"
+  echo "  - Formula/maillite.rb skipped intentionally until Release ${NEW_TAG} publishes SHA256SUMS.txt"
   exit 0
 fi
 
@@ -320,25 +321,27 @@ rewrite_file "web/package-lock.json" '
   { print }
 '
 
-rewrite_file "EDITIONS.md" '
-  /^# 输出: mailbox-hub v[^[:space:]]* \[lite\]/ {
-    sub(/mailbox-hub v[^[:space:]]*/, "mailbox-hub " tag)
-  }
-  { print }
-'
+if [ -f "EDITIONS.md" ]; then
+  rewrite_file "EDITIONS.md" '
+    /^# 输出: mailbox-hub v[^[:space:]]* \[lite\]/ {
+      sub(/mailbox-hub v[^[:space:]]*/, "mailbox-hub " tag)
+    }
+    { print }
+  '
+fi
 
 rewrite_file "README.md" '
-  /maillite-(full|lite)-v[0-9][^[:space:]]*-darwin-arm64\.tar\.gz/ {
+  /maillite(-full)?-v[0-9][^[:space:]]*-darwin-arm64\.tar\.gz/ {
     gsub(/maillite-full-v[0-9][^[:space:]]*-darwin-arm64\.tar\.gz/, "maillite-full-" tag "-darwin-arm64.tar.gz")
-    gsub(/maillite-lite-v[0-9][^[:space:]]*-darwin-arm64\.tar\.gz/, "maillite-lite-" tag "-darwin-arm64.tar.gz")
+    gsub(/maillite-v[0-9][^[:space:]]*-darwin-arm64\.tar\.gz/, "maillite-" tag "-darwin-arm64.tar.gz")
   }
   { print }
 '
 
 rewrite_file "README.en.md" '
-  /maillite-(full|lite)-v[0-9][^[:space:]]*-darwin-arm64\.tar\.gz/ {
+  /maillite(-full)?-v[0-9][^[:space:]]*-darwin-arm64\.tar\.gz/ {
     gsub(/maillite-full-v[0-9][^[:space:]]*-darwin-arm64\.tar\.gz/, "maillite-full-" tag "-darwin-arm64.tar.gz")
-    gsub(/maillite-lite-v[0-9][^[:space:]]*-darwin-arm64\.tar\.gz/, "maillite-lite-" tag "-darwin-arm64.tar.gz")
+    gsub(/maillite-v[0-9][^[:space:]]*-darwin-arm64\.tar\.gz/, "maillite-" tag "-darwin-arm64.tar.gz")
   }
   { print }
 '
@@ -385,9 +388,9 @@ check_consistency
 cat <<EOF
 
 ==> Next steps to cut release ${NEW_TAG}:
-  1. make test && make build-both
+  1. make test && make build
   2. git add -A && git commit -m "chore(release): bump version to ${NEW_TAG}"
   3. git tag ${NEW_TAG} && git push origin main ${NEW_TAG}
-  4. Wait for GitHub Actions Release workflow to finish, then refresh Homebrew Formulae:
+  4. Wait for GitHub Actions Release workflow to finish, then refresh Homebrew Formula:
      ./scripts/bump-version.sh --sync-formula ${NEW_TAG}
 EOF

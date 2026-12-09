@@ -53,15 +53,14 @@ cd web && VITE_DEV_PORT=5175 VITE_API_TARGET=http://127.0.0.1:18893 npm run dev
    - `open-code-review`（`ocr delegate` 结合 `.opencodereview/rule.json`）**仅用于审查即将合并入主线（`dev` / `main`）的增量变更**（例如 `ocr delegate preview --from dev --to <branch>`）。
    - 尚未准备合入主线的独立特性工作树在开发期不跨界触发全量工作区 OCR 审查，主线历史已发版提交亦不重复翻查。
 
-## 4. 双版本物理隔离红线（`Lite` vs `Full`）
+## 4. 本仓库仅开发与维护 Full 完整版（不再编写 Lite 版本）
 
-每次涉及前后端公共代码或路由改动，必须确保 **`Lite` 纯收件版**维持二进制零非 IMAP 后端外联：
+- **单版本开发红线（仅写 Full，不写 Lite）**：本仓库（`MailLite`）以后**只开发、测试、构建与发布 Full 完整版**，**不再编写、适配或维护任何 Lite 纯收件版代码、兼容分支、双版本裁剪门控或构建校验**（包括新增/维护 `//go:build lite`、`//go:build !lite`、`*_lite.go`、`IS_LITE_EDITION`、`VITE_EDITION=lite`、`npm run build:lite`、`go test -tags lite`、`make build-lite`、`make build-both` 等）。
+- **纯收件版独立归属**：只收信版本已完全剥离至独立仓库 `/Users/user33/Projects/maillite-onlyin`（远端坐标 `jzPPP3333/maillite-onlyin`）；主仓库日常功能开发、Bug 修复、代码审查与发版均只关注 Full 版，仅执行 Full 版构建与测试（除非用户显式要求同步至独立仓库，否则日常不主动执行 `make sync-lite`）：
 ```bash
-(cd web && npm run build:lite && npm run build)
-go test -tags lite -race ./cmd/... ./internal/...
+(cd web && npm run build && npm test)
 go test -race ./cmd/... ./internal/...
-make build-both
-! (strings ./bin/mailbox-hub-lite | grep -E "(translate\.google|api\.telegram\.org|api\.day\.app|net/smtp)")
+make build
 ```
 
 ## 5. 版本班车统筹（Release Train）、可视化驾驶舱与双语发版规范
@@ -73,7 +72,7 @@ make build-both
    - **全局雷达与可视化发版驾驶舱**：日常开工或发版前运行 `make status`（5 工作树全局雷达）、`make release-preview`（待发版 `feat/fix`/模块变更自动分拣账单），或执行 `make cockpit` 打开本地可视化驾驶舱（固定端口 `127.0.0.1:18899`，直观审查本版已修 Bug、新增功能、已修改模块/文件 Diff 及三栏待办）。
 2. **版本锚点与发版步骤**：
    - 版本号唯一真源为 `cmd/mailbox-hub/main.go` 中的 `var version = "vX.Y.Z"`，禁止手动散改各处版本号。
-   - 发版前先结合 `make release-preview` / `make cockpit` 账单在 `CHANGELOG.md` 的 `## [Unreleased]` 补齐中英双语（`### 🇨🇳` / `### 🌐`）分类说明，运行 `make doc-check` 确认无 AI 腔后，再执行 `./scripts/bump-version.sh <patch|minor|major>` 自动更新全仓 12 处锚点并盖章日期；GitHub Release 构建完成后运行 `./scripts/bump-version.sh --sync-formula vX.Y.Z` 同步 Homebrew Formulae。
+   - 发版前先结合 `make release-preview` / `make cockpit` 账单在 `CHANGELOG.md` 的 `## [Unreleased]` 补齐中英双语（`### 🇨🇳` / `### 🌐`）分类说明，运行 `make doc-check` 确认无 AI 腔后，再执行 `./scripts/bump-version.sh <patch|minor|major>` 自动更新全仓锚点并盖章日期；GitHub Release 构建完成后运行 `./scripts/bump-version.sh --sync-formula vX.Y.Z` 同步 `Formula/maillite.rb`。
 3. **对外文档与更新说明平实写作规范（去 AI 味红线）**：
    - **一件事一行、控制句长**：编写 `README.md`、`README.en.md`、`EDITIONS.md` 与 `CHANGELOG.md` 时，禁止把多个无关特性用分号和多重括号揉成 200+ 字长句（中文列表单条控制在 150 字以内，英文单条控制在 270 字符以内，连用分号不超过 2 个），禁止机械套用 `- **标题** — 说明` 破折号八股。
    - **禁用浮夸黑话与内部口号外溢**：严禁在对外文档和更新说明中使用「赋能 / 心智负担 / 全方位 / 全链路 / 极致 / 丝滑 / 零门槛 / 无缝 / 彻底杜绝 / 根治 / 专为…打造 / seamlessly / zero-friction / ultra-low / debuted」等 AI 腔词汇，也不要将内部设计原则术语（如「极简 × 完备」「渐进式披露」）直接搬进用户文档。
@@ -87,8 +86,8 @@ make build-both
    - **零门槛配号与表单折叠**：添加邮箱首屏默认仅展示「邮箱地址 + 授权码/密码」，服务器主机/端口、自定义 SMTP、代理策略与初始拉取封数默认折叠进「高级选项」；写信窗口默认仅露 `To`，按需点击才展开 `Cc / Bcc`。
    - **按钮预算硬约束**：新增任何功能前优先接入 `⌘K`、快捷键或 `⋯` 菜单，原则上**不增加首屏常驻按钮数量**。
 2. **核心刚需零缺席与零臃肿依赖**：
-   - **收发与防丢闭环（Full 版）**：经典三栏（`/`）与 TeleMail（`/tg`）共享统一的写信/回复/转发、`Cc / Bcc`、本地草稿自动防丢及粘贴截图/拖拽附件能力。
-   - **信箱隔离与邮件基本功（双版本通用）**：主收件箱默认隔离 `Spam/Junk` 垃圾箱并提供独立「已发送 / 垃圾邮件」视图（验证码箱跨箱兜底防漏码）；删除标配 5 秒底部 `Undo` 数据库级无损恢复；附件支持零第三方重库的图片/PDF 原生轻预览与标准 `.eml` 原信导出。
+   - **收发与防丢闭环**：经典三栏（`/`）与 TeleMail（`/tg`）共享统一的写信/回复/转发、`Cc / Bcc`、本地草稿自动防丢及粘贴截图/拖拽附件能力。
+   - **信箱隔离与邮件基本功**：主收件箱默认隔离 `Spam/Junk` 垃圾箱并提供独立「已发送 / 垃圾邮件」视图（验证码箱跨箱兜底防漏码）；删除标配 5 秒底部 `Undo` 数据库级无损恢复；附件支持零第三方重库的图片/PDF 原生轻预览与标准 `.eml` 原信导出。
 3. **UI 方案选卡前强制原位先给图再出卡（No Preview, No Card · 零自动开窗）**：
    - 凡在 UI 优化会话或前端视觉/布局/配色/组件交互迭代中需要用户做方案选择时，在调用 `ask_question` 弹出选择卡片**之前**，**必须先用浏览器实机渲染出各候选方案的高清预览截图（`.png` / `.webp`）存入当前会话 Artifact 目录，并先在当前对话正文中原位输出终端可见的可点击预览对比链接（`http://127.0.0.1:18898/view/<conversation-id>`）与不带 `!` 的截图文件链接 `[preview.png](file:///.../preview.png)`**（避免终端 TUI 折叠 `.md` Artifact 或吞掉 `![alt](file:///...)` 路径），再调用 `ask_question` 并在题干附上预览链接（禁与 `write_file` / `run_command` 同轮抢跑并发）。
    - **严禁无预览图盲选卡片，且严禁自动调用 `tern browser` / `tern split` / `tern rename` / `open` 新开分屏窗格、修改会话标签名或自动弹出外部窗口**。

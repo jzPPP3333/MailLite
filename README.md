@@ -16,32 +16,18 @@
 
 <p align="left">
   <strong>简体中文</strong> | <a href="README.en.md">English</a> &nbsp;·&nbsp;
-  <a href="#版本选型">版本选型</a> · <a href="#主要功能">主要功能</a> · <a href="#快速开始">快速开始</a> · <a href="#快捷键">快捷键</a> · <a href="#验证码与查询-api">验证码 API</a> · <a href="#内置邮局预设">邮局预设</a> · <a href="#参数与环境变量">配置参考</a>
+  <a href="#主要功能">主要功能</a> · <a href="#快速开始">快速开始</a> · <a href="#快捷键">快捷键</a> · <a href="#验证码与查询-api">验证码 API</a> · <a href="#内置邮局预设">邮局预设</a> · <a href="#参数与环境变量">配置参考</a>
 </p>
 
-MailLite 是一个运行在本地的多邮箱管理与验证码聚合工具，适合手头有多个国内外邮箱、需要集中看信或用脚本自动接码的场景。
+MailLite 是一个运行在本地的多邮箱管理与验证码聚合工具，适合手头有多个国内外邮箱、需要集中收发邮件或用脚本自动接码的场景。
 
 服务端编译后是约 14～15 MB 的单个可执行文件（无 CGO，内置 React 前端与纯 Go SQLite FTS5 全文检索），同时挂几十个 IMAP 邮箱时内存占用通常在 30～50 MB 左右。除命令行与 Docker 部署外，也提供基于 Wails v3 的 macOS、Windows、Linux 桌面客户端。账号密码与邮件数据加密保存在本地。
 
-| 三栏收件视图（`/`） | `TeleMail` 对话视图（`/tg`）与接码审计 | Lite 只读版 `TeleMail`（`/tg`） |
-| :---: | :---: | :---: |
-| ![三栏收件视图](docs/screenshots/classic-workbench-v1.3.1.webp) | ![TeleMail 验证码与接码审计](docs/screenshots/telemail-otp-bot-v1.3.1.webp) | ![Lite 多邮箱 TeleMail](docs/screenshots/lite-telemail-v1.3.1.webp) |
+> **需要纯收件零外联版本？** 只收不发、物理移除全部 SMTP 发信、在线翻译、外部推送与自更新源码的纯收件版本已独立为单独仓库 **[`maillite-onlyin`](https://github.com/jzPPP3333/maillite-onlyin)**（详细对比见 [EDITIONS.md](EDITIONS.md)）。
 
----
-
-## 版本选型
-
-每次发布都会通过 Go Build Tag（`-tags lite`）和前端构建裁剪，编译出两个互相独立的版本，均提供单文件 CLI、Docker 镜像与桌面安装包。详细代码裁剪边界见 [EDITIONS.md](EDITIONS.md)。
-
-| 版本 | 适用场景 | 包含功能 | 编译期移除项 |
-| --- | --- | --- | --- |
-| **Lite 纯收件版** (`maillite-lite-*` / `MailLite-Lite-*`) | 只需要聚合收信和提取验证码，希望程序只连接自己的 IMAP 邮局 | `IMAP IDLE` 实时收信、`/` 三栏与 `/tg` 对话双视图、收件/已发/垃圾分箱、国内外代理分流、离线品牌图标、删除后 5 秒撤销、图片/PDF 预览、`.eml` 导出、`?redact=1` 脱敏接码 API、手机扫码 PWA | 编译期不打包 SMTP 发信、在线翻译、iOS Bark、Telegram Bot 与自更新代码 |
-| **Full 完整版** (`maillite-full-*` / `MailLite-Full-*`) | 需要日常回复发信、外文邮件翻译和手机通知推送 | Lite 全部功能 + SMTP 写信/回复/转发（含 `Cc/Bcc`、本地草稿、粘贴图片附件、远端 `Sent` 同步）、中英互译、Bark/TG 推送、TOTP 两步验证、`SHA256SUMS.txt` 校验自更新 | 无移除；自动预翻译默认关闭，可在设置中彻底关掉翻译功能 |
-
-下载 `Lite` 版后，可以用 `strings` 自行核对二进制中是否还残留非 IMAP 外联模块：
-```bash
-strings ./maillite-lite-* | grep -E "(translate\.google|api\.telegram\.org|api\.day\.app|net/smtp)" || echo "CLEAN: 未检出外发模块符号"
-```
+| 三栏收件视图（`/`） | `TeleMail` 对话视图（`/tg`）与接码审计 |
+| :---: | :---: |
+| ![三栏收件视图](docs/screenshots/classic-workbench-v1.3.1.webp) | ![TeleMail 验证码与接码审计](docs/screenshots/telemail-otp-bot-v1.3.1.webp) |
 
 ---
 
@@ -52,7 +38,7 @@ strings ./maillite-lite-* | grep -E "(translate\.google|api\.telegram\.org|api\.
 - **收件、已发、垃圾分箱**：主收件箱默认不混入垃圾邮件，但验证码视图会跨收件箱与垃圾箱提取，避免验证邮件被误判后漏收。
 - **界面克制，常用项直接点**：添加邮箱默认只需填地址和密码/授权码，服务器端口与代理折叠在高级选项中；排版切换（富文本 / 原信 / 纯文本）、外链图片开关与 `.eml` 导出收纳在 `⋯` 菜单和 `⌘K` 面板里。
 - **离线品牌头像、右键菜单与紧凑媒体预览**：`/` 与 `/tg` 统一采用石墨灰深色主题，内置 26 种离线矢量品牌图标；`/tg` 消息气泡支持右键菜单、76px 紧凑图片与视频缩略图（带 `图1 / 视频1` 编号）、多附件灯箱翻页、联系人备注及 5 秒 `Undo` 撤销删除。
-- **写信、多轮线索与草稿恢复（Full 版）**：`/` 与 `/tg` 共用写信功能，回复默认留空主题并自动补全 `Re:`，支持多轮 `References` 线索、`Cc/Bcc`、图片缩略图与视频粘贴、附件草稿及 `Sent` 同步。
+- **写信、多轮线索与草稿恢复**：`/` 与 `/tg` 共用写信功能，回复默认留空主题并自动补全 `Re:`，支持多轮 `References` 线索、`Cc/Bcc`、图片缩略图与视频粘贴、附件草稿及 `Sent` 同步。
 
 ### 跨平台桌面客户端（Wails v3）
 - **三种运行模式可在界面直接切换**（切换失败会自动退回原连接）：
@@ -66,13 +52,13 @@ strings ./maillite-lite-* | grep -E "(translate\.google|api\.telegram\.org|api\.
 - **本地正则提码**：不集成大模型 SDK，不上传分析数据；`/tg` 置顶的「验证码速递 Bot」在本地提取 4～8 位数字或字母数字验证码与确认链接。
 - **脱敏接码与内存审计**：右侧「接码连接与审计」（`Alt+I`）抽屉可生成或吊销只读 `mht_*` 令牌、复制 `?redact=1`（不返回正文和摘要）命令，并查看最近 50 条仅驻留内存的调用记录。
 - **HTML 隔离渲染与反追踪**：邮件正文在禁用脚本的隔离容器中渲染，默认拦截外链追踪图片、远程 CSS 背景图与外部字体；支持跟随界面深浅色主题，切换邮件不闪白。
-- **翻译前本地打码（Full 版）**：调用在线中英互译前，先在本地把验证码、带参数链接和长 Token 替换为 `[[MHS_0]]` 占位符，安全类邮件默认跳过自动翻译。
+- **翻译前本地打码**：调用在线中英互译前，先在本地把验证码、带参数链接和长 Token 替换为 `[[MHS_0]]` 占位符，安全类邮件默认跳过自动翻译，也可在设置中关闭翻译功能。
 - **凭据加密与访问防护**：邮箱密码使用 `AES-256-GCM` 加密存储，服务端内置同源校验、DNS Rebinding 防护与登录失败 IP 冷却。
 
 ### 国内外连接分流与多端访问
 - **国内外自动分流与独立代理防回退**：海外邮局默认走 HTTP/SOCKS5 代理（支持读取系统代理或探测本机端口），国内邮局默认直连并兼容网易 `IMAP ID` 与腾讯非标准响应；单账号绑定独立代理后若代理异常将直接阻断连接，不回退本机直连。
 - **不改原邮局未读状态 & 历史回填**：拉取邮件使用 `BODY.PEEK[]`，不会把原邮箱里的未读信刷成已读；支持按批次倒序补拉老邮件，断网重启后从断点继续，新验证码到达时优先处理。
-- **手机扫码 PWA 与消息推送**：电脑端生成 120 秒单次有效的二维码，手机扫码即可获得独立的 30 天访问会话，支持随时一键吊销；Full 版支持 iOS Bark 锁屏自动复制验证码与 Telegram Bot（`/otp`、`/latest`、`/status`）。
+- **手机扫码 PWA 与消息推送**：电脑端生成 120 秒单次有效的二维码，手机扫码即可获得独立的 30 天访问会话，支持随时一键吊销；支持 iOS Bark 锁屏自动复制验证码与 Telegram Bot（`/otp`、`/latest`、`/status`）。
 
 ---
 
@@ -80,26 +66,24 @@ strings ./maillite-lite-* | grep -E "(translate\.google|api\.telegram\.org|api\.
 
 ### 1. 桌面客户端（GUI）
 
-在 [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest) 按系统下载 `Full` 或 `Lite` 桌面安装包：
+在 [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest) 按系统下载桌面安装包：
 
 | 操作系统 | 安装包文件名 | 说明 |
 | --- | --- | --- |
-| **macOS**（11.0+） | `MailLite-*-macos-arm64.dmg`（Apple Silicon）<br/>`MailLite-*-macos-x64.dmg`（Intel） | 拖入 `Applications`；首次打开如遇未签名拦截，在终端运行 `xattr -cr "/Applications/MailLite.app"`（Lite 版为 `MailLite Lite.app`） |
-| **Windows**（10/11 x64） | `MailLite-*-windows-x64-setup.exe`（安装版）<br/>`MailLite-*-windows-x64-portable.zip`（便携版） | 安装版可自选目录；便携版解压即用，数据保存在同级 `./data/` 目录 |
-| **Linux**（x86_64） | `MailLite-*-linux-amd64.deb`（Debian / Ubuntu）<br/>`MailLite-*-linux-amd64-portable.tar.gz`（便携版） | Ubuntu 24.04+ 运行 `sudo apt install ./MailLite-*.deb` 可自动安装 GTK4 / WebKitGTK 6.0 依赖 |
+| **macOS**（11.0+） | `MailLite-Full-*-macos-arm64.dmg`（Apple Silicon）<br/>`MailLite-Full-*-macos-x64.dmg`（Intel） | 拖入 `Applications`；首次打开如遇未签名拦截，在终端运行 `xattr -cr "/Applications/MailLite.app"` |
+| **Windows**（10/11 x64） | `MailLite-Full-*-windows-x64-setup.exe`（安装版）<br/>`MailLite-Full-*-windows-x64-portable.zip`（便携版） | 安装版可自选目录；便携版解压即用，数据保存在同级 `./data/` 目录 |
+| **Linux**（x86_64） | `MailLite-Full-*-linux-amd64.deb`（Debian / Ubuntu）<br/>`MailLite-Full-*-linux-amd64-portable.tar.gz`（便携版） | Ubuntu 24.04+ 运行 `sudo apt install ./MailLite-Full-*.deb` 可自动安装 GTK4 / WebKitGTK 6.0 依赖 |
 
 ### 2. 命令行单文件 / 后台服务
 
 ```bash
 # 一键安装脚本（macOS / Linux，自动匹配架构并校验 SHA256SUMS.txt）
 curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh
-curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh -s -- --lite
-maillite serve --open          # 启动 Full 版并打开浏览器
-maillite-lite serve --open     # 启动 Lite 版并打开浏览器
+maillite serve --open          # 启动服务并打开浏览器
 
 # Homebrew（macOS & Linuxbrew）
 brew tap jzPPP3333/maillite https://github.com/jzPPP3333/MailLite
-brew install maillite          # 只读版: brew install maillite-lite
+brew install maillite
 brew services start maillite
 ```
 
@@ -117,17 +101,16 @@ xattr -cr maillite-full-darwin-arm64
 支持在飞牛云（fnOS）、群晖、绿联、Unraid 等 NAS 的 Docker / Compose 面板直接部署。容器启动时会自动识别宿主机 `/data` 挂载目录的 `UID:GID` 并降权运行（也支持显式传入 `PUID` / `PGID`），电脑端桌面客户端可通过 `Remote` 模式连接 NAS 实例。
 
 ```bash
-# 使用 GHCR 镜像运行（Lite 纯收件版把 :latest 改为 :lite）
+# 使用 GHCR 多架构镜像运行
 docker run -d --name maillite --restart unless-stopped -p 18888:18888 \
   -e TZ=Asia/Shanghai -e MAILBOX_ACCESS_PIN="你的口令" -v ./maillite-data:/data ghcr.io/jzppp3333/maillite:latest
 
-# 使用 Docker Compose 启动 Full 版或 Lite 版（访问 :18888 或 :18888/tg）
+# 使用 Docker Compose 启动（访问 :18888 或 :18888/tg）
 MAILBOX_ACCESS_PIN="你的口令" docker compose up -d
-MAILBOX_ACCESS_PIN="你的口令" docker compose -f docker-compose.lite.yml up -d
 ```
 
 > **接入 Cloudflare Tunnel (`cloudflared`) / Nginx / Caddy 的安全配置建议**：
-> 1. 仅监听本机回环并强制开启口令验证（Docker 使用 `-p 127.0.0.1:18888:18888`；二进制加 `--host 127.0.0.1 --require-auth` 并设置 `MAILBOX_ACCESS_PIN`），Full 版建议同时开启 TOTP 两步验证：
+> 1. 仅监听本机回环并强制开启口令验证（Docker 使用 `-p 127.0.0.1:18888:18888`；二进制加 `--host 127.0.0.1 --require-auth` 并设置 `MAILBOX_ACCESS_PIN`），公网暴露时建议同时开启 TOTP 两步验证：
 >    ```bash
 >    MAILBOX_ACCESS_PIN="强口令" maillite serve --host 127.0.0.1 --port 18888 --require-auth
 >    cloudflared tunnel --url http://127.0.0.1:18888
@@ -139,13 +122,14 @@ MAILBOX_ACCESS_PIN="你的口令" docker compose -f docker-compose.lite.yml up -
 
 ```bash
 # CLI 与服务端（纯 Go，CGO_ENABLED=0）
-make build-both         # 同时构建 bin/mailbox-hub-lite 与 bin/mailbox-hub
-make run                # 编译并运行 Full 版（Lite 版用 make run-lite）
-make test               # 运行 Full + Lite 双版本 -race 竞态测试
-make release-all        # 交叉编译全平台 10 个单文件二进制到 dist/
+make build              # 构建 bin/mailbox-hub 单文件可执行程序
+make run                # 编译并启动服务
+make test               # 运行 Go -race 竞态与安全单测
+make release            # 交叉编译跨平台 5 个 CLI 单文件二进制到 dist/
+make sync-lite          # 将最新收信与界面修复物理裁剪同步至 ../maillite-onlyin 纯收件独立仓
 
 # Wails v3 桌面客户端（独立 desktop/ 子模块）
-make desktop-dmg-both   # macOS 构建 Full + Lite .app 与 .dmg（测试: make desktop-test）
+make desktop-dmg        # macOS 构建 .app 与 .dmg（测试: make desktop-test）
 ./scripts/package-desktop-windows.ps1 -Edition full   # Windows 构建安装版 + 便携 .zip
 ./scripts/package-desktop-linux.sh full               # Linux 构建 .deb + 便携 .tar.gz
 ```
@@ -160,8 +144,8 @@ make desktop-dmg-both   # macOS 构建 Full + Lite .app 与 .dmg（测试: make 
 | --- | --- | --- |
 | `⌘K` / `Ctrl + K` | `/` & `/tg` | 打开搜索与命令面板（FTS5 全文搜索、复制最新验证码、切换阅读排版和图片显示） |
 | `J` / `K`（或 `Alt + ↓ / ↑`） | `/` & `/tg` | 切换下一封 / 上一封邮件或会话 |
-| `C` | `/` & `/tg` *(Full)* | 打开写信窗口 |
-| `R` / `A` / `F` | `/` *(Full)* | 回复 / 全部回复 / 转发当前邮件 |
+| `C` | `/` & `/tg` | 打开写信窗口 |
+| `R` / `A` / `F` | `/` | 回复 / 全部回复 / 转发当前邮件 |
 | `S` / `U` | `/` | 切换星标 / 切换已读未读 |
 | `#` | `/` | 删除当前邮件（底部出现 5 秒 `Undo` 撤销条） |
 | `Alt + I` | `/tg` | 展开或收起右侧发件人历史验证码与附件抽屉（在验证码 Bot 中为接码审计抽屉） |
@@ -229,7 +213,7 @@ curl -s -H "Authorization: Bearer mhb_你的子Bot令牌" \
 
 同步提供 `GET /api/bot/v1/getMe`（查看当前子 Bot 白名单作用域）、`GET /api/bot/v1/otp/list` 与游标增量拉取 `GET /api/bot/v1/getUpdates?offset=0&timeout=20`。
 
-> **关于本地 CLI 与 AI Agent 扩展**：官方 Full / Lite 发行版默认不让 AI 工具直接读取私人邮件正文，因此不内置面向 AI Coding Agent（如 Claude Code、Codex、Antigravity、OpenClaw 等）的读信 CLI 子命令。脚本接码建议直接用上面的 `?redact=1` HTTP 接口；如果你确实需要在自己的机器上编译带自定义子命令的二进制，可参考 [本地自建 CLI / AI Agent 扩展指南](docs/local-agent-extension.md) 使用 `//go:build custom_agent_cli` 扩展钩子。
+> **关于本地 CLI 与 AI Agent 扩展**：官方发行版默认不让 AI 工具直接读取私人邮件正文，因此不内置面向 AI Coding Agent（如 Claude Code、Codex、Antigravity、OpenClaw 等）的读信 CLI 子命令。脚本接码建议直接用上面的 `?redact=1` HTTP 接口；如果你确实需要在自己的机器上编译带自定义子命令的二进制，可参考 [本地自建 CLI / AI Agent 扩展指南](docs/local-agent-extension.md) 使用 `//go:build custom_agent_cli` 扩展钩子。
 
 ---
 
