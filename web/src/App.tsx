@@ -91,7 +91,7 @@ interface AppProps {
 
 export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const { isEn, tr } = useI18n();
-  const { themeMode, resolvedTheme, setThemeMode, toggleQuickTheme } = useTheme();
+  const { themeMode, resolvedTheme, toggleQuickTheme } = useTheme();
   const [counts, setCounts] = useState<OverviewCounts>({
     total: 0,
     unread: 0,
@@ -1630,8 +1630,6 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
       <SettingsModal
         open={settingsOpen}
-        themeMode={themeMode}
-        onChangeThemeMode={setThemeMode}
         onClose={() => setSettingsOpen(false)}
       />
 

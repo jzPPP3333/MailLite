@@ -5,7 +5,7 @@ import {
   type ChatBubbleMessage, type MessageSummary, type OTPBotSummary,
   type OverviewCounts, type ProviderPreset, type SenderThread,
   type TGCategoryCounts, type TGCustomFolder, type TGCustomFolderInput,
-  type TGListGroupSortMode, type TGPrefAction, type TGSenderCategoryFilter,
+  type TGListGroupSortMode, type TGPrefAction,
 } from '../api/client';
 import { AccountModal } from '../components/AccountModal';
 import { SettingsModal } from '../components/SettingsModal';
@@ -85,7 +85,7 @@ const INITIAL_OTP_BOT: OTPBotSummary = {
 };
 
 export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNavigateClassic }) => {
-  const { themeMode, resolvedTheme, setThemeMode, toggleQuickTheme } = useTheme();
+  const { themeMode, resolvedTheme, toggleQuickTheme } = useTheme();
   const { tr } = useI18n();
 
   const [counts, setCounts] = useState<OverviewCounts>(INITIAL_COUNTS);
@@ -101,7 +101,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         initialRoute.activeChat
       )
   );
-  const [category, setCategory] = useState<TGSenderCategoryFilter>('all');
   const [categoryCounts, setCategoryCounts] = useState<TGCategoryCounts>(INITIAL_CAT_COUNTS);
   const [folder, setFolder] = useState<TGFolderFilter>('all');
   const [customFolders, setCustomFolders] = useState<TGCustomFolder[]>([]);
@@ -351,7 +350,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           mode: viewMode,
           account_id: viewMode === 'sender' ? accountScopeId : 0,
           folder_id: viewMode === 'sender' && !viewingArchived ? targetFolderId : 0,
-          category: viewMode === 'sender' && !viewingArchived ? category : 'all',
+          category: 'all',
           filter: folder,
           sort: viewMode === 'sender' ? effectiveSort : 'time',
           archived: viewMode === 'sender' && viewingArchived,
@@ -405,7 +404,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             const firstPageCoversAllPinned =
               !viewingArchived &&
               targetFolderId === 0 &&
-              category === 'all' &&
               folder === 'all' &&
               !debouncedSearch &&
               (effectiveSort === 'time' || list.length >= res.total);
@@ -458,7 +456,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         }
       }
     },
-    [viewMode, accountScopeId, activeFolderId, category, folder, groupSortMode, viewingArchived, debouncedSearch, mergeKnownSenders]
+    [viewMode, accountScopeId, activeFolderId, folder, groupSortMode, viewingArchived, debouncedSearch, mergeKnownSenders]
   );
 
   const handleLoadMoreThreads = useCallback(
@@ -974,7 +972,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           setRoomAccountScopeId(0);
         }
         if (folder !== 'all') setFolder('all');
-        if (category !== 'all') setCategory('all');
         if (activeFolderId !== 0) setActiveFolderId(0);
 
         const peerName =
@@ -1030,7 +1027,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       accountScopeId,
       roomAccountScopeId,
       activeFolderId,
-      category,
       folder,
       loadOverview,
       loadThreads,
@@ -1714,7 +1710,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         } w-full md:w-auto h-full shrink-0`}
       >
         <TelegramChatList
-          viewMode={viewMode} category={category} categoryCounts={categoryCounts}
+          viewMode={viewMode} categoryCounts={categoryCounts}
           folder={folder} customFolders={customFolders} activeFolderId={activeFolderId}
           groupSortMode={groupSortMode} viewingArchived={viewingArchived} archived={archivedSummary}
           accountScopeId={accountScopeId} accounts={accounts} counts={counts}
@@ -1731,7 +1727,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           }
           onToggleSidebar={() => setSidebarCollapsed(true)}
           onChangeViewMode={(m) => { setViewMode(m); setMobileInRoom(false); }}
-          onChangeCategory={setCategory} onChangeFolder={setFolder}
+          onChangeFolder={setFolder}
           onChangeActiveFolder={setActiveFolderId} onChangeGroupSortMode={setGroupSortMode}
           onOpenCreateFolder={handleOpenCreateFolder} onEditFolder={handleOpenEditFolder}
           onReorderFolders={handleReorderCustomFolders} onToggleFolderMembership={handleToggleFolderMembership}
@@ -1926,8 +1922,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       />
 
       <SettingsModal
-        open={settingsOpen} themeMode={themeMode}
-        onChangeThemeMode={setThemeMode} onClose={() => setSettingsOpen(false)}
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
       />
 
       <UpdateModal

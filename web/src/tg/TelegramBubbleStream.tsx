@@ -218,6 +218,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const dockSlotRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef<boolean>(true);
   const lastKnownScrollTopRef = useRef<number>(0);
   const lastKnownScrollHeightRef = useRef<number>(0);
@@ -253,6 +254,32 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
   const [viewportReadyTick, setViewportReadyTick] = useState(0);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [floatingDockHeight, setFloatingDockHeight] = useState(134);
+
+  useEffect(() => {
+    const el = dockSlotRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      const next = Math.max(76, Math.round(el.getBoundingClientRect().height));
+      setFloatingDockHeight((prev) => {
+        if (Math.abs(prev - next) <= 1) return prev;
+        if (next > prev && stickToBottomRef.current) {
+          requestAnimationFrame(() => {
+            const sc = scrollRef.current;
+            if (sc && stickToBottomRef.current) {
+              sc.scrollTop = sc.scrollHeight;
+            }
+          });
+        }
+        return next;
+      });
+    };
+    syncHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [activeChat?.kind, streamKey]);
   const [newBelowCount, setNewBelowCount] = useState(0);
   const [searchBarOpen, setSearchBarOpen] = useState(false);
   const [bubbleCtxMenu, setBubbleCtxMenu] = useState<BubbleContextMenuState | null>(null);
@@ -1814,7 +1841,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
             stickToBottomRef.current = false;
           }
         }}
-        className="flex-1 min-h-0 overflow-y-auto [overflow-anchor:none] px-3.5 sm:px-6 lg:px-8 pt-4 pb-6 desktop-no-drag"
+        style={{
+          paddingBottom: `${floatingDockHeight + 14}px`,
+          scrollPaddingBottom: `${floatingDockHeight + 20}px`,
+        }}
+        className="flex-1 min-h-0 overflow-y-auto [overflow-anchor:none] px-3.5 sm:px-6 lg:px-8 pt-4 desktop-no-drag"
       >
         <div ref={contentRef} className="max-w-[812px] mx-auto space-y-3.5">
           {canLoadOlder && (
@@ -2789,11 +2820,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         </div>
       </div>
 
-      {/* 右下角双层浮动导航球栈：未读验证码钥匙圆球 + 回到底部圆球 */}
+      {/* 右下角双层浮动导航球栈：未读验证码钥匙圆球 + 回到底部圆球（动态跟随悬浮岛高度避让） */}
       {(headerMeta.isOTPBot && unreadOTPMessages.length > 0) ||
       showScrollBottom ||
       newBelowCount > 0 ? (
-        <div className="absolute right-5 bottom-27 z-20 flex flex-col items-center gap-2.5">
+        <div
+          style={{ bottom: `${floatingDockHeight + 10}px` }}
+          className="absolute right-5 z-20 flex flex-col items-center gap-2.5 transition-[bottom] duration-200 ease-out"
+        >
           {headerMeta.isOTPBot && unreadOTPMessages.length > 0 && (
             <button
               type="button"
@@ -2829,52 +2863,58 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         </div>
       ) : null}
 
-      {headerMeta.isOTPBot ? (
-        <TelegramBotComposer
-          otpSummary={otpBotSummary}
-          subFilter={otpBotSubFilter}
-          unreadInLoaded={unreadInLoaded}
-          latestOTPMessage={latestOTPMessage}
-          copiedId={copiedId}
-          inspectorOpen={inspectorOpen}
-          busy={botBusy}
-          wizardStep={botWizardStep}
-          wizardHint={botWizardHint}
-          onChangeSubFilter={(next) => onChangeOTPBotSubFilter?.(next)}
-          onSendCommand={(txt) => void handleSendBotCommand(txt)}
-          onCancelWizard={() => {
-            setBotWizardStep('');
-            setBotWizardHint('');
-            setBotWizardDraft({});
-            void handleSendBotCommand('/cancel');
-          }}
-          onCopyTextWithKey={handleCopyTextWithKey}
-          onToggleInspector={onToggleInspector}
-          onMarkChatAllRead={onMarkChatAllRead}
-        />
-      ) : (
-        <TelegramReplyDock
-          activeChat={activeChat} chatIdentity={chatIdentity} headerTitle={headerMeta.headerTitle}
-          isOTPBot={headerMeta.isOTPBot} total={total} unreadInLoaded={unreadInLoaded}
-          currentSenderThread={currentSenderThread} accounts={accounts} orderedMessages={orderedMessages}
-          latestOTPMessage={latestOTPMessage} latestVerifyMessage={latestVerifyMessage}
-          copiedId={copiedId} quotedMsg={quotedMsg} replyInputRef={replyInputRef}
-          inspectorOpen={inspectorOpen} presetSubjectRequest={presetSubjectRequest}
-          onToggleInspector={onToggleInspector}
-          onClearQuotedMsg={() => setQuotedState(null)}
-          onJumpToMessage={handleJumpToMessage}
-          onPreviewQuotedAttachment={(messageId, att) =>
-            setPreviewTarget({
-              messageId,
-              attachment: att,
-              attachments: quotedMsg?.id === messageId ? quotedMsg.attachments : undefined,
-            })
-          }
-          onCopyTextWithKey={handleCopyTextWithKey}
-          onPrefAction={onPrefAction} onMarkChatAllRead={onMarkChatAllRead}
-          onOpenComposeWithDraft={onOpenComposeWithDraft} onSentMessage={onSentMessage}
-        />
-      )}
+      {/* 底部真悬浮毛玻璃输入岛槽位：叠加于消息流之上，滚动时历史消息柔和滑过岛底 */}
+      <div
+        ref={dockSlotRef}
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-20"
+      >
+        {headerMeta.isOTPBot ? (
+          <TelegramBotComposer
+            otpSummary={otpBotSummary}
+            subFilter={otpBotSubFilter}
+            unreadInLoaded={unreadInLoaded}
+            latestOTPMessage={latestOTPMessage}
+            copiedId={copiedId}
+            inspectorOpen={inspectorOpen}
+            busy={botBusy}
+            wizardStep={botWizardStep}
+            wizardHint={botWizardHint}
+            onChangeSubFilter={(next) => onChangeOTPBotSubFilter?.(next)}
+            onSendCommand={(txt) => void handleSendBotCommand(txt)}
+            onCancelWizard={() => {
+              setBotWizardStep('');
+              setBotWizardHint('');
+              setBotWizardDraft({});
+              void handleSendBotCommand('/cancel');
+            }}
+            onCopyTextWithKey={handleCopyTextWithKey}
+            onToggleInspector={onToggleInspector}
+            onMarkChatAllRead={onMarkChatAllRead}
+          />
+        ) : (
+          <TelegramReplyDock
+            activeChat={activeChat} chatIdentity={chatIdentity} headerTitle={headerMeta.headerTitle}
+            isOTPBot={headerMeta.isOTPBot} total={total} unreadInLoaded={unreadInLoaded}
+            currentSenderThread={currentSenderThread} accounts={accounts} orderedMessages={orderedMessages}
+            latestOTPMessage={latestOTPMessage} latestVerifyMessage={latestVerifyMessage}
+            copiedId={copiedId} quotedMsg={quotedMsg} replyInputRef={replyInputRef}
+            inspectorOpen={inspectorOpen} presetSubjectRequest={presetSubjectRequest}
+            onToggleInspector={onToggleInspector}
+            onClearQuotedMsg={() => setQuotedState(null)}
+            onJumpToMessage={handleJumpToMessage}
+            onPreviewQuotedAttachment={(messageId, att) =>
+              setPreviewTarget({
+                messageId,
+                attachment: att,
+                attachments: quotedMsg?.id === messageId ? quotedMsg.attachments : undefined,
+              })
+            }
+            onCopyTextWithKey={handleCopyTextWithKey}
+            onPrefAction={onPrefAction} onMarkChatAllRead={onMarkChatAllRead}
+            onOpenComposeWithDraft={onOpenComposeWithDraft} onSentMessage={onSentMessage}
+          />
+        )}
+      </div>
 
       {bubbleCtxMenu && (
         <TelegramMessageContextMenu

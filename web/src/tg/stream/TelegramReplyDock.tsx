@@ -867,8 +867,8 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
 
   if (isOTPBot || IS_LITE_EDITION) {
     return (
-      <footer className="px-3 sm:px-6 pb-3 pt-1.5 safe-area-bottom shrink-0">
-        <div className="max-w-3xl mx-auto px-4 py-2 rounded-[18px] bg-[#f6f6f8] dark:bg-tg-dock-dark border border-black/[0.08] dark:border-white/[0.12] flex flex-wrap items-center justify-between gap-2">
+      <footer className="pointer-events-none tg-floating-dock-veil px-3 sm:px-6 pt-5 pb-5 sm:pb-6 safe-area-bottom shrink-0">
+        <div className="pointer-events-auto max-w-[760px] mx-auto px-4 py-2.5 rounded-[24px] tg-floating-island border border-black/[0.09] dark:border-white/[0.13] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 text-xs text-[#6e6e73] dark:text-tg-muted tabular-nums">
             {isOTPBot && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 text-[11px] font-semibold shrink-0">
@@ -1041,13 +1041,13 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
           appendIncomingReplyFiles(dropped);
         }
       }}
-      className="px-3 sm:px-6 pb-3 pt-1.5 safe-area-bottom shrink-0 z-10"
+      className="pointer-events-none tg-floating-dock-veil px-3 sm:px-6 pt-5 pb-5 sm:pb-6 safe-area-bottom shrink-0 z-10"
     >
       <div
-        className={`max-w-3xl mx-auto relative rounded-[20px] bg-white dark:bg-tg-dock-dark border shadow-[0_4px_18px_rgba(0,0,0,0.06)] dark:shadow-[0_4px_24px_rgba(0,0,0,0.28)] transition-all ${
+        className={`pointer-events-auto max-w-[760px] mx-auto relative rounded-[24px] tg-floating-island border ${
           isDraggingFiles
             ? 'border-dashed border-2 border-tg-accent ring-2 ring-tg-accent/20'
-            : 'border-black/[0.10] dark:border-white/[0.14]'
+            : 'border-black/[0.10] dark:border-white/[0.14] focus-within:border-tg-accent/40 dark:focus-within:border-tg-accent-soft/45'
         }`}
       >
         {/* 必填主题行 + 零增高折叠路由胶囊（发/收件与反馈版本收纳进上弹浮层）+ 独立写信窗入口 */}
