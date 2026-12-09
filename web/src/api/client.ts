@@ -239,6 +239,7 @@ export interface TGCustomFolderInput {
 export interface SenderThread {
   sender_key: string;
   sender_name: string;
+  custom_name?: string;
   sender_address: string;
   category?: TGSenderCategory;
   category_override?: '' | TGSenderCategory;
@@ -254,6 +255,7 @@ export interface SenderThread {
   otp_count: number;
   starred_count: number;
   account_count?: number;
+  account_ids?: number[];
   last_message_id: number;
   last_account_id: number;
   last_account_email: string;
@@ -570,6 +572,21 @@ export const api = {
     request<{ ok: boolean; affected?: number }>('/api/tg/prefs', {
       method: 'POST',
       body: JSON.stringify({ sender_key: senderKey, action }),
+    }),
+
+  updateTGAlias: (senderKey: string, customName: string) =>
+    request<{
+      ok: boolean;
+      affected?: number;
+      custom_name: string;
+      sender_name?: string;
+    }>('/api/tg/prefs', {
+      method: 'POST',
+      body: JSON.stringify({
+        sender_key: senderKey,
+        action: customName.trim() ? 'set_alias' : 'clear_alias',
+        custom_name: customName,
+      }),
     }),
 
   updateTGPrefsBatch: (senderKeys: string[], action: TGPrefAction) =>

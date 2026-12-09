@@ -1,14 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle, ArrowDown, ArrowLeft, BellOff, Check, CheckCheck, ChevronDown, Code2,
-  FileText, Filter, Image as ImageIcon, KeyRound, LayoutList, ListFilter,
+  FileText, Filter, Image as ImageIcon, Inbox, KeyRound, LayoutList, ListFilter,
   MailOpen, MessageSquare, PanelLeft, PanelRight, RefreshCw, Search,
   ShieldCheck, SlidersHorizontal, X,
 } from 'lucide-react';
 import type { Account, ChatBubbleMessage, SenderThread } from '../../api/client';
+import { getProviderDotColor } from '../../components/ProviderBadge';
 import { useI18n } from '../../i18n';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
 import { parseAccountConnectionError } from '../../utils/accountError';
+import {
+  collectThreadAccountIds,
+  formatAccountCompactLabel,
+  shouldSuppressDuplicateEmailSubtitle,
+} from '../../utils/tgViewSwitchState';
 import type { ActiveChatTarget, TGViewMode } from '../TelegramChatList';
 import { getAvatarGradient, getAvatarInitials, inferLocalSenderCategory } from '../tgUtils';
 import { SenderAvatar } from '../../components/SenderAvatar';
@@ -34,6 +40,7 @@ export interface StreamHeaderMeta {
   isOfficialFeedbackBot?: boolean;
   isFeedSender: boolean;
   channelAccount?: Account;
+  crossAccountCount?: number;
 }
 
 export function resolveStreamHeaderMeta(params: {
@@ -54,6 +61,7 @@ export function resolveStreamHeaderMeta(params: {
   let isOfficialFeedbackBot = false;
   let channelAccount: Account | undefined;
   let isFeedSender = false;
+  let crossAccountCount = 0;
 
   if (activeChat.kind === 'otp_bot') {
     isOTPBot = true;
@@ -83,17 +91,22 @@ export function resolveStreamHeaderMeta(params: {
         : channelAccount?.status === 'error'
         ? tr(`异常: ${channelAccount.last_error}`, `Error: ${channelAccount.last_error}`)
         : tr('就绪', 'Ready');
-    headerSubtitle = `${channelAccount?.email || ''} · ${statusLabel}`;
-    avatarSeed = channelAccount?.email || String(activeChat.accountId);
+    const channelEmail = channelAccount?.email || '';
+    headerSubtitle =
+      channelEmail && !shouldSuppressDuplicateEmailSubtitle(headerTitle, channelEmail)
+        ? `${channelEmail} · ${statusLabel}`
+        : statusLabel;
+    avatarSeed = channelEmail || String(activeChat.accountId);
   } else {
     isOfficialFeedbackBot = isOfficialFeedbackEmail(
       activeChat.senderAddress || activeChat.senderKey
     );
     headerTitle = isOfficialFeedbackBot
       ? getOfficialFeedbackBotName(tr)
-      : currentSenderThread?.sender_name ||
-        activeChat.senderName ||
-        orderedMessages.find((m) => m.direction !== 'outbound' && m.from_name?.trim())?.from_name ||
+      : currentSenderThread?.custom_name?.trim() ||
+        currentSenderThread?.sender_name?.trim() ||
+        activeChat.senderName?.trim() ||
+        orderedMessages.find((m) => m.direction !== 'outbound' && m.from_name?.trim())?.from_name?.trim() ||
         activeChat.senderAddress ||
         activeChat.senderKey;
     const cat =
@@ -108,18 +121,39 @@ export function resolveStreamHeaderMeta(params: {
       );
     isFeedSender = isOfficialFeedbackBot ? false : cat === 'feeds';
 
+    const linkedIds = collectThreadAccountIds(
+      currentSenderThread?.account_ids,
+      orderedMessages.map((m) => m.account_id)
+    );
+    crossAccountCount = Math.max(
+      currentSenderThread?.account_count || 0,
+      linkedIds.length
+    );
+
     const crossHint =
-      accountScopeId <= 0 && (currentSenderThread?.account_count || 0) > 1
-        ? tr(` · 跨 ${currentSenderThread?.account_count} 邮箱`, ` · ${currentSenderThread?.account_count} mailboxes`)
+      accountScopeId <= 0 && crossAccountCount > 1
+        ? tr(` · 跨 ${crossAccountCount} 邮箱`, ` · ${crossAccountCount} mailboxes`)
         : '';
     const peerEmail =
       activeChat.senderAddress ||
       (activeChat.senderKey.includes('@') ? activeChat.senderKey : '');
-    headerSubtitle = isOfficialFeedbackBot
-      ? `${OFFICIAL_FEEDBACK_BOT_HANDLE} · ${OFFICIAL_FEEDBACK_EMAIL}${crossHint}`
-      : peerEmail
-      ? `${peerEmail}${crossHint}`
-      : tr(`共 ${params.total} 封邮件${crossHint}`, `${params.total} messages${crossHint}`);
+    const duplicateEmailTitle = shouldSuppressDuplicateEmailSubtitle(headerTitle, peerEmail);
+
+    if (isOfficialFeedbackBot) {
+      headerSubtitle = `${OFFICIAL_FEEDBACK_BOT_HANDLE} · ${OFFICIAL_FEEDBACK_EMAIL}${crossHint}`;
+    } else if (peerEmail && !duplicateEmailTitle) {
+      headerSubtitle = `${peerEmail}${crossHint}`;
+    } else if (accountScopeId <= 0 && crossAccountCount > 1) {
+      headerSubtitle =
+        params.total > 0
+          ? tr(
+              `跨 ${crossAccountCount} 邮箱 · 共 ${params.total} 封邮件`,
+              `${crossAccountCount} mailboxes · ${params.total} messages`
+            )
+          : tr(`跨 ${crossAccountCount} 邮箱`, `${crossAccountCount} mailboxes`);
+    } else {
+      headerSubtitle = tr(`共 ${params.total} 封邮件`, `${params.total} messages`);
+    }
     avatarSeed = activeChat.senderKey;
   }
 
@@ -132,6 +166,7 @@ export function resolveStreamHeaderMeta(params: {
     isOfficialFeedbackBot,
     isFeedSender,
     channelAccount,
+    crossAccountCount,
   };
 }
 
@@ -142,6 +177,7 @@ interface TelegramStreamHeaderProps {
   currentSenderThread?: SenderThread | null;
   accounts: Account[];
   accountScopeId: number;
+  linkedAccountIds?: number[];
   latestOTPMessage: ChatBubbleMessage | null;
   copiedId: string | number | null;
   chatDisplayMode: 'bubble' | 'card';
@@ -174,6 +210,7 @@ interface TelegramStreamHeaderProps {
 export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props) => {
   const {
     activeChat, meta, currentSenderThread, accounts, accountScopeId,
+    linkedAccountIds,
     latestOTPMessage, copiedId, chatDisplayMode, defaultBodyMode,
     allowRemoteImages, searchBarOpen, chatSearch, inspectorOpen,
     sidebarCollapsed, activeUnreadBanner, showUnreadJumpBar, onBackMobile,
@@ -187,13 +224,39 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
   const { headerTitle, headerSubtitle, isOTPBot, channelAccount } = meta;
   const scopedAccount = accountScopeId > 0 ? accounts.find((a) => a.id === accountScopeId) : undefined;
   const [viewFilterOpen, setViewFilterOpen] = useState(false);
+  const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
+
+  const scopeAccounts = useMemo(() => {
+    if (activeChat.kind === 'otp_bot') {
+      return accounts;
+    }
+    if (activeChat.kind !== 'sender') {
+      return [];
+    }
+    const idSet = new Set<number>(linkedAccountIds || currentSenderThread?.account_ids || []);
+    if (accountScopeId > 0) idSet.add(accountScopeId);
+    if (idSet.size === 0) return [];
+    return accounts.filter((a) => idSet.has(a.id));
+  }, [activeChat.kind, accounts, linkedAccountIds, currentSenderThread?.account_ids, accountScopeId]);
+
+  const showHeaderScopeControl =
+    (activeChat.kind === 'sender' || activeChat.kind === 'otp_bot') &&
+    Boolean(onChangeAccountScope) &&
+    (accountScopeId > 0 || scopeAccounts.length > 1);
 
   useEffect(() => {
-    if (!viewFilterOpen) return;
-    const closeMenu = () => setViewFilterOpen(false);
-    window.addEventListener('click', closeMenu);
-    return () => window.removeEventListener('click', closeMenu);
-  }, [viewFilterOpen]);
+    if (!viewFilterOpen && !scopeMenuOpen) return;
+    const closeMenus = () => {
+      setViewFilterOpen(false);
+      setScopeMenuOpen(false);
+    };
+    window.addEventListener('click', closeMenus);
+    return () => window.removeEventListener('click', closeMenus);
+  }, [viewFilterOpen, scopeMenuOpen]);
+
+  useEffect(() => {
+    setScopeMenuOpen(false);
+  }, [activeChat, accountScopeId]);
 
   const inlineSearchActive = searchBarOpen || Boolean(chatSearch);
 
@@ -296,21 +359,150 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
             </div>
           </button>
 
-          {(activeChat.kind === 'sender' || activeChat.kind === 'otp_bot') &&
-            accountScopeId > 0 &&
-            onChangeAccountScope && (
-            <button
-              type="button"
-              onClick={() => onChangeAccountScope(0)}
-              title={tr('取消单邮箱过滤，显示全部收件箱消息', 'Clear mailbox filter')}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[10.5px] font-medium shrink-0 cursor-pointer"
-            >
-              <Filter className="w-2.5 h-2.5" />
-              <span className="max-w-[96px] truncate">
-                {scopedAccount?.display_name || scopedAccount?.email.split('@')[0] || tr('已过滤', 'Filtered')}
-              </span>
-              <X className="w-2.5 h-2.5" />
-            </button>
+          {showHeaderScopeControl && onChangeAccountScope && (
+            <div className="relative shrink-0">
+              {accountScopeId > 0 ? (
+                <div className="inline-flex items-center rounded-full bg-tg-accent/12 dark:bg-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft text-[10.5px] font-medium">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setViewFilterOpen(false);
+                      setScopeMenuOpen((v) => !v);
+                    }}
+                    title={tr(
+                      '点击切换当前对话的收件邮箱筛选范围',
+                      'Switch mailbox filter for this conversation'
+                    )}
+                    className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-l-full hover:bg-tg-accent/15 dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                  >
+                    <Filter className="w-2.5 h-2.5 shrink-0" />
+                    <span className="max-w-[104px] truncate">
+                      {formatAccountCompactLabel(scopedAccount, accounts) || tr('已过滤', 'Filtered')}
+                    </span>
+                    <ChevronDown className="w-2.5 h-2.5 opacity-75 shrink-0" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setScopeMenuOpen(false);
+                      onChangeAccountScope(0);
+                    }}
+                    title={tr('取消单邮箱过滤，显示全部收件箱消息', 'Clear mailbox filter')}
+                    aria-label={tr('取消单邮箱过滤', 'Clear mailbox filter')}
+                    className="pr-1.5 pl-0.5 py-0.5 rounded-r-full hover:bg-tg-accent/18 dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setViewFilterOpen(false);
+                    setScopeMenuOpen((v) => !v);
+                  }}
+                  title={tr(
+                    `按单个收件邮箱筛选本会话（共 ${scopeAccounts.length} 个关联邮箱）`,
+                    `Filter this conversation by mailbox (${scopeAccounts.length} mailboxes)`
+                  )}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium transition-colors cursor-pointer ${
+                    scopeMenuOpen
+                      ? 'bg-tg-accent text-white shadow-2xs'
+                      : 'bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#6e6e73] dark:text-tg-muted'
+                  }`}
+                >
+                  <Filter className="w-2.5 h-2.5 shrink-0" />
+                  <span>{tr('全部邮箱', 'All Boxes')}</span>
+                  <ChevronDown className="w-2.5 h-2.5 opacity-75 shrink-0" />
+                </button>
+              )}
+
+              {scopeMenuOpen && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute left-0 top-7.5 z-40 w-60 p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in"
+                >
+                  <div className="px-2.5 py-1 text-[10.5px] font-semibold text-[#8e8e93]">
+                    {tr('按收件邮箱筛选本对话', 'Filter Conversation by Mailbox')}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChangeAccountScope(0);
+                      setScopeMenuOpen(false);
+                    }}
+                    className={`w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                      accountScopeId === 0
+                        ? 'bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft font-semibold'
+                        : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.09]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <Inbox className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                      <span className="truncate">
+                        {tr('全部关联邮箱', 'All Connected Mailboxes')}
+                      </span>
+                    </span>
+                    {accountScopeId === 0 && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  </button>
+
+                  <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
+
+                  {scopeAccounts.map((acc) => {
+                    const active = accountScopeId === acc.id;
+                    const primaryLabel = formatAccountCompactLabel(acc, accounts);
+                    const showSubEmail =
+                      primaryLabel.toLowerCase() !== acc.email.toLowerCase();
+                    const dotCls =
+                      acc.status === 'error'
+                        ? 'bg-rose-500'
+                        : getProviderDotColor(acc.provider);
+                    return (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        onClick={() => {
+                          onChangeAccountScope(active ? 0 : acc.id);
+                          setScopeMenuOpen(false);
+                        }}
+                        className={`w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft font-semibold'
+                            : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.09]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span className={`w-2 h-2 rounded-full shrink-0 ${dotCls}`} />
+                          <span className="min-w-0">
+                            <span className="block truncate">{primaryLabel}</span>
+                            {showSubEmail && (
+                              <span className="block text-[10px] font-normal text-[#86868b] dark:text-tg-subtle truncate">
+                                {acc.email}
+                              </span>
+                            )}
+                          </span>
+                        </span>
+                        {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+
+                  {activeChat.kind === 'sender' &&
+                    scopeAccounts.length <= 1 &&
+                    accounts.length > 1 && (
+                      <div className="mt-1 px-2.5 py-1 text-[10.5px] text-[#86868b] dark:text-tg-subtle border-t border-black/[0.06] dark:border-white/[0.08]">
+                        {tr(
+                          '此联系人目前仅在上述邮箱有往来邮件',
+                          'This contact only has messages in the mailbox above'
+                        )}
+                      </div>
+                    )}
+                </div>
+              )}
+            </div>
           )}
 
           {latestOTPMessage && (
@@ -376,6 +568,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                setScopeMenuOpen(false);
                 setViewFilterOpen((v) => !v);
               }}
               title={tr('对话视图、正文排版与追踪防护', 'Conversation view, layout & privacy shield')}

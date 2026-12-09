@@ -1,9 +1,13 @@
 import {
+  collectThreadAccountIds,
+  formatAccountCompactLabel,
   resolveInitialTGViewMode,
   resolveRoomAccountScopeOnSidebarChange,
+  resolveRoomAndSidebarScopeChange,
   resolveViewModeForSelectedChat,
   resolveViewModeTransition,
   shouldFallbackEmptyScopedRoom,
+  shouldSuppressDuplicateEmailSubtitle,
 } from '../src/utils/tgViewSwitchState.ts';
 
 function assert(cond: unknown, msg: string): void {
@@ -149,6 +153,159 @@ function assert(cond: unknown, msg: string): void {
       fetchedTotal: 0,
     }) === false,
     '携带会话内搜索词未命中时不应误触发邮箱范围回退'
+  );
+}
+
+// 5. 跨邮箱联系人：即使刚切回全部邮箱且内存快照尚未同步 (isLiveStreamSynced=false)，切向第二个账号也应立即生效不被误吞
+{
+  const sharedPeer = {
+    kind: 'sender' as const,
+    senderKey: 'peer@example.com',
+    senderName: 'peer@example.com',
+    senderAddress: 'peer@example.com',
+  };
+  const viaAuthoritativeIds = resolveRoomAccountScopeOnSidebarChange({
+    nextSidebarAccountScopeId: 2,
+    currentRoomAccountScopeId: 0,
+    activeChat: sharedPeer,
+    loadedChatIdentity: 'sender:peer@example.com',
+    activeChatIdentity: 'sender:peer@example.com',
+    loadedMessagesAccountIds: [1, 1, 1],
+    loadedMessagesCount: 3,
+    totalChatMessages: 3,
+    chatSearch: '',
+    isLiveStreamSynced: false,
+    threadAccountIds: [1, 2],
+  });
+  assert(
+    viaAuthoritativeIds === 2,
+    '后端权威 threadAccountIds 含账号 2 时，左栏切向账号 2 必须立即生效'
+  );
+
+  const withoutAuthoritativeUnsynced = resolveRoomAccountScopeOnSidebarChange({
+    nextSidebarAccountScopeId: 2,
+    currentRoomAccountScopeId: 0,
+    activeChat: sharedPeer,
+    loadedChatIdentity: 'sender:peer@example.com',
+    activeChatIdentity: 'sender:peer@example.com',
+    loadedMessagesAccountIds: [1, 1, 1],
+    loadedMessagesCount: 3,
+    totalChatMessages: 3,
+    chatSearch: '',
+    isLiveStreamSynced: false,
+  });
+  assert(
+    withoutAuthoritativeUnsynced === 2,
+    'isLiveStreamSynced=false 时不得拿旧作用域缓存误判联系人不含账号 2'
+  );
+
+  const singleBoxOnly = resolveRoomAccountScopeOnSidebarChange({
+    nextSidebarAccountScopeId: 2,
+    currentRoomAccountScopeId: 1,
+    activeChat: sharedPeer,
+    loadedChatIdentity: 'sender:peer@example.com',
+    activeChatIdentity: 'sender:peer@example.com',
+    loadedMessagesAccountIds: [1, 1],
+    loadedMessagesCount: 2,
+    totalChatMessages: 2,
+    chatSearch: '',
+    isLiveStreamSynced: true,
+    threadAccountIds: [1],
+  });
+  assert(
+    singleBoxOnly === 0,
+    '权威 threadAccountIds 仅含账号 1 时切去账号 2 应 0ms 回到 0 避免空屏闪烁'
+  );
+}
+
+// 6. 顶栏漏斗切换与左栏联动 + 重复邮箱副标题判重 + 同前缀账号短标签消歧
+{
+  const fromAllToAcc2 = resolveRoomAndSidebarScopeChange({
+    nextAccountId: 2,
+    currentSidebarAccountScopeId: 0,
+    currentRoomAccountScopeId: 0,
+  });
+  assert(
+    fromAllToAcc2.nextRoomAccountScopeId === 2 &&
+      fromAllToAcc2.nextSidebarAccountScopeId === 0,
+    '左栏处于全部邮箱时，右栏顶栏漏斗选账号 2 仅过滤右栏不打断左栏全局列表'
+  );
+
+  const switchAcc1ToAcc2 = resolveRoomAndSidebarScopeChange({
+    nextAccountId: 2,
+    currentSidebarAccountScopeId: 1,
+    currentRoomAccountScopeId: 1,
+  });
+  assert(
+    switchAcc1ToAcc2.nextRoomAccountScopeId === 2 &&
+      switchAcc1ToAcc2.nextSidebarAccountScopeId === 2,
+    '左右均锁在账号 1 时，右栏顶栏漏斗切到账号 2 应联动更新左右范围'
+  );
+
+  const clearIndependentRoom = resolveRoomAndSidebarScopeChange({
+    nextAccountId: 0,
+    currentSidebarAccountScopeId: 3,
+    currentRoomAccountScopeId: 1,
+  });
+  assert(
+    clearIndependentRoom.nextRoomAccountScopeId === 0 &&
+      clearIndependentRoom.nextSidebarAccountScopeId === 3,
+    '清除右栏账号 1 过滤时，若左栏在账号 3 则不应误清左栏'
+  );
+
+  assert(
+    shouldSuppressDuplicateEmailSubtitle(
+      'peer@example.com',
+      'Peer@example.com'
+    ) === true,
+    '主标题与副标题邮箱大小写无关相同时应判重隐藏重复邮箱'
+  );
+  assert(
+    shouldSuppressDuplicateEmailSubtitle('设计合作方', 'peer@example.com') ===
+      false,
+    '主标题为自定义备注或人名时应保留下方邮箱地址'
+  );
+
+  const mergedIds = collectThreadAccountIds([2, 1], [3, 2, 0]);
+  assert(
+    mergedIds.join(',') === '1,2,3',
+    'collectThreadAccountIds 应合并去重并升序排列'
+  );
+
+  const collisionAccounts = [
+    { id: 1, email: 'alice@gmail.com', display_name: '' },
+    { id: 2, email: 'alice@outlook.com', display_name: '' },
+    { id: 3, email: 'bob@icloud.com', display_name: '工作主箱' },
+  ];
+  assert(
+    formatAccountCompactLabel(collisionAccounts[0], collisionAccounts) ===
+      'alice@gmail.com' &&
+      formatAccountCompactLabel(collisionAccounts[1], collisionAccounts) ===
+        'alice@outlook.com' &&
+      formatAccountCompactLabel(collisionAccounts[2], collisionAccounts) ===
+        '工作主箱',
+    '无备注且同前缀账号应自动展示完整邮箱消歧，有备注账号优先展示备注'
+  );
+
+  const displayNameCollisionAccounts = [
+    { id: 10, email: 'alice@gmail.com', display_name: '' },
+    { id: 11, email: 'work@company.com', display_name: 'Alice' },
+    { id: 12, email: 'charlie@icloud.com', display_name: '' },
+  ];
+  assert(
+    formatAccountCompactLabel(
+      displayNameCollisionAccounts[0],
+      displayNameCollisionAccounts
+    ) === 'alice@gmail.com' &&
+      formatAccountCompactLabel(
+        displayNameCollisionAccounts[1],
+        displayNameCollisionAccounts
+      ) === 'Alice' &&
+      formatAccountCompactLabel(
+        displayNameCollisionAccounts[2],
+        displayNameCollisionAccounts
+      ) === 'charlie',
+    '无备注账号的邮箱前缀若与其他账号的 display_name 大小写无关撞名，应展示完整邮箱消歧'
   );
 }
 

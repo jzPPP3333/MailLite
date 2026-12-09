@@ -14,6 +14,7 @@ import { UpdateModal } from '../../components/UpdateModal';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
 import type { ResolvedTheme, ThemeMode } from '../../theme';
+import { formatAccountCompactLabel } from '../../utils/tgViewSwitchState';
 import type { TGFolderFilter, TGViewMode } from '../TelegramChatList';
 import { renderTGFolderIcon } from '../TelegramFolderModal';
 import { getFolderColorStyles } from '../tgUtils';
@@ -978,7 +979,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                   const isScoped = accountScopeId === acc.id;
                   const isScopedUnread = isScoped && folder === 'unread';
                   const showUnreadPill = acc.unread_count > 0 || isScopedUnread;
-                  const shortLabel = acc.display_name || acc.email.split('@')[0] || acc.email;
+                  const shortLabel = formatAccountCompactLabel(acc, accounts) || acc.email;
                   const dotCls = acc.status === 'error' ? 'bg-rose-500' : getProviderDotColor(acc.provider);
                   return (
                     <div

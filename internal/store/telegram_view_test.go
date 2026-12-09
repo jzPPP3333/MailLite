@@ -288,3 +288,212 @@ func TestQueryTGThreadsViewPaginationOver160(t *testing.T) {
 		}
 	}
 }
+
+func TestSenderAliasAndCrossAccountIDsPreserved(t *testing.T) {
+	dir := t.TempDir()
+	vault := mustTestVault(t, dir)
+	st, err := Open(filepath.Join(dir, "tg_alias_scope.db"), vault)
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	accA, err := st.CreateAccount(AccountInput{
+		Email:       "alpha@example.com",
+		DisplayName: "工作主箱",
+		Provider:    "custom",
+		IMAPHost:    "imap.example.com",
+		IMAPPort:    993,
+		Password:    "secretpassword",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accB, err := st.CreateAccount(AccountInput{
+		Email:       "beta@example.com",
+		DisplayName: "个人副箱",
+		Provider:    "custom",
+		IMAPHost:    "imap.example.com",
+		IMAPPort:    993,
+		Password:    "secretpassword",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	if _, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   accA.ID,
+		UID:         1,
+		FromName:    "",
+		FromAddress: "peer@foxmail.com",
+		ToAddress:   accA.Email,
+		Subject:     "Hello A",
+		TextBody:    "Message in A",
+		ReceivedAt:  now.Add(-2 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   accB.ID,
+		UID:         2,
+		FromName:    "",
+		FromAddress: "peer@foxmail.com",
+		ToAddress:   accB.Email,
+		Subject:     "Hello B",
+		TextBody:    "Message in B",
+		ReceivedAt:  now.Add(-1 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 单账号查询时，跨邮箱联系人的 AccountIDs 仍应保留全部关联账号 [accA.ID, accB.ID]
+	scopedA, err := st.QueryTGThreadsView("sender", ThreadQuery{AccountID: accA.ID, Limit: 50})
+	if err != nil {
+		t.Fatalf("scopedA query failed: %v", err)
+	}
+	if len(scopedA.Senders) != 1 {
+		t.Fatalf("expected 1 sender in accA, got %d", len(scopedA.Senders))
+	}
+	wantIDs := []int64{accA.ID, accB.ID}
+	if !reflect.DeepEqual(scopedA.Senders[0].AccountIDs, wantIDs) {
+		t.Fatalf("expected full cross-account IDs %v under scoped query, got %v", wantIDs, scopedA.Senders[0].AccountIDs)
+	}
+	if scopedA.Senders[0].AccountCount != len(wantIDs) {
+		t.Fatalf("expected hydrated AccountCount=%d under scoped query, got %d", len(wantIDs), scopedA.Senders[0].AccountCount)
+	}
+	if scopedA.Senders[0].SenderName != "peer@foxmail.com" || scopedA.Senders[0].CustomName != "" {
+		t.Fatalf("unexpected default name before alias: name=%q custom=%q", scopedA.Senders[0].SenderName, scopedA.Senders[0].CustomName)
+	}
+
+	// 2. 设置自定义备注名后：SenderName 与 CustomName 生效，且可用备注名搜索命中
+	saved, err := st.UpdateSenderAlias("peer@foxmail.com", "  设计合作方\n老王  ")
+	if err != nil {
+		t.Fatalf("UpdateSenderAlias failed: %v", err)
+	}
+	if saved != "设计合作方 老王" {
+		t.Fatalf("unexpected normalized alias: %q", saved)
+	}
+	bySearch, err := st.QueryTGThreadsView("sender", ThreadQuery{Search: "老王", Limit: 50})
+	if err != nil {
+		t.Fatalf("search by alias failed: %v", err)
+	}
+	if len(bySearch.Senders) != 1 || bySearch.Senders[0].SenderName != "设计合作方 老王" || bySearch.Senders[0].CustomName != "设计合作方 老王" {
+		t.Fatalf("expected alias hit in search, got %+v", bySearch.Senders)
+	}
+
+	// 3. 清空备注后自动恢复原始发件人名称
+	if _, err := st.UpdateSenderAlias("peer@foxmail.com", "   "); err != nil {
+		t.Fatalf("clear alias failed: %v", err)
+	}
+	afterClear, err := st.QueryTGThreadsView("sender", ThreadQuery{Limit: 50})
+	if err != nil {
+		t.Fatalf("query after clear failed: %v", err)
+	}
+	if len(afterClear.Senders) != 1 || afterClear.Senders[0].SenderName != "peer@foxmail.com" || afterClear.Senders[0].CustomName != "" {
+		t.Fatalf("expected restored original name, got %+v", afterClear.Senders)
+	}
+
+	// 4. 官方反馈 Bot 禁止修改备注名
+	if _, err := st.UpdateSenderAlias("feedback@maillite.dev", "自定义"); err == nil {
+		t.Fatalf("expected error when setting alias for official feedback bot")
+	}
+}
+
+func TestNormalizeSenderAliasAndResolveOriginalName(t *testing.T) {
+	// 1. NormalizeSenderAlias 应过滤控制字符与 Bidi 双向控制符，并保留换行/制表符转空格与长度截断
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"  设计合作方\n老王\tA  ", "设计合作方 老王 A"},
+		{"Alice\x00\x07\x1b\x7fBob", "AliceBob"},
+		{"Safe\u202A\u202B\u202C\u202D\u202EName", "SafeName"},
+		{"Iso\u2066\u2067\u2068\u2069Label", "IsoLabel"},
+		{"\u202E\x00\x1f  ", ""},
+	}
+	for _, tc := range cases {
+		if got := NormalizeSenderAlias(tc.in); got != tc.want {
+			t.Fatalf("NormalizeSenderAlias(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	dir := t.TempDir()
+	vault := mustTestVault(t, dir)
+	st, err := Open(filepath.Join(dir, "tg_resolve_name.db"), vault)
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:    "owner@example.com",
+		Provider: "custom",
+		IMAPHost: "imap.example.com",
+		IMAPPort: 993,
+		Password: "secretpassword",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	// 旧入站邮件：原名 "Alice Old"
+	if _, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         1,
+		FromName:    "Alice Old",
+		FromAddress: "alice@example.com",
+		ToAddress:   acc.Email,
+		Subject:     "First",
+		ReceivedAt:  now.Add(-3 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 最新有效入站邮件：原名 "Alice Latest"
+	if _, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         2,
+		FromName:    "  Alice Latest  ",
+		FromAddress: "alice@example.com",
+		ToAddress:   acc.Email,
+		Subject:     "Second",
+		ReceivedAt:  now.Add(-2 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 随后有一封我方出站回复（不应覆盖对方原名）
+	if _, err := st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		FromName:    "Me",
+		FromAddress: acc.Email,
+		ToAddress:   "alice@example.com",
+		Subject:     "Re: Second",
+		ReceivedAt:  now.Add(-1 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 一封已删除的更新入站邮件（不应被选用）
+	delID, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         3,
+		FromName:    "Alice Deleted",
+		FromAddress: "alice@example.com",
+		ToAddress:   acc.Email,
+		Subject:     "Deleted",
+		ReceivedAt:  now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SoftDeleteMessages([]int64{delID}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := st.ResolveSenderOriginalName("ALICE@EXAMPLE.COM"); got != "Alice Latest" {
+		t.Fatalf("ResolveSenderOriginalName mismatch: got %q want %q", got, "Alice Latest")
+	}
+	if got := st.ResolveSenderOriginalName("unknown@example.com"); got != "" {
+		t.Fatalf("expected empty original name for unknown sender, got %q", got)
+	}
+}
