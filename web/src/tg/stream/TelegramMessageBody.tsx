@@ -321,9 +321,9 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
       (msg.otp_code && !hideInlineOTPActions) ||
       (smartActionLink && !hideInlineOTPActions)
   );
-  const compactCardSurfaceCls = isOutbound
-    ? 'bg-white/82 hover:bg-white dark:bg-black/22 dark:hover:bg-black/32 border border-black/[0.07] dark:border-white/[0.12]'
-    : 'bg-white/86 hover:bg-white dark:bg-white/[0.05] dark:hover:bg-white/[0.09] border border-black/[0.07] dark:border-white/[0.09]';
+  const compactTileBorderCls = isOutbound
+    ? 'border border-black/[0.10] dark:border-white/[0.16]'
+    : 'border border-black/[0.09] dark:border-white/[0.11]';
 
   return (
     <>
@@ -472,17 +472,10 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
 
       {inlineImages.length > 0 && (
         <div
-          data-allhub-inline-images-layout={inlineImages.length > 1 ? 'compact-grid' : 'compact-card'}
-          className={`${hasPrecedingBody ? 'mt-2' : 'mt-0.5'} ${
-            inlineImages.length > 1
-              ? isCard
-                ? 'flex flex-wrap gap-2'
-                : 'grid grid-cols-1 sm:grid-cols-[repeat(2,minmax(200px,236px))] gap-1.5 max-w-full'
-              : 'flex flex-wrap gap-1.5'
-          }`}
+          data-allhub-inline-images-layout="compact-strip"
+          className={`${hasPrecedingBody ? 'mt-2' : 'mt-0.5'} flex flex-wrap items-start gap-1.5 max-w-full`}
         >
           {inlineImages.map((att) => {
-            const isMultiImage = inlineImages.length > 1;
             const inlineUrl = api.getAttachmentUrl(msg.id, att.id, true);
             const downloadUrl = api.getAttachmentUrl(msg.id, att.id, false);
             const canPreview = Boolean(onPreviewAttachment);
@@ -493,12 +486,8 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
             return (
               <div
                 key={att.id}
-                className={`group/attimg flex items-center rounded-[12px] shadow-2xs overflow-hidden transition-colors ${compactCardSurfaceCls} ${
-                  isMultiImage
-                    ? isCard
-                      ? 'w-full sm:w-[244px] min-w-0'
-                      : 'w-full min-w-0'
-                    : 'w-full min-w-[208px] sm:w-[264px] max-w-full'
+                className={`group/attimg relative h-[76px] min-w-[56px] max-w-[148px] shrink-0 rounded-[10px] bg-slate-100/90 dark:bg-black/35 shadow-2xs overflow-hidden transition-shadow hover:ring-1 hover:ring-tg-accent/60 dark:hover:ring-tg-accent-soft/65 ${compactTileBorderCls} ${
+                  isLoaded ? 'w-auto' : 'w-[96px]'
                 }`}
               >
                 <a
@@ -517,67 +506,52 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                       ? `${att.filename} (${sizeLabel}) · ${tr('点击查看大图', 'Click to view full image')}`
                       : `${att.filename} (${sizeLabel}) · ${tr('点击下载附件', 'Click to download')}`
                   }
-                  className={`min-w-0 flex-1 flex items-center gap-2.5 p-1.5 pr-2 ${
+                  aria-label={
+                    canPreview
+                      ? `${att.filename} (${sizeLabel})`
+                      : `${tr('下载附件', 'Download')} ${att.filename}`
+                  }
+                  className={`relative block h-full w-full overflow-hidden ${
                     canPreview ? 'cursor-zoom-in' : 'cursor-pointer'
                   }`}
                 >
-                  <div
-                    className={`relative shrink-0 rounded-[8px] bg-slate-100/90 dark:bg-black/35 border border-black/[0.06] dark:border-white/[0.08] flex items-center justify-center overflow-hidden ${
-                      isMultiImage ? 'w-11 h-11' : 'w-12 h-12'
-                    }`}
-                  >
-                    {!isLoaded && (
-                      <div className="absolute inset-0 flex items-center justify-center bg-black/[0.03] dark:bg-white/[0.05] animate-pulse pointer-events-none">
-                        <ImageIcon className="w-4 h-4 text-slate-400/75 dark:text-slate-500/75" />
-                      </div>
-                    )}
-                    <img
-                      ref={(el) => {
-                        if (
-                          el &&
-                          el.complete &&
-                          el.naturalWidth > 0 &&
-                          !loadedImageIds[att.id]
-                        ) {
-                          setLoadedImageIds((prev) =>
-                            prev[att.id] ? prev : { ...prev, [att.id]: true }
-                          );
-                        }
-                      }}
-                      src={inlineUrl}
-                      alt={att.filename}
-                      loading="lazy"
-                      decoding="async"
-                      onLoad={() => {
+                  {!isLoaded && (
+                    <div className="absolute inset-0 flex items-center justify-center bg-black/[0.03] dark:bg-white/[0.05] animate-pulse pointer-events-none">
+                      <ImageIcon className="w-4 h-4 text-slate-400/75 dark:text-slate-500/75" />
+                    </div>
+                  )}
+                  <img
+                    ref={(el) => {
+                      if (
+                        el &&
+                        el.complete &&
+                        el.naturalWidth > 0 &&
+                        !loadedImageIds[att.id]
+                      ) {
                         setLoadedImageIds((prev) =>
                           prev[att.id] ? prev : { ...prev, [att.id]: true }
                         );
-                      }}
-                      onError={() => {
-                        setFailedImageIds((prev) =>
-                          prev[att.id] ? prev : { ...prev, [att.id]: true }
-                        );
-                        onContentResize();
-                      }}
-                      className={`block w-full h-full object-cover transition-all duration-150 group-hover/attimg:scale-[1.04] ${
-                        isLoaded ? 'opacity-100' : 'opacity-0'
-                      }`}
-                    />
-                    {canPreview && isLoaded && (
-                      <span className="absolute inset-0 bg-slate-950/38 text-white opacity-0 group-hover/attimg:opacity-100 transition-opacity pointer-events-none flex items-center justify-center">
-                        <Eye className="w-4 h-4 drop-shadow-xs" />
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[12.5px] font-medium leading-snug text-[#1d1d1f] dark:text-tg-text truncate">
-                      {att.filename}
-                    </div>
-                    <div className="mt-0.5 text-[11px] leading-tight text-[#86868b] dark:text-tg-muted tabular-nums truncate">
-                      {sizeLabel}
-                    </div>
-                  </div>
+                      }
+                    }}
+                    src={inlineUrl}
+                    alt={att.filename}
+                    loading="lazy"
+                    decoding="async"
+                    onLoad={() => {
+                      setLoadedImageIds((prev) =>
+                        prev[att.id] ? prev : { ...prev, [att.id]: true }
+                      );
+                    }}
+                    onError={() => {
+                      setFailedImageIds((prev) =>
+                        prev[att.id] ? prev : { ...prev, [att.id]: true }
+                      );
+                      onContentResize();
+                    }}
+                    className={`block h-[76px] w-auto min-w-[56px] max-w-[148px] object-cover transition-all duration-150 group-hover/attimg:scale-[1.03] ${
+                      isLoaded ? 'opacity-100' : 'opacity-0'
+                    }`}
+                  />
                 </a>
 
                 <a
@@ -589,9 +563,9 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                   }}
                   title={tr('下载原文件', 'Download original file')}
                   aria-label={tr('下载原文件', 'Download original file')}
-                  className="px-2.5 self-stretch flex items-center justify-center hover:bg-black/[0.04] dark:hover:bg-white/[0.08] text-tg-accent/85 hover:text-tg-accent dark:text-tg-accent-soft/90 dark:hover:text-tg-accent-bright shrink-0 transition-colors"
+                  className="absolute top-1.5 right-1.5 w-6 h-6 rounded-[7px] bg-slate-950/65 hover:bg-slate-950/85 border border-white/15 text-white backdrop-blur-xs flex items-center justify-center opacity-0 pointer-events-none group-hover/attimg:opacity-100 group-hover/attimg:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto transition-opacity"
                 >
-                  <Download className="w-4 h-4" />
+                  <Download className="w-3.5 h-3.5" />
                 </a>
               </div>
             );
