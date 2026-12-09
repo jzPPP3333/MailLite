@@ -438,7 +438,7 @@ func (m *Manager) appendSentViaShortConn(parentCtx context.Context, acc *store.A
 		_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
 		_ = client.Close()
 	}()
-	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || client.Caps().Has(imap.CapID) {
+	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || (!isOutlookEndpoint(acc.Provider, acc.IMAPHost) && client.Caps().Has(imap.CapID)) {
 		_ = sendClientID(ctx, client, rawConn)
 	}
 

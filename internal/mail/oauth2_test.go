@@ -1552,3 +1552,115 @@ func TestTestConnectionEmailMismatchDiagnostic(t *testing.T) {
 		t.Fatalf("错误提示应明确指出填写邮箱与实际授权账号不一致，实际: %q", res.Error)
 	}
 }
+
+func TestTestConnectionOutlookNotConnectedRetryAndHumanize(t *testing.T) {
+	_, mgr, _ := setupMailOAuthTestEnv(t)
+
+	srvTLSCfg, certPool := generateLoopbackTLSConfig(t)
+	origRootCAs := testIMAPTLSRootCAs
+	testIMAPTLSRootCAs = certPool
+	defer func() { testIMAPTLSRootCAs = origRootCAs }()
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", srvTLSCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	imapPort := ln.Addr().(*net.TCPAddr).Port
+
+	var selectCount atomic.Int32
+	var idReceived atomic.Int32
+	var failAll atomic.Bool
+
+	go func() {
+		for {
+			conn, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, _ = io.WriteString(c, "* OK [CAPABILITY IMAP4rev1 AUTH=XOAUTH2 ID IDLE] Mock Outlook ready\r\n")
+				r := bufio.NewReader(c)
+				for {
+					line, rErr := r.ReadString('\n')
+					if rErr != nil {
+						return
+					}
+					parts := strings.Fields(strings.TrimSpace(line))
+					if len(parts) < 2 {
+						continue
+					}
+					tag, cmd := parts[0], strings.ToUpper(parts[1])
+					switch cmd {
+					case "ID":
+						idReceived.Add(1)
+						_, _ = io.WriteString(c, tag+" OK ID completed\r\n")
+					case "AUTHENTICATE":
+						if len(parts) < 4 {
+							_, _ = io.WriteString(c, "+ \r\n")
+							_, _ = r.ReadString('\n')
+						}
+						_, _ = io.WriteString(c, tag+" OK AUTHENTICATE completed\r\n")
+					case "SELECT", "EXAMINE":
+						n := selectCount.Add(1)
+						if failAll.Load() || n == 1 {
+							_, _ = io.WriteString(c, tag+" NO User is authenticated but not connected.\r\n")
+						} else {
+							_, _ = io.WriteString(c, "* 3 EXISTS\r\n"+tag+" OK [READ-ONLY] EXAMINE completed\r\n")
+						}
+					case "CAPABILITY":
+						_, _ = io.WriteString(c, "* CAPABILITY IMAP4rev1 AUTH=XOAUTH2 ID IDLE\r\n"+tag+" OK done\r\n")
+					default:
+						_, _ = io.WriteString(c, tag+" OK done\r\n")
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	ticketID, err := mgr.storeOAuthTicket(&store.OAuthCredentials{
+		Provider:     "microsoft",
+		ClientID:     "9e5f94bc-e8a4-4e73-b8be-63364c29d753",
+		Tenant:       "common",
+		RefreshToken: "M.C5xx_rt",
+		AccessToken:  "valid-outlook-access-token",
+		Scope:        ScopeOutlookIMAP + " offline_access",
+		ExpiresAt:    time.Now().Add(30 * time.Minute).UTC(),
+	}, "user@outlook.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 首次节点偶发 "User is authenticated but not connected."，第二次重建连接应自动成功，且绝不向 Outlook 发送网易 ID
+	resOK := mgr.TestConnection(context.Background(), TestConnectionInput{
+		Email:       "user@outlook.com",
+		Provider:    "outlook",
+		IMAPHost:    "127.0.0.1",
+		IMAPPort:    imapPort,
+		AuthType:    store.AuthTypeOAuth2,
+		OAuthTicket: ticketID,
+		ProxyMode:   "direct",
+	})
+	if !resOK.Success || resOK.MessageCount != 3 {
+		t.Fatalf("预期单次节点抽风自动重试后成功，实际: %+v", resOK)
+	}
+	if idReceived.Load() != 0 {
+		t.Fatalf("Outlook 端点不应发送网易 IMAP ID 命令，实际收到 %d 次", idReceived.Load())
+	}
+
+	// 2. 持续拒绝时返回清晰的中文 IMAP 开关指引
+	failAll.Store(true)
+	resFail := mgr.TestConnection(context.Background(), TestConnectionInput{
+		Email:       "user@outlook.com",
+		Provider:    "outlook",
+		IMAPHost:    "127.0.0.1",
+		IMAPPort:    imapPort,
+		AuthType:    store.AuthTypeOAuth2,
+		OAuthTicket: ticketID,
+		ProxyMode:   "direct",
+	})
+	if resFail.Success || !strings.Contains(resFail.Error, "允许设备和应用使用 IMAP") {
+		t.Fatalf("预期返回清晰的 Outlook IMAP 开关中文指引，实际: %+v", resFail)
+	}
+}

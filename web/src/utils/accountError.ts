@@ -12,6 +12,8 @@ export interface ParsedAccountError {
   basicAuthDisabled: boolean;
   /** 是否属于 OAuth2 令牌失效/过期/被撤销需重新授权 */
   oauthReauthNeeded?: boolean;
+  /** 是否属于微软/邮局端关闭了 IMAP 访问或邮箱尚未初始化（如 User is authenticated but not connected） */
+  imapDisabledOnProvider?: boolean;
 }
 
 const FUSED_MARKER_RE = /\s*【已触发鉴权熔断[^】]*】\s*$/;
@@ -30,6 +32,7 @@ export function parseAccountConnectionError(lastError?: string | null): ParsedAc
       authFused: false,
       basicAuthDisabled: false,
       oauthReauthNeeded: false,
+      imapDisabledOnProvider: false,
     };
   }
 
@@ -95,10 +98,16 @@ export function parseAccountConnectionError(lastError?: string | null): ParsedAc
     raw.includes('OAuth2 缺少') ||
     raw.includes('Refresh Token 已失效');
 
+  const imapDisabledOnProvider =
+    lower.includes('user is authenticated but not connected') ||
+    raw.includes('允许设备和应用使用 IMAP') ||
+    raw.includes('拒绝连接邮箱');
+
   let kind: AccountErrorKind = 'network';
   if (
     basicAuthDisabled ||
     oauthReauthNeeded ||
+    imapDisabledOnProvider ||
     authFused ||
     raw.includes('认证失败') ||
     raw.includes('安全拦截') ||
@@ -132,5 +141,6 @@ export function parseAccountConnectionError(lastError?: string | null): ParsedAc
     authFused,
     basicAuthDisabled,
     oauthReauthNeeded,
+    imapDisabledOnProvider,
   };
 }

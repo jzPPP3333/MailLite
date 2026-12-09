@@ -146,3 +146,14 @@ func TestPresetsBasicAuthAndTransientNoFalseFuse(t *testing.T) {
 		t.Fatalf("expected transient OAuthError(ReauthRequired=false) not to classify as auth failure")
 	}
 }
+
+func TestOutlookUserAuthenticatedButNotConnectedHumanize(t *testing.T) {
+	rawErr := errors.New("imap: NO User is authenticated but not connected.")
+	if !IsOutlookMailboxNotConnected(rawErr) {
+		t.Fatalf("expected IsOutlookMailboxNotConnected=true")
+	}
+	msg := HumanizeError("outlook", "outlook.office365.com", "", rawErr)
+	if !strings.Contains(msg, "允许设备和应用使用 IMAP") || !strings.Contains(msg, "User is authenticated but not connected") {
+		t.Fatalf("unexpected humanized message: %s", msg)
+	}
+}

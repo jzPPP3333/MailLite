@@ -925,7 +925,7 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 	}
 	defer cleanupSession()
 
-	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || client.Caps().Has(imap.CapID) {
+	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || (!isOutlookEndpoint(acc.Provider, acc.IMAPHost) && client.Caps().Has(imap.CapID)) {
 		_ = sendClientID(ctx, client, rawConn)
 	}
 

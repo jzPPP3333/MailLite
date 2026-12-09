@@ -24,6 +24,7 @@ import {
 } from '../../api/client';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
+import { openExternalUrl } from '../../platform/bridge';
 import { parseAccountConnectionError } from '../../utils/accountError';
 import {
   resolveOutlookPostAuthAction,
@@ -755,6 +756,11 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                         '该邮局服务器已停用基本认证（Basic Auth / 应用密码不可用）。请检查邮局安全设置或联系管理员确认是否强制要求 OAuth2；若为托管在 Microsoft 365 的自定义域名邮箱，可切换至下方「Microsoft OAuth2」登录恢复收信。',
                         'This mail provider has disabled Basic Authentication (app passwords are not accepted). Check your provider security settings or contact your mail administrator; if this custom domain is hosted on Microsoft 365, switch to Microsoft OAuth2 below to restore mail sync.'
                       )
+                  : parsedEditingError.imapDisabledOnProvider
+                  ? tr(
+                      '您的 Microsoft OAuth2 登录本身已经成功，但微软服务器拒绝打开邮箱会话。请点击下方按钮登录网页版 Outlook，进入「设置 → 邮件 → 转发和 IMAP」，打开「允许设备和应用使用 IMAP」并保存（新注册账号需先进入网页版邮箱初始化），随后回到此处点「验证并重新连接」。',
+                      'Your Microsoft OAuth2 sign-in succeeded, but Microsoft rejected the IMAP mailbox session. Click below to open Outlook on the web → Settings → Mail → Forwarding and IMAP, enable "Let devices and apps use IMAP", save, and then click "Verify & Reconnect".'
+                    )
                   : parsedEditingError.oauthReauthNeeded
                   ? tr(
                       '该账号的 Microsoft OAuth2 授权或 Refresh Token 已失效（如修改过密码、被管理员撤销或长期未刷新）。请点击下方「重新通过 Microsoft 浏览器登录」或更换有效 Refresh Token 后点击保存。',
@@ -765,6 +771,28 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                       'How to re-authenticate: ① Generate a new App Password / Auth Code via your provider link below (not your regular login password); ② Paste it into the password field below and click "Verify & Reconnect".'
                     )}
               </div>
+              {parsedEditingError.imapDisabledOnProvider && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void openExternalUrl(
+                        currentPreset?.auth_url ||
+                          'https://outlook.live.com/mail/0/options/mail/forwarding'
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0078d4] hover:bg-[#106ebe] text-white text-[11.5px] font-semibold shadow-2xs transition-colors cursor-pointer"
+                  >
+                    <span>
+                      {tr(
+                        '前往 Outlook 开启 IMAP 开关',
+                        'Open Outlook IMAP Settings'
+                      )}
+                    </span>
+                    <ExternalLink className="w-3 h-3 opacity-90" />
+                  </button>
+                </div>
+              )}
               {authType === 'password' &&
                 currentPreset &&
                 (currentPreset.auth_url || currentPreset.secondary_url) && (
@@ -1319,6 +1347,28 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                       {tr('服务器原始响应:', 'Server response:')}
                     </span>
                     {parsedTestError.rawDetail}
+                  </div>
+                )}
+                {parsedTestError?.imapDisabledOnProvider && (
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void openExternalUrl(
+                          currentPreset?.auth_url ||
+                            'https://outlook.live.com/mail/0/options/mail/forwarding'
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0078d4] hover:bg-[#106ebe] text-white text-[11px] font-semibold shadow-2xs transition-colors cursor-pointer"
+                    >
+                      <span>
+                        {tr(
+                          '前往 Outlook 开启 IMAP 开关',
+                          'Open Outlook IMAP Settings'
+                        )}
+                      </span>
+                      <ExternalLink className="w-3 h-3 opacity-90" />
+                    </button>
                   </div>
                 )}
               </div>

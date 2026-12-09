@@ -781,26 +781,60 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 			Error:          errText,
 		}
 	}
+	closeClient := func(c *imapclient.Client, r net.Conn) {
+		if r != nil {
+			_ = r.SetDeadline(time.Now().Add(2 * time.Second))
+		}
+		if c != nil {
+			_ = c.Close()
+		}
+	}
 	defer func() {
-		_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
-		_ = client.Close()
+		closeClient(client, rawConn)
 	}()
 
-	if NeedsNeteaseID(provider, host) || client.Caps().Has(imap.CapID) {
+	if NeedsNeteaseID(provider, host) || (!isOutlookEndpoint(provider, host) && client.Caps().Has(imap.CapID)) {
 		_ = sendClientID(ctx, client, rawConn)
 	}
 
-	var mbox *imap.SelectData
-	if err := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
-		var sErr error
-		mbox, sErr = client.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait()
-		return sErr
-	}); err != nil {
+	selectInbox := func(c *imapclient.Client, r net.Conn) (*imap.SelectData, error) {
+		var box *imap.SelectData
+		sErr := runWithConnTimeout(ctx, r, 15*time.Second, func() error {
+			var innerErr error
+			box, innerErr = c.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait()
+			return innerErr
+		})
+		return box, sErr
+	}
+
+	mbox, selectErr := selectInbox(client, rawConn)
+	if selectErr != nil && authType == store.AuthTypeOAuth2 && ctx.Err() == nil && IsOutlookMailboxNotConnected(selectErr) {
+		// 微软 Exchange 个人号前端负载节点偶发出现 "User is authenticated but not connected"，
+		// 重建一条干净连接快速重试 1 次，排除单节点瞬时抽风。
+		closeClient(client, rawConn)
+		client, rawConn = nil, nil
+		retryTimer := time.NewTimer(350 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			retryTimer.Stop()
+		case <-retryTimer.C:
+			if c2, r2, dErr2 := dialAndAuth(oauthToken); dErr2 == nil {
+				client, rawConn = c2, r2
+				if mbox2, sErr2 := selectInbox(client, rawConn); sErr2 == nil {
+					mbox = mbox2
+					selectErr = nil
+				} else {
+					selectErr = sErr2
+				}
+			}
+		}
+	}
+	if selectErr != nil {
 		return TestConnectionResult{
 			Success:        false,
 			EffectiveRoute: routeDesc,
 			AuthType:       authType,
-			Error:          HumanizeError(provider, host, proxyUsed, err),
+			Error:          HumanizeError(provider, host, proxyUsed, selectErr),
 		}
 	}
 
@@ -1088,7 +1122,7 @@ func (m *Manager) fetchAttachmentFromIMAP(ctx context.Context, att *store.Attach
 		_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
 		_ = client.Close()
 	}()
-	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || client.Caps().Has(imap.CapID) {
+	if NeedsNeteaseID(acc.Provider, acc.IMAPHost) || (!isOutlookEndpoint(acc.Provider, acc.IMAPHost) && client.Caps().Has(imap.CapID)) {
 		_ = sendClientID(ctx, client, rawConn)
 	}
 	targetBox := strings.TrimSpace(att.Mailbox)

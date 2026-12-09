@@ -337,6 +337,16 @@ func IsBasicAuthDisabled(err error) bool {
 		strings.Contains(lower, "modern authentication required")
 }
 
+// IsOutlookMailboxNotConnected 判断报错是否属于微软 Exchange IMAP 认证已通过但邮箱会话被拒绝
+// （常见于个人 Outlook.com / Hotmail 未在网页版开启「允许设备和应用使用 IMAP」开关，或新账号未初始化网页邮箱）
+func IsOutlookMailboxNotConnected(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "user is authenticated but not connected")
+}
+
 func isOutlookEndpoint(provider, host string) bool {
 	p := strings.ToLower(strings.TrimSpace(provider))
 	h := strings.ToLower(strings.TrimSpace(host))
@@ -417,6 +427,9 @@ func HumanizeError(provider, host, proxyUsed string, err error) string {
 
 	if strings.Contains(lower, "unsafe login") {
 		return fmt.Sprintf("网易安全拦截（Unsafe Login）：请登录网页端确认已开启 IMAP 服务并使用客户端授权码（原始信息: %s）", msg)
+	}
+	if IsOutlookMailboxNotConnected(err) {
+		return fmt.Sprintf("Outlook OAuth2 身份验证已通过，但微软服务器拒绝连接邮箱：请登录网页版 Outlook（设置 → 邮件 → 转发和 IMAP）开启「允许设备和应用使用 IMAP」开关并保存；若为新注册或首次使用账号，请先访问 outlook.live.com 完成网页邮箱初始化后再重试（原始信息: %s）", msg)
 	}
 	if IsOAuthReauthRequired(err) {
 		if strings.Contains(lower, "missing_client_id") {

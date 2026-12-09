@@ -154,4 +154,25 @@ function assert(cond: unknown, msg: string): void {
   );
 }
 
+// 7. 微软 Exchange "User is authenticated but not connected" 诊断识别
+{
+  const raw = parseAccountConnectionError(
+    'imap: NO User is authenticated but not connected.'
+  );
+  assert(
+    raw.kind === 'auth' && raw.imapDisabledOnProvider === true,
+    'raw User is authenticated but not connected should set imapDisabledOnProvider=true'
+  );
+
+  const humanized = parseAccountConnectionError(
+    'Outlook OAuth2 身份验证已通过，但微软服务器拒绝连接邮箱：请登录网页版 Outlook 开启「允许设备和应用使用 IMAP」开关（原始信息: imap: NO User is authenticated but not connected.）'
+  );
+  assert(
+    humanized.kind === 'auth' &&
+      humanized.imapDisabledOnProvider === true &&
+      humanized.rawDetail === 'imap: NO User is authenticated but not connected.',
+    'humanized outlook mailbox not connected should extract rawDetail and flag imapDisabledOnProvider'
+  );
+}
+
 console.log('accountError tests passed');
