@@ -1,12 +1,23 @@
-import React, { useEffect, useState } from 'react';
-import { Download, ExternalLink, FileText, Image as ImageIcon, Loader2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  FileText,
+  Image as ImageIcon,
+  Loader2,
+  X,
+} from 'lucide-react';
 import { api, formatBytes, type Attachment } from '../api/client';
 import { useI18n } from '../i18n';
 import { handleAttachmentLinkClick } from '../platform/bridge';
 import {
   getAttachmentPreviewKind,
   partitionMessageAttachments,
+  resolvePreviewGallery,
   shouldInlineDisplayAttachment,
+  stepPreviewGalleryIndex,
   type AttachmentPreviewKind,
 } from '../utils/attachmentPreview';
 
@@ -20,6 +31,7 @@ export {
 export interface PreviewAttachmentTarget {
   messageId: number;
   attachment: Attachment;
+  attachments?: Attachment[];
 }
 
 interface AttachmentPreviewModalProps {
@@ -35,9 +47,37 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
   const [imgLoading, setImgLoading] = useState(true);
   const [imgError, setImgError] = useState(false);
 
-  const att = target?.attachment ?? null;
+  const gallery = useMemo(() => {
+    if (!target) return { items: [] as Attachment[], activeIndex: 0 };
+    return resolvePreviewGallery(target.attachments, target.attachment);
+  }, [target]);
+
+  const [activeIndex, setActiveIndex] = useState(gallery.activeIndex);
+
+  useEffect(() => {
+    setActiveIndex(gallery.activeIndex);
+  }, [target?.messageId, target?.attachment.id, gallery.activeIndex]);
+
+  const att = gallery.items[activeIndex] ?? target?.attachment ?? null;
   const msgId = target?.messageId ?? 0;
   const kind = att ? getAttachmentPreviewKind(att) : null;
+  const hasGalleryNav = gallery.items.length > 1;
+  const imageOrder = useMemo(() => {
+    if (!att || kind !== 'image') return 0;
+    let order = 0;
+    for (const item of gallery.items) {
+      if (getAttachmentPreviewKind(item) === 'image') {
+        order += 1;
+        if (item.id === att.id) return order;
+      }
+    }
+    return 1;
+  }, [att, kind, gallery.items]);
+
+  const stepGallery = (delta: -1 | 1) => {
+    if (!hasGalleryNav) return;
+    setActiveIndex((prev) => stepPreviewGalleryIndex(prev, gallery.items.length, delta));
+  };
 
   useEffect(() => {
     setImgLoading(true);
@@ -53,11 +93,21 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
         ev.stopPropagation();
         ev.stopImmediatePropagation();
         onClose();
+        return;
+      }
+      if (hasGalleryNav && ev.key === 'ArrowLeft') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setActiveIndex((prev) => stepPreviewGalleryIndex(prev, gallery.items.length, -1));
+      } else if (hasGalleryNav && ev.key === 'ArrowRight') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setActiveIndex((prev) => stepPreviewGalleryIndex(prev, gallery.items.length, 1));
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [target, onClose]);
+  }, [target, onClose, hasGalleryNav, gallery.items.length]);
 
   if (!target || !att || !kind) return null;
 
@@ -93,6 +143,10 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
               {att.filename}
             </div>
             <div className="text-[11px] text-white/60 tabular-nums">
+              {kind === 'image' && imageOrder > 0
+                ? `${tr(`图${imageOrder}`, `Img ${imageOrder}`)} · `
+                : ''}
+              {hasGalleryNav ? `${activeIndex + 1} / ${gallery.items.length} · ` : ''}
               {kind === 'pdf' ? 'PDF' : tr('图片预览', 'Image Preview')} · {sizeLabel}
             </div>
           </div>
@@ -135,7 +189,35 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
       </div>
 
       {/* 预览画布主体 */}
-      <div className="flex-1 min-h-0 p-3 sm:p-6 flex items-center justify-center overflow-hidden">
+      <div className="relative flex-1 min-h-0 p-3 sm:p-6 flex items-center justify-center overflow-hidden">
+        {hasGalleryNav && (
+          <>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                stepGallery(-1);
+              }}
+              title={tr('上一项 (←)', 'Previous (←)')}
+              aria-label={tr('上一项', 'Previous')}
+              className="absolute left-3 sm:left-5 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-black/50 hover:bg-black/72 border border-white/15 text-white/85 hover:text-white flex items-center justify-center backdrop-blur-xs transition-colors cursor-pointer"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                stepGallery(1);
+              }}
+              title={tr('下一项 (→)', 'Next (→)')}
+              aria-label={tr('下一项', 'Next')}
+              className="absolute right-3 sm:right-5 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-black/50 hover:bg-black/72 border border-white/15 text-white/85 hover:text-white flex items-center justify-center backdrop-blur-xs transition-colors cursor-pointer"
+            >
+              <ChevronRight className="w-5 h-5" />
+            </button>
+          </>
+        )}
         {kind === 'image' ? (
           <div
             onClick={(e) => e.stopPropagation()}

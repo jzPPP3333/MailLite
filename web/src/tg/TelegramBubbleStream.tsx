@@ -2138,7 +2138,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         onChangeModeOverride={changeModeOverride}
                         onOpenHTMLModal={() => onOpenHTMLModal(msg)}
                         onPreviewAttachment={(att) =>
-                          setPreviewTarget({ messageId: msg.id, attachment: att })
+                          setPreviewTarget({
+                            messageId: msg.id,
+                            attachment: att,
+                            attachments: msg.attachments,
+                          })
                         }
                       />
                     </div>
@@ -2203,7 +2207,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                             onChangeModeOverride={changeModeOverride}
                             onOpenHTMLModal={() => onOpenHTMLModal(msg)}
                             onPreviewAttachment={(att) =>
-                              setPreviewTarget({ messageId: msg.id, attachment: att })
+                              setPreviewTarget({
+                                messageId: msg.id,
+                                attachment: att,
+                                attachments: msg.attachments,
+                              })
                             }
                           />
                         </div>
@@ -2365,8 +2373,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                             className={`relative w-fit ${
                               bodyState.showNativeRich
                                 ? 'min-w-[256px] sm:min-w-[366px] max-w-[88vw] sm:max-w-[656px] md:max-w-[696px]'
-                                : bodyState.hasRichExtras
-                                ? 'min-w-[250px] sm:min-w-[320px] max-w-[85vw] sm:max-w-[550px]'
+                                : msg.otp_code || bodyState.smartActionLink
+                                ? 'min-w-[250px] sm:min-w-[300px] max-w-[85vw] sm:max-w-[550px]'
                                 : 'max-w-[85vw] sm:max-w-[550px]'
                             } rounded-[18px] bg-tg-bubble-in-light dark:bg-tg-bubble-in px-4 py-2.5 transition-all duration-300${focusRingClass}`}
                           >
@@ -2408,7 +2416,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                               onChangeModeOverride={changeModeOverride}
                               onOpenHTMLModal={() => onOpenHTMLModal(msg)}
                               onPreviewAttachment={(att) =>
-                                setPreviewTarget({ messageId: msg.id, attachment: att })
+                                setPreviewTarget({
+                                  messageId: msg.id,
+                                  attachment: att,
+                                  attachments: msg.attachments,
+                                })
                               }
                             />
                           </div>
@@ -2669,7 +2681,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
           onToggleInspector={onToggleInspector}
           onClearQuotedMsg={() => setQuotedState(null)}
           onPreviewQuotedAttachment={(messageId, att) =>
-            setPreviewTarget({ messageId, attachment: att })
+            setPreviewTarget({
+              messageId,
+              attachment: att,
+              attachments: quotedMsg?.id === messageId ? quotedMsg.attachments : undefined,
+            })
           }
           onCopyTextWithKey={handleCopyTextWithKey}
           onPrefAction={onPrefAction} onMarkChatAllRead={onMarkChatAllRead}

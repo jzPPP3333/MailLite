@@ -420,7 +420,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     const kind = getAttachmentPreviewKind(att);
     if (kind) {
       e.preventDefault();
-      setPreviewTarget({ messageId: detail.id, attachment: att });
+      setPreviewTarget({
+        messageId: detail.id,
+        attachment: att,
+        attachments: downloadableAttachments,
+      });
       return;
     }
     handleAttachmentLinkClick(e, detail.id, att.id, att.filename);
@@ -1154,7 +1158,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   <div className="pt-0.5 space-y-2">
                     {inlineImages.length > 0 && (
                       <div className="flex flex-wrap gap-2 max-h-[140px] overflow-y-auto pr-1">
-                        {inlineImages.map((att) => {
+                        {inlineImages.map((att, idx) => {
+                          const imageOrder = idx + 1;
+                          const badgeText = tr(`图${imageOrder}`, `#${imageOrder}`);
                           const inlineUrl = api.getAttachmentUrl(
                             detail.id,
                             att.id,
@@ -1174,8 +1180,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                                 href={inlineUrl}
                                 onClick={(e) => handleAttachmentClick(e, att)}
                                 title={tr(
-                                  '点击查看大图',
-                                  'Click to view full image'
+                                  `点击查看大图（图 ${imageOrder}）`,
+                                  `Click to view full image (Img ${imageOrder})`
                                 )}
                                 className="relative h-[78px] sm:h-[86px] w-full bg-white/90 dark:bg-tg-canvas-deep flex items-center justify-center overflow-hidden cursor-zoom-in"
                               >
@@ -1193,6 +1199,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                                   }
                                   className="max-w-full max-h-full w-auto h-auto object-contain"
                                 />
+                                <span className="pointer-events-none absolute bottom-0 left-0 px-1.5 py-[2px] rounded-tr-[5px] bg-slate-950/72 dark:bg-black/78 text-white text-[10px] font-semibold leading-none tracking-tight tabular-nums">
+                                  {badgeText}
+                                </span>
                               </a>
                               <div className="flex items-center justify-between border-t border-slate-200/80 dark:border-white/[0.09]">
                                 <a
