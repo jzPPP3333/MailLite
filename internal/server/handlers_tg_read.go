@@ -99,11 +99,40 @@ func (s *Server) handleUpdateTGPref(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		SenderKey  string   `json:"sender_key"`
 		SenderKeys []string `json:"sender_keys"`
-		Action     string   `json:"action"` // pin | unpin | mute | unmute | archive | unarchive | set_people | set_feeds | clear_category
+		Action     string   `json:"action"`      // pin | unpin | mute | unmute | archive | unarchive | set_people | set_feeds | clear_category | set_alias | clear_alias
+		CustomName string   `json:"custom_name"` // 仅 set_alias 时生效（空串表示恢复原发件人名）
 	}
 	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &req, false, "请求参数错误") {
 		return
 	}
+	act := strings.ToLower(strings.TrimSpace(req.Action))
+	if act == "set_alias" || act == "clear_alias" {
+		targetKey := strings.TrimSpace(req.SenderKey)
+		if targetKey == "" && len(req.SenderKeys) > 0 {
+			targetKey = strings.TrimSpace(req.SenderKeys[0])
+		}
+		nextAlias := req.CustomName
+		if act == "clear_alias" {
+			nextAlias = ""
+		}
+		saved, err := s.store.UpdateSenderAlias(targetKey, nextAlias)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		resolvedSenderName := saved
+		if resolvedSenderName == "" {
+			resolvedSenderName = s.store.ResolveSenderOriginalName(targetKey)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"affected":    1,
+			"custom_name": saved,
+			"sender_name": resolvedSenderName,
+		})
+		return
+	}
+
 	keys := make([]string, 0, 1+len(req.SenderKeys))
 	if strings.TrimSpace(req.SenderKey) != "" {
 		keys = append(keys, req.SenderKey)

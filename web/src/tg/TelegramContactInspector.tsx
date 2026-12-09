@@ -16,6 +16,7 @@ import {
   Link2,
   Mail,
   Paperclip,
+  Pencil,
   Pin,
   PinOff,
   Plus,
@@ -56,6 +57,10 @@ import {
   getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
 } from '../utils/officialFeedback';
+import {
+  collectThreadAccountIds,
+  formatAccountCompactLabel,
+} from '../utils/tgViewSwitchState';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { renderTGFolderIcon } from './TelegramFolderModal';
 import {
@@ -81,6 +86,8 @@ interface TelegramContactInspectorProps {
   customFolders?: TGCustomFolder[];
   accounts: Account[];
   accountScopeId: number;
+  streamReady?: boolean;
+  hasChatSearch?: boolean;
   messagesDesc: ChatBubbleMessage[];
   total: number;
   onClose: () => void;
@@ -93,6 +100,8 @@ interface TelegramContactInspectorProps {
   onOpenComposeTo?: (toEmail: string, defaultAccountId?: number) => void;
   onSyncAccount: (id: number) => void;
   onEditAccount: (acc: Account) => void;
+  onUpdateSenderAlias?: (senderKey: string, customName: string) => Promise<void> | void;
+  focusAliasNonce?: number;
   botsRefreshTick?: number;
   onBotsChanged?: () => void;
 }
@@ -106,6 +115,8 @@ export const TelegramContactInspector: React.FC<
   customFolders = [],
   accounts,
   accountScopeId,
+  streamReady = true,
+  hasChatSearch = false,
   messagesDesc,
   total,
   onClose,
@@ -118,6 +129,8 @@ export const TelegramContactInspector: React.FC<
   onOpenComposeTo,
   onSyncAccount,
   onEditAccount,
+  onUpdateSenderAlias,
+  focusAliasNonce = 0,
   botsRefreshTick,
   onBotsChanged,
 }) => {
@@ -128,8 +141,15 @@ export const TelegramContactInspector: React.FC<
   const [failedImageKeys, setFailedImageKeys] = useState<
     Record<string, boolean>
   >({});
+  const [editingAlias, setEditingAlias] = useState(false);
+  const [aliasDraft, setAliasDraft] = useState('');
+  const [savingAlias, setSavingAlias] = useState(false);
+  const [aliasErr, setAliasErr] = useState('');
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inspectorScrollRef = useRef<HTMLDivElement | null>(null);
+  const aliasInputRef = useRef<HTMLInputElement | null>(null);
+  const unscopedAccountCountsRef = useRef<Record<string, Record<number, number>>>({});
+  const lastFocusAliasNonceRef = useRef<number>(focusAliasNonce);
 
   const activeChatKey = !activeChat
     ? ''
@@ -139,10 +159,60 @@ export const TelegramContactInspector: React.FC<
     ? `channel:${activeChat.accountId}`
     : `sender:${activeChat.senderKey}`;
 
+  const activeChatKeyRef = useRef(activeChatKey);
+  activeChatKeyRef.current = activeChatKey;
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     setPreviewTarget(null);
     setFailedImageKeys({});
+    setEditingAlias(false);
+    setSavingAlias(false);
+    setAliasErr('');
   }, [activeChatKey, open]);
+
+  useEffect(() => {
+    if (
+      !activeChatKey ||
+      accountScopeId !== 0 ||
+      !streamReady ||
+      hasChatSearch ||
+      messagesDesc.length === 0
+    ) {
+      return;
+    }
+    const liveCounts: Record<number, number> = {};
+    for (const m of messagesDesc) {
+      liveCounts[m.account_id] = (liveCounts[m.account_id] || 0) + 1;
+    }
+    unscopedAccountCountsRef.current[activeChatKey] = liveCounts;
+  }, [activeChatKey, accountScopeId, streamReady, hasChatSearch, messagesDesc]);
+
+  useEffect(() => {
+    if (
+      open &&
+      focusAliasNonce > 0 &&
+      focusAliasNonce !== lastFocusAliasNonceRef.current &&
+      activeChat?.kind === 'sender' &&
+      !isOfficialFeedbackEmail(activeChat.senderAddress || activeChat.senderKey)
+    ) {
+      lastFocusAliasNonceRef.current = focusAliasNonce;
+      setAliasDraft(currentSenderThread?.custom_name || '');
+      setAliasErr('');
+      setEditingAlias(true);
+      window.setTimeout(() => {
+        aliasInputRef.current?.focus();
+        aliasInputRef.current?.select();
+      }, 30);
+    }
+  }, [open, focusAliasNonce, activeChat, currentSenderThread?.custom_name]);
 
   useLayoutEffect(() => {
     if (open && inspectorScrollRef.current) {
@@ -187,7 +257,7 @@ export const TelegramContactInspector: React.FC<
     return out;
   }, [messagesDesc]);
 
-  // 统计当前会话消息在各收件箱中的分布情况
+  // 统计当前会话消息在各收件箱中的分布情况（单账号过滤态下保留全量关联邮箱，确保可随时切到其他账号）
   const mailboxBreakdown = useMemo(() => {
     const map = new Map<
       number,
@@ -210,15 +280,58 @@ export const TelegramContactInspector: React.FC<
         map.set(m.account_id, {
           accountId: m.account_id,
           email: m.account_email || accObj?.email || '',
-          name: m.account_name || accObj?.display_name || '',
+          name:
+            formatAccountCompactLabel(accObj, accounts) ||
+            m.account_name ||
+            accObj?.display_name ||
+            '',
           provider: m.account_provider || accObj?.provider || '',
           count: 1,
           unread: m.is_read ? 0 : 1,
         });
       }
     }
-    return Array.from(map.values()).sort((a, b) => b.count - a.count);
-  }, [messagesDesc, accounts]);
+
+    const cachedCounts = activeChatKey
+      ? unscopedAccountCountsRef.current[activeChatKey] || {}
+      : {};
+    const allRelatedIds =
+      activeChat?.kind === 'otp_bot'
+        ? accounts.map((a) => a.id)
+        : collectThreadAccountIds(
+            currentSenderThread?.account_ids,
+            [
+              ...messagesDesc.map((m) => m.account_id),
+              ...Object.keys(cachedCounts).map((k) => Number(k)),
+            ]
+          );
+
+    for (const accId of allRelatedIds) {
+      if (map.has(accId)) continue;
+      const accObj = accounts.find((a) => a.id === accId);
+      if (!accObj) continue;
+      map.set(accId, {
+        accountId: accObj.id,
+        email: accObj.email,
+        name: formatAccountCompactLabel(accObj, accounts) || accObj.email,
+        provider: accObj.provider,
+        count: cachedCounts[accId] || 0,
+        unread: 0,
+      });
+    }
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return a.accountId - b.accountId;
+    });
+  }, [
+    messagesDesc,
+    accounts,
+    activeChatKey,
+    accountScopeId,
+    activeChat?.kind,
+    currentSenderThread?.account_ids,
+  ]);
 
   // 本地零外联提取「等待中」对方提问与我方跟进承诺
   const waitingEntries = useMemo(
@@ -260,8 +373,9 @@ export const TelegramContactInspector: React.FC<
   } else {
     title = isOfficialFeedbackBot
       ? getOfficialFeedbackBotName(tr)
-      : currentSenderThread?.sender_name ||
-        activeChat.senderName ||
+      : currentSenderThread?.custom_name?.trim() ||
+        currentSenderThread?.sender_name?.trim() ||
+        activeChat.senderName?.trim() ||
         messagesDesc.find(
           (m) => m.direction !== 'outbound' && m.from_name?.trim()
         )?.from_name ||
@@ -303,6 +417,56 @@ export const TelegramContactInspector: React.FC<
   const emailDomain = emailAddr.includes('@') ? emailAddr.split('@')[1] : '';
   const earliestLoadedMsg =
     messagesDesc.length > 0 ? messagesDesc[messagesDesc.length - 1] : null;
+
+  const canEditAlias =
+    activeChat.kind === 'sender' &&
+    !isOfficialFeedbackBot &&
+    Boolean(onUpdateSenderAlias);
+  const currentAlias = currentSenderThread?.custom_name?.trim() || '';
+
+  const startEditAlias = () => {
+    if (!canEditAlias) return;
+    setAliasDraft(currentAlias);
+    setAliasErr('');
+    setEditingAlias(true);
+    window.setTimeout(() => {
+      aliasInputRef.current?.focus();
+      aliasInputRef.current?.select();
+    }, 20);
+  };
+
+  const commitAlias = async (nextVal: string) => {
+    if (!canEditAlias || !onUpdateSenderAlias || activeChat.kind !== 'sender' || savingAlias) {
+      return;
+    }
+    const clean = nextVal.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80);
+    if (clean === currentAlias) {
+      setEditingAlias(false);
+      setAliasErr('');
+      return;
+    }
+    const targetKey = activeChatKey;
+    setSavingAlias(true);
+    setAliasErr('');
+    try {
+      await onUpdateSenderAlias(activeChat.senderKey, clean);
+      if (mountedRef.current && activeChatKeyRef.current === targetKey) {
+        setEditingAlias(false);
+      }
+    } catch (err) {
+      if (mountedRef.current && activeChatKeyRef.current === targetKey) {
+        setAliasErr(
+          err instanceof Error
+            ? err.message
+            : tr('保存备注失败，请重试', 'Failed to save alias')
+        );
+      }
+    } finally {
+      if (mountedRef.current && activeChatKeyRef.current === targetKey) {
+        setSavingAlias(false);
+      }
+    }
+  };
 
   const cardSurfaceCls =
     'rounded-2xl bg-white dark:bg-tg-canvas border border-black/[0.06] dark:border-white/[0.07]';
@@ -395,6 +559,21 @@ export const TelegramContactInspector: React.FC<
             <span className="text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text break-all leading-snug">
               {title}
             </span>
+            {canEditAlias && !editingAlias && (
+              <button
+                type="button"
+                onClick={startEditAlias}
+                title={
+                  currentAlias
+                    ? tr('修改联系人备注名', 'Edit contact alias')
+                    : tr('给此联系人设置备注名', 'Add contact alias')
+                }
+                aria-label={tr('编辑联系人备注名', 'Edit contact alias')}
+                className="p-1 rounded-full text-[#8e8e93] hover:text-tg-accent hover:bg-black/[0.05] dark:hover:bg-white/[0.09] transition-colors cursor-pointer shrink-0"
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
+            )}
             {(isOTPBot || isOfficialFeedbackBot) && (
               <span className="px-1.5 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9.5px] font-bold tracking-wider uppercase">
                 BOT
@@ -619,6 +798,99 @@ export const TelegramContactInspector: React.FC<
           <div
             className={`${cardSurfaceCls} divide-y divide-black/[0.05] dark:divide-white/[0.06] text-xs overflow-hidden`}
           >
+            {canEditAlias && (
+              <div className="px-3 py-2.5 space-y-1.5">
+                {editingAlias ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#86868b] dark:text-tg-subtle shrink-0">
+                        {tr('备注名', 'Alias')}
+                      </span>
+                      {currentAlias && (
+                        <button
+                          type="button"
+                          disabled={savingAlias}
+                          onClick={() => void commitAlias('')}
+                          className="text-[10.5px] text-[#8e8e93] hover:text-rose-500 transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          {tr('清除备注', 'Reset')}
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        ref={aliasInputRef}
+                        type="text"
+                        value={aliasDraft}
+                        maxLength={80}
+                        disabled={savingAlias}
+                        onChange={(e) => setAliasDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void commitAlias(aliasDraft);
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setEditingAlias(false);
+                            setAliasErr('');
+                          }
+                        }}
+                        placeholder={tr('输入备注名，留空恢复原名', 'Enter alias, blank to reset')}
+                        className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-black/[0.045] dark:bg-white/[0.08] border border-tg-accent/60 text-xs text-[#1d1d1f] dark:text-tg-text placeholder:text-[#8e8e93] outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingAlias}
+                        onClick={() => void commitAlias(aliasDraft)}
+                        title={tr('保存备注', 'Save alias')}
+                        className="px-2 py-1 rounded-lg bg-tg-accent hover:bg-tg-accent-hover text-white text-[11px] font-semibold shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        {tr('保存', 'Save')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingAlias}
+                        onClick={() => {
+                          setEditingAlias(false);
+                          setAliasErr('');
+                        }}
+                        title={tr('取消', 'Cancel')}
+                        className="p-1 rounded-lg text-[#8e8e93] hover:text-[#1d1d1f] dark:hover:text-white cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    {aliasErr && (
+                      <div className="text-[10.5px] text-rose-500">{aliasErr}</div>
+                    )}
+                  </>
+                ) : (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#86868b] dark:text-tg-subtle shrink-0">
+                      {tr('备注名', 'Alias')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={startEditAlias}
+                      className="inline-flex items-center gap-1 min-w-0 text-right hover:text-tg-accent dark:hover:text-tg-accent-soft transition-colors cursor-pointer"
+                    >
+                      <span
+                        className={`truncate ${
+                          currentAlias
+                            ? 'text-[#1d1d1f] dark:text-tg-text font-medium'
+                            : 'text-[#8e8e93] dark:text-tg-faint'
+                        }`}
+                      >
+                        {currentAlias || tr('添加备注...', 'Add alias...')}
+                      </span>
+                      <Pencil className="w-3 h-3 opacity-60 shrink-0" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             {emailAddr && (
               <div className="px-3 py-2.5 flex items-center justify-between gap-2">
                 <span className="text-[#86868b] dark:text-tg-subtle shrink-0">
@@ -961,7 +1233,9 @@ export const TelegramContactInspector: React.FC<
                         <Filter className="w-3 h-3 text-tg-accent dark:text-tg-accent-soft" />
                       )}
                       <span className="text-[11px] text-[#86868b] dark:text-tg-muted">
-                        {mb.count} {tr('封', 'msgs')}
+                        {mb.count > 0
+                          ? `${mb.count} ${tr('封', 'msgs')}`
+                          : tr('切换', 'Switch')}
                       </span>
                     </div>
                   </div>

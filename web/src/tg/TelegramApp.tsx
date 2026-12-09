@@ -54,8 +54,10 @@ import {
   type SnapBottomRequest,
 } from '../utils/tgScrollState';
 import {
+  collectThreadAccountIds,
   resolveInitialTGViewMode,
   resolveRoomAccountScopeOnSidebarChange,
+  resolveRoomAndSidebarScopeChange,
   resolveViewModeForSelectedChat,
   resolveViewModeTransition,
   shouldFallbackEmptyScopedRoom,
@@ -159,6 +161,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [loadedStreamKey, setLoadedStreamKey] = useState<string>('');
   const loadedStreamKeyRef = useRef<string>('');
   loadedStreamKeyRef.current = loadedStreamKey;
+  const isLiveStreamSyncedRef = useRef(false);
   const [snapBottomRequest, setSnapBottomRequest] = useState<SnapBottomRequest | null>(null);
   const streamCacheRef = useRef(createTGStreamSnapshotCache<ChatBubbleMessage>(24));
   const [unreadBanner, setUnreadBanner] = useState<UnreadBannerSnapshot | null>(null);
@@ -203,6 +206,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [focusAliasNonce, setFocusAliasNonce] = useState(0);
   const [sseConnected, setSseConnected] = useState(false);
   const [focusedMessageTarget, setFocusedMessageTarget] = useState<FocusedMessageTarget | null>(null);
   const pendingFocusBubbleRef = useRef<{ chatKey: string; bubble: ChatBubbleMessage } | null>(null);
@@ -260,7 +264,29 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     setAllKnownSenders((prev) => {
       const map = new Map<string, SenderThread>();
       for (const p of prev) map.set(p.sender_key, p);
-      for (const s of incoming) map.set(s.sender_key, s);
+      for (const s of incoming) {
+        const existing = map.get(s.sender_key);
+        if (existing) {
+          const hasAuthoritativeIds = Boolean(s.account_ids && s.account_ids.length > 0);
+          const nextAccountIds = hasAuthoritativeIds
+            ? collectThreadAccountIds(s.account_ids)
+            : collectThreadAccountIds(existing.account_ids);
+          const nextAccountCount = hasAuthoritativeIds
+            ? Math.max(s.account_count || 0, nextAccountIds.length)
+            : Math.max(
+                s.account_count || 0,
+                existing.account_count || 0,
+                nextAccountIds.length
+              );
+          map.set(s.sender_key, {
+            ...s,
+            account_ids: nextAccountIds.length > 0 ? nextAccountIds : s.account_ids,
+            account_count: nextAccountCount > 0 ? nextAccountCount : s.account_count,
+          });
+        } else {
+          map.set(s.sender_key, s);
+        }
+      }
       return Array.from(map.values());
     });
   }, []);
@@ -845,7 +871,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             getChatIdentity(latest.activeChat) !== targetIdentityAtFetch ||
             messagesChatIdentityRef.current !== targetIdentityAtFetch ||
             latest.roomAccountScopeId !== scopeAtFetch ||
-            latest.debouncedChatSearch
+            latest.debouncedChatSearch ||
+            !isLiveStreamSyncedRef.current
           ) {
             return;
           }
@@ -1026,13 +1053,29 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   const currentSenderThread = useMemo(() => {
     if (activeChat?.kind !== 'sender') return null;
-    return (
+    const live =
       senders.find((s) => s.sender_key === activeChat.senderKey) ||
       pinnedSenders.find((s) => s.sender_key === activeChat.senderKey) ||
-      allKnownSenders.find((s) => s.sender_key === activeChat.senderKey) ||
-      null
-    );
+      null;
+    const known =
+      allKnownSenders.find((s) => s.sender_key === activeChat.senderKey) || null;
+    if (!live) return known;
+    if (!known) return live;
+    const hasAuthoritativeLiveIds = Boolean(live.account_ids && live.account_ids.length > 0);
+    const nextAccountIds = hasAuthoritativeLiveIds
+      ? collectThreadAccountIds(live.account_ids)
+      : collectThreadAccountIds(known.account_ids);
+    const nextAccountCount = hasAuthoritativeLiveIds
+      ? Math.max(live.account_count || 0, nextAccountIds.length)
+      : Math.max(live.account_count || 0, known.account_count || 0, nextAccountIds.length);
+    return {
+      ...live,
+      account_ids: nextAccountIds.length > 0 ? nextAccountIds : live.account_ids,
+      account_count: nextAccountCount > 0 ? nextAccountCount : live.account_count,
+    };
   }, [activeChat, senders, pinnedSenders, allKnownSenders]);
+  const currentSenderThreadRef = useRef<SenderThread | null>(currentSenderThread);
+  currentSenderThreadRef.current = currentSenderThread;
 
   const activeCustomFolder = useMemo(
     () =>
@@ -1056,6 +1099,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         loadedMessagesCount: messagesDescRef.current.length,
         totalChatMessages,
         chatSearch: debouncedChatSearch,
+        isLiveStreamSynced: isLiveStreamSyncedRef.current,
+        threadAccountIds: currentSenderThreadRef.current?.account_ids,
       });
       if (nextRoomScope !== roomAccountScopeId) {
         setRoomAccountScopeId(nextRoomScope);
@@ -1070,10 +1115,76 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         setViewModePersisted('sender');
         setViewingArchived(false);
       }
-      setAccountScopeId(nextAccountId);
-      setRoomAccountScopeId(nextAccountId);
+      const next = resolveRoomAndSidebarScopeChange({
+        nextAccountId,
+        currentSidebarAccountScopeId: accountScopeId,
+        currentRoomAccountScopeId: roomAccountScopeId,
+      });
+      if (next.nextSidebarAccountScopeId !== accountScopeId) {
+        setAccountScopeId(next.nextSidebarAccountScopeId);
+      }
+      if (next.nextRoomAccountScopeId !== roomAccountScopeId) {
+        setRoomAccountScopeId(next.nextRoomAccountScopeId);
+      }
     },
-    [viewMode, setViewModePersisted]
+    [viewMode, accountScopeId, roomAccountScopeId, setViewModePersisted]
+  );
+
+  const handleUpdateSenderAlias = useCallback(
+    async (senderKey: string, customName: string) => {
+      const res = await api.updateTGAlias(senderKey, customName);
+      const savedAlias = (res.custom_name || '').trim();
+      const serverSenderName = (res.sender_name || '').trim();
+      const fallbackInboundName =
+        !savedAlias && !serverSenderName
+          ? messagesDescRef.current
+              .find(
+                (m) =>
+                  m.sender_key === senderKey &&
+                  m.direction !== 'outbound' &&
+                  Boolean(m.from_name?.trim())
+              )
+              ?.from_name?.trim() || ''
+          : '';
+      const resolvedBaseName = savedAlias || serverSenderName || fallbackInboundName;
+      const patchList = (list: SenderThread[]) =>
+        list.map((s) =>
+          s.sender_key === senderKey
+            ? {
+                ...s,
+                custom_name: savedAlias || undefined,
+                sender_name: resolvedBaseName || s.sender_address || s.sender_key,
+              }
+            : s
+        );
+      setSenders(patchList);
+      setPinnedSenders(patchList);
+      setAllKnownSenders(patchList);
+      setActiveChat((prev) =>
+        prev?.kind === 'sender' && prev.senderKey === senderKey
+          ? {
+              ...prev,
+              senderName: resolvedBaseName || prev.senderAddress || prev.senderKey,
+            }
+          : prev
+      );
+      await loadThreads(true);
+    },
+    [loadThreads]
+  );
+
+  const handleRequestEditSenderAlias = useCallback(
+    (thread: SenderThread) => {
+      handleSelectChat({
+        kind: 'sender',
+        senderKey: thread.sender_key,
+        senderName: thread.sender_name,
+        senderAddress: thread.sender_address,
+      });
+      setInspectorOpen(true);
+      setFocusAliasNonce((n) => n + 1);
+    },
+    [handleSelectChat, setInspectorOpen]
   );
 
   const handlePrefAction = async (senderKey: string, action: TGPrefAction) => {
@@ -1517,6 +1628,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   );
 
   const isLiveStreamSynced = Boolean(targetStreamKey && loadedStreamKey === targetStreamKey);
+  isLiveStreamSyncedRef.current = isLiveStreamSynced;
   const cachedStreamSnap =
     !isLiveStreamSynced && targetStreamKey
       ? streamCacheRef.current.get(targetStreamKey)
@@ -1607,6 +1719,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onOpenTriage={() => setTriageOpen(true)} onRefreshTriage={refreshTriageBadge} onSelectChat={handleSelectChat}
           onLoadMoreThreads={handleLoadMoreThreads}
           onPrefAction={handlePrefAction} onMarkSenderRead={handleMarkSenderReadInList}
+          onEditSenderAlias={handleRequestEditSenderAlias}
           onOpenCompose={() => handleOpenComposeModal('', undefined)}
           onSyncAll={handleSyncAll} onSyncAccount={handleSyncSingleAccount}
           onFullSyncAccount={handleFullSyncSingleAccount} onOpenAddAccount={openAddAccountModal}
@@ -1660,6 +1773,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           open={Boolean(activeChat && inspectorOpen)} activeChat={activeChat}
           currentSenderThread={currentSenderThread} customFolders={customFolders}
           accounts={accounts} accountScopeId={roomAccountScopeId}
+          streamReady={isLiveStreamSynced} hasChatSearch={Boolean(debouncedChatSearch)}
           messagesDesc={effectiveMessagesDesc} total={effectiveTotalMessages}
           onClose={() => setInspectorOpen(false)}
           onChangeAccountScope={handleChangeAccountScopeFromRoom}
@@ -1668,6 +1782,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onMarkChatAllRead={handleMarkChatAllRead}
           onOpenComposeTo={!IS_LITE_EDITION ? handleOpenComposeModal : undefined}
           onSyncAccount={handleSyncSingleAccount} onEditAccount={openEditAccountModal}
+          onUpdateSenderAlias={handleUpdateSenderAlias}
+          focusAliasNonce={focusAliasNonce}
           botsRefreshTick={botsRefreshTick}
           onBotsChanged={() => void loadThreads(true)}
         />

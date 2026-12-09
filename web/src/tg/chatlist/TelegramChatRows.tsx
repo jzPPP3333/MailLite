@@ -1,7 +1,7 @@
 import React, { useMemo, useRef } from 'react';
 import {
   AlertCircle, Archive, ArchiveRestore, ArrowUp, Bell, BellOff, Check, CheckCheck,
-  Download, FolderPlus, KeyRound, Link2, MoreVertical, Paperclip, Pin, PinOff,
+  Download, FolderPlus, KeyRound, Link2, MoreVertical, Paperclip, Pencil, Pin, PinOff,
   Radio, RefreshCw, RotateCcw, Rss, SlidersHorizontal, Star, Users,
 } from 'lucide-react';
 import type {
@@ -638,11 +638,13 @@ interface TelegramChatContextMenuProps {
   onToggleFolderMembership: (folderId: number, senderKey: string) => void;
   onOpenCreateFolder: (initialSenderKey?: string) => void;
   onMarkSenderRead: (senderKey: string) => void;
+  onEditSenderAlias?: (thread: SenderThread) => void;
 }
 
 export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = ({
   ctxMenu, customFolders, onClose, onPrefAction, onEditFolder,
   onToggleFolderMembership, onOpenCreateFolder, onMarkSenderRead,
+  onEditSenderAlias,
 }) => {
   const { tr } = useI18n();
   const thread = ctxMenu.thread;
@@ -733,6 +735,25 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
           </>
         )}
       </button>
+
+      {onEditSenderAlias &&
+        !isOfficialFeedbackEmail(thread.sender_address || thread.sender_key) && (
+          <button
+            type="button"
+            onClick={() => {
+              onEditSenderAlias(thread);
+              onClose();
+            }}
+            className={menuItemCls}
+          >
+            <Pencil className="w-3.5 h-3.5 text-tg-accent" />
+            <span>
+              {thread.custom_name
+                ? tr('修改备注名', 'Edit Alias')
+                : tr('设置备注名', 'Set Alias')}
+            </span>
+          </button>
+        )}
 
       <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
       <div className="px-2.5 py-1 text-[10.5px] font-semibold text-[#8e8e93]">

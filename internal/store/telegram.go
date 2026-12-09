@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -22,6 +24,7 @@ type CategoryCounts struct {
 type SenderThread struct {
 	SenderKey           string    `json:"sender_key"`
 	SenderName          string    `json:"sender_name"`
+	CustomName          string    `json:"custom_name,omitempty"`
 	SenderAddress       string    `json:"sender_address"`
 	Category            string    `json:"category"`          // "people" | "feeds"
 	CategoryOverride    string    `json:"category_override"` // "" | "people" | "feeds"
@@ -37,6 +40,7 @@ type SenderThread struct {
 	OTPCount            int       `json:"otp_count"`
 	StarredCount        int       `json:"starred_count"`
 	AccountCount        int       `json:"account_count"`
+	AccountIDs          []int64   `json:"account_ids,omitempty"`
 	LastMessageID       int64     `json:"last_message_id"`
 	LastAccountID       int64     `json:"last_account_id"`
 	LastAccountEmail    string    `json:"last_account_email"`
@@ -314,6 +318,78 @@ func (s *Store) UpdateSenderPrefsBatch(senderKeys []string, action string) (int,
 func (s *Store) UpdateSenderPref(senderKey, action string) error {
 	_, err := s.UpdateSenderPrefsBatch([]string{senderKey}, action)
 	return err
+}
+
+func isBidiControlRune(r rune) bool {
+	return (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069)
+}
+
+// NormalizeSenderAlias 规范化联系人自定义备注名（将换行/制表符转为空格、过滤控制字符与 Bidi 双向控制符并限制最大长度）
+func NormalizeSenderAlias(raw string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == '\t' {
+			return ' '
+		}
+		if unicode.IsControl(r) || isBidiControlRune(r) {
+			return -1
+		}
+		return r
+	}, raw)
+	cleaned = strings.TrimSpace(cleaned)
+	if utf8.RuneCountInString(cleaned) > 80 {
+		runes := []rune(cleaned)
+		cleaned = strings.TrimSpace(string(runes[:80]))
+	}
+	return cleaned
+}
+
+// ResolveSenderOriginalName 查询指定联系人最新有效入站邮件的非空发件人姓名，找不到时返回空串
+func (s *Store) ResolveSenderOriginalName(senderKey string) string {
+	key := strings.ToLower(strings.TrimSpace(senderKey))
+	if key == "" {
+		return ""
+	}
+	var fromName string
+	err := s.readDB.QueryRow(`
+		SELECT m.from_name
+		FROM messages m
+		WHERE m.is_deleted = 0
+		  AND m.direction != 'outbound'
+		  AND `+SenderKeyExpr+` = ?
+		  AND TRIM(m.from_name) != ''
+		ORDER BY m.received_at DESC, m.id DESC
+		LIMIT 1
+	`, key).Scan(&fromName)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(fromName)
+}
+
+// UpdateSenderAlias 更新或清空单个联系人的本地自定义备注名（空字符串表示清除备注恢复默认发件人名）
+func (s *Store) UpdateSenderAlias(senderKey, customName string) (string, error) {
+	key := strings.ToLower(strings.TrimSpace(senderKey))
+	if key == "" {
+		return "", errors.New("缺少有效的会话标识")
+	}
+	if IsOfficialFeedbackAddress(key) {
+		return "", errors.New("官方反馈 Bot 不支持修改备注名")
+	}
+	cleanName := NormalizeSenderAlias(customName)
+	now := time.Now().UTC()
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.writeDB.Exec(`
+		INSERT INTO sender_prefs(sender_key, custom_name, updated_at)
+		VALUES(?, ?, ?)
+		ON CONFLICT(sender_key) DO UPDATE SET custom_name = excluded.custom_name, updated_at = excluded.updated_at
+	`, key, cleanName, now)
+	if err != nil {
+		return "", err
+	}
+	return cleanName, nil
 }
 
 // IsSenderMuted 判断指定发件人是否已被用户设为静音免打扰

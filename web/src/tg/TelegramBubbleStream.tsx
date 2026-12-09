@@ -82,6 +82,7 @@ import {
   resolveStreamHeaderMeta,
   type UnreadBannerSnapshot,
 } from './stream/TelegramStreamHeader';
+import { collectThreadAccountIds } from '../utils/tgViewSwitchState';
 import {
   countRemoteImagesInHTML,
   extractWaitingOnYouQuestions,
@@ -1614,6 +1615,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     waitingData.items.length > 0 &&
     waitingDoneMap[activeChat.senderKey] !== waitingData.latestInboundId;
 
+  const linkedAccountIds =
+    activeChat.kind === 'sender'
+      ? collectThreadAccountIds(
+          currentSenderThread?.account_ids,
+          orderedMessages.map((m) => m.account_id)
+        )
+      : [];
+
   return (
     <main
       onTouchStart={(e) => {
@@ -1631,7 +1640,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     >
       <TelegramStreamHeader
         activeChat={activeChat} viewMode={viewMode} meta={headerMeta} currentSenderThread={currentSenderThread}
-        accounts={accounts} accountScopeId={accountScopeId} latestOTPMessage={latestOTPMessage}
+        accounts={accounts} accountScopeId={accountScopeId} linkedAccountIds={linkedAccountIds} latestOTPMessage={latestOTPMessage}
         copiedId={copiedId} chatDisplayMode={chatDisplayMode} defaultBodyMode={defaultBodyMode}
         allowRemoteImages={allowRemoteImages} searchBarOpen={searchBarOpen} chatSearch={chatSearch}
         inspectorOpen={inspectorOpen} sidebarCollapsed={sidebarCollapsed}

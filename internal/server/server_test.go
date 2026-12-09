@@ -2074,3 +2074,91 @@ func TestServiceEndpointsLoopbackRedactionAndGuards(t *testing.T) {
 		t.Fatalf("expected DesktopManaged enable service toggle to return 409, got %d: %s", localToggleRec.Code, localToggleRec.Body.String())
 	}
 }
+
+func TestServerTGPrefsAliasRestoresOriginalSenderName(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:       "127.0.0.1",
+		Port:       18892,
+		DataDir:    dir,
+		DisableKey: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "tg_alias.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+
+	srv := New(cfg, st, mgr, hub)
+
+	disabled := false
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:    "owner@example.com",
+		Provider: "custom",
+		IMAPHost: "imap.example.com",
+		IMAPPort: 993,
+		Password: "secretpassword",
+		Enabled:  &disabled,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+	if _, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		UID:         1,
+		FromName:    "Alice Designer",
+		FromAddress: "alice@example.com",
+		ToAddress:   acc.Email,
+		Subject:     "Draft",
+		ReceivedAt:  time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("SaveMessage 失败: %v", err)
+	}
+
+	postPref := func(payload string) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18892/api/tg/prefs", bytes.NewBufferString(payload))
+		req.Host = "127.0.0.1:18892"
+		req.RemoteAddr = "127.0.0.1:54200"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://127.0.0.1:18892")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/tg/prefs failed (%d): %s", rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal response failed: %v", err)
+		}
+		return out
+	}
+
+	// 1. 设置备注（带 Bidi 控制符，应自动净化并返回新备注作为 sender_name）
+	setRes := postPref(`{"sender_key":"alice@example.com","action":"set_alias","custom_name":"设计\u202E伙伴"}`)
+	if setRes["custom_name"] != "设计伙伴" || setRes["sender_name"] != "设计伙伴" {
+		t.Fatalf("unexpected set_alias response: %+v", setRes)
+	}
+
+	// 2. 清空备注：应返回空 custom_name 并恢复最新入站原发件人名
+	clearRes := postPref(`{"sender_key":"alice@example.com","action":"clear_alias"}`)
+	if clearRes["custom_name"] != "" || clearRes["sender_name"] != "Alice Designer" {
+		t.Fatalf("unexpected clear_alias response: %+v", clearRes)
+	}
+
+	// 3. 对无入站 from_name 的联系人清空备注：sender_name 为空串
+	emptyRes := postPref(`{"sender_key":"nobody@example.com","action":"clear_alias"}`)
+	if emptyRes["custom_name"] != "" || emptyRes["sender_name"] != "" {
+		t.Fatalf("unexpected clear_alias empty fallback response: %+v", emptyRes)
+	}
+}
