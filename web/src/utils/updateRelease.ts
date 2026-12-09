@@ -1,0 +1,494 @@
+export type UpdateInstallMethod =
+  | 'docker'
+  | 'homebrew'
+  | 'desktop'
+  | 'readonly_binary'
+  | 'standalone';
+
+export interface UpdateRuntimeInfo {
+  current_version: string;
+  edition: string;
+  os: string;
+  arch: string;
+  install_method: UpdateInstallMethod;
+  desktop_portable?: boolean;
+  can_self_update: boolean;
+  upgrade_command: string;
+}
+
+export interface UpdateSourceItem {
+  id: string;
+  name: string;
+  base_url: string;
+  builtin?: boolean;
+}
+
+export interface UpdateStagedInfo {
+  version: string;
+  edition: string;
+  install_method: UpdateInstallMethod;
+  asset_name: string;
+  asset_path?: string;
+  sha256: string;
+  source_id: string;
+  downloaded_at: string;
+  ready: boolean;
+}
+
+export interface UpdateReleaseItem {
+  version: string;
+  name: string;
+  published_at: string;
+  release_url: string;
+  release_notes: string;
+  asset_name?: string;
+  asset_url?: string;
+  asset_size?: number;
+  checksums_url?: string;
+  desktop_asset_name?: string;
+  desktop_asset_url?: string;
+  desktop_asset_size?: number;
+  desktop_checksums_url?: string;
+  direct_download_url?: string;
+  is_current?: boolean;
+  is_latest?: boolean;
+}
+
+export interface UpdateReleaseCheckResult extends UpdateRuntimeInfo {
+  source_id?: string;
+  source_name?: string;
+  checksum_source?: 'official' | 'mirror' | string;
+  checksumSource?: 'official' | 'mirror' | string;
+  latest_version: string;
+  release_name: string;
+  release_notes: string;
+  release_url: string;
+  published_at: string;
+  has_update: boolean;
+  asset_name?: string;
+  asset_url?: string;
+  asset_size?: number;
+  checksums_url?: string;
+  desktop_asset_name?: string;
+  desktop_asset_url?: string;
+  desktop_asset_size?: number;
+  desktop_checksums_url?: string;
+  direct_download_url?: string;
+  releases?: UpdateReleaseItem[];
+  staged_update?: UpdateStagedInfo | null;
+}
+
+export const OFFICIAL_GITHUB_REPO = 'jzPPP3333/MailLite';
+export const OFFICIAL_GITHUB_PATH_PREFIX = `/${OFFICIAL_GITHUB_REPO}/`;
+export const OFFICIAL_RELEASES_URL = `https://github.com/${OFFICIAL_GITHUB_REPO}/releases`;
+export const OFFICIAL_LATEST_RELEASE_URL = `${OFFICIAL_RELEASES_URL}/latest`;
+export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${OFFICIAL_GITHUB_REPO}/releases?per_page=12`;
+export const BROWSER_UPDATE_CHECK_TIMEOUT_MS = 15_000;
+
+export const OFFICIAL_GITHUB_SOURCE: UpdateSourceItem = {
+  id: 'github',
+  name: 'GitHub 官方源',
+  base_url: 'https://github.com',
+  builtin: true,
+};
+
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
+/**
+ * 严格校验 URL 是否属于官方 GitHub 仓库（https://github.com/jzPPP3333/MailLite/...）
+ */
+export function isTrustedOfficialGitHubUrl(raw?: string): boolean {
+  const cleaned = (raw || '').trim();
+  if (!cleaned || CONTROL_CHAR_RE.test(cleaned)) {
+    return false;
+  }
+  try {
+    const u = new URL(cleaned);
+    if (u.protocol !== 'https:') return false;
+    if (u.hostname.toLowerCase() !== 'github.com') return false;
+    if (u.username || u.password) return false;
+    if (u.port && u.port !== '443') return false;
+    if (!u.pathname.startsWith(OFFICIAL_GITHUB_PATH_PREFIX)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 校验官方 GitHub 页面链接；不符合白名单则回退至官方固定 Release 页
+ */
+export function sanitizeOfficialGitHubUrl(
+  raw?: string,
+  fallback = OFFICIAL_RELEASES_URL
+): string {
+  if (isTrustedOfficialGitHubUrl(raw)) {
+    return new URL((raw || '').trim()).toString();
+  }
+  return fallback;
+}
+
+/**
+ * 严格校验 GitHub Release 资产下载地址；不符合官方下载路径则直接过滤返回空串
+ */
+export function sanitizeOfficialDownloadUrl(raw?: string): string {
+  if (!isTrustedOfficialGitHubUrl(raw)) {
+    return '';
+  }
+  const parsed = new URL((raw || '').trim());
+  const expectedPrefix = `${OFFICIAL_GITHUB_PATH_PREFIX}releases/download/`;
+  if (!parsed.pathname.startsWith(expectedPrefix)) {
+    return '';
+  }
+  return parsed.toString();
+}
+
+/**
+ * 通用 HTTPS 外链安全清洗（拒绝非 https、控制字符与携带凭证的 URL）
+ */
+export function sanitizeHttpsExternalUrl(
+  raw?: string,
+  fallback = OFFICIAL_RELEASES_URL
+): string {
+  const cleaned = (raw || '').trim();
+  if (!cleaned || CONTROL_CHAR_RE.test(cleaned)) {
+    return fallback;
+  }
+  try {
+    const u = new URL(cleaned);
+    if (u.protocol !== 'https:') return fallback;
+    if (u.username || u.password) return fallback;
+    if (!u.hostname) return fallback;
+    return u.toString();
+  } catch {
+    return fallback;
+  }
+}
+
+export function normalizeSemVerTag(v: string): string {
+  const s = (v || '').trim();
+  if (!s) return 'v0.0.0';
+  return s.startsWith('v') || s.startsWith('V') ? 'v' + s.slice(1) : 'v' + s;
+}
+
+export function compareSemVerTags(a: string, b: string): number {
+  const parse = (raw: string) => {
+    let s = (raw || '').trim().replace(/^[vV]/, '');
+    const plusIdx = s.indexOf('+');
+    if (plusIdx >= 0) s = s.slice(0, plusIdx);
+    let pre = '';
+    const dashIdx = s.indexOf('-');
+    if (dashIdx >= 0) {
+      pre = s.slice(dashIdx + 1);
+      s = s.slice(0, dashIdx);
+    }
+    const parts = s.split('.');
+    return {
+      major: Number(parts[0] || 0),
+      minor: Number(parts[1] || 0),
+      patch: Number(parts[2] || 0),
+      pre,
+    };
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1;
+  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
+  if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1;
+  if (pa.pre === pb.pre) return 0;
+  if (!pa.pre && pb.pre) return 1;
+  if (pa.pre && !pb.pre) return -1;
+  return pa.pre < pb.pre ? -1 : 1;
+}
+
+export function rewriteUrlWithUpdateSource(
+  rawUrl: string,
+  source?: UpdateSourceItem | null
+): string {
+  const target = (rawUrl || '').trim();
+  if (!target) return '';
+  if (!source || !source.id || source.id === 'github') return target;
+  const base = (source.base_url || '').trim();
+  if (!base) return target;
+  if (base.includes('{url}')) {
+    return base.replace('{url}', target);
+  }
+  return `${base.replace(/\/+$/, '')}/${target.replace(/^\/+/, '')}`;
+}
+
+export function expectedDesktopAssetName(
+  edition: string,
+  tag: string,
+  goos: string,
+  goarch: string,
+  portable?: boolean
+): string {
+  const normTag = normalizeSemVerTag(tag);
+  const prefix = edition === 'lite' ? 'MailLite-Lite' : 'MailLite-Full';
+  if (goos === 'darwin') {
+    const arch = goarch === 'amd64' ? 'x64' : goarch;
+    return `${prefix}-${normTag}-macos-${arch}.dmg`;
+  }
+  if (goos === 'windows') {
+    return portable
+      ? `${prefix}-${normTag}-windows-x64-portable.zip`
+      : `${prefix}-${normTag}-windows-x64-setup.exe`;
+  }
+  if (goos === 'linux') {
+    const arch = goarch || 'amd64';
+    return portable
+      ? `${prefix}-${normTag}-linux-${arch}-portable.tar.gz`
+      : `${prefix}-${normTag}-linux-${arch}.deb`;
+  }
+  const ed = edition === 'lite' ? 'lite' : 'full';
+  return `maillite-${ed}-${normTag}-${goos}-${goarch}.tar.gz`;
+}
+
+/**
+ * 为内置下载源提供规范的双语展示名称，自定义源原样展示
+ */
+export function getLocalizedUpdateSourceName(
+  source: Pick<UpdateSourceItem, 'id' | 'name'>,
+  isEn: boolean
+): string {
+  switch (source.id) {
+    case 'github':
+      return isEn ? 'GitHub Official' : 'GitHub 官方源';
+    case 'ghfast':
+      return isEn ? 'GHFast Mirror Proxy' : 'GHFast 镜像代理';
+    case 'ghproxy_net':
+      return isEn ? 'GHProxy Mirror Proxy' : 'GHProxy 镜像代理';
+    case 'gh_proxy_com':
+      return isEn ? 'GH-Proxy Mirror Proxy' : 'GH-Proxy 镜像代理';
+    default:
+      return source.name;
+  }
+}
+
+/**
+ * 按当前选中的下载源与后端上报字段，诚实生成 SHA-256 安全校验声明文案
+ */
+export function resolveUpdateChecksumNotice(opts: {
+  isLite: boolean;
+  sourceId?: string;
+  checksumSource?: string;
+  isEn: boolean;
+}): string {
+  const isOfficial =
+    opts.isLite || !opts.sourceId || opts.sourceId === 'github';
+  if (isOfficial) {
+    return opts.isEn
+      ? 'Downloaded directly from GitHub Official and verified via SHA-256 with atomic rollback'
+      : '通过 GitHub 官方源直连下载并校验 SHA-256，校验失败自动回滚不损坏原程序';
+  }
+  if (opts.checksumSource === 'mirror') {
+    return opts.isEn
+      ? 'Downloaded via acceleration mirror and verified via SHA-256 with atomic rollback'
+      : '通过加速镜像下载并校验 SHA-256，校验失败自动回滚不损坏原程序';
+  }
+  return opts.isEn
+    ? 'Downloaded via acceleration mirror; cross-checks SHA-256 against GitHub Official first with atomic rollback'
+    : '通过加速镜像下载，优先向 GitHub 官方源交叉拉取 SHA-256 校验，失败自动回滚不损坏原程序';
+}
+
+export interface BrowserReleaseCheckOptions {
+  locale?: 'zh' | 'en';
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * Lite 纯收件版浏览器直连 GitHub 官方源检查更新：
+ * - 始终直连官方 api.github.com，绝不经第三方代理触发浏览器 CORS 错误
+ * - 强制 AbortController 超时保护（默认 15s）
+ * - 严格校验所有远端返回的 html_url 与 browser_download_url 白名单
+ */
+export async function checkGitHubReleaseFromBrowser(
+  localInfo: UpdateRuntimeInfo,
+  options?: BrowserReleaseCheckOptions
+): Promise<UpdateReleaseCheckResult> {
+  const isEn = options?.locale === 'en';
+  const msg = (zh: string, en: string) => (isEn ? en : zh);
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : BROWSER_UPDATE_CHECK_TIMEOUT_MS;
+  const fetchFn = options?.fetchImpl || fetch;
+
+  const controller = new AbortController();
+  const timeoutSec = Math.max(1, Math.round(timeoutMs / 1000));
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetchFn(GITHUB_RELEASES_API_URL, {
+      headers: { Accept: 'application/vnd.github+json' },
+      signal: controller.signal,
+    });
+  } catch (err) {
+    const isAbort =
+      controller.signal.aborted ||
+      (err instanceof Error && err.name === 'AbortError');
+    if (isAbort) {
+      throw new Error(
+        msg(
+          `直连 GitHub 官方源检查更新超时（${timeoutSec} 秒），请检查网络或代理后重试`,
+          `Timed out after ${timeoutSec}s checking GitHub Official releases. Check your network or proxy and try again.`
+        )
+      );
+    }
+    throw new Error(
+      msg(
+        '直连 GitHub 官方源检查更新失败，请检查网络连接或浏览器代理后重试',
+        'Failed to reach GitHub Official from the browser. Check your network or proxy and try again.'
+      )
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!res.ok) {
+    if (res.status === 403 || res.status === 429) {
+      throw new Error(
+        msg(
+          `GitHub API 访问受限或触发速率限制 (HTTP ${res.status})，请稍后重试或前往 GitHub Releases 页面查看`,
+          `GitHub API rate limit or access denied (HTTP ${res.status}). Retry later or open GitHub Releases directly.`
+        )
+      );
+    }
+    throw new Error(
+      msg(
+        `通过 GitHub 官方源检查更新失败 (HTTP ${res.status})，请检查网络或代理后重试`,
+        `Failed to check updates from GitHub Official (HTTP ${res.status}). Check your network or proxy and try again.`
+      )
+    );
+  }
+
+  type GHRel = {
+    tag_name?: string;
+    name?: string;
+    body?: string;
+    html_url?: string;
+    published_at?: string;
+    draft?: boolean;
+    prerelease?: boolean;
+    assets?: Array<{
+      name: string;
+      size: number;
+      browser_download_url: string;
+    }>;
+  };
+
+  let rawList: GHRel[] | GHRel;
+  try {
+    rawList = (await res.json()) as GHRel[] | GHRel;
+  } catch {
+    throw new Error(
+      msg(
+        '解析 GitHub 官方版本响应失败，请稍后重试',
+        'Failed to parse GitHub Official releases response. Please try again.'
+      )
+    );
+  }
+
+  const list = (Array.isArray(rawList) ? rawList : [rawList]).filter(
+    (r) => r && !r.draft && !r.prerelease && Boolean(r.tag_name)
+  );
+  if (list.length === 0) {
+    throw new Error(
+      msg('未获取到有效的正式版本记录', 'No valid official releases found.')
+    );
+  }
+
+  const ed = localInfo.edition === 'lite' ? 'lite' : 'full';
+  const ext = localInfo.os === 'windows' ? 'zip' : 'tar.gz';
+
+  const releases: UpdateReleaseItem[] = list.map((data, idx) => {
+    const tag = normalizeSemVerTag(data.tag_name || '');
+    const safeTagFallback = `${OFFICIAL_RELEASES_URL}/tag/${encodeURIComponent(tag)}`;
+    const releaseUrl = sanitizeOfficialGitHubUrl(
+      data.html_url,
+      safeTagFallback
+    );
+
+    const expectedAsset = `maillite-${ed}-${tag}-${localInfo.os}-${localInfo.arch}.${ext}`;
+    const expectedDesktop = expectedDesktopAssetName(
+      localInfo.edition,
+      tag,
+      localInfo.os,
+      localInfo.arch,
+      localInfo.desktop_portable
+    );
+    const assets = Array.isArray(data.assets) ? data.assets : [];
+    const matchedBin = assets.find((a) => a.name === expectedAsset);
+    const matchedDesktop = assets.find((a) => a.name === expectedDesktop);
+    const matchedSums = assets.find((a) => a.name === 'SHA256SUMS.txt');
+    const matchedDesktopSums = assets.find(
+      (a) => a.name === 'SHA256SUMS-desktop.txt'
+    );
+
+    const assetUrl = sanitizeOfficialDownloadUrl(
+      matchedBin?.browser_download_url
+    );
+    const desktopUrl = sanitizeOfficialDownloadUrl(
+      matchedDesktop?.browser_download_url
+    );
+    const checksumsUrl = sanitizeOfficialDownloadUrl(
+      matchedSums?.browser_download_url
+    );
+    const desktopChecksumsUrl = sanitizeOfficialDownloadUrl(
+      matchedDesktopSums?.browser_download_url
+    );
+
+    const directUrl =
+      localInfo.install_method === 'desktop' && desktopUrl
+        ? desktopUrl
+        : assetUrl || desktopUrl || releaseUrl;
+
+    return {
+      version: tag,
+      name: data.name || `MailLite ${tag}`,
+      published_at: data.published_at || '',
+      release_url: releaseUrl,
+      release_notes: data.body || '',
+      asset_name: expectedAsset,
+      asset_url: assetUrl || undefined,
+      asset_size: assetUrl ? matchedBin?.size : undefined,
+      checksums_url: checksumsUrl || undefined,
+      desktop_asset_name: expectedDesktop,
+      desktop_asset_url: desktopUrl || undefined,
+      desktop_asset_size: desktopUrl ? matchedDesktop?.size : undefined,
+      desktop_checksums_url: desktopChecksumsUrl || undefined,
+      direct_download_url: directUrl,
+      is_current: compareSemVerTags(localInfo.current_version, tag) === 0,
+      is_latest: idx === 0,
+    };
+  });
+
+  const latest = releases[0];
+  return {
+    ...localInfo,
+    can_self_update: false,
+    source_id: OFFICIAL_GITHUB_SOURCE.id,
+    source_name: getLocalizedUpdateSourceName(OFFICIAL_GITHUB_SOURCE, isEn),
+    checksum_source: 'official',
+    latest_version: latest.version,
+    release_name: latest.name,
+    release_notes: latest.release_notes,
+    release_url: latest.release_url,
+    published_at: latest.published_at,
+    has_update: compareSemVerTags(localInfo.current_version, latest.version) < 0,
+    asset_name: latest.asset_name,
+    asset_url: latest.asset_url,
+    asset_size: latest.asset_size,
+    checksums_url: latest.checksums_url,
+    desktop_asset_name: latest.desktop_asset_name,
+    desktop_asset_url: latest.desktop_asset_url,
+    desktop_asset_size: latest.desktop_asset_size,
+    desktop_checksums_url: latest.desktop_checksums_url,
+    direct_download_url: latest.direct_download_url,
+    releases,
+  };
+}

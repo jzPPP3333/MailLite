@@ -228,6 +228,20 @@ func (c *DesktopController) startInProcessBackend(preferredPort int, dataDir str
 		},
 		HostBridge:      c,
 		OnDesktopNotify: c.DispatchDesktopNotify,
+		OnRestartRequest: func() {
+			go func() {
+				time.Sleep(350 * time.Millisecond)
+				c.mu.Lock()
+				c.quitting = true
+				wa := c.wailsApp
+				c.mu.Unlock()
+				if wa != nil {
+					wa.Quit()
+				} else {
+					os.Exit(0)
+				}
+			}()
+		},
 	})
 	if err != nil {
 		return err

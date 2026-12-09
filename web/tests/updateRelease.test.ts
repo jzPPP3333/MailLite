@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict';
+import {
+  checkGitHubReleaseFromBrowser,
+  getLocalizedUpdateSourceName,
+  isTrustedOfficialGitHubUrl,
+  OFFICIAL_RELEASES_URL,
+  resolveUpdateChecksumNotice,
+  sanitizeHttpsExternalUrl,
+  sanitizeOfficialDownloadUrl,
+  sanitizeOfficialGitHubUrl,
+  type UpdateRuntimeInfo,
+} from '../src/utils/updateRelease.ts';
+
+// 1. 官方 GitHub URL 白名单严格校验
+{
+  assert.equal(
+    isTrustedOfficialGitHubUrl(
+      'https://github.com/jzPPP3333/MailLite/releases/tag/v1.3.5'
+    ),
+    true
+  );
+  assert.equal(
+    isTrustedOfficialGitHubUrl(
+      'https://github.com/jzPPP3333/MailLite/releases/download/v1.3.5/MailLite-Lite-v1.3.5-macos-arm64.dmg'
+    ),
+    true
+  );
+  // 拒绝钓鱼域、伪造路径、http、userinfo、控制字符
+  assert.equal(
+    isTrustedOfficialGitHubUrl(
+      'https://evil.example.com/jzPPP3333/MailLite/releases/tag/v1.3.5'
+    ),
+    false
+  );
+  assert.equal(
+    isTrustedOfficialGitHubUrl(
+      'https://github.com/otheruser/MailLite/releases/tag/v1.3.5'
+    ),
+    false
+  );
+  assert.equal(
+    isTrustedOfficialGitHubUrl(
+      'http://github.com/jzPPP3333/MailLite/releases/tag/v1.3.5'
+    ),
+    false
+  );
+  assert.equal(
+    isTrustedOfficialGitHubUrl(
+      'https://user:pass@github.com/jzPPP3333/MailLite/releases/tag/v1.3.5'
+    ),
+    false
+  );
+  assert.equal(
+    sanitizeOfficialGitHubUrl('javascript:alert(1)'),
+    OFFICIAL_RELEASES_URL
+  );
+  assert.equal(
+    sanitizeOfficialDownloadUrl(
+      'https://github.com/jzPPP3333/MailLite/releases/tag/v1.3.5'
+    ),
+    ''
+  );
+  assert.equal(
+    sanitizeHttpsExternalUrl('javascript:alert(1)'),
+    OFFICIAL_RELEASES_URL
+  );
+}
+
+// 2. 双语源名称与诚实安全校验文案
+{
+  assert.equal(
+    getLocalizedUpdateSourceName({ id: 'github', name: 'GitHub 官方源' }, true),
+    'GitHub Official'
+  );
+  assert.equal(
+    getLocalizedUpdateSourceName({ id: 'ghfast', name: 'GHFast 镜像' }, true),
+    'GHFast Mirror Proxy'
+  );
+  assert.equal(
+    getLocalizedUpdateSourceName({ id: 'custom_1', name: '自建源' }, true),
+    '自建源'
+  );
+
+  const officialNotice = resolveUpdateChecksumNotice({
+    isLite: false,
+    sourceId: 'github',
+    isEn: false,
+  });
+  assert.ok(officialNotice.includes('直连下载并校验'));
+
+  const mirrorCrossNotice = resolveUpdateChecksumNotice({
+    isLite: false,
+    sourceId: 'ghfast',
+    checksumSource: 'official',
+    isEn: false,
+  });
+  assert.ok(mirrorCrossNotice.includes('优先向 GitHub 官方源交叉拉取'));
+
+  const mirrorFallbackNotice = resolveUpdateChecksumNotice({
+    isLite: false,
+    sourceId: 'ghfast',
+    checksumSource: 'mirror',
+    isEn: false,
+  });
+  assert.ok(!mirrorFallbackNotice.includes('官方源交叉'));
+}
+
+// 3. Lite 浏览器直查：超时拦截与远端恶意链接清洗
+const runtime: UpdateRuntimeInfo = {
+  current_version: 'v1.3.4',
+  edition: 'lite',
+  os: 'darwin',
+  arch: 'arm64',
+  install_method: 'desktop',
+  can_self_update: false,
+  upgrade_command: 'brew upgrade --cask maillite-lite',
+};
+
+{
+  const result = await checkGitHubReleaseFromBrowser(runtime, {
+    locale: 'en',
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify([
+          {
+            tag_name: 'v1.3.5',
+            name: 'MailLite v1.3.5',
+            body: 'Release notes',
+            html_url: 'https://evil.example.com/phishing',
+            published_at: '2026-12-09T04:00:00Z',
+            assets: [
+              {
+                name: 'MailLite-Lite-v1.3.5-macos-arm64.dmg',
+                size: 1024,
+                browser_download_url:
+                  'https://evil.example.com/malware.dmg',
+              },
+              {
+                name: 'maillite-lite-v1.3.5-darwin-arm64.tar.gz',
+                size: 512,
+                browser_download_url:
+                  'https://github.com/jzPPP3333/MailLite/releases/download/v1.3.5/maillite-lite-v1.3.5-darwin-arm64.tar.gz',
+              },
+            ],
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch,
+  });
+
+  assert.equal(result.has_update, true);
+  assert.equal(
+    result.release_url,
+    `${OFFICIAL_RELEASES_URL}/tag/v1.3.5`,
+    '非法 html_url 必须回退至官方固定 tag 页'
+  );
+  assert.equal(
+    result.desktop_asset_url,
+    undefined,
+    '非官方域名 desktop 下载链接必须被过滤'
+  );
+  assert.equal(
+    result.asset_url,
+    'https://github.com/jzPPP3333/MailLite/releases/download/v1.3.5/maillite-lite-v1.3.5-darwin-arm64.tar.gz'
+  );
+  assert.equal(result.source_id, 'github');
+  assert.equal(result.checksum_source, 'official');
+}
+
+{
+  let timedOut = false;
+  try {
+    await checkGitHubReleaseFromBrowser(runtime, {
+      locale: 'zh',
+      timeoutMs: 25,
+      fetchImpl: ((_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        })) as typeof fetch,
+    });
+  } catch (err) {
+    timedOut = err instanceof Error && err.message.includes('超时');
+  }
+  assert.equal(timedOut, true, '浏览器直查必须在超时后自动中止并报错');
+}
+
+console.log('updateRelease tests passed.');

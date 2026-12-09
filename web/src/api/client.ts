@@ -1,5 +1,12 @@
 import { IS_LITE_EDITION } from '../edition';
 import { copyHostClipboard, isHostApp } from '../platform/bridge';
+import {
+  checkGitHubReleaseFromBrowser,
+  compareSemVerTags,
+  rewriteUrlWithUpdateSource,
+} from '../utils/updateRelease';
+
+export { compareSemVerTags, rewriteUrlWithUpdateSource };
 
 export type MailFilter =
   | 'all'
@@ -900,16 +907,58 @@ export const api = {
 
   getSystemVersion: () => request<SystemVersionInfo>('/api/system/version'),
 
+  getUpdateConfig: () => request<UpdateConfigInfo>('/api/system/update/config'),
+
+  saveUpdateConfig: (payload: {
+    source_id?: string;
+    custom_sources?: UpdateSource[];
+    auto_update?: boolean;
+  }) =>
+    request<UpdateConfigInfo>('/api/system/update/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
   checkSystemUpdate: IS_LITE_EDITION
-    ? async (): Promise<ReleaseCheckInfo> => {
-        const localInfo = await request<SystemVersionInfo>('/api/system/version');
-        return checkGitHubReleaseFromBrowser(localInfo);
+    ? async (
+        _sourceId?: string,
+        options?: { locale?: 'zh' | 'en' }
+      ): Promise<ReleaseCheckInfo> => {
+        const cfg = await request<UpdateConfigInfo>('/api/system/update/config');
+        // Lite 纯收件版仅通过浏览器直连 GitHub 官方源检查，不向第三方镜像发起 CORS 请求
+        return checkGitHubReleaseFromBrowser(cfg.runtime, {
+          locale: options?.locale,
+        });
       }
-    : async (): Promise<ReleaseCheckInfo> => {
+    : async (
+        sourceId?: string,
+        _options?: { locale?: 'zh' | 'en' }
+      ): Promise<ReleaseCheckInfo> => {
         return request<ReleaseCheckInfo>('/api/system/update/check', {
           method: 'POST',
+          body: JSON.stringify(sourceId ? { source_id: sourceId } : {}),
         });
       },
+
+  stageSystemUpdate: IS_LITE_EDITION
+    ? async (): Promise<{
+        ok: boolean;
+        staged: boolean;
+        latest_version: string;
+        staged_update?: StagedUpdateInfo | null;
+      }> => {
+        throw new Error('Self-update is disabled in Lite edition');
+      }
+    : (payload?: { version?: string; source_id?: string }) =>
+        request<{
+          ok: boolean;
+          staged: boolean;
+          latest_version: string;
+          staged_update?: StagedUpdateInfo | null;
+        }>('/api/system/update/stage', {
+          method: 'POST',
+          body: JSON.stringify(payload || {}),
+        }),
 
   applySystemUpdate: IS_LITE_EDITION
     ? async (): Promise<{
@@ -917,17 +966,20 @@ export const api = {
         updated: boolean;
         latest_version: string;
         restarting: boolean;
+        install_method?: InstallMethod;
       }> => {
         throw new Error('Self-update is disabled in Lite edition');
       }
-    : () =>
+    : (payload?: { version?: string; source_id?: string }) =>
         request<{
           ok: boolean;
           updated: boolean;
           latest_version: string;
           restarting: boolean;
+          install_method?: InstallMethod;
         }>('/api/system/update/apply', {
           method: 'POST',
+          body: JSON.stringify(payload || {}),
         }),
 
   getOTPBotAudit: () =>
@@ -1092,11 +1144,63 @@ export interface SystemVersionInfo {
   os: string;
   arch: string;
   install_method: InstallMethod;
+  desktop_portable?: boolean;
   can_self_update: boolean;
   upgrade_command: string;
 }
 
+export interface UpdateSource {
+  id: string;
+  name: string;
+  base_url: string;
+  builtin?: boolean;
+}
+
+export interface StagedUpdateInfo {
+  version: string;
+  edition: string;
+  install_method: InstallMethod;
+  asset_name: string;
+  asset_path?: string;
+  sha256: string;
+  source_id: string;
+  checksum_source?: string;
+  downloaded_at: string;
+  ready: boolean;
+}
+
+export interface UpdateConfigInfo {
+  runtime: SystemVersionInfo;
+  source_id: string;
+  sources: UpdateSource[];
+  auto_update: boolean;
+  can_auto_update: boolean;
+  staged_update?: StagedUpdateInfo | null;
+}
+
+export interface ReleaseItem {
+  version: string;
+  name: string;
+  published_at: string;
+  release_url: string;
+  release_notes: string;
+  asset_name?: string;
+  asset_url?: string;
+  asset_size?: number;
+  checksums_url?: string;
+  desktop_asset_name?: string;
+  desktop_asset_url?: string;
+  desktop_asset_size?: number;
+  desktop_checksums_url?: string;
+  direct_download_url?: string;
+  is_current?: boolean;
+  is_latest?: boolean;
+}
+
 export interface ReleaseCheckInfo extends SystemVersionInfo {
+  source_id?: string;
+  source_name?: string;
+  checksum_source?: string;
   latest_version: string;
   release_name: string;
   release_notes: string;
@@ -1106,88 +1210,14 @@ export interface ReleaseCheckInfo extends SystemVersionInfo {
   asset_name?: string;
   asset_url?: string;
   asset_size?: number;
-}
-
-function normalizeSemVerTag(v: string): string {
-  const s = (v || '').trim();
-  if (!s) return 'v0.0.0';
-  return s.startsWith('v') || s.startsWith('V') ? 'v' + s.slice(1) : 'v' + s;
-}
-
-export function compareSemVerTags(a: string, b: string): number {
-  const parse = (raw: string) => {
-    let s = (raw || '').trim().replace(/^[vV]/, '');
-    const plusIdx = s.indexOf('+');
-    if (plusIdx >= 0) s = s.slice(0, plusIdx);
-    let pre = '';
-    const dashIdx = s.indexOf('-');
-    if (dashIdx >= 0) {
-      pre = s.slice(dashIdx + 1);
-      s = s.slice(0, dashIdx);
-    }
-    const parts = s.split('.');
-    return {
-      major: Number(parts[0] || 0),
-      minor: Number(parts[1] || 0),
-      patch: Number(parts[2] || 0),
-      pre,
-    };
-  };
-  const pa = parse(a);
-  const pb = parse(b);
-  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1;
-  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
-  if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1;
-  if (pa.pre === pb.pre) return 0;
-  if (!pa.pre && pb.pre) return 1;
-  if (pa.pre && !pb.pre) return -1;
-  return pa.pre < pb.pre ? -1 : 1;
-}
-
-async function checkGitHubReleaseFromBrowser(
-  localInfo: SystemVersionInfo
-): Promise<ReleaseCheckInfo> {
-  const res = await fetch(
-    'https://api.github.com/repos/jzPPP3333/MailLite/releases/latest',
-    {
-      headers: { Accept: 'application/vnd.github+json' },
-    }
-  );
-  if (!res.ok) {
-    throw new Error(`GitHub API HTTP ${res.status}`);
-  }
-  const data = (await res.json()) as {
-    tag_name?: string;
-    name?: string;
-    body?: string;
-    html_url?: string;
-    published_at?: string;
-    assets?: Array<{
-      name: string;
-      size: number;
-      browser_download_url: string;
-    }>;
-  };
-  const latestTag = normalizeSemVerTag(data.tag_name || '');
-  const ed = localInfo.edition === 'lite' ? 'lite' : 'full';
-  const ext = localInfo.os === 'windows' ? 'zip' : 'tar.gz';
-  const expectedAsset = `maillite-${ed}-${latestTag}-${localInfo.os}-${localInfo.arch}.${ext}`;
-  const matchedAsset = (data.assets || []).find((a) => a.name === expectedAsset);
-
-  return {
-    ...localInfo,
-    can_self_update: false,
-    latest_version: latestTag,
-    release_name: data.name || latestTag,
-    release_notes: data.body || '',
-    release_url:
-      data.html_url || 'https://github.com/jzPPP3333/MailLite/releases/latest',
-    published_at: data.published_at || '',
-    has_update: compareSemVerTags(localInfo.current_version, latestTag) < 0,
-    asset_name: expectedAsset,
-    asset_url: matchedAsset?.browser_download_url,
-    asset_size: matchedAsset?.size,
-  };
+  checksums_url?: string;
+  desktop_asset_name?: string;
+  desktop_asset_url?: string;
+  desktop_asset_size?: number;
+  desktop_checksums_url?: string;
+  direct_download_url?: string;
+  releases?: ReleaseItem[];
+  staged_update?: StagedUpdateInfo | null;
 }
 
 export function applyAccountOrder(

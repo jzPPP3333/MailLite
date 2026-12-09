@@ -438,12 +438,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="text-[11px] text-slate-500 dark:text-tg-muted mt-0.5">
                     {IS_LITE_EDITION
                       ? tr(
-                          'Lite 纯收件版仅在点击时由浏览器查询 GitHub Releases，后端保持零非 IMAP 外联',
-                          'Lite edition checks GitHub Releases from browser on click; binary has zero non-IMAP outbound requests'
+                          '支持切换官方/镜像下载源、查看历史正式版与手动下载；后端保持零非 IMAP 外联',
+                          'Switch download sources, browse releases & download manually; zero non-IMAP outbound backend calls'
                         )
                       : tr(
-                          '仅在手动点击时查询新版本；独立单文件模式支持 SHA-256 验签更新并重启',
-                          'Checks manually on click; standalone binary supports SHA-256 verified update & restart'
+                          '支持切换官方/自定义镜像源、后台自动更新（默认关闭）、桌面端与服务端 SHA-256 验签升级及历史版本回退',
+                          'Switch download sources, opt-in auto-update, SHA-256 verified upgrades & version rollback'
                         )}
                   </div>
                 </div>

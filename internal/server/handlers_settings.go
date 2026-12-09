@@ -150,11 +150,14 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			next.TGBotToken = ""
 		}
 	}
-	// APIToken、TOTP 与会话纪元仅通过各自独立的校验端点变更，此处保持原值（共享数据目录往返切换不丢失 Full 版 2FA）
+	// APIToken、TOTP、会话纪元及软件更新配置仅通过各自独立的校验端点变更，此处保持原值（共享数据目录往返切换不丢失 Full 版 2FA 与自定义更新源）
 	next.APIToken = oldCfg.APIToken
 	next.TOTPEnabled = oldCfg.TOTPEnabled
 	next.TOTPSecret = oldCfg.TOTPSecret
 	next.SessionEpoch = oldCfg.SessionEpoch
+	next.UpdateSourceID = oldCfg.UpdateSourceID
+	next.CustomUpdateSources = oldCfg.CustomUpdateSources
+	next.AutoUpdate = oldCfg.AutoUpdate
 	if next.SessionEpoch <= 0 {
 		next.SessionEpoch = 1
 	}
