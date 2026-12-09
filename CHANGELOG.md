@@ -8,6 +8,30 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.7] - 2026-12-09
+
+### 🇨🇳 更新说明（简体中文）
+
+#### 新增与改进
+- **附件缩略图高度自定义**：支持在外观设置、阅读与对话流 `⋯` 菜单及 `⌘K` 命令面板中将图片与视频缩略图在「小（48px）/ 中（78px）/ 大（128px）」预设与 `40–200px` 自由调节间实时切换，覆盖 `/` 与 `/tg` 全视图。
+- **`/tg` 顶部快捷聚合栏可折叠**：为验证码、官方反馈与置顶联系人快捷栏新增折叠/展开按钮及 `⌘K` 快捷切换，收起状态本地持久化并在归档、搜索或空态时自动隐藏控件。
+
+#### 问题修复
+- **暗黑模式邮件信纸背景与品牌字标显示修复**：自动剥离邮件中的浅色三段式信纸切图与平铺白底背景并折叠底部空装饰条高度，优化品牌标志滤镜以提亮深灰文字标并保留彩色徽标原色，同时修复 CSS 声明拆分截断 `data:` 图片与属性分号的问题。
+- **灯箱小图自动放大与缩放旋转**：打开小尺寸图片附件或草图时按视口自动适度放大（最高 4.5x），并在灯箱内提供滚轮/按键缩放、拖拽平移、90° 旋转与一键复位操作。
+
+### 🌐 What's New (English)
+
+#### Added & Changed
+- **Customizable Attachment Thumbnail Height**: Added Small (48px), Standard (78px), and Large (128px) presets plus a 40–200px slider in Appearance settings, overflow menus, and `⌘K` across `/` and `/tg`.
+- **Collapsible `/tg` Top Quick-Access Strip**: Added a collapse toggle and `⌘K` action for the OTP, Feedback, and pinned contacts strip with persisted state and automatic hiding during search or archive views.
+
+#### Fixed
+- **Dark Mode Paper Slice Backgrounds & Gray Wordmarks**: Stripped light frame/tile background slices and empty bottom cap spacers in dark mode, tuned logo lifting to brighten gray wordmarks while preserving brand colors, and fixed CSS splitting on data URIs.
+- **Lightbox Small-Image Upscaling & Zoom Controls**: Automatically upscaled small images up to 4.5x to fit the viewport and added zoom, drag-to-pan, 90-degree rotation, and reset controls in the attachment lightbox.
+
+---
+
 ## [v1.3.6] - 2026-12-09
 
 ### 🇨🇳 更新说明（简体中文）
