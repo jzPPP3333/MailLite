@@ -1,6 +1,7 @@
 export const TG_PINNED_STRIP_COLLAPSED_KEY = 'mh_tg_pinned_strip_collapsed';
 export const TG_DISMISSED_OTP_PILL_ID_KEY = 'mh_tg_dismissed_otp_pill_id';
 export const TG_OTP_PILL_FRESH_WINDOW_MS = 15 * 60 * 1000;
+export const TG_MAX_VISIBLE_PINNED_DIALOGS = 6;
 
 export interface DynamicOTPPillParams {
   lastMessageId: number;
@@ -135,4 +136,77 @@ export function buildPinnedStripToggleTitle(
 
   const base = tr('展开顶部快捷栏', 'Expand quick-access strip');
   return extras.length > 0 ? `${base} · ${extras.join(' · ')}` : base;
+}
+
+export interface PinnedDialogsDockParams {
+  viewMode: 'sender' | 'channel';
+  viewingArchived: boolean;
+  searchQuery: string;
+  groupSortMode: 'time' | 'scene' | 'unread_first' | 'volume';
+  pinnedRowsCount: number;
+  isInitialEmptyLoading?: boolean;
+}
+
+/**
+ * 判断纵向「置顶对话框」是否应像横向置顶栏一样固定在会话列表顶部（不随下方普通会话滚动而滚走）。
+ * 在常规联系人时间序列表（含全部/未读/验证码/星标筛选及自定义文件夹）下均固定吸顶；
+ * 搜索过滤、归档夹或按场景/未读分层/封数重排时保持混排流，避免挤压检索视野。
+ */
+export function shouldPinDialogsDock(params: PinnedDialogsDockParams): boolean {
+  if (params.viewMode !== 'sender') return false;
+  if (params.viewingArchived) return false;
+  if (params.searchQuery.trim().length > 0) return false;
+  if (params.groupSortMode !== 'time') return false;
+  if (params.isInitialEmptyLoading) return false;
+  return params.pinnedRowsCount > 0;
+}
+
+export interface PinnedDialogsPartition<T> {
+  visibleItems: T[];
+  hiddenItems: T[];
+  totalCount: number;
+  hiddenCount: number;
+  hiddenUnreadCount: number;
+  hasHiddenActiveSelection: boolean;
+  shouldShowFoldToggle: boolean;
+  isCollapsed: boolean;
+}
+
+/**
+ * 置顶对话框超过 6 个时自动折叠超出项（默认直显前 6 个），并统计被折叠项的未读数与当前选中命中态。
+ */
+export function partitionPinnedDialogs<
+  T extends { sender_key?: string; unread_count?: number }
+>(
+  items: readonly T[],
+  expanded: boolean,
+  activeSenderKey = '',
+  maxVisible = TG_MAX_VISIBLE_PINNED_DIALOGS
+): PinnedDialogsPartition<T> {
+  const safeCap = Math.max(1, Math.floor(maxVisible));
+  const totalCount = items.length;
+  const shouldShowFoldToggle = totalCount > safeCap;
+  const isCollapsed = shouldShowFoldToggle && !expanded;
+  const visibleItems = isCollapsed ? items.slice(0, safeCap) : [...items];
+  const hiddenItems = isCollapsed ? items.slice(safeCap) : [];
+  const hiddenCount = shouldShowFoldToggle ? totalCount - safeCap : 0;
+  const hiddenUnreadCount = hiddenItems.reduce(
+    (sum, item) => sum + Math.max(0, item.unread_count || 0),
+    0
+  );
+  const hasHiddenActiveSelection = Boolean(
+    activeSenderKey &&
+      hiddenItems.some((item) => item.sender_key === activeSenderKey)
+  );
+
+  return {
+    visibleItems,
+    hiddenItems,
+    totalCount,
+    hiddenCount,
+    hiddenUnreadCount,
+    hasHiddenActiveSelection,
+    shouldShowFoldToggle,
+    isCollapsed,
+  };
 }

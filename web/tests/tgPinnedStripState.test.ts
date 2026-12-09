@@ -1,10 +1,13 @@
 import {
   TG_DISMISSED_OTP_PILL_ID_KEY,
+  TG_MAX_VISIBLE_PINNED_DIALOGS,
   TG_OTP_PILL_FRESH_WINDOW_MS,
   TG_PINNED_STRIP_COLLAPSED_KEY,
   buildPinnedStripToggleTitle,
   parsePinnedStripCollapsed,
+  partitionPinnedDialogs,
   serializePinnedStripCollapsed,
+  shouldPinDialogsDock,
   shouldShowDynamicOTPPill,
   shouldShowPinnedStripRail,
 } from '../src/utils/tgPinnedStripState.ts';
@@ -208,6 +211,129 @@ const enTr = (_zh: string, en: string) => en;
       nowMs: now,
     }) === false,
     '超过 15 分钟且已读的陈旧验证码不应主动打扰'
+  );
+}
+
+// 5. 纵向置顶对话框顶部固定条件
+{
+  const dockBase = {
+    viewMode: 'sender' as const,
+    viewingArchived: false,
+    searchQuery: '',
+    groupSortMode: 'time' as const,
+    pinnedRowsCount: 2,
+    isInitialEmptyLoading: false,
+  };
+
+  assert(
+    shouldPinDialogsDock(dockBase) === true,
+    '常规联系人时间序且有置顶会话时应固定在顶部'
+  );
+  assert(
+    shouldPinDialogsDock({ ...dockBase, pinnedRowsCount: 0 }) === false,
+    '无置顶会话时不启用顶部固定区'
+  );
+  assert(
+    shouldPinDialogsDock({ ...dockBase, viewMode: 'channel' }) === false,
+    '频道视图不启用联系人置顶对话框固定区'
+  );
+  assert(
+    shouldPinDialogsDock({ ...dockBase, viewingArchived: true }) === false,
+    '归档视图不启用置顶对话框固定区'
+  );
+  assert(
+    shouldPinDialogsDock({ ...dockBase, searchQuery: 'invoice' }) === false,
+    '搜索过滤时不将置顶对话框固定吸顶'
+  );
+  assert(
+    shouldPinDialogsDock({ ...dockBase, searchQuery: '   ' }) === true,
+    '纯空白搜索词不影响置顶对话框固定'
+  );
+  assert(
+    shouldPinDialogsDock({ ...dockBase, groupSortMode: 'scene' }) === false,
+    '智能场景分组模式下置顶会话归入对应场景，不独立固定吸顶'
+  );
+  assert(
+    shouldPinDialogsDock({ ...dockBase, isInitialEmptyLoading: true }) === false,
+    '首屏空列表骨架加载中暂不激活固定置顶区'
+  );
+}
+
+// 6. 置顶对话框超过 6 个自动折叠与展开状态切片
+{
+  assert(
+    TG_MAX_VISIBLE_PINNED_DIALOGS === 6,
+    '置顶对话框直显上限应为 6 个'
+  );
+
+  const makeItems = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      sender_key: `p${i + 1}@example.com`,
+      unread_count: i >= 6 ? i - 5 : 0, // p7: 1 未读, p8: 2 未读
+    }));
+
+  // <= 6 个：全部直显且不渲染折叠条
+  const six = partitionPinnedDialogs(makeItems(6), false, 'p6@example.com');
+  assert(six.shouldShowFoldToggle === false, '恰好 6 个置顶时不应出现折叠条');
+  assert(six.isCollapsed === false, '恰好 6 个置顶时不应折叠');
+  assert(six.visibleItems.length === 6, '恰好 6 个置顶时应全部直显');
+  assert(six.hiddenCount === 0, '恰好 6 个置顶时隐藏数应为 0');
+
+  // > 6 个（例如 8 个）且未展开：默认折叠为前 6 个，统计隐藏未读与选中命中
+  const eightCollapsed = partitionPinnedDialogs(
+    makeItems(8),
+    false,
+    'p8@example.com'
+  );
+  assert(
+    eightCollapsed.shouldShowFoldToggle === true,
+    '超过 6 个置顶时应显示折叠/展开切换条'
+  );
+  assert(eightCollapsed.isCollapsed === true, '超过 6 个置顶默认应处于折叠态');
+  assert(
+    eightCollapsed.visibleItems.length === 6 &&
+      eightCollapsed.visibleItems[5].sender_key === 'p6@example.com',
+    '折叠态应仅直显前 6 个置顶对话框'
+  );
+  assert(eightCollapsed.hiddenCount === 2, '8 个置顶折叠时隐藏数量应为 2');
+  assert(
+    eightCollapsed.hiddenUnreadCount === 3,
+    '应准确汇总被折叠置顶会话的未读总数 (1 + 2 = 3)'
+  );
+  assert(
+    eightCollapsed.hasHiddenActiveSelection === true,
+    '当当前选中会话位于被折叠的第 7+ 项时应标记命中'
+  );
+
+  const eightActiveVisible = partitionPinnedDialogs(
+    makeItems(8),
+    false,
+    'p2@example.com'
+  );
+  assert(
+    eightActiveVisible.hasHiddenActiveSelection === false,
+    '当前选中会话位于前 6 个直显项内时不应误报隐藏选中'
+  );
+
+  // > 6 个且用户点击展开：展示全部 8 个，保留收起入口
+  const eightExpanded = partitionPinnedDialogs(
+    makeItems(8),
+    true,
+    'p8@example.com'
+  );
+  assert(
+    eightExpanded.shouldShowFoldToggle === true &&
+      eightExpanded.isCollapsed === false,
+    '展开态仍应保留收起切换条'
+  );
+  assert(
+    eightExpanded.visibleItems.length === 8,
+    '展开态应渲染全部 8 个置顶对话框'
+  );
+  assert(
+    eightExpanded.hiddenUnreadCount === 0 &&
+      eightExpanded.hasHiddenActiveSelection === false,
+    '展开态无隐藏项，不应重复显示隐藏未读角标或隐藏选中点'
   );
 }
 
