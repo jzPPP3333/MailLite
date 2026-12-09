@@ -20,6 +20,7 @@ import {
   getAvatarInitials,
   inferLocalSenderCategory,
 } from '../tgUtils';
+import { resolvePinnedStripWheelHandoff } from '../../utils/tgPinnedStripState';
 
 interface TelegramPinnedStripProps {
   viewMode: TGViewMode;
@@ -32,6 +33,7 @@ interface TelegramPinnedStripProps {
   onToggleCollapse?: () => void;
   onSelectChat: (chat: ActiveChatTarget) => void;
   onOpenContextMenu: (e: React.MouseEvent, thread: SenderThread) => void;
+  onForwardVerticalWheel?: (deltaY: number) => void;
 }
 
 export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
@@ -45,6 +47,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
   onToggleCollapse,
   onSelectChat,
   onOpenContextMenu,
+  onForwardVerticalWheel,
 }) => {
   const { tr } = useI18n();
   const [copiedBotOTP, setCopiedBotOTP] = useState(false);
@@ -99,12 +102,22 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
     visiblePinnedSenders.length,
   ]);
 
-  // 支持鼠标垂直滚轮在横向头像栏上顺滑左右滚动
+  // 横向未溢出或滚至左右尽头时，将纵向滚轮/触控板滑动无缝转递给下方普通会话列表，消除跨区滑动断层
   const handleWheelScroll = (e: React.WheelEvent<HTMLDivElement>) => {
     const el = scrollRef.current;
-    if (!el || el.scrollWidth <= el.clientWidth + 1) return;
-    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-      el.scrollLeft += e.deltaY;
+    if (!el) return;
+    const { horizontalDelta, verticalForwardDelta } =
+      resolvePinnedStripWheelHandoff({
+        deltaX: e.deltaX,
+        deltaY: e.deltaY,
+        scrollLeft: el.scrollLeft,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      });
+    if (horizontalDelta !== 0) {
+      el.scrollLeft += horizontalDelta;
+    } else if (verticalForwardDelta !== 0) {
+      onForwardVerticalWheel?.(verticalForwardDelta);
     }
   };
 
@@ -123,7 +136,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
       data-tg-pinned-strip="1"
       data-genie-open={open ? '1' : '0'}
       aria-hidden={!open}
-      className="tg-genie-card absolute inset-x-0 top-0 z-20 bg-tg-sidebar-light dark:bg-tg-panel border-b border-black/[0.07] dark:border-white/[0.08]"
+      className="tg-genie-card absolute inset-x-0 top-0 z-20 bg-[#f1f2f6] dark:bg-[#2a2a2e]"
     >
       <div
         ref={scrollRef}
@@ -151,14 +164,14 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
             <div
               className={`w-10.5 h-10.5 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white transition-all ${
                 isOTPBotSelected
-                  ? 'ring-2 ring-tg-accent ring-offset-2 ring-offset-tg-sidebar-light dark:ring-offset-tg-panel'
+                  ? 'ring-2 ring-tg-accent ring-offset-2 ring-offset-[#f1f2f6] dark:ring-offset-[#2a2a2e]'
                   : 'shadow-2xs group-hover:brightness-105'
               }`}
             >
               <KeyRound className="w-4 h-4" />
             </div>
             {otpBot.unread_count > 0 && (
-              <span className="absolute -top-0.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent border-2 border-tg-sidebar-light dark:border-tg-panel text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+              <span className="absolute -top-0.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent border-2 border-[#f1f2f6] dark:border-[#2a2a2e] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
                 {otpBot.unread_count > 99 ? '99+' : otpBot.unread_count}
               </span>
             )}
@@ -226,7 +239,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
               <div
                 className={`rounded-full transition-all ${
                   isFeedbackBotSelected
-                    ? 'ring-2 ring-tg-accent ring-offset-2 ring-offset-tg-sidebar-light dark:ring-offset-tg-panel'
+                    ? 'ring-2 ring-tg-accent ring-offset-2 ring-offset-[#f1f2f6] dark:ring-offset-[#2a2a2e]'
                     : 'shadow-2xs group-hover:brightness-105'
                 }`}
               >
@@ -239,12 +252,12 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
               </div>
               <span
                 aria-hidden="true"
-                className="absolute -bottom-0.5 -right-0.5 w-[15px] h-[15px] rounded-full bg-tg-accent border-[1.5px] border-tg-sidebar-light dark:border-tg-panel text-white flex items-center justify-center shadow-2xs"
+                className="absolute -bottom-0.5 -right-0.5 w-[15px] h-[15px] rounded-full bg-tg-accent border-[1.5px] border-[#f1f2f6] dark:border-[#2a2a2e] text-white flex items-center justify-center shadow-2xs"
               >
                 <Check className="w-2.5 h-2.5 stroke-[3]" />
               </span>
               {feedbackUnreadCount > 0 && (
-                <span className="absolute -top-0.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent border-2 border-tg-sidebar-light dark:border-tg-panel text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                <span className="absolute -top-0.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent border-2 border-[#f1f2f6] dark:border-[#2a2a2e] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
                   {feedbackUnreadCount > 99 ? '99+' : feedbackUnreadCount}
                 </span>
               )}
@@ -300,7 +313,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
                     cat === 'feeds' ? 'rounded-[11px]' : 'rounded-full'
                   } transition-all ${
                     selected
-                      ? 'ring-2 ring-tg-accent ring-offset-2 ring-offset-tg-sidebar-light dark:ring-offset-tg-panel'
+                      ? 'ring-2 ring-tg-accent ring-offset-2 ring-offset-[#f1f2f6] dark:ring-offset-[#2a2a2e]'
                       : 'shadow-2xs group-hover:brightness-105'
                   }`}
                 >
@@ -321,7 +334,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
                   />
                 </div>
                 {p.unread_count > 0 && (
-                  <span className="absolute -top-0.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent border-2 border-tg-sidebar-light dark:border-tg-panel text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                  <span className="absolute -top-0.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent border-2 border-[#f1f2f6] dark:border-[#2a2a2e] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
                     {p.unread_count > 99 ? '99+' : p.unread_count}
                   </span>
                 )}

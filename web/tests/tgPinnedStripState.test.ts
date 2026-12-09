@@ -2,10 +2,14 @@ import {
   TG_DISMISSED_OTP_PILL_ID_KEY,
   TG_MAX_VISIBLE_PINNED_DIALOGS,
   TG_OTP_PILL_FRESH_WINDOW_MS,
+  TG_PINNED_SCROLL_SEAM_RAMP_PX,
   TG_PINNED_STRIP_COLLAPSED_KEY,
   buildPinnedStripToggleTitle,
+  computePinnedScrollSeamProgress,
   parsePinnedStripCollapsed,
   partitionPinnedDialogs,
+  resolvePinnedDialogsWheelForwardDelta,
+  resolvePinnedStripWheelHandoff,
   serializePinnedStripCollapsed,
   shouldPinDialogsDock,
   shouldShowDynamicOTPPill,
@@ -334,6 +338,97 @@ const enTr = (_zh: string, en: string) => en;
     eightExpanded.hiddenUnreadCount === 0 &&
       eightExpanded.hasHiddenActiveSelection === false,
     '展开态无隐藏项，不应重复显示隐藏未读角标或隐藏选中点'
+  );
+}
+
+// 7. 置顶区与普通对话框滑动衔接羽化进度 & 跨区域滚轮贯通转递
+{
+  assert(
+    TG_PINNED_SCROLL_SEAM_RAMP_PX === 20,
+    '默认顶部滑动羽化渐变行程应为 20px'
+  );
+  assert(
+    computePinnedScrollSeamProgress(0) === 0 &&
+      computePinnedScrollSeamProgress(-4) === 0,
+    '列表位于顶部或回弹负位移时羽化进度应为 0'
+  );
+  assert(
+    computePinnedScrollSeamProgress(10, 20) === 0.5,
+    '半程滑动应返回无级线性过渡系数 0.5'
+  );
+  assert(
+    computePinnedScrollSeamProgress(120, 20) === 1,
+    '超过渐入行程后羽化进度应饱和锁定在 1'
+  );
+
+  // 横向置顶栏未溢出时：纵向滚轮直接贯通驱动下方普通会话列表
+  const stripNoOverflow = resolvePinnedStripWheelHandoff({
+    deltaX: 0,
+    deltaY: 48,
+    scrollLeft: 0,
+    scrollWidth: 320,
+    clientWidth: 320,
+  });
+  assert(
+    stripNoOverflow.horizontalDelta === 0 &&
+      stripNoOverflow.verticalForwardDelta === 48,
+    '置顶栏横向未溢出时纵向滚轮应无缝转发给下方普通会话列表'
+  );
+
+  // 横向置顶栏溢出且未到右边界：优先横向滚头像，到右边界后接力滚下方列表
+  const stripMidOverflow = resolvePinnedStripWheelHandoff({
+    deltaX: 0,
+    deltaY: 40,
+    scrollLeft: 10,
+    scrollWidth: 500,
+    clientWidth: 320,
+  });
+  assert(
+    stripMidOverflow.horizontalDelta === 40 &&
+      stripMidOverflow.verticalForwardDelta === 0,
+    '置顶栏横向溢出且未到尽头时应优先横向滚动头像条'
+  );
+
+  const stripEndOverflow = resolvePinnedStripWheelHandoff({
+    deltaX: 0,
+    deltaY: 40,
+    scrollLeft: 180,
+    scrollWidth: 500,
+    clientWidth: 320,
+  });
+  assert(
+    stripEndOverflow.horizontalDelta === 0 &&
+      stripEndOverflow.verticalForwardDelta === 40,
+    '置顶栏横向滚至右尽头后继续下滑应自然接力滚动下方列表'
+  );
+
+  // 纵向置顶对话框固定区：无内部溢出直接转发，有内部溢出到边界后接力转发
+  assert(
+    resolvePinnedDialogsWheelForwardDelta({
+      deltaY: 60,
+      pinnedScrollTop: 0,
+      pinnedScrollHeight: 240,
+      pinnedClientHeight: 240,
+    }) === 60,
+    '1~6 个置顶对话框无内部滚动条时应直接转发纵向滑动至下方普通会话列表'
+  );
+  assert(
+    resolvePinnedDialogsWheelForwardDelta({
+      deltaY: 60,
+      pinnedScrollTop: 20,
+      pinnedScrollHeight: 600,
+      pinnedClientHeight: 400,
+    }) === 0,
+    '展开态多置顶内部尚未到底时应先滚动置顶区内部'
+  );
+  assert(
+    resolvePinnedDialogsWheelForwardDelta({
+      deltaY: 60,
+      pinnedScrollTop: 200,
+      pinnedScrollHeight: 600,
+      pinnedClientHeight: 400,
+    }) === 60,
+    '展开态多置顶内部滚到底后继续下滑应接力滚动下方普通会话列表'
   );
 }
 
