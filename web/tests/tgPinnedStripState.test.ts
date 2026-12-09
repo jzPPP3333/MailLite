@@ -5,11 +5,14 @@ import {
   TG_PINNED_SCROLL_SEAM_RAMP_PX,
   TG_PINNED_STRIP_COLLAPSED_KEY,
   buildPinnedStripToggleTitle,
+  computeContainerNearestScrollOffset,
   computePinnedScrollSeamProgress,
   parsePinnedStripCollapsed,
   partitionPinnedDialogs,
+  resolveActivePinnedScrollHost,
   resolvePinnedDialogsWheelForwardDelta,
   resolvePinnedStripWheelHandoff,
+  scrollChildIntoContainerNearest,
   serializePinnedStripCollapsed,
   shouldPinDialogsDock,
   shouldShowDynamicOTPPill,
@@ -429,6 +432,114 @@ const enTr = (_zh: string, en: string) => en;
       pinnedClientHeight: 400,
     }) === 60,
     '展开态多置顶内部滚到底后继续下滑应接力滚动下方普通会话列表'
+  );
+}
+
+// 8. 置顶舞台可见滚动宿主隔离 & 零冒泡局部容器滚动（防止横向置顶栏展开时点击第 2+ 个置顶滚偏裁切舞台）
+{
+  assert(
+    resolveActivePinnedScrollHost({
+      pinnedRailOpen: true,
+      showPinnedDialogs: false,
+    }) === 'strip',
+    '横向置顶栏展开时应锁定为 strip 宿主，禁止对底层隐藏纵向置顶列表触发滚动'
+  );
+  assert(
+    resolveActivePinnedScrollHost({
+      pinnedRailOpen: false,
+      showPinnedDialogs: true,
+    }) === 'dialogs',
+    '纵向置顶对话框可见时应路由至 dialogs 宿主'
+  );
+  assert(
+    resolveActivePinnedScrollHost({
+      pinnedRailOpen: false,
+      showPinnedDialogs: false,
+    }) === 'main',
+    '无置顶固定舞台时应路由至 main 主滚动列表'
+  );
+
+  // 容器无溢出空间时直接返回 null（例如 2~6 个置顶行在未溢出容器内，绝不触发任何滚动）
+  assert(
+    computeContainerNearestScrollOffset({
+      currentScroll: 0,
+      containerStart: 100,
+      containerSize: 120,
+      contentScrollSize: 120,
+      targetStart: 160,
+      targetSize: 58,
+      paddingPx: 4,
+    }) === null,
+    '无溢出容器应返回 null，不产生任何滚动偏移'
+  );
+
+  // 目标已在可视区间内时返回 null
+  assert(
+    computeContainerNearestScrollOffset({
+      currentScroll: 40,
+      containerStart: 100,
+      containerSize: 200,
+      contentScrollSize: 600,
+      targetStart: 130,
+      targetSize: 56,
+      paddingPx: 4,
+    }) === null,
+    '目标完全处于可视区间内时不应改动滚动位置'
+  );
+
+  // 目标超出底部边界时仅向下滚动最小必要距离（含 padding）
+  assert(
+    computeContainerNearestScrollOffset({
+      currentScroll: 20,
+      containerStart: 100,
+      containerSize: 200,
+      contentScrollSize: 600,
+      targetStart: 270,
+      targetSize: 60,
+      paddingPx: 4,
+    }) === 54,
+    '超出容器底边时应仅局部下滚至恰好完整露出底边 + padding (20 + (330 - 296) = 54)'
+  );
+
+  // 目标超出顶部边界时仅向上回滚最小必要距离并夹紧 [0, maxScroll]
+  assert(
+    computeContainerNearestScrollOffset({
+      currentScroll: 80,
+      containerStart: 100,
+      containerSize: 200,
+      contentScrollSize: 600,
+      targetStart: 76,
+      targetSize: 56,
+      paddingPx: 4,
+    }) === 52,
+    '超出容器顶边时应仅局部上滚至恰好露出顶边 + padding (80 - (104 - 76) = 52)'
+  );
+
+  // 模拟 DOM 局部滚动：外层 62px 置顶裁切舞台 scrollTop 必须恒为 0，仅内层溢出滚动容器自身位移
+  const outerPinnedDockStage = { scrollTop: 0 };
+  const innerListContainer = {
+    scrollTop: 0,
+    scrollLeft: 0,
+    scrollHeight: 500,
+    scrollWidth: 320,
+    clientHeight: 200,
+    clientWidth: 320,
+    getBoundingClientRect: () => ({ top: 110, left: 0, width: 320, height: 200 }),
+  };
+  const belowFoldTarget = {
+    getBoundingClientRect: () => ({ top: 280, left: 0, width: 304, height: 58 }),
+  };
+  const didScroll = scrollChildIntoContainerNearest(
+    innerListContainer,
+    belowFoldTarget,
+    'y',
+    6
+  );
+  assert(
+    didScroll === true &&
+      innerListContainer.scrollTop === 34 &&
+      outerPinnedDockStage.scrollTop === 0,
+    'scrollChildIntoContainerNearest 应仅更新目标滚动容器 scrollTop，绝不污染外层舞台'
   );
 }
 

@@ -39,7 +39,9 @@ import {
   buildPinnedStripToggleTitle,
   computePinnedScrollSeamProgress,
   partitionPinnedDialogs,
+  resolveActivePinnedScrollHost,
   resolvePinnedDialogsWheelForwardDelta,
+  scrollChildIntoContainerNearest,
   shouldPinDialogsDock,
   shouldShowPinnedStripRail,
 } from '../utils/tgPinnedStripState';
@@ -273,25 +275,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
       ? `channel:${activeChat.accountId}`
       : 'otp_bot';
 
-  useEffect(() => {
-    if (!activeSelectionKey) return;
-    const pinnedScrollEl = pinnedListScrollRef.current;
-    if (pinnedScrollEl && pinnedScrollEl.clientHeight > 0) {
-      const pinnedSelected = pinnedScrollEl.querySelector<HTMLElement>(
-        '[data-tg-selected="1"]'
-      );
-      if (pinnedSelected) {
-        pinnedSelected.scrollIntoView({ block: 'nearest' });
-        return;
-      }
-    }
-    const rootEl = listScrollRef.current;
-    if (!rootEl || rootEl.clientHeight <= 0) return;
-    const selectedEl = rootEl.querySelector<HTMLElement>(
-      '[data-tg-selected="1"]'
-    );
-    selectedEl?.scrollIntoView({ block: 'nearest' });
-  }, [activeSelectionKey, pinnedDialogsExpanded]);
+    // 实际滚动同步移至 pinnedRailOpen / showPinnedDialogs 计算之后，严格隔离隐藏融转层
 
   // 底部哨兵观察器：覆盖常规滚动、高分屏首屏未满及场景分组折叠后高度收缩的自动加载
   useEffect(() => {
@@ -536,6 +520,63 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   );
 
   const showPinnedDialogs = hasPinnedDialogsDock && !pinnedRailOpen;
+  useEffect(() => {
+    const dockEl = pinnedDockRef.current;
+    if (dockEl && dockEl.scrollTop !== 0) {
+      dockEl.scrollTop = 0;
+    }
+    if (!activeSelectionKey) return;
+
+    const host = resolveActivePinnedScrollHost({
+      pinnedRailOpen,
+      showPinnedDialogs,
+    });
+    if (host === 'strip') {
+      const stripScrollEl = dockEl?.querySelector<HTMLElement>(
+        '[data-tg-strip-scroll="1"]'
+      );
+      const stripSelected = stripScrollEl?.querySelector<HTMLElement>(
+        '[data-tg-strip-selected="1"]'
+      );
+      if (stripScrollEl && stripSelected) {
+        scrollChildIntoContainerNearest(stripScrollEl, stripSelected, 'x', 12);
+        return;
+      }
+    } else if (host === 'dialogs') {
+      const pinnedScrollEl = pinnedListScrollRef.current;
+      if (pinnedScrollEl && pinnedScrollEl.clientHeight > 0) {
+        const pinnedSelected = pinnedScrollEl.querySelector<HTMLElement>(
+          '[data-tg-selected="1"]'
+        );
+        if (pinnedSelected) {
+          scrollChildIntoContainerNearest(
+            pinnedScrollEl,
+            pinnedSelected,
+            'y',
+            4
+          );
+          return;
+        }
+      }
+    }
+
+    const rootEl = listScrollRef.current;
+    if (!rootEl || rootEl.clientHeight <= 0) return;
+    const selectedEl = rootEl.querySelector<HTMLElement>(
+      '[data-tg-selected="1"]'
+    );
+    if (
+      selectedEl &&
+      scrollChildIntoContainerNearest(rootEl, selectedEl, 'y', 6)
+    ) {
+      syncScrollSeamProgress(rootEl.scrollTop);
+    }
+  }, [
+    activeSelectionKey,
+    pinnedDialogsExpanded,
+    pinnedRailOpen,
+    showPinnedDialogs,
+  ]);
 
   useLayoutEffect(() => {
     if (!canShowPinnedRail) {
@@ -804,6 +845,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                 data-tg-pinned-dialogs="1"
                 data-pinned-rows-visible={showPinnedDialogs ? '1' : '0'}
                 aria-hidden={!showPinnedDialogs}
+                inert={!showPinnedDialogs || undefined}
                 className={`tg-pinned-rows-group ${
                   useAutoPinnedDockHeight
                     ? 'relative w-full'

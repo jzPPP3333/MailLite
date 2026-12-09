@@ -476,6 +476,12 @@ html.maillite-desktop-windows.dark ::-webkit-scrollbar-thumb:hover {
 }
 
 /* 顶部常驻置顶舞台（置顶栏 ↔ 置顶对话框原位融转，独立于下方滚动容器稳固吸顶） */
+.tg-genie-stage,
+.tg-pinned-dock-stage {
+  overflow: hidden;
+  overflow: clip;
+}
+
 .tg-pinned-dock-stage {
   will-change: height;
 }
