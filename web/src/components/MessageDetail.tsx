@@ -420,7 +420,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
     const kind = getAttachmentPreviewKind(att);
     if (kind) {
       e.preventDefault();
-      setPreviewTarget({ messageId: detail.id, attachment: att });
+      setPreviewTarget({
+        messageId: detail.id,
+        attachment: att,
+        attachments: detail.attachments,
+      });
       return;
     }
     handleAttachmentLinkClick(e, detail.id, att.id, att.filename);

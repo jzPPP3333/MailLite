@@ -89,3 +89,43 @@ export function partitionMessageAttachments<
 
   return { inlineImages, fileAttachments };
 }
+
+export interface PreviewGalleryState<T extends AttachmentPreviewMeta & { id: number }> {
+  items: T[];
+  activeIndex: number;
+}
+
+/**
+ * 从附件列表中筛选支持灯箱预览的条目并定位当前选中项，供多图/多附件左右切换使用。
+ */
+export function resolvePreviewGallery<
+  T extends AttachmentPreviewMeta & { id: number },
+>(
+  attachments: readonly T[] | undefined | null,
+  activeAttachment: T
+): PreviewGalleryState<T> {
+  const previewable = (attachments || []).filter(
+    (item) => getAttachmentPreviewKind(item) !== null
+  );
+  if (previewable.length === 0) {
+    return { items: [activeAttachment], activeIndex: 0 };
+  }
+  const idx = previewable.findIndex((item) => item.id === activeAttachment.id);
+  if (idx >= 0) {
+    return { items: previewable, activeIndex: idx };
+  }
+  return { items: [activeAttachment, ...previewable], activeIndex: 0 };
+}
+
+/**
+ * 在预览画廊中按步长（-1 / +1）循环切换索引。
+ */
+export function stepPreviewGalleryIndex(
+  currentIndex: number,
+  total: number,
+  delta: -1 | 1
+): number {
+  if (total <= 1) return 0;
+  const normalized = ((currentIndex % total) + total) % total;
+  return (normalized + delta + total) % total;
+}

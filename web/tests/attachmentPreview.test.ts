@@ -2,7 +2,9 @@ import {
   MAX_INLINE_IMAGE_PREVIEW_BYTES,
   getAttachmentPreviewKind,
   partitionMessageAttachments,
+  resolvePreviewGallery,
   shouldInlineDisplayAttachment,
+  stepPreviewGalleryIndex,
 } from '../src/utils/attachmentPreview.ts';
 
 function assert(cond: unknown, msg: string): void {
@@ -129,6 +131,34 @@ assert(
   degradedSplit.fileAttachments.length === 3 &&
     degradedSplit.fileAttachments[0].id === 102,
   'Failed image should gracefully fallback to fileAttachments card'
+);
+
+// 7. 灯箱多图/多附件画廊筛选与循环翻页
+const galleryState = resolvePreviewGallery(sampleList, sampleList[1]);
+assert(
+  galleryState.items.length === 3 &&
+    galleryState.items.map((x) => x.id).join(',') === '101,102,3' &&
+    galleryState.activeIndex === 1,
+  'Gallery should include only previewable attachments (images + PDF) and locate active item'
+);
+
+const missingFallbackGallery = resolvePreviewGallery(
+  [sampleList[3]],
+  sampleList[0]
+);
+assert(
+  missingFallbackGallery.items.length === 1 &&
+    missingFallbackGallery.items[0].id === 101 &&
+    missingFallbackGallery.activeIndex === 0,
+  'Gallery should fallback to single active attachment when list has no previewables'
+);
+
+assert(
+  stepPreviewGalleryIndex(0, 3, -1) === 2 &&
+    stepPreviewGalleryIndex(2, 3, 1) === 0 &&
+    stepPreviewGalleryIndex(1, 3, 1) === 2 &&
+    stepPreviewGalleryIndex(0, 1, 1) === 0,
+  'Gallery index stepping should wrap around safely'
 );
 
 console.log('attachmentPreview tests passed');

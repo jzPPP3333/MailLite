@@ -315,6 +315,16 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
     [msg.attachments, failedImageIds]
   );
 
+  const hasPrecedingBody = Boolean(
+    showNativeRich ||
+      displayedText ||
+      (msg.otp_code && !hideInlineOTPActions) ||
+      (smartActionLink && !hideInlineOTPActions)
+  );
+  const compactCardSurfaceCls = isOutbound
+    ? 'bg-white/82 hover:bg-white dark:bg-black/22 dark:hover:bg-black/32 border border-black/[0.07] dark:border-white/[0.12]'
+    : 'bg-white/86 hover:bg-white dark:bg-white/[0.05] dark:hover:bg-white/[0.09] border border-black/[0.07] dark:border-white/[0.09]';
+
   return (
     <>
       {isCard && transErr && (
@@ -462,12 +472,13 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
 
       {inlineImages.length > 0 && (
         <div
-          className={`mt-2.5 ${
+          data-allhub-inline-images-layout={inlineImages.length > 1 ? 'compact-grid' : 'compact-card'}
+          className={`${hasPrecedingBody ? 'mt-2' : 'mt-0.5'} ${
             inlineImages.length > 1
-              ? `grid grid-cols-2 gap-2 max-w-full ${
-                  isCard ? 'sm:max-w-[500px]' : 'sm:max-w-[448px]'
-                }`
-              : 'flex flex-wrap gap-2'
+              ? isCard
+                ? 'flex flex-wrap gap-2'
+                : 'grid grid-cols-1 sm:grid-cols-[repeat(2,minmax(200px,236px))] gap-1.5 max-w-full'
+              : 'flex flex-wrap gap-1.5'
           }`}
         >
           {inlineImages.map((att) => {
@@ -476,16 +487,18 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
             const downloadUrl = api.getAttachmentUrl(msg.id, att.id, false);
             const canPreview = Boolean(onPreviewAttachment);
             const isLoaded = Boolean(loadedImageIds[att.id]);
+            const sizeLabel =
+              att.size > 0 ? formatTGBytes(att.size) : tr('图片', 'Image');
 
             return (
               <div
                 key={att.id}
-                className={`group/attimg flex flex-col rounded-[12px] bg-white/88 hover:bg-white dark:bg-black/26 dark:hover:bg-black/36 border border-black/[0.08] dark:border-white/[0.11] shadow-2xs overflow-hidden transition-colors ${
+                className={`group/attimg flex items-center rounded-[12px] shadow-2xs overflow-hidden transition-colors ${compactCardSurfaceCls} ${
                   isMultiImage
-                    ? 'w-full min-w-[128px] sm:w-[216px]'
-                    : isCard
-                    ? 'max-w-full sm:max-w-[420px]'
-                    : 'max-w-full sm:max-w-[360px]'
+                    ? isCard
+                      ? 'w-full sm:w-[244px] min-w-0'
+                      : 'w-full min-w-0'
+                    : 'w-full min-w-[208px] sm:w-[264px] max-w-full'
                 }`}
               >
                 <a
@@ -501,91 +514,85 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                   }}
                   title={
                     canPreview
-                      ? tr('点击查看大图', 'Click to view full image')
-                      : tr('点击下载附件', 'Click to download')
+                      ? `${att.filename} (${sizeLabel}) · ${tr('点击查看大图', 'Click to view full image')}`
+                      : `${att.filename} (${sizeLabel}) · ${tr('点击下载附件', 'Click to download')}`
                   }
-                  className={`relative flex items-center justify-center bg-slate-50/90 dark:bg-slate-950/45 overflow-hidden ${
+                  className={`min-w-0 flex-1 flex items-center gap-2.5 p-1.5 pr-2 ${
                     canPreview ? 'cursor-zoom-in' : 'cursor-pointer'
-                  } ${
-                    isMultiImage
-                      ? 'h-[136px] sm:h-[148px] w-full'
-                      : `min-w-[180px] sm:min-w-[220px] ${
-                          !isLoaded ? 'min-h-[112px]' : 'min-h-[64px]'
-                        }`
                   }`}
                 >
-                  {!isLoaded && (
-                    <div className="absolute inset-0 flex items-center justify-center bg-black/[0.03] dark:bg-white/[0.04] animate-pulse pointer-events-none">
-                      <ImageIcon className="w-5 h-5 text-slate-400/70 dark:text-slate-500/70" />
+                  <div
+                    className={`relative shrink-0 rounded-[8px] bg-slate-100/90 dark:bg-black/35 border border-black/[0.06] dark:border-white/[0.08] flex items-center justify-center overflow-hidden ${
+                      isMultiImage ? 'w-11 h-11' : 'w-12 h-12'
+                    }`}
+                  >
+                    {!isLoaded && (
+                      <div className="absolute inset-0 flex items-center justify-center bg-black/[0.03] dark:bg-white/[0.05] animate-pulse pointer-events-none">
+                        <ImageIcon className="w-4 h-4 text-slate-400/75 dark:text-slate-500/75" />
+                      </div>
+                    )}
+                    <img
+                      ref={(el) => {
+                        if (
+                          el &&
+                          el.complete &&
+                          el.naturalWidth > 0 &&
+                          !loadedImageIds[att.id]
+                        ) {
+                          setLoadedImageIds((prev) =>
+                            prev[att.id] ? prev : { ...prev, [att.id]: true }
+                          );
+                        }
+                      }}
+                      src={inlineUrl}
+                      alt={att.filename}
+                      loading="lazy"
+                      decoding="async"
+                      onLoad={() => {
+                        setLoadedImageIds((prev) =>
+                          prev[att.id] ? prev : { ...prev, [att.id]: true }
+                        );
+                      }}
+                      onError={() => {
+                        setFailedImageIds((prev) =>
+                          prev[att.id] ? prev : { ...prev, [att.id]: true }
+                        );
+                        onContentResize();
+                      }}
+                      className={`block w-full h-full object-cover transition-all duration-150 group-hover/attimg:scale-[1.04] ${
+                        isLoaded ? 'opacity-100' : 'opacity-0'
+                      }`}
+                    />
+                    {canPreview && isLoaded && (
+                      <span className="absolute inset-0 bg-slate-950/38 text-white opacity-0 group-hover/attimg:opacity-100 transition-opacity pointer-events-none flex items-center justify-center">
+                        <Eye className="w-4 h-4 drop-shadow-xs" />
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12.5px] font-medium leading-snug text-[#1d1d1f] dark:text-tg-text truncate">
+                      {att.filename}
                     </div>
-                  )}
-                  <img
-                    src={inlineUrl}
-                    alt={att.filename}
-                    loading="lazy"
-                    decoding="async"
-                    onLoad={() => {
-                      setLoadedImageIds((prev) =>
-                        prev[att.id] ? prev : { ...prev, [att.id]: true }
-                      );
-                      onContentResize();
-                    }}
-                    onError={() => {
-                      setFailedImageIds((prev) =>
-                        prev[att.id] ? prev : { ...prev, [att.id]: true }
-                      );
-                      onContentResize();
-                    }}
-                    className={`block object-contain transition-opacity duration-150 ${
-                      isMultiImage
-                        ? 'max-w-full max-h-full w-auto h-auto'
-                        : 'max-w-full max-h-[240px] w-auto h-auto'
-                    } ${isLoaded ? 'opacity-100' : 'opacity-0'}`}
-                  />
-                  {canPreview && isLoaded && (
-                    <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-slate-950/55 text-white text-[10px] font-medium backdrop-blur-xs opacity-0 group-hover/attimg:opacity-100 transition-opacity pointer-events-none inline-flex items-center gap-1">
-                      <Eye className="w-3 h-3" />
-                      <span>{tr('预览', 'View')}</span>
-                    </span>
-                  )}
+                    <div className="mt-0.5 text-[11px] leading-tight text-[#86868b] dark:text-tg-muted tabular-nums truncate">
+                      {sizeLabel}
+                    </div>
+                  </div>
                 </a>
 
-                <div className="flex items-center justify-between border-t border-black/[0.06] dark:border-white/[0.08] bg-white/85 dark:bg-black/20">
-                  <a
-                    href={canPreview ? inlineUrl : downloadUrl}
-                    download={canPreview ? undefined : att.filename}
-                    onClick={(e) => {
-                      if (canPreview && onPreviewAttachment) {
-                        e.preventDefault();
-                        onPreviewAttachment(att);
-                        return;
-                      }
-                      handleAttachmentLinkClick(e, msg.id, att.id, att.filename);
-                    }}
-                    title={`${att.filename} (${formatTGBytes(att.size)})`}
-                    className="min-w-0 flex-1 flex items-center justify-between gap-2 pl-2.5 pr-2 py-1.5 cursor-pointer"
-                  >
-                    <span className="text-[11.5px] font-medium text-[#1d1d1f] dark:text-tg-text truncate">
-                      {att.filename}
-                    </span>
-                    <span className="text-[10.5px] text-[#86868b] dark:text-tg-muted tabular-nums shrink-0">
-                      {formatTGBytes(att.size)}
-                    </span>
-                  </a>
-                  <a
-                    href={downloadUrl}
-                    download={att.filename}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleAttachmentLinkClick(e, msg.id, att.id, att.filename);
-                    }}
-                    title={tr('下载原文件', 'Download original file')}
-                    aria-label={tr('下载原文件', 'Download original file')}
-                    className="px-2.5 py-1.5 self-stretch flex items-center border-l border-black/[0.06] dark:border-white/[0.08] hover:bg-black/[0.04] dark:hover:bg-white/[0.08] text-tg-accent dark:text-tg-accent-soft shrink-0 transition-colors"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                  </a>
-                </div>
+                <a
+                  href={downloadUrl}
+                  download={att.filename}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleAttachmentLinkClick(e, msg.id, att.id, att.filename);
+                  }}
+                  title={tr('下载原文件', 'Download original file')}
+                  aria-label={tr('下载原文件', 'Download original file')}
+                  className="px-2.5 self-stretch flex items-center justify-center hover:bg-black/[0.04] dark:hover:bg-white/[0.08] text-tg-accent/85 hover:text-tg-accent dark:text-tg-accent-soft/90 dark:hover:text-tg-accent-bright shrink-0 transition-colors"
+                >
+                  <Download className="w-4 h-4" />
+                </a>
               </div>
             );
           })}
@@ -593,7 +600,15 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
       )}
 
       {fileAttachments.length > 0 && (
-        <div className={`${inlineImages.length > 0 ? 'mt-2' : 'mt-2.5'} flex flex-wrap gap-2`}>
+        <div
+          className={`${
+            inlineImages.length > 0
+              ? 'mt-1.5'
+              : hasPrecedingBody
+              ? 'mt-2'
+              : 'mt-0.5'
+          } flex flex-wrap gap-2`}
+        >
           {fileAttachments.map((att) => {
             const badge = getAttachmentKindBadge(att.filename, att.content_type);
             const previewKind = getAttachmentPreviewKind(att);

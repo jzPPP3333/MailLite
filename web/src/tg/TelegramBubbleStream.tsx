@@ -2129,7 +2129,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         onChangeModeOverride={changeModeOverride}
                         onOpenHTMLModal={() => onOpenHTMLModal(msg)}
                         onPreviewAttachment={(att) =>
-                          setPreviewTarget({ messageId: msg.id, attachment: att })
+                          setPreviewTarget({
+                            messageId: msg.id,
+                            attachment: att,
+                            attachments: msg.attachments,
+                          })
                         }
                       />
                     </div>
@@ -2194,7 +2198,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                             onChangeModeOverride={changeModeOverride}
                             onOpenHTMLModal={() => onOpenHTMLModal(msg)}
                             onPreviewAttachment={(att) =>
-                              setPreviewTarget({ messageId: msg.id, attachment: att })
+                              setPreviewTarget({
+                                messageId: msg.id,
+                                attachment: att,
+                                attachments: msg.attachments,
+                              })
                             }
                           />
                         </div>
@@ -2399,7 +2407,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                               onChangeModeOverride={changeModeOverride}
                               onOpenHTMLModal={() => onOpenHTMLModal(msg)}
                               onPreviewAttachment={(att) =>
-                                setPreviewTarget({ messageId: msg.id, attachment: att })
+                                setPreviewTarget({
+                                  messageId: msg.id,
+                                  attachment: att,
+                                  attachments: msg.attachments,
+                                })
                               }
                             />
                           </div>
@@ -2660,7 +2672,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
           onToggleInspector={onToggleInspector}
           onClearQuotedMsg={() => setQuotedState(null)}
           onPreviewQuotedAttachment={(messageId, att) =>
-            setPreviewTarget({ messageId, attachment: att })
+            setPreviewTarget({
+              messageId,
+              attachment: att,
+              attachments: quotedMsg?.id === messageId ? quotedMsg.attachments : undefined,
+            })
           }
           onCopyTextWithKey={handleCopyTextWithKey}
           onPrefAction={onPrefAction} onMarkChatAllRead={onMarkChatAllRead}
