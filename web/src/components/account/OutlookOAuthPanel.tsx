@@ -24,18 +24,19 @@ import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
 import { openExternalUrl } from '../../platform/bridge';
 import {
+  OUTLOOK_ENTRA_REGISTER_URL,
+  OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
   hasNonCommonGlobalTenant,
   isOutlookTenantPreset,
+  isPublicCompatOutlookClientId,
   resolveEffectiveTenantLabel,
   resolveTenantForSubmit,
   resolveTenantSelectValue,
   shouldAcceptOAuthFlowPollResult,
+  shouldAutoCollapseAppConfig,
   shouldCommitStartedOAuthFlow,
   shouldSubmitManualCallbackOnKeyDown,
 } from '../../utils/outlookOAuthState';
-
-const ENTRA_REGISTER_URL =
-  'https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade/quickStartType~/null/isMSAApp~/true';
 
 export interface OutlookOAuthAuthorizedPayload {
   ticket: string;
@@ -138,8 +139,16 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
     () => resolveEffectiveTenantLabel(tenant, globalTenant),
     [tenant, globalTenant]
   );
+  const usingPublicCompat = useMemo(
+    () => isPublicCompatOutlookClientId(effectiveClientId),
+    [effectiveClientId]
+  );
 
   const [appConfigOpen, setAppConfigOpen] = useState<boolean>(() => !effectiveClientId);
+  const [selfHostGuideOpen, setSelfHostGuideOpen] = useState<boolean>(false);
+  const [missingClientPromptMode, setMissingClientPromptMode] = useState<
+    'pkce' | 'device_code' | null
+  >(null);
   const [customTenantMode, setCustomTenantMode] = useState<boolean>(() => {
     const t = (tenant || editingAccount?.oauth_tenant || '').trim();
     return Boolean(t && !isOutlookTenantPreset(t));
@@ -168,13 +177,26 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
   trRef.current = tr;
   accountIdRef.current = editingAccount?.id;
 
-  // 首次异步拉取到全局 Client ID 时若用户尚未展开手动编辑，保持收起；否则缺少时展开指引
+  // 首次异步拉取到全局 Client ID 且用户未手动输入时自动收起；避免用户手动输入首字符时面板意外折叠
   useEffect(() => {
-    if (!autoOpenedGlobalRef.current && effectiveClientId) {
+    if (
+      shouldAutoCollapseAppConfig({
+        alreadyAutoCollapsed: autoOpenedGlobalRef.current,
+        inputClientId: clientId,
+        editingAccountClientId: editingAccount?.oauth_client_id,
+        globalClientId,
+      })
+    ) {
       autoOpenedGlobalRef.current = true;
       setAppConfigOpen(false);
     }
-  }, [effectiveClientId]);
+  }, [clientId, editingAccount?.oauth_client_id, globalClientId]);
+
+  useEffect(() => {
+    if (effectiveClientId && missingClientPromptMode) {
+      setMissingClientPromptMode(null);
+    }
+  }, [effectiveClientId, missingClientPromptMode]);
 
   // 切换编辑账号时取消旧账号未完成的后端监听并重置临时 Flow 状态
   useEffect(() => {
@@ -197,6 +219,7 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
     setFlow(null);
     setStartingMode(null);
     setFlowError('');
+    setMissingClientPromptMode(null);
     setManualCallbackOpen(false);
     setManualCallbackInput('');
     setSubmittingManual(false);
@@ -303,7 +326,34 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
     }
   };
 
-  const handleStartFlow = async (mode: 'pkce' | 'device_code') => {
+  const applyPublicCompatConfig = () => {
+    onClientIdChange(OUTLOOK_PUBLIC_COMPAT_CLIENT_ID);
+    const cleanTenant = tenant.trim();
+    if (
+      customTenantMode ||
+      (cleanTenant !== '' && !isOutlookTenantPreset(cleanTenant)) ||
+      (cleanTenant === '' && hasNonCommonGlobalTenant(globalTenant))
+    ) {
+      setCustomTenantMode(false);
+      onTenantChange('common');
+    } else if (!cleanTenant) {
+      onTenantChange('common');
+    }
+    if (clientSecret) {
+      onClientSecretChange('');
+    }
+    setFlowError('');
+    setMissingClientPromptMode(null);
+  };
+
+  const handleStartFlow = async (
+    mode: 'pkce' | 'device_code',
+    overrides?: {
+      clientId?: string;
+      tenant?: string;
+      clientSecret?: string;
+    }
+  ) => {
     if (proxyMode === 'custom' && !customProxy.trim()) {
       setFlowError(
         trRef.current(
@@ -313,12 +363,15 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
       );
       return;
     }
-    if (!effectiveClientId) {
+    const overrideClientId = overrides?.clientId?.trim() || '';
+    const resolvedClientId = overrideClientId || effectiveClientId;
+    if (!resolvedClientId) {
       setAppConfigOpen(true);
+      setMissingClientPromptMode(mode);
       setFlowError(
         trRef.current(
-          '请先填写 Microsoft Entra 应用的 Client ID（仅需配置一次，后续账号可自动复用）。',
-          'Please enter a Microsoft Entra Client ID first (configured once and reused automatically).'
+          '尚未设置 Microsoft Client ID。个人 Outlook / Hotmail 用户可直接点击下方按钮使用 Mozilla Thunderbird 公共兼容配置免注册登录，或展开下方填写自建 Entra 应用 ID。',
+          'No Microsoft Client ID configured yet. Personal Outlook / Hotmail users can click below to sign in with the no-setup Mozilla Thunderbird public compatibility profile, or enter your own Entra Client ID.'
         )
       );
       return;
@@ -337,6 +390,7 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
     setStartingMode(mode);
     setFlow(null);
     setFlowError('');
+    setMissingClientPromptMode(null);
     setManualCallbackInput('');
     onClearAuthorized();
 
@@ -355,19 +409,30 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
       }
     }
 
-    const submitTenant = resolveTenantForSubmit(
-      tenant,
-      globalTenant,
-      editingAccount?.oauth_tenant
-    );
+    const submitClientId =
+      overrideClientId || clientId.trim() || undefined;
+    const submitClientSecret =
+      overrides?.clientSecret !== undefined
+        ? overrides.clientSecret.trim() || undefined
+        : isPublicCompatOutlookClientId(resolvedClientId)
+        ? undefined
+        : clientSecret.trim() || undefined;
+    const submitTenant =
+      overrides?.tenant !== undefined
+        ? overrides.tenant.trim()
+        : resolveTenantForSubmit(
+            tenant,
+            globalTenant,
+            editingAccount?.oauth_tenant
+          );
 
     try {
       const snap = await api.startOutlookOAuth({
         mode,
         account_id: editingAccount?.id,
         email: email.trim() || undefined,
-        client_id: clientId.trim() || undefined,
-        client_secret: clientSecret.trim() || undefined,
+        client_id: submitClientId,
+        client_secret: submitClientSecret,
         tenant: submitTenant || undefined,
         proxy_mode: proxyMode,
         custom_proxy: customProxy.trim() || undefined,
@@ -438,6 +503,7 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
     setFlow(null);
     setStartingMode(null);
     setFlowError('');
+    setMissingClientPromptMode(null);
     if (oldFlowId) {
       await api.cancelOutlookOAuthFlow(oldFlowId).catch(() => null);
     }
@@ -647,42 +713,52 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
       {inputSource === 'browser' ? (
         <div className="space-y-2.5">
           {!flow || flow.status !== 'pending' ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={startingMode !== null}
-                onClick={() => void handleStartFlow('pkce')}
-                className="flex-1 min-w-[200px] inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#106ebe] text-white font-semibold shadow-2xs transition-colors disabled:opacity-60 cursor-pointer"
-              >
-                {startingMode === 'pkce' ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <KeyRound className="w-4 h-4" />
-                )}
-                <span>
-                  {oauthTicket || hasSavedOAuth
-                    ? tr('重新通过 Microsoft 浏览器登录', 'Re-authenticate in Browser')
-                    : tr('使用 Microsoft 浏览器登录', 'Sign in with Microsoft')}
-                </span>
-              </button>
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={startingMode !== null}
+                  onClick={() => void handleStartFlow('pkce')}
+                  className="flex-1 min-w-[200px] inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#0078d4] hover:bg-[#106ebe] text-white font-semibold shadow-2xs transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  {startingMode === 'pkce' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <KeyRound className="w-4 h-4" />
+                  )}
+                  <span>
+                    {oauthTicket || hasSavedOAuth
+                      ? tr('重新通过 Microsoft 浏览器登录', 'Re-authenticate in Browser')
+                      : tr('使用 Microsoft 浏览器登录', 'Sign in with Microsoft')}
+                  </span>
+                </button>
 
-              <button
-                type="button"
-                disabled={startingMode !== null}
-                onClick={() => void handleStartFlow('device_code')}
-                title={tr(
-                  '适用于无桌面环境（NAS / Docker / 远程 SSH），在任意设备上打开网页输入 8 位代码完成授权',
-                  'Ideal for NAS / Docker / SSH servers: open URL on any device and enter code'
-                )}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-tg-border-strong bg-white hover:bg-slate-50 dark:bg-tg-elevated dark:hover:bg-tg-hover text-slate-700 dark:text-slate-200 font-medium transition-colors disabled:opacity-60 cursor-pointer"
-              >
-                {startingMode === 'device_code' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Terminal className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                )}
-                <span>{tr('设备码登录', 'Device Code')}</span>
-              </button>
+                <button
+                  type="button"
+                  disabled={startingMode !== null}
+                  onClick={() => void handleStartFlow('device_code')}
+                  title={tr(
+                    '适用于无桌面环境（NAS / Docker / 远程 SSH），在任意设备上打开网页输入 8 位代码完成授权',
+                    'Ideal for NAS / Docker / SSH servers: open URL on any device and enter code'
+                  )}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-tg-border-strong bg-white hover:bg-slate-50 dark:bg-tg-elevated dark:hover:bg-tg-hover text-slate-700 dark:text-slate-200 font-medium transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  {startingMode === 'device_code' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Terminal className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                  )}
+                  <span>{tr('设备码登录', 'Device Code')}</span>
+                </button>
+              </div>
+              {usingPublicCompat && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed px-0.5">
+                  {tr(
+                    '当前使用 Mozilla Thunderbird 开源公共兼容配置：微软授权确认页将显示「Mozilla Thunderbird」，凭证仅在本地直连微软，不经任何第三方服务器。',
+                    'Using the Mozilla Thunderbird public compatibility profile: Microsoft consent will show "Mozilla Thunderbird". Tokens stay local and connect directly to Microsoft.'
+                  )}
+                </p>
+              )}
             </div>
           ) : flow.mode === 'device_code' ? (
             /* Device Code Flow 等待卡片 */
@@ -911,8 +987,37 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
       )}
 
       {flowError && (
-        <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/45 border border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200 text-[11.5px] leading-relaxed whitespace-pre-wrap break-words">
-          {flowError}
+        <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/45 border border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200 text-[11.5px] leading-relaxed space-y-2">
+          <div className="whitespace-pre-wrap break-words">{flowError}</div>
+          {missingClientPromptMode && inputSource === 'browser' && !effectiveClientId && (
+            <button
+              type="button"
+              disabled={startingMode !== null}
+              onClick={() => {
+                const targetMode = missingClientPromptMode;
+                applyPublicCompatConfig();
+                void handleStartFlow(targetMode, {
+                  clientId: OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
+                  tenant: 'common',
+                  clientSecret: '',
+                });
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0078d4] hover:bg-[#106ebe] text-white text-[11px] font-medium shadow-2xs transition-colors disabled:opacity-60 cursor-pointer"
+            >
+              <KeyRound className="w-3 h-3" />
+              <span>
+                {missingClientPromptMode === 'device_code'
+                  ? tr(
+                      '使用公共兼容配置 (Thunderbird) 获取设备码',
+                      'Use Public Compat Profile (Thunderbird) & Get Device Code'
+                    )
+                  : tr(
+                      '使用公共兼容配置 (Thunderbird) 立即登录',
+                      'Use Public Compat Profile (Thunderbird) & Sign In'
+                    )}
+              </span>
+            </button>
+          )}
         </div>
       )}
 
@@ -932,50 +1037,137 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
             <span>{tr('Microsoft 应用凭据（Client ID / Tenant）', 'Microsoft App Config (Client ID / Tenant)')}</span>
           </span>
           <span className="text-[11px] font-mono text-slate-500 dark:text-tg-subtle truncate">
-            {effectiveClientId
+            {usingPublicCompat
+              ? `${tr('Thunderbird 公共兼容', 'Thunderbird Compat')} · ${effectiveTenant}`
+              : effectiveClientId
               ? `${maskClientId(effectiveClientId)} · ${effectiveTenant}`
-              : tr('未配置（点击填写）', 'Not set (Click to setup)')}
+              : tr('未配置（免注册一键启用）', 'Not set (1-click setup)')}
           </span>
         </button>
 
         {appConfigOpen && (
           <div className="px-3 pb-3 pt-2 border-t border-slate-200/75 dark:border-white/[0.07] space-y-2.5">
-            <div className="p-2.5 rounded-lg bg-white/85 dark:bg-tg-input/70 border border-slate-200/70 dark:border-white/[0.07] space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+            {/* 方式 1：免注册开源公共兼容配置（个人 Outlook / Hotmail 推荐） */}
+            <div
+              className={`p-2.5 rounded-lg border space-y-1.5 text-[11px] leading-relaxed ${
+                usingPublicCompat
+                  ? 'bg-blue-50/80 dark:bg-blue-950/25 border-blue-200/85 dark:border-blue-500/35 text-blue-950 dark:text-blue-100'
+                  : 'bg-white/90 dark:bg-tg-input/75 border-blue-200/75 dark:border-blue-500/30 text-slate-600 dark:text-slate-300'
+              }`}
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-slate-800 dark:text-slate-200">
-                  {tr('首次免费注册自己的 Microsoft Entra 应用（仅需 1 次，全号通用）', 'One-time free Microsoft Entra ID app setup')}
+                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                  {usingPublicCompat
+                    ? tr(
+                        '已启用免注册公共兼容配置（Mozilla Thunderbird）',
+                        'Public Compatibility Profile Active (Mozilla Thunderbird)'
+                      )
+                    : tr(
+                        '个人账号免注册接入（推荐 · 公共兼容配置）',
+                        'No-Setup Personal Account Access (Recommended)'
+                      )}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => void openExternalUrl(ENTRA_REGISTER_URL)}
-                  className="inline-flex items-center gap-1 font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                >
-                  <span>{tr('前往注册应用', 'Register App')}</span>
-                  <ExternalLink className="w-3 h-3" />
-                </button>
-              </div>
-              <ol className="list-decimal list-inside space-y-0.5 text-[11px]">
-                <li>
-                  {tr('受支持的账户类型选「任何组织目录中的账户和个人 Microsoft 账户」', 'Supported account types: Any organizational directory + Personal Microsoft accounts')}
-                </li>
-                <li className="flex flex-wrap items-center gap-1">
-                  <span>{tr('平台选「移动和桌面应用程序」并勾选或填写重定向 URI：', 'Redirect URI platform "Mobile and desktop applications":')}</span>
-                  <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10.5px]">
-                    http://localhost
-                  </code>
+                {usingPublicCompat ? (
+                  isPublicCompatOutlookClientId(clientId) ? (
+                    <button
+                      type="button"
+                      onClick={() => onClientIdChange('')}
+                      className="text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:underline cursor-pointer"
+                    >
+                      {tr('清空改用自建', 'Clear to use custom')}
+                    </button>
+                  ) : null
+                ) : (
                   <button
                     type="button"
-                    onClick={() => void markCopied('redirect', 'http://localhost')}
-                    className="inline-flex items-center gap-0.5 text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                    onClick={applyPublicCompatConfig}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#0078d4] hover:bg-[#106ebe] text-white text-[11px] font-medium shadow-2xs transition-colors cursor-pointer"
                   >
-                    <ClipboardCopy className="w-2.5 h-2.5" />
-                    <span>{copiedTag === 'redirect' ? tr('已复制', 'Copied') : tr('复制', 'Copy')}</span>
+                    <KeyRound className="w-3 h-3" />
+                    <span>{tr('一键填入', 'Use Public Profile')}</span>
                   </button>
-                </li>
-                <li>
-                  {tr('保存后在「身份验证 -> 高级设置」开启「允许公共客户端流 = 是」，然后复制应用程序 (客户端) ID 填入下方（保存后自动设为全局默认）。', 'Enable "Allow public client flows = Yes" under Authentication, then paste Application (client) ID below (auto-saved as default).')}
-                </li>
-              </ol>
+                )}
+              </div>
+              <p className="text-[11px] opacity-90">
+                {usingPublicCompat
+                  ? tr(
+                      '微软授权确认页将显示「Mozilla Thunderbird」，数据仅在本地直连微软，不经任何第三方服务器。保存后自动记住供后续账号复用；随时可改填您自建的 Entra Client ID。',
+                      'Microsoft sign-in will display "Mozilla Thunderbird". All tokens remain local and connect directly to Microsoft. Saved automatically for future accounts; you can switch to your own Entra Client ID anytime.'
+                    )
+                  : tr(
+                      '微软已停用无目录个人账户直接创建 Entra 应用。普通 @outlook.com / @hotmail.com 个人用户可直接借用开源客户端 Mozilla Thunderbird 的公开 Client ID 免注册登录（授权确认页将显示「Mozilla Thunderbird」，数据仅本地直连微软）。',
+                      'Microsoft deprecated creating Entra apps outside a directory for standalone personal accounts. Personal @outlook.com / @hotmail.com users can use Mozilla Thunderbird’s public Client ID without registering in Azure (consent screen shows "Mozilla Thunderbird"; connects directly to Microsoft).'
+                    )}
+              </p>
+            </div>
+
+            {/* 方式 2：企业 / 开发者自建 Microsoft Entra 应用（折叠次级指引） */}
+            <div className="rounded-lg bg-white/85 dark:bg-tg-input/70 border border-slate-200/70 dark:border-white/[0.07] overflow-hidden text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              <button
+                type="button"
+                onClick={() => setSelfHostGuideOpen((v) => !v)}
+                className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left hover:bg-slate-50/90 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-200">
+                  {selfHostGuideOpen ? (
+                    <ChevronDown className="w-3 h-3 text-slate-400" />
+                  ) : (
+                    <ChevronRight className="w-3 h-3 text-slate-400" />
+                  )}
+                  <span>
+                    {tr(
+                      '企业 / 开发者：自建 Microsoft Entra 应用指引（需已有 Azure / 组织目录）',
+                      'Org / Developer: Register Your Own Entra App (Directory Required)'
+                    )}
+                  </span>
+                </span>
+                <span className="text-[10.5px] text-slate-400 dark:text-slate-500 shrink-0">
+                  {selfHostGuideOpen ? tr('收起', 'Hide') : tr('展开步骤', 'Steps')}
+                </span>
+              </button>
+
+              {selfHostGuideOpen && (
+                <div className="px-2.5 pb-2.5 pt-1.5 border-t border-slate-200/70 dark:border-white/[0.07] space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-amber-800 dark:text-amber-300">
+                      {tr(
+                        '提示：若页面提示「在目录外部创建应用程序的功能已被弃用」，说明账号尚未关联目录（需通过 Azure、Azure 学生认证或 M365 组织/开发者目录获取），个人号直接用上方公共兼容配置即可。',
+                        'Note: If Entra says creating apps outside a directory is deprecated, your Microsoft account has no tenant yet (requires Azure, Azure for Students, or an M365 tenant). Personal users can use the public profile above.'
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void openExternalUrl(OUTLOOK_ENTRA_REGISTER_URL)}
+                      className="inline-flex items-center gap-1 font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer shrink-0"
+                    >
+                      <span>{tr('前往 Entra 管理中心', 'Open Entra Admin Center')}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <ol className="list-decimal list-inside space-y-0.5 text-[11px]">
+                    <li>
+                      {tr('在已有目录的「应用注册 -> 新注册」中，受支持的账户类型选「任何组织目录中的账户和个人 Microsoft 账户」', 'Under App registrations → New registration in your directory, choose "Any organizational directory and personal Microsoft accounts"')}
+                    </li>
+                    <li className="flex flex-wrap items-center gap-1">
+                      <span>{tr('平台选「移动和桌面应用程序」并填写重定向 URI：', 'Redirect URI platform "Mobile and desktop applications":')}</span>
+                      <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10.5px]">
+                        http://localhost
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => void markCopied('redirect', 'http://localhost')}
+                        className="inline-flex items-center gap-0.5 text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                      >
+                        <ClipboardCopy className="w-2.5 h-2.5" />
+                        <span>{copiedTag === 'redirect' ? tr('已复制', 'Copied') : tr('复制', 'Copy')}</span>
+                      </button>
+                    </li>
+                    <li>
+                      {tr('保存后在「身份验证 -> 高级设置」开启「允许公共客户端流 = 是」，复制应用程序 (客户端) ID 填入下方（保存后自动设为全局默认）。', 'Enable "Allow public client flows = Yes" under Authentication, then paste Application (client) ID below (auto-saved as default).')}
+                    </li>
+                  </ol>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -989,7 +1181,15 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
                   onChange={(e) => onClientIdChange(e.target.value)}
                   placeholder={
                     globalClientId
-                      ? tr(`留空沿用全局默认 (${maskClientId(globalClientId)})`, `Leave blank to use default (${maskClientId(globalClientId)})`)
+                      ? isPublicCompatOutlookClientId(globalClientId)
+                        ? tr(
+                            '留空沿用全局默认 (Thunderbird 公共兼容)',
+                            'Leave blank to use default (Thunderbird Compat)'
+                          )
+                        : tr(
+                            `留空沿用全局默认 (${maskClientId(globalClientId)})`,
+                            `Leave blank to use default (${maskClientId(globalClientId)})`
+                          )
                       : 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'
                   }
                   className={`${inputCls} font-mono text-[11px]`}
