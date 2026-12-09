@@ -19,7 +19,7 @@ import (
 	"mailbox-hub/internal/updater"
 )
 
-var version = "v1.3.4"
+var version = "v1.3.5"
 
 func main() {
 	config.Version = version

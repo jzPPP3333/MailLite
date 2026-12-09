@@ -8,6 +8,32 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.5] - 2026-12-09
+
+### 🇨🇳 更新说明（简体中文）
+
+#### 新增与改进
+- **多下载源软件更新面板与自动预下载（Full 版）**：重构软件更新弹窗，支持在 GitHub 官方源、内置加速镜像与自定义 HTTPS 源间切换并配置定时后台预下载；支持选择最新或历史正式版直接安装。
+- **桌面端应用内升级与跨平台重启**：Full 版桌面客户端新增应用内一键升级，按平台处理 macOS `.app` 替换与签名校验、Windows 安装器或便携版替换及 Linux 便携版重启，启动时自动应用已就绪更新包。
+- **回复主题默认留空与自动补全 `Re:`**：`/tg` 底部回复栏与写信回复弹窗默认不再将 `Re:` 预填入输入框，直接输入即可改写主题，留空提交时自动补全默认 `Re:` 主题并保留回复线索。
+
+#### 问题修复
+- **邮箱频道视图恢复「另起新话题邮件」按钮**：修复 `/tg` 邮箱频道视图下底部新话题按钮缺失的问题，现可在联系人与频道视图间一致切换新话题模式。
+- **更新供应链校验与 Lite 隔离加固**：第三方镜像下载优先向 GitHub 官方源交叉拉取 `SHA256SUMS` 校验，拦截异常版本标签、私网 SSRF 与非官方外链；Lite 版编译期剥离第三方代理源，仅通过浏览器直连官方源检查。
+
+### 🌐 What's New (English)
+
+#### Added & Changed
+- **Multi-Source Update Modal & Background Staging (Full)**: Rebuilt the update dialog with switchable GitHub Official, built-in mirrors, and custom HTTPS sources, optional background staging, and switching across recent releases.
+- **In-App Desktop Upgrades & Cross-Platform Relaunch**: Added one-click in-app updates for Full desktop builds with macOS `.app` replacement and signature checks, Windows installer/portable updates, Linux portable relaunch, and startup apply.
+- **Blank Reply Subject with Auto `Re:` Fallback**: Left reply subject fields blank in the `/tg` reply dock and reply modal so typing overrides directly, while blank submits auto-fill the default `Re:` subject and keep thread links.
+
+#### Fixed
+- **Restored New-Topic Button in Channel Views**: Restored the bottom new-topic button in `/tg` mailbox channel views so starting or exiting a new topic works consistently across sender and channel views.
+- **Update Supply-Chain & Lite Edition Hardening**: Cross-checked mirror downloads against official GitHub `SHA256SUMS` first, blocked unsafe tags and SSRF targets, and kept Lite binaries free of third-party mirror URLs.
+
+---
+
 ## [v1.3.4] - 2026-12-09
 
 ### 🇨🇳 更新说明（简体中文）
