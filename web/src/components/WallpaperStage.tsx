@@ -1,7 +1,10 @@
 import React from 'react';
 import { useWallpaper } from '../hooks/useWallpaper';
 import type { ResolvedTheme } from '../theme';
-import { computeWallpaperScrimAlpha } from '../utils/wallpaperPrefs';
+import {
+  computeWallpaperScrimAlpha,
+  isSafeLocalWallpaperUrl,
+} from '../utils/wallpaperPrefs';
 
 export interface WallpaperStageProps {
   /**
@@ -20,7 +23,7 @@ export const WallpaperStage: React.FC<WallpaperStageProps> = ({
 }) => {
   const { prefs, active, resolvedImageUrl } = useWallpaper();
 
-  if (!active || !resolvedImageUrl) {
+  if (!active || !resolvedImageUrl || !isSafeLocalWallpaperUrl(resolvedImageUrl)) {
     return null;
   }
 

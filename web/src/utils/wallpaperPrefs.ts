@@ -506,10 +506,20 @@ export function writeWallpaperPrefs(
   return next;
 }
 
+const SAFE_LOCAL_WALLPAPER_URL_RE =
+  /^(?:blob:|data:image\/(?:png|jpeg|jpg|webp|gif|avif|svg\+xml)[;,])/i;
+
+export function isSafeLocalWallpaperUrl(raw: string): boolean {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return false;
+  return SAFE_LOCAL_WALLPAPER_URL_RE.test(trimmed);
+}
+
 export function readCachedActiveThumb(): string {
   try {
     if (typeof localStorage === 'undefined') return '';
-    return localStorage.getItem(WALLPAPER_THUMB_CACHE_KEY) || '';
+    const raw = localStorage.getItem(WALLPAPER_THUMB_CACHE_KEY) || '';
+    return isSafeLocalWallpaperUrl(raw) ? raw : '';
   } catch {
     return '';
   }
@@ -518,7 +528,7 @@ export function readCachedActiveThumb(): string {
 export function writeCachedActiveThumb(thumbDataUrl: string): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    if (!thumbDataUrl) {
+    if (!thumbDataUrl || !isSafeLocalWallpaperUrl(thumbDataUrl)) {
       localStorage.removeItem(WALLPAPER_THUMB_CACHE_KEY);
     } else {
       localStorage.setItem(WALLPAPER_THUMB_CACHE_KEY, thumbDataUrl);
@@ -556,6 +566,13 @@ export async function listCustomWallpapers(): Promise<CustomWallpaperItem[]> {
   try {
     const db = await openWallpaperDB();
     return await new Promise<CustomWallpaperItem[]>((resolve, reject) => {
+      let closed = false;
+      const closeDB = () => {
+        if (!closed) {
+          closed = true;
+          db.close();
+        }
+      };
       const tx = db.transaction(IDB_STORE, 'readonly');
       const store = tx.objectStore(IDB_STORE);
       const req = store.getAll();
@@ -566,8 +583,19 @@ export async function listCustomWallpapers(): Promise<CustomWallpaperItem[]> {
         items.sort((a, b) => b.createdAt - a.createdAt);
         resolve(items);
       };
-      req.onerror = () => reject(req.error);
-      tx.oncomplete = () => db.close();
+      req.onerror = () => {
+        closeDB();
+        reject(req.error);
+      };
+      tx.oncomplete = closeDB;
+      tx.onerror = () => {
+        closeDB();
+        reject(tx.error);
+      };
+      tx.onabort = () => {
+        closeDB();
+        reject(tx.error || new Error('IndexedDB transaction aborted'));
+      };
     });
   } catch {
     return [];
@@ -581,12 +609,30 @@ export async function getCustomWallpaperById(
   try {
     const db = await openWallpaperDB();
     return await new Promise<CustomWallpaperItem | null>((resolve, reject) => {
+      let closed = false;
+      const closeDB = () => {
+        if (!closed) {
+          closed = true;
+          db.close();
+        }
+      };
       const tx = db.transaction(IDB_STORE, 'readonly');
       const store = tx.objectStore(IDB_STORE);
       const req = store.get(id);
       req.onsuccess = () => resolve((req.result as CustomWallpaperItem) || null);
-      req.onerror = () => reject(req.error);
-      tx.oncomplete = () => db.close();
+      req.onerror = () => {
+        closeDB();
+        reject(req.error);
+      };
+      tx.oncomplete = closeDB;
+      tx.onerror = () => {
+        closeDB();
+        reject(tx.error);
+      };
+      tx.onabort = () => {
+        closeDB();
+        reject(tx.error || new Error('IndexedDB transaction aborted'));
+      };
     });
   } catch {
     return null;
@@ -597,15 +643,26 @@ export async function deleteCustomWallpaperById(id: string): Promise<void> {
   if (!id) return;
   const db = await openWallpaperDB();
   await new Promise<void>((resolve, reject) => {
+    let closed = false;
+    const closeDB = () => {
+      if (!closed) {
+        closed = true;
+        db.close();
+      }
+    };
     const tx = db.transaction(IDB_STORE, 'readwrite');
     tx.objectStore(IDB_STORE).delete(id);
     tx.oncomplete = () => {
-      db.close();
+      closeDB();
       resolve();
     };
     tx.onerror = () => {
-      db.close();
+      closeDB();
       reject(tx.error);
+    };
+    tx.onabort = () => {
+      closeDB();
+      reject(tx.error || new Error('IndexedDB transaction aborted'));
     };
   });
 }
@@ -676,14 +733,20 @@ export async function saveCustomWallpaperFile(
   }
   const thumbDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.76);
 
-  const isAnimatedOrVector =
-    file.type === 'image/gif' || file.type === 'image/svg+xml';
+  const isAnimatedGif = file.type === 'image/gif';
+  const isSvg = file.type === 'image/svg+xml';
   const maxMainEdge = 2560;
   let storedBlob: Blob = file;
   let finalW = srcW;
   let finalH = srcH;
 
-  if (!isAnimatedOrVector && (srcW > maxMainEdge || srcH > maxMainEdge || file.size > 4.5 * 1024 * 1024)) {
+  if (
+    !isAnimatedGif &&
+    (isSvg ||
+      srcW > maxMainEdge ||
+      srcH > maxMainEdge ||
+      file.size > 4.5 * 1024 * 1024)
+  ) {
     const mainScale = Math.min(1, maxMainEdge / Math.max(srcW, srcH));
     finalW = Math.max(1, Math.round(srcW * mainScale));
     finalH = Math.max(1, Math.round(srcH * mainScale));
@@ -698,7 +761,11 @@ export async function saveCustomWallpaperFile(
       try {
         storedBlob = await canvasToBlob(mainCanvas, 'image/webp', 0.88);
       } catch {
-        storedBlob = await canvasToBlob(mainCanvas, 'image/jpeg', 0.88);
+        storedBlob = await canvasToBlob(
+          mainCanvas,
+          isSvg ? 'image/png' : 'image/jpeg',
+          0.88
+        );
       }
     }
   }
@@ -717,6 +784,13 @@ export async function saveCustomWallpaperFile(
   const existing = await listCustomWallpapers();
   const db = await openWallpaperDB();
   await new Promise<void>((resolve, reject) => {
+    let closed = false;
+    const closeDB = () => {
+      if (!closed) {
+        closed = true;
+        db.close();
+      }
+    };
     const tx = db.transaction(IDB_STORE, 'readwrite');
     const store = tx.objectStore(IDB_STORE);
     store.put(item);
@@ -730,12 +804,19 @@ export async function saveCustomWallpaperFile(
     }
 
     tx.oncomplete = () => {
-      db.close();
+      closeDB();
       resolve();
     };
     tx.onerror = () => {
-      db.close();
-      reject(tx.error || new Error('保存壁纸到本地数据库失败'));
+      closeDB();
+      reject(tx.error || new Error('保存壁纸到本地数据库失败 / Failed to save wallpaper'));
+    };
+    tx.onabort = () => {
+      closeDB();
+      reject(
+        tx.error ||
+          new Error('本地存储空间不足，保存壁纸已中止 / Storage quota exceeded')
+      );
     };
   });
 

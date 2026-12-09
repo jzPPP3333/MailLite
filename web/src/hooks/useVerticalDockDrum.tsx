@@ -513,10 +513,27 @@ export function useMiniRailDockDrum({
         clearTimeout(scrollIdleTimerRef.current);
         scrollIdleTimerRef.current = null;
       }
+      if (rafRef.current !== 0) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
       hideTooltip();
     }
     stepPhysicsFrame();
   }, [collapsed, depsKey, hideTooltip, stepPhysicsFrame]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollIdleTimerRef.current) {
+        clearTimeout(scrollIdleTimerRef.current);
+        scrollIdleTimerRef.current = null;
+      }
+      if (rafRef.current !== 0) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!collapsed) return;
@@ -581,10 +598,11 @@ export function useMiniRailDockDrum({
   );
 
   const handleDockMouseLeave = useCallback(() => {
+    if (!collapsed) return;
     pointerClientYRef.current = null;
     hideTooltip();
     wakePhysics();
-  }, [hideTooltip, wakePhysics]);
+  }, [collapsed, hideTooltip, wakePhysics]);
 
   const dismissDockPreview = useCallback(() => {
     hideTooltip();
