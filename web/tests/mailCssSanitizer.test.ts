@@ -1,11 +1,13 @@
 import {
   adaptCssDeclarationsForDark,
+  isLightPaperBgImageUrl,
   parseSimpleCssColor,
   remapColorForDark,
   rewriteShadowRootSelectors,
   sanitizeCssValueUrls,
   sanitizeMailStyleSheet,
   sanitizeSrcset,
+  splitCssDeclarations,
   stripCssAtImports,
 } from '../src/tg/mailCssSanitizer.ts';
 
@@ -154,6 +156,73 @@ assert(
     charcoalSheet.includes('.a { color: #4da3ff; }') &&
     charcoalSheet.includes('.err { color: #991b1b; }'),
   'adaptCssDeclarationsForDark 应准确提亮冷深灰黑正文并保留深蓝链接与深红品牌色区分度'
+);
+
+// 4. Google Play 三段式白色信纸切图（含 Gmail 代理 #email_bottom.png）与防暗色纯白背景贴图剥离回归测试
+assert(
+  isLightPaperBgImageUrl(
+    'https://ci5.googleusercontent.com/proxy/u6KYrqu=s0-d-e1-ft#http://www.gstatic.com/android/market_images/email/email_bottom.png'
+  ),
+  '应识别 Gmail 图片代理 fragment 中的 Google Play 底部白色信纸切图 email_bottom.png'
+);
+assert(
+  isLightPaperBgImageUrl(
+    'https://mktg.spaceship.com/marketing/common/header/white-bg_580x88px.png'
+  ),
+  '应识别防暗色纯白背景贴图 white-bg_580x88px.png'
+);
+assert(
+  !isLightPaperBgImageUrl(
+    'https://services.google.com/fh/files/emails/g1_ai_lite_mod1_hero_bg_d_2x_720x248.png'
+  ) &&
+    !isLightPaperBgImageUrl(
+      'https://www.gstatic.com/gumdrop/files/g1-storage-hero-fill-w1200px-h684px-2x.png'
+    ),
+  '真实彩色 Hero 头图不应被误判为浅白信纸切图'
+);
+
+const gplayBottomStyle = adaptCssDeclarationsForDark(
+  "background:url('https://ci5.googleusercontent.com/proxy/abc=s0#http://www.gstatic.com/android/market_images/email/email_bottom.png') no-repeat;width:100%;height:50px;display:block"
+);
+assert(
+  gplayBottomStyle.includes('background: none') &&
+    gplayBottomStyle.includes('height: 0px'),
+  `Google Play 底部白色封边切图应在暗色下剥离并折叠 50px 空高，实际: ${gplayBottomStyle}`
+);
+
+const spaceshipTileOnWhiteBg = adaptCssDeclarationsForDark(
+  "font-family: Helvetica; background-image: url('https://cdn.example.com/hash_9f82a1.png'); width: 580px;",
+  { hasLightBgContext: true }
+);
+assert(
+  spaceshipTileOnWhiteBg.includes('background-image: none'),
+  `显式浅白 bgcolor 容器上的平铺背景贴图应在暗色下同步剥离，防止盖住暗底产生大白块，实际: ${spaceshipTileOnWhiteBg}`
+);
+
+const iconOnWhiteCard = adaptCssDeclarationsForDark(
+  'background: #ffffff url("https://cdn.example.com/white/badge.png") no-repeat right center;'
+);
+assert(
+  iconOnWhiteCard.includes(
+    'background: #1e1e20 url("https://cdn.example.com/white/badge.png") no-repeat right center'
+  ),
+  `带 no-repeat 的局部装饰图应仅压暗 #ffffff 底色并保持 URL 路径内 /white/ 原样，实际: ${iconOnWhiteCard}`
+);
+
+const g1HeroPreserved = adaptCssDeclarationsForDark(
+  "background: url('https://services.google.com/fh/files/emails/g1_ai_lite_mod1_hero_bg_d_2x_720x248.png'); background-size: 100% 170px; background-repeat: no-repeat;"
+);
+assert(
+  g1HeroPreserved.includes('g1_ai_lite_mod1_hero_bg_d_2x_720x248.png'),
+  'Google One 彩色 Hero 横幅背景图在暗色下应完整保留'
+);
+
+const dataUriDecls = splitCssDeclarations(
+  'background-image: url("data:image/png;base64,iVBORw0KGgo="); color: #333333'
+);
+assert(
+  dataUriDecls.length === 2,
+  'splitCssDeclarations 不应在 data:image/png;base64 的分号处误切分声明'
 );
 
 console.log('mailCssSanitizer unit tests passed');

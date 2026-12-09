@@ -11,6 +11,7 @@ import {
   sanitizeCssValueUrls,
   sanitizeMailStyleSheet,
   sanitizeSrcset,
+  splitCssDeclarations,
   stripCssAtImports,
 } from './mailCssSanitizer';
 import {
@@ -290,7 +291,7 @@ function buildDarkLogoSvgDefsElement(id?: string): SVGSVGElement {
     'style',
     'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none'
   );
-  svg.innerHTML = `<defs><filter id="${DARK_LOGO_SVG_FILTER_ID}" color-interpolation-filters="sRGB"><feColorMatrix in="SourceGraphic" type="matrix" values="-1.15 -1.15 -1.15 0 0.95 -1.16 -1.16 -1.16 0 0.96 -1.18 -1.18 -1.18 0 0.98 0 0 0 0 1" result="darkLift"/><feComponentTransfer in="SourceGraphic" result="opaqueSrc"><feFuncA type="discrete" tableValues="1"/></feComponentTransfer><feComposite in="opaqueSrc" in2="darkLift" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="liftedRgb"/><feComposite in="liftedRgb" in2="SourceGraphic" operator="in"/></filter></defs>`;
+  svg.innerHTML = `<defs><filter id="${DARK_LOGO_SVG_FILTER_ID}" color-interpolation-filters="sRGB"><feColorMatrix in="SourceGraphic" type="matrix" values="1 -1 0 0 0 0 1 -1 0 0 -1 0 1 0 0 0 0 0 0 1" result="chromaParts"/><feColorMatrix in="chromaParts" type="matrix" values="5.5 5.5 5.5 0 -0.66 5.5 5.5 5.5 0 -0.66 5.5 5.5 5.5 0 -0.66 0 0 0 0 1" result="chromaGate"/><feColorMatrix in="SourceGraphic" type="matrix" values="-0.42 -0.42 -0.42 0 0.95 -0.42 -0.42 -0.42 0 0.96 -0.42 -0.42 -0.42 0 0.98 0 0 0 0 1" result="baseLift"/><feComposite in="baseLift" in2="chromaGate" operator="arithmetic" k1="0" k2="1" k3="-1" k4="0" result="darkLift"/><feComponentTransfer in="SourceGraphic" result="opaqueSrc"><feFuncA type="discrete" tableValues="1"/></feComponentTransfer><feComposite in="opaqueSrc" in2="darkLift" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="liftedRgb"/><feComposite in="liftedRgb" in2="SourceGraphic" operator="in"/></filter></defs>`;
   return svg;
 }
 
@@ -364,7 +365,7 @@ function applyDarkLogoFilterIfNeeded(
   if (w < 16 || h < 12 || h > 56 || w > 340) return;
 
   const aspect = w / h;
-  const hasLogoHint = /(?:logo|brand|wordmark)/i.test(metaText);
+  const hasLogoHint = /(?:logo|brand|wordmark|lockup)/i.test(metaText);
   if (aspect >= 1.55 || (hasLogoHint && aspect >= 0.85)) {
     const existingFilter = (img.style.filter || '').trim();
     if (!existingFilter || img.dataset.mhLogoFiltered === '1') {
@@ -377,11 +378,12 @@ function applyDarkLogoFilterIfNeeded(
 function inspectInlineBgAndAdaptStyle(
   safeStyle: string,
   inheritedBgLum: number,
-  isImgTag: boolean
+  isImgTag: boolean,
+  hasRemappedLightBgAttr = false
 ): { style: string; nextBgLum: number; hasExplicitColor: boolean } {
   let nextBgLum = inheritedBgLum;
   let hasExplicitColor = false;
-  const segments = safeStyle.split(';');
+  const segments = splitCssDeclarations(safeStyle);
 
   // 先扫描背景声明，计算当前元素适配后的真实背景亮度
   for (const seg of segments) {
@@ -392,10 +394,12 @@ function inspectInlineBgAndAdaptStyle(
       .slice(colon + 1)
       .replace(/!important/gi, '')
       .trim();
-    if (!rawVal || rawVal.toLowerCase().includes('url(')) continue;
+    if (!rawVal) continue;
+    const hasUrl = rawVal.toLowerCase().includes('url(');
+    if (hasUrl && prop !== 'background') continue;
 
     if (prop === 'background-color' || prop === 'background') {
-      const direct = parseSimpleCssColor(rawVal);
+      const direct = !hasUrl ? parseSimpleCssColor(rawVal) : null;
       if (direct && direct[3] >= 0.05) {
         if (!isImgTag && remapColorForDark(rawVal, true, false)) {
           nextBgLum = 0.13;
@@ -404,8 +408,11 @@ function inspectInlineBgAndAdaptStyle(
           nextBgLum = lum * direct[3] + nextBgLum * (1 - direct[3]);
         }
       } else if (prop === 'background') {
+        const withoutUrls = rawVal.replace(/\burl\s*\([^)]*\)/gi, ' ');
         const tokens =
-          rawVal.match(/#[0-9a-f]{3,8}\b|(?:rgba?|hsla?)\([^)]+\)|\b[a-z]{3,20}\b/gi) || [];
+          withoutUrls.match(
+            /#[0-9a-f]{3,8}\b|(?:rgba?|hsla?)\([^)]+\)|\b[a-z]{3,20}\b/gi
+          ) || [];
         for (const tok of tokens) {
           const p = parseSimpleCssColor(tok);
           if (p && p[3] >= 0.05) {
@@ -446,7 +453,9 @@ function inspectInlineBgAndAdaptStyle(
   }
 
   return {
-    style: adaptCssDeclarationsForDark(safeStyle),
+    style: adaptCssDeclarationsForDark(safeStyle, {
+      hasLightBgContext: hasRemappedLightBgAttr,
+    }),
     nextBgLum,
     hasExplicitColor,
   };
@@ -495,6 +504,28 @@ function enforceComputedContrastGuard(
     }
 
     const bgImg = cs.backgroundImage;
+    if (adaptDarkColors && bgImg && bgImg !== 'none' && bgImg.includes('url(')) {
+      const subtreeText = (el.textContent || '').replace(/\u00a0/g, ' ').trim();
+      if (el.children.length === 0 && subtreeText.length === 0) {
+        const rect = el.getBoundingClientRect();
+        const boxW = rect.width || parseFloat(cs.width) || 0;
+        const boxH = rect.height || parseFloat(cs.height) || 0;
+        // 识别无内容、无子节点的全宽细扁信纸阴影/封边空装饰条（如被邮件代理改写为哈希 URL 的 590x50 底部白条），保留 >80px 的真实 Hero 插画块
+        if (boxH > 0 && boxH <= 80 && boxW >= 240 && boxW / boxH >= 5.5) {
+          el.style.setProperty('background-image', 'none', 'important');
+          el.style.setProperty('height', '0px', 'important');
+          el.style.setProperty('min-height', '0px', 'important');
+          return;
+        }
+      } else if (subtreeText.length > 0 && cs.backgroundRepeat === 'repeat-y') {
+        const bgSize = (cs.backgroundSize || '').trim().toLowerCase();
+        const hasExplicitHeroHeight = /^\S+\s+\d+(?:\.\d+)?px$/.test(bgSize);
+        // 包裹可读正文的纵向无限平铺背景图（repeat-y 信纸中段切片）在暗色下会与翻白文字形成白底白字冲突
+        if (!hasExplicitHeroHeight) {
+          el.style.setProperty('background-image', 'none', 'important');
+        }
+      }
+    }
     if (bgImg && bgImg !== 'none' && bgImg.includes('gradient(')) {
       const rgbMatches = bgImg.match(/rgba?\([^)]+\)|#[0-9a-f]{3,8}\b/gi);
       if (rgbMatches && rgbMatches.length > 0) {
@@ -967,6 +998,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       const cleanEl = document.createElement(targetTag);
       let currentBgLum = inheritedBgLum;
       let hasExplicitColor = false;
+      let hasRemappedLightBgAttr = false;
       let pendingColorAttr: string | null = null;
 
       // 先处理 bgcolor 属性，确立元素基础背景亮度，供后续 style 与子节点继承使用
@@ -976,6 +1008,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
           const mappedBg = remapColorForDark(rawBgAttr, true, true);
           if (mappedBg) {
             currentBgLum = 0.13;
+            hasRemappedLightBgAttr = true;
           } else {
             const p = parseSimpleCssColor(rawBgAttr, true);
             if (p && p[3] >= 0.05) {
@@ -1013,7 +1046,8 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
             const inspected = inspectInlineBgAndAdaptStyle(
               safeStyle,
               currentBgLum,
-              targetTag === 'img'
+              targetTag === 'img',
+              hasRemappedLightBgAttr
             );
             safeStyle = inspected.style;
             currentBgLum = inspected.nextBgLum;

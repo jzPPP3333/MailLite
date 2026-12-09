@@ -596,6 +596,155 @@ export function remapBorderColorForDark(raw: string): string | null {
 const CSS_COLOR_TOKEN_RE =
   /#[0-9a-f]{3,8}\b|(?:rgba?|hsla?)\(\s*[^)]+\)|(?:\b[a-z]{3,20}\b)/gi;
 
+// 识别邮件浅色信纸三段式边框切图（如 Google Play email_top/mid/bottom.png）及防暗色纯白/浅白底贴图（如 white-bg_580x88px.png）
+const LIGHT_PAPER_BG_IMAGE_URL_RE =
+  /(?:^|[/#?_-])(?:(?:email|mail|paper|card|box|shadow|border|frame)[_-]?(?:top|mid|middle|bottom|cap|slice)\.(?:png|gif|jpe?g|webp)(?:$|[?#&])|(?:white|light)[_-]?(?:bg|background|tile|pixel|spacer|fill)(?:[_.\-0-9x]|$)|(?:bg|background)[_-]?(?:white|light)(?:[_.\-0-9x]|$))/i;
+
+const LIGHT_PAPER_CAP_URL_RE =
+  /(?:^|[/#?_-])(?:email|mail|paper|card|box|shadow|border|frame)[_-]?(?:bottom|cap)\.(?:png|gif|jpe?g|webp)(?:$|[?#&])/i;
+
+function cleanRawCssUrlCandidate(rawUrl: string): string {
+  return (rawUrl || '')
+    .trim()
+    .replace(/^url\s*\(/i, '')
+    .replace(/\)$/, '')
+    .trim()
+    .replace(/^(?:&#0*39;|&apos;|&quot;|['"])+|(?:&#0*39;|&apos;|&quot;|['"])+$/gi, '')
+    .replace(/%2f/gi, '/')
+    .trim();
+}
+
+export function isLightPaperBgImageUrl(rawUrl: string): boolean {
+  const cleaned = cleanRawCssUrlCandidate(rawUrl);
+  if (!cleaned || /^data:/i.test(cleaned)) return false;
+  return LIGHT_PAPER_BG_IMAGE_URL_RE.test(cleaned);
+}
+
+export function isLightPaperBottomCapUrl(rawUrl: string): boolean {
+  const cleaned = cleanRawCssUrlCandidate(rawUrl);
+  if (!cleaned || /^data:/i.test(cleaned)) return false;
+  return LIGHT_PAPER_CAP_URL_RE.test(cleaned);
+}
+
+// 引号、注释与圆括号深度感知的 CSS 声明切分器，避免劈断 data:image/...;base64,... 或引号字体名中的分号
+export function splitCssDeclarations(styleText: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let quote: string | null = null;
+  let parenDepth = 0;
+  for (let i = 0; i < styleText.length; i++) {
+    const ch = styleText[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < styleText.length) {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '/' && styleText[i + 1] === '*') {
+      i += 2;
+      while (
+        i < styleText.length &&
+        !(styleText[i] === '*' && styleText[i + 1] === '/')
+      ) {
+        i++;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '(') {
+      parenDepth++;
+    } else if (ch === ')') {
+      if (parenDepth > 0) parenDepth--;
+    } else if (parenDepth === 0 && ch === ';') {
+      parts.push(styleText.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(styleText.slice(start));
+  return parts;
+}
+
+// 仅在 url(...) 括号外部对颜色 token 执行映射，避免误改 URL 路径内的颜色英文单词（如 /white/hero.png）
+function remapColorTokensOutsideUrls(
+  val: string,
+  mapper: (tok: string) => string | null
+): { text: string; changed: boolean; lastMapped: string | null } {
+  let changed = false;
+  let lastMapped: string | null = null;
+  const segments: string[] = [];
+  let cursor = 0;
+  const urlRe = /\burl\s*\(/gi;
+
+  while (cursor < val.length) {
+    urlRe.lastIndex = cursor;
+    const m = urlRe.exec(val);
+    if (!m) {
+      segments.push(
+        val.slice(cursor).replace(CSS_COLOR_TOKEN_RE, (tok) => {
+          const mapped = mapper(tok);
+          if (mapped) {
+            changed = true;
+            lastMapped = mapped;
+            return mapped;
+          }
+          return tok;
+        })
+      );
+      break;
+    }
+    if (m.index > cursor) {
+      segments.push(
+        val.slice(cursor, m.index).replace(CSS_COLOR_TOKEN_RE, (tok) => {
+          const mapped = mapper(tok);
+          if (mapped) {
+            changed = true;
+            lastMapped = mapped;
+            return mapped;
+          }
+          return tok;
+        })
+      );
+    }
+    let depth = 1;
+    let i = m.index + m[0].length;
+    let quote: string | null = null;
+    while (i < val.length && depth > 0) {
+      const c = val[i];
+      if (quote) {
+        if (c === '\\') {
+          i += 2;
+          continue;
+        }
+        if (c === quote) quote = null;
+      } else if (c === '"' || c === "'") {
+        quote = c;
+      } else if (c === '(') {
+        depth++;
+      } else if (c === ')') {
+        depth--;
+      }
+      i++;
+    }
+    segments.push(val.slice(m.index, i));
+    cursor = i;
+  }
+
+  return { text: segments.join(''), changed, lastMapped };
+}
+
+function extractCssUrlsFromValue(val: string): string[] {
+  const urls: string[] = [];
+  replaceBalancedCssFunction(val, /\burl\s*\(/gi, (_header, inner) => {
+    urls.push(inner);
+    return '';
+  });
+  return urls;
+}
+
 // 识别邮件防反色常用的纯浅白渐变（如 linear-gradient(#fff, #fff)）：仅当渐变内全部颜色色标均为浅白底色时统一压暗，保留彩色品牌渐变
 function remapPureLightGradientValue(val: string): string | null {
   if (!/gradient\s*\(/i.test(val) || /url\s*\(/i.test(val)) {
@@ -640,65 +789,240 @@ function remapCompositeColorTokens(
   return changed ? next : null;
 }
 
-export function adaptCssDeclarationsForDark(cssText: string): string {
-  return cssText.replace(
-    /(^|[;{\s])(background-color|background-image|background|color|border(?:-(?:top|right|bottom|left))?(?:-color)?)\s*:\s*([^;}"']+)/gi,
-    (full, prefix: string, prop: string, rawSegment: string) => {
-      let trimmed = rawSegment.trim();
-      let impSuffix = '';
-      if (/!important$/i.test(trimmed)) {
-        impSuffix = ' !important';
-        trimmed = trimmed.replace(/\s*!important$/i, '').trim();
-      }
-      const lowerVal = trimmed.toLowerCase();
-      if (!trimmed || lowerVal.includes('url(')) {
-        return full;
-      }
-      const lowerProp = prop.toLowerCase();
+export interface AdaptCssDarkOptions {
+  hasLightBgContext?: boolean;
+}
 
-      if (lowerVal.includes('gradient(')) {
-        if (lowerProp === 'background' || lowerProp === 'background-image') {
-          const mappedGrad = remapPureLightGradientValue(trimmed);
-          if (mappedGrad) {
-            return `${prefix}${prop}: ${mappedGrad}${impSuffix}`;
-          }
+function adaptSingleDeclarationBlockForDark(
+  blockText: string,
+  hasLightBgContext = false
+): string {
+  const rawDecls = splitCssDeclarations(blockText);
+  let hasRemappedLightBg = hasLightBgContext;
+  let hasNoRepeatOrCover = false;
+  let strippedBottomCap = false;
+
+  // 预扫描同一声明块：识别是否显式带有被压暗的浅白背景色及非平铺修饰（no-repeat / cover / contain）
+  for (const seg of rawDecls) {
+    const colon = seg.indexOf(':');
+    if (colon <= 0) continue;
+    const prop = seg.slice(0, colon).trim().toLowerCase();
+    const val = seg
+      .slice(colon + 1)
+      .replace(/\s*!important\s*$/i, '')
+      .trim();
+    if (!val) continue;
+    const lowerVal = val.toLowerCase();
+
+    if (prop === 'background-repeat' && lowerVal.includes('no-repeat')) {
+      hasNoRepeatOrCover = true;
+    } else if (
+      prop === 'background-size' &&
+      /\b(?:cover|contain)\b/i.test(lowerVal)
+    ) {
+      hasNoRepeatOrCover = true;
+    } else if (prop === 'background' || prop === 'background-color') {
+      if (/\bno-repeat\b/i.test(lowerVal)) {
+        hasNoRepeatOrCover = true;
+      }
+      if (!lowerVal.includes('url(')) {
+        if (remapColorForDark(val, true, false)) {
+          hasRemappedLightBg = true;
+        } else if (prop === 'background') {
+          const outside = remapColorTokensOutsideUrls(val, (tok) =>
+            remapColorForDark(tok, true, false)
+          );
+          if (outside.changed) hasRemappedLightBg = true;
         }
-        return full;
-      }
-
-      if (lowerProp.startsWith('border')) {
-        const directBorder = remapBorderColorForDark(trimmed);
-        if (directBorder) {
-          return `${prefix}${prop}: ${directBorder}${impSuffix}`;
-        }
-        const compBorder = remapCompositeColorTokens(
-          trimmed,
-          remapBorderColorForDark
-        );
-        return compBorder
-          ? `${prefix}${prop}: ${compBorder}${impSuffix}`
-          : full;
-      }
-
-      if (lowerProp === 'background-image') {
-        return full;
-      }
-
-      const isBg =
-        lowerProp === 'background' || lowerProp === 'background-color';
-      const directMapped = remapColorForDark(trimmed, isBg, false);
-      if (directMapped) {
-        return `${prefix}${prop}: ${directMapped}${impSuffix}`;
-      }
-      if (lowerProp === 'background') {
-        const compBg = remapCompositeColorTokens(trimmed, (tok) =>
+      } else if (prop === 'background') {
+        const outside = remapColorTokensOutsideUrls(val, (tok) =>
           remapColorForDark(tok, true, false)
         );
-        return compBg ? `${prefix}${prop}: ${compBg}${impSuffix}` : full;
+        if (outside.changed) hasRemappedLightBg = true;
       }
-      return full;
     }
-  );
+  }
+
+  let anyChanged = false;
+  const adaptedDecls = rawDecls.map((seg) => {
+    const colon = seg.indexOf(':');
+    if (colon <= 0) return seg;
+    const left = seg.slice(0, colon);
+    const prop = left.trim();
+    const lowerProp = prop.toLowerCase();
+    if (
+      !/^(?:background-color|background-image|background|color|border(?:-(?:top|right|bottom|left))?(?:-color)?)$/i.test(
+        lowerProp
+      )
+    ) {
+      return seg;
+    }
+
+    const leadingWSMatch = /^[\s\r\n]*/.exec(left);
+    const leadingWS = leadingWSMatch ? leadingWSMatch[0] : '';
+    let trimmed = seg.slice(colon + 1).trim();
+    let impSuffix = '';
+    if (/!important$/i.test(trimmed)) {
+      impSuffix = ' !important';
+      trimmed = trimmed.replace(/\s*!important$/i, '').trim();
+    }
+    if (!trimmed) return seg;
+    const lowerVal = trimmed.toLowerCase();
+
+    if (lowerVal.includes('url(')) {
+      if (lowerProp !== 'background' && lowerProp !== 'background-image') {
+        return seg;
+      }
+      const urls = extractCssUrlsFromValue(trimmed);
+      const hasPaperUrl =
+        urls.length > 0 && urls.some((u) => isLightPaperBgImageUrl(u));
+      if (urls.some((u) => isLightPaperBottomCapUrl(u))) {
+        strippedBottomCap = true;
+      }
+      const localNoRepeat =
+        hasNoRepeatOrCover || /\bno-repeat\b/i.test(lowerVal);
+      const shouldStripTileOnLightBg =
+        urls.length > 0 && hasRemappedLightBg && !localNoRepeat;
+
+      if (hasPaperUrl || shouldStripTileOnLightBg) {
+        anyChanged = true;
+        if (lowerProp === 'background-image') {
+          return `${leadingWS}${prop}: none${impSuffix}`;
+        }
+        const outside = remapColorTokensOutsideUrls(trimmed, (tok) =>
+          remapColorForDark(tok, true, false)
+        );
+        const replacementBg = outside.lastMapped || 'none';
+        return `${leadingWS}${prop}: ${replacementBg}${impSuffix}`;
+      }
+
+      if (lowerProp === 'background') {
+        const outside = remapColorTokensOutsideUrls(trimmed, (tok) =>
+          remapColorForDark(tok, true, false)
+        );
+        if (outside.changed) {
+          anyChanged = true;
+          return `${leadingWS}${prop}: ${outside.text}${impSuffix}`;
+        }
+      }
+      return seg;
+    }
+
+    if (lowerVal.includes('gradient(')) {
+      if (lowerProp === 'background' || lowerProp === 'background-image') {
+        const mappedGrad = remapPureLightGradientValue(trimmed);
+        if (mappedGrad) {
+          anyChanged = true;
+          return `${leadingWS}${prop}: ${mappedGrad}${impSuffix}`;
+        }
+      }
+      return seg;
+    }
+
+    if (lowerProp.startsWith('border')) {
+      const directBorder = remapBorderColorForDark(trimmed);
+      if (directBorder) {
+        anyChanged = true;
+        return `${leadingWS}${prop}: ${directBorder}${impSuffix}`;
+      }
+      const compBorder = remapCompositeColorTokens(
+        trimmed,
+        remapBorderColorForDark
+      );
+      if (compBorder) {
+        anyChanged = true;
+        return `${leadingWS}${prop}: ${compBorder}${impSuffix}`;
+      }
+      return seg;
+    }
+
+    if (lowerProp === 'background-image') {
+      return seg;
+    }
+
+    const isBg = lowerProp === 'background' || lowerProp === 'background-color';
+    const directMapped = remapColorForDark(trimmed, isBg, false);
+    if (directMapped) {
+      anyChanged = true;
+      return `${leadingWS}${prop}: ${directMapped}${impSuffix}`;
+    }
+    if (lowerProp === 'background') {
+      const compBg = remapCompositeColorTokens(trimmed, (tok) =>
+        remapColorForDark(tok, true, false)
+      );
+      if (compBg) {
+        anyChanged = true;
+        return `${leadingWS}${prop}: ${compBg}${impSuffix}`;
+      }
+    }
+    return seg;
+  });
+
+  // 若剥离了底部信纸阴影封边切片（如 email_bottom.png），同步折叠该装饰条硬编码的 ≤80px 死高度，消除底部多余空白
+  if (strippedBottomCap) {
+    for (let i = 0; i < adaptedDecls.length; i++) {
+      const seg = adaptedDecls[i];
+      const colon = seg.indexOf(':');
+      if (colon <= 0) continue;
+      const left = seg.slice(0, colon);
+      if (left.trim().toLowerCase() !== 'height') continue;
+      const rawH = seg
+        .slice(colon + 1)
+        .replace(/\s*!important\s*$/i, '')
+        .trim();
+      const pxMatch = /^(\d+(?:\.\d+)?)\s*px$/i.exec(rawH);
+      if (pxMatch) {
+        const hPx = parseFloat(pxMatch[1]);
+        if (hPx > 0 && hPx <= 80) {
+          const leadingWS = (/^[\s\r\n]*/.exec(left) || [''])[0];
+          adaptedDecls[i] = `${leadingWS}${left.trim()}: 0px`;
+          anyChanged = true;
+        }
+      }
+    }
+  }
+
+  return anyChanged ? adaptedDecls.join(';') : blockText;
+}
+
+export function adaptCssDeclarationsForDark(
+  cssText: string,
+  options?: AdaptCssDarkOptions
+): string {
+  const hasLightBgContext = Boolean(options?.hasLightBgContext);
+  if (!cssText.includes('{')) {
+    return adaptSingleDeclarationBlockForDark(cssText, hasLightBgContext);
+  }
+  // 兼容直接传入完整或片段 CSS 规则集（如 `.a { color: #111; } .b { background: #fff; }`）
+  let out = '';
+  let cursor = 0;
+  while (cursor < cssText.length) {
+    const openBrace = cssText.indexOf('{', cursor);
+    if (openBrace < 0) {
+      out += adaptSingleDeclarationBlockForDark(
+        cssText.slice(cursor),
+        hasLightBgContext
+      );
+      break;
+    }
+    const closeBrace = cssText.indexOf('}', openBrace + 1);
+    if (closeBrace < 0) {
+      out += cssText.slice(cursor, openBrace + 1);
+      out += adaptSingleDeclarationBlockForDark(
+        cssText.slice(openBrace + 1),
+        hasLightBgContext
+      );
+      break;
+    }
+    out += cssText.slice(cursor, openBrace + 1);
+    out += adaptSingleDeclarationBlockForDark(
+      cssText.slice(openBrace + 1, closeBrace),
+      false
+    );
+    out += '}';
+    cursor = closeBrace + 1;
+  }
+  return out;
 }
 
 // 按顶层（括号与引号外）分隔字符拆分，用于解析逗号分隔的 @media 查询列表
