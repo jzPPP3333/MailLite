@@ -1,6 +1,7 @@
 import {
   partitionMessageAttachments,
   shouldInlineDisplayAttachment,
+  shouldInlineVideoAttachment,
   type AttachmentPreviewMeta,
 } from './attachmentPreview.ts';
 import { extractClipboardFiles } from './clipboardFiles.ts';
@@ -26,18 +27,21 @@ export interface QuotedMessagePreview<
   summaryText: string;
   inlineImages: T[];
   extraImageCount: number;
+  inlineVideos: T[];
+  inlineMedia: T[];
+  extraMediaCount: number;
 }
 
 /**
- * 提取引用回复预览条所需的紧凑摘要与内联图片附件列表（复刻微信引用条「小小高度也能看清」）：
+ * 提取引用回复预览条所需的紧凑摘要与内联媒体附件列表（复刻微信引用条「小小高度也能看清」）：
  * - 优先展示正文摘要/snippet，无正文时回退主题；
- * - 按统一安全光栅图规则过滤可直显缩略图的附件，避免 SVG/大文件误当图片渲染。
+ * - 按统一安全规则过滤可直显缩略图的图片与视频附件，避免 SVG/超大文件误当内联媒体渲染。
  */
 export function extractQuotedMessagePreview<
   T extends AttachmentPreviewMeta & { id: number },
 >(
   msg: QuotedMessagePreviewInput<T>,
-  failedImageIds?: Readonly<Record<number, boolean>>
+  failedMediaIds?: Readonly<Record<number, boolean>>
 ): QuotedMessagePreview<T> {
   const isOutbound = msg.direction === 'outbound';
   const senderLabel = isOutbound
@@ -54,16 +58,17 @@ export function extractQuotedMessagePreview<
   const summaryText =
     rawBody.length > 120 ? `${rawBody.slice(0, 120).trimEnd()}…` : rawBody;
 
-  const { inlineImages } = partitionMessageAttachments(
-    msg.attachments || [],
-    failedImageIds
-  );
+  const { inlineImages, inlineVideos, inlineMedia } =
+    partitionMessageAttachments(msg.attachments || [], failedMediaIds);
 
   return {
     senderLabel,
     summaryText,
     inlineImages,
     extraImageCount: Math.max(0, inlineImages.length - 1),
+    inlineVideos,
+    inlineMedia,
+    extraMediaCount: Math.max(0, inlineMedia.length - 1),
   };
 }
 
@@ -73,6 +78,17 @@ export interface ComposeImageAttachmentItem {
   /** 从 1 开始的图片顺序编号，方便用户在正文中直接对应“如图1 / 如图2” */
   imageOrder: number;
 }
+
+export interface ComposeVideoAttachmentItem {
+  file: File;
+  originalIndex: number;
+  /** 从 1 开始的视频顺序编号 */
+  videoOrder: number;
+}
+
+export type ComposeMediaAttachmentItem =
+  | ({ kind: 'image' } & ComposeImageAttachmentItem)
+  | ({ kind: 'video' } & ComposeVideoAttachmentItem);
 
 export interface ComposeFileAttachmentItem {
   file: File;
@@ -89,7 +105,11 @@ export function extractClipboardImageFiles(
 }
 
 /**
- * 将待发送的 File[] 拆分为「可直显缩略图的图片附件」与「普通文件附件（含 PDF、文档、超大图片或解码失败降级图片）」。
+ * 将待发送的 File[] 拆分为：
+ * - `imageItems`：可直显缩略图的图片附件（保持连续 `imageOrder` 编号）
+ * - `videoItems`：可直显首帧缩略图与灯箱播放的视频附件（保持连续 `videoOrder` 编号）
+ * - `mediaItems`：按原添加顺序保序的待发图片 + 视频联合列表
+ * - `fileItems`：普通文件附件（含 PDF、文档、超大媒体或解码失败降级项）
  * 保留原始列表下标 originalIndex，确保移除操作与发件附件顺序严格一致。
  */
 export function partitionOutgoingFiles(
@@ -97,28 +117,40 @@ export function partitionOutgoingFiles(
   failedFiles?: ReadonlySet<File>
 ): {
   imageItems: ComposeImageAttachmentItem[];
+  videoItems: ComposeVideoAttachmentItem[];
+  mediaItems: ComposeMediaAttachmentItem[];
   fileItems: ComposeFileAttachmentItem[];
 } {
   const imageItems: ComposeImageAttachmentItem[] = [];
+  const videoItems: ComposeVideoAttachmentItem[] = [];
+  const mediaItems: ComposeMediaAttachmentItem[] = [];
   const fileItems: ComposeFileAttachmentItem[] = [];
 
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
     const isFailed = Boolean(failedFiles?.has(file));
-    const canInlineImage =
-      !isFailed &&
-      shouldInlineDisplayAttachment({
-        filename: file.name,
-        content_type: file.type,
-        size: file.size,
-      });
+    const meta = {
+      filename: file.name,
+      content_type: file.type,
+      size: file.size,
+    };
 
-    if (canInlineImage) {
-      imageItems.push({
+    if (!isFailed && shouldInlineDisplayAttachment(meta)) {
+      const item: ComposeImageAttachmentItem = {
         file,
         originalIndex: i,
         imageOrder: imageItems.length + 1,
-      });
+      };
+      imageItems.push(item);
+      mediaItems.push({ kind: 'image', ...item });
+    } else if (!isFailed && shouldInlineVideoAttachment(meta)) {
+      const item: ComposeVideoAttachmentItem = {
+        file,
+        originalIndex: i,
+        videoOrder: videoItems.length + 1,
+      };
+      videoItems.push(item);
+      mediaItems.push({ kind: 'video', ...item });
     } else {
       fileItems.push({
         file,
@@ -127,7 +159,7 @@ export function partitionOutgoingFiles(
     }
   }
 
-  return { imageItems, fileItems };
+  return { imageItems, videoItems, mediaItems, fileItems };
 }
 
 export interface ObjectUrlAdapter {
@@ -143,8 +175,8 @@ export interface FileObjectUrlPool {
 }
 
 /**
- * 管理待发本地图片 File 对象的 Object URL 生命周期：
- * - 同一 File 对象在增删其它附件时保持同一 URL 引用，图片零闪烁；
+ * 管理待发本地媒体 File 对象的 Object URL 生命周期：
+ * - 同一 File 对象在增删其它附件时保持同一 URL 引用，缩略图零闪烁；
  * - 文件被移除或组件卸载时精准调用 revokeObjectURL，杜绝内存泄漏。
  */
 export function createFileObjectUrlPool(

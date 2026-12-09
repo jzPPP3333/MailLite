@@ -19,6 +19,28 @@ import (
 	"mailbox-hub/internal/store"
 )
 
+const (
+	// 单附件按需拉取体积硬上限（64 MB），防止极端超大视频/归档引发内存暴涨或 OOM
+	maxOnDemandAttachmentBytes int64 = 64 * 1024 * 1024
+	// 远端整封邮件原始体积上限（按 64 MB 附件经过 base64 ~4/3 编码膨胀并预留正文/头余量）
+	maxOnDemandRFC822Bytes int64 = maxOnDemandAttachmentBytes*4/3 + 4*1024*1024
+	// 全局并发 IMAP 附件按需拉取槽位上限，防止并发 Range/视频请求挤占内存与连接池
+	maxConcurrentAttachmentFetch = 3
+)
+
+var (
+	// ErrAttachmentPathOutsideDir 表示附件本地路径超出受控缓存目录或经符号链接逃逸
+	ErrAttachmentPathOutsideDir = errors.New("附件本地路径超出受控缓存目录")
+	// ErrAttachmentTooLarge 表示附件或远端邮件体积超过按需拉取安全上限
+	ErrAttachmentTooLarge = errors.New("附件体积超过按需拉取上限")
+)
+
+type attachmentFetchFlight struct {
+	done chan struct{}
+	path string
+	err  error
+}
+
 // Manager 协调所有邮箱账号的实时监听协程、连接测试与大附件按需回源下载
 type Manager struct {
 	store          *store.Store
@@ -41,6 +63,10 @@ type Manager struct {
 	oauthFlowMu       sync.Mutex
 	oauthFlows        map[string]*outlookOAuthFlow
 	oauthTickets      map[string]*outlookOAuthTicket
+
+	attFetchMu  sync.Mutex
+	attInFlight map[int64]*attachmentFetchFlight
+	attFetchSem chan struct{}
 }
 
 // SetDesktopNotifier 配置桌面宿主通知回调；当 desktopManaged 为 true 时，由宿主接管系统通知与自动拷码，跳过旧版 osascript
@@ -116,6 +142,7 @@ func NewManager(st *store.Store, hub *notify.Hub, attachmentsDir string) *Manage
 		ctx:            ctx,
 		cancel:         cancel,
 		workers:        make(map[int64]*AccountWorker),
+		attFetchSem:    make(chan struct{}, maxConcurrentAttachmentFetch),
 	}
 	m.fullGate = newFullSyncGate(maxConcurrentFullSync, func(nextAccountID int64) {
 		m.mu.RLock()
@@ -126,6 +153,14 @@ func NewManager(st *store.Store, hub *notify.Hub, attachmentsDir string) *Manage
 		}
 	})
 	return m
+}
+
+// AttachmentsDir 返回当前管理器受控的本地附件缓存根目录
+func (m *Manager) AttachmentsDir() string {
+	if m == nil {
+		return ""
+	}
+	return m.attachmentsDir
 }
 
 // Start 启动所有已启用邮箱账号的后台监听协程
@@ -785,21 +820,198 @@ func isLikelyOAuthIMAPRejection(err error) bool {
 		strings.Contains(lower, "401")
 }
 
+// resolvePathForContainment 将路径转为绝对路径并尽力解析符号链接；
+// 若目标尚未创建则沿父目录向上解析存在的最近祖先，同时拒绝悬空符号链接。
+func resolvePathForContainment(p string) (string, bool) {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return "", false
+	}
+	absPath, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", false
+	}
+	absPath = filepath.Clean(absPath)
+
+	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
+		return filepath.Clean(resolved), true
+	}
+
+	// 若目标本身是悬空符号链接，无法确认其最终落点，直接拒绝
+	if fi, lErr := os.Lstat(absPath); lErr == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "", false
+	}
+
+	// 目标尚未存在时，向上定位最近的已存在祖先并解析其符号链接（兼容 macOS /var -> /private/var）
+	cur := absPath
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return absPath, true
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if resolvedAncestor, rErr := filepath.EvalSymlinks(cur); rErr == nil {
+			parts := append([]string{resolvedAncestor}, tail...)
+			return filepath.Clean(filepath.Join(parts...)), true
+		}
+	}
+}
+
+// isPathWithinDir 校验 targetPath 在绝对路径与符号链接解析后是否严格位于 baseDir 目录之内
+func isPathWithinDir(targetPath, baseDir string) bool {
+	baseResolved, ok := resolvePathForContainment(baseDir)
+	if !ok {
+		return false
+	}
+	targetResolved, ok := resolvePathForContainment(targetPath)
+	if !ok {
+		return false
+	}
+	rel, err := filepath.Rel(baseResolved, targetResolved)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || filepath.IsAbs(rel) {
+		return false
+	}
+	if strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
+}
+
+// IsPathWithinDir 导出受控目录边界校验，供 HTTP 附件与 EML 读取路径复用
+func IsPathWithinDir(targetPath, baseDir string) bool {
+	return isPathWithinDir(targetPath, baseDir)
+}
+
+func (m *Manager) acquireAttachmentFetchSlot(ctx context.Context) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.attFetchMu.Lock()
+	if m.attFetchSem == nil {
+		m.attFetchSem = make(chan struct{}, maxConcurrentAttachmentFetch)
+	}
+	sem := m.attFetchSem
+	m.attFetchMu.Unlock()
+
+	select {
+	case sem <- struct{}{}:
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				<-sem
+			})
+		}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // FetchAttachmentOnDemand 按需通过只读短连接从 IMAP 下载未缓存的大附件并落盘
 func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attachment) (string, error) {
+	if att == nil {
+		return "", fmt.Errorf("附件参数不能为空")
+	}
 	if att.LocalPath != "" {
-		if _, err := os.Stat(att.LocalPath); err == nil {
+		if !isPathWithinDir(att.LocalPath, m.attachmentsDir) {
+			// 若越界路径在磁盘上真实存在（含符号链接）或缺少远端回源定位，直接拒绝读取；
+			// 仅当旧路径已不存在且具备完整远端定位信息时，视为迁移后的失效缓存重新安全拉取。
+			if _, lErr := os.Lstat(att.LocalPath); lErr == nil || att.PartID == "" || att.MessageUID == 0 {
+				return "", fmt.Errorf("%w: %s", ErrAttachmentPathOutsideDir, filepath.Base(att.LocalPath))
+			}
+		} else if st, err := os.Stat(att.LocalPath); err == nil && st.Mode().IsRegular() {
 			return att.LocalPath, nil
 		}
 	}
 	if att.PartID == "" || att.MessageUID == 0 {
 		return "", fmt.Errorf("附件缺少远端分片定位信息")
 	}
+	if att.Size > maxOnDemandAttachmentBytes {
+		return "", fmt.Errorf("%w（%d 字节，上限 %d MB）", ErrAttachmentTooLarge, att.Size, maxOnDemandAttachmentBytes/(1024*1024))
+	}
+
+	// 按 att.ID 单飞去重：视频预览时浏览器/WKWebView 会并发或连续发起多个 Range 请求，
+	// 共享同一趟 IMAP 下载并原子落盘，避免重复建立 IMAP 连接与竞态写坏本地缓存文件。
+	if att.ID > 0 {
+		m.attFetchMu.Lock()
+		if m.attInFlight == nil {
+			m.attInFlight = make(map[int64]*attachmentFetchFlight)
+		}
+		if existing, ok := m.attInFlight[att.ID]; ok {
+			m.attFetchMu.Unlock()
+			select {
+			case <-existing.done:
+				return existing.path, existing.err
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		flight := &attachmentFetchFlight{done: make(chan struct{})}
+		m.attInFlight[att.ID] = flight
+		m.attFetchMu.Unlock()
+
+		// 使用独立于单个 HTTP Range 探测请求的超时上下文（仅跟随 Manager 生命周期终止），
+		// 避免 WKWebView 取消首个 bytes=0-1 探测请求时连带掐断正在进行的附件拉取。
+		baseCtx := m.ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		fetchCtx, cancel := context.WithTimeout(baseCtx, 150*time.Second)
+		go func() {
+			defer cancel()
+			defer func() {
+				m.attFetchMu.Lock()
+				delete(m.attInFlight, att.ID)
+				m.attFetchMu.Unlock()
+				close(flight.done)
+			}()
+			// 二次确认数据库是否已由刚刚完成的并发请求写入受控目录内的有效缓存路径
+			if att.MessageID > 0 && m.store != nil {
+				if latest, gErr := m.store.GetAttachment(att.MessageID, att.ID); gErr == nil && latest.LocalPath != "" {
+					if isPathWithinDir(latest.LocalPath, m.attachmentsDir) {
+						if st, sErr := os.Stat(latest.LocalPath); sErr == nil && st.Mode().IsRegular() {
+							flight.path = latest.LocalPath
+							return
+						}
+					}
+				}
+			}
+			flight.path, flight.err = m.fetchAttachmentFromIMAP(fetchCtx, att)
+		}()
+
+		select {
+		case <-flight.done:
+			return flight.path, flight.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+
+	return m.fetchAttachmentFromIMAP(ctx, att)
+}
+
+func (m *Manager) fetchAttachmentFromIMAP(ctx context.Context, att *store.Attachment) (string, error) {
+	if att == nil {
+		return "", fmt.Errorf("附件参数不能为空")
+	}
+	if att.Size > maxOnDemandAttachmentBytes {
+		return "", fmt.Errorf("%w（%d 字节，上限 %d MB）", ErrAttachmentTooLarge, att.Size, maxOnDemandAttachmentBytes/(1024*1024))
+	}
 
 	partPath, err := ParsePartPath(att.PartID)
 	if err != nil {
 		return "", err
 	}
+
+	releaseSlot, err := m.acquireAttachmentFetchSlot(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer releaseSlot()
 
 	acc, err := m.store.GetAccount(att.AccountID)
 	if err != nil {
@@ -891,6 +1103,9 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 	}); uErr != nil {
 		return "", fmt.Errorf("定位远端邮件 UID 失败: %w", uErr)
 	}
+	if len(uidBufs) > 0 && uidBufs[0].RFC822Size > maxOnDemandRFC822Bytes {
+		return "", fmt.Errorf("%w（远端邮件体积 %d 字节，超过安全拉取上限）", ErrAttachmentTooLarge, uidBufs[0].RFC822Size)
+	}
 
 	var bufs []*imapclient.FetchMessageBuffer
 	if len(uidBufs) > 0 && uidBufs[0].SeqNum > 0 {
@@ -936,16 +1151,48 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 	if len(rawBytes) == 0 {
 		return "", fmt.Errorf("远端返回的附件内容为空")
 	}
+	if int64(len(rawBytes)) > maxOnDemandRFC822Bytes {
+		return "", fmt.Errorf("%w（编码分片体积 %d 字节，超过安全拉取上限）", ErrAttachmentTooLarge, len(rawBytes))
+	}
 
 	decoded, err := DecodePartBytes(rawBytes, att.Encoding, "")
 	if err != nil {
 		return "", fmt.Errorf("解码附件内容失败: %w", err)
 	}
+	if int64(len(decoded)) > maxOnDemandAttachmentBytes {
+		return "", fmt.Errorf("%w（解码后体积 %d 字节，上限 %d MB）", ErrAttachmentTooLarge, len(decoded), maxOnDemandAttachmentBytes/(1024*1024))
+	}
 
+	if err := os.MkdirAll(m.attachmentsDir, 0o700); err != nil {
+		return "", fmt.Errorf("创建附件缓存目录失败: %w", err)
+	}
 	safeName := sanitizeFilename(att.Filename)
 	fullPath := filepath.Join(m.attachmentsDir, fmt.Sprintf("%d_%d_part_%d_%s", acc.ID, att.MessageUID, att.ID, safeName))
-	if err := os.WriteFile(fullPath, decoded, 0o600); err != nil {
+	if !isPathWithinDir(fullPath, m.attachmentsDir) {
+		return "", fmt.Errorf("%w: %s", ErrAttachmentPathOutsideDir, safeName)
+	}
+	tmpFile, err := os.CreateTemp(m.attachmentsDir, fmt.Sprintf(".att-%d-*.tmp", att.ID))
+	if err != nil {
+		return "", fmt.Errorf("创建附件临时缓存文件失败: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write(decoded); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("写入附件缓存文件失败: %w", err)
+	}
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("设置附件缓存权限失败: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("关闭附件临时缓存文件失败: %w", err)
+	}
+	if err := os.Rename(tmpPath, fullPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("提交附件缓存文件失败: %w", err)
 	}
 
 	_ = m.store.UpdateAttachmentLocalPath(att.ID, fullPath, int64(len(decoded)))

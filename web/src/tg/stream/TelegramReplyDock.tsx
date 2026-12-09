@@ -28,6 +28,10 @@ import {
 } from '../../api/client';
 import { ComposeAttachmentStrip } from '../../components/ComposeAttachmentStrip';
 import {
+  getAttachmentPreviewKind,
+} from '../../components/AttachmentPreviewModal';
+import { VideoThumbnailPreview } from '../../components/VideoThumbnailPreview';
+import {
   FeedbackVersionPicker,
   useFeedbackVersionState,
 } from '../../components/FeedbackVersionPicker';
@@ -1233,16 +1237,29 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
           )}
         </div>
 
-        {/* 按需微信风格引用条：仅主动点击某条邮件「引用回复」时出现，含 36px 小巧清晰引用图片缩略图 */}
+        {/* 按需微信风格引用条：仅主动点击某条邮件「引用回复」时出现，含 36px 小巧清晰引用图片/视频缩略图 */}
         {quotedMsg && quotedPreview && (() => {
-          const firstImg = quotedPreview.inlineImages[0] || null;
+          const firstMedia = quotedPreview.inlineMedia[0] || null;
+          const isFirstMediaVideo = firstMedia
+            ? getAttachmentPreviewKind(firstMedia) === 'video'
+            : false;
           const imgCount = quotedPreview.inlineImages.length;
+          const vidCount = quotedPreview.inlineVideos.length;
           const fallbackSummary =
             quotedPreview.summaryText ||
-            (imgCount > 1
+            (imgCount > 0 && vidCount > 0
+              ? tr(
+                  `[${imgCount} 张图片 · ${vidCount} 个视频]`,
+                  `[${imgCount} images · ${vidCount} videos]`
+                )
+              : imgCount > 1
               ? tr(`[${imgCount} 张图片]`, `[${imgCount} images]`)
               : imgCount === 1
               ? tr('[图片]', '[Image]')
+              : vidCount > 1
+              ? tr(`[${vidCount} 个视频]`, `[${vidCount} videos]`)
+              : vidCount === 1
+              ? tr('[视频]', '[Video]')
               : tr('（无内容）', '(No content)'));
           const senderName =
             quotedPreview.senderLabel || tr('该邮件', 'This message');
@@ -1270,41 +1287,70 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                 </div>
               </button>
 
-              {firstImg && (
+              {firstMedia && (
                 <button
                   type="button"
                   onClick={() =>
-                    onPreviewQuotedAttachment?.(quotedMsg.id, firstImg)
+                    onPreviewQuotedAttachment?.(quotedMsg.id, firstMedia)
                   }
                   title={
                     onPreviewQuotedAttachment
-                      ? tr(
-                          `点击查看引用图片（${firstImg.filename}）`,
-                          `Click to view quoted image (${firstImg.filename})`
-                        )
-                      : firstImg.filename
+                      ? isFirstMediaVideo
+                        ? tr(
+                            `点击播放引用视频（${firstMedia.filename}）`,
+                            `Click to play quoted video (${firstMedia.filename})`
+                          )
+                        : tr(
+                            `点击查看引用图片（${firstMedia.filename}）`,
+                            `Click to view quoted image (${firstMedia.filename})`
+                          )
+                      : firstMedia.filename
                   }
-                  className={`relative shrink-0 h-[36px] min-w-[36px] max-w-[68px] rounded-[6px] overflow-hidden border border-black/[0.09] dark:border-white/[0.14] bg-black/[0.04] dark:bg-white/[0.07] flex items-center justify-center ${
+                  className={`${
+                    isFirstMediaVideo ? 'group/attvid' : ''
+                  } relative shrink-0 h-[36px] ${
+                    isFirstMediaVideo
+                      ? 'w-[54px]'
+                      : 'min-w-[36px] max-w-[68px]'
+                  } rounded-[6px] overflow-hidden border border-black/[0.09] dark:border-white/[0.14] bg-black/[0.04] dark:bg-white/[0.07] flex items-center justify-center ${
                     onPreviewQuotedAttachment
-                      ? 'cursor-zoom-in hover:border-tg-accent/70 transition-colors'
+                      ? isFirstMediaVideo
+                        ? 'cursor-pointer hover:border-tg-accent/70 transition-colors'
+                        : 'cursor-zoom-in hover:border-tg-accent/70 transition-colors'
                       : 'cursor-default'
                   }`}
                 >
-                  <img
-                    src={api.getAttachmentUrl(quotedMsg.id, firstImg.id, true)}
-                    alt={firstImg.filename}
-                    loading="lazy"
-                    decoding="async"
-                    onError={() =>
-                      setFailedQuotedImageIds((prev) =>
-                        prev[firstImg.id] ? prev : { ...prev, [firstImg.id]: true }
-                      )
-                    }
-                    className="block max-h-full max-w-full w-auto h-auto object-contain"
-                  />
-                  {quotedPreview.extraImageCount > 0 && (
+                  {isFirstMediaVideo ? (
+                    <VideoThumbnailPreview
+                      src={api.getAttachmentUrl(quotedMsg.id, firstMedia.id, true)}
+                      variant="quote"
+                      onError={() =>
+                        setFailedQuotedImageIds((prev) =>
+                          prev[firstMedia.id]
+                            ? prev
+                            : { ...prev, [firstMedia.id]: true }
+                        )
+                      }
+                    />
+                  ) : (
+                    <img
+                      src={api.getAttachmentUrl(quotedMsg.id, firstMedia.id, true)}
+                      alt={firstMedia.filename}
+                      loading="lazy"
+                      decoding="async"
+                      onError={() =>
+                        setFailedQuotedImageIds((prev) =>
+                          prev[firstMedia.id]
+                            ? prev
+                            : { ...prev, [firstMedia.id]: true }
+                        )
+                      }
+                      className="block max-h-full max-w-full w-auto h-auto object-contain"
+                    />
+                  )}
+                  {quotedPreview.extraMediaCount > 0 && (
                     <span className="pointer-events-none absolute bottom-0 right-0 px-1 py-[1px] rounded-tl-[4px] bg-black/75 text-white text-[9px] font-semibold leading-none tabular-nums">
-                      +{quotedPreview.extraImageCount}
+                      +{quotedPreview.extraMediaCount}
                     </span>
                   )}
                 </button>

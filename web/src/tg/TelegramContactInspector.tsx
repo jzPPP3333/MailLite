@@ -10,6 +10,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  Film,
   Filter,
   FolderPlus,
   KeyRound,
@@ -43,10 +44,11 @@ import {
 import {
   AttachmentPreviewModal,
   getAttachmentPreviewKind,
-  shouldInlineDisplayAttachment,
+  shouldInlineMediaAttachment,
   type PreviewAttachmentTarget,
 } from '../components/AttachmentPreviewModal';
 import { SenderAvatar } from '../components/SenderAvatar';
+import { VideoThumbnailPreview } from '../components/VideoThumbnailPreview';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
 import { handleAttachmentLinkClick } from '../platform/bridge';
@@ -1270,14 +1272,17 @@ export const TelegramContactInspector: React.FC<
                   att.content_type
                 );
                 const previewKind = getAttachmentPreviewKind(att);
-                const showInlineImg =
-                  !failedImageKeys[itemKey] && shouldInlineDisplayAttachment(att);
+                const isVideo = previewKind === 'video';
+                const showInlineMedia =
+                  !failedImageKeys[itemKey] && shouldInlineMediaAttachment(att);
                 const inlineUrl = api.getAttachmentUrl(msgId, att.id, true);
                 const downloadUrl = api.getAttachmentUrl(msgId, att.id, false);
                 return (
                   <div
                     key={itemKey}
-                    className={`group relative ${cardSurfaceCls} hover:bg-black/[0.03] dark:hover:bg-white/[0.06] transition-colors overflow-hidden`}
+                    className={`group ${
+                      isVideo ? 'group/attvid' : ''
+                    } relative ${cardSurfaceCls} hover:bg-black/[0.03] dark:hover:bg-white/[0.06] transition-colors overflow-hidden`}
                   >
                     <a
                       href={previewKind ? inlineUrl : downloadUrl}
@@ -1285,32 +1290,53 @@ export const TelegramContactInspector: React.FC<
                       onClick={(e) => {
                         if (previewKind) {
                           e.preventDefault();
-                          setPreviewTarget({ messageId: msgId, attachment: att });
+                          const msgAtts = messagesDesc
+                            .find((m) => m.id === msgId)
+                            ?.attachments?.filter((a) => !a.is_inline);
+                          setPreviewTarget({
+                            messageId: msgId,
+                            attachment: att,
+                            attachments: msgAtts,
+                          });
                         } else {
                           handleAttachmentLinkClick(e, msgId, att.id, att.filename);
                         }
                       }}
                       title={
-                        previewKind
+                        isVideo
+                          ? `${att.filename} (${formatTGBytes(att.size)}) · ${tr('点击播放视频', 'Click to play video')}`
+                          : previewKind
                           ? `${att.filename} (${formatTGBytes(att.size)}) · ${tr('点击预览', 'Click to preview')}`
                           : `${att.filename} (${formatTGBytes(att.size)})`
                       }
                       className="p-2 flex flex-col justify-between gap-1.5 h-full min-w-0 cursor-pointer"
                     >
-                      {showInlineImg ? (
+                      {showInlineMedia ? (
                         <div className="h-20 w-full rounded-md bg-slate-50/90 dark:bg-black/35 border border-black/[0.05] dark:border-white/[0.07] flex items-center justify-center overflow-hidden">
-                          <img
-                            src={inlineUrl}
-                            alt={att.filename}
-                            loading="lazy"
-                            decoding="async"
-                            onError={() =>
-                              setFailedImageKeys((prev) =>
-                                prev[itemKey] ? prev : { ...prev, [itemKey]: true }
-                              )
-                            }
-                            className="max-w-full max-h-full w-auto h-auto object-contain"
-                          />
+                          {isVideo ? (
+                            <VideoThumbnailPreview
+                              src={inlineUrl}
+                              variant="inspector"
+                              onError={() =>
+                                setFailedImageKeys((prev) =>
+                                  prev[itemKey] ? prev : { ...prev, [itemKey]: true }
+                                )
+                              }
+                            />
+                          ) : (
+                            <img
+                              src={inlineUrl}
+                              alt={att.filename}
+                              loading="lazy"
+                              decoding="async"
+                              onError={() =>
+                                setFailedImageKeys((prev) =>
+                                  prev[itemKey] ? prev : { ...prev, [itemKey]: true }
+                                )
+                              }
+                              className="max-w-full max-h-full w-auto h-auto object-contain"
+                            />
+                          )}
                         </div>
                       ) : (
                         <div className="flex items-center justify-between gap-1 pr-5.5 pt-0.5 px-0.5">
@@ -1319,9 +1345,11 @@ export const TelegramContactInspector: React.FC<
                           >
                             {badge.ext}
                           </span>
-                          {previewKind && (
+                          {previewKind === 'video' ? (
+                            <Film className="w-3.5 h-3.5 text-[#8e8e93] group-hover:text-tg-accent dark:group-hover:text-tg-accent-soft transition-colors" />
+                          ) : previewKind ? (
                             <Eye className="w-3.5 h-3.5 text-[#8e8e93] group-hover:text-tg-accent dark:group-hover:text-tg-accent-soft transition-colors" />
-                          )}
+                          ) : null}
                         </div>
                       )}
                       <div className="min-w-0 px-0.5">
@@ -1342,7 +1370,7 @@ export const TelegramContactInspector: React.FC<
                       }}
                       title={tr('直接下载原文件', 'Download original file')}
                       className={`absolute top-2.5 right-2.5 z-10 p-1 rounded-md transition-colors ${
-                        showInlineImg
+                        showInlineMedia
                           ? 'bg-slate-950/50 hover:bg-slate-950/75 text-white backdrop-blur-xs opacity-0 group-hover:opacity-100'
                           : 'hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#8e8e93] hover:text-tg-accent dark:hover:text-tg-accent-soft'
                       }`}
