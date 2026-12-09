@@ -389,6 +389,22 @@ export const TelegramContactInspector: React.FC<
         )
       );
 
+    const isInsideNonOverlappingReplyDock = (
+      el: Element,
+      drawerEl: HTMLElement | null
+    ): boolean => {
+      const dockEl = el.closest<HTMLElement>('[data-tg-reply-dock="1"]');
+      if (!dockEl) return false;
+      if (!drawerEl) return true;
+      const islandEl =
+        dockEl.querySelector<HTMLElement>('.tg-dock-shrinkable-island') ||
+        dockEl;
+      const dockRect = islandEl.getBoundingClientRect();
+      const drawerRect = drawerEl.getBoundingClientRect();
+      if (drawerRect.width <= 0 || dockRect.width <= 0) return true;
+      return dockRect.right <= drawerRect.left + 4;
+    };
+
     const handlePointerDown = (ev: PointerEvent) => {
       if (ev.button !== 0) {
         downPos = null;
@@ -417,8 +433,9 @@ export const TelegramContactInspector: React.FC<
       const isTextEntry = isEditableTextEntryElement(textEntryTarget);
 
       const roomStage = target.closest<HTMLElement>('[data-tg-room-stage="1"]');
-      const insideAvoidedReplyDock = Boolean(
-        target.closest('[data-tg-reply-dock="1"]')
+      const insideAvoidedReplyDock = isInsideNonOverlappingReplyDock(
+        target,
+        drawerEl
       );
       const shouldDismiss = shouldAutoDismissInspectorOnPointerUp({
         insideDrawer: Boolean(drawerEl?.contains(target)),
@@ -451,8 +468,9 @@ export const TelegramContactInspector: React.FC<
       if (!target) return;
       const drawerEl = drawerRef.current;
       const roomStage = target.closest<HTMLElement>('[data-tg-room-stage="1"]');
-      const insideAvoidedReplyDock = Boolean(
-        target.closest('[data-tg-reply-dock="1"]')
+      const insideAvoidedReplyDock = isInsideNonOverlappingReplyDock(
+        target,
+        drawerEl
       );
       if (
         shouldAutoDismissInspectorOnFocusOrInput({
