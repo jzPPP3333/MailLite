@@ -64,6 +64,10 @@ import {
   type PreviewAttachmentTarget,
 } from './AttachmentPreviewModal';
 import { MailSandboxFrame } from './MailSandboxFrame';
+import {
+  ATTACHMENT_THUMB_HEIGHT_PRESETS,
+  resolveAttachmentThumbPresetKey,
+} from '../utils/attachmentPreview';
 import { MessageAttachmentTray } from './MessageAttachmentTray';
 import { SenderAvatar } from './SenderAvatar';
 
@@ -110,9 +114,12 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   const {
     defaultBodyMode,
     allowRemoteImages: defaultAllowRemoteImages,
+    attachmentThumbHeight,
     setDefaultBodyMode,
     setAllowRemoteImages: setGlobalAllowRemoteImages,
+    setAttachmentThumbHeight,
   } = useMailDisplayPrefs();
+  const activeThumbPreset = resolveAttachmentThumbPresetKey(attachmentThumbHeight);
   const [bodyMode, setBodyMode] = useState<DefaultMailBodyMode>(defaultBodyMode);
   const viewMode: 'html' | 'text' = bodyMode === 'plain' ? 'text' : 'html';
   const [copiedOTP, setCopiedOTP] = useState(false);
@@ -796,6 +803,50 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                       )}
                     </span>
                   </button>
+                </div>
+
+                {/* 附件图片高度快捷调节（小 / 中 / 大，双向同步系统设置滑块） */}
+                <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
+                <div className="px-1.5 py-1 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 px-1">
+                    <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-tg-subtle">
+                      {tr('图片高度', 'Image Height')}
+                    </span>
+                    <span className="text-[10.5px] font-mono tabular-nums text-slate-400 dark:text-tg-subtle">
+                      {attachmentThumbHeight}px
+                    </span>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label={tr('图片高度', 'Image Height')}
+                    className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-white/[0.08]"
+                  >
+                    {ATTACHMENT_THUMB_HEIGHT_PRESETS.map((preset) => {
+                      const active = activeThumbPreset === preset.key;
+                      const label =
+                        preset.key === 'compact'
+                          ? tr('小', 'Small')
+                          : preset.key === 'standard'
+                          ? tr('中', 'Medium')
+                          : tr('大', 'Large');
+                      return (
+                        <button
+                          key={preset.key}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setAttachmentThumbHeight(preset.height)}
+                          title={`${label} · ${preset.height}px`}
+                          className={`py-1 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-white dark:bg-tg-elevated-alt text-slate-900 dark:text-white shadow-2xs'
+                              : 'text-slate-500 dark:text-tg-muted hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {/* 翻译开启时的子项控制 */}

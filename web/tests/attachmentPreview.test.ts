@@ -1,12 +1,19 @@
 import {
+  ATTACHMENT_THUMB_HEIGHT_DEFAULT,
+  ATTACHMENT_THUMB_HEIGHT_MAX,
+  ATTACHMENT_THUMB_HEIGHT_MIN,
   MAX_INLINE_IMAGE_PREVIEW_BYTES,
   MAX_INLINE_VIDEO_PREVIEW_BYTES,
   buildVideoPosterSrc,
+  computeAttachmentThumbMetrics,
+  cycleAttachmentThumbHeightPreset,
   filterVisibleMessageAttachments,
   formatMediaDuration,
   getAttachmentPreviewKind,
+  normalizeAttachmentThumbHeight,
   partitionMessageAttachments,
   resolveAttachmentChipMeta,
+  resolveAttachmentThumbPresetKey,
   resolveBubbleTextShellState,
   resolvePreviewGallery,
   shouldInlineDisplayAttachment,
@@ -473,6 +480,83 @@ const genericChip = resolveAttachmentChipMeta('README', 'application/octet-strea
 assert(
   genericChip.tone === 'generic' && genericChip.extLabel === 'FILE',
   'Unknown file without extension should fallback to generic FILE tone'
+);
+
+// 11. 附件图片/视频缩略图自定义高度归一化、预设切换与几何推导
+assert(
+  normalizeAttachmentThumbHeight(null) === ATTACHMENT_THUMB_HEIGHT_DEFAULT &&
+    normalizeAttachmentThumbHeight(undefined) === ATTACHMENT_THUMB_HEIGHT_DEFAULT &&
+    normalizeAttachmentThumbHeight('') === ATTACHMENT_THUMB_HEIGHT_DEFAULT &&
+    normalizeAttachmentThumbHeight('abc') === ATTACHMENT_THUMB_HEIGHT_DEFAULT &&
+    normalizeAttachmentThumbHeight(NaN) === ATTACHMENT_THUMB_HEIGHT_DEFAULT,
+  'Invalid or empty thumbnail height should fallback to default (78px)'
+);
+assert(
+  normalizeAttachmentThumbHeight(12) === ATTACHMENT_THUMB_HEIGHT_MIN &&
+    normalizeAttachmentThumbHeight('30') === ATTACHMENT_THUMB_HEIGHT_MIN &&
+    normalizeAttachmentThumbHeight(500) === ATTACHMENT_THUMB_HEIGHT_MAX &&
+    normalizeAttachmentThumbHeight('999') === ATTACHMENT_THUMB_HEIGHT_MAX &&
+    normalizeAttachmentThumbHeight('63.6') === 64,
+  'Thumbnail height should clamp within [40, 200] and round cleanly'
+);
+
+assert(
+  resolveAttachmentThumbPresetKey(48) === 'compact' &&
+    resolveAttachmentThumbPresetKey(78) === 'standard' &&
+    resolveAttachmentThumbPresetKey(128) === 'large' &&
+    resolveAttachmentThumbPresetKey(96) === 'custom',
+  'Preset resolver should distinguish compact/standard/large/custom accurately'
+);
+
+assert(
+  cycleAttachmentThumbHeightPreset(48) === 78 &&
+    cycleAttachmentThumbHeightPreset(56) === 78 &&
+    cycleAttachmentThumbHeightPreset(78) === 128 &&
+    cycleAttachmentThumbHeightPreset(96) === 128 &&
+    cycleAttachmentThumbHeightPreset(128) === 48 &&
+    cycleAttachmentThumbHeightPreset(180) === 48,
+  'Command palette preset cycling should loop 48 -> 78 -> 128 -> 48'
+);
+
+const compactMetrics = computeAttachmentThumbMetrics(44, 'bubble-tray');
+assert(
+  compactMetrics.height === 44 &&
+    compactMetrics.minWidth === 44 &&
+    compactMetrics.maxWidth === 77 &&
+    compactMetrics.borderRadius === 10 &&
+    compactMetrics.compactOverlay === true &&
+    compactMetrics.videoThumbVariant === 'compose',
+  'Compact 44px metrics should use tight overlay, 10px radius, and compose-sized video play button'
+);
+
+const defaultBubbleMetrics = computeAttachmentThumbMetrics(78, 'bubble-tray');
+assert(
+  defaultBubbleMetrics.height === 78 &&
+    defaultBubbleMetrics.minWidth === 78 &&
+    defaultBubbleMetrics.maxWidth === 137 &&
+    defaultBubbleMetrics.skeletonWidth === 84 &&
+    defaultBubbleMetrics.videoWidth === 125 &&
+    defaultBubbleMetrics.borderRadius === 14 &&
+    defaultBubbleMetrics.compactOverlay === false &&
+    defaultBubbleMetrics.videoThumbVariant === 'detail',
+  'Default 78px bubble metrics should preserve v1.3.6 visual proportions'
+);
+
+const largeDetailMetrics = computeAttachmentThumbMetrics(160, 'detail');
+assert(
+  largeDetailMetrics.height === 160 &&
+    largeDetailMetrics.maxWidth === 280 &&
+    largeDetailMetrics.detailListMaxHeight === 340 &&
+    largeDetailMetrics.borderRadius === 12 &&
+    largeDetailMetrics.videoThumbVariant === 'bubble',
+  'Large 160px detail metrics should scale container max-height and video play button cleanly'
+);
+
+const inspectorLowMetrics = computeAttachmentThumbMetrics(40, 'inspector');
+const inspectorHighMetrics = computeAttachmentThumbMetrics(200, 'inspector');
+assert(
+  inspectorLowMetrics.height === 52 && inspectorHighMetrics.height === 144,
+  'Inspector grid thumbnails should stay within safe [52, 144] bounds'
 );
 
 console.log('attachmentPreview tests passed');

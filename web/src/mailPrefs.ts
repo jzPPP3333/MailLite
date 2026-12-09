@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useState } from 'react';
+import {
+  ATTACHMENT_THUMB_HEIGHT_DEFAULT,
+  normalizeAttachmentThumbHeight,
+} from './utils/attachmentPreview';
 
 export type DefaultMailBodyMode = 'original' | 'rich' | 'plain';
 
 const DEFAULT_BODY_MODE_KEY = 'mh_default_body_mode';
 const LEGACY_PREFER_RICH_KEY = 'mh_prefer_rich_mail';
 const ALLOW_REMOTE_IMAGES_KEY = 'mh_allow_remote_images';
+const ATTACHMENT_THUMB_HEIGHT_KEY = 'mh_attachment_thumb_height';
 const MAIL_PREFS_EVENT = 'mh:mail-prefs-change';
 
 export interface MailDisplayPrefs {
   defaultBodyMode: DefaultMailBodyMode;
   allowRemoteImages: boolean;
+  attachmentThumbHeight: number;
 }
 
 function normalizeBodyMode(raw: string | null, legacyRich: string | null): DefaultMailBodyMode {
@@ -27,15 +33,18 @@ export function readMailDisplayPrefs(): MailDisplayPrefs {
     const rawMode = localStorage.getItem(DEFAULT_BODY_MODE_KEY);
     const legacyRich = localStorage.getItem(LEGACY_PREFER_RICH_KEY);
     const rawImg = localStorage.getItem(ALLOW_REMOTE_IMAGES_KEY);
+    const rawThumbH = localStorage.getItem(ATTACHMENT_THUMB_HEIGHT_KEY);
     return {
       defaultBodyMode: normalizeBodyMode(rawMode, legacyRich),
       // 默认开启外链图片展示
       allowRemoteImages: rawImg === null ? true : rawImg !== '0',
+      attachmentThumbHeight: normalizeAttachmentThumbHeight(rawThumbH),
     };
   } catch {
     return {
       defaultBodyMode: 'rich',
       allowRemoteImages: true,
+      attachmentThumbHeight: ATTACHMENT_THUMB_HEIGHT_DEFAULT,
     };
   }
 }
@@ -53,6 +62,10 @@ export function writeMailDisplayPrefs(
       patch.allowRemoteImages !== undefined
         ? patch.allowRemoteImages
         : cur.allowRemoteImages,
+    attachmentThumbHeight:
+      patch.attachmentThumbHeight !== undefined
+        ? normalizeAttachmentThumbHeight(patch.attachmentThumbHeight)
+        : cur.attachmentThumbHeight,
   };
   try {
     localStorage.setItem(DEFAULT_BODY_MODE_KEY, next.defaultBodyMode);
@@ -63,6 +76,10 @@ export function writeMailDisplayPrefs(
     localStorage.setItem(
       ALLOW_REMOTE_IMAGES_KEY,
       next.allowRemoteImages ? '1' : '0'
+    );
+    localStorage.setItem(
+      ATTACHMENT_THUMB_HEIGHT_KEY,
+      String(next.attachmentThumbHeight)
     );
   } catch {
     // ignore storage quota errors
@@ -96,10 +113,16 @@ export function useMailDisplayPrefs() {
     setPrefs(writeMailDisplayPrefs({ allowRemoteImages: val }));
   }, []);
 
+  const setAttachmentThumbHeight = useCallback((height: number) => {
+    setPrefs(writeMailDisplayPrefs({ attachmentThumbHeight: height }));
+  }, []);
+
   return {
     defaultBodyMode: prefs.defaultBodyMode,
     allowRemoteImages: prefs.allowRemoteImages,
+    attachmentThumbHeight: prefs.attachmentThumbHeight,
     setDefaultBodyMode,
     setAllowRemoteImages,
+    setAttachmentThumbHeight,
   };
 }
