@@ -423,7 +423,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       setPreviewTarget({
         messageId: detail.id,
         attachment: att,
-        attachments: detail.attachments,
+        attachments: downloadableAttachments,
       });
       return;
     }

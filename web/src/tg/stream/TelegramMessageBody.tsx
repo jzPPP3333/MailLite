@@ -535,6 +535,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                         setLoadedImageIds((prev) =>
                           prev[att.id] ? prev : { ...prev, [att.id]: true }
                         );
+                        queueMicrotask(() => onContentResize());
                       }
                     }}
                     src={inlineUrl}
@@ -545,6 +546,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                       setLoadedImageIds((prev) =>
                         prev[att.id] ? prev : { ...prev, [att.id]: true }
                       );
+                      onContentResize();
                     }}
                     onError={() => {
                       setFailedImageIds((prev) =>
