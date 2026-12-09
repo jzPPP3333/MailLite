@@ -123,6 +123,22 @@ func (s *Server) handleGetMessageHTML(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(safeDoc))
 }
 
+func (s *Server) attachmentsDir() string {
+	if s.manager != nil {
+		if dir := strings.TrimSpace(s.manager.AttachmentsDir()); dir != "" {
+			return dir
+		}
+	}
+	if s.cfg != nil {
+		return strings.TrimSpace(s.cfg.AttachmentsDir())
+	}
+	return ""
+}
+
+func (s *Server) isAttachmentPathAllowed(localPath string) bool {
+	return mail.IsPathWithinDir(localPath, s.attachmentsDir())
+}
+
 func (s *Server) buildMessageEMLBytes(ctx context.Context, id int64) (string, []byte, error) {
 	if s.store == nil {
 		return "", nil, errors.New("服务存储未就绪")
@@ -136,7 +152,9 @@ func (s *Server) buildMessageEMLBytes(ctx context.Context, id int64) (string, []
 	for _, att := range detail.Attachments {
 		localPath := att.LocalPath
 		if localPath != "" {
-			if _, statErr := os.Stat(localPath); statErr != nil {
+			if !s.isAttachmentPathAllowed(localPath) {
+				localPath = ""
+			} else if st, statErr := os.Stat(localPath); statErr != nil || !st.Mode().IsRegular() {
 				localPath = ""
 			}
 		}
@@ -146,7 +164,7 @@ func (s *Server) buildMessageEMLBytes(ctx context.Context, id int64) (string, []
 				localPath = fetched
 			}
 		}
-		if localPath == "" {
+		if localPath == "" || !s.isAttachmentPathAllowed(localPath) {
 			continue
 		}
 		rawBytes, rErr := os.ReadFile(localPath)
@@ -251,7 +269,19 @@ func (s *Server) handleDownloadAttachment(w http.ResponseWriter, r *http.Request
 	}
 	localPath, err := s.manager.FetchAttachmentOnDemand(r.Context(), att)
 	if err != nil {
+		if errors.Is(err, mail.ErrAttachmentPathOutsideDir) {
+			writeError(w, http.StatusForbidden, "附件路径超出受控目录边界")
+			return
+		}
+		if errors.Is(err, mail.ErrAttachmentTooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, err.Error())
+			return
+		}
 		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if !s.isAttachmentPathAllowed(localPath) {
+		writeError(w, http.StatusForbidden, "附件路径超出受控目录边界")
 		return
 	}
 
@@ -265,6 +295,10 @@ func (s *Server) handleDownloadAttachment(w http.ResponseWriter, r *http.Request
 	info, err := f.Stat()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !info.Mode().IsRegular() {
+		writeError(w, http.StatusForbidden, "不支持读取非普通附件文件")
 		return
 	}
 
@@ -300,13 +334,13 @@ func (s *Server) handleDownloadAttachment(w http.ResponseWriter, r *http.Request
 		!strings.Contains(rawCT, "svg") &&
 		!strings.Contains(rawCT, "xml") &&
 		!strings.Contains(rawCT, "script") {
-		outCT = att.ContentType
+		outCT = rawCT
 	}
 
 	if safeInlinePDF {
 		w.Header().Set("Content-Security-Policy", "default-src 'self' blob: data:; object-src 'self' blob:; style-src 'unsafe-inline'; script-src 'none';")
 	} else if safeInlineVideo {
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; media-src 'self' blob: data:; img-src 'self' data:; style-src 'unsafe-inline'; object-src 'none'; script-src 'none';")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; media-src 'self' blob: data:; img-src 'self' data:; style-src 'unsafe-inline'; object-src 'none'; script-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self';")
 	} else {
 		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline';")
 	}

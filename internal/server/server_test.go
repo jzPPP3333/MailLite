@@ -1961,7 +1961,11 @@ func TestDownloadAttachmentVideoInlineAndRangeSupport(t *testing.T) {
 	if gotDisp := inlineRec.Header().Get("Content-Disposition"); !strings.HasPrefix(gotDisp, "inline;") {
 		t.Fatalf("expected inline disposition, got %q", gotDisp)
 	}
-	if csp := inlineRec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "media-src 'self' blob: data:") || !strings.Contains(csp, "script-src 'none'") {
+	if csp := inlineRec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "media-src 'self' blob: data:") ||
+		!strings.Contains(csp, "script-src 'none'") ||
+		!strings.Contains(csp, "base-uri 'none'") ||
+		!strings.Contains(csp, "form-action 'none'") ||
+		!strings.Contains(csp, "frame-ancestors 'self'") {
 		t.Fatalf("unexpected video inline CSP: %q", csp)
 	}
 
@@ -2002,14 +2006,91 @@ func TestDownloadAttachmentVideoInlineAndRangeSupport(t *testing.T) {
 		t.Fatalf("expected attachment disposition without inline=1, got %q", gotDisp)
 	}
 
-	// 5. 空 Content-Type 的 .mov 请求 ?inline=1 识别为 video/quicktime
-	movURL := "http://127.0.0.1:18898/api/messages/" + jsonNumber(msgID) + "/attachments/" + jsonNumber(detail.Attachments[1].ID) + "?inline=1"
-	movReq := httptest.NewRequest(http.MethodGet, movURL, nil)
+	// 5. 空 Content-Type 的 .mov 请求 ?inline=1 识别为 video/quicktime 并带加固视频 CSP
+	movBaseURL := "http://127.0.0.1:18898/api/messages/" + jsonNumber(msgID) + "/attachments/" + jsonNumber(detail.Attachments[1].ID)
+	movReq := httptest.NewRequest(http.MethodGet, movBaseURL+"?inline=1", nil)
 	movReq.RemoteAddr = "127.0.0.1:52015"
 	movRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(movRec, movReq)
 	if movRec.Code != http.StatusOK || movRec.Header().Get("Content-Type") != "video/quicktime" {
 		t.Fatalf("expected MOV inline video/quicktime, got code=%d ct=%q", movRec.Code, movRec.Header().Get("Content-Type"))
+	}
+	if csp := movRec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "base-uri 'none'") ||
+		!strings.Contains(csp, "form-action 'none'") ||
+		!strings.Contains(csp, "frame-ancestors 'self'") {
+		t.Fatalf("unexpected MOV inline CSP: %q", csp)
+	}
+
+	// 6. 空 Content-Type 的 .mov 不带 ?inline=1 下载时，必须保留推断出的 video/quicktime（绝不覆写为空串）且维持 attachment + sandbox CSP
+	movDlReq := httptest.NewRequest(http.MethodGet, movBaseURL, nil)
+	movDlReq.RemoteAddr = "127.0.0.1:52016"
+	movDlRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(movDlRec, movDlReq)
+	if movDlRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for MOV attachment download, got %d", movDlRec.Code)
+	}
+	if gotCT := movDlRec.Header().Get("Content-Type"); gotCT != "video/quicktime" {
+		t.Fatalf("expected MOV non-inline download Content-Type video/quicktime, got %q", gotCT)
+	}
+	if gotDisp := movDlRec.Header().Get("Content-Disposition"); !strings.HasPrefix(gotDisp, "attachment;") {
+		t.Fatalf("expected MOV non-inline attachment disposition, got %q", gotDisp)
+	}
+	if csp := movDlRec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") {
+		t.Fatalf("expected sandbox CSP for non-inline MOV download, got %q", csp)
+	}
+
+	// 7. 越界本地路径与目录内符号链接逃逸必须返回 403 且绝不泄露外部文件内容
+	outsideSecretPath := filepath.Join(tmpDir, "outside-secret.txt")
+	if err := os.WriteFile(outsideSecretPath, []byte("TOP-SECRET-OUTSIDE-CONTENT"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkEscapePath := filepath.Join(cfg.AttachmentsDir(), "escape-link.mp4")
+	if err := os.Symlink(outsideSecretPath, symlinkEscapePath); err != nil {
+		t.Fatal(err)
+	}
+	escapeMsgID, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:      acc.ID,
+		UID:            122,
+		Subject:        "Path traversal guard test",
+		FromAddress:    "attacker@example.com",
+		ReceivedAt:     time.Now(),
+		HasAttachments: true,
+		Attachments: []store.Attachment{
+			{
+				PartID:      "2",
+				Filename:    "outside.mp4",
+				ContentType: "video/mp4",
+				Size:        26,
+				LocalPath:   outsideSecretPath,
+			},
+			{
+				PartID:      "3",
+				Filename:    "escape-link.mp4",
+				ContentType: "video/mp4",
+				Size:        26,
+				LocalPath:   symlinkEscapePath,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	escapeDetail, err := st.GetMessage(escapeMsgID)
+	if err != nil || len(escapeDetail.Attachments) != 2 {
+		t.Fatalf("expected 2 escape test attachments, err=%v", err)
+	}
+	for idx, att := range escapeDetail.Attachments {
+		u := "http://127.0.0.1:18898/api/messages/" + jsonNumber(escapeMsgID) + "/attachments/" + jsonNumber(att.ID) + "?inline=1"
+		req := httptest.NewRequest(http.MethodGet, u, nil)
+		req.RemoteAddr = "127.0.0.1:52017"
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("escape case %d (%s): expected 403 Forbidden, got %d (%s)", idx, att.Filename, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "TOP-SECRET-OUTSIDE-CONTENT") {
+			t.Fatalf("escape case %d leaked outside file contents", idx)
+		}
 	}
 }
 

@@ -194,10 +194,39 @@ assert(
   'Oversized MP4 over 25MB should stay as compact file card'
 );
 
+const unknownSizeMp4 = {
+  id: 206,
+  filename: 'unknown-size.mp4',
+  content_type: 'video/mp4',
+  size: 0,
+};
+assert(
+  getAttachmentPreviewKind(unknownSizeMp4) === 'video',
+  'Unknown-size MP4 is still previewable in modal on explicit click'
+);
+assert(
+  shouldInlineVideoAttachment(unknownSizeMp4) === false &&
+    shouldInlineMediaAttachment(unknownSizeMp4) === false,
+  'Unknown-size (0) MP4 must NOT auto-inline probe metadata'
+);
+assert(
+  shouldInlineVideoAttachment({
+    filename: 'missing-size.mp4',
+    content_type: 'video/mp4',
+  }) === false &&
+    shouldInlineVideoAttachment({
+      filename: 'negative-size.mp4',
+      content_type: 'video/mp4',
+      size: -100,
+    }) === false,
+  'Missing or negative size video must NOT auto-inline probe'
+);
+
 const mixedMediaList = [
   { id: 301, filename: 'shot.png', content_type: 'image/png', size: 120000 },
   { id: 302, filename: 'demo.mp4', content_type: 'video/mp4', size: 700000 },
   hugeMp4,
+  unknownSizeMp4,
   pdfAtt,
 ];
 const mixedSplit = partitionMessageAttachments(mixedMediaList);
@@ -207,8 +236,8 @@ assert(
     mixedSplit.inlineMedia.length === 2 &&
     mixedSplit.inlineMedia[0].id === 301 &&
     mixedSplit.inlineMedia[1].id === 302 &&
-    mixedSplit.fileAttachments.length === 2,
-  'Mixed attachments should preserve inlineMedia order and keep oversized video & PDF in fileAttachments'
+    mixedSplit.fileAttachments.length === 3,
+  'Mixed attachments should preserve inlineMedia order and keep oversized/unknown-size video & PDF in fileAttachments'
 );
 
 const failedVideoSplit = partitionMessageAttachments(mixedMediaList, { 302: true });
@@ -222,13 +251,41 @@ assert(
 assert(
   buildVideoPosterSrc('/api/messages/1/attachments/2?inline=1') ===
     '/api/messages/1/attachments/2?inline=1#t=0.001',
-  'buildVideoPosterSrc should append #t=0.001'
+  'buildVideoPosterSrc should append #t=0.001 for same-origin path'
 );
 assert(
   buildVideoPosterSrc('/api/messages/1/attachments/2?inline=1#t=2') ===
     '/api/messages/1/attachments/2?inline=1#t=2',
   'buildVideoPosterSrc should not duplicate existing fragment'
 );
+assert(
+  buildVideoPosterSrc('blob:http://127.0.0.1:18893/0123-abcd') ===
+    'blob:http://127.0.0.1:18893/0123-abcd#t=0.001',
+  'buildVideoPosterSrc should allow blob: URLs and append #t=0.001'
+);
+assert(
+  buildVideoPosterSrc('blob:http://127.0.0.1:18893/0123-abcd#t=1') ===
+    'blob:http://127.0.0.1:18893/0123-abcd#t=1',
+  'buildVideoPosterSrc should preserve existing fragment on blob: URLs'
+);
+for (const unsafeUrl of [
+  '',
+  '   ',
+  'https://evil.example/video.mp4',
+  'http://evil.example/video.mp4',
+  '//evil.example/video.mp4',
+  '/\\evil.example/video.mp4',
+  'javascript:alert(1)',
+  'data:video/mp4;base64,AAAA',
+  'file:///etc/passwd',
+  'relative/video.mp4',
+  'blob:',
+]) {
+  assert(
+    buildVideoPosterSrc(unsafeUrl) === '',
+    `buildVideoPosterSrc should reject unsafe URL: ${JSON.stringify(unsafeUrl)}`
+  );
+}
 assert(formatMediaDuration(0) === '' && formatMediaDuration(NaN) === '', 'Invalid duration returns empty');
 assert(formatMediaDuration(0.4) === '0:01', 'Sub-second video clamps to 0:01');
 assert(formatMediaDuration(65) === '1:05', '65s formats as 1:05');

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Film, Play } from 'lucide-react';
 import {
   buildVideoPosterSrc,
@@ -17,7 +17,8 @@ export interface VideoThumbnailPreviewProps {
 /**
  * 统一的轻量视频首帧缩略预览组件：
  * - 使用 `preload="metadata"` + `#t=0.001` 仅探测首帧与时长，不在消息流中自动播放或拖垮带宽；
- * - 首帧解码前展示克制胶片占位底板与播放徽章，解码失败自动触发 `onError` 回退普通文件卡片；
+ * - 首帧解码前展示克制胶片占位底板与播放徽章，解码失败或非法协议自动触发 `onError` 回退普通文件卡片；
+ * - 卸载或切换源时显式暂停并清空 `src` 释放 WKWebView 硬件解码管线；
  * - 首帧就绪后叠加居中毛玻璃播放图标与右下角等宽时长角标。
  */
 export const VideoThumbnailPreview: React.FC<VideoThumbnailPreviewProps> = ({
@@ -27,28 +28,73 @@ export const VideoThumbnailPreview: React.FC<VideoThumbnailPreviewProps> = ({
   onReady,
   onError,
 }) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const readyFiredRef = useRef(false);
+  const onReadyRef = useRef(onReady);
+  const onErrorRef = useRef(onError);
+  onReadyRef.current = onReady;
+  onErrorRef.current = onError;
+
   const [frameReady, setFrameReady] = useState(false);
   const [durationLabel, setDurationLabel] = useState('');
-
-  useEffect(() => {
-    setFrameReady(false);
-    setDurationLabel('');
-  }, [src]);
 
   const posterSrc = buildVideoPosterSrc(src);
   const isMini = variant === 'compose' || variant === 'quote';
 
-  const handleMeta = (e: React.SyntheticEvent<HTMLVideoElement>) => {
-    const dur = formatMediaDuration(e.currentTarget.duration);
+  useEffect(() => {
+    readyFiredRef.current = false;
+    setFrameReady(false);
+    setDurationLabel('');
+
+    if (!posterSrc) {
+      onErrorRef.current?.();
+      return;
+    }
+
+    const el = videoRef.current;
+    if (el && el.readyState >= 2) {
+      const dur = formatMediaDuration(el.duration);
+      if (dur) {
+        setDurationLabel(dur);
+      }
+      setFrameReady(true);
+      if (!readyFiredRef.current) {
+        readyFiredRef.current = true;
+        onReadyRef.current?.();
+      }
+    }
+
+    return () => {
+      if (el) {
+        try {
+          el.pause();
+          el.removeAttribute('src');
+          el.load();
+        } catch {
+          // 忽略卸载阶段媒体管线重置异常
+        }
+      }
+    };
+  }, [posterSrc]);
+
+  const syncDuration = (el: HTMLVideoElement) => {
+    const dur = formatMediaDuration(el.duration);
     if (dur) {
       setDurationLabel(dur);
     }
   };
 
+  const handleMeta = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    syncDuration(e.currentTarget);
+  };
+
   const handleLoadedData = (e: React.SyntheticEvent<HTMLVideoElement>) => {
-    handleMeta(e);
+    syncDuration(e.currentTarget);
     setFrameReady(true);
-    onReady?.();
+    if (!readyFiredRef.current) {
+      readyFiredRef.current = true;
+      onReadyRef.current?.();
+    }
   };
 
   const videoSizeCls =
@@ -56,9 +102,7 @@ export const VideoThumbnailPreview: React.FC<VideoThumbnailPreviewProps> = ({
       ? fillContainer
         ? 'w-full h-full object-cover'
         : 'max-w-full max-h-[220px] min-w-[180px] min-h-[104px] w-auto h-auto object-contain'
-      : variant === 'detail' || variant === 'inspector'
-      ? 'w-full h-full object-cover'
-      : 'block max-h-full max-w-full w-auto h-auto object-cover';
+      : 'w-full h-full object-cover';
 
   return (
     <div className="relative w-full h-full flex items-center justify-center bg-slate-900/92 dark:bg-black/75 overflow-hidden">
@@ -68,21 +112,27 @@ export const VideoThumbnailPreview: React.FC<VideoThumbnailPreviewProps> = ({
         </div>
       )}
 
-      <video
-        src={posterSrc}
-        muted
-        playsInline
-        preload="metadata"
-        disablePictureInPicture
-        tabIndex={-1}
-        aria-hidden="true"
-        onLoadedMetadata={handleMeta}
-        onLoadedData={handleLoadedData}
-        onError={() => onError?.()}
-        className={`block pointer-events-none transition-opacity duration-150 ${videoSizeCls} ${
-          frameReady ? 'opacity-100' : 'opacity-0'
-        }`}
-      />
+      {posterSrc && (
+        <video
+          key={posterSrc}
+          ref={videoRef}
+          src={posterSrc}
+          muted
+          playsInline
+          preload="metadata"
+          disablePictureInPicture
+          tabIndex={-1}
+          aria-hidden="true"
+          onLoadedMetadata={handleMeta}
+          onLoadedData={handleLoadedData}
+          onCanPlay={handleLoadedData}
+          onSeeked={handleLoadedData}
+          onError={() => onErrorRef.current?.()}
+          className={`block pointer-events-none transition-opacity duration-150 ${videoSizeCls} ${
+            frameReady ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      )}
 
       {/* 居中半透明毛玻璃播放按钮 */}
       <span

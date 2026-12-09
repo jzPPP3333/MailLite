@@ -87,7 +87,8 @@ export function shouldInlineDisplayAttachment(
 /**
  * 判断附件是否应在消息卡片/气泡/待发附件条中直接内联显示视频封面缩略图：
  * - 仅限浏览器原生高兼容视频格式（MP4/M4V/WebM/MOV/OGV）；
- * - 超过 25 MB 的超大视频自动回退为紧凑文件卡片（仍保留点击灯箱播放与下载能力）。
+ * - 仅当明确已知正数体积且不超过 25 MB 时允许自动内联探测首帧；
+ * - 未知大小（`size <= 0` 或缺失）与超过 25 MB 的超大视频统一回退为紧凑文件卡片，待用户主动点击加载或下载。
  */
 export function shouldInlineVideoAttachment(
   att: AttachmentPreviewMeta
@@ -96,7 +97,7 @@ export function shouldInlineVideoAttachment(
     return false;
   }
   const size = typeof att.size === 'number' ? att.size : 0;
-  return size <= 0 || size <= MAX_INLINE_VIDEO_PREVIEW_BYTES;
+  return size > 0 && size <= MAX_INLINE_VIDEO_PREVIEW_BYTES;
 }
 
 /**
@@ -111,10 +112,23 @@ export function shouldInlineMediaAttachment(
 /**
  * 为 `<video preload="metadata">` 附加 `#t=0.001` 媒体片段锚点，
  * 促使 Safari / macOS WKWebView 与 Chromium 主动解码并绘制首帧画面而非空白黑框。
+ * 协议白名单：仅放行同源相对路径（单 `/` 开头且非 `//` / `/\`）或 `blob:` 本地对象 URL，
+ * 其余非法或外部协议一律返回空字符串以触发调用方降级。
  */
 export function buildVideoPosterSrc(url: string): string {
   const trimmed = (url || '').trim();
-  if (!trimmed || trimmed.includes('#')) {
+  if (!trimmed) {
+    return '';
+  }
+  const isSameOriginRelative =
+    trimmed.startsWith('/') &&
+    !trimmed.startsWith('//') &&
+    !trimmed.startsWith('/\\');
+  const isBlobUrl = /^blob:\S+/i.test(trimmed);
+  if (!isSameOriginRelative && !isBlobUrl) {
+    return '';
+  }
+  if (trimmed.includes('#')) {
     return trimmed;
   }
   return `${trimmed}#t=0.001`;

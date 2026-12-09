@@ -55,6 +55,8 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
   const [failedFiles, setFailedFiles] = useState<Set<File>>(() => new Set());
   const [urlMap, setUrlMap] = useState<Map<File, string>>(() => new Map());
   const [previewFile, setPreviewFile] = useState<File | null>(null);
+  const [previewVideoError, setPreviewVideoError] = useState(false);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
 
   // 清理已移出列表的 failedFiles 引用，避免集合无限增长
   useEffect(() => {
@@ -151,16 +153,38 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
     });
   };
 
-  if (!forwardedHint && files.length === 0) {
-    return null;
-  }
-
   const isDock = variant === 'dock';
   const activePreviewItem =
     previewIndex >= 0 ? mediaItems[previewIndex] : null;
   const activePreviewUrl = activePreviewItem
     ? urlMap.get(activePreviewItem.file) || ''
     : '';
+  const activePreviewKind = activePreviewItem?.kind ?? null;
+
+  // 待发视频灯箱切项、关闭或移除时显式暂停并释放媒体管线，防止残留声音与解码器泄漏
+  useEffect(() => {
+    setPreviewVideoError(false);
+    if (activePreviewKind !== 'video' || !activePreviewUrl) {
+      return;
+    }
+    const videoEl = previewVideoRef.current;
+    return () => {
+      if (videoEl) {
+        try {
+          videoEl.pause();
+          videoEl.removeAttribute('src');
+          videoEl.load();
+        } catch {
+          // 忽略卸载阶段媒体管线重置异常
+        }
+      }
+    };
+  }, [activePreviewKind, activePreviewUrl]);
+
+  if (!forwardedHint && files.length === 0) {
+    return null;
+  }
+
   const activeOrderBadge = activePreviewItem
     ? activePreviewItem.kind === 'video'
       ? tr(
@@ -467,14 +491,28 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
                 className="relative max-w-full max-h-full flex items-center justify-center"
               >
                 {activePreviewItem.kind === 'video' ? (
-                  <video
-                    key={activePreviewUrl}
-                    src={activePreviewUrl}
-                    controls
-                    autoPlay
-                    playsInline
-                    className="max-w-[90vw] max-h-[82vh] min-w-[260px] min-h-[160px] rounded-xl bg-black shadow-2xl outline-none"
-                  />
+                  previewVideoError ? (
+                    <div className="px-6 py-5 rounded-2xl bg-tg-panel/95 border border-white/12 text-center space-y-2.5 max-w-sm">
+                      <Film className="w-6 h-6 text-sky-300/80 mx-auto" />
+                      <p className="text-xs text-white/85 leading-relaxed">
+                        {tr(
+                          '当前浏览器暂不支持直接播放此待发视频编码，仍可正常作为原文件附件发送',
+                          'This video codec cannot be played inline here. You can still send it as a regular file attachment.'
+                        )}
+                      </p>
+                    </div>
+                  ) : (
+                    <video
+                      key={activePreviewUrl}
+                      ref={previewVideoRef}
+                      src={activePreviewUrl}
+                      controls
+                      autoPlay
+                      playsInline
+                      onError={() => setPreviewVideoError(true)}
+                      className="max-w-[90vw] max-h-[82vh] min-w-[260px] min-h-[160px] rounded-xl bg-black shadow-2xl outline-none"
+                    />
+                  )
                 ) : (
                   <img
                     src={activePreviewUrl}
