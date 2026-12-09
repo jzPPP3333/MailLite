@@ -1,11 +1,15 @@
 import {
   buildComposePresetFromDetail,
   canMessageReplyAll,
+  canSubmitReplyDock,
   extractEmailAddresses,
   formatReplySubject,
   normalizeMailSubjectTopic,
+  resolveComposeSubjectDefaults,
+  resolveComposeSubmitReplyToMsgId,
   resolveInboundReplyAddress,
   resolveReplyDockContinuationAnchor,
+  resolveReplyDockEffectiveSubject,
   resolveReplyDockReplyToMsgId,
   resolveReplyDockTargetEmail,
 } from '../src/utils/mailReply.ts';
@@ -308,6 +312,142 @@ function makeDetail(overrides: Partial<MessageDetail> = {}): MessageDetail {
     isNewTopicMode: false,
   });
   assert(channelAnchor === null, 'channel 模式未点引用时不应自动绑定锚点');
+}
+
+// 6. 主题框默认留空、提交自动回退 Re: 主题与防空发校验
+{
+  // 未输入主题且非新话题模式时，自动回退默认 Re: 主题
+  assert(
+    resolveReplyDockEffectiveSubject({
+      manualSubject: '',
+      defaultContinuedSubject: 'Re: 反馈：主题默认留空',
+      isNewTopicMode: false,
+    }) === 'Re: 反馈：主题默认留空',
+    '留空主题时应自动使用默认 Re: 主题'
+  );
+
+  // 手动输入新主题时直接覆盖，无需先删除 Re:
+  assert(
+    resolveReplyDockEffectiveSubject({
+      manualSubject: '  下周版本计划  ',
+      defaultContinuedSubject: 'Re: 反馈：主题默认留空',
+      isNewTopicMode: false,
+    }) === '下周版本计划',
+    '手动输入主题应优先于默认 Re: 主题'
+  );
+
+  // 新话题模式下不自动回退 Re: 主题
+  assert(
+    resolveReplyDockEffectiveSubject({
+      manualSubject: '',
+      defaultContinuedSubject: 'Re: 反馈：主题默认留空',
+      isNewTopicMode: true,
+    }) === '',
+    '新话题模式下留空主题不应回退旧 Re: 主题'
+  );
+
+  // 防空白误发：留空主题 + 留空正文 + 无附件，即便有默认 Re: 也不允许发送
+  assert(
+    canSubmitReplyDock({
+      manualSubject: '',
+      defaultContinuedSubject: 'Re: 反馈：主题默认留空',
+      replyText: '   ',
+      attachmentCount: 0,
+      isNewTopicMode: false,
+      sending: false,
+    }) === false,
+    '留空主题且正文与附件全空时不应激活发送按钮'
+  );
+
+  // 留空主题 + 有正文时允许自动使用 Re: 发送
+  assert(
+    canSubmitReplyDock({
+      manualSubject: '',
+      defaultContinuedSubject: 'Re: 反馈：主题默认留空',
+      replyText: '收到，已安排优化',
+      attachmentCount: 0,
+      isNewTopicMode: false,
+      sending: false,
+    }) === true,
+    '留空主题但有回复正文时应允许自动补全 Re: 发送'
+  );
+
+  // 留空主题 + 仅有附件（如粘贴截图）时也允许发送
+  assert(
+    canSubmitReplyDock({
+      manualSubject: '',
+      defaultContinuedSubject: 'Re: 反馈：主题默认留空',
+      replyText: '',
+      attachmentCount: 1,
+      isNewTopicMode: false,
+      sending: false,
+    }) === true,
+    '留空主题但有附件时应允许自动补全 Re: 发送'
+  );
+
+  // 手填主题时保留“正文可选”发送能力
+  assert(
+    canSubmitReplyDock({
+      manualSubject: '请查收',
+      defaultContinuedSubject: '',
+      replyText: '',
+      attachmentCount: 0,
+      isNewTopicMode: true,
+      sending: false,
+    }) === true,
+    '手动填写主题时应允许无正文直接发送'
+  );
+
+  // 独立写信弹窗：reply / reply_all 默认输入框留空并把 Re: 转为 fallbackSubject
+  const replyDefaults = resolveComposeSubjectDefaults({
+    mode: 'reply',
+    initialSubject: 'Re: 原邮件主题',
+  });
+  assert(
+    replyDefaults.initialInputSubject === '' &&
+      replyDefaults.fallbackSubject === 'Re: 原邮件主题',
+    '回复弹窗默认主题输入框应为空，Re: 主题仅作留空回退'
+  );
+
+  // 独立写信弹窗：forward 保持原有 Fwd: 预填
+  const fwdDefaults = resolveComposeSubjectDefaults({
+    mode: 'forward',
+    initialSubject: 'Fwd: 原邮件主题',
+  });
+  assert(
+    fwdDefaults.initialInputSubject === 'Fwd: 原邮件主题' &&
+      fwdDefaults.fallbackSubject === '',
+    '转发弹窗应保持 Fwd: 主题预填'
+  );
+
+  // 从回复栏展开的 compose 弹窗：留空延续旧话题保留 replyToMsgId，手改新话题自动断链
+  assert(
+    resolveComposeSubmitReplyToMsgId({
+      mode: 'compose',
+      effectiveSubject: 'Re: 原邮件主题',
+      fallbackSubject: 'Re: 原邮件主题',
+      replyToMsgId: 88,
+    }) === 88,
+    '展开写信窗未改话题时应保留 replyToMsgId'
+  );
+  assert(
+    resolveComposeSubmitReplyToMsgId({
+      mode: 'compose',
+      effectiveSubject: '另一个全新话题',
+      fallbackSubject: 'Re: 原邮件主题',
+      replyToMsgId: 88,
+    }) === undefined,
+    '展开写信窗改写为全新话题时应自动断开旧 replyToMsgId'
+  );
+  assert(
+    resolveComposeSubmitReplyToMsgId({
+      mode: 'reply',
+      effectiveSubject: '改写后的回复主题',
+      fallbackSubject: 'Re: 原邮件主题',
+      replyToMsgId: 88,
+    }) === 88,
+    '显式回复弹窗模式应保留原 replyToMsgId'
+  );
 }
 
 console.log('mailReply tests passed.');

@@ -38,6 +38,8 @@ import {
   buildComposePresetFromDetail,
   canMessageReplyAll,
   extractEmailAddresses,
+  resolveComposeSubjectDefaults,
+  resolveComposeSubmitReplyToMsgId,
   type ComposeMode,
   type ComposePresetState,
 } from '../utils/mailReply';
@@ -65,6 +67,7 @@ export interface TelegramComposeModalProps {
   defaultTo?: string;
   initialCc?: string;
   initialSubject?: string;
+  fallbackSubject?: string;
   initialBody?: string;
   initialFiles?: File[];
   initialFeedbackVersion?: FeedbackVersionSelection | null;
@@ -134,6 +137,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   defaultTo = '',
   initialCc = '',
   initialSubject = '',
+  fallbackSubject = '',
   initialBody = '',
   initialFiles,
   initialFeedbackVersion = null,
@@ -161,6 +165,14 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   const isFeedbackRecipient = extractEmailAddresses(to).some((addr) =>
     isOfficialFeedbackEmail(addr)
   );
+  const {
+    initialInputSubject,
+    fallbackSubject: resolvedFallbackSubject,
+  } = resolveComposeSubjectDefaults({
+    mode,
+    initialSubject,
+    fallbackSubject,
+  });
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const toInputRef = useRef<HTMLInputElement | null>(null);
@@ -375,11 +387,10 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       const explicitTo = defaultTo.trim();
       const hasExplicitInlineDraft =
         mode === 'compose' &&
-        !replyToMsgId &&
         !forwardFromMsgId &&
         Boolean(
           initialBody.trim() ||
-            initialSubject.trim() ||
+            initialInputSubject.trim() ||
             incomingFiles.length > 0
         );
 
@@ -424,8 +435,8 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         setShowBcc(Boolean(loadedDraft.bcc?.trim()));
         setSubject(
           hasExplicitInlineDraft
-            ? initialSubject.trim()
-              ? initialSubject
+            ? initialInputSubject.trim()
+              ? initialInputSubject
               : loadedDraft.subject || ''
             : loadedDraft.subject || ''
         );
@@ -447,7 +458,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         setBcc('');
         setShowCc(Boolean(initialCc.trim()));
         setShowBcc(false);
-        setSubject(initialSubject);
+        setSubject(initialInputSubject);
         setBody(initialBody);
         feedbackVersionState.applyExternalSelection(
           initialFeedbackVersion ?? null
@@ -508,11 +519,11 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
 
       const resolvedInitialSubj = loadedDraft
         ? hasExplicitInlineDraft
-          ? initialSubject.trim()
-            ? initialSubject
+          ? initialInputSubject.trim()
+            ? initialInputSubject
             : loadedDraft.subject || ''
           : loadedDraft.subject || ''
-        : initialSubject;
+        : initialInputSubject;
 
       window.setTimeout(() => {
         if (mode === 'reply' || mode === 'reply_all') {
@@ -524,7 +535,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           }
         } else if (!explicitTo && !loadedDraft?.to?.trim()) {
           toInputRef.current?.focus();
-        } else if (!resolvedInitialSubj.trim()) {
+        } else if (!resolvedInitialSubj.trim() && !resolvedFallbackSubject) {
           subjectInputRef.current?.focus();
         } else {
           bodyTextareaRef.current?.focus();
@@ -542,7 +553,8 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     defaultAccountId,
     defaultTo,
     initialCc,
-    initialSubject,
+    initialInputSubject,
+    resolvedFallbackSubject,
     initialBody,
     initialFiles,
     initialFeedbackVersion,
@@ -639,7 +651,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     setBcc('');
     setShowCc(Boolean(initialCc.trim()));
     setShowBcc(false);
-    setSubject(initialSubject);
+    setSubject(initialInputSubject);
     setBody(initialBody);
     feedbackVersionState.resetToDetected();
   };
@@ -732,7 +744,8 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       toInputRef.current?.focus();
       return;
     }
-    if (!subject.trim()) {
+    const effectiveSubject = subject.trim() || resolvedFallbackSubject;
+    if (!effectiveSubject) {
       setErrMsg(tr('请填写邮件主题', 'Please enter an email subject'));
       subjectInputRef.current?.focus();
       return;
@@ -746,20 +759,26 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       for (const f of files) {
         atts.push(await fileToOutgoingAttachment(f));
       }
+      const effectiveReplyToMsgId = resolveComposeSubmitReplyToMsgId({
+        mode,
+        effectiveSubject,
+        fallbackSubject: resolvedFallbackSubject,
+        replyToMsgId,
+      });
       const outgoing = isFeedbackRecipient
         ? applyFeedbackVersionToOutgoing(
-            subject.trim(),
+            effectiveSubject,
             body,
             feedbackVersionState.selection,
             {
               isReply:
                 mode === 'reply' ||
                 mode === 'reply_all' ||
-                Boolean(replyToMsgId),
+                Boolean(effectiveReplyToMsgId),
               tr,
             }
           )
-        : { subject: subject.trim(), body };
+        : { subject: effectiveSubject, body };
       const sent = await api.sendMail({
         account_id: fromAccountId,
         to: to.trim(),
@@ -767,7 +786,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         bcc: showBcc && bcc.trim() ? bcc.trim() : undefined,
         subject: outgoing.subject,
         text_body: outgoing.body,
-        reply_to_msg_id: replyToMsgId || undefined,
+        reply_to_msg_id: effectiveReplyToMsgId,
         forward_from_msg_id: forwardFromMsgId || undefined,
         attachments: atts.length > 0 ? atts : undefined,
       });
@@ -1077,7 +1096,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             <input
               ref={subjectInputRef}
               type="text"
-              required
+              required={!resolvedFallbackSubject}
               value={subject}
               onChange={(e) => {
                 markDirty();
@@ -1098,7 +1117,22 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                   bodyTextareaRef.current?.focus();
                 }
               }}
-              placeholder={tr('请输入邮件主题（必填）', 'Subject (required)')}
+              placeholder={
+                resolvedFallbackSubject
+                  ? tr(
+                      `留空自动使用：${resolvedFallbackSubject}`,
+                      `Default: ${resolvedFallbackSubject}`
+                    )
+                  : tr('请输入邮件主题（必填）', 'Subject (required)')
+              }
+              title={
+                resolvedFallbackSubject
+                  ? tr(
+                      `留空将自动使用「${resolvedFallbackSubject}」；直接输入即可改写主题`,
+                      `Leave blank to auto-use "${resolvedFallbackSubject}"; type to override`
+                    )
+                  : undefined
+              }
               className="flex-1 min-w-0 py-1 bg-transparent text-slate-900 dark:text-white font-medium placeholder:font-normal placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none"
             />
           </div>

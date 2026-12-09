@@ -180,6 +180,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [composeDefaultAccountId, setComposeDefaultAccountId] = useState<number | undefined>(undefined);
   const [composeInitialCc, setComposeInitialCc] = useState('');
   const [composeInitialSubject, setComposeInitialSubject] = useState('');
+  const [composeFallbackSubject, setComposeFallbackSubject] = useState('');
   const [composeInitialBody, setComposeInitialBody] = useState('');
   const [composeInitialFiles, setComposeInitialFiles] = useState<File[]>([]);
   const [composeReplyToMsgId, setComposeReplyToMsgId] = useState<number | undefined>(undefined);
@@ -787,6 +788,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       setComposeInitialCc(options?.initialCc ?? '');
       setComposeInitialBody(draftBody);
       setComposeInitialSubject(draftSubject);
+      setComposeFallbackSubject(options?.fallbackSubject ?? '');
       setComposeInitialFiles(draftFiles);
       setComposeReplyToMsgId(options?.replyToMsgId);
       setComposeForwardFromMsgId(options?.forwardFromMsgId);
@@ -1864,6 +1866,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             defaultTo={composeDefaultTo}
             initialCc={composeInitialCc}
             initialSubject={composeInitialSubject}
+            fallbackSubject={composeFallbackSubject}
             initialBody={composeInitialBody}
             initialFiles={composeInitialFiles}
             replyToMsgId={composeReplyToMsgId}
@@ -1875,6 +1878,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
               setComposeMode('compose');
               setComposeInitialCc('');
               setComposeInitialSubject('');
+              setComposeFallbackSubject('');
               setComposeInitialBody('');
               setComposeInitialFiles([]);
               setComposeReplyToMsgId(undefined);
