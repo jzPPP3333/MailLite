@@ -4,6 +4,7 @@ import {
   hasNonCommonGlobalTenant,
   isOutlookAccountEndpoint,
   isPublicCompatOutlookClientId,
+  resolveEffectiveOutlookClientId,
   resolveEffectiveTenantLabel,
   resolveTenantForSubmit,
   resolveTenantSelectValue,
@@ -325,6 +326,59 @@ function assert(cond: unknown, msg: string): void {
     }) === false,
     'already auto-collapsed panel must not be re-collapsed'
   );
+
+  // 开箱零注册默认解析：浏览器模式未配置时自动回落 Thunderbird 公共兼容 ID；导入 Token 模式不隐式填充
+  {
+    const freshBrowser = resolveEffectiveOutlookClientId({
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: '',
+      inputSource: 'browser',
+      preferCustomApp: false,
+    });
+    assert(
+      freshBrowser.clientId === OUTLOOK_PUBLIC_COMPAT_CLIENT_ID &&
+        freshBrowser.isImplicitPublicCompat === true,
+      'fresh browser flow without clientId should default to public compat profile'
+    );
+
+    const customOptIn = resolveEffectiveOutlookClientId({
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: '',
+      inputSource: 'browser',
+      preferCustomApp: true,
+    });
+    assert(
+      customOptIn.clientId === '' && customOptIn.isImplicitPublicCompat === false,
+      'preferCustomApp=true must allow entering custom Entra client id without implicit fallback'
+    );
+
+    const tokenMode = resolveEffectiveOutlookClientId({
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: '',
+      inputSource: 'token',
+      preferCustomApp: false,
+    });
+    assert(
+      tokenMode.clientId === '' && tokenMode.isImplicitPublicCompat === false,
+      'import refresh token mode must never implicitly inject third-party client id'
+    );
+
+    const withGlobal = resolveEffectiveOutlookClientId({
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: '11111111-2222-3333-4444-555555555555',
+      inputSource: 'browser',
+      preferCustomApp: false,
+    });
+    assert(
+      withGlobal.clientId === '11111111-2222-3333-4444-555555555555' &&
+        withGlobal.isImplicitPublicCompat === false,
+      'configured global/official clientId must always take precedence over public compat fallback'
+    );
+  }
 }
 
 console.log('outlookOAuthState tests passed');

@@ -29,6 +29,7 @@ import {
   hasNonCommonGlobalTenant,
   isOutlookTenantPreset,
   isPublicCompatOutlookClientId,
+  resolveEffectiveOutlookClientId,
   resolveEffectiveTenantLabel,
   resolveTenantForSubmit,
   resolveTenantSelectValue,
@@ -128,12 +129,23 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
   inputCls,
 }) => {
   const { tr } = useI18n();
-  const effectiveClientId = useMemo(
+  const [preferCustomApp, setPreferCustomApp] = useState<boolean>(false);
+  const { clientId: effectiveClientId, isImplicitPublicCompat } = useMemo(
     () =>
-      clientId.trim() ||
-      editingAccount?.oauth_client_id?.trim() ||
-      globalClientId.trim(),
-    [clientId, editingAccount?.oauth_client_id, globalClientId]
+      resolveEffectiveOutlookClientId({
+        inputClientId: clientId,
+        editingAccountClientId: editingAccount?.oauth_client_id,
+        globalClientId,
+        inputSource,
+        preferCustomApp,
+      }),
+    [
+      clientId,
+      editingAccount?.oauth_client_id,
+      globalClientId,
+      inputSource,
+      preferCustomApp,
+    ]
   );
   const effectiveTenant = useMemo(
     () => resolveEffectiveTenantLabel(tenant, globalTenant),
@@ -198,6 +210,13 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
     }
   }, [effectiveClientId, missingClientPromptMode]);
 
+  // 切换到导入 Refresh Token 且无可用 Client ID 时自动展开配置区提醒匹配签发应用
+  useEffect(() => {
+    if (inputSource === 'token' && !effectiveClientId) {
+      setAppConfigOpen(true);
+    }
+  }, [inputSource, effectiveClientId]);
+
   // 切换编辑账号时取消旧账号未完成的后端监听并重置临时 Flow 状态
   useEffect(() => {
     const switched = prevAccountIdRef.current !== editingAccount?.id;
@@ -220,6 +239,7 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
     setStartingMode(null);
     setFlowError('');
     setMissingClientPromptMode(null);
+    setPreferCustomApp(false);
     setManualCallbackOpen(false);
     setManualCallbackInput('');
     setSubmittingManual(false);
@@ -326,7 +346,18 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
     }
   };
 
+  const switchToCustomEntraApp = () => {
+    setPreferCustomApp(true);
+    if (isPublicCompatOutlookClientId(clientId)) {
+      onClientIdChange('');
+    }
+    setAppConfigOpen(true);
+    setSelfHostGuideOpen(true);
+    setFlowError('');
+  };
+
   const applyPublicCompatConfig = () => {
+    setPreferCustomApp(false);
     onClientIdChange(OUTLOOK_PUBLIC_COMPAT_CLIENT_ID);
     const cleanTenant = tenant.trim();
     if (
@@ -410,7 +441,9 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
     }
 
     const submitClientId =
-      overrideClientId || clientId.trim() || undefined;
+      overrideClientId ||
+      clientId.trim() ||
+      (isImplicitPublicCompat ? OUTLOOK_PUBLIC_COMPAT_CLIENT_ID : undefined);
     const submitClientSecret =
       overrides?.clientSecret !== undefined
         ? overrides.clientSecret.trim() || undefined
@@ -420,6 +453,8 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
     const submitTenant =
       overrides?.tenant !== undefined
         ? overrides.tenant.trim()
+        : isImplicitPublicCompat && hasNonCommonGlobalTenant(globalTenant) && !tenant.trim()
+        ? 'common'
         : resolveTenantForSubmit(
             tenant,
             globalTenant,
@@ -752,12 +787,21 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
                 </button>
               </div>
               {usingPublicCompat && (
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed px-0.5">
-                  {tr(
-                    '当前使用 Mozilla Thunderbird 开源公共兼容配置：微软授权确认页将显示「Mozilla Thunderbird」，凭证仅在本地直连微软，不经任何第三方服务器。',
-                    'Using the Mozilla Thunderbird public compatibility profile: Microsoft consent will show "Mozilla Thunderbird". Tokens stay local and connect directly to Microsoft.'
-                  )}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed px-0.5">
+                  <span>
+                    {tr(
+                      '免注册模式（Mozilla Thunderbird 开源公共兼容配置）：授权确认页将显示「Mozilla Thunderbird」，数据仅本地直连微软。',
+                      'No-setup mode (Mozilla Thunderbird public profile): Microsoft consent will show "Mozilla Thunderbird"; tokens stay local.'
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={switchToCustomEntraApp}
+                    className="text-blue-600 dark:text-blue-400 hover:underline font-medium shrink-0 cursor-pointer"
+                  >
+                    {tr('改用自建 Entra 应用', 'Use custom Entra app')}
+                  </button>
+                </div>
               )}
             </div>
           ) : flow.mode === 'device_code' ? (
@@ -1068,13 +1112,13 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
                       )}
                 </span>
                 {usingPublicCompat ? (
-                  isPublicCompatOutlookClientId(clientId) ? (
+                  isPublicCompatOutlookClientId(clientId) || isImplicitPublicCompat ? (
                     <button
                       type="button"
-                      onClick={() => onClientIdChange('')}
+                      onClick={switchToCustomEntraApp}
                       className="text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:underline cursor-pointer"
                     >
-                      {tr('清空改用自建', 'Clear to use custom')}
+                      {tr('改用自建 Entra 应用', 'Switch to custom Entra')}
                     </button>
                   ) : null
                 ) : (
@@ -1190,6 +1234,11 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
                             `留空沿用全局默认 (${maskClientId(globalClientId)})`,
                             `Leave blank to use default (${maskClientId(globalClientId)})`
                           )
+                      : isImplicitPublicCompat
+                      ? tr(
+                          '留空默认使用免注册公共兼容 (Thunderbird)',
+                          'Leave blank to use no-setup public profile (Thunderbird)'
+                        )
                       : 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'
                   }
                   className={`${inputCls} font-mono text-[11px]`}
