@@ -475,8 +475,12 @@ func TestFullSyncStateSyncedUIDSetAndSenderKeyBackfill(t *testing.T) {
 	defer reopened.Close()
 
 	threads, totalThreads, err := reopened.ListSenderThreads(ThreadQuery{AccountID: fullAcc.ID})
-	if err != nil || totalThreads != 2 {
-		t.Fatalf("sender_key 索引回填后聚合会话异常: total=%d, threads=%+v, err=%v", totalThreads, threads, err)
+	if err != nil || totalThreads != 1 || threads[0].SenderKey != "billing@stripe.com" {
+		t.Fatalf("sender_key 索引回填后默认主列表聚合会话异常（应隔离纯 Spam）: total=%d, threads=%+v, err=%v", totalThreads, threads, err)
+	}
+	spamThreads, spamTotal, err := reopened.ListSenderThreads(ThreadQuery{AccountID: fullAcc.ID, Search: "Spam 303"})
+	if err != nil || spamTotal != 1 || spamThreads[0].SenderKey != "spam@bad.example" {
+		t.Fatalf("sender_key 索引回填后全局搜索 Spam 会话异常: total=%d, threads=%+v, err=%v", spamTotal, spamThreads, err)
 	}
 	chatItems, chatTotal, err := reopened.ListChatMessages(ChatMessageQuery{
 		AccountID: fullAcc.ID,

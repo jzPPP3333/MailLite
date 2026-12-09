@@ -1996,12 +1996,16 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                   ? countRemoteImagesInHTML(fullHTMLById[msg.id] || msg.html_body)
                   : 0;
 
+              const showAccountChip = accounts.length > 1 && activeChat.kind !== 'channel';
+              const rawMbox = (msg.mailbox || '').trim().toUpperCase();
+              const isSpamMailbox = !isOutbound && rawMbox !== '' && rawMbox !== 'INBOX';
               const accountBadgeNode =
-                !isOutbound && accounts.length > 1 && activeChat.kind !== 'channel' ? (
+                !isOutbound && (showAccountChip || isSpamMailbox) ? (
                   <TelegramMessageAccountBadge
                     msg={msg}
                     copied={copiedId === `acc:${msg.id}`}
                     onCopy={() => handleCopyTextWithKey(msg.account_email, `acc:${msg.id}`)}
+                    showAccountChip={showAccountChip}
                   />
                 ) : null;
 

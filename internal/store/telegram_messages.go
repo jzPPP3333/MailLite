@@ -64,17 +64,32 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 	}
 	appendSearchCondition(&where, &args, q.Search)
 
-	whereSQL := strings.Join(where, " AND ")
+	baseWhereSQL := strings.Join(where, " AND ")
+	whereSQL := baseWhereSQL
+	hasSearch := strings.TrimSpace(q.Search) != ""
+	if !hasSearch {
+		whereSQL = baseWhereSQL + " AND " + sqlTGDefaultVisibleCondition("m")
+	}
 
 	var total int
-	countSQL := fmt.Sprintf(`
-		SELECT COUNT(*)
-		FROM messages m
-		JOIN accounts a ON a.id = m.account_id
-		WHERE %s
-	`, whereSQL)
-	if err := s.readDB.QueryRow(countSQL, args...).Scan(&total); err != nil {
+	queryCount := func(condSQL string) error {
+		countSQL := fmt.Sprintf(`
+			SELECT COUNT(*)
+			FROM messages m
+			JOIN accounts a ON a.id = m.account_id
+			WHERE %s
+		`, condSQL)
+		return s.readDB.QueryRow(countSQL, args...).Scan(&total)
+	}
+	if err := queryCount(whereSQL); err != nil {
 		return nil, 0, err
+	}
+	// 若用户通过全局搜索点进了仅含普通 Spam 邮件的发件人对话，自动穿透回退展示该会话内容，避免空白聊天室
+	if total == 0 && !hasSearch && strings.TrimSpace(q.SenderKey) != "" {
+		whereSQL = baseWhereSQL
+		if err := queryCount(whereSQL); err != nil {
+			return nil, 0, err
+		}
 	}
 	if total == 0 {
 		return []ChatBubbleMessage{}, 0, nil

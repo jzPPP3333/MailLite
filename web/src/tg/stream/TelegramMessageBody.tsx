@@ -111,13 +111,21 @@ export const TelegramMessageAccountBadge: React.FC<{
   msg: ChatBubbleMessage;
   copied: boolean;
   onCopy: () => void;
-}> = ({ msg, copied, onCopy }) => {
+  showAccountChip?: boolean;
+}> = ({ msg, copied, onCopy, showAccountChip = true }) => {
   const { tr } = useI18n();
   const { badgeTooltip } = resolveMailRouteDisplay(msg, tr);
+  const rawMbox = (msg.mailbox || '').trim().toUpperCase();
+  const isSpamMailbox =
+    msg.direction !== 'outbound' && rawMbox !== '' && rawMbox !== 'INBOX';
+
+  if (!isSpamMailbox && !showAccountChip) {
+    return null;
+  }
 
   return (
     <div className="inline-flex items-center gap-1 shrink-0">
-      {msg.mailbox && msg.mailbox.toUpperCase() !== 'INBOX' && (
+      {isSpamMailbox && (
         <span
           title={tr(`垃圾箱巡检发现 (${msg.mailbox})`, `Found in spam/junk folder (${msg.mailbox})`)}
           className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium"
@@ -125,29 +133,31 @@ export const TelegramMessageAccountBadge: React.FC<{
           {tr('垃圾箱', 'Spam')}
         </span>
       )}
-      <button
-        type="button"
-        data-allhub-bubble-account={msg.account_email}
-        onClick={onCopy}
-        title={badgeTooltip}
-        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] leading-[1.35] font-medium min-w-0 max-w-[185px] transition-colors cursor-pointer ${
-          copied
-            ? 'bg-emerald-600 text-white'
-            : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-tg-elevated dark:hover:bg-tg-hover text-slate-600 dark:text-tg-muted'
-        }`}
-      >
-        {copied ? (
-          <>
-            <Check className="w-2.5 h-2.5 shrink-0" />
-            <span className="truncate leading-[1.35]">{msg.account_email}</span>
-          </>
-        ) : (
-          <>
-            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${getProviderDotColor(msg.account_provider)}`} />
-            <span className="truncate leading-[1.35]">{msg.account_name || msg.account_email.split('@')[0]}</span>
-          </>
-        )}
-      </button>
+      {showAccountChip && (
+        <button
+          type="button"
+          data-allhub-bubble-account={msg.account_email}
+          onClick={onCopy}
+          title={badgeTooltip}
+          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] leading-[1.35] font-medium min-w-0 max-w-[185px] transition-colors cursor-pointer ${
+            copied
+              ? 'bg-emerald-600 text-white'
+              : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-tg-elevated dark:hover:bg-tg-hover text-slate-600 dark:text-tg-muted'
+          }`}
+        >
+          {copied ? (
+            <>
+              <Check className="w-2.5 h-2.5 shrink-0" />
+              <span className="truncate leading-[1.35]">{msg.account_email}</span>
+            </>
+          ) : (
+            <>
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${getProviderDotColor(msg.account_provider)}`} />
+              <span className="truncate leading-[1.35]">{msg.account_name || msg.account_email.split('@')[0]}</span>
+            </>
+          )}
+        </button>
+      )}
     </div>
   );
 };

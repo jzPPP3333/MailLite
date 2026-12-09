@@ -662,3 +662,155 @@ func TestListChatMessagesResolvesReplyToPreview(t *testing.T) {
 		t.Fatalf("跨分页未通过前缀剥离命中出站父邮件: got %+v", pagedIn)
 	}
 }
+
+func TestTelegramViewIsolatesSpamPromoWhileKeepingOTPFallback(t *testing.T) {
+	dir := t.TempDir()
+	vault := mustTestVault(t, dir)
+	st, err := Open(filepath.Join(dir, "tg_spam_isolation.db"), vault)
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:    "user@example.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "app-password-1234",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// 1. INBOX 正常邮件
+	_, _, err = st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         101,
+		MessageID:   "<inbox-1@partner.dev>",
+		Subject:     "Sprint Sync",
+		FromName:    "Partner",
+		FromAddress: "alice@partner.dev",
+		ToAddress:   acc.Email,
+		ReceivedAt:  now.Add(-10 * time.Minute),
+		TextBody:    "Normal inbox message",
+		Direction:   "inbound",
+		IsRead:      false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Sent 已发送往来邮件（Mailbox 非 INBOX，但 direction = outbound，必须保留）
+	_, _, err = st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "Sent Messages",
+		UID:         201,
+		MessageID:   "<sent-1@example.com>",
+		Subject:     "Re: Sprint Sync",
+		FromName:    "User",
+		FromAddress: acc.Email,
+		ToAddress:   "alice@partner.dev",
+		ReceivedAt:  now.Add(-8 * time.Minute),
+		TextBody:    "Outbound reply",
+		Direction:   "outbound",
+		IsRead:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Spam 中的验证码邮件（跨箱接码兜底，必须保留）
+	_, _, err = st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "[Gmail]/Spam",
+		UID:         301,
+		MessageID:   "<spam-otp@service.io>",
+		Subject:     "Login code 618204",
+		FromName:    "Service Auth",
+		FromAddress: "auth@service.io",
+		ToAddress:   acc.Email,
+		ReceivedAt:  now.Add(-5 * time.Minute),
+		TextBody:    "Your code is 618204",
+		OTPCode:     "618204",
+		Direction:   "inbound",
+		IsRead:      false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Junk 中的纯推广垃圾邮件（无 OTP/验证链接/星标，默认主视图必须隔离）
+	_, _, err = st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "Junk",
+		UID:         401,
+		MessageID:   "<junk-ad@spammer.biz>",
+		Subject:     "90% OFF Cheap Casino Deal",
+		FromName:    "Spammer Ad",
+		FromAddress: "promo@spammer.biz",
+		ToAddress:   acc.Email,
+		ReceivedAt:  now.Add(-1 * time.Minute),
+		TextBody:    "Pure spam advertisement",
+		Direction:   "inbound",
+		IsRead:      false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := st.CreateTGCustomFolder(TGCustomFolderInput{
+		Name:       "Account Scope",
+		AccountIDs: []int64{acc.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 验证联系人聚合视图与自定义文件夹计数（不含纯垃圾邮件）
+	senderBundle, err := st.QueryTGThreadsView("sender", ThreadQuery{Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if senderBundle.Total != 2 || len(senderBundle.Senders) != 2 {
+		t.Fatalf("期望 2 个有效会话 (alice + auth)，实际 total=%d, senders=%+v", senderBundle.Total, senderBundle.Senders)
+	}
+	for _, s := range senderBundle.Senders {
+		if s.SenderKey == "promo@spammer.biz" {
+			t.Fatalf("纯垃圾邮件不应混入默认会话列表: %+v", s)
+		}
+		if s.SenderKey == "alice@partner.dev" && s.TotalCount != 2 {
+			t.Fatalf("alice 会话应包含收发共 2 封邮件，实际: %+v", s)
+		}
+	}
+	if len(senderBundle.CustomFolders) != 1 || senderBundle.CustomFolders[0].ThreadCount != 2 || senderBundle.CustomFolders[0].UnreadCount != 2 {
+		t.Fatalf("自定义文件夹计数不应被纯垃圾邮件虚增: %+v", senderBundle.CustomFolders)
+	}
+
+	// 验证携带搜索词时侧栏自定义文件夹计数与无搜索词严格一致，且搜索列表可命中垃圾箱邮件
+	searchBundle, err := st.QueryTGThreadsView("sender", ThreadQuery{Search: "Casino", Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if searchBundle.Total != 1 || searchBundle.Senders[0].SenderKey != "promo@spammer.biz" {
+		t.Fatalf("全局搜索应能搜出垃圾箱邮件: %+v", searchBundle.Senders)
+	}
+	if len(searchBundle.CustomFolders) != 1 || searchBundle.CustomFolders[0].ThreadCount != 2 || searchBundle.CustomFolders[0].UnreadCount != 2 {
+		t.Fatalf("搜索态侧栏文件夹统计与默认态不一致: %+v", searchBundle.CustomFolders)
+	}
+
+	// 验证邮箱频道聚合视图与频道内消息列表同样隔离纯垃圾邮件
+	chBundle, err := st.QueryTGThreadsView("channel", ThreadQuery{Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chBundle.Channels) != 1 || chBundle.Channels[0].TotalCount != 3 || chBundle.Channels[0].UnreadCount != 2 {
+		t.Fatalf("频道视图应统计 3 封有效邮件与 2 封未读（排除纯垃圾邮件），实际: %+v", chBundle.Channels)
+	}
+	chMsgs, chTotal, err := st.ListChatMessages(ChatMessageQuery{AccountID: acc.ID, Limit: 50})
+	if err != nil || chTotal != 3 || len(chMsgs) != 3 {
+		t.Fatalf("频道消息流数量应与频道卡片 TotalCount=3 对齐: total=%d, len=%d, err=%v", chTotal, len(chMsgs), err)
+	}
+}
