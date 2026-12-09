@@ -48,10 +48,18 @@ export function resolveEffectiveOutlookClientId(params: {
   inputSource: 'browser' | 'token';
   preferCustomApp: boolean;
 }): { clientId: string; isImplicitPublicCompat: boolean } {
-  const explicit =
-    (params.inputClientId || '').trim() ||
-    (params.editingAccountClientId || '').trim() ||
-    (params.globalClientId || '').trim();
+  const input = (params.inputClientId || '').trim();
+  const editing = (params.editingAccountClientId || '').trim();
+  const global = (params.globalClientId || '').trim();
+  const fallbackEditing =
+    params.preferCustomApp && isPublicCompatOutlookClientId(editing)
+      ? ''
+      : editing;
+  const fallbackGlobal =
+    params.preferCustomApp && isPublicCompatOutlookClientId(global)
+      ? ''
+      : global;
+  const explicit = input || fallbackEditing || fallbackGlobal;
   if (explicit) {
     return { clientId: explicit, isImplicitPublicCompat: false };
   }

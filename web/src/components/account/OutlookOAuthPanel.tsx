@@ -147,9 +147,11 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
       preferCustomApp,
     ]
   );
+  const displayGlobalTenant =
+    isImplicitPublicCompat && !tenant.trim() ? 'common' : globalTenant;
   const effectiveTenant = useMemo(
-    () => resolveEffectiveTenantLabel(tenant, globalTenant),
-    [tenant, globalTenant]
+    () => resolveEffectiveTenantLabel(tenant, displayGlobalTenant),
+    [tenant, displayGlobalTenant]
   );
   const usingPublicCompat = useMemo(
     () => isPublicCompatOutlookClientId(effectiveClientId),
@@ -604,11 +606,11 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
 
   const hasSavedOAuth =
     editingAccount?.auth_type === 'oauth2' && Boolean(editingAccount.has_oauth_token);
-  const trimmedGlobalTenant = globalTenant.trim();
-  const showGlobalDefaultOption = hasNonCommonGlobalTenant(globalTenant);
+  const trimmedGlobalTenant = displayGlobalTenant.trim();
+  const showGlobalDefaultOption = hasNonCommonGlobalTenant(displayGlobalTenant);
   const tenantSelectValue = resolveTenantSelectValue(
     tenant,
-    globalTenant,
+    displayGlobalTenant,
     customTenantMode
   );
 

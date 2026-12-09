@@ -378,6 +378,32 @@ function assert(cond: unknown, msg: string): void {
         withGlobal.isImplicitPublicCompat === false,
       'configured global/official clientId must always take precedence over public compat fallback'
     );
+
+    const switchFromGlobalCompat = resolveEffectiveOutlookClientId({
+      inputClientId: '',
+      editingAccountClientId: '',
+      globalClientId: OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
+      inputSource: 'browser',
+      preferCustomApp: true,
+    });
+    assert(
+      switchFromGlobalCompat.clientId === '' &&
+        switchFromGlobalCompat.isImplicitPublicCompat === false,
+      'preferCustomApp=true must escape saved global Thunderbird compat clientId'
+    );
+
+    const switchFromEditingCompat = resolveEffectiveOutlookClientId({
+      inputClientId: '',
+      editingAccountClientId: OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
+      globalClientId: OUTLOOK_PUBLIC_COMPAT_CLIENT_ID,
+      inputSource: 'browser',
+      preferCustomApp: true,
+    });
+    assert(
+      switchFromEditingCompat.clientId === '' &&
+        switchFromEditingCompat.isImplicitPublicCompat === false,
+      'preferCustomApp=true must escape editing account Thunderbird compat clientId'
+    );
   }
 }
 
