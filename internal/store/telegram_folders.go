@@ -240,7 +240,7 @@ func (s *Store) computeTGSidebarMeta(accountID int64, baseSnaps []folderRuleSnap
 			COALESCE(SUM(CASE WHEN m.otp_code != '' AND m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_otp_cnt
 		FROM messages m
 		LEFT JOIN sender_prefs sp ON sp.sender_key = m.sender_key
-		WHERE m.is_deleted = 0 AND (? <= 0 OR m.account_id = ?)
+		WHERE m.is_deleted = 0 AND (? <= 0 OR m.account_id = ?) AND `+sqlTGDefaultVisibleCondition("m")+`
 		GROUP BY m.sender_key
 	`, accountID, accountID)
 	if err != nil {

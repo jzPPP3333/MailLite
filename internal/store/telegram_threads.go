@@ -323,9 +323,9 @@ func (s *Store) hydrateCrossAccountIDs(threads []SenderThread) {
 	query := fmt.Sprintf(`
 		SELECT %s AS sender_key, GROUP_CONCAT(DISTINCT m.account_id) AS account_ids_csv
 		FROM messages m
-		WHERE m.is_deleted = 0 AND (%s) IN (%s)
+		WHERE m.is_deleted = 0 AND %s AND (%s) IN (%s)
 		GROUP BY sender_key
-	`, SenderKeyExpr, SenderKeyExpr, strings.Join(placeholders, ","))
+	`, SenderKeyExpr, sqlTGDefaultVisibleCondition("m"), SenderKeyExpr, strings.Join(placeholders, ","))
 	rows, err := s.readDB.Query(query, args...)
 	if err != nil {
 		return
@@ -387,6 +387,9 @@ func (s *Store) scanSenderThreads(
 
 	filterSQL := ""
 	hasSearch := strings.TrimSpace(q.Search) != ""
+	if !hasSearch {
+		where = append(where, sqlTGDefaultVisibleCondition("m"))
+	}
 	if !collectSidebar {
 		appendSenderThreadSearchCondition(&where, &args, q.Search)
 		var filterConds []string
@@ -698,6 +701,9 @@ func (s *Store) ListChannelThreads(filter, search string) ([]ChannelThread, erro
 
 	where := []string{"m.is_deleted = 0"}
 	var args []any
+	if strings.TrimSpace(search) == "" {
+		where = append(where, sqlTGDefaultVisibleCondition("m"))
+	}
 	appendSearchCondition(&where, &args, search)
 	whereSQL := strings.Join(where, " AND ")
 
