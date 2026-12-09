@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronLeft,
   ChevronRight,
@@ -13,6 +14,10 @@ import {
 import { api, formatBytes, type Attachment } from '../api/client';
 import { useI18n } from '../i18n';
 import { handleAttachmentLinkClick } from '../platform/bridge';
+import {
+  ImageLightboxStage,
+  type LightboxImageMeta,
+} from './ImageLightboxStage';
 import {
   getAttachmentPreviewKind,
   partitionMessageAttachments,
@@ -51,6 +56,7 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
   const { tr } = useI18n();
   const [mediaLoading, setMediaLoading] = useState(true);
   const [mediaError, setMediaError] = useState(false);
+  const [imageMeta, setImageMeta] = useState<LightboxImageMeta | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const gallery = useMemo(() => {
@@ -100,6 +106,7 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
   useEffect(() => {
     setMediaLoading(true);
     setMediaError(false);
+    setImageMeta(null);
   }, [msgId, att?.id]);
 
   // 切换附件或关闭灯箱时显式停播并释放 WKWebView 媒体管线，避免后台残音
@@ -173,14 +180,19 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
       ? tr('视频预览', 'Video Preview')
       : tr('图片预览', 'Image Preview');
 
-  return (
+  const resolutionLabel =
+    kind === 'image' && imageMeta
+      ? `${imageMeta.naturalWidth} × ${imageMeta.naturalHeight}`
+      : '';
+
+  const modalContent = (
     <div
       data-mh-modal-open="1"
       role="dialog"
       aria-modal="true"
       aria-label={att.filename}
       onClick={onClose}
-      className="fixed inset-0 z-[70] bg-black/82 backdrop-blur-md flex flex-col select-none desktop-no-drag"
+      className="fixed inset-0 z-[80] bg-black/82 backdrop-blur-md flex flex-col select-none desktop-no-drag"
     >
       {/* 顶部极简控制栏 */}
       <div
@@ -208,6 +220,7 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
                 ? `${tr(`视频${videoOrder}`, `Video ${videoOrder}`)} · `
                 : ''}
               {hasGalleryNav ? `${activeIndex + 1} / ${gallery.items.length} · ` : ''}
+              {resolutionLabel ? `${resolutionLabel} · ` : ''}
               {kindLabel} · {sizeLabel}
             </div>
           </div>
@@ -250,7 +263,11 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
       </div>
 
       {/* 预览画布主体 */}
-      <div className="relative flex-1 min-h-0 p-3 sm:p-6 flex items-center justify-center overflow-hidden">
+      <div
+        className={`relative flex-1 min-h-0 flex items-center justify-center overflow-hidden ${
+          kind === 'image' ? '' : 'p-3 sm:p-6'
+        }`}
+      >
         {hasGalleryNav && (
           <>
             <button
@@ -261,7 +278,7 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
               }}
               title={tr('上一项 (←)', 'Previous (←)')}
               aria-label={tr('上一项', 'Previous')}
-              className="absolute left-3 sm:left-5 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-black/50 hover:bg-black/72 border border-white/15 text-white/85 hover:text-white flex items-center justify-center backdrop-blur-xs transition-colors cursor-pointer"
+              className="absolute left-3 sm:left-5 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/50 hover:bg-black/72 border border-white/15 text-white/85 hover:text-white flex items-center justify-center backdrop-blur-xs transition-colors cursor-pointer"
             >
               <ChevronLeft className="w-5 h-5" />
             </button>
@@ -273,23 +290,21 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
               }}
               title={tr('下一项 (→)', 'Next (→)')}
               aria-label={tr('下一项', 'Next')}
-              className="absolute right-3 sm:right-5 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-black/50 hover:bg-black/72 border border-white/15 text-white/85 hover:text-white flex items-center justify-center backdrop-blur-xs transition-colors cursor-pointer"
+              className="absolute right-3 sm:right-5 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/50 hover:bg-black/72 border border-white/15 text-white/85 hover:text-white flex items-center justify-center backdrop-blur-xs transition-colors cursor-pointer"
             >
               <ChevronRight className="w-5 h-5" />
             </button>
           </>
         )}
         {kind === 'image' ? (
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="relative max-w-full max-h-full flex items-center justify-center"
-          >
-            {mediaLoading && !mediaError && (
-              <div className="absolute inset-0 flex items-center justify-center">
-                <Loader2 className="w-6 h-6 text-white/70 animate-spin" />
-              </div>
-            )}
-            {mediaError ? (
+          <ImageLightboxStage
+            src={inlineUrl}
+            alt={att.filename}
+            resetKey={`${msgId}-${att.id}`}
+            hasGalleryNav={hasGalleryNav}
+            onBackdropClick={onClose}
+            onImageMeta={setImageMeta}
+            renderError={() => (
               <div className="px-6 py-5 rounded-2xl bg-tg-panel/95 border border-white/12 text-center space-y-3">
                 <p className="text-xs text-white/75">
                   {tr('该图片无法直接内联渲染', 'Unable to preview this image inline')}
@@ -304,27 +319,8 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
                   <span>{tr('直接下载文件', 'Download File')}</span>
                 </a>
               </div>
-            ) : (
-              <img
-                key={`${msgId}-${att.id}`}
-                ref={(el) => {
-                  if (el && el.complete && el.naturalWidth > 0 && mediaLoading) {
-                    setMediaLoading(false);
-                  }
-                }}
-                src={inlineUrl}
-                alt={att.filename}
-                onLoad={() => setMediaLoading(false)}
-                onError={() => {
-                  setMediaLoading(false);
-                  setMediaError(true);
-                }}
-                className={`max-w-[92vw] max-h-[82vh] object-contain rounded-lg shadow-2xl transition-opacity duration-150 ${
-                  mediaLoading ? 'opacity-0' : 'opacity-100'
-                }`}
-              />
             )}
-          </div>
+          />
         ) : kind === 'video' ? (
           <div
             onClick={(e) => e.stopPropagation()}
@@ -387,4 +383,9 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 };
