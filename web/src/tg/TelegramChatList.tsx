@@ -37,7 +37,9 @@ import {
 import { shouldAutoLoadNextOnScroll } from '../utils/pagination';
 import {
   buildPinnedStripToggleTitle,
+  computePinnedScrollSeamProgress,
   partitionPinnedDialogs,
+  resolvePinnedDialogsWheelForwardDelta,
   shouldPinDialogsDock,
   shouldShowPinnedStripRail,
 } from '../utils/tgPinnedStripState';
@@ -201,6 +203,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [swipedKey, setSwipedKey] = useState<string | null>(null);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const scrollSeamHostRef = useRef<HTMLDivElement | null>(null);
   const pinnedDockRef = useRef<HTMLDivElement | null>(null);
   const pinnedRowsRef = useRef<HTMLDivElement | null>(null);
   const pinnedListScrollRef = useRef<HTMLDivElement | null>(null);
@@ -235,6 +238,13 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   });
 
   // 切换列表过滤范围或排序模式时回到顶部
+  const syncScrollSeamProgress = (scrollTop: number) => {
+    const seamHost = scrollSeamHostRef.current;
+    if (!seamHost) return;
+    const p = computePinnedScrollSeamProgress(scrollTop);
+    seamHost.style.setProperty('--tg-seam-progress', String(p));
+  };
+
   useEffect(() => {
     if (listScrollRef.current) {
       listScrollRef.current.scrollTop = 0;
@@ -242,6 +252,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     if (pinnedListScrollRef.current) {
       pinnedListScrollRef.current.scrollTop = 0;
     }
+    syncScrollSeamProgress(0);
     setPinnedDialogsExpanded(false);
   }, [
     viewMode,
@@ -321,9 +332,31 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     collapsedScenes,
   ]);
 
+  const forwardVerticalWheelToMainList = (deltaY: number) => {
+    if (!deltaY) return;
+    const el = listScrollRef.current;
+    if (!el || el.scrollHeight <= el.clientHeight + 1) return;
+    el.scrollTop += deltaY;
+    syncScrollSeamProgress(el.scrollTop);
+  };
+
+  const handlePinnedDialogsWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const innerEl = pinnedListScrollRef.current;
+    const forward = resolvePinnedDialogsWheelForwardDelta({
+      deltaY: e.deltaY,
+      pinnedScrollTop: innerEl?.scrollTop ?? 0,
+      pinnedScrollHeight: innerEl?.scrollHeight ?? 0,
+      pinnedClientHeight: innerEl?.clientHeight ?? 0,
+    });
+    if (forward !== 0) {
+      forwardVerticalWheelToMainList(forward);
+    }
+  };
+
   const handleListScroll = () => {
     const el = listScrollRef.current;
     if (!el) return;
+    syncScrollSeamProgress(el.scrollTop);
     if (
       shouldAutoLoadNextOnScroll({
         scrollTop: el.scrollTop,
@@ -760,12 +793,14 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                 onToggleCollapse={onTogglePinnedStrip}
                 onSelectChat={onSelectChat}
                 onOpenContextMenu={openContextMenu}
+                onForwardVerticalWheel={forwardVerticalWheelToMainList}
               />
             )}
 
             {hasPinnedDialogsDock && (
               <div
                 ref={pinnedRowsRef}
+                onWheel={handlePinnedDialogsWheel}
                 data-tg-pinned-dialogs="1"
                 data-pinned-rows-visible={showPinnedDialogs ? '1' : '0'}
                 aria-hidden={!showPinnedDialogs}
@@ -773,7 +808,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                   useAutoPinnedDockHeight
                     ? 'relative w-full'
                     : 'absolute inset-x-0 top-0'
-                } z-10 bg-tg-sidebar-light dark:bg-tg-panel border-b border-black/[0.08] dark:border-white/[0.11]`}
+                } z-10 bg-tg-sidebar-light dark:bg-tg-panel`}
               >
                 <div
                   ref={pinnedListScrollRef}
@@ -849,12 +884,30 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
           </div>
         )}
 
-        {/* 会话主滚动列表：仅承接普通会话滚动，置顶栏与置顶对话框均常驻于上方独立固定舞台 */}
+        {/* 会话主滚动列表 + 顶部交界动态羽化衔接帷幕（静止态清透微边，滚动态平滑转化余弦渐隐与悬浮纵深微影） */}
         <div
-          ref={listScrollRef}
-          onScroll={handleListScroll}
-          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 pt-1.5 pb-[calc(4rem+env(safe-area-inset-bottom,0px))] space-y-0.5"
+          ref={scrollSeamHostRef}
+          data-pinned-dock-active={
+            pinnedRailOpen || showPinnedDialogs ? '1' : '0'
+          }
+          className="tg-scroll-seam-host relative flex-1 min-h-0 flex flex-col"
         >
+          <div
+            aria-hidden="true"
+            data-tg-pinned-hairline="1"
+            className="tg-pinned-dock-hairline pointer-events-none absolute inset-x-0 top-0 h-px z-20"
+          />
+          <div
+            aria-hidden="true"
+            data-tg-scroll-seam="1"
+            className="tg-pinned-scroll-seam pointer-events-none absolute inset-x-0 top-0 h-[26px] z-10"
+          />
+
+          <div
+            ref={listScrollRef}
+            onScroll={handleListScroll}
+            className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 pt-1.5 pb-[calc(4rem+env(safe-area-inset-bottom,0px))] space-y-0.5"
+          >
         {/* 联系人视图下的邮箱连接异常提示与逐项一键重认证入口 */}
         {viewMode === 'sender' && (() => {
           const targetErrors =
@@ -1214,6 +1267,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
             </button>
           </div>
         )}
+          </div>
         </div>
       </div>
 

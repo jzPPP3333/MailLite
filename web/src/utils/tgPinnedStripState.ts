@@ -210,3 +210,95 @@ export function partitionPinnedDialogs<
     isCollapsed,
   };
 }
+
+export const TG_PINNED_SCROLL_SEAM_RAMP_PX = 20;
+
+/**
+ * 计算普通会话列表向置顶区底部滑入时的衔接过渡进度（0 ~ 1 连续无级插值）。
+ * scrollTop <= 0 时为 0（无羽化遮罩、清淡静态微边）；滑动至 rampPx (20px) 时平滑满值 1（激活余弦羽化帷幕与悬浮柔影）。
+ */
+export function computePinnedScrollSeamProgress(
+  scrollTop: number,
+  rampPx = TG_PINNED_SCROLL_SEAM_RAMP_PX
+): number {
+  if (!Number.isFinite(scrollTop) || scrollTop <= 0) return 0;
+  const safeRamp = Math.max(1, rampPx);
+  if (scrollTop >= safeRamp) return 1;
+  return Math.round((scrollTop / safeRamp) * 1000) / 1000;
+}
+
+export interface StripWheelHandoffParams {
+  deltaX: number;
+  deltaY: number;
+  scrollLeft: number;
+  scrollWidth: number;
+  clientWidth: number;
+}
+
+/**
+ * 横向置顶栏上的滚轮/触控板手势分流：
+ * - 横向未溢出时：纵向滑动直接 100% 转递给下方普通会话列表，消除鼠标停在置顶栏上滚不动列表的断层；
+ * - 横向已溢出时：垂直滚轮优先驱动头像条横向滚动，到达左右尽头后自然接力转递给下方普通会话列表。
+ */
+export function resolvePinnedStripWheelHandoff(
+  params: StripWheelHandoffParams
+): { horizontalDelta: number; verticalForwardDelta: number } {
+  const { deltaX, deltaY, scrollLeft, scrollWidth, clientWidth } = params;
+  if (!Number.isFinite(deltaY) || deltaY === 0) {
+    return { horizontalDelta: 0, verticalForwardDelta: 0 };
+  }
+  // 明显横向触控板滑动由浏览器原生横向滚动处理，不误触发纵向列表滚动
+  if (Math.abs(deltaX) >= Math.abs(deltaY)) {
+    return { horizontalDelta: 0, verticalForwardDelta: 0 };
+  }
+
+  const maxScrollLeft = Math.max(0, scrollWidth - clientWidth);
+  if (maxScrollLeft <= 1) {
+    return { horizontalDelta: 0, verticalForwardDelta: deltaY };
+  }
+
+  const canScrollRight = deltaY > 0 && scrollLeft < maxScrollLeft - 1;
+  const canScrollLeft = deltaY < 0 && scrollLeft > 1;
+  if (canScrollRight || canScrollLeft) {
+    return { horizontalDelta: deltaY, verticalForwardDelta: 0 };
+  }
+
+  return { horizontalDelta: 0, verticalForwardDelta: deltaY };
+}
+
+export interface PinnedDialogsWheelForwardParams {
+  deltaY: number;
+  pinnedScrollTop: number;
+  pinnedScrollHeight: number;
+  pinnedClientHeight: number;
+}
+
+/**
+ * 纵向置顶对话框固定区上的滚轮/触控板贯通转递：
+ * - 常规 1~6 个置顶（无内部溢出）时直接转递给下方普通会话列表；
+ * - 展开超多置顶出现内部滚动时，内部未达边界先滚置顶区，抵达顶/底边界后顺滑接力滚下方普通会话列表。
+ */
+export function resolvePinnedDialogsWheelForwardDelta(
+  params: PinnedDialogsWheelForwardParams
+): number {
+  const {
+    deltaY,
+    pinnedScrollTop,
+    pinnedScrollHeight,
+    pinnedClientHeight,
+  } = params;
+  if (!Number.isFinite(deltaY) || deltaY === 0) return 0;
+
+  const maxInnerScroll = Math.max(0, pinnedScrollHeight - pinnedClientHeight);
+  if (maxInnerScroll <= 1) {
+    return deltaY;
+  }
+
+  if (deltaY > 0 && pinnedScrollTop < maxInnerScroll - 1) {
+    return 0;
+  }
+  if (deltaY < 0 && pinnedScrollTop > 1) {
+    return 0;
+  }
+  return deltaY;
+}
