@@ -89,7 +89,7 @@ brew services start maillite
 
 也可以从 [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest) 手动下载压缩包直接运行：
 ```bash
-tar -xzf maillite-full-v1.3.8-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.9-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # 默认监听 18888（仅允许本机回环直连），访问 http://127.0.0.1:18888
 ./maillite-full-darwin-arm64 service install     # 注册 macOS LaunchAgent 开机自启：install | status | uninstall

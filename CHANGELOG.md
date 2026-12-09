@@ -6,11 +6,15 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [Unreleased]
 
+---
+
+## [v1.3.9] - 2026-12-10
+
 ### 更新说明（简体中文）
 
 #### 新增与改进
 - **自定义背景壁纸与半透明层次**：支持在外观设置与 `⌘K` 命令面板中选择内置预设壁纸或上传本地图片，可分别调节背景模糊度、侧栏面板与阅读区半透明度，并随浅色/深色模式自动适配遮罩对比度。
-- **`/tg` 分栏接缝风格切换与光学邮箱胶囊**：支持在顶栏快捷开关或 `⌘K` 面板中实时切换经典细线、悬浮卡片与留白分栏风格；左栏「全部邮箱 ⇄ 单邮箱」升级为双层光学过渡胶囊与列表焦点切换动效。
+- **`/tg` 分栏接缝风格切换与全高对称右栏**：支持在顶栏快捷开关或 `⌘K` 面板中切换分栏接缝风格；右侧详情抽屉改为与左栏等高对称的悬浮面板（展开时顶栏工具与横条自动左移避让，右上角开关保持原位连点开合），左栏邮箱切换升级为双层光学过渡胶囊。
 - **侧栏纵向滚筒导航与置顶区下滑自动缩略**：经典三栏侧边栏新增支持滚轮与惯性阻尼的纵向滚筒切换动效；`/tg` 置顶会话固定吸顶展示、超出数量自动折叠，并在向下滚动列表时自动缩略为紧凑圆圈头像坞。
 - **主仓库发布精简为纯 Full 完整版**：只收信 Lite 版本已独立拆分至 `maillite-onlyin` 仓库，本仓库 GitHub Releases、Docker 镜像与 Homebrew Formula 统一精简为 Full 完整版安装包，并加固自更新包名匹配校验。
 
@@ -23,7 +27,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 #### Added & Changed
 - **Custom Wallpaper Stage & Translucent Hierarchy**: Choose built-in presets or local images in Appearance settings and `⌘K`, with separate blur, panel, and reading-pane translucency sliders plus automatic light/dark scrim contrast.
-- **`/tg` Pane Seam Switcher & Optical Mailbox Capsule**: Switch pane seam styles (hairline, floating card, or spaced) from the quick switcher or `⌘K`, and transition between All Mailboxes and a single mailbox via an optical capsule.
+- **`/tg` Pane Seam Switcher & Full-Height Symmetric Inspector**: Switch pane seam styles from the quick switcher or `⌘K`, align the right contact/bot inspector to match the left sidebar height with in-place toggle handoff, and switch mailboxes via an optical capsule.
 - **Vertical Dock Drum Physics & Auto-Compacting Pinned Dock**: Added inertial drum scrolling to the 3-pane sidebar, pinned `/tg` top chat rows with auto-folding on overflow, and auto-compacted them into an avatar strip while scrolling down.
 - **Streamlined Full-Only Repository Releases**: Split the read-only Lite edition into the standalone `maillite-onlyin` repository so this repository publishes clean Full-only CLI, Desktop, Docker, and Homebrew releases with hardened asset matching.
 
