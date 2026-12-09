@@ -21,6 +21,10 @@ import {
   partitionOutgoingFiles,
 } from '../utils/composeAttachments';
 import { AttachmentFileIcon } from './AttachmentFileIcon';
+import {
+  ImageLightboxStage,
+  type LightboxImageMeta,
+} from './ImageLightboxStage';
 import { VideoThumbnailPreview } from './VideoThumbnailPreview';
 
 export interface ComposeAttachmentStripProps {
@@ -55,6 +59,8 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
   const [urlMap, setUrlMap] = useState<Map<File, string>>(() => new Map());
   const [previewFile, setPreviewFile] = useState<File | null>(null);
   const [previewVideoError, setPreviewVideoError] = useState(false);
+  const [previewImageMeta, setPreviewImageMeta] =
+    useState<LightboxImageMeta | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
 
   // 清理已移出列表的 failedFiles 引用，避免集合无限增长
@@ -163,6 +169,7 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
   // 待发视频灯箱切项、关闭或移除时显式暂停并释放媒体管线，防止残留声音与解码器泄漏
   useEffect(() => {
     setPreviewVideoError(false);
+    setPreviewImageMeta(null);
     if (activePreviewKind !== 'video' || !activePreviewUrl) {
       return;
     }
@@ -394,19 +401,18 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
                   </div>
                   <div className="text-[11px] text-white/60 tabular-nums">
                     {mediaItems.length > 1
-                      ? tr(
-                          `第 ${previewIndex + 1} / ${mediaItems.length} 项 · ${formatTGBytes(activePreviewItem.file.size)}`,
-                          `${previewIndex + 1} / ${mediaItems.length} · ${formatTGBytes(activePreviewItem.file.size)}`
-                        )
-                      : activePreviewItem.kind === 'video'
-                      ? tr(
-                          `待发视频预览 · ${formatTGBytes(activePreviewItem.file.size)}`,
-                          `Video Preview · ${formatTGBytes(activePreviewItem.file.size)}`
-                        )
-                      : tr(
-                          `待发图片预览 · ${formatTGBytes(activePreviewItem.file.size)}`,
-                          `Image Preview · ${formatTGBytes(activePreviewItem.file.size)}`
-                        )}
+                      ? `${tr(
+                          `第 ${previewIndex + 1} / ${mediaItems.length} 项`,
+                          `${previewIndex + 1} / ${mediaItems.length}`
+                        )} · `
+                      : ''}
+                    {activePreviewItem.kind === 'image' && previewImageMeta
+                      ? `${previewImageMeta.naturalWidth} × ${previewImageMeta.naturalHeight} · `
+                      : ''}
+                    {activePreviewItem.kind === 'video'
+                      ? `${tr('待发视频预览', 'Video Preview')} · `
+                      : `${tr('待发图片预览', 'Image Preview')} · `}
+                    {formatTGBytes(activePreviewItem.file.size)}
                   </div>
                 </div>
               </div>
@@ -453,7 +459,11 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
             </div>
 
             {/* 预览画布主体（多媒体时支持左右切换） */}
-            <div className="relative flex-1 min-h-0 p-3 sm:p-6 flex items-center justify-center overflow-hidden">
+            <div
+              className={`relative flex-1 min-h-0 flex items-center justify-center overflow-hidden ${
+                activePreviewItem.kind === 'image' ? '' : 'p-3 sm:p-6'
+              }`}
+            >
               {mediaItems.length > 1 && (
                 <button
                   type="button"
@@ -466,18 +476,18 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
                   }}
                   title={tr('上一项 (←)', 'Previous (←)')}
                   aria-label={tr('上一项', 'Previous media')}
-                  className="absolute left-3 sm:left-5 z-10 w-10 h-10 rounded-full bg-white/12 hover:bg-white/24 text-white flex items-center justify-center transition-colors cursor-pointer"
+                  className="absolute left-3 sm:left-5 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/50 hover:bg-black/72 border border-white/15 text-white/85 hover:text-white flex items-center justify-center backdrop-blur-xs transition-colors cursor-pointer"
                 >
                   <ChevronLeft className="w-5 h-5" />
                 </button>
               )}
 
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="relative max-w-full max-h-full flex items-center justify-center"
-              >
-                {activePreviewItem.kind === 'video' ? (
-                  previewVideoError ? (
+              {activePreviewItem.kind === 'video' ? (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="relative max-w-full max-h-full flex items-center justify-center"
+                >
+                  {previewVideoError ? (
                     <div className="px-6 py-5 rounded-2xl bg-tg-panel/95 border border-white/12 text-center space-y-2.5 max-w-sm">
                       <Film className="w-6 h-6 text-sky-300/80 mx-auto" />
                       <p className="text-xs text-white/85 leading-relaxed">
@@ -498,15 +508,18 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
                       onError={() => setPreviewVideoError(true)}
                       className="max-w-[90vw] max-h-[82vh] min-w-[260px] min-h-[160px] rounded-xl bg-black shadow-2xl outline-none"
                     />
-                  )
-                ) : (
-                  <img
-                    src={activePreviewUrl}
-                    alt={activePreviewItem.file.name}
-                    className="max-w-[90vw] max-h-[82vh] object-contain rounded-lg shadow-2xl"
-                  />
-                )}
-              </div>
+                  )}
+                </div>
+              ) : (
+                <ImageLightboxStage
+                  src={activePreviewUrl}
+                  alt={activePreviewItem.file.name}
+                  resetKey={activePreviewUrl}
+                  hasGalleryNav={mediaItems.length > 1}
+                  onBackdropClick={() => setPreviewFile(null)}
+                  onImageMeta={setPreviewImageMeta}
+                />
+              )}
 
               {mediaItems.length > 1 && (
                 <button
@@ -518,7 +531,7 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
                   }}
                   title={tr('下一项 (→)', 'Next (→)')}
                   aria-label={tr('下一项', 'Next media')}
-                  className="absolute right-3 sm:right-5 z-10 w-10 h-10 rounded-full bg-white/12 hover:bg-white/24 text-white flex items-center justify-center transition-colors cursor-pointer"
+                  className="absolute right-3 sm:right-5 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/50 hover:bg-black/72 border border-white/15 text-white/85 hover:text-white flex items-center justify-center backdrop-blur-xs transition-colors cursor-pointer"
                 >
                   <ChevronRight className="w-5 h-5" />
                 </button>

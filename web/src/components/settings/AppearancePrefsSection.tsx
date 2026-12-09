@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Sun,
   Moon,
@@ -9,12 +9,23 @@ import {
   MailOpen,
   Image as ImageIcon,
   ShieldCheck,
+  RotateCcw,
 } from 'lucide-react';
 import type { SystemSettings } from '../../api/client';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
 import { useMailDisplayPrefs } from '../../mailPrefs';
 import type { ThemeMode } from '../../theme';
+import {
+  ATTACHMENT_THUMB_HEIGHT_DEFAULT,
+  ATTACHMENT_THUMB_HEIGHT_MAX,
+  ATTACHMENT_THUMB_HEIGHT_MIN,
+  ATTACHMENT_THUMB_HEIGHT_PRESETS,
+  ATTACHMENT_THUMB_HEIGHT_STEP,
+  computeAttachmentThumbMetrics,
+  normalizeAttachmentThumbHeight,
+  resolveAttachmentThumbPresetKey,
+} from '../../utils/attachmentPreview';
 
 export interface AppearancePrefsSectionProps {
   themeMode: ThemeMode;
@@ -33,9 +44,45 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
   const {
     defaultBodyMode,
     allowRemoteImages,
+    attachmentThumbHeight,
     setDefaultBodyMode,
     setAllowRemoteImages,
+    setAttachmentThumbHeight,
   } = useMailDisplayPrefs();
+
+  const [thumbHeightDraft, setThumbHeightDraft] = useState(() =>
+    String(attachmentThumbHeight)
+  );
+
+  useEffect(() => {
+    setThumbHeightDraft(String(attachmentThumbHeight));
+  }, [attachmentThumbHeight]);
+
+  const activeThumbPreset = useMemo(
+    () => resolveAttachmentThumbPresetKey(attachmentThumbHeight),
+    [attachmentThumbHeight]
+  );
+
+  const previewThumbMetrics = useMemo(
+    () => computeAttachmentThumbMetrics(attachmentThumbHeight, 'bubble-tray'),
+    [attachmentThumbHeight]
+  );
+
+  const commitThumbHeightDraft = () => {
+    const trimmed = thumbHeightDraft.trim();
+    if (!trimmed) {
+      setThumbHeightDraft(String(attachmentThumbHeight));
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setThumbHeightDraft(String(attachmentThumbHeight));
+      return;
+    }
+    const normalized = normalizeAttachmentThumbHeight(parsed);
+    setAttachmentThumbHeight(normalized);
+    setThumbHeightDraft(String(normalized));
+  };
 
   return (
     <>
@@ -208,6 +255,247 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
             'Rich view and classic Original layout automatically follow light/dark panel switching; individual emails can still toggle light paper inline.'
           )}
         </p>
+
+        {/* 2.5 附件图片/视频缩略图自定义高度 */}
+        <div className="pt-2 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="mh-thumb-height-range"
+              className="font-semibold text-slate-900 dark:text-slate-100 text-sm"
+            >
+              {tr('附件缩略图高度', 'Attachment Thumbnails')}
+            </label>
+            <div className="flex items-center bg-slate-100 dark:bg-tg-input p-1 rounded-xl">
+              {ATTACHMENT_THUMB_HEIGHT_PRESETS.map((preset) => {
+                const active = activeThumbPreset === preset.key;
+                const label =
+                  preset.key === 'compact'
+                    ? tr('紧凑', 'Compact')
+                    : preset.key === 'standard'
+                    ? tr('标准', 'Standard')
+                    : tr('清晰', 'Large');
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    onClick={() => setAttachmentThumbHeight(preset.height)}
+                    title={`${label} (${preset.height}px)`}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-slate-50/90 dark:bg-tg-input/70 border border-slate-200/80 dark:border-tg-border px-3 py-2.5 space-y-2.5">
+            <div className="flex items-center gap-2.5">
+              <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                {ATTACHMENT_THUMB_HEIGHT_MIN}px
+              </span>
+              <input
+                id="mh-thumb-height-range"
+                type="range"
+                min={ATTACHMENT_THUMB_HEIGHT_MIN}
+                max={ATTACHMENT_THUMB_HEIGHT_MAX}
+                step={ATTACHMENT_THUMB_HEIGHT_STEP}
+                value={attachmentThumbHeight}
+                onChange={(e) =>
+                  setAttachmentThumbHeight(Number(e.target.value))
+                }
+                aria-label={tr(
+                  '自定义附件缩略图高度（像素）',
+                  'Custom attachment thumbnail height in pixels'
+                )}
+                className="flex-1 h-1.5 rounded-lg accent-blue-600 dark:accent-sky-400 cursor-pointer"
+              />
+              <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                {ATTACHMENT_THUMB_HEIGHT_MAX}px
+              </span>
+
+              <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-tg-border-strong bg-white dark:bg-tg-panel px-2 py-1 focus-within:border-tg-accent shrink-0">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={thumbHeightDraft}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+                    setThumbHeightDraft(cleaned);
+                    if (cleaned !== '') {
+                      const num = Number(cleaned);
+                      if (
+                        num >= ATTACHMENT_THUMB_HEIGHT_MIN &&
+                        num <= ATTACHMENT_THUMB_HEIGHT_MAX
+                      ) {
+                        setAttachmentThumbHeight(num);
+                      }
+                    }
+                  }}
+                  onBlur={commitThumbHeightDraft}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitThumbHeightDraft();
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  aria-label={tr('缩略图高度像素值', 'Thumbnail height in pixels')}
+                  className="w-8 bg-transparent text-right text-xs font-semibold text-slate-800 dark:text-slate-100 tabular-nums outline-none"
+                />
+                <span className="ml-0.5 text-[11px] text-slate-400 dark:text-slate-500 select-none">
+                  px
+                </span>
+              </div>
+
+              {attachmentThumbHeight !== ATTACHMENT_THUMB_HEIGHT_DEFAULT && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAttachmentThumbHeight(ATTACHMENT_THUMB_HEIGHT_DEFAULT)
+                  }
+                  title={tr(
+                    `恢复默认 (${ATTACHMENT_THUMB_HEIGHT_DEFAULT}px)`,
+                    `Reset to default (${ATTACHMENT_THUMB_HEIGHT_DEFAULT}px)`
+                  )}
+                  aria-label={tr('恢复默认高度', 'Reset default height')}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* 实时等比高度示意（直观感受单行定位辨识度与占用空间） */}
+            <div className="flex items-end justify-between gap-3 pt-0.5">
+              <div className="flex items-end gap-2 overflow-x-auto max-w-full py-0.5">
+                <div
+                  data-mh-thumb-preview="1"
+                  style={{
+                    height: `${previewThumbMetrics.height}px`,
+                    width: `${Math.min(
+                      previewThumbMetrics.maxWidth,
+                      Math.round(previewThumbMetrics.height * 1.42)
+                    )}px`,
+                    borderRadius: `${previewThumbMetrics.borderRadius}px`,
+                  }}
+                  className="relative shrink-0 overflow-hidden bg-white dark:bg-[#2a2a2d] border border-black/[0.085] dark:border-white/[0.12] shadow-2xs transition-all duration-100"
+                >
+                  <svg
+                    viewBox="0 0 120 84"
+                    preserveAspectRatio="xMidYMid slice"
+                    aria-hidden="true"
+                    className="w-full h-full block"
+                  >
+                    <rect
+                      width="120"
+                      height="84"
+                      className="fill-sky-100 dark:fill-slate-800"
+                    />
+                    <circle
+                      cx="88"
+                      cy="24"
+                      r="11"
+                      className="fill-amber-300/90 dark:fill-amber-400/75"
+                    />
+                    <path
+                      d="M0 64 L36 36 L66 58 L90 42 L120 66 L120 84 L0 84 Z"
+                      className="fill-sky-400/75 dark:fill-sky-500/45"
+                    />
+                    <path
+                      d="M0 72 L48 48 L84 70 L120 56 L120 84 L0 84 Z"
+                      className="fill-slate-600/70 dark:fill-slate-600/80"
+                    />
+                  </svg>
+                  <span
+                    className={`pointer-events-none absolute bg-slate-950/60 dark:bg-black/72 text-white/95 font-medium leading-none tracking-tight tabular-nums ${
+                      previewThumbMetrics.compactOverlay
+                        ? 'bottom-0.5 left-0.5 px-1 py-[1.5px] rounded-[5px] text-[9px]'
+                        : 'bottom-1 left-1 px-1.5 py-[2px] rounded-[6px] text-[9.5px]'
+                    }`}
+                  >
+                    {tr('图1', '#1')}
+                  </span>
+                </div>
+
+                <div
+                  data-mh-thumb-preview="2"
+                  style={{
+                    height: `${previewThumbMetrics.height}px`,
+                    width: `${previewThumbMetrics.height}px`,
+                    borderRadius: `${previewThumbMetrics.borderRadius}px`,
+                  }}
+                  className="relative shrink-0 overflow-hidden bg-white dark:bg-[#2a2a2d] border border-black/[0.085] dark:border-white/[0.12] shadow-2xs transition-all duration-100"
+                >
+                  <svg
+                    viewBox="0 0 84 84"
+                    preserveAspectRatio="xMidYMid slice"
+                    aria-hidden="true"
+                    className="w-full h-full block"
+                  >
+                    <rect
+                      width="84"
+                      height="84"
+                      className="fill-emerald-50 dark:fill-slate-800"
+                    />
+                    <rect
+                      x="14"
+                      y="14"
+                      width="56"
+                      height="10"
+                      rx="3"
+                      className="fill-emerald-500/70 dark:fill-emerald-400/55"
+                    />
+                    <rect
+                      x="14"
+                      y="32"
+                      width="38"
+                      height="7"
+                      rx="2.5"
+                      className="fill-slate-400/60 dark:fill-slate-500/65"
+                    />
+                    <rect
+                      x="14"
+                      y="45"
+                      width="50"
+                      height="7"
+                      rx="2.5"
+                      className="fill-slate-300/80 dark:fill-slate-600/80"
+                    />
+                    <rect
+                      x="14"
+                      y="58"
+                      width="28"
+                      height="10"
+                      rx="3"
+                      className="fill-blue-500/65 dark:fill-sky-400/55"
+                    />
+                  </svg>
+                  <span
+                    className={`pointer-events-none absolute bg-slate-950/60 dark:bg-black/72 text-white/95 font-medium leading-none tracking-tight tabular-nums ${
+                      previewThumbMetrics.compactOverlay
+                        ? 'bottom-0.5 left-0.5 px-1 py-[1.5px] rounded-[5px] text-[9px]'
+                        : 'bottom-1 left-1 px-1.5 py-[2px] rounded-[6px] text-[9.5px]'
+                    }`}
+                  >
+                    {tr('图2', '#2')}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              {tr(
+                '控制消息与详情中的图片/视频小图高度，点击任意缩略图仍可看大图。',
+                'Sets thumbnail height in streams and detail headers; click any item for full preview.'
+              )}
+            </p>
+          </div>
+        </div>
       </div>
 
       {/* 3. 外文翻译与隐私保护（仅 Full 完整版展示） */}

@@ -26,6 +26,10 @@ import {
   getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
 } from '../../utils/officialFeedback';
+import {
+  ATTACHMENT_THUMB_HEIGHT_PRESETS,
+  resolveAttachmentThumbPresetKey,
+} from '../../utils/attachmentPreview';
 
 export interface UnreadBannerSnapshot {
   chatKey: string;
@@ -185,6 +189,7 @@ interface TelegramStreamHeaderProps {
   chatDisplayMode: 'bubble' | 'card';
   defaultBodyMode: DefaultMailBodyMode;
   allowRemoteImages: boolean;
+  attachmentThumbHeight: number;
   searchBarOpen: boolean;
   chatSearch: string;
   inspectorOpen: boolean;
@@ -200,6 +205,7 @@ interface TelegramStreamHeaderProps {
   onChangeChatDisplayMode: (mode: 'bubble' | 'card') => void;
   onChangeDefaultBodyMode: (mode: DefaultMailBodyMode) => void;
   onToggleAllowRemoteImages: () => void;
+  onChangeAttachmentThumbHeight: (height: number) => void;
   onToggleSearchBar: () => void;
   onCloseSearchBar: () => void;
   onChatSearchChange: (q: string) => void;
@@ -214,14 +220,15 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
     activeChat, meta, currentSenderThread, accounts, accountScopeId,
     linkedAccountIds,
     latestOTPMessage, copiedId, chatDisplayMode, defaultBodyMode,
-    allowRemoteImages, searchBarOpen, chatSearch, inspectorOpen,
+    allowRemoteImages, attachmentThumbHeight, searchBarOpen, chatSearch, inspectorOpen,
     sidebarCollapsed, activeUnreadBanner, showUnreadJumpBar, onBackMobile,
     onExpandSidebar, onOpenPalette, onToggleInspector, onChangeAccountScope,
     onCopyHeaderOTP, onChangeChatDisplayMode, onChangeDefaultBodyMode,
-    onToggleAllowRemoteImages, onToggleSearchBar, onCloseSearchBar,
+    onToggleAllowRemoteImages, onChangeAttachmentThumbHeight, onToggleSearchBar, onCloseSearchBar,
     onChatSearchChange, onMarkChatAllRead, onSyncAccount, onEditAccount,
     onJumpToFirstUnread,
   } = props;
+  const activeThumbPreset = resolveAttachmentThumbPresetKey(attachmentThumbHeight);
   const { tr } = useI18n();
   const updateState = useUpdateAvailability();
   const updateHint = formatUpdateBadgeHint(updateState, tr);
@@ -605,7 +612,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
             {viewFilterOpen && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="absolute right-0 top-9.5 z-40 w-62 p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in"
+                className="absolute right-0 top-9.5 z-40 w-62 max-h-[calc(100vh-76px)] overflow-y-auto p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in"
               >
                 <div className="px-2.5 py-1 text-[10.5px] font-semibold text-[#8e8e93]">
                   {tr('对话呈现形式', 'Conversation Layout')}
@@ -685,6 +692,45 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                     </button>
                   );
                 })}
+
+                <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
+                <div className="px-2.5 py-1 flex items-center justify-between gap-2 text-[10.5px] font-semibold text-[#8e8e93]">
+                  <span>{tr('图片高度', 'Image Height')}</span>
+                  <span className="font-mono font-normal tabular-nums text-[#8e8e93]/90">
+                    {attachmentThumbHeight}px
+                  </span>
+                </div>
+                <div
+                  role="group"
+                  aria-label={tr('图片高度', 'Image Height')}
+                  className="grid grid-cols-3 gap-1 p-1"
+                >
+                  {ATTACHMENT_THUMB_HEIGHT_PRESETS.map((preset) => {
+                    const active = activeThumbPreset === preset.key;
+                    const label =
+                      preset.key === 'compact'
+                        ? tr('小', 'Small')
+                        : preset.key === 'standard'
+                        ? tr('中', 'Medium')
+                        : tr('大', 'Large');
+                    return (
+                      <button
+                        key={preset.key}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onChangeAttachmentThumbHeight(preset.height)}
+                        title={`${label} · ${preset.height}px`}
+                        className={`px-2 py-1.5 rounded-xl flex items-center justify-center font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-tg-accent text-white'
+                            : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.09] text-[#6e6e73] dark:text-tg-muted'
+                        }`}
+                      >
+                        <span>{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
 
                 <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
                 <button

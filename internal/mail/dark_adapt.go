@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"html"
 	"io"
 	"math"
 	"regexp"
@@ -18,11 +19,16 @@ const (
 )
 
 var (
-	reDarkCtxColorToken = regexp.MustCompile(`(?i)#[0-9a-f]{3,8}\b|(?:rgba?|hsla?)\(\s*[^)]+\)|\b[a-z]{3,20}\b`)
-	reDarkCtxAvatarMeta = regexp.MustCompile(`(?i)\b(?:avatar|user_avatar|portrait|headshot)\b`)
-	reDarkCtxLogoMeta   = regexp.MustCompile(`(?i)(?:logo|brand|wordmark)`)
-	reDarkCtxStyleW     = regexp.MustCompile(`(?i)(?:^|[;\s])width\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(px|%|\b)`)
-	reDarkCtxStyleH     = regexp.MustCompile(`(?i)(?:^|[;\s])height\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(px|%|\b)`)
+	reDarkCtxColorToken          = regexp.MustCompile(`(?i)#[0-9a-f]{3,8}\b|(?:rgba?|hsla?)\(\s*[^)]+\)|\b[a-z]{3,20}\b`)
+	reDarkCtxAvatarMeta          = regexp.MustCompile(`(?i)\b(?:avatar|user_avatar|portrait|headshot)\b`)
+	reDarkCtxLogoMeta            = regexp.MustCompile(`(?i)(?:logo|brand|wordmark|lockup)`)
+	reDarkCtxURLIntrinsicDim     = regexp.MustCompile(`(?i)(?:[-_/]w([0-9]{2,4})(?:px)?[-_x]h([0-9]{2,4})(?:px)?|(?:^|[-_/])([0-9]{2,4})x([0-9]{2,4})(?:px)?(?:[-_.]|$))`)
+	reDarkCtxStyleW              = regexp.MustCompile(`(?i)(?:^|[;\s])width\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(px|%|\b)`)
+	reDarkCtxStyleH              = regexp.MustCompile(`(?i)(?:^|[;\s])height\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(px|%|\b)`)
+	reDarkCtxLightPaperBgURL     = regexp.MustCompile(`(?i)(?:^|[/#?_-])(?:(?:email|mail|paper|card|box|shadow|border|frame)[_-]?(?:top|mid|middle|bottom|cap|slice)\.(?:png|gif|jpe?g|webp)(?:$|[?#&])|(?:white|light)[_-]?(?:bg|background|tile|pixel|spacer|fill)(?:[_.\-0-9x]|$)|(?:bg|background)[_-]?(?:white|light)(?:[_.\-0-9x]|$))`)
+	reDarkCtxLightPaperBottomURL = regexp.MustCompile(`(?i)(?:^|[/#?_-])(?:email|mail|paper|card|box|shadow|border|frame)[_-]?(?:bottom|cap)\.(?:png|gif|jpe?g|webp)(?:$|[?#&])`)
+	reDarkCtxNoRepeatWord        = regexp.MustCompile(`(?i)\bno-repeat\b`)
+	reDarkCtxCoverContainWord    = regexp.MustCompile(`(?i)\b(?:cover|contain)\b`)
 )
 
 var darkCtxVoidElements = map[string]bool{
@@ -401,6 +407,20 @@ func darkCtxRewriteImgTag(rawTag string, spans []darkCtxAttrSpan, closePos int, 
 			h = v
 		}
 	}
+	// 对仅声明了 width 而省略 height 的 2x 响应式品牌标志（如 w688px-h140px），从文件名尺寸标记推导渲染高度
+	if w > 0 && h == 0 {
+		if m := reDarkCtxURLIntrinsicDim.FindStringSubmatch(cleanPath); len(m) == 5 {
+			wRaw, hRaw := m[1], m[2]
+			if wRaw == "" {
+				wRaw, hRaw = m[3], m[4]
+			}
+			iw, e1 := strconv.ParseFloat(wRaw, 64)
+			ih, e2 := strconv.ParseFloat(hRaw, 64)
+			if e1 == nil && e2 == nil && iw > 0 && ih > 0 {
+				h = (w * ih) / iw
+			}
+		}
+	}
 
 	hasLogoHint := reDarkCtxLogoMeta.MatchString(metaText)
 	shouldLift := false
@@ -428,11 +448,160 @@ func darkCtxRewriteImgTag(rawTag string, spans []darkCtxAttrSpan, closePos int, 
 	return rawTag[:closePos] + ` class="mh-dark-logo"` + rawTag[closePos:]
 }
 
+func darkCtxCleanCSSURLInner(raw string) string {
+	u := strings.TrimSpace(html.UnescapeString(raw))
+	if len(u) >= 5 && strings.EqualFold(u[:4], "url(") && strings.HasSuffix(u, ")") {
+		u = strings.TrimSpace(u[4 : len(u)-1])
+	}
+	u = strings.Trim(u, " \t\r\n\"'")
+	return strings.TrimSpace(u)
+}
+
+func darkCtxIsLightPaperBgURL(raw string) bool {
+	u := darkCtxCleanCSSURLInner(raw)
+	if u == "" || strings.HasPrefix(strings.ToLower(u), "data:") {
+		return false
+	}
+	return reDarkCtxLightPaperBgURL.MatchString(u)
+}
+
+func darkCtxIsLightPaperBottomURL(raw string) bool {
+	u := darkCtxCleanCSSURLInner(raw)
+	if u == "" || strings.HasPrefix(strings.ToLower(u), "data:") {
+		return false
+	}
+	return reDarkCtxLightPaperBottomURL.MatchString(u)
+}
+
+func darkCtxExtractCSSURLs(val string) []string {
+	var urls []string
+	lower := strings.ToLower(val)
+	cursor := 0
+	n := len(val)
+	for cursor < n {
+		idx := strings.Index(lower[cursor:], "url(")
+		if idx < 0 {
+			break
+		}
+		absIdx := cursor + idx
+		if absIdx > 0 {
+			prev := lower[absIdx-1]
+			if (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9') || prev == '-' || prev == '_' {
+				cursor = absIdx + 4
+				continue
+			}
+		}
+		openEnd := absIdx + 4
+		depth := 1
+		i := openEnd
+		var quote byte
+		for i < n && depth > 0 {
+			ch := val[i]
+			if quote != 0 {
+				if ch == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				if ch == quote {
+					quote = 0
+				}
+			} else if ch == '"' || ch == '\'' {
+				quote = ch
+			} else if ch == '(' {
+				depth++
+			} else if ch == ')' {
+				depth--
+			}
+			i++
+		}
+		innerEnd := n
+		if depth == 0 {
+			innerEnd = i - 1
+		}
+		urls = append(urls, val[openEnd:innerEnd])
+		cursor = i
+	}
+	return urls
+}
+
+func darkCtxRemapBgTokensOutsideURLs(val string, inheritedLum float64) (rebuilt string, changed bool, lastMapped string, latestLum float64, hasColor bool) {
+	latestLum = inheritedLum
+	lower := strings.ToLower(val)
+	var b strings.Builder
+	b.Grow(len(val))
+	cursor := 0
+	n := len(val)
+
+	remapSegment := func(seg string) string {
+		return reDarkCtxColorToken.ReplaceAllStringFunc(seg, func(tok string) string {
+			if mapped, newLum, ok := darkCtxRemapBgToken(tok, false); ok {
+				changed = true
+				hasColor = true
+				lastMapped = mapped
+				latestLum = newLum
+				return mapped
+			}
+			if r, g, bl, a, pOk := darkCtxParseColor(tok, false); pOk && a >= 0.05 {
+				hasColor = true
+				lum := darkCtxLuminance(r, g, bl)
+				latestLum = lum*a + inheritedLum*(1.0-a)
+			}
+			return tok
+		})
+	}
+
+	for cursor < n {
+		idx := strings.Index(lower[cursor:], "url(")
+		if idx < 0 {
+			b.WriteString(remapSegment(val[cursor:]))
+			break
+		}
+		absIdx := cursor + idx
+		if absIdx > 0 {
+			prev := lower[absIdx-1]
+			if (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9') || prev == '-' || prev == '_' {
+				b.WriteString(remapSegment(val[cursor : absIdx+4]))
+				cursor = absIdx + 4
+				continue
+			}
+		}
+		if absIdx > cursor {
+			b.WriteString(remapSegment(val[cursor:absIdx]))
+		}
+		depth := 1
+		i := absIdx + 4
+		var quote byte
+		for i < n && depth > 0 {
+			ch := val[i]
+			if quote != 0 {
+				if ch == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				if ch == quote {
+					quote = 0
+				}
+			} else if ch == '"' || ch == '\'' {
+				quote = ch
+			} else if ch == '(' {
+				depth++
+			} else if ch == ')' {
+				depth--
+			}
+			i++
+		}
+		b.WriteString(val[absIdx:i])
+		cursor = i
+	}
+	return b.String(), changed, lastMapped, latestLum, hasColor
+}
+
 func darkCtxRewriteStartTag(rawTag, tagLower string, inheritedBgLum float64) (string, float64) {
 	lowerTag := strings.ToLower(rawTag)
 	if tagLower != "img" &&
 		!strings.Contains(lowerTag, "style") &&
 		!strings.Contains(lowerTag, "bgcolor") &&
+		!strings.Contains(lowerTag, "background") &&
 		!strings.Contains(lowerTag, "color") &&
 		!strings.Contains(lowerTag, "text") {
 		return rawTag, inheritedBgLum
@@ -449,6 +618,8 @@ func darkCtxRewriteStartTag(rawTag, tagLower string, inheritedBgLum float64) (st
 
 	currentBgLum := inheritedBgLum
 	styleIdx := -1
+	bgImgAttrIdx := -1
+	hasRemappedLightBgAttr := false
 	var legacyColorIdxs []int
 
 	for idx := range spans {
@@ -459,9 +630,14 @@ func darkCtxRewriteStartTag(rawTag, tagLower string, inheritedBgLum float64) (st
 				spans[idx].newVal = mapped
 				spans[idx].changed = true
 				currentBgLum = newLum
+				hasRemappedLightBgAttr = true
 			} else if r, g, b, a, pOk := darkCtxParseColor(trimmed, true); pOk && a >= 0.05 {
 				lum := darkCtxLuminance(r, g, b)
 				currentBgLum = lum*a + currentBgLum*(1.0-a)
+			}
+		case "background":
+			if tagLower == "table" || tagLower == "tr" || tagLower == "td" || tagLower == "th" || tagLower == "body" || tagLower == "div" {
+				bgImgAttrIdx = idx
 			}
 		case "style":
 			styleIdx = idx
@@ -479,13 +655,16 @@ func darkCtxRewriteStartTag(rawTag, tagLower string, inheritedBgLum float64) (st
 	injectStyleAttr := false
 	hasExplicitColor := false
 	isHidden := false
+	hasRemappedLightStyleBg := false
+	hasNoRepeatOrCover := false
 
 	if styleIdx >= 0 {
 		var adaptedStyle string
 		var styleChanged bool
-		adaptedStyle, currentBgLum, hasExplicitColor, isHidden, styleChanged = darkCtxAdaptInlineDecls(
+		adaptedStyle, currentBgLum, hasExplicitColor, isHidden, hasRemappedLightStyleBg, hasNoRepeatOrCover, styleChanged = darkCtxAdaptInlineDecls(
 			spans[styleIdx].rawVal,
 			currentBgLum,
+			hasRemappedLightBgAttr,
 		)
 		if !isHidden &&
 			inheritedBgLum < darkCtxLightSurfaceThreshold &&
@@ -514,6 +693,20 @@ func darkCtxRewriteStartTag(rawTag, tagLower string, inheritedBgLum float64) (st
 		currentBgLum >= 0.62 &&
 		len(legacyColorIdxs) == 0 {
 		injectStyleAttr = true
+	}
+
+	if bgImgAttrIdx >= 0 {
+		rawBgImg := strings.TrimSpace(spans[bgImgAttrIdx].rawVal)
+		if rawBgImg != "" &&
+			(darkCtxIsLightPaperBgURL(rawBgImg) ||
+				((hasRemappedLightBgAttr || hasRemappedLightStyleBg) && !hasNoRepeatOrCover)) {
+			if spans[bgImgAttrIdx].quote == 0 {
+				spans[bgImgAttrIdx].newVal = `""`
+			} else {
+				spans[bgImgAttrIdx].newVal = ""
+			}
+			spans[bgImgAttrIdx].changed = true
+		}
 	}
 
 	onLightSurface := currentBgLum >= darkCtxLightSurfaceThreshold
@@ -691,7 +884,7 @@ func darkCtxTransformStyleSheet(css string) string {
 		case strings.HasPrefix(lowerPrelude, "@"):
 			out.WriteString(innerBody)
 		default:
-			adaptedDecls, _, _, _, _ := darkCtxAdaptInlineDecls(innerBody, darkCtxBaseCanvasLum)
+			adaptedDecls, _, _, _, _, _, _ := darkCtxAdaptInlineDecls(innerBody, darkCtxBaseCanvasLum, false)
 			out.WriteString(adaptedDecls)
 		}
 
@@ -760,7 +953,7 @@ func darkCtxSplitDecls(styleText string) []string {
 	return parts
 }
 
-func darkCtxAdaptInlineDecls(styleText string, inheritedBgLum float64) (string, float64, bool, bool, bool) {
+func darkCtxAdaptInlineDecls(styleText string, inheritedBgLum float64, hasLightBgContext bool) (string, float64, bool, bool, bool, bool, bool) {
 	rawSegments := darkCtxSplitDecls(styleText)
 	decls := make([]parsedCSSDecl, len(rawSegments))
 
@@ -800,6 +993,45 @@ func darkCtxAdaptInlineDecls(styleText string, inheritedBgLum float64) (string, 
 	currentBgLum := inheritedBgLum
 	isHidden := false
 	anyChanged := false
+	hasRemappedLightBg := hasLightBgContext
+	hasNoRepeatOrCover := false
+	strippedBottomCap := false
+
+	// 预扫描同一声明块：识别是否带有浅白底色与 no-repeat / cover / contain 非平铺修饰
+	for i := range decls {
+		d := &decls[i]
+		if !d.hasSep || d.val == "" {
+			continue
+		}
+		lowerVal := strings.ToLower(d.val)
+		switch d.propLower {
+		case "background-repeat":
+			if strings.Contains(lowerVal, "no-repeat") {
+				hasNoRepeatOrCover = true
+			}
+		case "background-size":
+			if reDarkCtxCoverContainWord.MatchString(lowerVal) {
+				hasNoRepeatOrCover = true
+			}
+		case "background", "background-color":
+			if reDarkCtxNoRepeatWord.MatchString(lowerVal) {
+				hasNoRepeatOrCover = true
+			}
+			if !strings.Contains(lowerVal, "url(") {
+				if _, _, ok := darkCtxRemapBgToken(d.val, false); ok {
+					hasRemappedLightBg = true
+				} else if d.propLower == "background" {
+					if _, chg, _, _, _ := darkCtxRemapBgTokensOutsideURLs(d.val, currentBgLum); chg {
+						hasRemappedLightBg = true
+					}
+				}
+			} else if d.propLower == "background" {
+				if _, chg, _, _, _ := darkCtxRemapBgTokensOutsideURLs(d.val, currentBgLum); chg {
+					hasRemappedLightBg = true
+				}
+			}
+		}
+	}
 
 	// Pass 1: 解析隐藏态，并优先处理所有背景属性以确立当前节点最终背景亮度
 	for i := range decls {
@@ -823,9 +1055,50 @@ func darkCtxAdaptInlineDecls(styleText string, inheritedBgLum float64) (string, 
 			}
 		case "background", "background-color", "background-image":
 			if strings.Contains(lowerVal, "url(") {
-				if d.propLower == "background" {
-					if lum, ok := darkCtxExtractCompositeBgLum(d.val, currentBgLum); ok {
-						currentBgLum = lum
+				if d.propLower == "background" || d.propLower == "background-image" {
+					urls := darkCtxExtractCSSURLs(d.val)
+					hasPaperURL := false
+					for _, u := range urls {
+						if darkCtxIsLightPaperBgURL(u) {
+							hasPaperURL = true
+						}
+						if darkCtxIsLightPaperBottomURL(u) {
+							strippedBottomCap = true
+						}
+					}
+					localNoRepeat := hasNoRepeatOrCover || reDarkCtxNoRepeatWord.MatchString(lowerVal)
+					shouldStripTileOnLightBg := len(urls) > 0 && hasRemappedLightBg && !localNoRepeat
+
+					if hasPaperURL || shouldStripTileOnLightBg {
+						if d.propLower == "background-image" {
+							d.val = "none"
+						} else {
+							_, _, lastMapped, latestLum, hasColor := darkCtxRemapBgTokensOutsideURLs(d.val, currentBgLum)
+							if lastMapped != "" {
+								d.val = lastMapped
+								currentBgLum = latestLum
+							} else {
+								d.val = "none"
+								if hasColor {
+									currentBgLum = latestLum
+								}
+							}
+						}
+						d.changed = true
+						anyChanged = true
+						continue
+					}
+
+					if d.propLower == "background" {
+						rebuilt, chg, _, latestLum, hasColor := darkCtxRemapBgTokensOutsideURLs(d.val, currentBgLum)
+						if chg {
+							d.val = rebuilt
+							d.changed = true
+							anyChanged = true
+						}
+						if hasColor {
+							currentBgLum = latestLum
+						}
 					}
 				}
 				continue
@@ -936,8 +1209,23 @@ func darkCtxAdaptInlineDecls(styleText string, inheritedBgLum float64) (string, 
 		}
 	}
 
+	// 若剥离了底部信纸封边切图（如 email_bottom.png），同步折叠该空封边装饰块的 ≤80px 死高度，消除底部多余空白
+	if strippedBottomCap {
+		for i := range decls {
+			d := &decls[i]
+			if !d.hasSep || d.propLower != "height" {
+				continue
+			}
+			if hPx, ok := darkCtxParsePixelDim(d.val); ok && hPx <= 80 {
+				d.val = "0px"
+				d.changed = true
+				anyChanged = true
+			}
+		}
+	}
+
 	if !anyChanged {
-		return styleText, currentBgLum, hasExplicitColor, isHidden, false
+		return styleText, currentBgLum, hasExplicitColor, isHidden, hasRemappedLightBg, hasNoRepeatOrCover, false
 	}
 
 	var out strings.Builder
@@ -957,7 +1245,7 @@ func darkCtxAdaptInlineDecls(styleText string, inheritedBgLum float64) (string, 
 		out.WriteString(d.impSuffix)
 	}
 
-	return out.String(), currentBgLum, hasExplicitColor, isHidden, true
+	return out.String(), currentBgLum, hasExplicitColor, isHidden, hasRemappedLightBg, hasNoRepeatOrCover, true
 }
 
 func darkCtxInspectGradient(val string) (mapped string, lum float64, remapped bool, hasLum bool) {

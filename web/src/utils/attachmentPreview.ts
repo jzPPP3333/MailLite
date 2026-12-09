@@ -1,5 +1,137 @@
 export type AttachmentPreviewKind = 'image' | 'video' | 'pdf';
 
+/** 附件图片/视频缩略图自定义高度范围与默认值（px） */
+export const ATTACHMENT_THUMB_HEIGHT_MIN = 40;
+export const ATTACHMENT_THUMB_HEIGHT_MAX = 200;
+export const ATTACHMENT_THUMB_HEIGHT_DEFAULT = 78;
+export const ATTACHMENT_THUMB_HEIGHT_STEP = 2;
+
+export type AttachmentThumbPresetKey = 'compact' | 'standard' | 'large';
+
+export interface AttachmentThumbPreset {
+  key: AttachmentThumbPresetKey;
+  height: number;
+}
+
+export const ATTACHMENT_THUMB_HEIGHT_PRESETS: readonly AttachmentThumbPreset[] = [
+  { key: 'compact', height: 48 },
+  { key: 'standard', height: ATTACHMENT_THUMB_HEIGHT_DEFAULT },
+  { key: 'large', height: 128 },
+] as const;
+
+export type AttachmentThumbVariant =
+  | 'bubble-tray'
+  | 'card-inline'
+  | 'detail'
+  | 'inspector';
+
+export interface AttachmentThumbMetrics {
+  /** 实际渲染像素高度 */
+  height: number;
+  /** 图片最小宽度（防止细长竖图缩成细缝） */
+  minWidth: number;
+  /** 图片最大宽度（约 16:9 封顶，避免超宽全景图撑爆气泡） */
+  maxWidth: number;
+  /** 图片加载前的骨架占位宽度 */
+  skeletonWidth: number;
+  /** 视频缩略图固定宽度（约 16:10 比例） */
+  videoWidth: number;
+  /** 卡片圆角半径（px） */
+  borderRadius: number;
+  /** 三栏详情头部附件容器的最大高度（最多展示约两行后滚动） */
+  detailListMaxHeight: number;
+  /** 高度较小时启用更紧凑的角标与右上角下载按钮 */
+  compactOverlay: boolean;
+  /** 匹配缩略图高度的视频播放按钮视觉尺寸档位 */
+  videoThumbVariant: 'compose' | 'detail' | 'bubble';
+}
+
+/**
+ * 归一化用户自定义的附件缩略图高度（px），
+ * 非法或缺失输入回退默认值 78px，合法数值取整并限制在 [40, 200] 安全区间。
+ */
+export function normalizeAttachmentThumbHeight(raw: unknown): number {
+  if (raw === null || raw === undefined) {
+    return ATTACHMENT_THUMB_HEIGHT_DEFAULT;
+  }
+  const num =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && raw.trim() !== ''
+      ? Number(raw.trim())
+      : NaN;
+  if (!Number.isFinite(num)) {
+    return ATTACHMENT_THUMB_HEIGHT_DEFAULT;
+  }
+  const rounded = Math.round(num);
+  if (rounded < ATTACHMENT_THUMB_HEIGHT_MIN) {
+    return ATTACHMENT_THUMB_HEIGHT_MIN;
+  }
+  if (rounded > ATTACHMENT_THUMB_HEIGHT_MAX) {
+    return ATTACHMENT_THUMB_HEIGHT_MAX;
+  }
+  return rounded;
+}
+
+/**
+ * 判断当前高度是否命中内置快捷预设档位，否则归为自定义数值。
+ */
+export function resolveAttachmentThumbPresetKey(
+  height: number
+): AttachmentThumbPresetKey | 'custom' {
+  const normalized = normalizeAttachmentThumbHeight(height);
+  const hit = ATTACHMENT_THUMB_HEIGHT_PRESETS.find((p) => p.height === normalized);
+  return hit ? hit.key : 'custom';
+}
+
+/**
+ * 供 ⌘K 命令面板快速循环切换缩略图高度预设（紧凑 48px -> 标准 78px -> 清晰 128px）。
+ */
+export function cycleAttachmentThumbHeightPreset(currentHeight: number): number {
+  const h = normalizeAttachmentThumbHeight(currentHeight);
+  if (h < 64) return 78;
+  if (h < 104) return 128;
+  return 48;
+}
+
+/**
+ * 根据用户自定义高度与展示场景，联动推导宽高边界、圆角、骨架宽度与视频尺寸，
+ * 确保超小定位图（40~56px）不被角标遮挡，大尺寸缩略图（120~200px）也不撑破容器。
+ */
+export function computeAttachmentThumbMetrics(
+  rawHeight: number,
+  variant: AttachmentThumbVariant
+): AttachmentThumbMetrics {
+  const baseHeight = normalizeAttachmentThumbHeight(rawHeight);
+  const height =
+    variant === 'inspector'
+      ? Math.max(52, Math.min(144, baseHeight))
+      : baseHeight;
+
+  const minWidth = height;
+  const maxWidth = Math.min(360, Math.round(height * 1.75));
+  const skeletonWidth = Math.round(height * 1.08);
+  const videoWidth = Math.min(320, Math.round(height * 1.6));
+  const borderRadius =
+    height <= 56 ? 10 : variant === 'detail' ? 12 : 14;
+  const detailListMaxHeight = Math.min(360, height * 2 + 20);
+  const compactOverlay = height < 56;
+  const videoThumbVariant: 'compose' | 'detail' | 'bubble' =
+    height < 60 ? 'compose' : height >= 136 ? 'bubble' : 'detail';
+
+  return {
+    height,
+    minWidth,
+    maxWidth,
+    skeletonWidth,
+    videoWidth,
+    borderRadius,
+    detailListMaxHeight,
+    compactOverlay,
+    videoThumbVariant,
+  };
+}
+
 /**
  * 单张内联直显图片体积安全上限（15 MB），避免极端巨型未压缩位图拖慢列表滚动与带宽。
  * 超过此体积的图片仍保留文件卡片并支持点击弹窗预览或下载。

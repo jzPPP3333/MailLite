@@ -202,8 +202,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
   const { tr, lang } = useI18n();
   const updateState = useUpdateAvailability();
   const updateHint = formatUpdateBadgeHint(updateState, tr);
-  const { defaultBodyMode, allowRemoteImages, setDefaultBodyMode, setAllowRemoteImages } =
-    useMailDisplayPrefs();
+  const {
+    defaultBodyMode,
+    allowRemoteImages,
+    attachmentThumbHeight,
+    setDefaultBodyMode,
+    setAllowRemoteImages,
+    setAttachmentThumbHeight,
+  } = useMailDisplayPrefs();
   const orderedMessages = useMemo(() => [...messagesDesc].reverse(), [messagesDesc]);
   const replyLookupIndex = useMemo(
     () => buildReplyLookupIndex(orderedMessages),
@@ -1706,7 +1712,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         activeChat={activeChat} viewMode={viewMode} meta={headerMeta} currentSenderThread={currentSenderThread}
         accounts={accounts} accountScopeId={accountScopeId} linkedAccountIds={linkedAccountIds} latestOTPMessage={latestOTPMessage}
         copiedId={copiedId} chatDisplayMode={chatDisplayMode} defaultBodyMode={defaultBodyMode}
-        allowRemoteImages={allowRemoteImages} searchBarOpen={searchBarOpen} chatSearch={chatSearch}
+        allowRemoteImages={allowRemoteImages} attachmentThumbHeight={attachmentThumbHeight}
+        searchBarOpen={searchBarOpen} chatSearch={chatSearch}
         inspectorOpen={inspectorOpen} sidebarCollapsed={sidebarCollapsed}
         activeUnreadBanner={activeUnreadBanner}
         showUnreadJumpBar={Boolean(activeUnreadBanner && activeUnreadBanner.count > 1)}
@@ -1717,6 +1724,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         onChangeChatDisplayMode={onChangeChatDisplayMode}
         onChangeDefaultBodyMode={(mode) => { setRichModeOverrideIds({}); setDefaultBodyMode(mode); }}
         onToggleAllowRemoteImages={() => setAllowRemoteImages(!allowRemoteImages)}
+        onChangeAttachmentThumbHeight={setAttachmentThumbHeight}
         onToggleSearchBar={() => {
           if (searchBarOpen && chatSearch) onChatSearchChange('');
           setSearchBarOpen((v) => !v);

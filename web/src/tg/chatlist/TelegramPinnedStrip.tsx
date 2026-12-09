@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, KeyRound } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, ChevronUp, Copy, KeyRound } from 'lucide-react';
 import {
   copyText,
   type OTPBotSummary,
@@ -14,6 +14,7 @@ import {
   getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
 } from '../../utils/officialFeedback';
+import { buildPinnedStripToggleTitle } from '../../utils/tgPinnedStripState';
 import {
   cleanPreviewText,
   getAvatarGradient,
@@ -30,6 +31,7 @@ interface TelegramPinnedStripProps {
   activeChat: ActiveChatTarget | null;
   onSelectChat: (chat: ActiveChatTarget) => void;
   onOpenContextMenu: (e: React.MouseEvent, thread: SenderThread) => void;
+  onCollapse?: () => void;
 }
 
 export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
@@ -41,15 +43,27 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
   activeChat,
   onSelectChat,
   onOpenContextMenu,
+  onCollapse,
 }) => {
   const { tr } = useI18n();
   const [copiedBotOTP, setCopiedBotOTP] = useState(false);
+  const [fadeRight, setFadeRight] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
+  }, []);
+
+  const updateFadeRight = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) {
+      setFadeRight(false);
+      return;
+    }
+    setFadeRight(el.scrollWidth - el.scrollLeft - el.clientWidth > 2);
   }, []);
 
   const handleQuickCopyBotOTP = async (e: React.MouseEvent) => {
@@ -69,8 +83,40 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
     ? pinnedSenders.filter((p) => !isOfficialFeedbackEmail(p.sender_key))
     : pinnedSenders;
 
+  useEffect(() => {
+    updateFadeRight();
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => updateFadeRight());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [
+    updateFadeRight,
+    viewMode,
+    showFeedbackBot,
+    otpBot.last_otp_code,
+    visiblePinnedSenders.length,
+  ]);
+
+  const collapseTitle = buildPinnedStripToggleTitle({
+    collapsed: false,
+    tr,
+  });
+
   return (
-    <div className="px-3 py-2.5 border-b border-black/[0.07] dark:border-white/[0.08] flex items-center gap-2.5 overflow-x-auto no-scrollbar tg-scroll-fade-right shrink-0">
+    <div
+      data-tg-pinned-strip="1"
+      className="border-b border-black/[0.07] dark:border-white/[0.08] flex items-center shrink-0"
+    >
+      <div
+        ref={scrollRef}
+        onScroll={updateFadeRight}
+        className={`flex-1 min-w-0 pl-3 ${
+          onCollapse ? 'pr-1.5' : 'pr-3'
+        } py-2.5 flex items-center gap-2.5 overflow-x-auto no-scrollbar ${
+          fadeRight ? 'tg-scroll-fade-right' : ''
+        }`}
+      >
       {/* 置顶槽位 1：验证码速递 Bot（常驻入口，支持 /newbot 创建零正文子 Bot）+ 最新码直拷胶囊 */}
       <div className="shrink-0 flex items-center gap-2">
         <button
@@ -257,6 +303,23 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
             </button>
           );
         })}
+      </div>
+
+      {onCollapse && (
+        <div className="shrink-0 pr-3 pl-1 flex items-center">
+          <button
+            type="button"
+            data-tg-pinned-strip-toggle="collapse"
+            aria-expanded={true}
+            onClick={onCollapse}
+            title={collapseTitle}
+            aria-label={tr('折叠顶部快捷栏', 'Collapse quick-access strip')}
+            className="w-7 h-7 rounded-full flex items-center justify-center text-[#86868b] hover:text-[#1d1d1f] hover:bg-black/[0.06] dark:text-tg-subtle dark:hover:text-white dark:hover:bg-white/[0.09] transition-colors cursor-pointer"
+          >
+            <ChevronUp className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 };

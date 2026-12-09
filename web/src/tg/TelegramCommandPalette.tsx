@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
   Check,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Columns3,
   Copy,
@@ -54,6 +56,10 @@ import { useMailDisplayPrefs } from '../mailPrefs';
 import { openExternalUrl } from '../platform/bridge';
 import type { ResolvedTheme } from '../theme';
 import {
+  cycleAttachmentThumbHeightPreset,
+  resolveAttachmentThumbPresetKey,
+} from '../utils/attachmentPreview';
+import {
   formatUpdateBadgeHint,
   formatUpdateShortLabel,
 } from '../utils/updateAvailability';
@@ -88,6 +94,7 @@ interface TelegramCommandPaletteProps {
   accountScopeId: number;
   resolvedTheme: ResolvedTheme;
   chatDisplayMode: 'bubble' | 'card';
+  pinnedStripCollapsed?: boolean;
   onClose: () => void;
   onSelectChat: (target: ActiveChatTarget) => void;
   onFocusMessage?: (messageId: number) => void;
@@ -97,6 +104,7 @@ interface TelegramCommandPaletteProps {
   onOpenTriage: () => void;
   onSyncAll: () => void;
   onToggleChatDisplayMode: () => void;
+  onTogglePinnedStrip?: () => void;
   onToggleTheme: () => void;
   onOpenCompose?: () => void;
   onOpenAddAccount?: () => void;
@@ -127,6 +135,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   accountScopeId,
   resolvedTheme,
   chatDisplayMode,
+  pinnedStripCollapsed = false,
   onClose,
   onSelectChat,
   onFocusMessage,
@@ -136,6 +145,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   onOpenTriage,
   onSyncAll,
   onToggleChatDisplayMode,
+  onTogglePinnedStrip,
   onToggleTheme,
   onOpenCompose,
   onOpenAddAccount,
@@ -151,8 +161,10 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   const {
     defaultBodyMode,
     allowRemoteImages,
+    attachmentThumbHeight,
     setDefaultBodyMode,
     setAllowRemoteImages,
+    setAttachmentThumbHeight,
   } = useMailDisplayPrefs();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -600,6 +612,31 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
           onClose();
         },
       },
+      ...(onTogglePinnedStrip
+        ? [
+            {
+              id: 'cmd-toggle-pinned-strip',
+              keywords:
+                'pinned strip collapse fold hide show top bar otp bot 折叠 收起 展开 隐藏 显示 顶部 快捷 圆形 聚合 置顶 验证码',
+              title: pinnedStripCollapsed
+                ? tr('展开顶部快捷置顶栏', 'Expand Top Quick-Access Strip')
+                : tr('折叠顶部快捷置顶栏', 'Collapse Top Quick-Access Strip'),
+              subtitle: tr(
+                '折叠或展开列表顶部的验证码 Bot、官方反馈与置顶头像条',
+                'Toggle the top strip for OTP Bot, Feedback Bot, and pinned avatars'
+              ),
+              icon: pinnedStripCollapsed ? (
+                <ChevronDown className="w-4 h-4 text-tg-accent" />
+              ) : (
+                <ChevronUp className="w-4 h-4 text-tg-accent" />
+              ),
+              run: () => {
+                onTogglePinnedStrip();
+                onClose();
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-body-mode',
         keywords:
@@ -659,6 +696,45 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
         ),
         run: () => {
           setAllowRemoteImages(!allowRemoteImages);
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-attachment-thumb-height',
+        keywords:
+          'image thumbnail height size photo attachment 图片 缩略图 高度 规格 大小 小图 紧凑 清晰',
+        title: (() => {
+          const preset = resolveAttachmentThumbPresetKey(attachmentThumbHeight);
+          const presetLabelZh =
+            preset === 'compact'
+              ? '紧凑'
+              : preset === 'standard'
+              ? '标准'
+              : preset === 'large'
+              ? '清晰'
+              : '自定义';
+          const presetLabelEn =
+            preset === 'compact'
+              ? 'Compact'
+              : preset === 'standard'
+              ? 'Standard'
+              : preset === 'large'
+              ? 'Large'
+              : 'Custom';
+          return tr(
+            `切换附件缩略图高度（当前：${attachmentThumbHeight}px · ${presetLabelZh}）`,
+            `Cycle Attachment Thumbnail Height (Current: ${attachmentThumbHeight}px · ${presetLabelEn})`
+          );
+        })(),
+        subtitle: tr(
+          '在紧凑 (48px)、标准 (78px)、清晰 (128px) 间切换，或在系统设置中精确自定义高度',
+          'Cycle between Compact (48px), Standard (78px), and Large (128px), or customize in Settings'
+        ),
+        icon: <ImageIcon className="w-4 h-4 text-tg-accent" />,
+        run: () => {
+          setAttachmentThumbHeight(
+            cycleAttachmentThumbHeightPreset(attachmentThumbHeight)
+          );
           onClose();
         },
       },
@@ -954,14 +1030,17 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     accountScopeId,
     remoteMessages,
     chatDisplayMode,
+    pinnedStripCollapsed,
     resolvedTheme,
     defaultBodyMode,
     allowRemoteImages,
+    attachmentThumbHeight,
     isEn,
     tr,
     toggleLang,
     setDefaultBodyMode,
     setAllowRemoteImages,
+    setAttachmentThumbHeight,
     onClose,
     onSelectChat,
     onSelectCustomFolder,
@@ -969,6 +1048,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     onChangeGroupSortMode,
     onOpenTriage,
     onToggleChatDisplayMode,
+    onTogglePinnedStrip,
     onSyncAll,
     onToggleTheme,
     onOpenCompose,
