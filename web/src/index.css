@@ -3249,12 +3249,14 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
     );
   }
 
-  /* 顶栏下方附属横条（OTP 置顶巡航条 / 未读跳转条）同步转为左右内缩 14px 的轻巧圆角胶囊，绝不撞向左右交界 */
+  /* 顶栏下方附属横条（OTP 置顶巡航条 / 未读跳转条 / 频道报错条）同步转为左右内缩 14px 的轻巧圆角胶囊，并在全高右栏展开时同频左移避让 */
   .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-header-pinned-bar,
-  .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-unread-jump-bar {
+  .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-unread-jump-bar,
+  .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-channel-error-bar {
     margin: 2px 14px 0;
     border-radius: 12px;
     border: 1px solid rgba(15, 23, 42, 0.075);
+    transition: margin-right 0.24s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   html.dark .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-header-pinned-bar,
@@ -3623,15 +3625,43 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
     background-color: rgba(34, 44, 62, 0.78);
   }
 
-  /* 右下底部悬浮回复岛与右侧联系人悬浮抽屉同步对齐 10px/14px 呼吸基准与同色温水晶底色 */
+  /* 右下底部悬浮回复岛与右侧联系人全高对称水晶岛（top/right/bottom 10px，20px 圆角，与左栏 100% 等高镜像） */
   .tg-workbench-shell[data-tg-seam="floating-left"] .tg-floating-dock-veil {
     padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
   }
 
-  .tg-workbench-shell[data-tg-seam="floating-left"] .tg-inspector-floating-drawer {
+  .tg-workbench-shell[data-tg-seam="floating-left"] .tg-inspector-floating-drawer,
+  .tg-workbench-shell[data-tg-seam="atmospheric"] .tg-inspector-floating-drawer {
+    top: 10px;
     right: 10px;
     bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    z-index: 36;
     border-radius: 20px;
+  }
+
+  /* floating-left 下左右两座全高水晶岛四态（无壁纸日/夜 + 有壁纸日/夜）同色温同材质镜像对齐，且壁纸态零额外 backdrop-filter 防 WKWebView 闪黑 */
+  .tg-workbench-shell[data-tg-seam="floating-left"] .tg-inspector-floating-drawer {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background-color: #ffffff;
+    border-color: rgba(15, 23, 42, 0.08);
+  }
+
+  html.dark .tg-workbench-shell[data-tg-seam="floating-left"] .tg-inspector-floating-drawer {
+    background-color: #242529;
+    border-color: rgba(255, 255, 255, 0.095);
+  }
+
+  html[data-mh-wallpaper="both"]
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-inspector-floating-drawer,
+  html[data-mh-wallpaper="tg"]
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-inspector-floating-drawer {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background-color: rgb(250 252 255 / calc(var(--mh-wp-tg-sidebar-light, 0.62) + 0.12));
+    border-color: rgba(255, 255, 255, 0.72);
   }
 
   html.dark[data-mh-wallpaper="both"]
@@ -3659,8 +3689,116 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
   html.dark[data-mh-wallpaper="tg"]
     .tg-workbench-shell[data-tg-seam="floating-left"]
     .tg-inspector-floating-drawer {
-    background-color: rgb(20 26 36 / calc(var(--mh-wp-inspector-dark, 0.64) + 0.04));
-    border-color: rgba(255, 255, 255, 0.125);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background-color: rgb(20 26 36 / calc(var(--mh-wp-tg-sidebar-dark, 0.60) + 0.04));
+    border-color: rgba(255, 255, 255, 0.12);
+  }
+
+  /* ----------------------------------------------------------------------
+     方案 B（全高对称右岛 + 原位接管右上角侧栏开关 · Zero-Jump Handoff）：
+     - classic 原版回退档保留短舱与 <X /> 按钮；
+     - 其余三套现代分栏下，展开全高右栏时中栏顶栏与附属条同频向左避让至右栏左缘外侧 12px，
+       顶栏最右侧 PanelRight 开关平滑收隐并原位交棒给右栏右上角 0.00px 同坐标开关，支持免移位连点开/关。
+     ---------------------------------------------------------------------- */
+  .tg-workbench-shell[data-tg-seam="classic"] .tg-inspector-docked-toggle {
+    display: none;
+  }
+
+  .tg-workbench-shell[data-tg-seam="classic"] [data-tg-inspector-close="1"] {
+    display: inline-flex;
+  }
+
+  .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-stream-header {
+    margin-right: 0px;
+    transition:
+      margin-right 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+      padding-right 0.24s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .tg-workbench-shell:not([data-tg-seam="classic"])
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-stream-header {
+    margin-right: min(312px, max(0px, calc(100% - 220px)));
+    padding-right: 12px;
+    transition:
+      margin-right 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+      padding-right 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-header-inspector-btn {
+    transition:
+      width 0.22s cubic-bezier(0.32, 0.72, 0, 1),
+      margin-left 0.22s cubic-bezier(0.32, 0.72, 0, 1),
+      opacity 0.18s ease-out,
+      transform 0.22s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .tg-workbench-shell:not([data-tg-seam="classic"])
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-header-inspector-btn {
+    width: 0;
+    min-width: 0;
+    margin-left: -8px;
+    padding: 0;
+    border-width: 0;
+    opacity: 0;
+    pointer-events: none;
+    overflow: hidden;
+    transform: scale(0.85);
+    transition:
+      width 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+      margin-left 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.14s ease-out,
+      transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .tg-workbench-shell:not([data-tg-seam="classic"])
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-header-pinned-bar,
+  .tg-workbench-shell:not([data-tg-seam="classic"])
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-unread-jump-bar,
+  .tg-workbench-shell:not([data-tg-seam="classic"])
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-channel-error-bar {
+    margin-right: min(324px, max(14px, calc(100% - 260px)));
+    transition: margin-right 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* 右栏顶栏去硬横线并按各模式顶栏几何参数锁定右上开关 0.00px 原位重合 */
+  .tg-workbench-shell[data-tg-seam="floating-left"] .tg-inspector-topbar {
+    height: 44px;
+    padding-left: 14px;
+    padding-right: 7px;
+    border-bottom-color: transparent;
+  }
+
+  .tg-workbench-shell[data-tg-seam="atmospheric"] .tg-inspector-topbar {
+    height: 32px;
+    padding-left: 14px;
+    padding-right: 9px;
+    border-bottom-color: transparent;
+  }
+
+  /* 右栏滚动内容区顶底轻羽化，与左栏水晶岛及中栏消息视口保持同一无硬切消融质感 */
+  .tg-workbench-shell:not([data-tg-seam="classic"])
+    .tg-inspector-floating-drawer
+    > .pane-quiet-scrollbar {
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      #000 8px,
+      #000 calc(100% - 12px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0px,
+      #000 8px,
+      #000 calc(100% - 12px),
+      transparent 100%
+    );
   }
 
   /* ----------------------------------------------------------------------
@@ -3739,6 +3877,41 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
     right: -10px;
   }
 
+  .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-inspector-floating-drawer {
+    top: 8px;
+    right: 8px;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    z-index: 36;
+    border-radius: 12px;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-inspector-topbar {
+    height: 36px;
+    padding-left: 14px;
+    padding-right: 11px;
+    border-bottom-color: transparent;
+  }
+
+  .tg-workbench-shell[data-tg-seam="twin-islands"]
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-stream-header {
+    margin-right: min(310px, max(0px, calc(100% - 220px)));
+  }
+
+  .tg-workbench-shell[data-tg-seam="twin-islands"]
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-header-pinned-bar,
+  .tg-workbench-shell[data-tg-seam="twin-islands"]
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-unread-jump-bar,
+  .tg-workbench-shell[data-tg-seam="twin-islands"]
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-channel-error-bar {
+    margin-right: min(322px, max(14px, calc(100% - 260px)));
+  }
+
   /* ----------------------------------------------------------------------
      macOS 原生桌面非全屏窗口态交通灯 (left=16pt, centerY=27pt) 像素级对称校准
      ---------------------------------------------------------------------- */
@@ -3794,6 +3967,19 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
     padding-top: 0;
   }
 
+  /* macOS 桌面非全屏窗口态下右栏顶距同步跟左栏锁定为 7px，顶栏高 38px 锁定按钮中心 y = 26.5px / 交通灯 27pt */
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-inspector-floating-drawer {
+    top: 7px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .tg-workbench-shell[data-tg-seam="floating-left"]
+    .tg-inspector-topbar {
+    height: 38px;
+  }
+
   /* 方案 4 在 macOS 桌面非全屏窗口态下的 8px 外边距补偿 */
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
     .tg-workbench-shell[data-tg-seam="twin-islands"]
@@ -3821,6 +4007,31 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
     .tg-top-collapse-anchor {
     top: 52px;
     right: 21px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-stream-header,
+  .tg-workbench-shell:not([data-tg-seam="classic"])
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-stream-header,
+  .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-header-inspector-btn,
+  .tg-workbench-shell:not([data-tg-seam="classic"])
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-header-inspector-btn,
+  .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-header-pinned-bar,
+  .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-unread-jump-bar,
+  .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-channel-error-bar,
+  .tg-workbench-shell:not([data-tg-seam="classic"])
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-header-pinned-bar,
+  .tg-workbench-shell:not([data-tg-seam="classic"])
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-unread-jump-bar,
+  .tg-workbench-shell:not([data-tg-seam="classic"])
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-channel-error-bar {
+    transition: none;
   }
 }
 

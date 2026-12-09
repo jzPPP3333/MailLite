@@ -811,20 +811,21 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
             </button>
           )}
 
-          {/* 3. 右侧联系人信息侧栏开关 */}
+          {/* 3. 右侧联系人信息侧栏开关（方案 B 全高右岛展开时原位交棒给右栏右上角同坐标开关，消除相邻双关闭按钮冗余） */}
           <button
             type="button"
             data-tg-inspector-toggle="1"
+            data-tg-header-inspector-btn="1"
             onClick={onToggleInspector}
             title={tr('显示/隐藏联系人信息 (Alt+I)', 'Toggle contact info (Alt+I)')}
             aria-label={tr('显示联系人信息', 'Show contact info')}
-            className={`w-7.5 h-7.5 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+            className={`tg-header-inspector-btn w-7.5 h-7.5 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
               inspectorOpen
                 ? 'bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft ring-1 ring-tg-accent/30'
                 : 'tg-mac-icon-btn'
             }`}
           >
-            <PanelRight className="w-3.5 h-3.5" />
+            <PanelRight className="w-3.5 h-3.5 shrink-0" />
           </button>
         </div>
       </header>
@@ -832,7 +833,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
       {channelAccount && channelAccount.status === 'error' && channelAccount.last_error && (() => {
         const parsedErr = parseAccountConnectionError(channelAccount.last_error);
         return (
-          <div className="px-4 py-2.5 bg-rose-50/95 dark:bg-rose-950/40 border-b border-rose-200/85 dark:border-rose-500/30 flex flex-wrap items-start justify-between gap-2.5 shrink-0 z-10 text-xs">
+          <div className="tg-channel-error-bar px-4 py-2.5 bg-rose-50/95 dark:bg-rose-950/40 border-b border-rose-200/85 dark:border-rose-500/30 flex flex-wrap items-start justify-between gap-2.5 shrink-0 z-10 text-xs">
             <div className="min-w-0 flex-1 flex items-start gap-2">
               <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
               <div className="min-w-0 space-y-1">
