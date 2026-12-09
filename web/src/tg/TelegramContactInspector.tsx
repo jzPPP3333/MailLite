@@ -504,7 +504,10 @@ export const TelegramContactInspector: React.FC<
         </button>
       </div>
 
-      <div ref={inspectorScrollRef} className="flex-1 overflow-y-auto px-3.5 pb-5 pt-1 space-y-4 safe-area-bottom">
+      <div
+        ref={inspectorScrollRef}
+        className="flex-1 overflow-y-auto px-3.5 pt-1 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] space-y-4"
+      >
         {/* 身份头像头 */}
         <div className="flex flex-col items-center text-center">
           {isOTPBot ? (
