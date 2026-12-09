@@ -7,9 +7,11 @@ import {
 } from 'lucide-react';
 import type { Account, ChatBubbleMessage, SenderThread } from '../../api/client';
 import { getProviderDotColor } from '../../components/ProviderBadge';
+import { useUpdateAvailability } from '../../hooks/useUpdateAvailability';
 import { useI18n } from '../../i18n';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
 import { parseAccountConnectionError } from '../../utils/accountError';
+import { formatUpdateBadgeHint } from '../../utils/updateAvailability';
 import {
   collectThreadAccountIds,
   formatAccountCompactLabel,
@@ -221,6 +223,8 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
     onJumpToFirstUnread,
   } = props;
   const { tr } = useI18n();
+  const updateState = useUpdateAvailability();
+  const updateHint = formatUpdateBadgeHint(updateState, tr);
   const { headerTitle, headerSubtitle, isOTPBot, channelAccount } = meta;
   const scopedAccount = accountScopeId > 0 ? accounts.find((a) => a.id === accountScopeId) : undefined;
   const [viewFilterOpen, setViewFilterOpen] = useState(false);
@@ -273,11 +277,26 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
             <button
               type="button"
               onClick={onExpandSidebar}
-              title={tr('显示边栏', 'Show sidebar')}
-              aria-label={tr('显示边栏', 'Show sidebar')}
-              className="hidden md:flex w-7.5 h-7.5 rounded-full tg-mac-icon-btn items-center justify-center shrink-0 cursor-pointer"
+              title={
+                updateHint
+                  ? `${tr('显示边栏', 'Show sidebar')} · ${updateHint}`
+                  : tr('显示边栏', 'Show sidebar')
+              }
+              aria-label={
+                updateHint
+                  ? `${tr('显示边栏', 'Show sidebar')} · ${updateHint}`
+                  : tr('显示边栏', 'Show sidebar')
+              }
+              className="relative hidden md:flex w-7.5 h-7.5 rounded-full tg-mac-icon-btn items-center justify-center shrink-0 cursor-pointer"
             >
               <PanelLeft className="w-3.5 h-3.5" />
+              {updateState.hasUpdate && (
+                <span
+                  aria-hidden="true"
+                  data-update-dot="1"
+                  className="pointer-events-none absolute top-0 right-0 w-2 h-2 rounded-full bg-tg-accent dark:bg-tg-accent-soft ring-[1.5px] ring-white dark:ring-tg-canvas"
+                />
+              )}
             </button>
           )}
 

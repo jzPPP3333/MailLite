@@ -121,4 +121,15 @@ func TestUpdateConfigPersistenceAndSettingsPreservation(t *testing.T) {
 	if after.UpdateSourceID != "custom_corp" || len(after.CustomUpdateSources) != 1 || after.CustomUpdateSources[0].BaseURL != "https://mirror.example.com" {
 		t.Fatalf("regular settings save clobbered update source config: %+v", after)
 	}
+
+	// 5. 拒绝版本回退/指定版本安装参数（stage / apply 均应返回 400）
+	for _, path := range []string{"/api/system/update/stage", "/api/system/update/apply"} {
+		rbReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18891"+path, bytes.NewBufferString(`{"version":"v1.2.0"}`))
+		rbReq.RemoteAddr = "127.0.0.1:51005"
+		rbRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rbRec, rbReq)
+		if rbRec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 rejecting version rollback on %s, got %d %s", path, rbRec.Code, rbRec.Body.String())
+		}
+	}
 }

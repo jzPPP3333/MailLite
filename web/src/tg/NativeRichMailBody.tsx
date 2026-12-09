@@ -1,4 +1,5 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Loader2 } from 'lucide-react';
 import type { Attachment } from '../api/client';
 import { installHostLinkInterceptor } from '../platform/bridge';
 import type { ResolvedTheme } from '../theme';
@@ -1545,33 +1546,54 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
   const shouldClamp = isLongRichBody && !expanded;
 
   return (
-    <div className="w-full min-w-0">
+    <div className="relative w-full min-w-0">
       <div
         style={
           shouldClamp
             ? { maxHeight: `${collapseMaxHeight}px`, overflow: 'hidden' }
             : undefined
         }
-        className={shouldClamp ? 'tg-fade-mask pb-2' : ''}
+        className={shouldClamp ? 'tg-fade-mask pb-5' : ''}
       >
         <div ref={hostRef} className="w-full min-w-0" />
       </div>
 
-      {isLongRichBody && onToggleExpand && (
-        <div className="mt-1.5 flex items-center justify-center">
-          <button
-            type="button"
-            onClick={onToggleExpand}
-            className="px-3 py-0.5 rounded-full bg-black/[0.05] hover:bg-black/[0.09] dark:bg-tg-elevated dark:hover:bg-tg-hover text-[11px] font-semibold text-tg-accent-ink dark:text-tg-accent-soft shadow-2xs transition-colors cursor-pointer select-none"
-          >
-            {loadingFullContent && loadingLabel
-              ? loadingLabel
-              : expanded
-              ? collapseLabel
-              : expandLabel}
-          </button>
-        </div>
-      )}
+      {isLongRichBody &&
+        onToggleExpand &&
+        (!expanded ? (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0.5 flex items-center justify-center">
+            <button
+              type="button"
+              data-allhub-bubble-expand-btn="collapsed"
+              onClick={onToggleExpand}
+              aria-expanded={false}
+              title={loadingFullContent && loadingLabel ? loadingLabel : expandLabel}
+              aria-label={loadingFullContent && loadingLabel ? loadingLabel : expandLabel}
+              className="pointer-events-auto w-7 h-7 rounded-full bg-white/95 hover:bg-white dark:bg-[#323236]/95 dark:hover:bg-[#3c3c42] border border-black/[0.09] dark:border-white/[0.14] text-[#48484a] hover:text-[#1d1d1f] dark:text-tg-text shadow-[0_1px_4px_rgba(15,23,42,0.10)] dark:shadow-[0_2px_8px_rgba(0,0,0,0.40)] flex items-center justify-center transition-all hover:scale-[1.04] cursor-pointer select-none"
+            >
+              {loadingFullContent ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-tg-accent dark:text-tg-accent-soft" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 stroke-[2.2]" />
+              )}
+            </button>
+          </div>
+        ) : (
+          <div className="mt-2 flex items-center justify-center">
+            <button
+              type="button"
+              data-allhub-bubble-expand-btn="expanded"
+              onClick={onToggleExpand}
+              aria-expanded={true}
+              title={collapseLabel}
+              aria-label={collapseLabel}
+              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/90 hover:bg-white dark:bg-[#323236]/90 dark:hover:bg-[#3c3c42] border border-black/[0.08] dark:border-white/[0.13] text-[11px] font-medium text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white shadow-2xs transition-colors cursor-pointer select-none"
+            >
+              <ChevronUp className="w-3 h-3 stroke-[2.2]" />
+              <span>{collapseLabel.replace(/\s*[▴▾▲▼]\s*$/u, '')}</span>
+            </button>
+          </div>
+        ))}
     </div>
   );
 };

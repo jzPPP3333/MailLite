@@ -1731,6 +1731,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onSyncAll={handleSyncAll} onSyncAccount={handleSyncSingleAccount}
           onFullSyncAccount={handleFullSyncSingleAccount} onOpenAddAccount={openAddAccountModal}
           onEditAccount={openEditAccountModal} onOpenSettings={() => setSettingsOpen(true)}
+          onOpenUpdates={() => setUpdateModalOpen(true)}
           onToggleTheme={toggleQuickTheme}
           onSwitchClassic={handleSwitchClassicLink}
         />
@@ -1767,6 +1768,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           resolvedTheme={resolvedTheme} chatSearch={chatSearchInput} onChatSearchChange={setChatSearchInput}
           onBackMobile={handleBackMobileRoom}
           onLoadOlder={handleLoadOlderMessages}
+          onFocusMessage={(mid) => void focusMessageById(mid)}
           onOpenHTMLModal={handleOpenHTMLModal}
           onOpenComposeWithDraft={!IS_LITE_EDITION ? handleOpenComposeModal : undefined}
           onToggleStar={handleToggleStar} onToggleRead={handleToggleRead}

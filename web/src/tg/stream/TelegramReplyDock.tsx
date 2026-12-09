@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowUp,
   Bell,
   BellOff,
@@ -12,6 +13,7 @@ import {
   Link2,
   Loader2,
   Plus,
+  RotateCcw,
   ShieldCheck,
   SquarePen,
   X,
@@ -57,10 +59,13 @@ import {
   resolveReplyDockContinuationAnchor,
   resolveReplyDockEffectiveSubject,
   resolveReplyDockReplyToMsgId,
+  resolveReplyDockRouteBadge,
   resolveReplyDockTargetEmail,
 } from '../../utils/mailReply';
 import {
   applyFeedbackVersionToOutgoing,
+  formatFeedbackVersionCompactLabel,
+  formatFeedbackVersionSummary,
   isFeedbackVersionCustomized,
   isOfficialFeedbackEmail,
   pickFeedbackSenderAccountId,
@@ -168,6 +173,7 @@ interface TelegramReplyDockProps {
   presetSubjectRequest?: { text: string; nonce: number } | null;
   onToggleInspector?: () => void;
   onClearQuotedMsg: () => void;
+  onJumpToMessage?: (targetId: number) => void;
   onPreviewQuotedAttachment?: (messageId: number, att: Attachment) => void;
   onCopyTextWithKey: (val: string, key: string | number) => void;
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
@@ -209,6 +215,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   presetSubjectRequest,
   onToggleInspector,
   onClearQuotedMsg,
+  onJumpToMessage,
   onPreviewQuotedAttachment,
   onCopyTextWithKey,
   onPrefAction,
@@ -219,11 +226,12 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   const { tr } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const subjectInputRef = useRef<HTMLInputElement | null>(null);
+  const recipientInputRef = useRef<HTMLInputElement | null>(null);
   const lastAppliedQuotedIdRef = useRef<number | null>(null);
   const lastAppliedPresetNonceRef = useRef<number>(0);
 
   const [replyFromAccountId, setReplyFromAccountId] = useState<number>(0);
-  const [senderMenuChatKey, setSenderMenuChatKey] = useState<string | null>(
+  const [routeMenuChatKey, setRouteMenuChatKey] = useState<string | null>(
     null
   );
   const [manualReplyTo, setManualReplyTo] = useState<{
@@ -231,6 +239,8 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     value: string;
   } | null>(null);
   const [replySubject, setReplySubject] = useState<string>('');
+  const [subjectFocused, setSubjectFocused] = useState(false);
+  const [subjectOverflow, setSubjectOverflow] = useState(false);
   const [isNewTopicMode, setIsNewTopicMode] = useState(false);
   const [recipientEditChatKey, setRecipientEditChatKey] = useState<
     string | null
@@ -240,7 +250,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   const [sendingReply, setSendingReply] = useState(false);
   const [sendErr, setSendErr] = useState('');
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
-  const senderMenuOpen = senderMenuChatKey === chatIdentity;
+  const routeMenuOpen = routeMenuChatKey === chatIdentity;
   const showRecipientEdit = recipientEditChatKey === chatIdentity;
   const resolvedAutoReplyTo = useMemo(
     () =>
@@ -283,7 +293,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         : null,
     [quotedMsg, failedQuotedImageIds]
   );
-  const senderMenuWrapRef = useRef<HTMLDivElement | null>(null);
+  const routeMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const userEditedReplyFromRef = useRef(false);
   const userEditedSubjectRef = useRef(false);
   const replyLoadGenRef = useRef(0);
@@ -316,7 +326,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   // 跨会话切换时自动恢复目标会话未发出的回信草稿（含粘贴截图与附件）；无草稿时进入默认续接态
   useEffect(() => {
     const myGen = ++replyLoadGenRef.current;
-    setSenderMenuChatKey(null);
+    setRouteMenuChatKey(null);
     setIsNewTopicMode(false);
     setRecipientEditChatKey(null);
     setManualReplyTo(null);
@@ -382,21 +392,28 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     feedbackVersionState.resetToDetected,
   ]);
 
-  // 点击外部区域或按下 Esc 时收起发件邮箱上弹菜单
+  // 点击外部区域或按下 Esc 时收起发/收件路由浮层（若内嵌反馈版本 Portal 浮层正展开，先由其处理）
   useEffect(() => {
-    if (!senderMenuOpen) return;
+    if (!routeMenuOpen) return;
     const handlePointerDown = (ev: MouseEvent) => {
+      const target = ev.target as Element | null;
+      if (target?.closest?.('[data-feedback-version-popover="1"]')) {
+        return;
+      }
       if (
-        senderMenuWrapRef.current &&
-        !senderMenuWrapRef.current.contains(ev.target as Node)
+        routeMenuWrapRef.current &&
+        !routeMenuWrapRef.current.contains(ev.target as Node)
       ) {
-        setSenderMenuChatKey(null);
+        setRouteMenuChatKey(null);
       }
     };
     const handleKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
+        if (document.querySelector('[data-feedback-version-popover="1"]')) {
+          return;
+        }
         ev.stopPropagation();
-        setSenderMenuChatKey(null);
+        setRouteMenuChatKey(null);
       }
     };
     document.addEventListener('mousedown', handlePointerDown);
@@ -405,7 +422,41 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [senderMenuOpen]);
+  }, [routeMenuOpen]);
+
+  // 检测长主题是否超出输入框可见宽度，用于在非聚焦态平滑渐隐尾部文字（消除半字硬切观感）
+  useLayoutEffect(() => {
+    const el = subjectInputRef.current;
+    if (!el) {
+      setSubjectOverflow(false);
+      return;
+    }
+    const measure = () => {
+      setSubjectOverflow(el.scrollWidth > el.clientWidth + 1);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [replySubject, chatIdentity, isOTPBot, accounts.length, isOfficialFeedbackTarget, replyToEmail]);
+
+  const latestReplyToRef = useRef(replyToEmail);
+  latestReplyToRef.current = replyToEmail;
+
+  // 打开路由浮层且缺少有效收件人时，自动聚焦收件人输入框方便立即补填
+  useEffect(() => {
+    if (!routeMenuOpen) return;
+    if (
+      extractEmailAddresses(latestReplyToRef.current).length === 0 ||
+      showRecipientEdit
+    ) {
+      const timer = window.setTimeout(() => {
+        recipientInputRef.current?.focus();
+      }, 20);
+      return () => window.clearTimeout(timer);
+    }
+  }, [routeMenuOpen, showRecipientEdit]);
 
   const updateDraftText = (nextText: string) => {
     setReplyText(nextText);
@@ -729,12 +780,16 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     }
     if (extractEmailAddresses(replyToEmail).length === 0) {
       setRecipientEditChatKey(chatIdentity);
+      setRouteMenuChatKey(chatIdentity);
       setSendErr(
         tr(
           '请填写有效的收件人邮箱地址',
           'Please enter a valid recipient email address'
         )
       );
+      window.setTimeout(() => {
+        recipientInputRef.current?.focus();
+      }, 20);
       return;
     }
 
@@ -995,291 +1050,467 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             : 'border-black/[0.10] dark:border-white/[0.14]'
         }`}
       >
-        {/* 必填主题行 + 低频账号/收件人/独立写信窗入口 */}
-        <div className="px-3.5 py-2 border-b border-black/[0.06] dark:border-white/[0.08] flex flex-wrap items-center gap-2">
-          <input
-            ref={subjectInputRef}
-            type="text"
-            value={replySubject}
-            onChange={(e) => updateDraftSubject(e.target.value)}
-            onPaste={(e) => {
-              const { files: pasted, shouldPreventDefault } =
-                resolveClipboardFilePaste(e.clipboardData, {
-                  isBodyArea: false,
-                });
-              if (pasted.length === 0) return;
-              if (shouldPreventDefault) {
-                e.preventDefault();
-              }
-              appendIncomingReplyFiles(pasted);
-            }}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault();
-                void handleSendReply();
-                return;
-              }
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                replyInputRef.current?.focus();
-              }
-            }}
-            placeholder={
-              isNewTopicMode
-                ? tr('新话题邮件主题（必填）', 'New topic subject (required)')
-                : defaultContinuedSubject
-                ? tr(
-                    `留空自动使用：${defaultContinuedSubject}`,
-                    `Default: ${defaultContinuedSubject}`
-                  )
-                : tr('邮件主题（必填）', 'Subject (required)')
-            }
-            title={
-              !isNewTopicMode && defaultContinuedSubject
-                ? tr(
-                    `留空将自动使用「${defaultContinuedSubject}」回复；直接输入即可改写主题`,
-                    `Leave blank to auto-use "${defaultContinuedSubject}"; type to override`
-                  )
-                : undefined
-            }
-            aria-label={
-              isNewTopicMode
-                ? tr('新话题邮件主题（必填）', 'New topic subject (required)')
-                : defaultContinuedSubject
-                ? tr(
-                    `邮件主题（留空自动使用 ${defaultContinuedSubject}）`,
-                    `Subject (defaults to ${defaultContinuedSubject})`
-                  )
-                : tr('邮件主题（必填）', 'Subject (required)')
-            }
-            className="flex-1 min-w-[160px] py-0.5 bg-transparent text-[13px] font-medium text-[#1d1d1f] dark:text-tg-text placeholder:font-normal placeholder:text-[#8e8e93] outline-none"
-          />
+        {/* 必填主题行 + 零增高折叠路由胶囊（发/收件与反馈版本收纳进上弹浮层）+ 独立写信窗入口 */}
+        {(() => {
+          const selectedAcc =
+            accounts.find((a) => a.id === replyFromAccountId) || accounts[0];
+          const hasCustomRecipient = Boolean(
+            (manualReplyTo && manualReplyTo.identity === chatIdentity) ||
+              (activeChat.kind === 'sender' &&
+                Boolean(activeChat.senderAddress) &&
+                Boolean(replyToEmail.trim()) &&
+                replyToEmail.trim().toLowerCase() !==
+                  activeChat.senderAddress.trim().toLowerCase())
+          );
+          const feedbackCompactLabel = isOfficialFeedbackTarget
+            ? formatFeedbackVersionCompactLabel(
+                feedbackVersionState.selection,
+                tr
+              )
+            : '';
+          const routeBadge = resolveReplyDockRouteBadge({
+            senderEmail: selectedAcc?.email,
+            recipientEmail: replyToEmail,
+            accountCount: accounts.length,
+            isChannelChat: activeChat.kind === 'channel',
+            isOfficialFeedback: isOfficialFeedbackTarget,
+            isFeedbackCustomized: feedbackVersionState.isCustomized,
+            feedbackVersionLabel: feedbackCompactLabel,
+            showRecipientEdit,
+            hasCustomRecipient,
+          });
+          const hasManualRecipientOverride = Boolean(
+            manualReplyTo &&
+              manualReplyTo.identity === chatIdentity &&
+              resolvedAutoReplyTo &&
+              manualReplyTo.value.trim().toLowerCase() !==
+                resolvedAutoReplyTo.trim().toLowerCase()
+          );
+          const routeTooltipParts: string[] = [];
+          if (selectedAcc?.email) {
+            routeTooltipParts.push(
+              tr(`发件: ${selectedAcc.email}`, `From: ${selectedAcc.email}`)
+            );
+          }
+          routeTooltipParts.push(
+            replyToEmail.trim()
+              ? tr(`收件: ${replyToEmail.trim()}`, `To: ${replyToEmail.trim()}`)
+              : tr('收件: 待填写', 'To: required')
+          );
+          if (isOfficialFeedbackTarget) {
+            routeTooltipParts.push(
+              tr(
+                `版本: ${formatFeedbackVersionSummary(feedbackVersionState.selection, tr)}`,
+                `Version: ${formatFeedbackVersionSummary(feedbackVersionState.selection, tr)}`
+              )
+            );
+          }
+          const routeTooltip = routeTooltipParts.join(' · ');
+          const hasValidRecipient =
+            extractEmailAddresses(replyToEmail).length > 0;
 
-          {(accounts.length > 1 ||
-            isOfficialFeedbackTarget ||
-            activeChat.kind === 'channel' ||
-            !replyToEmail ||
-            showRecipientEdit ||
-            (activeChat.kind === 'sender' &&
-              Boolean(activeChat.senderAddress) &&
-              replyToEmail.trim().toLowerCase() !==
-                activeChat.senderAddress.trim().toLowerCase()) ||
-            Boolean(onOpenComposeWithDraft)) && (
-            <div className="flex items-center gap-1.5 shrink-0 ml-auto">
-              {isOfficialFeedbackTarget && (
-                <FeedbackVersionPicker
-                  key={chatIdentity}
-                  selection={feedbackVersionState.selection}
-                  detected={feedbackVersionState.detected}
-                  versionOptions={feedbackVersionState.versionOptions}
-                  onChange={(next) => updateDraftFeedbackVersion(next)}
-                  onReset={() => updateDraftFeedbackVersion(null)}
-                  placement="top"
-                  align="right"
-                  size="xs"
-                />
-              )}
-
-              {accounts.length > 1 && (() => {
-                const selectedAcc =
-                  accounts.find((a) => a.id === replyFromAccountId) ||
-                  accounts[0];
-                const senderTooltip = selectedAcc
-                  ? tr(
-                      `发件邮箱: ${
-                        selectedAcc.display_name
-                          ? `${selectedAcc.display_name} <${selectedAcc.email}>`
-                          : selectedAcc.email
-                      }`,
-                      `Sender mailbox: ${
-                        selectedAcc.display_name
-                          ? `${selectedAcc.display_name} <${selectedAcc.email}>`
-                          : selectedAcc.email
-                      }`
-                    )
-                  : tr('选择发件邮箱身份', 'Choose sender mailbox');
-                return (
-                  <div ref={senderMenuWrapRef} className="relative">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSenderMenuChatKey((prev) =>
-                          prev === chatIdentity ? null : chatIdentity
-                        )
+          return (
+            <div className="px-3.5 py-2 border-b border-black/[0.06] dark:border-white/[0.08] flex items-center gap-2 min-w-0">
+              <input
+                ref={subjectInputRef}
+                type="text"
+                value={replySubject}
+                title={
+                  replySubject.trim()
+                    ? replySubject
+                    : !isNewTopicMode && defaultContinuedSubject
+                    ? tr(
+                        `留空将自动使用「${defaultContinuedSubject}」回复；直接输入即可改写主题`,
+                        `Leave blank to auto-use "${defaultContinuedSubject}"; type to override`
+                      )
+                    : undefined
+                }
+                onFocus={() => setSubjectFocused(true)}
+                onBlur={() => setSubjectFocused(false)}
+                onChange={(e) => updateDraftSubject(e.target.value)}
+                onPaste={(e) => {
+                  const { files: pasted, shouldPreventDefault } =
+                    resolveClipboardFilePaste(e.clipboardData, {
+                      isBodyArea: false,
+                    });
+                  if (pasted.length === 0) return;
+                  if (shouldPreventDefault) {
+                    e.preventDefault();
+                  }
+                  appendIncomingReplyFiles(pasted);
+                }}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleSendReply();
+                    return;
+                  }
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    replyInputRef.current?.focus();
+                  }
+                }}
+                placeholder={
+                  isNewTopicMode
+                    ? tr(
+                        '新话题邮件主题（必填）',
+                        'New topic subject (required)'
+                      )
+                    : defaultContinuedSubject
+                    ? tr(
+                        `留空自动使用：${defaultContinuedSubject}`,
+                        `Default: ${defaultContinuedSubject}`
+                      )
+                    : tr('邮件主题（必填）', 'Subject (required)')
+                }
+                aria-label={
+                  isNewTopicMode
+                    ? tr(
+                        '新话题邮件主题（必填）',
+                        'New topic subject (required)'
+                      )
+                    : defaultContinuedSubject
+                    ? tr(
+                        `邮件主题（留空自动使用 ${defaultContinuedSubject}）`,
+                        `Subject (defaults to ${defaultContinuedSubject})`
+                      )
+                    : tr('邮件主题（必填）', 'Subject (required)')
+                }
+                style={
+                  !subjectFocused && subjectOverflow
+                    ? {
+                        WebkitMaskImage:
+                          'linear-gradient(to right, #000 calc(100% - 22px), transparent 100%)',
+                        maskImage:
+                          'linear-gradient(to right, #000 calc(100% - 22px), transparent 100%)',
                       }
-                      title={senderTooltip}
-                      aria-label={tr('选择发件邮箱身份', 'Choose sender mailbox')}
-                      aria-haspopup="listbox"
-                      aria-expanded={senderMenuOpen}
-                      className={`inline-flex items-center gap-1 max-w-[204px] px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer select-none ${
-                        senderMenuOpen
-                          ? 'bg-black/[0.08] text-[#1d1d1f] dark:bg-white/[0.13] dark:text-white'
-                          : 'bg-black/[0.045] hover:bg-black/[0.08] text-[#3a3a3c] dark:bg-white/[0.075] dark:hover:bg-white/[0.12] dark:text-[#d8d8de]'
-                      }`}
-                    >
-                      <span className="truncate">
-                        {selectedAcc?.email || ''}
-                      </span>
-                      <ChevronDown
-                        className={`w-3 h-3 shrink-0 text-[#8e8e93] dark:text-[#98989f] transition-transform duration-150 ${
-                          senderMenuOpen ? 'rotate-180' : ''
-                        }`}
-                      />
-                    </button>
+                    : undefined
+                }
+                className="flex-1 min-w-0 py-0.5 bg-transparent text-[13px] font-medium text-[#1d1d1f] dark:text-tg-text placeholder:font-normal placeholder:text-[#8e8e93] outline-none"
+              />
 
-                    {senderMenuOpen && (
-                      <div
-                        role="listbox"
-                        aria-label={tr('发件邮箱列表', 'Sender mailbox list')}
-                        className="absolute right-0 bottom-full mb-2 z-40 w-60 max-w-[82vw] max-h-64 overflow-y-auto overscroll-contain p-1.5 rounded-2xl tg-mac-menu tg-pop-in"
+              {(routeBadge.visible || Boolean(onOpenComposeWithDraft)) && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {routeBadge.visible && (
+                    <div ref={routeMenuWrapRef} className="relative">
+                      <button
+                        type="button"
+                        data-reply-route-trigger="1"
+                        onClick={() =>
+                          setRouteMenuChatKey((prev) =>
+                            prev === chatIdentity ? null : chatIdentity
+                          )
+                        }
+                        title={routeTooltip}
+                        aria-label={tr(
+                          '发件与收件设置',
+                          'Sender & recipient settings'
+                        )}
+                        aria-haspopup="dialog"
+                        aria-expanded={routeMenuOpen}
+                        className={`inline-flex items-center gap-1.5 max-w-[126px] px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer select-none ${
+                          routeBadge.needsAttention
+                            ? 'bg-amber-500/14 hover:bg-amber-500/20 text-amber-700 dark:bg-amber-500/20 dark:hover:bg-amber-500/28 dark:text-amber-300 border border-amber-500/35'
+                            : routeMenuOpen || routeBadge.hasCustomIndicator
+                            ? 'bg-tg-accent/14 hover:bg-tg-accent/20 text-tg-accent-ink dark:bg-tg-accent/24 dark:hover:bg-tg-accent/32 dark:text-sky-200 border border-tg-accent/30'
+                            : 'bg-black/[0.045] hover:bg-black/[0.08] text-[#3a3a3c] dark:bg-white/[0.075] dark:hover:bg-white/[0.12] dark:text-[#d8d8de] border border-transparent'
+                        }`}
                       >
-                        {accounts.map((a) => {
-                          const isSelected = a.id === selectedAcc?.id;
-                          const hasDistinctName = Boolean(
-                            a.display_name &&
-                              a.display_name.trim() &&
-                              a.display_name.trim().toLowerCase() !==
-                                a.email.trim().toLowerCase()
-                          );
-                          return (
-                            <button
-                              key={a.id}
-                              type="button"
-                              role="option"
-                              aria-selected={isSelected}
-                              onClick={() => {
-                                userEditedReplyFromRef.current = true;
-                                setReplyFromAccountId(a.id);
-                                setSenderMenuChatKey(null);
-                              }}
-                              className={`w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
-                                isSelected
-                                  ? 'bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-accent/22 dark:text-white'
-                                  : 'text-[#1d1d1f] hover:bg-black/[0.05] dark:text-[#e5e5ea] dark:hover:bg-white/[0.08]'
-                              }`}
-                            >
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span
-                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${getProviderDotColor(
-                                    a.provider
-                                  )}`}
-                                />
-                                <div className="flex flex-col min-w-0">
-                                  <span className="text-[12px] font-medium truncate leading-snug">
-                                    {a.email}
-                                  </span>
-                                  {hasDistinctName && (
-                                    <span
-                                      className={`text-[10.5px] truncate leading-tight ${
+                        {routeBadge.needsAttention ? (
+                          <AlertCircle className="w-3 h-3 shrink-0" />
+                        ) : selectedAcc ? (
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${getProviderDotColor(
+                              selectedAcc.provider
+                            )}`}
+                          />
+                        ) : null}
+                        <span className="truncate">
+                          {routeBadge.needsAttention
+                            ? tr('填收件人', 'Add To')
+                            : routeBadge.compactLabel ||
+                              selectedAcc?.email ||
+                              tr('发/收件', 'Route')}
+                        </span>
+                        <ChevronDown
+                          className={`w-3 h-3 shrink-0 opacity-75 transition-transform duration-150 ${
+                            routeMenuOpen ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {routeMenuOpen && (
+                        <div
+                          role="dialog"
+                          data-reply-route-popover="1"
+                          aria-label={tr(
+                            '发件与收件设置',
+                            'Sender & recipient settings'
+                          )}
+                          className="absolute right-0 bottom-full mb-2 z-40 w-[308px] max-w-[calc(100vw-2rem)] p-2.5 rounded-2xl tg-mac-menu tg-pop-in space-y-2.5 text-left"
+                        >
+                          {/* 发件邮箱 */}
+                          <div className="space-y-1">
+                            <div className="px-1 text-[10.5px] font-medium text-[#86868b] dark:text-tg-subtle">
+                              {tr('发件邮箱', 'From')}
+                            </div>
+                            {accounts.length > 1 ? (
+                              <div
+                                role="listbox"
+                                aria-label={tr(
+                                  '发件邮箱列表',
+                                  'Sender mailbox list'
+                                )}
+                                className="max-h-40 overflow-y-auto overscroll-contain space-y-0.5"
+                              >
+                                {accounts.map((a) => {
+                                  const isSelected = a.id === selectedAcc?.id;
+                                  const hasDistinctName = Boolean(
+                                    a.display_name &&
+                                      a.display_name.trim() &&
+                                      a.display_name.trim().toLowerCase() !==
+                                        a.email.trim().toLowerCase()
+                                  );
+                                  return (
+                                    <button
+                                      key={a.id}
+                                      type="button"
+                                      role="option"
+                                      aria-selected={isSelected}
+                                      onClick={() => {
+                                        userEditedReplyFromRef.current = true;
+                                        setReplyFromAccountId(a.id);
+                                      }}
+                                      className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
                                         isSelected
-                                          ? 'text-tg-accent/80 dark:text-sky-300/90'
-                                          : 'text-[#8e8e93] dark:text-tg-muted'
+                                          ? 'bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-accent/22 dark:text-white'
+                                          : 'text-[#1d1d1f] hover:bg-black/[0.05] dark:text-[#e5e5ea] dark:hover:bg-white/[0.08]'
                                       }`}
                                     >
-                                      {a.display_name}
-                                    </span>
-                                  )}
-                                </div>
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <span
+                                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${getProviderDotColor(
+                                            a.provider
+                                          )}`}
+                                        />
+                                        <div className="flex flex-col min-w-0">
+                                          <span className="text-[12px] font-medium truncate leading-snug">
+                                            {a.email}
+                                          </span>
+                                          {hasDistinctName && (
+                                            <span
+                                              className={`text-[10.5px] truncate leading-tight ${
+                                                isSelected
+                                                  ? 'text-tg-accent/80 dark:text-sky-300/90'
+                                                  : 'text-[#8e8e93] dark:text-tg-muted'
+                                              }`}
+                                            >
+                                              {a.display_name}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                      {isSelected && (
+                                        <Check className="w-3.5 h-3.5 shrink-0 text-tg-accent dark:text-tg-accent-soft" />
+                                      )}
+                                    </button>
+                                  );
+                                })}
                               </div>
-                              {isSelected && (
-                                <Check className="w-3.5 h-3.5 shrink-0 text-tg-accent dark:text-tg-accent-soft" />
+                            ) : (
+                              <div className="px-2.5 py-1.5 rounded-xl bg-black/[0.035] dark:bg-white/[0.05] flex items-center gap-2 text-[12px] text-[#1d1d1f] dark:text-[#e5e5ea]">
+                                {selectedAcc && (
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${getProviderDotColor(
+                                      selectedAcc.provider
+                                    )}`}
+                                  />
+                                )}
+                                <span className="truncate">
+                                  {selectedAcc?.email ||
+                                    tr('未选择发件箱', 'No sender')}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* 收件人邮箱 */}
+                          <div className="space-y-1 pt-2 border-t border-black/[0.06] dark:border-white/[0.08]">
+                            <div className="px-1 flex items-center justify-between gap-2">
+                              <span className="text-[10.5px] font-medium text-[#86868b] dark:text-tg-subtle">
+                                {tr('收件人', 'To')}
+                              </span>
+                              {hasManualRecipientOverride && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setManualReplyTo(null);
+                                    setRecipientEditChatKey(null);
+                                    if (sendErr) setSendErr('');
+                                  }}
+                                  title={tr(
+                                    `还原默认收件人 (${resolvedAutoReplyTo})`,
+                                    `Reset to default (${resolvedAutoReplyTo})`
+                                  )}
+                                  className="inline-flex items-center gap-1 text-[10.5px] text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white transition-colors cursor-pointer"
+                                >
+                                  <RotateCcw className="w-2.5 h-2.5" />
+                                  <span>{tr('默认', 'Reset')}</span>
+                                </button>
                               )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
+                            </div>
+                            <input
+                              ref={recipientInputRef}
+                              type="text"
+                              inputMode="email"
+                              value={replyToEmail}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setManualReplyTo({
+                                  identity: chatIdentity,
+                                  value: val,
+                                });
+                                if (
+                                  extractEmailAddresses(val).length > 0 &&
+                                  sendErr
+                                ) {
+                                  setSendErr('');
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (
+                                  e.nativeEvent.isComposing ||
+                                  e.keyCode === 229
+                                ) {
+                                  return;
+                                }
+                                if (
+                                  (e.metaKey || e.ctrlKey) &&
+                                  e.key === 'Enter'
+                                ) {
+                                  e.preventDefault();
+                                  setRouteMenuChatKey(null);
+                                  void handleSendReply();
+                                  return;
+                                }
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  setRouteMenuChatKey(null);
+                                  replyInputRef.current?.focus();
+                                }
+                              }}
+                              placeholder={tr(
+                                '输入收件人邮箱...',
+                                'Enter recipient email...'
+                              )}
+                              aria-label={tr('收件人邮箱', 'Recipient email')}
+                              className={`w-full px-2.5 py-1.5 rounded-xl bg-black/[0.04] dark:bg-white/[0.07] border text-[12px] text-[#1d1d1f] dark:text-tg-text placeholder:text-[#8e8e93] outline-none transition-colors ${
+                                !hasValidRecipient
+                                  ? 'border-amber-500/60 focus:border-amber-500'
+                                  : 'border-black/[0.08] dark:border-white/[0.11] focus:border-tg-accent'
+                              }`}
+                            />
+                          </div>
 
-              {(activeChat.kind === 'channel' ||
-                !replyToEmail ||
-                showRecipientEdit ||
-                (activeChat.kind === 'sender' &&
-                  Boolean(activeChat.senderAddress) &&
-                  replyToEmail.trim().toLowerCase() !==
-                    activeChat.senderAddress.trim().toLowerCase())) && (
-                <input
-                  type="text"
-                  inputMode="email"
-                  value={replyToEmail}
-                  onChange={(e) => {
-                    setManualReplyTo({
-                      identity: chatIdentity,
-                      value: e.target.value,
-                    });
-                  }}
-                  placeholder={tr('收件人邮箱...', 'To email...')}
-                  className="w-36 sm:w-44 px-2 py-0.5 rounded-full bg-black/[0.04] dark:bg-white/[0.08] border border-black/[0.07] dark:border-white/[0.1] text-[10.5px] text-[#1d1d1f] dark:text-tg-text outline-none focus:border-tg-accent"
-                />
-              )}
+                          {/* 官方反馈版本选择器（仅发给官方反馈邮箱时出现） */}
+                          {isOfficialFeedbackTarget && (
+                            <div className="pt-2 border-t border-black/[0.06] dark:border-white/[0.08] flex items-center justify-between gap-2">
+                              <span className="px-1 text-[10.5px] font-medium text-[#86868b] dark:text-tg-subtle">
+                                {tr('反馈版本', 'Version')}
+                              </span>
+                              <FeedbackVersionPicker
+                                key={chatIdentity}
+                                selection={feedbackVersionState.selection}
+                                detected={feedbackVersionState.detected}
+                                versionOptions={
+                                  feedbackVersionState.versionOptions
+                                }
+                                onChange={(next) =>
+                                  updateDraftFeedbackVersion(next)
+                                }
+                                onReset={() => updateDraftFeedbackVersion(null)}
+                                placement="top"
+                                align="right"
+                                size="xs"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
-              {onOpenComposeWithDraft && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const carriedFiles =
-                      replyFiles.length > 0 ? [...replyFiles] : [];
-                    if (carriedFiles.length > 0) {
-                      replyLoadGenRef.current += 1;
-                      setReplyFiles([]);
-                      if (chatIdentity) {
-                        const persistedSubject = userEditedSubjectRef.current
-                          ? replySubject
-                          : '';
-                        writeReplyDockDraft(
-                          chatIdentity,
+                  {onOpenComposeWithDraft && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const carriedFiles =
+                          replyFiles.length > 0 ? [...replyFiles] : [];
+                        if (carriedFiles.length > 0) {
+                          replyLoadGenRef.current += 1;
+                          setReplyFiles([]);
+                          if (chatIdentity) {
+                            const persistedSubject = userEditedSubjectRef.current
+                              ? replySubject
+                              : '';
+                            writeReplyDockDraft(
+                              chatIdentity,
+                              replyText,
+                              persistedSubject,
+                              0,
+                              persistedFeedbackVersion
+                            );
+                            void defaultDraftAttachmentStore.removeFiles(
+                              getReplyDockDraftKey(chatIdentity)
+                            );
+                          }
+                        }
+                        const composeOptions: {
+                          feedbackVersion?: FeedbackVersionSelection;
+                          fallbackSubject?: string;
+                          replyToMsgId?: number;
+                        } = {};
+                        if (isOfficialFeedbackTarget) {
+                          composeOptions.feedbackVersion =
+                            feedbackVersionState.selection;
+                        }
+                        if (
+                          !replySubject.trim() &&
+                          !isNewTopicMode &&
+                          defaultContinuedSubject
+                        ) {
+                          composeOptions.fallbackSubject =
+                            defaultContinuedSubject;
+                          if (continuationAnchor?.id) {
+                            composeOptions.replyToMsgId = continuationAnchor.id;
+                          }
+                        }
+                        onOpenComposeWithDraft(
+                          replyToEmail,
+                          replyFromAccountId,
                           replyText,
-                          persistedSubject,
-                          0,
-                          persistedFeedbackVersion
+                          replySubject,
+                          carriedFiles,
+                          Object.keys(composeOptions).length > 0
+                            ? composeOptions
+                            : undefined
                         );
-                        void defaultDraftAttachmentStore.removeFiles(
-                          getReplyDockDraftKey(chatIdentity)
-                        );
-                      }
-                    }
-                    const composeOptions: {
-                      feedbackVersion?: FeedbackVersionSelection;
-                      fallbackSubject?: string;
-                      replyToMsgId?: number;
-                    } = {};
-                    if (isOfficialFeedbackTarget) {
-                      composeOptions.feedbackVersion =
-                        feedbackVersionState.selection;
-                    }
-                    if (
-                      !replySubject.trim() &&
-                      !isNewTopicMode &&
-                      defaultContinuedSubject
-                    ) {
-                      composeOptions.fallbackSubject = defaultContinuedSubject;
-                      if (continuationAnchor?.id) {
-                        composeOptions.replyToMsgId = continuationAnchor.id;
-                      }
-                    }
-                    onOpenComposeWithDraft(
-                      replyToEmail,
-                      replyFromAccountId,
-                      replyText,
-                      replySubject,
-                      carriedFiles,
-                      Object.keys(composeOptions).length > 0
-                        ? composeOptions
-                        : undefined
-                    );
-                  }}
-                  title={tr('在窗口中打开完整写信器', 'Open in compose window')}
-                  className="p-1 rounded-full text-[#8e8e93] hover:text-[#1d1d1f] hover:bg-black/[0.05] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </button>
+                      }}
+                      title={tr(
+                        '在窗口中打开完整写信器',
+                        'Open in compose window'
+                      )}
+                      className="p-1 rounded-full text-[#8e8e93] hover:text-[#1d1d1f] hover:bg-black/[0.05] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               )}
             </div>
-          )}
-        </div>
+          );
+        })()}
 
         {/* 按需微信风格引用条：仅主动点击某条邮件「引用回复」时出现，含 36px 小巧清晰引用图片/视频缩略图 */}
         {quotedMsg && quotedPreview && (() => {
@@ -1316,6 +1547,10 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  if (onJumpToMessage) {
+                    onJumpToMessage(quotedMsg.id);
+                    return;
+                  }
                   document
                     .getElementById(`tg-msg-${quotedMsg.id}`)
                     ?.scrollIntoView({ behavior: 'smooth', block: 'center' });

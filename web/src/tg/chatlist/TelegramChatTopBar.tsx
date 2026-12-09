@@ -16,11 +16,16 @@ import {
 } from '../../components/ProviderBadge';
 import { UpdateModal } from '../../components/UpdateModal';
 import { IS_LITE_EDITION } from '../../edition';
+import { useUpdateAvailability } from '../../hooks/useUpdateAvailability';
 import { useI18n } from '../../i18n';
 import type { ResolvedTheme, ThemeMode } from '../../theme';
 import { resolveAccountStatusBadge } from '../../utils/accountDetail';
 import { parseAccountConnectionError } from '../../utils/accountError';
 import { formatAccountCompactLabel } from '../../utils/tgViewSwitchState';
+import {
+  formatUpdateBadgeHint,
+  formatUpdateShortLabel,
+} from '../../utils/updateAvailability';
 import type { TGFolderFilter, TGViewMode } from '../TelegramChatList';
 import { renderTGFolderIcon } from '../TelegramFolderModal';
 import { getFolderColorStyles } from '../tgUtils';
@@ -67,6 +72,7 @@ interface TelegramChatTopBarProps {
   onOpenAddAccount: () => void;
   onEditAccount?: (acc: Account) => void;
   onOpenSettings: () => void;
+  onOpenUpdates?: () => void;
   onToggleTheme: () => void;
   onSwitchClassic: (e: React.MouseEvent<HTMLAnchorElement>) => void;
 }
@@ -80,10 +86,13 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
     onChangeFolder, onChangeActiveFolder, onChangeGroupSortMode, onOpenCreateFolder,
     onEditFolder, onReorderFolders, onToggleArchivedView, onChangeAccountScope,
     onSearchChange, onSearchEnterFirst, onOpenPalette, onOpenTriage, onRefreshTriage, onOpenCompose,
-    onSyncAll, onSyncAccount, onOpenAddAccount, onEditAccount, onOpenSettings, onToggleTheme, onSwitchClassic,
+    onSyncAll, onSyncAccount, onOpenAddAccount, onEditAccount, onOpenSettings, onOpenUpdates, onToggleTheme, onSwitchClassic,
   } = props;
 
   const { tr, isEn, toggleLang } = useI18n();
+  const updateState = useUpdateAvailability();
+  const updateHint = formatUpdateBadgeHint(updateState, tr);
+  const updateShortLabel = formatUpdateShortLabel(updateState, tr);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const [appMenuOpen, setAppMenuOpen] = useState(false);
   const [accountsMenuOpen, setAccountsMenuOpen] = useState(false);
@@ -502,6 +511,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
           {/* 1. App 与功能菜单 */}
           <button
             type="button"
+            data-tg-app-menu-trigger="1"
             onClick={(e) => {
               e.stopPropagation();
               setFilterMenuOpen(false);
@@ -512,15 +522,34 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                 return next;
               });
             }}
-            title={tr('App 与功能菜单', 'App & Features')}
-            aria-label={tr('App 与功能菜单', 'App & Features')}
-            className={`w-7.5 h-7.5 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+            title={
+              updateHint
+                ? `${tr('App 与功能菜单', 'App & Features')} · ${updateHint}`
+                : tr('App 与功能菜单', 'App & Features')
+            }
+            aria-label={
+              updateHint
+                ? `${tr('App 与功能菜单', 'App & Features')} · ${updateHint}`
+                : tr('App 与功能菜单', 'App & Features')
+            }
+            className={`relative w-7.5 h-7.5 rounded-full flex items-center justify-center transition-all cursor-pointer ${
               appMenuOpen
                 ? 'bg-tg-accent text-white shadow-xs'
                 : 'tg-mac-icon-btn'
             }`}
           >
             <LayoutGrid className="w-3.5 h-3.5" />
+            {updateState.hasUpdate && (
+              <span
+                aria-hidden="true"
+                data-update-dot="1"
+                className={`pointer-events-none absolute top-0 right-0 w-2 h-2 rounded-full ring-[1.5px] ${
+                  appMenuOpen
+                    ? 'bg-white ring-tg-accent'
+                    : 'bg-tg-accent dark:bg-tg-accent-soft ring-[#f6f6f8] dark:ring-tg-canvas'
+                }`}
+              />
+            )}
           </button>
 
           {/* 2. 新邮件（Full 版）或 快速分拣（Lite 版） */}
@@ -726,14 +755,38 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
 
               <button
                 type="button"
+                data-tg-menu-check-updates="1"
                 onClick={() => {
                   setAppMenuOpen(false);
-                  setUpdateModalOpen(true);
+                  if (onOpenUpdates) {
+                    onOpenUpdates();
+                  } else {
+                    setUpdateModalOpen(true);
+                  }
                 }}
-                className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
+                title={updateHint || tr('检查版本更新', 'Check for Updates')}
+                className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5 text-tg-accent" />
-                <span>{tr('检查版本更新', 'Check for Updates')}</span>
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  <Sparkles className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0" />
+                  <span className="truncate">
+                    {updateState.hasUpdate
+                      ? tr('软件更新', 'Software Update')
+                      : tr('检查版本更新', 'Check for Updates')}
+                  </span>
+                </span>
+                {updateState.hasUpdate && (
+                  <span
+                    data-update-badge="1"
+                    className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-full bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/24 dark:text-tg-accent-soft text-[10px] font-semibold tabular-nums shrink-0"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="w-1.5 h-1.5 rounded-full bg-tg-accent dark:bg-tg-accent-soft shrink-0"
+                    />
+                    <span>{updateShortLabel}</span>
+                  </span>
+                )}
               </button>
             </div>
           )}
@@ -1372,7 +1425,9 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
         </div>
       )}
 
-      <UpdateModal open={updateModalOpen} onClose={() => setUpdateModalOpen(false)} />
+      {!onOpenUpdates && (
+        <UpdateModal open={updateModalOpen} onClose={() => setUpdateModalOpen(false)} />
+      )}
     </>
   );
 };

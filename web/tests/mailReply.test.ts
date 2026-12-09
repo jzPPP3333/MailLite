@@ -2,6 +2,7 @@ import {
   buildComposePresetFromDetail,
   canMessageReplyAll,
   canSubmitReplyDock,
+  extractCompactEmailLabel,
   extractEmailAddresses,
   formatReplySubject,
   normalizeMailSubjectTopic,
@@ -11,6 +12,7 @@ import {
   resolveReplyDockContinuationAnchor,
   resolveReplyDockEffectiveSubject,
   resolveReplyDockReplyToMsgId,
+  resolveReplyDockRouteBadge,
   resolveReplyDockTargetEmail,
 } from '../src/utils/mailReply.ts';
 import type { MessageDetail } from '../src/api/client.ts';
@@ -447,6 +449,96 @@ function makeDetail(overrides: Partial<MessageDetail> = {}): MessageDetail {
       replyToMsgId: 88,
     }) === 88,
     '显式回复弹窗模式应保留原 replyToMsgId'
+  );
+}
+
+// 7. TeleMail (/tg) 顶行零增高折叠路由胶囊提取与显隐判定
+{
+  assert(
+    extractCompactEmailLabel('feedback@maillite.dev') === 'feedback',
+    '普通邮箱应提取 @ 前缀作为紧凑短标'
+  );
+  assert(
+    extractCompactEmailLabel('Support <ops.team@example.org>') === 'ops.team',
+    '带显示名的邮箱应先解析纯地址再提取前缀'
+  );
+  assert(
+    extractCompactEmailLabel('') === '',
+    '空邮箱应返回空字符串'
+  );
+
+  // 单账号单聊且收件人正常、非官方反馈时隐藏路由胶囊，释放全部宽度给主题
+  const hiddenBadge = resolveReplyDockRouteBadge({
+    senderEmail: 'me@example.com',
+    recipientEmail: 'friend@example.org',
+    accountCount: 1,
+    isChannelChat: false,
+    isOfficialFeedback: false,
+  });
+  assert(
+    !hiddenBadge.visible && !hiddenBadge.needsAttention,
+    '单账号普通单聊且收件人有效时应隐藏路由胶囊'
+  );
+
+  // 多账号在频道模式回复时折叠为发件前缀短标
+  const multiAccBadge = resolveReplyDockRouteBadge({
+    senderEmail: 'feedback@maillite.dev',
+    recipientEmail: 'reader@example.com',
+    accountCount: 3,
+    isChannelChat: true,
+    isOfficialFeedback: false,
+  });
+  assert(
+    multiAccBadge.visible &&
+      !multiAccBadge.needsAttention &&
+      multiAccBadge.compactLabel === 'feedback',
+    `多账号回复应折叠显示发件前缀 feedback，实际: ${JSON.stringify(multiAccBadge)}`
+  );
+
+  // 频道模式未填收件人时触发警示态（引导补填）
+  const missingToBadge = resolveReplyDockRouteBadge({
+    senderEmail: 'feedback@maillite.dev',
+    recipientEmail: '',
+    accountCount: 2,
+    isChannelChat: true,
+    isOfficialFeedback: false,
+  });
+  assert(
+    missingToBadge.visible &&
+      missingToBadge.needsAttention &&
+      missingToBadge.compactLabel === '',
+    '缺少有效收件人时应进入警示态并交由 UI 显示填收件人提示'
+  );
+
+  // 单账号官方反馈目标展示反馈版本短标并标记自定义态
+  const feedbackBadge = resolveReplyDockRouteBadge({
+    senderEmail: 'user@gmail.com',
+    recipientEmail: 'feedback@maillite.dev',
+    accountCount: 1,
+    isChannelChat: false,
+    isOfficialFeedback: true,
+    isFeedbackCustomized: true,
+    feedbackVersionLabel: 'v1.3.4',
+  });
+  assert(
+    feedbackBadge.visible &&
+      feedbackBadge.compactLabel === 'v1.3.4' &&
+      feedbackBadge.hasCustomIndicator,
+    `单账号官方反馈目标应展示版本短标，实际: ${JSON.stringify(feedbackBadge)}`
+  );
+
+  // 单账号频道模式且已有收件人时展示收件人前缀
+  const singleAccChannelBadge = resolveReplyDockRouteBadge({
+    senderEmail: 'me@example.com',
+    recipientEmail: 'reader@example.com',
+    accountCount: 1,
+    isChannelChat: true,
+    isOfficialFeedback: false,
+  });
+  assert(
+    singleAccChannelBadge.visible &&
+      singleAccChannelBadge.compactLabel === 'reader',
+    `单账号频道模式应展示收件人前缀 reader，实际: ${JSON.stringify(singleAccChannelBadge)}`
   );
 }
 

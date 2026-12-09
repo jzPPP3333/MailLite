@@ -47,10 +47,8 @@ import {
   detectMailTargetLang,
   isStaleSameLangTranslation,
 } from '../utils/mailLanguage';
-import {
-  extractDistinctToAddress,
-  formatTGBytes,
-} from './tgUtils';
+import { resolveMailRouteDisplay } from '../utils/mailRouteDisplay';
+import { formatTGBytes } from './tgUtils';
 
 interface TelegramHTMLModalProps {
   message: ChatBubbleMessage | null;
@@ -239,23 +237,18 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                 ? translatedSubject
                 : message.subject || tr('（无主题）', '(No subject)')}
             </div>
-            <div
-              data-allhub-modal-account={message.account_email}
-              className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5"
-            >
-              {message.from_name || message.from_address}
-              {message.from_name && message.from_address
-                ? ` <${message.from_address}>`
-                : ''}{' '}
-              · {tr('收件号:', 'To:')} {message.account_email}
-              {(() => {
-                const subTo = extractDistinctToAddress(
-                  message.account_email,
-                  message.to_address
-                );
-                return subTo ? ` → ${subTo}` : '';
-              })()}
-            </div>
+            {(() => {
+              const routeDisplay = resolveMailRouteDisplay(message, tr);
+              return (
+                <div
+                  data-allhub-modal-account={message.account_email}
+                  title={routeDisplay.modalSubtitle}
+                  className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5"
+                >
+                  {routeDisplay.modalSubtitle}
+                </div>
+              );
+            })()}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">

@@ -17,7 +17,6 @@ import {
   Plus,
   Trash2,
   FileText,
-  Package,
 } from 'lucide-react';
 import {
   api,
@@ -27,12 +26,15 @@ import {
   rewriteUrlWithUpdateSource,
   type InstallMethod,
   type ReleaseCheckInfo,
-  type ReleaseItem,
   type StagedUpdateInfo,
   type SystemVersionInfo,
   type UpdateSource,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import {
+  publishUpdateCheckResult,
+  publishUpdateConfig,
+} from '../hooks/useUpdateAvailability';
 import { useI18n } from '../i18n';
 import { openExternalUrl } from '../platform/bridge';
 import {
@@ -234,13 +236,12 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const [customErr, setCustomErr] = useState<string>('');
 
   const [checking, setChecking] = useState(false);
-  const [applyingTarget, setApplyingTarget] = useState<string>('');
+  const [applying, setApplying] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [restartingTargetVer, setRestartingTargetVer] = useState('');
   const [upgradedDone, setUpgradedDone] = useState(false);
   const [showNotes, setShowNotes] = useState(false);
   const [checkResult, setCheckResult] = useState<ReleaseCheckInfo | null>(null);
-  const [selectedVersion, setSelectedVersion] = useState<string>('');
   const [localInfo, setLocalInfo] = useState<SystemVersionInfo | null>(
     initialVersionInfo || null
   );
@@ -278,8 +279,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     };
   }, [clearAllTimers]);
 
-  const applying = Boolean(applyingTarget);
-
   const runCheck = useCallback(
     async (overrideSourceId?: string) => {
       const seq = ++checkSeqRef.current;
@@ -291,19 +290,11 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           { locale: isEn ? 'en' : 'zh' }
         );
         if (!mountedRef.current || seq !== checkSeqRef.current) return;
+        publishUpdateCheckResult(res);
         setCheckResult(res);
         setLocalInfo(res);
         if (res.staged_update) {
           setStagedUpdate(res.staged_update);
-        }
-        if (res.releases && res.releases.length > 0) {
-          setSelectedVersion((prev) =>
-            prev && res.releases?.some((r) => r.version === prev)
-              ? prev
-              : res.releases![0].version
-          );
-        } else if (res.latest_version) {
-          setSelectedVersion(res.latest_version);
         }
         if (res.has_update) {
           setShowNotes(true);
@@ -341,7 +332,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     setUpgradedDone(false);
     setRestarting(false);
     setRestartingTargetVer('');
-    setApplyingTarget('');
+    setApplying(false);
     setShowNotes(false);
     setCustomOpen(false);
     setCustomErr('');
@@ -355,6 +346,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       try {
         const cfg = await api.getUpdateConfig();
         if (cancelled || !mountedRef.current) return;
+        publishUpdateConfig(cfg);
         if (IS_LITE_EDITION) {
           setSources(FALLBACK_SOURCES);
           activeId = 'github';
@@ -428,6 +420,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     try {
       const cfg = await api.saveUpdateConfig({ source_id: nextId });
       if (!mountedRef.current) return;
+      publishUpdateConfig(cfg);
       setSources(cfg.sources);
       setSourceId(cfg.source_id);
       setAutoUpdate(Boolean(cfg.auto_update));
@@ -458,6 +451,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     setErrorMsg('');
     try {
       const cfg = await api.saveUpdateConfig({ auto_update: nextVal });
+      publishUpdateConfig(cfg);
       setAutoUpdate(Boolean(cfg.auto_update));
       setStagedUpdate(cfg.staged_update || null);
     } catch (err) {
@@ -550,22 +544,20 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     void openExternalUrl(url);
   };
 
-  const handleApplyUpdate = async (targetVersion?: string) => {
+  const handleApplyUpdate = async () => {
     if (applying || restarting || IS_LITE_EDITION) return;
-    const labelVer = targetVersion || checkResult?.latest_version || 'latest';
-    setApplyingTarget(labelVer);
+    setApplying(true);
     setErrorMsg('');
     try {
       const res = await api.applySystemUpdate({
-        version: targetVersion || undefined,
         source_id: sourceId,
       });
       if (!res.updated) {
-        setApplyingTarget('');
+        setApplying(false);
         return;
       }
       if (res.restarting) {
-        setApplyingTarget('');
+        setApplying(false);
         setRestarting(true);
         setRestartingTargetVer(res.latest_version);
         const targetVer = res.latest_version;
@@ -624,11 +616,11 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           void pollNext();
         }, 900);
       } else {
-        setApplyingTarget('');
+        setApplying(false);
         setUpgradedDone(true);
       }
     } catch (err) {
-      setApplyingTarget('');
+      setApplying(false);
       setErrorMsg(
         err instanceof Error
           ? err.message
@@ -637,75 +629,40 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     }
   };
 
-  const releasesList: ReleaseItem[] = useMemo(() => {
-    if (checkResult?.releases && checkResult.releases.length > 0) {
-      return checkResult.releases;
-    }
-    if (checkResult?.latest_version) {
-      return [
-        {
-          version: checkResult.latest_version,
-          name: checkResult.release_name || checkResult.latest_version,
-          published_at: checkResult.published_at || '',
-          release_url: checkResult.release_url,
-          release_notes: checkResult.release_notes,
-          asset_name: checkResult.asset_name,
-          asset_url: checkResult.asset_url,
-          asset_size: checkResult.asset_size,
-          desktop_asset_name: checkResult.desktop_asset_name,
-          desktop_asset_url: checkResult.desktop_asset_url,
-          desktop_asset_size: checkResult.desktop_asset_size,
-          direct_download_url: checkResult.direct_download_url,
-          is_current: !checkResult.has_update,
-          is_latest: true,
-        },
-      ];
-    }
-    return [];
-  }, [checkResult]);
-
-  const selectedRelease = useMemo(() => {
-    if (releasesList.length === 0) return null;
-    return (
-      releasesList.find((r) => r.version === selectedVersion) || releasesList[0]
-    );
-  }, [releasesList, selectedVersion]);
-
   if (!open) return null;
 
   const info = checkResult || localInfo;
 
-  const activeNotesRaw =
-    selectedRelease?.release_notes || checkResult?.release_notes || '';
+  const activeNotesRaw = checkResult?.release_notes || '';
   const hasCleanedNotes = Boolean(
     activeNotesRaw && selectLocalizedNotes(activeNotesRaw, isEn)
   );
 
-  // 根据当前选中的下载源，实时计算「下载正式版」与「下载选中包」直链
-  const computeDownloadUrl = (item?: ReleaseItem | null): string => {
-    if (!item) {
+  // 根据当前选中的下载源，实时计算最新正式版下载直链
+  const computeLatestDownloadUrl = (): string => {
+    if (!checkResult?.latest_version) {
       return 'https://github.com/jzPPP3333/MailLite/releases/latest';
     }
-    // 如果已按当前 sourceId 查回，直接使用；否则用官方原始路径按当前选源重新拼装
-    if (checkResult?.source_id === activeSource.id && item.direct_download_url) {
-      return item.direct_download_url;
+    if (checkResult.source_id === activeSource.id && checkResult.direct_download_url) {
+      return checkResult.direct_download_url;
     }
     const isDesktop = info?.install_method === 'desktop';
     const assetName = isDesktop
-      ? item.desktop_asset_name || item.asset_name
-      : item.asset_name || item.desktop_asset_name;
-    if (assetName && item.version) {
-      const rawGh = `https://github.com/jzPPP3333/MailLite/releases/download/${item.version}/${assetName}`;
+      ? checkResult.desktop_asset_name || checkResult.asset_name
+      : checkResult.asset_name || checkResult.desktop_asset_name;
+    if (assetName) {
+      const rawGh = `https://github.com/jzPPP3333/MailLite/releases/download/${checkResult.latest_version}/${assetName}`;
       return rewriteUrlWithUpdateSource(rawGh, activeSource);
     }
-    return item.release_url || 'https://github.com/jzPPP3333/MailLite/releases/latest';
+    return checkResult.release_url || 'https://github.com/jzPPP3333/MailLite/releases/latest';
   };
 
-  const latestRelease = releasesList[0] || null;
-  const latestDownloadUrl = computeDownloadUrl(latestRelease);
-  const selectedDownloadUrl = computeDownloadUrl(selectedRelease);
+  const latestDownloadUrl = computeLatestDownloadUrl();
 
   const isDesktopRuntime = info?.install_method === 'desktop';
+  const latestAssetSize = isDesktopRuntime
+    ? checkResult?.desktop_asset_size || checkResult?.asset_size
+    : checkResult?.asset_size || checkResult?.desktop_asset_size;
   const currentVersion = info?.current_version || '--';
   const latestVersion = checkResult?.latest_version || '--';
   const hasUpdate = Boolean(checkResult?.has_update);
@@ -715,12 +672,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       stagedUpdate.ready &&
       info?.current_version &&
       compareSemVerTags(info.current_version, stagedUpdate.version) < 0
-  );
-
-  const selectedDiffFromCurrent = Boolean(
-    selectedRelease &&
-      info?.current_version &&
-      compareSemVerTags(info.current_version, selectedRelease.version) !== 0
   );
 
   const methodLabel = (m?: InstallMethod) => {
@@ -805,7 +756,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[860px] rounded-2xl bg-slate-100/95 dark:bg-[#0b0d12] border border-slate-200 dark:border-white/[0.09] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+        className="w-full max-w-[580px] rounded-2xl bg-slate-100/95 dark:bg-[#0b0d12] border border-slate-200 dark:border-white/[0.09] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
       >
         {/* 顶栏 */}
         <div className="px-5 py-3.5 bg-white dark:bg-[#10131a] border-b border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between gap-3 shrink-0">
@@ -1024,363 +975,222 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             )}
           </div>
 
-          {/* 2. 主双栏卡片：左卡当前客户端更新 / 右卡版本切换与历史正式版 */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* 左卡：桌面客户端 / MailLite 服务 */}
-            <div className={`${cardCls} flex flex-col justify-between gap-4`}>
-              <div className="space-y-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
-                    {isDesktopRuntime
-                      ? tr('桌面客户端', 'Desktop App')
-                      : tr('MailLite 服务', 'MailLite Server')}
-                  </h4>
+          {/* 2. 当前客户端 / 服务更新主卡 */}
+          <div className={`${cardCls} flex flex-col gap-4`}>
+            <div className="space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {isDesktopRuntime
+                    ? tr('桌面客户端', 'Desktop App')
+                    : tr('MailLite 服务', 'MailLite Server')}
+                </h4>
 
-                  <div className="flex items-center gap-1.5 text-[11.5px] font-medium shrink-0">
-                    {checking ? (
-                      <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                        <span>{tr('检查中...', 'Checking...')}</span>
-                      </span>
-                    ) : hasStagedNewer ? (
-                      <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        <span>
-                          {tr(
-                            `已就绪 ${stagedUpdate!.version}`,
-                            `Ready ${stagedUpdate!.version}`
-                          )}
-                        </span>
-                      </span>
-                    ) : hasUpdate ? (
-                      <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                        <span>
-                          {tr(
-                            `发现新版本 ${latestVersion}`,
-                            `New version ${latestVersion}`
-                          )}
-                        </span>
-                      </span>
-                    ) : checkResult ? (
-                      <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        <span>{tr('已是最新版本', 'Up to date')}</span>
-                      </span>
-                    ) : (
-                      <span className="text-slate-400">{tr('未检查', 'Not checked')}</span>
-                    )}
-                  </div>
-                </div>
-
-                {/* 当前版本 vs 最新版本 双格 */}
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className={versionBoxCls}>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {tr('当前版本', 'Current Version')}
-                    </div>
-                    <div className="mt-1 font-mono font-bold text-base sm:text-[17px] text-slate-900 dark:text-white tracking-tight">
-                      {currentVersion}
-                    </div>
-                  </div>
-                  <div className={versionBoxCls}>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {tr('最新版本', 'Latest Version')}
-                    </div>
-                    <div
-                      className={`mt-1 font-mono font-bold text-base sm:text-[17px] tracking-tight ${
-                        hasUpdate
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : checkResult
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-slate-400 dark:text-slate-500'
-                      }`}
-                    >
-                      {checking && !checkResult ? '...' : latestVersion}
-                    </div>
-                  </div>
-                </div>
-
-                {/* 自动更新开关 */}
-                <div className="pt-3 border-t border-slate-200/80 dark:border-white/[0.07] space-y-1.5">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="font-medium text-slate-800 dark:text-slate-100 text-xs">
-                      {tr('自动更新', 'Auto Update')}
+                <div className="flex items-center gap-1.5 text-[11.5px] font-medium shrink-0">
+                  {checking ? (
+                    <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      <span>{tr('检查中...', 'Checking...')}</span>
                     </span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={autoUpdate}
-                      aria-label={tr('切换自动更新', 'Toggle auto update')}
-                      disabled={
-                        !canAutoUpdate ||
-                        IS_LITE_EDITION ||
-                        savingConfig ||
-                        applying ||
-                        restarting
-                      }
-                      onClick={() => void handleToggleAutoUpdate()}
-                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                        autoUpdate
-                          ? 'bg-emerald-500 dark:bg-emerald-500'
-                          : 'bg-slate-300 dark:bg-white/15'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                          autoUpdate ? 'translate-x-[18px]' : 'translate-x-[3px]'
-                        }`}
-                      />
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    {autoUpdateDesc}
-                  </p>
-                </div>
-              </div>
-
-              {/* 底部三枚主操作按钮 */}
-              <div className="grid grid-cols-3 gap-2 pt-1">
-                <button
-                  type="button"
-                  disabled={checking || applying || restarting}
-                  onClick={() => void runCheck(sourceId)}
-                  className={secondaryBtnCls}
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 shrink-0 ${checking ? 'animate-spin' : ''}`}
-                  />
-                  <span className="truncate">{tr('检查更新', 'Check')}</span>
-                </button>
-
-                {canSelfUpdate ? (
-                  <button
-                    type="button"
-                    disabled={
-                      checking ||
-                      applying ||
-                      restarting ||
-                      (!hasUpdate && !hasStagedNewer)
-                    }
-                    onClick={() => void handleApplyUpdate()}
-                    className={primaryBtnCls}
-                  >
-                    {applying && applyingTarget === (checkResult?.latest_version || 'latest') ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                    ) : (
-                      <Download className="w-3.5 h-3.5 shrink-0" />
-                    )}
-                    <span className="truncate">
-                      {hasStagedNewer
-                        ? tr('重启安装', 'Restart')
-                        : tr('立即升级', 'Update Now')}
-                    </span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={!info?.upgrade_command}
-                    onClick={() =>
-                      info?.upgrade_command &&
-                      void handleCopyCommand(info.upgrade_command)
-                    }
-                    className={primaryBtnCls}
-                  >
-                    {copiedCmd ? (
-                      <Check className="w-3.5 h-3.5 shrink-0" />
-                    ) : (
-                      <Terminal className="w-3.5 h-3.5 shrink-0" />
-                    )}
-                    <span className="truncate">
-                      {copiedCmd ? tr('已复制', 'Copied') : tr('升级命令', 'CLI Cmd')}
-                    </span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  disabled={applying || restarting}
-                  onClick={() => handleOpenDownload(latestDownloadUrl)}
-                  className={secondaryBtnCls}
-                >
-                  <Download className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{tr('下载正式版', 'Download')}</span>
-                </button>
-              </div>
-            </div>
-
-            {/* 右卡：历史版本与指定安装 */}
-            <div className={`${cardCls} flex flex-col justify-between gap-4`}>
-              <div className="space-y-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
-                    {tr('版本管理与回退', 'Version Switcher')}
-                  </h4>
-                  <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-amber-600 dark:text-amber-400 shrink-0">
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                    <span>
-                      {releasesList.length > 0
-                        ? tr(
-                            `共 ${releasesList.length} 个正式版可选`,
-                            `${releasesList.length} releases available`
-                          )
-                        : tr('支持选择指定版本', 'Pick any release')}
-                    </span>
-                  </span>
-                </div>
-
-                {/* 发行渠道 vs 选中版本 双格 */}
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className={versionBoxCls}>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {tr('当前发行版', 'Edition')}
-                    </div>
-                    <div className="mt-1 font-mono font-bold text-base sm:text-[17px] text-slate-900 dark:text-white tracking-tight truncate">
-                      {info?.edition === 'lite' ? 'Lite' : 'Full'}
-                    </div>
-                  </div>
-                  <div className={versionBoxCls}>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {tr('选中版本', 'Selected')}
-                    </div>
-                    <div
-                      className={`mt-1 font-mono font-bold text-base sm:text-[17px] tracking-tight ${
-                        selectedDiffFromCurrent
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-slate-900 dark:text-white'
-                      }`}
-                    >
-                      {selectedRelease?.version || '--'}
-                    </div>
-                  </div>
-                </div>
-
-                {/* 选择目标版本 + 安装选中版本 */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-[11.5px] text-slate-600 dark:text-slate-300 font-medium">
-                    <span>{tr('选择目标版本', 'Select Target Version')}</span>
-                    {(isDesktopRuntime
-                      ? selectedRelease?.desktop_asset_size
-                      : selectedRelease?.asset_size) ? (
-                      <span className="font-mono text-[10.5px] text-slate-400">
-                        {formatBytes(
-                          (isDesktopRuntime
-                            ? selectedRelease?.desktop_asset_size
-                            : selectedRelease?.asset_size) || 0
+                  ) : hasStagedNewer ? (
+                    <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                      <span>
+                        {tr(
+                          `已就绪 ${stagedUpdate!.version}`,
+                          `Ready ${stagedUpdate!.version}`
                         )}
+                      </span>
+                    </span>
+                  ) : hasUpdate ? (
+                    <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                      <span>
+                        {tr(
+                          `发现新版本 ${latestVersion}`,
+                          `New version ${latestVersion}`
+                        )}
+                      </span>
+                    </span>
+                  ) : checkResult ? (
+                    <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                      <span>{tr('已是最新版本', 'Up to date')}</span>
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">{tr('未检查', 'Not checked')}</span>
+                  )}
+                </div>
+              </div>
+
+              {/* 当前版本 vs 最新版本 双格 */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className={versionBoxCls}>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {tr('当前版本', 'Current Version')}
+                  </div>
+                  <div className="mt-1 font-mono font-bold text-base sm:text-[17px] text-slate-900 dark:text-white tracking-tight">
+                    {currentVersion}
+                  </div>
+                </div>
+                <div className={versionBoxCls}>
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                    <span>{tr('最新版本', 'Latest Version')}</span>
+                    {latestAssetSize ? (
+                      <span className="font-mono text-[10.5px] text-slate-400">
+                        {formatBytes(latestAssetSize)}
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <div className="relative flex-1 min-w-0">
-                      <select
-                        aria-label={tr('选择目标版本', 'Select target version')}
-                        value={selectedRelease?.version || ''}
-                        disabled={releasesList.length === 0 || applying || restarting}
-                        onChange={(e) => setSelectedVersion(e.target.value)}
-                        className="w-full appearance-none pl-3 pr-8 py-2 rounded-xl border border-slate-200 dark:border-white/[0.12] bg-slate-50 dark:bg-[#0b0e14] text-slate-900 dark:text-slate-100 font-mono text-xs focus:outline-none focus:border-blue-500 cursor-pointer disabled:opacity-50"
-                      >
-                        {releasesList.length === 0 ? (
-                          <option value="">
-                            {checking
-                              ? tr('加载版本列表中...', 'Loading releases...')
-                              : tr('暂无可选版本', 'No releases')}
-                          </option>
-                        ) : (
-                          releasesList.map((rel) => {
-                            const tags: string[] = [];
-                            if (rel.is_latest) tags.push(tr('最新', 'Latest'));
-                            if (rel.is_current) tags.push(tr('当前', 'Current'));
-                            const suffix =
-                              tags.length > 0 ? ` (${tags.join(' · ')})` : '';
-                            return (
-                              <option key={rel.version} value={rel.version}>
-                                {rel.version}
-                                {suffix}
-                              </option>
-                            );
-                          })
-                        )}
-                      </select>
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
-                    </div>
-
-                    {canSelfUpdate ? (
-                      <button
-                        type="button"
-                        disabled={
-                          !selectedRelease ||
-                          !selectedDiffFromCurrent ||
-                          applying ||
-                          restarting
-                        }
-                        onClick={() =>
-                          selectedRelease &&
-                          void handleApplyUpdate(selectedRelease.version)
-                        }
-                        className={`${secondaryBtnCls} shrink-0`}
-                      >
-                        {applying && applyingTarget === selectedRelease?.version ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                        ) : (
-                          <Download className="w-3.5 h-3.5 shrink-0" />
-                        )}
-                        <span>{tr('安装选中版本', 'Install Selected')}</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={!selectedRelease || applying || restarting}
-                        onClick={() => handleOpenDownload(selectedDownloadUrl)}
-                        className={`${secondaryBtnCls} shrink-0`}
-                      >
-                        <Download className="w-3.5 h-3.5 shrink-0" />
-                        <span>{tr('下载选中包', 'Download')}</span>
-                      </button>
-                    )}
+                  <div
+                    className={`mt-1 font-mono font-bold text-base sm:text-[17px] tracking-tight ${
+                      hasUpdate
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : checkResult
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    {checking && !checkResult ? '...' : latestVersion}
                   </div>
                 </div>
               </div>
 
-              {/* 右卡底部操作栏 */}
-              <div className="grid grid-cols-3 gap-2 pt-1">
+              {/* 自动更新开关 */}
+              <div className="pt-3 border-t border-slate-200/80 dark:border-white/[0.07] space-y-1.5">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="font-medium text-slate-800 dark:text-slate-100 text-xs">
+                    {tr('自动更新', 'Auto Update')}
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoUpdate}
+                    aria-label={tr('切换自动更新', 'Toggle auto update')}
+                    disabled={
+                      !canAutoUpdate ||
+                      IS_LITE_EDITION ||
+                      savingConfig ||
+                      applying ||
+                      restarting
+                    }
+                    onClick={() => void handleToggleAutoUpdate()}
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      autoUpdate
+                        ? 'bg-emerald-500 dark:bg-emerald-500'
+                        : 'bg-slate-300 dark:bg-white/15'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                        autoUpdate ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                      }`}
+                    />
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {autoUpdateDesc}
+                </p>
+              </div>
+            </div>
+
+            {/* 底部三枚主操作按钮 */}
+            <div className="grid grid-cols-3 gap-2 pt-0.5">
+              <button
+                type="button"
+                disabled={checking || applying || restarting}
+                onClick={() => void runCheck(sourceId)}
+                className={secondaryBtnCls}
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 shrink-0 ${checking ? 'animate-spin' : ''}`}
+                />
+                <span className="truncate">{tr('检查更新', 'Check')}</span>
+              </button>
+
+              {canSelfUpdate ? (
                 <button
                   type="button"
-                  disabled={!hasCleanedNotes}
-                  onClick={() => setShowNotes((v) => !v)}
-                  className={secondaryBtnCls}
+                  disabled={
+                    checking ||
+                    applying ||
+                    restarting ||
+                    (!hasUpdate && !hasStagedNewer)
+                  }
+                  onClick={() => void handleApplyUpdate()}
+                  className={primaryBtnCls}
                 >
-                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                  {applying ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                  )}
                   <span className="truncate">
-                    {showNotes ? tr('收起日志', 'Hide Notes') : tr('更新日志', 'Changelog')}
+                    {hasStagedNewer
+                      ? tr('重启安装', 'Restart')
+                      : tr('立即升级', 'Update Now')}
                   </span>
                 </button>
-
+              ) : (
                 <button
                   type="button"
-                  disabled={!selectedRelease || applying || restarting}
-                  onClick={() => handleOpenDownload(selectedDownloadUrl)}
-                  className={secondaryBtnCls}
-                >
-                  <Package className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{tr('下载安装包', 'Package')}</span>
-                </button>
-
-                <button
-                  type="button"
+                  disabled={!info?.upgrade_command}
                   onClick={() =>
-                    handleOpenDownload(
-                      selectedRelease?.release_url ||
-                        checkResult?.release_url ||
-                        'https://github.com/jzPPP3333/MailLite/releases'
-                    )
+                    info?.upgrade_command &&
+                    void handleCopyCommand(info.upgrade_command)
                   }
-                  className={secondaryBtnCls}
+                  className={primaryBtnCls}
                 >
-                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">Releases</span>
+                  {copiedCmd ? (
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Terminal className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {copiedCmd ? tr('已复制', 'Copied') : tr('升级命令', 'CLI Cmd')}
+                  </span>
                 </button>
-              </div>
+              )}
+
+              <button
+                type="button"
+                disabled={applying || restarting}
+                onClick={() => handleOpenDownload(latestDownloadUrl)}
+                className={secondaryBtnCls}
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{tr('下载正式版', 'Download')}</span>
+              </button>
+            </div>
+
+            {/* 次级轻入口：更新日志与官方 Releases */}
+            <div className="pt-2.5 border-t border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between gap-3 text-[11.5px]">
+              <button
+                type="button"
+                disabled={!hasCleanedNotes}
+                onClick={() => setShowNotes((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <FileText className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {showNotes
+                    ? tr('收起更新日志', 'Hide Changelog')
+                    : tr('查看更新日志', 'View Changelog')}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  handleOpenDownload(
+                    checkResult?.release_url ||
+                      'https://github.com/jzPPP3333/MailLite/releases'
+                  )
+                }
+                className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white font-medium transition-colors cursor-pointer"
+              >
+                <span>GitHub Releases</span>
+                <ExternalLink className="w-3 h-3 shrink-0" />
+              </button>
             </div>
           </div>
 
@@ -1391,13 +1201,13 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               <div className="space-y-0.5 min-w-0">
                 <div className="font-semibold text-xs">
                   {tr(
-                    `正在通过「${sourceDisplayName(activeSource)}」下载 ${applyingTarget} 并校验 SHA-256 签名...`,
-                    `Downloading ${applyingTarget} via ${sourceDisplayName(activeSource)} and verifying SHA-256...`
+                    `正在通过「${sourceDisplayName(activeSource)}」下载 ${latestVersion} 并校验 SHA-256 签名...`,
+                    `Downloading ${latestVersion} via ${sourceDisplayName(activeSource)} and verifying SHA-256...`
                   )}
                 </div>
                 <div className="text-[11px] opacity-85">
                   {tr(
-                    '安装包会先完成 64 位 SHA-256 完整性校验再执行原子替换，校验失败自动回滚。',
+                    '安装包会先完成 64 位 SHA-256 完整性校验再执行原子替换，校验失败自动中止不损坏原程序。',
                     'Full SHA-256 checksum verification runs before atomic replacement.'
                   )}
                 </div>
@@ -1459,7 +1269,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="px-2 py-0.5 rounded-md bg-blue-600/12 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300 font-mono font-semibold text-[11px]">
-                    {selectedRelease?.version || latestVersion}
+                    {latestVersion}
                   </span>
                   <span className="font-semibold text-slate-900 dark:text-slate-100 text-xs truncate">
                     {tr('版本更新说明', "What's Changed")}

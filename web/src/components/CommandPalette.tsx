@@ -41,11 +41,16 @@ import {
   type OverviewCounts,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs } from '../mailPrefs';
 import { openExternalUrl } from '../platform/bridge';
 import type { ResolvedTheme } from '../theme';
 import { formatLocalizedRelativeTime } from '../utils/time';
+import {
+  formatUpdateBadgeHint,
+  formatUpdateShortLabel,
+} from '../utils/updateAvailability';
 import {
   OFFICIAL_FEEDBACK_EMAIL,
   shouldHideFeedbackBotForOfficialSelf,
@@ -127,6 +132,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSwitchTelegram,
 }) => {
   const { isEn, toggleLang, tr } = useI18n();
+  const updateState = useUpdateAvailability();
+  const updateHint = formatUpdateBadgeHint(updateState, tr);
+  const updateShortLabel = formatUpdateShortLabel(updateState, tr);
   const {
     defaultBodyMode,
     allowRemoteImages,
@@ -836,14 +844,26 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             {
               id: 'cmd-updates',
               keywords:
-                'update upgrade version release mirror source auto 更新 升级 版本 下载源 镜像 回退 自动更新',
-              title: tr('软件更新与下载源', 'Software Updates & Sources'),
-              subtitle: tr(
-                '切换下载源、检查新版本、自动更新与指定版本安装',
-                'Switch download sources, check updates, auto-update & version picker'
-              ),
+                'update upgrade version release mirror source auto 更新 升级 版本 下载源 镜像 自动更新',
+              title: updateState.hasUpdate
+                ? `${tr('软件更新与下载源', 'Software Updates & Sources')} · ${updateShortLabel}`
+                : tr('软件更新与下载源', 'Software Updates & Sources'),
+              subtitle: updateState.hasUpdate
+                ? `${updateHint} · ${tr('点击查看更新说明与升级选项', 'Click to view release notes & upgrade')}`
+                : tr(
+                    '切换下载源、检查新版本与后台自动更新',
+                    'Switch download sources, check updates & auto-update'
+                  ),
               icon: (
-                <RefreshCw className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <span className="relative inline-flex items-center justify-center">
+                  <RefreshCw className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  {updateState.hasUpdate && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-tg-accent dark:bg-tg-accent-soft ring-2 ring-white dark:ring-tg-panel"
+                    />
+                  )}
+                </span>
               ),
               run: () => {
                 onClose();
@@ -1020,6 +1040,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenUpdates,
     onToggleTheme,
     onSwitchTelegram,
+    updateState.hasUpdate,
+    updateHint,
+    updateShortLabel,
   ]);
 
   useEffect(() => {

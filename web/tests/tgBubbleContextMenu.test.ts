@@ -135,8 +135,22 @@ assert(
   });
   assert(!fullOutbound.reply, '已发送气泡不展示回复自己');
   assert(!fullOutbound.toggleRead, '已发送气泡不展示已读/未读切换');
+  assert(!fullOutbound.jumpToReplyTarget, '未关联原邮件时不展示定位原邮件');
   assert(fullOutbound.forward && fullOutbound.translate, 'Full 版发件气泡应支持转发与翻译');
   assert(fullOutbound.copySelection && !fullOutbound.copyText, '有选区时合并为复制选中内容避免重复');
+
+  const withReplyTarget = resolveVisibleBubbleMenuActions({
+    isLite: true,
+    isOutbound: false,
+    hasForwardHandler: false,
+    hasReplyTarget: true,
+    hasHTML: false,
+    hasOTPCode: false,
+    hasSelectedText: false,
+    hasCopyableBody: true,
+    hasLinkHref: false,
+  });
+  assert(withReplyTarget.jumpToReplyTarget, '关联了被回复原邮件时双版本均应支持右键定位原邮件');
 }
 
 // 7. 菜单内部滚动放行 vs 外部滚动关闭（防止矮窗口 max-h-[82vh] 内部滚动关闭菜单）

@@ -8,6 +8,32 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.6] - 2026-12-09
+
+### 🇨🇳 更新说明（简体中文）
+
+#### 新增与改进
+- **更新提醒蓝点与弹窗精简**：检测到新版本或后台预下载就绪时，在侧边栏、设置入口、菜单与命令面板显示蓝点提醒；移除版本回退与指定旧版安装，更新面板统一为向前升级至最新正式版。
+- **`/tg` 气泡内嵌回信引用条与点击定位**：收发气泡与卡片顶部内嵌展示所回复原邮件的发件人、摘要与媒体缩略图，左键点击可定位并高亮原邮件（支持跨分页回补），右键菜单增加「定位到原邮件」。
+- **气泡下方外置附件托盘与圆角文件药丸**：将 `/tg` 图片/视频与文件附件外置在正文气泡正下方，非媒体附件统一为带语义图标的单行圆角药丸，长消息折叠控件改为底部居中圆形箭头按钮。
+
+#### 问题修复
+- **邮件收发路由显示统一修正**：区分发件与收件邮件头信息，发件原信窗与详情栏清晰标注「发件号 / 收件人」，收件转发别名改用括号说明替代易混淆箭头，并去除同名发件人重复邮箱显示。
+- **`/tg` 回复栏窄屏路由折叠防遮挡**：将底部回复栏的发件号、收件人与反馈版本选择收敛至紧凑路由胶囊弹出面板，修复多账号或频道视图下挤压遮挡主题输入框的问题。
+
+### 🌐 What's New (English)
+
+#### Added & Changed
+- **Update Blue-Dot Indicator & Simpler Update Modal**: Added subtle blue-dot indicators across menus, settings, and command palettes when an update is available or staged; removed version rollback so in-app updates focus on upgrading forward.
+- **In-Bubble Reply Quotes & Jump Highlight in `/tg`**: Embedded clickable reply quote strips (sender, snippet, and media thumbnail) at the top of reply bubbles and cards with smooth scroll and highlight (including cross-page jumps), plus a context-menu jump action.
+- **Below-Bubble Attachment Tray & Pill File Chips**: Moved `/tg` media and file trays directly below message bubbles, styled non-media files as single-line rounded pills with semantic file icons, and switched long-message toggles to a centered circular button.
+
+#### Fixed
+- **Clearer Outbound & Inbound Route Headers**: Distinguished outbound and inbound mail headers across modals, details, and tooltips, replacing ambiguous arrows on forwarded aliases with clear notes and removing duplicate `email <email>` labels.
+- **Compact Reply Dock Routing Popover**: Collapsed sender, recipient, and feedback version controls in the `/tg` reply dock into a compact popover pill so narrow panes no longer clip the subject input.
+
+---
+
 ## [v1.3.5] - 2026-12-09
 
 ### 🇨🇳 更新说明（简体中文）

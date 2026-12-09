@@ -325,7 +325,23 @@ export interface ArchivedSummary {
   unread_count: number;
 }
 
+export interface ChatReplyPreview {
+  id: number;
+  direction?: 'inbound' | 'outbound' | string;
+  from_name: string;
+  from_address: string;
+  account_name: string;
+  account_email: string;
+  subject: string;
+  snippet: string;
+  received_at: string;
+  attachments?: Attachment[];
+}
+
 export interface ChatBubbleMessage extends MessageSummary {
+  in_reply_to?: string;
+  references?: string;
+  reply_to_preview?: ChatReplyPreview | null;
   sender_key: string;
   text_body: string;
   text_truncated: boolean;
@@ -949,7 +965,7 @@ export const api = {
       }> => {
         throw new Error('Self-update is disabled in Lite edition');
       }
-    : (payload?: { version?: string; source_id?: string }) =>
+    : (payload?: { source_id?: string }) =>
         request<{
           ok: boolean;
           staged: boolean;
@@ -970,7 +986,7 @@ export const api = {
       }> => {
         throw new Error('Self-update is disabled in Lite edition');
       }
-    : (payload?: { version?: string; source_id?: string }) =>
+    : (payload?: { source_id?: string }) =>
         request<{
           ok: boolean;
           updated: boolean;

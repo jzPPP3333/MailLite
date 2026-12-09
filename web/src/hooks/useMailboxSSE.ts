@@ -113,6 +113,12 @@ export function useMailboxSSE(handlers: MailboxSSEHandlers): void {
                 detail: pkt.payload,
               })
             );
+          } else if (pkt.type === 'update_staged' && pkt.payload) {
+            window.dispatchEvent(
+              new CustomEvent('maillite:update-staged', {
+                detail: pkt.payload,
+              })
+            );
           }
         } catch {
           // 忽略格式异常的单帧事件

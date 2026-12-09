@@ -9,7 +9,6 @@ import {
   Check,
   FileText,
   Code2,
-  Paperclip,
   KeyRound,
   Languages,
   Loader2,
@@ -22,8 +21,6 @@ import {
   Reply,
   ReplyAll,
   Forward,
-  Eye,
-  Film,
   Sun,
   Moon,
 } from 'lucide-react';
@@ -31,7 +28,6 @@ import {
   api,
   copyText,
   formatBytes,
-  type Attachment,
   type MessageDetail as MessageDetailType,
   type MessageSummary,
 } from '../api/client';
@@ -39,7 +35,6 @@ import { IS_LITE_EDITION } from '../edition';
 import { buildMailSandboxUrl } from '../hooks/useMailTranslation';
 import { useI18n } from '../i18n';
 import {
-  handleAttachmentLinkClick,
   handleRawMessageExportClick,
   useIsHostApp,
 } from '../platform/bridge';
@@ -53,10 +48,8 @@ import {
   resolveSmartMailActionLink,
   splitPlainTextWithLinks,
 } from '../utils/mailActionLink';
-import {
-  getOfficialFeedbackBotName,
-  isOfficialFeedbackEmail,
-} from '../utils/officialFeedback';
+import { isOfficialFeedbackEmail } from '../utils/officialFeedback';
+import { resolveMailRouteDisplay } from '../utils/mailRouteDisplay';
 import {
   detectMailTargetLang,
   isStaleSameLangTranslation,
@@ -68,13 +61,11 @@ import {
 import { NativeRichMailBody } from '../tg/NativeRichMailBody';
 import {
   AttachmentPreviewModal,
-  getAttachmentPreviewKind,
-  partitionMessageAttachments,
   type PreviewAttachmentTarget,
 } from './AttachmentPreviewModal';
 import { MailSandboxFrame } from './MailSandboxFrame';
+import { MessageAttachmentTray } from './MessageAttachmentTray';
 import { SenderAvatar } from './SenderAvatar';
-import { VideoThumbnailPreview } from './VideoThumbnailPreview';
 
 export interface MailTranslationPatch {
   translated_subject: string;
@@ -135,9 +126,6 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [previewTarget, setPreviewTarget] =
     useState<PreviewAttachmentTarget | null>(null);
-  const [failedImageIds, setFailedImageIds] = useState<Record<number, boolean>>(
-    {}
-  );
 
   const [showTranslated, setShowTranslated] = useState(false);
   const [transMode, setTransMode] = useState<'zh' | 'bilingual'>('zh');
@@ -186,7 +174,6 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       setCopiedVerify(false);
       setMoreMenuOpen(false);
       setPreviewTarget(null);
-      setFailedImageIds({});
     }
     setTranslatedSubject(detail?.translated_subject || '');
     setTranslatedBody(detail?.translated_body || '');
@@ -412,24 +399,6 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
         setTranslating(false);
       }
     }
-  };
-
-  const handleAttachmentClick = (
-    e: React.MouseEvent,
-    att: Attachment
-  ) => {
-    if (!detail) return;
-    const kind = getAttachmentPreviewKind(att);
-    if (kind) {
-      e.preventDefault();
-      setPreviewTarget({
-        messageId: detail.id,
-        attachment: att,
-        attachments: downloadableAttachments,
-      });
-      return;
-    }
-    handleAttachmentLinkClick(e, detail.id, att.id, att.filename);
   };
 
   const iframeSrc = detail
@@ -901,8 +870,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
 
       {/* 邮件头部信息区（严格锁定 24px 垂直基准线 + 按需 36px 紧凑单行胶囊条；未命中缓存加载期亦以 0ms 瞬切渲染新邮件摘要表头） */}
       {(() => {
-        const isOutboundDetail = activeMail.direction === 'outbound';
-        const isFromFeedbackBot = isOfficialFeedbackEmail(activeMail.from_address);
+        const routeDisplay = resolveMailRouteDisplay(activeMail, tr);
+        const isOutboundDetail = routeDisplay.isOutbound;
+        const isFromFeedbackBot = routeDisplay.detail.senderIsFeedbackBot;
         const isToFeedbackBot = isOfficialFeedbackEmail(activeMail.to_address);
         const avatarAddr = isOutboundDetail ? activeMail.to_address : activeMail.from_address;
         const avatarLabel =
@@ -943,18 +913,16 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-tg-muted">
                   <span className="inline-flex items-center gap-1.5 truncate max-w-full">
                     <strong className="font-semibold text-slate-800 dark:text-tg-text">
-                      {isFromFeedbackBot
-                        ? getOfficialFeedbackBotName(tr)
-                        : activeMail.from_name || activeMail.from_address}
+                      {routeDisplay.detail.senderPrimary}
                     </strong>
                     {isFromFeedbackBot && (
                       <span className="px-1.5 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9.5px] font-bold tracking-wider uppercase">
                         BOT
                       </span>
                     )}
-                    {(isFromFeedbackBot || activeMail.from_name) && activeMail.from_address && (
+                    {routeDisplay.detail.senderEmail && (
                       <span className="text-slate-400 dark:text-tg-subtle">
-                        &lt;{activeMail.from_address}&gt;
+                        &lt;{routeDisplay.detail.senderEmail}&gt;
                       </span>
                     )}
                   </span>
@@ -962,7 +930,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                   <span className="text-slate-300 dark:text-tg-faint">·</span>
 
                   <span className="inline-flex flex-wrap items-center gap-1.5 text-[11.2px]">
-                    <span>{tr('收件人:', 'To:')}</span>
+                    <span>{routeDisplay.detail.recipientLabel}</span>
                     <strong
                       className={`font-medium px-1.5 py-0.5 rounded-[5px] ${
                         IS_LITE_EDITION
@@ -970,25 +938,33 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
                           : 'text-tg-accent-ink bg-tg-accent/10 dark:text-tg-accent-bright dark:bg-tg-accent/20'
                       }`}
                     >
-                      {activeMail.account_email}
+                      {routeDisplay.detail.recipientPrimary}
                     </strong>
-                    {activeMail.to_address &&
-                      activeMail.to_address.trim().toLowerCase() !==
-                        activeMail.account_email.trim().toLowerCase() && (
-                        <span className="inline-flex items-center gap-1 text-slate-500 dark:text-tg-muted">
-                          <span>
-                            →{' '}
-                            {isToFeedbackBot
-                              ? `${getOfficialFeedbackBotName(tr)} <${activeMail.to_address}>`
-                              : activeMail.to_address}
-                          </span>
-                          {isToFeedbackBot && (
-                            <span className="px-1 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9px] font-bold tracking-wider uppercase">
-                              BOT
-                            </span>
+                    {isOutboundDetail && routeDisplay.detail.recipientIsFeedbackBot && (
+                      <span className="px-1 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9.5px] font-bold tracking-wider uppercase">
+                        BOT
+                      </span>
+                    )}
+                    {routeDisplay.detail.originalToNote && (
+                      <span className="inline-flex items-center gap-1 text-slate-500 dark:text-tg-muted">
+                        <span>
+                          {tr(
+                            `（${routeDisplay.detail.originalToNote}）`,
+                            `(${routeDisplay.detail.originalToNote})`
                           )}
                         </span>
-                      )}
+                        {!isOutboundDetail && routeDisplay.detail.recipientIsFeedbackBot && (
+                          <span className="px-1 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9.5px] font-bold tracking-wider uppercase">
+                            BOT
+                          </span>
+                        )}
+                      </span>
+                    )}
+                    {routeDisplay.detail.outboundViaAccountNote && (
+                      <span className="text-slate-400 dark:text-tg-subtle">
+                        · {routeDisplay.detail.outboundViaAccountNote}
+                      </span>
+                    )}
                   </span>
 
                   {activeMail.mailbox && activeMail.mailbox.toUpperCase() !== 'INBOX' && (
@@ -1147,220 +1123,22 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
               </div>
             )}
 
-            {/* 附件卡片列表（图片与视频附件直接显示缩略图并支持灯箱预览/播放；PDF 等文件保持紧凑胶囊） */}
-            {detail &&
-              downloadableAttachments.length > 0 &&
-              (() => {
-                const { inlineMedia, fileAttachments } =
-                  partitionMessageAttachments(
-                    downloadableAttachments,
-                    failedImageIds
-                  );
-                let imageCounter = 0;
-                let videoCounter = 0;
-                return (
-                  <div className="pt-0.5 space-y-2">
-                    {inlineMedia.length > 0 && (
-                      <div className="flex flex-wrap gap-2 max-h-[140px] overflow-y-auto pr-1">
-                        {inlineMedia.map((att) => {
-                          const isVideo =
-                            getAttachmentPreviewKind(att) === 'video';
-                          const order = isVideo
-                            ? ++videoCounter
-                            : ++imageCounter;
-                          const badgeText = isVideo
-                            ? tr(`视频${order}`, `Vid ${order}`)
-                            : tr(`图${order}`, `#${order}`);
-                          const inlineUrl = api.getAttachmentUrl(
-                            detail.id,
-                            att.id,
-                            true
-                          );
-                          const downloadUrl = api.getAttachmentUrl(
-                            detail.id,
-                            att.id,
-                            false
-                          );
-                          return (
-                            <div
-                              key={att.id}
-                              className={`${
-                                isVideo ? 'group/attvid' : 'group/mdimg'
-                              } w-[156px] sm:w-[172px] flex flex-col rounded-lg bg-slate-100/90 hover:bg-slate-200/75 dark:bg-tg-panel dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] text-xs text-slate-700 dark:text-tg-text transition-colors overflow-hidden shrink-0`}
-                            >
-                              <a
-                                href={inlineUrl}
-                                onClick={(e) => handleAttachmentClick(e, att)}
-                                title={
-                                  isVideo
-                                    ? tr(
-                                        `点击播放视频（视频 ${order}）`,
-                                        `Click to play video (Video ${order})`
-                                      )
-                                    : tr(
-                                        `点击查看大图（图 ${order}）`,
-                                        `Click to view full image (Img ${order})`
-                                      )
-                                }
-                                className={`relative h-[78px] sm:h-[86px] w-full flex items-center justify-center overflow-hidden ${
-                                  isVideo
-                                    ? 'bg-slate-900/92 dark:bg-black/75 cursor-pointer'
-                                    : 'bg-white/90 dark:bg-tg-canvas-deep cursor-zoom-in'
-                                }`}
-                              >
-                                {isVideo ? (
-                                  <VideoThumbnailPreview
-                                    src={inlineUrl}
-                                    variant="detail"
-                                    onError={() =>
-                                      setFailedImageIds((prev) =>
-                                        prev[att.id]
-                                          ? prev
-                                          : { ...prev, [att.id]: true }
-                                      )
-                                    }
-                                  />
-                                ) : (
-                                  <img
-                                    src={inlineUrl}
-                                    alt={att.filename}
-                                    loading="lazy"
-                                    decoding="async"
-                                    onError={() =>
-                                      setFailedImageIds((prev) =>
-                                        prev[att.id]
-                                          ? prev
-                                          : { ...prev, [att.id]: true }
-                                      )
-                                    }
-                                    className="max-w-full max-h-full w-auto h-auto object-contain"
-                                  />
-                                )}
-                                <span className="pointer-events-none absolute bottom-0 left-0 px-1.5 py-[2px] rounded-tr-[5px] bg-slate-950/72 dark:bg-black/78 text-white text-[10px] font-semibold leading-none tracking-tight tabular-nums">
-                                  {badgeText}
-                                </span>
-                              </a>
-                              <div className="flex items-center justify-between border-t border-slate-200/80 dark:border-white/[0.09]">
-                                <a
-                                  href={inlineUrl}
-                                  onClick={(e) => handleAttachmentClick(e, att)}
-                                  title={`${att.filename} (${
-                                    att.size > 0
-                                      ? formatBytes(att.size)
-                                      : tr('未知大小', 'Unknown size')
-                                  })`}
-                                  className="min-w-0 flex-1 pl-2 pr-1.5 py-1 truncate text-[11px] font-medium cursor-pointer"
-                                >
-                                  {att.filename}
-                                </a>
-                                <a
-                                  href={downloadUrl}
-                                  download={att.filename}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleAttachmentLinkClick(
-                                      e,
-                                      detail.id,
-                                      att.id,
-                                      att.filename
-                                    );
-                                  }}
-                                  title={tr(
-                                    '下载原文件',
-                                    'Download original file'
-                                  )}
-                                  aria-label={tr(
-                                    '下载原文件',
-                                    'Download original file'
-                                  )}
-                                  className="px-2 py-1 border-l border-slate-200/80 dark:border-white/[0.09] hover:bg-slate-200 dark:hover:bg-tg-hover text-tg-accent-ink dark:text-tg-accent-soft transition-colors shrink-0"
-                                >
-                                  <Download className="w-3 h-3" />
-                                </a>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {fileAttachments.length > 0 && (
-                      <div className="flex flex-wrap gap-2">
-                        {fileAttachments.map((att) => {
-                          const previewKind = getAttachmentPreviewKind(att);
-                          const downloadUrl = api.getAttachmentUrl(
-                            detail.id,
-                            att.id,
-                            false
-                          );
-                          return (
-                            <div
-                              key={att.id}
-                              className="inline-flex items-center rounded-lg bg-slate-100/90 hover:bg-slate-200/80 dark:bg-tg-panel dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] text-xs text-slate-700 dark:text-tg-text transition-colors overflow-hidden"
-                            >
-                              <a
-                                href={downloadUrl}
-                                download={previewKind ? undefined : att.filename}
-                                onClick={(e) => handleAttachmentClick(e, att)}
-                                title={
-                                  previewKind === 'video'
-                                    ? tr('点击播放视频', 'Click to play video')
-                                    : previewKind
-                                    ? tr('点击预览附件', 'Click to preview')
-                                    : tr('点击下载附件', 'Click to download')
-                                }
-                                className="inline-flex items-center gap-2 pl-2.5 pr-2 py-1.5 cursor-pointer"
-                              >
-                                {previewKind === 'video' ? (
-                                  <Film className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0" />
-                                ) : previewKind ? (
-                                  <Eye className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0" />
-                                ) : (
-                                  <Paperclip className="w-3.5 h-3.5 text-slate-500 dark:text-tg-muted shrink-0" />
-                                )}
-                                <span className="max-w-[180px] truncate font-medium">
-                                  {att.filename}
-                                </span>
-                                <span className="text-[11px] text-slate-400 dark:text-tg-subtle">
-                                  (
-                                  {att.size > 0
-                                    ? formatBytes(att.size)
-                                    : tr('未知大小', 'Unknown size')}
-                                  )
-                                </span>
-                              </a>
-                              <a
-                                href={downloadUrl}
-                                download={att.filename}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleAttachmentLinkClick(
-                                    e,
-                                    detail.id,
-                                    att.id,
-                                    att.filename
-                                  );
-                                }}
-                                title={tr(
-                                  '下载原文件',
-                                  'Download original file'
-                                )}
-                                aria-label={tr(
-                                  '下载原文件',
-                                  'Download original file'
-                                )}
-                                className="px-2 py-1.5 border-l border-slate-200/80 dark:border-white/[0.09] hover:bg-slate-200 dark:hover:bg-tg-hover text-tg-accent-ink dark:text-tg-accent-soft transition-colors"
-                              >
-                                <Download className="w-3.5 h-3.5" />
-                              </a>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
+            {/* zcode 风格统一附件托盘（图片与视频呈现为紧凑净白/深灰圆角画框，PDF 与文件呈现为同源微卡） */}
+            {detail && downloadableAttachments.length > 0 && (
+              <MessageAttachmentTray
+                messageId={detail.id}
+                attachments={downloadableAttachments}
+                variant="detail"
+                className="pt-0.5"
+                onPreviewAttachment={(att) =>
+                  setPreviewTarget({
+                    messageId: detail.id,
+                    attachment: att,
+                    attachments: downloadableAttachments,
+                  })
+                }
+              />
+            )}
           </div>
         );
       })()}
