@@ -431,6 +431,13 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
     <div
       data-tg-selected={selected ? '1' : undefined}
       onClick={() => onSelectChat({ kind: 'channel', accountId: ch.account_id })}
+      onContextMenu={(e) => {
+        if (!rawAccount) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onEditAccount(rawAccount);
+      }}
+      title={tr('点击打开频道 · 右键查看邮箱详情与配置', 'Open channel · Right-click for mailbox details')}
       className="tg-chat-row flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer"
     >
       <div className="relative shrink-0">
@@ -484,7 +491,7 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
           {!(ch.status === 'error' && ch.last_error) && (
             <div
               onClick={(e) => e.stopPropagation()}
-              className="tg-chat-row-actions hidden md:flex items-center gap-0.5 pl-4 absolute right-0 top-1/2 -translate-y-1/2 z-10"
+              className="tg-chat-row-actions flex items-center gap-0.5 pl-4 absolute right-0 top-1/2 -translate-y-1/2 z-10"
             >
               {onFullSyncAccount && rawAccount && rawAccount.enabled && !rawAccount.syncing_full && !rawAccount.sync_queued && (
                 <button
@@ -521,7 +528,7 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
                     e.stopPropagation();
                     onEditAccount(rawAccount);
                   }}
-                  title={tr('编辑频道邮箱配置', 'Edit mailbox settings')}
+                  title={tr('查看邮箱详情与配置', 'View mailbox details & settings')}
                   className="p-1 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] dark:text-tg-muted cursor-pointer"
                 >
                   <SlidersHorizontal className="w-3 h-3" />

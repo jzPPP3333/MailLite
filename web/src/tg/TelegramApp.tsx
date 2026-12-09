@@ -1825,6 +1825,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         onToggleTheme={toggleQuickTheme}
         onOpenCompose={!IS_LITE_EDITION ? () => handleOpenComposeModal('', undefined) : undefined}
         onOpenAddAccount={openAddAccountModal}
+        onEditAccount={openEditAccountModal}
         onOpenSettings={() => setSettingsOpen(true)} onSwitchClassic={onNavigateClassic}
       />
 
@@ -1881,7 +1882,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
       <AccountModal
         open={accountModalOpen} editingAccount={liveEditingAccount}
-        accounts={accounts} onSelectAccount={setEditingAccount} presets={presets}
+        accounts={accounts} onSelectAccount={setEditingAccount}
+        onSyncAccount={handleSyncSingleAccount} presets={presets}
         onClose={() => setAccountModalOpen(false)}
         onSaved={() => {
           loadOverview();

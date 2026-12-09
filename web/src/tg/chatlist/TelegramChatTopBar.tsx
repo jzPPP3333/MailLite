@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle, Archive, ArrowLeft, ArrowUpDown, Check, ChevronDown, Clock,
-  Columns3, Folder, FolderPlus, Inbox, KeyRound, Layers, LayoutGrid,
+  Columns3, Filter, Folder, FolderPlus, Inbox, KeyRound, Layers, LayoutGrid,
   ListChecks, Mail, Moon, PanelLeft, Plus, Radio, RefreshCw, Rss, Search,
   Settings, SlidersHorizontal, Sparkles, SquarePen, Star, Sun, Users, X,
 } from 'lucide-react';
@@ -9,11 +9,17 @@ import type {
   Account, ArchivedSummary, OverviewCounts, TGCategoryCounts, TGCustomFolder,
   TGListGroupSortMode, TGSenderCategoryFilter,
 } from '../../api/client';
-import { getProviderDotColor } from '../../components/ProviderBadge';
+import {
+  AccountStatusDot,
+  ProviderBadge,
+  getProviderDotColor,
+} from '../../components/ProviderBadge';
 import { UpdateModal } from '../../components/UpdateModal';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
 import type { ResolvedTheme, ThemeMode } from '../../theme';
+import { resolveAccountStatusBadge } from '../../utils/accountDetail';
+import { parseAccountConnectionError } from '../../utils/accountError';
 import { formatAccountCompactLabel } from '../../utils/tgViewSwitchState';
 import type { TGFolderFilter, TGViewMode } from '../TelegramChatList';
 import { renderTGFolderIcon } from '../TelegramFolderModal';
@@ -57,6 +63,7 @@ interface TelegramChatTopBarProps {
   onRefreshTriage?: () => void;
   onOpenCompose: () => void;
   onSyncAll: () => void;
+  onSyncAccount?: (id: number) => void;
   onOpenAddAccount: () => void;
   onEditAccount?: (acc: Account) => void;
   onOpenSettings: () => void;
@@ -73,12 +80,13 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
     onChangeFolder, onChangeActiveFolder, onChangeGroupSortMode, onOpenCreateFolder,
     onEditFolder, onReorderFolders, onToggleArchivedView, onChangeAccountScope,
     onSearchChange, onSearchEnterFirst, onOpenPalette, onOpenTriage, onRefreshTriage, onOpenCompose,
-    onSyncAll, onOpenAddAccount, onEditAccount, onOpenSettings, onToggleTheme, onSwitchClassic,
+    onSyncAll, onSyncAccount, onOpenAddAccount, onEditAccount, onOpenSettings, onToggleTheme, onSwitchClassic,
   } = props;
 
   const { tr, isEn, toggleLang } = useI18n();
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const [appMenuOpen, setAppMenuOpen] = useState(false);
+  const [accountsMenuOpen, setAccountsMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [draggingFolderId, setDraggingFolderId] = useState<number | null>(null);
@@ -105,10 +113,11 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
   }, [updateChipsFade, viewMode, customFolders.length, accounts.length]);
 
   useEffect(() => {
-    if (!filterMenuOpen && !appMenuOpen) return;
+    if (!filterMenuOpen && !appMenuOpen && !accountsMenuOpen) return;
     const closeMenus = () => {
       setFilterMenuOpen(false);
       setAppMenuOpen(false);
+      setAccountsMenuOpen(false);
     };
     window.addEventListener('click', closeMenus);
     window.addEventListener('contextmenu', closeMenus);
@@ -118,7 +127,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
       window.removeEventListener('contextmenu', closeMenus);
       window.removeEventListener('scroll', closeMenus, true);
     };
-  }, [filterMenuOpen, appMenuOpen]);
+  }, [filterMenuOpen, appMenuOpen, accountsMenuOpen]);
 
   const sysFollowHint = themeMode === 'system' ? tr('（跟随系统）', ' (System)') : '';
   const fullSyncingAcc = accounts.find((a) => a.syncing_full);
@@ -251,23 +260,46 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
             </div>
           </div>
         ) : (
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 relative">
             <button
               type="button"
-              onClick={onSyncAll}
+              data-tg-accounts-trigger="1"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (accounts.length === 0) {
+                  onOpenAddAccount();
+                  return;
+                }
+                setAppMenuOpen(false);
+                setFilterMenuOpen(false);
+                setAccountsMenuOpen((prev) => !prev);
+              }}
               title={
-                !sseConnected
-                  ? tr('实时通道重连中 · 点击同步', 'Reconnecting · Click to sync')
-                  : tr(`${accounts.length} 个邮箱在线 · 点击立即同步全部`, `${accounts.length} mailboxes online · Click to sync all`)
+                accounts.length === 0
+                  ? tr('尚未添加邮箱 · 点击立即添加', 'No mailbox yet · Click to add')
+                  : !sseConnected
+                  ? tr('实时通道重连中 · 点击查看已添加邮箱详情', 'Reconnecting · Click to view connected mailboxes')
+                  : tr(
+                      `${accounts.length} 个邮箱在线 · 点击查看已添加邮箱详情与状态`,
+                      `${accounts.length} mailboxes online · Click to view details & status`
+                    )
               }
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full hover:bg-black/[0.05] dark:hover:bg-white/[0.07] text-[11px] font-medium text-[#6e6e73] dark:text-tg-muted transition-colors cursor-pointer min-w-0 tabular-nums"
+              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer min-w-0 tabular-nums ${
+                accountsMenuOpen
+                  ? 'bg-tg-accent/14 text-tg-accent-ink dark:bg-white/[0.12] dark:text-white'
+                  : 'hover:bg-black/[0.05] dark:hover:bg-white/[0.07] text-[#6e6e73] dark:text-tg-muted'
+              }`}
             >
               {syncingAll ? (
                 <RefreshCw className="w-3 h-3 animate-spin text-tg-accent shrink-0" />
               ) : (
                 <span
                   className={`w-2 h-2 rounded-full shrink-0 ${
-                    sseConnected ? 'bg-emerald-500' : 'bg-amber-400 animate-pulse'
+                    !sseConnected
+                      ? 'bg-amber-400 animate-pulse'
+                      : accounts.some((a) => a.status === 'error' && Boolean(a.last_error))
+                      ? 'bg-rose-500'
+                      : 'bg-emerald-500'
                   }`}
                 />
               )}
@@ -281,7 +313,159 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                     )
                   : tr(`${accounts.length} 邮箱`, `${accounts.length} boxes`)}
               </span>
+              {accounts.length > 0 && (
+                <ChevronDown className="w-3 h-3 opacity-65 shrink-0 -ml-0.5" />
+              )}
             </button>
+
+            {accountsMenuOpen && accounts.length > 0 && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute left-0 top-9 z-40 w-[304px] max-w-[88vw] p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in"
+              >
+                <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 border-b border-black/[0.06] dark:border-white/[0.08]">
+                  <span className="text-[11px] font-semibold text-[#6e6e73] dark:text-tg-muted">
+                    {tr(`已添加邮箱 (${accounts.length})`, `Connected Mailboxes (${accounts.length})`)}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountsMenuOpen(false);
+                        onSyncAll();
+                      }}
+                      title={tr('立即同步全部邮箱', 'Sync all mailboxes')}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md hover:bg-black/[0.06] dark:hover:bg-white/[0.1] text-[10.5px] font-medium text-[#6e6e73] dark:text-tg-muted hover:text-[#1d1d1f] dark:hover:text-white cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${syncingAll ? 'animate-spin text-tg-accent' : ''}`} />
+                      <span>{tr('同步', 'Sync')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountsMenuOpen(false);
+                        onOpenAddAccount();
+                      }}
+                      title={tr('添加新邮箱', 'Add mailbox')}
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:bg-tg-accent/22 dark:text-tg-accent-soft text-[10.5px] font-semibold cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>{tr('添加', 'Add')}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="max-h-[54vh] overflow-y-auto py-1 space-y-0.5">
+                  {accounts.map((acc) => {
+                    const isErr = acc.status === 'error' && Boolean(acc.last_error);
+                    const parsedErr = isErr ? parseAccountConnectionError(acc.last_error) : null;
+                    const statusBadge = resolveAccountStatusBadge(acc, tr);
+                    const isScoped = viewMode === 'sender' && accountScopeId === acc.id;
+                    return (
+                      <div
+                        key={acc.id}
+                        onClick={() => {
+                          setAccountsMenuOpen(false);
+                          onEditAccount?.(acc);
+                        }}
+                        title={tr('点击查看此邮箱详情与配置', 'Click to view mailbox details & settings')}
+                        className={`group px-2 py-2 rounded-xl flex items-center gap-2 transition-colors cursor-pointer ${
+                          isErr
+                            ? 'bg-rose-500/8 hover:bg-rose-500/14'
+                            : 'hover:bg-black/[0.055] dark:hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        <ProviderBadge provider={acc.provider} size="sm" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <AccountStatusDot status={acc.status} error={acc.last_error} />
+                            <span className="font-semibold text-[12px] truncate">
+                              {acc.display_name || acc.email}
+                            </span>
+                            {acc.unread_count > 0 && (
+                              <span className="shrink-0 px-1.5 py-[0.5px] rounded-full bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[10px] font-semibold tabular-nums">
+                                {acc.unread_count > 99 ? '99+' : acc.unread_count}
+                              </span>
+                            )}
+                          </div>
+                          {acc.display_name && (
+                            <div className="text-[10.5px] font-mono text-[#86868b] dark:text-tg-subtle truncate">
+                              {acc.email}
+                            </div>
+                          )}
+                          <div
+                            className={`text-[10.5px] truncate mt-0.5 ${
+                              isErr
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-[#86868b] dark:text-tg-faint'
+                            }`}
+                          >
+                            {parsedErr
+                              ? parsedErr.summary
+                              : `${statusBadge.label} · ${tr(`${acc.total_count} 封`, `${acc.total_count} msgs`)}`}
+                          </div>
+                        </div>
+
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="flex items-center gap-0.5 shrink-0"
+                        >
+                          {accounts.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAccountsMenuOpen(false);
+                                onChangeViewMode('sender');
+                                onChangeAccountScope(isScoped ? 0 : acc.id);
+                              }}
+                              title={
+                                isScoped
+                                  ? tr('取消筛选此邮箱', 'Clear mailbox filter')
+                                  : tr('仅看此邮箱的会话', 'Filter chats by this mailbox')
+                              }
+                              className={`p-1 rounded-lg transition-colors cursor-pointer ${
+                                isScoped
+                                  ? 'bg-tg-accent text-white'
+                                  : 'text-[#86868b] hover:text-[#1d1d1f] hover:bg-black/[0.07] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.12]'
+                              }`}
+                            >
+                              <Filter className="w-3 h-3" />
+                            </button>
+                          )}
+                          {onSyncAccount && (
+                            <button
+                              type="button"
+                              onClick={() => onSyncAccount(acc.id)}
+                              title={tr('立即同步此邮箱', 'Sync this mailbox')}
+                              className="p-1 rounded-lg text-[#86868b] hover:text-[#1d1d1f] hover:bg-black/[0.07] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
+                            >
+                              <RefreshCw
+                                className={`w-3 h-3 ${
+                                  acc.status === 'syncing' ? 'animate-spin text-tg-accent' : ''
+                                }`}
+                              />
+                            </button>
+                          )}
+                          {onEditAccount && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAccountsMenuOpen(false);
+                                onEditAccount(acc);
+                              }}
+                              title={tr('查看邮箱详情与配置', 'View mailbox details & settings')}
+                              className="px-1.5 py-1 rounded-lg text-[10.5px] font-medium text-tg-accent-ink dark:text-tg-accent-soft hover:bg-tg-accent/12 dark:hover:bg-white/[0.1] transition-colors cursor-pointer"
+                            >
+                              {tr('详情', 'Info')}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -293,6 +477,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
             onClick={(e) => {
               e.stopPropagation();
               setFilterMenuOpen(false);
+              setAccountsMenuOpen(false);
               setAppMenuOpen((prev) => {
                 const next = !prev;
                 if (next) onRefreshTriage?.();
@@ -416,6 +601,29 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                 <Plus className="w-3.5 h-3.5 text-tg-accent" />
                 <span>{tr('添加或批量导入邮箱', 'Add / Import Mailboxes')}</span>
               </button>
+
+              {accounts.length > 0 && onEditAccount && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAppMenuOpen(false);
+                    const targetAcc =
+                      (accountScopeId > 0
+                        ? accounts.find((a) => a.id === accountScopeId)
+                        : undefined) || accounts[0];
+                    if (targetAcc) onEditAccount(targetAcc);
+                  }}
+                  className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-tg-accent" />
+                    <span>{tr('查看已添加邮箱详情', 'Mailbox Details & Settings')}</span>
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded-full bg-black/[0.06] dark:bg-white/[0.1] text-[10px] font-semibold tabular-nums text-[#6e6e73] dark:text-tg-muted">
+                    {accounts.length}
+                  </span>
+                </button>
+              )}
 
               <a
                 href="/"
@@ -559,6 +767,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                 onClick={(e) => {
                   e.stopPropagation();
                   setAppMenuOpen(false);
+                  setAccountsMenuOpen(false);
                   setFilterMenuOpen((v) => !v);
                 }}
                 aria-label={tr('筛选列表', 'Filter list')}
@@ -984,6 +1193,12 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                   return (
                     <div
                       key={acc.id}
+                      onContextMenu={(e) => {
+                        if (!onEditAccount) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onEditAccount(acc);
+                      }}
                       className={`shrink-0 inline-flex items-center rounded-full text-[11px] font-medium transition-colors ${
                         isScoped
                           ? 'bg-tg-accent text-white shadow-2xs'
@@ -1005,17 +1220,19 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                         title={
                           isScoped && folder === 'all'
                             ? tr(
-                                `${acc.email} · 当前查看全部会话（再次点击返回全部邮箱）`,
-                                `${acc.email} · Viewing all chats (click again for all mailboxes)`
+                                `${acc.email} · 当前查看全部会话（再次点击返回全部邮箱，右键查看详情）`,
+                                `${acc.email} · Viewing all chats (click again for all mailboxes, right-click for details)`
                               )
                             : `${acc.email}${
                                 acc.status === 'error' && acc.last_error
                                   ? ` · ${acc.last_error}`
-                                  : ''
+                                  : tr(' · 右键查看邮箱详情', ' · Right-click for details')
                               }`
                         }
                         className={`inline-flex items-center gap-1.5 pl-2 ${
-                          acc.status === 'error' || showUnreadPill ? 'pr-1' : 'pr-2'
+                          acc.status === 'error' || showUnreadPill || (isScoped && Boolean(onEditAccount))
+                            ? 'pr-1'
+                            : 'pr-2'
                         } py-0.5 max-w-[136px] cursor-pointer`}
                       >
                         <span
@@ -1079,7 +1296,11 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                                   `Click to view unread in this mailbox (${acc.unread_count})`
                                 )
                           }
-                          className="pr-1.5 pl-0.5 py-0.5 inline-flex items-center cursor-pointer"
+                          className={`${
+                            isScoped && acc.status !== 'error' && Boolean(onEditAccount)
+                              ? 'px-0.5'
+                              : 'pr-1.5 pl-0.5'
+                          } py-0.5 inline-flex items-center cursor-pointer`}
                         >
                           <span
                             className={`px-1 rounded-full text-[10px] font-semibold leading-3.5 tabular-nums transition-colors ${
@@ -1092,6 +1313,21 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
                           >
                             {acc.unread_count > 99 ? '99+' : acc.unread_count}
                           </span>
+                        </button>
+                      )}
+
+                      {isScoped && acc.status !== 'error' && onEditAccount && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditAccount(acc);
+                          }}
+                          title={tr(`查看 ${acc.email} 详情与配置`, `View details for ${acc.email}`)}
+                          aria-label={tr(`查看 ${acc.email} 详情`, `View ${acc.email} details`)}
+                          className="pr-1.5 pl-0.5 py-0.5 inline-flex items-center text-white/80 hover:text-white cursor-pointer"
+                        >
+                          <SlidersHorizontal className="w-2.5 h-2.5 shrink-0" />
                         </button>
                       )}
                     </div>

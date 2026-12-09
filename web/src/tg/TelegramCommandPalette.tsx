@@ -25,6 +25,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
   SquarePen,
   Sun,
   Users,
@@ -94,6 +95,7 @@ interface TelegramCommandPaletteProps {
   onToggleTheme: () => void;
   onOpenCompose?: () => void;
   onOpenAddAccount?: () => void;
+  onEditAccount?: (acc: Account) => void;
   onOpenSettings?: () => void;
   onSwitchClassic: () => void;
 }
@@ -131,6 +133,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   onToggleTheme,
   onOpenCompose,
   onOpenAddAccount,
+  onEditAccount,
   onOpenSettings,
   onSwitchClassic,
 }) => {
@@ -685,6 +688,52 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
           onClose();
         },
       },
+      ...(onEditAccount && accounts.length > 0
+        ? [
+            {
+              id: 'cmd-manage-accounts',
+              keywords: 'account mailbox detail info config status 管理 查看 邮箱 账号 详情 状态 配置',
+              title: tr(
+                `查看已添加邮箱详情与配置 (${accounts.length})`,
+                `View Connected Mailbox Details (${accounts.length})`
+              ),
+              subtitle: tr(
+                '查看 IMAP/SMTP、认证方式、同步状态、代理与编辑账号配置',
+                'Inspect IMAP/SMTP, auth method, sync status, proxy & settings'
+              ),
+              icon: <SlidersHorizontal className="w-4 h-4 text-tg-accent" />,
+              run: () => {
+                onClose();
+                const target =
+                  (accountScopeId > 0
+                    ? accounts.find((a) => a.id === accountScopeId)
+                    : undefined) || accounts[0];
+                if (target) onEditAccount(target);
+              },
+            },
+            ...(kw
+              ? accounts.map((acc) => ({
+                  id: `cmd-account-detail-${acc.id}`,
+                  keywords: `account detail info config 邮箱 账号 详情 配置 ${acc.email} ${acc.display_name || ''} ${acc.provider}`,
+                  title: tr(
+                    `邮箱详情 · ${acc.display_name || acc.email}`,
+                    `Mailbox Details · ${acc.display_name || acc.email}`
+                  ),
+                  subtitle: `${acc.email} · ${acc.imap_host}:${acc.imap_port} · ${tr(
+                    `${acc.total_count} 封`,
+                    `${acc.total_count} msgs`
+                  )}`,
+                  icon: (
+                    <SlidersHorizontal className="w-4 h-4 text-slate-500 dark:text-tg-muted" />
+                  ),
+                  run: () => {
+                    onClose();
+                    onEditAccount(acc);
+                  },
+                }))
+              : []),
+          ]
+        : []),
       ...(onOpenAddAccount
         ? [
             {
@@ -876,6 +925,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     onToggleTheme,
     onOpenCompose,
     onOpenAddAccount,
+    onEditAccount,
     onOpenSettings,
     onSwitchClassic,
   ]);

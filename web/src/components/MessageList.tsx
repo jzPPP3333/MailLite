@@ -314,9 +314,26 @@ export const MessageList: React.FC<MessageListProps> = ({
             </button>
           )}
 
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-tg-text truncate">
-            {title}
-          </h2>
+          {activeAccount && onEditAccount ? (
+            <button
+              type="button"
+              onClick={() => onEditAccount(activeAccount)}
+              title={tr(
+                `点击查看 ${activeAccount.email} 邮箱详情与配置`,
+                `Click to view details & settings for ${activeAccount.email}`
+              )}
+              className="group inline-flex items-center gap-1.5 min-w-0 px-1.5 py-0.5 -ml-1 rounded-lg hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+            >
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-tg-text truncate">
+                {title}
+              </h2>
+              <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400 group-hover:text-tg-accent dark:text-tg-subtle dark:group-hover:text-tg-accent-soft shrink-0 transition-colors" />
+            </button>
+          ) : (
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-tg-text truncate">
+              {title}
+            </h2>
+          )}
           <span className="text-xs text-slate-400 dark:text-tg-subtle shrink-0 tabular-nums">
             ({total})
           </span>

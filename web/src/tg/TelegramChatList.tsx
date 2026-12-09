@@ -525,6 +525,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         onRefreshTriage={onRefreshTriage}
         onOpenCompose={onOpenCompose}
         onSyncAll={onSyncAll}
+        onSyncAccount={onSyncAccount}
         onOpenAddAccount={onOpenAddAccount}
         onEditAccount={onEditAccount}
         onOpenSettings={onOpenSettings}

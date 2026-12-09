@@ -744,6 +744,14 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         </div>
       )}
 
+      {editingAccount && (
+        <AccountDetailSummaryCard
+          account={editingAccount}
+          preset={currentPreset}
+          onSyncAccount={onSyncAccount}
+        />
+      )}
+
       {/* 异常账号专属：完整失败原因诊断与分步重新认证引导卡（零省略号截断） */}
       {parsedEditingError && (
         <div className="p-3.5 rounded-xl border border-rose-200/90 bg-rose-50/85 text-rose-950 dark:border-rose-500/35 dark:bg-rose-950/35 dark:text-rose-100 space-y-2.5">

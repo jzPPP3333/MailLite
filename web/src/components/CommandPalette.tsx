@@ -25,6 +25,7 @@ import {
   Settings,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   SquarePen,
   Star,
@@ -76,6 +77,7 @@ interface CommandPaletteProps {
   onOpenCompose?: () => void;
   onClickFeedback?: () => void;
   onOpenAddAccount: () => void;
+  onEditAccount?: (acc: Account) => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
   onSwitchTelegram?: () => void;
@@ -117,6 +119,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenCompose,
   onClickFeedback,
   onOpenAddAccount,
+  onEditAccount,
   onOpenSettings,
   onToggleTheme,
   onSwitchTelegram,
@@ -741,6 +744,53 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onClose();
         },
       },
+      ...(onEditAccount && accounts.length > 0
+        ? [
+            {
+              id: 'cmd-manage-accounts',
+              keywords: 'account mailbox detail info config status 管理 查看 邮箱 账号 详情 状态 配置',
+              title: activeAccount
+                ? tr(
+                    `查看当前邮箱详情 · ${activeAccount.display_name || activeAccount.email}`,
+                    `View Mailbox Details · ${activeAccount.display_name || activeAccount.email}`
+                  )
+                : tr(
+                    `查看已添加邮箱详情与配置 (${accounts.length})`,
+                    `View Connected Mailbox Details (${accounts.length})`
+                  ),
+              subtitle: tr(
+                '查看 IMAP/SMTP、认证方式、同步状态、代理与编辑账号配置',
+                'Inspect IMAP/SMTP, auth method, sync status, proxy & settings'
+              ),
+              icon: <SlidersHorizontal className={`w-4 h-4 ${accentIconText}`} />,
+              run: () => {
+                onClose();
+                onEditAccount(activeAccount || accounts[0]);
+              },
+            },
+            ...(kw
+              ? accounts.map((acc) => ({
+                  id: `cmd-account-detail-${acc.id}`,
+                  keywords: `account detail info config 邮箱 账号 详情 配置 ${acc.email} ${acc.display_name || ''} ${acc.provider}`,
+                  title: tr(
+                    `邮箱详情 · ${acc.display_name || acc.email}`,
+                    `Mailbox Details · ${acc.display_name || acc.email}`
+                  ),
+                  subtitle: `${acc.email} · ${acc.imap_host}:${acc.imap_port} · ${tr(
+                    `${acc.total_count} 封`,
+                    `${acc.total_count} msgs`
+                  )}`,
+                  icon: (
+                    <SlidersHorizontal className="w-4 h-4 text-slate-500 dark:text-slate-300" />
+                  ),
+                  run: () => {
+                    onClose();
+                    onEditAccount(acc);
+                  },
+                }))
+              : []),
+          ]
+        : []),
       {
         id: 'cmd-add-account',
         keywords: 'add account new 添加 新增 绑定 邮箱 账号 imap',
@@ -937,6 +987,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenCompose,
     onClickFeedback,
     onOpenAddAccount,
+    onEditAccount,
     onOpenSettings,
     onToggleTheme,
     onSwitchTelegram,
