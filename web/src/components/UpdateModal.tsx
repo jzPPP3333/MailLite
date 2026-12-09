@@ -45,6 +45,7 @@ import {
 } from '../utils/updateRelease';
 import {
   GITHUB_ISSUES_URL,
+  GITHUB_RELEASES_URL,
   GITHUB_REPO_URL,
   GitHubIcon,
 } from './GitHubIcon';
@@ -59,7 +60,7 @@ const FALLBACK_SOURCES: UpdateSource[] = [OFFICIAL_GITHUB_SOURCE];
 
 function safeHttpsUrl(
   raw?: string,
-  fallback = 'https://github.com/jzPPP3333/MailLite/releases'
+  fallback = GITHUB_RELEASES_URL
 ): string {
   return sanitizeHttpsExternalUrl(raw, fallback);
 }
@@ -641,7 +642,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   // 根据当前选中的下载源，实时计算最新正式版下载直链
   const computeLatestDownloadUrl = (): string => {
     if (!checkResult?.latest_version) {
-      return 'https://github.com/jzPPP3333/MailLite/releases/latest';
+      return `${GITHUB_RELEASES_URL}/latest`;
     }
     if (checkResult.source_id === activeSource.id && checkResult.direct_download_url) {
       return checkResult.direct_download_url;
@@ -651,10 +652,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       ? checkResult.desktop_asset_name || checkResult.asset_name
       : checkResult.asset_name || checkResult.desktop_asset_name;
     if (assetName) {
-      const rawGh = `https://github.com/jzPPP3333/MailLite/releases/download/${checkResult.latest_version}/${assetName}`;
+      const rawGh = `${GITHUB_RELEASES_URL}/download/${checkResult.latest_version}/${assetName}`;
       return rewriteUrlWithUpdateSource(rawGh, activeSource);
     }
-    return checkResult.release_url || 'https://github.com/jzPPP3333/MailLite/releases/latest';
+    return checkResult.release_url || `${GITHUB_RELEASES_URL}/latest`;
   };
 
   const latestDownloadUrl = computeLatestDownloadUrl();
@@ -1183,7 +1184,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 onClick={() =>
                   handleOpenDownload(
                     checkResult?.release_url ||
-                      'https://github.com/jzPPP3333/MailLite/releases'
+                      GITHUB_RELEASES_URL
                   )
                 }
                 className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white font-medium transition-colors cursor-pointer"

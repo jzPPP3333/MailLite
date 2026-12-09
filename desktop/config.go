@@ -134,7 +134,7 @@ func hasPortableDataSignature(portableData string) bool {
 	if !dirExists(portableData) {
 		return false
 	}
-	for _, sig := range []string{"desktop.json", "desktop-lite.json", "mailbox.db"} {
+	for _, sig := range []string{"desktop.json", "desktop-lite.json", "desktop-onlyin.json", "mailbox.db"} {
 		if fileExists(filepath.Join(portableData, sig)) {
 			return true
 		}

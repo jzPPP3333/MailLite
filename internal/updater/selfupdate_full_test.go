@@ -305,3 +305,88 @@ func TestReleaseListStageAndApplyLatestViaMirror(t *testing.T) {
 		t.Fatalf("expected binary untouched when up to date, got %q", gotAfterNoop)
 	}
 }
+
+func TestStreamlinedAssetNamesAndUnifiedChecksumsFallback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("tar.gz test targets unix archive format")
+	}
+	origVer := config.Version
+	config.Version = "v1.3.8"
+	defer func() { config.Version = origVer }()
+
+	latestTag := "v1.4.0"
+	// 模拟未来去除 -Full / -full 前缀后的简洁产物命名与合并单一 SHA256SUMS.txt
+	streamlinedCLI := fmt.Sprintf("maillite-%s-%s-%s.tar.gz", latestTag, runtime.GOOS, runtime.GOARCH)
+	streamlinedBin := fmt.Sprintf("maillite-%s-%s", runtime.GOOS, runtime.GOARCH)
+	desktopCandidates := CandidateDesktopAssetNames("full", latestTag, runtime.GOOS, runtime.GOARCH, false)
+	streamlinedDesktop := desktopCandidates[len(desktopCandidates)-1]
+
+	newPayload := []byte("#!/bin/sh\necho maillite-v1.4.0-streamlined\n")
+	arcBytes := buildTestTarGz(t, streamlinedBin, newPayload)
+	sum := sha256.Sum256(arcBytes)
+	hexSum := hex.EncodeToString(sum[:])
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/jzPPP3333/MailLite/releases":
+			list := []map[string]any{
+				{
+					"tag_name":     latestTag,
+					"name":         "MailLite v1.4.0",
+					"body":         "Streamlined single-edition release",
+					"html_url":     "https://github.com/jzPPP3333/MailLite/releases/tag/v1.4.0",
+					"published_at": "2026-12-10T00:00:00Z",
+					"assets": []map[string]any{
+						{"name": streamlinedCLI, "size": len(arcBytes), "browser_download_url": srv.URL + "/download/" + streamlinedCLI},
+						{"name": streamlinedDesktop, "size": 4096, "browser_download_url": srv.URL + "/download/" + streamlinedDesktop},
+						{"name": "SHA256SUMS.txt", "size": 128, "browser_download_url": srv.URL + "/download/SHA256SUMS.txt"},
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(list)
+		case "/download/SHA256SUMS.txt":
+			_, _ = fmt.Fprintf(w, "%s  %s\n", hexSum, streamlinedCLI)
+		case "/download/" + streamlinedCLI:
+			_, _ = w.Write(arcBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	checkRes, err := CheckLatestRelease(context.Background(), CheckOptions{
+		APIBaseURL:        srv.URL,
+		AllowCustomOrigin: true,
+	})
+	if err != nil {
+		t.Fatalf("CheckLatestRelease failed for streamlined assets: %v", err)
+	}
+	if checkRes.AssetName != streamlinedCLI || checkRes.AssetURL == "" {
+		t.Fatalf("expected streamlined CLI asset %q, got name=%q url=%q", streamlinedCLI, checkRes.AssetName, checkRes.AssetURL)
+	}
+	if checkRes.DesktopAssetName != streamlinedDesktop || checkRes.DesktopAssetURL == "" {
+		t.Fatalf("expected streamlined desktop asset %q, got name=%q url=%q", streamlinedDesktop, checkRes.DesktopAssetName, checkRes.DesktopAssetURL)
+	}
+	if checkRes.DesktopChecksumsURL != checkRes.ChecksumsURL {
+		t.Fatalf("expected desktop checksums URL to fall back to unified SHA256SUMS.txt, got %q vs %q", checkRes.DesktopChecksumsURL, checkRes.ChecksumsURL)
+	}
+
+	targetBin := filepath.Join(t.TempDir(), "maillite")
+	if err := os.WriteFile(targetBin, []byte("old-v1.3.8"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplySelfUpdate(context.Background(), ApplyOptions{
+		CheckOptions: CheckOptions{
+			APIBaseURL:        srv.URL,
+			AllowCustomOrigin: true,
+		},
+		TargetExecutable: targetBin,
+	}); err != nil {
+		t.Fatalf("ApplySelfUpdate failed for streamlined archive: %v", err)
+	}
+	got, _ := os.ReadFile(targetBin)
+	if !bytes.Equal(got, newPayload) {
+		t.Fatalf("upgraded binary mismatch: got %q, want %q", got, newPayload)
+	}
+}

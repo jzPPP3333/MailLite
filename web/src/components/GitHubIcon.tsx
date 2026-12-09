@@ -1,8 +1,10 @@
 import React from 'react';
+import { EDITION_GITHUB_REPO } from '../edition';
 
-export const GITHUB_REPO_URL = 'https://github.com/jzPPP3333/MailLite';
-export const GITHUB_ISSUES_URL = 'https://github.com/jzPPP3333/MailLite/issues';
-export const GITHUB_RELEASES_URL = 'https://github.com/jzPPP3333/MailLite/releases';
+export const GITHUB_REPO_PATH = EDITION_GITHUB_REPO;
+export const GITHUB_REPO_URL = `https://github.com/${EDITION_GITHUB_REPO}`;
+export const GITHUB_ISSUES_URL = `${GITHUB_REPO_URL}/issues`;
+export const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
 
 export const GitHubIcon: React.FC<{ className?: string }> = ({
   className = 'w-3.5 h-3.5',

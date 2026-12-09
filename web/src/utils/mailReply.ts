@@ -3,6 +3,9 @@ import type {
   MessageDetail,
   MessageSummary,
 } from '../api/client';
+import { extractEmailAddresses } from './mailRouteDisplay.ts';
+
+export { extractEmailAddresses };
 
 export type ComposeMode = 'compose' | 'reply' | 'reply_all' | 'forward';
 
@@ -22,30 +25,6 @@ export type ReplyDockChatTarget =
   | { kind: 'channel'; accountId: number }
   | { kind: 'sender'; senderKey: string; senderAddress?: string }
   | { kind: 'otp_bot' };
-
-// 提取逗号/分号分隔列表中的有效邮箱地址（兼容 "Name <addr@domain>" 并按小写保序去重）
-export function extractEmailAddresses(raw?: string): string[] {
-  if (!raw) return [];
-  const parts = raw.split(/[,;]+/);
-  const result: string[] = [];
-  const seen = new Set<string>();
-  for (const part of parts) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const angleMatch = trimmed.match(/<([^<>@\s]+@[^<>@\s]+)>/);
-    const candidate = angleMatch
-      ? angleMatch[1].trim()
-      : trimmed.replace(/^["']+|["']+$/g, '').trim();
-    if (candidate.includes('@')) {
-      const lower = candidate.toLowerCase();
-      if (!seen.has(lower)) {
-        seen.add(lower);
-        result.push(candidate);
-      }
-    }
-  }
-  return result;
-}
 
 // 解析入站邮件的实际回复目标地址：优先使用有效 Reply-To 头，无有效 Reply-To 时回退 From
 export function resolveInboundReplyAddress(

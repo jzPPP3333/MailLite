@@ -1,76 +1,19 @@
 import {
-  partitionMessageAttachments,
   shouldInlineDisplayAttachment,
   shouldInlineVideoAttachment,
-  type AttachmentPreviewMeta,
 } from './attachmentPreview.ts';
 import { extractClipboardFiles } from './clipboardFiles.ts';
+import {
+  extractQuotedMessagePreview,
+  type QuotedMessagePreview,
+  type QuotedMessagePreviewInput,
+} from './tgReplyQuote.ts';
 
-export interface QuotedMessagePreviewInput<
-  T extends AttachmentPreviewMeta & { id: number },
-> {
-  direction?: string | null;
-  from_name?: string | null;
-  from_address?: string | null;
-  account_name?: string | null;
-  account_email?: string | null;
-  subject?: string | null;
-  snippet?: string | null;
-  text_body?: string | null;
-  attachments?: readonly T[] | null;
-}
-
-export interface QuotedMessagePreview<
-  T extends AttachmentPreviewMeta & { id: number },
-> {
-  senderLabel: string;
-  summaryText: string;
-  inlineImages: T[];
-  extraImageCount: number;
-  inlineVideos: T[];
-  inlineMedia: T[];
-  extraMediaCount: number;
-}
-
-/**
- * 提取引用回复预览条所需的紧凑摘要与内联媒体附件列表（复刻微信引用条「小小高度也能看清」）：
- * - 优先展示正文摘要/snippet，无正文时回退主题；
- * - 按统一安全规则过滤可直显缩略图的图片与视频附件，避免 SVG/超大文件误当内联媒体渲染。
- */
-export function extractQuotedMessagePreview<
-  T extends AttachmentPreviewMeta & { id: number },
->(
-  msg: QuotedMessagePreviewInput<T>,
-  failedMediaIds?: Readonly<Record<number, boolean>>
-): QuotedMessagePreview<T> {
-  const isOutbound = msg.direction === 'outbound';
-  const senderLabel = isOutbound
-    ? (msg.account_name || msg.account_email || '').trim()
-    : (msg.from_name || msg.from_address || '').trim();
-
-  const collapseWhitespace = (raw?: string | null): string =>
-    (raw || '').replace(/\s+/g, ' ').trim();
-
-  const rawBody =
-    collapseWhitespace(msg.snippet) ||
-    collapseWhitespace(msg.text_body) ||
-    collapseWhitespace(msg.subject);
-  const summaryText =
-    rawBody.length > 120 ? `${rawBody.slice(0, 120).trimEnd()}…` : rawBody;
-
-  const { inlineImages, inlineVideos, inlineMedia } =
-    partitionMessageAttachments(msg.attachments || [], failedMediaIds);
-
-  return {
-    senderLabel,
-    summaryText,
-    inlineImages,
-    extraImageCount: Math.max(0, inlineImages.length - 1),
-    inlineVideos,
-    inlineMedia,
-    extraMediaCount: Math.max(0, inlineMedia.length - 1),
-  };
-}
+export {
+  extractQuotedMessagePreview,
+  type QuotedMessagePreview,
+  type QuotedMessagePreviewInput,
+};
 
 export interface ComposeImageAttachmentItem {
   file: File;

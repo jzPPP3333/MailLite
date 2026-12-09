@@ -32,7 +32,7 @@ import {
   type MessageSummary,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
-import { buildMailSandboxUrl } from '../hooks/useMailTranslation';
+import { buildMailSandboxUrl } from '../hooks/useMailSandboxUrl';
 import { useI18n } from '../i18n';
 import {
   handleRawMessageExportClick,
@@ -49,14 +49,16 @@ import {
   splitPlainTextWithLinks,
 } from '../utils/mailActionLink';
 import { isOfficialFeedbackEmail } from '../utils/officialFeedback';
-import { resolveMailRouteDisplay } from '../utils/mailRouteDisplay';
+import {
+  extractEmailAddresses,
+  resolveMailRouteDisplay,
+} from '../utils/mailRouteDisplay';
 import {
   detectMailTargetLang,
   isStaleSameLangTranslation,
 } from '../utils/mailLanguage';
 import {
   canMessageReplyAll,
-  extractEmailAddresses,
 } from '../utils/mailReply';
 import { NativeRichMailBody } from '../tg/NativeRichMailBody';
 import {

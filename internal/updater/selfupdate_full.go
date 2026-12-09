@@ -229,6 +229,15 @@ func isAllowedOfficialRepoURL(rawURL, repo string, requireDownload bool) bool {
 	return strings.HasPrefix(u.Path, prefix)
 }
 
+func containsAssetCandidate(candidates []string, name string) bool {
+	for _, c := range candidates {
+		if c == name {
+			return true
+		}
+	}
+	return false
+}
+
 func buildReleaseItem(
 	rel githubReleaseResp,
 	rt RuntimeInfo,
@@ -240,6 +249,8 @@ func buildReleaseItem(
 	tag := NormalizeTag(rel.TagName)
 	expectedBinAsset := ExpectedAssetName(rt.Edition, tag, rt.OS, rt.Arch)
 	expectedDesktopAsset := ExpectedDesktopAssetName(rt.Edition, tag, rt.OS, rt.Arch, rt.DesktopPortable)
+	binCandidates := CandidateAssetNames(rt.Edition, tag, rt.OS, rt.Arch)
+	desktopCandidates := CandidateDesktopAssetNames(rt.Edition, tag, rt.OS, rt.Arch, rt.DesktopPortable)
 
 	safeReleaseURL := strings.TrimSpace(rel.HTMLURL)
 	if safeReleaseURL == "" {
@@ -269,18 +280,25 @@ func buildReleaseItem(
 		if !allowCustomOrigin && !isAllowedOfficialRepoURL(rawAssetURL, repo, true) {
 			continue
 		}
-		switch a.Name {
-		case expectedBinAsset:
+		switch {
+		case item.AssetURL == "" && containsAssetCandidate(binCandidates, a.Name):
+			item.AssetName = a.Name
 			item.AssetURL = rewriteDownloadForSource(rawAssetURL, src)
 			item.AssetSize = a.Size
-		case "SHA256SUMS.txt":
+		case a.Name == "SHA256SUMS.txt":
 			item.ChecksumsURL = rewriteDownloadForSource(rawAssetURL, src)
-		case expectedDesktopAsset:
+		case item.DesktopAssetURL == "" && containsAssetCandidate(desktopCandidates, a.Name):
+			item.DesktopAssetName = a.Name
 			item.DesktopAssetURL = rewriteDownloadForSource(rawAssetURL, src)
 			item.DesktopAssetSize = a.Size
-		case "SHA256SUMS-desktop.txt":
+		case a.Name == "SHA256SUMS-desktop.txt":
 			item.DesktopChecksumsURL = rewriteDownloadForSource(rawAssetURL, src)
 		}
+	}
+
+	// 若未来版本合并使用单一 SHA256SUMS.txt（无单独 SHA256SUMS-desktop.txt），桌面端自动回退复用统一校验清单
+	if item.DesktopChecksumsURL == "" && item.ChecksumsURL != "" {
+		item.DesktopChecksumsURL = item.ChecksumsURL
 	}
 
 	// 当镜像源通过 releases/latest JSON 或 Atom 降级解析（不含 assets 数组）时，按官方固定发布文件名规则拼装同源直链
@@ -540,15 +558,17 @@ func fetchChecksumsWithOfficialCrossCheck(
 		if webBase == "" {
 			webBase = DefaultWebBaseURL
 		}
-		sumName := "SHA256SUMS.txt"
+		sumCandidates := []string{"SHA256SUMS.txt"}
 		if isDesktop {
-			sumName = "SHA256SUMS-desktop.txt"
+			sumCandidates = []string{"SHA256SUMS-desktop.txt", "SHA256SUMS.txt"}
 		}
-		officialURL := fmt.Sprintf("%s/%s/releases/download/%s/%s", webBase, repo, NormalizeTag(version), sumName)
 		officialSrc := BuiltinUpdateSources()[0]
-		if validateAllowedGitHubURL(officialURL) == nil {
-			if officialData, oErr := doGETWithProxyFallback(ctx, officialURL, opts.ProxyURL, maxChecksumsBytes, 8*time.Second, officialSrc, false, "text/plain"); oErr == nil && len(officialData) > 0 {
-				return officialData, "official", nil
+		for _, sumName := range sumCandidates {
+			officialURL := fmt.Sprintf("%s/%s/releases/download/%s/%s", webBase, repo, NormalizeTag(version), sumName)
+			if validateAllowedGitHubURL(officialURL) == nil {
+				if officialData, oErr := doGETWithProxyFallback(ctx, officialURL, opts.ProxyURL, maxChecksumsBytes, 8*time.Second, officialSrc, false, "text/plain"); oErr == nil && len(officialData) > 0 {
+					return officialData, "official", nil
+				}
 			}
 		}
 	}
@@ -736,8 +756,8 @@ func tryApplyVerifiedStagedOffline(opts ApplyOptions) (*ReleaseCheckResult, bool
 	if rErr != nil {
 		return nil, true, rErr
 	}
-	expectedBin := ExpectedBinaryNameInArchive(rt.Edition, rt.OS, rt.Arch)
-	binBytes, exErr := extractVerifiedBinary(rawArchive, staged.AssetName, expectedBin)
+	expectedBins := CandidateBinaryNamesInArchive(rt.Edition, rt.OS, rt.Arch)
+	binBytes, exErr := extractVerifiedBinary(rawArchive, staged.AssetName, expectedBins...)
 	if exErr != nil {
 		return nil, true, exErr
 	}
@@ -865,8 +885,8 @@ func ApplySelfUpdate(ctx context.Context, opts ApplyOptions) (*ReleaseCheckResul
 	}
 
 	// 3. 从验签通过的压缩包提取可执行文件并原子替换
-	expectedBin := ExpectedBinaryNameInArchive(checkRes.Edition, checkRes.OS, checkRes.Arch)
-	binBytes, err := extractVerifiedBinary(archiveBytes, target.AssetName, expectedBin)
+	expectedBins := CandidateBinaryNamesInArchive(checkRes.Edition, checkRes.OS, checkRes.Arch)
+	binBytes, err := extractVerifiedBinary(archiveBytes, target.AssetName, expectedBins...)
 	if err != nil {
 		return nil, err
 	}
@@ -916,8 +936,8 @@ func ApplyStagedOnStartup(dataDir string) (relaunching bool, err error) {
 			ClearStagedUpdate(dataDir)
 			return false, rErr
 		}
-		expectedBin := ExpectedBinaryNameInArchive(rt.Edition, rt.OS, rt.Arch)
-		binBytes, exErr := extractVerifiedBinary(rawArchive, staged.AssetName, expectedBin)
+		expectedBins := CandidateBinaryNamesInArchive(rt.Edition, rt.OS, rt.Arch)
+		binBytes, exErr := extractVerifiedBinary(rawArchive, staged.AssetName, expectedBins...)
 		if exErr != nil {
 			ClearStagedUpdate(dataDir)
 			return false, exErr
@@ -1021,7 +1041,11 @@ func ParseExpectedSHA256(checksumsText, assetName string) (string, error) {
 	return "", fmt.Errorf("官方校验清单中未找到 %s 的 SHA-256 记录", assetName)
 }
 
-func extractVerifiedBinary(archiveBytes []byte, assetName, expectedBin string) ([]byte, error) {
+func extractVerifiedBinary(archiveBytes []byte, assetName string, expectedBins ...string) ([]byte, error) {
+	primaryLabel := ""
+	if len(expectedBins) > 0 {
+		primaryLabel = expectedBins[0]
+	}
 	if strings.HasSuffix(strings.ToLower(assetName), ".zip") {
 		zr, err := zip.NewReader(bytes.NewReader(archiveBytes), int64(len(archiveBytes)))
 		if err != nil {
@@ -1032,7 +1056,7 @@ func extractVerifiedBinary(archiveBytes []byte, assetName, expectedBin string) (
 				continue
 			}
 			cleanEntry := filepath.Base(filepath.ToSlash(f.Name))
-			if cleanEntry == expectedBin {
+			if containsAssetCandidate(expectedBins, cleanEntry) {
 				rc, err := f.Open()
 				if err != nil {
 					return nil, err
@@ -1051,7 +1075,7 @@ func extractVerifiedBinary(archiveBytes []byte, assetName, expectedBin string) (
 				return data, nil
 			}
 		}
-		return nil, fmt.Errorf("更新包 %s 中未找到目标可执行文件 %s", assetName, expectedBin)
+		return nil, fmt.Errorf("更新包 %s 中未找到目标可执行文件 %s", assetName, primaryLabel)
 	}
 
 	gz, err := gzip.NewReader(bytes.NewReader(archiveBytes))
@@ -1072,7 +1096,7 @@ func extractVerifiedBinary(archiveBytes []byte, assetName, expectedBin string) (
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
-		if filepath.Base(filepath.ToSlash(hdr.Name)) == expectedBin {
+		if containsAssetCandidate(expectedBins, filepath.Base(filepath.ToSlash(hdr.Name))) {
 			data, err := io.ReadAll(io.LimitReader(tr, maxArchiveBytes+1))
 			if err != nil {
 				return nil, err
@@ -1086,7 +1110,7 @@ func extractVerifiedBinary(archiveBytes []byte, assetName, expectedBin string) (
 			return data, nil
 		}
 	}
-	return nil, fmt.Errorf("更新包 %s 中未找到目标可执行文件 %s", assetName, expectedBin)
+	return nil, fmt.Errorf("更新包 %s 中未找到目标可执行文件 %s", assetName, primaryLabel)
 }
 
 type nonRetryableUpdateError struct {
