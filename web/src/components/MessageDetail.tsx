@@ -96,7 +96,7 @@ interface MessageDetailProps {
   onTranslationUpdated?: (messageId: number, patch: MailTranslationPatch) => void;
 }
 
-export const MessageDetail: React.FC<MessageDetailProps> = ({
+export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   detail,
   pendingSummary = null,
   loading,
@@ -1319,4 +1319,4 @@ export const MessageDetail: React.FC<MessageDetailProps> = ({
       />
     </main>
   );
-};
+});

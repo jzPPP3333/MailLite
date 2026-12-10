@@ -188,7 +188,7 @@ interface TelegramBubbleStreamProps {
   onUpdateCachedTranslation: (msgId: number, subject: string, body: string, hasHTML: boolean, translatedHTML?: string) => void;
 }
 
-export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props) => {
+export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.memo((props) => {
   const {
     activeChat, otpBotSummary, otpBotSubFilter = 'all', onChangeOTPBotSubFilter, onBotsChanged,
     viewMode = 'sender', viewingArchived = false, activeCustomFolderName,
@@ -196,7 +196,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     onChangeAccountScope, streamKey, streamReady, snapBottomRequest,
     messagesDesc, total, hasMoreOlder, loading, loadingOlder, loadOlderFailed = false,
     unreadBanner, focusedMessageTarget, chatDisplayMode, onChangeChatDisplayMode, inspectorOpen,
-    sidebarCollapsed, onExpandSidebar, onOpenPalette, onToggleInspector,
+    onOpenPalette, onToggleInspector,
     resolvedTheme, chatSearch, onChatSearchChange, onBackMobile, onLoadOlder,
     onFocusMessage, onOpenHTMLModal, onOpenComposeWithDraft, onToggleStar, onToggleRead,
     onDeleteMessage, onMarkChatAllRead, onPrefAction, onSentMessage,
@@ -1763,10 +1763,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         copiedId={copiedId} chatDisplayMode={chatDisplayMode} defaultBodyMode={defaultBodyMode}
         allowRemoteImages={allowRemoteImages} attachmentThumbHeight={attachmentThumbHeight}
         searchBarOpen={searchBarOpen} chatSearch={chatSearch}
-        inspectorOpen={inspectorOpen} sidebarCollapsed={sidebarCollapsed}
+        inspectorOpen={inspectorOpen}
         activeUnreadBanner={activeUnreadBanner}
         showUnreadJumpBar={Boolean(activeUnreadBanner && activeUnreadBanner.count > 1)}
-        onBackMobile={onBackMobile} onExpandSidebar={onExpandSidebar}
+        onBackMobile={onBackMobile}
         onOpenPalette={onOpenPalette} onToggleInspector={onToggleInspector}
         onChangeAccountScope={onChangeAccountScope}
         onCopyHeaderOTP={(code) => handleCopyTextWithKey(code, 'header')}
@@ -1795,9 +1795,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
       {botToast && (
         <div
-          className={`absolute ${
+          className={`tg-room-centered-toast absolute ${
             headerMeta.isOTPBot ? 'top-26' : 'top-16'
-          } left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-[#18181b]/92 dark:bg-tg-elevated/95 backdrop-blur-md border border-white/12 text-white text-xs font-medium shadow-lg pointer-events-none`}
+          } left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-[#18181b]/92 dark:bg-tg-elevated/95 backdrop-blur-md border border-white/12 text-white text-xs font-medium shadow-lg pointer-events-none transition-[left] duration-200`}
         >
           {botToast}
         </div>
@@ -2321,8 +2321,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         </div>
                       )}
 
-                      <div className="flex items-end justify-end gap-2 max-w-full">
-                        <div className="flex flex-col items-end min-w-0 max-w-full">
+                      <div className="flex items-end justify-end gap-2 w-full">
+                        <div className="flex flex-col items-end flex-1 min-w-0 max-w-full">
                           {showTextBubble && (
                             <div
                               onContextMenu={handleBubbleContextMenu}
@@ -2332,8 +2332,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                               onPointerCancel={cancelTouchLongPress}
                               className={`relative w-fit ${
                                 bodyState.showNativeRich
-                                  ? 'min-w-[256px] sm:min-w-[360px] max-w-[88vw] sm:max-w-[648px] md:max-w-[688px]'
-                                  : 'max-w-[85vw] sm:max-w-[540px]'
+                                  ? 'tg-bubble-rich-out min-w-[256px] sm:min-w-[360px] max-w-[88vw] sm:max-w-[648px] md:max-w-[688px]'
+                                  : 'tg-bubble-text-out max-w-[85vw] sm:max-w-[540px]'
                               } rounded-[18px] bg-tg-bubble-out-light dark:bg-tg-bubble-out px-4 py-2.5 transition-all duration-300${focusRingClass}`}
                             >
                               {bubbleShellState.showSubjectHeader && (
@@ -2402,7 +2402,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                               align="end"
                               className={`${
                                 showTextBubble ? 'mt-1' : ''
-                              } max-w-[85vw] sm:max-w-[540px]`}
+                              } tg-bubble-tray-out max-w-[85vw] sm:max-w-[540px]`}
                               standaloneFocusClass={
                                 !showTextBubble ? focusRingClass : ''
                               }
@@ -2558,7 +2558,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         </div>
                       )}
 
-                      <div className="flex items-end justify-start gap-2 max-w-full">
+                      <div className="flex items-end justify-start gap-2 w-full">
                         <SenderAvatar
                           address={msg.from_address || avatarSeed}
                           name={isOfficialSender ? 'MailLite' : msg.from_name}
@@ -2577,7 +2577,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                           }
                         />
 
-                        <div className="flex flex-col items-start min-w-0 max-w-full">
+                        <div className="flex flex-col items-start flex-1 min-w-0 max-w-full">
                           {showTextBubble && (
                             <div
                               onContextMenu={handleBubbleContextMenu}
@@ -2587,10 +2587,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                               onPointerCancel={cancelTouchLongPress}
                               className={`relative w-fit ${
                                 bodyState.showNativeRich
-                                  ? 'min-w-[256px] sm:min-w-[366px] max-w-[88vw] sm:max-w-[656px] md:max-w-[696px]'
+                                  ? 'tg-bubble-rich-in min-w-[256px] sm:min-w-[366px] max-w-[88vw] sm:max-w-[656px] md:max-w-[696px]'
                                   : msg.otp_code || bodyState.smartActionLink
-                                  ? 'min-w-[250px] sm:min-w-[300px] max-w-[85vw] sm:max-w-[550px]'
-                                  : 'max-w-[85vw] sm:max-w-[550px]'
+                                  ? 'tg-bubble-text-in min-w-[250px] sm:min-w-[300px] max-w-[85vw] sm:max-w-[550px]'
+                                  : 'tg-bubble-text-in max-w-[85vw] sm:max-w-[550px]'
                               } rounded-[18px] bg-tg-bubble-in-light dark:bg-tg-bubble-in px-4 py-2.5 transition-all duration-300${focusRingClass}`}
                             >
                               {bubbleShellState.showSubjectHeader && (
@@ -2660,7 +2660,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                               align="start"
                               className={`${
                                 showTextBubble ? 'mt-1' : ''
-                              } max-w-[85vw] sm:max-w-[550px]`}
+                              } tg-bubble-tray-in max-w-[85vw] sm:max-w-[550px]`}
                               standaloneFocusClass={
                                 !showTextBubble ? focusRingClass : ''
                               }
@@ -2992,4 +2992,4 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
       />
     </main>
   );
-};
+});

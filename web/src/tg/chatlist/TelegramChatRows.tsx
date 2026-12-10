@@ -74,8 +74,8 @@ interface TelegramSenderRowProps {
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
 }
 
-export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
-  item, selected, isSwiped, collapsed = false, primaryFolder, groupSortMode, accounts = [], accountsCount,
+export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
+  item, selected, isSwiped, primaryFolder, groupSortMode, accounts = [], accountsCount,
   accountScopeId, onSelectChat, onSwipeChange, onOpenContextMenu,
   onMarkSenderRead, onPrefAction,
 }) => {
@@ -270,7 +270,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
           )}
           {item.unread_count > 0 && (
             <span
-              aria-hidden={!collapsed}
+              aria-hidden="true"
               className={`tg-row-rail-badge pointer-events-none absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums border-[1.5px] border-[var(--tg-row-bg)] shadow-2xs ${
                 isPeopleUnread
                   ? 'bg-tg-accent text-white'
@@ -466,7 +466,21 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
       </div>
     </div>
   );
-};
+}, (prev, next) =>
+  prev.item === next.item &&
+  prev.selected === next.selected &&
+  prev.isSwiped === next.isSwiped &&
+  prev.primaryFolder === next.primaryFolder &&
+  prev.groupSortMode === next.groupSortMode &&
+  prev.accounts === next.accounts &&
+  prev.accountsCount === next.accountsCount &&
+  prev.accountScopeId === next.accountScopeId &&
+  prev.onSelectChat === next.onSelectChat &&
+  prev.onSwipeChange === next.onSwipeChange &&
+  prev.onOpenContextMenu === next.onOpenContextMenu &&
+  prev.onMarkSenderRead === next.onMarkSenderRead &&
+  prev.onPrefAction === next.onPrefAction
+);
 
 interface TelegramChannelRowProps {
   channel: ChannelThread;
@@ -479,8 +493,8 @@ interface TelegramChannelRowProps {
   onEditAccount: (acc: Account) => void;
 }
 
-export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
-  channel: ch, rawAccount, selected, collapsed = false, onSelectChat, onSyncAccount,
+export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = React.memo(({
+  channel: ch, rawAccount, selected, onSelectChat, onSyncAccount,
   onFullSyncAccount, onEditAccount,
 }) => {
   const { tr } = useI18n();
@@ -526,11 +540,7 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
           e.stopPropagation();
           onEditAccount(rawAccount);
         }}
-        title={
-          collapsed
-            ? undefined
-            : tr('点击打开频道 · 右键查看邮箱详情与配置', 'Open channel · Right-click for mailbox details')
-        }
+        title={tr('点击打开频道 · 右键查看邮箱详情与配置', 'Open channel · Right-click for mailbox details')}
         className="tg-chat-row flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer"
       >
       <div className="relative shrink-0">
@@ -560,7 +570,7 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
         />
         {ch.unread_count > 0 && (
           <span
-            aria-hidden={!collapsed}
+            aria-hidden="true"
             className="tg-row-rail-badge pointer-events-none absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-tg-accent text-white text-[10px] font-bold flex items-center justify-center tabular-nums border-[1.5px] border-[var(--tg-row-bg)] shadow-2xs"
           >
             {ch.unread_count > 99 ? '99+' : ch.unread_count}
@@ -736,7 +746,15 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = ({
       </div>
     </div>
   );
-};
+}, (prev, next) =>
+  prev.channel === next.channel &&
+  prev.rawAccount === next.rawAccount &&
+  prev.selected === next.selected &&
+  prev.onSelectChat === next.onSelectChat &&
+  prev.onSyncAccount === next.onSyncAccount &&
+  prev.onFullSyncAccount === next.onFullSyncAccount &&
+  prev.onEditAccount === next.onEditAccount
+);
 
 interface TelegramChatContextMenuProps {
   ctxMenu: ContextMenuState;

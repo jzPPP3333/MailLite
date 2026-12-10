@@ -319,14 +319,32 @@ html.dark[data-mh-pane-animating="1"] .pane-quiet-scrollbar::-webkit-scrollbar-t
   background-image: none;
 }
 
-/* TeleMail 会话与频道列表行：不透明实色背景 + 原生选择器零重排显隐，彻底消除 macOS WKWebView 瓦片合成层悬停残影与右上角时间重叠 */
+/* TeleMail 会话与频道列表行：底色与选中环由按需伪元素 ::before 承载，普通未选中行零伪元素零重绘，开合过渡期 160 行盒子尺寸恒定零重排 */
 .tg-chat-row {
   --tg-row-bg: var(--color-tg-sidebar-light);
-  background-color: var(--tg-row-bg);
+  --tg-row-ring: none;
+  position: relative;
+  z-index: 0;
+  background-color: transparent;
 }
 
 .dark .tg-chat-row {
   --tg-row-bg: var(--color-tg-panel);
+}
+
+.tg-chat-row[data-tg-selected="1"]::before,
+html[data-mh-wallpaper] .tg-chat-row[data-tg-pinned="1"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  border-radius: inherit;
+  background-color: var(--tg-row-bg);
+  box-shadow: var(--tg-row-ring, none);
+  pointer-events: none;
+  z-index: -1;
 }
 
 /* 置顶会话：圆角内聚微嵌托盘内的同构卡片行，告别满宽直角灰铁板，与下方普通会话及柔蓝选中态自然衔接 */
@@ -388,12 +406,12 @@ html.dark[data-mh-pane-animating="1"] .pane-quiet-scrollbar::-webkit-scrollbar-t
 
 .tg-chat-row[data-tg-selected="1"] {
   --tg-row-bg: #dceafe;
-  box-shadow: inset 0 0 0 1px rgba(18, 115, 222, 0.16);
+  --tg-row-ring: inset 0 0 0 1px rgba(18, 115, 222, 0.16);
 }
 
 .dark .tg-chat-row[data-tg-selected="1"] {
   --tg-row-bg: #20344b;
-  box-shadow: inset 0 0 0 1px rgba(77, 163, 255, 0.24);
+  --tg-row-ring: inset 0 0 0 1px rgba(77, 163, 255, 0.24);
 }
 
 .tg-chat-row-actions {
@@ -415,6 +433,20 @@ html.dark[data-mh-pane-animating="1"] .pane-quiet-scrollbar::-webkit-scrollbar-t
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .tg-chat-row:hover::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    border-radius: inherit;
+    background-color: var(--tg-row-bg);
+    box-shadow: var(--tg-row-ring, none);
+    pointer-events: none;
+    z-index: -1;
+  }
+
   .tg-chat-row:not([data-tg-selected="1"]):hover {
     --tg-row-bg: #ececf0;
   }
@@ -1504,6 +1536,19 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
   contain: layout paint;
 }
 
+/* 开合过渡窗口期：暂停动态尺寸滚动容器的离屏 Alpha Mask 纹理每帧重分配与变宽顶栏的高斯模糊重采样 */
+html[data-mh-pane-animating="1"] .tg-pane-list-scroll {
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+
+html[data-mh-pane-animating="1"] .tg-stream-header,
+html[data-mh-pane-animating="1"] .tg-header-pinned-bar,
+html[data-mh-pane-animating="1"] .tg-unread-jump-bar {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
 @media (min-width: 768px) {
   html[data-mh-pane-animating="1"] .classic-list-island {
     contain: strict;
@@ -1566,6 +1611,7 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
 /* 1. TeleMail (/tg) 左栏：单 DOM 原位连续形变 */
 .tg-left-pane-shell {
   --pane-rail-w: 64px;
+  --pane-rail-border-x: 1px;
   width: 100%;
   position: relative;
 }
@@ -1610,6 +1656,7 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
 
 @media (min-width: 768px) {
   .tg-left-pane-shell {
+    --pane-expanded-w: 344px;
     width: 344px;
     overflow: hidden;
     transform: translateZ(0);
@@ -1711,7 +1758,30 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
     transform: scale(1);
   }
 
-  /* 会话行与频道行：同一颗 42px 头像仅微移 7px 落座窄轨正中央，蓝色选中背景连续收窄为 48px 圆角头像底座 */
+  /* 会话行与频道行零重排合成轨道：列表内部锁死展开态排版宽度，由单节点 translate3d 将 42px 头像平移至窄轨正中央，唯一选中行 ::before 收束为 48px 圆角底座 */
+  .tg-pane-list-clip {
+    width: 100%;
+    overflow: clip;
+  }
+
+  .tg-pane-list-track {
+    width: calc(var(--pane-expanded-w, 344px) - 16px - var(--pane-rail-border-x, 1px));
+    transform: translate3d(0, 0, 0);
+    backface-visibility: hidden;
+  }
+
+  html[data-mh-pane-animating="1"] .tg-pane-list-track {
+    will-change: transform;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-pane-list-track {
+    transform: translate3d(
+      calc((var(--pane-rail-w) - var(--pane-rail-border-x, 1px)) / 2 - 39px),
+      0,
+      0
+    );
+  }
+
   .tg-row-detail-col {
     min-width: 242px;
     opacity: 1;
@@ -1719,81 +1789,34 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
   }
 
   .tg-left-pane-shell[data-collapsed="1"] .tg-row-detail-col {
-    width: 0;
-    min-width: 0;
-    max-width: 0;
     opacity: 0;
     pointer-events: none;
     transform: translate3d(-6px, 0, 0);
   }
 
-  /* 开合过渡动画窗口期保持详情列定宽 242px 不换行，落定窄轨后归零宽度防撑宽 */
-  html[data-mh-pane-animating="1"] .tg-left-pane-shell[data-collapsed="1"] .tg-row-detail-col {
-    width: auto;
-    min-width: 242px;
-    max-width: none;
-  }
-
-  .tg-left-pane-shell[data-collapsed="1"] .tg-sender-row-outer[data-pinned-outer="1"] {
-    margin-left: 0;
-    margin-right: 0;
-    border-radius: 14px;
-  }
-
   .tg-left-pane-shell[data-collapsed="1"] .tg-chat-row {
-    width: 47px;
-    min-width: 47px;
-    margin-left: auto;
-    margin-right: auto;
-    padding-left: 2.5px;
-    padding-right: 2.5px;
-    gap: 0;
+    transform-origin: 31px 50%;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-chat-row[data-tg-selected="1"]::before,
+  .tg-left-pane-shell[data-collapsed="1"] .tg-chat-row:hover::before {
+    left: 7px;
+    right: calc(100% - 55px);
     border-radius: 14px;
   }
 
-  html[data-mh-pane-animating="1"] .tg-left-pane-shell .tg-chat-row {
-    width: auto;
-    min-width: 47px;
-    gap: 10px;
-  }
-
-  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+  html[data-mh-wallpaper]
     .tg-left-pane-shell[data-collapsed="1"]
-    .tg-pane-list-scroll {
-    padding-left: 18px;
-    padding-right: 18px;
-  }
-
-  .tg-left-pane-shell[data-collapsed="1"] .tg-pinned-fold-btn {
-    width: calc(100% - 16px);
-    margin-left: 8px;
-    margin-right: 8px;
-    margin-top: 2px;
-    padding-left: 16.5px;
-    padding-right: 16.5px;
-    border-radius: 10px;
-    border-top-color: transparent;
+    .tg-chat-row[data-tg-pinned="1"]:not([data-tg-selected="1"]):not(:hover)::before {
+    content: none;
   }
 
   .tg-left-pane-shell[data-collapsed="1"] .tg-scene-header-btn {
-    padding-left: 16.5px;
-    padding-right: 16.5px;
+    width: 48px;
+    margin-left: 7px;
+    padding-left: 17px;
+    padding-right: 17px;
     border-radius: 12px;
-  }
-
-  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
-    .tg-left-pane-shell[data-collapsed="1"]
-    .tg-pinned-fold-btn {
-    width: calc(100% - 36px);
-    margin-left: 18px;
-    margin-right: 18px;
-  }
-
-  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
-    .tg-left-pane-shell[data-collapsed="1"]
-    .tg-scene-header-btn {
-    padding-left: 26.5px;
-    padding-right: 26.5px;
   }
 
   .tg-left-pane-shell[data-collapsed="1"] .tg-scene-chevron {
@@ -1823,102 +1846,103 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
     pointer-events: none;
   }
 
-  /* 统一同源临界阻尼曲线：随时连点均可零跳变平滑折返 */
+  /* 统一同源 280ms 临界阻尼曲线：起手迅速跟手、随时连点零跳变平滑折返 */
   .tg-left-pane-shell[data-motion-ready="1"] {
-    transition: width 0.36s cubic-bezier(0.32, 0.72, 0, 1);
+    transition: width 0.28s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-pane-list-track {
+    transition: transform 0.28s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-chat-row[data-tg-selected="1"]::before {
+    transition:
+      left 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      right 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      border-radius 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      background-color 0.18s ease,
+      box-shadow 0.2s ease;
   }
 
   .tg-left-pane-shell[data-motion-ready="1"] .tg-top-collapse-anchor {
     transition:
-      top 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-      right 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-      width 0.3s cubic-bezier(0.32, 0.72, 0, 1),
-      height 0.3s cubic-bezier(0.32, 0.72, 0, 1),
-      border-radius 0.3s ease,
-      background-color 0.2s ease;
+      top 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      right 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      width 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+      height 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+      border-radius 0.24s ease,
+      background-color 0.18s ease;
   }
 
   .tg-left-pane-shell[data-motion-ready="1"] .tg-mac-rail-toggle-slot {
-    transition: height 0.36s cubic-bezier(0.32, 0.72, 0, 1);
+    transition: height 0.28s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .tg-left-pane-shell[data-motion-ready="1"] .tg-top-collapsible-row {
     transition:
-      opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.08s,
-      transform 0.28s cubic-bezier(0.22, 1, 0.36, 1) 0.08s;
+      opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1) 0.05s,
+      transform 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.05s;
   }
 
   .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-top-collapsible-row {
     transition:
-      opacity 0.14s ease-out,
-      transform 0.18s cubic-bezier(0.32, 0, 0.67, 0);
+      opacity 0.12s ease-out,
+      transform 0.15s cubic-bezier(0.32, 0, 0.67, 0);
   }
 
   .tg-left-pane-shell[data-motion-ready="1"] .tg-subbar-collapse-grid,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-otp-collapse-grid,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-bottom-dock-grid {
     transition:
-      grid-template-rows 0.34s cubic-bezier(0.32, 0.72, 0, 1),
-      opacity 0.22s ease;
+      grid-template-rows 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      opacity 0.18s ease;
   }
 
   .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-otp-collapse-inner,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-bottom-dock-inner {
-    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-pane-list-scroll {
-    transition:
-      padding-left 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-      padding-right 0.36s cubic-bezier(0.32, 0.72, 0, 1);
-  }
-
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-sender-row-outer,
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-chat-row {
-    transition:
-      margin 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-      padding 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-      border-radius 0.32s cubic-bezier(0.32, 0.72, 0, 1),
-      background-color 0.2s ease,
-      box-shadow 0.22s ease;
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .tg-left-pane-shell[data-motion-ready="1"] .tg-row-detail-col {
     transition:
-      opacity 0.23s cubic-bezier(0.22, 1, 0.36, 1) 0.07s,
-      transform 0.28s cubic-bezier(0.22, 1, 0.36, 1) 0.07s;
+      opacity 0.19s cubic-bezier(0.22, 1, 0.36, 1) 0.05s,
+      transform 0.23s cubic-bezier(0.22, 1, 0.36, 1) 0.05s;
   }
 
   .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-row-detail-col {
     transition:
-      opacity 0.15s ease-out,
-      transform 0.2s cubic-bezier(0.32, 0, 0.67, 0);
+      opacity 0.12s ease-out,
+      transform 0.16s cubic-bezier(0.32, 0, 0.67, 0);
   }
 
   .tg-left-pane-shell[data-motion-ready="1"] .tg-row-rail-badge,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-row-rail-pin {
     transition:
-      opacity 0.16s ease,
-      transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+      opacity 0.14s ease,
+      transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-row-rail-badge,
   .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-row-rail-pin {
     transition:
-      opacity 0.2s ease 0.1s,
-      transform 0.24s cubic-bezier(0.22, 1, 0.36, 1) 0.1s;
+      opacity 0.18s ease 0.07s,
+      transform 0.2s cubic-bezier(0.22, 1, 0.36, 1) 0.07s;
   }
 
   .tg-left-pane-shell[data-motion-ready="1"] .tg-list-full-only {
     transition:
-      max-height 0.32s cubic-bezier(0.32, 0.72, 0, 1),
-      opacity 0.18s ease,
-      margin 0.32s cubic-bezier(0.32, 0.72, 0, 1),
-      padding 0.32s cubic-bezier(0.32, 0.72, 0, 1);
+      max-height 0.26s cubic-bezier(0.32, 0.72, 0, 1),
+      opacity 0.15s ease,
+      margin 0.26s cubic-bezier(0.32, 0.72, 0, 1),
+      padding 0.26s cubic-bezier(0.32, 0.72, 0, 1);
   }
 }
 
 @media (min-width: 1024px) {
+  .tg-left-pane-shell {
+    --pane-expanded-w: 356px;
+  }
+
   .tg-left-pane-shell:not([data-collapsed="1"]) {
     width: 356px;
   }
@@ -2193,38 +2217,38 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
     pointer-events: auto;
   }
 
-  /* 经典左岛统一临界阻尼过渡曲线 */
+  /* 经典左岛统一 280ms 临界阻尼过渡曲线 */
   .classic-sidebar-shell[data-motion-ready="1"] {
-    transition: width 0.36s cubic-bezier(0.32, 0.72, 0, 1);
+    transition: width 0.28s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .classic-sidebar-shell[data-motion-ready="1"] .classic-top-collapse-anchor {
     transition:
-      top 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-      right 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-      width 0.3s cubic-bezier(0.32, 0.72, 0, 1),
-      height 0.3s cubic-bezier(0.32, 0.72, 0, 1),
-      border-radius 0.3s ease,
-      background-color 0.2s ease,
-      border-color 0.2s ease;
+      top 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      right 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      width 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+      height 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+      border-radius 0.24s ease,
+      background-color 0.18s ease,
+      border-color 0.18s ease;
   }
 
   .classic-sidebar-shell[data-motion-ready="1"] .classic-mac-rail-toggle-slot {
-    transition: height 0.36s cubic-bezier(0.32, 0.72, 0, 1);
+    transition: height 0.28s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .classic-sidebar-shell[data-motion-ready="1"] .classic-top-collapsible-row,
   .classic-sidebar-shell[data-motion-ready="1"] .classic-accounts-expanded-stage {
     transition:
-      opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.08s,
-      transform 0.28s cubic-bezier(0.22, 1, 0.36, 1) 0.08s;
+      opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1) 0.05s,
+      transform 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.05s;
   }
 
   .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-top-collapsible-row,
   .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-accounts-expanded-stage {
     transition:
-      opacity 0.14s ease-out,
-      transform 0.18s cubic-bezier(0.32, 0, 0.67, 0);
+      opacity 0.12s ease-out,
+      transform 0.15s cubic-bezier(0.32, 0, 0.67, 0);
   }
 
   .classic-sidebar-shell[data-motion-ready="1"] .classic-nav-section,
@@ -2235,55 +2259,55 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
   .classic-sidebar-shell[data-motion-ready="1"] .classic-nav-item-btn,
   .classic-sidebar-shell[data-motion-ready="1"] .classic-accounts-header {
     transition:
-      padding 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-      max-width 0.34s cubic-bezier(0.32, 0.72, 0, 1),
-      max-height 0.34s cubic-bezier(0.32, 0.72, 0, 1),
-      gap 0.34s cubic-bezier(0.32, 0.72, 0, 1),
-      border-radius 0.3s ease,
-      background-color 0.22s ease,
-      border-color 0.22s ease,
-      color 0.22s ease,
-      opacity 0.18s ease;
+      padding 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      max-width 0.26s cubic-bezier(0.32, 0.72, 0, 1),
+      max-height 0.26s cubic-bezier(0.32, 0.72, 0, 1),
+      gap 0.26s cubic-bezier(0.32, 0.72, 0, 1),
+      border-radius 0.24s ease,
+      background-color 0.18s ease,
+      border-color 0.18s ease,
+      color 0.18s ease,
+      opacity 0.15s ease;
   }
 
   .classic-sidebar-shell[data-motion-ready="1"] .classic-item-detail,
   .classic-sidebar-shell[data-motion-ready="1"] .classic-accounts-header-inner {
-    transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.07s;
+    transition: opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1) 0.05s;
   }
 
   .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-item-detail,
   .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-accounts-header-inner {
-    transition: opacity 0.14s ease-out;
+    transition: opacity 0.12s ease-out;
   }
 
   .classic-sidebar-shell[data-motion-ready="1"] .classic-item-rail-badge {
     transition:
-      opacity 0.15s ease,
-      transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+      opacity 0.14s ease,
+      transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-item-rail-badge {
     transition:
-      opacity 0.2s ease 0.1s,
-      transform 0.24s cubic-bezier(0.22, 1, 0.36, 1) 0.1s;
+      opacity 0.18s ease 0.07s,
+      transform 0.2s cubic-bezier(0.22, 1, 0.36, 1) 0.07s;
   }
 
   .classic-sidebar-shell[data-motion-ready="1"] .classic-accounts-rail-stage {
     transition:
-      opacity 0.14s ease-out,
-      transform 0.18s cubic-bezier(0.32, 0, 0.67, 0);
+      opacity 0.12s ease-out,
+      transform 0.15s cubic-bezier(0.32, 0, 0.67, 0);
   }
 
   .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-accounts-rail-stage {
     transition:
-      opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.11s,
-      transform 0.26s cubic-bezier(0.22, 1, 0.36, 1) 0.11s;
+      opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1) 0.08s,
+      transform 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.08s;
   }
 
   .classic-sidebar-shell[data-motion-ready="1"] .classic-rail-bottom-dock-grid {
     transition:
-      grid-template-rows 0.34s cubic-bezier(0.32, 0.72, 0, 1),
-      opacity 0.22s ease;
+      grid-template-rows 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      opacity 0.18s ease;
   }
 }
 
@@ -2354,7 +2378,7 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
     visibility 0s linear 0s;
 }
 
-/* 对话消息流主列与底部输入岛自适应右缘收缩容器（默认等效 max-w-[812px] / max-w-[760px] mx-auto） */
+/* 对话消息流主列与底部输入岛自适应对称弹性宽轨（窄中屏保持紧凑，拉宽软件时在可见净宽内 1:1 居中对称并弹性舒展至 1080px / 1028px） */
 .tg-stream-content-col {
   max-width: 812px;
   margin-left: auto;
@@ -2426,54 +2450,124 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
       inset 0 1px 0 rgba(255, 255, 255, 0.09);
   }
 
-  /* 左边界锁死不动 + 右侧发送者气泡（消息列右界）与底部输入岛右端沿同一垂直线（距右栏 16px）同频向左内收，极端窄窗保底 380px 防挤爆 */
+  /* 弹性宽轨对称舒展（方案 A）：
+     1. 统一按扣除右侧联系人侧栏物理占位（--tg-inspector-footprint）后的真实可见中栏净宽 1:1 水平居中对称，
+        彻底消除拉宽窗口并展开右栏时左侧大面积留空、右侧贴边的偏心失衡；
+     2. 拉宽软件时消息列从 812px 动态舒展至 1080px 上限，底部回复岛同步保持左右各 26px 头像阶差延展至 1028px，
+        极端窄窗保底 380px 防挤压并衔接右栏自动避让收起。 */
+  [data-tg-room-stage="1"] {
+    --tg-inspector-footprint: 312px;
+    --tg-dock-avatar-inset: 60px;
+  }
+
+  .tg-workbench-shell[data-tg-seam="classic"] [data-tg-room-stage="1"] {
+    --tg-inspector-footprint: 314px;
+  }
+
+  .tg-workbench-shell[data-tg-seam="twin-islands"] [data-tg-room-stage="1"] {
+    --tg-inspector-footprint: 310px;
+  }
+
+  @media (min-width: 1024px) {
+    [data-tg-room-stage="1"] {
+      --tg-dock-avatar-inset: 76px;
+    }
+  }
+
   [data-tg-room-stage="1"] .tg-dock-shrinkable-island {
-    --tg-dock-right-reserve: min(306px, max(0px, calc(100% - 380px)));
+    --tg-dock-target-closed: clamp(760px, calc(100% - var(--tg-dock-avatar-inset)), 1028px);
     max-width: none;
-    margin-left: max(0px, calc((100% - 760px) / 2));
-    margin-right: max(0px, calc((100% - 760px) / 2));
+    margin-left: max(0px, calc((100% - var(--tg-dock-target-closed)) / 2));
+    margin-right: max(0px, calc((100% - var(--tg-dock-target-closed)) / 2));
+  }
+
+  html[data-mh-pane-side="right"] [data-tg-room-stage="1"] .tg-dock-shrinkable-island {
     transition:
       margin-right 0.24s cubic-bezier(0.32, 0.72, 0, 1),
       margin-left 0.24s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   [data-tg-room-stage="1"][data-inspector-open="1"] .tg-dock-shrinkable-island {
-    margin-left: min(
-      max(0px, calc((100% - 760px) / 2)),
-      max(0px, calc(100% - var(--tg-dock-right-reserve) - 480px))
+    --tg-dock-right-reserve: min(
+      var(--tg-inspector-footprint, 312px),
+      max(0px, calc(100% - 380px))
     );
-    margin-right: max(var(--tg-dock-right-reserve), calc((100% - 760px) / 2));
+    --tg-dock-avail-open: calc(100% - var(--tg-dock-right-reserve));
+    --tg-dock-target-open: clamp(
+      760px,
+      calc(var(--tg-dock-avail-open) - var(--tg-dock-avatar-inset)),
+      1028px
+    );
+    --tg-dock-side-open: max(
+      0px,
+      calc((var(--tg-dock-avail-open) - var(--tg-dock-target-open)) / 2)
+    );
+    margin-left: var(--tg-dock-side-open);
+    margin-right: calc(var(--tg-dock-right-reserve) + var(--tg-dock-side-open));
+  }
+
+  html[data-mh-pane-side="right"] [data-tg-room-stage="1"][data-inspector-open="1"] .tg-dock-shrinkable-island {
     transition:
       margin-right 0.3s cubic-bezier(0.22, 1, 0.36, 1),
       margin-left 0.3s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   [data-tg-room-stage="1"] .tg-stream-content-col {
-    --tg-col-right-target: 306px;
-    --tg-col-right-reserve: min(var(--tg-col-right-target), max(0px, calc(100% - 380px)));
+    --tg-col-target-closed: clamp(812px, calc(100% - 8px), 1080px);
     max-width: none;
-    margin-left: max(0px, calc((100% - 812px) / 2));
-    margin-right: max(0px, calc((100% - 812px) / 2));
+    margin-left: max(0px, calc((100% - var(--tg-col-target-closed)) / 2));
+    margin-right: max(0px, calc((100% - var(--tg-col-target-closed)) / 2));
+  }
+
+  html[data-mh-pane-side="right"] [data-tg-room-stage="1"] .tg-stream-content-col {
     transition:
       margin-right 0.24s cubic-bezier(0.32, 0.72, 0, 1),
       margin-left 0.24s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
-  @media (min-width: 1024px) {
-    [data-tg-room-stage="1"] .tg-stream-content-col {
-      --tg-col-right-target: 298px;
-    }
+  [data-tg-room-stage="1"][data-inspector-open="1"] .tg-stream-content-col {
+    --tg-col-right-reserve: min(
+      var(--tg-inspector-footprint, 312px),
+      max(0px, calc(100% - 380px))
+    );
+    --tg-col-avail-open: calc(100% - var(--tg-col-right-reserve));
+    --tg-col-target-open: clamp(812px, calc(var(--tg-col-avail-open) - 8px), 1080px);
+    --tg-col-side-open: max(
+      0px,
+      calc((var(--tg-col-avail-open) - var(--tg-col-target-open)) / 2)
+    );
+    margin-left: var(--tg-col-side-open);
+    margin-right: calc(var(--tg-col-right-reserve) + var(--tg-col-side-open));
   }
 
-  [data-tg-room-stage="1"][data-inspector-open="1"] .tg-stream-content-col {
-    margin-left: min(
-      max(0px, calc((100% - 812px) / 2)),
-      max(0px, calc(100% - var(--tg-col-right-reserve) - 480px))
-    );
-    margin-right: max(var(--tg-col-right-reserve), calc((100% - 812px) / 2));
+  html[data-mh-pane-side="right"] [data-tg-room-stage="1"][data-inspector-open="1"] .tg-stream-content-col {
     transition:
       margin-right 0.3s cubic-bezier(0.22, 1, 0.36, 1),
       margin-left 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* 宽轨下消息气泡与附件托盘按当前消息列真实宽度成比例舒展，窄中栏维持原宽度上限 */
+  [data-tg-room-stage="1"] .tg-bubble-rich-in {
+    max-width: min(100%, clamp(696px, 78%, 820px));
+  }
+
+  [data-tg-room-stage="1"] .tg-bubble-rich-out {
+    max-width: min(100%, clamp(688px, 78%, 812px));
+  }
+
+  [data-tg-room-stage="1"] .tg-bubble-text-in,
+  [data-tg-room-stage="1"] .tg-bubble-tray-in {
+    max-width: min(100%, clamp(550px, 66%, 680px));
+  }
+
+  [data-tg-room-stage="1"] .tg-bubble-text-out,
+  [data-tg-room-stage="1"] .tg-bubble-tray-out {
+    max-width: min(100%, clamp(540px, 65%, 672px));
+  }
+
+  /* 展开右栏时流顶浮动提示胶囊同步对齐可见中栏中心 */
+  [data-tg-room-stage="1"][data-inspector-open="1"] .tg-room-centered-toast {
+    left: calc((100% - var(--tg-inspector-footprint, 312px)) / 2);
   }
 }
 
@@ -2531,9 +2625,8 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
   .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-bottom-dock-grid,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-otp-collapse-inner,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-bottom-dock-inner,
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-pane-list-scroll,
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-sender-row-outer,
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-chat-row,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-pane-list-track,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-chat-row[data-tg-selected="1"]::before,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-row-detail-col,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-row-rail-badge,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-row-rail-pin,
@@ -2820,12 +2913,12 @@ html.dark[data-mh-wallpaper] .tg-chat-row[data-tg-pinned="1"]:not([data-tg-selec
 /* 选中会话行：通透柔蓝玻璃选中态（替代原先不透明实色 #dceafe / #20344b） */
 html[data-mh-wallpaper] .tg-chat-row[data-tg-selected="1"] {
   --tg-row-bg: rgba(18, 115, 222, 0.17);
-  box-shadow: inset 0 0 0 1px rgba(18, 115, 222, 0.22);
+  --tg-row-ring: inset 0 0 0 1px rgba(18, 115, 222, 0.22);
 }
 
 html.dark[data-mh-wallpaper] .tg-chat-row[data-tg-selected="1"] {
   --tg-row-bg: rgba(77, 163, 255, 0.23);
-  box-shadow: inset 0 0 0 1px rgba(77, 163, 255, 0.30);
+  --tg-row-ring: inset 0 0 0 1px rgba(77, 163, 255, 0.30);
 }
 
 html[data-mh-wallpaper] .tg-chat-row-actions {
@@ -3050,10 +3143,9 @@ html.dark[data-mh-wallpaper="tg"] .tg-chat-wallpaper .dark\:bg-tg-bubble-out {
    1. 避免滚动进出边缘带时反复创建/销毁 GPU 纹理瓦片引发首帧闪屏；
    2. 窄轨未选中项去除不透明矩形底板，防止程序坞放大时实色方块压盖切掉相邻头像或选中框边线；
    3. 滚动期间 ([data-scrolling="1"]) 冻结途经行的 :hover 跑马灯变色与隐藏动作条重绘。 */
-html:not([data-mh-pane-animating="1"]) .tg-left-pane-shell[data-collapsed="1"] [data-dock-item="1"],
-html:not([data-mh-pane-animating="1"]) .classic-sidebar-shell[data-collapsed="1"] [data-dock-item="1"] {
-  transform: translate3d(0, 0, 0);
-  transform-origin: center center;
+/* 仅对实际处于滚筒边缘或程序坞放大激活态的少量节点提升 GPU 合成层，彻底消除开合首末帧 165 张 will-change 图层批量创建与销毁卡顿 */
+[data-dock-active="1"],
+[data-drum-active="1"] {
   backface-visibility: hidden;
   will-change: transform, opacity;
 }
@@ -3062,9 +3154,9 @@ html:not([data-mh-pane-animating="1"]) .classic-sidebar-shell[data-collapsed="1"
   display: none !important;
 }
 
-.tg-left-pane-shell[data-collapsed="1"] .tg-chat-row:not([data-tg-selected="1"]):not(:hover),
-.tg-left-pane-shell[data-collapsed="1"] .pane-quiet-scrollbar[data-scrolling="1"] .tg-chat-row:not([data-tg-selected="1"]):hover {
-  background-color: transparent;
+.tg-left-pane-shell[data-collapsed="1"] .pane-quiet-scrollbar[data-scrolling="1"] .tg-chat-row:not([data-tg-selected="1"]):hover::before,
+.tg-left-pane-shell:not([data-collapsed="1"]) .pane-quiet-scrollbar[data-scrolling="1"] .tg-chat-row:not([data-tg-selected="1"]):not([data-tg-pinned="1"]):hover::before {
+  content: none;
 }
 
 .tg-left-pane-shell:not([data-collapsed="1"]) .pane-quiet-scrollbar[data-scrolling="1"] .tg-chat-row:not([data-tg-selected="1"]):not([data-tg-pinned="1"]):hover {
@@ -3427,6 +3519,7 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
   }
 
   .tg-workbench-shell[data-tg-seam="floating-left"] .tg-left-pane-shell {
+    --pane-rail-border-x: 2px;
     border-radius: 20px;
     border: 1px solid rgba(15, 23, 42, 0.08);
     background-color: #ffffff;
@@ -3711,6 +3804,9 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
 
   .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-stream-header {
     margin-right: 0px;
+  }
+
+  html[data-mh-pane-side="right"] .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-stream-header {
     transition:
       margin-right 0.24s cubic-bezier(0.32, 0.72, 0, 1),
       padding-right 0.24s cubic-bezier(0.32, 0.72, 0, 1);
@@ -3721,6 +3817,12 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
     .tg-stream-header {
     margin-right: min(312px, max(0px, calc(100% - 220px)));
     padding-right: 12px;
+  }
+
+  html[data-mh-pane-side="right"]
+    .tg-workbench-shell:not([data-tg-seam="classic"])
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-stream-header {
     transition:
       margin-right 0.3s cubic-bezier(0.22, 1, 0.36, 1),
       padding-right 0.3s cubic-bezier(0.22, 1, 0.36, 1);
@@ -3763,7 +3865,12 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
     [data-tg-room-stage="1"][data-inspector-open="1"]
     .tg-channel-error-bar {
     margin-right: min(324px, max(14px, calc(100% - 260px)));
-    transition: margin-right 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  html[data-mh-pane-side="right"] .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-header-pinned-bar,
+  html[data-mh-pane-side="right"] .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-unread-jump-bar,
+  html[data-mh-pane-side="right"] .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-channel-error-bar {
+    transition: margin-right 0.28s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   /* 右栏顶栏去硬横线并按各模式顶栏几何参数锁定右上开关 0.00px 原位重合 */
@@ -3822,6 +3929,7 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
   }
 
   .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-left-pane-shell {
+    --pane-rail-border-x: 2px;
     border-radius: 16px;
     border: 1px solid #dce1e9;
     background-color: #f9fafc;
@@ -3950,14 +4058,6 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
     .tg-top-collapse-anchor {
     top: 45px;
     right: 17px;
-  }
-
-  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
-    .tg-workbench-shell[data-tg-seam="floating-left"]
-    .tg-left-pane-shell[data-collapsed="1"]
-    .tg-pane-list-scroll {
-    padding-left: 10px;
-    padding-right: 10px;
   }
 
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)

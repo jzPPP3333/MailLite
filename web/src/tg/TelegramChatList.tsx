@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -42,7 +42,11 @@ import {
   shouldHideFeedbackBotForOfficialSelf,
 } from '../utils/officialFeedback';
 import { shouldAutoLoadNextOnScroll } from '../utils/pagination';
-import { markQuietPaneScrolling } from '../utils/paneMotionCoordinator';
+import {
+  finishPaneCollapseTransition,
+  isPaneTransitioning,
+  markQuietPaneScrolling,
+} from '../utils/paneMotionCoordinator';
 import {
   TG_MAX_VISIBLE_PINNED_DIALOGS,
   buildPinnedFoldToggleTitle,
@@ -498,13 +502,13 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     };
   }, [ctxMenu]);
 
-  const openContextMenu = (e: React.MouseEvent, thread: SenderThread) => {
+  const openContextMenu = useCallback((e: React.MouseEvent, thread: SenderThread) => {
     e.preventDefault();
     e.stopPropagation();
     const x = Math.min(e.clientX, window.innerWidth - 236);
     const y = Math.max(12, Math.min(e.clientY, window.innerHeight - 380));
     setCtxMenu({ x, y, thread });
-  };
+  }, []);
 
   const toggleSceneCollapse = (scene: TGSceneKey) => {
     setCollapsedScenes((prev) => {
@@ -945,6 +949,10 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
       prevCollapsedForDockRef.current && !desktopCollapsed;
     prevCollapsedForDockRef.current = desktopCollapsed;
 
+    if (desktopCollapsed) {
+      // 窄轨收起期保留已测量的高度缓存值（目标高度由 pinnedDockTargetHeight 直接归零），避免收起首帧二次 setState 及展开首帧 offsetHeight 同步回流
+      return;
+    }
     if (!hasPinnedDialogsDock) {
       setPinnedRowsHeight(0);
       setPinnedCollapsedFloorHeight(0);
@@ -1006,6 +1014,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
       };
     }
     const ro = new ResizeObserver(() => {
+      if (isPaneTransitioning()) return;
       const h = measureHeights();
       if (h > 0) {
         setPinnedRowsHeight((prev) => (prev === h ? prev : h));
@@ -1146,6 +1155,11 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         ref={tgRailShellRef as React.RefObject<HTMLElement>}
         onMouseMove={handleTgDockMouseMove}
         onMouseLeave={handleTgDockMouseLeave}
+        onTransitionEnd={(e) => {
+          if (e.target === e.currentTarget && e.propertyName === 'width') {
+            finishPaneCollapseTransition('left');
+          }
+        }}
         onClickCapture={() => {
           if (desktopCollapsed) dismissTgDockPreview();
         }}
@@ -1309,9 +1323,11 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         }
         className="tg-genie-stage w-full min-w-0 max-w-full flex-1 min-h-0 flex flex-col relative overflow-hidden"
       >
-        {!desktopCollapsed && (canMountCapsuleDock || shouldMountPinnedDialogs) && (
+        {(canMountCapsuleDock || shouldMountPinnedDialogs) && (
           <div
             ref={pinnedDockRef}
+            aria-hidden={desktopCollapsed || undefined}
+            inert={desktopCollapsed || undefined}
             data-tg-pinned-dock="1"
             data-dock-open={pinnedRailOpen || showPinnedDialogs ? '1' : '0'}
             data-dock-mode={
@@ -1571,14 +1587,13 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
             onScroll={handleListScroll}
             className="tg-pane-list-scroll pane-quiet-scrollbar w-full min-w-0 max-w-full flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 pt-1.5 pb-[calc(4rem+env(safe-area-inset-bottom,0px))]"
           >
-            <div
-              key={`scope-stream-${streamEnterEpoch}`}
-              className={
-                streamEnterEpoch > 0
-                  ? 'space-y-0.5 tg-scope-stream-entering'
-                  : 'space-y-0.5'
-              }
-            >
+            <div className="tg-pane-list-clip w-full min-w-0 max-w-full">
+              <div
+                key={`scope-stream-${streamEnterEpoch}`}
+                className={`tg-pane-list-track space-y-0.5 ${
+                  streamEnterEpoch > 0 ? 'tg-scope-stream-entering' : ''
+                }`}
+              >
         {/* 联系人视图下的邮箱连接异常提示与逐项一键重认证入口 */}
         {viewMode === 'sender' && (() => {
           const targetErrors =
@@ -1971,6 +1986,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
             </button>
           </div>
         )}
+              </div>
             </div>
           </div>
         </div>

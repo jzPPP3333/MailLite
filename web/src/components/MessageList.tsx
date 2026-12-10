@@ -75,12 +75,12 @@ interface MessageListProps {
   highlightedMessageId?: number | null;
   searchQuery: string;
   title: string;
-  sidebarCollapsed: boolean;
+  sidebarCollapsed?: boolean;
   themeMode: ThemeMode;
   resolvedTheme: ResolvedTheme;
   onToggleTheme: () => void;
   onSwitchTelegram?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
-  onExpandSidebar: () => void;
+  onExpandSidebar?: () => void;
   onOpenMobileMenu: () => void;
   onOpenPalette?: () => void;
   onOpenCompose?: () => void;
@@ -104,7 +104,7 @@ interface MessageListProps {
   onLoadMore: (manual?: boolean) => void;
 }
 
-export const MessageList: React.FC<MessageListProps> = ({
+export const MessageList: React.FC<MessageListProps> = React.memo(({
   messages,
   total,
   counts,
@@ -1285,4 +1285,4 @@ export const MessageList: React.FC<MessageListProps> = ({
       </div>
     </section>
   );
-};
+});
