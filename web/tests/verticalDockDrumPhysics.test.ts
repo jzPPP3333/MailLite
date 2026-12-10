@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   EXPANDED_LIST_DRUM_PRESET,
   MINI_RAIL_DOCK_DRUM_PRESET,
+  blendAdaptiveDrumByGain,
   composeMiniRailItemTransform,
   computeAdaptiveDrumTransform,
   computeDockBellWeight,
@@ -82,5 +83,22 @@ assert.equal(peakCompose.isIdleFlat, false);
 assert.ok(Math.abs(peakCompose.scaleX - 1.22) < 1e-6);
 assert.ok(Math.abs(peakCompose.scaleY - 1.22) < 1e-6);
 assert.ok(Math.abs(peakCompose.translateXPx - 1.5) < 1e-6);
+
+// 6. 滚筒增益平滑混合：gain=0 完全展平，gain=0.5 中间插值，gain=1 保持原值
+const zeroGainDrum = blendAdaptiveDrumByGain(bottomWithOverflow, 0);
+assert.equal(zeroGainDrum.isFlat, true);
+assert.equal(zeroGainDrum.scaleX, 1);
+assert.equal(zeroGainDrum.scaleY, 1);
+assert.equal(zeroGainDrum.pullYPx, 0);
+assert.equal(zeroGainDrum.opacity, 1);
+
+const halfGainDrum = blendAdaptiveDrumByGain(bottomWithOverflow, 0.5);
+assert.equal(halfGainDrum.isFlat, false);
+assert.ok(halfGainDrum.scaleX > bottomWithOverflow.scaleX && halfGainDrum.scaleX < 1);
+assert.ok(halfGainDrum.scaleY > bottomWithOverflow.scaleY && halfGainDrum.scaleY < 1);
+assert.ok(halfGainDrum.opacity > bottomWithOverflow.opacity && halfGainDrum.opacity < 1);
+
+const fullGainDrum = blendAdaptiveDrumByGain(bottomWithOverflow, 1);
+assert.deepEqual(fullGainDrum, bottomWithOverflow);
 
 console.log('verticalDockDrumPhysics tests passed');

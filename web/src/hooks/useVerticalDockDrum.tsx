@@ -8,6 +8,7 @@ import {
   EXPANDED_LIST_DRUM_PRESET,
   MINI_RAIL_DOCK_DRUM_PRESET,
   type AdaptiveDrumResult,
+  blendAdaptiveDrumByGain,
   composeMiniRailItemTransform,
   computeAdaptiveDrumTransform,
   computeDockBellWeight,
@@ -58,6 +59,38 @@ function resolveDockItem(slot: HTMLElement): HTMLElement {
   return cached;
 }
 
+const drumRelaxTimerMap = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+
+function cancelDrumRelax(el: HTMLElement): void {
+  const prev = drumRelaxTimerMap.get(el);
+  if (prev !== undefined) {
+    clearTimeout(prev);
+    drumRelaxTimerMap.delete(el);
+  }
+  if (el.dataset.drumRelax) {
+    delete el.dataset.drumRelax;
+  }
+}
+
+function resetDrumInlineStyle(el: HTMLElement, smooth: boolean): void {
+  if (smooth) {
+    const prev = drumRelaxTimerMap.get(el);
+    if (prev !== undefined) {
+      clearTimeout(prev);
+    }
+    el.dataset.drumRelax = '1';
+    const timer = setTimeout(() => {
+      drumRelaxTimerMap.delete(el);
+      delete el.dataset.drumRelax;
+    }, 210);
+    drumRelaxTimerMap.set(el, timer);
+  } else {
+    cancelDrumRelax(el);
+  }
+  el.style.transform = '';
+  el.style.opacity = '';
+}
+
 /**
  * 左栏展开态会话列表：仅顶底微距曲面滚筒景深（纯 2D scale3d 等效投影 · 零 Z 轴穿透闪屏）
  * 采用活跃节点集合 O(k) 定点复位 + 视口下方提前短路，彻底消除切换与滚动帧的全列表 DOM 扫描。
@@ -68,14 +101,14 @@ export function useListDrumScroll(
   enabled = true
 ): void {
   const rafRef = useRef<number>(0);
+  const drumGainRef = useRef<number>(1);
   const activeDrumTargetsRef = useRef<Set<HTMLElement>>(new Set());
 
-  const clearActiveDrumTargets = useCallback(() => {
+  const clearActiveDrumTargets = useCallback((smooth = false) => {
     const activeSet = activeDrumTargetsRef.current;
     if (activeSet.size === 0) return;
     activeSet.forEach((target) => {
-      target.style.transform = '';
-      target.style.opacity = '';
+      resetDrumInlineStyle(target, smooth);
       delete target.dataset.drumActive;
     });
     activeSet.clear();
@@ -85,7 +118,7 @@ export function useListDrumScroll(
     rafRef.current = 0;
     const scrollEl = scrollRef.current;
     if (!scrollEl) {
-      clearActiveDrumTargets();
+      clearActiveDrumTargets(false);
       return;
     }
 
@@ -95,14 +128,28 @@ export function useListDrumScroll(
       isPaneTransitioning() ||
       scrollEl.clientHeight <= 0
     ) {
-      clearActiveDrumTargets();
+      drumGainRef.current = 0;
+      clearActiveDrumTargets(isPaneTransitioning() && !prefersReducedMotion());
       return;
     }
 
     const anchors = scrollEl.querySelectorAll<HTMLElement>('[data-drum-anchor="1"]');
     if (anchors.length === 0) {
-      clearActiveDrumTargets();
+      clearActiveDrumTargets(false);
       return;
+    }
+
+    const prevGain = drumGainRef.current;
+    let nextGain = prevGain;
+    let needsMoreFrames = false;
+    if (prevGain < 0.996) {
+      nextGain = prevGain + (1 - prevGain) * 0.22;
+      if (1 - nextGain > 0.006) {
+        needsMoreFrames = true;
+      } else {
+        nextGain = 1;
+      }
+      drumGainRef.current = nextGain;
     }
 
     const scrollTop = scrollEl.scrollTop;
@@ -137,7 +184,7 @@ export function useListDrumScroll(
       }
 
       const centerY = r.top + r.height * 0.5;
-      const drum = computeAdaptiveDrumTransform({
+      const rawDrum = computeAdaptiveDrumTransform({
         itemCenterY: centerY,
         viewportTop: vpTop,
         viewportBottom: vpBottom,
@@ -146,6 +193,7 @@ export function useListDrumScroll(
         clientHeight,
         preset: EXPANDED_LIST_DRUM_PRESET,
       });
+      const drum = blendAdaptiveDrumByGain(rawDrum, nextGain);
 
       if (!drum.isFlat) {
         const target = resolveDrumTarget(anchor);
@@ -165,18 +213,24 @@ export function useListDrumScroll(
     const prevActive = activeDrumTargetsRef.current;
     prevActive.forEach((target) => {
       if (!nextActiveTargets.has(target)) {
-        target.style.transform = '';
-        target.style.opacity = '';
+        resetDrumInlineStyle(target, false);
         delete target.dataset.drumActive;
       }
     });
 
     for (const w of writes) {
+      cancelDrumRelax(w.target);
       w.target.style.transform = w.transform;
       w.target.style.opacity = w.opacity;
       w.target.dataset.drumActive = '1';
     }
     activeDrumTargetsRef.current = nextActiveTargets;
+
+    if (needsMoreFrames && writes.length > 0) {
+      rafRef.current = requestAnimationFrame(syncDrumFrame);
+    } else if (writes.length === 0) {
+      drumGainRef.current = 1;
+    }
   }, [clearActiveDrumTargets, enabled, scrollRef]);
 
   const scheduleDrumSync = useCallback(() => {
@@ -187,7 +241,8 @@ export function useListDrumScroll(
 
   useLayoutEffect(() => {
     if (!enabled || isPaneTransitioning()) {
-      clearActiveDrumTargets();
+      drumGainRef.current = 0;
+      clearActiveDrumTargets(isPaneTransitioning() && !prefersReducedMotion());
       return;
     }
     syncDrumFrame();
@@ -197,7 +252,10 @@ export function useListDrumScroll(
     const scrollEl = scrollRef.current;
     if (!scrollEl || !enabled) return;
 
-    const onScroll = () => scheduleDrumSync();
+    const onScroll = () => {
+      drumGainRef.current = 1;
+      scheduleDrumSync();
+    };
     const onSettled = () => scheduleDrumSync();
     scrollEl.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled);
@@ -253,6 +311,7 @@ export function useMiniRailDockDrum({
 
   const pointerClientYRef = useRef<number | null>(null);
   const dockGainRef = useRef<number>(1);
+  const drumGainRef = useRef<number>(1);
   const isScrollingLatchRef = useRef<boolean>(false);
   const scrollIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const weightsMapRef = useRef<WeakMap<HTMLElement, number>>(new WeakMap());
@@ -271,12 +330,11 @@ export function useMiniRailDockDrum({
     }
   }, []);
 
-  const clearAllDockStyles = useCallback(() => {
+  const clearAllDockStyles = useCallback((smooth = false) => {
     const activeSet = activeDockItemsRef.current;
     if (activeSet.size > 0) {
       activeSet.forEach((item) => {
-        item.style.transform = '';
-        item.style.opacity = '';
+        resetDrumInlineStyle(item, smooth);
         delete item.dataset.dockActive;
       });
       activeSet.clear();
@@ -294,7 +352,7 @@ export function useMiniRailDockDrum({
     rafRef.current = 0;
     const shellEl = railShellRef.current;
     if (!shellEl) {
-      clearAllDockStyles();
+      clearAllDockStyles(false);
       hideTooltip();
       return;
     }
@@ -302,14 +360,15 @@ export function useMiniRailDockDrum({
     const reduced = prefersReducedMotion();
     const transitioning = isPaneTransitioning();
     if (!collapsed || reduced || transitioning || shellEl.clientHeight <= 0) {
-      clearAllDockStyles();
+      drumGainRef.current = 0;
+      clearAllDockStyles(transitioning && !reduced);
       hideTooltip();
       return;
     }
 
     const allSlots = shellEl.querySelectorAll<HTMLElement>('[data-dock-slot="1"]');
     if (allSlots.length === 0) {
-      clearAllDockStyles();
+      clearAllDockStyles(false);
       hideTooltip();
       return;
     }
@@ -326,6 +385,18 @@ export function useMiniRailDockDrum({
       nextGain = targetGain;
     }
     dockGainRef.current = nextGain;
+
+    // 侧栏开合落定后柔和缓入滚筒景深增益（0 -> 1），避免动画结束瞬间底部图标硬跳缩暗
+    let nextDrumGain = drumGainRef.current;
+    if (nextDrumGain < 0.996) {
+      nextDrumGain = nextDrumGain + (1 - nextDrumGain) * 0.22;
+      if (1 - nextDrumGain > 0.006) {
+        anyAnimating = true;
+      } else {
+        nextDrumGain = 1;
+      }
+      drumGainRef.current = nextDrumGain;
+    }
 
     const shellRect = shellEl.getBoundingClientRect();
     const scrollEl = effectiveScrollRef.current;
@@ -435,7 +506,7 @@ export function useMiniRailDockDrum({
             )
           : 0;
 
-      const drum =
+      const rawDrum =
         inMainScroll && scrollBoxRect
           ? computeAdaptiveDrumTransform({
               itemCenterY: centerY,
@@ -448,6 +519,7 @@ export function useMiniRailDockDrum({
               dockFocusWeight: nextW,
             })
           : FLAT_DRUM_RESULT;
+      const drum = blendAdaptiveDrumByGain(rawDrum, nextDrumGain);
 
       const composed = composeMiniRailItemTransform({
         drum,
@@ -478,8 +550,7 @@ export function useMiniRailDockDrum({
     const prevActive = activeDockItemsRef.current;
     prevActive.forEach((item) => {
       if (!nextActiveItems.has(item)) {
-        item.style.transform = '';
-        item.style.opacity = '';
+        resetDrumInlineStyle(item, false);
         delete item.dataset.dockActive;
       }
     });
@@ -492,6 +563,7 @@ export function useMiniRailDockDrum({
 
     // 纯写阶段：仅写合成层 transform + opacity 并标记形变活跃槽位以解除 content-visibility:auto 裁切（绝不改 DOM height/padding/zIndex）
     for (const w of writes) {
+      cancelDrumRelax(w.item);
       w.slot.dataset.dockSlotActive = '1';
       w.item.style.transform = w.transform;
       w.item.style.opacity = w.opacity;
@@ -558,10 +630,12 @@ export function useMiniRailDockDrum({
   }, [stepPhysicsFrame]);
 
   useLayoutEffect(() => {
+    const smoothClear = isPaneTransitioning() && !prefersReducedMotion();
     if (!collapsed) {
       pointerClientYRef.current = null;
       isScrollingLatchRef.current = false;
       dockGainRef.current = 1;
+      drumGainRef.current = 0;
       if (scrollIdleTimerRef.current) {
         clearTimeout(scrollIdleTimerRef.current);
         scrollIdleTimerRef.current = null;
@@ -570,12 +644,13 @@ export function useMiniRailDockDrum({
         cancelAnimationFrame(rafRef.current);
         rafRef.current = 0;
       }
-      clearAllDockStyles();
+      clearAllDockStyles(smoothClear);
       hideTooltip();
       return;
     }
     if (isPaneTransitioning()) {
-      clearAllDockStyles();
+      drumGainRef.current = 0;
+      clearAllDockStyles(smoothClear);
       hideTooltip();
       return;
     }
@@ -602,6 +677,7 @@ export function useMiniRailDockDrum({
 
     const handleScroll = () => {
       if (isPaneTransitioning()) return;
+      drumGainRef.current = 1;
       isScrollingLatchRef.current = true;
       hideTooltip();
       if (scrollIdleTimerRef.current) {
