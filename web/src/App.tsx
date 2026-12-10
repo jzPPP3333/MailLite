@@ -216,13 +216,15 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   filterRef.current = { selectedFilter, selectedAccountId, debouncedSearch };
 
   const toggleDesktopSidebar = useCallback((collapsed: boolean) => {
-    startPaneCollapseTransition(410);
+    startPaneCollapseTransition(310, 'left');
     setSidebarCollapsed(collapsed);
-    try {
-      localStorage.setItem('mh_sidebar_collapsed', collapsed ? '1' : '0');
-    } catch {
-      // ignore
-    }
+    setTimeout(() => {
+      try {
+        localStorage.setItem('mh_sidebar_collapsed', collapsed ? '1' : '0');
+      } catch {
+        // ignore
+      }
+    }, 0);
   }, []);
 
   const loadOverview = useCallback(async () => {
@@ -1182,14 +1184,16 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && ev.key === '\\'))
       ) {
         ev.preventDefault();
-        startPaneCollapseTransition(410);
+        startPaneCollapseTransition(310, 'left');
         setSidebarCollapsed((prev) => {
           const next = !prev;
-          try {
-            localStorage.setItem('mh_sidebar_collapsed', next ? '1' : '0');
-          } catch {
-            // ignore
-          }
+          setTimeout(() => {
+            try {
+              localStorage.setItem('mh_sidebar_collapsed', next ? '1' : '0');
+            } catch {
+              // ignore
+            }
+          }, 0);
           return next;
         });
         return;
@@ -1376,20 +1380,43 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     return filterTitle;
   }, [selectedAccountId, activeAccount, selectedFilter, tr]);
 
-  const handleSwitchTGLink = (e: React.MouseEvent<HTMLAnchorElement>) => {
-    if (
-      !onNavigateTelegram ||
-      e.metaKey ||
-      e.ctrlKey ||
-      e.shiftKey ||
-      e.altKey ||
-      e.button !== 0
-    ) {
-      return;
-    }
-    e.preventDefault();
-    onNavigateTelegram();
-  };
+  const handleSwitchTGLink = useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>) => {
+      if (
+        !onNavigateTelegram ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.shiftKey ||
+        e.altKey ||
+        e.button !== 0
+      ) {
+        return;
+      }
+      e.preventDefault();
+      onNavigateTelegram();
+    },
+    [onNavigateTelegram]
+  );
+
+  const handleOpenMobileMenu = useCallback(() => setMobileMenuOpen(true), []);
+  const handleOpenPalette = useCallback(() => setPaletteOpen(true), []);
+  const handleOpenSettings = useCallback(() => setSettingsOpen(true), []);
+  const handleEditAccountModal = useCallback((acc: Account) => {
+    setEditingAccount(acc);
+    setAccountModalOpen(true);
+  }, []);
+  const handleDetailReply = useCallback(
+    (d: MessageDetailType) => void handleOpenDetailCompose(d, 'reply'),
+    [handleOpenDetailCompose]
+  );
+  const handleDetailReplyAll = useCallback(
+    (d: MessageDetailType) => void handleOpenDetailCompose(d, 'reply_all'),
+    [handleOpenDetailCompose]
+  );
+  const handleDetailForward = useCallback(
+    (d: MessageDetailType) => void handleOpenDetailCompose(d, 'forward'),
+    [handleOpenDetailCompose]
+  );
 
   return (
     <div className="h-dvh w-screen flex overflow-hidden bg-white md:bg-[#ebeef3] text-[#1d1d1f] dark:bg-tg-canvas md:dark:bg-[#111113] dark:text-tg-text md:p-2.5 md:gap-2.5 relative desktop-workbench-shell">
@@ -1459,24 +1486,19 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           highlightedMessageId={highlightedMessageId}
           searchQuery={searchInput}
           title={currentListTitle}
-          sidebarCollapsed={sidebarCollapsed}
           themeMode={themeMode}
           resolvedTheme={resolvedTheme}
           onToggleTheme={toggleQuickTheme}
           onSwitchTelegram={handleSwitchTGLink}
-          onExpandSidebar={() => toggleDesktopSidebar(false)}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onOpenPalette={() => setPaletteOpen(true)}
+          onOpenMobileMenu={handleOpenMobileMenu}
+          onOpenPalette={handleOpenPalette}
           onOpenCompose={!IS_LITE_EDITION ? handleOpenNewCompose : undefined}
           onClickFeedback={handleSidebarFeedbackClick}
           onOpenFeedbackCompose={
             !IS_LITE_EDITION ? handleOpenFeedbackCompose : undefined
           }
-          onEditAccount={(acc) => {
-            setEditingAccount(acc);
-            setAccountModalOpen(true);
-          }}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onEditAccount={handleEditAccountModal}
+          onOpenSettings={handleOpenSettings}
           onSearchChange={setSearchInput}
           onSelectFilter={handleSelectFilter}
           onSelectMessage={handleSelectMessage}
@@ -1524,26 +1546,14 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           loading={loadingDetail}
           resolvedTheme={resolvedTheme}
           onBackMobile={handleBackMobileFromDetail}
-          onOpenPalette={() => setPaletteOpen(true)}
+          onOpenPalette={handleOpenPalette}
           onToggleRead={handleToggleReadMessage}
           onToggleStar={handleToggleStarInList}
           onDelete={handleDeleteMessage}
           onTranslationUpdated={handleTranslationUpdated}
-          onReply={
-            !IS_LITE_EDITION
-              ? (d) => void handleOpenDetailCompose(d, 'reply')
-              : undefined
-          }
-          onReplyAll={
-            !IS_LITE_EDITION
-              ? (d) => void handleOpenDetailCompose(d, 'reply_all')
-              : undefined
-          }
-          onForward={
-            !IS_LITE_EDITION
-              ? (d) => void handleOpenDetailCompose(d, 'forward')
-              : undefined
-          }
+          onReply={!IS_LITE_EDITION ? handleDetailReply : undefined}
+          onReplyAll={!IS_LITE_EDITION ? handleDetailReplyAll : undefined}
+          onForward={!IS_LITE_EDITION ? handleDetailForward : undefined}
         />
       </div>
 

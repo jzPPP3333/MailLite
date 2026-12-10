@@ -26,6 +26,10 @@ import { useI18n } from '../../i18n';
 import type { ResolvedTheme, ThemeMode } from '../../theme';
 import { parseAccountConnectionError } from '../../utils/accountError';
 import {
+  PANE_TRANSITION_SETTLED_EVENT,
+  isPaneTransitioning,
+} from '../../utils/paneMotionCoordinator';
+import {
   TG_DISMISSED_OTP_PILL_ID_KEY,
   computeOTPPillExpireDelayMs,
   shouldShowDynamicOTPPill,
@@ -265,9 +269,25 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
     updateFoldersFade();
     const el = foldersScrollRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => updateFoldersFade());
+    let pendingAfterPane = false;
+    const onSettled = () => {
+      if (!pendingAfterPane) return;
+      pendingAfterPane = false;
+      updateFoldersFade();
+    };
+    window.addEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled);
+    const ro = new ResizeObserver(() => {
+      if (isPaneTransitioning()) {
+        pendingAfterPane = true;
+        return;
+      }
+      updateFoldersFade();
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled);
+      ro.disconnect();
+    };
   }, [updateFoldersFade, viewMode, customFolders.length]);
 
   useEffect(() => {

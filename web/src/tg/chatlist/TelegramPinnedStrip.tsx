@@ -16,6 +16,10 @@ import {
   isOfficialFeedbackEmail,
 } from '../../utils/officialFeedback';
 import {
+  PANE_TRANSITION_SETTLED_EVENT,
+  isPaneTransitioning,
+} from '../../utils/paneMotionCoordinator';
+import {
   cleanPreviewText,
   formatTGChatListTime,
   getAvatarGradient,
@@ -142,9 +146,25 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
     updateFadeRight();
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => updateFadeRight());
+    let pendingAfterPane = false;
+    const onSettled = () => {
+      if (!pendingAfterPane) return;
+      pendingAfterPane = false;
+      updateFadeRight();
+    };
+    window.addEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled);
+    const ro = new ResizeObserver(() => {
+      if (isPaneTransitioning()) {
+        pendingAfterPane = true;
+        return;
+      }
+      updateFadeRight();
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled);
+      ro.disconnect();
+    };
   }, [
     updateFadeRight,
     viewMode,

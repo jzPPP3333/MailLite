@@ -60,7 +60,10 @@ import {
   getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
 } from '../utils/officialFeedback';
-import { markQuietPaneScrolling } from '../utils/paneMotionCoordinator';
+import {
+  finishPaneCollapseTransition,
+  markQuietPaneScrolling,
+} from '../utils/paneMotionCoordinator';
 import {
   isEditableTextEntryElement,
   shouldAutoDismissInspectorOnFocusOrInput,
@@ -119,7 +122,7 @@ interface TelegramContactInspectorProps {
 
 export const TelegramContactInspector: React.FC<
   TelegramContactInspectorProps
-> = ({
+> = React.memo(({
   open,
   activeChat,
   currentSenderThread,
@@ -642,6 +645,11 @@ export const TelegramContactInspector: React.FC<
   const panelBody = (
     <aside
       ref={drawerRef}
+      onTransitionEnd={(e) => {
+        if (e.target === e.currentTarget && e.propertyName === 'transform') {
+          finishPaneCollapseTransition('right');
+        }
+      }}
       data-open={effectiveOpen ? '1' : '0'}
       aria-hidden={!effectiveOpen}
       inert={!effectiveOpen || undefined}
@@ -1578,4 +1586,4 @@ export const TelegramContactInspector: React.FC<
       />
     </>
   );
-};
+});

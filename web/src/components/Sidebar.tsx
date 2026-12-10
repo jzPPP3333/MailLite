@@ -42,7 +42,10 @@ import { parseAccountConnectionError } from '../utils/accountError';
 import { formatAccountCompactLabel } from '../utils/accountCompactLabel';
 import { CompactAccountLabelText } from './CompactAccountLabelText';
 import { shouldHideFeedbackBotForOfficialSelf } from '../utils/officialFeedback';
-import { markQuietPaneScrolling } from '../utils/paneMotionCoordinator';
+import {
+  finishPaneCollapseTransition,
+  markQuietPaneScrolling,
+} from '../utils/paneMotionCoordinator';
 import { formatUpdateBadgeHint } from '../utils/updateAvailability';
 import { AccountStatusDot, ProviderBadge } from './ProviderBadge';
 
@@ -1776,6 +1779,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ref={classicRailShellRef as React.RefObject<HTMLElement>}
           onMouseMove={handleClassicDockMouseMove}
           onMouseLeave={handleClassicDockMouseLeave}
+          onTransitionEnd={(e) => {
+            if (e.target === e.currentTarget && e.propertyName === 'width') {
+              finishPaneCollapseTransition('left');
+            }
+          }}
           onClickCapture={() => {
             if (desktopCollapsed) dismissClassicDockPreview();
           }}

@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import {
   PANE_ANIMATING_ATTR,
+  PANE_ANIMATING_SIDE_ATTR,
   PANE_TRANSITION_SETTLED_EVENT,
   cancelPaneCollapseTransitionForTest,
+  finishPaneCollapseTransition,
+  getActivePaneTransitionSide,
   isPaneTransitioning,
   markQuietPaneScrolling,
   startPaneCollapseTransition,
@@ -33,25 +36,44 @@ let settledCount = 0;
 await (async () => {
   cancelPaneCollapseTransitionForTest();
   assert.equal(isPaneTransitioning(), false);
+  assert.equal(getActivePaneTransitionSide(), null);
 
   startPaneCollapseTransition(80);
   assert.equal(isPaneTransitioning(), true);
+  assert.equal(getActivePaneTransitionSide(), 'left');
   assert.equal(attrs.get(PANE_ANIMATING_ATTR), '1');
+  assert.equal(attrs.get(PANE_ANIMATING_SIDE_ATTR), 'left');
 
   await new Promise((r) => setTimeout(r, 45));
   assert.equal(isPaneTransitioning(), true);
   assert.equal(settledCount, 0);
 
   // 中途反向连点：自动顺延静默锁，仅在最终落定时广播 1 次 settled
-  startPaneCollapseTransition(80);
+  startPaneCollapseTransition(80, 'left');
   await new Promise((r) => setTimeout(r, 45));
   assert.equal(isPaneTransitioning(), true);
   assert.equal(settledCount, 0);
 
   await new Promise((r) => setTimeout(r, 60));
   assert.equal(isPaneTransitioning(), false);
+  assert.equal(getActivePaneTransitionSide(), null);
   assert.equal(attrs.has(PANE_ANIMATING_ATTR), false);
+  assert.equal(attrs.has(PANE_ANIMATING_SIDE_ATTR), false);
   assert.equal(settledCount, 1);
+
+  // 右栏滑入滑出方向标记与 transitionend 提前精准解锁（不响应错误方向的事件）
+  startPaneCollapseTransition(200, 'right');
+  assert.equal(getActivePaneTransitionSide(), 'right');
+  assert.equal(attrs.get(PANE_ANIMATING_SIDE_ATTR), 'right');
+  finishPaneCollapseTransition('left');
+  assert.equal(isPaneTransitioning(), true);
+  assert.equal(settledCount, 1);
+
+  finishPaneCollapseTransition('right');
+  assert.equal(isPaneTransitioning(), false);
+  assert.equal(getActivePaneTransitionSide(), null);
+  assert.equal(attrs.has(PANE_ANIMATING_SIDE_ATTR), false);
+  assert.equal(settledCount, 2);
 
   // 静默滚动条协调器：开合动画期跳过挂载防闪跳；正常滚动期挂载 data-scrolling 并在停滚后自动回收
   const elAttrs = new Map<string, string>();
