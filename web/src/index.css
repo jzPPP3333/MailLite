@@ -718,9 +718,9 @@ html.dark[data-mh-wallpaper] .tg-capsule-top-veil {
   transition: none !important;
 }
 
-/* 手动切换常驻置顶栏时的流顶留白过渡（仅按钮触发，滚动期静止为 0px） */
+/* 手动切换常驻置顶栏时的流顶留白过渡（仅按钮触发或侧栏开合同频过渡，滚动期静止） */
 .tg-capsule-flow-spacer {
-  height: 0;
+  height: var(--tg-capsule-spacer-h, 0px);
 }
 
 html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg-capsule-flow-spacer {
@@ -2041,6 +2041,16 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
     pointer-events: none;
   }
 
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-capsule-flow-spacer {
+    height: 0px;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-pinned-flow-grid[data-has-pinned-dock="1"] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
   /* 过渡期顶栏仅锁 overflow:hidden，移除全高动态宽度 mask-image 离屏纹理每帧重分配，依靠 110ms 快速淡出零残影 */
   html[data-mh-pane-animating="1"][data-mh-pane-side="left"] .desktop-tg-topbar,
   html[data-mh-pane-snapping="left"] .desktop-tg-topbar,
@@ -2190,11 +2200,21 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
   }
 
   .tg-left-pane-shell[data-motion-ready="1"] .tg-capsule-overlay {
-    transition: opacity 0.18s ease, visibility 0s linear 0s;
+    transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.03s, visibility 0s linear 0s;
   }
 
   .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-capsule-overlay {
-    transition: opacity 0.14s ease, visibility 0s linear 0.14s;
+    transition: opacity 0.14s cubic-bezier(0.32, 0, 0.67, 0), visibility 0s linear 0.14s;
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-capsule-flow-spacer {
+    transition: height 0.28s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-pinned-flow-grid {
+    transition:
+      grid-template-rows 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      opacity 0.2s ease;
   }
 
   .tg-left-pane-shell[data-motion-ready="1"] .tg-pinned-fold-btn {
@@ -2270,6 +2290,8 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-rail-otp-collapse-grid,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-rail-bottom-dock-grid,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-capsule-overlay,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-capsule-flow-spacer,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-pinned-flow-grid,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-pinned-rows-group,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-pinned-tray-card,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-pinned-fold-btn,

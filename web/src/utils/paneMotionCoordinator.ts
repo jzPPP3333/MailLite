@@ -8,12 +8,18 @@
 
 export const PANE_TRANSITION_START_EVENT = 'mh:pane-transition-start';
 export const PANE_TRANSITION_SETTLED_EVENT = 'mh:pane-transition-settled';
+export const PANE_COLLAPSE_FLIP_EVENT = 'mh:pane-collapse-flip';
 export const PANE_ANIMATING_ATTR = 'data-mh-pane-animating';
 export const PANE_ANIMATING_SIDE_ATTR = 'data-mh-pane-side';
 export const PANE_RESIZING_ATTR = 'data-mh-pane-resizing';
 export const PANE_SNAPPING_ATTR = 'data-mh-pane-snapping';
 
 export type PaneTransitionSide = 'left' | 'right';
+
+export interface PaneCollapseFlipDetail {
+  side: PaneTransitionSide;
+  nextCollapsed: boolean;
+}
 
 let activeTransitionTimer: ReturnType<typeof setTimeout> | null = null;
 let activeSnapTimer: ReturnType<typeof setTimeout> | null = null;
@@ -91,6 +97,17 @@ export function runDirectSidebarCollapseFlip(params: {
 
   startPaneCollapseTransition(durationMs, side);
   shellEl.dataset.collapsed = nextCollapsed ? '1' : '0';
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    const flipEvent =
+      typeof CustomEvent === 'function'
+        ? new CustomEvent<PaneCollapseFlipDetail>(PANE_COLLAPSE_FLIP_EVENT, {
+            detail: { side, nextCollapsed },
+          })
+        : Object.assign(new Event(PANE_COLLAPSE_FLIP_EVENT), {
+            detail: { side, nextCollapsed },
+          });
+    window.dispatchEvent(flipEvent);
+  }
 
   let committed = false;
   let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
