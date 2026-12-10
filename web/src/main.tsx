@@ -1,12 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
+import { PrivacyModePill } from './components/PrivacyModePill';
 import { IS_LITE_EDITION } from './edition';
+import { useGlobalPrivacyMaskShortcut } from './hooks/usePrivacyMask';
 import { getCurrentLocale, I18nProvider, useI18n } from './i18n';
 import { initPlatformBridge, onHostNavigate, syncHostRoute } from './platform/bridge';
 import { TelegramApp } from './tg/TelegramApp';
+import { applyPrivacyMaskDomAttrs, readPrivacyMaskPrefs } from './utils/privacyPrefs';
 import './index.css';
 
+// 首帧挂载前同步隐私屏蔽属性，避免录屏途中刷新页面闪露真实邮箱
+applyPrivacyMaskDomAttrs(readPrivacyMaskPrefs());
 void initPlatformBridge();
 
 const PREFERRED_UI_KEY = 'mh_preferred_ui';
@@ -125,6 +130,7 @@ function syncRouteHeadBranding(
 const RootRouter: React.FC = () => {
   const [isTG, setIsTG] = useState<boolean>(() => detectIsTelegramRoute());
   const { tr } = useI18n();
+  useGlobalPrivacyMaskShortcut();
 
   useEffect(() => {
     const p = window.location.pathname.toLowerCase();
@@ -214,9 +220,19 @@ const RootRouter: React.FC = () => {
   }, [navigateTo]);
 
   if (isTG) {
-    return <TelegramApp onNavigateClassic={() => navigateTo('/')} />;
+    return (
+      <>
+        <TelegramApp onNavigateClassic={() => navigateTo('/')} />
+        <PrivacyModePill />
+      </>
+    );
   }
-  return <App onNavigateTelegram={() => navigateTo('/tg')} />;
+  return (
+    <>
+      <App onNavigateTelegram={() => navigateTo('/tg')} />
+      <PrivacyModePill />
+    </>
+  );
 };
 
 interface ErrorBoundaryState {

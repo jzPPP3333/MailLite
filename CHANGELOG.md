@@ -8,6 +8,38 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.12] - 2026-12-10
+
+### 更新说明（简体中文）
+
+#### 新增与改进
+- **全局隐私屏蔽模式（截屏与录屏保护）**：支持在经典三栏（`/`）与 `/tg` 视图按 `Alt+P` 一键开启隐私屏蔽，按 `Alt+Shift+P` 在「全部内容」与「仅身份与验证码」两档范围间切换，覆盖邮箱账号、发件人、验证码、正文、附件预览与搜索结果，并支持跨标签页同步。
+- **`/tg` 分栏接缝风格自动切换**：支持为 `/tg` 分栏接缝风格配置自动切换策略，可在外观设置或 `⌘K` 面板中调整手动与自动切换模式。
+- **`/tg` 消息气泡最大高度与始终全文展开**：支持在外观设置中自定义消息气泡的折叠高度上限，或开启「始终展开全文」以关闭长消息自动折叠。
+
+#### 问题修复
+- **修复 `/tg` 纯文本长消息展开后收起按钮消失**：分离纯文本折叠裁切与高度测量层并保留滞回缓冲，避免展开长消息后无法收起。
+- **修复 macOS 顶栏在侧栏收折时的右上角按钮跳动**：对齐左栏收起与展开过程中的顶部避让边距，消除右上角操作按钮的位移抖动。
+- **修复 `/tg` 左栏收折时的滚筒导航抖动**：平滑左栏展开与收起过程中的纵向滚筒位移衔接，并避免右栏开合误触发左栏滚筒状态重置。
+- **修复 `/tg` 切换会话后引用回复状态丢失**：在切换不同会话并切回原会话时保留底部待发送的引用回复上下文。
+- **收敛输入框聚焦与媒体附件悬浮动效**：移除输入框聚焦上浮与媒体附件悬浮缩放位移，保留克制的高亮反馈。
+
+### What's New (English)
+
+#### Added & Changed
+- **Global Privacy Masking for Screenshots & Recording**: Press `Alt+P` in `/` or `/tg` to toggle privacy masking and `Alt+Shift+P` to switch between full content and identity/OTP modes, synced across tabs.
+- **Auto-Switch Modes for `/tg` Pane Seam Style**: Added configurable automatic switching options for the TeleMail pane seam style in Appearance settings and the `⌘K` command palette.
+- **Custom Message Bubble Height & Always-Expand Toggle in `/tg`**: Customize the collapsed height limit for message bubbles or enable always-expand mode to display full message bodies without auto-collapsing.
+
+#### Fixed
+- **Missing Collapse Button on Expanded Plain-Text Mail**: Separated clipping and measurement layers with hysteresis buffering so expanded plain-text messages keep their collapse button.
+- **macOS Top-Right Button Jump During Sidebar Collapse**: Aligned topbar inset transitions while collapsing or expanding the sidebar on macOS.
+- **Vertical Dock Drum Jitter on Left Pane Toggle**: Smoothed dock drum transform handoff during left sidebar transitions and ignored right inspector toggles.
+- **Persisted Quoted Reply Across Chat Switches**: Retained pending quoted-reply state in `/tg` when switching away and returning to a conversation.
+- **Subtle Input Focus and Media Hover Feedback**: Removed focus lift and hover scale shifts on inputs and media attachments in favor of restrained highlight states.
+
+---
+
 ## [v1.3.11] - 2026-12-10
 
 ### 更新说明（简体中文）

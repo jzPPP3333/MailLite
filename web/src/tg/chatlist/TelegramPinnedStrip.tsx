@@ -367,7 +367,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
                     ) : (
                       <Copy className="w-2.5 h-2.5 shrink-0" />
                     )}
-                    <span>
+                    <span data-privacy="otp">
                       {copiedBotOTP ? tr('已复制', 'Copied') : otpBot.last_otp_code}
                     </span>
                   </button>
@@ -593,17 +593,26 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
             className="tg-capsule-orb-tooltip pointer-events-none fixed z-50 -translate-x-1/2 max-w-[248px] px-2.5 py-1.5 rounded-xl"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11.5px] font-semibold text-[#1d1d1f] dark:text-white truncate">
+              <span
+                data-privacy="identity"
+                className="text-[11.5px] font-semibold text-[#1d1d1f] dark:text-white truncate"
+              >
                 {hoverPreview.title}
               </span>
               {hoverPreview.badge && (
-                <span className="shrink-0 px-1.5 py-[0.5px] rounded-full bg-tg-accent/14 text-tg-accent-ink dark:bg-white/[0.14] dark:text-tg-accent-soft text-[9.5px] font-semibold tabular-nums">
+                <span
+                  data-privacy="otp"
+                  className="shrink-0 px-1.5 py-[0.5px] rounded-full bg-tg-accent/14 text-tg-accent-ink dark:bg-white/[0.14] dark:text-tg-accent-soft text-[9.5px] font-semibold tabular-nums"
+                >
                   {hoverPreview.badge}
                 </span>
               )}
             </div>
             {hoverPreview.sub && (
-              <div className="mt-0.5 text-[10.5px] text-[#6e6e73] dark:text-tg-muted truncate">
+              <div
+                data-privacy="content"
+                className="mt-0.5 text-[10.5px] text-[#6e6e73] dark:text-tg-muted truncate"
+              >
                 {hoverPreview.sub}
               </div>
             )}

@@ -1368,7 +1368,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           </span>
                         </div>
                         {acc.display_name && (
-                          <div className="truncate text-[11px] text-slate-400 dark:text-tg-subtle pl-3">
+                          <div
+                            data-privacy="identity"
+                            className="truncate text-[11px] text-slate-400 dark:text-tg-subtle pl-3"
+                          >
                             {acc.email}
                           </div>
                         )}

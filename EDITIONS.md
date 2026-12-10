@@ -44,7 +44,7 @@ make sync-lite
 cd ../maillite-onlyin
 make build
 ./bin/maillite-onlyin version
-# 输出: mailbox-hub v1.3.11 [lite] (darwin/arm64)
+# 输出: mailbox-hub v1.3.12 [lite] (darwin/arm64)
 
 strings ./bin/maillite-onlyin | grep -E "(translate\.google|api\.telegram\.org|api\.day\.app|net/smtp)" || echo "CLEAN: 未检出外发模块符号"
 ```

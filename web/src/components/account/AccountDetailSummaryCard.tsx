@@ -117,7 +117,10 @@ export const AccountDetailSummaryCard: React.FC<AccountDetailSummaryCardProps> =
           <ProviderBadge provider={account.provider} />
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="font-semibold text-[13px] text-slate-900 dark:text-tg-text truncate">
+              <span
+                data-privacy="identity"
+                className="font-semibold text-[13px] text-slate-900 dark:text-tg-text truncate"
+              >
                 {account.display_name || account.email}
               </span>
               {preset?.label && (
@@ -127,7 +130,10 @@ export const AccountDetailSummaryCard: React.FC<AccountDetailSummaryCardProps> =
               )}
             </div>
             <div className="flex items-center gap-1 mt-0.5 min-w-0">
-              <span className="text-[11px] font-mono text-slate-500 dark:text-tg-subtle truncate select-text">
+              <span
+                data-privacy="identity"
+                className="text-[11px] font-mono text-slate-500 dark:text-tg-subtle truncate select-text"
+              >
                 {account.email}
               </span>
               <button

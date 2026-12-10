@@ -112,9 +112,9 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
   const colAlignCls = isAlignEnd ? 'items-end' : 'items-start';
   const { compactOverlay } = thumbMetrics;
 
-  // 统一 zcode 净白/深灰精致浮卡材质（亮色白底细描边微影，暗色柔和浮层底）
+  // 统一 zcode 净白/深灰精致浮卡材质（亮色白底细描边微影，暗色柔和浮层底；零位移，悬停仅边框轻提亮）
   const mediaCardSurfaceCls =
-    'bg-white dark:bg-[#2a2a2d] border border-black/[0.085] dark:border-white/[0.12] shadow-[0_1px_3px_rgba(15,23,42,0.06),0_4px_12px_rgba(15,23,42,0.04)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.34)] hover:-translate-y-[1px] hover:border-black/[0.16] dark:hover:border-white/[0.22] hover:shadow-[0_4px_14px_rgba(15,23,42,0.10)] dark:hover:shadow-[0_4px_16px_rgba(0,0,0,0.46)] transition-all duration-150';
+    'bg-white dark:bg-[#2a2a2d] border border-black/[0.085] dark:border-white/[0.12] shadow-[0_1px_3px_rgba(15,23,42,0.06),0_4px_12px_rgba(15,23,42,0.04)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.34)] hover:border-black/[0.20] dark:hover:border-white/[0.26] transition-colors duration-150';
 
   // 对齐 zcode 单行全圆角文件药丸，并与图片画框保持同源净白/深灰细描边质感（在收件灰气泡下方亦保持清晰层次）
   const filePillSurfaceCls = isBubbleTray
@@ -204,6 +204,7 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                 <a
                   href={canPreview ? inlineUrl : downloadUrl}
                   download={canPreview ? undefined : att.filename}
+                  data-privacy="media"
                   onClick={(e) => {
                     if (canPreview && onPreviewAttachment) {
                       e.preventDefault();
@@ -296,7 +297,7 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                           minWidth: `min(100%, ${thumbMetrics.minWidth}px)`,
                           maxWidth: `min(100%, ${thumbMetrics.maxWidth}px)`,
                         }}
-                        className={`block w-auto max-w-full object-cover transition-all duration-150 group-hover/attimg:scale-[1.03] ${
+                        className={`block w-auto max-w-full object-cover transition-[opacity,filter] duration-150 group-hover/attimg:brightness-[1.04] ${
                           isLoaded ? 'opacity-100' : 'opacity-0'
                         }`}
                       />
@@ -385,7 +386,10 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                     contentType={att.content_type}
                     className="w-3.5 h-3.5"
                   />
-                  <span className="text-[12px] font-medium text-[#1d1d1f] dark:text-tg-text truncate max-w-[164px] sm:max-w-[192px] leading-none">
+                  <span
+                    data-privacy="content"
+                    className="text-[12px] font-medium text-[#1d1d1f] dark:text-tg-text truncate max-w-[164px] sm:max-w-[192px] leading-none"
+                  >
                     {att.filename}
                   </span>
                 </a>

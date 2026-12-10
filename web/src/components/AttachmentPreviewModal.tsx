@@ -210,7 +210,10 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
             )}
           </div>
           <div className="min-w-0">
-            <div className="text-xs sm:text-sm font-semibold text-white truncate">
+            <div
+              data-privacy="content"
+              className="text-xs sm:text-sm font-semibold text-white truncate"
+            >
               {att.filename}
             </div>
             <div className="text-[11px] text-white/60 tabular-nums">
@@ -264,6 +267,7 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
 
       {/* 预览画布主体 */}
       <div
+        data-privacy="media"
         className={`relative flex-1 min-h-0 flex items-center justify-center overflow-hidden ${
           kind === 'image' ? '' : 'p-3 sm:p-6'
         }`}

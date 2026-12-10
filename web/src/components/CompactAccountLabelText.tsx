@@ -4,6 +4,8 @@ import { splitCompactLabelParts } from '../utils/accountCompactLabel';
 interface CompactAccountLabelTextProps {
   label: string;
   className?: string;
+  /** 默认 true：在隐私屏蔽开启时按身份信息遮蔽；如「全部邮箱」等通用标签可传 false */
+  privacyMask?: boolean;
 }
 
 /**
@@ -15,13 +17,20 @@ interface CompactAccountLabelTextProps {
 export const CompactAccountLabelText: React.FC<CompactAccountLabelTextProps> = ({
   label,
   className = '',
+  privacyMask = true,
 }) => {
   const { head, domainSuffix } = splitCompactLabelParts(label);
+  const privacyAttr = privacyMask ? 'identity' : undefined;
   if (!domainSuffix) {
-    return <span className={`truncate ${className}`.trim()}>{head}</span>;
+    return (
+      <span data-privacy={privacyAttr} className={`truncate ${className}`.trim()}>
+        {head}
+      </span>
+    );
   }
   return (
     <span
+      data-privacy={privacyAttr}
       className={`inline-flex items-baseline min-w-0 max-w-full ${className}`.trim()}
     >
       <span className="truncate min-w-[2.5ch]">{head}</span>

@@ -6,6 +6,16 @@ export type TGSeamStyle =
   | 'twin-islands'
   | 'classic';
 
+export type TGSeamAutoMode = 'off' | 'on-launch' | 'daily' | 'adaptive';
+
+export interface TGSeamAutoOptionMeta {
+  key: TGSeamAutoMode;
+  shortZh: string;
+  shortEn: string;
+  descZh: string;
+  descEn: string;
+}
+
 export interface TGSeamOptionMeta {
   key: TGSeamStyle;
   code: '2' | '1' | '4' | '0';
@@ -19,10 +29,45 @@ export interface TGSeamOptionMeta {
 
 // v2 存储键：切换默认值为 floating-left（悬浮侧栏水晶岛），避免旧测试会话残留 v1 默认值覆盖
 export const TG_SEAM_STORAGE_KEY = 'mh_tg_seam_style_v2';
+export const TG_SEAM_AUTO_MODE_KEY = 'mh_tg_seam_auto_mode_v1';
+export const TG_SEAM_LAST_ROTATE_DATE_KEY = 'mh_tg_seam_last_rotate_date_v1';
+export const TG_SEAM_LAUNCH_ROTATED_SESSION_KEY = 'mh_tg_seam_launch_rotated_v1';
 export const TG_SEAM_LAB_HIDDEN_KEY = 'mh_tg_seam_lab_hidden_v2';
 export const TG_SEAM_CHANGE_EVENT = 'mh:tg-seam-style-change';
 
 export const DEFAULT_TG_SEAM_STYLE: TGSeamStyle = 'floating-left';
+export const DEFAULT_TG_SEAM_AUTO_MODE: TGSeamAutoMode = 'off';
+
+export const TG_SEAM_AUTO_OPTIONS: readonly TGSeamAutoOptionMeta[] = [
+  {
+    key: 'off',
+    shortZh: '关闭',
+    shortEn: 'Off',
+    descZh: '手动固定当前样式，仅在你主动点击或按快捷键时变更',
+    descEn: 'Keep the selected seam style fixed until you change it manually',
+  },
+  {
+    key: 'on-launch',
+    shortZh: '每次启动',
+    shortEn: 'On Launch',
+    descZh: '每次重新打开应用或新标签页时，自动轮换下一种衔接样式（同会话内不打扰）',
+    descEn: 'Rotate to the next seam style each time you open the app or a new tab',
+  },
+  {
+    key: 'daily',
+    shortZh: '每日一换',
+    shortEn: 'Daily',
+    descZh: '按本地日期每天自动轮换下一种样式，跨天回到窗口时无感切换',
+    descEn: 'Automatically rotate once per local calendar day when you return to the window',
+  },
+  {
+    key: 'adaptive',
+    shortZh: '智能适配',
+    shortEn: 'Adaptive',
+    descZh: '有壁纸时深色用「悬浮左岛」/ 浅色用「对称双岛」；无壁纸时深色用「渐融无界」/ 浅色用「经典细线」',
+    descEn: 'Wallpaper: Floating Rail (dark) / Twin Islands (light); Solid canvas: Atmospheric (dark) / Classic (light)',
+  },
+] as const;
 
 export const TG_SEAM_OPTIONS: readonly TGSeamOptionMeta[] = [
   {
@@ -123,6 +168,145 @@ export function resolveSeamShortcutDigit(
   return null;
 }
 
+export function normalizeTGSeamAutoMode(raw: unknown): TGSeamAutoMode {
+  if (typeof raw !== 'string') return DEFAULT_TG_SEAM_AUTO_MODE;
+  const val = raw.trim().toLowerCase();
+  if (val === 'on-launch' || val === 'launch') return 'on-launch';
+  if (val === 'daily' || val === 'day') return 'daily';
+  if (val === 'adaptive' || val === 'auto' || val === 'smart') return 'adaptive';
+  return 'off';
+}
+
+export function getNextTGSeamStyle(current: TGSeamStyle): TGSeamStyle {
+  const idx = TG_SEAM_OPTIONS.findIndex((o) => o.key === current);
+  if (idx < 0) return TG_SEAM_OPTIONS[0].key;
+  return TG_SEAM_OPTIONS[(idx + 1) % TG_SEAM_OPTIONS.length].key;
+}
+
+export function formatLocalDateKey(now: Date = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export interface TGSeamAdaptiveContext {
+  wallpaperActive: boolean;
+  isDark: boolean;
+}
+
+export function resolveAdaptiveTGSeamStyle(
+  ctx: TGSeamAdaptiveContext
+): TGSeamStyle {
+  if (ctx.wallpaperActive) {
+    return ctx.isDark ? 'floating-left' : 'twin-islands';
+  }
+  return ctx.isDark ? 'atmospheric' : 'classic';
+}
+
+export interface TGSeamAutoEvalInput {
+  currentStyle: TGSeamStyle;
+  autoMode: TGSeamAutoMode;
+  lastRotateDate: string | null;
+  launchRotated: boolean;
+  todayKey: string;
+  adaptiveCtx: TGSeamAdaptiveContext;
+  hasQueryOverride?: boolean;
+}
+
+export interface TGSeamAutoEvalResult {
+  nextStyle: TGSeamStyle;
+  changed: boolean;
+  nextLastRotateDate: string | null;
+  markLaunchRotated: boolean;
+}
+
+export function evaluateTGSeamAutoSwitch(
+  input: TGSeamAutoEvalInput
+): TGSeamAutoEvalResult {
+  const {
+    currentStyle,
+    autoMode,
+    lastRotateDate,
+    launchRotated,
+    todayKey,
+    adaptiveCtx,
+    hasQueryOverride,
+  } = input;
+
+  if (hasQueryOverride || autoMode === 'off') {
+    return {
+      nextStyle: currentStyle,
+      changed: false,
+      nextLastRotateDate: lastRotateDate,
+      markLaunchRotated: launchRotated,
+    };
+  }
+
+  if (autoMode === 'adaptive') {
+    const target = resolveAdaptiveTGSeamStyle(adaptiveCtx);
+    return {
+      nextStyle: target,
+      changed: target !== currentStyle,
+      nextLastRotateDate: lastRotateDate,
+      markLaunchRotated: launchRotated,
+    };
+  }
+
+  if (autoMode === 'on-launch') {
+    if (launchRotated) {
+      return {
+        nextStyle: currentStyle,
+        changed: false,
+        nextLastRotateDate: lastRotateDate,
+        markLaunchRotated: true,
+      };
+    }
+    const target = getNextTGSeamStyle(currentStyle);
+    return {
+      nextStyle: target,
+      changed: target !== currentStyle,
+      nextLastRotateDate: lastRotateDate,
+      markLaunchRotated: true,
+    };
+  }
+
+  // autoMode === 'daily'
+  if (lastRotateDate === todayKey) {
+    return {
+      nextStyle: currentStyle,
+      changed: false,
+      nextLastRotateDate: lastRotateDate,
+      markLaunchRotated: launchRotated,
+    };
+  }
+  // 首次初始化日期为空时仅记录今天作为基准，不突兀跳变；已记录过旧日期则跨天轮换
+  if (!lastRotateDate) {
+    return {
+      nextStyle: currentStyle,
+      changed: false,
+      nextLastRotateDate: todayKey,
+      markLaunchRotated: launchRotated,
+    };
+  }
+  const target = getNextTGSeamStyle(currentStyle);
+  return {
+    nextStyle: target,
+    changed: target !== currentStyle,
+    nextLastRotateDate: todayKey,
+    markLaunchRotated: launchRotated,
+  };
+}
+
+export function readTGSeamAutoMode(): TGSeamAutoMode {
+  if (typeof window === 'undefined') return DEFAULT_TG_SEAM_AUTO_MODE;
+  try {
+    return normalizeTGSeamAutoMode(localStorage.getItem(TG_SEAM_AUTO_MODE_KEY));
+  } catch {
+    return DEFAULT_TG_SEAM_AUTO_MODE;
+  }
+}
+
 export function readTGSeamStyle(): TGSeamStyle {
   if (typeof window === 'undefined') return DEFAULT_TG_SEAM_STYLE;
   const { styleOverride } = parseTGSeamQueryOverride(window.location.search);
@@ -141,11 +325,27 @@ export function readTGSeamStyle(): TGSeamStyle {
   }
 }
 
-export function writeTGSeamStyle(next: TGSeamStyle): TGSeamStyle {
+export function writeTGSeamStyle(
+  next: TGSeamStyle,
+  opts?: { fromManual?: boolean }
+): TGSeamStyle {
   const normalized = normalizeTGSeamStyle(next);
+  const fromManual = opts?.fromManual !== false;
   if (typeof window !== 'undefined') {
     try {
       localStorage.setItem(TG_SEAM_STORAGE_KEY, normalized);
+      if (fromManual) {
+        const curAuto = readTGSeamAutoMode();
+        if (curAuto === 'adaptive') {
+          // 智能适配模式下用户主动指定样式，自动退回手动固定避免被环境覆盖
+          localStorage.setItem(TG_SEAM_AUTO_MODE_KEY, 'off');
+        } else if (curAuto === 'daily') {
+          // 每日轮换模式下手动挑选样式，记为今日基准，明天继续顺次轮换
+          localStorage.setItem(TG_SEAM_LAST_ROTATE_DATE_KEY, formatLocalDateKey());
+        } else if (curAuto === 'on-launch') {
+          sessionStorage.setItem(TG_SEAM_LAUNCH_ROTATED_SESSION_KEY, '1');
+        }
+      }
     } catch {
       // ignore
     }
@@ -155,4 +355,78 @@ export function writeTGSeamStyle(next: TGSeamStyle): TGSeamStyle {
     window.dispatchEvent(new Event(TG_SEAM_CHANGE_EVENT));
   }
   return normalized;
+}
+
+export function writeTGSeamAutoMode(
+  next: TGSeamAutoMode,
+  adaptiveCtx?: TGSeamAdaptiveContext
+): TGSeamAutoMode {
+  const normalized = normalizeTGSeamAutoMode(next);
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(TG_SEAM_AUTO_MODE_KEY, normalized);
+      if (normalized === 'on-launch') {
+        // 开启“每次启动”时标记当前会话已就绪，从下次启动起开始轮换
+        sessionStorage.setItem(TG_SEAM_LAUNCH_ROTATED_SESSION_KEY, '1');
+      } else if (normalized === 'daily') {
+        // 开启“每日一换”时以今天为基准日期，次日自动轮换
+        localStorage.setItem(TG_SEAM_LAST_ROTATE_DATE_KEY, formatLocalDateKey());
+      } else if (normalized === 'adaptive' && adaptiveCtx) {
+        const target = resolveAdaptiveTGSeamStyle(adaptiveCtx);
+        localStorage.setItem(TG_SEAM_STORAGE_KEY, target);
+        if (typeof document !== 'undefined') {
+          document.documentElement.setAttribute('data-mh-tg-seam', target);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    window.dispatchEvent(new Event(TG_SEAM_CHANGE_EVENT));
+  }
+  return normalized;
+}
+
+export function applyTGSeamAutoSwitchIfNeeded(
+  adaptiveCtx: TGSeamAdaptiveContext
+): TGSeamStyle {
+  const currentStyle = readTGSeamStyle();
+  if (typeof window === 'undefined') return currentStyle;
+
+  const { styleOverride } = parseTGSeamQueryOverride(window.location.search);
+  const autoMode = readTGSeamAutoMode();
+  let lastRotateDate: string | null = null;
+  let launchRotated = false;
+  try {
+    lastRotateDate = localStorage.getItem(TG_SEAM_LAST_ROTATE_DATE_KEY);
+    launchRotated =
+      sessionStorage.getItem(TG_SEAM_LAUNCH_ROTATED_SESSION_KEY) === '1';
+  } catch {
+    // ignore
+  }
+
+  const evalRes = evaluateTGSeamAutoSwitch({
+    currentStyle,
+    autoMode,
+    lastRotateDate,
+    launchRotated,
+    todayKey: formatLocalDateKey(),
+    adaptiveCtx,
+    hasQueryOverride: Boolean(styleOverride),
+  });
+
+  try {
+    if (evalRes.nextLastRotateDate !== lastRotateDate && evalRes.nextLastRotateDate) {
+      localStorage.setItem(TG_SEAM_LAST_ROTATE_DATE_KEY, evalRes.nextLastRotateDate);
+    }
+    if (evalRes.markLaunchRotated && !launchRotated) {
+      sessionStorage.setItem(TG_SEAM_LAUNCH_ROTATED_SESSION_KEY, '1');
+    }
+  } catch {
+    // ignore
+  }
+
+  if (evalRes.changed) {
+    return writeTGSeamStyle(evalRes.nextStyle, { fromManual: false });
+  }
+  return currentStyle;
 }

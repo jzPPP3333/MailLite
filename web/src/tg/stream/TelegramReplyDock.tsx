@@ -174,11 +174,12 @@ interface TelegramReplyDockProps {
   latestVerifyMessage: ChatBubbleMessage | null;
   copiedId: string | number | null;
   quotedMsg: ChatBubbleMessage | null;
+  quotedSelectionNonce?: number;
   replyInputRef: React.RefObject<HTMLTextAreaElement | null>;
   inspectorOpen?: boolean;
   presetSubjectRequest?: { text: string; nonce: number } | null;
   onToggleInspector?: () => void;
-  onClearQuotedMsg: () => void;
+  onClearQuotedMsg: (targetIdentity?: string) => void;
   onJumpToMessage?: (targetId: number) => void;
   onPreviewQuotedAttachment?: (messageId: number, att: Attachment) => void;
   onCopyTextWithKey: (val: string, key: string | number) => void;
@@ -216,6 +217,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   latestVerifyMessage,
   copiedId,
   quotedMsg,
+  quotedSelectionNonce,
   replyInputRef,
   inspectorOpen,
   presetSubjectRequest,
@@ -233,7 +235,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const subjectInputRef = useRef<HTMLInputElement | null>(null);
   const recipientInputRef = useRef<HTMLInputElement | null>(null);
-  const lastAppliedQuotedIdRef = useRef<number | null>(null);
+  const lastAppliedQuoteNonceRef = useRef<number>(quotedSelectionNonce ?? 0);
   const lastAppliedPresetNonceRef = useRef<number>(0);
 
   const [replyFromAccountId, setReplyFromAccountId] = useState<number>(0);
@@ -341,7 +343,6 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     setIsDraggingFiles(false);
     userEditedReplyFromRef.current = false;
     userEditedSubjectRef.current = false;
-    lastAppliedQuotedIdRef.current = null;
 
     if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
       const targetIdentity = chatIdentity;
@@ -538,6 +539,12 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
 
   const latestReplyFilesRef = useRef<File[]>(replyFiles);
   latestReplyFilesRef.current = replyFiles;
+  const latestReplyTextRef = useRef<string>(replyText);
+  latestReplyTextRef.current = replyText;
+  const latestFeedbackVersionRef = useRef<
+    FeedbackVersionSelection | undefined
+  >(persistedFeedbackVersion);
+  latestFeedbackVersionRef.current = persistedFeedbackVersion;
 
   const applyReplyFilesUpdate = (updater: (prev: File[]) => File[]) => {
     setReplyFiles((prev) => {
@@ -651,7 +658,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
 
   const handleToggleNewTopic = () => {
     if (!isNewTopicMode) {
-      onClearQuotedMsg();
+      onClearQuotedMsg(chatIdentity);
       setIsNewTopicMode(true);
       userEditedSubjectRef.current = false;
       setReplySubject('');
@@ -691,22 +698,35 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   };
 
   // 主动点击引用某条具体消息时，退出新话题模式，同步发件号、清除手改收件人（自动回退至 quotedMsg 的 Reply-To）；
-  // 主题框默认保持为空，由 defaultContinuedSubject 作为占位与留空回退的 Re: 主题，方便直接改写新主题
+  // 主题框默认保持为空，由 defaultContinuedSubject 作为占位与留空回退的 Re: 主题，方便直接改写新主题；
+  // 切换会话恢复已保存的引用时仅保持回复模式，不覆盖草稿中用户已手改的主题。
   useEffect(() => {
     if (!quotedMsg) {
-      lastAppliedQuotedIdRef.current = null;
       return;
     }
     setIsNewTopicMode(false);
-    userEditedReplyFromRef.current = false;
-    setManualReplyTo(null);
-    if (quotedMsg.account_id) {
-      setReplyFromAccountId(quotedMsg.account_id);
-    }
-    if (lastAppliedQuotedIdRef.current !== quotedMsg.id) {
-      lastAppliedQuotedIdRef.current = quotedMsg.id;
+    if (
+      quotedSelectionNonce !== undefined &&
+      quotedSelectionNonce > 0 &&
+      lastAppliedQuoteNonceRef.current !== quotedSelectionNonce
+    ) {
+      lastAppliedQuoteNonceRef.current = quotedSelectionNonce;
+      userEditedReplyFromRef.current = false;
+      setManualReplyTo(null);
+      if (quotedMsg.account_id) {
+        setReplyFromAccountId(quotedMsg.account_id);
+      }
       userEditedSubjectRef.current = false;
       setReplySubject('');
+      if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
+        writeReplyDockDraft(
+          chatIdentity,
+          latestReplyTextRef.current,
+          '',
+          latestReplyFilesRef.current.length,
+          latestFeedbackVersionRef.current
+        );
+      }
       const nextSubj = formatReplySubject(quotedMsg.subject);
       if (nextSubj) {
         setSendErr('');
@@ -714,7 +734,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         setTimeout(() => subjectInputRef.current?.focus(), 30);
       }
     }
-  }, [quotedMsg]);
+  }, [quotedMsg, quotedSelectionNonce, chatIdentity, isOTPBot]);
 
   // 自动匹配最合理的发件邮箱账号（回复目标地址已由 resolvedAutoReplyTo 在渲染期同步派生，零跨会话首帧闪屏）
   useEffect(() => {
@@ -856,16 +876,16 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         attachments: atts,
       });
 
-      // 发送成功后立即清除原会话的未发草稿（含截图附件），并自动续接当前最新会话主题支持连续追发
+      // 发送成功后立即清除原会话的未发草稿（含截图附件与引用目标），并自动续接当前最新会话主题支持连续追发
       replyLoadGenRef.current += 1;
       clearReplyDockDraft(originIdentity);
+      onClearQuotedMsg(originIdentity);
 
       const stillInOriginChat =
         latestChatIdentityRef.current === originIdentity;
       if (stillInOriginChat) {
         setReplyText('');
         setReplyFiles([]);
-        onClearQuotedMsg();
         setIsNewTopicMode(false);
         userEditedSubjectRef.current = false;
         setReplySubject('');
@@ -1070,7 +1090,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         className={`pointer-events-auto tg-dock-shrinkable-island relative rounded-[24px] tg-floating-island border ${
           isDraggingFiles
             ? 'border-dashed border-2 border-tg-accent ring-2 ring-tg-accent/20'
-            : 'border-black/[0.10] dark:border-white/[0.14] focus-within:border-tg-accent/40 dark:focus-within:border-tg-accent-soft/45'
+            : 'border-black/[0.10] dark:border-white/[0.14] focus-within:border-tg-accent/50 dark:focus-within:border-tg-accent-soft/55'
         }`}
       >
         {/* 必填主题行 + 零增高折叠路由胶囊（发/收件与反馈版本收纳进上弹浮层）+ 独立写信窗入口 */}
@@ -1665,7 +1685,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
 
               <button
                 type="button"
-                onClick={onClearQuotedMsg}
+                onClick={() => onClearQuotedMsg(chatIdentity)}
                 title={tr('取消引用', 'Clear quote')}
                 aria-label={tr('取消引用', 'Clear quote')}
                 className="p-1 rounded-full text-[#8e8e93] hover:text-[#1d1d1f] hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.10] shrink-0 transition-colors cursor-pointer"
@@ -1709,6 +1729,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
           <textarea
             ref={replyInputRef}
             rows={1}
+            data-privacy="content"
             value={replyText}
             onChange={(e) => updateDraftText(e.target.value)}
             onPaste={(e) => {

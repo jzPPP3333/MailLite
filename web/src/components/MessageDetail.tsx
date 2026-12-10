@@ -952,7 +952,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
 
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex items-baseline justify-between gap-3">
-                  <h1 className="text-[17px] font-bold text-[#1d1d1f] dark:text-tg-text leading-snug break-words">
+                  <h1
+                    data-privacy="content"
+                    className="text-[17px] font-bold text-[#1d1d1f] dark:text-tg-text leading-snug break-words"
+                  >
                     {activeMail.subject || tr('（无主题）', '(No subject)')}
                   </h1>
                   <span className="text-xs text-slate-400 dark:text-tg-subtle tabular-nums shrink-0">
@@ -965,7 +968,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
 
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-tg-muted">
                   <span className="inline-flex items-center gap-1.5 truncate max-w-full">
-                    <strong className="font-semibold text-slate-800 dark:text-tg-text">
+                    <strong
+                      data-privacy="identity"
+                      className="font-semibold text-slate-800 dark:text-tg-text"
+                    >
                       {routeDisplay.detail.senderPrimary}
                     </strong>
                     {isFromFeedbackBot && (
@@ -974,7 +980,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                       </span>
                     )}
                     {routeDisplay.detail.senderEmail && (
-                      <span className="text-slate-400 dark:text-tg-subtle">
+                      <span
+                        data-privacy="identity"
+                        className="text-slate-400 dark:text-tg-subtle"
+                      >
                         &lt;{routeDisplay.detail.senderEmail}&gt;
                       </span>
                     )}
@@ -985,6 +994,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                   <span className="inline-flex flex-wrap items-center gap-1.5 text-[11.2px]">
                     <span>{routeDisplay.detail.recipientLabel}</span>
                     <strong
+                      data-privacy="identity"
                       className={`font-medium px-1.5 py-0.5 rounded-[5px] ${
                         IS_LITE_EDITION
                           ? 'text-emerald-700 bg-emerald-50 dark:text-emerald-300 dark:bg-emerald-500/18'
@@ -999,7 +1009,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                       </span>
                     )}
                     {routeDisplay.detail.originalToNote && (
-                      <span className="inline-flex items-center gap-1 text-slate-500 dark:text-tg-muted">
+                      <span
+                        data-privacy="identity"
+                        className="inline-flex items-center gap-1 text-slate-500 dark:text-tg-muted"
+                      >
                         <span>
                           {tr(
                             `（${routeDisplay.detail.originalToNote}）`,
@@ -1014,7 +1027,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                       </span>
                     )}
                     {routeDisplay.detail.outboundViaAccountNote && (
-                      <span className="text-slate-400 dark:text-tg-subtle">
+                      <span
+                        data-privacy="identity"
+                        className="text-slate-400 dark:text-tg-subtle"
+                      >
                         · {routeDisplay.detail.outboundViaAccountNote}
                       </span>
                     )}
@@ -1038,7 +1054,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                     <span className="font-medium text-slate-600 dark:text-tg-text/90">
                       {tr('抄送 (Cc):', 'Cc:')}
                     </span>{' '}
-                    <span>{activeMail.cc_address}</span>
+                    <span data-privacy="identity">{activeMail.cc_address}</span>
                   </div>
                 )}
 
@@ -1056,7 +1072,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                         <span className="font-medium text-slate-600 dark:text-slate-300">
                           {tr('回复至 (Reply-To):', 'Reply-To:')}
                         </span>{' '}
-                        <span>{rtJoined}</span>
+                        <span data-privacy="identity">{rtJoined}</span>
                       </div>
                     );
                   })()}
@@ -1067,7 +1083,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
               <div className="flex items-start justify-between gap-2 text-sm text-slate-900 dark:text-tg-text bg-tg-accent/[0.08] dark:bg-tg-accent/[0.16] border border-tg-accent/20 dark:border-tg-accent/35 px-3 py-1.5 rounded-lg">
                 <div className="flex items-start gap-2 min-w-0">
                   <Languages className="w-4 h-4 text-tg-accent dark:text-tg-accent-soft shrink-0 mt-0.5" />
-                  <span className="font-medium break-words">
+                  <span
+                    data-privacy="content"
+                    className="font-medium break-words"
+                  >
                     {translatedSubject}
                   </span>
                 </div>
@@ -1100,7 +1119,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                 {activeMail.otp_code && (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[6px] bg-emerald-50 dark:bg-emerald-500/16 border border-emerald-200 dark:border-emerald-500/30 text-emerald-900 dark:text-emerald-200 font-semibold">
                     <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <span className="font-mono text-[13px] tracking-wider font-bold">
+                    <span
+                      data-privacy="otp"
+                      className="font-mono text-[13px] tracking-wider font-bold"
+                    >
                       {activeMail.otp_code}
                     </span>
                     <button
@@ -1275,7 +1297,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                   />
                 )
               ) : (
-                <pre className="whitespace-pre-wrap break-words font-sans text-sm text-[#1d1d1f] dark:text-tg-text leading-relaxed">
+                <pre
+                  data-privacy="content"
+                  className="whitespace-pre-wrap break-words font-sans text-sm text-[#1d1d1f] dark:text-tg-text leading-relaxed"
+                >
                   {splitPlainTextWithLinks(
                     showTranslated
                       ? transMode === 'bilingual' && detail.text_body

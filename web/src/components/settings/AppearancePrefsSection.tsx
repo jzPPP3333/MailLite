@@ -17,8 +17,18 @@ import {
   normalizeAttachmentThumbHeight,
   resolveAttachmentThumbPresetKey,
 } from '../../utils/attachmentPreview';
+import {
+  BUBBLE_MAX_HEIGHT_DEFAULT,
+  BUBBLE_MAX_HEIGHT_MAX,
+  BUBBLE_MAX_HEIGHT_MIN,
+  BUBBLE_MAX_HEIGHT_PRESETS,
+  BUBBLE_MAX_HEIGHT_STEP,
+  normalizeBubbleMaxHeight,
+  resolveBubbleMaxHeightPresetKey,
+} from '../../utils/bubbleHeight';
 import { useTGSeamStyle } from '../../hooks/useTGSeamStyle';
-import { TG_SEAM_OPTIONS } from '../../utils/tgSeamPrefs';
+import { TG_SEAM_AUTO_OPTIONS, TG_SEAM_OPTIONS } from '../../utils/tgSeamPrefs';
+import { PrivacyMaskPrefsCard } from './PrivacyMaskPrefsCard';
 import { WallpaperPrefsCard } from './WallpaperPrefsCard';
 
 export interface AppearancePrefsSectionProps {
@@ -33,21 +43,37 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
   const { tr } = useI18n();
   const {
     attachmentThumbHeight,
+    bubbleMaxHeight,
+    collapseLongBubbles,
     setAttachmentThumbHeight,
+    setBubbleMaxHeight,
+    setCollapseLongBubbles,
   } = useMailDisplayPrefs();
-  const { seamStyle, setSeamStyle } = useTGSeamStyle();
+  const { seamStyle, setSeamStyle, autoMode, setAutoMode } = useTGSeamStyle();
 
   const [thumbHeightDraft, setThumbHeightDraft] = useState(() =>
     String(attachmentThumbHeight)
+  );
+  const [bubbleHeightDraft, setBubbleHeightDraft] = useState(() =>
+    String(bubbleMaxHeight)
   );
 
   useEffect(() => {
     setThumbHeightDraft(String(attachmentThumbHeight));
   }, [attachmentThumbHeight]);
 
+  useEffect(() => {
+    setBubbleHeightDraft(String(bubbleMaxHeight));
+  }, [bubbleMaxHeight]);
+
   const activeThumbPreset = useMemo(
     () => resolveAttachmentThumbPresetKey(attachmentThumbHeight),
     [attachmentThumbHeight]
+  );
+
+  const activeBubbleHeightPreset = useMemo(
+    () => resolveBubbleMaxHeightPresetKey(bubbleMaxHeight),
+    [bubbleMaxHeight]
   );
 
   const previewThumbMetrics = useMemo(
@@ -71,10 +97,29 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
     setThumbHeightDraft(String(normalized));
   };
 
+  const commitBubbleHeightDraft = () => {
+    const trimmed = bubbleHeightDraft.trim();
+    if (!trimmed) {
+      setBubbleHeightDraft(String(bubbleMaxHeight));
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setBubbleHeightDraft(String(bubbleMaxHeight));
+      return;
+    }
+    const normalized = normalizeBubbleMaxHeight(parsed);
+    setBubbleMaxHeight(normalized);
+    setBubbleHeightDraft(String(normalized));
+  };
+
   return (
     <>
       {/* 0. 自定义背景壁纸与双视图微透调节 */}
       <WallpaperPrefsCard />
+
+      {/* 0.25 隐私屏蔽（截屏与录屏分享） */}
+      <PrivacyMaskPrefsCard />
 
       {/* 0.5 TeleMail (/tg) 左栏与中栏交界衔接样式 */}
       <div className="space-y-2">
@@ -117,6 +162,45 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
               </p>
             );
           })()}
+
+          {/* 自动切换策略（极简一行，开启后展开说明） */}
+          <div className="pt-2 mt-1 border-t border-slate-200/70 dark:border-tg-border/70 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                {tr('自动切换', 'Auto Switch')}
+              </span>
+              <div className="inline-flex items-center bg-slate-200/70 dark:bg-tg-panel/90 p-0.5 rounded-lg">
+                {TG_SEAM_AUTO_OPTIONS.map((opt) => {
+                  const active = autoMode === opt.key;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setAutoMode(opt.key)}
+                      aria-pressed={active}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
+                          : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {tr(opt.shortZh, opt.shortEn)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {autoMode !== 'off' && (() => {
+              const curAuto =
+                TG_SEAM_AUTO_OPTIONS.find((o) => o.key === autoMode) ||
+                TG_SEAM_AUTO_OPTIONS[0];
+              return (
+                <p className="px-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {tr(curAuto.descZh, curAuto.descEn)}
+                </p>
+              );
+            })()}
+          </div>
         </div>
       </div>
 
@@ -359,6 +443,163 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
               )}
             </p>
           </div>
+      </div>
+
+      {/* 1.5 TeleMail 消息气泡最大折叠高度 */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label
+            htmlFor="mh-bubble-max-height-range"
+            className="font-semibold text-slate-900 dark:text-slate-100 text-sm"
+          >
+            {tr('消息气泡最大高度', 'Message Bubble Max Height')}
+          </label>
+          <div className="flex items-center bg-slate-100 dark:bg-tg-input p-1 rounded-xl">
+            {BUBBLE_MAX_HEIGHT_PRESETS.map((preset) => {
+              const active =
+                collapseLongBubbles && activeBubbleHeightPreset === preset.key;
+              const label =
+                preset.key === 'compact'
+                  ? tr('小', 'Small')
+                  : preset.key === 'standard'
+                  ? tr('中', 'Medium')
+                  : tr('大', 'Large');
+              return (
+                <button
+                  key={preset.key}
+                  type="button"
+                  onClick={() => {
+                    if (!collapseLongBubbles) setCollapseLongBubbles(true);
+                    setBubbleMaxHeight(preset.height);
+                  }}
+                  title={`${label} (${preset.height}px)`}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-slate-50/90 dark:bg-tg-input/70 border border-slate-200/80 dark:border-tg-border px-3 py-2.5 space-y-2.5">
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
+              {tr('默认展开完整正文（不自动折叠）', 'Always expand full body (disable auto-collapse)')}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={!collapseLongBubbles}
+              onClick={() => setCollapseLongBubbles(!collapseLongBubbles)}
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                !collapseLongBubbles
+                  ? 'bg-tg-accent'
+                  : 'bg-slate-300 dark:bg-slate-600'
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                  !collapseLongBubbles ? 'translate-x-4.5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </label>
+
+          <div
+            className={`flex items-center gap-2.5 transition-opacity ${
+              collapseLongBubbles ? '' : 'opacity-45'
+            }`}
+          >
+            <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+              {BUBBLE_MAX_HEIGHT_MIN}px
+            </span>
+            <input
+              id="mh-bubble-max-height-range"
+              type="range"
+              min={BUBBLE_MAX_HEIGHT_MIN}
+              max={BUBBLE_MAX_HEIGHT_MAX}
+              step={BUBBLE_MAX_HEIGHT_STEP}
+              value={bubbleMaxHeight}
+              disabled={!collapseLongBubbles}
+              onChange={(e) => setBubbleMaxHeight(Number(e.target.value))}
+              aria-label={tr(
+                '自定义消息气泡最大高度（像素）',
+                'Custom message bubble max height in pixels'
+              )}
+              className="flex-1 h-1.5 rounded-lg accent-blue-600 dark:accent-sky-400 cursor-pointer disabled:cursor-not-allowed"
+            />
+            <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+              {BUBBLE_MAX_HEIGHT_MAX}px
+            </span>
+
+            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-tg-border-strong bg-white dark:bg-tg-panel px-2 py-1 focus-within:border-tg-accent shrink-0">
+              <input
+                type="text"
+                inputMode="numeric"
+                value={bubbleHeightDraft}
+                disabled={!collapseLongBubbles}
+                onChange={(e) => {
+                  const cleaned = e.target.value.replace(/[^\d]/g, '').slice(0, 4);
+                  setBubbleHeightDraft(cleaned);
+                  if (cleaned !== '') {
+                    const num = Number(cleaned);
+                    if (
+                      num >= BUBBLE_MAX_HEIGHT_MIN &&
+                      num <= BUBBLE_MAX_HEIGHT_MAX
+                    ) {
+                      setBubbleMaxHeight(num);
+                    }
+                  }
+                }}
+                onBlur={commitBubbleHeightDraft}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitBubbleHeightDraft();
+                    e.currentTarget.blur();
+                  }
+                }}
+                aria-label={tr('气泡最大高度像素值', 'Bubble max height in pixels')}
+                className="w-10 bg-transparent text-right text-xs font-semibold text-slate-800 dark:text-slate-100 tabular-nums outline-none disabled:cursor-not-allowed"
+              />
+              <span className="ml-0.5 text-[11px] text-slate-400 dark:text-slate-500 select-none">
+                px
+              </span>
+            </div>
+
+            {collapseLongBubbles && bubbleMaxHeight !== BUBBLE_MAX_HEIGHT_DEFAULT && (
+              <button
+                type="button"
+                onClick={() => setBubbleMaxHeight(BUBBLE_MAX_HEIGHT_DEFAULT)}
+                title={tr(
+                  `恢复默认 (${BUBBLE_MAX_HEIGHT_DEFAULT}px)`,
+                  `Reset to default (${BUBBLE_MAX_HEIGHT_DEFAULT}px)`
+                )}
+                aria-label={tr('恢复默认气泡高度', 'Reset default bubble height')}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+            {collapseLongBubbles
+              ? tr(
+                  '控制 TeleMail 长邮件气泡默认折叠高度（同时适用于富文本与纯文本），超出后显示“展开全文”。',
+                  'Sets default collapsed height for long messages in TeleMail (both rich and plain text); longer messages show an expand button.'
+                )
+              : tr(
+                  '已开启默认展开完整正文，长邮件气泡不再按高度自动折叠（超大邮件仍可按需加载全文）。',
+                  'Auto-collapse is off: long message bubbles render in full by default (very large server-truncated emails still load on demand).'
+                )}
+          </p>
+        </div>
       </div>
 
       {/* 2. 外文翻译与隐私保护（仅 Full 完整版展示） */}

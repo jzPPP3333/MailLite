@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive, ArrowDown, ArrowUp, Bug, Check, Copy, ExternalLink, Folder, HelpCircle,
   KeyRound, Lightbulb, Loader2, Mail, MessageSquare, MoreHorizontal, Radio,
@@ -80,7 +80,10 @@ import { resolveAccountCompactLabel } from '../utils/accountCompactLabel';
 import { TelegramReplyDock } from './stream/TelegramReplyDock';
 import {
   buildReplyLookupIndex,
+  clearQuotedReplyDraft,
   resolveBubbleReplyTarget,
+  resolveEffectiveQuotedMessage,
+  writeQuotedReplyDraft,
 } from '../utils/tgReplyQuote';
 import {
   TelegramBotComposer,
@@ -212,9 +215,13 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     defaultBodyMode,
     allowRemoteImages,
     attachmentThumbHeight,
+    bubbleMaxHeight,
+    collapseLongBubbles,
     setDefaultBodyMode,
     setAllowRemoteImages,
     setAttachmentThumbHeight,
+    setBubbleMaxHeight,
+    setCollapseLongBubbles,
   } = useMailDisplayPrefs();
   const orderedMessages = useMemo(() => [...messagesDesc].reverse(), [messagesDesc]);
   const replyLookupIndex = useMemo(
@@ -329,10 +336,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   const [newBelowCount, setNewBelowCount] = useState(0);
   const [searchBarOpen, setSearchBarOpen] = useState(false);
   const [bubbleCtxMenu, setBubbleCtxMenu] = useState<BubbleContextMenuState | null>(null);
-  const [quotedState, setQuotedState] = useState<{
-    chatIdentity: string;
-    msg: ChatBubbleMessage;
-  } | null>(null);
+  const [quotedByChat, setQuotedByChat] = useState<
+    Record<string, ChatBubbleMessage | null>
+  >({});
+  const [quotedSelectionNonce, setQuotedSelectionNonce] = useState(0);
   const [richModeOverrideIds, setRichModeOverrideIds] = useState<Record<number, DefaultMailBodyMode>>({});
   const [previewTarget, setPreviewTarget] = useState<PreviewAttachmentTarget | null>(null);
   const [presetSubjectRequest, setPresetSubjectRequest] = useState<{
@@ -385,10 +392,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     return `sender:${activeChat.senderKey}`;
   }, [activeChat]);
 
-  const quotedMsg =
-    quotedState && quotedState.chatIdentity === chatIdentity
-      ? quotedState.msg
-      : null;
+  const quotedMsg = useMemo(
+    () =>
+      resolveEffectiveQuotedMessage(
+        chatIdentity,
+        quotedByChat,
+        orderedMessages
+      ),
+    [chatIdentity, quotedByChat, orderedMessages]
+  );
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -410,7 +422,6 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
-    setQuotedState(null);
     setPreviewTarget(null);
     setPresetSubjectRequest(null);
     setFullHTMLById({});
@@ -1462,9 +1473,22 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     }, 1800);
   };
 
+  const clearQuotedForChat = useCallback((targetIdentity?: string) => {
+    const id = targetIdentity || activeChatIdentityRef.current;
+    if (!id) return;
+    clearQuotedReplyDraft(id);
+    setQuotedByChat((prev) =>
+      Object.prototype.hasOwnProperty.call(prev, id) && prev[id] === null
+        ? prev
+        : { ...prev, [id]: null }
+    );
+  }, []);
+
   const handleQuoteReply = (msg: ChatBubbleMessage) => {
-    if (IS_LITE_EDITION) return;
-    setQuotedState({ chatIdentity, msg });
+    if (IS_LITE_EDITION || !chatIdentity) return;
+    writeQuotedReplyDraft(chatIdentity, msg);
+    setQuotedByChat((prev) => ({ ...prev, [chatIdentity]: msg }));
+    setQuotedSelectionNonce((n) => n + 1);
     setTimeout(() => replyInputRef.current?.focus(), 20);
   };
 
@@ -1980,6 +2004,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         accounts={accounts} accountScopeId={accountScopeId} linkedAccountIds={linkedAccountIds} latestOTPMessage={latestOTPMessage}
         copiedId={copiedId} chatDisplayMode={chatDisplayMode} defaultBodyMode={defaultBodyMode}
         allowRemoteImages={allowRemoteImages} attachmentThumbHeight={attachmentThumbHeight}
+        bubbleMaxHeight={bubbleMaxHeight} collapseLongBubbles={collapseLongBubbles}
         searchBarOpen={searchBarOpen} chatSearch={chatSearch}
         inspectorOpen={inspectorOpen}
         activeUnreadBanner={activeUnreadBanner}
@@ -1992,6 +2017,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         onChangeDefaultBodyMode={(mode) => { setRichModeOverrideIds({}); setDefaultBodyMode(mode); }}
         onToggleAllowRemoteImages={() => setAllowRemoteImages(!allowRemoteImages)}
         onChangeAttachmentThumbHeight={setAttachmentThumbHeight}
+        onChangeBubbleMaxHeight={setBubbleMaxHeight}
+        onToggleCollapseLongBubbles={() => setCollapseLongBubbles(!collapseLongBubbles)}
         onToggleSearchBar={() => {
           if (searchBarOpen && chatSearch) onChatSearchChange('');
           setSearchBarOpen((v) => !v);
@@ -2216,6 +2243,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                 fullText: fullTextById[msg.id],
                 fullHTML: fullHTMLById[msg.id],
                 fullTransHTML: fullTransHTMLById[msg.id],
+                bubbleMaxHeight,
+                collapseLongBubbles,
+                variant: chatDisplayMode,
               });
               const visibleAttachments = filterVisibleMessageAttachments(msg.attachments);
               const hasBubbleBodySection = Boolean(
@@ -2466,12 +2496,16 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                             />
                           )}
                           <div className="min-w-0">
-                            <div className="text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text break-words leading-snug">
+                            <div
+                              data-privacy="content"
+                              className="text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text break-words leading-snug"
+                            >
                               {isTranslatedOpen && msg.translated_subject
                                 ? msg.translated_subject
                                 : msg.subject || tr('（无主题）', '(No subject)')}
                             </div>
                             <div
+                              data-privacy="identity"
                               data-allhub-outbound-account={isOutbound ? msg.account_email : undefined}
                               className="text-[11.5px] text-[#86868b] dark:text-tg-muted truncate mt-0.5"
                             >
@@ -2533,6 +2567,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                         loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                         resolvedTheme={resolvedTheme}
                         allowRemoteImages={allowRemoteImages}
+                        bubbleMaxHeight={bubbleMaxHeight}
+                        collapseLongBubbles={collapseLongBubbles}
                         transErr={transErr}
                         copiedId={copiedId}
                         onToggleExpand={() => handleExpandText(msg, expanded)}
@@ -2554,7 +2590,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                     <div className="group/msg flex flex-col items-end">
                       {showRecipientHeader && (
                         <div className="mb-1 pr-11 flex items-center gap-1.5 text-[11px] text-[#86868b] dark:text-tg-subtle">
-                          <span data-allhub-outbound-account={msg.account_email} className="truncate">
+                          <span
+                            data-privacy="identity"
+                            data-allhub-outbound-account={msg.account_email}
+                            className="truncate"
+                          >
                             {tr(`发给 ${peerLabel}`, `To ${peerLabel}`)}
                           </span>
                         </div>
@@ -2585,7 +2625,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 >
                                   <div className="flex items-center gap-1.5 min-w-0">
                                     <Mail className="w-3.5 h-3.5 text-tg-accent-ink dark:text-tg-accent-soft shrink-0" />
-                                    <span className="text-[14.5px] font-semibold text-[#14263b] dark:text-white leading-snug break-words">
+                                    <span
+                                      data-privacy="content"
+                                      className="text-[14.5px] font-semibold text-[#14263b] dark:text-white leading-snug break-words"
+                                    >
                                       {isTranslatedOpen && msg.translated_subject
                                         ? msg.translated_subject
                                         : msg.subject}
@@ -2614,6 +2657,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
                                 allowRemoteImages={allowRemoteImages}
+                                bubbleMaxHeight={bubbleMaxHeight}
+                                collapseLongBubbles={collapseLongBubbles}
                                 transErr={transErr}
                                 copiedId={copiedId}
                                 hideAttachments={true}
@@ -2751,7 +2796,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                     <div className="group/msg flex flex-col items-start">
                       {showSenderHeader && (
                         <div className="mb-1 pl-11 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#6e6e73] dark:text-tg-muted max-w-full">
-                          <span className="truncate">
+                          <span data-privacy="identity" className="truncate">
                             {isOfficialSender
                               ? resolvedSenderName
                               : msg.otp_platform ||
@@ -2842,7 +2887,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 >
                                   <div className="flex items-center gap-1.5 min-w-0">
                                     <Mail className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted shrink-0" />
-                                    <span className="text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text leading-snug break-words">
+                                    <span
+                                      data-privacy="content"
+                                      className="text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text leading-snug break-words"
+                                    >
                                       {isTranslatedOpen && msg.translated_subject
                                         ? msg.translated_subject
                                         : msg.subject || tr('（无主题）', '(No subject)')}
@@ -2871,6 +2919,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
                                 allowRemoteImages={allowRemoteImages}
+                                bubbleMaxHeight={bubbleMaxHeight}
+                                collapseLongBubbles={collapseLongBubbles}
                                 transErr={transErr}
                                 copiedId={copiedId}
                                 hideInlineOTPActions={headerMeta.isOTPBot}
@@ -3181,10 +3231,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
             isOTPBot={headerMeta.isOTPBot} total={total} unreadInLoaded={unreadInLoaded}
             currentSenderThread={currentSenderThread} accounts={accounts} orderedMessages={orderedMessages}
             latestOTPMessage={latestOTPMessage} latestVerifyMessage={latestVerifyMessage}
-            copiedId={copiedId} quotedMsg={quotedMsg} replyInputRef={replyInputRef}
+            copiedId={copiedId} quotedMsg={quotedMsg} quotedSelectionNonce={quotedSelectionNonce} replyInputRef={replyInputRef}
             inspectorOpen={inspectorOpen} presetSubjectRequest={presetSubjectRequest}
             onToggleInspector={onToggleInspector}
-            onClearQuotedMsg={() => setQuotedState(null)}
+            onClearQuotedMsg={clearQuotedForChat}
             onJumpToMessage={handleJumpToMessage}
             onPreviewQuotedAttachment={(messageId, att) =>
               setPreviewTarget({
@@ -3223,7 +3273,12 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
           onToggleStar={onToggleStar}
           onToggleRead={onToggleRead}
           onChangeBodyMode={changeMessageBodyMode}
-          onDelete={onDeleteMessage}
+          onDelete={(target) => {
+            if (quotedMsg && quotedMsg.id === target.id) {
+              clearQuotedForChat(chatIdentity);
+            }
+            onDeleteMessage(target);
+          }}
         />
       )}
 
