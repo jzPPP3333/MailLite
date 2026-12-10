@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api/client';
 import { VideoThumbnailPreview } from '../../components/VideoThumbnailPreview';
 import { useI18n } from '../../i18n';
+import type { CompactAccountLike } from '../../utils/accountCompactLabel';
 import {
   buildBubbleReplyQuoteDisplay,
   type ResolvedReplyQuoteTarget,
@@ -11,6 +12,7 @@ interface TelegramBubbleReplyQuoteProps {
   target: ResolvedReplyQuoteTarget;
   variant: 'bubble-out' | 'bubble-in' | 'card';
   showAccountTag?: boolean;
+  accounts?: readonly CompactAccountLike[];
   onJumpToMessage: (targetId: number) => void;
 }
 
@@ -21,7 +23,7 @@ interface TelegramBubbleReplyQuoteProps {
  */
 export const TelegramBubbleReplyQuote: React.FC<
   TelegramBubbleReplyQuoteProps
-> = ({ target, variant, showAccountTag = false, onJumpToMessage }) => {
+> = ({ target, variant, showAccountTag = false, accounts, onJumpToMessage }) => {
   const { tr } = useI18n();
   const [failedMediaIds, setFailedMediaIds] = useState<Record<number, boolean>>(
     {}
@@ -35,10 +37,11 @@ export const TelegramBubbleReplyQuote: React.FC<
     () =>
       buildBubbleReplyQuoteDisplay(target, {
         showAccountTag,
+        accounts,
         failedMediaIds,
         tr,
       }),
-    [target, showAccountTag, failedMediaIds, tr]
+    [target, showAccountTag, accounts, failedMediaIds, tr]
   );
 
   const containerStyle =

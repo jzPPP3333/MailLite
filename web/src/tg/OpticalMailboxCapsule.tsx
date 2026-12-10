@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { CompactAccountLabelText } from '../components/CompactAccountLabelText';
 
 export interface OpticalCapsuleVisual {
   key: string;
@@ -88,7 +89,7 @@ export const OpticalMailboxCapsule: React.FC<OpticalMailboxCapsuleProps> = ({
   }, []);
 
   const isSmall = size === 'sm';
-  const maxLabelCls = isSmall ? 'max-w-[104px]' : 'max-w-[122px]';
+  const maxLabelCls = isSmall ? 'max-w-[148px]' : 'max-w-[168px]';
   const shellHeightCls = isSmall
     ? 'h-[23px] text-[10.5px]'
     : 'h-[26px] text-[11px]';
@@ -100,7 +101,7 @@ export const OpticalMailboxCapsule: React.FC<OpticalMailboxCapsuleProps> = ({
       <span className="inline-flex items-center justify-center shrink-0">
         {item.icon}
       </span>
-      <span className={`${maxLabelCls} truncate`}>{item.label}</span>
+      <CompactAccountLabelText label={item.label} className={maxLabelCls} />
       {item.suffix && (
         <span className="text-[10px] opacity-80 shrink-0">{item.suffix}</span>
       )}
