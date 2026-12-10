@@ -1070,7 +1070,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         className={`pointer-events-auto tg-dock-shrinkable-island relative rounded-[24px] tg-floating-island border ${
           isDraggingFiles
             ? 'border-dashed border-2 border-tg-accent ring-2 ring-tg-accent/20'
-            : 'border-black/[0.10] dark:border-white/[0.14] focus-within:border-tg-accent/40 dark:focus-within:border-tg-accent-soft/45'
+            : 'border-black/[0.10] dark:border-white/[0.14] focus-within:border-tg-accent/50 dark:focus-within:border-tg-accent-soft/55'
         }`}
       >
         {/* 必填主题行 + 零增高折叠路由胶囊（发/收件与反馈版本收纳进上弹浮层）+ 独立写信窗入口 */}

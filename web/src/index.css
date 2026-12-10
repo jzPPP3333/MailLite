@@ -858,19 +858,18 @@ html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg
     0 3px 8px rgba(0, 0, 0, 0.045),
     inset 0 1px 0 rgba(255, 255, 255, 0.82);
   transition:
-    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 0.22s ease,
-    border-color 0.22s ease,
-    background-color 0.22s ease;
+    box-shadow 0.18s ease,
+    border-color 0.18s ease,
+    background-color 0.18s ease;
 }
 
 .tg-floating-island:focus-within {
-  transform: translateY(-1px);
   background-color: rgba(255, 255, 255, 0.94);
   box-shadow:
-    0 18px 40px rgba(18, 115, 222, 0.11),
-    0 4px 10px rgba(0, 0, 0, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+    0 14px 34px rgba(0, 0, 0, 0.095),
+    0 3px 8px rgba(0, 0, 0, 0.045),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 0 0 2px rgba(18, 115, 222, 0.14);
 }
 
 .dark .tg-floating-island {
@@ -884,12 +883,12 @@ html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg
 }
 
 .dark .tg-floating-island:focus-within {
-  transform: translateY(-1px);
   background-color: rgba(38, 38, 42, 0.90);
   box-shadow:
-    0 22px 48px rgba(0, 0, 0, 0.58),
-    0 4px 12px rgba(18, 115, 222, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.13);
+    0 18px 42px rgba(0, 0, 0, 0.50),
+    0 4px 10px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.13),
+    0 0 0 2px rgba(56, 152, 255, 0.16);
 }
 
 /* TeleMail 顶栏功能表双向 GPU 锚点弹簧弹出（2A：开 240ms 轻弹 · 关 150ms 吸回 · 支持连点无缝折返） */
