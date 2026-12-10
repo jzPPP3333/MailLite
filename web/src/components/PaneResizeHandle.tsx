@@ -139,6 +139,40 @@ function resolveTgAnchorTrackCoords(
     : { top0: 12, right0: 12, top1: 10, right1: 14.5 };
 }
 
+function selectVisibleMorphElements(
+  paneEl: HTMLElement | null,
+  selector: string,
+  maxCount: number
+): HTMLElement[] {
+  if (!paneEl) return [];
+  const all = Array.from(paneEl.querySelectorAll<HTMLElement>(selector));
+  if (all.length <= maxCount) return all;
+
+  const scrollHost = paneEl.querySelector<HTMLElement>('.tg-pane-list-scroll');
+  if (!scrollHost) return all.slice(0, maxCount);
+
+  const vp = scrollHost.getBoundingClientRect();
+  if (vp.height <= 0) return all.slice(0, maxCount);
+
+  const minTop = vp.top - 180;
+  const maxBottom = vp.bottom + 180;
+  const picked: HTMLElement[] = [];
+
+  for (const el of all) {
+    if (!scrollHost.contains(el)) {
+      picked.push(el);
+    } else {
+      const r = el.getBoundingClientRect();
+      if (r.bottom >= minTop && r.top <= maxBottom) {
+        picked.push(el);
+      }
+    }
+    if (picked.length >= maxCount) break;
+  }
+
+  return picked.length > 0 ? picked : all.slice(0, maxCount);
+}
+
 function resolveTargetDomContext(
   handleEl: HTMLElement,
   slot: PaneSlotKind,
@@ -225,20 +259,16 @@ function resolveTargetDomContext(
         null,
       listTrackEl:
         paneEl?.querySelector<HTMLElement>('.tg-pane-list-track') ?? null,
-      detailCols: paneEl
-        ? Array.from(
-            paneEl.querySelectorAll<HTMLElement>(
-              '.tg-row-detail-col, .tg-list-full-only'
-            )
-          ).slice(0, 28)
-        : [],
-      railBadges: paneEl
-        ? Array.from(
-            paneEl.querySelectorAll<HTMLElement>(
-              '.tg-row-rail-badge, .tg-row-rail-pin'
-            )
-          ).slice(0, 24)
-        : [],
+      detailCols: selectVisibleMorphElements(
+        paneEl,
+        '.tg-row-detail-col, .tg-list-full-only',
+        40
+      ),
+      railBadges: selectVisibleMorphElements(
+        paneEl,
+        '.tg-row-rail-badge, .tg-row-rail-pin',
+        36
+      ),
       selectedRows: paneEl
         ? Array.from(
             paneEl.querySelectorAll<HTMLElement>(
@@ -989,8 +1019,15 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
   const [dragging, setDragging] = useState(false);
   const handleRef = useRef<HTMLDivElement | null>(null);
   const pillRef = useRef<HTMLSpanElement | null>(null);
-  const cleanupDragRef = useRef<(() => void) | null>(null);
+  const cleanupDragRef = useRef<((mode?: 'cancel' | 'unmount') => void) | null>(
+    null
+  );
   const activeSpringRef = useRef<ActivePaneSpringController | null>(null);
+  const activeScrubSessionRef = useRef<{
+    domCtx: TargetDomContext;
+    fallbackCollapsed: boolean;
+    fallbackWidth: number | null;
+  } | null>(null);
 
   const liveStateRef = useRef({
     preferredWidth,
@@ -1007,13 +1044,29 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
     onChangeCollapsed,
   };
 
+  const abortActiveScrubAndSpring = useCallback(() => {
+    activeSpringRef.current?.cancel();
+    activeSpringRef.current = null;
+    const sess = activeScrubSessionRef.current;
+    if (sess) {
+      activeScrubSessionRef.current = null;
+      finalizeDirectDomScrub(
+        sess.domCtx,
+        sess.fallbackCollapsed,
+        sess.fallbackWidth,
+        pillRef.current
+      );
+      finishPaneInteractiveResize();
+    }
+  }, []);
+
   useEffect(() => {
     return () => {
-      cleanupDragRef.current?.();
-      activeSpringRef.current?.cancel();
-      activeSpringRef.current = null;
+      cleanupDragRef.current?.('unmount');
+      cleanupDragRef.current = null;
+      abortActiveScrubAndSpring();
     };
-  }, []);
+  }, [abortActiveScrubAndSpring]);
 
   const effectiveExpandedWidth = resolveEffectivePaneWidth(
     preferredWidth,
@@ -1048,6 +1101,7 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
 
       // 若半途抓住了尚未落定的物理弹簧，直接从弹簧当前的真实屏幕位置无缝接管，零跳帧！
       let interruptedPos: number | null = null;
+      const hadActiveScrub = activeScrubSessionRef.current !== null;
       if (activeSpringRef.current) {
         interruptedPos = activeSpringRef.current.getCurrentPosition();
         activeSpringRef.current.cancel();
@@ -1110,7 +1164,14 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
         // 半途接管弹簧时立即激活跟手模式
         dragActivated = true;
         setDragging(true);
-        startPaneInteractiveResize(motionSide);
+        if (!hadActiveScrub) {
+          startPaneInteractiveResize(motionSide);
+        }
+        activeScrubSessionRef.current = {
+          domCtx,
+          fallbackCollapsed: initialCollapsed,
+          fallbackWidth: initialPreferred,
+        };
         primeMorphSlotHeights(domCtx);
       }
 
@@ -1164,6 +1225,7 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
           },
           onComplete: () => {
             activeSpringRef.current = null;
+            activeScrubSessionRef.current = null;
             finalizeDirectDomScrub(
               domCtx,
               params.targetCollapsed,
@@ -1183,21 +1245,31 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
         });
       };
 
-      const finish = (mode: 'commit' | 'cancel') => {
+      let finished = false;
+      const finish = (mode: 'commit' | 'cancel' | 'unmount') => {
+        if (finished) return;
+        finished = true;
         window.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerUp);
         window.removeEventListener('pointercancel', onPointerCancel);
         window.removeEventListener('keydown', onKeyDown, true);
+        window.removeEventListener('blur', onWindowBlur);
+        handleEl.removeEventListener(
+          'lostpointercapture',
+          onLostPointerCapture
+        );
         cleanupDragRef.current = null;
 
         if (moveRafId !== null) {
           cancelAnimationFrame(moveRafId);
           moveRafId = null;
         }
-        if (dragActivated && pendingClientX !== null) {
+        if (mode !== 'unmount' && dragActivated && pendingClientX !== null) {
           const flushTs =
             typeof performance !== 'undefined' ? performance.now() : Date.now();
           applyScrubForClientX(pendingClientX, flushTs);
+          pendingClientX = null;
+        } else {
           pendingClientX = null;
         }
 
@@ -1209,6 +1281,13 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
           // ignore
         }
 
+        if (mode === 'unmount') {
+          if (dragActivated) {
+            abortActiveScrubAndSpring();
+          }
+          return;
+        }
+
         if (dragActivated) {
           setDragging(false);
 
@@ -1216,6 +1295,11 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
             const restoreTarget = initialCollapsed
               ? domCtx.actualRailWidth
               : initialExpandedW;
+            activeScrubSessionRef.current = {
+              domCtx,
+              fallbackCollapsed: initialCollapsed,
+              fallbackWidth: initialPreferred,
+            };
             runSpringToSettle({
               fromWidth: latestLiveWidth,
               targetWidth: restoreTarget,
@@ -1244,6 +1328,11 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
             canCollapse,
           });
 
+          activeScrubSessionRef.current = {
+            domCtx,
+            fallbackCollapsed: decision.targetCollapsed,
+            fallbackWidth: decision.finalExpandedWidth,
+          };
           runSpringToSettle({
             fromWidth: latestLiveWidth,
             targetWidth: decision.targetPhysicalWidth,
@@ -1281,6 +1370,11 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
           dragActivated = true;
           setDragging(true);
           startPaneInteractiveResize(motionSide);
+          activeScrubSessionRef.current = {
+            domCtx,
+            fallbackCollapsed: initialCollapsed,
+            fallbackWidth: initialPreferred,
+          };
           primeMorphSlotHeights(domCtx);
         }
 
@@ -1321,24 +1415,37 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
         }
       };
 
-      cleanupDragRef.current = () => finish('cancel');
+      const onWindowBlur = () => {
+        finish('cancel');
+      };
+
+      const onLostPointerCapture = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        finish('commit');
+      };
+
+      cleanupDragRef.current = (mode = 'cancel') => finish(mode);
       window.addEventListener('pointermove', onPointerMove);
       window.addEventListener('pointerup', onPointerUp);
       window.addEventListener('pointercancel', onPointerCancel);
       window.addEventListener('keydown', onKeyDown, true);
+      window.addEventListener('blur', onWindowBlur);
+      handleEl.addEventListener('lostpointercapture', onLostPointerCapture);
     },
-    [anchor, dataHookAttr, motionSide]
+    [abortActiveScrubAndSpring, anchor, dataHookAttr, motionSide]
   );
 
   const handleDoubleClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       e.preventDefault();
       e.stopPropagation();
+      cleanupDragRef.current?.('unmount');
+      cleanupDragRef.current = null;
+      abortActiveScrubAndSpring();
+
       const handleEl = handleRef.current;
       const snap = liveStateRef.current;
       if (!handleEl || (snap.collapsed && snap.onChangeCollapsed)) {
-        activeSpringRef.current?.cancel();
-        activeSpringRef.current = null;
         if (snap.collapsed && snap.onChangeCollapsed) {
           startPaneCollapseTransition(310, motionSide);
           snap.onChangeCollapsed(false);
@@ -1346,9 +1453,6 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
         snap.onChangeWidth(null, true);
         return;
       }
-
-      activeSpringRef.current?.cancel();
-      activeSpringRef.current = null;
 
       const domCtx = resolveTargetDomContext(
         handleEl,
@@ -1363,6 +1467,11 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
       const targetW = snap.bounds.defaultWidth;
 
       startPaneInteractiveResize(motionSide);
+      activeScrubSessionRef.current = {
+        domCtx,
+        fallbackCollapsed: false,
+        fallbackWidth: null,
+      };
       primeMorphSlotHeights(domCtx);
 
       activeSpringRef.current = animatePaneSpring({
@@ -1391,6 +1500,7 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
         },
         onComplete: () => {
           activeSpringRef.current = null;
+          activeScrubSessionRef.current = null;
           finalizeDirectDomScrub(domCtx, false, null, pillRef.current);
           const cur = liveStateRef.current;
           if (cur.collapsed && cur.onChangeCollapsed) {
@@ -1401,7 +1511,7 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
         },
       });
     },
-    [anchor, dataHookAttr, motionSide]
+    [abortActiveScrubAndSpring, anchor, dataHookAttr, motionSide]
   );
 
   const handleKeyDown = useCallback(

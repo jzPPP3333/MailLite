@@ -495,6 +495,7 @@ export const AccountBackupPanel: React.FC<AccountBackupPanelProps> = ({
                           value={exportPass}
                           onChange={(e) => setExportPass(e.target.value)}
                           onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                             if (e.key === 'Enter') {
                               e.preventDefault();
                               void handleExport();
@@ -535,6 +536,7 @@ export const AccountBackupPanel: React.FC<AccountBackupPanelProps> = ({
                         value={exportPassConfirm}
                         onChange={(e) => setExportPassConfirm(e.target.value)}
                         onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                           if (e.key === 'Enter') {
                             e.preventDefault();
                             void handleExport();
@@ -593,6 +595,7 @@ export const AccountBackupPanel: React.FC<AccountBackupPanelProps> = ({
                               value={authPin}
                               onChange={(e) => setAuthPin(e.target.value)}
                               onKeyDown={(e) => {
+                                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                                 if (e.key === 'Enter') {
                                   e.preventDefault();
                                   void handleExport();
@@ -624,6 +627,7 @@ export const AccountBackupPanel: React.FC<AccountBackupPanelProps> = ({
                                 setTotpCode(e.target.value.replace(/[^\d]/g, ''))
                               }
                               onKeyDown={(e) => {
+                                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                                 if (e.key === 'Enter') {
                                   e.preventDefault();
                                   void handleExport();
@@ -790,6 +794,7 @@ export const AccountBackupPanel: React.FC<AccountBackupPanelProps> = ({
                 value={importPass}
                 onChange={(e) => setImportPass(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === 'Enter') {
                     e.preventDefault();
                     void runImportOrPreview(false);

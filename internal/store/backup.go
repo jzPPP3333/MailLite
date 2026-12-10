@@ -315,6 +315,22 @@ func (s *Store) ImportEncryptedBackup(envelopeBytes []byte, passphrase string, o
 	if len(payload.Accounts) == 0 && len(payload.TGFolders) == 0 {
 		return nil, errors.New("备份包中未包含任何邮箱账号或分组数据")
 	}
+	const (
+		maxBackupAccounts    = 500
+		maxBackupTGFolders   = 200
+		maxBackupFolderRules = 2000
+	)
+	if len(payload.Accounts) > maxBackupAccounts {
+		return nil, fmt.Errorf("备份包中账号数量（%d）超过单次导入安全上限（%d）", len(payload.Accounts), maxBackupAccounts)
+	}
+	if len(payload.TGFolders) > maxBackupTGFolders {
+		return nil, fmt.Errorf("备份包中分组数量（%d）超过单次导入安全上限（%d）", len(payload.TGFolders), maxBackupTGFolders)
+	}
+	for _, f := range payload.TGFolders {
+		if len(f.SenderKeys)+len(f.Patterns)+len(f.AccountEmails) > maxBackupFolderRules {
+			return nil, fmt.Errorf("分组 %q 的匹配规则数量超过单分组安全上限（%d）", f.Name, maxBackupFolderRules)
+		}
+	}
 
 	existingList, err := s.ListAccounts()
 	if err != nil {
@@ -476,13 +492,17 @@ func (s *Store) overwriteAccountFromBackup(existingID int64, in AccountInput, en
 	clearOldPwd := updated.AuthType == AuthTypeOAuth2 && strings.TrimSpace(entry.Password) == ""
 	if clearOldOAuth || clearOldPwd {
 		s.writeMu.Lock()
+		var cleanErr error
 		if clearOldOAuth {
-			_, _ = s.writeDB.Exec(`UPDATE accounts SET encrypted_oauth = '', oauth_meta = '' WHERE id = ?`, existingID)
+			_, cleanErr = s.writeDB.Exec(`UPDATE accounts SET encrypted_oauth = '', oauth_meta = '' WHERE id = ?`, existingID)
 		}
-		if clearOldPwd {
-			_, _ = s.writeDB.Exec(`UPDATE accounts SET encrypted_password = '' WHERE id = ?`, existingID)
+		if cleanErr == nil && clearOldPwd {
+			_, cleanErr = s.writeDB.Exec(`UPDATE accounts SET encrypted_password = '' WHERE id = ?`, existingID)
 		}
 		s.writeMu.Unlock()
+		if cleanErr != nil {
+			return nil, fmt.Errorf("清理账号旧认证凭据失败: %w", cleanErr)
+		}
 		return s.GetAccount(existingID)
 	}
 	return updated, nil
