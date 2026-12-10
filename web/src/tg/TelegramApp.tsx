@@ -259,6 +259,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const historyRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [accountModalTab, setAccountModalTab] = useState<'single' | 'batch' | 'backup'>('single');
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
@@ -1689,6 +1690,13 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   const openAddAccountModal = useCallback(() => {
     setEditingAccount(null);
+    setAccountModalTab('single');
+    setAccountModalOpen(true);
+  }, []);
+
+  const openBackupAccountModal = useCallback(() => {
+    setEditingAccount(null);
+    setAccountModalTab('backup');
     setAccountModalOpen(true);
   }, []);
 
@@ -1972,6 +1980,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         onToggleTheme={toggleQuickTheme}
         onOpenCompose={!IS_LITE_EDITION ? () => handleOpenComposeModal('', undefined) : undefined}
         onOpenAddAccount={openAddAccountModal}
+        onOpenBackupAccount={openBackupAccountModal}
         onEditAccount={openEditAccountModal}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenUpdates={() => setUpdateModalOpen(true)}
@@ -2033,6 +2042,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
       <AccountModal
         open={accountModalOpen} editingAccount={liveEditingAccount}
+        initialTab={accountModalTab}
         accounts={accounts} onSelectAccount={setEditingAccount}
         onSyncAccount={handleSyncSingleAccount} presets={presets}
         onClose={() => setAccountModalOpen(false)}
@@ -2046,6 +2056,13 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
       <SettingsModal
         open={settingsOpen}
+        accounts={accounts}
+        onAccountsChanged={() => {
+          loadOverview();
+          loadThreads(true);
+          refreshTriageBadge();
+          if (activeChat) loadChatMessages(activeChat, true, 0);
+        }}
         onClose={() => setSettingsOpen(false)}
       />
 

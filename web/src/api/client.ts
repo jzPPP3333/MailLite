@@ -120,6 +120,57 @@ export interface StartOutlookOAuthInput {
   include_smtp?: boolean;
 }
 
+export type BackupConflictMode = 'skip' | 'overwrite';
+
+export interface BackupGuardStatus {
+  is_loopback: boolean;
+  export_allowed: boolean;
+  import_allowed: boolean;
+  reauth_required: boolean;
+  need_pin: boolean;
+  need_totp: boolean;
+  deny_reason?: string;
+}
+
+export interface BackupExportResponse {
+  ok: boolean;
+  filename: string;
+  account_count: number;
+  folder_count: number;
+  exported_at: string;
+  backup_data: string;
+}
+
+export interface BackupImportAccountPreview {
+  email: string;
+  display_name?: string;
+  provider: string;
+  auth_type: string;
+  proxy_mode: string;
+  conflict: boolean;
+  action: 'create' | 'skip' | 'overwrite';
+}
+
+export interface BackupImportResult {
+  dry_run: boolean;
+  app_version?: string;
+  exported_at?: string;
+  total_accounts: number;
+  total_folders: number;
+  conflict_count: number;
+  created_count: number;
+  updated_count: number;
+  skipped_count: number;
+  failed_count: number;
+  folders_created: number;
+  folders_merged: number;
+  created_emails?: string[];
+  updated_emails?: string[];
+  skipped_emails?: string[];
+  failed?: Array<{ email: string; error: string }>;
+  preview_accounts?: BackupImportAccountPreview[];
+}
+
 export interface ProviderPreset {
   provider: string;
   label: string;
@@ -729,6 +780,32 @@ export const api = {
     }>('/api/accounts/batch', {
       method: 'POST',
       body: JSON.stringify({ lines, initial_fetch_limit: initialFetchLimit }),
+    }),
+
+  getBackupGuard: () =>
+    request<BackupGuardStatus>('/api/accounts/backup/guard'),
+
+  exportAccountsBackup: (payload: {
+    passphrase: string;
+    account_ids?: number[];
+    auth_pin?: string;
+    totp_code?: string;
+  }) =>
+    request<BackupExportResponse>('/api/accounts/backup/export', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  importAccountsBackup: (payload: {
+    backup_data: string;
+    passphrase: string;
+    conflict_mode: BackupConflictMode;
+    include_tg_folders?: boolean;
+    dry_run?: boolean;
+  }) =>
+    request<BackupImportResult>('/api/accounts/backup/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   updateAccount: (id: number, input: AccountInput) =>

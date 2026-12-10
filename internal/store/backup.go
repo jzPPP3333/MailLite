@@ -1,0 +1,623 @@
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"mailbox-hub/internal/crypto"
+)
+
+const (
+	BackupConflictSkip      = "skip"
+	BackupConflictOverwrite = "overwrite"
+)
+
+// BackupOAuthPayload 保存加密备份包内的账号 OAuth2 刷新令牌与客户端配置
+type BackupOAuthPayload struct {
+	Provider     string `json:"provider,omitempty"`
+	ClientID     string `json:"client_id,omitempty"`
+	ClientSecret string `json:"client_secret,omitempty"`
+	Tenant       string `json:"tenant,omitempty"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	Scope        string `json:"scope,omitempty"`
+}
+
+// BackupAccountEntry 保存加密备份包内的单个邮箱完整配置与凭证
+type BackupAccountEntry struct {
+	Email             string              `json:"email"`
+	DisplayName       string              `json:"display_name,omitempty"`
+	Provider          string              `json:"provider"`
+	IMAPHost          string              `json:"imap_host"`
+	IMAPPort          int                 `json:"imap_port"`
+	SMTPHost          string              `json:"smtp_host,omitempty"`
+	SMTPPort          int                 `json:"smtp_port,omitempty"`
+	AuthType          string              `json:"auth_type"`
+	Password          string              `json:"password,omitempty"`
+	OAuth             *BackupOAuthPayload `json:"oauth,omitempty"`
+	ProxyMode         string              `json:"proxy_mode"`
+	CustomProxy       string              `json:"custom_proxy,omitempty"`
+	InitialFetchLimit int                 `json:"initial_fetch_limit"`
+	SortOrder         int                 `json:"sort_order"`
+	Enabled           bool                `json:"enabled"`
+}
+
+// BackupTGFolderEntry 保存加密备份包内的 /tg 自定义会话分组（以邮箱地址跨实例映射）
+type BackupTGFolderEntry struct {
+	Name          string   `json:"name"`
+	Icon          string   `json:"icon"`
+	Color         string   `json:"color"`
+	SortOrder     int      `json:"sort_order"`
+	AccountEmails []string `json:"account_emails,omitempty"`
+	SenderKeys    []string `json:"sender_keys,omitempty"`
+	Patterns      []string `json:"patterns,omitempty"`
+}
+
+// BackupPayload 为加密前/解密后的完整备份载荷
+type BackupPayload struct {
+	AppVersion string                `json:"app_version,omitempty"`
+	ExportedAt string                `json:"exported_at"`
+	Accounts   []BackupAccountEntry  `json:"accounts"`
+	TGFolders  []BackupTGFolderEntry `json:"tg_folders,omitempty"`
+}
+
+// BackupExportSummary 描述一次加密备份导出的统计摘要
+type BackupExportSummary struct {
+	AccountCount int    `json:"account_count"`
+	FolderCount  int    `json:"folder_count"`
+	ExportedAt   string `json:"exported_at"`
+}
+
+// BackupImportOptions 控制加密备份包的冲突处理、/tg 分组还原与预览模式
+type BackupImportOptions struct {
+	ConflictMode     string
+	IncludeTGFolders bool
+	DryRun           bool
+	KDFIterOverride  int // 仅用于内部测试可选覆盖导出迭代数，导入时以信封自身为准
+}
+
+// BackupImportFailure 记录单条邮箱导入失败原因
+type BackupImportFailure struct {
+	Email string `json:"email"`
+	Error string `json:"error"`
+}
+
+// BackupImportAccountPreview 用于 dry_run 预览展示每个待导入邮箱及是否与存量重名
+type BackupImportAccountPreview struct {
+	Email       string `json:"email"`
+	DisplayName string `json:"display_name,omitempty"`
+	Provider    string `json:"provider"`
+	AuthType    string `json:"auth_type"`
+	ProxyMode   string `json:"proxy_mode"`
+	Conflict    bool   `json:"conflict"`
+	Action      string `json:"action"` // create | skip | overwrite
+}
+
+// BackupImportResult 汇总备份导入或 dry_run 预览结果
+type BackupImportResult struct {
+	DryRun            bool                         `json:"dry_run"`
+	AppVersion        string                       `json:"app_version,omitempty"`
+	ExportedAt        string                       `json:"exported_at,omitempty"`
+	TotalAccounts     int                          `json:"total_accounts"`
+	TotalFolders      int                          `json:"total_folders"`
+	ConflictCount     int                          `json:"conflict_count"`
+	CreatedCount      int                          `json:"created_count"`
+	UpdatedCount      int                          `json:"updated_count"`
+	SkippedCount      int                          `json:"skipped_count"`
+	FailedCount       int                          `json:"failed_count"`
+	FoldersCreated    int                          `json:"folders_created"`
+	FoldersMerged     int                          `json:"folders_merged"`
+	CreatedEmails     []string                     `json:"created_emails,omitempty"`
+	UpdatedEmails     []string                     `json:"updated_emails,omitempty"`
+	SkippedEmails     []string                     `json:"skipped_emails,omitempty"`
+	Failed            []BackupImportFailure        `json:"failed,omitempty"`
+	PreviewAccounts   []BackupImportAccountPreview `json:"preview_accounts,omitempty"`
+	TouchedAccountIDs []int64                      `json:"-"`
+}
+
+// NormalizeBackupConflictMode 校验并规范化同名邮箱冲突策略（默认 skip）
+func NormalizeBackupConflictMode(raw string) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(raw))
+	switch mode {
+	case "", BackupConflictSkip:
+		return BackupConflictSkip, nil
+	case BackupConflictOverwrite:
+		return BackupConflictOverwrite, nil
+	default:
+		return "", fmt.Errorf("不支持的同名邮箱处理策略 %q（仅支持 skip 或 overwrite）", raw)
+	}
+}
+
+// ExportEncryptedBackup 导出全部（或指定 ID 集合）邮箱配置、凭据、独立代理与 /tg 分组并加密为 .mlbak 信封
+func (s *Store) ExportEncryptedBackup(passphrase, appVersion string, filterAccountIDs []int64) ([]byte, BackupExportSummary, error) {
+	return s.exportEncryptedBackupWithIter(passphrase, appVersion, filterAccountIDs, crypto.DefaultBackupKDFIter)
+}
+
+func (s *Store) exportEncryptedBackupWithIter(passphrase, appVersion string, filterAccountIDs []int64, kdfIter int) ([]byte, BackupExportSummary, error) {
+	var summary BackupExportSummary
+	allAccounts, err := s.ListAccounts()
+	if err != nil {
+		return nil, summary, fmt.Errorf("读取邮箱账号列表失败: %w", err)
+	}
+
+	filterSet := make(map[int64]bool, len(filterAccountIDs))
+	for _, id := range filterAccountIDs {
+		if id > 0 {
+			filterSet[id] = true
+		}
+	}
+
+	idToEmail := make(map[int64]string, len(allAccounts))
+	selectedAccounts := make([]Account, 0, len(allAccounts))
+	for _, acc := range allAccounts {
+		emailNorm := strings.ToLower(strings.TrimSpace(acc.Email))
+		if acc.ID > 0 && emailNorm != "" {
+			idToEmail[acc.ID] = emailNorm
+		}
+		if len(filterSet) > 0 && !filterSet[acc.ID] {
+			continue
+		}
+		selectedAccounts = append(selectedAccounts, acc)
+	}
+
+	if len(selectedAccounts) == 0 {
+		return nil, summary, errors.New("当前没有可导出的邮箱账号")
+	}
+
+	selectedEmailSet := make(map[string]bool, len(selectedAccounts))
+	entries := make([]BackupAccountEntry, 0, len(selectedAccounts))
+	for i := range selectedAccounts {
+		acc := &selectedAccounts[i]
+		// 重新从主表读取最新持久化密文，防止遗漏后台刚轮换的 OAuth2 Refresh Token
+		latestAcc, gErr := s.GetAccount(acc.ID)
+		if gErr == nil && latestAcc != nil {
+			acc = latestAcc
+		}
+		emailNorm := strings.ToLower(strings.TrimSpace(acc.Email))
+		selectedEmailSet[emailNorm] = true
+
+		authType, aErr := NormalizeAuthType(acc.AuthType)
+		if aErr != nil {
+			authType = AuthTypePassword
+		}
+
+		plainPwd := ""
+		if strings.TrimSpace(acc.EncryptedPassword) != "" {
+			pwd, dErr := s.DecryptAccountPassword(acc)
+			if dErr != nil {
+				if authType == AuthTypePassword {
+					return nil, summary, fmt.Errorf("解密邮箱 %s 的密码/授权码失败: %w", acc.Email, dErr)
+				}
+			} else {
+				plainPwd = pwd
+			}
+		}
+
+		var oauthPayload *BackupOAuthPayload
+		if strings.TrimSpace(acc.EncryptedOAuth) != "" {
+			cred, dErr := s.DecryptAccountOAuth(acc)
+			if dErr != nil {
+				if authType == AuthTypeOAuth2 {
+					return nil, summary, fmt.Errorf("解密邮箱 %s 的 OAuth2 令牌失败: %w", acc.Email, dErr)
+				}
+			} else if cred != nil && strings.TrimSpace(cred.RefreshToken) != "" {
+				oauthPayload = &BackupOAuthPayload{
+					Provider:     cred.Provider,
+					ClientID:     cred.ClientID,
+					ClientSecret: cred.ClientSecret,
+					Tenant:       cred.Tenant,
+					RefreshToken: cred.RefreshToken,
+					Scope:        cred.Scope,
+				}
+			}
+		}
+
+		entries = append(entries, BackupAccountEntry{
+			Email:             emailNorm,
+			DisplayName:       strings.TrimSpace(acc.DisplayName),
+			Provider:          strings.ToLower(strings.TrimSpace(acc.Provider)),
+			IMAPHost:          strings.TrimSpace(acc.IMAPHost),
+			IMAPPort:          acc.IMAPPort,
+			SMTPHost:          strings.TrimSpace(acc.SMTPHost),
+			SMTPPort:          acc.SMTPPort,
+			AuthType:          authType,
+			Password:          plainPwd,
+			OAuth:             oauthPayload,
+			ProxyMode:         strings.ToLower(strings.TrimSpace(acc.ProxyMode)),
+			CustomProxy:       strings.TrimSpace(acc.CustomProxy),
+			InitialFetchLimit: acc.InitialFetchLimit,
+			SortOrder:         i + 1,
+			Enabled:           acc.Enabled,
+		})
+	}
+
+	folderSnaps, _, fErr := s.loadOrderedFolderRuleSnapshots()
+	if fErr != nil {
+		return nil, summary, fmt.Errorf("读取 /tg 分组配置失败: %w", fErr)
+	}
+	folderEntries := make([]BackupTGFolderEntry, 0, len(folderSnaps))
+	for idx, snap := range folderSnaps {
+		f := snap.folder
+		accEmails := make([]string, 0, len(f.AccountIDs))
+		seenEmail := make(map[string]bool, len(f.AccountIDs))
+		for _, aid := range f.AccountIDs {
+			em := idToEmail[aid]
+			if em == "" || seenEmail[em] {
+				continue
+			}
+			if len(filterSet) > 0 && !selectedEmailSet[em] {
+				continue
+			}
+			seenEmail[em] = true
+			accEmails = append(accEmails, em)
+		}
+		// 若是部分勾选导出，且该分组仅绑定了其它未被勾选的整箱邮箱、无任何通用发件人/通配规则与选中邮箱，则跳过无关空壳分组
+		if len(filterSet) > 0 && len(accEmails) == 0 && len(f.AccountIDs) > 0 && len(f.SenderKeys) == 0 && len(f.Patterns) == 0 {
+			continue
+		}
+		folderEntries = append(folderEntries, BackupTGFolderEntry{
+			Name:          strings.TrimSpace(f.Name),
+			Icon:          strings.TrimSpace(f.Icon),
+			Color:         strings.TrimSpace(f.Color),
+			SortOrder:     idx + 1,
+			AccountEmails: accEmails,
+			SenderKeys:    append([]string(nil), f.SenderKeys...),
+			Patterns:      append([]string(nil), f.Patterns...),
+		})
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	payload := BackupPayload{
+		AppVersion: strings.TrimSpace(appVersion),
+		ExportedAt: nowStr,
+		Accounts:   entries,
+		TGFolders:  folderEntries,
+	}
+
+	plainBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, summary, fmt.Errorf("编码备份数据失败: %w", err)
+	}
+	defer clear(plainBytes)
+
+	sealed, err := crypto.SealBackupJSONWithIter(plainBytes, passphrase, kdfIter)
+	if err != nil {
+		return nil, summary, err
+	}
+
+	summary = BackupExportSummary{
+		AccountCount: len(entries),
+		FolderCount:  len(folderEntries),
+		ExportedAt:   nowStr,
+	}
+	return sealed, summary, nil
+}
+
+// ImportEncryptedBackup 解密备份包并按指定冲突策略（跳过同名 skip / 覆盖更新 overwrite）导入邮箱与 /tg 分组
+func (s *Store) ImportEncryptedBackup(envelopeBytes []byte, passphrase string, opts BackupImportOptions) (*BackupImportResult, error) {
+	conflictMode, err := NormalizeBackupConflictMode(opts.ConflictMode)
+	if err != nil {
+		return nil, err
+	}
+
+	plainBytes, err := crypto.OpenBackupJSON(envelopeBytes, passphrase)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(plainBytes)
+
+	var payload BackupPayload
+	if err := json.Unmarshal(plainBytes, &payload); err != nil {
+		return nil, crypto.ErrInvalidBackupFormat
+	}
+	if len(payload.Accounts) == 0 && len(payload.TGFolders) == 0 {
+		return nil, errors.New("备份包中未包含任何邮箱账号或分组数据")
+	}
+
+	existingList, err := s.ListAccounts()
+	if err != nil {
+		return nil, fmt.Errorf("查询本地存量邮箱失败: %w", err)
+	}
+	existingByEmail := make(map[string]Account, len(existingList))
+	for _, acc := range existingList {
+		em := strings.ToLower(strings.TrimSpace(acc.Email))
+		if em != "" {
+			existingByEmail[em] = acc
+		}
+	}
+
+	res := &BackupImportResult{
+		DryRun:        opts.DryRun,
+		AppVersion:    payload.AppVersion,
+		ExportedAt:    payload.ExportedAt,
+		TotalAccounts: len(payload.Accounts),
+		TotalFolders:  len(payload.TGFolders),
+	}
+
+	seenInBackup := make(map[string]bool, len(payload.Accounts))
+	for _, entry := range payload.Accounts {
+		emailNorm := strings.ToLower(strings.TrimSpace(entry.Email))
+		if emailNorm == "" || !strings.Contains(emailNorm, "@") {
+			res.FailedCount++
+			res.Failed = append(res.Failed, BackupImportFailure{
+				Email: entry.Email,
+				Error: "无效的邮箱地址",
+			})
+			continue
+		}
+		if seenInBackup[emailNorm] {
+			continue
+		}
+		seenInBackup[emailNorm] = true
+
+		existingAcc, isConflict := existingByEmail[emailNorm]
+		if isConflict {
+			res.ConflictCount++
+		}
+
+		authType, aErr := NormalizeAuthType(entry.AuthType)
+		if aErr != nil {
+			authType = AuthTypePassword
+		}
+
+		action := "create"
+		if isConflict {
+			if conflictMode == BackupConflictSkip {
+				action = "skip"
+			} else {
+				action = "overwrite"
+			}
+		}
+
+		if opts.DryRun {
+			res.PreviewAccounts = append(res.PreviewAccounts, BackupImportAccountPreview{
+				Email:       emailNorm,
+				DisplayName: strings.TrimSpace(entry.DisplayName),
+				Provider:    strings.TrimSpace(entry.Provider),
+				AuthType:    authType,
+				ProxyMode:   strings.TrimSpace(entry.ProxyMode),
+				Conflict:    isConflict,
+				Action:      action,
+			})
+			switch action {
+			case "create":
+				res.CreatedCount++
+			case "skip":
+				res.SkippedCount++
+			case "overwrite":
+				res.UpdatedCount++
+			}
+			continue
+		}
+
+		if isConflict && conflictMode == BackupConflictSkip {
+			res.SkippedCount++
+			res.SkippedEmails = append(res.SkippedEmails, emailNorm)
+			continue
+		}
+
+		enabledVal := entry.Enabled
+		in := AccountInput{
+			Email:             emailNorm,
+			DisplayName:       entry.DisplayName,
+			Provider:          entry.Provider,
+			IMAPHost:          entry.IMAPHost,
+			IMAPPort:          entry.IMAPPort,
+			SMTPHost:          entry.SMTPHost,
+			SMTPPort:          entry.SMTPPort,
+			AuthType:          authType,
+			Password:          entry.Password,
+			ProxyMode:         entry.ProxyMode,
+			CustomProxy:       entry.CustomProxy,
+			InitialFetchLimit: entry.InitialFetchLimit,
+			Enabled:           &enabledVal,
+		}
+		if entry.OAuth != nil {
+			in.OAuthProvider = entry.OAuth.Provider
+			in.OAuthClientID = entry.OAuth.ClientID
+			in.OAuthClientSecret = entry.OAuth.ClientSecret
+			in.OAuthTenant = entry.OAuth.Tenant
+			in.OAuthRefreshToken = entry.OAuth.RefreshToken
+			in.OAuthScope = entry.OAuth.Scope
+		}
+
+		if !isConflict {
+			created, cErr := s.CreateAccount(in)
+			if cErr != nil {
+				res.FailedCount++
+				res.Failed = append(res.Failed, BackupImportFailure{
+					Email: emailNorm,
+					Error: cErr.Error(),
+				})
+				continue
+			}
+			existingByEmail[emailNorm] = *created
+			res.CreatedCount++
+			res.CreatedEmails = append(res.CreatedEmails, emailNorm)
+			res.TouchedAccountIDs = append(res.TouchedAccountIDs, created.ID)
+		} else {
+			updated, uErr := s.overwriteAccountFromBackup(existingAcc.ID, in, entry)
+			if uErr != nil {
+				res.FailedCount++
+				res.Failed = append(res.Failed, BackupImportFailure{
+					Email: emailNorm,
+					Error: uErr.Error(),
+				})
+				continue
+			}
+			existingByEmail[emailNorm] = *updated
+			res.UpdatedCount++
+			res.UpdatedEmails = append(res.UpdatedEmails, emailNorm)
+			res.TouchedAccountIDs = append(res.TouchedAccountIDs, updated.ID)
+		}
+	}
+
+	if opts.IncludeTGFolders && len(payload.TGFolders) > 0 {
+		createdFolders, mergedFolders, fErr := s.importTGFoldersFromBackup(payload.TGFolders, conflictMode, opts.DryRun)
+		if fErr != nil {
+			return res, fErr
+		}
+		res.FoldersCreated = createdFolders
+		res.FoldersMerged = mergedFolders
+	}
+
+	return res, nil
+}
+
+func (s *Store) overwriteAccountFromBackup(existingID int64, in AccountInput, entry BackupAccountEntry) (*Account, error) {
+	updated, err := s.UpdateAccount(existingID, in)
+	if err != nil {
+		return nil, err
+	}
+	// 当覆盖导入切换了认证类型且新备份未携带另一模式的冗余凭据时，清理旧模式残留密文，保持账号状态纯净
+	clearOldOAuth := updated.AuthType == AuthTypePassword && (entry.OAuth == nil || strings.TrimSpace(entry.OAuth.RefreshToken) == "")
+	clearOldPwd := updated.AuthType == AuthTypeOAuth2 && strings.TrimSpace(entry.Password) == ""
+	if clearOldOAuth || clearOldPwd {
+		s.writeMu.Lock()
+		if clearOldOAuth {
+			_, _ = s.writeDB.Exec(`UPDATE accounts SET encrypted_oauth = '', oauth_meta = '' WHERE id = ?`, existingID)
+		}
+		if clearOldPwd {
+			_, _ = s.writeDB.Exec(`UPDATE accounts SET encrypted_password = '' WHERE id = ?`, existingID)
+		}
+		s.writeMu.Unlock()
+		return s.GetAccount(existingID)
+	}
+	return updated, nil
+}
+
+func (s *Store) importTGFoldersFromBackup(folders []BackupTGFolderEntry, conflictMode string, dryRun bool) (createdCount int, mergedCount int, err error) {
+	allAccounts, err := s.ListAccounts()
+	if err != nil {
+		return 0, 0, fmt.Errorf("加载账号映射失败: %w", err)
+	}
+	emailToID := make(map[string]int64, len(allAccounts))
+	for _, acc := range allAccounts {
+		em := strings.ToLower(strings.TrimSpace(acc.Email))
+		if em != "" && acc.ID > 0 {
+			emailToID[em] = acc.ID
+		}
+	}
+
+	existingSnaps, _, err := s.loadOrderedFolderRuleSnapshots()
+	if err != nil {
+		return 0, 0, fmt.Errorf("查询存量 /tg 分组失败: %w", err)
+	}
+	existingByName := make(map[string]TGCustomFolder, len(existingSnaps))
+	for _, snap := range existingSnaps {
+		key := strings.ToLower(strings.TrimSpace(snap.folder.Name))
+		if key != "" {
+			existingByName[key] = snap.folder
+		}
+	}
+
+	seenFolderNames := make(map[string]bool, len(folders))
+	for _, bf := range folders {
+		name, icon, color, nErr := normalizeFolderMeta(TGCustomFolderInput{
+			Name:  bf.Name,
+			Icon:  bf.Icon,
+			Color: bf.Color,
+		})
+		if nErr != nil {
+			continue
+		}
+		nameKey := strings.ToLower(name)
+		if seenFolderNames[nameKey] {
+			continue
+		}
+		seenFolderNames[nameKey] = true
+
+		mappedAccountIDs := make([]int64, 0, len(bf.AccountEmails))
+		seenAID := make(map[int64]bool, len(bf.AccountEmails))
+		for _, rawEmail := range bf.AccountEmails {
+			em := strings.ToLower(strings.TrimSpace(rawEmail))
+			if aid, ok := emailToID[em]; ok && aid > 0 && !seenAID[aid] {
+				seenAID[aid] = true
+				mappedAccountIDs = append(mappedAccountIDs, aid)
+			}
+		}
+
+		existingFolder, exists := existingByName[nameKey]
+		if dryRun {
+			if exists {
+				mergedCount++
+			} else {
+				createdCount++
+			}
+			continue
+		}
+
+		if !exists {
+			created, cErr := s.CreateTGCustomFolder(TGCustomFolderInput{
+				Name:       name,
+				Icon:       icon,
+				Color:      color,
+				AccountIDs: mappedAccountIDs,
+				SenderKeys: bf.SenderKeys,
+				Patterns:   bf.Patterns,
+			})
+			if cErr != nil {
+				return createdCount, mergedCount, fmt.Errorf("创建 /tg 分组 %q 失败: %w", name, cErr)
+			}
+			if created != nil {
+				existingByName[nameKey] = *created
+			}
+			createdCount++
+			continue
+		}
+
+		// 同名分组已存在：无损并集合并邮箱、联系人与域名规则；在 overwrite 模式下同步更新图标与配色
+		now := time.Now().UTC()
+		mergeErr := func() error {
+			s.writeMu.Lock()
+			defer s.writeMu.Unlock()
+
+			tx, txErr := s.writeDB.Begin()
+			if txErr != nil {
+				return txErr
+			}
+			defer func() { _ = tx.Rollback() }()
+
+			if conflictMode == BackupConflictOverwrite {
+				if _, uErr := tx.Exec(`UPDATE tg_folders SET name = ?, icon = ?, color = ?, updated_at = ? WHERE id = ?`, name, icon, color, now, existingFolder.ID); uErr != nil {
+					return uErr
+				}
+			} else {
+				if _, uErr := tx.Exec(`UPDATE tg_folders SET updated_at = ? WHERE id = ?`, now, existingFolder.ID); uErr != nil {
+					return uErr
+				}
+			}
+
+			for _, aid := range mappedAccountIDs {
+				if _, iErr := tx.Exec(`INSERT OR IGNORE INTO tg_folder_accounts(folder_id, account_id, created_at) VALUES(?, ?, ?)`, existingFolder.ID, aid, now); iErr != nil {
+					return iErr
+				}
+			}
+			for _, rawSK := range bf.SenderKeys {
+				sk := strings.ToLower(strings.TrimSpace(rawSK))
+				if sk != "" {
+					if _, iErr := tx.Exec(`INSERT OR IGNORE INTO tg_folder_senders(folder_id, sender_key, created_at) VALUES(?, ?, ?)`, existingFolder.ID, sk, now); iErr != nil {
+						return iErr
+					}
+				}
+			}
+			for _, rawPat := range bf.Patterns {
+				pat := NormalizeFolderPattern(rawPat)
+				if pat != "" {
+					if _, iErr := tx.Exec(`INSERT OR IGNORE INTO tg_folder_patterns(folder_id, pattern, created_at) VALUES(?, ?, ?)`, existingFolder.ID, pat, now); iErr != nil {
+						return iErr
+					}
+				}
+			}
+			return tx.Commit()
+		}()
+		if mergeErr != nil {
+			return createdCount, mergedCount, fmt.Errorf("合并 /tg 分组 %q 失败: %w", name, mergeErr)
+		}
+		mergedCount++
+	}
+
+	return createdCount, mergedCount, nil
+}

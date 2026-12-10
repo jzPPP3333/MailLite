@@ -24,7 +24,7 @@ import {
   MessageDetail,
   type MailTranslationPatch,
 } from './components/MessageDetail';
-import { AccountModal } from './components/AccountModal';
+import { AccountModal, type AccountModalTab } from './components/AccountModal';
 import { CommandPalette } from './components/CommandPalette';
 import { SettingsModal } from './components/SettingsModal';
 import { UpdateModal } from './components/UpdateModal';
@@ -182,6 +182,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [mobileReading, setMobileReading] = useState(false);
 
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [accountModalTab, setAccountModalTab] =
+    useState<AccountModalTab>('single');
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
@@ -1447,6 +1449,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         onOpenAddAccount={() => {
           setMobileMenuOpen(false);
           setEditingAccount(null);
+          setAccountModalTab('single');
           setAccountModalOpen(true);
         }}
         onEditAccount={(acc) => {
@@ -1614,6 +1617,12 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         onClickFeedback={handleSidebarFeedbackClick}
         onOpenAddAccount={() => {
           setEditingAccount(null);
+          setAccountModalTab('single');
+          setAccountModalOpen(true);
+        }}
+        onOpenBackupAccount={() => {
+          setEditingAccount(null);
+          setAccountModalTab('backup');
           setAccountModalOpen(true);
         }}
         onEditAccount={(acc) => {
@@ -1651,6 +1660,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       <AccountModal
         open={accountModalOpen}
         editingAccount={liveEditingAccount}
+        initialTab={accountModalTab}
         accounts={accounts}
         onSelectAccount={setEditingAccount}
         onSyncAccount={handleSyncSingleAccount}
@@ -1664,6 +1674,11 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
       <SettingsModal
         open={settingsOpen}
+        accounts={accounts}
+        onAccountsChanged={() => {
+          loadOverview();
+          loadMessages(true, 0);
+        }}
         onClose={() => setSettingsOpen(false)}
       />
 

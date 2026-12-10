@@ -39,6 +39,17 @@ func BuildOTPAuthURI(secret, accountLabel string) string {
 	return fmt.Sprintf("otpauth://totp/MailLite:%s?%s", url.PathEscape(accountLabel), q.Encode())
 }
 
+// GenerateTOTPCode 按当前时间窗口计算 6 位 TOTP 动态验证码
+func GenerateTOTPCode(secret string, now time.Time) (string, error) {
+	cleanSecret := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(secret), " ", ""))
+	key, err := base32NoPad.DecodeString(strings.TrimRight(cleanSecret, "="))
+	if err != nil || len(key) == 0 {
+		return "", fmt.Errorf("无效的 TOTP 密钥")
+	}
+	counter := uint64(now.Unix() / 30)
+	return computeHOTP(key, counter), nil
+}
+
 // VerifyTOTP 校验 6 位动态验证码（允许 ±1 个 30 秒时间窗口容忍设备轻微时钟偏差）
 func VerifyTOTP(secret, code string, now time.Time) bool {
 	cleanCode := strings.ReplaceAll(strings.TrimSpace(code), " ", "")
