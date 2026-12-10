@@ -456,6 +456,7 @@ export interface ReplyDockRouteBadgeState {
 // - 单账号普通联系人对话且收件人正常、非官方反馈时完全隐藏，释放 100% 宽度给主题。
 export function resolveReplyDockRouteBadge(params: {
   senderEmail?: string;
+  senderCompactLabel?: string;
   recipientEmail?: string;
   accountCount: number;
   isChannelChat: boolean;
@@ -467,6 +468,7 @@ export function resolveReplyDockRouteBadge(params: {
 }): ReplyDockRouteBadgeState {
   const {
     senderEmail,
+    senderCompactLabel,
     recipientEmail,
     accountCount,
     isChannelChat,
@@ -505,7 +507,8 @@ export function resolveReplyDockRouteBadge(params: {
     };
   }
 
-  const senderShort = extractCompactEmailLabel(senderEmail);
+  const senderShort =
+    (senderCompactLabel || '').trim() || extractCompactEmailLabel(senderEmail);
   const recipientShort = extractCompactEmailLabel(recipientEmail);
   let compactLabel = '';
   if (accountCount > 1 && senderShort) {
