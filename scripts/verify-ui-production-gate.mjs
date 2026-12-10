@@ -91,19 +91,75 @@ async function runGate() {
     { stdio: ['ignore', 'pipe', 'pipe'] }
   );
 
+  let activeWs = null;
+  let cleanupPromise = null;
+  const cleanup = () => {
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+      try {
+        activeWs?.close();
+      } catch {
+        // ignore
+      }
+      try {
+        if (chrome.exitCode === null && !chrome.killed) {
+          chrome.kill('SIGKILL');
+        }
+      } catch {
+        // ignore
+      }
+      await rename(
+        userDataDir,
+        join(homedir(), '.Trash', `${basename(userDataDir)}_${Date.now()}`)
+      ).catch(() => {});
+    })();
+    return cleanupPromise;
+  };
+
+  let signalHandled = false;
+  const onSignal = (sig) => {
+    if (signalHandled) return;
+    signalHandled = true;
+    const exitCode = sig === 'SIGINT' ? 130 : 143;
+    void cleanup().finally(() => process.exit(exitCode));
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+
   try {
     const wsUrl = await new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (err, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        chrome.off('error', onError);
+        chrome.off('exit', onExit);
+        if (err) reject(err);
+        else resolve(val);
+      };
       const timer = setTimeout(
-        () => reject(new Error('Chrome CDP launch timeout')),
+        () => done(new Error('Chrome CDP launch timeout')),
         10000
       );
+      const onError = (err) => {
+        done(new Error(`Headless Chrome 启动失败 (${DEFAULT_CHROME_BIN}): ${err.message}`));
+      };
+      const onExit = (code, signal) => {
+        done(
+          new Error(
+            `Headless Chrome 在 CDP 就绪前提前退出 (code=${code}, signal=${signal})`
+          )
+        );
+      };
+      chrome.once('error', onError);
+      chrome.once('exit', onExit);
       let buf = '';
       chrome.stderr.on('data', (chunk) => {
         buf += chunk.toString();
         const m = buf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
         if (m) {
-          clearTimeout(timer);
-          resolve(m[1]);
+          done(null, m[1]);
         }
       });
     });
@@ -116,6 +172,7 @@ async function runGate() {
     assert(pageTarget, 'No Chrome page target found');
 
     const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
+    activeWs = ws;
     await new Promise((r) => ws.addEventListener('open', r));
 
     let msgId = 0;
@@ -324,6 +381,40 @@ async function runGate() {
       `中途连点折返状态异常: ${JSON.stringify(rapidToggleAudit)}`
     );
 
+    // 2.5 310ms 直接 DOM 收起过渡期内双击手柄防失步检验：双击展开后，顶栏收起按钮不得锁死
+    const midFlipDblClickAudit = await evalJs(`(async () => {
+      const toggleBtn = document.querySelector('[data-tg-sidebar-toggle="1"]');
+      const handle = document.querySelector('[data-mh-resize-slot="tg-left"]');
+      const shell = document.querySelector('.tg-left-pane-shell');
+      toggleBtn.click(); // 0 -> 1 进入 310ms 直接 DOM 收起过渡
+      await new Promise(r => setTimeout(r, 90));
+      handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+      await new Promise(r => setTimeout(r, 440));
+      const afterDblClickCollapsed = shell.dataset.collapsed;
+      const afterDblClickStored = localStorage.getItem('mh_tg_sidebar_collapsed');
+      // 若 sidebarCollapsedRef 未失步锁死，再次点击顶栏按钮必须能正常收起回 1
+      toggleBtn.click();
+      await new Promise(r => setTimeout(r, 440));
+      const afterNextCollapse = shell.dataset.collapsed;
+      // 恢复展开态供后续测试
+      toggleBtn.click();
+      await new Promise(r => setTimeout(r, 420));
+      return {
+        afterDblClickCollapsed,
+        afterDblClickStored,
+        afterNextCollapse,
+        restoredExpanded: shell.dataset.collapsed,
+      };
+    })()`);
+
+    assert(
+      midFlipDblClickAudit.afterDblClickCollapsed === '0' &&
+        midFlipDblClickAudit.afterDblClickStored === '0' &&
+        midFlipDblClickAudit.afterNextCollapse === '1' &&
+        midFlipDblClickAudit.restoredExpanded === '0',
+      `310ms 收起期内双击手柄导致折叠状态失步锁死: ${JSON.stringify(midFlipDblClickAudit)}`
+    );
+
     // 3. 滚屏至深处（约第 120 行）后拖拽进入收缩走廊，校验屏幕内可见行文字全部淡出 + 静态毛玻璃生效
     const scrolledDragAudit = await evalJs(`(async () => {
       const scrollHost = document.querySelector('.tg-pane-list-scroll');
@@ -471,6 +562,7 @@ async function runGate() {
           loadInfo,
           macClickAudit,
           rapidToggleAudit,
+          midFlipDblClickAudit,
           scrolledDragAudit,
           perfAudit,
         },
@@ -481,11 +573,9 @@ async function runGate() {
 
     ws.close();
   } finally {
-    chrome.kill('SIGKILL');
-    await rename(
-      userDataDir,
-      join(homedir(), '.Trash', `${basename(userDataDir)}_${Date.now()}`)
-    ).catch(() => {});
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+    await cleanup();
   }
 }
 

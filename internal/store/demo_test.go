@@ -167,3 +167,24 @@ func TestSeedDemoDataSupportsIdempotentStressLoad(t *testing.T) {
 		t.Fatalf("重复执行压力预置应保持 100%% 幂等，实际新增: %d", res2.MessagesCreated)
 	}
 }
+
+func TestSeedDemoDataRejectsInvalidStressBounds(t *testing.T) {
+	st, attDir := openTestStoreForDemo(t)
+
+	invalidCases := []DemoSeedOptions{
+		{AttachmentsDir: attDir, StressSenders: -1},
+		{AttachmentsDir: attDir, StressSenders: MaxDemoStressSenders + 1},
+		{AttachmentsDir: attDir, StressRichThreadMsgs: -1},
+		{AttachmentsDir: attDir, StressRichThreadMsgs: MaxDemoStressRichMsgs + 1},
+	}
+	for _, tc := range invalidCases {
+		if _, err := st.SeedDemoData(tc); err == nil {
+			t.Fatalf("非法压测边界参数 %+v 应返回错误，但得到 nil", tc)
+		}
+	}
+
+	if demoStressSenderUIDBase+uint32(MaxDemoStressSenders) >= demoStressRichMsgUIDBase {
+		t.Fatalf("压测发件人 UID 上界 (%d) 与富文本长对话 UID 基址 (%d) 存在碰撞风险",
+			demoStressSenderUIDBase+uint32(MaxDemoStressSenders), demoStressRichMsgUIDBase)
+	}
+}

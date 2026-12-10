@@ -23,6 +23,13 @@ const (
 	DemoAlertEmail = "dev.alert@icloud.com"
 	// DemoSandboxSMTPHost 标识示例账号的本地沙箱回环发信主机（不连接外部 SMTP）
 	DemoSandboxSMTPHost = "demo.maillite.local"
+	// MaxDemoStressSenders 单次隔离压测允许生成的最大发件人数
+	MaxDemoStressSenders = 5000
+	// MaxDemoStressRichMsgs 单次隔离压测允许生成的最大重型富文本对话封数
+	MaxDemoStressRichMsgs = 1000
+
+	demoStressSenderUIDBase  uint32 = 1_000_000
+	demoStressRichMsgUIDBase uint32 = 2_000_000
 )
 
 // DemoSeedOptions 控制示例数据预置行为
@@ -60,6 +67,12 @@ func IsDemoAccount(acc *Account) bool {
 // 仅面向隔离预览与测试环境；绝不修改或删除非示例账号数据。
 func (s *Store) SeedDemoData(opts DemoSeedOptions) (DemoSeedResult, error) {
 	var res DemoSeedResult
+	if opts.StressSenders < 0 || opts.StressSenders > MaxDemoStressSenders {
+		return res, fmt.Errorf("stress-senders 超出允许范围 (0..%d): %d", MaxDemoStressSenders, opts.StressSenders)
+	}
+	if opts.StressRichThreadMsgs < 0 || opts.StressRichThreadMsgs > MaxDemoStressRichMsgs {
+		return res, fmt.Errorf("stress-rich-msgs 超出允许范围 (0..%d): %d", MaxDemoStressRichMsgs, opts.StressRichThreadMsgs)
+	}
 	existingAccounts, err := s.ListAccounts()
 	if err != nil {
 		return res, fmt.Errorf("检查现有账号失败: %w", err)
@@ -841,7 +854,7 @@ func buildStressDemoMessages(
 		list = append(list, MessageInsert{
 			AccountID:   acc.ID,
 			Mailbox:     "INBOX",
-			UID:         950000 + uint32(i),
+			UID:         demoStressSenderUIDBase + uint32(i),
 			MessageID:   fmt.Sprintf("demo-stress-sender-%03d@maillite.local", i),
 			Subject:     subj,
 			FromName:    senderName,
@@ -880,7 +893,7 @@ func buildStressDemoMessages(
 		list = append(list, MessageInsert{
 			AccountID:   workAcc.ID,
 			Mailbox:     "INBOX",
-			UID:         960000 + uint32(j),
+			UID:         demoStressRichMsgUIDBase + uint32(j),
 			MessageID:   fmt.Sprintf("demo-stress-rich-%03d@maillite.local", j),
 			Subject:     subj,
 			FromName:    richName,

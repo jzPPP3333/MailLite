@@ -177,9 +177,26 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     (val) => (val ? '1' : '0')
   );
   const sidebarCollapsedRef = useRef<boolean>(sidebarCollapsed);
+  const sidebarCollapsedStateRef = useRef<boolean>(sidebarCollapsed);
+  sidebarCollapsedStateRef.current = sidebarCollapsed;
   const setSidebarCollapsed = useCallback(
     (next: boolean) => {
-      if (sidebarCollapsedRef.current === next && !isPaneResizing()) return;
+      const shellEl =
+        typeof document !== 'undefined'
+          ? document.querySelector<HTMLElement>('.tg-left-pane-shell')
+          : null;
+      const domCollapsed =
+        shellEl && (shellEl.dataset.collapsed === '1' || shellEl.dataset.collapsed === '0')
+          ? shellEl.dataset.collapsed === '1'
+          : sidebarCollapsedRef.current;
+      if (
+        sidebarCollapsedRef.current === next &&
+        domCollapsed === next &&
+        sidebarCollapsedStateRef.current === next &&
+        !isPaneResizing()
+      ) {
+        return;
+      }
       sidebarCollapsedRef.current = next;
       if (next && typeof window !== 'undefined') {
         window.dispatchEvent(new Event('mh:close-tg-topbar-menus'));

@@ -123,16 +123,30 @@ ui-perf-gate: build-full
 	@set -eu; \
 	gate_dir="/tmp/maillite-ui-perf-gate"; \
 	gate_port="18896"; \
+	gate_log="/tmp/maillite-ui-perf-gate.log"; \
 	./$(BINARY) seed-demo --data-dir "$${gate_dir}" --stress-senders 220 --stress-rich-msgs 36; \
-	./$(BINARY) serve --port "$${gate_port}" --data-dir "$${gate_dir}" >/tmp/maillite-ui-perf-gate.log 2>&1 & \
+	./$(BINARY) serve --port "$${gate_port}" --data-dir "$${gate_dir}" >"$${gate_log}" 2>&1 & \
 	srv_pid=$$!; \
 	trap 'kill "$${srv_pid}" 2>/dev/null || true; wait "$${srv_pid}" 2>/dev/null || true' EXIT INT TERM; \
 	i=0; \
+	ready=0; \
 	while [ "$${i}" -lt 40 ]; do \
-		if curl -fsS "http://127.0.0.1:$${gate_port}/api/health" >/dev/null 2>&1; then break; fi; \
+		if ! kill -0 "$${srv_pid}" 2>/dev/null; then \
+			echo "[ui-perf-gate] 门禁后端进程提前退出（端口 $${gate_port} 可能已被占用），启动日志:" >&2; \
+			cat "$${gate_log}" >&2 || true; \
+			exit 1; \
+		fi; \
+		if curl -fsS "http://127.0.0.1:$${gate_port}/api/health" >/dev/null 2>&1; then \
+			if kill -0 "$${srv_pid}" 2>/dev/null; then ready=1; break; fi; \
+		fi; \
 		sleep 0.15; \
 		i=$$((i + 1)); \
 	done; \
+	if [ "$${ready}" -ne 1 ]; then \
+		echo "[ui-perf-gate] 等待端口 $${gate_port} 健康探针超时，启动日志:" >&2; \
+		cat "$${gate_log}" >&2 || true; \
+		exit 1; \
+	fi; \
 	node ./scripts/verify-ui-production-gate.mjs --url "http://127.0.0.1:$${gate_port}/tg" $(if $(SHOT_DIR),--shot-dir "$(SHOT_DIR)",)
 
 # 同步全仓版本号: make bump V=patch | make bump V=minor | make bump V=v1.2.0

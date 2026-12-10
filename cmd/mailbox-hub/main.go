@@ -349,6 +349,12 @@ func runSeedDemoCmd(args []string) {
 	if config.IsSameDirPath(cfg.DataDir, defaultDataDir) {
 		log.Fatalf("拒绝向默认生产数据目录 (%s) 预置示例数据，请指定隔离目录", cfg.DataDir)
 	}
+	if stressSenders < 0 || stressSenders > store.MaxDemoStressSenders {
+		log.Fatalf("--stress-senders 超出允许范围 (0..%d): %d", store.MaxDemoStressSenders, stressSenders)
+	}
+	if stressRichMsgs < 0 || stressRichMsgs > store.MaxDemoStressRichMsgs {
+		log.Fatalf("--stress-rich-msgs 超出允许范围 (0..%d): %d", store.MaxDemoStressRichMsgs, stressRichMsgs)
+	}
 	if err := cfg.EnsureDirs(); err != nil {
 		log.Fatalf("初始化数据目录失败: %v", err)
 	}

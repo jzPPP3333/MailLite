@@ -151,6 +151,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     }
   });
   const sidebarCollapsedRef = useRef<boolean>(sidebarCollapsed);
+  const sidebarCollapsedStateRef = useRef<boolean>(sidebarCollapsed);
+  sidebarCollapsedStateRef.current = sidebarCollapsed;
   const [sidebarPreferredWidth, setSidebarPreferredWidth] = useState<number | null>(() =>
     readStoredPaneWidth(CLASSIC_SIDEBAR_WIDTH_KEY, STORAGE_HARD_LIMITS.classicSidebar)
   );
@@ -240,8 +242,24 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   });
   filterRef.current = { selectedFilter, selectedAccountId, debouncedSearch };
 
+  const getLiveDesktopSidebarCollapsed = useCallback(() => {
+    if (typeof document !== 'undefined') {
+      const shellEl = document.querySelector<HTMLElement>('.classic-sidebar-shell');
+      if (shellEl && (shellEl.dataset.collapsed === '1' || shellEl.dataset.collapsed === '0')) {
+        return shellEl.dataset.collapsed === '1';
+      }
+    }
+    return sidebarCollapsedRef.current;
+  }, []);
+
   const toggleDesktopSidebar = useCallback((collapsed: boolean) => {
-    if (sidebarCollapsedRef.current === collapsed && !isPaneResizing()) {
+    const domCollapsed = getLiveDesktopSidebarCollapsed();
+    if (
+      sidebarCollapsedRef.current === collapsed &&
+      domCollapsed === collapsed &&
+      sidebarCollapsedStateRef.current === collapsed &&
+      !isPaneResizing()
+    ) {
       return;
     }
     sidebarCollapsedRef.current = collapsed;
@@ -265,7 +283,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         }
       },
     });
-  }, []);
+  }, [getLiveDesktopSidebarCollapsed]);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -1224,7 +1242,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && ev.key === '\\'))
       ) {
         ev.preventDefault();
-        toggleDesktopSidebar(!sidebarCollapsedRef.current);
+        toggleDesktopSidebar(!getLiveDesktopSidebarCollapsed());
         return;
       }
 
@@ -1341,6 +1359,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     listExhausted,
     totalMessages,
     handleLoadMoreMessages,
+    getLiveDesktopSidebarCollapsed,
+    toggleDesktopSidebar,
   ]);
 
   const handleReorderAccounts = useCallback(
@@ -1676,7 +1696,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         onSyncAll={handleSyncAll}
         onMarkAllRead={handleMarkAllRead}
         onToggleSidebar={() =>
-          toggleDesktopSidebar(!sidebarCollapsedRef.current)
+          toggleDesktopSidebar(!getLiveDesktopSidebarCollapsed())
         }
         onOpenCompose={!IS_LITE_EDITION ? handleOpenNewCompose : undefined}
         onClickFeedback={handleSidebarFeedbackClick}

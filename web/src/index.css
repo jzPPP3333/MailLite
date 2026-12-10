@@ -1614,6 +1614,12 @@ html[data-mh-pane-animating="1"] .tg-mailbox-lens-menu[data-menu-open="0"] {
   contain-intrinsic-size: auto 58px;
 }
 
+/* 窄轨 Dock 悬停放大的少量活跃槽位临时解除 content-visibility:auto 附带的 paint 裁切，避免 1.22x 放大头像的未读角标与选中底座被削顶 */
+.tg-pane-list-scroll .tg-sender-row-outer[data-dock-slot-active="1"] {
+  content-visibility: visible;
+  contain: layout style;
+}
+
 .classic-mail-row {
   content-visibility: auto;
   contain-intrinsic-size: auto 78px;

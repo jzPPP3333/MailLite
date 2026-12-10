@@ -257,6 +257,7 @@ export function useMiniRailDockDrum({
   const scrollIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const weightsMapRef = useRef<WeakMap<HTMLElement, number>>(new WeakMap());
   const activeDockItemsRef = useRef<Set<HTMLElement>>(new Set());
+  const activeDockSlotsRef = useRef<Set<HTMLElement>>(new Set());
   const rafRef = useRef<number>(0);
   const activeTooltipSlotRef = useRef<HTMLElement | null>(null);
   const onReachBottomRef = useRef(onReachBottom);
@@ -272,13 +273,21 @@ export function useMiniRailDockDrum({
 
   const clearAllDockStyles = useCallback(() => {
     const activeSet = activeDockItemsRef.current;
-    if (activeSet.size === 0) return;
-    activeSet.forEach((item) => {
-      item.style.transform = '';
-      item.style.opacity = '';
-      delete item.dataset.dockActive;
-    });
-    activeSet.clear();
+    if (activeSet.size > 0) {
+      activeSet.forEach((item) => {
+        item.style.transform = '';
+        item.style.opacity = '';
+        delete item.dataset.dockActive;
+      });
+      activeSet.clear();
+    }
+    const activeSlots = activeDockSlotsRef.current;
+    if (activeSlots.size > 0) {
+      activeSlots.forEach((slot) => {
+        delete slot.dataset.dockSlotActive;
+      });
+      activeSlots.clear();
+    }
   }, []);
 
   const stepPhysicsFrame = useCallback(() => {
@@ -335,7 +344,9 @@ export function useMiniRailDockDrum({
     let peakCenterY = 0;
 
     const nextActiveItems = new Set<HTMLElement>();
+    const nextActiveSlots = new Set<HTMLElement>();
     const writes: Array<{
+      slot: HTMLElement;
       item: HTMLElement;
       transform: string;
       opacity: string;
@@ -448,7 +459,9 @@ export function useMiniRailDockDrum({
       if (!composed.isIdleFlat) {
         const item = resolveDockItem(slot);
         nextActiveItems.add(item);
+        nextActiveSlots.add(slot);
         writes.push({
+          slot,
           item,
           transform: `translate3d(${composed.translateXPx.toFixed(
             2
@@ -470,14 +483,22 @@ export function useMiniRailDockDrum({
         delete item.dataset.dockActive;
       }
     });
+    const prevActiveSlots = activeDockSlotsRef.current;
+    prevActiveSlots.forEach((slot) => {
+      if (!nextActiveSlots.has(slot)) {
+        delete slot.dataset.dockSlotActive;
+      }
+    });
 
-    // 纯写阶段：仅写合成层 transform + opacity（绝不改 DOM height/padding/zIndex）
+    // 纯写阶段：仅写合成层 transform + opacity 并标记形变活跃槽位以解除 content-visibility:auto 裁切（绝不改 DOM height/padding/zIndex）
     for (const w of writes) {
+      w.slot.dataset.dockSlotActive = '1';
       w.item.style.transform = w.transform;
       w.item.style.opacity = w.opacity;
       w.item.dataset.dockActive = '1';
     }
     activeDockItemsRef.current = nextActiveItems;
+    activeDockSlotsRef.current = nextActiveSlots;
 
     // 滚动稳态锁激活期间严格隐藏预览胶囊，彻底杜绝滚动途中胶囊高频闪现
     const tt = tooltipRef.current;
