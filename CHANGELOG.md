@@ -8,6 +8,36 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.11] - 2026-12-10
+
+### 更新说明（简体中文）
+
+#### 新增与改进
+- **`/tg` 置顶栏与侧栏收折联动优化**：置顶会话列表与底部头像坞随左栏收起、展开及拖拽调宽同步过渡，并修复置顶条目在头像坞激活状态下的拖拽衔接问题。
+- **侧栏大列表渲染性能提升**：优化 200+ 会话行与 macOS WebView 下的侧栏重绘开销，修复生产构建 CSS 压缩导致部分毛玻璃模糊失效的问题。
+- **切换会话去除深色骨架屏闪烁**：切换 `/tg` 会话时改为只读预取与 180ms 延迟轻加载提示，缓存命中时直接显示对话内容，消除打开会话瞬间的深色占位闪烁。
+
+#### 问题修复
+- **修复 `/tg` 展开右栏时中栏内容跳动**：展开或收起右侧联系人详情抽屉时保持中栏消息流视觉位置稳定，不再出现横向重排引起的滚动跳动。
+- **修复 `/tg` 折叠富文本消息切换跳动**：为首屏折叠富文本邮件增加图片尺寸占位、首屏解码与折叠高度缓存，切换会话时不再因图片延迟撑开而跳动。
+- **修复 `/tg` 左栏滑到顶部被拉回下方**：解除向上滚动到顶部时对当前选中会话的强制滚入，手动回顶浏览不再被拽回下方。
+- **修复左侧联系人栏收折回弹**：消除左栏收起与展开结束阶段的过渡重播与微幅回弹。
+
+### What's New (English)
+
+#### Added & Changed
+- **Synced Pinned Strip & Sidebar Collapse in `/tg`**: Synchronized pinned chat rows and the compact avatar dock with sidebar collapse, expand, and drag-resize gestures, keeping manually pinned rows aligned during morphing.
+- **Faster Large-List Sidebar Rendering**: Reduced repaint cost across 200+ chat rows in macOS WebView and fixed a production CSS minification issue that dropped backdrop-filter blur rules.
+- **No Dark Skeleton Flash on Chat Switch**: Replaced the instant dark skeleton placeholders when switching `/tg` chats with read-only hover/pointer prefetching and a 180ms delayed light loader.
+
+#### Fixed
+- **Stable Center Stream When Toggling Inspector**: Opening or closing the right contact inspector in `/tg` now preserves the message stream scroll position without layout jumps.
+- **Stable Collapsed Rich Mail Bodies on Switch**: Added image aspect reservation, eager above-fold decoding, and collapsed height caching so rich HTML messages no longer jump after switching chats.
+- **No Scroll-Back When Scrolling Chat List to Top**: Stopped forcing the active chat row back into view when scrolling up to the top of the `/tg` chat list.
+- **Eliminated Sidebar Collapse Rebound**: Removed the end-of-transition replay and rebound when collapsing or expanding the contact sidebar.
+
+---
+
 ## [v1.3.10] - 2026-12-10
 
 ### 更新说明（简体中文）

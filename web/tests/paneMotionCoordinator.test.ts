@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import {
   PANE_ANIMATING_ATTR,
   PANE_ANIMATING_SIDE_ATTR,
+  PANE_COLLAPSE_FLIP_EVENT,
   PANE_RESIZING_ATTR,
   PANE_SNAPPING_ATTR,
   PANE_TRANSITION_SETTLED_EVENT,
+  PANE_TRANSITION_START_EVENT,
+  type PaneCollapseFlipDetail,
   cancelPaneCollapseTransitionForTest,
   finishPaneCollapseTransition,
   finishPaneInteractiveResize,
@@ -13,6 +16,7 @@ import {
   isPaneSnapping,
   isPaneTransitioning,
   markQuietPaneScrolling,
+  runDirectSidebarCollapseFlip,
   startPaneCollapseTransition,
   startPaneInteractiveResize,
   startPaneSnapTransition,
@@ -20,6 +24,7 @@ import {
 
 const attrs = new Map<string, string>();
 let settledCount = 0;
+let startCount = 0;
 
 (globalThis as Record<string, unknown>).document = {
   documentElement: {
@@ -33,7 +38,9 @@ let settledCount = 0;
   innerWidth: 1440,
   matchMedia: () => ({ matches: false }),
   dispatchEvent: (ev: Event) => {
-    if (ev.type === PANE_TRANSITION_SETTLED_EVENT) {
+    if (ev.type === PANE_TRANSITION_START_EVENT) {
+      startCount += 1;
+    } else if (ev.type === PANE_TRANSITION_SETTLED_EVENT) {
       settledCount += 1;
     }
     return true;
@@ -46,6 +53,7 @@ await (async () => {
   assert.equal(getActivePaneTransitionSide(), null);
 
   startPaneCollapseTransition(80);
+  assert.equal(startCount, 1);
   assert.equal(isPaneTransitioning(), true);
   assert.equal(getActivePaneTransitionSide(), 'left');
   assert.equal(attrs.get(PANE_ANIMATING_ATTR), '1');
@@ -55,8 +63,9 @@ await (async () => {
   assert.equal(isPaneTransitioning(), true);
   assert.equal(settledCount, 0);
 
-  // 中途反向连点：自动顺延静默锁，仅在最终落定时广播 1 次 settled
+  // 中途反向连点：自动顺延静默锁，不重复覆盖初始 start 锚点，仅在最终落定时广播 1 次 settled
   startPaneCollapseTransition(80, 'left');
+  assert.equal(startCount, 1);
   await new Promise((r) => setTimeout(r, 45));
   assert.equal(isPaneTransitioning(), true);
   assert.equal(settledCount, 0);
@@ -103,7 +112,9 @@ await (async () => {
 
   // 交互式分栏拖拽会话：挂载独立 PANE_RESIZING_ATTR（不点亮开合遮罩 PANE_ANIMATING_ATTR），静默回流并在松手帧派发 1 次 settled
   const beforeResizeSettled = settledCount;
+  const beforeResizeStart = startCount;
   startPaneInteractiveResize('right');
+  assert.equal(startCount, beforeResizeStart + 1);
   assert.equal(isPaneResizing(), true);
   assert.equal(isPaneTransitioning(), true);
   assert.equal(getActivePaneTransitionSide(), 'right');
@@ -134,6 +145,73 @@ await (async () => {
   assert.equal(isPaneTransitioning(), false);
   assert.equal(attrs.has(PANE_SNAPPING_ATTR), false);
   assert.equal(settledCount, beforeSnapSettled + 1);
+
+  // 首帧零阻塞直写 DOM 开合与中途反向取消测试（含 Frame 0 同步翻转事件验证）
+  const mockListeners = new Set<() => void>();
+  const flipEvents: PaneCollapseFlipDetail[] = [];
+  const mockShell = {
+    dataset: { collapsed: '0', motionReady: '1' } as Record<string, string>,
+  };
+  (globalThis as Record<string, unknown>).document = {
+    documentElement: {
+      setAttribute: (k: string, v: string) => attrs.set(k, v),
+      getAttribute: (k: string) => attrs.get(k) ?? null,
+      removeAttribute: (k: string) => attrs.delete(k),
+    },
+    querySelector: (sel: string) =>
+      sel === '.tg-left-pane-shell' ? mockShell : null,
+  };
+  (globalThis as Record<string, unknown>).window = {
+    innerWidth: 1440,
+    matchMedia: () => ({ matches: false }),
+    addEventListener: (type: string, fn: () => void) => {
+      if (type === PANE_TRANSITION_SETTLED_EVENT) mockListeners.add(fn);
+    },
+    removeEventListener: (type: string, fn: () => void) => {
+      if (type === PANE_TRANSITION_SETTLED_EVENT) mockListeners.delete(fn);
+    },
+    dispatchEvent: (ev: Event) => {
+      if (ev.type === PANE_TRANSITION_SETTLED_EVENT) {
+        settledCount += 1;
+        for (const fn of Array.from(mockListeners)) fn();
+      } else if (ev.type === PANE_COLLAPSE_FLIP_EVENT) {
+        const detail = (ev as CustomEvent<PaneCollapseFlipDetail>).detail;
+        if (detail) flipEvents.push(detail);
+      }
+      return true;
+    },
+  };
+
+  const committedValues: boolean[] = [];
+  const usedDirect1 = runDirectSidebarCollapseFlip({
+    shellSelector: '.tg-left-pane-shell',
+    nextCollapsed: true,
+    durationMs: 120,
+    onCommitReactState: (v) => committedValues.push(v),
+  });
+  assert.equal(usedDirect1, true);
+  assert.equal(mockShell.dataset.collapsed, '1');
+  assert.equal(isPaneTransitioning(), true);
+  assert.equal(committedValues.length, 0);
+  assert.deepEqual(flipEvents, [{ side: 'left', nextCollapsed: true }]);
+
+  // 中途反向点击展开：DOM 立即翻回 '0'，旧的 true 提交被取消，且再次同步派发 Frame 0 翻转事件
+  const usedDirect2 = runDirectSidebarCollapseFlip({
+    shellSelector: '.tg-left-pane-shell',
+    nextCollapsed: false,
+    durationMs: 120,
+    onCommitReactState: (v) => committedValues.push(v),
+  });
+  assert.equal(usedDirect2, true);
+  assert.equal(mockShell.dataset.collapsed, '0');
+  assert.equal(committedValues.length, 0);
+  assert.deepEqual(flipEvents, [
+    { side: 'left', nextCollapsed: true },
+    { side: 'left', nextCollapsed: false },
+  ]);
+
+  finishPaneCollapseTransition('left');
+  assert.deepEqual(committedValues, [false]);
 
   console.log('paneMotionCoordinator tests passed');
 })();

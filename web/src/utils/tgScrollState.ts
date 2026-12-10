@@ -239,7 +239,8 @@ export function evaluateStickyBottomOnScroll(
   const distFromBottom = Math.max(0, scrollHeight - scrollTop - clientHeight);
   const farFromBottom = distFromBottom > 220;
 
-  if (distFromBottom <= 110) {
+  // 仅真正紧贴最底边（<= 6px）才无条件认定贴底，防止短对话（总可滚高度 <= 110px）向上滚到顶部后仍被误锁贴底
+  if (distFromBottom <= 6) {
     return { stickToBottom: true, farFromBottom: false };
   }
 
@@ -256,14 +257,23 @@ export function evaluateStickyBottomOnScroll(
     return { stickToBottom: true, farFromBottom: false };
   }
 
+  const passiveShrinkClamp =
+    (lastScrollHeight > 0 && scrollHeight < lastScrollHeight - 2) ||
+    (lastClientHeight > 0 && clientHeight > lastClientHeight + 2);
   const scrolledUpFromLastPos =
     lastScrollTop > 0 && scrollTop < lastScrollTop - 2;
-  if (scrolledUpFromLastPos) {
+  if (scrolledUpFromLastPos && !passiveShrinkClamp) {
     return { stickToBottom: false, farFromBottom };
   }
 
-  return { stickToBottom: distFromBottom <= 110, farFromBottom };
+  if (distFromBottom <= 110) {
+    return { stickToBottom: true, farFromBottom: false };
+  }
+
+  return { stickToBottom: false, farFromBottom };
 }
+
+export const TG_STREAM_LOADING_DELAY_MS = 180;
 
 export interface TGStreamSnapshot<T extends { id: number }> {
   items: T[];
@@ -276,7 +286,36 @@ export interface TGStreamSnapshotCache<T extends { id: number }> {
   patchMessage: (id: number, updater: (msg: T) => T) => void;
   patchAllMessages: (updater: (msg: T) => T) => void;
   removeMessage: (id: number) => void;
+  invalidateMatching: (predicate: (streamKey: string) => boolean) => number;
   clear: () => void;
+}
+
+export interface IncomingMessageCacheInvalidationInput {
+  streamKey: string;
+  senderKey: string;
+  accountId: number;
+  hasOtpCode: boolean;
+}
+
+/**
+ * 判断新邮件到达时某个会话快照缓存 key 是否需要精准失效，
+ * 避免任意一封无关新邮件清空全部数十个联系人缓存导致下次点选重现加载延迟。
+ */
+export function shouldInvalidateStreamKeyForIncomingMessage(
+  input: IncomingMessageCacheInvalidationInput
+): boolean {
+  const { streamKey, senderKey, accountId, hasOtpCode } = input;
+  if (!streamKey) return false;
+  if (senderKey && streamKey.startsWith(`sender:${senderKey}|`)) {
+    return true;
+  }
+  if (accountId > 0 && streamKey.startsWith(`channel:${accountId}|`)) {
+    return true;
+  }
+  if (hasOtpCode && streamKey.startsWith('otp_bot|')) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -346,6 +385,19 @@ export function createTGStreamSnapshotCache<T extends { id: number }>(
     }
   };
 
+  const invalidateMatching = (
+    predicate: (streamKey: string) => boolean
+  ): number => {
+    let removed = 0;
+    for (const key of Array.from(store.keys())) {
+      if (predicate(key)) {
+        store.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  };
+
   const clear = (): void => {
     store.clear();
   };
@@ -356,6 +408,7 @@ export function createTGStreamSnapshotCache<T extends { id: number }>(
     patchMessage,
     patchAllMessages,
     removeMessage,
+    invalidateMatching,
     clear,
   };
 }
@@ -705,4 +758,94 @@ export function computeBodyToggleScrollTop(
 
   const delta = input.afterTopOffset - targetTopOffset;
   return Math.max(0, Math.min(maxScrollTop, input.scrollTop + delta));
+}
+
+export type PaneResizeScrollAnchor =
+  | {
+      mode: 'bottom';
+      streamKey: string;
+      settleUntil: number;
+    }
+  | {
+      mode: 'top';
+      streamKey: string;
+      settleUntil: number;
+    }
+  | {
+      mode: 'message';
+      streamKey: string;
+      anchorMessageId: number;
+      beforeTopOffset: number;
+      settleUntil: number;
+    };
+
+export interface ComputePaneResizeScrollInput {
+  anchor: PaneResizeScrollAnchor;
+  currentScrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  currentAnchorTopOffset?: number | null;
+}
+
+/**
+ * 计算左/右分栏开合或拖拽调宽期间中栏消息视口的目标 scrollTop：
+ * - bottom：贴底阅读态下始终紧跟最新底部，消除关闭右栏上漂与结束帧猛跳；
+ * - top：已滚动至顶部阅读开头时牢牢锁定 0，不被短对话误判拽回底部；
+ * - message：历史浏览态锁定当前首条可见消息相对视口顶部的纵坐标，完全抵消上方消息重排折行带来的高度差。
+ */
+export function computePaneResizeAnchorScrollTop(
+  input: ComputePaneResizeScrollInput
+): number | null {
+  const {
+    anchor,
+    currentScrollTop,
+    scrollHeight,
+    clientHeight,
+    currentAnchorTopOffset,
+  } = input;
+  if (clientHeight <= 0) return null;
+  const maxScrollTop = Math.max(0, scrollHeight - clientHeight);
+  if (anchor.mode === 'bottom') {
+    return maxScrollTop;
+  }
+  if (anchor.mode === 'top') {
+    return 0;
+  }
+  if (
+    currentAnchorTopOffset === null ||
+    currentAnchorTopOffset === undefined ||
+    !Number.isFinite(currentAnchorTopOffset)
+  ) {
+    return null;
+  }
+  const delta = currentAnchorTopOffset - anchor.beforeTopOffset;
+  return Math.max(0, Math.min(maxScrollTop, currentScrollTop + delta));
+}
+
+export interface RichCollapseStateInput {
+  collapsible: boolean;
+  forceCollapsible: boolean;
+  measuredHeight: number;
+  collapseTriggerHeight: number;
+  collapseMaxHeight: number;
+  prevIsLong: boolean;
+}
+
+/**
+ * 富文本长消息折叠态滞回判定：
+ * - 非折叠态需超过 collapseTriggerHeight 才触发折叠；
+ * - 已折叠后仅当高度回落至 collapseMaxHeight - 16 以下时才退出折叠，
+ *   防止右栏开合引起 zoom/折行微变在临界高度反复翻转折叠遮罩与展开按钮。
+ */
+export function resolveStableRichCollapseState(
+  input: RichCollapseStateInput
+): boolean {
+  if (!input.collapsible) return false;
+  if (input.forceCollapsible) return true;
+  const h = Number.isFinite(input.measuredHeight) ? input.measuredHeight : 0;
+  if (input.prevIsLong) {
+    const releaseThreshold = Math.max(0, input.collapseMaxHeight - 16);
+    return h > releaseThreshold;
+  }
+  return h > input.collapseTriggerHeight;
 }

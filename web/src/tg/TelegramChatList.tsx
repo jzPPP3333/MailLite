@@ -47,7 +47,9 @@ import {
 } from '../utils/officialFeedback';
 import { shouldAutoLoadNextOnScroll } from '../utils/pagination';
 import {
+  PANE_COLLAPSE_FLIP_EVENT,
   PANE_TRANSITION_SETTLED_EVENT,
+  type PaneCollapseFlipDetail,
   finishPaneCollapseTransition,
   isPaneTransitioning,
   markQuietPaneScrolling,
@@ -63,6 +65,7 @@ import {
   partitionPinnedDialogs,
   resolveActivePinnedScrollHost,
   resolvePinnedMorphIdleSettleTarget,
+  resolveSelectionScrollSyncScope,
   scrollChildIntoContainerNearest,
   shouldDismissPinnedScrollPeek,
   shouldPinDialogsDock,
@@ -150,6 +153,7 @@ interface TelegramChatListProps {
   onOpenTriage: () => void;
   onRefreshTriage?: () => void;
   onSelectChat: (chat: ActiveChatTarget) => void;
+  onPrefetchChat?: (chat: ActiveChatTarget) => void;
   onLoadMoreThreads?: (manual?: boolean) => void;
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
   onMarkSenderRead: (senderKey: string) => void;
@@ -217,6 +221,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   onOpenTriage,
   onRefreshTriage,
   onSelectChat,
+  onPrefetchChat,
   onLoadMoreThreads,
   onPrefAction,
   onMarkSenderRead,
@@ -265,6 +270,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   onLoadMoreThreadsRef.current = onLoadMoreThreads;
 
   // 单滚动流连续物理交接状态（纯 ref + rAF 零 React 重渲染驱动 GPU 合成层）
+  const lastScrollTopRef = useRef(0);
   const morphVisualPRef = useRef(0);
   const morphTargetPRef = useRef(0);
   const morphRafRef = useRef(0);
@@ -365,11 +371,11 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   }, []);
 
   const applyPinnedMorphVisualsToDom = useCallback(
-    (progress: number, isAnimating = false) => {
+    (progress: number, isAnimating = false, forceAutoMorph = false) => {
       const veilEl = capsuleVeilRef.current;
       const overlayEl = capsuleOverlayRef.current;
 
-      if (!isAutoScrollMorphActiveRef.current) {
+      if (!forceAutoMorph && !isAutoScrollMorphActiveRef.current) {
         clearPinnedMorphInlineStyles();
         if (veilEl) {
           if (manualStripOpenRef.current && !desktopCollapsedRef.current) {
@@ -573,6 +579,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     if (listScrollRef.current) {
       listScrollRef.current.scrollTop = 0;
     }
+    lastScrollTopRef.current = 0;
     if (pinnedListScrollRef.current) {
       pinnedListScrollRef.current.scrollTop = 0;
     }
@@ -663,6 +670,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   const handleListScroll = () => {
     const el = listScrollRef.current;
     if (!el) return;
+    lastScrollTopRef.current = el.scrollTop;
     markQuietPaneScrolling(el);
     syncScrollMorphFromElement(el, false);
     if (
@@ -852,8 +860,9 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
 
   const autoCapsuleOpen =
     hasPinnedDialogsDock && scrollAutoCompact && !isPinnedPeeking;
-  const pinnedRailOpen =
-    !desktopCollapsed && (manualStripOpen || autoCapsuleOpen);
+  // 展开态下胶囊栏的显隐意图（与侧栏收起态正交分离：收起态由外层 .tg-capsule-overlay 在 Frame 0 同步淡隐/淡现）
+  const expandedPinnedRailOpen = manualStripOpen || autoCapsuleOpen;
+  const pinnedRailOpen = !desktopCollapsed && expandedPinnedRailOpen;
   const effectiveStripCollapsed = !pinnedRailOpen;
 
   const handleTogglePinnedDockMode = useCallback(() => {
@@ -979,14 +988,42 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     return dots;
   }, [otpBot.unread_count, pinnedSenders, showFeedbackBot]);
 
+  const prevSelectionScrollSyncRef = useRef<{
+    selectionKey: string;
+    pinnedDialogsExpanded: boolean;
+    pinnedRailOpen: boolean;
+  }>({
+    selectionKey: '',
+    pinnedDialogsExpanded: false,
+    pinnedRailOpen: false,
+  });
+
   useEffect(() => {
+    const prev = prevSelectionScrollSyncRef.current;
+    const selectionChanged = prev.selectionKey !== activeSelectionKey;
+    const pinnedDialogsExpandedChanged =
+      prev.pinnedDialogsExpanded !== pinnedDialogsExpanded;
+    const pinnedRailOpenChanged = prev.pinnedRailOpen !== pinnedRailOpen;
+    prevSelectionScrollSyncRef.current = {
+      selectionKey: activeSelectionKey,
+      pinnedDialogsExpanded,
+      pinnedRailOpen,
+    };
+
     if (!activeSelectionKey) return;
 
     const host = resolveActivePinnedScrollHost({
       pinnedRailOpen,
       showPinnedDialogs,
     });
-    if (host === 'strip') {
+    const scope = resolveSelectionScrollSyncScope({
+      selectionChanged,
+      pinnedDialogsExpandedChanged,
+      pinnedRailOpenChanged,
+      host,
+    });
+
+    if (scope.allowStripScroll) {
       const stripScrollEl = capsuleOverlayRef.current?.querySelector<HTMLElement>(
         '[data-tg-strip-scroll="1"]'
       );
@@ -997,7 +1034,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         scrollChildIntoContainerNearest(stripScrollEl, stripSelected, 'x', 12);
         return;
       }
-    } else if (host === 'dialogs') {
+    } else if (scope.allowPinnedDialogsScroll) {
       const pinnedScrollEl = pinnedListScrollRef.current;
       if (pinnedScrollEl && pinnedScrollEl.clientHeight > 0) {
         const pinnedSelected = pinnedScrollEl.querySelector<HTMLElement>(
@@ -1014,6 +1051,9 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         }
       }
     }
+
+    // 仅在选中会话本身变化时才允许自动滚动主列表，避免上下滑动触发置顶胶囊交接或展开置顶托盘时将左栏强拽回下方选中项
+    if (!scope.allowMainListScroll) return;
 
     const rootEl = listScrollRef.current;
     if (!rootEl || rootEl.clientHeight <= 0) return;
@@ -1191,6 +1231,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     }
     const el = pinnedRowsRef.current;
     if (!el) return;
+    let pendingAfterPane = false;
     const updateFlowHeight = () => {
       const h = el.offsetHeight;
       if (h > 0) {
@@ -1200,14 +1241,33 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         }
       }
     };
-    updateFlowHeight();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => {
-      if (isPaneTransitioning()) return;
+    // 侧栏开合过渡期严禁在 commitLayoutEffects 同步读取 offsetHeight 触发全文档强制回流，顺延至过渡落定帧补测
+    if (isPaneTransitioning()) {
+      pendingAfterPane = true;
+    } else {
       updateFlowHeight();
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
+    }
+    const onPaneSettled = () => {
+      if (!pendingAfterPane) return;
+      pendingAfterPane = false;
+      updateFlowHeight();
+    };
+    window.addEventListener(PANE_TRANSITION_SETTLED_EVENT, onPaneSettled);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        if (isPaneTransitioning()) {
+          pendingAfterPane = true;
+          return;
+        }
+        updateFlowHeight();
+      });
+      ro.observe(el);
+    }
+    return () => {
+      window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onPaneSettled);
+      ro?.disconnect();
+    };
   }, [
     hasPinnedDialogsDock,
     manualStripOpen,
@@ -1223,12 +1283,32 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
       stopPinnedMorphLoop();
       morphVisualPRef.current = 0;
       morphTargetPRef.current = 0;
-      applyPinnedMorphVisualsToDom(0, false);
+      // 侧栏开合过渡期仅清理内联合成层样式，不读取 scrollTop 避免触发强制同步回流
+      if (isPaneTransitioning()) {
+        clearPinnedMorphInlineStyles();
+        if (capsuleVeilRef.current) {
+          capsuleVeilRef.current.style.opacity = '0';
+        }
+      } else {
+        applyPinnedMorphVisualsToDom(0, false);
+      }
       return;
     }
     if (isPinnedPeeking) {
       drivePinnedMorphTo(0, false);
       return;
+    }
+    if (isPaneTransitioning()) {
+      const onSettled = () => {
+        const curEl = listScrollRef.current;
+        if (curEl && isAutoScrollMorphActiveRef.current && !isPinnedPeekingRef.current) {
+          syncScrollMorphFromElement(curEl, true);
+        }
+      };
+      window.addEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled, { once: true });
+      return () => {
+        window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled);
+      };
     }
     const el = listScrollRef.current;
     if (el) {
@@ -1242,15 +1322,60 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     manualStripOpen,
     desktopCollapsed,
     stopPinnedMorphLoop,
+    clearPinnedMorphInlineStyles,
     applyPinnedMorphVisualsToDom,
     drivePinnedMorphTo,
     syncScrollMorphFromElement,
   ]);
 
-  const manualCapsuleSpacerHeight =
-    !desktopCollapsed && manualStripOpen
-      ? Math.max(0, (pinnedStripHeight || 52) - 6)
-      : 0;
+  // 侧栏点击收起/展开 Frame 0 同步钩子：在 0ms 即随侧栏宽度动画同步切换置顶胶囊与流内置顶对话框，彻底消除落定后二次变换
+  useEffect(() => {
+    const onCollapseFlip = (evt: Event) => {
+      const detail = (evt as CustomEvent<PaneCollapseFlipDetail>).detail;
+      if (!detail || detail.side !== 'left') return;
+      if (detail.nextCollapsed) {
+        stopPinnedMorphLoop();
+        const dlgEl = pinnedDialogsMotionRef.current;
+        if (dlgEl) {
+          dlgEl.style.opacity = '';
+          dlgEl.style.transform = '';
+          dlgEl.style.pointerEvents = '';
+          dlgEl.style.willChange = '';
+        }
+        return;
+      }
+      // 展开侧栏 Frame 0：零强制回流（复用缓存 lastScrollTopRef / pinnedFlowHeightRef）立即就位胶囊合成层
+      if (manualStripOpenRef.current) {
+        if (capsuleVeilRef.current) {
+          capsuleVeilRef.current.style.opacity = String(
+            computePinnedScrollSeamProgress(lastScrollTopRef.current)
+          );
+        }
+        return;
+      }
+      if (hasPinnedDialogsDockRef.current && !isPinnedPeekingRef.current) {
+        const dialogsH = pinnedFlowHeightRef.current || 140;
+        const capsuleH = pinnedStripHeightRef.current || 52;
+        const rawP = computePinnedScrollMorphProgress({
+          hasPinnedDialogsDock: true,
+          scrollTop: lastScrollTopRef.current,
+          dialogsHeight: dialogsH,
+          capsuleHeight: capsuleH,
+        });
+        morphVisualPRef.current = rawP;
+        morphTargetPRef.current = rawP;
+        applyPinnedMorphVisualsToDom(rawP, false, true);
+      }
+    };
+    window.addEventListener(PANE_COLLAPSE_FLIP_EVENT, onCollapseFlip);
+    return () => {
+      window.removeEventListener(PANE_COLLAPSE_FLIP_EVENT, onCollapseFlip);
+    };
+  }, [stopPinnedMorphLoop, applyPinnedMorphVisualsToDom]);
+
+  const expandedManualSpacerHeight = manualStripOpen
+    ? Math.max(0, (pinnedStripHeight || 52) - 6)
+    : 0;
 
   // 计算智能场景 5 大可折叠分组（scene 模式）
   const sceneGroups = useMemo(() => {
@@ -1335,13 +1460,13 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         item={item}
         selected={selected}
         isSwiped={swipedKey === item.sender_key}
-        collapsed={desktopCollapsed}
         primaryFolder={primaryFolder}
         groupSortMode={groupSortMode}
         accounts={accounts}
         accountsCount={accounts.length}
         accountScopeId={scopeIdOverride}
         onSelectChat={onSelectChat}
+        onPrefetchChat={onPrefetchChat}
         onSwipeChange={setSwipedKey}
         onOpenContextMenu={openContextMenu}
         onMarkSenderRead={onMarkSenderRead}
@@ -1396,8 +1521,10 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
             data-tg-sidebar-toggle="1"
             onClick={(e) => {
               e.stopPropagation();
-              window.dispatchEvent(new Event('mh:close-tg-topbar-menus'));
-              if (desktopCollapsed) {
+              const liveCollapsed = tgRailShellRef.current
+                ? tgRailShellRef.current.dataset.collapsed === '1'
+                : desktopCollapsed;
+              if (liveCollapsed) {
                 onExpandSidebar?.();
               } else {
                 onToggleSidebar?.();
@@ -1535,6 +1662,11 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                   <button
                     type="button"
                     data-dock-item="1"
+                    onPointerDown={(e) => {
+                      if (e.button === 0 && !otpSelected) {
+                        onPrefetchChat?.({ kind: 'otp_bot' });
+                      }
+                    }}
                     onClick={() => onSelectChat({ kind: 'otp_bot' })}
                     aria-label={tr('验证码速递 Bot', 'OTP Express Bot')}
                     className={`group relative w-12 h-12 rounded-[14px] flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
@@ -1604,9 +1736,11 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
               hasExpandableDialogs={hasPinnedDialogsDock}
               autoCompacted={hasPinnedDialogsDock && pinnedStripCollapsed}
               activeChat={activeChat}
-              open={pinnedRailOpen}
+              open={expandedPinnedRailOpen}
+              ariaHidden={!pinnedRailOpen}
               onToggleCollapse={handleTogglePinnedDockMode}
               onSelectChat={onSelectChat}
+              onPrefetchChat={onPrefetchChat}
               onOpenContextMenu={openContextMenu}
               onForwardVerticalWheel={forwardVerticalWheelToMainList}
             />
@@ -1639,12 +1773,16 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
           >
             <div className="tg-pane-list-clip w-full min-w-0 max-w-full">
               <div className="tg-pane-list-track">
-                {/* 手动常驻置顶栏留白占位：仅在手动展开胶囊态时撑出胶囊高度，避免遮挡第 1 条普通会话 */}
+                {/* 手动常驻置顶栏留白占位：仅在手动展开胶囊态时撑出胶囊高度，侧栏收起/展开时由 CSS 在 Frame 0 同步过渡至 0px */}
                 {canMountCapsuleDock && (
                   <div
                     aria-hidden="true"
                     data-tg-capsule-spacer="1"
-                    style={{ height: `${manualCapsuleSpacerHeight}px` }}
+                    style={
+                      {
+                        '--tg-capsule-spacer-h': `${expandedManualSpacerHeight}px`,
+                      } as React.CSSProperties
+                    }
                     className="tg-capsule-flow-spacer shrink-0"
                   />
                 )}
@@ -1663,6 +1801,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                       );
                   const hasUrgentHiddenUnread =
                     effectivePinned.partition.hiddenUnmutedUnreadCount > 0;
+                  const expandedFlowGridOpen =
+                    hasPinnedDialogsDock && !manualStripOpen;
                   const flowGridOpen =
                     hasPinnedDialogsDock && (desktopCollapsed || !manualStripOpen);
 
@@ -1670,6 +1810,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                     <div
                       ref={pinnedFlowSlotRef}
                       data-tg-pinned-dock="1"
+                      data-has-pinned-dock={hasPinnedDialogsDock ? '1' : '0'}
                       data-dock-open={flowGridOpen ? '1' : '0'}
                       data-dock-mode={
                         manualStripOpen
@@ -1680,7 +1821,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                           ? 'dialogs'
                           : 'closed'
                       }
-                      data-pinned-grid-open={flowGridOpen ? '1' : '0'}
+                      data-pinned-grid-open={expandedFlowGridOpen ? '1' : '0'}
                       data-pinned-peek={isPinnedPeeking ? '1' : '0'}
                       className="tg-pinned-flow-grid"
                     >
@@ -2195,8 +2336,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                 channel={ch}
                 rawAccount={rawAccount}
                 selected={selected}
-                collapsed={desktopCollapsed}
                 onSelectChat={onSelectChat}
+                onPrefetchChat={onPrefetchChat}
                 onSyncAccount={onSyncAccount}
                 onFullSyncAccount={onFullSyncAccount}
                 onEditAccount={onEditAccount}

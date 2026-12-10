@@ -11,7 +11,7 @@
     "label": "本机常驻邮箱 (18888)"
   },
   "bumpCmd": "sh ./scripts/bump-version.sh {tag}",
-  "reloadCmd": "make reload",
+  "reloadCmd": "",
   "enableOcr": true,
   "defaultFixStation": "mailbox-fix",
   "defaultFeatStation": "MailLite-ui",

@@ -105,12 +105,17 @@ interface TargetDomContext {
   pinnedFoldChevronEl: HTMLElement | null;
   pinnedHairlineEl: HTMLElement | null;
   pinnedStripEl: HTMLElement | null;
+  capsuleSpacerEl: HTMLElement | null;
+  capsuleSpacerExpandedH: number;
+  pinnedFlowGridEl: HTMLElement | null;
+  pinnedFlowRevealH: number;
   listTrackEl: HTMLElement | null;
   detailCols: HTMLElement[];
   railBadges: HTMLElement[];
   selectedRows: HTMLElement[];
   macSlots: HTMLElement[];
   isMacWindowed: boolean;
+  macSlotHeightPx: number;
   actualRailWidth: number;
   railBorderX: number;
   railShiftX: number;
@@ -126,7 +131,7 @@ function resolveTgAnchorTrackCoords(
 ): AnchorTrackCoords {
   if (seamMode === 'floating-left') {
     return isMacWindowed
-      ? { top0: 5, right0: 11, top1: 45, right1: 17 }
+      ? { top0: 5, right0: 11, top1: 42, right1: 16 }
       : { top0: 8, right0: 11, top1: 10, right1: 15 };
   }
   if (seamMode === 'twin-islands') {
@@ -139,6 +144,25 @@ function resolveTgAnchorTrackCoords(
     : { top0: 12, right0: 12, top1: 10, right1: 14.5 };
 }
 
+function isInsideCollapsedPinnedContainer(el: HTMLElement): boolean {
+  return Boolean(
+    el.closest(
+      '.tg-pinned-flow-grid[data-has-pinned-dock="0"], .tg-pinned-flow-grid:not([data-has-pinned-dock="1"])[data-pinned-grid-open="0"], .tg-pinned-extra-grid[data-expanded="0"]'
+    )
+  );
+}
+
+function resolveLiveCollapsedState(
+  slot: PaneSlotKind,
+  paneEl: HTMLElement | null,
+  fallbackCollapsed: boolean
+): boolean {
+  if ((slot === 'tg-left' || slot === 'classic-left') && paneEl) {
+    return paneEl.dataset.collapsed === '1';
+  }
+  return fallbackCollapsed;
+}
+
 function selectVisibleMorphElements(
   paneEl: HTMLElement | null,
   selector: string,
@@ -146,31 +170,99 @@ function selectVisibleMorphElements(
 ): HTMLElement[] {
   if (!paneEl) return [];
   const all = Array.from(paneEl.querySelectorAll<HTMLElement>(selector));
-  if (all.length <= maxCount) return all;
+  if (all.length <= maxCount) {
+    return all.filter((el) => !isInsideCollapsedPinnedContainer(el));
+  }
 
   const scrollHost = paneEl.querySelector<HTMLElement>('.tg-pane-list-scroll');
-  if (!scrollHost) return all.slice(0, maxCount);
+  if (!scrollHost) {
+    return all
+      .filter((el) => !isInsideCollapsedPinnedContainer(el))
+      .slice(0, maxCount);
+  }
 
   const vp = scrollHost.getBoundingClientRect();
-  if (vp.height <= 0) return all.slice(0, maxCount);
+  if (vp.height <= 0) {
+    return all
+      .filter((el) => !isInsideCollapsedPinnedContainer(el))
+      .slice(0, maxCount);
+  }
 
   const minTop = vp.top - 180;
   const maxBottom = vp.bottom + 180;
   const picked: HTMLElement[] = [];
+  const mainStreamHost = scrollHost.querySelector<HTMLElement>(
+    '[data-tg-main-stream="1"]'
+  );
 
-  for (const el of all) {
+  // 1) 将节点按结构分桶：容器外固定节点、流内置顶/非单调节点、主会话流单调节点
+  const inScrollNonStream: HTMLElement[] = [];
+  let inMainStream: HTMLElement[] = [];
+  for (let i = 0; i < all.length; i++) {
+    const el = all[i];
     if (!scrollHost.contains(el)) {
       picked.push(el);
+    } else if (mainStreamHost && mainStreamHost.contains(el)) {
+      inMainStream.push(el);
     } else {
-      const r = el.getBoundingClientRect();
+      inScrollNonStream.push(el);
+    }
+  }
+
+  const getAnchorRect = (el: HTMLElement): DOMRect => {
+    const outer = el.closest<HTMLElement>('.tg-sender-row-outer');
+    return (outer ?? el).getBoundingClientRect();
+  };
+
+  // 2) 对主会话流之外的少量节点（如 .tg-pinned-flow-grid，可能处于 sticky 置顶窥视或 0fr 折叠态）先跳过隐藏容器并线性按视口收集
+  if (!mainStreamHost && inScrollNonStream.length > maxCount) {
+    inMainStream = inScrollNonStream.filter(
+      (el) => !isInsideCollapsedPinnedContainer(el)
+    );
+  } else {
+    for (let i = 0; i < inScrollNonStream.length && picked.length < maxCount; i++) {
+      const el = inScrollNonStream[i];
+      if (isInsideCollapsedPinnedContainer(el)) continue;
+      const r = getAnchorRect(el);
+      if (r.height <= 0 && r.width <= 0) continue;
       if (r.bottom >= minTop && r.top <= maxBottom) {
         picked.push(el);
       }
     }
-    if (picked.length >= maxCount) break;
   }
 
-  return picked.length > 0 ? picked : all.slice(0, maxCount);
+  // 3) 仅对严格纵向单调递增的主会话流 [data-tg-main-stream="1"] 以外层 .tg-sender-row-outer 为锚点做单调二分定位：
+  //    外层行盒子即使处于 content-visibility:auto 离屏态也保持准确单调的 rect，避免子元素返回 {0,0,0,0} 误判与唤醒离屏子树
+  if (inMainStream.length > 0 && picked.length < maxCount) {
+    let lo = 0;
+    let hi = inMainStream.length - 1;
+    let firstCandidate = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const r = getAnchorRect(inMainStream[mid]);
+      if (r.bottom < minTop) {
+        lo = mid + 1;
+      } else {
+        firstCandidate = mid;
+        hi = mid - 1;
+      }
+    }
+    const startIdx = Math.max(0, firstCandidate - 4);
+    for (let i = startIdx; i < inMainStream.length; i++) {
+      const el = inMainStream[i];
+      const r = getAnchorRect(el);
+      if (r.height <= 0 && r.width <= 0) continue;
+      if (r.top > maxBottom) break;
+      if (r.bottom >= minTop) {
+        picked.push(el);
+        if (picked.length >= maxCount) break;
+      }
+    }
+  }
+
+  return picked.length > 0
+    ? picked
+    : all.filter((el) => !isInsideCollapsedPinnedContainer(el)).slice(0, maxCount);
 }
 
 function resolveTargetDomContext(
@@ -217,7 +309,28 @@ function resolveTargetDomContext(
       Number.isFinite(cssRail) && cssRail > 0 ? cssRail : fallbackRailWidth;
     const railShiftX = (actualRailWidth - railBorderX) / 2 - 39;
 
-    return {
+      const capsuleSpacerEl =
+        paneEl?.querySelector<HTMLElement>('[data-tg-capsule-spacer="1"]') ??
+        null;
+      const rawSpacerH = capsuleSpacerEl
+        ? parseFloat(
+            capsuleSpacerEl.style.getPropertyValue('--tg-capsule-spacer-h') ||
+              '0'
+          )
+        : 0;
+      const capsuleSpacerExpandedH =
+        Number.isFinite(rawSpacerH) && rawSpacerH > 0 ? rawSpacerH : 0;
+      const pinnedFlowGridEl =
+        paneEl?.querySelector<HTMLElement>(
+          '.tg-pinned-flow-grid[data-has-pinned-dock="1"]'
+        ) ?? null;
+      const pinnedFlowRevealH =
+        pinnedFlowGridEl && pinnedFlowGridEl.dataset.pinnedGridOpen === '0'
+          ? pinnedFlowGridEl.querySelector<HTMLElement>('.tg-pinned-rows-group')
+              ?.scrollHeight ?? 0
+          : 0;
+
+      return {
       slot,
       paneEl,
       stageEl: null,
@@ -257,6 +370,10 @@ function resolveTargetDomContext(
       pinnedStripEl:
         paneEl?.querySelector<HTMLElement>('[data-tg-capsule-overlay="1"]') ??
         null,
+      capsuleSpacerEl,
+      capsuleSpacerExpandedH,
+      pinnedFlowGridEl,
+      pinnedFlowRevealH,
       listTrackEl:
         paneEl?.querySelector<HTMLElement>('.tg-pane-list-track') ?? null,
       detailCols: selectVisibleMorphElements(
@@ -272,7 +389,9 @@ function resolveTargetDomContext(
       selectedRows: paneEl
         ? Array.from(
             paneEl.querySelectorAll<HTMLElement>(
-              '.tg-chat-row[data-tg-selected="1"], .tg-chat-row[data-tg-pinned="1"]'
+              document.documentElement.hasAttribute('data-mh-wallpaper')
+                ? '.tg-chat-row[data-tg-selected="1"], .tg-chat-row[data-tg-pinned="1"]'
+                : '.tg-chat-row[data-tg-selected="1"]'
             )
           )
         : [],
@@ -282,6 +401,7 @@ function resolveTargetDomContext(
           )
         : [],
       isMacWindowed,
+      macSlotHeightPx: seamMode === 'floating-left' ? 38 : 44,
       actualRailWidth,
       railBorderX,
       railShiftX,
@@ -323,12 +443,17 @@ function resolveTargetDomContext(
       pinnedFoldChevronEl: null,
       pinnedHairlineEl: null,
       pinnedStripEl: null,
+      capsuleSpacerEl: null,
+      capsuleSpacerExpandedH: 0,
+      pinnedFlowGridEl: null,
+      pinnedFlowRevealH: 0,
       listTrackEl: null,
       detailCols: [],
       railBadges: [],
       selectedRows: [],
       macSlots: [],
       isMacWindowed,
+      macSlotHeightPx: 44,
       actualRailWidth:
         Number.isFinite(cssRail) && cssRail > 0 ? cssRail : fallbackRailWidth,
       railBorderX: 2,
@@ -364,12 +489,17 @@ function resolveTargetDomContext(
       pinnedFoldChevronEl: null,
       pinnedHairlineEl: null,
       pinnedStripEl: null,
+      capsuleSpacerEl: null,
+      capsuleSpacerExpandedH: 0,
+      pinnedFlowGridEl: null,
+      pinnedFlowRevealH: 0,
       listTrackEl: null,
       detailCols: [],
       railBadges: [],
       selectedRows: [],
       macSlots: [],
       isMacWindowed,
+      macSlotHeightPx: 0,
       actualRailWidth: 0,
       railBorderX: 0,
       railShiftX: 0,
@@ -404,12 +534,17 @@ function resolveTargetDomContext(
     pinnedFoldChevronEl: null,
     pinnedHairlineEl: null,
     pinnedStripEl: null,
+    capsuleSpacerEl: null,
+    capsuleSpacerExpandedH: 0,
+    pinnedFlowGridEl: null,
+    pinnedFlowRevealH: 0,
     listTrackEl: null,
     detailCols: [],
     railBadges: [],
     selectedRows: [],
     macSlots: [],
     isMacWindowed,
+    macSlotHeightPx: 0,
     actualRailWidth: 0,
     railBorderX: 0,
     railShiftX: 0,
@@ -517,6 +652,15 @@ function writeDirectDomScrubFrame(
       if (ctx.pinnedStripEl) {
         ctx.pinnedStripEl.style.opacity = '';
       }
+      if (ctx.capsuleSpacerEl && ctx.capsuleSpacerExpandedH > 0) {
+        ctx.capsuleSpacerEl.style.height = `${ctx.capsuleSpacerExpandedH}px`;
+      }
+      if (ctx.pinnedFlowGridEl && ctx.pinnedFlowRevealH > 0) {
+        ctx.pinnedFlowGridEl.style.display = 'block';
+        ctx.pinnedFlowGridEl.style.overflow = 'hidden';
+        ctx.pinnedFlowGridEl.style.height = '0px';
+        ctx.pinnedFlowGridEl.style.opacity = '0';
+      }
       if (ctx.subbarGridEl) {
         ctx.subbarGridEl.style.display = '';
         ctx.subbarGridEl.style.overflow = '';
@@ -603,6 +747,19 @@ function writeDirectDomScrubFrame(
       if (ctx.pinnedStripEl) {
         ctx.pinnedStripEl.style.opacity = String(profile.textOpacity);
       }
+      if (ctx.capsuleSpacerEl && ctx.capsuleSpacerExpandedH > 0) {
+        ctx.capsuleSpacerEl.style.height = `${
+          Math.round((1 - p) * ctx.capsuleSpacerExpandedH * 10) / 10
+        }px`;
+      }
+      if (ctx.pinnedFlowGridEl && ctx.pinnedFlowRevealH > 0) {
+        ctx.pinnedFlowGridEl.style.display = 'block';
+        ctx.pinnedFlowGridEl.style.overflow = 'hidden';
+        ctx.pinnedFlowGridEl.style.height = `${
+          Math.round(p * ctx.pinnedFlowRevealH * 10) / 10
+        }px`;
+        ctx.pinnedFlowGridEl.style.opacity = String(profile.railOpacity);
+      }
 
       if (ctx.subbarGridEl) {
         ctx.subbarGridEl.style.display = 'block';
@@ -649,20 +806,12 @@ function writeDirectDomScrubFrame(
       }
 
       if (ctx.frostedVeilEl) {
-        if (profile.frostedVeilOpacity <= 0.005 || profile.frostedBlurPx <= 0.05) {
+        if (profile.frostedVeilOpacity <= 0.005) {
           ctx.frostedVeilEl.style.visibility = 'hidden';
           ctx.frostedVeilEl.style.opacity = '0';
         } else {
           ctx.frostedVeilEl.style.visibility = 'visible';
           ctx.frostedVeilEl.style.opacity = String(profile.frostedVeilOpacity);
-          const sat = Math.round(100 + Math.min(1, profile.frostedBlurPx / 12) * 34);
-          const bf = `blur(${profile.frostedBlurPx}px) saturate(${sat}%)`;
-          ctx.frostedVeilEl.style.backdropFilter = bf;
-          (
-            ctx.frostedVeilEl.style as CSSStyleDeclaration & {
-              webkitBackdropFilter?: string;
-            }
-          ).webkitBackdropFilter = bf;
         }
       }
       if (ctx.featherVeilEl) {
@@ -689,7 +838,7 @@ function writeDirectDomScrubFrame(
         ctx.collapseAnchorEl.style.borderRadius = `${radius}px`;
       }
       if (ctx.isMacWindowed) {
-        const slotH = `${Math.round(p * 44 * 10) / 10}px`;
+        const slotH = `${Math.round(p * ctx.macSlotHeightPx * 10) / 10}px`;
         for (const s of ctx.macSlots) s.style.height = slotH;
       }
     }
@@ -766,20 +915,12 @@ function writeDirectDomScrubFrame(
         String(profile.veilOpacity)
       );
       if (ctx.frostedVeilEl) {
-        if (profile.frostedVeilOpacity <= 0.005 || profile.frostedBlurPx <= 0.05) {
+        if (profile.frostedVeilOpacity <= 0.005) {
           ctx.frostedVeilEl.style.visibility = 'hidden';
           ctx.frostedVeilEl.style.opacity = '0';
         } else {
           ctx.frostedVeilEl.style.visibility = 'visible';
           ctx.frostedVeilEl.style.opacity = String(profile.frostedVeilOpacity);
-          const sat = Math.round(100 + Math.min(1, profile.frostedBlurPx / 12) * 34);
-          const bf = `blur(${profile.frostedBlurPx}px) saturate(${sat}%)`;
-          ctx.frostedVeilEl.style.backdropFilter = bf;
-          (
-            ctx.frostedVeilEl.style as CSSStyleDeclaration & {
-              webkitBackdropFilter?: string;
-            }
-          ).webkitBackdropFilter = bf;
         }
       }
     }
@@ -843,8 +984,61 @@ function writeDirectDomScrubFrame(
   }
 }
 
+const settlingRafMap = new WeakMap<HTMLElement, number>();
+
+function clearPendingMorphSettling(
+  el: HTMLElement | null,
+  datasetKey: 'morphSettling' | 'inspectorSettling'
+): void {
+  if (!el) return;
+  const prevRaf = settlingRafMap.get(el);
+  if (prevRaf !== undefined && typeof window !== 'undefined') {
+    window.cancelAnimationFrame(prevRaf);
+    settlingRafMap.delete(el);
+  }
+  delete el.dataset[datasetKey];
+}
+
+function armMorphSettling(
+  el: HTMLElement | null,
+  datasetKey: 'morphSettling' | 'inspectorSettling'
+): void {
+  if (!el) return;
+  const prevRaf = settlingRafMap.get(el);
+  if (prevRaf !== undefined && typeof window !== 'undefined') {
+    window.cancelAnimationFrame(prevRaf);
+    settlingRafMap.delete(el);
+  }
+  el.dataset[datasetKey] = '1';
+}
+
+function releaseMorphSettlingAfterCommit(
+  el: HTMLElement | null,
+  datasetKey: 'morphSettling' | 'inspectorSettling'
+): void {
+  if (!el) return;
+  // 在过渡禁言标记生效期间强制提交一次最终稳态样式，确保 grid-template-rows / width / transform 零过渡直接落锁
+  void el.offsetWidth;
+  if (
+    typeof window === 'undefined' ||
+    typeof window.requestAnimationFrame !== 'function'
+  ) {
+    delete el.dataset[datasetKey];
+    return;
+  }
+  const raf1 = window.requestAnimationFrame(() => {
+    const raf2 = window.requestAnimationFrame(() => {
+      settlingRafMap.delete(el);
+      delete el.dataset[datasetKey];
+    });
+    settlingRafMap.set(el, raf2);
+  });
+  settlingRafMap.set(el, raf1);
+}
+
 /**
- * 弹簧精确抵达终点帧时：先同步对齐最终 collapsed 属性，再原子清理临时内联样式，确保 0 帧闪跳
+ * 弹簧精确抵达终点帧时：先挂过渡静默标记再对齐最终 collapsed 属性并清理内联样式，
+ * 随后跨 React 提交帧解除静默，彻底杜绝子栏 grid-template-rows 与过渡属性二次重播闪弹
  */
 function finalizeDirectDomScrub(
   ctx: TargetDomContext,
@@ -861,6 +1055,7 @@ function finalizeDirectDomScrub(
 
   if (slot === 'tg-left' || slot === 'classic-left') {
     if (!paneEl) return;
+    armMorphSettling(paneEl, 'morphSettling');
     const widthVar =
       slot === 'tg-left' ? '--mh-tg-left-w' : '--mh-classic-left-w';
     paneEl.dataset.collapsed = targetCollapsed ? '1' : '0';
@@ -896,6 +1091,15 @@ function finalizeDirectDomScrub(
     }
     if (ctx.pinnedStripEl) {
       ctx.pinnedStripEl.style.opacity = '';
+    }
+    if (ctx.capsuleSpacerEl) {
+      ctx.capsuleSpacerEl.style.height = '';
+    }
+    if (ctx.pinnedFlowGridEl) {
+      ctx.pinnedFlowGridEl.style.display = '';
+      ctx.pinnedFlowGridEl.style.overflow = '';
+      ctx.pinnedFlowGridEl.style.height = '';
+      ctx.pinnedFlowGridEl.style.opacity = '';
     }
     if (ctx.subbarGridEl) {
       ctx.subbarGridEl.style.display = '';
@@ -963,6 +1167,7 @@ function finalizeDirectDomScrub(
       paneEl.style.removeProperty('--mh-morph-veil-opacity');
       paneEl.style.removeProperty('--mh-rail-dock-h');
     }
+    releaseMorphSettlingAfterCommit(paneEl, 'morphSettling');
   } else if (slot === 'classic-list') {
     if (!paneEl) return;
     paneEl.style.width = '';
@@ -974,6 +1179,7 @@ function finalizeDirectDomScrub(
     }
   } else if (slot === 'tg-right') {
     if (!stageEl) return;
+    armMorphSettling(stageEl, 'inspectorSettling');
     if (ctx.paneEl) {
       ctx.paneEl.style.width = '';
       ctx.paneEl.style.transform = '';
@@ -993,6 +1199,7 @@ function finalizeDirectDomScrub(
     }
     delete stageEl.dataset.inspectorScrub;
     stageEl.style.removeProperty('--mh-inspector-live-w');
+    releaseMorphSettlingAfterCommit(stageEl, 'inspectorSettling');
   }
 }
 
@@ -1097,6 +1304,8 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
         dataHookAttr,
         snap.bounds.railWidth ?? 64
       );
+      clearPendingMorphSettling(domCtx.paneEl, 'morphSettling');
+      clearPendingMorphSettling(domCtx.stageEl, 'inspectorSettling');
       const canCollapse = Boolean(snap.onChangeCollapsed);
 
       // 若半途抓住了尚未落定的物理弹簧，直接从弹簧当前的真实屏幕位置无缝接管，零跳帧！
@@ -1109,7 +1318,11 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
       }
 
       const initialPreferred = snap.preferredWidth;
-      const initialCollapsed = snap.collapsed;
+      const initialCollapsed = resolveLiveCollapsedState(
+        dataHookAttr,
+        domCtx.paneEl,
+        snap.collapsed
+      );
       const initialExpandedW = resolveEffectivePaneWidth(
         initialPreferred,
         snap.bounds
@@ -1193,16 +1406,23 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
           ? SNAP_COLLAPSE_SPRING
           : SNAP_EXPAND_SPRING;
 
-        // 允许微过冲呼吸边界（窄轨收起下探最多 3px 缓冲，展开弹开上探最多 +18px 弹性）
-        const minClamp = params.targetCollapsed
-          ? Math.max(0, domCtx.actualRailWidth - 3)
-          : Math.max(0, domCtx.actualRailWidth);
-        const maxClamp = latestBounds.maxWidth + 18;
+        // 收起态严守 actualRailWidth 硬底线不负向下探、不反弹；展开态仅允许柔和上探弹性边界
+        const railFloor = Math.max(0, domCtx.actualRailWidth);
+        const minClamp = railFloor;
+        const maxClamp = params.targetCollapsed
+          ? Math.max(params.fromWidth, latestBounds.maxWidth)
+          : latestBounds.maxWidth + 18;
+        const effectiveInitialVelocity =
+          params.targetCollapsed &&
+          params.fromWidth <= railFloor + 0.35 &&
+          params.velocityPxPerSec <= 0
+            ? 0
+            : params.velocityPxPerSec;
 
         activeSpringRef.current = animatePaneSpring({
           from: params.fromWidth,
           to: params.targetWidth,
-          initialVelocityPxPerSec: params.velocityPxPerSec,
+          initialVelocityPxPerSec: effectiveInitialVelocity,
           config: springConfig,
           minClamp,
           maxClamp,
@@ -1235,7 +1455,8 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
             const cur = liveStateRef.current;
             if (
               cur.onChangeCollapsed &&
-              params.targetCollapsed !== cur.collapsed
+              (params.targetCollapsed !== cur.collapsed ||
+                params.targetCollapsed !== initialCollapsed)
             ) {
               cur.onChangeCollapsed(params.targetCollapsed);
             }
@@ -1328,6 +1549,14 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
             canCollapse,
           });
 
+          const inNormalResizeBand =
+            !decision.targetCollapsed &&
+            latestLiveWidth >= latestBounds.minWidth &&
+            latestLiveWidth <= latestBounds.maxWidth;
+          const releaseVelocityPxPerSec = inNormalResizeBand
+            ? 0
+            : signedVelPxPerSec;
+
           activeScrubSessionRef.current = {
             domCtx,
             fallbackCollapsed: decision.targetCollapsed,
@@ -1338,7 +1567,7 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
             targetWidth: decision.targetPhysicalWidth,
             targetCollapsed: decision.targetCollapsed,
             finalWidthToPersist: decision.finalExpandedWidth,
-            velocityPxPerSec: signedVelPxPerSec,
+            velocityPxPerSec: releaseVelocityPxPerSec,
           });
         } else if (
           mode === 'commit' &&
@@ -1445,7 +1674,7 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
 
       const handleEl = handleRef.current;
       const snap = liveStateRef.current;
-      if (!handleEl || (snap.collapsed && snap.onChangeCollapsed)) {
+      if (!handleEl) {
         if (snap.collapsed && snap.onChangeCollapsed) {
           startPaneCollapseTransition(310, motionSide);
           snap.onChangeCollapsed(false);
@@ -1459,9 +1688,23 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
         dataHookAttr,
         snap.bounds.railWidth ?? 64
       );
+      const liveCollapsed = resolveLiveCollapsedState(
+        dataHookAttr,
+        domCtx.paneEl,
+        snap.collapsed
+      );
+      clearPendingMorphSettling(domCtx.paneEl, 'morphSettling');
+      clearPendingMorphSettling(domCtx.stageEl, 'inspectorSettling');
+      if (liveCollapsed && snap.onChangeCollapsed) {
+        startPaneCollapseTransition(310, motionSide);
+        snap.onChangeCollapsed(false);
+        snap.onChangeWidth(null, true);
+        return;
+      }
+
       const fromW =
         domCtx.paneEl?.getBoundingClientRect().width ||
-        (snap.collapsed
+        (liveCollapsed
           ? domCtx.actualRailWidth
           : resolveEffectivePaneWidth(snap.preferredWidth, snap.bounds));
       const targetW = snap.bounds.defaultWidth;
@@ -1503,7 +1746,12 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
           activeScrubSessionRef.current = null;
           finalizeDirectDomScrub(domCtx, false, null, pillRef.current);
           const cur = liveStateRef.current;
-          if (cur.collapsed && cur.onChangeCollapsed) {
+          if (
+            cur.onChangeCollapsed &&
+            (cur.collapsed ||
+              liveCollapsed ||
+              resolveLiveCollapsedState(dataHookAttr, domCtx.paneEl, cur.collapsed))
+          ) {
             cur.onChangeCollapsed(false);
           }
           cur.onChangeWidth(null, true);
@@ -1516,7 +1764,20 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const handleEl = handleRef.current;
       const snap = liveStateRef.current;
+      const domCtx = handleEl
+        ? resolveTargetDomContext(
+            handleEl,
+            dataHookAttr,
+            snap.bounds.railWidth ?? 64
+          )
+        : null;
+      const liveCollapsed = resolveLiveCollapsedState(
+        dataHookAttr,
+        domCtx?.paneEl ?? null,
+        snap.collapsed
+      );
       const curExpanded = resolveEffectivePaneWidth(
         snap.preferredWidth,
         snap.bounds
@@ -1526,14 +1787,18 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
         shiftKey: e.shiftKey,
         anchor,
         currentWidth: curExpanded,
-        collapsed: snap.collapsed,
+        collapsed: liveCollapsed,
         bounds: snap.bounds,
       });
       if (!res.handled) return;
       e.preventDefault();
       e.stopPropagation();
 
-      if (res.nextCollapsed !== snap.collapsed && snap.onChangeCollapsed) {
+      if (
+        snap.onChangeCollapsed &&
+        (res.nextCollapsed !== liveCollapsed ||
+          res.nextCollapsed !== snap.collapsed)
+      ) {
         startPaneCollapseTransition(310, motionSide);
         snap.onChangeCollapsed(res.nextCollapsed);
       }
@@ -1543,7 +1808,7 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
         snap.onChangeWidth(res.nextWidth, true);
       }
     },
-    [anchor, motionSide]
+    [anchor, dataHookAttr, motionSide]
   );
 
   return (

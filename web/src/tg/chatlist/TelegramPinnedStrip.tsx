@@ -43,12 +43,15 @@ interface TelegramPinnedStripProps {
   autoCompacted?: boolean;
   activeChat: ActiveChatTarget | null;
   open: boolean;
+  /** 真实无障碍隐藏态（默认同 !open；在侧栏收起态允许与外层覆盖层分离以实现 Frame 0 同步展开） */
+  ariaHidden?: boolean;
   /** 滚动连续交接模式：由外层 rAF 直接写 transform/opacity，禁用 CSS transition 防叠加拖尾 */
   scrollDriven?: boolean;
   /** 供外层 rAF 连续交接驱动器直接操作的内层根引用（与外层 PaneResizeHandle 折叠隐退严格隔离） */
   stripRootRef?: React.RefObject<HTMLDivElement | null>;
   onToggleCollapse?: () => void;
   onSelectChat: (chat: ActiveChatTarget) => void;
+  onPrefetchChat?: (chat: ActiveChatTarget) => void;
   onOpenContextMenu: (e: React.MouseEvent, thread: SenderThread) => void;
   onForwardVerticalWheel?: (deltaY: number) => void;
 }
@@ -73,10 +76,12 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
   autoCompacted = false,
   activeChat,
   open,
+  ariaHidden,
   scrollDriven = false,
   stripRootRef,
   onToggleCollapse,
   onSelectChat,
+  onPrefetchChat,
   onOpenContextMenu,
   onForwardVerticalWheel,
 }) => {
@@ -96,11 +101,13 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
     };
   }, []);
 
+  const effectiveAriaHidden = ariaHidden ?? !open;
+
   useEffect(() => {
-    if (!open && hoverPreview) {
+    if (effectiveAriaHidden && hoverPreview) {
       setHoverPreview(null);
     }
-  }, [open, hoverPreview]);
+  }, [effectiveAriaHidden, hoverPreview]);
 
   const updateFadeRight = useCallback(() => {
     const el = scrollRef.current;
@@ -259,8 +266,8 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
         data-auto-compacted={autoCompacted ? '1' : '0'}
         data-genie-open={open ? '1' : '0'}
         data-scroll-driven={scrollDriven ? '1' : '0'}
-        aria-hidden={!open}
-        inert={!open || undefined}
+        aria-hidden={effectiveAriaHidden}
+        inert={effectiveAriaHidden || undefined}
         onMouseLeave={() => setHoverPreview(null)}
         className="tg-genie-card absolute inset-x-0 top-0 z-20 px-2.5 pt-1.5 pb-1"
       >
@@ -313,6 +320,11 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
                         : tr('跨邮箱实时聚合一次性验证码', 'Real-time OTP codes across mailboxes'),
                     })
                   }
+                  onPointerDown={(e) => {
+                    if (e.button === 0 && !isOTPBotSelected) {
+                      onPrefetchChat?.({ kind: 'otp_bot' });
+                    }
+                  }}
                   onClick={() => {
                     setHoverPreview(null);
                     onSelectChat({ kind: 'otp_bot' });
@@ -391,6 +403,16 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
                       ),
                     })
                   }
+                  onPointerDown={(e) => {
+                    if (e.button === 0 && !isFeedbackBotSelected) {
+                      onPrefetchChat?.({
+                        kind: 'sender',
+                        senderKey: OFFICIAL_FEEDBACK_EMAIL,
+                        senderName: getOfficialFeedbackBotName(tr),
+                        senderAddress: OFFICIAL_FEEDBACK_EMAIL,
+                      });
+                    }
+                  }}
                   onClick={() => {
                     setHoverPreview(null);
                     onSelectChat({
@@ -493,6 +515,16 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
                         sub: subText,
                       })
                     }
+                    onPointerDown={(e) => {
+                      if (e.button === 0 && !selected) {
+                        onPrefetchChat?.({
+                          kind: 'sender',
+                          senderKey: p.sender_key,
+                          senderName: displayName,
+                          senderAddress: p.sender_address,
+                        });
+                      }
+                    }}
                     onClick={() => {
                       setHoverPreview(null);
                       onSelectChat({
@@ -545,7 +577,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
       </div>
 
       {/* 零延迟跟随圆圈头像正下方的毛玻璃悬浮名牌（Portal 逃逸 overflow:hidden 永不裁切） */}
-      {open &&
+      {!effectiveAriaHidden &&
         hoverPreview &&
         typeof document !== 'undefined' &&
         createPortal(

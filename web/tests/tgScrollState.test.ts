@@ -1,14 +1,19 @@
 import {
+  TG_STREAM_LOADING_DELAY_MS,
   buildTGStreamKey,
   buildTGStreamScopeKey,
   computeBodyToggleScrollTop,
+  computePaneResizeAnchorScrollTop,
   computePrependScrollCompensation,
   createTGStreamSnapshotCache,
   decideStreamLayoutScrollAction,
   evaluateStickyBottomOnScroll,
   resolveActiveRoomStreamSnapshot,
   resolveInitialStreamScrollAction,
+  resolveStableRichCollapseState,
+  shouldInvalidateStreamKeyForIncomingMessage,
   shouldKeepStickToBottomOnScroll,
+  type PaneResizeScrollAnchor,
   type PrependAnchorSnapshot,
   type StreamScrollTrackerState,
 } from '../src/utils/tgScrollState.ts';
@@ -752,6 +757,208 @@ function assert(cond: unknown, msg: string): void {
   assert(
     autoShrinkScrollTop === 1300, // rawTop = 620 - 420 = 200 -> 1500 - 200 = 1300
     `auto 模式高度大幅缩小时应按收起策略锚定（期望 1300，实际 ${autoShrinkScrollTop}）`
+  );
+}
+
+// 14. 回归测试：短对话（总可滚高度 <= 110px，例如单封折叠长邮件）用户上滑到顶部后必须立即解除贴底，严禁开合右栏时强拽回底
+{
+  const shortChatWheelUp = evaluateStickyBottomOnScroll({
+    scrollTop: 0,
+    scrollHeight: 690,
+    clientHeight: 600,
+    lastScrollTop: 90,
+    lastScrollHeight: 690,
+    lastClientHeight: 600,
+    prevStickToBottom: true,
+    userScrolledUp: true,
+  });
+  assert(
+    shortChatWheelUp.stickToBottom === false,
+    '短对话中用户主动滚轮上滑至顶部（dist=90 <= 110）必须解除 stickToBottom'
+  );
+
+  // 拖动滚动条拇指向上（未触发 wheel 事件但 scrollTop 减小且内容高度未缩水）：同样必须解除贴底
+  const shortChatThumbDragUp = evaluateStickyBottomOnScroll({
+    scrollTop: 12,
+    scrollHeight: 690,
+    clientHeight: 600,
+    lastScrollTop: 90,
+    lastScrollHeight: 690,
+    lastClientHeight: 600,
+    prevStickToBottom: true,
+    userScrolledUp: false,
+  });
+  assert(
+    shortChatThumbDragUp.stickToBottom === false,
+    '短对话向上拖动滚动条（scrollHeight 未缩水）应解除 stickToBottom'
+  );
+
+  // 关闭右栏导致内容变宽高度缩水、浏览器被迫钳制 scrollTop 减小：不应误杀原贴底态
+  const rightPaneCloseShrinkClamp = evaluateStickyBottomOnScroll({
+    scrollTop: 3200,
+    scrollHeight: 3800,
+    clientHeight: 600,
+    lastScrollTop: 3400,
+    lastScrollHeight: 4000,
+    lastClientHeight: 600,
+    prevStickToBottom: true,
+    userScrolledUp: false,
+  });
+  assert(
+    rightPaneCloseShrinkClamp.stickToBottom === true,
+    '关闭右栏导致内容高度缩水、浏览器自动钳制 scrollTop 时必须保持贴底态'
+  );
+}
+
+// 15. 分栏开合/调宽中栏零跳动滚动锚点（bottom / top / message 三态）
+{
+  const bottomAnchor: PaneResizeScrollAnchor = {
+    mode: 'bottom',
+    streamKey: 'k1',
+    settleUntil: Date.now() + 500,
+  };
+  assert(
+    computePaneResizeAnchorScrollTop({
+      anchor: bottomAnchor,
+      currentScrollTop: 3200,
+      scrollHeight: 4180,
+      clientHeight: 600,
+    }) === 3580,
+    'bottom 锚点在右栏打开内容折行增高时应实时紧贴新底部'
+  );
+
+  const topAnchor: PaneResizeScrollAnchor = {
+    mode: 'top',
+    streamKey: 'k1',
+    settleUntil: Date.now() + 500,
+  };
+  assert(
+    computePaneResizeAnchorScrollTop({
+      anchor: topAnchor,
+      currentScrollTop: 48,
+      scrollHeight: 740,
+      clientHeight: 600,
+    }) === 0,
+    'top 锚点在右栏开关期间应牢牢锁定 scrollTop=0'
+  );
+
+  const msgAnchor: PaneResizeScrollAnchor = {
+    mode: 'message',
+    streamKey: 'k1',
+    anchorMessageId: 108,
+    beforeTopOffset: 42,
+    settleUntil: Date.now() + 500,
+  };
+  // 打开右栏使上方 10 条历史消息折行增高 165px，锚点消息被推下至 207px：需补偿 +165px 回原位 42px
+  assert(
+    computePaneResizeAnchorScrollTop({
+      anchor: msgAnchor,
+      currentScrollTop: 1200,
+      scrollHeight: 4200,
+      clientHeight: 600,
+      currentAnchorTopOffset: 207,
+    }) === 1365,
+    'message 锚点应精确抵消上方消息折行高度变化，保证当前阅读消息 0px 漂移'
+  );
+}
+
+// 16. 折叠富文本消息滞回判定：防止右栏开合 zoom/折行微变导致折叠态在临界高度反复翻转
+{
+  // 首次 700px > 680px 进入折叠态
+  const entered = resolveStableRichCollapseState({
+    collapsible: true,
+    forceCollapsible: false,
+    measuredHeight: 700,
+    collapseTriggerHeight: 680,
+    collapseMaxHeight: 540,
+    prevIsLong: false,
+  });
+  assert(entered === true, '超过 collapseTriggerHeight 应进入折叠态');
+
+  // 打开右栏 zoom 后视觉高度降为 560px（低于 680px 但高于 540 - 16 = 524px）：必须维持折叠态不闪跳展开
+  const stayedCollapsed = resolveStableRichCollapseState({
+    collapsible: true,
+    forceCollapsible: false,
+    measuredHeight: 560,
+    collapseTriggerHeight: 680,
+    collapseMaxHeight: 540,
+    prevIsLong: true,
+  });
+  assert(
+    stayedCollapsed === true,
+    '已折叠消息在滞回缓冲带内（524 < h <= 680）应保持折叠，杜绝开关右栏反复翻转'
+  );
+
+  // 当内容确实缩至 500px <= 524px（无需裁切）时才释放折叠态
+  const released = resolveStableRichCollapseState({
+    collapsible: true,
+    forceCollapsible: false,
+    measuredHeight: 500,
+    collapseTriggerHeight: 680,
+    collapseMaxHeight: 540,
+    prevIsLong: true,
+  });
+  assert(released === false, '视觉高度远低于折叠上限时应自然释放折叠态');
+}
+
+// 17. 会话切换防黑框闪烁：延迟阈值合理 + 新邮件到达仅精准失效受影响会话缓存，保留其余联系人瞬开热缓存
+{
+  assert(
+    TG_STREAM_LOADING_DELAY_MS >= 120 && TG_STREAM_LOADING_DELAY_MS <= 300,
+    '延迟加载门槛应落在 120~300ms 区间，过滤本地 SQLite 毫秒级查询闪烁'
+  );
+
+  const cache = createTGStreamSnapshotCache<{ id: number }>(10);
+  cache.set('sender:google@accounts.google.com|scope:0|filter:all|q:', {
+    items: [{ id: 1 }],
+    total: 1,
+  });
+  cache.set('sender:claude@email.claude.com|scope:0|filter:all|q:', {
+    items: [{ id: 2 }],
+    total: 1,
+  });
+  cache.set('channel:3|scope:3|filter:all|q:', {
+    items: [{ id: 3 }],
+    total: 1,
+  });
+  cache.set('otp_bot|scope:0|filter:otp|q:', {
+    items: [{ id: 4 }],
+    total: 1,
+  });
+
+  // 收到非验证码的 Google 新邮件（账号 3）：仅失效 Google、频道 3，保留 Claude 与 OTP Bot 缓存
+  const removedNonOtp = cache.invalidateMatching((key) =>
+    shouldInvalidateStreamKeyForIncomingMessage({
+      streamKey: key,
+      senderKey: 'google@accounts.google.com',
+      accountId: 3,
+      hasOtpCode: false,
+    })
+  );
+  assert(removedNonOtp === 2, '非验证码新邮件应仅精准失效目标发件人与所属频道 2 项缓存');
+  assert(
+    cache.get('sender:google@accounts.google.com|scope:0|filter:all|q:') === undefined &&
+      cache.get('channel:3|scope:3|filter:all|q:') === undefined,
+    '受影响的发件人与频道缓存应被清除'
+  );
+  assert(
+    cache.get('sender:claude@email.claude.com|scope:0|filter:all|q:')?.items[0].id === 2 &&
+      cache.get('otp_bot|scope:0|filter:otp|q:')?.items[0].id === 4,
+    '无关联系人与未命中验证码的 OTP Bot 缓存必须完好保留，维持 0ms 瞬开'
+  );
+
+  // 收到带验证码的新邮件：应同时失效 otp_bot 缓存
+  const removedOtp = cache.invalidateMatching((key) =>
+    shouldInvalidateStreamKeyForIncomingMessage({
+      streamKey: key,
+      senderKey: 'verify@example.com',
+      accountId: 5,
+      hasOtpCode: true,
+    })
+  );
+  assert(
+    removedOtp === 1 && cache.get('otp_bot|scope:0|filter:otp|q:') === undefined,
+    '含验证码的新邮件应精准失效 otp_bot 缓存'
   );
 }
 

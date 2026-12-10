@@ -324,17 +324,10 @@ export function resolvePaneContinuousScrub(params: {
     return buildCrispExpandedProfile(w, clampPaneWidth(w, bounds));
   }
 
-  // [actualRailWidth, minW) 连续形变走廊（含越过 actualRailWidth 后的 5px 触底微缓冲）
+  // [actualRailWidth, minW) 连续形变走廊：触及窄轨底线即稳稳停在 actualRailWidth，不做负向压缩避免松手回弹
   const span = Math.max(1, minW - actualRailWidth);
-  let liveWidth = params.rawTargetWidth;
-  if (liveWidth < actualRailWidth) {
-    const underRail = actualRailWidth - liveWidth;
-    const railCushion =
-      actualRailWidth > 0
-        ? Math.min(5, computeRubberBandOffset(underRail, 36, 0.24))
-        : 0;
-    liveWidth = Math.max(0, actualRailWidth - railCushion);
-  }
+  const floorRailW = Math.max(0, actualRailWidth);
+  const liveWidth = Math.max(floorRailW, params.rawTargetWidth);
 
   const rawP = Math.min(1, Math.max(0, (minW - liveWidth) / span));
   const morphProgress = Math.round(rawP * 1000) / 1000;

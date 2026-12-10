@@ -387,6 +387,19 @@ const memStore = new Map<string, string>();
   assert.equal(settledRail.railBlurPx, 0);
   assert.equal(settledRail.frostedVeilOpacity, 0);
 
+  // 拖过窄轨底线 (rawTargetWidth=20 < 64)：稳稳贴住 64px 零负向压缩，松手零回弹
+  const pastRailFloor = resolvePaneContinuousScrub({
+    rawTargetWidth: 20,
+    rememberedExpandedWidth: 356,
+    bounds: tgBounds,
+    actualRailWidth: 64,
+    canCollapse: true,
+  });
+  assert.equal(pastRailFloor.liveWidth, 64);
+  assert.equal(pastRailFloor.morphProgress, 1);
+  assert.equal(pastRailFloor.railOpacity, 1);
+  assert.equal(pastRailFloor.frostedVeilOpacity, 0);
+
   // 松手动量投射：在 236px (仅推入 36px) 处向左轻拂 (-0.52 px/ms)，顺势投射收起至 64px 窄轨
   const flickToRail = resolvePaneMorphRelease({
     anchor: 'left',

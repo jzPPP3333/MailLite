@@ -6,7 +6,9 @@
  * 待 `transitionend` 或兜底定时器落定后统一派发一次 `mh:pane-transition-settled` 事件单帧合并补测。
  */
 
+export const PANE_TRANSITION_START_EVENT = 'mh:pane-transition-start';
 export const PANE_TRANSITION_SETTLED_EVENT = 'mh:pane-transition-settled';
+export const PANE_COLLAPSE_FLIP_EVENT = 'mh:pane-collapse-flip';
 export const PANE_ANIMATING_ATTR = 'data-mh-pane-animating';
 export const PANE_ANIMATING_SIDE_ATTR = 'data-mh-pane-side';
 export const PANE_RESIZING_ATTR = 'data-mh-pane-resizing';
@@ -14,12 +16,167 @@ export const PANE_SNAPPING_ATTR = 'data-mh-pane-snapping';
 
 export type PaneTransitionSide = 'left' | 'right';
 
+export interface PaneCollapseFlipDetail {
+  side: PaneTransitionSide;
+  nextCollapsed: boolean;
+}
+
 let activeTransitionTimer: ReturnType<typeof setTimeout> | null = null;
 let activeSnapTimer: ReturnType<typeof setTimeout> | null = null;
+let settledDispatchRafId: number | null = null;
 let transitioningFlag = false;
 let resizingFlag = false;
 let snappingFlag = false;
 let activeTransitionSide: PaneTransitionSide | null = null;
+
+interface PendingDirectFlipCommit {
+  cleanup: () => void;
+}
+const pendingDirectFlips = new Map<string, PendingDirectFlipCommit>();
+
+function cancelPendingDirectFlip(shellSelector?: string): void {
+  if (shellSelector) {
+    const entry = pendingDirectFlips.get(shellSelector);
+    if (entry) {
+      pendingDirectFlips.delete(shellSelector);
+      entry.cleanup();
+    }
+    return;
+  }
+  for (const entry of pendingDirectFlips.values()) {
+    entry.cleanup();
+  }
+  pendingDirectFlips.clear();
+}
+
+/**
+ * 桌面左栏点击/快捷键零阻塞开合驱动：
+ * - 在 Frame 0 同步挂载过渡锁并直接翻转外壳 `data-collapsed`，零 React 首帧阻塞立即启动 CSS 动画
+ * - 待过渡真实落定（`mh:pane-transition-settled` 或兜底超时）后再回调提交 React 状态
+ * - 中途连点反向切换时直接覆盖 DOM 属性反向过渡，并取消旧的挂起提交，避免中间态重渲染与跳帧
+ */
+export function runDirectSidebarCollapseFlip(params: {
+  shellSelector: string;
+  nextCollapsed: boolean;
+  durationMs?: number;
+  side?: PaneTransitionSide;
+  onCommitReactState: (finalCollapsed: boolean) => void;
+}): boolean {
+  const {
+    shellSelector,
+    nextCollapsed,
+    durationMs = 310,
+    side = 'left',
+    onCommitReactState,
+  } = params;
+
+  cancelPendingDirectFlip(shellSelector);
+
+  const canDirectFlip =
+    typeof window !== 'undefined' &&
+    typeof document !== 'undefined' &&
+    !isPaneResizing() &&
+    !(window.innerWidth > 0 && window.innerWidth < 768) &&
+    !(
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+
+  const shellEl =
+    canDirectFlip && typeof document.querySelector === 'function'
+      ? document.querySelector<HTMLElement>(shellSelector)
+      : null;
+
+  if (!shellEl || shellEl.dataset?.motionReady !== '1') {
+    if (!isPaneResizing()) {
+      startPaneCollapseTransition(durationMs, side);
+    }
+    onCommitReactState(nextCollapsed);
+    return false;
+  }
+
+  startPaneCollapseTransition(durationMs, side);
+  shellEl.dataset.collapsed = nextCollapsed ? '1' : '0';
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    const flipEvent =
+      typeof CustomEvent === 'function'
+        ? new CustomEvent<PaneCollapseFlipDetail>(PANE_COLLAPSE_FLIP_EVENT, {
+            detail: { side, nextCollapsed },
+          })
+        : Object.assign(new Event(PANE_COLLAPSE_FLIP_EVENT), {
+            detail: { side, nextCollapsed },
+          });
+    window.dispatchEvent(flipEvent);
+  }
+
+  let committed = false;
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const commit = () => {
+    if (committed) return;
+    committed = true;
+    pendingDirectFlips.delete(shellSelector);
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled);
+    }
+    onCommitReactState(nextCollapsed);
+  };
+
+  const onSettled = () => {
+    commit();
+  };
+
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled);
+  }
+  fallbackTimer = setTimeout(commit, Math.max(100, durationMs + 90));
+
+  pendingDirectFlips.set(shellSelector, {
+    cleanup: () => {
+      committed = true;
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled);
+      }
+    },
+  });
+
+  return true;
+}
+
+function cancelPendingSettledDispatch(): void {
+  if (
+    settledDispatchRafId !== null &&
+    typeof window !== 'undefined' &&
+    typeof window.cancelAnimationFrame === 'function'
+  ) {
+    window.cancelAnimationFrame(settledDispatchRafId);
+    settledDispatchRafId = null;
+  }
+}
+
+function scheduleSettledEventDispatch(): void {
+  if (typeof window === 'undefined') return;
+  cancelPendingSettledDispatch();
+  // 在真实浏览器环境中顺延 1 帧派发 settled 事件，避免落定末帧与同步补测叠加造成收尾微顿；无 rAF 的单测环境同步派发
+  if (typeof window.requestAnimationFrame === 'function') {
+    settledDispatchRafId = window.requestAnimationFrame(() => {
+      settledDispatchRafId = null;
+      if (!isPaneTransitioning()) {
+        window.dispatchEvent(new Event(PANE_TRANSITION_SETTLED_EVENT));
+      }
+    });
+  } else {
+    window.dispatchEvent(new Event(PANE_TRANSITION_SETTLED_EVENT));
+  }
+}
 
 export function isPaneResizing(): boolean {
   if (resizingFlag) return true;
@@ -73,6 +230,7 @@ function settleActivePaneTransition(): void {
       Boolean(document.documentElement) &&
       document.documentElement.getAttribute(PANE_ANIMATING_ATTR) === '1');
 
+  cancelPendingSettledDispatch();
   transitioningFlag = false;
   activeTransitionSide = null;
 
@@ -81,8 +239,14 @@ function settleActivePaneTransition(): void {
     document.documentElement.removeAttribute(PANE_ANIMATING_SIDE_ATTR);
   }
 
-  if (wasTransitioning && typeof window !== 'undefined') {
-    window.dispatchEvent(new Event(PANE_TRANSITION_SETTLED_EVENT));
+  if (wasTransitioning) {
+    scheduleSettledEventDispatch();
+  }
+}
+
+function dispatchPaneTransitionStart(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(PANE_TRANSITION_START_EVENT));
   }
 }
 
@@ -96,13 +260,21 @@ export function startPaneCollapseTransition(
   if (window.innerWidth > 0 && window.innerWidth < 768) {
     return;
   }
+  const wasBusy = isPaneTransitioning();
   if (
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches
   ) {
+    if (!wasBusy) {
+      dispatchPaneTransitionStart();
+    }
     return;
   }
 
+  if (!wasBusy) {
+    dispatchPaneTransitionStart();
+  }
+  cancelPendingSettledDispatch();
   transitioningFlag = true;
   activeTransitionSide = side;
   document.documentElement.setAttribute(PANE_ANIMATING_ATTR, '1');
@@ -181,8 +353,8 @@ export function startPaneSnapTransition(
         document.documentElement.removeAttribute(PANE_ANIMATING_SIDE_ATTR);
       }
     }
-    if (!transitioningFlag && !resizingFlag && typeof window !== 'undefined') {
-      window.dispatchEvent(new Event(PANE_TRANSITION_SETTLED_EVENT));
+    if (!transitioningFlag && !resizingFlag) {
+      scheduleSettledEventDispatch();
     }
   }, Math.max(60, durationMs));
 }
@@ -190,6 +362,10 @@ export function startPaneSnapTransition(
 export function startPaneInteractiveResize(
   side: PaneTransitionSide = 'left'
 ): void {
+  const wasBusy = isPaneTransitioning();
+  if (!wasBusy) {
+    dispatchPaneTransitionStart();
+  }
   if (activeTransitionTimer !== null) {
     clearTimeout(activeTransitionTimer);
     activeTransitionTimer = null;
@@ -198,6 +374,8 @@ export function startPaneInteractiveResize(
     clearTimeout(activeSnapTimer);
     activeSnapTimer = null;
   }
+  cancelPendingDirectFlip();
+  cancelPendingSettledDispatch();
   transitioningFlag = false;
   snappingFlag = false;
   resizingFlag = true;
@@ -241,17 +419,14 @@ export function finishPaneInteractiveResize(options?: {
     }
   }
   // 若松手伴随橡皮筋回弹或轻拂收合动画（keepSnapTransition），延后至 activeSnapTimer 落定时再广播 settled
-  if (
-    wasResizing &&
-    !transitioningFlag &&
-    !snappingFlag &&
-    typeof window !== 'undefined'
-  ) {
-    window.dispatchEvent(new Event(PANE_TRANSITION_SETTLED_EVENT));
+  if (wasResizing && !transitioningFlag && !snappingFlag) {
+    scheduleSettledEventDispatch();
   }
 }
 
 export function cancelPaneCollapseTransitionForTest(): void {
+  cancelPendingDirectFlip();
+  cancelPendingSettledDispatch();
   if (activeTransitionTimer !== null) {
     clearTimeout(activeTransitionTimer);
     activeTransitionTimer = null;
@@ -260,6 +435,7 @@ export function cancelPaneCollapseTransitionForTest(): void {
     clearTimeout(activeSnapTimer);
     activeSnapTimer = null;
   }
+  cancelPendingSettledDispatch();
   transitioningFlag = false;
   resizingFlag = false;
   snappingFlag = false;
