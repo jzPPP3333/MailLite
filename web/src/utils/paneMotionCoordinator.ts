@@ -6,6 +6,7 @@
  * 待 `transitionend` 或兜底定时器落定后统一派发一次 `mh:pane-transition-settled` 事件单帧合并补测。
  */
 
+export const PANE_TRANSITION_START_EVENT = 'mh:pane-transition-start';
 export const PANE_TRANSITION_SETTLED_EVENT = 'mh:pane-transition-settled';
 export const PANE_ANIMATING_ATTR = 'data-mh-pane-animating';
 export const PANE_ANIMATING_SIDE_ATTR = 'data-mh-pane-side';
@@ -86,6 +87,12 @@ function settleActivePaneTransition(): void {
   }
 }
 
+function dispatchPaneTransitionStart(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(PANE_TRANSITION_START_EVENT));
+  }
+}
+
 export function startPaneCollapseTransition(
   durationMs = 320,
   side: PaneTransitionSide = 'left'
@@ -96,11 +103,19 @@ export function startPaneCollapseTransition(
   if (window.innerWidth > 0 && window.innerWidth < 768) {
     return;
   }
+  const wasBusy = isPaneTransitioning();
   if (
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches
   ) {
+    if (!wasBusy) {
+      dispatchPaneTransitionStart();
+    }
     return;
+  }
+
+  if (!wasBusy) {
+    dispatchPaneTransitionStart();
   }
 
   transitioningFlag = true;
@@ -190,6 +205,10 @@ export function startPaneSnapTransition(
 export function startPaneInteractiveResize(
   side: PaneTransitionSide = 'left'
 ): void {
+  const wasBusy = isPaneTransitioning();
+  if (!wasBusy) {
+    dispatchPaneTransitionStart();
+  }
   if (activeTransitionTimer !== null) {
     clearTimeout(activeTransitionTimer);
     activeTransitionTimer = null;

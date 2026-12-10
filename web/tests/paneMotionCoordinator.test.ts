@@ -5,6 +5,7 @@ import {
   PANE_RESIZING_ATTR,
   PANE_SNAPPING_ATTR,
   PANE_TRANSITION_SETTLED_EVENT,
+  PANE_TRANSITION_START_EVENT,
   cancelPaneCollapseTransitionForTest,
   finishPaneCollapseTransition,
   finishPaneInteractiveResize,
@@ -20,6 +21,7 @@ import {
 
 const attrs = new Map<string, string>();
 let settledCount = 0;
+let startCount = 0;
 
 (globalThis as Record<string, unknown>).document = {
   documentElement: {
@@ -33,7 +35,9 @@ let settledCount = 0;
   innerWidth: 1440,
   matchMedia: () => ({ matches: false }),
   dispatchEvent: (ev: Event) => {
-    if (ev.type === PANE_TRANSITION_SETTLED_EVENT) {
+    if (ev.type === PANE_TRANSITION_START_EVENT) {
+      startCount += 1;
+    } else if (ev.type === PANE_TRANSITION_SETTLED_EVENT) {
       settledCount += 1;
     }
     return true;
@@ -46,6 +50,7 @@ await (async () => {
   assert.equal(getActivePaneTransitionSide(), null);
 
   startPaneCollapseTransition(80);
+  assert.equal(startCount, 1);
   assert.equal(isPaneTransitioning(), true);
   assert.equal(getActivePaneTransitionSide(), 'left');
   assert.equal(attrs.get(PANE_ANIMATING_ATTR), '1');
@@ -55,8 +60,9 @@ await (async () => {
   assert.equal(isPaneTransitioning(), true);
   assert.equal(settledCount, 0);
 
-  // 中途反向连点：自动顺延静默锁，仅在最终落定时广播 1 次 settled
+  // 中途反向连点：自动顺延静默锁，不重复覆盖初始 start 锚点，仅在最终落定时广播 1 次 settled
   startPaneCollapseTransition(80, 'left');
+  assert.equal(startCount, 1);
   await new Promise((r) => setTimeout(r, 45));
   assert.equal(isPaneTransitioning(), true);
   assert.equal(settledCount, 0);
@@ -103,7 +109,9 @@ await (async () => {
 
   // 交互式分栏拖拽会话：挂载独立 PANE_RESIZING_ATTR（不点亮开合遮罩 PANE_ANIMATING_ATTR），静默回流并在松手帧派发 1 次 settled
   const beforeResizeSettled = settledCount;
+  const beforeResizeStart = startCount;
   startPaneInteractiveResize('right');
+  assert.equal(startCount, beforeResizeStart + 1);
   assert.equal(isPaneResizing(), true);
   assert.equal(isPaneTransitioning(), true);
   assert.equal(getActivePaneTransitionSide(), 'right');
