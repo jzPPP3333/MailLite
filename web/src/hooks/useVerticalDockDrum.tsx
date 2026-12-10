@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   PANE_TRANSITION_SETTLED_EVENT,
+  PANE_TRANSITION_START_EVENT,
+  getActivePaneTransitionSide,
   isPaneTransitioning,
 } from '../utils/paneMotionCoordinator';
 import {
@@ -27,6 +29,13 @@ function supportsFineHover(): boolean {
     return false;
   }
   return window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+}
+
+/**
+ * 仅拦截影响左栏几何宽度的开合/拖拽过渡，避免开关右栏详情面板时误重置左栏滚筒。
+ */
+function isLeftPaneTransitioning(): boolean {
+  return isPaneTransitioning() && getActivePaneTransitionSide() !== 'right';
 }
 
 const FLAT_DRUM_RESULT: AdaptiveDrumResult = {
@@ -125,11 +134,11 @@ export function useListDrumScroll(
     if (
       !enabled ||
       prefersReducedMotion() ||
-      isPaneTransitioning() ||
+      isLeftPaneTransitioning() ||
       scrollEl.clientHeight <= 0
     ) {
       drumGainRef.current = 0;
-      clearActiveDrumTargets(isPaneTransitioning() && !prefersReducedMotion());
+      clearActiveDrumTargets(isLeftPaneTransitioning() && !prefersReducedMotion());
       return;
     }
 
@@ -234,15 +243,15 @@ export function useListDrumScroll(
   }, [clearActiveDrumTargets, enabled, scrollRef]);
 
   const scheduleDrumSync = useCallback(() => {
-    if (isPaneTransitioning()) return;
+    if (isLeftPaneTransitioning()) return;
     if (rafRef.current !== 0) return;
     rafRef.current = requestAnimationFrame(syncDrumFrame);
   }, [syncDrumFrame]);
 
   useLayoutEffect(() => {
-    if (!enabled || isPaneTransitioning()) {
+    if (!enabled || isLeftPaneTransitioning()) {
       drumGainRef.current = 0;
-      clearActiveDrumTargets(isPaneTransitioning() && !prefersReducedMotion());
+      clearActiveDrumTargets(isLeftPaneTransitioning() && !prefersReducedMotion());
       return;
     }
     syncDrumFrame();
@@ -256,14 +265,25 @@ export function useListDrumScroll(
       drumGainRef.current = 1;
       scheduleDrumSync();
     };
+    // 在 runDirectSidebarCollapseFlip 的 t=0ms 起手瞬间立即柔和展平活跃滚筒节点，不等 310ms React 状态提交
+    const onTransitionStart = () => {
+      if (!isLeftPaneTransitioning()) return;
+      if (rafRef.current !== 0) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+      drumGainRef.current = 0;
+      clearActiveDrumTargets(!prefersReducedMotion());
+    };
     const onSettled = () => scheduleDrumSync();
     scrollEl.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener(PANE_TRANSITION_START_EVENT, onTransitionStart);
     window.addEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled);
 
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => {
-        if (isPaneTransitioning()) return;
+        if (isLeftPaneTransitioning()) return;
         scheduleDrumSync();
       });
       ro.observe(scrollEl);
@@ -271,6 +291,7 @@ export function useListDrumScroll(
 
     return () => {
       scrollEl.removeEventListener('scroll', onScroll);
+      window.removeEventListener(PANE_TRANSITION_START_EVENT, onTransitionStart);
       window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled);
       ro?.disconnect();
       if (rafRef.current !== 0) {
@@ -278,7 +299,7 @@ export function useListDrumScroll(
         rafRef.current = 0;
       }
     };
-  }, [enabled, scheduleDrumSync, scrollRef]);
+  }, [clearActiveDrumTargets, enabled, scheduleDrumSync, scrollRef]);
 }
 
 export interface UseMiniRailDockDrumOptions {
@@ -358,7 +379,7 @@ export function useMiniRailDockDrum({
     }
 
     const reduced = prefersReducedMotion();
-    const transitioning = isPaneTransitioning();
+    const transitioning = isLeftPaneTransitioning();
     if (!collapsed || reduced || transitioning || shellEl.clientHeight <= 0) {
       drumGainRef.current = 0;
       clearAllDockStyles(transitioning && !reduced);
@@ -624,13 +645,13 @@ export function useMiniRailDockDrum({
   }, [clearAllDockStyles, collapsed, effectiveScrollRef, hideTooltip]);
 
   const wakePhysics = useCallback(() => {
-    if (isPaneTransitioning()) return;
+    if (isLeftPaneTransitioning()) return;
     if (rafRef.current !== 0) return;
     rafRef.current = requestAnimationFrame(stepPhysicsFrame);
   }, [stepPhysicsFrame]);
 
   useLayoutEffect(() => {
-    const smoothClear = isPaneTransitioning() && !prefersReducedMotion();
+    const smoothClear = isLeftPaneTransitioning() && !prefersReducedMotion();
     if (!collapsed) {
       pointerClientYRef.current = null;
       isScrollingLatchRef.current = false;
@@ -648,7 +669,7 @@ export function useMiniRailDockDrum({
       hideTooltip();
       return;
     }
-    if (isPaneTransitioning()) {
+    if (isLeftPaneTransitioning()) {
       drumGainRef.current = 0;
       clearAllDockStyles(smoothClear);
       hideTooltip();
@@ -676,7 +697,7 @@ export function useMiniRailDockDrum({
     if (!scrollEl) return;
 
     const handleScroll = () => {
-      if (isPaneTransitioning()) return;
+      if (isLeftPaneTransitioning()) return;
       drumGainRef.current = 1;
       isScrollingLatchRef.current = true;
       hideTooltip();
@@ -702,16 +723,29 @@ export function useMiniRailDockDrum({
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => {
-        if (isPaneTransitioning()) return;
+        if (isLeftPaneTransitioning()) return;
         wakePhysics();
       });
       ro.observe(scrollEl);
     }
 
+    // 在 runDirectSidebarCollapseFlip 的 t=0ms 起手瞬间立即柔和展平活跃窄轨滚筒/程序坞节点
+    const onTransitionStart = () => {
+      if (!isLeftPaneTransitioning()) return;
+      if (rafRef.current !== 0) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+      drumGainRef.current = 0;
+      clearAllDockStyles(!prefersReducedMotion());
+      hideTooltip();
+    };
     const onSettled = () => wakePhysics();
+    window.addEventListener(PANE_TRANSITION_START_EVENT, onTransitionStart);
     window.addEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled);
     scrollEl.addEventListener('scroll', handleScroll, { passive: true });
     return () => {
+      window.removeEventListener(PANE_TRANSITION_START_EVENT, onTransitionStart);
       window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled);
       scrollEl.removeEventListener('scroll', handleScroll);
       ro?.disconnect();
@@ -724,11 +758,11 @@ export function useMiniRailDockDrum({
         rafRef.current = 0;
       }
     };
-  }, [collapsed, effectiveScrollRef, hideTooltip, wakePhysics]);
+  }, [clearAllDockStyles, collapsed, effectiveScrollRef, hideTooltip, wakePhysics]);
 
   const handleDockMouseMove = useCallback(
     (e: React.MouseEvent<HTMLElement>) => {
-      if (!collapsed || isPaneTransitioning()) return;
+      if (!collapsed || isLeftPaneTransitioning()) return;
       pointerClientYRef.current = e.clientY;
       if (!isScrollingLatchRef.current) {
         wakePhysics();
@@ -741,7 +775,7 @@ export function useMiniRailDockDrum({
     if (!collapsed) return;
     pointerClientYRef.current = null;
     hideTooltip();
-    if (!isPaneTransitioning()) {
+    if (!isLeftPaneTransitioning()) {
       wakePhysics();
     }
   }, [collapsed, hideTooltip, wakePhysics]);
