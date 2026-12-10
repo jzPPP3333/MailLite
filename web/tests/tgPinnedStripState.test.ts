@@ -20,6 +20,7 @@ import {
   resolvePinnedMorphIdleSettleTarget,
   resolvePinnedScrollAutoCompact,
   resolvePinnedStripWheelHandoff,
+  resolveSelectionScrollSyncScope,
   scrollChildIntoContainerNearest,
   serializePinnedStripCollapsed,
   shouldDismissPinnedScrollPeek,
@@ -899,6 +900,62 @@ const enTr = (_zh: string, en: string) => en;
       startPaddingPx: 56,
     }) === 204,
     '键盘向上选中被悬浮胶囊遮住半截的普通行时，应按 startPaddingPx=56 露出完整行 (240 - (156 - 120) = 204)'
+  );
+}
+
+// 14. 回归测试：左栏上下滑动触发置顶胶囊交接（pinnedRailOpen / showPinnedDialogs 翻转）时严禁篡改主列表 scrollTop
+{
+  // 场景 A：选中下方普通会话后向上滑动到顶部，置顶条从胶囊切回展开对话框（selectionChanged=false, pinnedRailOpenChanged=true, host='dialogs'）
+  const scrollUpToTop = resolveSelectionScrollSyncScope({
+    selectionChanged: false,
+    pinnedDialogsExpandedChanged: false,
+    pinnedRailOpenChanged: true,
+    host: 'dialogs',
+  });
+  assert(
+    scrollUpToTop.allowMainListScroll === false &&
+      scrollUpToTop.allowPinnedDialogsScroll === false &&
+      scrollUpToTop.allowStripScroll === false,
+    '向上滑动到顶部触发置顶条切回展开态时，不得滚动主列表将用户强拽回下方选中会话'
+  );
+
+  // 场景 B：选中上方普通会话后向下滑动切入胶囊态（selectionChanged=false, pinnedRailOpenChanged=true, host='strip'）
+  const scrollDownIntoCapsule = resolveSelectionScrollSyncScope({
+    selectionChanged: false,
+    pinnedDialogsExpandedChanged: false,
+    pinnedRailOpenChanged: true,
+    host: 'strip',
+  });
+  assert(
+    scrollDownIntoCapsule.allowMainListScroll === false &&
+      scrollDownIntoCapsule.allowStripScroll === true,
+    '向下滑入胶囊态时只允许水平对齐胶囊内选中头像，严禁滚动主列表回顶'
+  );
+
+  // 场景 C：点击展开其余置顶会话（selectionChanged=false, pinnedDialogsExpandedChanged=true, host='dialogs'）
+  const expandPinnedFold = resolveSelectionScrollSyncScope({
+    selectionChanged: false,
+    pinnedDialogsExpandedChanged: true,
+    pinnedRailOpenChanged: false,
+    host: 'dialogs',
+  });
+  assert(
+    expandPinnedFold.allowMainListScroll === false &&
+      expandPinnedFold.allowPinnedDialogsScroll === true,
+    '展开置顶折叠区时仅允许置顶托盘内部对齐，不得拉动主列表'
+  );
+
+  // 场景 D：键盘/搜索真正切换选中会话（selectionChanged=true）
+  const keyboardSwitch = resolveSelectionScrollSyncScope({
+    selectionChanged: true,
+    pinnedDialogsExpandedChanged: false,
+    pinnedRailOpenChanged: false,
+    host: 'strip',
+  });
+  assert(
+    keyboardSwitch.allowMainListScroll === true &&
+      keyboardSwitch.allowStripScroll === true,
+    '真正切换选中会话时应正常滚入主列表或置顶胶囊可视区'
   );
 }
 

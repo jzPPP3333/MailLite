@@ -695,6 +695,43 @@ export function resolveActivePinnedScrollHost(params: {
   return 'main';
 }
 
+export interface SelectionScrollSyncDecisionParams {
+  selectionChanged: boolean;
+  pinnedDialogsExpandedChanged: boolean;
+  pinnedRailOpenChanged: boolean;
+  host: ActivePinnedScrollHost;
+}
+
+export interface SelectionScrollSyncScope {
+  allowStripScroll: boolean;
+  allowPinnedDialogsScroll: boolean;
+  allowMainListScroll: boolean;
+}
+
+/**
+ * 裁决左栏选中项可见性对齐允许触碰哪些滚动容器：
+ * - 仅当选中会话本身发生变化（如键盘 J/K、Alt+↑/↓、⌘K 跳转）时才允许滚动主列表（listScrollRef）；
+ * - 当用户正常上下滚动左栏触发置顶胶囊自动交接（pinnedRailOpen / showPinnedDialogs 翻转）或展开折叠置顶区时，
+ *   严禁篡改主列表 scrollTop，彻底消除滑到顶部时被强拽回下方选中会话的跳动 Bug。
+ */
+export function resolveSelectionScrollSyncScope(
+  params: SelectionScrollSyncDecisionParams
+): SelectionScrollSyncScope {
+  if (params.selectionChanged) {
+    return {
+      allowStripScroll: params.host === 'strip',
+      allowPinnedDialogsScroll: params.host === 'dialogs',
+      allowMainListScroll: true,
+    };
+  }
+  return {
+    allowStripScroll: params.pinnedRailOpenChanged && params.host === 'strip',
+    allowPinnedDialogsScroll:
+      params.pinnedDialogsExpandedChanged && params.host === 'dialogs',
+    allowMainListScroll: false,
+  };
+}
+
 export interface ContainerNearestScrollParams {
   currentScroll: number;
   containerStart: number;
