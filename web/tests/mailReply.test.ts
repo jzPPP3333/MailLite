@@ -540,6 +540,21 @@ function makeDetail(overrides: Partial<MessageDetail> = {}): MessageDetail {
       singleAccChannelBadge.compactLabel === 'reader',
     `单账号频道模式应展示收件人前缀 reader，实际: ${JSON.stringify(singleAccChannelBadge)}`
   );
+
+  // 同用户名多邮箱场景：传入消歧后的 senderCompactLabel 时应保留 @后缀
+  const sameLocalSenderBadge = resolveReplyDockRouteBadge({
+    senderEmail: 'hadeweix@outlook.com',
+    senderCompactLabel: 'hadeweix@outlook.com',
+    recipientEmail: 'peer@example.com',
+    accountCount: 2,
+    isChannelChat: false,
+    isOfficialFeedback: false,
+  });
+  assert(
+    sameLocalSenderBadge.visible &&
+      sameLocalSenderBadge.compactLabel === 'hadeweix@outlook.com',
+    `同用户名多邮箱发信胶囊应展示完整消歧邮箱，实际: ${JSON.stringify(sameLocalSenderBadge)}`
+  );
 }
 
 console.log('mailReply tests passed.');
