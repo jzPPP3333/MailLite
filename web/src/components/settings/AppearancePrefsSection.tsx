@@ -28,6 +28,7 @@ import {
 } from '../../utils/bubbleHeight';
 import { useTGSeamStyle } from '../../hooks/useTGSeamStyle';
 import { TG_SEAM_AUTO_OPTIONS, TG_SEAM_OPTIONS } from '../../utils/tgSeamPrefs';
+import { PrivacyMaskPrefsCard } from './PrivacyMaskPrefsCard';
 import { WallpaperPrefsCard } from './WallpaperPrefsCard';
 
 export interface AppearancePrefsSectionProps {
@@ -116,6 +117,9 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
     <>
       {/* 0. 自定义背景壁纸与双视图微透调节 */}
       <WallpaperPrefsCard />
+
+      {/* 0.25 隐私屏蔽（截屏与录屏分享） */}
+      <PrivacyMaskPrefsCard />
 
       {/* 0.5 TeleMail (/tg) 左栏与中栏交界衔接样式 */}
       <div className="space-y-2">

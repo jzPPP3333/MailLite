@@ -797,16 +797,19 @@ export function useMiniRailDockDrum({
         <div className="flex items-center gap-1.5 min-w-0">
           <span
             ref={tooltipTitleRef}
+            data-privacy="identity"
             className="text-[12.5px] font-semibold text-[#1d1d1f] dark:text-[#f2f2f7] truncate max-w-[206px]"
           />
           <span
             ref={tooltipBadgeRef}
+            data-privacy="identity"
             style={{ display: 'none' }}
             className="shrink-0 px-1.5 py-[0.5px] rounded-full text-[10px] font-semibold tabular-nums bg-tg-accent/12 text-tg-accent-ink dark:bg-tg-accent/28 dark:text-[#8cc6ff]"
           />
         </div>
         <div
           ref={tooltipSubRef}
+          data-privacy="content"
           style={{ display: 'none' }}
           className="mt-0.5 text-[11px] text-[#6e6e73] dark:text-[#a1a1aa] truncate max-w-[242px]"
         />

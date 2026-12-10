@@ -754,7 +754,10 @@ export const TelegramContactInspector: React.FC<
           )}
 
           <div className="mt-2.5 flex items-center justify-center gap-1.5 flex-wrap px-2">
-            <span className="text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text break-all leading-snug">
+            <span
+              data-privacy={isOTPBot || isOfficialFeedbackBot ? undefined : 'identity'}
+              className="text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text break-all leading-snug"
+            >
               {title}
             </span>
             {canEditAlias && !editingAlias && (
@@ -789,7 +792,10 @@ export const TelegramContactInspector: React.FC<
             </div>
           ) : (
             emailDomain && (
-              <div className="mt-0.5 text-xs text-[#86868b] dark:text-tg-subtle">
+              <div
+                data-privacy="identity"
+                className="mt-0.5 text-xs text-[#86868b] dark:text-tg-subtle"
+              >
                 {emailDomain}
               </div>
             )

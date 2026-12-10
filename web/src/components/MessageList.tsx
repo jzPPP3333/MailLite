@@ -325,7 +325,10 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
               )}
               className="group inline-flex items-center gap-1.5 min-w-0 px-1.5 py-0.5 -ml-1 rounded-lg hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
             >
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-tg-text truncate">
+              <h2
+                data-privacy="identity"
+                className="text-sm font-semibold text-slate-900 dark:text-tg-text truncate"
+              >
                 {title}
               </h2>
               <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400 group-hover:text-tg-accent dark:text-tg-subtle dark:group-hover:text-tg-accent-soft shrink-0 transition-colors" />
@@ -1068,6 +1071,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                           />
                         )}
                         <span
+                          data-privacy="identity"
                           className={`text-[12.5px] truncate ${
                             !msg.is_read
                               ? 'font-semibold text-[#1d1d1f] dark:text-tg-text'
@@ -1116,6 +1120,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                     {/* 第二行：邮件主题 + 验证码芯片或附件/星标指示 */}
                     <div className="flex items-center justify-between gap-2">
                       <div
+                        data-privacy="content"
                         className={`text-xs truncate ${
                           !msg.is_read
                             ? 'font-medium text-slate-800 dark:text-[#e5e5ea]'
@@ -1145,7 +1150,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                             ) : (
                               <>
                                 <Copy className="w-2.5 h-2.5" />
-                                <span>{msg.otp_code}</span>
+                                <span data-privacy="otp">{msg.otp_code}</span>
                               </>
                             )}
                           </button>
@@ -1164,7 +1169,10 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
 
                     {/* 第三行：单行摘要 */}
                     {msg.snippet && (
-                      <p className="mt-0.5 text-[11.2px] text-slate-400 dark:text-tg-subtle line-clamp-1">
+                      <p
+                        data-privacy="content"
+                        className="mt-0.5 text-[11.2px] text-slate-400 dark:text-tg-subtle line-clamp-1"
+                      >
                         {msg.snippet}
                       </p>
                     )}
@@ -1187,7 +1195,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                         ) : (
                           <Copy className="w-3 h-3" />
                         )}
-                        <span>{msg.otp_code}</span>
+                        <span data-privacy="otp">{msg.otp_code}</span>
                       </button>
                     )}
 

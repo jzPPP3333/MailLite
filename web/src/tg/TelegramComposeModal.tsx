@@ -987,6 +987,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               ref={toInputRef}
               type="text"
               required
+              data-privacy="identity"
               value={to}
               onChange={(e) => {
                 markDirty();
@@ -1037,6 +1038,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               <input
                 ref={ccInputRef}
                 type="text"
+                data-privacy="identity"
                 value={cc}
                 onChange={(e) => {
                   markDirty();
@@ -1067,6 +1069,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               <input
                 ref={bccInputRef}
                 type="text"
+                data-privacy="identity"
                 value={bcc}
                 onChange={(e) => {
                   markDirty();
@@ -1097,6 +1100,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               ref={subjectInputRef}
               type="text"
               required={!resolvedFallbackSubject}
+              data-privacy="content"
               value={subject}
               onChange={(e) => {
                 markDirty();
@@ -1203,6 +1207,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             <textarea
               ref={bodyTextareaRef}
               rows={8}
+              data-privacy="content"
               value={body}
               onChange={(e) => {
                 markDirty();

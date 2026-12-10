@@ -204,6 +204,7 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                 <a
                   href={canPreview ? inlineUrl : downloadUrl}
                   download={canPreview ? undefined : att.filename}
+                  data-privacy="media"
                   onClick={(e) => {
                     if (canPreview && onPreviewAttachment) {
                       e.preventDefault();
@@ -385,7 +386,10 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                     contentType={att.content_type}
                     className="w-3.5 h-3.5"
                   />
-                  <span className="text-[12px] font-medium text-[#1d1d1f] dark:text-tg-text truncate max-w-[164px] sm:max-w-[192px] leading-none">
+                  <span
+                    data-privacy="content"
+                    className="text-[12px] font-medium text-[#1d1d1f] dark:text-tg-text truncate max-w-[164px] sm:max-w-[192px] leading-none"
+                  >
                     {att.filename}
                   </span>
                 </a>

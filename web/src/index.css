@@ -4897,4 +4897,115 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
   }
 }
 
+/* ============================================================================
+ * 截屏与录屏隐私屏蔽引擎（data-mh-privacy="on"）
+ * - identity / otp：在 full 与 identity 两档范围下均屏蔽
+ * - content / media：仅在 full 范围下屏蔽
+ * - blur 风格：柔雾高斯模糊，保留界面色彩层次与高级感
+ * - redact 风格：文本透明化 + 脱敏色块条，防止去模糊还原
+ * ============================================================================ */
+[data-privacy] {
+  transition: filter 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-privacy] {
+    transition: none;
+  }
+}
+
+/* ---- 1. 柔雾模糊风格（blur） ---- */
+html[data-mh-privacy="on"][data-mh-privacy-style="blur"] [data-privacy="identity"],
+html[data-mh-privacy="on"][data-mh-privacy-style="blur"] [data-privacy="otp"] {
+  filter: blur(5.5px) !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+html[data-mh-privacy="on"][data-mh-privacy-scope="full"][data-mh-privacy-style="blur"]
+  [data-privacy="content"],
+html[data-mh-privacy="on"][data-mh-privacy-scope="full"][data-mh-privacy-style="blur"]
+  [data-privacy="rich"] {
+  filter: blur(6.5px) !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+html[data-mh-privacy="on"][data-mh-privacy-scope="full"][data-mh-privacy-style="blur"]
+  [data-privacy="media"] {
+  filter: blur(12px) saturate(0.85) !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+/* ---- 2. 安全涂抹风格（redact） ---- */
+html[data-mh-privacy="on"][data-mh-privacy-style="redact"] [data-privacy="identity"],
+html[data-mh-privacy="on"][data-mh-privacy-style="redact"] [data-privacy="otp"],
+html[data-mh-privacy="on"][data-mh-privacy-scope="full"][data-mh-privacy-style="redact"]
+  [data-privacy="content"] {
+  color: transparent !important;
+  text-shadow: none !important;
+  caret-color: transparent !important;
+  background-color: rgba(148, 163, 184, 0.34) !important;
+  border-radius: 6px;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+html.dark[data-mh-privacy="on"][data-mh-privacy-style="redact"] [data-privacy="identity"],
+html.dark[data-mh-privacy="on"][data-mh-privacy-style="redact"] [data-privacy="otp"],
+html.dark[data-mh-privacy="on"][data-mh-privacy-scope="full"][data-mh-privacy-style="redact"]
+  [data-privacy="content"] {
+  background-color: rgba(148, 163, 184, 0.24) !important;
+}
+
+html[data-mh-privacy="on"][data-mh-privacy-style="redact"] [data-privacy="identity"] *,
+html[data-mh-privacy="on"][data-mh-privacy-style="redact"] [data-privacy="otp"] *,
+html[data-mh-privacy="on"][data-mh-privacy-scope="full"][data-mh-privacy-style="redact"]
+  [data-privacy="content"] * {
+  color: transparent !important;
+  text-shadow: none !important;
+  border-color: transparent !important;
+}
+
+html[data-mh-privacy="on"][data-mh-privacy-style="redact"] [data-privacy="identity"] img,
+html[data-mh-privacy="on"][data-mh-privacy-scope="full"][data-mh-privacy-style="redact"]
+  [data-privacy="content"] img {
+  opacity: 0.08 !important;
+  filter: blur(12px) !important;
+}
+
+html[data-mh-privacy="on"][data-mh-privacy-scope="full"][data-mh-privacy-style="redact"]
+  [data-privacy="media"],
+html[data-mh-privacy="on"][data-mh-privacy-scope="full"][data-mh-privacy-style="redact"]
+  [data-privacy="rich"] {
+  filter: blur(18px) brightness(0.92) !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+html.dark[data-mh-privacy="on"][data-mh-privacy-scope="full"][data-mh-privacy-style="redact"]
+  [data-privacy="media"],
+html.dark[data-mh-privacy="on"][data-mh-privacy-scope="full"][data-mh-privacy-style="redact"]
+  [data-privacy="rich"] {
+  filter: blur(18px) brightness(0.75) !important;
+}
+
+/* ---- 3. 悬停临时清晰（仅用户主动开启 hoverPeek 时生效） ---- */
+html[data-mh-privacy="on"][data-mh-privacy-peek="1"] [data-privacy]:hover {
+  filter: none !important;
+  color: inherit !important;
+  background-color: transparent !important;
+}
+
+html[data-mh-privacy="on"][data-mh-privacy-peek="1"] [data-privacy]:hover * {
+  color: inherit !important;
+}
+
+html[data-mh-privacy="on"][data-mh-privacy-peek="1"] [data-privacy]:hover img {
+  opacity: 1 !important;
+  filter: none !important;
+}
+
+
 

@@ -1847,7 +1847,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         }
         className={shouldClamp ? 'tg-fade-mask pb-5' : ''}
       >
-        <div ref={hostRef} className="w-full min-w-0" />
+        <div ref={hostRef} data-privacy="rich" className="w-full min-w-0" />
       </div>
 
       {isLongRichBody &&
