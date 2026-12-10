@@ -2,9 +2,16 @@ import type { Attachment, ChatBubbleMessage } from '../src/api/client';
 import {
   buildBubbleReplyQuoteDisplay,
   buildReplyLookupIndex,
+  clearQuotedReplyDraft,
+  compactQuotedMessageSnapshot,
   extractReplyParentMessageIds,
   formatReplyQuoteSenderLabel,
+  getQuotedReplyDraftKey,
+  readQuotedReplyDraft,
   resolveBubbleReplyTarget,
+  resolveEffectiveQuotedMessage,
+  writeQuotedReplyDraft,
+  type StorageLike,
 } from '../src/utils/tgReplyQuote.ts';
 
 function assert(cond: unknown, msg: string): void {
@@ -243,5 +250,94 @@ function makeBubble(overrides: Partial<ChatBubbleMessage> = {}): ChatBubbleMessa
     '引用用户名唯一的邮箱发出的消息时仅展示极简用户名'
   );
 }
+
+// 6. 会话级引用草稿持久化：切换会话再切回自动恢复，显式清除后不再复活，且裁剪大正文
+(() => {
+  const createMemoryStorage = (): StorageLike & { map: Map<string, string> } => {
+    const map = new Map<string, string>();
+    return {
+      map,
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+      removeItem: (k: string) => {
+        map.delete(k);
+      },
+    };
+  };
+
+  const sessionMem = createMemoryStorage();
+  const localMem = createMemoryStorage();
+  const storages = [sessionMem, localMem];
+
+  const longText = 'A'.repeat(1200);
+  const quoted = makeBubble({
+    id: 501,
+    subject: '项目进度确认',
+    text_body: longText,
+    snippet: '请确认下周排期',
+    attachments: [makeAttachment({ id: 88, message_id: 501 })],
+  });
+
+  const compact = compactQuotedMessageSnapshot(quoted);
+  assert(compact.text_body.length === 600, '持久化快照应裁剪过长正文避免占用存储配额');
+  assert(compact.attachments?.length === 1, '持久化快照应保留媒体附件元数据');
+
+  writeQuotedReplyDraft('sender:alice@example.com', quoted, storages);
+  assert(
+    sessionMem.map.has(getQuotedReplyDraftKey('sender:alice@example.com')),
+    '引用草稿应写入 sessionStorage'
+  );
+  assert(
+    localMem.map.has(getQuotedReplyDraftKey('sender:alice@example.com')),
+    '引用草稿应同步写入 localStorage'
+  );
+
+  // 切到会话 B 后再切回会话 A（内存为空时从持久化恢复，且优先命中实时消息对象）
+  const restoredFromStorage = resolveEffectiveQuotedMessage(
+    'sender:alice@example.com',
+    {},
+    [],
+    storages
+  );
+  assert(restoredFromStorage?.id === 501, '切回原会话且消息尚未加载完时应立即恢复引用快照');
+  assert(
+    resolveEffectiveQuotedMessage('sender:bob@example.com', {}, [], storages) === null,
+    '其他未引用的会话不得串用引用状态'
+  );
+
+  const liveMsg = makeBubble({
+    id: 501,
+    subject: '项目进度确认（最新）',
+    snippet: '最新同步摘要',
+  });
+  const preferredLive = resolveEffectiveQuotedMessage(
+    'sender:alice@example.com',
+    {},
+    [liveMsg],
+    storages
+  );
+  assert(
+    preferredLive?.subject === '项目进度确认（最新）',
+    '已加载气泡流包含同 ID 消息时应优先返回最新实时对象'
+  );
+
+  // 显式清除后（无论内存或存储），切回会话不再残留引用
+  clearQuotedReplyDraft('sender:alice@example.com', storages);
+  assert(
+    readQuotedReplyDraft('sender:alice@example.com', storages) === null,
+    '清理后持久化存储中不应残留引用记录'
+  );
+  assert(
+    resolveEffectiveQuotedMessage(
+      'sender:alice@example.com',
+      { 'sender:alice@example.com': null },
+      [liveMsg],
+      storages
+    ) === null,
+    '内存标记为 null 时应返回 null'
+  );
+})();
 
 console.log('✓ tgReplyQuote.test.ts passed');

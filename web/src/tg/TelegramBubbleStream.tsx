@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive, ArrowDown, ArrowUp, Bug, Check, Copy, ExternalLink, Folder, HelpCircle,
   KeyRound, Lightbulb, Loader2, Mail, MessageSquare, MoreHorizontal, Radio,
@@ -80,7 +80,10 @@ import { resolveAccountCompactLabel } from '../utils/accountCompactLabel';
 import { TelegramReplyDock } from './stream/TelegramReplyDock';
 import {
   buildReplyLookupIndex,
+  clearQuotedReplyDraft,
   resolveBubbleReplyTarget,
+  resolveEffectiveQuotedMessage,
+  writeQuotedReplyDraft,
 } from '../utils/tgReplyQuote';
 import {
   TelegramBotComposer,
@@ -329,10 +332,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   const [newBelowCount, setNewBelowCount] = useState(0);
   const [searchBarOpen, setSearchBarOpen] = useState(false);
   const [bubbleCtxMenu, setBubbleCtxMenu] = useState<BubbleContextMenuState | null>(null);
-  const [quotedState, setQuotedState] = useState<{
-    chatIdentity: string;
-    msg: ChatBubbleMessage;
-  } | null>(null);
+  const [quotedByChat, setQuotedByChat] = useState<
+    Record<string, ChatBubbleMessage | null>
+  >({});
+  const [quotedSelectionNonce, setQuotedSelectionNonce] = useState(0);
   const [richModeOverrideIds, setRichModeOverrideIds] = useState<Record<number, DefaultMailBodyMode>>({});
   const [previewTarget, setPreviewTarget] = useState<PreviewAttachmentTarget | null>(null);
   const [presetSubjectRequest, setPresetSubjectRequest] = useState<{
@@ -385,10 +388,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     return `sender:${activeChat.senderKey}`;
   }, [activeChat]);
 
-  const quotedMsg =
-    quotedState && quotedState.chatIdentity === chatIdentity
-      ? quotedState.msg
-      : null;
+  const quotedMsg = useMemo(
+    () =>
+      resolveEffectiveQuotedMessage(
+        chatIdentity,
+        quotedByChat,
+        orderedMessages
+      ),
+    [chatIdentity, quotedByChat, orderedMessages]
+  );
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -410,7 +418,6 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
-    setQuotedState(null);
     setPreviewTarget(null);
     setPresetSubjectRequest(null);
     setFullHTMLById({});
@@ -1462,9 +1469,22 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     }, 1800);
   };
 
+  const clearQuotedForChat = useCallback((targetIdentity?: string) => {
+    const id = targetIdentity || activeChatIdentityRef.current;
+    if (!id) return;
+    clearQuotedReplyDraft(id);
+    setQuotedByChat((prev) =>
+      Object.prototype.hasOwnProperty.call(prev, id) && prev[id] === null
+        ? prev
+        : { ...prev, [id]: null }
+    );
+  }, []);
+
   const handleQuoteReply = (msg: ChatBubbleMessage) => {
-    if (IS_LITE_EDITION) return;
-    setQuotedState({ chatIdentity, msg });
+    if (IS_LITE_EDITION || !chatIdentity) return;
+    writeQuotedReplyDraft(chatIdentity, msg);
+    setQuotedByChat((prev) => ({ ...prev, [chatIdentity]: msg }));
+    setQuotedSelectionNonce((n) => n + 1);
     setTimeout(() => replyInputRef.current?.focus(), 20);
   };
 
@@ -3181,10 +3201,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
             isOTPBot={headerMeta.isOTPBot} total={total} unreadInLoaded={unreadInLoaded}
             currentSenderThread={currentSenderThread} accounts={accounts} orderedMessages={orderedMessages}
             latestOTPMessage={latestOTPMessage} latestVerifyMessage={latestVerifyMessage}
-            copiedId={copiedId} quotedMsg={quotedMsg} replyInputRef={replyInputRef}
+            copiedId={copiedId} quotedMsg={quotedMsg} quotedSelectionNonce={quotedSelectionNonce} replyInputRef={replyInputRef}
             inspectorOpen={inspectorOpen} presetSubjectRequest={presetSubjectRequest}
             onToggleInspector={onToggleInspector}
-            onClearQuotedMsg={() => setQuotedState(null)}
+            onClearQuotedMsg={clearQuotedForChat}
             onJumpToMessage={handleJumpToMessage}
             onPreviewQuotedAttachment={(messageId, att) =>
               setPreviewTarget({
@@ -3223,7 +3243,12 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
           onToggleStar={onToggleStar}
           onToggleRead={onToggleRead}
           onChangeBodyMode={changeMessageBodyMode}
-          onDelete={onDeleteMessage}
+          onDelete={(target) => {
+            if (quotedMsg && quotedMsg.id === target.id) {
+              clearQuotedForChat(chatIdentity);
+            }
+            onDeleteMessage(target);
+          }}
         />
       )}
 

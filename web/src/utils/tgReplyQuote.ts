@@ -410,3 +410,136 @@ export function buildBubbleReplyQuoteDisplay(
     extraMediaCount: preview.extraMediaCount,
   };
 }
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+const QUOTED_REPLY_DRAFT_KEY_PREFIX = 'mh_tg_reply_quote:';
+const QUOTED_TEXT_SNAPSHOT_MAX_LEN = 600;
+
+export function getQuotedReplyDraftKey(identity: string): string {
+  return `${QUOTED_REPLY_DRAFT_KEY_PREFIX}${identity}`;
+}
+
+function resolveDefaultDraftStorages(): StorageLike[] {
+  const list: StorageLike[] = [];
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage) {
+      list.push(sessionStorage);
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage) {
+      list.push(localStorage);
+    }
+  } catch {
+    // ignore
+  }
+  return list;
+}
+
+/**
+ * 裁剪被引用气泡的持久化快照，去除 html_body 等大体积字段，避免占用本地存储配额。
+ */
+export function compactQuotedMessageSnapshot(
+  msg: ChatBubbleMessage
+): ChatBubbleMessage {
+  const rawText = typeof msg.text_body === 'string' ? msg.text_body : '';
+  const compactText =
+    rawText.length > QUOTED_TEXT_SNAPSHOT_MAX_LEN
+      ? rawText.slice(0, QUOTED_TEXT_SNAPSHOT_MAX_LEN)
+      : rawText;
+  return {
+    ...msg,
+    text_body: compactText,
+    html_body: '',
+    translated_body: '',
+    translated_html: '',
+    attachments: Array.isArray(msg.attachments) ? msg.attachments : [],
+  };
+}
+
+export function readQuotedReplyDraft(
+  identity: string,
+  storages?: readonly StorageLike[]
+): ChatBubbleMessage | null {
+  if (!identity) return null;
+  const key = getQuotedReplyDraftKey(identity);
+  const targets = storages ?? resolveDefaultDraftStorages();
+  for (const store of targets) {
+    try {
+      const raw = store.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as Partial<ChatBubbleMessage> | null;
+      if (parsed && typeof parsed.id === 'number' && parsed.id > 0) {
+        return parsed as ChatBubbleMessage;
+      }
+    } catch {
+      // ignore corrupted storage entry
+    }
+  }
+  return null;
+}
+
+export function writeQuotedReplyDraft(
+  identity: string,
+  msg: ChatBubbleMessage,
+  storages?: readonly StorageLike[]
+): void {
+  if (!identity || !msg || !(msg.id > 0)) return;
+  const key = getQuotedReplyDraftKey(identity);
+  const serialized = JSON.stringify(compactQuotedMessageSnapshot(msg));
+  const targets = storages ?? resolveDefaultDraftStorages();
+  for (const store of targets) {
+    try {
+      store.setItem(key, serialized);
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+}
+
+export function clearQuotedReplyDraft(
+  identity: string,
+  storages?: readonly StorageLike[]
+): void {
+  if (!identity) return;
+  const key = getQuotedReplyDraftKey(identity);
+  const targets = storages ?? resolveDefaultDraftStorages();
+  for (const store of targets) {
+    try {
+      store.removeItem(key);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/**
+ * 解析当前会话生效的引用目标：
+ * - 内存表显式记为 null 表示已主动清除，直接返回 null；
+ * - 内存表未命中时按会话标识从持久化草稿恢复；
+ * - 若当前已加载消息流中存在同 id 气泡，优先返回最新实时对象。
+ */
+export function resolveEffectiveQuotedMessage(
+  chatIdentity: string,
+  memoryMap: Readonly<Record<string, ChatBubbleMessage | null | undefined>>,
+  orderedMessages: readonly ChatBubbleMessage[],
+  storages?: readonly StorageLike[]
+): ChatBubbleMessage | null {
+  if (!chatIdentity) return null;
+  let candidate: ChatBubbleMessage | null = null;
+  if (Object.prototype.hasOwnProperty.call(memoryMap, chatIdentity)) {
+    candidate = memoryMap[chatIdentity] ?? null;
+  } else {
+    candidate = readQuotedReplyDraft(chatIdentity, storages);
+  }
+  if (!candidate || !(candidate.id > 0)) return null;
+  const live = orderedMessages.find((m) => m.id === candidate!.id);
+  return live ?? candidate;
+}
