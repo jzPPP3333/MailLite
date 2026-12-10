@@ -7,6 +7,16 @@ import {
   PANE_TRANSITION_SETTLED_EVENT,
   isPaneTransitioning,
 } from '../utils/paneMotionCoordinator';
+import {
+  buildRichCollapseCacheKey,
+  getCachedRichCollapseState,
+  getCachedRichImageDimensions,
+  rememberRichCollapseState,
+  rememberRichImageDimensions,
+  resolveImageReservationAttrs,
+  shouldForceRefitOnImageLoad,
+  shouldUseEagerImageLoad,
+} from '../utils/richMailStability';
 import { resolveStableRichCollapseState } from '../utils/tgScrollState';
 import {
   adaptCssDeclarationsForDark,
@@ -939,7 +949,24 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
   const collapseMaxHeightRef = useRef(collapseMaxHeight);
   collapseMaxHeightRef.current = collapseMaxHeight;
 
-  const [isMeasuredLong, setIsMeasuredLong] = useState(false);
+  const isOriginalPaper = variant === 'original';
+  const adaptDarkColors = !isOriginalPaper && resolvedTheme === 'dark';
+
+  const collapseCacheKey = useMemo(
+    () =>
+      buildRichCollapseCacheKey({
+        messageId,
+        variant,
+        resolvedTheme,
+        allowRemoteImages,
+        htmlLength: (html || '').length,
+      }),
+    [messageId, variant, resolvedTheme, allowRemoteImages, html]
+  );
+
+  const [isMeasuredLong, setIsMeasuredLong] = useState<boolean>(() =>
+    collapsible ? Boolean(getCachedRichCollapseState(collapseCacheKey)) : false
+  );
 
   // 稳定化 cid 签名，防止静默刷新/缓存替换带来新的 attachments 数组引用（哪怕同为空数组）时误销毁重建 Shadow DOM 引发折叠内容闪跳
   const cidSignature = useMemo(() => {
@@ -971,9 +998,6 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     return map;
   }, [cidSignature]);
 
-  const isOriginalPaper = variant === 'original';
-  const adaptDarkColors = !isOriginalPaper && resolvedTheme === 'dark';
-
   // 构建安全隔离的 Shadow DOM 子树（同帧同步渲染，零 iframe、零全幅反色滤镜白光闪烁）
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -997,6 +1021,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     });
 
     const initialCanvasLum = adaptDarkColors ? 0.13 : 0.96;
+    let seenImgCount = 0;
 
     const sanitizeNode = (
       node: Node,
@@ -1169,11 +1194,33 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       }
 
       if (targetTag === 'img') {
-        if (!cleanEl.getAttribute('src') && !cleanEl.getAttribute('srcset')) {
+        const safeSrc = cleanEl.getAttribute('src') || '';
+        if (!safeSrc && !cleanEl.getAttribute('srcset')) {
           return null;
         }
-        cleanEl.setAttribute('loading', 'lazy');
-        cleanEl.setAttribute('decoding', 'async');
+        const imgIndex = seenImgCount++;
+        const cachedDims = safeSrc ? getCachedRichImageDimensions(safeSrc) : null;
+        const reservation = resolveImageReservationAttrs({
+          htmlWidth: cleanEl.getAttribute('width'),
+          htmlHeight: cleanEl.getAttribute('height'),
+          cached: cachedDims,
+        });
+        if (reservation.fallbackWidth && !cleanEl.getAttribute('width')) {
+          cleanEl.setAttribute('width', String(reservation.fallbackWidth));
+        }
+        if (reservation.fallbackHeight && !cleanEl.getAttribute('height')) {
+          cleanEl.setAttribute('height', String(reservation.fallbackHeight));
+        }
+        if (reservation.aspectRatio && !cleanEl.style.aspectRatio) {
+          cleanEl.style.aspectRatio = reservation.aspectRatio;
+        }
+        if (shouldUseEagerImageLoad(imgIndex, Boolean(cachedDims))) {
+          cleanEl.setAttribute('loading', 'eager');
+          cleanEl.setAttribute('decoding', 'sync');
+        } else {
+          cleanEl.setAttribute('loading', 'lazy');
+          cleanEl.setAttribute('decoding', 'async');
+        }
         cleanEl.setAttribute('referrerpolicy', 'no-referrer');
       }
 
@@ -1542,7 +1589,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     };
 
     let lastNotifiedHeight = -1;
-    let measuredLongLocal = false;
+    let measuredLongLocal = Boolean(getCachedRichCollapseState(collapseCacheKey));
     const syncLayoutAndHeight = (forceRefit = false) => {
       fitToAvailableWidth(forceRefit);
       if (!collapsible) return;
@@ -1563,6 +1610,9 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         prevIsLong: prevLong,
       });
       measuredLongLocal = nextLong;
+      if (collapseCacheKey) {
+        rememberRichCollapseState(collapseCacheKey, nextLong);
+      }
 
       const prevClamped = prevLong && !expandedRef.current;
       const nextClamped = nextLong && !expandedRef.current;
@@ -1588,26 +1638,44 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     syncLayoutAndHeight(true);
 
     const onImgSettled = (ev: Event) => {
-      if (adaptDarkColors && ev.currentTarget instanceof HTMLImageElement) {
+      if (ev.currentTarget instanceof HTMLImageElement) {
         const imgEl = ev.currentTarget;
-        const savedLum = parseFloat(imgEl.dataset.mhBgLum || '0.13');
-        applyDarkLogoFilterIfNeeded(
-          imgEl,
-          Number.isFinite(savedLum) ? savedLum : 0.13,
-          adaptDarkColors
-        );
+        const src = imgEl.getAttribute('src') || '';
+        if (src && imgEl.naturalWidth >= 8 && imgEl.naturalHeight >= 8) {
+          rememberRichImageDimensions(src, imgEl.naturalWidth, imgEl.naturalHeight);
+        }
+        if (adaptDarkColors) {
+          const savedLum = parseFloat(imgEl.dataset.mhBgLum || '0.13');
+          applyDarkLogoFilterIfNeeded(
+            imgEl,
+            Number.isFinite(savedLum) ? savedLum : 0.13,
+            adaptDarkColors
+          );
+        }
       }
-      syncLayoutAndHeight(true);
+      const needsRefit = shouldForceRefitOnImageLoad({
+        lastFittedAvailWidth,
+        contentScrollWidth: Math.ceil(bodyContainer.scrollWidth),
+        isZoomed,
+        hasReflowRestorers: reflowRestorers.length > 0,
+      });
+      syncLayoutAndHeight(needsRefit);
     };
     const imgs = Array.from(scrollWrap.querySelectorAll('img'));
     imgs.forEach((img) => {
-      if (adaptDarkColors && img.complete) {
-        const savedLum = parseFloat(img.dataset.mhBgLum || '0.13');
-        applyDarkLogoFilterIfNeeded(
-          img,
-          Number.isFinite(savedLum) ? savedLum : 0.13,
-          adaptDarkColors
-        );
+      if (img.complete) {
+        const src = img.getAttribute('src') || '';
+        if (src && img.naturalWidth >= 8 && img.naturalHeight >= 8) {
+          rememberRichImageDimensions(src, img.naturalWidth, img.naturalHeight);
+        }
+        if (adaptDarkColors) {
+          const savedLum = parseFloat(img.dataset.mhBgLum || '0.13');
+          applyDarkLogoFilterIfNeeded(
+            img,
+            Number.isFinite(savedLum) ? savedLum : 0.13,
+            adaptDarkColors
+          );
+        }
       }
       img.addEventListener('load', onImgSettled);
       img.addEventListener('error', onImgSettled);
@@ -1726,6 +1794,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     isOriginalPaper,
     adaptDarkColors,
     collapsible,
+    collapseCacheKey,
   ]);
 
   const isLongRichBody = collapsible && (forceCollapsible || isMeasuredLong);
