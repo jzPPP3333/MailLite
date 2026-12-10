@@ -513,9 +513,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             data-classic-sidebar-toggle="1"
-            onClick={() =>
-              desktopCollapsed ? onExpandDesktop?.() : onCollapseDesktop()
-            }
+            onClick={() => {
+              const liveCollapsed = classicRailShellRef.current
+                ? classicRailShellRef.current.dataset.collapsed === '1'
+                : desktopCollapsed;
+              if (liveCollapsed) {
+                onExpandDesktop?.();
+              } else {
+                onCollapseDesktop();
+              }
+            }}
             title={
               desktopCollapsed
                 ? expandTitle
@@ -1821,9 +1828,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {resizeHandle ?? (
           <button
             type="button"
-            onClick={() =>
-              desktopCollapsed ? onExpandDesktop?.() : onCollapseDesktop()
-            }
+            onClick={() => {
+              const liveCollapsed = classicRailShellRef.current
+                ? classicRailShellRef.current.dataset.collapsed === '1'
+                : desktopCollapsed;
+              if (liveCollapsed) {
+                onExpandDesktop?.();
+              } else {
+                onCollapseDesktop();
+              }
+            }}
             title={
               desktopCollapsed
                 ? tr('点击展开左侧邮箱栏 (Alt+B)', 'Expand sidebar (Alt+B)')

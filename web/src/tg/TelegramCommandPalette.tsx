@@ -132,7 +132,7 @@ interface PaletteEntry {
   run: () => void | Promise<void>;
 }
 
-export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
+const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
   open,
   senders,
   channels,
@@ -1383,3 +1383,13 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
     </div>
   );
 };
+
+// 关闭态零开销拦截：避免左栏开合或列表变更时在后台重算全量联系人、频道与指令列表
+export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> =
+  React.memo(
+    (props) => {
+      if (!props.open) return null;
+      return <TelegramCommandPaletteInner {...props} />;
+    },
+    (prev, next) => !prev.open && !next.open
+  );

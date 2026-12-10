@@ -2393,7 +2393,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                 : '';
 
               return (
-                <div key={msg.id} id={`tg-msg-${msg.id}`}>
+                <div key={msg.id} id={`tg-msg-${msg.id}`} className="tg-stream-msg-item">
                   {showDateDivider && (
                     <div className="flex justify-center my-3 select-none">
                       <span className="text-[11.5px] font-medium text-[#86868b] dark:text-tg-subtle">

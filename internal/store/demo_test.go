@@ -139,3 +139,52 @@ func TestSeedDemoDataSkipsRealAccountsUnlessForced(t *testing.T) {
 		t.Fatalf("传入 Force=true 时应允许补充预置示例账号: %+v", forced)
 	}
 }
+
+func TestSeedDemoDataSupportsIdempotentStressLoad(t *testing.T) {
+	st, attDir := openTestStoreForDemo(t)
+
+	res1, err := st.SeedDemoData(DemoSeedOptions{
+		AttachmentsDir:       attDir,
+		StressSenders:        25,
+		StressRichThreadMsgs: 6,
+	})
+	if err != nil {
+		t.Fatalf("预置压力样本失败: %v", err)
+	}
+	if res1.MessagesCreated < 31 {
+		t.Fatalf("应至少写入 25 个压测发件人与 6 封重型富文本邮件，实际: %+v", res1)
+	}
+
+	res2, err := st.SeedDemoData(DemoSeedOptions{
+		AttachmentsDir:       attDir,
+		StressSenders:        25,
+		StressRichThreadMsgs: 6,
+	})
+	if err != nil {
+		t.Fatalf("二次幂等压测预置失败: %v", err)
+	}
+	if res2.MessagesCreated != 0 {
+		t.Fatalf("重复执行压力预置应保持 100%% 幂等，实际新增: %d", res2.MessagesCreated)
+	}
+}
+
+func TestSeedDemoDataRejectsInvalidStressBounds(t *testing.T) {
+	st, attDir := openTestStoreForDemo(t)
+
+	invalidCases := []DemoSeedOptions{
+		{AttachmentsDir: attDir, StressSenders: -1},
+		{AttachmentsDir: attDir, StressSenders: MaxDemoStressSenders + 1},
+		{AttachmentsDir: attDir, StressRichThreadMsgs: -1},
+		{AttachmentsDir: attDir, StressRichThreadMsgs: MaxDemoStressRichMsgs + 1},
+	}
+	for _, tc := range invalidCases {
+		if _, err := st.SeedDemoData(tc); err == nil {
+			t.Fatalf("非法压测边界参数 %+v 应返回错误，但得到 nil", tc)
+		}
+	}
+
+	if demoStressSenderUIDBase+uint32(MaxDemoStressSenders) >= demoStressRichMsgUIDBase {
+		t.Fatalf("压测发件人 UID 上界 (%d) 与富文本长对话 UID 基址 (%d) 存在碰撞风险",
+			demoStressSenderUIDBase+uint32(MaxDemoStressSenders), demoStressRichMsgUIDBase)
+	}
+}

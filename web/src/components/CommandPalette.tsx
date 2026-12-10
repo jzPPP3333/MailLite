@@ -116,7 +116,7 @@ function cleanText(raw?: string): string {
     .trim();
 }
 
-export const CommandPalette: React.FC<CommandPaletteProps> = ({
+const CommandPaletteInner: React.FC<CommandPaletteProps> = ({
   open,
   counts,
   accounts,
@@ -1417,3 +1417,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     </div>
   );
 };
+
+// 关闭态零开销拦截：避免宿主切换侧栏或更新列表时在后台重算近千行指令与图标列表
+export const CommandPalette: React.FC<CommandPaletteProps> = React.memo(
+  (props) => {
+    if (!props.open) return null;
+    return <CommandPaletteInner {...props} />;
+  },
+  (prev, next) => !prev.open && !next.open
+);

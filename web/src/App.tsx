@@ -1,4 +1,5 @@
 import React, {
+  startTransition,
   Suspense,
   useCallback,
   useEffect,
@@ -42,7 +43,7 @@ import {
 } from './utils/pagination';
 import {
   isPaneResizing,
-  startPaneCollapseTransition,
+  runDirectSidebarCollapseFlip,
 } from './utils/paneMotionCoordinator';
 import {
   CLASSIC_LIST_WIDTH_KEY,
@@ -149,6 +150,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       return false;
     }
   });
+  const sidebarCollapsedRef = useRef<boolean>(sidebarCollapsed);
+  const sidebarCollapsedStateRef = useRef<boolean>(sidebarCollapsed);
+  sidebarCollapsedStateRef.current = sidebarCollapsed;
   const [sidebarPreferredWidth, setSidebarPreferredWidth] = useState<number | null>(() =>
     readStoredPaneWidth(CLASSIC_SIDEBAR_WIDTH_KEY, STORAGE_HARD_LIMITS.classicSidebar)
   );
@@ -238,11 +242,27 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   });
   filterRef.current = { selectedFilter, selectedAccountId, debouncedSearch };
 
-  const toggleDesktopSidebar = useCallback((collapsed: boolean) => {
-    if (!isPaneResizing()) {
-      startPaneCollapseTransition(310, 'left');
+  const getLiveDesktopSidebarCollapsed = useCallback(() => {
+    if (typeof document !== 'undefined') {
+      const shellEl = document.querySelector<HTMLElement>('.classic-sidebar-shell');
+      if (shellEl && (shellEl.dataset.collapsed === '1' || shellEl.dataset.collapsed === '0')) {
+        return shellEl.dataset.collapsed === '1';
+      }
     }
-    setSidebarCollapsed(collapsed);
+    return sidebarCollapsedRef.current;
+  }, []);
+
+  const toggleDesktopSidebar = useCallback((collapsed: boolean) => {
+    const domCollapsed = getLiveDesktopSidebarCollapsed();
+    if (
+      sidebarCollapsedRef.current === collapsed &&
+      domCollapsed === collapsed &&
+      sidebarCollapsedStateRef.current === collapsed &&
+      !isPaneResizing()
+    ) {
+      return;
+    }
+    sidebarCollapsedRef.current = collapsed;
     setTimeout(() => {
       try {
         localStorage.setItem('mh_sidebar_collapsed', collapsed ? '1' : '0');
@@ -250,7 +270,20 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         // ignore
       }
     }, 0);
-  }, []);
+    runDirectSidebarCollapseFlip({
+      shellSelector: '.classic-sidebar-shell',
+      nextCollapsed: collapsed,
+      durationMs: 300,
+      side: 'left',
+      onCommitReactState: (finalCollapsed) => {
+        if (sidebarCollapsedRef.current === finalCollapsed) {
+          startTransition(() => {
+            setSidebarCollapsed(finalCollapsed);
+          });
+        }
+      },
+    });
+  }, [getLiveDesktopSidebarCollapsed]);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -1209,18 +1242,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && ev.key === '\\'))
       ) {
         ev.preventDefault();
-        startPaneCollapseTransition(310, 'left');
-        setSidebarCollapsed((prev) => {
-          const next = !prev;
-          setTimeout(() => {
-            try {
-              localStorage.setItem('mh_sidebar_collapsed', next ? '1' : '0');
-            } catch {
-              // ignore
-            }
-          }, 0);
-          return next;
-        });
+        toggleDesktopSidebar(!getLiveDesktopSidebarCollapsed());
         return;
       }
 
@@ -1337,6 +1359,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     listExhausted,
     totalMessages,
     handleLoadMoreMessages,
+    getLiveDesktopSidebarCollapsed,
+    toggleDesktopSidebar,
   ]);
 
   const handleReorderAccounts = useCallback(
@@ -1424,8 +1448,32 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   );
 
   const handleOpenMobileMenu = useCallback(() => setMobileMenuOpen(true), []);
+  const handleCloseMobileMenu = useCallback(() => setMobileMenuOpen(false), []);
+  const handleCollapseDesktopSidebar = useCallback(
+    () => toggleDesktopSidebar(true),
+    [toggleDesktopSidebar]
+  );
+  const handleExpandDesktopSidebar = useCallback(
+    () => toggleDesktopSidebar(false),
+    [toggleDesktopSidebar]
+  );
   const handleOpenPalette = useCallback(() => setPaletteOpen(true), []);
   const handleOpenSettings = useCallback(() => setSettingsOpen(true), []);
+  const handleOpenSidebarSettings = useCallback(() => {
+    setMobileMenuOpen(false);
+    setSettingsOpen(true);
+  }, []);
+  const handleOpenSidebarAddAccount = useCallback(() => {
+    setMobileMenuOpen(false);
+    setEditingAccount(null);
+    setAccountModalTab('single');
+    setAccountModalOpen(true);
+  }, []);
+  const handleEditSidebarAccount = useCallback((acc: Account) => {
+    setMobileMenuOpen(false);
+    setEditingAccount(acc);
+    setAccountModalOpen(true);
+  }, []);
   const handleEditAccountModal = useCallback((acc: Account) => {
     setEditingAccount(acc);
     setAccountModalOpen(true);
@@ -1491,30 +1539,18 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           />
         }
         mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
-        onCollapseDesktop={() => toggleDesktopSidebar(true)}
-        onExpandDesktop={() => toggleDesktopSidebar(false)}
+        onCloseMobile={handleCloseMobileMenu}
+        onCollapseDesktop={handleCollapseDesktopSidebar}
+        onExpandDesktop={handleExpandDesktopSidebar}
         onSelectFilter={handleSelectFilter}
         onOpenCompose={!IS_LITE_EDITION ? handleOpenNewCompose : undefined}
         onClickFeedback={handleSidebarFeedbackClick}
-        onOpenAddAccount={() => {
-          setMobileMenuOpen(false);
-          setEditingAccount(null);
-          setAccountModalTab('single');
-          setAccountModalOpen(true);
-        }}
-        onEditAccount={(acc) => {
-          setMobileMenuOpen(false);
-          setEditingAccount(acc);
-          setAccountModalOpen(true);
-        }}
+        onOpenAddAccount={handleOpenSidebarAddAccount}
+        onEditAccount={handleEditSidebarAccount}
         onSyncAccount={handleSyncSingleAccount}
         onFullSyncAccount={handleFullSyncSingleAccount}
         onReorderAccounts={handleReorderAccounts}
-        onOpenSettings={() => {
-          setMobileMenuOpen(false);
-          setSettingsOpen(true);
-        }}
+        onOpenSettings={handleOpenSidebarSettings}
       />
 
       <div
@@ -1659,7 +1695,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         onSelectFilter={handleSelectFilter}
         onSyncAll={handleSyncAll}
         onMarkAllRead={handleMarkAllRead}
-        onToggleSidebar={() => toggleDesktopSidebar(!sidebarCollapsed)}
+        onToggleSidebar={() =>
+          toggleDesktopSidebar(!getLiveDesktopSidebarCollapsed())
+        }
         onOpenCompose={!IS_LITE_EDITION ? handleOpenNewCompose : undefined}
         onClickFeedback={handleSidebarFeedbackClick}
         onOpenAddAccount={() => {
@@ -1704,30 +1742,34 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         </Suspense>
       )}
 
-      <AccountModal
-        open={accountModalOpen}
-        editingAccount={liveEditingAccount}
-        initialTab={accountModalTab}
-        accounts={accounts}
-        onSelectAccount={setEditingAccount}
-        onSyncAccount={handleSyncSingleAccount}
-        presets={presets}
-        onClose={() => setAccountModalOpen(false)}
-        onSaved={() => {
-          loadOverview();
-          loadMessages(true, 0);
-        }}
-      />
+      {accountModalOpen && (
+        <AccountModal
+          open={accountModalOpen}
+          editingAccount={liveEditingAccount}
+          initialTab={accountModalTab}
+          accounts={accounts}
+          onSelectAccount={setEditingAccount}
+          onSyncAccount={handleSyncSingleAccount}
+          presets={presets}
+          onClose={() => setAccountModalOpen(false)}
+          onSaved={() => {
+            loadOverview();
+            loadMessages(true, 0);
+          }}
+        />
+      )}
 
-      <SettingsModal
-        open={settingsOpen}
-        accounts={accounts}
-        onAccountsChanged={() => {
-          loadOverview();
-          loadMessages(true, 0);
-        }}
-        onClose={() => setSettingsOpen(false)}
-      />
+      {settingsOpen && (
+        <SettingsModal
+          open={settingsOpen}
+          accounts={accounts}
+          onAccountsChanged={() => {
+            loadOverview();
+            loadMessages(true, 0);
+          }}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
 
       <UpdateModal
         open={updateModalOpen}
