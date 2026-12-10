@@ -389,7 +389,10 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                 data-allhub-header-email={channelAccount?.email || undefined}
                 className="flex items-center gap-1.5 min-w-0"
               >
-                <span className="text-[14px] font-bold text-[#1d1d1f] dark:text-tg-text truncate leading-tight">
+                <span
+                  data-privacy={isOTPBot || meta.isOfficialFeedbackBot ? undefined : 'identity'}
+                  className="text-[14px] font-bold text-[#1d1d1f] dark:text-tg-text truncate leading-tight"
+                >
                   {headerTitle}
                 </span>
                 {(isOTPBot || meta.isOfficialFeedbackBot) && (
@@ -402,7 +405,10 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                   <BellOff className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                 )}
               </div>
-              <div className="text-[11.5px] text-[#86868b] dark:text-tg-subtle truncate leading-snug tabular-nums">
+              <div
+                data-privacy={isOTPBot ? undefined : 'identity'}
+                className="text-[11.5px] text-[#86868b] dark:text-tg-subtle truncate leading-snug tabular-nums"
+              >
                 {headerSubtitle}
               </div>
             </div>
@@ -494,9 +500,17 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                         <span className="flex items-center gap-2 min-w-0">
                           <span className={`w-2 h-2 rounded-full shrink-0 ${dotCls}`} />
                           <span className="min-w-0">
-                            <span className="block truncate leading-tight">{primaryLabel}</span>
+                            <span
+                              data-privacy="identity"
+                              className="block truncate leading-tight"
+                            >
+                              {primaryLabel}
+                            </span>
                             {showSubEmail && (
-                              <span className="block text-[10px] font-normal text-[#86868b] dark:text-tg-subtle truncate mt-0.5">
+                              <span
+                                data-privacy="identity"
+                                className="block text-[10px] font-normal text-[#86868b] dark:text-tg-subtle truncate mt-0.5"
+                              >
                                 {acc.email}
                               </span>
                             )}

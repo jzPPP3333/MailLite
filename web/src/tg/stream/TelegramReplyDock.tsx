@@ -1729,6 +1729,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
           <textarea
             ref={replyInputRef}
             rows={1}
+            data-privacy="content"
             value={replyText}
             onChange={(e) => updateDraftText(e.target.value)}
             onPaste={(e) => {

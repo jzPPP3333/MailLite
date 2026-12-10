@@ -107,6 +107,7 @@ export const MailSandboxFrame: React.FC<MailSandboxFrameProps> = ({
             key={slot.key}
             title={slot.title}
             src={slot.src}
+            data-privacy="media"
             onLoad={() => {
               window.requestAnimationFrame(() => {
                 commitSlotReady(slot.key);

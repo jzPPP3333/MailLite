@@ -8,7 +8,7 @@ import React, {
 } from 'react';
 import {
   AlertCircle, Archive, ArrowLeft, ArrowUpDown, Check, Clock,
-  Columns3, Folder, FolderPlus, Inbox, KeyRound, Layers, LayoutGrid,
+  Columns3, EyeOff, Folder, FolderPlus, Inbox, KeyRound, Layers, LayoutGrid,
   ListChecks, Mail, Moon, PanelLeft, PanelLeftOpen, Plus, Radio, RefreshCw, Search,
   Settings, SlidersHorizontal, Sparkles, SquarePen, Star, Sun, X,
 } from 'lucide-react';
@@ -21,6 +21,7 @@ import {
 import { getProviderDotColor } from '../../components/ProviderBadge';
 import { UpdateModal } from '../../components/UpdateModal';
 import { IS_LITE_EDITION } from '../../edition';
+import { usePrivacyMask } from '../../hooks/usePrivacyMask';
 import { useUpdateAvailability } from '../../hooks/useUpdateAvailability';
 import { useI18n } from '../../i18n';
 import type { ResolvedTheme, ThemeMode } from '../../theme';
@@ -127,6 +128,8 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
   } = props;
 
   const { tr, isEn, toggleLang } = useI18n();
+  const { enabled: privacyEnabled, toggleEnabled: togglePrivacyEnabled } =
+    usePrivacyMask();
   const updateState = useUpdateAvailability();
   const updateHint = formatUpdateBadgeHint(updateState, tr);
   const updateShortLabel = formatUpdateShortLabel(updateState, tr);
@@ -1294,6 +1297,36 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
               <button
                 type="button"
                 onClick={() => {
+                  togglePrivacyEnabled();
+                  setAppMenuOpen(false);
+                }}
+                className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <EyeOff
+                    className={`w-3.5 h-3.5 ${
+                      privacyEnabled
+                        ? 'text-emerald-500'
+                        : 'text-[#6e6e73] dark:text-tg-muted'
+                    }`}
+                  />
+                  <span>
+                    {privacyEnabled
+                      ? tr('关闭隐私屏蔽', 'Disable Privacy Shield')
+                      : tr('隐私屏蔽（截屏/录屏）', 'Privacy Shield (Share)')}
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  {privacyEnabled && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  )}
+                  <span className="text-[10px] font-mono text-[#8e8e93]">Alt+P</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
                   toggleLang();
                   setAppMenuOpen(false);
                 }}
@@ -1551,14 +1584,22 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                           <span className="flex items-center gap-2 min-w-0 flex-1">
                             <span className={`w-2 h-2 rounded-full shrink-0 ${dotCls}`} />
                             <span className="min-w-0 flex-1">
-                              <span className="block truncate leading-tight">{primaryLabel}</span>
+                              <span
+                                data-privacy="identity"
+                                className="block truncate leading-tight"
+                              >
+                                {primaryLabel}
+                              </span>
                               {parsedErr ? (
                                 <span className="block text-[10px] font-normal text-rose-500 dark:text-rose-400 truncate mt-0.5">
                                   {parsedErr.summary}
                                 </span>
                               ) : (
                                 showSubEmail && (
-                                  <span className="block text-[10px] font-normal text-[#86868b] dark:text-tg-subtle truncate mt-0.5">
+                                  <span
+                                    data-privacy="identity"
+                                    className="block text-[10px] font-normal text-[#86868b] dark:text-tg-subtle truncate mt-0.5"
+                                  >
                                     {acc.email}
                                   </span>
                                 )
@@ -1848,6 +1889,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                 {/* 验证码灵动岛数字文字层（膨胀时柔和滑入） */}
                 <span
                   aria-hidden={islandMode !== 'otp'}
+                  data-privacy="otp"
                   className="tg-island-otp-text pointer-events-none absolute inset-y-0 left-[25px] right-[7px] flex items-center justify-center font-mono text-[11px] font-bold tracking-tight tabular-nums whitespace-nowrap"
                 >
                   {otpCopied ? tr('已复制', 'Copied') : rawOtpCode}

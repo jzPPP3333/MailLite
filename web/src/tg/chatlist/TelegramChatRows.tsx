@@ -328,6 +328,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
           <div className="relative flex items-center justify-between gap-2">
             <div className="flex items-center gap-1 min-w-0">
               <span
+                data-privacy="identity"
                 className={`text-[13.5px] truncate text-[#1d1d1f] dark:text-tg-text ${
                   item.unread_count > 0 ? 'font-bold' : 'font-semibold'
                 }`}
@@ -443,7 +444,10 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
                 </span>
               )}
               {item.last_otp_code && (
-                <span className="font-mono font-semibold shrink-0 tabular-nums text-emerald-600 dark:text-emerald-400">
+                <span
+                  data-privacy="otp"
+                  className="font-mono font-semibold shrink-0 tabular-nums text-emerald-600 dark:text-emerald-400"
+                >
                   [{item.last_otp_code}]
                 </span>
               )}
@@ -451,7 +455,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
                 <Link2 className="w-3.5 h-3.5 shrink-0 text-tg-accent dark:text-tg-accent-soft" />
               )}
               {item.last_has_attachments && <Paperclip className="w-3 h-3 shrink-0 opacity-75" />}
-              <span className="truncate">
+              <span data-privacy="content" className="truncate">
                 {cleanPreviewText(item.last_subject) || cleanPreviewText(item.last_snippet) || tr('（无主题）', '(No subject)')}
               </span>
             </div>
@@ -794,14 +798,22 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = React.memo(
           })() : ch.last_message_id > 0 ? (
             <div className="text-[12.5px] truncate text-[#86868b] dark:text-tg-subtle">
               {ch.last_otp_code && (
-                <span className="font-mono font-semibold mr-1 tabular-nums text-emerald-600 dark:text-emerald-400">
+                <span
+                  data-privacy="otp"
+                  className="font-mono font-semibold mr-1 tabular-nums text-emerald-600 dark:text-emerald-400"
+                >
                   [{ch.last_otp_code}]
                 </span>
               )}
-              <span className="text-[#3a3a3c] dark:text-[#d1d1d6] font-medium">
+              <span
+                data-privacy="identity"
+                className="text-[#3a3a3c] dark:text-[#d1d1d6] font-medium"
+              >
                 {ch.last_direction === 'outbound' ? tr('↑ ', '↑ ') : `${ch.last_from_name || ch.last_from_address}: `}
               </span>
-              <span>{cleanPreviewText(ch.last_subject) || cleanPreviewText(ch.last_snippet)}</span>
+              <span data-privacy="content">
+                {cleanPreviewText(ch.last_subject) || cleanPreviewText(ch.last_snippet)}
+              </span>
             </div>
           ) : (
             <div className="text-xs truncate text-[#8e8e93] dark:text-tg-faint">

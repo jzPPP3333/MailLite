@@ -461,6 +461,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
             >
               <div
                 ref={plainTextRef}
+                data-privacy="content"
                 className={`${
                   isCard
                     ? 'text-[#1d1d1f] dark:text-tg-text'
@@ -544,7 +545,10 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                 {tr('验证码', 'OTP')}
               </span>
             </div>
-            <span className="font-mono text-base font-bold tracking-widest text-emerald-950 dark:text-emerald-100 select-all tabular-nums">
+            <span
+              data-privacy="otp"
+              className="font-mono text-base font-bold tracking-widest text-emerald-950 dark:text-emerald-100 select-all tabular-nums"
+            >
               {msg.otp_code}
             </span>
           </div>
@@ -558,7 +562,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
             }`}
           >
             {isCopiedOTP ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>
+            <span data-privacy="otp">
               {isCopiedOTP
                 ? tr(`已复制 ${msg.otp_code}`, `Copied ${msg.otp_code}`)
                 : tr(`复制验证码 ${msg.otp_code}`, `Copy OTP ${msg.otp_code}`)}

@@ -7,6 +7,7 @@ import {
   Code2,
   Columns3,
   Copy,
+  EyeOff,
   FileKey2,
   FolderPlus,
   Image as ImageIcon,
@@ -53,6 +54,7 @@ import {
   GitHubIcon,
 } from '../components/GitHubIcon';
 import { IS_LITE_EDITION } from '../edition';
+import { usePrivacyMask } from '../hooks/usePrivacyMask';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
 import { useTGSeamStyle } from '../hooks/useTGSeamStyle';
 import { useWallpaper } from '../hooks/useWallpaper';
@@ -60,7 +62,7 @@ import { useI18n } from '../i18n';
 import { useMailDisplayPrefs } from '../mailPrefs';
 import { openExternalUrl } from '../platform/bridge';
 import type { ResolvedTheme } from '../theme';
-import { TG_SEAM_OPTIONS } from '../utils/tgSeamPrefs';
+import { TG_SEAM_AUTO_OPTIONS, TG_SEAM_OPTIONS } from '../utils/tgSeamPrefs';
 import { resolveBuiltinPreset } from '../utils/wallpaperPrefs';
 import {
   cycleAttachmentThumbHeightPreset,
@@ -183,7 +185,15 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
     setBubbleMaxHeight,
     setCollapseLongBubbles,
   } = useMailDisplayPrefs();
-  const { seamStyle, setSeamStyle } = useTGSeamStyle();
+  const { seamStyle, setSeamStyle, autoMode, setAutoMode } = useTGSeamStyle();
+  const {
+    enabled: privacyEnabled,
+    scope: privacyScope,
+    style: privacyStyle,
+    toggleEnabled: togglePrivacyEnabled,
+    cycleScope: cyclePrivacyScope,
+    toggleStyle: togglePrivacyStyle,
+  } = usePrivacyMask();
   const {
     prefs: wallpaperPrefs,
     active: wallpaperActive,
@@ -882,6 +892,63 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
         },
       },
       {
+        id: 'cmd-toggle-privacy-mask',
+        keywords:
+          'privacy mask blur redact screenshot record share hide 隐私 屏蔽 打码 模糊 涂抹 截屏 录屏 分享',
+        title: privacyEnabled
+          ? tr('关闭隐私屏蔽模式', 'Disable Privacy Shield')
+          : tr('开启隐私屏蔽模式（截屏 / 录屏分享）', 'Enable Privacy Shield (Screenshot / Record)'),
+        subtitle: tr(
+          `快捷键 Alt+P · 当前：${
+            privacyScope === 'full' ? '全部内容' : '仅身份与验证码'
+          } / ${privacyStyle === 'blur' ? '柔雾模糊' : '安全涂抹'}`,
+          `Shortcut Alt+P · Current: ${
+            privacyScope === 'full' ? 'Full Content' : 'Identity & OTP'
+          } / ${privacyStyle === 'blur' ? 'Soft Blur' : 'Solid Redact'}`
+        ),
+        icon: <EyeOff className="w-4 h-4 text-emerald-500" />,
+        run: () => {
+          togglePrivacyEnabled();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-cycle-privacy-scope',
+        keywords:
+          'privacy scope identity full blur redact 隐私 范围 仅身份 全部内容 模糊 涂抹',
+        title:
+          privacyScope === 'full'
+            ? tr('隐私屏蔽切换为「仅遮身份与验证码」', 'Privacy Shield: Switch to Identity & OTP Only')
+            : tr('隐私屏蔽切换为「全部内容遮蔽」', 'Privacy Shield: Switch to Full Content Mask'),
+        subtitle: tr(
+          '按 Alt+Shift+P 也可快速切换范围，或在系统设置中切换柔雾/涂抹风格',
+          'Also press Alt+Shift+P to switch scope, or change Blur/Redact style in Settings'
+        ),
+        icon: <ShieldCheck className="w-4 h-4 text-emerald-500" />,
+        run: () => {
+          cyclePrivacyScope();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-toggle-privacy-style',
+        keywords:
+          'privacy style blur redact solid bar 隐私 风格 柔雾 模糊 安全 涂抹 遮罩条',
+        title:
+          privacyStyle === 'blur'
+            ? tr('隐私遮蔽风格切换为「安全涂抹条」', 'Privacy Style: Switch to Solid Redact')
+            : tr('隐私遮蔽风格切换为「柔雾模糊」', 'Privacy Style: Switch to Soft Blur'),
+        subtitle: tr(
+          '柔雾适合录屏展示质感，涂抹条防止去模糊还原',
+          'Soft Blur preserves UI aesthetics for video; Solid Redact blocks de-blurring'
+        ),
+        icon: <Sparkles className="w-4 h-4 text-emerald-500" />,
+        run: () => {
+          togglePrivacyStyle();
+          onClose();
+        },
+      },
+      {
         id: 'cmd-cycle-seam',
         keywords:
           'seam border island floating atmospheric split 分栏 交界 边框 双岛 悬浮 渐融',
@@ -904,6 +971,34 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
           const next =
             TG_SEAM_OPTIONS[(idx + 1 + TG_SEAM_OPTIONS.length) % TG_SEAM_OPTIONS.length];
           setSeamStyle(next.key);
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-cycle-seam-auto',
+        keywords:
+          'seam auto switch launch daily adaptive 自动切换 分栏 交界 每日 启动 智能',
+        title: (() => {
+          const cur =
+            TG_SEAM_AUTO_OPTIONS.find((o) => o.key === autoMode) ||
+            TG_SEAM_AUTO_OPTIONS[0];
+          return tr(
+            `切换分栏交界自动模式（当前：${cur.shortZh}）`,
+            `Cycle Pane Seam Auto Mode (Current: ${cur.shortEn})`
+          );
+        })(),
+        subtitle: tr(
+          '在 关闭、每次启动、每日一换 与 智能适配 间循环',
+          'Cycle between Off, On Launch, Daily & Adaptive'
+        ),
+        icon: <Columns3 className="w-4 h-4 text-sky-500" />,
+        run: () => {
+          const idx = TG_SEAM_AUTO_OPTIONS.findIndex((o) => o.key === autoMode);
+          const next =
+            TG_SEAM_AUTO_OPTIONS[
+              (idx + 1 + TG_SEAM_AUTO_OPTIONS.length) % TG_SEAM_AUTO_OPTIONS.length
+            ];
+          setAutoMode(next.key);
           onClose();
         },
       },
@@ -1226,6 +1321,12 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
     wallpaperActive,
     cycleNextWallpaper,
     toggleWallpaperEnabled,
+    privacyEnabled,
+    privacyScope,
+    privacyStyle,
+    togglePrivacyEnabled,
+    cyclePrivacyScope,
+    togglePrivacyStyle,
     onClose,
     onSelectChat,
     onSelectCustomFolder,
@@ -1410,10 +1511,28 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
                   >
                     {entry.icon}
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold truncate">
+                      <div
+                        data-privacy={
+                          entry.section === 'otp'
+                            ? 'otp'
+                            : entry.section === 'threads'
+                            ? 'identity'
+                            : entry.section === 'messages'
+                            ? 'content'
+                            : undefined
+                        }
+                        className="text-xs font-semibold truncate"
+                      >
                         {entry.title}
                       </div>
                       <div
+                        data-privacy={
+                          entry.section === 'otp' || entry.section === 'messages'
+                            ? 'identity'
+                            : entry.section === 'threads'
+                            ? 'content'
+                            : undefined
+                        }
                         className={`text-[11px] truncate mt-0.5 ${
                           active
                             ? 'text-white/85'

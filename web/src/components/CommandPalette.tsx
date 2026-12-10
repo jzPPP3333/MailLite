@@ -4,6 +4,7 @@ import {
   CheckCheck,
   Code2,
   Copy,
+  EyeOff,
   FileKey2,
   Globe,
   Image as ImageIcon,
@@ -42,6 +43,7 @@ import {
   type OverviewCounts,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { usePrivacyMask } from '../hooks/usePrivacyMask';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
 import { useWallpaper } from '../hooks/useWallpaper';
 import { useI18n } from '../i18n';
@@ -153,6 +155,14 @@ const CommandPaletteInner: React.FC<CommandPaletteProps> = ({
     setAllowRemoteImages,
     setAttachmentThumbHeight,
   } = useMailDisplayPrefs();
+  const {
+    enabled: privacyEnabled,
+    scope: privacyScope,
+    style: privacyStyle,
+    toggleEnabled: togglePrivacyEnabled,
+    cycleScope: cyclePrivacyScope,
+    toggleStyle: togglePrivacyStyle,
+  } = usePrivacyMask();
   const {
     prefs: wallpaperPrefs,
     active: wallpaperActive,
@@ -837,6 +847,63 @@ const CommandPaletteInner: React.FC<CommandPaletteProps> = ({
         },
       },
       {
+        id: 'cmd-toggle-privacy-mask',
+        keywords:
+          'privacy mask blur redact screenshot record share hide 隐私 屏蔽 打码 模糊 涂抹 截屏 录屏 分享',
+        title: privacyEnabled
+          ? tr('关闭隐私屏蔽模式', 'Disable Privacy Shield')
+          : tr('开启隐私屏蔽模式（截屏 / 录屏分享）', 'Enable Privacy Shield (Screenshot / Record)'),
+        subtitle: tr(
+          `快捷键 Alt+P · 当前：${
+            privacyScope === 'full' ? '全部内容' : '仅身份与验证码'
+          } / ${privacyStyle === 'blur' ? '柔雾模糊' : '安全涂抹'}`,
+          `Shortcut Alt+P · Current: ${
+            privacyScope === 'full' ? 'Full Content' : 'Identity & OTP'
+          } / ${privacyStyle === 'blur' ? 'Soft Blur' : 'Solid Redact'}`
+        ),
+        icon: <EyeOff className="w-4 h-4 text-emerald-500" />,
+        run: () => {
+          togglePrivacyEnabled();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-cycle-privacy-scope',
+        keywords:
+          'privacy scope identity full blur redact 隐私 范围 仅身份 全部内容 模糊 涂抹',
+        title:
+          privacyScope === 'full'
+            ? tr('隐私屏蔽切换为「仅遮身份与验证码」', 'Privacy Shield: Switch to Identity & OTP Only')
+            : tr('隐私屏蔽切换为「全部内容遮蔽」', 'Privacy Shield: Switch to Full Content Mask'),
+        subtitle: tr(
+          '按 Alt+Shift+P 也可快速切换范围，或在系统设置中切换柔雾/涂抹风格',
+          'Also press Alt+Shift+P to switch scope, or change Blur/Redact style in Settings'
+        ),
+        icon: <ShieldCheck className="w-4 h-4 text-emerald-500" />,
+        run: () => {
+          cyclePrivacyScope();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-toggle-privacy-style',
+        keywords:
+          'privacy style blur redact solid bar 隐私 风格 柔雾 模糊 安全 涂抹 遮罩条',
+        title:
+          privacyStyle === 'blur'
+            ? tr('隐私遮蔽风格切换为「安全涂抹条」', 'Privacy Style: Switch to Solid Redact')
+            : tr('隐私遮蔽风格切换为「柔雾模糊」', 'Privacy Style: Switch to Soft Blur'),
+        subtitle: tr(
+          '柔雾适合录屏展示质感，涂抹条防止去模糊还原',
+          'Soft Blur preserves UI aesthetics for video; Solid Redact blocks de-blurring'
+        ),
+        icon: <Sparkles className="w-4 h-4 text-emerald-500" />,
+        run: () => {
+          togglePrivacyStyle();
+          onClose();
+        },
+      },
+      {
         id: 'cmd-toggle-sidebar',
         keywords: 'sidebar panel 侧栏 侧边栏 折叠 展开 收起',
         title: sidebarCollapsed
@@ -1156,6 +1223,12 @@ const CommandPaletteInner: React.FC<CommandPaletteProps> = ({
     wallpaperActive,
     cycleNextWallpaper,
     toggleWallpaperEnabled,
+    privacyEnabled,
+    privacyScope,
+    privacyStyle,
+    togglePrivacyEnabled,
+    cyclePrivacyScope,
+    togglePrivacyStyle,
     onClose,
     onSelectMessage,
     onSelectFilter,
@@ -1372,10 +1445,26 @@ const CommandPaletteInner: React.FC<CommandPaletteProps> = ({
                   >
                     {entry.icon}
                     <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold truncate">
+                      <div
+                        data-privacy={
+                          entry.section === 'otp'
+                            ? 'otp'
+                            : entry.section === 'messages'
+                            ? 'content'
+                            : undefined
+                        }
+                        className="text-xs font-semibold truncate"
+                      >
                         {entry.title}
                       </div>
                       <div
+                        data-privacy={
+                          entry.section === 'otp'
+                            ? 'identity'
+                            : entry.section === 'messages'
+                            ? 'identity'
+                            : undefined
+                        }
                         className={`text-[11px] truncate mt-0.5 ${
                           active
                             ? 'text-white/85'

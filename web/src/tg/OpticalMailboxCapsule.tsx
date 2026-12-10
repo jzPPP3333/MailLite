@@ -101,7 +101,11 @@ export const OpticalMailboxCapsule: React.FC<OpticalMailboxCapsuleProps> = ({
       <span className="inline-flex items-center justify-center shrink-0">
         {item.icon}
       </span>
-      <CompactAccountLabelText label={item.label} className={maxLabelCls} />
+      <CompactAccountLabelText
+        label={item.label}
+        className={maxLabelCls}
+        privacyMask={scoped}
+      />
       {item.suffix && (
         <span className="text-[10px] opacity-80 shrink-0">{item.suffix}</span>
       )}
