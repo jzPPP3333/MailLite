@@ -27,7 +27,7 @@ import {
   resolveBubbleMaxHeightPresetKey,
 } from '../../utils/bubbleHeight';
 import { useTGSeamStyle } from '../../hooks/useTGSeamStyle';
-import { TG_SEAM_OPTIONS } from '../../utils/tgSeamPrefs';
+import { TG_SEAM_AUTO_OPTIONS, TG_SEAM_OPTIONS } from '../../utils/tgSeamPrefs';
 import { WallpaperPrefsCard } from './WallpaperPrefsCard';
 
 export interface AppearancePrefsSectionProps {
@@ -48,7 +48,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
     setBubbleMaxHeight,
     setCollapseLongBubbles,
   } = useMailDisplayPrefs();
-  const { seamStyle, setSeamStyle } = useTGSeamStyle();
+  const { seamStyle, setSeamStyle, autoMode, setAutoMode } = useTGSeamStyle();
 
   const [thumbHeightDraft, setThumbHeightDraft] = useState(() =>
     String(attachmentThumbHeight)
@@ -158,6 +158,45 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
               </p>
             );
           })()}
+
+          {/* 自动切换策略（极简一行，开启后展开说明） */}
+          <div className="pt-2 mt-1 border-t border-slate-200/70 dark:border-tg-border/70 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                {tr('自动切换', 'Auto Switch')}
+              </span>
+              <div className="inline-flex items-center bg-slate-200/70 dark:bg-tg-panel/90 p-0.5 rounded-lg">
+                {TG_SEAM_AUTO_OPTIONS.map((opt) => {
+                  const active = autoMode === opt.key;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setAutoMode(opt.key)}
+                      aria-pressed={active}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
+                          : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {tr(opt.shortZh, opt.shortEn)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {autoMode !== 'off' && (() => {
+              const curAuto =
+                TG_SEAM_AUTO_OPTIONS.find((o) => o.key === autoMode) ||
+                TG_SEAM_AUTO_OPTIONS[0];
+              return (
+                <p className="px-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {tr(curAuto.descZh, curAuto.descEn)}
+                </p>
+              );
+            })()}
+          </div>
         </div>
       </div>
 

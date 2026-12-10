@@ -60,7 +60,7 @@ import { useI18n } from '../i18n';
 import { useMailDisplayPrefs } from '../mailPrefs';
 import { openExternalUrl } from '../platform/bridge';
 import type { ResolvedTheme } from '../theme';
-import { TG_SEAM_OPTIONS } from '../utils/tgSeamPrefs';
+import { TG_SEAM_AUTO_OPTIONS, TG_SEAM_OPTIONS } from '../utils/tgSeamPrefs';
 import { resolveBuiltinPreset } from '../utils/wallpaperPrefs';
 import {
   cycleAttachmentThumbHeightPreset,
@@ -183,7 +183,7 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
     setBubbleMaxHeight,
     setCollapseLongBubbles,
   } = useMailDisplayPrefs();
-  const { seamStyle, setSeamStyle } = useTGSeamStyle();
+  const { seamStyle, setSeamStyle, autoMode, setAutoMode } = useTGSeamStyle();
   const {
     prefs: wallpaperPrefs,
     active: wallpaperActive,
@@ -904,6 +904,34 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
           const next =
             TG_SEAM_OPTIONS[(idx + 1 + TG_SEAM_OPTIONS.length) % TG_SEAM_OPTIONS.length];
           setSeamStyle(next.key);
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-cycle-seam-auto',
+        keywords:
+          'seam auto switch launch daily adaptive 自动切换 分栏 交界 每日 启动 智能',
+        title: (() => {
+          const cur =
+            TG_SEAM_AUTO_OPTIONS.find((o) => o.key === autoMode) ||
+            TG_SEAM_AUTO_OPTIONS[0];
+          return tr(
+            `切换分栏交界自动模式（当前：${cur.shortZh}）`,
+            `Cycle Pane Seam Auto Mode (Current: ${cur.shortEn})`
+          );
+        })(),
+        subtitle: tr(
+          '在 关闭、每次启动、每日一换 与 智能适配 间循环',
+          'Cycle between Off, On Launch, Daily & Adaptive'
+        ),
+        icon: <Columns3 className="w-4 h-4 text-sky-500" />,
+        run: () => {
+          const idx = TG_SEAM_AUTO_OPTIONS.findIndex((o) => o.key === autoMode);
+          const next =
+            TG_SEAM_AUTO_OPTIONS[
+              (idx + 1 + TG_SEAM_AUTO_OPTIONS.length) % TG_SEAM_AUTO_OPTIONS.length
+            ];
+          setAutoMode(next.key);
           onClose();
         },
       },
