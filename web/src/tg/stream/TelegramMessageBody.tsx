@@ -24,6 +24,7 @@ import {
 } from '../../utils/mailActionLink';
 import { NativeRichMailBody } from '../NativeRichMailBody';
 import { resolveMailRouteDisplay } from '../../utils/mailRouteDisplay';
+import { resolveStableRichCollapseState } from '../../utils/tgScrollState';
 import {
   estimateBubbleVisualLength, normalizeBubbleText, renderLinkedText,
 } from '../tgUtils';
@@ -348,18 +349,25 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
       setIsPlainMeasuredLong(isLongText);
       return;
     }
-    const measure = () => {
+    let measuredLongLocal = false;
+    const measure = (resetHysteresis: boolean) => {
       const contentH = el.scrollHeight || 0;
-      const nextLong =
-        isServerTruncated ||
-        contentH > collapseMetrics.triggerHeight;
+      const nextLong = resolveStableRichCollapseState({
+        collapsible: collapseLongBubbles,
+        forceCollapsible: isServerTruncated,
+        measuredHeight: contentH,
+        collapseTriggerHeight: collapseMetrics.triggerHeight,
+        collapseMaxHeight: collapseMetrics.maxHeight,
+        prevIsLong: resetHysteresis ? false : measuredLongLocal,
+      });
+      measuredLongLocal = nextLong;
       setIsPlainMeasuredLong((prev) => (prev !== nextLong ? nextLong : prev));
     };
-    measure();
+    measure(true);
     if (typeof ResizeObserver === 'undefined') {
       return;
     }
-    const ro = new ResizeObserver(() => measure());
+    const ro = new ResizeObserver(() => measure(false));
     ro.observe(el);
     return () => ro.disconnect();
   }, [
@@ -368,6 +376,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
     collapseLongBubbles,
     isLongText,
     isServerTruncated,
+    collapseMetrics.maxHeight,
     collapseMetrics.triggerHeight,
   ]);
 
@@ -441,23 +450,27 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
         <div className="relative">
           {displayedText && (
             <div
-              ref={plainTextRef}
               style={
                 shouldClampPlain
                   ? { maxHeight: `${collapseMetrics.maxHeight}px`, overflow: 'clip' }
                   : undefined
               }
-              className={`${
-                isCard
-                  ? 'mt-3 text-[#1d1d1f] dark:text-tg-text'
-                  : isOutbound
-                  ? 'text-[#14263b] dark:text-[#eef5ff]'
-                  : 'text-[#1d1d1f] dark:text-tg-text'
-              } text-[15px] leading-[1.6] whitespace-pre-wrap break-words ${
+              className={`${isCard ? 'mt-3 ' : ''}${
                 shouldClampPlain ? 'tg-fade-mask pb-5' : ''
-              }`}
+              }`.trim()}
             >
-              {renderLinkedText(displayedText)}
+              <div
+                ref={plainTextRef}
+                className={`${
+                  isCard
+                    ? 'text-[#1d1d1f] dark:text-tg-text'
+                    : isOutbound
+                    ? 'text-[#14263b] dark:text-[#eef5ff]'
+                    : 'text-[#1d1d1f] dark:text-tg-text'
+                } text-[15px] leading-[1.6] whitespace-pre-wrap break-words`}
+              >
+                {renderLinkedText(displayedText)}
+              </div>
             </div>
           )}
 
