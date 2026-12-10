@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Check, ChevronDown, ChevronUp, Copy, ExternalLink, KeyRound, Link2, Loader2,
 } from 'lucide-react';
@@ -14,6 +14,10 @@ import {
   type CompactAccountLike,
 } from '../../utils/accountCompactLabel';
 import {
+  BUBBLE_MAX_HEIGHT_DEFAULT,
+  computeBubbleCollapseMetrics,
+} from '../../utils/bubbleHeight';
+import {
   formatSmartActionButtonLabel,
   resolveSmartMailActionLink,
   type SmartMailActionLink,
@@ -24,15 +28,6 @@ import {
   estimateBubbleVisualLength, normalizeBubbleText, renderLinkedText,
 } from '../tgUtils';
 
-const COLLAPSE_CHAR_LIMIT = 900;
-const COLLAPSE_CHAR_TRIGGER = 1150;
-const COLLAPSE_LINE_LIMIT = 18;
-const COLLAPSE_LINE_TRIGGER = 24;
-const BUBBLE_RICH_COLLAPSE_MAX_PX = 540;
-const BUBBLE_RICH_COLLAPSE_TRIGGER_PX = 680;
-const CARD_RICH_COLLAPSE_MAX_PX = 640;
-const CARD_RICH_COLLAPSE_TRIGGER_PX = 800;
-
 export interface ResolvedMessageBodyState {
   effectiveBodyMode: DefaultMailBodyMode;
   isOriginalMode: boolean;
@@ -40,6 +35,7 @@ export interface ResolvedMessageBodyState {
   showNativeRich: boolean;
   rawBody: string;
   isLongText: boolean;
+  isServerTruncated: boolean;
   displayedText: string;
   hasRichExtras: boolean;
   smartActionLink?: SmartMailActionLink | null;
@@ -54,8 +50,21 @@ export function resolveMessageBodyState(params: {
   fullText?: string;
   fullHTML?: string;
   fullTransHTML?: string;
+  bubbleMaxHeight?: number;
+  variant?: 'card' | 'bubble';
 }): ResolvedMessageBodyState {
-  const { msg, defaultBodyMode, overrideMode, isTranslatedOpen, expanded, fullText, fullHTML, fullTransHTML } = params;
+  const {
+    msg,
+    defaultBodyMode,
+    overrideMode,
+    isTranslatedOpen,
+    expanded,
+    fullText,
+    fullHTML,
+    fullTransHTML,
+    bubbleMaxHeight = BUBBLE_MAX_HEIGHT_DEFAULT,
+    variant = 'bubble',
+  } = params;
 
   const resolvedPlainText = fullText !== undefined ? fullText : msg.text_body;
   const rawBody = normalizeBubbleText(
@@ -73,18 +82,29 @@ export function resolveMessageBodyState(params: {
     : resolvedRichHTML;
 
   const showNativeRich = Boolean(msg.has_html && effectiveBodyMode !== 'plain' && activeRichHTML);
+  const collapseMetrics = computeBubbleCollapseMetrics(bubbleMaxHeight, variant);
 
   const visualCharLen = estimateBubbleVisualLength(rawBody);
-  const isLongText = Boolean(
-    visualCharLen > COLLAPSE_CHAR_TRIGGER ||
-      lineCount > COLLAPSE_LINE_TRIGGER ||
-      msg.text_truncated ||
+  const isServerTruncated = Boolean(
+    msg.text_truncated ||
       (msg.html_truncated && effectiveBodyMode !== 'plain' && !activeRichHTML)
   );
+  const isLongText = Boolean(
+    visualCharLen > collapseMetrics.plainCharTrigger ||
+      lineCount > collapseMetrics.plainLineTrigger ||
+      isServerTruncated
+  );
 
+  // 未展开时仅对超长文本施加宽松 DOM 渲染上限，实际可见高度由容器 maxHeight 精确裁切
   const displayedText =
-    isLongText && !expanded
-      ? rawBody.split('\n').slice(0, COLLAPSE_LINE_LIMIT).join('\n').slice(0, COLLAPSE_CHAR_LIMIT).trimEnd()
+    !expanded &&
+    (lineCount > collapseMetrics.plainSafeLineCap || rawBody.length > collapseMetrics.plainSafeCharCap)
+      ? rawBody
+          .split('\n')
+          .slice(0, collapseMetrics.plainSafeLineCap)
+          .join('\n')
+          .slice(0, collapseMetrics.plainSafeCharCap)
+          .trimEnd()
       : rawBody;
 
   const smartActionLink = resolveSmartMailActionLink({
@@ -106,6 +126,7 @@ export function resolveMessageBodyState(params: {
     showNativeRich,
     rawBody,
     isLongText,
+    isServerTruncated,
     displayedText,
     hasRichExtras,
     smartActionLink,
@@ -271,6 +292,7 @@ interface TelegramMessageBodyProps {
   loadingFullContent: boolean;
   resolvedTheme: ResolvedTheme;
   allowRemoteImages: boolean;
+  bubbleMaxHeight?: number;
   transErr?: string;
   copiedId: string | number | null;
   hideInlineOTPActions?: boolean;
@@ -286,7 +308,8 @@ interface TelegramMessageBodyProps {
 
 export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
   variant, isOutbound = false, msg, bodyState, expanded, hasCachedFullHTML, loadingFullContent,
-  resolvedTheme, allowRemoteImages, transErr, copiedId, hideInlineOTPActions = false,
+  resolvedTheme, allowRemoteImages, bubbleMaxHeight = BUBBLE_MAX_HEIGHT_DEFAULT,
+  transErr, copiedId, hideInlineOTPActions = false,
   hideAttachments = false, onToggleExpand,
   onContentResize, onCopyTextWithKey, onChangeModeOverride, onOpenHTMLModal,
   onPreviewAttachment,
@@ -298,9 +321,51 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
     activeRichHTML,
     showNativeRich,
     isLongText,
+    isServerTruncated,
     displayedText,
     smartActionLink: stateActionLink,
   } = bodyState;
+  const collapseMetrics = useMemo(
+    () => computeBubbleCollapseMetrics(bubbleMaxHeight, variant),
+    [bubbleMaxHeight, variant]
+  );
+  const plainTextRef = useRef<HTMLDivElement | null>(null);
+  const [isPlainMeasuredLong, setIsPlainMeasuredLong] = useState<boolean>(isLongText);
+
+  useLayoutEffect(() => {
+    if (showNativeRich || !displayedText) {
+      setIsPlainMeasuredLong(false);
+      return;
+    }
+    const el = plainTextRef.current;
+    if (!el) {
+      setIsPlainMeasuredLong(isLongText);
+      return;
+    }
+    const measure = () => {
+      const contentH = el.scrollHeight || 0;
+      const nextLong =
+        isServerTruncated ||
+        contentH > collapseMetrics.triggerHeight;
+      setIsPlainMeasuredLong((prev) => (prev !== nextLong ? nextLong : prev));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [
+    showNativeRich,
+    displayedText,
+    isLongText,
+    isServerTruncated,
+    collapseMetrics.triggerHeight,
+  ]);
+
+  const showPlainCollapse = Boolean(isServerTruncated || isPlainMeasuredLong);
+  const shouldClampPlain = showPlainCollapse && !expanded;
   const smartActionLink = useMemo(
     () =>
       stateActionLink !== undefined
@@ -352,8 +417,8 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
             expanded={expanded}
             forceCollapsible={Boolean(msg.html_truncated && !hasCachedFullHTML)}
             loadingFullContent={loadingFullContent}
-            collapseMaxHeight={isCard ? CARD_RICH_COLLAPSE_MAX_PX : BUBBLE_RICH_COLLAPSE_MAX_PX}
-            collapseTriggerHeight={isCard ? CARD_RICH_COLLAPSE_TRIGGER_PX : BUBBLE_RICH_COLLAPSE_TRIGGER_PX}
+            collapseMaxHeight={collapseMetrics.maxHeight}
+            collapseTriggerHeight={collapseMetrics.triggerHeight}
             onToggleExpand={onToggleExpand}
             onContentResize={onContentResize}
             expandLabel={tr('展开正文 ▾', 'Expand body ▾')}
@@ -365,6 +430,12 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
         <div className="relative">
           {displayedText && (
             <div
+              ref={plainTextRef}
+              style={
+                shouldClampPlain
+                  ? { maxHeight: `${collapseMetrics.maxHeight}px`, overflow: 'clip' }
+                  : undefined
+              }
               className={`${
                 isCard
                   ? 'mt-3 text-[#1d1d1f] dark:text-tg-text'
@@ -372,14 +443,14 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                   ? 'text-[#14263b] dark:text-[#eef5ff]'
                   : 'text-[#1d1d1f] dark:text-tg-text'
               } text-[15px] leading-[1.6] whitespace-pre-wrap break-words ${
-                isLongText && !expanded ? 'tg-fade-mask pb-5' : ''
+                shouldClampPlain ? 'tg-fade-mask pb-5' : ''
               }`}
             >
               {renderLinkedText(displayedText)}
             </div>
           )}
 
-          {isLongText &&
+          {showPlainCollapse &&
             (!expanded ? (
               <div className="pointer-events-none absolute inset-x-0 bottom-0.5 flex items-center justify-center">
                 <button

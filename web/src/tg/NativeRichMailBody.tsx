@@ -948,6 +948,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
   collapseTriggerHeightRef.current = collapseTriggerHeight;
   const collapseMaxHeightRef = useRef(collapseMaxHeight);
   collapseMaxHeightRef.current = collapseMaxHeight;
+  const recheckCollapseRef = useRef<(() => void) | null>(null);
 
   const isOriginalPaper = variant === 'original';
   const adaptDarkColors = !isOriginalPaper && resolvedTheme === 'dark';
@@ -960,9 +961,12 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         resolvedTheme,
         allowRemoteImages,
         htmlLength: (html || '').length,
+        collapseMaxHeight,
       }),
-    [messageId, variant, resolvedTheme, allowRemoteImages, html]
+    [messageId, variant, resolvedTheme, allowRemoteImages, html, collapseMaxHeight]
   );
+  const collapseCacheKeyRef = useRef(collapseCacheKey);
+  collapseCacheKeyRef.current = collapseCacheKey;
 
   const [isMeasuredLong, setIsMeasuredLong] = useState<boolean>(() =>
     collapsible ? Boolean(getCachedRichCollapseState(collapseCacheKey)) : false
@@ -1589,16 +1593,17 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     };
 
     let lastNotifiedHeight = -1;
-    let measuredLongLocal = Boolean(getCachedRichCollapseState(collapseCacheKey));
-    const syncLayoutAndHeight = (forceRefit = false) => {
-      fitToAvailableWidth(forceRefit);
-      if (!collapsible) return;
+    let measuredLongLocal = Boolean(getCachedRichCollapseState(collapseCacheKeyRef.current));
+    const measureScrollWrapHeight = () => {
       // zoom 状态下优先以 getBoundingClientRect().height 获取真实渲染高度，避免 WebKit scrollHeight 与视觉高度脱节
       const rectH = scrollWrap.getBoundingClientRect().height || 0;
       const scrollH = scrollWrap.scrollHeight || 0;
-      const h = isZoomed
-        ? rectH || scrollH
-        : scrollH || rectH;
+      return isZoomed ? rectH || scrollH : scrollH || rectH;
+    };
+    const syncLayoutAndHeight = (forceRefit = false) => {
+      fitToAvailableWidth(forceRefit);
+      if (!collapsible) return;
+      const h = measureScrollWrapHeight();
 
       const prevLong = measuredLongLocal;
       const nextLong = resolveStableRichCollapseState({
@@ -1610,8 +1615,8 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         prevIsLong: prevLong,
       });
       measuredLongLocal = nextLong;
-      if (collapseCacheKey) {
-        rememberRichCollapseState(collapseCacheKey, nextLong);
+      if (collapseCacheKeyRef.current) {
+        rememberRichCollapseState(collapseCacheKeyRef.current, nextLong);
       }
 
       const prevClamped = prevLong && !expandedRef.current;
@@ -1633,6 +1638,27 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         lastNotifiedHeight = h;
         onContentResizeRef.current?.();
       }
+    };
+
+    recheckCollapseRef.current = () => {
+      if (!collapsible) return;
+      const h = measureScrollWrapHeight();
+      // 阈值档位本身变更时按新阈值直接重算，避免旧档位的滞回状态锁死
+      const nextLong = resolveStableRichCollapseState({
+        collapsible,
+        forceCollapsible: forceCollapsibleRef.current,
+        measuredHeight: h,
+        collapseTriggerHeight: collapseTriggerHeightRef.current,
+        collapseMaxHeight: collapseMaxHeightRef.current,
+        prevIsLong: false,
+      });
+      measuredLongLocal = nextLong;
+      if (collapseCacheKeyRef.current) {
+        rememberRichCollapseState(collapseCacheKeyRef.current, nextLong);
+      }
+      setIsMeasuredLong((prev) => (prev !== nextLong ? nextLong : prev));
+      lastNotifiedHeight = h;
+      onContentResizeRef.current?.();
     };
 
     syncLayoutAndHeight(true);
@@ -1783,6 +1809,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       if (paneSyncRafId !== null) {
         cancelAnimationFrame(paneSyncRafId);
       }
+      recheckCollapseRef.current = null;
       ro?.disconnect();
     };
   }, [
@@ -1794,8 +1821,12 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     isOriginalPaper,
     adaptDarkColors,
     collapsible,
-    collapseCacheKey,
   ]);
+
+  // 当用户实时调节消息气泡最大高度时，原位重测折叠状态而不销毁重建 Shadow DOM
+  useLayoutEffect(() => {
+    recheckCollapseRef.current?.();
+  }, [collapseMaxHeight, collapseTriggerHeight, collapsible]);
 
   const isLongRichBody = collapsible && (forceCollapsible || isMeasuredLong);
   const shouldClamp = isLongRichBody && !expanded;

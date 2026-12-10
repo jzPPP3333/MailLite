@@ -68,13 +68,22 @@ export function buildRichCollapseCacheKey(params: {
   resolvedTheme: string;
   allowRemoteImages: boolean;
   htmlLength: number;
+  collapseMaxHeight?: number;
 }): string {
   if (!Number.isFinite(params.messageId) || params.messageId <= 0) {
     return '';
   }
-  return `${params.messageId}|${params.variant}|${params.resolvedTheme}|${
+  const base = `${params.messageId}|${params.variant}|${params.resolvedTheme}|${
     params.allowRemoteImages ? '1' : '0'
   }|${Math.max(0, Math.floor(params.htmlLength))}`;
+  if (
+    params.collapseMaxHeight !== undefined &&
+    Number.isFinite(params.collapseMaxHeight) &&
+    params.collapseMaxHeight > 0
+  ) {
+    return `${base}|h${Math.round(params.collapseMaxHeight)}`;
+  }
+  return base;
 }
 
 export function rememberRichCollapseState(key: string, isLong: boolean): void {

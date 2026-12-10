@@ -33,6 +33,10 @@ import {
   ATTACHMENT_THUMB_HEIGHT_PRESETS,
   resolveAttachmentThumbPresetKey,
 } from '../../utils/attachmentPreview';
+import {
+  BUBBLE_MAX_HEIGHT_PRESETS,
+  resolveBubbleMaxHeightPresetKey,
+} from '../../utils/bubbleHeight';
 
 export interface UnreadBannerSnapshot {
   chatKey: string;
@@ -193,6 +197,7 @@ interface TelegramStreamHeaderProps {
   defaultBodyMode: DefaultMailBodyMode;
   allowRemoteImages: boolean;
   attachmentThumbHeight: number;
+  bubbleMaxHeight: number;
   searchBarOpen: boolean;
   chatSearch: string;
   inspectorOpen: boolean;
@@ -209,6 +214,7 @@ interface TelegramStreamHeaderProps {
   onChangeDefaultBodyMode: (mode: DefaultMailBodyMode) => void;
   onToggleAllowRemoteImages: () => void;
   onChangeAttachmentThumbHeight: (height: number) => void;
+  onChangeBubbleMaxHeight: (height: number) => void;
   onToggleSearchBar: () => void;
   onCloseSearchBar: () => void;
   onChatSearchChange: (q: string) => void;
@@ -223,15 +229,16 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
     activeChat, meta, currentSenderThread, accounts, accountScopeId,
     linkedAccountIds,
     latestOTPMessage, copiedId, chatDisplayMode, defaultBodyMode,
-    allowRemoteImages, attachmentThumbHeight, searchBarOpen, chatSearch, inspectorOpen,
+    allowRemoteImages, attachmentThumbHeight, bubbleMaxHeight, searchBarOpen, chatSearch, inspectorOpen,
     activeUnreadBanner, showUnreadJumpBar, onBackMobile,
     onOpenPalette, onToggleInspector, onChangeAccountScope,
     onCopyHeaderOTP, onChangeChatDisplayMode, onChangeDefaultBodyMode,
-    onToggleAllowRemoteImages, onChangeAttachmentThumbHeight, onToggleSearchBar, onCloseSearchBar,
+    onToggleAllowRemoteImages, onChangeAttachmentThumbHeight, onChangeBubbleMaxHeight, onToggleSearchBar, onCloseSearchBar,
     onChatSearchChange, onMarkChatAllRead, onSyncAccount, onEditAccount,
     onJumpToFirstUnread,
   } = props;
   const activeThumbPreset = resolveAttachmentThumbPresetKey(attachmentThumbHeight);
+  const activeBubbleHeightPreset = resolveBubbleMaxHeightPresetKey(bubbleMaxHeight);
   const { tr, isEn } = useI18n();
   const { headerTitle, headerSubtitle, isOTPBot, channelAccount } = meta;
   const scopedAccount = accountScopeId > 0 ? accounts.find((a) => a.id === accountScopeId) : undefined;
@@ -703,6 +710,45 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                         type="button"
                         aria-pressed={active}
                         onClick={() => onChangeAttachmentThumbHeight(preset.height)}
+                        title={`${label} · ${preset.height}px`}
+                        className={`px-2 py-1.5 rounded-xl flex items-center justify-center font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-tg-accent text-white'
+                            : 'hover:bg-black/[0.06] dark:hover:bg-white/[0.09] text-[#6e6e73] dark:text-tg-muted'
+                        }`}
+                      >
+                        <span>{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
+                <div className="px-2.5 py-1 flex items-center justify-between gap-2 text-[10.5px] font-semibold text-[#8e8e93]">
+                  <span>{tr('气泡高度', 'Bubble Height')}</span>
+                  <span className="font-mono font-normal tabular-nums text-[#8e8e93]/90">
+                    {bubbleMaxHeight}px
+                  </span>
+                </div>
+                <div
+                  role="group"
+                  aria-label={tr('气泡高度', 'Bubble Height')}
+                  className="grid grid-cols-3 gap-1 p-1"
+                >
+                  {BUBBLE_MAX_HEIGHT_PRESETS.map((preset) => {
+                    const active = activeBubbleHeightPreset === preset.key;
+                    const label =
+                      preset.key === 'compact'
+                        ? tr('小', 'Small')
+                        : preset.key === 'standard'
+                        ? tr('中', 'Medium')
+                        : tr('大', 'Large');
+                    return (
+                      <button
+                        key={preset.key}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onChangeBubbleMaxHeight(preset.height)}
                         title={`${label} · ${preset.height}px`}
                         className={`px-2 py-1.5 rounded-xl flex items-center justify-center font-medium transition-colors cursor-pointer ${
                           active
