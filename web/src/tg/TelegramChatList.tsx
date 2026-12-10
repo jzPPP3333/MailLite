@@ -63,6 +63,7 @@ import {
   partitionPinnedDialogs,
   resolveActivePinnedScrollHost,
   resolvePinnedMorphIdleSettleTarget,
+  resolveSelectionScrollSyncScope,
   scrollChildIntoContainerNearest,
   shouldDismissPinnedScrollPeek,
   shouldPinDialogsDock,
@@ -979,14 +980,42 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     return dots;
   }, [otpBot.unread_count, pinnedSenders, showFeedbackBot]);
 
+  const prevSelectionScrollSyncRef = useRef<{
+    selectionKey: string;
+    pinnedDialogsExpanded: boolean;
+    pinnedRailOpen: boolean;
+  }>({
+    selectionKey: '',
+    pinnedDialogsExpanded: false,
+    pinnedRailOpen: false,
+  });
+
   useEffect(() => {
+    const prev = prevSelectionScrollSyncRef.current;
+    const selectionChanged = prev.selectionKey !== activeSelectionKey;
+    const pinnedDialogsExpandedChanged =
+      prev.pinnedDialogsExpanded !== pinnedDialogsExpanded;
+    const pinnedRailOpenChanged = prev.pinnedRailOpen !== pinnedRailOpen;
+    prevSelectionScrollSyncRef.current = {
+      selectionKey: activeSelectionKey,
+      pinnedDialogsExpanded,
+      pinnedRailOpen,
+    };
+
     if (!activeSelectionKey) return;
 
     const host = resolveActivePinnedScrollHost({
       pinnedRailOpen,
       showPinnedDialogs,
     });
-    if (host === 'strip') {
+    const scope = resolveSelectionScrollSyncScope({
+      selectionChanged,
+      pinnedDialogsExpandedChanged,
+      pinnedRailOpenChanged,
+      host,
+    });
+
+    if (scope.allowStripScroll) {
       const stripScrollEl = capsuleOverlayRef.current?.querySelector<HTMLElement>(
         '[data-tg-strip-scroll="1"]'
       );
@@ -997,7 +1026,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         scrollChildIntoContainerNearest(stripScrollEl, stripSelected, 'x', 12);
         return;
       }
-    } else if (host === 'dialogs') {
+    } else if (scope.allowPinnedDialogsScroll) {
       const pinnedScrollEl = pinnedListScrollRef.current;
       if (pinnedScrollEl && pinnedScrollEl.clientHeight > 0) {
         const pinnedSelected = pinnedScrollEl.querySelector<HTMLElement>(
@@ -1014,6 +1043,9 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         }
       }
     }
+
+    // 仅在选中会话本身变化时才允许自动滚动主列表，避免上下滑动触发置顶胶囊交接或展开置顶托盘时将左栏强拽回下方选中项
+    if (!scope.allowMainListScroll) return;
 
     const rootEl = listScrollRef.current;
     if (!rootEl || rootEl.clientHeight <= 0) return;
