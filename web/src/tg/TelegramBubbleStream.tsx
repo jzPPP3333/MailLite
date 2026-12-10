@@ -46,6 +46,7 @@ import {
   isPaneTransitioning,
 } from '../utils/paneMotionCoordinator';
 import {
+  TG_STREAM_LOADING_DELAY_MS,
   computeBodyToggleScrollTop,
   computePaneResizeAnchorScrollTop,
   computePrependScrollCompensation,
@@ -264,6 +265,21 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   const [viewportReadyTick, setViewportReadyTick] = useState(0);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [floatingDockHeight, setFloatingDockHeight] = useState(134);
+  const [showDelayedLoading, setShowDelayedLoading] = useState(false);
+  const isAwaitingInitialMessages = loading && orderedMessages.length === 0;
+
+  // 本地 SQLite 查询通常 5~35ms 返回：前 180ms 保持纯净画布不闪黑框骨架屏，仅慢速拉取时淡入轻量加载胶囊
+  useEffect(() => {
+    if (!isAwaitingInitialMessages) {
+      setShowDelayedLoading(false);
+      return;
+    }
+    setShowDelayedLoading(false);
+    const timer = setTimeout(() => {
+      setShowDelayedLoading(true);
+    }, TG_STREAM_LOADING_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [isAwaitingInitialMessages, streamKey]);
 
   useLayoutEffect(() => {
     const el = dockSlotRef.current;
@@ -2150,17 +2166,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
             isOfficialFeedbackChat &&
             !chatSearch.trim() &&
             renderOfficialFeedbackCard(true)}
-          {loading && orderedMessages.length === 0 ? (
-            <div className="py-12 space-y-3.5 max-w-md mx-auto">
-              {[1, 2, 3].map((k) => (
-                <div
-                  key={k}
-                  className={`h-20 rounded-[18px] bg-[#eeeef1] dark:bg-tg-bubble-in animate-pulse ${
-                    k === 2 ? 'ml-auto w-3/4' : 'w-4/5'
-                  }`}
-                />
-              ))}
-            </div>
+          {isAwaitingInitialMessages ? (
+            showDelayedLoading ? (
+              <div className="py-14 flex justify-center">
+                <div className="tg-stream-surface-card inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-white/75 dark:bg-tg-elevated/75 border border-black/[0.06] dark:border-white/[0.08] text-xs font-medium text-[#6e6e73] dark:text-tg-muted shadow-2xs tg-pop-in">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-tg-accent dark:text-tg-accent-soft shrink-0" />
+                  <span>{tr('正在加载对话…', 'Loading conversation…')}</span>
+                </div>
+              </div>
+            ) : null
           ) : orderedMessages.length === 0 ? (
             isOfficialFeedbackChat && !chatSearch.trim() ? (
               renderOfficialFeedbackCard(false)

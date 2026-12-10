@@ -273,6 +273,8 @@ export function evaluateStickyBottomOnScroll(
   return { stickToBottom: false, farFromBottom };
 }
 
+export const TG_STREAM_LOADING_DELAY_MS = 180;
+
 export interface TGStreamSnapshot<T extends { id: number }> {
   items: T[];
   total: number;
@@ -284,7 +286,36 @@ export interface TGStreamSnapshotCache<T extends { id: number }> {
   patchMessage: (id: number, updater: (msg: T) => T) => void;
   patchAllMessages: (updater: (msg: T) => T) => void;
   removeMessage: (id: number) => void;
+  invalidateMatching: (predicate: (streamKey: string) => boolean) => number;
   clear: () => void;
+}
+
+export interface IncomingMessageCacheInvalidationInput {
+  streamKey: string;
+  senderKey: string;
+  accountId: number;
+  hasOtpCode: boolean;
+}
+
+/**
+ * 判断新邮件到达时某个会话快照缓存 key 是否需要精准失效，
+ * 避免任意一封无关新邮件清空全部数十个联系人缓存导致下次点选重现加载延迟。
+ */
+export function shouldInvalidateStreamKeyForIncomingMessage(
+  input: IncomingMessageCacheInvalidationInput
+): boolean {
+  const { streamKey, senderKey, accountId, hasOtpCode } = input;
+  if (!streamKey) return false;
+  if (senderKey && streamKey.startsWith(`sender:${senderKey}|`)) {
+    return true;
+  }
+  if (accountId > 0 && streamKey.startsWith(`channel:${accountId}|`)) {
+    return true;
+  }
+  if (hasOtpCode && streamKey.startsWith('otp_bot|')) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -354,6 +385,19 @@ export function createTGStreamSnapshotCache<T extends { id: number }>(
     }
   };
 
+  const invalidateMatching = (
+    predicate: (streamKey: string) => boolean
+  ): number => {
+    let removed = 0;
+    for (const key of Array.from(store.keys())) {
+      if (predicate(key)) {
+        store.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  };
+
   const clear = (): void => {
     store.clear();
   };
@@ -364,6 +408,7 @@ export function createTGStreamSnapshotCache<T extends { id: number }>(
     patchMessage,
     patchAllMessages,
     removeMessage,
+    invalidateMatching,
     clear,
   };
 }

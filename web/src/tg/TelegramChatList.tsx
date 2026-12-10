@@ -153,6 +153,7 @@ interface TelegramChatListProps {
   onOpenTriage: () => void;
   onRefreshTriage?: () => void;
   onSelectChat: (chat: ActiveChatTarget) => void;
+  onPrefetchChat?: (chat: ActiveChatTarget) => void;
   onLoadMoreThreads?: (manual?: boolean) => void;
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
   onMarkSenderRead: (senderKey: string) => void;
@@ -220,6 +221,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   onOpenTriage,
   onRefreshTriage,
   onSelectChat,
+  onPrefetchChat,
   onLoadMoreThreads,
   onPrefAction,
   onMarkSenderRead,
@@ -1464,6 +1466,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         accountsCount={accounts.length}
         accountScopeId={scopeIdOverride}
         onSelectChat={onSelectChat}
+        onPrefetchChat={onPrefetchChat}
         onSwipeChange={setSwipedKey}
         onOpenContextMenu={openContextMenu}
         onMarkSenderRead={onMarkSenderRead}
@@ -1659,6 +1662,11 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                   <button
                     type="button"
                     data-dock-item="1"
+                    onPointerDown={(e) => {
+                      if (e.button === 0 && !otpSelected) {
+                        onPrefetchChat?.({ kind: 'otp_bot' });
+                      }
+                    }}
                     onClick={() => onSelectChat({ kind: 'otp_bot' })}
                     aria-label={tr('验证码速递 Bot', 'OTP Express Bot')}
                     className={`group relative w-12 h-12 rounded-[14px] flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
@@ -1732,6 +1740,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
               ariaHidden={!pinnedRailOpen}
               onToggleCollapse={handleTogglePinnedDockMode}
               onSelectChat={onSelectChat}
+              onPrefetchChat={onPrefetchChat}
               onOpenContextMenu={openContextMenu}
               onForwardVerticalWheel={forwardVerticalWheelToMainList}
             />
@@ -2328,6 +2337,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                 rawAccount={rawAccount}
                 selected={selected}
                 onSelectChat={onSelectChat}
+                onPrefetchChat={onPrefetchChat}
                 onSyncAccount={onSyncAccount}
                 onFullSyncAccount={onFullSyncAccount}
                 onEditAccount={onEditAccount}

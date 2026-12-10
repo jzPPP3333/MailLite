@@ -71,6 +71,7 @@ import {
 import {
   buildTGStreamKey,
   createTGStreamSnapshotCache,
+  shouldInvalidateStreamKeyForIncomingMessage,
   type SnapBottomRequest,
 } from '../utils/tgScrollState';
 import {
@@ -332,7 +333,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   loadedStreamKeyRef.current = loadedStreamKey;
   const isLiveStreamSyncedRef = useRef(false);
   const [snapBottomRequest, setSnapBottomRequest] = useState<SnapBottomRequest | null>(null);
-  const streamCacheRef = useRef(createTGStreamSnapshotCache<ChatBubbleMessage>(24));
+  const streamCacheRef = useRef(createTGStreamSnapshotCache<ChatBubbleMessage>(48));
+  const prefetchInFlightRef = useRef<Set<string>>(new Set());
   const [unreadBanner, setUnreadBanner] = useState<UnreadBannerSnapshot | null>(null);
   const [loadingChat, setLoadingChat] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -919,6 +921,98 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     loadChatMessages(activeChat, true, 0);
   }, [activeChat, debouncedChatSearch, roomAccountScopeId, channelFilter, otpBotSubFilter, loadChatMessages]);
 
+  const handlePrefetchChat = useCallback(
+    (target: ActiveChatTarget) => {
+      const alignedMode = resolveViewModeForSelectedChat(viewMode, target);
+      const nextRoomScope =
+        target.kind === 'channel' || alignedMode === 'channel'
+          ? 0
+          : accountScopeId;
+      const nextChannelFilter =
+        target.kind === 'channel' && (folder === 'otp' || folder === 'starred')
+          ? folder
+          : 'all';
+      const reqStreamKey = buildTGStreamKey({
+        target,
+        viewMode: alignedMode,
+        accountScopeId: nextRoomScope,
+        folder:
+          target.kind === 'channel'
+            ? nextChannelFilter
+            : target.kind === 'otp_bot'
+            ? (otpBotSubFilter as unknown as TGFolderFilter)
+            : 'all',
+        search: '',
+      });
+      if (!reqStreamKey) return;
+      if (
+        loadedStreamKeyRef.current === reqStreamKey ||
+        streamCacheRef.current.get(reqStreamKey) !== undefined ||
+        prefetchInFlightRef.current.has(reqStreamKey) ||
+        prefetchInFlightRef.current.size >= 2
+      ) {
+        return;
+      }
+
+      const params: {
+        sender_key?: string;
+        account_id?: number;
+        filter?: string;
+        search?: string;
+        limit: number;
+        offset: number;
+      } = {
+        limit: CHAT_PAGE_SIZE,
+        offset: 0,
+        search: '',
+      };
+      if (target.kind === 'otp_bot') {
+        params.filter =
+          otpBotSubFilter === 'fresh'
+            ? 'otp_fresh'
+            : otpBotSubFilter === 'unconsumed'
+            ? 'otp_unconsumed'
+            : otpBotSubFilter === 'magic'
+            ? 'otp_all'
+            : 'otp';
+        if (nextRoomScope > 0) params.account_id = nextRoomScope;
+      } else if (target.kind === 'channel') {
+        params.account_id = target.accountId;
+        if (nextChannelFilter === 'otp' || nextChannelFilter === 'starred') {
+          params.filter = nextChannelFilter;
+        }
+      } else {
+        params.sender_key = target.senderKey;
+        if (nextRoomScope > 0) params.account_id = nextRoomScope;
+      }
+
+      // 纯只读预热：绝不调用 mark_read，不改动任何未读状态
+      prefetchInFlightRef.current.add(reqStreamKey);
+      api
+        .listTGMessages(params)
+        .then((res) => {
+          if (
+            target.kind === 'sender' &&
+            nextRoomScope > 0 &&
+            res.total === 0
+          ) {
+            return;
+          }
+          if (streamCacheRef.current.get(reqStreamKey) === undefined) {
+            streamCacheRef.current.set(reqStreamKey, {
+              items: res.items,
+              total: res.total,
+            });
+          }
+        })
+        .catch(() => null)
+        .finally(() => {
+          prefetchInFlightRef.current.delete(reqStreamKey);
+        });
+    },
+    [viewMode, accountScopeId, folder, otpBotSubFilter]
+  );
+
   const handleSelectChat = useCallback(
     (target: ActiveChatTarget) => {
       const prevIdentity = getChatIdentity(activeChatRef.current);
@@ -1047,13 +1141,25 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       }
     },
     onNewMessage: (incoming) => {
-      streamCacheRef.current.clear();
+      const incomingConvKey = computeConversationKey(
+        incoming.direction,
+        incoming.from_address,
+        incoming.from_name,
+        incoming.to_address
+      );
+      streamCacheRef.current.invalidateMatching((key) =>
+        shouldInvalidateStreamKeyForIncomingMessage({
+          streamKey: key,
+          senderKey: incomingConvKey,
+          accountId: incoming.account_id,
+          hasOtpCode: Boolean(incoming.otp_code),
+        })
+      );
       const cur = runtimeRef.current;
       cur.loadThreads(true);
       const target = cur.activeChat;
       if (!target || cur.debouncedChatSearch) return;
 
-      const incomingConvKey = computeConversationKey(incoming.direction, incoming.from_address, incoming.from_name, incoming.to_address);
       if (!doesMessageMatchActiveRoom(target, cur.roomAccountScopeId, incoming, incomingConvKey)) return;
 
       const targetIdentityAtFetch = getChatIdentity(target);
@@ -1981,6 +2087,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onChangeAccountScope={handleChangeSidebarAccountScope} onSearchChange={setSearchInput}
           onSearchEnterFirst={handleSearchEnterFirst} onOpenPalette={handleOpenPalette}
           onOpenTriage={handleOpenTriage} onRefreshTriage={refreshTriageBadge} onSelectChat={handleSelectChat}
+          onPrefetchChat={handlePrefetchChat}
           onLoadMoreThreads={handleLoadMoreThreads}
           onPrefAction={handlePrefAction} onMarkSenderRead={handleMarkSenderReadInList}
           onEditSenderAlias={handleRequestEditSenderAlias}

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import {
   AlertCircle, Archive, ArchiveRestore, ArrowUp, Bell, BellOff, Check, CheckCheck,
   Download, FolderPlus, KeyRound, Link2, MoreVertical, Paperclip, Pencil, Pin, PinOff,
@@ -68,6 +68,7 @@ interface TelegramSenderRowProps {
   accountsCount: number;
   accountScopeId: number;
   onSelectChat: (chat: ActiveChatTarget) => void;
+  onPrefetchChat?: (chat: ActiveChatTarget) => void;
   onSwipeChange: (key: string | null) => void;
   onOpenContextMenu: (e: React.MouseEvent, thread: SenderThread) => void;
   onMarkSenderRead: (senderKey: string) => void;
@@ -76,11 +77,20 @@ interface TelegramSenderRowProps {
 
 export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
   item, selected, isSwiped, primaryFolder, groupSortMode, accounts = [], accountsCount,
-  accountScopeId, onSelectChat, onSwipeChange, onOpenContextMenu,
+  accountScopeId, onSelectChat, onPrefetchChat, onSwipeChange, onOpenContextMenu,
   onMarkSenderRead, onPrefAction,
 }) => {
   const { tr } = useI18n();
   const touchStartRef = useRef<{ x: number; y: number; key: string } | null>(null);
+  const hoverPrefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverPrefetchTimerRef.current) {
+        clearTimeout(hoverPrefetchTimerRef.current);
+      }
+    };
+  }, []);
 
   const isFeedbackBot = isOfficialFeedbackEmail(
     item.sender_address || item.sender_key
@@ -196,6 +206,37 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
         data-tg-selected={selected ? '1' : undefined}
         data-tg-pinned={item.is_pinned ? '1' : undefined}
         onContextMenu={(e) => onOpenContextMenu(e, item)}
+        onPointerDown={(e) => {
+          if (e.button === 0 && !selected && !isSwiped) {
+            onPrefetchChat?.({
+              kind: 'sender',
+              senderKey: item.sender_key,
+              senderName: displaySenderName,
+              senderAddress: item.sender_address,
+            });
+          }
+        }}
+        onMouseEnter={() => {
+          if (selected || isSwiped || !onPrefetchChat) return;
+          if (hoverPrefetchTimerRef.current) {
+            clearTimeout(hoverPrefetchTimerRef.current);
+          }
+          hoverPrefetchTimerRef.current = setTimeout(() => {
+            hoverPrefetchTimerRef.current = null;
+            onPrefetchChat({
+              kind: 'sender',
+              senderKey: item.sender_key,
+              senderName: displaySenderName,
+              senderAddress: item.sender_address,
+            });
+          }, 65);
+        }}
+        onMouseLeave={() => {
+          if (hoverPrefetchTimerRef.current) {
+            clearTimeout(hoverPrefetchTimerRef.current);
+            hoverPrefetchTimerRef.current = null;
+          }
+        }}
         onTouchStart={(e) => {
           const t = e.touches[0];
           touchStartRef.current = { x: t.clientX, y: t.clientY, key: item.sender_key };
@@ -476,6 +517,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
   prev.accountsCount === next.accountsCount &&
   prev.accountScopeId === next.accountScopeId &&
   prev.onSelectChat === next.onSelectChat &&
+  prev.onPrefetchChat === next.onPrefetchChat &&
   prev.onSwipeChange === next.onSwipeChange &&
   prev.onOpenContextMenu === next.onOpenContextMenu &&
   prev.onMarkSenderRead === next.onMarkSenderRead &&
@@ -488,16 +530,26 @@ interface TelegramChannelRowProps {
   selected: boolean;
   collapsed?: boolean;
   onSelectChat: (chat: ActiveChatTarget) => void;
+  onPrefetchChat?: (chat: ActiveChatTarget) => void;
   onSyncAccount: (id: number) => void;
   onFullSyncAccount?: (id: number) => void;
   onEditAccount: (acc: Account) => void;
 }
 
 export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = React.memo(({
-  channel: ch, rawAccount, selected, onSelectChat, onSyncAccount,
+  channel: ch, rawAccount, selected, onSelectChat, onPrefetchChat, onSyncAccount,
   onFullSyncAccount, onEditAccount,
 }) => {
   const { tr } = useI18n();
+  const hoverPrefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverPrefetchTimerRef.current) {
+        clearTimeout(hoverPrefetchTimerRef.current);
+      }
+    };
+  }, []);
   const title = ch.display_name || ch.email;
   const isOfficialChannel = isOfficialFeedbackEmail(ch.email);
   const grad = getAvatarGradient(ch.email);
@@ -533,6 +585,27 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = React.memo(
         data-drum-target="1"
         data-dock-item="1"
         data-tg-selected={selected ? '1' : undefined}
+        onPointerDown={(e) => {
+          if (e.button === 0 && !selected) {
+            onPrefetchChat?.({ kind: 'channel', accountId: ch.account_id });
+          }
+        }}
+        onMouseEnter={() => {
+          if (selected || !onPrefetchChat) return;
+          if (hoverPrefetchTimerRef.current) {
+            clearTimeout(hoverPrefetchTimerRef.current);
+          }
+          hoverPrefetchTimerRef.current = setTimeout(() => {
+            hoverPrefetchTimerRef.current = null;
+            onPrefetchChat({ kind: 'channel', accountId: ch.account_id });
+          }, 65);
+        }}
+        onMouseLeave={() => {
+          if (hoverPrefetchTimerRef.current) {
+            clearTimeout(hoverPrefetchTimerRef.current);
+            hoverPrefetchTimerRef.current = null;
+          }
+        }}
         onClick={() => onSelectChat({ kind: 'channel', accountId: ch.account_id })}
         onContextMenu={(e) => {
           if (!rawAccount) return;
@@ -751,6 +824,7 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = React.memo(
   prev.rawAccount === next.rawAccount &&
   prev.selected === next.selected &&
   prev.onSelectChat === next.onSelectChat &&
+  prev.onPrefetchChat === next.onPrefetchChat &&
   prev.onSyncAccount === next.onSyncAccount &&
   prev.onFullSyncAccount === next.onFullSyncAccount &&
   prev.onEditAccount === next.onEditAccount
