@@ -265,30 +265,44 @@ func (s *Server) handleImportAccountsBackup(w http.ResponseWriter, r *http.Reque
 		IncludeTGFolders: includeFolders,
 		DryRun:           req.DryRun,
 	})
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 
-	if !req.DryRun {
+	if !req.DryRun && result != nil && len(result.TouchedAccountIDs) > 0 {
+		var reloadIDs []int64
 		for _, accID := range result.TouchedAccountIDs {
 			if acc, gErr := s.store.GetAccount(accID); gErr == nil && acc != nil {
 				s.rememberDefaultOutlookClientIfEmpty(acc)
 				if s.manager != nil {
 					s.manager.DecorateAccount(acc)
-					idCopy := acc.ID
-					go s.manager.ReloadAccount(idCopy)
+					reloadIDs = append(reloadIDs, acc.ID)
 				}
 				if s.hub != nil {
 					s.hub.Broadcast("account_updated", acc)
 				}
 			}
 		}
-		if s.hub != nil && len(result.TouchedAccountIDs) > 0 {
+		if s.manager != nil && len(reloadIDs) > 0 {
+			mgr := s.manager
+			go func(ids []int64) {
+				sem := make(chan struct{}, 4)
+				for _, id := range ids {
+					sem <- struct{}{}
+					go func(targetID int64) {
+						defer func() { <-sem }()
+						mgr.ReloadAccount(targetID)
+					}(id)
+				}
+			}(reloadIDs)
+		}
+		if s.hub != nil {
 			if counts, cErr := s.store.GetOverviewCounts(); cErr == nil {
 				s.hub.Broadcast("overview_counts", counts)
 			}
 		}
+	}
+
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	writeJSON(w, http.StatusOK, result)
