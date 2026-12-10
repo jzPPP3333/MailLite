@@ -7,6 +7,7 @@ import {
   PANE_TRANSITION_SETTLED_EVENT,
   isPaneTransitioning,
 } from '../utils/paneMotionCoordinator';
+import { resolveStableRichCollapseState } from '../utils/tgScrollState';
 import {
   adaptCssDeclarationsForDark,
   isOwnInlineAttachmentUrl,
@@ -929,21 +930,46 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
   const measureTargetRef = useRef<HTMLDivElement | null>(null);
   const onContentResizeRef = useRef(onContentResize);
   onContentResizeRef.current = onContentResize;
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const forceCollapsibleRef = useRef(forceCollapsible);
+  forceCollapsibleRef.current = forceCollapsible;
+  const collapseTriggerHeightRef = useRef(collapseTriggerHeight);
+  collapseTriggerHeightRef.current = collapseTriggerHeight;
+  const collapseMaxHeightRef = useRef(collapseMaxHeight);
+  collapseMaxHeightRef.current = collapseMaxHeight;
 
-  const [contentHeight, setContentHeight] = useState(0);
+  const [isMeasuredLong, setIsMeasuredLong] = useState(false);
+
+  // 稳定化 cid 签名，防止静默刷新/缓存替换带来新的 attachments 数组引用（哪怕同为空数组）时误销毁重建 Shadow DOM 引发折叠内容闪跳
+  const cidSignature = useMemo(() => {
+    if (!attachments || attachments.length === 0) return '';
+    const parts: string[] = [];
+    for (const att of attachments) {
+      if (att.content_id && att.id > 0) {
+        const key = att.content_id
+          .replace(/^[<\s]+|[>\s]+$/g, '')
+          .toLowerCase();
+        parts.push(`${key}=${att.id}`);
+      }
+    }
+    return parts.join('|');
+  }, [attachments]);
 
   const cidMap = useMemo(() => {
     const map = new Map<string, number>();
-    for (const att of attachments || []) {
-      if (att.content_id && att.id > 0) {
-        map.set(
-          att.content_id.replace(/^[<\s]+|[>\s]+$/g, '').toLowerCase(),
-          att.id
-        );
+    if (!cidSignature) return map;
+    for (const entry of cidSignature.split('|')) {
+      const eq = entry.lastIndexOf('=');
+      if (eq > 0) {
+        const id = Number(entry.slice(eq + 1));
+        if (id > 0) {
+          map.set(entry.slice(0, eq), id);
+        }
       }
     }
     return map;
-  }, [attachments]);
+  }, [cidSignature]);
 
   const isOriginalPaper = variant === 'original';
   const adaptDarkColors = !isOriginalPaper && resolvedTheme === 'dark';
@@ -1371,6 +1397,10 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
 
     let lastFittedAvailWidth = -1;
     let isZoomed = false;
+    let zoomBaseNaturalWidth = 0;
+    let reflowBaseNaturalWidth = 0;
+    let cachedIsMultiColumn: boolean | null = null;
+    let lastReflowAvailWidth = -1;
     let reflowRestorers: Array<() => void> = [];
     let fittingInProgress = false;
 
@@ -1380,6 +1410,8 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         reflowRestorers[i]();
       }
       reflowRestorers = [];
+      lastReflowAvailWidth = -1;
+      reflowBaseNaturalWidth = 0;
     };
 
     const fitToAvailableWidth = (forceRefit = false) => {
@@ -1393,6 +1425,9 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       fittingInProgress = true;
       try {
         if (forceRefit) {
+          zoomBaseNaturalWidth = 0;
+          reflowBaseNaturalWidth = 0;
+          cachedIsMultiColumn = null;
           if (isZoomed) {
             bodyContainer.style.removeProperty('zoom');
             bodyContainer.style.removeProperty('width');
@@ -1413,26 +1448,63 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         }
         lastFittedAvailWidth = availWidth;
 
+        // 热路径 1：已处于多列等比 zoom 态且容器仍窄于真实溢出宽度，仅原位更新 zoom 比例，零样式卸载闪烁与零全树回流
+        if (
+          !forceRefit &&
+          isZoomed &&
+          zoomBaseNaturalWidth > 0 &&
+          availWidth < zoomBaseNaturalWidth - 3
+        ) {
+          const ratio = availWidth / zoomBaseNaturalWidth;
+          if (ratio >= 0.56) {
+            bodyContainer.style.setProperty('zoom', ratio.toFixed(4));
+            return;
+          }
+        }
+
+        // 热路径 2：已处于单列流式 reflow 态且容器仍窄于真实溢出宽度，宽幅微变时直接沿用 100% 流式容器免除反复拆装内联样式
+        if (
+          !forceRefit &&
+          reflowRestorers.length > 0 &&
+          reflowBaseNaturalWidth > 0 &&
+          availWidth < reflowBaseNaturalWidth - 3 &&
+          Math.abs(availWidth - lastReflowAvailWidth) < 28 &&
+          Math.ceil(bodyContainer.scrollWidth) <= availWidth + 3
+        ) {
+          return;
+        }
+
         if (isZoomed) {
           bodyContainer.style.removeProperty('zoom');
           bodyContainer.style.removeProperty('width');
           bodyContainer.style.removeProperty('max-width');
           isZoomed = false;
+          zoomBaseNaturalWidth = 0;
         }
         restoreReflowedStyles();
 
         let naturalWidth = Math.ceil(bodyContainer.scrollWidth);
         // 单列定宽通知/信函邮件（如 600px 外壳的 Privatemode/GitHub/Substack）优先自适应流式折行，免除 zoom 等比微缩导致的字体缩水
-        if (
-          naturalWidth > availWidth + 3 &&
-          !isOriginalPaper &&
-          !hasMultiColumnWideContent(bodyContainer, availWidth)
-        ) {
-          reflowRestorers = reflowSingleColumnContainers(bodyContainer, availWidth);
-          naturalWidth = Math.ceil(bodyContainer.scrollWidth);
-          if (naturalWidth > availWidth + 3) {
-            restoreReflowedStyles();
+        if (naturalWidth > availWidth + 3 && !isOriginalPaper) {
+          const overflowWidth = naturalWidth;
+          if (cachedIsMultiColumn === null) {
+            cachedIsMultiColumn = hasMultiColumnWideContent(
+              bodyContainer,
+              availWidth
+            );
+          }
+          if (!cachedIsMultiColumn) {
+            reflowRestorers = reflowSingleColumnContainers(
+              bodyContainer,
+              availWidth
+            );
+            reflowBaseNaturalWidth = overflowWidth;
+            lastReflowAvailWidth = availWidth;
             naturalWidth = Math.ceil(bodyContainer.scrollWidth);
+            if (naturalWidth > availWidth + 3) {
+              restoreReflowedStyles();
+              naturalWidth = Math.ceil(bodyContainer.scrollWidth);
+            }
           }
         }
 
@@ -1440,6 +1512,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
           const ratio = availWidth / naturalWidth;
           // 多列宽版桌面邮件（580~760px）在气泡或窄分屏中等比微缩贴合，消除右侧裁切与内部横向滚动条；极端超宽大表 (<0.56) 保留横向滚动
           if (ratio >= 0.56) {
+            zoomBaseNaturalWidth = naturalWidth;
             bodyContainer.style.width = `${naturalWidth}px`;
             bodyContainer.style.maxWidth = 'none';
             bodyContainer.style.setProperty('zoom', ratio.toFixed(4));
@@ -1460,17 +1533,54 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       }
     };
 
+    const isHostNearViewport = (): boolean => {
+      if (typeof window === 'undefined') return true;
+      const rect = host.getBoundingClientRect();
+      if (rect.width <= 0 && rect.height <= 0) return false;
+      const vh = window.innerHeight || 900;
+      return rect.bottom >= -160 && rect.top <= vh + 160;
+    };
+
     let lastNotifiedHeight = -1;
+    let measuredLongLocal = false;
     const syncLayoutAndHeight = (forceRefit = false) => {
       fitToAvailableWidth(forceRefit);
       if (!collapsible) return;
-      const h =
-        scrollWrap.scrollHeight ||
-        scrollWrap.getBoundingClientRect().height ||
-        0;
-      if (lastNotifiedHeight < 0 || Math.abs(lastNotifiedHeight - h) >= 2) {
+      // zoom 状态下优先以 getBoundingClientRect().height 获取真实渲染高度，避免 WebKit scrollHeight 与视觉高度脱节
+      const rectH = scrollWrap.getBoundingClientRect().height || 0;
+      const scrollH = scrollWrap.scrollHeight || 0;
+      const h = isZoomed
+        ? rectH || scrollH
+        : scrollH || rectH;
+
+      const prevLong = measuredLongLocal;
+      const nextLong = resolveStableRichCollapseState({
+        collapsible,
+        forceCollapsible: forceCollapsibleRef.current,
+        measuredHeight: h,
+        collapseTriggerHeight: collapseTriggerHeightRef.current,
+        collapseMaxHeight: collapseMaxHeightRef.current,
+        prevIsLong: prevLong,
+      });
+      measuredLongLocal = nextLong;
+
+      const prevClamped = prevLong && !expandedRef.current;
+      const nextClamped = nextLong && !expandedRef.current;
+
+      setIsMeasuredLong((prev) => (prev !== nextLong ? nextLong : prev));
+
+      // 若变更前后均处于折叠裁切态（外框视觉高度恒锁在 collapseMaxHeight），跳过无意义的外层 onContentResize 触发，防止折叠隐藏区异步变动撬动滚动条
+      if (prevClamped && nextClamped && lastNotifiedHeight >= 0) {
         lastNotifiedHeight = h;
-        setContentHeight((prev) => (Math.abs(prev - h) >= 2 ? h : prev));
+        return;
+      }
+
+      if (
+        nextClamped !== prevClamped ||
+        lastNotifiedHeight < 0 ||
+        Math.abs(lastNotifiedHeight - h) >= 2
+      ) {
+        lastNotifiedHeight = h;
         onContentResizeRef.current?.();
       }
     };
@@ -1519,6 +1629,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     let ro: ResizeObserver | null = null;
     let pendingAfterPaneAnim = false;
     let settleRafId: number | null = null;
+    let paneSyncRafId: number | null = null;
     const onPaneSettled = () => {
       if (!pendingAfterPaneAnim) return;
       pendingAfterPaneAnim = false;
@@ -1534,6 +1645,17 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => {
         if (isPaneTransitioning()) {
+          // 视口内可见的 1~2 封邮件单帧合并实时轻跟宽，彻底消除右栏动画停稳后延迟一帧突然缩放/重排的二段跳；视口外历史邮件仍延后补测保持零回流开销
+          if (isHostNearViewport()) {
+            pendingAfterPaneAnim = true;
+            if (paneSyncRafId === null) {
+              paneSyncRafId = requestAnimationFrame(() => {
+                paneSyncRafId = null;
+                syncLayoutAndHeight(false);
+              });
+            }
+            return;
+          }
           pendingAfterPaneAnim = true;
           return;
         }
@@ -1590,6 +1712,9 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       if (settleRafId !== null) {
         cancelAnimationFrame(settleRafId);
       }
+      if (paneSyncRafId !== null) {
+        cancelAnimationFrame(paneSyncRafId);
+      }
       ro?.disconnect();
     };
   }, [
@@ -1603,8 +1728,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     collapsible,
   ]);
 
-  const isLongRichBody =
-    collapsible && (forceCollapsible || contentHeight > collapseTriggerHeight);
+  const isLongRichBody = collapsible && (forceCollapsible || isMeasuredLong);
   const shouldClamp = isLongRichBody && !expanded;
 
   return (
@@ -1612,7 +1736,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       <div
         style={
           shouldClamp
-            ? { maxHeight: `${collapseMaxHeight}px`, overflow: 'hidden' }
+            ? { maxHeight: `${collapseMaxHeight}px`, overflow: 'clip' }
             : undefined
         }
         className={shouldClamp ? 'tg-fade-mask pb-5' : ''}

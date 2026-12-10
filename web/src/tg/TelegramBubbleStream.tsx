@@ -42,15 +42,18 @@ import {
 import { shouldAutoLoadOlderOnScrollUp } from '../utils/pagination';
 import {
   PANE_TRANSITION_SETTLED_EVENT,
+  PANE_TRANSITION_START_EVENT,
   isPaneTransitioning,
 } from '../utils/paneMotionCoordinator';
 import {
   computeBodyToggleScrollTop,
+  computePaneResizeAnchorScrollTop,
   computePrependScrollCompensation,
   evaluateStickyBottomOnScroll,
   resolveInitialStreamScrollAction,
   type BodyToggleScrollAnchor,
   type BodyToggleScrollMode,
+  type PaneResizeScrollAnchor,
   type PrependAnchorSnapshot,
   type SnapBottomRequest,
 } from '../utils/tgScrollState';
@@ -235,6 +238,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   const lastHandledSnapNonceRef = useRef<number>(0);
   const prependAnchorRef = useRef<PrependAnchorSnapshot | null>(null);
   const prependSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const paneResizeAnchorRef = useRef<PaneResizeScrollAnchor | null>(null);
+  const paneAnchorClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const orderedMessagesRef = useRef<ChatBubbleMessage[]>(orderedMessages);
+  orderedMessagesRef.current = orderedMessages;
   const bodyToggleAnchorRef = useRef<BodyToggleScrollAnchor | null>(null);
   const programmaticScrollTopRef = useRef<number | null>(null);
   const activeChatIdentityRef = useRef<string>('');
@@ -274,6 +281,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
             const sc = scrollRef.current;
             if (sc && stickToBottomRef.current) {
               sc.scrollTop = sc.scrollHeight;
+              programmaticScrollTopRef.current = sc.scrollTop;
             }
           });
         }
@@ -396,6 +404,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     userUpIntentUntilRef.current = 0;
     bodyToggleAnchorRef.current = null;
     programmaticScrollTopRef.current = null;
+    paneResizeAnchorRef.current = null;
+    if (paneAnchorClearTimerRef.current) {
+      clearTimeout(paneAnchorClearTimerRef.current);
+      paneAnchorClearTimerRef.current = null;
+    }
   }, [chatIdentity]);
 
   activeChatIdentityRef.current = chatIdentity;
@@ -413,6 +426,132 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     }
   };
 
+  const clearPaneResizeAnchor = () => {
+    paneResizeAnchorRef.current = null;
+    if (paneAnchorClearTimerRef.current) {
+      clearTimeout(paneAnchorClearTimerRef.current);
+      paneAnchorClearTimerRef.current = null;
+    }
+  };
+
+  const schedulePaneAnchorCleanup = (delayMs: number) => {
+    if (paneAnchorClearTimerRef.current) {
+      clearTimeout(paneAnchorClearTimerRef.current);
+    }
+    paneAnchorClearTimerRef.current = setTimeout(() => {
+      paneAnchorClearTimerRef.current = null;
+      if (
+        paneResizeAnchorRef.current &&
+        !isPaneTransitioning() &&
+        Date.now() >= paneResizeAnchorRef.current.settleUntil
+      ) {
+        paneResizeAnchorRef.current = null;
+      }
+    }, Math.max(40, delayMs));
+  };
+
+  const capturePaneResizeAnchor = (el: HTMLDivElement) => {
+    if (
+      el.clientHeight <= 0 ||
+      bodyToggleAnchorRef.current ||
+      prependAnchorRef.current
+    ) {
+      return;
+    }
+    const activeStreamKey = streamKeyLiveRef.current;
+    if (!activeStreamKey) return;
+    const distFromBottom = Math.max(
+      0,
+      el.scrollHeight - el.scrollTop - el.clientHeight
+    );
+    const settleUntil = Date.now() + 900;
+    if (stickToBottomRef.current && distFromBottom <= 110) {
+      paneResizeAnchorRef.current = {
+        mode: 'bottom',
+        streamKey: activeStreamKey,
+        settleUntil,
+      };
+      schedulePaneAnchorCleanup(950);
+      return;
+    }
+    if (el.scrollTop <= 2) {
+      paneResizeAnchorRef.current = {
+        mode: 'top',
+        streamKey: activeStreamKey,
+        settleUntil,
+      };
+      schedulePaneAnchorCleanup(950);
+      return;
+    }
+
+    const scrollRect = el.getBoundingClientRect();
+    const msgs = orderedMessagesRef.current;
+    let anchorMessageId = 0;
+    let beforeTopOffset = 0;
+    for (let i = 0; i < msgs.length; i++) {
+      const candidateId = msgs[i].id;
+      const node = document.getElementById(`tg-msg-${candidateId}`);
+      if (!node) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.bottom > scrollRect.top + 8) {
+        anchorMessageId = candidateId;
+        beforeTopOffset = rect.top - scrollRect.top;
+        break;
+      }
+    }
+    if (anchorMessageId > 0) {
+      paneResizeAnchorRef.current = {
+        mode: 'message',
+        streamKey: activeStreamKey,
+        anchorMessageId,
+        beforeTopOffset,
+        settleUntil,
+      };
+      schedulePaneAnchorCleanup(950);
+    }
+  };
+
+  const syncActivePaneResizeAnchor = (targetEl: HTMLDivElement): boolean => {
+    const anchor = paneResizeAnchorRef.current;
+    if (!anchor) return false;
+    if (
+      anchor.streamKey !== streamKeyLiveRef.current ||
+      (!isPaneTransitioning() && Date.now() > anchor.settleUntil)
+    ) {
+      clearPaneResizeAnchor();
+      return false;
+    }
+
+    let currentAnchorTopOffset: number | null = null;
+    if (anchor.mode === 'message') {
+      const node = document.getElementById(`tg-msg-${anchor.anchorMessageId}`);
+      if (!node) {
+        clearPaneResizeAnchor();
+        return false;
+      }
+      currentAnchorTopOffset =
+        node.getBoundingClientRect().top - targetEl.getBoundingClientRect().top;
+    }
+
+    const nextTop = computePaneResizeAnchorScrollTop({
+      anchor,
+      currentScrollTop: targetEl.scrollTop,
+      scrollHeight: targetEl.scrollHeight,
+      clientHeight: targetEl.clientHeight,
+      currentAnchorTopOffset,
+    });
+    if (nextTop === null) return false;
+
+    if (Math.abs(targetEl.scrollTop - nextTop) >= 0.5) {
+      targetEl.scrollTop = nextTop;
+      programmaticScrollTopRef.current = targetEl.scrollTop;
+    }
+    lastKnownScrollTopRef.current = targetEl.scrollTop;
+    lastKnownScrollHeightRef.current = targetEl.scrollHeight;
+    lastKnownClientHeightRef.current = targetEl.clientHeight;
+    return true;
+  };
+
   // 点击气泡内嵌引用条或右键「定位到原邮件」：本页已加载时零延迟平滑滚动并高亮 2.6s，跨页历史邮件自动拉取定位
   const handleJumpToMessage = (targetId: number) => {
     if (!targetId || targetId <= 0) return;
@@ -422,6 +561,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         : null;
     if (localNode) {
       clearPrependAnchor();
+      clearPaneResizeAnchor();
       bodyToggleAnchorRef.current = null;
       programmaticScrollTopRef.current = null;
       stickToBottomRef.current = false;
@@ -447,6 +587,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
       if (scrollRefineTimerRef.current) clearTimeout(scrollRefineTimerRef.current);
       if (prependSettleTimerRef.current) clearTimeout(prependSettleTimerRef.current);
+      if (paneAnchorClearTimerRef.current) clearTimeout(paneAnchorClearTimerRef.current);
     };
   }, []);
 
@@ -499,6 +640,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   };
 
   const captureBodyToggleAnchor = (messageId: number, mode: BodyToggleScrollMode) => {
+    clearPaneResizeAnchor();
     stickToBottomRef.current = false;
     const scrollEl = scrollRef.current;
     const msgEl =
@@ -568,6 +710,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       bodyToggleAnchorRef.current = null;
       programmaticScrollTopRef.current = null;
       clearPrependAnchor();
+      clearPaneResizeAnchor();
       return;
     }
     const scrollEl = scrollRef.current;
@@ -598,11 +741,17 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         }
         return;
       }
+      if (paneResizeAnchorRef.current) {
+        if (syncActivePaneResizeAnchor(scrollEl)) {
+          return;
+        }
+      }
       if (stickToBottomRef.current) {
         if (Date.now() < programmaticBottomUntilRef.current) {
           scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: 'smooth' });
         } else {
           scrollEl.scrollTop = scrollEl.scrollHeight;
+          programmaticScrollTopRef.current = scrollEl.scrollTop;
         }
         lastKnownScrollTopRef.current = scrollEl.scrollTop;
         lastKnownScrollHeightRef.current = scrollEl.scrollHeight;
@@ -611,15 +760,38 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     };
 
     let pendingAfterPaneAnim = false;
-    const onPaneSettled = () => {
-      if (!pendingAfterPaneAnim) return;
-      pendingAfterPaneAnim = false;
-      requestAnimationFrame(syncStickBottomOnResize);
+    let settleRaf1: number | null = null;
+    let settleRaf2: number | null = null;
+    const onPaneTransitionStart = () => {
+      capturePaneResizeAnchor(scrollEl);
     };
+    const onPaneSettled = () => {
+      if (paneResizeAnchorRef.current) {
+        paneResizeAnchorRef.current.settleUntil = Date.now() + 220;
+        schedulePaneAnchorCleanup(240);
+      }
+      if (!pendingAfterPaneAnim && !paneResizeAnchorRef.current) return;
+      pendingAfterPaneAnim = false;
+      if (settleRaf1 !== null) cancelAnimationFrame(settleRaf1);
+      if (settleRaf2 !== null) cancelAnimationFrame(settleRaf2);
+      settleRaf1 = requestAnimationFrame(() => {
+        settleRaf1 = null;
+        syncStickBottomOnResize();
+        settleRaf2 = requestAnimationFrame(() => {
+          settleRaf2 = null;
+          syncStickBottomOnResize();
+        });
+      });
+    };
+    window.addEventListener(PANE_TRANSITION_START_EVENT, onPaneTransitionStart);
     window.addEventListener(PANE_TRANSITION_SETTLED_EVENT, onPaneSettled);
     const ro = new ResizeObserver(() => {
       if (isPaneTransitioning()) {
         pendingAfterPaneAnim = true;
+        // 分栏开合过渡期同步保持阅读锚点（贴底 / 顶部 / 锚点消息），彻底消除 300ms 内漂移与结束帧猛跳
+        if (!bodyToggleAnchorRef.current && !prependAnchorRef.current) {
+          syncActivePaneResizeAnchor(scrollEl);
+        }
         return;
       }
       syncStickBottomOnResize();
@@ -627,7 +799,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     ro.observe(scrollEl);
     if (contentEl) ro.observe(contentEl);
     return () => {
+      window.removeEventListener(PANE_TRANSITION_START_EVENT, onPaneTransitionStart);
       window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onPaneSettled);
+      if (settleRaf1 !== null) cancelAnimationFrame(settleRaf1);
+      if (settleRaf2 !== null) cancelAnimationFrame(settleRaf2);
       ro.disconnect();
     };
   }, [hasActiveChat, streamKey]);
@@ -646,6 +821,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
 
     const applyFocusScrollAndHighlight = (targetId: number, nonce: number) => {
       clearPrependAnchor();
+      clearPaneResizeAnchor();
       bodyToggleAnchorRef.current = null;
       programmaticScrollTopRef.current = null;
       lastHandledFocusNonceRef.current = nonce;
@@ -723,6 +899,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
 
     const performScrollToBottom = (targetEl: HTMLDivElement, smooth: boolean) => {
       clearPrependAnchor();
+      clearPaneResizeAnchor();
       bodyToggleAnchorRef.current = null;
       programmaticScrollTopRef.current = null;
       userUpIntentUntilRef.current = 0;
@@ -802,11 +979,17 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       }
       return;
     }
+    if (paneResizeAnchorRef.current) {
+      if (syncActivePaneResizeAnchor(el)) {
+        return;
+      }
+    }
     if (stickToBottomRef.current) {
       if (Date.now() < programmaticBottomUntilRef.current) {
         el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
       } else {
         el.scrollTop = el.scrollHeight;
+        programmaticScrollTopRef.current = el.scrollTop;
       }
       lastKnownScrollTopRef.current = el.scrollTop;
       lastKnownScrollHeightRef.current = el.scrollHeight;
@@ -889,6 +1072,24 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     const now = Date.now();
     const prevScrollTop = lastKnownScrollTopRef.current;
     const userScrolledUp = now < userUpIntentUntilRef.current;
+
+    // 分栏开合/调宽过渡及补测护栏窗口期内：由分栏锚点接管被动 scrollTop 变化，防止宽度改变导致高度缩水钳制时误改贴底态或误触历史加载
+    if (
+      !userScrolledUp &&
+      (isPaneTransitioning() ||
+        (paneResizeAnchorRef.current &&
+          now <= paneResizeAnchorRef.current.settleUntil))
+    ) {
+      if (paneResizeAnchorRef.current) {
+        syncActivePaneResizeAnchor(el);
+      } else {
+        lastKnownScrollTopRef.current = el.scrollTop;
+        lastKnownScrollHeightRef.current = el.scrollHeight;
+        lastKnownClientHeightRef.current = el.clientHeight;
+      }
+      return;
+    }
+
     if (!userScrolledUp && now < programmaticBottomUntilRef.current) {
       stickToBottomRef.current = true;
       lastKnownScrollTopRef.current = el.scrollTop;
@@ -937,6 +1138,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     const el = scrollRef.current;
     if (!el) return;
     clearPrependAnchor();
+    clearPaneResizeAnchor();
     bodyToggleAnchorRef.current = null;
     programmaticScrollTopRef.current = null;
     userUpIntentUntilRef.current = 0;
@@ -1807,7 +2009,16 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       <div
         ref={scrollRef}
         onScroll={handleScroll}
+        onPointerDown={(e) => {
+          const el = scrollRef.current;
+          if (el && e.clientX >= el.getBoundingClientRect().right - 18) {
+            clearPaneResizeAnchor();
+          }
+        }}
         onWheel={(e) => {
+          if (Math.abs(e.deltaY) > 1) {
+            clearPaneResizeAnchor();
+          }
           if (e.deltaY < -1) {
             userUpIntentUntilRef.current = Date.now() + 360;
             stickToBottomRef.current = false;
@@ -1835,6 +2046,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
           const prevY = touchScrollYRef.current;
           const curY = e.touches[0]?.clientY;
           if (prevY !== null && curY !== undefined) {
+            if (Math.abs(curY - prevY) > 3) {
+              clearPaneResizeAnchor();
+            }
             if (curY - prevY > 3) {
               userUpIntentUntilRef.current = Date.now() + 360;
               stickToBottomRef.current = false;
@@ -1858,6 +2072,17 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
           }
         }}
         onKeyDown={(e) => {
+          if (
+            e.key === 'ArrowUp' ||
+            e.key === 'ArrowDown' ||
+            e.key === 'PageUp' ||
+            e.key === 'PageDown' ||
+            e.key === 'Home' ||
+            e.key === 'End' ||
+            e.key === ' '
+          ) {
+            clearPaneResizeAnchor();
+          }
           if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') {
             userUpIntentUntilRef.current = Date.now() + 360;
             stickToBottomRef.current = false;
@@ -2186,7 +2411,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                       onPointerMove={handleBubblePointerMove}
                       onPointerUp={cancelTouchLongPress}
                       onPointerCancel={cancelTouchLongPress}
-                      className={`tg-card-msg-surface group/msg relative w-full rounded-[18px] bg-[#f8f8fa] dark:bg-tg-bubble-in border border-black/[0.07] dark:border-white/[0.08] p-4 transition-all duration-300${focusRingClass}`}
+                      className={`tg-card-msg-surface group/msg relative w-full rounded-[18px] bg-[#f8f8fa] dark:bg-tg-bubble-in border border-black/[0.07] dark:border-white/[0.08] p-4 transition-[box-shadow,border-color] duration-300${focusRingClass}`}
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -2334,7 +2559,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 bodyState.showNativeRich
                                   ? 'tg-bubble-rich-out min-w-[256px] sm:min-w-[360px] max-w-[88vw] sm:max-w-[648px] md:max-w-[688px]'
                                   : 'tg-bubble-text-out max-w-[85vw] sm:max-w-[540px]'
-                              } rounded-[18px] bg-tg-bubble-out-light dark:bg-tg-bubble-out px-4 py-2.5 transition-all duration-300${focusRingClass}`}
+                              } rounded-[18px] bg-tg-bubble-out-light dark:bg-tg-bubble-out px-4 py-2.5 transition-[box-shadow,border-color] duration-300${focusRingClass}`}
                             >
                               {bubbleShellState.showSubjectHeader && (
                                 <div
@@ -2591,7 +2816,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                   : msg.otp_code || bodyState.smartActionLink
                                   ? 'tg-bubble-text-in min-w-[250px] sm:min-w-[300px] max-w-[85vw] sm:max-w-[550px]'
                                   : 'tg-bubble-text-in max-w-[85vw] sm:max-w-[550px]'
-                              } rounded-[18px] bg-tg-bubble-in-light dark:bg-tg-bubble-in px-4 py-2.5 transition-all duration-300${focusRingClass}`}
+                              } rounded-[18px] bg-tg-bubble-in-light dark:bg-tg-bubble-in px-4 py-2.5 transition-[box-shadow,border-color] duration-300${focusRingClass}`}
                             >
                               {bubbleShellState.showSubjectHeader && (
                                 <div
@@ -2867,7 +3092,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         <div
           style={{ bottom: `${floatingDockHeight + 10}px` }}
           className={`absolute right-5 ${
-            inspectorOpen ? 'md:right-[324px]' : ''
+            inspectorOpen
+              ? 'md:right-[calc(var(--tg-inspector-footprint,312px)+12px)]'
+              : ''
           } z-20 flex flex-col items-center gap-2.5 transition-[bottom,right] duration-200 ease-out`}
         >
           {headerMeta.isOTPBot && unreadOTPMessages.length > 0 && (
