@@ -147,7 +147,7 @@ function resolveTgAnchorTrackCoords(
 function isInsideCollapsedPinnedContainer(el: HTMLElement): boolean {
   return Boolean(
     el.closest(
-      '[data-pinned-grid-open="0"], .tg-pinned-extra-grid[data-expanded="0"]'
+      '.tg-pinned-flow-grid[data-has-pinned-dock="0"], .tg-pinned-flow-grid:not([data-has-pinned-dock="1"])[data-pinned-grid-open="0"], .tg-pinned-extra-grid[data-expanded="0"]'
     )
   );
 }
