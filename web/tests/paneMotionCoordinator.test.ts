@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import {
   PANE_ANIMATING_ATTR,
   PANE_ANIMATING_SIDE_ATTR,
+  PANE_COLLAPSE_FLIP_EVENT,
   PANE_RESIZING_ATTR,
   PANE_SNAPPING_ATTR,
   PANE_TRANSITION_SETTLED_EVENT,
   PANE_TRANSITION_START_EVENT,
+  type PaneCollapseFlipDetail,
   cancelPaneCollapseTransitionForTest,
   finishPaneCollapseTransition,
   finishPaneInteractiveResize,
@@ -144,8 +146,9 @@ await (async () => {
   assert.equal(attrs.has(PANE_SNAPPING_ATTR), false);
   assert.equal(settledCount, beforeSnapSettled + 1);
 
-  // 首帧零阻塞直写 DOM 开合与中途反向取消测试
+  // 首帧零阻塞直写 DOM 开合与中途反向取消测试（含 Frame 0 同步翻转事件验证）
   const mockListeners = new Set<() => void>();
+  const flipEvents: PaneCollapseFlipDetail[] = [];
   const mockShell = {
     dataset: { collapsed: '0', motionReady: '1' } as Record<string, string>,
   };
@@ -171,6 +174,9 @@ await (async () => {
       if (ev.type === PANE_TRANSITION_SETTLED_EVENT) {
         settledCount += 1;
         for (const fn of Array.from(mockListeners)) fn();
+      } else if (ev.type === PANE_COLLAPSE_FLIP_EVENT) {
+        const detail = (ev as CustomEvent<PaneCollapseFlipDetail>).detail;
+        if (detail) flipEvents.push(detail);
       }
       return true;
     },
@@ -187,8 +193,9 @@ await (async () => {
   assert.equal(mockShell.dataset.collapsed, '1');
   assert.equal(isPaneTransitioning(), true);
   assert.equal(committedValues.length, 0);
+  assert.deepEqual(flipEvents, [{ side: 'left', nextCollapsed: true }]);
 
-  // 中途反向点击展开：DOM 立即翻回 '0'，旧的 true 提交被取消
+  // 中途反向点击展开：DOM 立即翻回 '0'，旧的 true 提交被取消，且再次同步派发 Frame 0 翻转事件
   const usedDirect2 = runDirectSidebarCollapseFlip({
     shellSelector: '.tg-left-pane-shell',
     nextCollapsed: false,
@@ -198,6 +205,10 @@ await (async () => {
   assert.equal(usedDirect2, true);
   assert.equal(mockShell.dataset.collapsed, '0');
   assert.equal(committedValues.length, 0);
+  assert.deepEqual(flipEvents, [
+    { side: 'left', nextCollapsed: true },
+    { side: 'left', nextCollapsed: false },
+  ]);
 
   finishPaneCollapseTransition('left');
   assert.deepEqual(committedValues, [false]);
