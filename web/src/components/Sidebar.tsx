@@ -39,6 +39,8 @@ import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import { maskProxyEndpoint } from '../utils/accountDetail';
 import { parseAccountConnectionError } from '../utils/accountError';
+import { formatAccountCompactLabel } from '../utils/accountCompactLabel';
+import { CompactAccountLabelText } from './CompactAccountLabelText';
 import { shouldHideFeedbackBotForOfficialSelf } from '../utils/officialFeedback';
 import { markQuietPaneScrolling } from '../utils/paneMotionCoordinator';
 import { formatUpdateBadgeHint } from '../utils/updateAvailability';
@@ -1205,8 +1207,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <AccountStatusDot status={acc.status} error={acc.last_error} />
-                        <span className="truncate text-[11.5px] font-semibold text-slate-800 dark:text-tg-text">
-                          {acc.display_name || acc.email.split('@')[0]}
+                        <span className="min-w-0 flex-1 overflow-hidden text-[11.5px] font-semibold text-slate-800 dark:text-tg-text flex">
+                          <CompactAccountLabelText
+                            label={
+                              parsedErr
+                                ? formatAccountCompactLabel(acc, accounts) || acc.email
+                                : acc.display_name
+                                ? formatAccountCompactLabel(acc, accounts)
+                                : acc.email.split('@')[0]
+                            }
+                          />
                         </span>
                       </div>
                       {parsedErr ? (
@@ -1214,8 +1224,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {parsedErr.summary}
                         </div>
                       ) : (
-                        <div className="truncate text-[10px] text-slate-400 dark:text-tg-subtle mt-0.5">
-                          {acc.email}
+                        <div className="min-w-0 overflow-hidden text-[10px] text-slate-400 dark:text-tg-subtle mt-0.5 flex">
+                          <CompactAccountLabelText label={acc.email} />
                         </div>
                       )}
                     </div>
@@ -1326,10 +1336,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       )}
                       <ProviderBadge provider={acc.provider} />
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
                           <AccountStatusDot status={acc.status} error={acc.last_error} />
-                          <span className="truncate text-xs font-medium">
-                            {acc.display_name || acc.email}
+                          <span className="min-w-0 flex-1 overflow-hidden text-xs font-medium flex">
+                            <CompactAccountLabelText
+                              label={
+                                acc.display_name
+                                  ? formatAccountCompactLabel(acc, accounts)
+                                  : acc.email
+                              }
+                            />
                           </span>
                         </div>
                         {acc.display_name && (

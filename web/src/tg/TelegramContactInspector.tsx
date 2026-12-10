@@ -69,7 +69,9 @@ import {
 import {
   collectThreadAccountIds,
   formatAccountCompactLabel,
+  resolveAccountCompactLabel,
 } from '../utils/tgViewSwitchState';
+import { CompactAccountLabelText } from '../components/CompactAccountLabelText';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { renderTGFolderIcon } from './TelegramFolderModal';
 import {
@@ -1270,8 +1272,20 @@ export const TelegramContactInspector: React.FC<
                       {formatTGDatePill(item.received_at)}{' '}
                       {formatTGBubbleTime(item.received_at)}
                     </span>
-                    <span className="truncate max-w-[120px]">
-                      {item.account_name || item.account_email.split('@')[0]}
+                    <span
+                      title={item.account_email || undefined}
+                      className="inline-flex items-center min-w-0 max-w-[168px] overflow-hidden"
+                    >
+                      <CompactAccountLabelText
+                        label={resolveAccountCompactLabel(
+                          {
+                            accountId: item.account_id,
+                            accountEmail: item.account_email,
+                            accountName: item.account_name,
+                          },
+                          accounts
+                        )}
+                      />
                     </span>
                   </div>
 

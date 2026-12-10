@@ -4,10 +4,15 @@ import {
 } from 'lucide-react';
 import { type Attachment, type ChatBubbleMessage } from '../../api/client';
 import { MessageAttachmentTray } from '../../components/MessageAttachmentTray';
+import { CompactAccountLabelText } from '../../components/CompactAccountLabelText';
 import { getProviderDotColor } from '../../components/ProviderBadge';
 import { useI18n } from '../../i18n';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
 import type { ResolvedTheme } from '../../theme';
+import {
+  resolveAccountCompactLabel,
+  type CompactAccountLike,
+} from '../../utils/accountCompactLabel';
 import {
   formatSmartActionButtonLabel,
   resolveSmartMailActionLink,
@@ -109,12 +114,21 @@ export function resolveMessageBodyState(params: {
 
 export const TelegramMessageAccountBadge: React.FC<{
   msg: ChatBubbleMessage;
+  accounts?: readonly CompactAccountLike[];
   copied: boolean;
   onCopy: () => void;
   showAccountChip?: boolean;
-}> = ({ msg, copied, onCopy, showAccountChip = true }) => {
+}> = ({ msg, accounts = [], copied, onCopy, showAccountChip = true }) => {
   const { tr } = useI18n();
   const { badgeTooltip } = resolveMailRouteDisplay(msg, tr);
+  const compactLabel = resolveAccountCompactLabel(
+    {
+      accountId: msg.account_id,
+      accountEmail: msg.account_email,
+      accountName: msg.account_name,
+    },
+    accounts
+  );
   const rawMbox = (msg.mailbox || '').trim().toUpperCase();
   const isSpamMailbox =
     msg.direction !== 'outbound' && rawMbox !== '' && rawMbox !== 'INBOX';
@@ -139,7 +153,7 @@ export const TelegramMessageAccountBadge: React.FC<{
           data-allhub-bubble-account={msg.account_email}
           onClick={onCopy}
           title={badgeTooltip}
-          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] leading-[1.35] font-medium min-w-0 max-w-[185px] transition-colors cursor-pointer ${
+          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] leading-[1.35] font-medium min-w-0 max-w-[205px] overflow-hidden transition-colors cursor-pointer ${
             copied
               ? 'bg-emerald-600 text-white'
               : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-tg-elevated dark:hover:bg-tg-hover text-slate-600 dark:text-tg-muted'
@@ -153,7 +167,7 @@ export const TelegramMessageAccountBadge: React.FC<{
           ) : (
             <>
               <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${getProviderDotColor(msg.account_provider)}`} />
-              <span className="truncate leading-[1.35]">{msg.account_name || msg.account_email.split('@')[0]}</span>
+              <CompactAccountLabelText label={compactLabel} className="leading-[1.35]" />
             </>
           )}
         </button>

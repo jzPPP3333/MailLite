@@ -9,6 +9,8 @@ import type {
   TGListGroupSortMode, TGPrefAction, TGSceneKey,
 } from '../../api/client';
 import { useI18n } from '../../i18n';
+import { CompactAccountLabelText } from '../../components/CompactAccountLabelText';
+import { resolveAccountCompactLabel } from '../../utils/accountCompactLabel';
 import { parseAccountConnectionError } from '../../utils/accountError';
 import type { ActiveChatTarget } from '../TelegramChatList';
 import { renderTGFolderIcon } from '../TelegramFolderModal';
@@ -62,6 +64,7 @@ interface TelegramSenderRowProps {
   collapsed?: boolean;
   primaryFolder?: TGCustomFolder;
   groupSortMode: TGListGroupSortMode;
+  accounts?: readonly Account[];
   accountsCount: number;
   accountScopeId: number;
   onSelectChat: (chat: ActiveChatTarget) => void;
@@ -72,7 +75,7 @@ interface TelegramSenderRowProps {
 }
 
 export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
-  item, selected, isSwiped, collapsed = false, primaryFolder, groupSortMode, accountsCount,
+  item, selected, isSwiped, collapsed = false, primaryFolder, groupSortMode, accounts = [], accountsCount,
   accountScopeId, onSelectChat, onSwipeChange, onOpenContextMenu,
   onMarkSenderRead, onPrefAction,
 }) => {
@@ -103,13 +106,21 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
   const hoverBtnCls =
     'hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white';
 
+  const compactAccountLabel = resolveAccountCompactLabel(
+    {
+      accountId: item.last_account_id,
+      accountEmail: item.last_account_email,
+      accountName: item.last_account_name,
+    },
+    accounts
+  );
+
   const dockBadgeLabel =
     item.unread_count > 0
       ? tr(`${item.unread_count} 未读`, `${item.unread_count} unread`)
       : accountsCount > 1 && (item.account_count || 0) > 1
       ? tr(`跨 ${item.account_count} 邮箱`, `${item.account_count} boxes`)
-      : item.last_account_name ||
-        (item.last_account_email ? item.last_account_email.split('@')[0] : '');
+      : compactAccountLabel;
 
   const dockPreviewCore =
     cleanPreviewText(item.last_subject) ||
@@ -443,9 +454,9 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = ({
                   <span
                     data-allhub-sender-account={item.last_account_email}
                     title={tr(`关联收件邮箱: ${item.last_account_email}`, `Received by: ${item.last_account_email}`)}
-                    className="shrink-0 text-[10px] px-1.5 py-[1px] rounded max-w-[92px] truncate bg-black/[0.05] dark:bg-white/[0.07] text-[#86868b] dark:text-tg-faint"
+                    className="shrink-0 inline-flex items-center text-[10px] px-1.5 py-[1px] rounded max-w-[152px] min-w-0 overflow-hidden bg-black/[0.05] dark:bg-white/[0.07] text-[#86868b] dark:text-tg-faint"
                   >
-                    {item.last_account_name || item.last_account_email.split('@')[0]}
+                    <CompactAccountLabelText label={compactAccountLabel} />
                   </span>
                 )
               )}

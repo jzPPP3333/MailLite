@@ -72,6 +72,7 @@ import {
   type BubbleContextMenuState,
 } from './stream/TelegramMessageContextMenu';
 import { TelegramBubbleReplyQuote } from './stream/TelegramBubbleReplyQuote';
+import { resolveAccountCompactLabel } from '../utils/accountCompactLabel';
 import { TelegramReplyDock } from './stream/TelegramReplyDock';
 import {
   buildReplyLookupIndex,
@@ -2027,6 +2028,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                 !isOutbound && (showAccountChip || isSpamMailbox) ? (
                   <TelegramMessageAccountBadge
                     msg={msg}
+                    accounts={accounts}
                     copied={copiedId === `acc:${msg.id}`}
                     onCopy={() => handleCopyTextWithKey(msg.account_email, `acc:${msg.id}`)}
                     showAccountChip={showAccountChip}
@@ -2277,6 +2279,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                           target={replyTarget}
                           variant="card"
                           showAccountTag={accounts.length > 1}
+                          accounts={accounts}
                           onJumpToMessage={handleJumpToMessage}
                         />
                       )}
@@ -2357,6 +2360,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                                   target={replyTarget}
                                   variant="bubble-out"
                                   showAccountTag={accounts.length > 1}
+                                  accounts={accounts}
                                   onJumpToMessage={handleJumpToMessage}
                                 />
                               )}
@@ -2484,7 +2488,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         >
                           {formatTGBubbleTime(msg.received_at)} · {tr('已发送', 'Sent')}
                           {accounts.length > 1 && activeChat.kind === 'sender' && msg.account_email
-                            ? ` · ${msg.account_name || msg.account_email.split('@')[0]}`
+                            ? ` · ${resolveAccountCompactLabel(
+                                {
+                                  accountId: msg.account_id,
+                                  accountEmail: msg.account_email,
+                                  accountName: msg.account_name,
+                                },
+                                accounts
+                              )}`
                             : ''}
                         </span>
                         <button
@@ -2606,6 +2617,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                                   target={replyTarget}
                                   variant="bubble-in"
                                   showAccountTag={accounts.length > 1}
+                                  accounts={accounts}
                                   onJumpToMessage={handleJumpToMessage}
                                 />
                               )}

@@ -40,6 +40,8 @@ import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import { parseAccountConnectionError } from '../utils/accountError';
+import { resolveAccountCompactLabel } from '../utils/accountCompactLabel';
+import { CompactAccountLabelText } from './CompactAccountLabelText';
 import {
   OFFICIAL_FEEDBACK_BOT_HANDLE,
   OFFICIAL_FEEDBACK_EMAIL,
@@ -1008,9 +1010,14 @@ export const MessageList: React.FC<MessageListProps> = ({
                 ? msg.to_address
                 : msg.from_name;
               const isCopied = copiedId === msg.id;
-              const shortAcc =
-                msg.account_name ||
-                (msg.account_email ? msg.account_email.split('@')[0] : '');
+              const shortAcc = resolveAccountCompactLabel(
+                {
+                  accountId: msg.account_id,
+                  accountEmail: msg.account_email,
+                  accountName: msg.account_name,
+                },
+                accounts
+              );
 
               const highlighted = highlightedMessageId === msg.id;
 
@@ -1076,13 +1083,16 @@ export const MessageList: React.FC<MessageListProps> = ({
                         )}
 
                         {shortAcc && (
-                          <span className="inline-flex items-center gap-1 text-[10.5px] text-slate-400 dark:text-tg-subtle shrink-0 max-w-[106px] truncate">
+                          <span
+                            title={msg.account_email || shortAcc}
+                            className="inline-flex items-center gap-1 text-[10.5px] text-slate-400 dark:text-tg-subtle shrink-0 max-w-[168px] min-w-0 overflow-hidden"
+                          >
                             <span
                               className={`w-1.5 h-1.5 rounded-full shrink-0 ${getProviderDotColor(
                                 msg.account_provider
                               )}`}
                             />
-                            <span className="truncate">{shortAcc}</span>
+                            <CompactAccountLabelText label={shortAcc} />
                           </span>
                         )}
 

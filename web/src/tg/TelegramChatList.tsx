@@ -1125,6 +1125,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         collapsed={desktopCollapsed}
         primaryFolder={primaryFolder}
         groupSortMode={groupSortMode}
+        accounts={accounts}
         accountsCount={accounts.length}
         accountScopeId={scopeIdOverride}
         onSelectChat={onSelectChat}

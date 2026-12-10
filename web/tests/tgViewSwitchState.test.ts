@@ -1,6 +1,7 @@
 import {
   collectThreadAccountIds,
   formatAccountCompactLabel,
+  resolveAccountCompactLabel,
   resolveInitialTGViewMode,
   resolveRoomAccountScopeOnSidebarChange,
   resolveRoomAndSidebarScopeChange,
@@ -8,6 +9,7 @@ import {
   resolveViewModeTransition,
   shouldFallbackEmptyScopedRoom,
   shouldSuppressDuplicateEmailSubtitle,
+  splitCompactLabelParts,
 } from '../src/utils/tgViewSwitchState.ts';
 
 function assert(cond: unknown, msg: string): void {
@@ -306,6 +308,74 @@ function assert(cond: unknown, msg: string): void {
         displayNameCollisionAccounts
       ) === 'charlie',
     '无备注账号的邮箱前缀若与其他账号的 display_name 大小写无关撞名，应展示完整邮箱消歧'
+  );
+
+  // 用户真实反馈场景：hadeweix@outlook.com 与 hadeweix@foxmail.com 同用户名不同后缀，加上不撞名的 unique_dev@qq.com
+  const feedbackAccounts = [
+    { id: 101, email: 'hadeweix@outlook.com', display_name: '' },
+    { id: 102, email: 'hadeweix@foxmail.com', display_name: '' },
+    { id: 103, email: 'unique_dev@qq.com', display_name: '' },
+  ];
+  assert(
+    resolveAccountCompactLabel(
+      { accountId: 101, accountEmail: 'hadeweix@outlook.com', accountName: '' },
+      feedbackAccounts
+    ) === 'hadeweix@outlook.com' &&
+      resolveAccountCompactLabel(
+        { accountId: 102, accountEmail: 'hadeweix@foxmail.com', accountName: '' },
+        feedbackAccounts
+      ) === 'hadeweix@foxmail.com' &&
+      resolveAccountCompactLabel(
+        { accountId: 103, accountEmail: 'unique_dev@qq.com', accountName: '' },
+        feedbackAccounts
+      ) === 'unique_dev',
+    '同用户名不同邮局后缀时应自动附带 @后缀 消歧，用户名唯一时仅保留极简用户名不带 @xxx.com'
+  );
+
+  // 缺失 accountId（仅凭 accountEmail 匹配）时不应与自身发生假性碰撞
+  assert(
+    resolveAccountCompactLabel(
+      { accountEmail: 'unique_dev@qq.com' },
+      feedbackAccounts
+    ) === 'unique_dev' &&
+      resolveAccountCompactLabel(
+        { accountEmail: 'hadeweix@OUTLOOK.com' },
+        feedbackAccounts
+      ) === 'hadeweix@outlook.com',
+    '缺失 accountId 仅凭大小写无关邮箱回退匹配时，不应与自身假性碰撞且能正确识别重名账号'
+  );
+
+  // 两个不同邮箱被配置了相同 display_name 时也应自动消歧
+  const dupDisplayAccounts = [
+    { id: 201, email: 'hadeweix@outlook.com', display_name: 'hadeweix' },
+    { id: 202, email: 'hadeweix@foxmail.com', display_name: 'hadeweix' },
+    { id: 203, email: 'a@outlook.com', display_name: '工作号' },
+    { id: 204, email: 'b@foxmail.com', display_name: '工作号' },
+  ];
+  assert(
+    formatAccountCompactLabel(dupDisplayAccounts[0], dupDisplayAccounts) ===
+      'hadeweix@outlook.com' &&
+      formatAccountCompactLabel(dupDisplayAccounts[1], dupDisplayAccounts) ===
+        'hadeweix@foxmail.com' &&
+      formatAccountCompactLabel(dupDisplayAccounts[2], dupDisplayAccounts) ===
+        '工作号 (outlook.com)' &&
+      formatAccountCompactLabel(dupDisplayAccounts[3], dupDisplayAccounts) ===
+        '工作号 (foxmail.com)',
+    '两个不同邮箱配置相同 display_name 时也应自动附带域名后缀消歧'
+  );
+
+  // 保后缀拆分：纯邮箱拆出前缀与 @后缀 供窄标签中段省略，纯用户名或带空格备注保持单段
+  const emailParts = splitCompactLabelParts('hadeweix@outlook.com');
+  const shortParts = splitCompactLabelParts('unique_dev');
+  const remarkParts = splitCompactLabelParts('工作号 (outlook.com)');
+  assert(
+    emailParts.head === 'hadeweix' &&
+      emailParts.domainSuffix === '@outlook.com' &&
+      shortParts.head === 'unique_dev' &&
+      shortParts.domainSuffix === '' &&
+      remarkParts.head === '工作号 (outlook.com)' &&
+      remarkParts.domainSuffix === '',
+    'splitCompactLabelParts 应准确分离完整邮箱的 @后缀 以防窄标签尾部截断丢失后缀'
   );
 }
 

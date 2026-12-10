@@ -207,6 +207,41 @@ function makeBubble(overrides: Partial<ChatBubbleMessage> = {}): ChatBubbleMessa
     mediaOnlyDisplay.summaryText === '[1 张图片 · 1 个视频]',
     `纯媒体消息应生成友好媒体占位摘要，got ${mediaOnlyDisplay.summaryText}`
   );
+
+  // 同用户名多邮箱场景：引用我方出站消息时应自动带 @后缀 消歧，不同用户名时仅显示短名
+  const sameLocalAccounts = [
+    { id: 1, email: 'hadeweix@outlook.com', display_name: '' },
+    { id: 2, email: 'hadeweix@foxmail.com', display_name: '' },
+    { id: 3, email: 'otheruser@gmail.com', display_name: '' },
+  ];
+  assert(
+    formatReplyQuoteSenderLabel(
+      {
+        direction: 'outbound',
+        from_name: '',
+        from_address: 'hadeweix@outlook.com',
+        account_id: 1,
+        account_name: '',
+        account_email: 'hadeweix@outlook.com',
+      },
+      { showAccountTag: true, accounts: sameLocalAccounts, tr }
+    ) === '你（hadeweix@outlook.com）',
+    '引用同用户名不同后缀邮箱发出的消息时应展示完整邮箱消歧'
+  );
+  assert(
+    formatReplyQuoteSenderLabel(
+      {
+        direction: 'outbound',
+        from_name: '',
+        from_address: 'otheruser@gmail.com',
+        account_id: 3,
+        account_name: '',
+        account_email: 'otheruser@gmail.com',
+      },
+      { showAccountTag: true, accounts: sameLocalAccounts, tr }
+    ) === '你（otheruser）',
+    '引用用户名唯一的邮箱发出的消息时仅展示极简用户名'
+  );
 }
 
 console.log('✓ tgReplyQuote.test.ts passed');
