@@ -3865,6 +3865,15 @@ html.dark[data-mh-wallpaper="tg"] .tg-chat-wallpaper .dark\:bg-tg-bubble-out {
   will-change: transform, opacity;
 }
 
+/* 侧栏开合起手瞬间仅对当前活跃的少量滚筒节点启用短促柔和展平过渡，避免 0ms 硬弹回原尺寸 */
+[data-drum-relax="1"] {
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease-out !important;
+  backface-visibility: hidden;
+  will-change: transform, opacity;
+}
+
 .tg-left-pane-shell[data-collapsed="1"] .tg-chat-row-actions {
   display: none !important;
 }

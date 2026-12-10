@@ -188,6 +188,37 @@ export function computeAdaptiveDrumTransform(
   };
 }
 
+/**
+ * 按平滑增益 [0, 1] 混合滚筒景深形变，用于侧栏开合落定后的柔和缓入，消除 0ms 硬跳变。
+ */
+export function blendAdaptiveDrumByGain(
+  drum: AdaptiveDrumResult,
+  gain: number
+): AdaptiveDrumResult {
+  const g = clamp01(gain);
+  if (drum.isFlat || g <= 0.004) {
+    return {
+      isFlat: true,
+      signedEdgeFactor: 0,
+      scaleX: 1,
+      scaleY: 1,
+      pullYPx: 0,
+      opacity: 1,
+    };
+  }
+  if (g >= 0.996) {
+    return drum;
+  }
+  return {
+    isFlat: false,
+    signedEdgeFactor: drum.signedEdgeFactor * g,
+    scaleX: 1 + (drum.scaleX - 1) * g,
+    scaleY: 1 + (drum.scaleY - 1) * g,
+    pullYPx: drum.pullYPx * g,
+    opacity: 1 + (drum.opacity - 1) * g,
+  };
+}
+
 export interface MiniRailItemTransform {
   isIdleFlat: boolean;
   scaleX: number;
