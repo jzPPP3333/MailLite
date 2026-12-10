@@ -67,6 +67,10 @@ import {
   resolveAttachmentThumbPresetKey,
 } from '../utils/attachmentPreview';
 import {
+  cycleBubbleMaxHeightPreset,
+  resolveBubbleMaxHeightPresetKey,
+} from '../utils/bubbleHeight';
+import {
   formatUpdateBadgeHint,
   formatUpdateShortLabel,
 } from '../utils/updateAvailability';
@@ -171,9 +175,13 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
     defaultBodyMode,
     allowRemoteImages,
     attachmentThumbHeight,
+    bubbleMaxHeight,
+    collapseLongBubbles,
     setDefaultBodyMode,
     setAllowRemoteImages,
     setAttachmentThumbHeight,
+    setBubbleMaxHeight,
+    setCollapseLongBubbles,
   } = useMailDisplayPrefs();
   const { seamStyle, setSeamStyle } = useTGSeamStyle();
   const {
@@ -755,6 +763,66 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
         },
       },
       {
+        id: 'cmd-bubble-max-height',
+        keywords:
+          'bubble height collapse expand long message max height 气泡 高度 最大高度 折叠 展开 长邮件',
+        title: (() => {
+          const preset = resolveBubbleMaxHeightPresetKey(bubbleMaxHeight);
+          const presetLabelZh =
+            preset === 'compact'
+              ? '小'
+              : preset === 'standard'
+              ? '中'
+              : preset === 'large'
+              ? '大'
+              : '自定义';
+          const presetLabelEn =
+            preset === 'compact'
+              ? 'Small'
+              : preset === 'standard'
+              ? 'Medium'
+              : preset === 'large'
+              ? 'Large'
+              : 'Custom';
+          return tr(
+            `切换消息气泡最大高度（当前：${bubbleMaxHeight}px · ${presetLabelZh}）`,
+            `Cycle Message Bubble Max Height (Current: ${bubbleMaxHeight}px · ${presetLabelEn})`
+          );
+        })(),
+        subtitle: tr(
+          '在小 (320px)、中 (540px)、大 (840px) 间切换，或在系统设置中精确自定义高度',
+          'Cycle between Small (320px), Medium (540px), and Large (840px), or customize in Settings'
+        ),
+        icon: <MessageSquare className="w-4 h-4 text-tg-accent" />,
+        run: () => {
+          if (!collapseLongBubbles) setCollapseLongBubbles(true);
+          setBubbleMaxHeight(cycleBubbleMaxHeightPreset(bubbleMaxHeight));
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-toggle-collapse-long-bubbles',
+        keywords:
+          'expand full body collapse long message bubble 展开 完整 正文 折叠 长邮件 开关',
+        title: collapseLongBubbles
+          ? tr('切换为默认展开完整正文（关闭自动折叠）', 'Always Expand Long Message Bodies')
+          : tr('恢复默认折叠超长正文', 'Enable Auto-collapse for Long Bodies'),
+        subtitle: collapseLongBubbles
+          ? tr(
+              `当前超出 ${bubbleMaxHeight}px 会自动折叠；开启后长邮件直接完整展示`,
+              `Currently collapses bodies taller than ${bubbleMaxHeight}px; turn off to always show full text`
+            )
+          : tr(
+              `当前已完整展示长正文；开启后恢复按 ${bubbleMaxHeight}px 自动折叠`,
+              `Currently showing full long bodies; re-enable to collapse at ${bubbleMaxHeight}px`
+            ),
+        icon: <MessageSquare className="w-4 h-4 text-tg-accent" />,
+        run: () => {
+          setCollapseLongBubbles(!collapseLongBubbles);
+          onClose();
+        },
+      },
+      {
         id: 'cmd-sync-all',
         keywords: 'sync refresh 同步 刷新 收信',
         title: tr('立即同步全部邮箱', 'Sync All Mailboxes Now'),
@@ -1144,12 +1212,16 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
     defaultBodyMode,
     allowRemoteImages,
     attachmentThumbHeight,
+    bubbleMaxHeight,
+    collapseLongBubbles,
     isEn,
     tr,
     toggleLang,
     setDefaultBodyMode,
     setAllowRemoteImages,
     setAttachmentThumbHeight,
+    setBubbleMaxHeight,
+    setCollapseLongBubbles,
     wallpaperPrefs,
     wallpaperActive,
     cycleNextWallpaper,

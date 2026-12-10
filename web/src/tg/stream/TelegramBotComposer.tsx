@@ -303,7 +303,7 @@ export const TelegramBotComposer: React.FC<TelegramBotComposerProps> = ({
           </div>
         )}
 
-        <div className="rounded-[24px] tg-floating-island border border-black/[0.09] dark:border-white/[0.13] focus-within:border-tg-accent/40 dark:focus-within:border-tg-accent-soft/45 px-3.5 py-2.5 space-y-2">
+        <div className="rounded-[24px] tg-floating-island border border-black/[0.09] dark:border-white/[0.13] focus-within:border-tg-accent/50 dark:focus-within:border-tg-accent-soft/55 px-3.5 py-2.5 space-y-2">
           {/* 向导状态提示条 或 快捷筛选与操作胶囊坞 */}
           {wizardStep ? (
             <div className="flex items-center justify-between gap-2 px-1 text-[11.5px]">

@@ -137,11 +137,11 @@ export const VideoThumbnailPreview: React.FC<VideoThumbnailPreviewProps> = ({
       {/* 居中半透明毛玻璃播放按钮 */}
       <span
         className={`pointer-events-none absolute inset-0 flex items-center justify-center ${
-          frameReady ? 'bg-black/15 group-hover/attvid:bg-black/25' : ''
-        } transition-colors`}
+          frameReady ? 'bg-black/15 group-hover/attvid:bg-black/10' : ''
+        } transition-colors duration-150`}
       >
         <span
-          className={`rounded-full bg-slate-950/65 text-white border border-white/25 backdrop-blur-xs shadow-md flex items-center justify-center transition-transform duration-150 group-hover/attvid:scale-105 ${
+          className={`rounded-full bg-slate-950/65 text-white border border-white/25 backdrop-blur-xs shadow-md flex items-center justify-center transition-colors duration-150 group-hover/attvid:bg-slate-950/80 group-hover/attvid:border-white/45 ${
             variant === 'quote'
               ? 'w-5 h-5'
               : variant === 'compose'

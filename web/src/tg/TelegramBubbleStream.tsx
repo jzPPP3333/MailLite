@@ -215,9 +215,13 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     defaultBodyMode,
     allowRemoteImages,
     attachmentThumbHeight,
+    bubbleMaxHeight,
+    collapseLongBubbles,
     setDefaultBodyMode,
     setAllowRemoteImages,
     setAttachmentThumbHeight,
+    setBubbleMaxHeight,
+    setCollapseLongBubbles,
   } = useMailDisplayPrefs();
   const orderedMessages = useMemo(() => [...messagesDesc].reverse(), [messagesDesc]);
   const replyLookupIndex = useMemo(
@@ -2000,6 +2004,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         accounts={accounts} accountScopeId={accountScopeId} linkedAccountIds={linkedAccountIds} latestOTPMessage={latestOTPMessage}
         copiedId={copiedId} chatDisplayMode={chatDisplayMode} defaultBodyMode={defaultBodyMode}
         allowRemoteImages={allowRemoteImages} attachmentThumbHeight={attachmentThumbHeight}
+        bubbleMaxHeight={bubbleMaxHeight} collapseLongBubbles={collapseLongBubbles}
         searchBarOpen={searchBarOpen} chatSearch={chatSearch}
         inspectorOpen={inspectorOpen}
         activeUnreadBanner={activeUnreadBanner}
@@ -2012,6 +2017,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         onChangeDefaultBodyMode={(mode) => { setRichModeOverrideIds({}); setDefaultBodyMode(mode); }}
         onToggleAllowRemoteImages={() => setAllowRemoteImages(!allowRemoteImages)}
         onChangeAttachmentThumbHeight={setAttachmentThumbHeight}
+        onChangeBubbleMaxHeight={setBubbleMaxHeight}
+        onToggleCollapseLongBubbles={() => setCollapseLongBubbles(!collapseLongBubbles)}
         onToggleSearchBar={() => {
           if (searchBarOpen && chatSearch) onChatSearchChange('');
           setSearchBarOpen((v) => !v);
@@ -2236,6 +2243,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                 fullText: fullTextById[msg.id],
                 fullHTML: fullHTMLById[msg.id],
                 fullTransHTML: fullTransHTMLById[msg.id],
+                bubbleMaxHeight,
+                collapseLongBubbles,
+                variant: chatDisplayMode,
               });
               const visibleAttachments = filterVisibleMessageAttachments(msg.attachments);
               const hasBubbleBodySection = Boolean(
@@ -2553,6 +2563,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                         loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                         resolvedTheme={resolvedTheme}
                         allowRemoteImages={allowRemoteImages}
+                        bubbleMaxHeight={bubbleMaxHeight}
+                        collapseLongBubbles={collapseLongBubbles}
                         transErr={transErr}
                         copiedId={copiedId}
                         onToggleExpand={() => handleExpandText(msg, expanded)}
@@ -2634,6 +2646,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
                                 allowRemoteImages={allowRemoteImages}
+                                bubbleMaxHeight={bubbleMaxHeight}
+                                collapseLongBubbles={collapseLongBubbles}
                                 transErr={transErr}
                                 copiedId={copiedId}
                                 hideAttachments={true}
@@ -2891,6 +2905,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
                                 allowRemoteImages={allowRemoteImages}
+                                bubbleMaxHeight={bubbleMaxHeight}
+                                collapseLongBubbles={collapseLongBubbles}
                                 transErr={transErr}
                                 copiedId={copiedId}
                                 hideInlineOTPActions={headerMeta.isOTPBot}

@@ -136,7 +136,7 @@ function resolveTgAnchorTrackCoords(
   }
   if (seamMode === 'twin-islands') {
     return isMacWindowed
-      ? { top0: 8, right0: 12, top1: 52, right1: 21 }
+      ? { top0: 8, right0: 12, top1: 52, right1: 20 }
       : { top0: 12, right0: 12, top1: 10, right1: 14.5 };
   }
   return isMacWindowed
