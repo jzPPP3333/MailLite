@@ -265,7 +265,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [floatingDockHeight, setFloatingDockHeight] = useState(134);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = dockSlotRef.current;
     if (!el) return;
     const syncHeight = () => {
