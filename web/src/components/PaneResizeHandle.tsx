@@ -843,8 +843,61 @@ function writeDirectDomScrubFrame(
   }
 }
 
+const settlingRafMap = new WeakMap<HTMLElement, number>();
+
+function clearPendingMorphSettling(
+  el: HTMLElement | null,
+  datasetKey: 'morphSettling' | 'inspectorSettling'
+): void {
+  if (!el) return;
+  const prevRaf = settlingRafMap.get(el);
+  if (prevRaf !== undefined && typeof window !== 'undefined') {
+    window.cancelAnimationFrame(prevRaf);
+    settlingRafMap.delete(el);
+  }
+  delete el.dataset[datasetKey];
+}
+
+function armMorphSettling(
+  el: HTMLElement | null,
+  datasetKey: 'morphSettling' | 'inspectorSettling'
+): void {
+  if (!el) return;
+  const prevRaf = settlingRafMap.get(el);
+  if (prevRaf !== undefined && typeof window !== 'undefined') {
+    window.cancelAnimationFrame(prevRaf);
+    settlingRafMap.delete(el);
+  }
+  el.dataset[datasetKey] = '1';
+}
+
+function releaseMorphSettlingAfterCommit(
+  el: HTMLElement | null,
+  datasetKey: 'morphSettling' | 'inspectorSettling'
+): void {
+  if (!el) return;
+  // 在过渡禁言标记生效期间强制提交一次最终稳态样式，确保 grid-template-rows / width / transform 零过渡直接落锁
+  void el.offsetWidth;
+  if (
+    typeof window === 'undefined' ||
+    typeof window.requestAnimationFrame !== 'function'
+  ) {
+    delete el.dataset[datasetKey];
+    return;
+  }
+  const raf1 = window.requestAnimationFrame(() => {
+    const raf2 = window.requestAnimationFrame(() => {
+      settlingRafMap.delete(el);
+      delete el.dataset[datasetKey];
+    });
+    settlingRafMap.set(el, raf2);
+  });
+  settlingRafMap.set(el, raf1);
+}
+
 /**
- * 弹簧精确抵达终点帧时：先同步对齐最终 collapsed 属性，再原子清理临时内联样式，确保 0 帧闪跳
+ * 弹簧精确抵达终点帧时：先挂过渡静默标记再对齐最终 collapsed 属性并清理内联样式，
+ * 随后跨 React 提交帧解除静默，彻底杜绝子栏 grid-template-rows 与过渡属性二次重播闪弹
  */
 function finalizeDirectDomScrub(
   ctx: TargetDomContext,
@@ -861,6 +914,7 @@ function finalizeDirectDomScrub(
 
   if (slot === 'tg-left' || slot === 'classic-left') {
     if (!paneEl) return;
+    armMorphSettling(paneEl, 'morphSettling');
     const widthVar =
       slot === 'tg-left' ? '--mh-tg-left-w' : '--mh-classic-left-w';
     paneEl.dataset.collapsed = targetCollapsed ? '1' : '0';
@@ -963,6 +1017,7 @@ function finalizeDirectDomScrub(
       paneEl.style.removeProperty('--mh-morph-veil-opacity');
       paneEl.style.removeProperty('--mh-rail-dock-h');
     }
+    releaseMorphSettlingAfterCommit(paneEl, 'morphSettling');
   } else if (slot === 'classic-list') {
     if (!paneEl) return;
     paneEl.style.width = '';
@@ -974,6 +1029,7 @@ function finalizeDirectDomScrub(
     }
   } else if (slot === 'tg-right') {
     if (!stageEl) return;
+    armMorphSettling(stageEl, 'inspectorSettling');
     if (ctx.paneEl) {
       ctx.paneEl.style.width = '';
       ctx.paneEl.style.transform = '';
@@ -993,6 +1049,7 @@ function finalizeDirectDomScrub(
     }
     delete stageEl.dataset.inspectorScrub;
     stageEl.style.removeProperty('--mh-inspector-live-w');
+    releaseMorphSettlingAfterCommit(stageEl, 'inspectorSettling');
   }
 }
 
@@ -1097,6 +1154,8 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
         dataHookAttr,
         snap.bounds.railWidth ?? 64
       );
+      clearPendingMorphSettling(domCtx.paneEl, 'morphSettling');
+      clearPendingMorphSettling(domCtx.stageEl, 'inspectorSettling');
       const canCollapse = Boolean(snap.onChangeCollapsed);
 
       // 若半途抓住了尚未落定的物理弹簧，直接从弹簧当前的真实屏幕位置无缝接管，零跳帧！
@@ -1193,16 +1252,23 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
           ? SNAP_COLLAPSE_SPRING
           : SNAP_EXPAND_SPRING;
 
-        // 允许微过冲呼吸边界（窄轨收起下探最多 3px 缓冲，展开弹开上探最多 +18px 弹性）
-        const minClamp = params.targetCollapsed
-          ? Math.max(0, domCtx.actualRailWidth - 3)
-          : Math.max(0, domCtx.actualRailWidth);
-        const maxClamp = latestBounds.maxWidth + 18;
+        // 收起态严守 actualRailWidth 硬底线不负向下探、不反弹；展开态仅允许柔和上探弹性边界
+        const railFloor = Math.max(0, domCtx.actualRailWidth);
+        const minClamp = railFloor;
+        const maxClamp = params.targetCollapsed
+          ? Math.max(params.fromWidth, latestBounds.maxWidth)
+          : latestBounds.maxWidth + 18;
+        const effectiveInitialVelocity =
+          params.targetCollapsed &&
+          params.fromWidth <= railFloor + 0.35 &&
+          params.velocityPxPerSec <= 0
+            ? 0
+            : params.velocityPxPerSec;
 
         activeSpringRef.current = animatePaneSpring({
           from: params.fromWidth,
           to: params.targetWidth,
-          initialVelocityPxPerSec: params.velocityPxPerSec,
+          initialVelocityPxPerSec: effectiveInitialVelocity,
           config: springConfig,
           minClamp,
           maxClamp,
@@ -1328,6 +1394,14 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
             canCollapse,
           });
 
+          const inNormalResizeBand =
+            !decision.targetCollapsed &&
+            latestLiveWidth >= latestBounds.minWidth &&
+            latestLiveWidth <= latestBounds.maxWidth;
+          const releaseVelocityPxPerSec = inNormalResizeBand
+            ? 0
+            : signedVelPxPerSec;
+
           activeScrubSessionRef.current = {
             domCtx,
             fallbackCollapsed: decision.targetCollapsed,
@@ -1338,7 +1412,7 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
             targetWidth: decision.targetPhysicalWidth,
             targetCollapsed: decision.targetCollapsed,
             finalWidthToPersist: decision.finalExpandedWidth,
-            velocityPxPerSec: signedVelPxPerSec,
+            velocityPxPerSec: releaseVelocityPxPerSec,
           });
         } else if (
           mode === 'commit' &&
@@ -1459,6 +1533,8 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
         dataHookAttr,
         snap.bounds.railWidth ?? 64
       );
+      clearPendingMorphSettling(domCtx.paneEl, 'morphSettling');
+      clearPendingMorphSettling(domCtx.stageEl, 'inspectorSettling');
       const fromW =
         domCtx.paneEl?.getBoundingClientRect().width ||
         (snap.collapsed

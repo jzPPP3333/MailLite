@@ -13,10 +13,10 @@ export interface SpringConfig {
   restVelocityPxPerSec?: number;
 }
 
-/** 收起入坞弹簧（阻尼比 ζ ≈ 0.86：干脆利落收束 + 极克制的磁吸柔缓冲落座） */
+/** 收起入坞弹簧（临界阻尼 ζ ≈ 1.035：干脆收束并精准落座，彻底零过冲零回弹） */
 export const SNAP_COLLAPSE_SPRING: SpringConfig = {
-  stiffness: 460,
-  damping: 35,
+  stiffness: 480,
+  damping: 43,
   mass: 0.9,
   restDisplacementPx: 0.35,
   restVelocityPxPerSec: 8,
@@ -157,7 +157,28 @@ export function animatePaneSpring(params: {
     curPos = next.position;
     curVel = next.velocityPxPerSec;
 
-    if (next.done) {
+    // 边界硬墙碰撞吸能：触及 minClamp / maxClamp 且速度继续朝墙外冲时，直接夹紧坐标并吸收多余动量，
+    // 彻底杜绝隐藏坐标深潜墙外蓄力后把分栏反向弹回
+    if (params.minClamp !== undefined && curPos <= params.minClamp) {
+      curPos = params.minClamp;
+      if (curVel < 0) {
+        curVel = 0;
+      }
+    }
+    if (params.maxClamp !== undefined && curPos >= params.maxClamp) {
+      curPos = params.maxClamp;
+      if (curVel > 0) {
+        curVel = 0;
+      }
+    }
+
+    const restDisp = params.config.restDisplacementPx ?? 0.35;
+    const restVel = params.config.restVelocityPxPerSec ?? 8;
+    const settledAtWall =
+      Math.abs(curPos - params.to) <= restDisp &&
+      Math.abs(curVel) <= restVel;
+
+    if (next.done || settledAtWall) {
       rafId = null;
       params.onUpdate(params.to);
       params.onComplete();
