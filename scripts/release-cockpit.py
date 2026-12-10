@@ -225,7 +225,7 @@ def _default_publish_steps() -> list[dict[str, Any]]:
         {"id": "bump", "title": "同步全仓版本锚点并盖章 CHANGELOG 发布日期", "status": "idle", "detail": "", "output": ""},
         {"id": "commit_tag", "title": "生成发版提交、对齐 main 主干并创建版本 Tag", "status": "idle", "detail": "", "output": ""},
         {"id": "push", "title": "推送 dev / main / Tag 至 GitHub 触发 Release 构建", "status": "idle", "detail": "", "output": ""},
-        {"id": "reload", "title": "平滑热更新本机 18888 服务并快进对齐空闲工位", "status": "idle", "detail": "", "output": ""},
+        {"id": "reload", "title": "快进对齐空闲子工位（保留本机 18888 以测试应用内自动更新）", "status": "idle", "detail": "", "output": ""},
     ]
 
 
@@ -1559,7 +1559,7 @@ def build_dispatch_prompt_text(
             "  2. 完成修改、必要验证及本工位专属预览热更新。",
             f"  3. 完成后将主仓库 {TODO_PATH} 中对应本条任务更新为 [x]。",
             (
-                "  4. 主线测试通过后执行 make reload 平滑热更新本机常驻服务。"
+                "  4. 主线测试通过后提交并保留本机 18888 / MailLite.app 原状（勿自动执行 make reload）。"
                 if st["branch"] == "dev"
                 else f"  4. 在 {st['branch']} 分支 git commit 提交，并按 AGENTS.md 规范移交主线 dev 会话审核合入。"
             ),
@@ -2899,7 +2899,7 @@ def collect_pending_sub_branches() -> list[dict[str, Any]]:
                 "1. 先核查主线当前工作区是否干净（如有未提交的独立改动请先妥善隔离或提交，严禁混改丢失）。" + dep_tip,
                 f"2. 运行增量代码审查（如已配置 OCR：`ocr delegate preview --from dev --to {item['branch']}`）并检视 `git diff dev...{item['branch']}`。",
                 "3. 执行前端构建单测、Go `-race` 竞态单测与单文件生产二进制编译校验。",
-                f"4. 验证无误后执行 `git merge --no-ff {item['branch']}` 合入 `dev`，并运行 `make reload` 平滑热更新本机 18888 服务。",
+                f"4. 验证无误后执行 `git merge --no-ff {item['branch']}` 合入 `dev` 并对齐空闲工位（勿自动执行 `make reload` 覆盖本机桌面端）。",
             ]
         )
 
@@ -4780,13 +4780,13 @@ def start_publish_pipeline(target_version: str, confirmed: bool) -> tuple[dict[s
             return
         _set_step("push", "pass", f"已推送至 origin，GitHub Actions 正在构建 {clean_tag} 跨平台发布产物", out)
 
-        # Step 5: make reload + release-radar.sh sync
-        _set_step("reload", "running", "正在执行 make reload 平滑热更新本机 18888 服务...")
-        ok, out = _run_shell_step("make reload && sh ./scripts/release-radar.sh sync", timeout=240.0)
+        # Step 5: release-radar.sh sync（不自动执行 make reload，保留本机 MailLite.app 供应用内自动更新实测）
+        _set_step("reload", "running", "正在快进对齐空闲子工位（已跳过本机热更新以便测试应用内自动更新）...")
+        ok, out = _run_shell_step("sh ./scripts/release-radar.sh sync", timeout=120.0)
         if not ok:
-            _fail_pipeline("reload", "远端已发版成功，但本机 18888 热更新返回非零状态", out)
+            _fail_pipeline("reload", "远端已发版成功，但对齐空闲子工位返回非零状态", out)
             return
-        _set_step("reload", "pass", "本机 18888 已平滑热更新至新版本，空闲子工位已对齐", out)
+        _set_step("reload", "pass", "空闲子工位已对齐；本机 MailLite.app / 18888 保持原版以供测试应用内自动更新", out)
 
         with _PUBLISH_LOCK:
             _PUBLISH_STATE["running"] = False
@@ -6565,7 +6565,7 @@ function buildDispatchPrompt(item) {
     `  1. 开工前请先检查当前会话的工作区目录是否为 ${st.path}；如果不是，请立即提醒我切换到 ${st.wtName} 工作区会话再执行，严禁在其他分支顺手混改。`,
     `  2. 修改完成并通过必要验证及本工位热更新后，请将 ${rootPath ? rootPath + "/TODO.md" : "TODO.md"} 中对应条目勾选为 [x]。`,
     st.branch === "dev"
-      ? `  3. 确认主线测试通过并执行 make reload 热更新。`
+      ? `  3. 确认主线测试通过并提交（勿自动执行 make reload 覆盖本机桌面端）。`
       : `  3. 在 ${st.branch} 分支完成 git commit，并按 AGENTS.md 规范移交主线 dev 会话审核合入。`,
   ].join("\n");
 }
@@ -8483,7 +8483,7 @@ function renderPublishView() {
           1. 运行 <code class="inline-code">./scripts/bump-version.sh ${esc(chosenTag)}</code> 更新全仓 10 处版本锚点并将 <code class="inline-code">CHANGELOG.md</code> 盖章为 <code class="inline-code">${esc(chosenTag)}</code>；<br/>
           2. 生成发版提交，快进对齐 <code class="inline-code">main</code> 主干并创建签名标签 <code class="inline-code">${esc(chosenTag)}</code>；<br/>
           3. 推送 <code class="inline-code">origin dev main ${esc(chosenTag)}</code>（自动触发 GitHub Release 双版本跨平台构建与 GHCR 镜像发布）；<br/>
-          4. 执行 <code class="inline-code">make reload</code> 平滑热更新本机 <code class="inline-code">18888</code> 生产服务并对齐空闲子工位。
+          4. 仅对齐空闲子工位，不自动覆盖本机 <code class="inline-code">MailLite.app</code> / <code class="inline-code">18888</code>（方便通过软件内建自动更新实测升级）。
         </div>
         <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;">
           <button type="button" class="action-btn" id="btnCancelPublishConfirm">取消</button>
