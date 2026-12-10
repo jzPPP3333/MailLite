@@ -2272,8 +2272,10 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-capsule-overlay,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-pinned-rows-group,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-pinned-tray-card,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-pinned-fold-btn,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-pinned-fold-chevron-wrap,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-pinned-dock-hairline,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-scene-header-btn,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-pane-list-track,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-row-detail-col,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-list-full-only,
@@ -2301,6 +2303,21 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
   }
 
   .classic-sidebar-shell[data-morph-scrub="1"] {
+    transition: none !important;
+  }
+
+  /* 拖拽/弹簧落定切换至最终稳态时的零过渡提交帧：禁止 CSS transition 二次重播（消除副栏/窄轨工具座与列表闪弹） */
+  .tg-left-pane-shell[data-morph-settling="1"],
+  .tg-left-pane-shell[data-morph-settling="1"] *,
+  .classic-sidebar-shell[data-morph-settling="1"],
+  .classic-sidebar-shell[data-morph-settling="1"] *,
+  [data-tg-room-stage="1"][data-inspector-settling="1"] .tg-inspector-floating-drawer,
+  [data-tg-room-stage="1"][data-inspector-settling="1"] .tg-stream-header,
+  [data-tg-room-stage="1"][data-inspector-settling="1"] .tg-stream-content-col,
+  [data-tg-room-stage="1"][data-inspector-settling="1"] .tg-dock-shrinkable-island,
+  [data-tg-room-stage="1"][data-inspector-settling="1"] .tg-header-pinned-bar,
+  [data-tg-room-stage="1"][data-inspector-settling="1"] .tg-unread-jump-bar,
+  [data-tg-room-stage="1"][data-inspector-settling="1"] .tg-channel-error-bar {
     transition: none !important;
   }
 }
