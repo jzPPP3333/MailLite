@@ -43,8 +43,10 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
   const {
     attachmentThumbHeight,
     bubbleMaxHeight,
+    collapseLongBubbles,
     setAttachmentThumbHeight,
     setBubbleMaxHeight,
+    setCollapseLongBubbles,
   } = useMailDisplayPrefs();
   const { seamStyle, setSeamStyle } = useTGSeamStyle();
 
@@ -411,7 +413,8 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
           </label>
           <div className="flex items-center bg-slate-100 dark:bg-tg-input p-1 rounded-xl">
             {BUBBLE_MAX_HEIGHT_PRESETS.map((preset) => {
-              const active = activeBubbleHeightPreset === preset.key;
+              const active =
+                collapseLongBubbles && activeBubbleHeightPreset === preset.key;
               const label =
                 preset.key === 'compact'
                   ? tr('小', 'Small')
@@ -422,7 +425,10 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
                 <button
                   key={preset.key}
                   type="button"
-                  onClick={() => setBubbleMaxHeight(preset.height)}
+                  onClick={() => {
+                    if (!collapseLongBubbles) setCollapseLongBubbles(true);
+                    setBubbleMaxHeight(preset.height);
+                  }}
                   title={`${label} (${preset.height}px)`}
                   className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                     active
@@ -437,8 +443,35 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
           </div>
         </div>
 
-        <div className="rounded-xl bg-slate-50/90 dark:bg-tg-input/70 border border-slate-200/80 dark:border-tg-border px-3 py-2.5 space-y-2">
-          <div className="flex items-center gap-2.5">
+        <div className="rounded-xl bg-slate-50/90 dark:bg-tg-input/70 border border-slate-200/80 dark:border-tg-border px-3 py-2.5 space-y-2.5">
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
+              {tr('默认展开完整正文（不自动折叠）', 'Always expand full body (disable auto-collapse)')}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={!collapseLongBubbles}
+              onClick={() => setCollapseLongBubbles(!collapseLongBubbles)}
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                !collapseLongBubbles
+                  ? 'bg-tg-accent'
+                  : 'bg-slate-300 dark:bg-slate-600'
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                  !collapseLongBubbles ? 'translate-x-4.5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </label>
+
+          <div
+            className={`flex items-center gap-2.5 transition-opacity ${
+              collapseLongBubbles ? '' : 'opacity-45'
+            }`}
+          >
             <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
               {BUBBLE_MAX_HEIGHT_MIN}px
             </span>
@@ -449,12 +482,13 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
               max={BUBBLE_MAX_HEIGHT_MAX}
               step={BUBBLE_MAX_HEIGHT_STEP}
               value={bubbleMaxHeight}
+              disabled={!collapseLongBubbles}
               onChange={(e) => setBubbleMaxHeight(Number(e.target.value))}
               aria-label={tr(
                 '自定义消息气泡最大高度（像素）',
                 'Custom message bubble max height in pixels'
               )}
-              className="flex-1 h-1.5 rounded-lg accent-blue-600 dark:accent-sky-400 cursor-pointer"
+              className="flex-1 h-1.5 rounded-lg accent-blue-600 dark:accent-sky-400 cursor-pointer disabled:cursor-not-allowed"
             />
             <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
               {BUBBLE_MAX_HEIGHT_MAX}px
@@ -465,6 +499,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
                 type="text"
                 inputMode="numeric"
                 value={bubbleHeightDraft}
+                disabled={!collapseLongBubbles}
                 onChange={(e) => {
                   const cleaned = e.target.value.replace(/[^\d]/g, '').slice(0, 4);
                   setBubbleHeightDraft(cleaned);
@@ -487,14 +522,14 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
                   }
                 }}
                 aria-label={tr('气泡最大高度像素值', 'Bubble max height in pixels')}
-                className="w-10 bg-transparent text-right text-xs font-semibold text-slate-800 dark:text-slate-100 tabular-nums outline-none"
+                className="w-10 bg-transparent text-right text-xs font-semibold text-slate-800 dark:text-slate-100 tabular-nums outline-none disabled:cursor-not-allowed"
               />
               <span className="ml-0.5 text-[11px] text-slate-400 dark:text-slate-500 select-none">
                 px
               </span>
             </div>
 
-            {bubbleMaxHeight !== BUBBLE_MAX_HEIGHT_DEFAULT && (
+            {collapseLongBubbles && bubbleMaxHeight !== BUBBLE_MAX_HEIGHT_DEFAULT && (
               <button
                 type="button"
                 onClick={() => setBubbleMaxHeight(BUBBLE_MAX_HEIGHT_DEFAULT)}
@@ -511,10 +546,15 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
           </div>
 
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-            {tr(
-              '控制 TeleMail 长邮件气泡默认折叠高度（同时适用于富文本与纯文本），超出后显示“展开全文”。',
-              'Sets default collapsed height for long messages in TeleMail (both rich and plain text); longer messages show an expand button.'
-            )}
+            {collapseLongBubbles
+              ? tr(
+                  '控制 TeleMail 长邮件气泡默认折叠高度（同时适用于富文本与纯文本），超出后显示“展开全文”。',
+                  'Sets default collapsed height for long messages in TeleMail (both rich and plain text); longer messages show an expand button.'
+                )
+              : tr(
+                  '已开启默认展开完整正文，长邮件气泡不再按高度自动折叠（超大邮件仍可按需加载全文）。',
+                  'Auto-collapse is off: long message bubbles render in full by default (very large server-truncated emails still load on demand).'
+                )}
           </p>
         </div>
       </div>

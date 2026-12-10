@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle, ArrowDown, ArrowLeft, BellOff, Check, CheckCheck, ChevronDown, Code2,
-  FileText, Filter, Image as ImageIcon, KeyRound, LayoutList, ListFilter,
+  FileText, Filter, FoldVertical, Image as ImageIcon, KeyRound, LayoutList, ListFilter,
   MailOpen, MessageSquare, PanelRight, RefreshCw, Search,
-  ShieldCheck, SlidersHorizontal, X,
+  ShieldCheck, SlidersHorizontal, UnfoldVertical, X,
 } from 'lucide-react';
 import type { Account, ChatBubbleMessage, SenderThread } from '../../api/client';
 import { getProviderDotColor } from '../../components/ProviderBadge';
@@ -198,6 +198,7 @@ interface TelegramStreamHeaderProps {
   allowRemoteImages: boolean;
   attachmentThumbHeight: number;
   bubbleMaxHeight: number;
+  collapseLongBubbles: boolean;
   searchBarOpen: boolean;
   chatSearch: string;
   inspectorOpen: boolean;
@@ -215,6 +216,7 @@ interface TelegramStreamHeaderProps {
   onToggleAllowRemoteImages: () => void;
   onChangeAttachmentThumbHeight: (height: number) => void;
   onChangeBubbleMaxHeight: (height: number) => void;
+  onToggleCollapseLongBubbles: () => void;
   onToggleSearchBar: () => void;
   onCloseSearchBar: () => void;
   onChatSearchChange: (q: string) => void;
@@ -229,11 +231,11 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
     activeChat, meta, currentSenderThread, accounts, accountScopeId,
     linkedAccountIds,
     latestOTPMessage, copiedId, chatDisplayMode, defaultBodyMode,
-    allowRemoteImages, attachmentThumbHeight, bubbleMaxHeight, searchBarOpen, chatSearch, inspectorOpen,
+    allowRemoteImages, attachmentThumbHeight, bubbleMaxHeight, collapseLongBubbles, searchBarOpen, chatSearch, inspectorOpen,
     activeUnreadBanner, showUnreadJumpBar, onBackMobile,
     onOpenPalette, onToggleInspector, onChangeAccountScope,
     onCopyHeaderOTP, onChangeChatDisplayMode, onChangeDefaultBodyMode,
-    onToggleAllowRemoteImages, onChangeAttachmentThumbHeight, onChangeBubbleMaxHeight, onToggleSearchBar, onCloseSearchBar,
+    onToggleAllowRemoteImages, onChangeAttachmentThumbHeight, onChangeBubbleMaxHeight, onToggleCollapseLongBubbles, onToggleSearchBar, onCloseSearchBar,
     onChatSearchChange, onMarkChatAllRead, onSyncAccount, onEditAccount,
     onJumpToFirstUnread,
   } = props;
@@ -727,7 +729,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                 <div className="px-2.5 py-1 flex items-center justify-between gap-2 text-[10.5px] font-semibold text-[#8e8e93]">
                   <span>{tr('气泡高度', 'Bubble Height')}</span>
                   <span className="font-mono font-normal tabular-nums text-[#8e8e93]/90">
-                    {bubbleMaxHeight}px
+                    {collapseLongBubbles ? `${bubbleMaxHeight}px` : tr('完整展开', 'Full')}
                   </span>
                 </div>
                 <div
@@ -736,7 +738,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                   className="grid grid-cols-3 gap-1 p-1"
                 >
                   {BUBBLE_MAX_HEIGHT_PRESETS.map((preset) => {
-                    const active = activeBubbleHeightPreset === preset.key;
+                    const active = collapseLongBubbles && activeBubbleHeightPreset === preset.key;
                     const label =
                       preset.key === 'compact'
                         ? tr('小', 'Small')
@@ -748,7 +750,10 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                         key={preset.key}
                         type="button"
                         aria-pressed={active}
-                        onClick={() => onChangeBubbleMaxHeight(preset.height)}
+                        onClick={() => {
+                          if (!collapseLongBubbles) onToggleCollapseLongBubbles();
+                          onChangeBubbleMaxHeight(preset.height);
+                        }}
                         title={`${label} · ${preset.height}px`}
                         className={`px-2 py-1.5 rounded-xl flex items-center justify-center font-medium transition-colors cursor-pointer ${
                           active
@@ -761,6 +766,24 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                     );
                   })}
                 </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={!collapseLongBubbles}
+                  onClick={onToggleCollapseLongBubbles}
+                  className="w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    {collapseLongBubbles ? (
+                      <FoldVertical className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted" />
+                    ) : (
+                      <UnfoldVertical className="w-3.5 h-3.5 text-tg-accent" />
+                    )}
+                    <span>{tr('默认展开完整正文', 'Always Expand Long Body')}</span>
+                  </span>
+                  {!collapseLongBubbles && <Check className="w-3.5 h-3.5 text-tg-accent shrink-0" />}
+                </button>
 
                 <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
                 <button

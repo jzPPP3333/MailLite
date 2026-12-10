@@ -176,10 +176,12 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
     allowRemoteImages,
     attachmentThumbHeight,
     bubbleMaxHeight,
+    collapseLongBubbles,
     setDefaultBodyMode,
     setAllowRemoteImages,
     setAttachmentThumbHeight,
     setBubbleMaxHeight,
+    setCollapseLongBubbles,
   } = useMailDisplayPrefs();
   const { seamStyle, setSeamStyle } = useTGSeamStyle();
   const {
@@ -793,7 +795,30 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
         ),
         icon: <MessageSquare className="w-4 h-4 text-tg-accent" />,
         run: () => {
+          if (!collapseLongBubbles) setCollapseLongBubbles(true);
           setBubbleMaxHeight(cycleBubbleMaxHeightPreset(bubbleMaxHeight));
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-toggle-collapse-long-bubbles',
+        keywords:
+          'expand full body collapse long message bubble 展开 完整 正文 折叠 长邮件 开关',
+        title: collapseLongBubbles
+          ? tr('切换为默认展开完整正文（关闭自动折叠）', 'Always Expand Long Message Bodies')
+          : tr('恢复默认折叠超长正文', 'Enable Auto-collapse for Long Bodies'),
+        subtitle: collapseLongBubbles
+          ? tr(
+              `当前超出 ${bubbleMaxHeight}px 会自动折叠；开启后长邮件直接完整展示`,
+              `Currently collapses bodies taller than ${bubbleMaxHeight}px; turn off to always show full text`
+            )
+          : tr(
+              `当前已完整展示长正文；开启后恢复按 ${bubbleMaxHeight}px 自动折叠`,
+              `Currently showing full long bodies; re-enable to collapse at ${bubbleMaxHeight}px`
+            ),
+        icon: <MessageSquare className="w-4 h-4 text-tg-accent" />,
+        run: () => {
+          setCollapseLongBubbles(!collapseLongBubbles);
           onClose();
         },
       },
@@ -1188,6 +1213,7 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
     allowRemoteImages,
     attachmentThumbHeight,
     bubbleMaxHeight,
+    collapseLongBubbles,
     isEn,
     tr,
     toggleLang,
@@ -1195,6 +1221,7 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
     setAllowRemoteImages,
     setAttachmentThumbHeight,
     setBubbleMaxHeight,
+    setCollapseLongBubbles,
     wallpaperPrefs,
     wallpaperActive,
     cycleNextWallpaper,

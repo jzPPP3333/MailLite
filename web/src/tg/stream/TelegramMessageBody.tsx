@@ -51,6 +51,7 @@ export function resolveMessageBodyState(params: {
   fullHTML?: string;
   fullTransHTML?: string;
   bubbleMaxHeight?: number;
+  collapseLongBubbles?: boolean;
   variant?: 'card' | 'bubble';
 }): ResolvedMessageBodyState {
   const {
@@ -63,6 +64,7 @@ export function resolveMessageBodyState(params: {
     fullHTML,
     fullTransHTML,
     bubbleMaxHeight = BUBBLE_MAX_HEIGHT_DEFAULT,
+    collapseLongBubbles = true,
     variant = 'bubble',
   } = params;
 
@@ -86,17 +88,19 @@ export function resolveMessageBodyState(params: {
 
   const visualCharLen = estimateBubbleVisualLength(rawBody);
   const isServerTruncated = Boolean(
-    msg.text_truncated ||
-      (msg.html_truncated && effectiveBodyMode !== 'plain' && !activeRichHTML)
+    (msg.text_truncated && fullText === undefined) ||
+      (msg.html_truncated && fullHTML === undefined && effectiveBodyMode !== 'plain' && !activeRichHTML)
   );
   const isLongText = Boolean(
-    visualCharLen > collapseMetrics.plainCharTrigger ||
-      lineCount > collapseMetrics.plainLineTrigger ||
-      isServerTruncated
+    isServerTruncated ||
+      (collapseLongBubbles &&
+        (visualCharLen > collapseMetrics.plainCharTrigger ||
+          lineCount > collapseMetrics.plainLineTrigger))
   );
 
-  // 未展开时仅对超长文本施加宽松 DOM 渲染上限，实际可见高度由容器 maxHeight 精确裁切
+  // 未展开且开启自动折叠时仅对超长文本施加宽松 DOM 渲染上限，实际可见高度由容器 maxHeight 精确裁切
   const displayedText =
+    collapseLongBubbles &&
     !expanded &&
     (lineCount > collapseMetrics.plainSafeLineCap || rawBody.length > collapseMetrics.plainSafeCharCap)
       ? rawBody
@@ -293,6 +297,7 @@ interface TelegramMessageBodyProps {
   resolvedTheme: ResolvedTheme;
   allowRemoteImages: boolean;
   bubbleMaxHeight?: number;
+  collapseLongBubbles?: boolean;
   transErr?: string;
   copiedId: string | number | null;
   hideInlineOTPActions?: boolean;
@@ -309,6 +314,7 @@ interface TelegramMessageBodyProps {
 export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
   variant, isOutbound = false, msg, bodyState, expanded, hasCachedFullHTML, loadingFullContent,
   resolvedTheme, allowRemoteImages, bubbleMaxHeight = BUBBLE_MAX_HEIGHT_DEFAULT,
+  collapseLongBubbles = true,
   transErr, copiedId, hideInlineOTPActions = false,
   hideAttachments = false, onToggleExpand,
   onContentResize, onCopyTextWithKey, onChangeModeOverride, onOpenHTMLModal,
@@ -333,7 +339,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
   const [isPlainMeasuredLong, setIsPlainMeasuredLong] = useState<boolean>(isLongText);
 
   useLayoutEffect(() => {
-    if (showNativeRich || !displayedText) {
+    if (showNativeRich || !displayedText || !collapseLongBubbles) {
       setIsPlainMeasuredLong(false);
       return;
     }
@@ -359,12 +365,16 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
   }, [
     showNativeRich,
     displayedText,
+    collapseLongBubbles,
     isLongText,
     isServerTruncated,
     collapseMetrics.triggerHeight,
   ]);
 
-  const showPlainCollapse = Boolean(isServerTruncated || isPlainMeasuredLong);
+  const needsServerFullHTML = Boolean(msg.html_truncated && !hasCachedFullHTML);
+  const showPlainCollapse = Boolean(
+    isServerTruncated || (collapseLongBubbles && isPlainMeasuredLong)
+  );
   const shouldClampPlain = showPlainCollapse && !expanded;
   const smartActionLink = useMemo(
     () =>
@@ -414,8 +424,9 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
             attachments={msg.attachments}
             resolvedTheme={resolvedTheme}
             allowRemoteImages={allowRemoteImages}
+            collapsible={collapseLongBubbles || needsServerFullHTML}
             expanded={expanded}
-            forceCollapsible={Boolean(msg.html_truncated && !hasCachedFullHTML)}
+            forceCollapsible={needsServerFullHTML}
             loadingFullContent={loadingFullContent}
             collapseMaxHeight={collapseMetrics.maxHeight}
             collapseTriggerHeight={collapseMetrics.triggerHeight}

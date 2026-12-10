@@ -15,6 +15,7 @@ const LEGACY_PREFER_RICH_KEY = 'mh_prefer_rich_mail';
 const ALLOW_REMOTE_IMAGES_KEY = 'mh_allow_remote_images';
 const ATTACHMENT_THUMB_HEIGHT_KEY = 'mh_attachment_thumb_height';
 const BUBBLE_MAX_HEIGHT_KEY = 'mh_bubble_max_height';
+const COLLAPSE_LONG_BUBBLES_KEY = 'mh_collapse_long_bubbles';
 const MAIL_PREFS_EVENT = 'mh:mail-prefs-change';
 
 export interface MailDisplayPrefs {
@@ -22,6 +23,7 @@ export interface MailDisplayPrefs {
   allowRemoteImages: boolean;
   attachmentThumbHeight: number;
   bubbleMaxHeight: number;
+  collapseLongBubbles: boolean;
 }
 
 function normalizeBodyMode(raw: string | null, legacyRich: string | null): DefaultMailBodyMode {
@@ -41,12 +43,15 @@ export function readMailDisplayPrefs(): MailDisplayPrefs {
     const rawImg = localStorage.getItem(ALLOW_REMOTE_IMAGES_KEY);
     const rawThumbH = localStorage.getItem(ATTACHMENT_THUMB_HEIGHT_KEY);
     const rawBubbleH = localStorage.getItem(BUBBLE_MAX_HEIGHT_KEY);
+    const rawCollapse = localStorage.getItem(COLLAPSE_LONG_BUBBLES_KEY);
     return {
       defaultBodyMode: normalizeBodyMode(rawMode, legacyRich),
       // 默认开启外链图片展示
       allowRemoteImages: rawImg === null ? true : rawImg !== '0',
       attachmentThumbHeight: normalizeAttachmentThumbHeight(rawThumbH),
       bubbleMaxHeight: normalizeBubbleMaxHeight(rawBubbleH),
+      // 默认开启超长正文自动折叠，保持历史行为一致
+      collapseLongBubbles: rawCollapse === null ? true : rawCollapse !== '0',
     };
   } catch {
     return {
@@ -54,6 +59,7 @@ export function readMailDisplayPrefs(): MailDisplayPrefs {
       allowRemoteImages: true,
       attachmentThumbHeight: ATTACHMENT_THUMB_HEIGHT_DEFAULT,
       bubbleMaxHeight: BUBBLE_MAX_HEIGHT_DEFAULT,
+      collapseLongBubbles: true,
     };
   }
 }
@@ -79,6 +85,10 @@ export function writeMailDisplayPrefs(
       patch.bubbleMaxHeight !== undefined
         ? normalizeBubbleMaxHeight(patch.bubbleMaxHeight)
         : cur.bubbleMaxHeight,
+    collapseLongBubbles:
+      patch.collapseLongBubbles !== undefined
+        ? Boolean(patch.collapseLongBubbles)
+        : cur.collapseLongBubbles,
   };
   try {
     localStorage.setItem(DEFAULT_BODY_MODE_KEY, next.defaultBodyMode);
@@ -97,6 +107,10 @@ export function writeMailDisplayPrefs(
     localStorage.setItem(
       BUBBLE_MAX_HEIGHT_KEY,
       String(next.bubbleMaxHeight)
+    );
+    localStorage.setItem(
+      COLLAPSE_LONG_BUBBLES_KEY,
+      next.collapseLongBubbles ? '1' : '0'
     );
   } catch {
     // ignore storage quota errors
@@ -138,14 +152,20 @@ export function useMailDisplayPrefs() {
     setPrefs(writeMailDisplayPrefs({ bubbleMaxHeight: height }));
   }, []);
 
+  const setCollapseLongBubbles = useCallback((val: boolean) => {
+    setPrefs(writeMailDisplayPrefs({ collapseLongBubbles: val }));
+  }, []);
+
   return {
     defaultBodyMode: prefs.defaultBodyMode,
     allowRemoteImages: prefs.allowRemoteImages,
     attachmentThumbHeight: prefs.attachmentThumbHeight,
     bubbleMaxHeight: prefs.bubbleMaxHeight,
+    collapseLongBubbles: prefs.collapseLongBubbles,
     setDefaultBodyMode,
     setAllowRemoteImages,
     setAttachmentThumbHeight,
     setBubbleMaxHeight,
+    setCollapseLongBubbles,
   };
 }
