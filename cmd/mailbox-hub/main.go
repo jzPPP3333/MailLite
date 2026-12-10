@@ -333,10 +333,14 @@ func runSeedDemoCmd(args []string) {
 	}
 	defaultDataDir := cfg.DataDir
 	var force bool
+	var stressSenders int
+	var stressRichMsgs int
 	fs := flag.NewFlagSet("seed-demo", flag.ExitOnError)
 	fs.StringVar(&cfg.DataDir, "data-dir", "", "隔离预览或测试数据目录（必填，禁止指向生产默认目录）")
 	fs.BoolVar(&cfg.DisableKey, "disable-keychain", true, "跳过 macOS 系统钥匙串，仅使用数据目录 0600 密钥文件")
 	fs.BoolVar(&force, "force", false, "即使目录内已存在其他账号也补充预置示例邮箱与模板邮件")
+	fs.IntVar(&stressSenders, "stress-senders", 0, "额外幂等生成生产级压测发件人数量（如 220，用于验证 200+ 发件人大列表流畅度）")
+	fs.IntVar(&stressRichMsgs, "stress-rich-msgs", 0, "额外幂等生成重型多栏 HTML 富文本压测对话封数（如 36，用于验证长对话流下侧栏开合帧率）")
 	_ = fs.Parse(args)
 
 	if strings.TrimSpace(cfg.DataDir) == "" {
@@ -362,8 +366,10 @@ func runSeedDemoCmd(args []string) {
 	defer st.Close()
 
 	res, err := st.SeedDemoData(store.DemoSeedOptions{
-		AttachmentsDir: cfg.AttachmentsDir(),
-		Force:          force,
+		AttachmentsDir:       cfg.AttachmentsDir(),
+		Force:                force,
+		StressSenders:        stressSenders,
+		StressRichThreadMsgs: stressRichMsgs,
 	})
 	if err != nil {
 		log.Fatalf("预置示例模板失败: %v", err)

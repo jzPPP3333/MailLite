@@ -1223,6 +1223,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     }
     const el = pinnedRowsRef.current;
     if (!el) return;
+    let pendingAfterPane = false;
     const updateFlowHeight = () => {
       const h = el.offsetHeight;
       if (h > 0) {
@@ -1232,14 +1233,33 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         }
       }
     };
-    updateFlowHeight();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => {
-      if (isPaneTransitioning()) return;
+    // 侧栏开合过渡期严禁在 commitLayoutEffects 同步读取 offsetHeight 触发全文档强制回流，顺延至过渡落定帧补测
+    if (isPaneTransitioning()) {
+      pendingAfterPane = true;
+    } else {
       updateFlowHeight();
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
+    }
+    const onPaneSettled = () => {
+      if (!pendingAfterPane) return;
+      pendingAfterPane = false;
+      updateFlowHeight();
+    };
+    window.addEventListener(PANE_TRANSITION_SETTLED_EVENT, onPaneSettled);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        if (isPaneTransitioning()) {
+          pendingAfterPane = true;
+          return;
+        }
+        updateFlowHeight();
+      });
+      ro.observe(el);
+    }
+    return () => {
+      window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onPaneSettled);
+      ro?.disconnect();
+    };
   }, [
     hasPinnedDialogsDock,
     manualStripOpen,
@@ -1255,12 +1275,32 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
       stopPinnedMorphLoop();
       morphVisualPRef.current = 0;
       morphTargetPRef.current = 0;
-      applyPinnedMorphVisualsToDom(0, false);
+      // 侧栏开合过渡期仅清理内联合成层样式，不读取 scrollTop 避免触发强制同步回流
+      if (isPaneTransitioning()) {
+        clearPinnedMorphInlineStyles();
+        if (capsuleVeilRef.current) {
+          capsuleVeilRef.current.style.opacity = '0';
+        }
+      } else {
+        applyPinnedMorphVisualsToDom(0, false);
+      }
       return;
     }
     if (isPinnedPeeking) {
       drivePinnedMorphTo(0, false);
       return;
+    }
+    if (isPaneTransitioning()) {
+      const onSettled = () => {
+        const curEl = listScrollRef.current;
+        if (curEl && isAutoScrollMorphActiveRef.current && !isPinnedPeekingRef.current) {
+          syncScrollMorphFromElement(curEl, true);
+        }
+      };
+      window.addEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled, { once: true });
+      return () => {
+        window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled);
+      };
     }
     const el = listScrollRef.current;
     if (el) {
@@ -1274,6 +1314,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     manualStripOpen,
     desktopCollapsed,
     stopPinnedMorphLoop,
+    clearPinnedMorphInlineStyles,
     applyPinnedMorphVisualsToDom,
     drivePinnedMorphTo,
     syncScrollMorphFromElement,
@@ -1367,7 +1408,6 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         item={item}
         selected={selected}
         isSwiped={swipedKey === item.sender_key}
-        collapsed={desktopCollapsed}
         primaryFolder={primaryFolder}
         groupSortMode={groupSortMode}
         accounts={accounts}
@@ -1428,8 +1468,10 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
             data-tg-sidebar-toggle="1"
             onClick={(e) => {
               e.stopPropagation();
-              window.dispatchEvent(new Event('mh:close-tg-topbar-menus'));
-              if (desktopCollapsed) {
+              const liveCollapsed = tgRailShellRef.current
+                ? tgRailShellRef.current.dataset.collapsed === '1'
+                : desktopCollapsed;
+              if (liveCollapsed) {
                 onExpandSidebar?.();
               } else {
                 onToggleSidebar?.();
@@ -2227,7 +2269,6 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                 channel={ch}
                 rawAccount={rawAccount}
                 selected={selected}
-                collapsed={desktopCollapsed}
                 onSelectChat={onSelectChat}
                 onSyncAccount={onSyncAccount}
                 onFullSyncAccount={onFullSyncAccount}

@@ -111,6 +111,7 @@ interface TargetDomContext {
   selectedRows: HTMLElement[];
   macSlots: HTMLElement[];
   isMacWindowed: boolean;
+  macSlotHeightPx: number;
   actualRailWidth: number;
   railBorderX: number;
   railShiftX: number;
@@ -126,7 +127,7 @@ function resolveTgAnchorTrackCoords(
 ): AnchorTrackCoords {
   if (seamMode === 'floating-left') {
     return isMacWindowed
-      ? { top0: 5, right0: 11, top1: 45, right1: 17 }
+      ? { top0: 5, right0: 11, top1: 42, right1: 16 }
       : { top0: 8, right0: 11, top1: 10, right1: 15 };
   }
   if (seamMode === 'twin-islands') {
@@ -158,16 +159,48 @@ function selectVisibleMorphElements(
   const maxBottom = vp.bottom + 180;
   const picked: HTMLElement[] = [];
 
-  for (const el of all) {
+  // 1) 始终优先收集滚动容器外部的少量固定元素（顶栏/置顶按钮等）
+  const inScroll: HTMLElement[] = [];
+  for (let i = 0; i < all.length; i++) {
+    const el = all[i];
     if (!scrollHost.contains(el)) {
       picked.push(el);
     } else {
-      const r = el.getBoundingClientRect();
-      if (r.bottom >= minTop && r.top <= maxBottom) {
-        picked.push(el);
+      inScroll.push(el);
+    }
+  }
+
+  // 2) 对滚动列表内的大规模节点以外层 .tg-sender-row-outer 为锚点做单调二分定位：
+  //    外层行盒子即使处于 content-visibility:auto 离屏态也保持准确单调的 rect，避免子元素返回 {0,0,0,0} 误判与唤醒离屏子树
+  if (inScroll.length > 0 && picked.length < maxCount) {
+    const getAnchorRect = (el: HTMLElement): DOMRect => {
+      const outer = el.closest<HTMLElement>('.tg-sender-row-outer');
+      return (outer ?? el).getBoundingClientRect();
+    };
+    let lo = 0;
+    let hi = inScroll.length - 1;
+    let firstCandidate = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const r = getAnchorRect(inScroll[mid]);
+      if (r.bottom < minTop) {
+        lo = mid + 1;
+      } else {
+        firstCandidate = mid;
+        hi = mid - 1;
       }
     }
-    if (picked.length >= maxCount) break;
+    const startIdx = Math.max(0, firstCandidate - 4);
+    for (let i = startIdx; i < inScroll.length; i++) {
+      const el = inScroll[i];
+      const r = getAnchorRect(el);
+      if (r.height <= 0 && r.width <= 0) continue;
+      if (r.top > maxBottom) break;
+      if (r.bottom >= minTop) {
+        picked.push(el);
+        if (picked.length >= maxCount) break;
+      }
+    }
   }
 
   return picked.length > 0 ? picked : all.slice(0, maxCount);
@@ -272,7 +305,9 @@ function resolveTargetDomContext(
       selectedRows: paneEl
         ? Array.from(
             paneEl.querySelectorAll<HTMLElement>(
-              '.tg-chat-row[data-tg-selected="1"], .tg-chat-row[data-tg-pinned="1"]'
+              document.documentElement.hasAttribute('data-mh-wallpaper')
+                ? '.tg-chat-row[data-tg-selected="1"], .tg-chat-row[data-tg-pinned="1"]'
+                : '.tg-chat-row[data-tg-selected="1"]'
             )
           )
         : [],
@@ -282,6 +317,7 @@ function resolveTargetDomContext(
           )
         : [],
       isMacWindowed,
+      macSlotHeightPx: seamMode === 'floating-left' ? 38 : 44,
       actualRailWidth,
       railBorderX,
       railShiftX,
@@ -329,6 +365,7 @@ function resolveTargetDomContext(
       selectedRows: [],
       macSlots: [],
       isMacWindowed,
+      macSlotHeightPx: 44,
       actualRailWidth:
         Number.isFinite(cssRail) && cssRail > 0 ? cssRail : fallbackRailWidth,
       railBorderX: 2,
@@ -370,6 +407,7 @@ function resolveTargetDomContext(
       selectedRows: [],
       macSlots: [],
       isMacWindowed,
+      macSlotHeightPx: 0,
       actualRailWidth: 0,
       railBorderX: 0,
       railShiftX: 0,
@@ -410,6 +448,7 @@ function resolveTargetDomContext(
     selectedRows: [],
     macSlots: [],
     isMacWindowed,
+    macSlotHeightPx: 0,
     actualRailWidth: 0,
     railBorderX: 0,
     railShiftX: 0,
@@ -649,20 +688,12 @@ function writeDirectDomScrubFrame(
       }
 
       if (ctx.frostedVeilEl) {
-        if (profile.frostedVeilOpacity <= 0.005 || profile.frostedBlurPx <= 0.05) {
+        if (profile.frostedVeilOpacity <= 0.005) {
           ctx.frostedVeilEl.style.visibility = 'hidden';
           ctx.frostedVeilEl.style.opacity = '0';
         } else {
           ctx.frostedVeilEl.style.visibility = 'visible';
           ctx.frostedVeilEl.style.opacity = String(profile.frostedVeilOpacity);
-          const sat = Math.round(100 + Math.min(1, profile.frostedBlurPx / 12) * 34);
-          const bf = `blur(${profile.frostedBlurPx}px) saturate(${sat}%)`;
-          ctx.frostedVeilEl.style.backdropFilter = bf;
-          (
-            ctx.frostedVeilEl.style as CSSStyleDeclaration & {
-              webkitBackdropFilter?: string;
-            }
-          ).webkitBackdropFilter = bf;
         }
       }
       if (ctx.featherVeilEl) {
@@ -689,7 +720,7 @@ function writeDirectDomScrubFrame(
         ctx.collapseAnchorEl.style.borderRadius = `${radius}px`;
       }
       if (ctx.isMacWindowed) {
-        const slotH = `${Math.round(p * 44 * 10) / 10}px`;
+        const slotH = `${Math.round(p * ctx.macSlotHeightPx * 10) / 10}px`;
         for (const s of ctx.macSlots) s.style.height = slotH;
       }
     }
@@ -766,20 +797,12 @@ function writeDirectDomScrubFrame(
         String(profile.veilOpacity)
       );
       if (ctx.frostedVeilEl) {
-        if (profile.frostedVeilOpacity <= 0.005 || profile.frostedBlurPx <= 0.05) {
+        if (profile.frostedVeilOpacity <= 0.005) {
           ctx.frostedVeilEl.style.visibility = 'hidden';
           ctx.frostedVeilEl.style.opacity = '0';
         } else {
           ctx.frostedVeilEl.style.visibility = 'visible';
           ctx.frostedVeilEl.style.opacity = String(profile.frostedVeilOpacity);
-          const sat = Math.round(100 + Math.min(1, profile.frostedBlurPx / 12) * 34);
-          const bf = `blur(${profile.frostedBlurPx}px) saturate(${sat}%)`;
-          ctx.frostedVeilEl.style.backdropFilter = bf;
-          (
-            ctx.frostedVeilEl.style as CSSStyleDeclaration & {
-              webkitBackdropFilter?: string;
-            }
-          ).webkitBackdropFilter = bf;
         }
       }
     }
@@ -1168,7 +1191,11 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
       }
 
       const initialPreferred = snap.preferredWidth;
-      const initialCollapsed = snap.collapsed;
+      const initialCollapsed =
+        (dataHookAttr === 'tg-left' || dataHookAttr === 'classic-left') &&
+        domCtx.paneEl
+          ? domCtx.paneEl.dataset.collapsed === '1'
+          : snap.collapsed;
       const initialExpandedW = resolveEffectivePaneWidth(
         initialPreferred,
         snap.bounds
@@ -1301,7 +1328,8 @@ export const PaneResizeHandle: React.FC<PaneResizeHandleProps> = ({
             const cur = liveStateRef.current;
             if (
               cur.onChangeCollapsed &&
-              params.targetCollapsed !== cur.collapsed
+              (params.targetCollapsed !== cur.collapsed ||
+                params.targetCollapsed !== initialCollapsed)
             ) {
               cur.onChangeCollapsed(params.targetCollapsed);
             }

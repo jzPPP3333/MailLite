@@ -295,10 +295,10 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
 
   useEffect(() => {
     const handleForceClose = () => {
-      setChatMenuOpen(false);
-      setMailboxMenuOpen(false);
-      setAppMenuOpen(false);
-      if (!searchQuery) setSearchOpen(false);
+      setChatMenuOpen((v) => (v ? false : v));
+      setMailboxMenuOpen((v) => (v ? false : v));
+      setAppMenuOpen((v) => (v ? false : v));
+      if (!searchQuery) setSearchOpen((v) => (v ? false : v));
     };
     window.addEventListener('mh:close-tg-topbar-menus', handleForceClose);
     return () =>
@@ -307,16 +307,23 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
 
   useEffect(() => {
     if (!desktopCollapsed) return;
-    setChatMenuOpen(false);
-    setMailboxMenuOpen(false);
-    setAppMenuOpen(false);
+    setChatMenuOpen((v) => (v ? false : v));
+    setMailboxMenuOpen((v) => (v ? false : v));
+    setAppMenuOpen((v) => (v ? false : v));
     if (!searchQuery) {
-      setSearchOpen(false);
+      setSearchOpen((v) => (v ? false : v));
     }
   }, [desktopCollapsed, searchQuery]);
 
+  const anyTopbarMenuOpen = chatMenuOpen || mailboxMenuOpen || appMenuOpen;
+
   useEffect(() => {
-    if (!chatMenuOpen && !mailboxMenuOpen && !appMenuOpen) return;
+    if (!anyTopbarMenuOpen) return;
+    const shellEl =
+      chatMenuRef.current?.closest<HTMLElement>('.tg-left-pane-shell') ??
+      appMenuRef.current?.closest<HTMLElement>('.tg-left-pane-shell') ??
+      mailboxMenuRef.current?.closest<HTMLElement>('.tg-left-pane-shell');
+    shellEl?.setAttribute('data-topbar-menu-open', '1');
     const closeMenus = () => {
       setChatMenuOpen(false);
       setMailboxMenuOpen(false);
@@ -347,12 +354,13 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
     window.addEventListener('scroll', handleScroll, true);
     window.addEventListener('keydown', handleKeyDown, true);
     return () => {
+      shellEl?.removeAttribute('data-topbar-menu-open');
       window.removeEventListener('click', closeMenus);
       window.removeEventListener('contextmenu', closeMenus);
       window.removeEventListener('scroll', handleScroll, true);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [chatMenuOpen, mailboxMenuOpen, appMenuOpen]);
+  }, [anyTopbarMenuOpen]);
 
   const sysFollowHint = themeMode === 'system' ? tr('（跟随系统）', ' (System)') : '';
   const fullSyncingAcc = accounts.find((a) => a.syncing_full);
@@ -678,7 +686,10 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
   const hasSidebarToggle = Boolean(onToggleSidebar || onExpandSidebar);
 
   return (
-    <div className="tg-topbar-root relative z-35 border-b border-black/[0.08] dark:border-white/[0.09] shrink-0">
+    <div
+      data-topbar-menu-open={anyTopbarMenuOpen ? '1' : undefined}
+      className="tg-topbar-root relative z-35 border-b border-black/[0.08] dark:border-white/[0.09] shrink-0"
+    >
       {/* 单颗常驻锚定收合按钮：随左栏右边缘同步连续滑行至窄轨居中位（macOS 桌面非全屏窗口态滑落至交通灯正下方），消除按钮闪断 */}
       {hasSidebarToggle && !hideCollapseAnchor && (
         <button
@@ -730,6 +741,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
         <div
           aria-hidden={desktopCollapsed || undefined}
           inert={desktopCollapsed || undefined}
+          data-topbar-menu-open={anyTopbarMenuOpen ? '1' : undefined}
           className={`tg-top-collapsible-row relative z-20 flex items-center justify-between gap-2 w-full min-w-0 ${
             hasSidebarToggle ? 'md:pr-[34px]' : ''
           }`}

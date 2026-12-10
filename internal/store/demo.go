@@ -29,6 +29,10 @@ const (
 type DemoSeedOptions struct {
 	AttachmentsDir string
 	Force          bool
+	// StressSenders > 0 时额外幂等生成大列表压测发件人（用于 1:1 复刻生产级 200+ 发件人滚动与动效压测）
+	StressSenders int
+	// StressRichThreadMsgs > 0 时为专用压测对话生成多封多栏富文本 HTML 邮件（用于复刻真实重型对话流）
+	StressRichThreadMsgs int
 }
 
 // DemoSeedResult 描述一次示例数据预置的执行结果
@@ -124,6 +128,12 @@ func (s *Store) SeedDemoData(opts DemoSeedOptions) (DemoSeedResult, error) {
 
 	now := time.Now().UTC()
 	seedMessages := buildDemoMessages(workAcc, alertAcc, assets, now)
+	if opts.StressSenders > 0 || opts.StressRichThreadMsgs > 0 {
+		seedMessages = append(
+			seedMessages,
+			buildStressDemoMessages(workAcc, alertAcc, now, opts.StressSenders, opts.StressRichThreadMsgs)...,
+		)
+	}
 	for _, msg := range seedMessages {
 		if s.demoMessageExists(msg.AccountID, msg.MessageID) {
 			continue
@@ -785,5 +795,105 @@ func buildDemoMessages(workAcc, alertAcc *Account, assets demoAssets, now time.T
 		},
 	)
 
+	return list
+}
+
+func buildStressDemoMessages(
+	workAcc *Account,
+	alertAcc *Account,
+	now time.Time,
+	stressSenders int,
+	stressRichMsgs int,
+) []MessageInsert {
+	if stressSenders <= 0 && stressRichMsgs <= 0 {
+		return nil
+	}
+	var list []MessageInsert
+
+	// 1. 生成生产级 200+ 拟真发件人（含人物、品牌通知、多邮箱混排、未读角标与验证码摘要）
+	brands := []struct {
+		name   string
+		domain string
+	}{
+		{"Cloudflare Billing", "billing.cloudflare.com"},
+		{"GitHub Actions", "notifications.github.com"},
+		{"Vercel Deploy", "deploy.vercel.com"},
+		{"Figma Team", "team.figma.com"},
+		{"Supabase Alerts", "alerts.supabase.io"},
+		{"OpenAI Platform", "platform.openai.com"},
+		{"Apple Receipt", "receipts.apple.com"},
+		{"Stripe Payouts", "payouts.stripe.com"},
+		{"AWS Billing", "aws.amazon.com"},
+		{"Notion Updates", "mail.notion.so"},
+		{"Linear Issues", "issues.linear.app"},
+		{"Tailscale Ops", "ops.tailscale.com"},
+	}
+	for i := 1; i <= stressSenders; i++ {
+		b := brands[(i-1)%len(brands)]
+		acc := workAcc
+		if i%3 == 0 {
+			acc = alertAcc
+		}
+		senderAddr := fmt.Sprintf("stress-%03d@%s", i, b.domain)
+		senderName := fmt.Sprintf("%s #%03d", b.name, i)
+		subj := fmt.Sprintf("[Prod-Gate #%03d] 月度运行报告与系统变更摘要 · 节点 %d", i, i%16+1)
+		body := fmt.Sprintf("这是一条用于复刻生产级大列表渲染与侧栏开合压测的隔离示例邮件 (#%03d)。\n涵盖真实标题长度、未读计数与多邮箱归属标签。", i)
+		list = append(list, MessageInsert{
+			AccountID:   acc.ID,
+			Mailbox:     "INBOX",
+			UID:         950000 + uint32(i),
+			MessageID:   fmt.Sprintf("demo-stress-sender-%03d@maillite.local", i),
+			Subject:     subj,
+			FromName:    senderName,
+			FromAddress: senderAddr,
+			ToAddress:   acc.Email,
+			ReceivedAt:  now.Add(-time.Duration(40+i*11) * time.Minute),
+			Snippet:     body,
+			TextBody:    body,
+			Direction:   "inbound",
+			IsRead:      i%4 != 0,
+			IsStarred:   i%17 == 0,
+			RawSize:     2048,
+		})
+	}
+
+	// 2. 生成含多封复杂多栏富文本 HTML 表格的真实重型长对话（锚定在主列表高位，压测打开长对话时收合左栏）
+	const richAddr = "digest@rich-stress.maillite.local"
+	const richName = "Rich HTML Stress Digest"
+	for j := 1; j <= stressRichMsgs; j++ {
+		subj := fmt.Sprintf("Weekly Architecture & Billing Digest · Issue #%02d", j)
+		text := fmt.Sprintf("第 %02d 期重型富文本压测邮件：包含多栏表格、指标卡片、长段正文与操作按钮，用于模拟真实生产长对话的布局重排压力。", j)
+		html := fmt.Sprintf(`<!doctype html><html><body style="margin:0;padding:16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f8fafc;color:#0f172a;">
+<table role="presentation" width="100%%" cellpadding="0" cellspacing="0" style="max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+  <tr><td style="padding:18px 20px;background:#0f172a;color:#ffffff;font-size:16px;font-weight:700;">%s</td></tr>
+  <tr><td style="padding:16px 20px;">
+    <p style="margin:0 0 12px;line-height:1.6;font-size:13.5px;">%s</p>
+    <table width="100%%" cellpadding="8" cellspacing="0" style="border-collapse:collapse;font-size:12.5px;border:1px solid #e2e8f0;">
+      <tr style="background:#f1f5f9;"><th align="left">服务节点</th><th align="right">P50 延迟</th><th align="right">吞吐量</th><th align="right">状态</th></tr>
+      <tr><td style="border-top:1px solid #e2e8f0;">Edge-AP-%02d</td><td align="right" style="border-top:1px solid #e2e8f0;">1.2 ms</td><td align="right" style="border-top:1px solid #e2e8f0;">14,280 rps</td><td align="right" style="border-top:1px solid #e2e8f0;color:#059669;">Healthy</td></tr>
+      <tr><td style="border-top:1px solid #e2e8f0;">Worker-US-%02d</td><td align="right" style="border-top:1px solid #e2e8f0;">2.4 ms</td><td align="right" style="border-top:1px solid #e2e8f0;">9,840 rps</td><td align="right" style="border-top:1px solid #e2e8f0;color:#0284c7;">Active</td></tr>
+    </table>
+    <p style="margin:12px 0 0;color:#64748b;font-size:12px;line-height:1.55;">长段落折行压力测试：左侧栏自由调宽或收起至窄轨时，右侧富文本对话流必须保持 120Hz 流畅且不出现视口跳动或排版阻塞。</p>
+  </td></tr>
+</table></body></html>`, subj, text, j, j+10)
+
+		list = append(list, MessageInsert{
+			AccountID:   workAcc.ID,
+			Mailbox:     "INBOX",
+			UID:         960000 + uint32(j),
+			MessageID:   fmt.Sprintf("demo-stress-rich-%03d@maillite.local", j),
+			Subject:     subj,
+			FromName:    richName,
+			FromAddress: richAddr,
+			ToAddress:   workAcc.Email,
+			ReceivedAt:  now.Add(-time.Duration(stressRichMsgs-j+1) * 9 * time.Minute),
+			Snippet:     text,
+			TextBody:    text,
+			HTMLBody:    html,
+			Direction:   "inbound",
+			IsRead:      j < stressRichMsgs-1,
+			RawSize:     int64(len(html) + 512),
+		})
+	}
 	return list
 }

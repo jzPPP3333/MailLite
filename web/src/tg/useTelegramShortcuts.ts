@@ -306,7 +306,14 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
           ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && ev.key === '\\'))
       ) {
         ev.preventDefault();
-        setSidebarCollapsed(!sidebarCollapsed);
+        const shellEl =
+          typeof document !== 'undefined'
+            ? document.querySelector<HTMLElement>('.tg-left-pane-shell')
+            : null;
+        const liveCollapsed = shellEl
+          ? shellEl.dataset.collapsed === '1'
+          : sidebarCollapsed;
+        setSidebarCollapsed(!liveCollapsed);
         return;
       }
 

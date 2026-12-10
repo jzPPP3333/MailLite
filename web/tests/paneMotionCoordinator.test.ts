@@ -14,6 +14,7 @@ import {
   isPaneSnapping,
   isPaneTransitioning,
   markQuietPaneScrolling,
+  runDirectSidebarCollapseFlip,
   startPaneCollapseTransition,
   startPaneInteractiveResize,
   startPaneSnapTransition,
@@ -142,6 +143,64 @@ await (async () => {
   assert.equal(isPaneTransitioning(), false);
   assert.equal(attrs.has(PANE_SNAPPING_ATTR), false);
   assert.equal(settledCount, beforeSnapSettled + 1);
+
+  // 首帧零阻塞直写 DOM 开合与中途反向取消测试
+  const mockListeners = new Set<() => void>();
+  const mockShell = {
+    dataset: { collapsed: '0', motionReady: '1' } as Record<string, string>,
+  };
+  (globalThis as Record<string, unknown>).document = {
+    documentElement: {
+      setAttribute: (k: string, v: string) => attrs.set(k, v),
+      getAttribute: (k: string) => attrs.get(k) ?? null,
+      removeAttribute: (k: string) => attrs.delete(k),
+    },
+    querySelector: (sel: string) =>
+      sel === '.tg-left-pane-shell' ? mockShell : null,
+  };
+  (globalThis as Record<string, unknown>).window = {
+    innerWidth: 1440,
+    matchMedia: () => ({ matches: false }),
+    addEventListener: (type: string, fn: () => void) => {
+      if (type === PANE_TRANSITION_SETTLED_EVENT) mockListeners.add(fn);
+    },
+    removeEventListener: (type: string, fn: () => void) => {
+      if (type === PANE_TRANSITION_SETTLED_EVENT) mockListeners.delete(fn);
+    },
+    dispatchEvent: (ev: Event) => {
+      if (ev.type === PANE_TRANSITION_SETTLED_EVENT) {
+        settledCount += 1;
+        for (const fn of Array.from(mockListeners)) fn();
+      }
+      return true;
+    },
+  };
+
+  const committedValues: boolean[] = [];
+  const usedDirect1 = runDirectSidebarCollapseFlip({
+    shellSelector: '.tg-left-pane-shell',
+    nextCollapsed: true,
+    durationMs: 120,
+    onCommitReactState: (v) => committedValues.push(v),
+  });
+  assert.equal(usedDirect1, true);
+  assert.equal(mockShell.dataset.collapsed, '1');
+  assert.equal(isPaneTransitioning(), true);
+  assert.equal(committedValues.length, 0);
+
+  // 中途反向点击展开：DOM 立即翻回 '0'，旧的 true 提交被取消
+  const usedDirect2 = runDirectSidebarCollapseFlip({
+    shellSelector: '.tg-left-pane-shell',
+    nextCollapsed: false,
+    durationMs: 120,
+    onCommitReactState: (v) => committedValues.push(v),
+  });
+  assert.equal(usedDirect2, true);
+  assert.equal(mockShell.dataset.collapsed, '0');
+  assert.equal(committedValues.length, 0);
+
+  finishPaneCollapseTransition('left');
+  assert.deepEqual(committedValues, [false]);
 
   console.log('paneMotionCoordinator tests passed');
 })();

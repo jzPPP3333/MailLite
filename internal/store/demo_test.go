@@ -139,3 +139,31 @@ func TestSeedDemoDataSkipsRealAccountsUnlessForced(t *testing.T) {
 		t.Fatalf("传入 Force=true 时应允许补充预置示例账号: %+v", forced)
 	}
 }
+
+func TestSeedDemoDataSupportsIdempotentStressLoad(t *testing.T) {
+	st, attDir := openTestStoreForDemo(t)
+
+	res1, err := st.SeedDemoData(DemoSeedOptions{
+		AttachmentsDir:       attDir,
+		StressSenders:        25,
+		StressRichThreadMsgs: 6,
+	})
+	if err != nil {
+		t.Fatalf("预置压力样本失败: %v", err)
+	}
+	if res1.MessagesCreated < 31 {
+		t.Fatalf("应至少写入 25 个压测发件人与 6 封重型富文本邮件，实际: %+v", res1)
+	}
+
+	res2, err := st.SeedDemoData(DemoSeedOptions{
+		AttachmentsDir:       attDir,
+		StressSenders:        25,
+		StressRichThreadMsgs: 6,
+	})
+	if err != nil {
+		t.Fatalf("二次幂等压测预置失败: %v", err)
+	}
+	if res2.MessagesCreated != 0 {
+		t.Fatalf("重复执行压力预置应保持 100%% 幂等，实际新增: %d", res2.MessagesCreated)
+	}
+}
