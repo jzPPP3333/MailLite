@@ -411,7 +411,11 @@ export const TelegramContactInspector: React.FC<
     };
 
     const handlePointerDown = (ev: PointerEvent) => {
-      if (ev.button !== 0) {
+      if (
+        ev.button !== 0 ||
+        (ev.target instanceof Element &&
+          Boolean(ev.target.closest('[data-mh-resize-handle="1"]')))
+      ) {
         downPos = null;
         return;
       }
@@ -446,7 +450,7 @@ export const TelegramContactInspector: React.FC<
         insideDrawer: Boolean(drawerEl?.contains(target)),
         insideRoomStage: Boolean(roomStage),
         insideToggleTrigger: Boolean(
-          target.closest('[data-tg-inspector-toggle="1"]')
+          target.closest('[data-tg-inspector-toggle="1"], [data-mh-resize-handle="1"]')
         ),
         insideAvoidedReplyDock,
         isTextEntryTarget: isTextEntry,

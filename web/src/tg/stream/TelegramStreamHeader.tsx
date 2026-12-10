@@ -337,20 +337,20 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
             className="flex items-center gap-2 py-1 px-2 -ml-1.5 rounded-xl hover:bg-black/[0.045] dark:hover:bg-white/[0.06] transition-colors cursor-pointer min-w-0 text-left"
           >
             {isOTPBot ? (
-              <div className="w-7.5 h-7.5 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white shadow-2xs shrink-0">
-                <KeyRound className="w-3.5 h-3.5" />
+              <div className="w-8.5 h-8.5 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white shadow-2xs shrink-0">
+                <KeyRound className="w-4 h-4" />
               </div>
             ) : activeChat.kind === 'sender' ? (
               <div className="relative shrink-0">
                 <SenderAvatar
                   address={activeChat.senderAddress || activeChat.senderKey}
                   name={meta.isOfficialFeedbackBot ? 'MailLite' : headerTitle}
-                  sizeClass="w-7.5 h-7.5 shadow-2xs"
+                  sizeClass="w-8.5 h-8.5 shadow-2xs"
                   roundedClass={
                     meta.isOfficialFeedbackBot
                       ? 'rounded-full'
                       : meta.isFeedSender
-                      ? 'rounded-[8px]'
+                      ? 'rounded-[9px]'
                       : 'rounded-full'
                   }
                   tgFallback={null}
@@ -370,7 +370,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
               <SenderAvatar
                 address={meta.channelAccount.email}
                 name="MailLite"
-                sizeClass="w-7.5 h-7.5 shadow-2xs"
+                sizeClass="w-8.5 h-8.5 shadow-2xs"
                 roundedClass="rounded-full"
               />
             ) : null}

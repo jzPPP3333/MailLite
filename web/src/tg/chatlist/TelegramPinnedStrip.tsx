@@ -43,6 +43,10 @@ interface TelegramPinnedStripProps {
   autoCompacted?: boolean;
   activeChat: ActiveChatTarget | null;
   open: boolean;
+  /** 滚动连续交接模式：由外层 rAF 直接写 transform/opacity，禁用 CSS transition 防叠加拖尾 */
+  scrollDriven?: boolean;
+  /** 供外层 rAF 连续交接驱动器直接操作的内层根引用（与外层 PaneResizeHandle 折叠隐退严格隔离） */
+  stripRootRef?: React.RefObject<HTMLDivElement | null>;
   onToggleCollapse?: () => void;
   onSelectChat: (chat: ActiveChatTarget) => void;
   onOpenContextMenu: (e: React.MouseEvent, thread: SenderThread) => void;
@@ -59,7 +63,7 @@ interface HoverPreviewState {
   maxRight: number;
 }
 
-export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
+export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.memo(({
   viewMode,
   otpBot,
   pinnedSenders,
@@ -69,6 +73,8 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
   autoCompacted = false,
   activeChat,
   open,
+  scrollDriven = false,
+  stripRootRef,
   onToggleCollapse,
   onSelectChat,
   onOpenContextMenu,
@@ -248,9 +254,11 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
   return (
     <>
       <div
+        ref={stripRootRef}
         data-tg-pinned-strip="1"
         data-auto-compacted={autoCompacted ? '1' : '0'}
         data-genie-open={open ? '1' : '0'}
+        data-scroll-driven={scrollDriven ? '1' : '0'}
         aria-hidden={!open}
         inert={!open || undefined}
         onMouseLeave={() => setHoverPreview(null)}
@@ -572,4 +580,4 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = ({
         )}
     </>
   );
-};
+});

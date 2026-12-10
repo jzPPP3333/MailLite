@@ -2314,14 +2314,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                     /* 对标 zcode + ChatInbox 发件气泡：上方独立右对齐附件/媒体卡片 + 下方柔和蓝底文字气泡 + 右侧贴底个人小头像 */
                     <div className="group/msg flex flex-col items-end">
                       {showRecipientHeader && (
-                        <div className="mb-1 pr-9 flex items-center gap-1.5 text-[11px] text-[#86868b] dark:text-tg-subtle">
+                        <div className="mb-1 pr-11 flex items-center gap-1.5 text-[11px] text-[#86868b] dark:text-tg-subtle">
                           <span data-allhub-outbound-account={msg.account_email} className="truncate">
                             {tr(`发给 ${peerLabel}`, `To ${peerLabel}`)}
                           </span>
                         </div>
                       )}
 
-                      <div className="flex items-end justify-end gap-2 w-full">
+                      <div className="flex items-end justify-end gap-2.5 w-full">
                         <div className="flex flex-col items-end flex-1 min-w-0 max-w-full">
                           {showTextBubble && (
                             <div
@@ -2435,7 +2435,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                             <SenderAvatar
                               address={msg.account_email || msg.from_address || OFFICIAL_FEEDBACK_EMAIL}
                               name="MailLite"
-                              sizeClass="w-6.5 h-6.5 shadow-2xs"
+                              sizeClass="w-8.5 h-8.5 shadow-2xs"
                               roundedClass="rounded-full"
                             />
                           </div>
@@ -2446,16 +2446,16 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 ? tr(`发件邮箱: ${msg.account_email}`, `Sent from: ${msg.account_email}`)
                                 : undefined
                             }
-                            className={`w-6.5 h-6.5 rounded-full bg-gradient-to-br ${getAvatarGradient(
+                            className={`w-8.5 h-8.5 rounded-full bg-gradient-to-br ${getAvatarGradient(
                               avatarSeed
-                            )} text-white font-bold text-[10px] flex items-center justify-center shrink-0 mb-0.5 shadow-2xs`}
+                            )} text-white font-bold text-[12.5px] flex items-center justify-center shrink-0 mb-0.5 shadow-2xs`}
                           >
                             {avatarInitials}
                           </div>
                         )}
                       </div>
 
-                      <div className="mt-1 pr-9 py-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-normal text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
+                      <div className="mt-1 pr-11 py-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-normal text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
                         {msg.has_html && hasModeOverride && (
                           <span className="inline-flex items-center gap-1.5">
                             <TelegramBodyModeSwitcher
@@ -2511,7 +2511,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                     /* 对标 ChatInbox 收件气泡：左下侧对方小头像 + 18px 柔灰圆角气泡 + 外侧左下方时间戳与追踪器防护微标 */
                     <div className="group/msg flex flex-col items-start">
                       {showSenderHeader && (
-                        <div className="mb-1 pl-9 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#6e6e73] dark:text-tg-muted max-w-full">
+                        <div className="mb-1 pl-11 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#6e6e73] dark:text-tg-muted max-w-full">
                           <span className="truncate">
                             {isOfficialSender
                               ? resolvedSenderName
@@ -2558,19 +2558,19 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                         </div>
                       )}
 
-                      <div className="flex items-end justify-start gap-2 w-full">
+                      <div className="flex items-end justify-start gap-2.5 w-full">
                         <SenderAvatar
                           address={msg.from_address || avatarSeed}
                           name={isOfficialSender ? 'MailLite' : msg.from_name}
-                          sizeClass="w-6.5 h-6.5 mb-0.5 shadow-2xs"
-                          roundedClass={headerMeta.isFeedSender ? 'rounded-[7px]' : 'rounded-full'}
+                          sizeClass="w-8.5 h-8.5 mb-0.5 shadow-2xs"
+                          roundedClass={headerMeta.isFeedSender ? 'rounded-[9px]' : 'rounded-full'}
                           tgFallback={
                             <div
-                              className={`w-6.5 h-6.5 ${
-                                headerMeta.isFeedSender ? 'rounded-[7px]' : 'rounded-full'
+                              className={`w-8.5 h-8.5 ${
+                                headerMeta.isFeedSender ? 'rounded-[9px]' : 'rounded-full'
                               } bg-gradient-to-br ${getAvatarGradient(
                                 avatarSeed
-                              )} text-white font-bold text-[10px] flex items-center justify-center shrink-0`}
+                              )} text-white font-bold text-[12.5px] flex items-center justify-center shrink-0`}
                             >
                               {avatarInitials}
                             </div>
@@ -2739,7 +2739,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                       </div>
 
                       {/* 气泡外侧左下方元数据条 */}
-                      <div className="mt-1 pl-9 py-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-normal text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
+                      <div className="mt-1 pl-11 py-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-normal text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
                         <span>{formatTGBubbleTime(msg.received_at)}</span>
                         {msg.is_starred && <Star className="w-3 h-3 fill-amber-400 text-amber-400" />}
 

@@ -122,6 +122,10 @@ export function useListDrumScroll(
 
     for (let i = 0; i < anchors.length; i++) {
       const anchor = anchors[i];
+      // 展开态下流内置顶对话框由连续交接引擎整体控制淡出收束，跳过逐行滚筒避免双层叠加变形
+      if (anchor.dataset.pinnedOuter === '1') {
+        continue;
+      }
       const r = anchor.getBoundingClientRect();
 
       if (r.bottom < vpTop - margin) {
