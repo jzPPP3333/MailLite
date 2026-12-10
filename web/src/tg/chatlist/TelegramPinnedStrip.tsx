@@ -51,6 +51,7 @@ interface TelegramPinnedStripProps {
   stripRootRef?: React.RefObject<HTMLDivElement | null>;
   onToggleCollapse?: () => void;
   onSelectChat: (chat: ActiveChatTarget) => void;
+  onPrefetchChat?: (chat: ActiveChatTarget) => void;
   onOpenContextMenu: (e: React.MouseEvent, thread: SenderThread) => void;
   onForwardVerticalWheel?: (deltaY: number) => void;
 }
@@ -80,6 +81,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
   stripRootRef,
   onToggleCollapse,
   onSelectChat,
+  onPrefetchChat,
   onOpenContextMenu,
   onForwardVerticalWheel,
 }) => {
@@ -318,6 +320,11 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
                         : tr('跨邮箱实时聚合一次性验证码', 'Real-time OTP codes across mailboxes'),
                     })
                   }
+                  onPointerDown={(e) => {
+                    if (e.button === 0 && !isOTPBotSelected) {
+                      onPrefetchChat?.({ kind: 'otp_bot' });
+                    }
+                  }}
                   onClick={() => {
                     setHoverPreview(null);
                     onSelectChat({ kind: 'otp_bot' });
@@ -396,6 +403,16 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
                       ),
                     })
                   }
+                  onPointerDown={(e) => {
+                    if (e.button === 0 && !isFeedbackBotSelected) {
+                      onPrefetchChat?.({
+                        kind: 'sender',
+                        senderKey: OFFICIAL_FEEDBACK_EMAIL,
+                        senderName: getOfficialFeedbackBotName(tr),
+                        senderAddress: OFFICIAL_FEEDBACK_EMAIL,
+                      });
+                    }
+                  }}
                   onClick={() => {
                     setHoverPreview(null);
                     onSelectChat({
@@ -498,6 +515,16 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
                         sub: subText,
                       })
                     }
+                    onPointerDown={(e) => {
+                      if (e.button === 0 && !selected) {
+                        onPrefetchChat?.({
+                          kind: 'sender',
+                          senderKey: p.sender_key,
+                          senderName: displayName,
+                          senderAddress: p.sender_address,
+                        });
+                      }
+                    }}
                     onClick={() => {
                       setHoverPreview(null);
                       onSelectChat({

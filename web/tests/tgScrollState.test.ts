@@ -1,4 +1,5 @@
 import {
+  TG_STREAM_LOADING_DELAY_MS,
   buildTGStreamKey,
   buildTGStreamScopeKey,
   computeBodyToggleScrollTop,
@@ -10,6 +11,7 @@ import {
   resolveActiveRoomStreamSnapshot,
   resolveInitialStreamScrollAction,
   resolveStableRichCollapseState,
+  shouldInvalidateStreamKeyForIncomingMessage,
   shouldKeepStickToBottomOnScroll,
   type PaneResizeScrollAnchor,
   type PrependAnchorSnapshot,
@@ -897,6 +899,67 @@ function assert(cond: unknown, msg: string): void {
     prevIsLong: true,
   });
   assert(released === false, '视觉高度远低于折叠上限时应自然释放折叠态');
+}
+
+// 17. 会话切换防黑框闪烁：延迟阈值合理 + 新邮件到达仅精准失效受影响会话缓存，保留其余联系人瞬开热缓存
+{
+  assert(
+    TG_STREAM_LOADING_DELAY_MS >= 120 && TG_STREAM_LOADING_DELAY_MS <= 300,
+    '延迟加载门槛应落在 120~300ms 区间，过滤本地 SQLite 毫秒级查询闪烁'
+  );
+
+  const cache = createTGStreamSnapshotCache<{ id: number }>(10);
+  cache.set('sender:google@accounts.google.com|scope:0|filter:all|q:', {
+    items: [{ id: 1 }],
+    total: 1,
+  });
+  cache.set('sender:claude@email.claude.com|scope:0|filter:all|q:', {
+    items: [{ id: 2 }],
+    total: 1,
+  });
+  cache.set('channel:3|scope:3|filter:all|q:', {
+    items: [{ id: 3 }],
+    total: 1,
+  });
+  cache.set('otp_bot|scope:0|filter:otp|q:', {
+    items: [{ id: 4 }],
+    total: 1,
+  });
+
+  // 收到非验证码的 Google 新邮件（账号 3）：仅失效 Google、频道 3，保留 Claude 与 OTP Bot 缓存
+  const removedNonOtp = cache.invalidateMatching((key) =>
+    shouldInvalidateStreamKeyForIncomingMessage({
+      streamKey: key,
+      senderKey: 'google@accounts.google.com',
+      accountId: 3,
+      hasOtpCode: false,
+    })
+  );
+  assert(removedNonOtp === 2, '非验证码新邮件应仅精准失效目标发件人与所属频道 2 项缓存');
+  assert(
+    cache.get('sender:google@accounts.google.com|scope:0|filter:all|q:') === undefined &&
+      cache.get('channel:3|scope:3|filter:all|q:') === undefined,
+    '受影响的发件人与频道缓存应被清除'
+  );
+  assert(
+    cache.get('sender:claude@email.claude.com|scope:0|filter:all|q:')?.items[0].id === 2 &&
+      cache.get('otp_bot|scope:0|filter:otp|q:')?.items[0].id === 4,
+    '无关联系人与未命中验证码的 OTP Bot 缓存必须完好保留，维持 0ms 瞬开'
+  );
+
+  // 收到带验证码的新邮件：应同时失效 otp_bot 缓存
+  const removedOtp = cache.invalidateMatching((key) =>
+    shouldInvalidateStreamKeyForIncomingMessage({
+      streamKey: key,
+      senderKey: 'verify@example.com',
+      accountId: 5,
+      hasOtpCode: true,
+    })
+  );
+  assert(
+    removedOtp === 1 && cache.get('otp_bot|scope:0|filter:otp|q:') === undefined,
+    '含验证码的新邮件应精准失效 otp_bot 缓存'
+  );
 }
 
 console.log('tgScrollState tests passed');
