@@ -1897,6 +1897,7 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
     --pane-min-expanded-w: 272px;
     --pane-default-expanded-w: 344px;
     --pane-expanded-w: var(--mh-tg-left-w, var(--pane-default-expanded-w));
+    --tg-topbar-inset-x: calc(24px + var(--pane-rail-border-x, 1px));
     width: var(--pane-expanded-w);
     overflow: hidden;
     transform: translateZ(0);
@@ -1922,6 +1923,7 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .tg-left-pane-shell {
     --pane-rail-w: 84px;
     --pane-min-expanded-w: 280px;
+    --tg-topbar-inset-x: 93px;
   }
 
   /* 单颗常驻收合锚点按钮：悬浮于磨砂雾面层之上 (z-index: 75) 始终清晰锐利 */
@@ -2006,7 +2008,7 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
   .tg-left-pane-shell[data-collapsed="1"] .tg-top-collapsible-row {
     min-width: calc(
       max(var(--pane-min-expanded-w, 272px), var(--pane-expanded-w, 344px)) -
-        26px
+        var(--tg-topbar-inset-x, 26px)
     );
   }
 
@@ -2468,6 +2470,7 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
 
   html[data-mh-pane-animating="1"][data-mh-pane-side="left"] .classic-top-collapsible-row,
   html[data-mh-pane-snapping="left"] .classic-top-collapsible-row,
+  .classic-sidebar-shell[data-morph-zone="1"] .classic-top-collapsible-row,
   .classic-sidebar-shell[data-collapsed="1"] .classic-top-collapsible-row,
   .classic-sidebar-shell[data-collapse-preview="1"] .classic-top-collapsible-row {
     min-width: calc(max(var(--classic-min-w, 224px), var(--classic-expanded-w, 256px)) - 26px);
@@ -2479,6 +2482,7 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
 
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)[data-mh-pane-animating="1"][data-mh-pane-side="left"] .classic-top-collapsible-row,
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)[data-mh-pane-snapping="left"] .classic-top-collapsible-row,
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .classic-sidebar-shell[data-morph-zone="1"] .classic-top-collapsible-row,
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .classic-sidebar-shell[data-collapsed="1"] .classic-top-collapsible-row,
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .classic-sidebar-shell[data-collapse-preview="1"] .classic-top-collapsible-row {
     min-width: calc(max(var(--classic-min-w, 244px), var(--classic-expanded-w, 280px)) - 86px);
@@ -4775,6 +4779,7 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
     .tg-workbench-shell[data-tg-seam="floating-left"]
     .tg-left-pane-shell {
     --pane-rail-w: 68px;
+    --tg-topbar-inset-x: 82px;
   }
 
   /* 顶距 7px + 顶栏高 40px/2 = 27px，与原生交通灯 centerY=27pt 及右侧 54px 顶栏中轴线 100% 重合 */
@@ -4833,6 +4838,7 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
     .tg-workbench-shell[data-tg-seam="twin-islands"]
     .tg-left-pane-shell {
     --pane-rail-w: 76px;
+    --tg-topbar-inset-x: 86px;
   }
 
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
@@ -4854,7 +4860,7 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
     .tg-left-pane-shell[data-collapsed="1"]
     .tg-top-collapse-anchor {
     top: 52px;
-    right: 21px;
+    right: 20px;
   }
 }
 
