@@ -79,6 +79,8 @@ interface TelegramChatTopBarProps {
   otpBot?: OTPBotSummary;
   pinnedPreviewDots?: Array<{ gradient: string; pulse?: boolean }>;
   desktopCollapsed?: boolean;
+  /** 当外层容器已将常驻收合锚点按钮提升至磨砂雾面层之上时隐藏内部重复锚点 */
+  hideCollapseAnchor?: boolean;
   onTogglePinnedStrip?: () => void;
   onToggleSidebar?: () => void;
   onExpandSidebar?: () => void;
@@ -107,13 +109,14 @@ interface TelegramChatTopBarProps {
   onSwitchClassic: (e: React.MouseEvent<HTMLAnchorElement>) => void;
 }
 
-export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => {
+export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo((props) => {
   const {
     viewMode, categoryCounts, folder, customFolders, activeFolderId,
     groupSortMode, viewingArchived, archived, accountScopeId, accounts, counts,
     triageBadgeCount, searchQuery, searchInputRef, syncingAll, sseConnected,
     themeMode, resolvedTheme, canShowPinnedStrip = false, pinnedStripCollapsed = true,
     pinnedStripToggleTitle, otpBot, pinnedPreviewDots, desktopCollapsed = false,
+    hideCollapseAnchor = false,
     onTogglePinnedStrip, onToggleSidebar, onExpandSidebar, onChangeViewMode,
     onChangeFolder, onChangeActiveFolder, onChangeGroupSortMode,
     onOpenCreateFolder, onEditFolder, onReorderFolders, onToggleArchivedView,
@@ -289,6 +292,18 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
       ro.disconnect();
     };
   }, [updateFoldersFade, viewMode, customFolders.length]);
+
+  useEffect(() => {
+    const handleForceClose = () => {
+      setChatMenuOpen(false);
+      setMailboxMenuOpen(false);
+      setAppMenuOpen(false);
+      if (!searchQuery) setSearchOpen(false);
+    };
+    window.addEventListener('mh:close-tg-topbar-menus', handleForceClose);
+    return () =>
+      window.removeEventListener('mh:close-tg-topbar-menus', handleForceClose);
+  }, [searchQuery]);
 
   useEffect(() => {
     if (!desktopCollapsed) return;
@@ -665,7 +680,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
   return (
     <div className="tg-topbar-root relative z-35 border-b border-black/[0.08] dark:border-white/[0.09] shrink-0">
       {/* 单颗常驻锚定收合按钮：随左栏右边缘同步连续滑行至窄轨居中位（macOS 桌面非全屏窗口态滑落至交通灯正下方），消除按钮闪断 */}
-      {hasSidebarToggle && (
+      {hasSidebarToggle && !hideCollapseAnchor && (
         <button
           type="button"
           data-tg-sidebar-toggle="1"
@@ -1838,4 +1853,4 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = (props) => 
       )}
     </div>
   );
-};
+});

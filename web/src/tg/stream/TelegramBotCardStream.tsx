@@ -108,9 +108,9 @@ export const TelegramBotCardStream: React.FC<TelegramBotCardStreamProps> = ({
             )}
 
             {/* Bot 响应卡片（支持 @BotFather editMessageText 原地单卡片切换，零刷屏） */}
-            <div className="flex items-end justify-start gap-2 max-w-full">
-              <div className="w-6.5 h-6.5 mb-0.5 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white shadow-2xs shrink-0">
-                <KeyRound className="w-3.5 h-3.5" />
+            <div className="flex items-end justify-start gap-2.5 max-w-full">
+              <div className="w-8.5 h-8.5 mb-0.5 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white shadow-2xs shrink-0">
+                <KeyRound className="w-4 h-4" />
               </div>
 
               <div className="w-full max-w-[580px]">

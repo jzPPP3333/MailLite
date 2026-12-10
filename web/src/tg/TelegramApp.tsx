@@ -8,6 +8,7 @@ import {
   type TGListGroupSortMode, type TGPrefAction,
 } from '../api/client';
 import { AccountModal } from '../components/AccountModal';
+import { PaneResizeHandle } from '../components/PaneResizeHandle';
 import { SettingsModal } from '../components/SettingsModal';
 import { UpdateModal } from '../components/UpdateModal';
 import { WallpaperStage } from '../components/WallpaperStage';
@@ -28,7 +29,22 @@ import {
   mergeSilentRefreshSnapshot,
   mergeUniquePage,
 } from '../utils/pagination';
-import { startPaneCollapseTransition } from '../utils/paneMotionCoordinator';
+import {
+  isPaneResizing,
+  startPaneCollapseTransition,
+} from '../utils/paneMotionCoordinator';
+import {
+  STORAGE_HARD_LIMITS,
+  TG_INSPECTOR_WIDTH_KEY,
+  TG_LEFT_WIDTH_KEY,
+  clearStoredPaneWidth,
+  getTGInspectorBounds,
+  getTGLeftBounds,
+  readStoredPaneWidth,
+  resolveEffectivePaneWidth,
+  writeStoredPaneWidth,
+} from '../utils/paneResizeState';
+import { useViewportResizeBudget } from '../hooks/useViewportResizeBudget';
 import {
   TelegramBubbleStream,
   type ComposeDraftOptions,
@@ -143,7 +159,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   inspectorOpenRef.current = inspectorOpen;
   const setInspectorOpen = useCallback((next: boolean) => {
     if (inspectorOpenRef.current === next) return;
-    if (activeChatRef.current) {
+    if (activeChatRef.current && !isPaneResizing()) {
       startPaneCollapseTransition(330, 'right');
     }
     setInspectorOpenRaw(next);
@@ -164,10 +180,70 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const setSidebarCollapsed = useCallback(
     (next: boolean) => {
       if (sidebarCollapsedRef.current === next) return;
-      startPaneCollapseTransition(310, 'left');
+      if (!isPaneResizing()) {
+        startPaneCollapseTransition(310, 'left');
+      }
       setSidebarCollapsedRaw(next);
     },
     [setSidebarCollapsedRaw]
+  );
+
+  const { viewportWidth, isMacWindowed } = useViewportResizeBudget();
+  const [leftPreferredWidth, setLeftPreferredWidth] = useState<number | null>(() =>
+    readStoredPaneWidth(TG_LEFT_WIDTH_KEY, STORAGE_HARD_LIMITS.tgLeft)
+  );
+  const [inspectorPreferredWidth, setInspectorPreferredWidth] = useState<number | null>(() =>
+    readStoredPaneWidth(TG_INSPECTOR_WIDTH_KEY, STORAGE_HARD_LIMITS.tgInspector)
+  );
+
+  const tgLeftBounds = useMemo(
+    () => getTGLeftBounds({ viewportWidth, isMacWindowed }),
+    [viewportWidth, isMacWindowed]
+  );
+  const effectiveTgLeftWidth = resolveEffectivePaneWidth(
+    leftPreferredWidth,
+    tgLeftBounds
+  );
+  const effectiveTgLeftFootprint = sidebarCollapsed
+    ? tgLeftBounds.railWidth ?? 64
+    : effectiveTgLeftWidth;
+
+  const tgInspectorBounds = useMemo(
+    () =>
+      getTGInspectorBounds({
+        roomStageWidth: Math.max(0, viewportWidth - effectiveTgLeftFootprint),
+      }),
+    [viewportWidth, effectiveTgLeftFootprint]
+  );
+  const effectiveInspectorWidth = resolveEffectivePaneWidth(
+    inspectorPreferredWidth,
+    tgInspectorBounds
+  );
+
+  const handleChangeTgLeftWidth = useCallback(
+    (nextWidth: number | null, commit: boolean) => {
+      setLeftPreferredWidth(nextWidth);
+      if (!commit) return;
+      if (nextWidth === null) {
+        clearStoredPaneWidth(TG_LEFT_WIDTH_KEY);
+      } else {
+        writeStoredPaneWidth(TG_LEFT_WIDTH_KEY, nextWidth);
+      }
+    },
+    []
+  );
+
+  const handleChangeTgInspectorWidth = useCallback(
+    (nextWidth: number | null, commit: boolean) => {
+      setInspectorPreferredWidth(nextWidth);
+      if (!commit) return;
+      if (nextWidth === null) {
+        clearStoredPaneWidth(TG_INSPECTOR_WIDTH_KEY);
+      } else {
+        writeStoredPaneWidth(TG_INSPECTOR_WIDTH_KEY, nextWidth);
+      }
+    },
+    []
   );
   const [pinnedStripCollapsed, setPinnedStripCollapsed] =
     usePersistedState<boolean>(
@@ -1825,6 +1901,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           syncingAll={syncingAll} sseConnected={sseConnected}
           themeMode={themeMode} resolvedTheme={resolvedTheme}
           desktopCollapsed={sidebarCollapsed}
+          expandedWidthPx={
+            leftPreferredWidth !== null ? effectiveTgLeftWidth : null
+          }
           pinnedStripCollapsed={pinnedStripCollapsed}
           onTogglePinnedStrip={() =>
             setPinnedStripCollapsed(!pinnedStripCollapsed)
@@ -1851,30 +1930,40 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onToggleTheme={toggleQuickTheme}
           onSwitchClassic={handleSwitchClassicLink}
         />
-        {/* 桌面端左栏右边界隐形快捷收合热区：平时完全透明零侵入，悬停轻现柔光微条，点击在完整边栏与微缩窄轨间丝滑切换 */}
-        <button
-          type="button"
-          onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+        {/* 桌面端左栏右边界隐形拖拽调宽与吸附收合热区：平时完全透明零侵入，悬停轻现柔光微条，支持自由拉宽缩小、双击恢复默认宽度、拖至最左收起窄轨 */}
+        <PaneResizeHandle
+          anchor="left"
+          motionSide="left"
+          dataHookAttr="tg-left"
+          preferredWidth={leftPreferredWidth}
+          bounds={tgLeftBounds}
+          collapsed={sidebarCollapsed}
+          onChangeWidth={handleChangeTgLeftWidth}
+          onChangeCollapsed={setSidebarCollapsed}
+          ariaLabel={tr('调整左侧会话边栏宽度', 'Resize chat sidebar')}
           title={
             sidebarCollapsed
-              ? tr('点击展开会话边栏 (Alt+B)', 'Expand chat sidebar (Alt+B)')
-              : tr('点击收起为微缩窄轨 (Alt+B)', 'Collapse to mini rail (Alt+B)')
+              ? tr(
+                  '点击或向右拖动展开会话边栏 (Alt+B)',
+                  'Click or drag right to expand chat sidebar (Alt+B)'
+                )
+              : tr(
+                  '左右拖动调整宽度 · 双击恢复默认 · 拖至最左收起为窄轨',
+                  'Drag to resize · Double-click to reset · Drag far left to collapse'
+                )
           }
-          aria-label={
-            sidebarCollapsed
-              ? tr('展开会话边栏', 'Expand chat sidebar')
-              : tr('收起为微缩窄轨', 'Collapse to mini rail')
-          }
-          data-tg-seam-toggle="1"
-          className="hidden md:flex items-center justify-center absolute -right-[5px] top-14 bottom-16 w-2.5 z-35 group cursor-pointer desktop-no-drag"
-        >
-          <span className="w-[3px] h-9 rounded-full bg-transparent group-hover:bg-tg-accent/45 dark:group-hover:bg-tg-accent-soft/50 transition-colors" />
-        </button>
+          className="absolute -right-[5px] top-14 bottom-16 w-2.5 z-35"
+        />
       </div>
 
       <div
         data-tg-room-stage="1"
         data-inspector-open={activeChat && inspectorOpen ? '1' : '0'}
+        style={
+          inspectorPreferredWidth !== null
+            ? ({ '--mh-tg-inspector-w': `${effectiveInspectorWidth}px` } as React.CSSProperties)
+            : undefined
+        }
         className={`${mobileInRoom && activeChat ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full relative z-10 overflow-hidden`}
       >
         <TelegramBubbleStream
@@ -1930,6 +2019,30 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           botsRefreshTick={botsRefreshTick}
           onBotsChanged={handleInspectorBotsChanged}
         />
+
+        {activeChat && inspectorOpen && (
+          <PaneResizeHandle
+            anchor="right"
+            motionSide="right"
+            dataHookAttr="tg-right"
+            preferredWidth={inspectorPreferredWidth}
+            bounds={tgInspectorBounds}
+            collapsed={false}
+            onChangeWidth={handleChangeTgInspectorWidth}
+            onChangeCollapsed={(nextCollapsed) => {
+              if (nextCollapsed) handleCloseInspector();
+            }}
+            ariaLabel={tr('调整右侧详情侧栏宽度', 'Resize contact inspector')}
+            title={tr(
+              '左右拖动调整详情侧栏宽度 · 双击恢复默认 · 拖至最右收起侧栏',
+              'Drag to resize inspector · Double-click to reset · Drag far right to close'
+            )}
+            style={{
+              right: 'calc(var(--tg-inspector-footprint, 312px) - 5px)',
+            }}
+            className="tg-right-resize-handle absolute top-14 bottom-12 w-2.5 z-38"
+          />
+        )}
       </div>
 
       {undoToast && (

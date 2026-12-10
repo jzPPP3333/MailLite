@@ -255,7 +255,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
           {isFeedbackBot && (
             <span
               aria-hidden="true"
-              className="absolute -bottom-0.5 -right-0.5 w-[15px] h-[15px] rounded-full bg-tg-accent border-[1.5px] border-[var(--tg-row-bg)] text-white flex items-center justify-center shadow-2xs"
+              className="absolute -bottom-0.5 -right-0.5 w-[15px] h-[15px] rounded-full bg-tg-accent border-[1.5px] border-[var(--tg-badge-ring-bg,var(--tg-row-bg))] text-white flex items-center justify-center shadow-2xs"
             >
               <Check className="w-2.5 h-2.5 stroke-[3]" />
             </span>
@@ -271,7 +271,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
           {item.unread_count > 0 && (
             <span
               aria-hidden="true"
-              className={`tg-row-rail-badge pointer-events-none absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums border-[1.5px] border-[var(--tg-row-bg)] shadow-2xs ${
+              className={`tg-row-rail-badge pointer-events-none absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums border-[1.5px] border-[var(--tg-badge-ring-bg,var(--tg-row-bg))] shadow-2xs ${
                 isPeopleUnread
                   ? 'bg-tg-accent text-white'
                   : 'bg-[#7c7c82] dark:bg-[#636366] text-white'
@@ -558,7 +558,7 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = React.memo(
         )}
         <span
           title={ch.status === 'listening' ? tr('IMAP IDLE 实时监听中', 'IMAP IDLE live listening') : ch.last_error || ch.status}
-          className={`absolute right-0 bottom-0 w-3 h-3 rounded-full border-2 border-[var(--tg-row-bg)] ${
+          className={`absolute right-0 bottom-0 w-3 h-3 rounded-full border-2 border-[var(--tg-badge-ring-bg,var(--tg-row-bg))] ${
             ch.status === 'listening'
               ? 'bg-emerald-500'
               : ch.status === 'syncing' || ch.status === 'connecting'
@@ -571,7 +571,7 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = React.memo(
         {ch.unread_count > 0 && (
           <span
             aria-hidden="true"
-            className="tg-row-rail-badge pointer-events-none absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-tg-accent text-white text-[10px] font-bold flex items-center justify-center tabular-nums border-[1.5px] border-[var(--tg-row-bg)] shadow-2xs"
+            className="tg-row-rail-badge pointer-events-none absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-tg-accent text-white text-[10px] font-bold flex items-center justify-center tabular-nums border-[1.5px] border-[var(--tg-badge-ring-bg,var(--tg-row-bg))] shadow-2xs"
           >
             {ch.unread_count > 99 ? '99+' : ch.unread_count}
           </span>

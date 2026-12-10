@@ -2,13 +2,20 @@ import assert from 'node:assert/strict';
 import {
   PANE_ANIMATING_ATTR,
   PANE_ANIMATING_SIDE_ATTR,
+  PANE_RESIZING_ATTR,
+  PANE_SNAPPING_ATTR,
   PANE_TRANSITION_SETTLED_EVENT,
   cancelPaneCollapseTransitionForTest,
   finishPaneCollapseTransition,
+  finishPaneInteractiveResize,
   getActivePaneTransitionSide,
+  isPaneResizing,
+  isPaneSnapping,
   isPaneTransitioning,
   markQuietPaneScrolling,
   startPaneCollapseTransition,
+  startPaneInteractiveResize,
+  startPaneSnapTransition,
 } from '../src/utils/paneMotionCoordinator.ts';
 
 const attrs = new Map<string, string>();
@@ -93,6 +100,40 @@ await (async () => {
 
   await new Promise((r) => setTimeout(r, 210));
   assert.equal(elAttrs.has('data-scrolling'), false);
+
+  // 交互式分栏拖拽会话：挂载独立 PANE_RESIZING_ATTR（不点亮开合遮罩 PANE_ANIMATING_ATTR），静默回流并在松手帧派发 1 次 settled
+  const beforeResizeSettled = settledCount;
+  startPaneInteractiveResize('right');
+  assert.equal(isPaneResizing(), true);
+  assert.equal(isPaneTransitioning(), true);
+  assert.equal(getActivePaneTransitionSide(), 'right');
+  assert.equal(attrs.get(PANE_RESIZING_ATTR), '1');
+  assert.equal(attrs.has(PANE_ANIMATING_ATTR), false);
+
+  finishPaneInteractiveResize();
+  assert.equal(isPaneResizing(), false);
+  assert.equal(isPaneTransitioning(), false);
+  assert.equal(getActivePaneTransitionSide(), null);
+  assert.equal(attrs.has(PANE_RESIZING_ATTR), false);
+  assert.equal(settledCount, beforeResizeSettled + 1);
+
+  // 橡皮筋区松手回弹或轻拂收合：finishPaneInteractiveResize({ keepSnapTransition: true }) 将 settled 延后至弹簧动画落定
+  const beforeSnapSettled = settledCount;
+  startPaneInteractiveResize('left');
+  startPaneSnapTransition('left', 70);
+  assert.equal(isPaneSnapping(), true);
+  assert.equal(attrs.get(PANE_SNAPPING_ATTR), 'left');
+  finishPaneInteractiveResize({ keepSnapTransition: true });
+  assert.equal(isPaneResizing(), false);
+  assert.equal(isPaneSnapping(), true);
+  assert.equal(isPaneTransitioning(), true);
+  assert.equal(settledCount, beforeSnapSettled);
+
+  await new Promise((r) => setTimeout(r, 85));
+  assert.equal(isPaneSnapping(), false);
+  assert.equal(isPaneTransitioning(), false);
+  assert.equal(attrs.has(PANE_SNAPPING_ATTR), false);
+  assert.equal(settledCount, beforeSnapSettled + 1);
 
   console.log('paneMotionCoordinator tests passed');
 })();

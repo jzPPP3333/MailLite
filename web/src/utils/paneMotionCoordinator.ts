@@ -9,17 +9,46 @@
 export const PANE_TRANSITION_SETTLED_EVENT = 'mh:pane-transition-settled';
 export const PANE_ANIMATING_ATTR = 'data-mh-pane-animating';
 export const PANE_ANIMATING_SIDE_ATTR = 'data-mh-pane-side';
+export const PANE_RESIZING_ATTR = 'data-mh-pane-resizing';
+export const PANE_SNAPPING_ATTR = 'data-mh-pane-snapping';
 
 export type PaneTransitionSide = 'left' | 'right';
 
 let activeTransitionTimer: ReturnType<typeof setTimeout> | null = null;
+let activeSnapTimer: ReturnType<typeof setTimeout> | null = null;
 let transitioningFlag = false;
+let resizingFlag = false;
+let snappingFlag = false;
 let activeTransitionSide: PaneTransitionSide | null = null;
 
-export function isPaneTransitioning(): boolean {
-  if (transitioningFlag) return true;
+export function isPaneResizing(): boolean {
+  if (resizingFlag) return true;
   if (typeof document !== 'undefined' && document.documentElement) {
-    return document.documentElement.getAttribute(PANE_ANIMATING_ATTR) === '1';
+    return document.documentElement.getAttribute(PANE_RESIZING_ATTR) === '1';
+  }
+  return false;
+}
+
+export function isPaneSnapping(): boolean {
+  if (snappingFlag) return true;
+  if (typeof document !== 'undefined' && document.documentElement) {
+    const val = document.documentElement.getAttribute(PANE_SNAPPING_ATTR);
+    return val === 'left' || val === 'right';
+  }
+  return false;
+}
+
+export function isPaneTransitioning(): boolean {
+  if (transitioningFlag || resizingFlag || snappingFlag) return true;
+  if (typeof document !== 'undefined' && document.documentElement) {
+    const root = document.documentElement;
+    const snap = root.getAttribute(PANE_SNAPPING_ATTR);
+    return (
+      root.getAttribute(PANE_ANIMATING_ATTR) === '1' ||
+      root.getAttribute(PANE_RESIZING_ATTR) === '1' ||
+      snap === 'left' ||
+      snap === 'right'
+    );
   }
   return false;
 }
@@ -95,7 +124,9 @@ export function startPaneCollapseTransition(
 export function finishPaneCollapseTransition(
   expectedSide?: PaneTransitionSide
 ): void {
-  if (!isPaneTransitioning()) return;
+  if (!transitioningFlag && (typeof document === 'undefined' || document.documentElement?.getAttribute(PANE_ANIMATING_ATTR) !== '1')) {
+    return;
+  }
   if (
     expectedSide &&
     activeTransitionSide &&
@@ -106,15 +137,137 @@ export function finishPaneCollapseTransition(
   settleActivePaneTransition();
 }
 
+/**
+ * 交互式指针拖拽分栏调宽窗口期：
+ * 挂载独立的 `data-mh-pane-resizing="1"`（禁用 CSS 宽度/边距过渡以实现 1:1 零迟滞跟手、屏蔽沙箱 iframe 抢指针事件，
+ * 同时通过 `isPaneTransitioning()` 暂停富文本气泡与滚筒观察器的逐帧强制回流，松手时统一派发一次 `mh:pane-transition-settled` 补测）。
+ */
+/**
+ * 拖拽越过折合临界点吸附收起/展开，或在橡皮筋阻尼预兆区松手回弹/轻拂收起时触发的局部弹簧过渡：
+ * 在 `<html>` 挂载 `data-mh-pane-snapping="left|right"`，精确放行对应分栏 240ms~260ms 临界阻尼 CSS 过渡
+ *（即使仍处于拖拽会话 `data-mh-pane-resizing="1"` 中，也能从橡皮筋压缩位置连续滑入窄轨而不发生 0ms 瞬切跳变）。
+ */
+export function startPaneSnapTransition(
+  side: PaneTransitionSide = 'left',
+  durationMs = 250
+): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return;
+  }
+  if (
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return;
+  }
+
+  if (activeSnapTimer !== null) {
+    clearTimeout(activeSnapTimer);
+    activeSnapTimer = null;
+  }
+
+  snappingFlag = true;
+  activeTransitionSide = side;
+  document.documentElement.setAttribute(PANE_SNAPPING_ATTR, side);
+  document.documentElement.setAttribute(PANE_ANIMATING_SIDE_ATTR, side);
+
+  activeSnapTimer = setTimeout(() => {
+    activeSnapTimer = null;
+    snappingFlag = false;
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.removeAttribute(PANE_SNAPPING_ATTR);
+      if (!transitioningFlag && !resizingFlag) {
+        activeTransitionSide = null;
+        document.documentElement.removeAttribute(PANE_ANIMATING_SIDE_ATTR);
+      }
+    }
+    if (!transitioningFlag && !resizingFlag && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event(PANE_TRANSITION_SETTLED_EVENT));
+    }
+  }, Math.max(60, durationMs));
+}
+
+export function startPaneInteractiveResize(
+  side: PaneTransitionSide = 'left'
+): void {
+  if (activeTransitionTimer !== null) {
+    clearTimeout(activeTransitionTimer);
+    activeTransitionTimer = null;
+  }
+  if (activeSnapTimer !== null) {
+    clearTimeout(activeSnapTimer);
+    activeSnapTimer = null;
+  }
+  transitioningFlag = false;
+  snappingFlag = false;
+  resizingFlag = true;
+  activeTransitionSide = side;
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.removeAttribute(PANE_ANIMATING_ATTR);
+    document.documentElement.removeAttribute(PANE_SNAPPING_ATTR);
+    document.documentElement.setAttribute(PANE_RESIZING_ATTR, '1');
+    document.documentElement.setAttribute(PANE_ANIMATING_SIDE_ATTR, side);
+  }
+}
+
+export function finishPaneInteractiveResize(options?: {
+  keepSnapTransition?: boolean;
+}): void {
+  const wasResizing =
+    resizingFlag ||
+    (typeof document !== 'undefined' &&
+      Boolean(document.documentElement) &&
+      document.documentElement.getAttribute(PANE_RESIZING_ATTR) === '1');
+
+  resizingFlag = false;
+  const keepSnap = Boolean(options?.keepSnapTransition && snappingFlag);
+
+  if (!keepSnap && activeSnapTimer !== null) {
+    clearTimeout(activeSnapTimer);
+    activeSnapTimer = null;
+    snappingFlag = false;
+  }
+
+  if (!transitioningFlag && !snappingFlag) {
+    activeTransitionSide = null;
+  }
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.removeAttribute(PANE_RESIZING_ATTR);
+    if (!keepSnap) {
+      document.documentElement.removeAttribute(PANE_SNAPPING_ATTR);
+    }
+    if (!transitioningFlag && !snappingFlag) {
+      document.documentElement.removeAttribute(PANE_ANIMATING_SIDE_ATTR);
+    }
+  }
+  // 若松手伴随橡皮筋回弹或轻拂收合动画（keepSnapTransition），延后至 activeSnapTimer 落定时再广播 settled
+  if (
+    wasResizing &&
+    !transitioningFlag &&
+    !snappingFlag &&
+    typeof window !== 'undefined'
+  ) {
+    window.dispatchEvent(new Event(PANE_TRANSITION_SETTLED_EVENT));
+  }
+}
+
 export function cancelPaneCollapseTransitionForTest(): void {
   if (activeTransitionTimer !== null) {
     clearTimeout(activeTransitionTimer);
     activeTransitionTimer = null;
   }
+  if (activeSnapTimer !== null) {
+    clearTimeout(activeSnapTimer);
+    activeSnapTimer = null;
+  }
   transitioningFlag = false;
+  resizingFlag = false;
+  snappingFlag = false;
   activeTransitionSide = null;
   if (typeof document !== 'undefined' && document.documentElement) {
     document.documentElement.removeAttribute(PANE_ANIMATING_ATTR);
+    document.documentElement.removeAttribute(PANE_RESIZING_ATTR);
+    document.documentElement.removeAttribute(PANE_SNAPPING_ATTR);
     document.documentElement.removeAttribute(PANE_ANIMATING_SIDE_ATTR);
   }
 }

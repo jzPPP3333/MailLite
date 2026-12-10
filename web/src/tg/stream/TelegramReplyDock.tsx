@@ -53,6 +53,10 @@ import {
   deduplicateAttachmentFiles,
   defaultDraftAttachmentStore,
 } from '../../utils/composeDraftStore';
+import {
+  PANE_TRANSITION_SETTLED_EVENT,
+  isPaneTransitioning,
+} from '../../utils/paneMotionCoordinator';
 import { formatTGBytes } from '../tgUtils';
 import {
   canSubmitReplyDock,
@@ -438,9 +442,25 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(measure);
+    let pendingAfterPane = false;
+    const onPaneSettled = () => {
+      if (!pendingAfterPane) return;
+      pendingAfterPane = false;
+      measure();
+    };
+    window.addEventListener(PANE_TRANSITION_SETTLED_EVENT, onPaneSettled);
+    const ro = new ResizeObserver(() => {
+      if (isPaneTransitioning()) {
+        pendingAfterPane = true;
+        return;
+      }
+      measure();
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onPaneSettled);
+      ro.disconnect();
+    };
   }, [replySubject, chatIdentity, isOTPBot, accounts.length, isOfficialFeedbackTarget, replyToEmail]);
 
   const latestReplyToRef = useRef(replyToEmail);

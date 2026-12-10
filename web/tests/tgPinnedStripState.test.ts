@@ -8,12 +8,16 @@ import {
   buildPinnedStripToggleTitle,
   computeContainerNearestScrollOffset,
   computeOTPPillExpireDelayMs,
+  computePinnedScrollMorphProgress,
+  computePinnedScrollMorphRange,
   computePinnedScrollSeamProgress,
+  evaluatePinnedScrollMorphVisuals,
   isOTPTimestampFresh,
   parsePinnedStripCollapsed,
   partitionPinnedDialogs,
   resolveActivePinnedScrollHost,
   resolvePinnedDialogsWheelForwardDelta,
+  resolvePinnedMorphIdleSettleTarget,
   resolvePinnedScrollAutoCompact,
   resolvePinnedStripWheelHandoff,
   scrollChildIntoContainerNearest,
@@ -22,6 +26,7 @@ import {
   shouldPinDialogsDock,
   shouldShowDynamicOTPPill,
   shouldShowPinnedStripRail,
+  stepPinnedMorphFollower,
 } from '../src/utils/tgPinnedStripState.ts';
 
 function assert(cond: unknown, msg: string): void {
@@ -771,6 +776,129 @@ const enTr = (_zh: string, en: string) => en;
       peekAnchorScrollTop: 120,
     }) === true,
     '滚回列表顶部时应清除临时窥视锚点'
+  );
+}
+
+// 10. 单滚动流连续物理交接进度、相位错峰无重影曲线、帧率无关阻尼追随与停滚自愈
+{
+  // 1 个置顶（~72px）与 3 个置顶+折叠条（~221px）的自适应交接区间
+  const oneRange = computePinnedScrollMorphRange(72, 52);
+  assert(
+    oneRange.startPx >= 10 && oneRange.endPx > oneRange.startPx && oneRange.endPx <= 60,
+    '1 个置顶时应在 scrollTop > 10 后才开始交接，并在滚过尾端前完成切换'
+  );
+  const threeRange = computePinnedScrollMorphRange(221, 52);
+  assert(
+    threeRange.startPx === 161 && threeRange.endPx === 205,
+    '3 个置顶（221px）时应在底边滑入顶部 60px -> 16px 区间 [161, 205] 连续交接'
+  );
+
+  assert(
+    computePinnedScrollMorphProgress({
+      hasPinnedDialogsDock: true,
+      scrollTop: 0,
+      dialogsHeight: 221,
+      capsuleHeight: 52,
+    }) === 0 &&
+      computePinnedScrollMorphProgress({
+        hasPinnedDialogsDock: true,
+        scrollTop: 120,
+        dialogsHeight: 221,
+        capsuleHeight: 52,
+      }) === 0,
+    '尚未滑入交接带时交接进度必须恒为 0（完整清晰置顶对话框）'
+  );
+
+  const midP = computePinnedScrollMorphProgress({
+    hasPinnedDialogsDock: true,
+    scrollTop: 183,
+    dialogsHeight: 221,
+    capsuleHeight: 52,
+  });
+  assert(
+    Math.abs(midP - 0.5) < 0.01,
+    '滑至交接带正中 (183px) 时连续进度应平滑接近 0.5'
+  );
+
+  assert(
+    computePinnedScrollMorphProgress({
+      hasPinnedDialogsDock: true,
+      scrollTop: 260,
+      dialogsHeight: 221,
+      capsuleHeight: 52,
+    }) === 1,
+    '滑出交接带后交接进度应饱和为 1（悬浮胶囊完全接管）'
+  );
+
+  // 相位错峰无重影验证
+  const atStart = evaluatePinnedScrollMorphVisuals(0);
+  assert(
+    atStart.dialogsOpacity === 1 &&
+      atStart.capsuleOpacity === 0 &&
+      atStart.capsuleInteractive === false &&
+      atStart.semanticCompact === false,
+    'p=0 时应纯显示置顶对话框且胶囊完全不可交互'
+  );
+
+  const atQuarter = evaluatePinnedScrollMorphVisuals(0.25);
+  assert(
+    atQuarter.dialogsOpacity < 1 && atQuarter.capsuleOpacity === 0,
+    'p=0.25 时置顶对话框先柔和淡出，胶囊尚未介入（零重影）'
+  );
+
+  const atTwoThirds = evaluatePinnedScrollMorphVisuals(0.65);
+  assert(
+    atTwoThirds.dialogsOpacity === 0 &&
+      atTwoThirds.capsuleOpacity > 0.7 &&
+      atTwoThirds.capsuleInteractive === true,
+    'p=0.65 时置顶对话框已退净，胶囊平滑接管并恢复可点击交互'
+  );
+
+  const atEnd = evaluatePinnedScrollMorphVisuals(1);
+  assert(
+    atEnd.dialogsOpacity === 0 &&
+      atEnd.capsuleOpacity === 1 &&
+      atEnd.capsuleTranslateYPx === 0 &&
+      atEnd.capsuleScale === 1 &&
+      atEnd.semanticCompact === true,
+    'p=1 时悬浮胶囊应 100% 落位且语义切换为紧凑态'
+  );
+
+  // 帧率无关追随器：120Hz (2×8ms) 与 60Hz (1×16ms) 推进幅度应严格一致
+  const step60 = stepPinnedMorphFollower({ current: 0, target: 1, deltaMs: 16 });
+  const half120 = stepPinnedMorphFollower({ current: 0, target: 1, deltaMs: 8 });
+  const step120 = stepPinnedMorphFollower({
+    current: half120.value,
+    target: 1,
+    deltaMs: 8,
+  });
+  assert(
+    Math.abs(step60.value - step120.value) < 0.001 && !step60.settled,
+    '帧率无关追随器在 60Hz 与 120Hz 下推进曲线应严格一致，且高速跳变时不单帧瞬闪'
+  );
+
+  // 停滚自愈端点判定
+  assert(
+    resolvePinnedMorphIdleSettleTarget(0) === null &&
+      resolvePinnedMorphIdleSettleTarget(1) === null &&
+      resolvePinnedMorphIdleSettleTarget(0.32) === 0 &&
+      resolvePinnedMorphIdleSettleTarget(0.55) === 1,
+    '停滚卡在交接带中间时应向最近端点 (0/1) 自愈，端点态返回 null'
+  );
+
+  // 顶部悬浮胶囊避让留白（startPaddingPx）
+  assert(
+    computeContainerNearestScrollOffset({
+      currentScroll: 240,
+      containerStart: 100,
+      containerSize: 400,
+      contentScrollSize: 1200,
+      targetStart: 120,
+      targetSize: 56,
+      paddingPx: 6,
+      startPaddingPx: 56,
+    }) === 204,
+    '键盘向上选中被悬浮胶囊遮住半截的普通行时，应按 startPaddingPx=56 露出完整行 (240 - (156 - 120) = 204)'
   );
 }
 

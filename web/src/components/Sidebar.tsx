@@ -79,6 +79,8 @@ interface SidebarProps {
   onToggleTheme: () => void;
   onSwitchTelegram?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
   desktopCollapsed?: boolean;
+  expandedWidthPx?: number | null;
+  resizeHandle?: React.ReactNode;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onCollapseDesktop: () => void;
@@ -119,6 +121,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleTheme,
   onSwitchTelegram,
   desktopCollapsed = false,
+  expandedWidthPx = null,
+  resizeHandle,
   mobileOpen,
   onCloseMobile,
   onCollapseDesktop,
@@ -524,11 +528,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }
             className="classic-top-collapse-anchor hidden md:flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09] transition-colors cursor-pointer desktop-no-drag"
           >
-            {desktopCollapsed ? (
-              <PanelLeftOpen className="w-4 h-4" />
-            ) : (
+            <span className="pane-anchor-icon-collapse inline-flex items-center justify-center">
               <PanelLeftClose className="w-4 h-4" />
-            )}
+            </span>
+            <span className="pane-anchor-icon-expand inline-flex items-center justify-center">
+              <PanelLeftOpen className="w-4 h-4" />
+            </span>
             {desktopCollapsed && updateState.hasUpdate && (
               <span
                 aria-hidden="true"
@@ -617,7 +622,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   `MailLite · ${listeningCount} / ${accounts.length} mailboxes online · Click for details`
                 )
           }
-          className="items-center gap-1.5 shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full bg-black/[0.035] hover:bg-black/[0.07] dark:bg-white/[0.055] dark:hover:bg-white/[0.1] border border-black/[0.05] dark:border-white/[0.07] text-[11px] font-medium text-slate-600 dark:text-tg-muted tabular-nums desktop-classic-brand-compact cursor-pointer transition-colors"
+          className="items-center gap-1.5 min-w-0 shrink overflow-hidden whitespace-nowrap px-2 py-0.5 rounded-full bg-black/[0.035] hover:bg-black/[0.07] dark:bg-white/[0.055] dark:hover:bg-white/[0.1] border border-black/[0.05] dark:border-white/[0.07] text-[11px] font-medium text-slate-600 dark:text-tg-muted tabular-nums desktop-classic-brand-compact cursor-pointer transition-colors"
         >
           <span
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -1789,6 +1794,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           }}
           data-collapsed={desktopCollapsed ? '1' : '0'}
           data-motion-ready={motionReady ? '1' : '0'}
+          style={
+            expandedWidthPx
+              ? ({ '--mh-classic-left-w': `${expandedWidthPx}px` } as React.CSSProperties)
+              : undefined
+          }
           className="classic-sidebar-shell h-full shrink-0 bg-[#fafbfd] dark:bg-tg-canvas text-slate-700 dark:text-tg-text border border-[#dce1e9] dark:border-white/[0.10] rounded-2xl shadow-2xs dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)] overflow-hidden select-none safe-area-top safe-area-bottom"
         >
           {/* 右缘同底色光学羽化帷幕：仅在开合动画期与窄轨态激活，柔化经过右边界的导航标签与胶囊 */}
@@ -1797,38 +1807,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className="pane-right-feather-veil classic-pane-feather-veil"
           />
 
+          {/* iPhone Duo 折叠磨砂半透明光学玻璃雾面层 */}
+          <div
+            aria-hidden="true"
+            className="pane-duo-frosted-veil classic-duo-frosted-veil"
+          />
+
           <div className="classic-sidebar-morph-stage flex flex-col h-full w-full relative">
             {renderInnerBody(true)}
           </div>
         </aside>
 
-        {/* 桌面端左岛与中岛间隙隐形快捷收合热区：平时完全透明，悬停轻现柔光微条，点击在完整左岛与微缩窄轨间丝滑切换 */}
-        <button
-          type="button"
-          onClick={() =>
-            desktopCollapsed ? onExpandDesktop?.() : onCollapseDesktop()
-          }
-          title={
-            desktopCollapsed
-              ? tr('点击展开左侧邮箱栏 (Alt+B)', 'Expand sidebar (Alt+B)')
-              : tr('点击收起为微缩窄轨 (Alt+B)', 'Collapse to mini rail (Alt+B)')
-          }
-          aria-label={
-            desktopCollapsed
-              ? tr('展开左侧邮箱栏', 'Expand sidebar')
-              : tr('收起为微缩窄轨', 'Collapse to mini rail')
-          }
-          data-classic-seam-toggle="1"
-          className="hidden md:flex items-center justify-center absolute -right-2.5 inset-y-6 w-2.5 cursor-pointer z-20 group desktop-no-drag"
-        >
-          <span
-            className={`w-[3px] h-9 rounded-full transition-colors bg-transparent ${
-              IS_LITE_EDITION
-                ? 'group-hover:bg-emerald-500/40'
-                : 'group-hover:bg-tg-accent/45'
-            }`}
-          />
-        </button>
+        {resizeHandle ?? (
+          <button
+            type="button"
+            onClick={() =>
+              desktopCollapsed ? onExpandDesktop?.() : onCollapseDesktop()
+            }
+            title={
+              desktopCollapsed
+                ? tr('点击展开左侧邮箱栏 (Alt+B)', 'Expand sidebar (Alt+B)')
+                : tr('点击收起为微缩窄轨 (Alt+B)', 'Collapse to mini rail (Alt+B)')
+            }
+            aria-label={
+              desktopCollapsed
+                ? tr('展开左侧邮箱栏', 'Expand sidebar')
+                : tr('收起为微缩窄轨', 'Collapse to mini rail')
+            }
+            data-classic-seam-toggle="1"
+            className="hidden md:flex items-center justify-center absolute -right-2.5 inset-y-6 w-2.5 cursor-pointer z-20 group desktop-no-drag"
+          >
+            <span
+              className={`w-[3px] h-9 rounded-full transition-colors bg-transparent ${
+                IS_LITE_EDITION
+                  ? 'group-hover:bg-emerald-500/40'
+                  : 'group-hover:bg-tg-accent/45'
+              }`}
+            />
+          </button>
+        )}
       </div>
 
       {renderClassicDockTooltipPortal()}
