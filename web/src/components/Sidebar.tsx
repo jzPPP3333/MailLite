@@ -736,8 +736,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     )
               }
               className={`relative ${
-                isEn ? 'px-2 gap-1' : 'px-2.5 gap-1.5'
-              } py-2 rounded-[10px] border text-xs font-semibold whitespace-nowrap transition-all flex items-center shrink-0 cursor-pointer ${
+                isEn
+                  ? 'px-[7px] gap-1 text-[11.5px] tracking-[-0.01em]'
+                  : 'px-2.5 gap-1.5 text-xs'
+              } py-2 leading-4 rounded-[10px] border font-semibold whitespace-nowrap transition-all flex items-center shrink-0 cursor-pointer ${
                 feedbackActive
                   ? IS_LITE_EDITION
                     ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
@@ -748,7 +750,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }`}
             >
               <MessageCircleMore
-                className={`w-3.5 h-3.5 shrink-0 ${
+                className={`${isEn ? 'w-[13px] h-[13px]' : 'w-3.5 h-3.5'} shrink-0 ${
                   feedbackActive
                     ? 'text-white'
                     : feedbackUnread > 0
@@ -785,9 +787,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   aria-label={tr('撰写新邮件', 'Compose new email')}
                   className={`classic-primary-compose-btn flex-1 min-w-0 flex items-center justify-between overflow-hidden ${
                     isEn ? 'px-2' : 'px-2.5'
-                  } py-2 rounded-[10px] bg-white dark:bg-tg-panel hover:bg-slate-50 dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] shadow-2xs text-xs font-semibold text-slate-800 dark:text-tg-text cursor-pointer`}
+                  } py-2 leading-4 rounded-[10px] bg-white dark:bg-tg-panel hover:bg-slate-50 dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] shadow-2xs text-xs font-semibold text-slate-800 dark:text-tg-text cursor-pointer`}
                 >
-                  <span className={`inline-flex items-center ${isEn ? 'gap-1' : 'gap-1.5'} min-w-0`}>
+                  <span className={`inline-flex items-center ${isEn ? 'gap-1.5' : 'gap-1.5'} min-w-0`}>
                     <SquarePen className="classic-primary-compose-icon w-3.5 h-3.5 text-tg-accent-ink dark:text-tg-accent-soft shrink-0" />
                     <span className="classic-item-detail whitespace-nowrap">{isEn ? 'Write' : '写信'}</span>
                   </span>
@@ -815,10 +817,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     }}
                     title={tr('进入 TeleMail 对话看信视图 (/tg)', 'Switch to TeleMail Chat View (/tg)')}
                     className={`${
-                      isEn ? 'px-2 gap-1' : 'px-2.5 gap-1.5'
-                    } py-2 rounded-[10px] border text-xs font-semibold whitespace-nowrap transition-all bg-sky-500/10 hover:bg-sky-500/18 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft flex items-center shrink-0`}
+                      isEn
+                        ? 'px-[7px] gap-1 text-[11.5px] tracking-[-0.01em]'
+                        : 'px-2.5 gap-1.5 text-xs'
+                    } py-2 leading-4 rounded-[10px] border font-semibold whitespace-nowrap transition-all bg-sky-500/10 hover:bg-sky-500/18 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft flex items-center shrink-0`}
                   >
-                    <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                    <MessageSquare className={`${isEn ? 'w-[13px] h-[13px]' : 'w-3.5 h-3.5'} shrink-0`} />
                     <span>/tg</span>
                   </a>
                 </div>
