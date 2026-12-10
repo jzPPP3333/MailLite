@@ -72,6 +72,7 @@ import {
   type BubbleContextMenuState,
 } from './stream/TelegramMessageContextMenu';
 import { TelegramBubbleReplyQuote } from './stream/TelegramBubbleReplyQuote';
+import { resolveAccountCompactLabel } from '../utils/accountCompactLabel';
 import { TelegramReplyDock } from './stream/TelegramReplyDock';
 import {
   buildReplyLookupIndex,
@@ -187,7 +188,7 @@ interface TelegramBubbleStreamProps {
   onUpdateCachedTranslation: (msgId: number, subject: string, body: string, hasHTML: boolean, translatedHTML?: string) => void;
 }
 
-export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props) => {
+export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.memo((props) => {
   const {
     activeChat, otpBotSummary, otpBotSubFilter = 'all', onChangeOTPBotSubFilter, onBotsChanged,
     viewMode = 'sender', viewingArchived = false, activeCustomFolderName,
@@ -195,7 +196,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
     onChangeAccountScope, streamKey, streamReady, snapBottomRequest,
     messagesDesc, total, hasMoreOlder, loading, loadingOlder, loadOlderFailed = false,
     unreadBanner, focusedMessageTarget, chatDisplayMode, onChangeChatDisplayMode, inspectorOpen,
-    sidebarCollapsed, onExpandSidebar, onOpenPalette, onToggleInspector,
+    onOpenPalette, onToggleInspector,
     resolvedTheme, chatSearch, onChatSearchChange, onBackMobile, onLoadOlder,
     onFocusMessage, onOpenHTMLModal, onOpenComposeWithDraft, onToggleStar, onToggleRead,
     onDeleteMessage, onMarkChatAllRead, onPrefAction, onSentMessage,
@@ -1762,10 +1763,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
         copiedId={copiedId} chatDisplayMode={chatDisplayMode} defaultBodyMode={defaultBodyMode}
         allowRemoteImages={allowRemoteImages} attachmentThumbHeight={attachmentThumbHeight}
         searchBarOpen={searchBarOpen} chatSearch={chatSearch}
-        inspectorOpen={inspectorOpen} sidebarCollapsed={sidebarCollapsed}
+        inspectorOpen={inspectorOpen}
         activeUnreadBanner={activeUnreadBanner}
         showUnreadJumpBar={Boolean(activeUnreadBanner && activeUnreadBanner.count > 1)}
-        onBackMobile={onBackMobile} onExpandSidebar={onExpandSidebar}
+        onBackMobile={onBackMobile}
         onOpenPalette={onOpenPalette} onToggleInspector={onToggleInspector}
         onChangeAccountScope={onChangeAccountScope}
         onCopyHeaderOTP={(code) => handleCopyTextWithKey(code, 'header')}
@@ -1794,9 +1795,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
 
       {botToast && (
         <div
-          className={`absolute ${
+          className={`tg-room-centered-toast absolute ${
             headerMeta.isOTPBot ? 'top-26' : 'top-16'
-          } left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-[#18181b]/92 dark:bg-tg-elevated/95 backdrop-blur-md border border-white/12 text-white text-xs font-medium shadow-lg pointer-events-none`}
+          } left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-[#18181b]/92 dark:bg-tg-elevated/95 backdrop-blur-md border border-white/12 text-white text-xs font-medium shadow-lg pointer-events-none transition-[left] duration-200`}
         >
           {botToast}
         </div>
@@ -2027,6 +2028,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                 !isOutbound && (showAccountChip || isSpamMailbox) ? (
                   <TelegramMessageAccountBadge
                     msg={msg}
+                    accounts={accounts}
                     copied={copiedId === `acc:${msg.id}`}
                     onCopy={() => handleCopyTextWithKey(msg.account_email, `acc:${msg.id}`)}
                     showAccountChip={showAccountChip}
@@ -2277,6 +2279,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                           target={replyTarget}
                           variant="card"
                           showAccountTag={accounts.length > 1}
+                          accounts={accounts}
                           onJumpToMessage={handleJumpToMessage}
                         />
                       )}
@@ -2311,15 +2314,15 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                     /* 对标 zcode + ChatInbox 发件气泡：上方独立右对齐附件/媒体卡片 + 下方柔和蓝底文字气泡 + 右侧贴底个人小头像 */
                     <div className="group/msg flex flex-col items-end">
                       {showRecipientHeader && (
-                        <div className="mb-1 pr-9 flex items-center gap-1.5 text-[11px] text-[#86868b] dark:text-tg-subtle">
+                        <div className="mb-1 pr-11 flex items-center gap-1.5 text-[11px] text-[#86868b] dark:text-tg-subtle">
                           <span data-allhub-outbound-account={msg.account_email} className="truncate">
                             {tr(`发给 ${peerLabel}`, `To ${peerLabel}`)}
                           </span>
                         </div>
                       )}
 
-                      <div className="flex items-end justify-end gap-2 max-w-full">
-                        <div className="flex flex-col items-end min-w-0 max-w-full">
+                      <div className="flex items-end justify-end gap-2.5 w-full">
+                        <div className="flex flex-col items-end flex-1 min-w-0 max-w-full">
                           {showTextBubble && (
                             <div
                               onContextMenu={handleBubbleContextMenu}
@@ -2329,8 +2332,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                               onPointerCancel={cancelTouchLongPress}
                               className={`relative w-fit ${
                                 bodyState.showNativeRich
-                                  ? 'min-w-[256px] sm:min-w-[360px] max-w-[88vw] sm:max-w-[648px] md:max-w-[688px]'
-                                  : 'max-w-[85vw] sm:max-w-[540px]'
+                                  ? 'tg-bubble-rich-out min-w-[256px] sm:min-w-[360px] max-w-[88vw] sm:max-w-[648px] md:max-w-[688px]'
+                                  : 'tg-bubble-text-out max-w-[85vw] sm:max-w-[540px]'
                               } rounded-[18px] bg-tg-bubble-out-light dark:bg-tg-bubble-out px-4 py-2.5 transition-all duration-300${focusRingClass}`}
                             >
                               {bubbleShellState.showSubjectHeader && (
@@ -2357,6 +2360,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                                   target={replyTarget}
                                   variant="bubble-out"
                                   showAccountTag={accounts.length > 1}
+                                  accounts={accounts}
                                   onJumpToMessage={handleJumpToMessage}
                                 />
                               )}
@@ -2398,7 +2402,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                               align="end"
                               className={`${
                                 showTextBubble ? 'mt-1' : ''
-                              } max-w-[85vw] sm:max-w-[540px]`}
+                              } tg-bubble-tray-out max-w-[85vw] sm:max-w-[540px]`}
                               standaloneFocusClass={
                                 !showTextBubble ? focusRingClass : ''
                               }
@@ -2431,7 +2435,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                             <SenderAvatar
                               address={msg.account_email || msg.from_address || OFFICIAL_FEEDBACK_EMAIL}
                               name="MailLite"
-                              sizeClass="w-6.5 h-6.5 shadow-2xs"
+                              sizeClass="w-8.5 h-8.5 shadow-2xs"
                               roundedClass="rounded-full"
                             />
                           </div>
@@ -2442,16 +2446,16 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                                 ? tr(`发件邮箱: ${msg.account_email}`, `Sent from: ${msg.account_email}`)
                                 : undefined
                             }
-                            className={`w-6.5 h-6.5 rounded-full bg-gradient-to-br ${getAvatarGradient(
+                            className={`w-8.5 h-8.5 rounded-full bg-gradient-to-br ${getAvatarGradient(
                               avatarSeed
-                            )} text-white font-bold text-[10px] flex items-center justify-center shrink-0 mb-0.5 shadow-2xs`}
+                            )} text-white font-bold text-[12.5px] flex items-center justify-center shrink-0 mb-0.5 shadow-2xs`}
                           >
                             {avatarInitials}
                           </div>
                         )}
                       </div>
 
-                      <div className="mt-1 pr-9 py-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-normal text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
+                      <div className="mt-1 pr-11 py-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-normal text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
                         {msg.has_html && hasModeOverride && (
                           <span className="inline-flex items-center gap-1.5">
                             <TelegramBodyModeSwitcher
@@ -2484,7 +2488,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         >
                           {formatTGBubbleTime(msg.received_at)} · {tr('已发送', 'Sent')}
                           {accounts.length > 1 && activeChat.kind === 'sender' && msg.account_email
-                            ? ` · ${msg.account_name || msg.account_email.split('@')[0]}`
+                            ? ` · ${resolveAccountCompactLabel(
+                                {
+                                  accountId: msg.account_id,
+                                  accountEmail: msg.account_email,
+                                  accountName: msg.account_name,
+                                },
+                                accounts
+                              )}`
                             : ''}
                         </span>
                         <button
@@ -2500,7 +2511,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                     /* 对标 ChatInbox 收件气泡：左下侧对方小头像 + 18px 柔灰圆角气泡 + 外侧左下方时间戳与追踪器防护微标 */
                     <div className="group/msg flex flex-col items-start">
                       {showSenderHeader && (
-                        <div className="mb-1 pl-9 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#6e6e73] dark:text-tg-muted max-w-full">
+                        <div className="mb-1 pl-11 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#6e6e73] dark:text-tg-muted max-w-full">
                           <span className="truncate">
                             {isOfficialSender
                               ? resolvedSenderName
@@ -2547,26 +2558,26 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                         </div>
                       )}
 
-                      <div className="flex items-end justify-start gap-2 max-w-full">
+                      <div className="flex items-end justify-start gap-2.5 w-full">
                         <SenderAvatar
                           address={msg.from_address || avatarSeed}
                           name={isOfficialSender ? 'MailLite' : msg.from_name}
-                          sizeClass="w-6.5 h-6.5 mb-0.5 shadow-2xs"
-                          roundedClass={headerMeta.isFeedSender ? 'rounded-[7px]' : 'rounded-full'}
+                          sizeClass="w-8.5 h-8.5 mb-0.5 shadow-2xs"
+                          roundedClass={headerMeta.isFeedSender ? 'rounded-[9px]' : 'rounded-full'}
                           tgFallback={
                             <div
-                              className={`w-6.5 h-6.5 ${
-                                headerMeta.isFeedSender ? 'rounded-[7px]' : 'rounded-full'
+                              className={`w-8.5 h-8.5 ${
+                                headerMeta.isFeedSender ? 'rounded-[9px]' : 'rounded-full'
                               } bg-gradient-to-br ${getAvatarGradient(
                                 avatarSeed
-                              )} text-white font-bold text-[10px] flex items-center justify-center shrink-0`}
+                              )} text-white font-bold text-[12.5px] flex items-center justify-center shrink-0`}
                             >
                               {avatarInitials}
                             </div>
                           }
                         />
 
-                        <div className="flex flex-col items-start min-w-0 max-w-full">
+                        <div className="flex flex-col items-start flex-1 min-w-0 max-w-full">
                           {showTextBubble && (
                             <div
                               onContextMenu={handleBubbleContextMenu}
@@ -2576,10 +2587,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                               onPointerCancel={cancelTouchLongPress}
                               className={`relative w-fit ${
                                 bodyState.showNativeRich
-                                  ? 'min-w-[256px] sm:min-w-[366px] max-w-[88vw] sm:max-w-[656px] md:max-w-[696px]'
+                                  ? 'tg-bubble-rich-in min-w-[256px] sm:min-w-[366px] max-w-[88vw] sm:max-w-[656px] md:max-w-[696px]'
                                   : msg.otp_code || bodyState.smartActionLink
-                                  ? 'min-w-[250px] sm:min-w-[300px] max-w-[85vw] sm:max-w-[550px]'
-                                  : 'max-w-[85vw] sm:max-w-[550px]'
+                                  ? 'tg-bubble-text-in min-w-[250px] sm:min-w-[300px] max-w-[85vw] sm:max-w-[550px]'
+                                  : 'tg-bubble-text-in max-w-[85vw] sm:max-w-[550px]'
                               } rounded-[18px] bg-tg-bubble-in-light dark:bg-tg-bubble-in px-4 py-2.5 transition-all duration-300${focusRingClass}`}
                             >
                               {bubbleShellState.showSubjectHeader && (
@@ -2606,6 +2617,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                                   target={replyTarget}
                                   variant="bubble-in"
                                   showAccountTag={accounts.length > 1}
+                                  accounts={accounts}
                                   onJumpToMessage={handleJumpToMessage}
                                 />
                               )}
@@ -2648,7 +2660,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                               align="start"
                               className={`${
                                 showTextBubble ? 'mt-1' : ''
-                              } max-w-[85vw] sm:max-w-[550px]`}
+                              } tg-bubble-tray-in max-w-[85vw] sm:max-w-[550px]`}
                               standaloneFocusClass={
                                 !showTextBubble ? focusRingClass : ''
                               }
@@ -2727,7 +2739,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
                       </div>
 
                       {/* 气泡外侧左下方元数据条 */}
-                      <div className="mt-1 pl-9 py-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-normal text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
+                      <div className="mt-1 pl-11 py-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-normal text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
                         <span>{formatTGBubbleTime(msg.received_at)}</span>
                         {msg.is_starred && <Star className="w-3 h-3 fill-amber-400 text-amber-400" />}
 
@@ -2980,4 +2992,4 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = (props)
       />
     </main>
   );
-};
+});

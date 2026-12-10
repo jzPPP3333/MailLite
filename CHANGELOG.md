@@ -8,6 +8,32 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.10] - 2026-12-10
+
+### 更新说明（简体中文）
+
+#### 新增与改进
+- **邮箱与 `/tg` 分组口令加密备份与恢复**：支持一键导出包含账号配置、授权码、Outlook OAuth2 刷新令牌、自定义服务器/代理及 `/tg` 分组的加密备份包（受本机回环或访问口令/2FA 二次鉴权保护），导入时支持同名邮箱跳过或覆盖更新。
+- **分栏宽度拖拽缩放与侧栏单轨连续收折**：`/` 经典三栏与 `/tg` 视图均支持拖拽分栏边界自由调整宽度（双击恢复默认宽度，窗口缩放时按视口预算自动夹紧）；重构左栏收起与展开为单轨原位过渡，消除头像错位重影与重排卡顿。
+- **`/tg` 置顶会话零跳移滚动切换**：重构左栏置顶会话列表与悬浮胶囊头像栏的滚动联动机制，列表上下滑动切换紧凑形态时保持内容坐标稳定，消除高度突变引发的列表跳移。
+- **同名邮箱紧凑标签补齐域名消歧**：当多个收件邮箱的 `@` 前用户名相同时，列表行、气泡流与底部回复路由胶囊中的紧凑邮箱标签自动附带精简域名后缀以便区分。
+
+#### 问题修复
+- **英文界面经典三栏顶栏按钮排布修复**：微调英文界面左栏顶部操作胶囊的内边距与间距，修复默认栏宽下 `Write` 按钮与 `Feedback`、`TG` 并排时文字发生截断折叠的问题。
+
+### What's New (English)
+
+#### Added & Changed
+- **Encrypted Mailbox & `/tg` Folder Backup**: Export password-encrypted backups of accounts, credentials, Outlook OAuth2 tokens, proxies, and `/tg` folders (guarded by loopback or 2FA re-auth), with skip or overwrite modes on import.
+- **Draggable Pane Resizing & Single-Track Collapse**: Drag pane dividers in `/` and `/tg` to resize widths (double-click to reset), and unified sidebar collapse/expand into a single-track transition without duplicate avatar ghosts.
+- **Zero-Jump Pinned Dock Scroll Transition in `/tg`**: Reworked scroll handoff between pinned chat rows and the compact avatar capsule so scrolling down or returning to the top keeps list positions stable without height jumps.
+- **Domain Disambiguation for Duplicate Usernames**: Automatically append compact domain suffixes to mailbox badges across rows, headers, and reply routing pills when multiple accounts share the same username.
+
+#### Fixed
+- **English Classic Sidebar Action Pill Spacing**: Tuned top action button padding in the `/` 3-pane English UI so the `Write` label no longer clips next to `Feedback` and `TG` at default sidebar widths.
+
+---
+
 ## [v1.3.9] - 2026-12-10
 
 ### 更新说明（简体中文）

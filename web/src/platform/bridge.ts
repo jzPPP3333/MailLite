@@ -471,6 +471,82 @@ export async function saveHostAttachment(
   }
 }
 
+export async function saveHostTextFile(
+  filename: string,
+  content: string
+): Promise<{ ok: boolean; cancelled?: boolean; saved_path?: string; error?: string }> {
+  const isEn = isEnLocale();
+  if (!isHostApp()) {
+    return {
+      ok: false,
+      error: isEn ? 'Not in desktop host mode' : '当前不在桌面宿主模式',
+    };
+  }
+  try {
+    const res = await fetch('/api/host/save-file', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename, content }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        error:
+          data.error ||
+          (isEn ? `Save failed (${res.status})` : `保存失败 (${res.status})`),
+      };
+    }
+    const savedPath = data.saved_path || '';
+    const cancelled = Boolean(data.cancelled);
+    if (!cancelled && savedPath) {
+      showHostDownloadToast(savedPath, filename.toLowerCase().endsWith('.mlbak'));
+    }
+    return {
+      ok: true,
+      cancelled,
+      saved_path: savedPath,
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Failed to save file'
+            : '保存文件失败',
+    };
+  }
+}
+
+export async function downloadOrSaveTextFile(
+  filename: string,
+  content: string,
+  mimeType = 'application/octet-stream'
+): Promise<{ ok: boolean; cancelled?: boolean; saved_path?: string; error?: string }> {
+  if (isHostApp()) {
+    return saveHostTextFile(filename, content);
+  }
+  if (typeof document === 'undefined') {
+    return { ok: false, error: 'Document unavailable' };
+  }
+  const blob = new Blob([content], { type: mimeType });
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    return { ok: true };
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
+  }
+}
+
 export async function revealHostPath(path: string): Promise<boolean> {
   if (!isHostApp() || !path) return false;
   try {
@@ -770,7 +846,7 @@ export function emitHostNavigateLocal(payload: HostNavigatePayload): void {
   window.dispatchEvent(new CustomEvent('maillite:host-navigate', { detail: payload }));
 }
 
-function showHostDownloadToast(savedPath: string): void {
+function showHostDownloadToast(savedPath: string, isBackup = false): void {
   if (typeof document === 'undefined' || !savedPath) return;
   const existing = document.getElementById('mh-host-download-toast');
   if (existing) existing.remove();
@@ -785,7 +861,13 @@ function showHostDownloadToast(savedPath: string): void {
 
   const textSpan = document.createElement('span');
   textSpan.className = 'truncate';
-  textSpan.textContent = isEn ? `Saved: ${fileName}` : `已保存附件：${fileName}`;
+  textSpan.textContent = isBackup
+    ? isEn
+      ? `Saved backup: ${fileName}`
+      : `已保存备份包：${fileName}`
+    : isEn
+      ? `Saved: ${fileName}`
+      : `已保存附件：${fileName}`;
 
   const revealBtn = document.createElement('button');
   revealBtn.type = 'button';

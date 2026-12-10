@@ -651,13 +651,20 @@ func (c *DesktopController) SaveAttachment(_ context.Context, filename string, d
 		return "", false, errors.New("桌面保存对话框未就绪")
 	}
 
-	title := "保存附件"
-	if lang == "en" {
-		title = "Save Attachment"
-	}
 	safeName := filepath.Base(strings.TrimSpace(filename))
 	if safeName == "" || safeName == "." {
 		safeName = "attachment.bin"
+	}
+	isBackup := strings.HasSuffix(strings.ToLower(safeName), ".mlbak")
+	title := "保存附件"
+	if isBackup {
+		title = "保存加密备份包"
+	}
+	if lang == "en" {
+		title = "Save Attachment"
+		if isBackup {
+			title = "Save Encrypted Backup"
+		}
 	}
 
 	dlg := wailsApp.Dialog.SaveFile().
@@ -674,7 +681,11 @@ func (c *DesktopController) SaveAttachment(_ context.Context, filename string, d
 	if strings.TrimSpace(target) == "" {
 		return "", true, nil
 	}
-	if err := os.WriteFile(target, data, 0o644); err != nil {
+	filePerm := os.FileMode(0o644)
+	if isBackup {
+		filePerm = 0o600
+	}
+	if err := os.WriteFile(target, data, filePerm); err != nil {
 		return "", false, fmt.Errorf("写入文件失败: %w", err)
 	}
 	c.allowRevealPath(target)

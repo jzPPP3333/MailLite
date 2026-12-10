@@ -316,6 +316,183 @@ export const TG_PINNED_AUTO_COMPACT_ENTER_PX = 36;
 export const TG_PINNED_AUTO_COMPACT_EXIT_PX = 8;
 export const TG_PINNED_AUTO_COMPACT_MIN_SLACK_PX = 48;
 export const TG_PINNED_PEEK_DISMISS_DELTA_PX = 28;
+export const TG_PINNED_MORPH_SPAN_PX = 44;
+export const TG_PINNED_MORPH_TAIL_INSET_PX = 16;
+export const TG_PINNED_MORPH_IDLE_SETTLE_SPLIT = 0.45;
+
+export interface PinnedScrollMorphRange {
+  startPx: number;
+  endPx: number;
+}
+
+export interface PinnedScrollMorphVisuals {
+  /** 归一化交接进度 [0, 1]：0 = 完整置顶对话框，1 = 悬浮胶囊置顶栏完全接管 */
+  progress: number;
+  /** 流内置顶对话框卡片不透明度（前半程 0 -> 0.62 优先退净，消除叠字重影） */
+  dialogsOpacity: number;
+  /** 流内置顶对话框卡片柔和内收缩放 (1 -> 0.968) */
+  dialogsScale: number;
+  /** 流内置顶对话框卡片微上收位移 (0 -> -6px) */
+  dialogsTranslateYPx: number;
+  /** 悬浮毛玻璃胶囊置顶栏不透明度（后半程 0.28 -> 1 承接落座） */
+  capsuleOpacity: number;
+  /** 悬浮胶囊落座缩放 (0.962 -> 1) */
+  capsuleScale: number;
+  /** 悬浮胶囊落座位移 (-10px -> 0) */
+  capsuleTranslateYPx: number;
+  /** 顶部柔和羽化帷幕不透明度（与胶囊同步浮现，零 mask 纹理重建） */
+  veilOpacity: number;
+  /** 胶囊是否进入可点击交互态 */
+  capsuleInteractive: boolean;
+  /** 语义上是否已越过中线切为自动胶囊态（用于右上角灵动岛状态同步） */
+  semanticCompact: boolean;
+}
+
+function clampUnit(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  if (v >= 1) return 1;
+  return v;
+}
+
+function smoothstepUnit(t: number): number {
+  const x = clampUnit(t);
+  return x * x * (3 - 2 * x);
+}
+
+function easeOutCubicUnit(t: number): number {
+  const x = clampUnit(t);
+  const inv = 1 - x;
+  return 1 - inv * inv * inv;
+}
+
+/**
+ * 计算单滚动流架构下「流内置顶对话框 → 顶置悬浮毛玻璃胶囊」的连续交接区间 [startPx, endPx]：
+ * - 流内置顶对话框随列表 1:1 自然上滑，直到剩余底边滑入顶部约 60px -> 16px 区间时才平滑交接给胶囊；
+ * - 自适应 1 个、2 个、3 个或展开多置顶高度，保证 scrollTop = 0 附近绝不误触发淡出。
+ */
+export function computePinnedScrollMorphRange(
+  dialogsHeight: number,
+  capsuleHeight = 52
+): PinnedScrollMorphRange {
+  const safeDialogsH = Number.isFinite(dialogsHeight) ? Math.max(0, dialogsHeight) : 0;
+  const safeCapsuleH = Number.isFinite(capsuleHeight)
+    ? Math.max(36, capsuleHeight)
+    : 52;
+  if (safeDialogsH <= 0) {
+    return { startPx: 12, endPx: 52 };
+  }
+  const endPx = Math.max(
+    Math.round(safeCapsuleH * 0.65),
+    Math.round(safeDialogsH - TG_PINNED_MORPH_TAIL_INSET_PX)
+  );
+  const spanPx = Math.min(
+    TG_PINNED_MORPH_SPAN_PX,
+    Math.max(24, Math.round(safeDialogsH * 0.52))
+  );
+  const startPx = Math.max(10, endPx - spanPx);
+  return {
+    startPx,
+    endPx: Math.max(startPx + 12, endPx),
+  };
+}
+
+/**
+ * 计算当前 scrollTop 对应的原始连续交接进度 [0, 1]（0 = 完整置顶对话框，1 = 胶囊接管）。
+ */
+export function computePinnedScrollMorphProgress(params: {
+  hasPinnedDialogsDock: boolean;
+  scrollTop: number;
+  dialogsHeight: number;
+  capsuleHeight?: number;
+}): number {
+  if (!params.hasPinnedDialogsDock || !Number.isFinite(params.scrollTop)) {
+    return 0;
+  }
+  if (params.scrollTop <= 0) return 0;
+  const { startPx, endPx } = computePinnedScrollMorphRange(
+    params.dialogsHeight,
+    params.capsuleHeight
+  );
+  if (params.scrollTop <= startPx) return 0;
+  if (params.scrollTop >= endPx) return 1;
+  return clampUnit((params.scrollTop - startPx) / (endPx - startPx));
+}
+
+/**
+ * 将归一化进度 p ∈ [0, 1] 映射为相位错峰的置顶对话框 & 悬浮胶囊 GPU 合成层参数：
+ * - 对话框在 [0, 0.62] 先柔和收束淡净；
+ * - 胶囊在 [0.28, 1.0] 从顶部 -10px / scale(0.962) 轻盈落座；
+ * - 中点交叉叠影极低，同时全程零空白空洞、零文档流高度变动。
+ */
+export function evaluatePinnedScrollMorphVisuals(
+  rawProgress: number
+): PinnedScrollMorphVisuals {
+  const p = clampUnit(rawProgress);
+  const dlgT = clampUnit(p / 0.62);
+  const dlgEase = smoothstepUnit(dlgT);
+  const dialogsOpacity = Math.round((1 - dlgEase) * 1000) / 1000;
+  const dialogsScale = Math.round((1 - 0.032 * dlgEase) * 10000) / 10000;
+  const dialogsTranslateYPx = Math.round(-6 * dlgEase * 100) / 100;
+
+  const capT = clampUnit((p - 0.28) / 0.72);
+  const capEase = easeOutCubicUnit(capT);
+  const capsuleOpacity = Math.round(capEase * 1000) / 1000;
+  const capsuleScale = Math.round((0.962 + 0.038 * capEase) * 10000) / 10000;
+  const capsuleTranslateYPx = Math.round(-10 * (1 - capEase) * 100) / 100;
+
+  return {
+    progress: Math.round(p * 10000) / 10000,
+    dialogsOpacity,
+    dialogsScale,
+    dialogsTranslateYPx,
+    capsuleOpacity,
+    capsuleScale,
+    capsuleTranslateYPx,
+    veilOpacity: capsuleOpacity,
+    capsuleInteractive: capsuleOpacity >= 0.42,
+    semanticCompact: p >= 0.5,
+  };
+}
+
+/**
+ * 帧率无关的临界阻尼进度追随器（60Hz / 120Hz / 240Hz 一致）：
+ * - 慢速精细滑动时紧贴 targetProgress（近 1:1 零延迟跟手）；
+ * - 高速猛甩单帧从 0 跳到 1 时自动延展为 ~130ms 顺滑落座，消除瞬闪突兀感。
+ */
+export function stepPinnedMorphFollower(params: {
+  current: number;
+  target: number;
+  deltaMs: number;
+  tauMs?: number;
+}): { value: number; settled: boolean } {
+  const target = clampUnit(params.target);
+  const current = clampUnit(params.current);
+  const diff = target - current;
+  if (Math.abs(diff) <= 0.0025) {
+    return { value: target, settled: true };
+  }
+  const dt = Math.min(64, Math.max(1, Number.isFinite(params.deltaMs) ? params.deltaMs : 16));
+  const tau = Math.max(8, params.tauMs ?? 28);
+  const alpha = 1 - Math.exp(-dt / tau);
+  const next = current + diff * alpha;
+  if (Math.abs(target - next) <= 0.0025) {
+    return { value: target, settled: true };
+  }
+  return { value: clampUnit(next), settled: false };
+}
+
+/**
+ * 停滚自愈端点判定：当用户恰好停在交接带半透明中间态 (0.04, 0.96) 时，
+ * 不改动 scrollTop，仅将视觉层优雅落座到最近完整态 (0 或 1)，杜绝残留半透明重影。
+ */
+export function resolvePinnedMorphIdleSettleTarget(
+  rawProgress: number,
+  split = TG_PINNED_MORPH_IDLE_SETTLE_SPLIT
+): number | null {
+  const p = clampUnit(rawProgress);
+  if (p <= 0.04 || p >= 0.96) return null;
+  return p >= split ? 1 : 0;
+}
 
 export interface PinnedScrollAutoCompactParams {
   hasPinnedDialogsDock: boolean;
@@ -526,6 +703,8 @@ export interface ContainerNearestScrollParams {
   targetStart: number;
   targetSize: number;
   paddingPx?: number;
+  /** 可选：头部/起始侧独立留白（如顶部悬浮毛玻璃胶囊高度），未传时回退 paddingPx */
+  startPaddingPx?: number;
 }
 
 /**
@@ -543,6 +722,7 @@ export function computeContainerNearestScrollOffset(
     targetStart,
     targetSize,
     paddingPx = 0,
+    startPaddingPx,
   } = params;
 
   if (
@@ -558,12 +738,18 @@ export function computeContainerNearestScrollOffset(
     return null;
   }
 
-  const safePad = Math.max(
+  const safeEndPad = Math.max(
     0,
     Math.min(paddingPx, Math.max(0, (containerSize - Math.max(0, targetSize)) / 2))
   );
-  const visibleStart = containerStart + safePad;
-  const visibleEnd = containerStart + containerSize - safePad;
+  const rawStartPad = startPaddingPx ?? paddingPx;
+  const maxAllowedStartPad = Math.max(
+    0,
+    containerSize - Math.max(0, targetSize) - safeEndPad
+  );
+  const safeStartPad = Math.max(0, Math.min(rawStartPad, maxAllowedStartPad));
+  const visibleStart = containerStart + safeStartPad;
+  const visibleEnd = containerStart + containerSize - safeEndPad;
   const targetEnd = targetStart + Math.max(0, targetSize);
 
   let nextScroll: number | null = null;
@@ -618,7 +804,8 @@ export function scrollChildIntoContainerNearest(
   container: ScrollContainerBoxLike | null | undefined,
   target: ScrollTargetBoxLike | null | undefined,
   axis: 'y' | 'x' = 'y',
-  paddingPx = 4
+  paddingPx = 4,
+  startPaddingPx?: number
 ): boolean {
   if (!container || !target) return false;
   const containerSize =
@@ -638,6 +825,7 @@ export function scrollChildIntoContainerNearest(
     targetStart: axis === 'y' ? tRect.top : tRect.left,
     targetSize: axis === 'y' ? tRect.height : tRect.width,
     paddingPx,
+    startPaddingPx,
   });
   if (nextOffset === null) return false;
   if (axis === 'y') {

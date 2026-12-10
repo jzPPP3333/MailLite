@@ -1,18 +1,22 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Copy,
   Check,
+  ChevronDown,
+  ChevronRight,
   Eye,
   EyeOff,
+  FileKey2,
   KeyRound,
   RefreshCw,
   ShieldCheck,
   ExternalLink,
   LogOut,
 } from 'lucide-react';
-import { api, copyText, type SystemSettings } from '../../api/client';
+import { api, copyText, type Account, type SystemSettings } from '../../api/client';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
+import { AccountBackupPanel } from '../account/AccountBackupPanel';
 import { useTimedValue } from './useTimedValue';
 
 export interface SecurityAndApiSectionProps {
@@ -22,6 +26,8 @@ export interface SecurityAndApiSectionProps {
   requireAuth: boolean;
   lockedAuthIps: number;
   apiTokenMasked: string;
+  accounts?: Account[];
+  onAccountsChanged?: () => void;
   onPatchSettings: (patch: Partial<SystemSettings>) => void;
   onLockedAuthIpsChange: (count: number) => void;
   onApiTokenMaskedChange: (masked: string) => void;
@@ -35,6 +41,8 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
   requireAuth,
   lockedAuthIps,
   apiTokenMasked,
+  accounts,
+  onAccountsChanged,
   onPatchSettings,
   onLockedAuthIpsChange,
   onApiTokenMaskedChange,
@@ -64,6 +72,26 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
   const [copiedTokenType, triggerCopiedTokenType] = useTimedValue<
     '' | 'token' | 'curl'
   >('');
+
+  // 邮箱加密备份折叠面板状态
+  const [backupOpen, setBackupOpen] = useState(false);
+  const [fallbackAccounts, setFallbackAccounts] = useState<Account[]>([]);
+
+  useEffect(() => {
+    if (!backupOpen || accounts !== undefined) return;
+    let cancelled = false;
+    api
+      .getOverview()
+      .then((res) => {
+        if (!cancelled) setFallbackAccounts(res.accounts || []);
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, [backupOpen, accounts]);
+
+  const effectiveAccounts = accounts ?? fallbackAccounts;
 
   const handleUnlockAuth = async () => {
     onError('');
@@ -565,6 +593,48 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
               ' to long-poll until a new OTP arrives — no polling loops or admin PIN exposure needed.'
             )}
           </p>
+        )}
+      </div>
+
+      {/* 4. 邮箱加密备份包导出与导入（渐进式折叠） */}
+      <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+        <button
+          type="button"
+          onClick={() => setBackupOpen((v) => !v)}
+          className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100 text-sm">
+            {backupOpen ? (
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+            )}
+            <FileKey2 className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <span>
+              {tr('邮箱口令加密备份与迁移', 'Encrypted Mailbox Backup & Restore')}
+            </span>
+          </span>
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            {tr('导出 / 导入 .mlbak', 'Export / Import .mlbak')}
+          </span>
+        </button>
+
+        {backupOpen && (
+          <div className="p-3 rounded-xl bg-slate-50/70 dark:bg-tg-canvas/50 border border-slate-200 dark:border-tg-border">
+            <AccountBackupPanel
+              accounts={effectiveAccounts}
+              embedded
+              onSaved={() => {
+                onAccountsChanged?.();
+                if (accounts === undefined) {
+                  api
+                    .getOverview()
+                    .then((res) => setFallbackAccounts(res.accounts || []))
+                    .catch(() => null);
+                }
+              }}
+            />
+          </div>
         )}
       </div>
     </>

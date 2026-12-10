@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  type Account,
   type ServiceStatus,
   type SystemSettings,
   type SystemVersionInfo,
@@ -35,6 +36,8 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 
 export interface SettingsModalProps {
   open: boolean;
+  accounts?: Account[];
+  onAccountsChanged?: () => void;
   onClose: () => void;
 }
 
@@ -66,6 +69,8 @@ const INITIAL_SETTINGS: SystemSettings = {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
+  accounts,
+  onAccountsChanged,
   onClose,
 }) => {
   const { tr } = useI18n();
@@ -533,6 +538,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 requireAuth={serverMeta.requireAuth}
                 lockedAuthIps={serverMeta.lockedAuthIps}
                 apiTokenMasked={maskedSecrets.apiToken}
+                accounts={accounts}
+                onAccountsChanged={onAccountsChanged}
                 onPatchSettings={handlePatchSettings}
                 onLockedAuthIpsChange={(count) =>
                   setServerMeta((prev) => ({ ...prev, lockedAuthIps: count }))

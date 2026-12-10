@@ -39,8 +39,13 @@ import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import { maskProxyEndpoint } from '../utils/accountDetail';
 import { parseAccountConnectionError } from '../utils/accountError';
+import { formatAccountCompactLabel } from '../utils/accountCompactLabel';
+import { CompactAccountLabelText } from './CompactAccountLabelText';
 import { shouldHideFeedbackBotForOfficialSelf } from '../utils/officialFeedback';
-import { markQuietPaneScrolling } from '../utils/paneMotionCoordinator';
+import {
+  finishPaneCollapseTransition,
+  markQuietPaneScrolling,
+} from '../utils/paneMotionCoordinator';
 import { formatUpdateBadgeHint } from '../utils/updateAvailability';
 import { AccountStatusDot, ProviderBadge } from './ProviderBadge';
 
@@ -74,6 +79,8 @@ interface SidebarProps {
   onToggleTheme: () => void;
   onSwitchTelegram?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
   desktopCollapsed?: boolean;
+  expandedWidthPx?: number | null;
+  resizeHandle?: React.ReactNode;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onCollapseDesktop: () => void;
@@ -114,6 +121,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleTheme,
   onSwitchTelegram,
   desktopCollapsed = false,
+  expandedWidthPx = null,
+  resizeHandle,
   mobileOpen,
   onCloseMobile,
   onCollapseDesktop,
@@ -519,11 +528,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }
             className="classic-top-collapse-anchor hidden md:flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09] transition-colors cursor-pointer desktop-no-drag"
           >
-            {desktopCollapsed ? (
-              <PanelLeftOpen className="w-4 h-4" />
-            ) : (
+            <span className="pane-anchor-icon-collapse inline-flex items-center justify-center">
               <PanelLeftClose className="w-4 h-4" />
-            )}
+            </span>
+            <span className="pane-anchor-icon-expand inline-flex items-center justify-center">
+              <PanelLeftOpen className="w-4 h-4" />
+            </span>
             {desktopCollapsed && updateState.hasUpdate && (
               <span
                 aria-hidden="true"
@@ -612,7 +622,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   `MailLite · ${listeningCount} / ${accounts.length} mailboxes online · Click for details`
                 )
           }
-          className="items-center gap-1.5 shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full bg-black/[0.035] hover:bg-black/[0.07] dark:bg-white/[0.055] dark:hover:bg-white/[0.1] border border-black/[0.05] dark:border-white/[0.07] text-[11px] font-medium text-slate-600 dark:text-tg-muted tabular-nums desktop-classic-brand-compact cursor-pointer transition-colors"
+          className="items-center gap-1.5 min-w-0 shrink overflow-hidden whitespace-nowrap px-2 py-0.5 rounded-full bg-black/[0.035] hover:bg-black/[0.07] dark:bg-white/[0.055] dark:hover:bg-white/[0.1] border border-black/[0.05] dark:border-white/[0.07] text-[11px] font-medium text-slate-600 dark:text-tg-muted tabular-nums desktop-classic-brand-compact cursor-pointer transition-colors"
         >
           <span
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -734,8 +744,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     )
               }
               className={`relative ${
-                isEn ? 'px-2 gap-1' : 'px-2.5 gap-1.5'
-              } py-2 rounded-[10px] border text-xs font-semibold whitespace-nowrap transition-all flex items-center shrink-0 cursor-pointer ${
+                isEn
+                  ? 'px-[7px] gap-1 text-[11.5px] tracking-[-0.01em]'
+                  : 'px-2.5 gap-1.5 text-xs'
+              } py-2 leading-4 rounded-[10px] border font-semibold whitespace-nowrap transition-all flex items-center shrink-0 cursor-pointer ${
                 feedbackActive
                   ? IS_LITE_EDITION
                     ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
@@ -746,7 +758,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }`}
             >
               <MessageCircleMore
-                className={`w-3.5 h-3.5 shrink-0 ${
+                className={`${isEn ? 'w-[13px] h-[13px]' : 'w-3.5 h-3.5'} shrink-0 ${
                   feedbackActive
                     ? 'text-white'
                     : feedbackUnread > 0
@@ -783,9 +795,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   aria-label={tr('撰写新邮件', 'Compose new email')}
                   className={`classic-primary-compose-btn flex-1 min-w-0 flex items-center justify-between overflow-hidden ${
                     isEn ? 'px-2' : 'px-2.5'
-                  } py-2 rounded-[10px] bg-white dark:bg-tg-panel hover:bg-slate-50 dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] shadow-2xs text-xs font-semibold text-slate-800 dark:text-tg-text cursor-pointer`}
+                  } py-2 leading-4 rounded-[10px] bg-white dark:bg-tg-panel hover:bg-slate-50 dark:hover:bg-tg-panel-alt border border-slate-200/90 dark:border-white/[0.09] shadow-2xs text-xs font-semibold text-slate-800 dark:text-tg-text cursor-pointer`}
                 >
-                  <span className={`inline-flex items-center ${isEn ? 'gap-1' : 'gap-1.5'} min-w-0`}>
+                  <span className={`inline-flex items-center ${isEn ? 'gap-1.5' : 'gap-1.5'} min-w-0`}>
                     <SquarePen className="classic-primary-compose-icon w-3.5 h-3.5 text-tg-accent-ink dark:text-tg-accent-soft shrink-0" />
                     <span className="classic-item-detail whitespace-nowrap">{isEn ? 'Write' : '写信'}</span>
                   </span>
@@ -813,10 +825,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     }}
                     title={tr('进入 TeleMail 对话看信视图 (/tg)', 'Switch to TeleMail Chat View (/tg)')}
                     className={`${
-                      isEn ? 'px-2 gap-1' : 'px-2.5 gap-1.5'
-                    } py-2 rounded-[10px] border text-xs font-semibold whitespace-nowrap transition-all bg-sky-500/10 hover:bg-sky-500/18 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft flex items-center shrink-0`}
+                      isEn
+                        ? 'px-[7px] gap-1 text-[11.5px] tracking-[-0.01em]'
+                        : 'px-2.5 gap-1.5 text-xs'
+                    } py-2 leading-4 rounded-[10px] border font-semibold whitespace-nowrap transition-all bg-sky-500/10 hover:bg-sky-500/18 border-tg-accent/25 text-tg-accent-ink dark:text-tg-accent-soft flex items-center shrink-0`}
                   >
-                    <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                    <MessageSquare className={`${isEn ? 'w-[13px] h-[13px]' : 'w-3.5 h-3.5'} shrink-0`} />
                     <span>/tg</span>
                   </a>
                 </div>
@@ -1205,8 +1219,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <AccountStatusDot status={acc.status} error={acc.last_error} />
-                        <span className="truncate text-[11.5px] font-semibold text-slate-800 dark:text-tg-text">
-                          {acc.display_name || acc.email.split('@')[0]}
+                        <span className="min-w-0 flex-1 overflow-hidden text-[11.5px] font-semibold text-slate-800 dark:text-tg-text flex">
+                          <CompactAccountLabelText
+                            label={
+                              parsedErr
+                                ? formatAccountCompactLabel(acc, accounts) || acc.email
+                                : acc.display_name
+                                ? formatAccountCompactLabel(acc, accounts)
+                                : acc.email.split('@')[0]
+                            }
+                          />
                         </span>
                       </div>
                       {parsedErr ? (
@@ -1214,8 +1236,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {parsedErr.summary}
                         </div>
                       ) : (
-                        <div className="truncate text-[10px] text-slate-400 dark:text-tg-subtle mt-0.5">
-                          {acc.email}
+                        <div className="min-w-0 overflow-hidden text-[10px] text-slate-400 dark:text-tg-subtle mt-0.5 flex">
+                          <CompactAccountLabelText label={acc.email} />
                         </div>
                       )}
                     </div>
@@ -1326,10 +1348,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       )}
                       <ProviderBadge provider={acc.provider} />
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
                           <AccountStatusDot status={acc.status} error={acc.last_error} />
-                          <span className="truncate text-xs font-medium">
-                            {acc.display_name || acc.email}
+                          <span className="min-w-0 flex-1 overflow-hidden text-xs font-medium flex">
+                            <CompactAccountLabelText
+                              label={
+                                acc.display_name
+                                  ? formatAccountCompactLabel(acc, accounts)
+                                  : acc.email
+                              }
+                            />
                           </span>
                         </div>
                         {acc.display_name && (
@@ -1756,11 +1784,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ref={classicRailShellRef as React.RefObject<HTMLElement>}
           onMouseMove={handleClassicDockMouseMove}
           onMouseLeave={handleClassicDockMouseLeave}
+          onTransitionEnd={(e) => {
+            if (e.target === e.currentTarget && e.propertyName === 'width') {
+              finishPaneCollapseTransition('left');
+            }
+          }}
           onClickCapture={() => {
             if (desktopCollapsed) dismissClassicDockPreview();
           }}
           data-collapsed={desktopCollapsed ? '1' : '0'}
           data-motion-ready={motionReady ? '1' : '0'}
+          style={
+            expandedWidthPx
+              ? ({ '--mh-classic-left-w': `${expandedWidthPx}px` } as React.CSSProperties)
+              : undefined
+          }
           className="classic-sidebar-shell h-full shrink-0 bg-[#fafbfd] dark:bg-tg-canvas text-slate-700 dark:text-tg-text border border-[#dce1e9] dark:border-white/[0.10] rounded-2xl shadow-2xs dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)] overflow-hidden select-none safe-area-top safe-area-bottom"
         >
           {/* 右缘同底色光学羽化帷幕：仅在开合动画期与窄轨态激活，柔化经过右边界的导航标签与胶囊 */}
@@ -1769,38 +1807,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className="pane-right-feather-veil classic-pane-feather-veil"
           />
 
+          {/* iPhone Duo 折叠磨砂半透明光学玻璃雾面层 */}
+          <div
+            aria-hidden="true"
+            className="pane-duo-frosted-veil classic-duo-frosted-veil"
+          />
+
           <div className="classic-sidebar-morph-stage flex flex-col h-full w-full relative">
             {renderInnerBody(true)}
           </div>
         </aside>
 
-        {/* 桌面端左岛与中岛间隙隐形快捷收合热区：平时完全透明，悬停轻现柔光微条，点击在完整左岛与微缩窄轨间丝滑切换 */}
-        <button
-          type="button"
-          onClick={() =>
-            desktopCollapsed ? onExpandDesktop?.() : onCollapseDesktop()
-          }
-          title={
-            desktopCollapsed
-              ? tr('点击展开左侧邮箱栏 (Alt+B)', 'Expand sidebar (Alt+B)')
-              : tr('点击收起为微缩窄轨 (Alt+B)', 'Collapse to mini rail (Alt+B)')
-          }
-          aria-label={
-            desktopCollapsed
-              ? tr('展开左侧邮箱栏', 'Expand sidebar')
-              : tr('收起为微缩窄轨', 'Collapse to mini rail')
-          }
-          data-classic-seam-toggle="1"
-          className="hidden md:flex items-center justify-center absolute -right-2.5 inset-y-6 w-2.5 cursor-pointer z-20 group desktop-no-drag"
-        >
-          <span
-            className={`w-[3px] h-9 rounded-full transition-colors bg-transparent ${
-              IS_LITE_EDITION
-                ? 'group-hover:bg-emerald-500/40'
-                : 'group-hover:bg-tg-accent/45'
-            }`}
-          />
-        </button>
+        {resizeHandle ?? (
+          <button
+            type="button"
+            onClick={() =>
+              desktopCollapsed ? onExpandDesktop?.() : onCollapseDesktop()
+            }
+            title={
+              desktopCollapsed
+                ? tr('点击展开左侧邮箱栏 (Alt+B)', 'Expand sidebar (Alt+B)')
+                : tr('点击收起为微缩窄轨 (Alt+B)', 'Collapse to mini rail (Alt+B)')
+            }
+            aria-label={
+              desktopCollapsed
+                ? tr('展开左侧邮箱栏', 'Expand sidebar')
+                : tr('收起为微缩窄轨', 'Collapse to mini rail')
+            }
+            data-classic-seam-toggle="1"
+            className="hidden md:flex items-center justify-center absolute -right-2.5 inset-y-6 w-2.5 cursor-pointer z-20 group desktop-no-drag"
+          >
+            <span
+              className={`w-[3px] h-9 rounded-full transition-colors bg-transparent ${
+                IS_LITE_EDITION
+                  ? 'group-hover:bg-emerald-500/40'
+                  : 'group-hover:bg-tg-accent/45'
+              }`}
+            />
+          </button>
+        )}
       </div>
 
       {renderClassicDockTooltipPortal()}

@@ -78,15 +78,31 @@ export function usePersistedState<T>(
       return parse(null);
     }
   });
+  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (persistTimerRef.current !== null) {
+        clearTimeout(persistTimerRef.current);
+      }
+    };
+  }, []);
 
   const update = useCallback(
     (next: T) => {
       setState(next);
-      try {
-        localStorage.setItem(key, serialize(next));
-      } catch {
-        // ignore
+      // 延迟至下一宏任务异步落盘，避免 WKWebView 点击首帧被跨进程 localStorage IPC 同步阻塞
+      if (persistTimerRef.current !== null) {
+        clearTimeout(persistTimerRef.current);
       }
+      persistTimerRef.current = setTimeout(() => {
+        persistTimerRef.current = null;
+        try {
+          localStorage.setItem(key, serialize(next));
+        } catch {
+          // ignore
+        }
+      }, 0);
     },
     [key, serialize]
   );

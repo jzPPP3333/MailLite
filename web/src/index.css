@@ -319,44 +319,78 @@ html.dark[data-mh-pane-animating="1"] .pane-quiet-scrollbar::-webkit-scrollbar-t
   background-image: none;
 }
 
-/* TeleMail 会话与频道列表行：不透明实色背景 + 原生选择器零重排显隐，彻底消除 macOS WKWebView 瓦片合成层悬停残影与右上角时间重叠 */
+@property --tg-tray-op {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 1;
+}
+
+@property --tg-sel-morph-p {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+/* TeleMail 会话与频道列表行：底色与选中环由按需伪元素 ::before 承载，普通未选中行零伪元素零重绘，开合过渡期 160 行盒子尺寸恒定零重排 */
 .tg-chat-row {
   --tg-row-bg: var(--color-tg-sidebar-light);
-  background-color: var(--tg-row-bg);
+  --tg-badge-ring-bg: var(--color-tg-sidebar-light);
+  --tg-row-ring: none;
+  position: relative;
+  z-index: 0;
+  background-color: transparent;
 }
 
 .dark .tg-chat-row {
   --tg-row-bg: var(--color-tg-panel);
+  --tg-badge-ring-bg: var(--color-tg-panel);
 }
 
-/* 置顶会话：圆角内聚微嵌托盘内的同构卡片行，告别满宽直角灰铁板，与下方普通会话及柔蓝选中态自然衔接 */
+.tg-chat-row[data-tg-selected="1"]::before,
+html[data-mh-wallpaper] .tg-chat-row[data-tg-pinned="1"]::before {
+  content: "";
+  position: absolute;
+  top: calc(var(--tg-sel-morph-p, 0) * 5px);
+  bottom: calc(var(--tg-sel-morph-p, 0) * 5px);
+  left: calc(var(--tg-sel-morph-p, 0) * 7px);
+  right: calc(var(--tg-sel-morph-p, 0) * (100% - 55px));
+  border-radius: inherit;
+  background-color: var(--tg-row-bg);
+  box-shadow: var(--tg-row-ring, none);
+  pointer-events: none;
+  z-index: -1;
+}
+
+/* 置顶会话：圆角内聚微嵌托盘内的同构卡片行，窄轨收起时外框平滑隐退为透明而内部头像保持原位零跳变 */
 .tg-pinned-tray-card {
-  background-color: rgba(15, 23, 42, 0.036);
-  border: 1px solid rgba(15, 23, 42, 0.055);
+  background-color: rgb(15 23 42 / calc(0.036 * var(--tg-tray-op, 1)));
+  border: 1px solid rgb(15 23 42 / calc(0.055 * var(--tg-tray-op, 1)));
 }
 
 .dark .tg-pinned-tray-card {
-  background-color: rgba(255, 255, 255, 0.042);
-  border-color: rgba(255, 255, 255, 0.072);
+  background-color: rgb(255 255 255 / calc(0.042 * var(--tg-tray-op, 1)));
+  border-color: rgb(255 255 255 / calc(0.072 * var(--tg-tray-op, 1)));
 }
 
-/* 胶囊底微缩圆圈头像坞（下滑自动缩略常驻）：悬浮圆角毛玻璃胶囊底座 + 细腻高光微边 */
+/* 胶囊底微缩圆圈头像坞（悬浮在唯一滚动流顶部）：圆角毛玻璃胶囊底座 + 细腻高光微边 */
 .tg-pinned-capsule-dock {
-  background-color: rgba(255, 255, 255, 0.84);
+  background-color: rgba(255, 255, 255, 0.88);
   backdrop-filter: blur(18px) saturate(180%);
   -webkit-backdrop-filter: blur(18px) saturate(180%);
-  border: 1px solid rgba(15, 23, 42, 0.075);
+  border: 1px solid rgba(15, 23, 42, 0.08);
   box-shadow:
-    0 6px 16px -8px rgba(15, 23, 42, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.78);
+    0 8px 20px -10px rgba(15, 23, 42, 0.18),
+    0 2px 6px -2px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82);
 }
 
 .dark .tg-pinned-capsule-dock {
-  background-color: rgba(45, 45, 50, 0.84);
-  border-color: rgba(255, 255, 255, 0.105);
+  background-color: rgba(43, 44, 49, 0.88);
+  border-color: rgba(255, 255, 255, 0.115);
   box-shadow:
-    0 8px 20px -8px rgba(0, 0, 0, 0.54),
-    inset 0 1px 0 rgba(255, 255, 255, 0.075);
+    0 10px 24px -10px rgba(0, 0, 0, 0.58),
+    0 2px 8px -2px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .tg-capsule-orb-tooltip {
@@ -388,12 +422,14 @@ html.dark[data-mh-pane-animating="1"] .pane-quiet-scrollbar::-webkit-scrollbar-t
 
 .tg-chat-row[data-tg-selected="1"] {
   --tg-row-bg: #dceafe;
-  box-shadow: inset 0 0 0 1px rgba(18, 115, 222, 0.16);
+  --tg-badge-ring-bg: #dceafe;
+  --tg-row-ring: inset 0 0 0 1px rgba(18, 115, 222, 0.16);
 }
 
 .dark .tg-chat-row[data-tg-selected="1"] {
   --tg-row-bg: #20344b;
-  box-shadow: inset 0 0 0 1px rgba(77, 163, 255, 0.24);
+  --tg-badge-ring-bg: #20344b;
+  --tg-row-ring: inset 0 0 0 1px rgba(77, 163, 255, 0.24);
 }
 
 .tg-chat-row-actions {
@@ -415,6 +451,20 @@ html.dark[data-mh-pane-animating="1"] .pane-quiet-scrollbar::-webkit-scrollbar-t
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .tg-chat-row:hover::before {
+    content: "";
+    position: absolute;
+    top: calc(var(--tg-sel-morph-p, 0) * 5px);
+    bottom: calc(var(--tg-sel-morph-p, 0) * 5px);
+    left: calc(var(--tg-sel-morph-p, 0) * 7px);
+    right: calc(var(--tg-sel-morph-p, 0) * (100% - 55px));
+    border-radius: inherit;
+    background-color: var(--tg-row-bg);
+    box-shadow: var(--tg-row-ring, none);
+    pointer-events: none;
+    z-index: -1;
+  }
+
   .tg-chat-row:not([data-tg-selected="1"]):hover {
     --tg-row-bg: #ececf0;
   }
@@ -566,18 +616,17 @@ html.dark[data-mh-pane-animating="1"] .pane-quiet-scrollbar::-webkit-scrollbar-t
   animation: tgToastUp 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* 顶部常驻置顶舞台（置顶栏 ↔ 置顶对话框原位融转，独立于下方滚动容器稳固吸顶） */
-.tg-genie-stage,
-.tg-pinned-dock-stage {
+/* ==========================================================================
+   单滚动流置顶架构（流内置顶对话框 ⇄ 顶置悬浮毛玻璃胶囊连续 GPU 交接）
+   - 滚动全程唯一全高滚动容器 clientHeight 恒定，0 重排、0 跳移、0 mask 纹理重分配
+   - 胶囊与流内置顶托盘按相位错峰交接，彻底消除叠字重影与空白空洞
+   ========================================================================== */
+.tg-genie-stage {
   overflow: hidden;
   overflow: clip;
 }
 
-html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg-pinned-dock-stage {
-  transition: height 0.32s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-/* 置顶区与普通对话框滑动交界衔接 + 滚动列表严格锁宽（防止 Blink 为 overflow-y:auto 计入 15px 固有最小滚动槽撑宽窄轨导致头像右偏与裁切） */
+/* 滚动列表严格锁宽（防止 Blink 为 overflow-y:auto 计入 15px 固有最小滚动槽撑宽窄轨导致头像右偏与裁切） */
 .tg-genie-stage,
 .tg-scroll-seam-host,
 .tg-pane-list-scroll,
@@ -589,151 +638,194 @@ html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg
   box-sizing: border-box;
 }
 
-.tg-scroll-seam-host {
-  --tg-seam-progress: 0;
+.tg-capsule-overlay {
+  contain: layout style;
 }
 
-.tg-pinned-dock-hairline {
+/* 顶部悬浮胶囊背后的静态渐变羽化帷幕：仅由 rAF 驱动 opacity，零离屏 Alpha Mask 纹理重分配 */
+.tg-capsule-top-veil {
   opacity: 0;
-}
-
-.tg-pinned-scroll-seam {
-  opacity: 0;
-}
-
-.tg-pane-list-scroll[data-top-masked="1"] {
-  -webkit-mask-image: linear-gradient(
+  height: 66px;
+  background: linear-gradient(
     to bottom,
-    transparent 0px,
-    rgba(0, 0, 0, 0.48) calc(var(--tg-top-mask-stop, 18px) * 0.46),
-    #000 var(--tg-top-mask-stop, 18px)
-  );
-  mask-image: linear-gradient(
-    to bottom,
-    transparent 0px,
-    rgba(0, 0, 0, 0.48) calc(var(--tg-top-mask-stop, 18px) * 0.46),
-    #000 var(--tg-top-mask-stop, 18px)
+    var(--color-tg-sidebar-light) 0%,
+    rgb(245 245 247 / 0.9) 58%,
+    rgb(245 245 247 / 0) 100%
   );
 }
+
+.dark .tg-capsule-top-veil {
+  background: linear-gradient(
+    to bottom,
+    var(--color-tg-panel) 0%,
+    rgb(33 33 36 / 0.9) 58%,
+    rgb(33 33 36 / 0) 100%
+  );
+}
+
+html[data-mh-wallpaper] .tg-capsule-top-veil {
+  background: linear-gradient(
+    to bottom,
+    rgba(247, 250, 254, 0.82) 0%,
+    rgba(247, 250, 254, 0.46) 62%,
+    rgba(247, 250, 254, 0) 100%
+  );
+}
+
+html.dark[data-mh-wallpaper] .tg-capsule-top-veil {
+  background: linear-gradient(
+    to bottom,
+    rgba(20, 26, 36, 0.86) 0%,
+    rgba(20, 26, 36, 0.48) 62%,
+    rgba(20, 26, 36, 0) 100%
+  );
+}
+
 .tg-genie-card {
-  transform-origin: 28px center;
-  backface-visibility: hidden;
-  transform: translate3d(0, 0, 0) scale(1, 1);
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-}
-
-.tg-genie-stage[data-morph-mode="swap"] .tg-genie-card[data-genie-open="0"] {
-  transform: translate3d(-4px, 4px, 0) scale(0.97, 1.04);
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-}
-
-.tg-genie-stage[data-morph-mode="slide"] .tg-genie-card {
   transform-origin: center top;
-}
-
-.tg-genie-stage[data-morph-mode="slide"] .tg-genie-card[data-genie-open="0"] {
-  transform: translate3d(0, -10px, 0) scale(0.985, 0.92);
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-}
-
-.tg-genie-stage[data-genie-ready="1"] .tg-genie-card {
-  transition:
-    transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.24s cubic-bezier(0.22, 1, 0.36, 1) 0.03s,
-    visibility 0s linear 0s;
-}
-
-.tg-genie-stage[data-genie-ready="1"] .tg-genie-card[data-genie-open="0"] {
-  transition:
-    transform 0.28s cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 0.17s ease-out 0s,
-    visibility 0s linear 0.28s;
-}
-
-/* 横向置顶栏内部槽位折扇式级联展开/收拢 */
-.tg-pinned-slot {
   backface-visibility: hidden;
   transform: translate3d(0, 0, 0) scale(1);
-  opacity: 1;
-}
-
-.tg-genie-card[data-genie-open="0"] .tg-pinned-slot {
-  transform: translate3d(-10px, 2px, 0) scale(0.88);
-  opacity: 0;
-}
-
-.tg-genie-stage[data-genie-ready="1"] .tg-genie-card[data-genie-open="1"] .tg-pinned-slot {
-  transition:
-    transform 0.34s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--slot-idx, 0) * 18ms + 20ms),
-    opacity 0.24s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--slot-idx, 0) * 18ms + 20ms);
-}
-
-.tg-genie-stage[data-genie-ready="1"] .tg-genie-card[data-genie-open="0"] .tg-pinned-slot {
-  transition:
-    transform 0.22s cubic-bezier(0.32, 0.72, 0, 1) 0s,
-    opacity 0.15s ease-out 0s;
-}
-
-/* 置顶舞台下方主会话滚动列表独立 flex-1 滚动，不再使用整体容器位移避免遮挡与裁切 */
-
-/* 置顶对话框与顶部置顶栏同位交叉融转（均锚定在 y = 0 同一区域，逐行柔和瀑布展开/叠合） */
-.tg-pinned-rows-group {
-  transform-origin: 28px 24px;
-  backface-visibility: hidden;
-  transform: translate3d(0, 0, 0) scale(1, 1);
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
 }
 
-.tg-pinned-rows-group[data-pinned-rows-visible="0"] {
-  transform: translate3d(0, -6px, 0) scale(0.985, 0.92);
+.tg-genie-card[data-genie-open="0"] {
+  transform: translate3d(0, -10px, 0) scale(0.962);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
 }
 
-.tg-genie-stage[data-genie-ready="1"] .tg-pinned-rows-group {
+/* 手动点击灵动岛切换置顶栏（非滚动驱动）：精炼对称 220ms/180ms ease-out 过渡 */
+.tg-genie-stage[data-genie-ready="1"] .tg-genie-card[data-scroll-driven="0"] {
   transition:
-    transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.24s cubic-bezier(0.22, 1, 0.36, 1) 0.03s,
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.19s cubic-bezier(0.22, 1, 0.36, 1),
     visibility 0s linear 0s;
 }
 
-.tg-genie-stage[data-genie-ready="1"] .tg-pinned-rows-group[data-pinned-rows-visible="0"] {
+.tg-genie-stage[data-genie-ready="1"] .tg-genie-card[data-scroll-driven="0"][data-genie-open="0"] {
   transition:
-    transform 0.28s cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 0.16s ease-out 0s,
-    visibility 0s linear 0.28s;
+    transform 0.18s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.14s ease-out,
+    visibility 0s linear 0.18s;
 }
 
-.tg-pinned-row-item {
-  backface-visibility: hidden;
-  transform: translate3d(0, 0, 0) scale(1);
+/* 滚动连续物理交接模式：100% 由 rAF 帧率无关阻尼器直写 GPU 属性，彻底禁用 CSS transition 防叠加拖尾 */
+.tg-genie-card[data-scroll-driven="1"],
+.tg-genie-card[data-scroll-driven="1"] .tg-pinned-slot {
+  transition: none !important;
+}
+
+/* 手动切换常驻置顶栏时的流顶留白过渡（仅按钮触发，滚动期静止为 0px） */
+.tg-capsule-flow-spacer {
+  height: 0;
+}
+
+html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg-capsule-flow-spacer {
+  transition: height 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 流内置顶对话框网格折叠容器：默认态 1fr 自然同流滑动，手动切常驻胶囊或 0 置顶退场时平滑收拢至 0fr */
+.tg-pinned-flow-grid {
+  display: grid;
+  grid-template-rows: 1fr;
   opacity: 1;
 }
 
-.tg-pinned-rows-group[data-pinned-rows-visible="0"] .tg-pinned-row-item {
-  transform: translate3d(0, -8px, 0) scale(0.98);
+.tg-pinned-flow-grid[data-pinned-grid-open="0"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.tg-pinned-flow-grid-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg-pinned-flow-grid {
+  transition:
+    grid-template-rows 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.18s ease;
+}
+
+/* 4+ 置顶会话展开/收起：纯 CSS grid 折叠，零 JS 测高抖动 */
+.tg-pinned-extra-grid {
+  display: grid;
+  grid-template-rows: 0fr;
   opacity: 0;
 }
 
-.tg-genie-stage[data-genie-ready="1"] .tg-pinned-rows-group[data-pinned-rows-visible="1"] .tg-pinned-row-item {
-  transition:
-    transform 0.34s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--row-idx, 0) * 24ms + 16ms),
-    opacity 0.24s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--row-idx, 0) * 24ms + 16ms);
+.tg-pinned-extra-grid[data-expanded="1"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
 }
 
-.tg-genie-stage[data-genie-ready="1"] .tg-pinned-rows-group[data-pinned-rows-visible="0"] .tg-pinned-row-item {
+.tg-pinned-extra-grid-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.tg-genie-stage[data-genie-ready="1"] .tg-pinned-extra-grid {
   transition:
-    transform 0.22s cubic-bezier(0.32, 0.72, 0, 1) 0s,
-    opacity 0.14s ease-out 0s;
+    grid-template-rows 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.18s ease;
+}
+
+.tg-pinned-dialogs-motion {
+  transform-origin: center bottom;
+  backface-visibility: hidden;
+}
+
+/* 半途深处点击灵动岛/双击胶囊临时窥视完整置顶对话框：外层原地 sticky 悬浮，不改动 scrollTop、下方普通会话 0px 跳移 */
+@keyframes tgPinnedPeekIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.tg-pinned-flow-grid[data-pinned-peek="1"] {
+  position: sticky;
+  top: 0;
+  z-index: 26;
+}
+
+.tg-pinned-flow-grid[data-pinned-peek="1"] .tg-pinned-dialogs-motion {
+  animation: tgPinnedPeekIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tg-pinned-flow-grid[data-pinned-peek="1"] .tg-pinned-tray-card {
+  background-color: rgba(250, 251, 253, 0.975);
+  backdrop-filter: blur(20px) saturate(170%);
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
+  border-color: rgba(15, 23, 42, 0.095);
+  box-shadow:
+    0 14px 32px -10px rgba(15, 23, 42, 0.2),
+    0 3px 8px -2px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88);
+}
+
+.dark .tg-pinned-flow-grid[data-pinned-peek="1"] .tg-pinned-tray-card {
+  background-color: rgba(36, 37, 42, 0.975);
+  border-color: rgba(255, 255, 255, 0.13);
+  box-shadow:
+    0 16px 36px -10px rgba(0, 0, 0, 0.62),
+    0 4px 10px -2px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* 窄轨收起态置顶分隔线：展开态 0 高度隐身，窄轨/折叠过渡态平滑浮现 */
+.tg-pinned-dock-hairline {
+  height: 0;
+  margin-top: 0;
+  opacity: 0;
 }
 
 /* 普通会话层直接位于下方独立滚动容器，高度随顶部置顶舞台自然衔接 */
@@ -1493,23 +1585,88 @@ html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg
    - 右栏联系人详情近场流体阻尼抽屉（告别 320px 厚板横砸与会话置空 0ms 硬卸载）
    ========================================================================== */
 
-/* 侧栏过渡动画窗口期：隔离中岛定宽列表与气泡主列，确保一体式连续过渡零回流掉帧 */
-html[data-mh-pane-animating="1"] iframe {
+/* 侧栏过渡动画与交互式拖拽调宽窗口期：免除全树 * 通配符样式刷新，利用 pointerCapture + body 锁定光标，并隔离右侧定宽/消息主列，确保 120Hz 零回流跟手 */
+html[data-mh-pane-resizing="1"],
+html[data-mh-pane-resizing="1"] body {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+html[data-mh-pane-animating="1"] iframe,
+html[data-mh-pane-resizing="1"] iframe {
   pointer-events: none !important;
 }
 
+/* 拖拽与开合动画期：彻底休眠未展开的隐藏下拉菜单子树，并对会话行开启布局边界隔离，斩断 1500 节点样式级联回流 */
+html[data-mh-pane-resizing="1"] [data-menu-open="0"],
+html[data-mh-pane-animating="1"] [data-menu-open="0"] {
+  display: none !important;
+}
+
+html[data-mh-pane-resizing="1"] .tg-sender-row-outer {
+  contain: layout style paint;
+}
+
 html[data-mh-pane-animating="1"] .tg-left-pane-shell,
-html[data-mh-pane-animating="1"] .classic-sidebar-shell {
+html[data-mh-pane-animating="1"] .classic-sidebar-shell,
+html[data-mh-pane-resizing="1"] .tg-left-pane-shell,
+html[data-mh-pane-resizing="1"] .classic-sidebar-shell,
+html[data-mh-pane-snapping] .tg-left-pane-shell,
+html[data-mh-pane-snapping] .classic-sidebar-shell {
   will-change: width;
   contain: layout paint;
 }
 
+/* 正常 1:1 跟手拖拽期关闭几何过渡以彻底消除橡皮筋迟滞；
+   但当越过折合临界点吸附收起/展开或松手回弹（挂载 data-mh-pane-snapping="left|right"）时，精确放行临界阻尼弹簧过渡 */
+html[data-mh-pane-resizing="1"]:not([data-mh-pane-snapping="left"]) .tg-left-pane-shell,
+html[data-mh-pane-resizing="1"]:not([data-mh-pane-snapping="left"]) .tg-left-pane-shell .tg-pane-list-track,
+html[data-mh-pane-resizing="1"]:not([data-mh-pane-snapping="left"]) .classic-sidebar-shell,
+html[data-mh-pane-resizing="1"]:not([data-mh-pane-snapping="left"]) .classic-list-island {
+  transition: none !important;
+}
+
+html[data-mh-pane-resizing="1"]:not([data-mh-pane-snapping="right"]) .tg-inspector-floating-drawer,
+html[data-mh-pane-resizing="1"]:not([data-mh-pane-snapping="right"]) [data-tg-room-stage="1"] .tg-stream-content-col,
+html[data-mh-pane-resizing="1"]:not([data-mh-pane-snapping="right"]) [data-tg-room-stage="1"] .tg-dock-shrinkable-island,
+html[data-mh-pane-resizing="1"]:not([data-mh-pane-snapping="right"]) .tg-stream-header,
+html[data-mh-pane-resizing="1"]:not([data-mh-pane-snapping="right"]) .tg-header-pinned-bar,
+html[data-mh-pane-resizing="1"]:not([data-mh-pane-snapping="right"]) .tg-unread-jump-bar,
+html[data-mh-pane-resizing="1"]:not([data-mh-pane-snapping="right"]) .tg-channel-error-bar {
+  transition: none !important;
+}
+
+html[data-mh-pane-snapping="left"] .classic-list-island {
+  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 开合过渡与拖拽调宽窗口期：暂停动态尺寸滚动容器的离屏 Alpha Mask 纹理每帧重分配与变宽顶栏的高斯模糊重采样 */
+html[data-mh-pane-animating="1"] .tg-pane-list-scroll,
+html[data-mh-pane-resizing="1"] .tg-pane-list-scroll {
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+
+html[data-mh-pane-animating="1"] .tg-stream-header,
+html[data-mh-pane-animating="1"] .tg-header-pinned-bar,
+html[data-mh-pane-animating="1"] .tg-unread-jump-bar,
+html[data-mh-pane-resizing="1"] .tg-stream-header,
+html[data-mh-pane-resizing="1"] .tg-header-pinned-bar,
+html[data-mh-pane-resizing="1"] .tg-unread-jump-bar,
+html[data-mh-pane-resizing="1"] .tg-floating-island,
+html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
 @media (min-width: 768px) {
-  html[data-mh-pane-animating="1"] .classic-list-island {
+  html[data-mh-pane-animating="1"] .classic-list-island,
+  html[data-mh-pane-resizing="1"][data-mh-pane-side="left"] .classic-list-island {
     contain: strict;
   }
 
-  html[data-mh-pane-animating="1"] .tg-stream-content-col {
+  html[data-mh-pane-animating="1"] .tg-stream-content-col,
+  html[data-mh-pane-resizing="1"] .tg-stream-content-col {
     contain: layout style;
   }
 }
@@ -1557,15 +1714,113 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
     --pane-veil-rgb: 30 30 32;
   }
 
+  /* 点击开合期采用纯 Alpha mask-image 右缘消融，在半透明自定义壁纸与悬浮岛上零实色色带遮挡 */
   html[data-mh-pane-animating="1"] .pane-right-feather-veil {
-    opacity: 1;
-    transition: opacity 0.05s linear;
+    opacity: 0;
+  }
+
+  /* 手势连续形变 Scrub 与物理弹簧驱动期：右缘羽化帷幕按分段曲线护航文字退场并在窄轨终点自动清退 */
+  .classic-sidebar-shell[data-morph-scrub="1"] .pane-right-feather-veil {
+    opacity: var(--mh-morph-veil-opacity, 0) !important;
+    transition: none !important;
+  }
+
+  .tg-left-pane-shell[data-morph-scrub="1"] .pane-right-feather-veil {
+    transition: none !important;
   }
 }
 
-/* 1. TeleMail (/tg) 左栏：单 DOM 原位连续形变 */
+/* iPhone Duo 折叠磨砂半透明光学玻璃雾面层 + 顶层双图标收合锚点叠化 */
+.pane-duo-frosted-veil {
+  display: none;
+}
+
+.pane-anchor-icon-collapse,
+.pane-anchor-icon-expand {
+  position: absolute;
+  transition:
+    opacity 0.16s ease,
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pane-anchor-icon-collapse {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.pane-anchor-icon-expand {
+  opacity: 0;
+  transform: scale(0.74);
+}
+
+[data-collapsed="1"]:not([data-morph-half="expanded"]) .pane-anchor-icon-collapse,
+[data-morph-half="rail"] .pane-anchor-icon-collapse {
+  opacity: 0;
+  transform: scale(0.74);
+}
+
+[data-collapsed="1"]:not([data-morph-half="expanded"]) .pane-anchor-icon-expand,
+[data-morph-half="rail"] .pane-anchor-icon-expand {
+  opacity: 1;
+  transform: scale(1);
+}
+
+@media (min-width: 768px) {
+  .pane-duo-frosted-veil {
+    display: block;
+    pointer-events: none;
+    position: absolute;
+    inset: 0;
+    z-index: 45;
+    opacity: 0;
+    visibility: hidden;
+    background:
+      linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0) calc(100% - 42px),
+        rgba(255, 255, 255, 0.52) 100%
+      ),
+      linear-gradient(
+        125deg,
+        rgba(255, 255, 255, 0.64) 0%,
+        rgba(244, 246, 250, 0.44) 50%,
+        rgba(232, 236, 244, 0.54) 100%
+      );
+    box-shadow:
+      inset -1px 0 0 rgba(255, 255, 255, 0.82),
+      inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  }
+
+  .dark .pane-duo-frosted-veil {
+    background:
+      linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0) calc(100% - 44px),
+        rgba(255, 255, 255, 0.085) 100%
+      ),
+      linear-gradient(
+        125deg,
+        rgba(255, 255, 255, 0.095) 0%,
+        rgba(42, 42, 48, 0.36) 48%,
+        rgba(20, 20, 24, 0.48) 100%
+      );
+    box-shadow:
+      inset -1px 0 0 rgba(255, 255, 255, 0.15),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  /* 磨砂雾面层仅在手动拖拽进入折叠走廊 (data-morph-zone="1") 时由 JS 内联激活，点击收起/展开按钮不触发任何模糊动画 */
+  .tg-left-pane-shell[data-morph-zone="1"] .pane-duo-frosted-veil,
+  .classic-sidebar-shell[data-morph-zone="1"] .pane-duo-frosted-veil {
+    will-change: opacity, backdrop-filter;
+    transition: none !important;
+  }
+}
+
+/* 1. TeleMail (/tg) 左栏：单轨原位连续形变（唯一头像列零重影水平居中 + 右侧文字轻柔运动模糊消隐） */
 .tg-left-pane-shell {
   --pane-rail-w: 64px;
+  --pane-rail-border-x: 1px;
   width: 100%;
   position: relative;
 }
@@ -1588,7 +1843,6 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
 
 .tg-rail-otp-collapse-grid,
 .tg-rail-bottom-dock-grid {
-  display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
   pointer-events: none;
@@ -1598,8 +1852,6 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
 .tg-rail-bottom-dock-inner {
   min-height: 0;
   overflow: hidden;
-  transform: scale(0.88);
-  transform-origin: center top;
 }
 
 .tg-row-rail-badge,
@@ -1610,14 +1862,17 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
 
 @media (min-width: 768px) {
   .tg-left-pane-shell {
-    width: 344px;
+    --pane-min-expanded-w: 272px;
+    --pane-default-expanded-w: 344px;
+    --pane-expanded-w: var(--mh-tg-left-w, var(--pane-default-expanded-w));
+    width: var(--pane-expanded-w);
     overflow: hidden;
     transform: translateZ(0);
   }
 
   /* 展开静止态有顶栏菜单打开时：解除 overflow:hidden 与 transform Backdrop Root，使下拉菜单及外阴影完整浮于全工作台最前并真实模糊底层 */
-  html:not([data-mh-pane-animating="1"])
-    .tg-left-pane-shell:not([data-collapsed="1"]):has([data-menu-open="1"]) {
+  html:not([data-mh-pane-animating="1"]):not([data-mh-pane-resizing="1"]):not([data-mh-pane-snapping])
+    .tg-left-pane-shell:not([data-collapsed="1"]):not([data-morph-scrub="1"]):has([data-menu-open="1"]) {
     overflow: visible;
     transform: none;
   }
@@ -1628,22 +1883,23 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
   }
 
   .tg-left-pane-shell[data-collapsed="1"] {
-    width: var(--pane-rail-w);
+    width: var(--mh-rail-stretch-w, var(--pane-rail-w));
   }
 
   /* macOS 桌面窗口态：16pt 左边距 + 52pt 交通灯 + 16pt 右边距 = 84px 像素级居中包裹交通灯 */
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .tg-left-pane-shell {
     --pane-rail-w: 84px;
+    --pane-min-expanded-w: 280px;
   }
 
-  /* 单颗常驻收合按钮：随右边界连续跟手滑行至窄轨居中位 */
+  /* 单颗常驻收合锚点按钮：悬浮于磨砂雾面层之上 (z-index: 75) 始终清晰锐利 */
   .tg-top-collapse-anchor {
     position: absolute;
     top: 12px;
     right: 12px;
     width: 30px;
     height: 30px;
-    z-index: 65;
+    z-index: 75;
   }
 
   .tg-left-pane-shell[data-collapsed="1"] .tg-top-collapse-anchor {
@@ -1654,273 +1910,404 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
     border-radius: 11px;
   }
 
+  .tg-left-pane-shell[data-morph-zone="1"] .tg-top-collapse-anchor {
+    background-color: rgba(255, 255, 255, 0.86);
+    box-shadow:
+      0 2px 8px rgba(15, 23, 42, 0.08),
+      inset 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  }
+
+  html.dark .tg-left-pane-shell[data-morph-zone="1"] .tg-top-collapse-anchor {
+    background-color: rgba(48, 48, 54, 0.88);
+    box-shadow:
+      0 2px 10px rgba(0, 0, 0, 0.28),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.13);
+  }
+
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
     .tg-left-pane-shell[data-collapsed="1"]
     .tg-top-collapse-anchor {
     top: 60px;
     right: 24.5px;
   }
+
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
     .tg-left-pane-shell[data-collapsed="1"]
     .tg-mac-rail-toggle-slot {
     height: 44px;
   }
 
-  /* 顶栏其余控件定宽防换行挤压，收起时柔和退隐；展开静止态不挂常驻 transform，避免劫持下拉菜单层叠上下文与 backdrop-filter */
-  .tg-top-collapsible-row {
-    min-width: 318px;
-    opacity: 1;
+  /* 窄轨顶部快捷圆钮与底部工具座始终锁定在左侧窄轨中轴线上（收合/展开全程不漂移至面板半空） */
+  .tg-rail-otp-anchor-slot {
+    margin-left: calc(
+      (var(--pane-rail-w) - var(--pane-rail-border-x, 1px)) / 2 - 24px
+    );
+  }
+
+  .tg-rail-bottom-dock-col {
+    width: calc(var(--pane-rail-w) - var(--pane-rail-border-x, 1px));
+  }
+
+  .tg-pane-list-clip {
+    width: 100%;
+    overflow: visible;
+  }
+
+  .tg-pane-list-track {
+    width: 100%;
     transform: none;
   }
 
-  html[data-mh-pane-animating="1"] .tg-left-pane-shell:not([data-collapsed="1"]) .tg-top-collapsible-row {
-    transform: translate3d(0, 0, 0);
+  .tg-top-collapsible-row,
+  .tg-row-detail-col,
+  .tg-list-full-only {
+    opacity: 1;
+    visibility: visible;
+    filter: none;
+    transform: none;
   }
 
-  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .tg-top-collapsible-row {
-    min-width: 240px;
-  }
-
+  /* 开合过渡期与窄轨态：锁定内部轨道与文字容器最小宽度，彻底消除宽度收拢引起的文字折行抖动与行高重排 */
+  html[data-mh-pane-animating="1"][data-mh-pane-side="left"] .tg-top-collapsible-row,
+  html[data-mh-pane-snapping="left"] .tg-top-collapsible-row,
+  .tg-left-pane-shell[data-morph-zone="1"] .tg-top-collapsible-row,
   .tg-left-pane-shell[data-collapsed="1"] .tg-top-collapsible-row {
-    opacity: 0;
-    pointer-events: none;
-    transform: translate3d(-8px, 0, 0);
+    min-width: calc(
+      max(var(--pane-min-expanded-w, 272px), var(--pane-expanded-w, 344px)) -
+        26px
+    );
   }
 
-  /* 第二行控制条与窄轨顶部 OTP 快捷槽位同步 1fr ⇄ 0fr 互补过渡 */
-  .tg-left-pane-shell[data-collapsed="1"] .tg-subbar-collapse-grid {
+  html[data-mh-pane-animating="1"][data-mh-pane-side="left"] .tg-subbar-collapse-inner,
+  html[data-mh-pane-snapping="left"] .tg-subbar-collapse-inner,
+  .tg-left-pane-shell[data-morph-zone="1"] .tg-subbar-collapse-inner,
+  .tg-left-pane-shell[data-collapsed="1"] .tg-subbar-collapse-inner {
+    min-width: calc(
+      max(var(--pane-min-expanded-w, 272px), var(--pane-expanded-w, 344px)) -
+        var(--pane-rail-border-x, 1px)
+    );
+  }
+
+  html[data-mh-pane-animating="1"][data-mh-pane-side="left"] .tg-pane-list-track,
+  html[data-mh-pane-snapping="left"] .tg-pane-list-track,
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-pane-list-track {
+    width: calc(
+      max(var(--pane-min-expanded-w, 272px), var(--pane-expanded-w, 344px)) -
+        var(--pane-rail-border-x, 1px) - 16px
+    );
+  }
+
+  html[data-mh-pane-animating="1"][data-mh-pane-side="left"] .tg-pinned-tray-card,
+  .tg-left-pane-shell[data-morph-zone="1"] .tg-pinned-tray-card,
+  .tg-left-pane-shell[data-collapsed="1"] .tg-pinned-tray-card {
+    overflow: visible;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-capsule-overlay {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  /* 过渡期纯 Alpha 透明遮罩：顶栏在右上收合按钮左侧 14px 自然消隐，列表右边缘 26px 自然消隐，100% 适配深色/半透明壁纸悬浮岛 */
+  html[data-mh-pane-animating="1"][data-mh-pane-side="left"] .desktop-tg-topbar,
+  html[data-mh-pane-snapping="left"] .desktop-tg-topbar,
+  .tg-left-pane-shell[data-morph-zone="1"] .desktop-tg-topbar {
+    overflow: hidden !important;
+    -webkit-mask-image: linear-gradient(
+      to right,
+      #000 0%,
+      #000 calc(100% - 56px),
+      transparent calc(100% - 40px)
+    );
+    mask-image: linear-gradient(
+      to right,
+      #000 0%,
+      #000 calc(100% - 56px),
+      transparent calc(100% - 40px)
+    );
+  }
+
+  html[data-mh-pane-animating="1"][data-mh-pane-side="left"] .tg-genie-stage,
+  html[data-mh-pane-snapping="left"] .tg-genie-stage {
+    -webkit-mask-image: linear-gradient(
+      to right,
+      #000 0px,
+      #000
+        max(
+          calc(var(--pane-rail-w, 64px) - var(--pane-rail-border-x, 1px)),
+          calc(100% - 28px)
+        ),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to right,
+      #000 0px,
+      #000
+        max(
+          calc(var(--pane-rail-w, 64px) - var(--pane-rail-border-x, 1px)),
+          calc(100% - 28px)
+        ),
+      transparent 100%
+    );
+  }
+
+  /* 窄轨收起态 (data-collapsed="1")：同一套置顶与普通会话头像精准居中对齐，零双影、零高度突变 */
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-subbar-collapse-grid {
     grid-template-rows: 0fr;
     opacity: 0;
     pointer-events: none;
   }
 
-  .tg-left-pane-shell[data-collapsed="1"] .tg-subbar-collapse-inner,
-  html[data-mh-pane-animating="1"] .tg-subbar-collapse-inner {
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-subbar-collapse-inner {
     overflow: hidden;
   }
 
-  .tg-left-pane-shell[data-collapsed="1"] .tg-rail-otp-collapse-grid,
-  .tg-left-pane-shell[data-collapsed="1"] .tg-rail-bottom-dock-grid {
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-rail-otp-collapse-grid,
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-rail-bottom-dock-grid {
     grid-template-rows: 1fr;
     opacity: 1;
     pointer-events: auto;
   }
 
-  .tg-left-pane-shell[data-collapsed="1"] .tg-rail-otp-collapse-inner,
-  .tg-left-pane-shell[data-collapsed="1"] .tg-rail-bottom-dock-inner {
-    transform: scale(1);
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"])
+    .tg-pane-list-track {
+    transform: translate3d(
+      calc((var(--pane-rail-w) - var(--pane-rail-border-x, 1px)) / 2 - 39px),
+      0,
+      0
+    );
   }
 
-  /* 会话行与频道行：同一颗 42px 头像仅微移 7px 落座窄轨正中央，蓝色选中背景连续收窄为 48px 圆角头像底座 */
-  .tg-row-detail-col {
-    min-width: 242px;
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-pinned-tray-card {
+    --tg-tray-op: 0;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-pinned-dock-hairline,
+  .tg-left-pane-shell[data-morph-zone="1"] .tg-pinned-dock-hairline {
+    height: 1px;
+    margin-top: 5px;
+    margin-left: 21px;
+    width: 26px;
+    border-radius: 999px;
+    background-color: rgba(15, 23, 42, 0.09);
+  }
+
+  html.dark .tg-left-pane-shell[data-collapsed="1"] .tg-pinned-dock-hairline,
+  html.dark .tg-left-pane-shell[data-morph-zone="1"] .tg-pinned-dock-hairline {
+    background-color: rgba(255, 255, 255, 0.115);
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-pinned-dock-hairline {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
   }
 
-  .tg-left-pane-shell[data-collapsed="1"] .tg-row-detail-col {
-    width: 0;
-    min-width: 0;
-    max-width: 0;
-    opacity: 0;
-    pointer-events: none;
-    transform: translate3d(-6px, 0, 0);
-  }
-
-  /* 开合过渡动画窗口期保持详情列定宽 242px 不换行，落定窄轨后归零宽度防撑宽 */
-  html[data-mh-pane-animating="1"] .tg-left-pane-shell[data-collapsed="1"] .tg-row-detail-col {
-    width: auto;
-    min-width: 242px;
-    max-width: none;
-  }
-
-  .tg-left-pane-shell[data-collapsed="1"] .tg-sender-row-outer[data-pinned-outer="1"] {
-    margin-left: 0;
-    margin-right: 0;
-    border-radius: 14px;
-  }
-
-  .tg-left-pane-shell[data-collapsed="1"] .tg-chat-row {
-    width: 47px;
-    min-width: 47px;
-    margin-left: auto;
-    margin-right: auto;
-    padding-left: 2.5px;
-    padding-right: 2.5px;
-    gap: 0;
-    border-radius: 14px;
-  }
-
-  html[data-mh-pane-animating="1"] .tg-left-pane-shell .tg-chat-row {
-    width: auto;
-    min-width: 47px;
-    gap: 10px;
-  }
-
-  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
-    .tg-left-pane-shell[data-collapsed="1"]
-    .tg-pane-list-scroll {
-    padding-left: 18px;
-    padding-right: 18px;
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-pinned-fold-chevron-wrap {
+    transform: translate3d(14px, 0, 0);
   }
 
   .tg-left-pane-shell[data-collapsed="1"] .tg-pinned-fold-btn {
-    width: calc(100% - 16px);
-    margin-left: 8px;
-    margin-right: 8px;
-    margin-top: 2px;
-    padding-left: 16.5px;
-    padding-right: 16.5px;
-    border-radius: 10px;
-    border-top-color: transparent;
+    width: 38px;
+    margin-left: 12px;
+    padding-left: 2px;
+    padding-right: 0;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"] .tg-pinned-fold-btn .tg-pinned-fold-chevron-wrap {
+    transform: translate3d(10px, 0, 0);
+  }
+
+  /* 窄轨态行选中框与悬停框液态收束为以头像圆心 (x=31px, y=29px) 为中心的 48×48 圆角底座，Dock 1.22x 缩放同心锚定 */
+  .tg-left-pane-shell[data-collapsed="1"] .tg-chat-row {
+    transform-origin: 31px 50%;
+    border-radius: 14px;
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-chat-row {
+    --tg-sel-morph-p: 1;
   }
 
   .tg-left-pane-shell[data-collapsed="1"] .tg-scene-header-btn {
-    padding-left: 16.5px;
-    padding-right: 16.5px;
-    border-radius: 12px;
-  }
-
-  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
-    .tg-left-pane-shell[data-collapsed="1"]
-    .tg-pinned-fold-btn {
-    width: calc(100% - 36px);
-    margin-left: 18px;
-    margin-right: 18px;
-  }
-
-  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
-    .tg-left-pane-shell[data-collapsed="1"]
-    .tg-scene-header-btn {
-    padding-left: 26.5px;
-    padding-right: 26.5px;
+    width: 44px;
+    margin-left: 9px;
+    padding-left: 15px;
+    padding-right: 0;
   }
 
   .tg-left-pane-shell[data-collapsed="1"] .tg-scene-chevron {
     display: none;
   }
 
-  .tg-left-pane-shell[data-collapsed="1"] .tg-row-rail-badge,
-  .tg-left-pane-shell[data-collapsed="1"] .tg-row-rail-pin {
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-top-collapsible-row,
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-row-detail-col,
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-list-full-only {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    filter: blur(5px);
+    transform: translate3d(-8px, 0, 0);
+  }
+
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-row-rail-badge,
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-row-rail-pin {
     opacity: 1;
     transform: scale(1);
   }
 
-  .tg-list-full-only {
-    max-height: 280px;
-    opacity: 1;
-    overflow: hidden;
-  }
-
-  .tg-left-pane-shell[data-collapsed="1"] .tg-list-full-only {
-    max-height: 0;
-    margin-top: 0 !important;
-    margin-bottom: 0 !important;
-    padding-top: 0 !important;
-    padding-bottom: 0 !important;
-    border-width: 0 !important;
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  /* 统一同源临界阻尼曲线：随时连点均可零跳变平滑折返 */
+  /* 点击折叠/展开按钮时的单轨原位丝滑过渡：
+     - 唯一一套头像全程清晰锐利平移至窄轨中轴（0 重影、0 垂直断层）
+     - 右侧文字与次级控件以 5px 轻柔运动模糊伴随微位移消融/凝聚，柔和过渡零生硬切割 */
   .tg-left-pane-shell[data-motion-ready="1"] {
-    transition: width 0.36s cubic-bezier(0.32, 0.72, 0, 1);
+    transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] {
+    transition: width 0.28s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .tg-left-pane-shell[data-motion-ready="1"] .tg-top-collapse-anchor {
     transition:
-      top 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-      right 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-      width 0.3s cubic-bezier(0.32, 0.72, 0, 1),
-      height 0.3s cubic-bezier(0.32, 0.72, 0, 1),
-      border-radius 0.3s ease,
-      background-color 0.2s ease;
+      top 0.29s cubic-bezier(0.32, 0.72, 0, 1),
+      right 0.29s cubic-bezier(0.32, 0.72, 0, 1),
+      width 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+      height 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+      border-radius 0.24s ease;
   }
 
   .tg-left-pane-shell[data-motion-ready="1"] .tg-mac-rail-toggle-slot {
-    transition: height 0.36s cubic-bezier(0.32, 0.72, 0, 1);
-  }
-
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-top-collapsible-row {
-    transition:
-      opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.08s,
-      transform 0.28s cubic-bezier(0.22, 1, 0.36, 1) 0.08s;
-  }
-
-  .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-top-collapsible-row {
-    transition:
-      opacity 0.14s ease-out,
-      transform 0.18s cubic-bezier(0.32, 0, 0.67, 0);
+    transition: height 0.29s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .tg-left-pane-shell[data-motion-ready="1"] .tg-subbar-collapse-grid,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-otp-collapse-grid,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-bottom-dock-grid {
     transition:
-      grid-template-rows 0.34s cubic-bezier(0.32, 0.72, 0, 1),
-      opacity 0.22s ease;
+      grid-template-rows 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      opacity 0.2s ease;
   }
 
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-otp-collapse-inner,
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-bottom-dock-inner {
-    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-pane-list-track,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-pinned-fold-chevron-wrap {
+    transition: transform 0.28s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-pane-list-scroll {
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-capsule-overlay {
+    transition: opacity 0.18s ease, visibility 0s linear 0s;
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-capsule-overlay {
+    transition: opacity 0.14s ease, visibility 0s linear 0.14s;
+  }
+
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-pinned-fold-btn {
     transition:
-      padding-left 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-      padding-right 0.36s cubic-bezier(0.32, 0.72, 0, 1);
+      margin-left 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      padding-left 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      width 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      background-color 0.15s ease,
+      color 0.15s ease;
   }
 
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-sender-row-outer,
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-chat-row {
-    transition:
-      margin 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-      padding 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-      border-radius 0.32s cubic-bezier(0.32, 0.72, 0, 1),
-      background-color 0.2s ease,
-      box-shadow 0.22s ease;
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-pinned-tray-card {
+    transition: --tg-tray-op 0.22s ease;
   }
 
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-row-detail-col {
-    transition:
-      opacity 0.23s cubic-bezier(0.22, 1, 0.36, 1) 0.07s,
-      transform 0.28s cubic-bezier(0.22, 1, 0.36, 1) 0.07s;
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-pinned-dock-hairline {
+    transition: opacity 0.2s ease;
   }
 
-  .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-row-detail-col {
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-chat-row[data-tg-selected="1"],
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-chat-row[data-tg-pinned="1"] {
+    transition: --tg-sel-morph-p 0.26s cubic-bezier(0.32, 0.72, 0, 1);
+  }
+
+  /* 点击展开 (1 -> 0)：头像立即回位，文字带 45ms 微延迟从 5px 柔焦平滑聚焦显现 */
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-top-collapsible-row,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-row-detail-col,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-list-full-only {
     transition:
-      opacity 0.15s ease-out,
-      transform 0.2s cubic-bezier(0.32, 0, 0.67, 0);
+      opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1) 0.045s,
+      filter 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.045s,
+      transform 0.24s cubic-bezier(0.22, 1, 0.36, 1) 0.035s,
+      visibility 0s linear 0s;
+  }
+
+  /* 点击收起 (0 -> 1)：右侧文字在首 160ms 内柔和向左微收并化入 5px 动态模糊消隐 */
+  .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-top-collapsible-row,
+  .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-row-detail-col,
+  .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-list-full-only {
+    transition:
+      opacity 0.15s cubic-bezier(0.32, 0, 0.67, 0),
+      filter 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+      transform 0.2s cubic-bezier(0.32, 0.72, 0, 1),
+      visibility 0s linear 0.2s;
   }
 
   .tg-left-pane-shell[data-motion-ready="1"] .tg-row-rail-badge,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-row-rail-pin {
     transition:
-      opacity 0.16s ease,
-      transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+      opacity 0.13s ease,
+      transform 0.16s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-row-rail-badge,
   .tg-left-pane-shell[data-motion-ready="1"][data-collapsed="1"] .tg-row-rail-pin {
     transition:
-      opacity 0.2s ease 0.1s,
-      transform 0.24s cubic-bezier(0.22, 1, 0.36, 1) 0.1s;
+      opacity 0.18s ease 0.075s,
+      transform 0.2s cubic-bezier(0.22, 1, 0.36, 1) 0.075s;
   }
 
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-list-full-only {
-    transition:
-      max-height 0.32s cubic-bezier(0.32, 0.72, 0, 1),
-      opacity 0.18s ease,
-      margin 0.32s cubic-bezier(0.32, 0.72, 0, 1),
-      padding 0.32s cubic-bezier(0.32, 0.72, 0, 1);
+  html[data-mh-pane-animating="1"][data-mh-pane-side="left"] .tg-subbar-collapse-inner {
+    overflow: hidden;
+  }
+
+  /* 全行程 1:1 手势连续形变 Scrub & 二阶物理弹簧驱动（子元素非继承属性直写，0 CSS 变量级联风暴） */
+  .tg-left-pane-shell[data-morph-scrub="1"],
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-top-collapse-anchor,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-mac-rail-toggle-slot,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-top-collapsible-row,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-subbar-collapse-grid,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-rail-otp-collapse-grid,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-rail-bottom-dock-grid,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-capsule-overlay,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-pinned-rows-group,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-pinned-tray-card,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-pinned-fold-chevron-wrap,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-pinned-dock-hairline,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-pane-list-track,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-row-detail-col,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-list-full-only,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-row-rail-badge,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-row-rail-pin,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-chat-row[data-tg-selected="1"],
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-chat-row[data-tg-pinned="1"] {
+    transition: none !important;
+  }
+
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-top-collapsible-row,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-row-detail-col,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-list-full-only {
+    filter: none !important;
+    visibility: visible !important;
+  }
+
+  .tg-left-pane-shell[data-morph-zone="1"] .tg-subbar-collapse-inner {
+    overflow: hidden !important;
+  }
+
+  .tg-left-pane-shell[data-morph-zone="1"] .tg-genie-stage {
+    pointer-events: none !important;
+    contain: layout style;
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] {
+    transition: none !important;
   }
 }
 
 @media (min-width: 1024px) {
-  .tg-left-pane-shell:not([data-collapsed="1"]) {
-    width: 356px;
+  .tg-left-pane-shell {
+    --pane-default-expanded-w: 356px;
   }
 }
 
@@ -1940,7 +2327,8 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
   inset: 0;
   opacity: 0;
   pointer-events: none;
-  transform: translate3d(0, 4px, 0);
+  filter: blur(10px);
+  transform: translate3d(8px, 2px, 0) scale(0.96);
 }
 
 .classic-rail-bottom-dock-grid {
@@ -1958,28 +2346,80 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
 @media (min-width: 768px) {
   .classic-sidebar-shell {
     --pane-rail-w: 64px;
-    width: 256px;
+    --classic-min-w: 224px;
+    --classic-default-w: 256px;
+    --classic-expanded-w: var(--mh-classic-left-w, var(--classic-default-w));
+    width: var(--classic-expanded-w);
     position: relative;
     transform: translateZ(0);
   }
 
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .classic-sidebar-shell {
     --pane-rail-w: 76px;
-    width: 280px;
+    --classic-min-w: 244px;
+    --classic-default-w: 280px;
   }
 
   .classic-sidebar-shell[data-collapsed="1"] {
-    width: var(--pane-rail-w);
+    width: var(--mh-rail-stretch-w, var(--pane-rail-w));
   }
 
-  /* 顶栏单颗锚定收合按钮 */
+  /* 顶栏单颗锚定收合按钮：悬浮于磨砂雾面层之上 (z-index: 75) */
   .classic-top-collapse-anchor {
     position: absolute;
     top: 13px;
     right: 10px;
     width: 30px;
     height: 30px;
-    z-index: 65;
+    z-index: 75;
+  }
+
+  html[data-mh-pane-animating="1"][data-mh-pane-side="left"] .desktop-classic-sidebar-topbar,
+  html[data-mh-pane-snapping="left"] .desktop-classic-sidebar-topbar,
+  .classic-sidebar-shell[data-morph-zone="1"] .desktop-classic-sidebar-topbar {
+    overflow: hidden !important;
+    -webkit-mask-image: linear-gradient(
+      to right,
+      #000 0%,
+      #000 calc(100% - 54px),
+      transparent calc(100% - 38px)
+    );
+    mask-image: linear-gradient(
+      to right,
+      #000 0%,
+      #000 calc(100% - 54px),
+      transparent calc(100% - 38px)
+    );
+  }
+
+  html[data-mh-pane-animating="1"][data-mh-pane-side="left"] .classic-sidebar-morph-stage,
+  html[data-mh-pane-snapping="left"] .classic-sidebar-morph-stage {
+    -webkit-mask-image: linear-gradient(
+      to right,
+      #000 0px,
+      #000 max(calc(var(--pane-rail-w, 64px) - 2px), calc(100% - 26px)),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to right,
+      #000 0px,
+      #000 max(calc(var(--pane-rail-w, 64px) - 2px), calc(100% - 26px)),
+      transparent 100%
+    );
+  }
+
+  .classic-sidebar-shell[data-morph-zone="1"] .classic-top-collapse-anchor {
+    background-color: rgba(255, 255, 255, 0.88);
+    box-shadow:
+      0 2px 8px rgba(15, 23, 42, 0.07),
+      inset 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  }
+
+  html.dark .classic-sidebar-shell[data-morph-zone="1"] .classic-top-collapse-anchor {
+    background-color: rgba(48, 48, 54, 0.88);
+    box-shadow:
+      0 2px 10px rgba(0, 0, 0, 0.28),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.13);
   }
 
   .classic-sidebar-shell[data-collapsed="1"] .classic-top-collapse-anchor {
@@ -2011,23 +2451,34 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
   }
 
   .classic-top-collapsible-row {
-    min-width: 230px;
+    min-width: 0;
     opacity: 1;
     transform: none;
+  }
+
+  html[data-mh-pane-animating="1"][data-mh-pane-side="left"] .classic-top-collapsible-row,
+  html[data-mh-pane-snapping="left"] .classic-top-collapsible-row,
+  .classic-sidebar-shell[data-collapsed="1"] .classic-top-collapsible-row,
+  .classic-sidebar-shell[data-collapse-preview="1"] .classic-top-collapsible-row {
+    min-width: calc(max(var(--classic-min-w, 224px), var(--classic-expanded-w, 256px)) - 26px);
   }
 
   html[data-mh-pane-animating="1"] .classic-sidebar-shell:not([data-collapsed="1"]) .classic-top-collapsible-row {
     transform: translate3d(0, 0, 0);
   }
 
-  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .classic-top-collapsible-row {
-    min-width: 180px;
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)[data-mh-pane-animating="1"][data-mh-pane-side="left"] .classic-top-collapsible-row,
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)[data-mh-pane-snapping="left"] .classic-top-collapsible-row,
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .classic-sidebar-shell[data-collapsed="1"] .classic-top-collapsible-row,
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .classic-sidebar-shell[data-collapse-preview="1"] .classic-top-collapsible-row {
+    min-width: calc(max(var(--classic-min-w, 244px), var(--classic-expanded-w, 280px)) - 86px);
   }
 
-  .classic-sidebar-shell[data-collapsed="1"] .classic-top-collapsible-row {
+  .classic-sidebar-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .classic-top-collapsible-row {
     opacity: 0;
     pointer-events: none;
-    transform: translate3d(-8px, 0, 0);
+    filter: blur(5px);
+    transform: translate3d(-10px, 0, 0);
   }
 
   /* 写信主按钮与智能信箱导航列表：40px 居中轨道原位收束 */
@@ -2122,12 +2573,16 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
 
   .classic-item-detail {
     opacity: 1;
+    filter: none;
+    transform: none;
   }
 
-  .classic-sidebar-shell[data-collapsed="1"] .classic-item-detail {
+  .classic-sidebar-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .classic-item-detail {
     max-width: 0;
     overflow: hidden;
     opacity: 0;
+    filter: blur(4px);
+    transform: translate3d(-6px, 0, 0);
     pointer-events: none;
   }
 
@@ -2150,8 +2605,15 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
   }
 
   .classic-accounts-header-inner {
-    min-width: 228px;
+    min-width: 0;
     opacity: 1;
+  }
+
+  html[data-mh-pane-animating="1"][data-mh-pane-side="left"] .classic-accounts-header-inner,
+  html[data-mh-pane-snapping="left"] .classic-accounts-header-inner,
+  .classic-sidebar-shell[data-collapsed="1"] .classic-accounts-header-inner,
+  .classic-sidebar-shell[data-collapse-preview="1"] .classic-accounts-header-inner {
+    min-width: calc(max(var(--classic-min-w, 224px), var(--classic-expanded-w, 256px)) - 28px);
   }
 
   .classic-sidebar-shell[data-collapsed="1"] .classic-accounts-header {
@@ -2166,24 +2628,230 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
   }
 
   .classic-accounts-expanded-stage {
-    min-width: 254px;
+    min-width: 0;
     opacity: 1;
     transform: translate3d(0, 0, 0);
   }
 
-  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .classic-accounts-expanded-stage {
-    min-width: 278px;
+  html[data-mh-pane-animating="1"][data-mh-pane-side="left"] .classic-accounts-expanded-stage,
+  html[data-mh-pane-snapping="left"] .classic-accounts-expanded-stage,
+  .classic-sidebar-shell[data-collapsed="1"] .classic-accounts-expanded-stage,
+  .classic-sidebar-shell[data-collapse-preview="1"] .classic-accounts-expanded-stage {
+    min-width: calc(max(var(--classic-min-w, 224px), var(--classic-expanded-w, 256px)) - 2px);
   }
 
-  .classic-sidebar-shell[data-collapsed="1"] .classic-accounts-expanded-stage {
+  /* 经典左岛全行程 1:1 手势连续形变 Scrub & 二阶物理弹簧驱动 */
+  .classic-sidebar-shell[data-morph-scrub="1"] {
+    transition: none !important;
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-top-collapse-anchor {
+    top: calc(13px - var(--mh-morph-p, 0) * 2px);
+    right: calc(10px + var(--mh-morph-p, 0) * 4px);
+    width: calc(30px + var(--mh-morph-p, 0) * 4px);
+    height: calc(30px + var(--mh-morph-p, 0) * 4px);
+    border-radius: calc(8px + var(--mh-morph-p, 0) * 3px);
+    transition: none !important;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .classic-sidebar-shell[data-morph-scrub="1"]
+    .classic-top-collapse-anchor {
+    top: calc(13px + var(--mh-morph-p, 0) * 50px);
+    right: calc(10px + var(--mh-morph-p, 0) * 10px);
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .classic-sidebar-shell[data-morph-scrub="1"]
+    .classic-mac-rail-toggle-slot {
+    height: calc(var(--mh-morph-p, 0) * 44px) !important;
+    transition: none !important;
+  }
+
+  .classic-sidebar-shell[data-morph-zone="1"] .desktop-classic-sidebar-topbar {
+    overflow: hidden !important;
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-top-collapsible-row {
+    min-width: calc(max(var(--classic-min-w, 224px), var(--classic-expanded-w, 256px)) - 26px);
+    opacity: var(--mh-morph-text-opacity, 1) !important;
+    transform: translate3d(
+      calc(var(--mh-morph-p, 0) * -8px),
+      0,
+      0
+    ) !important;
+    pointer-events: none;
+    transition: none !important;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .classic-sidebar-shell[data-morph-scrub="1"]
+    .classic-top-collapsible-row {
+    min-width: calc(max(var(--classic-min-w, 244px), var(--classic-expanded-w, 280px)) - 86px);
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-nav-section {
+    padding-left: calc(12px - var(--mh-morph-p, 0) * 1px);
+    padding-right: calc(12px - var(--mh-morph-p, 0) * 1px);
+    transition: none !important;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    .classic-sidebar-shell[data-morph-scrub="1"]
+    .classic-nav-section {
+    padding-left: calc(12px + var(--mh-morph-p, 0) * 5px);
+    padding-right: calc(12px + var(--mh-morph-p, 0) * 5px);
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-action-row {
+    gap: calc((1 - var(--mh-morph-p, 0)) * 6px);
+    transition: none !important;
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-secondary-actions {
+    max-width: calc((1 - var(--mh-morph-p, 0)) * 190px) !important;
+    opacity: var(--mh-morph-text-opacity, 1) !important;
+    overflow: hidden !important;
+    pointer-events: none;
+    transition: none !important;
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-primary-compose-btn {
+    padding-left: calc(10px + var(--mh-morph-p, 0) * 2px);
+    padding-right: calc(10px + var(--mh-morph-p, 0) * 2px);
+    border-radius: calc(10px + var(--mh-morph-p, 0) * 1px);
+    background-color: color-mix(
+      in srgb,
+      var(--color-tg-accent) calc(var(--mh-morph-rail-opacity, 0) * 100%),
+      #ffffff
+    );
+    border-color: color-mix(
+      in srgb,
+      var(--color-tg-accent) calc(var(--mh-morph-rail-opacity, 0) * 100%),
+      rgba(226, 232, 240, 0.9)
+    );
+    transition: none !important;
+  }
+
+  .dark .classic-sidebar-shell[data-morph-scrub="1"] .classic-primary-compose-btn {
+    background-color: color-mix(
+      in srgb,
+      var(--color-tg-accent) calc(var(--mh-morph-rail-opacity, 0) * 100%),
+      var(--color-tg-panel)
+    );
+    border-color: color-mix(
+      in srgb,
+      var(--color-tg-accent) calc(var(--mh-morph-rail-opacity, 0) * 100%),
+      rgba(255, 255, 255, 0.09)
+    );
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-primary-compose-icon {
+    color: color-mix(
+      in srgb,
+      #ffffff calc(var(--mh-morph-rail-opacity, 0) * 100%),
+      var(--color-tg-accent)
+    ) !important;
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-nav-item-btn {
+    padding-left: calc(10px + var(--mh-morph-p, 0) * 2px);
+    padding-right: calc(10px + var(--mh-morph-p, 0) * 2px);
+    border-radius: calc(10px + var(--mh-morph-p, 0) * 1px);
+    overflow: hidden !important;
+    transition: none !important;
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-item-detail {
+    max-width: none !important;
+    opacity: var(--mh-morph-text-opacity, 1) !important;
+    pointer-events: none;
+    transition: none !important;
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-item-rail-badge {
+    opacity: var(--mh-morph-rail-opacity, 0) !important;
+    transform: scale(calc(0.55 + var(--mh-morph-rail-opacity, 0) * 0.45)) !important;
+    transition: none !important;
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-accounts-header {
+    max-height: calc((1 - var(--mh-morph-p, 0)) * 44px) !important;
+    overflow: hidden !important;
+    transition: none !important;
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-accounts-header-inner {
+    min-width: calc(max(var(--classic-min-w, 224px), var(--classic-expanded-w, 256px)) - 28px);
+    opacity: var(--mh-morph-text-opacity, 1) !important;
+    transition: none !important;
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-accounts-expanded-stage {
+    min-width: calc(max(var(--classic-min-w, 224px), var(--classic-expanded-w, 256px)) - 2px);
+    opacity: var(--mh-morph-exp-opacity, 1) !important;
+    transform: translate3d(
+        calc(var(--mh-morph-p, 0) * -8px),
+        0,
+        0
+      )
+      scale(var(--mh-morph-exp-scale, 1)) !important;
+    transform-origin: left top;
+    pointer-events: none;
+    transition: none !important;
+  }
+
+  .classic-sidebar-shell[data-morph-zone="1"] .classic-accounts-expanded-stage,
+  .classic-sidebar-shell[data-morph-zone="1"] .classic-accounts-rail-stage {
+    will-change: opacity, transform;
+  }
+
+  .classic-sidebar-shell[data-morph-zone="1"][data-exp-culled="1"] .classic-accounts-expanded-stage {
+    visibility: hidden !important;
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-accounts-rail-stage {
+    opacity: var(--mh-morph-rail-opacity, 0) !important;
+    transform: translate3d(
+        0,
+        calc((1 - var(--mh-morph-rail-opacity, 0)) * 6px),
+        0
+      )
+      scale(var(--mh-morph-rail-scale, 0.93)) !important;
+    pointer-events: none;
+    transition: none !important;
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"][data-rail-culled="1"] .classic-accounts-rail-stage {
+    visibility: hidden !important;
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-rail-bottom-dock-grid {
+    grid-template-rows: 1fr !important;
+    overflow: hidden !important;
+    height: calc(var(--mh-morph-p, 0) * var(--mh-rail-dock-h, 92px)) !important;
+    opacity: var(--mh-morph-rail-opacity, 0) !important;
+    pointer-events: none;
+    transition: none !important;
+  }
+
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-top-collapsible-row,
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-accounts-expanded-stage,
+  .classic-sidebar-shell[data-morph-scrub="1"] .classic-accounts-rail-stage {
+    filter: none;
+  }
+
+  .classic-sidebar-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .classic-accounts-expanded-stage {
     opacity: 0;
     pointer-events: none;
-    transform: translate3d(-8px, 0, 0);
+    filter: blur(10px);
+    transform: translate3d(-10px, 0, 0) scale(0.98);
   }
 
-  .classic-sidebar-shell[data-collapsed="1"] .classic-accounts-rail-stage {
+  .classic-sidebar-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .classic-accounts-rail-stage {
     opacity: 1;
     pointer-events: auto;
+    filter: none;
     transform: translate3d(0, 0, 0);
   }
 
@@ -2193,38 +2861,40 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
     pointer-events: auto;
   }
 
-  /* 经典左岛统一临界阻尼过渡曲线 */
+  /* 经典左岛统一 300ms 清透微焦动势接力曲线 */
   .classic-sidebar-shell[data-motion-ready="1"] {
-    transition: width 0.36s cubic-bezier(0.32, 0.72, 0, 1);
+    transition: width 0.3s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .classic-sidebar-shell[data-motion-ready="1"] .classic-top-collapse-anchor {
     transition:
-      top 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-      right 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-      width 0.3s cubic-bezier(0.32, 0.72, 0, 1),
-      height 0.3s cubic-bezier(0.32, 0.72, 0, 1),
-      border-radius 0.3s ease,
-      background-color 0.2s ease,
-      border-color 0.2s ease;
+      top 0.3s cubic-bezier(0.32, 0.72, 0, 1),
+      right 0.3s cubic-bezier(0.32, 0.72, 0, 1),
+      width 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+      height 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+      border-radius 0.24s ease,
+      background-color 0.18s ease,
+      border-color 0.18s ease;
   }
 
   .classic-sidebar-shell[data-motion-ready="1"] .classic-mac-rail-toggle-slot {
-    transition: height 0.36s cubic-bezier(0.32, 0.72, 0, 1);
+    transition: height 0.3s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .classic-sidebar-shell[data-motion-ready="1"] .classic-top-collapsible-row,
   .classic-sidebar-shell[data-motion-ready="1"] .classic-accounts-expanded-stage {
     transition:
-      opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.08s,
-      transform 0.28s cubic-bezier(0.22, 1, 0.36, 1) 0.08s;
+      opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.045s,
+      filter 0.24s cubic-bezier(0.22, 1, 0.36, 1) 0.045s,
+      transform 0.26s cubic-bezier(0.22, 1, 0.36, 1) 0.035s;
   }
 
   .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-top-collapsible-row,
   .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-accounts-expanded-stage {
     transition:
-      opacity 0.14s ease-out,
-      transform 0.18s cubic-bezier(0.32, 0, 0.67, 0);
+      opacity 0.125s cubic-bezier(0.32, 0, 0.67, 0),
+      filter 0.125s cubic-bezier(0.22, 1, 0.36, 1),
+      transform 0.17s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .classic-sidebar-shell[data-motion-ready="1"] .classic-nav-section,
@@ -2235,55 +2905,63 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
   .classic-sidebar-shell[data-motion-ready="1"] .classic-nav-item-btn,
   .classic-sidebar-shell[data-motion-ready="1"] .classic-accounts-header {
     transition:
-      padding 0.36s cubic-bezier(0.32, 0.72, 0, 1),
-      max-width 0.34s cubic-bezier(0.32, 0.72, 0, 1),
-      max-height 0.34s cubic-bezier(0.32, 0.72, 0, 1),
-      gap 0.34s cubic-bezier(0.32, 0.72, 0, 1),
-      border-radius 0.3s ease,
-      background-color 0.22s ease,
-      border-color 0.22s ease,
-      color 0.22s ease,
-      opacity 0.18s ease;
+      padding 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      max-width 0.26s cubic-bezier(0.32, 0.72, 0, 1),
+      max-height 0.26s cubic-bezier(0.32, 0.72, 0, 1),
+      gap 0.26s cubic-bezier(0.32, 0.72, 0, 1),
+      border-radius 0.24s ease,
+      background-color 0.18s ease,
+      border-color 0.18s ease,
+      color 0.18s ease,
+      opacity 0.15s ease;
   }
 
   .classic-sidebar-shell[data-motion-ready="1"] .classic-item-detail,
   .classic-sidebar-shell[data-motion-ready="1"] .classic-accounts-header-inner {
-    transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.07s;
+    transition:
+      opacity 0.19s cubic-bezier(0.22, 1, 0.36, 1) 0.045s,
+      filter 0.21s cubic-bezier(0.22, 1, 0.36, 1) 0.045s,
+      transform 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.035s;
   }
 
   .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-item-detail,
   .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-accounts-header-inner {
-    transition: opacity 0.14s ease-out;
+    transition:
+      opacity 0.14s cubic-bezier(0.32, 0, 0.67, 0),
+      filter 0.15s cubic-bezier(0.22, 1, 0.36, 1),
+      transform 0.18s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .classic-sidebar-shell[data-motion-ready="1"] .classic-item-rail-badge {
     transition:
-      opacity 0.15s ease,
-      transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+      opacity 0.14s ease,
+      transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-item-rail-badge {
     transition:
-      opacity 0.2s ease 0.1s,
-      transform 0.24s cubic-bezier(0.22, 1, 0.36, 1) 0.1s;
+      opacity 0.18s ease 0.07s,
+      transform 0.2s cubic-bezier(0.22, 1, 0.36, 1) 0.07s;
   }
 
   .classic-sidebar-shell[data-motion-ready="1"] .classic-accounts-rail-stage {
     transition:
-      opacity 0.14s ease-out,
-      transform 0.18s cubic-bezier(0.32, 0, 0.67, 0);
+      opacity 0.115s cubic-bezier(0.32, 0, 0.67, 0),
+      filter 0.115s cubic-bezier(0.22, 1, 0.36, 1),
+      transform 0.16s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .classic-sidebar-shell[data-motion-ready="1"][data-collapsed="1"] .classic-accounts-rail-stage {
     transition:
-      opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.11s,
-      transform 0.26s cubic-bezier(0.22, 1, 0.36, 1) 0.11s;
+      opacity 0.19s cubic-bezier(0.22, 1, 0.36, 1) 0.09s,
+      filter 0.21s cubic-bezier(0.22, 1, 0.36, 1) 0.09s,
+      transform 0.22s cubic-bezier(0.22, 1, 0.36, 1) 0.08s;
   }
 
   .classic-sidebar-shell[data-motion-ready="1"] .classic-rail-bottom-dock-grid {
     transition:
-      grid-template-rows 0.34s cubic-bezier(0.32, 0.72, 0, 1),
-      opacity 0.22s ease;
+      grid-template-rows 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+      opacity 0.18s ease;
   }
 }
 
@@ -2354,7 +3032,7 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
     visibility 0s linear 0s;
 }
 
-/* 对话消息流主列与底部输入岛自适应右缘收缩容器（默认等效 max-w-[812px] / max-w-[760px] mx-auto） */
+/* 对话消息流主列与底部输入岛自适应对称弹性宽轨（窄中屏保持紧凑，拉宽软件时在可见净宽内 1:1 居中对称并弹性舒展至 1080px / 1028px） */
 .tg-stream-content-col {
   max-width: 812px;
   margin-left: auto;
@@ -2376,7 +3054,7 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
     bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px));
     height: auto;
     max-height: none;
-    width: 302px;
+    width: var(--mh-tg-inspector-w, 302px);
     z-index: 30;
     border-radius: 20px;
     background-color: rgba(250, 250, 252, 0.93);
@@ -2413,10 +3091,18 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
       inset 0 1px 0 rgba(255, 255, 255, 0.85);
     transition:
       transform 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+      width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
       top 0.22s cubic-bezier(0.22, 1, 0.36, 1),
       opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1),
       box-shadow 0.28s ease,
       visibility 0s linear 0s;
+  }
+
+  /* 右栏全行程 1:1 跟手滑出 Scrub & 物理弹簧驱动（非继承内联属性直写） */
+  [data-tg-room-stage="1"][data-inspector-scrub="1"]
+    .tg-inspector-floating-drawer[data-open="1"] {
+    will-change: transform, opacity;
+    transition: none !important;
   }
 
   .dark .tg-inspector-floating-drawer[data-open="1"] {
@@ -2426,54 +3112,130 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
       inset 0 1px 0 rgba(255, 255, 255, 0.09);
   }
 
-  /* 左边界锁死不动 + 右侧发送者气泡（消息列右界）与底部输入岛右端沿同一垂直线（距右栏 16px）同频向左内收，极端窄窗保底 380px 防挤爆 */
+  /* 弹性宽轨对称舒展（方案 A）：
+     1. 统一按扣除右侧联系人侧栏物理占位（--tg-inspector-footprint）后的真实可见中栏净宽 1:1 水平居中对称，
+        彻底消除拉宽窗口并展开右栏时左侧大面积留空、右侧贴边的偏心失衡；
+      2. 拉宽软件时消息列从 812px 动态舒展至 1080px 上限，底部回复岛同步保持左右各 36px (34px 头像阶差) 延展至 1008px，
+         极端窄窗保底 380px 防挤压并衔接右栏自动避让收起。 */
+  [data-tg-room-stage="1"] {
+    --tg-inspector-footprint: calc(
+      var(--mh-inspector-live-w, var(--mh-tg-inspector-w, 302px)) + 10px
+    );
+    --tg-dock-avatar-inset: 80px;
+  }
+
+  .tg-workbench-shell[data-tg-seam="classic"] [data-tg-room-stage="1"] {
+    --tg-inspector-footprint: calc(
+      var(--mh-inspector-live-w, var(--mh-tg-inspector-w, 302px)) + 12px
+    );
+  }
+
+  .tg-workbench-shell[data-tg-seam="twin-islands"] [data-tg-room-stage="1"] {
+    --tg-inspector-footprint: calc(
+      var(--mh-inspector-live-w, var(--mh-tg-inspector-w, 302px)) + 8px
+    );
+  }
+
+  @media (min-width: 1024px) {
+    [data-tg-room-stage="1"] {
+      --tg-dock-avatar-inset: 96px;
+    }
+  }
+
   [data-tg-room-stage="1"] .tg-dock-shrinkable-island {
-    --tg-dock-right-reserve: min(306px, max(0px, calc(100% - 380px)));
+    --tg-dock-target-closed: clamp(760px, calc(100% - var(--tg-dock-avatar-inset)), 1008px);
     max-width: none;
-    margin-left: max(0px, calc((100% - 760px) / 2));
-    margin-right: max(0px, calc((100% - 760px) / 2));
+    margin-left: max(0px, calc((100% - var(--tg-dock-target-closed)) / 2));
+    margin-right: max(0px, calc((100% - var(--tg-dock-target-closed)) / 2));
+  }
+
+  html[data-mh-pane-side="right"] [data-tg-room-stage="1"] .tg-dock-shrinkable-island {
     transition:
       margin-right 0.24s cubic-bezier(0.32, 0.72, 0, 1),
       margin-left 0.24s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   [data-tg-room-stage="1"][data-inspector-open="1"] .tg-dock-shrinkable-island {
-    margin-left: min(
-      max(0px, calc((100% - 760px) / 2)),
-      max(0px, calc(100% - var(--tg-dock-right-reserve) - 480px))
+    --tg-dock-right-reserve: min(
+      var(--tg-inspector-footprint, 312px),
+      max(0px, calc(100% - 380px))
     );
-    margin-right: max(var(--tg-dock-right-reserve), calc((100% - 760px) / 2));
+    --tg-dock-avail-open: calc(100% - var(--tg-dock-right-reserve));
+    --tg-dock-target-open: clamp(
+      760px,
+      calc(var(--tg-dock-avail-open) - var(--tg-dock-avatar-inset)),
+      1008px
+    );
+    --tg-dock-side-open: max(
+      0px,
+      calc((var(--tg-dock-avail-open) - var(--tg-dock-target-open)) / 2)
+    );
+    margin-left: var(--tg-dock-side-open);
+    margin-right: calc(var(--tg-dock-right-reserve) + var(--tg-dock-side-open));
+  }
+
+  html[data-mh-pane-side="right"] [data-tg-room-stage="1"][data-inspector-open="1"] .tg-dock-shrinkable-island {
     transition:
       margin-right 0.3s cubic-bezier(0.22, 1, 0.36, 1),
       margin-left 0.3s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   [data-tg-room-stage="1"] .tg-stream-content-col {
-    --tg-col-right-target: 306px;
-    --tg-col-right-reserve: min(var(--tg-col-right-target), max(0px, calc(100% - 380px)));
+    --tg-col-target-closed: clamp(812px, calc(100% - 8px), 1080px);
     max-width: none;
-    margin-left: max(0px, calc((100% - 812px) / 2));
-    margin-right: max(0px, calc((100% - 812px) / 2));
+    margin-left: max(0px, calc((100% - var(--tg-col-target-closed)) / 2));
+    margin-right: max(0px, calc((100% - var(--tg-col-target-closed)) / 2));
+  }
+
+  html[data-mh-pane-side="right"] [data-tg-room-stage="1"] .tg-stream-content-col {
     transition:
       margin-right 0.24s cubic-bezier(0.32, 0.72, 0, 1),
       margin-left 0.24s cubic-bezier(0.32, 0.72, 0, 1);
   }
 
-  @media (min-width: 1024px) {
-    [data-tg-room-stage="1"] .tg-stream-content-col {
-      --tg-col-right-target: 298px;
-    }
+  [data-tg-room-stage="1"][data-inspector-open="1"] .tg-stream-content-col {
+    --tg-col-right-reserve: min(
+      var(--tg-inspector-footprint, 312px),
+      max(0px, calc(100% - 380px))
+    );
+    --tg-col-avail-open: calc(100% - var(--tg-col-right-reserve));
+    --tg-col-target-open: clamp(812px, calc(var(--tg-col-avail-open) - 8px), 1080px);
+    --tg-col-side-open: max(
+      0px,
+      calc((var(--tg-col-avail-open) - var(--tg-col-target-open)) / 2)
+    );
+    margin-left: var(--tg-col-side-open);
+    margin-right: calc(var(--tg-col-right-reserve) + var(--tg-col-side-open));
   }
 
-  [data-tg-room-stage="1"][data-inspector-open="1"] .tg-stream-content-col {
-    margin-left: min(
-      max(0px, calc((100% - 812px) / 2)),
-      max(0px, calc(100% - var(--tg-col-right-reserve) - 480px))
-    );
-    margin-right: max(var(--tg-col-right-reserve), calc((100% - 812px) / 2));
+  html[data-mh-pane-side="right"] [data-tg-room-stage="1"][data-inspector-open="1"] .tg-stream-content-col {
     transition:
       margin-right 0.3s cubic-bezier(0.22, 1, 0.36, 1),
       margin-left 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* 宽轨下消息气泡与附件托盘按当前消息列真实宽度成比例舒展，窄中栏维持原宽度上限 */
+  [data-tg-room-stage="1"] .tg-bubble-rich-in {
+    max-width: min(100%, clamp(696px, 78%, 820px));
+  }
+
+  [data-tg-room-stage="1"] .tg-bubble-rich-out {
+    max-width: min(100%, clamp(688px, 78%, 812px));
+  }
+
+  [data-tg-room-stage="1"] .tg-bubble-text-in,
+  [data-tg-room-stage="1"] .tg-bubble-tray-in {
+    max-width: min(100%, clamp(550px, 66%, 680px));
+  }
+
+  [data-tg-room-stage="1"] .tg-bubble-text-out,
+  [data-tg-room-stage="1"] .tg-bubble-tray-out {
+    max-width: min(100%, clamp(540px, 65%, 672px));
+  }
+
+  /* 展开右栏时流顶浮动提示胶囊同步对齐可见中栏中心 */
+  [data-tg-room-stage="1"][data-inspector-open="1"] .tg-room-centered-toast {
+    left: calc((100% - var(--tg-inspector-footprint, 312px)) / 2);
   }
 }
 
@@ -2492,13 +3254,12 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
     animation: none;
   }
 
-  .tg-genie-stage[data-genie-ready="1"] .tg-pinned-dock-stage,
-  .tg-genie-stage[data-genie-ready="1"] .tg-genie-card,
-  .tg-genie-stage[data-genie-ready="1"] .tg-genie-card[data-genie-open="0"],
-  .tg-genie-stage[data-genie-ready="1"] .tg-pinned-rows-group,
-  .tg-genie-stage[data-genie-ready="1"] .tg-pinned-rows-group[data-pinned-rows-visible="0"],
-  .tg-genie-stage[data-genie-ready="1"] .tg-pinned-row-item,
-  .tg-genie-stage[data-genie-ready="1"] .tg-pinned-slot,
+  .tg-genie-stage[data-genie-ready="1"] .tg-capsule-flow-spacer,
+  .tg-genie-stage[data-genie-ready="1"] .tg-pinned-flow-grid,
+  .tg-genie-stage[data-genie-ready="1"] .tg-pinned-extra-grid,
+  .tg-genie-stage[data-genie-ready="1"] .tg-genie-card[data-scroll-driven="0"],
+  .tg-genie-stage[data-genie-ready="1"] .tg-genie-card[data-scroll-driven="0"][data-genie-open="0"],
+  .tg-pinned-flow-grid[data-pinned-peek="1"] .tg-pinned-dialogs-motion,
   .tg-menu-spring,
   .tg-menu-spring[data-menu-open="1"],
   .tg-optical-pill,
@@ -2522,22 +3283,24 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
   .tg-island-key-icon,
   .tg-island-otp-text,
   .pane-right-feather-veil,
+  .pane-anchor-icon-collapse,
+  .pane-anchor-icon-expand,
   .tg-left-pane-shell[data-motion-ready="1"],
   .tg-left-pane-shell[data-motion-ready="1"] .tg-top-collapse-anchor,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-mac-rail-toggle-slot,
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-top-collapsible-row,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-subbar-collapse-grid,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-otp-collapse-grid,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-bottom-dock-grid,
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-otp-collapse-inner,
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-bottom-dock-inner,
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-pane-list-scroll,
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-sender-row-outer,
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-chat-row,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-pane-list-track,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-pinned-fold-chevron-wrap,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-pinned-tray-card,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-pinned-dock-hairline,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-top-collapsible-row,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-row-detail-col,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-list-full-only,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-row-rail-badge,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-row-rail-pin,
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-list-full-only,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-chat-row[data-tg-selected="1"],
   .classic-sidebar-shell[data-motion-ready="1"],
   .classic-sidebar-shell[data-motion-ready="1"] .classic-top-collapse-anchor,
   .classic-sidebar-shell[data-motion-ready="1"] .classic-mac-rail-toggle-slot,
@@ -2564,6 +3327,18 @@ html[data-mh-pane-animating="1"] .classic-sidebar-shell {
   [data-tg-room-stage="1"] .tg-stream-scroll-viewport,
   [data-tg-room-stage="1"] .tg-floating-dock-slot {
     transition: none;
+  }
+
+  .pane-duo-frosted-veil {
+    display: none !important;
+    animation: none !important;
+  }
+
+  .tg-top-collapsible-row,
+  .tg-row-detail-col,
+  .tg-list-full-only,
+  .classic-item-detail {
+    filter: none !important;
   }
 }
 
@@ -2743,23 +3518,50 @@ html.dark[data-mh-wallpaper] .tg-genie-card {
 }
 
 html[data-mh-wallpaper] .tg-pinned-tray-card {
-  background-color: rgba(255, 255, 255, 0.28);
-  border-color: rgba(15, 23, 42, 0.07);
+  background-color: rgb(255 255 255 / calc(0.28 * var(--tg-tray-op, 1)));
+  border-color: rgb(15 23 42 / calc(0.07 * var(--tg-tray-op, 1)));
 }
 
 html.dark[data-mh-wallpaper] .tg-pinned-tray-card {
-  background-color: rgba(255, 255, 255, 0.055);
-  border-color: rgba(255, 255, 255, 0.09);
+  background-color: rgb(255 255 255 / calc(0.055 * var(--tg-tray-op, 1)));
+  border-color: rgb(255 255 255 / calc(0.09 * var(--tg-tray-op, 1)));
 }
 
 html[data-mh-wallpaper] .tg-pinned-capsule-dock {
-  background-color: rgba(255, 255, 255, 0.64);
-  border-color: rgba(255, 255, 255, 0.45);
+  background-color: rgba(255, 255, 255, 0.80);
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  border-color: rgba(255, 255, 255, 0.52);
 }
 
 html.dark[data-mh-wallpaper] .tg-pinned-capsule-dock {
-  background-color: rgba(34, 34, 40, 0.68);
-  border-color: rgba(255, 255, 255, 0.13);
+  background-color: rgba(28, 33, 44, 0.86);
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+/* 壁纸模式下深处临时窥视悬浮置顶卡片：高不透明度毛玻璃托底，彻底零透字 */
+html[data-mh-wallpaper] .tg-pinned-flow-grid[data-pinned-peek="1"] .tg-pinned-tray-card {
+  background-color: rgba(248, 251, 255, 0.975);
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  border-color: rgba(255, 255, 255, 0.72);
+  box-shadow:
+    0 16px 36px -10px rgba(15, 23, 42, 0.24),
+    0 4px 10px -2px rgba(15, 23, 42, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+html.dark[data-mh-wallpaper] .tg-pinned-flow-grid[data-pinned-peek="1"] .tg-pinned-tray-card {
+  background-color: rgba(24, 30, 41, 0.975);
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  border-color: rgba(255, 255, 255, 0.15);
+  box-shadow:
+    0 18px 40px -10px rgba(0, 0, 0, 0.68),
+    0 4px 12px -2px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.10);
 }
 
 html[data-mh-wallpaper] .tg-pinned-fold-btn {
@@ -2776,6 +3578,13 @@ html.dark[data-mh-wallpaper] .tg-pinned-fold-btn {
 
 html.dark[data-mh-wallpaper] .tg-pinned-fold-btn:hover {
   background-color: rgba(255, 255, 255, 0.12);
+}
+
+html[data-mh-wallpaper] .tg-left-pane-shell[data-collapsed="1"] .tg-pinned-fold-btn:not(:hover),
+html[data-mh-wallpaper] .tg-left-pane-shell[data-morph-zone="1"] .tg-pinned-fold-btn:not(:hover),
+html.dark[data-mh-wallpaper] .tg-left-pane-shell[data-collapsed="1"] .tg-pinned-fold-btn:not(:hover),
+html.dark[data-mh-wallpaper] .tg-left-pane-shell[data-morph-zone="1"] .tg-pinned-fold-btn:not(:hover) {
+  background-color: transparent;
 }
 
 html.dark[data-mh-wallpaper] .tg-left-search-input:not(:focus) {
@@ -2808,24 +3617,24 @@ html.dark[data-mh-wallpaper] .tg-chat-row:not([data-tg-selected="1"]):not([data-
   --tg-row-bg: transparent;
 }
 
-/* 置顶会话行：极薄柔纱区分置顶分组，同时保留 93%~94% 壁纸透光率 */
+/* 置顶会话行：展开态极薄柔纱区分置顶分组，收起至窄轨时平滑消融为全透明（与下方普通头像保持同一纯净窄轨底） */
 html[data-mh-wallpaper] .tg-chat-row[data-tg-pinned="1"]:not([data-tg-selected="1"]) {
-  --tg-row-bg: rgba(15, 23, 42, 0.06);
+  --tg-row-bg: rgb(15 23 42 / calc(0.06 * (1 - var(--tg-sel-morph-p, 0))));
 }
 
 html.dark[data-mh-wallpaper] .tg-chat-row[data-tg-pinned="1"]:not([data-tg-selected="1"]) {
-  --tg-row-bg: rgba(255, 255, 255, 0.075);
+  --tg-row-bg: rgb(255 255 255 / calc(0.075 * (1 - var(--tg-sel-morph-p, 0))));
 }
 
 /* 选中会话行：通透柔蓝玻璃选中态（替代原先不透明实色 #dceafe / #20344b） */
 html[data-mh-wallpaper] .tg-chat-row[data-tg-selected="1"] {
   --tg-row-bg: rgba(18, 115, 222, 0.17);
-  box-shadow: inset 0 0 0 1px rgba(18, 115, 222, 0.22);
+  --tg-row-ring: inset 0 0 0 1px rgba(18, 115, 222, 0.22);
 }
 
 html.dark[data-mh-wallpaper] .tg-chat-row[data-tg-selected="1"] {
   --tg-row-bg: rgba(77, 163, 255, 0.23);
-  box-shadow: inset 0 0 0 1px rgba(77, 163, 255, 0.30);
+  --tg-row-ring: inset 0 0 0 1px rgba(77, 163, 255, 0.30);
 }
 
 html[data-mh-wallpaper] .tg-chat-row-actions {
@@ -3050,10 +3859,9 @@ html.dark[data-mh-wallpaper="tg"] .tg-chat-wallpaper .dark\:bg-tg-bubble-out {
    1. 避免滚动进出边缘带时反复创建/销毁 GPU 纹理瓦片引发首帧闪屏；
    2. 窄轨未选中项去除不透明矩形底板，防止程序坞放大时实色方块压盖切掉相邻头像或选中框边线；
    3. 滚动期间 ([data-scrolling="1"]) 冻结途经行的 :hover 跑马灯变色与隐藏动作条重绘。 */
-html:not([data-mh-pane-animating="1"]) .tg-left-pane-shell[data-collapsed="1"] [data-dock-item="1"],
-html:not([data-mh-pane-animating="1"]) .classic-sidebar-shell[data-collapsed="1"] [data-dock-item="1"] {
-  transform: translate3d(0, 0, 0);
-  transform-origin: center center;
+/* 仅对实际处于滚筒边缘或程序坞放大激活态的少量节点提升 GPU 合成层，彻底消除开合首末帧 165 张 will-change 图层批量创建与销毁卡顿 */
+[data-dock-active="1"],
+[data-drum-active="1"] {
   backface-visibility: hidden;
   will-change: transform, opacity;
 }
@@ -3062,9 +3870,9 @@ html:not([data-mh-pane-animating="1"]) .classic-sidebar-shell[data-collapsed="1"
   display: none !important;
 }
 
-.tg-left-pane-shell[data-collapsed="1"] .tg-chat-row:not([data-tg-selected="1"]):not(:hover),
-.tg-left-pane-shell[data-collapsed="1"] .pane-quiet-scrollbar[data-scrolling="1"] .tg-chat-row:not([data-tg-selected="1"]):hover {
-  background-color: transparent;
+.tg-left-pane-shell[data-collapsed="1"] .pane-quiet-scrollbar[data-scrolling="1"] .tg-chat-row:not([data-tg-selected="1"]):hover::before,
+.tg-left-pane-shell:not([data-collapsed="1"]) .pane-quiet-scrollbar[data-scrolling="1"] .tg-chat-row:not([data-tg-selected="1"]):not([data-tg-pinned="1"]):hover::before {
+  content: none;
 }
 
 .tg-left-pane-shell:not([data-collapsed="1"]) .pane-quiet-scrollbar[data-scrolling="1"] .tg-chat-row:not([data-tg-selected="1"]):not([data-tg-pinned="1"]):hover {
@@ -3427,6 +4235,7 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
   }
 
   .tg-workbench-shell[data-tg-seam="floating-left"] .tg-left-pane-shell {
+    --pane-rail-border-x: 2px;
     border-radius: 20px;
     border: 1px solid rgba(15, 23, 42, 0.08);
     background-color: #ffffff;
@@ -3473,6 +4282,27 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
 
   html.dark[data-mh-wallpaper] .tg-workbench-shell[data-tg-seam="floating-left"] .tg-pane-feather-veil {
     --pane-veil-rgb: 20 26 36;
+  }
+
+  /* 水晶岛 / 双岛模式下顶部悬浮胶囊羽化帷幕同步匹配岛身纯白/深灰底色，彻底零色差 */
+  html:not([data-mh-wallpaper]) .tg-workbench-shell[data-tg-seam="floating-left"] .tg-capsule-top-veil,
+  html:not([data-mh-wallpaper]) .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-capsule-top-veil {
+    background: linear-gradient(
+      to bottom,
+      #ffffff 0%,
+      rgba(255, 255, 255, 0.92) 58%,
+      rgba(255, 255, 255, 0) 100%
+    );
+  }
+
+  html.dark:not([data-mh-wallpaper]) .tg-workbench-shell[data-tg-seam="floating-left"] .tg-capsule-top-veil,
+  html.dark:not([data-mh-wallpaper]) .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-capsule-top-veil {
+    background: linear-gradient(
+      to bottom,
+      #242529 0%,
+      rgba(36, 37, 41, 0.92) 58%,
+      rgba(36, 37, 41, 0) 100%
+    );
   }
 
   /* 中缝快捷收合手柄贴合悬浮岛右缘外侧 */
@@ -3711,6 +4541,9 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
 
   .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-stream-header {
     margin-right: 0px;
+  }
+
+  html[data-mh-pane-side="right"] .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-stream-header {
     transition:
       margin-right 0.24s cubic-bezier(0.32, 0.72, 0, 1),
       padding-right 0.24s cubic-bezier(0.32, 0.72, 0, 1);
@@ -3719,8 +4552,14 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
   .tg-workbench-shell:not([data-tg-seam="classic"])
     [data-tg-room-stage="1"][data-inspector-open="1"]
     .tg-stream-header {
-    margin-right: min(312px, max(0px, calc(100% - 220px)));
+    margin-right: min(var(--tg-inspector-footprint, 312px), max(0px, calc(100% - 220px)));
     padding-right: 12px;
+  }
+
+  html[data-mh-pane-side="right"]
+    .tg-workbench-shell:not([data-tg-seam="classic"])
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-stream-header {
     transition:
       margin-right 0.3s cubic-bezier(0.22, 1, 0.36, 1),
       padding-right 0.3s cubic-bezier(0.22, 1, 0.36, 1);
@@ -3762,8 +4601,18 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
   .tg-workbench-shell:not([data-tg-seam="classic"])
     [data-tg-room-stage="1"][data-inspector-open="1"]
     .tg-channel-error-bar {
-    margin-right: min(324px, max(14px, calc(100% - 260px)));
-    transition: margin-right 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+    margin-right: min(calc(var(--tg-inspector-footprint, 312px) + 12px), max(14px, calc(100% - 260px)));
+  }
+
+  .tg-workbench-shell[data-tg-seam="classic"] .tg-right-resize-handle {
+    top: calc(var(--tg-inspector-top, 62px) + 14px);
+    bottom: calc(1.5rem + 14px);
+  }
+
+  html[data-mh-pane-side="right"] .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-header-pinned-bar,
+  html[data-mh-pane-side="right"] .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-unread-jump-bar,
+  html[data-mh-pane-side="right"] .tg-workbench-shell:not([data-tg-seam="classic"]) .tg-channel-error-bar {
+    transition: margin-right 0.28s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   /* 右栏顶栏去硬横线并按各模式顶栏几何参数锁定右上开关 0.00px 原位重合 */
@@ -3822,6 +4671,7 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
   }
 
   .tg-workbench-shell[data-tg-seam="twin-islands"] .tg-left-pane-shell {
+    --pane-rail-border-x: 2px;
     border-radius: 16px;
     border: 1px solid #dce1e9;
     background-color: #f9fafc;
@@ -3897,7 +4747,7 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
   .tg-workbench-shell[data-tg-seam="twin-islands"]
     [data-tg-room-stage="1"][data-inspector-open="1"]
     .tg-stream-header {
-    margin-right: min(310px, max(0px, calc(100% - 220px)));
+    margin-right: min(var(--tg-inspector-footprint, 310px), max(0px, calc(100% - 220px)));
   }
 
   .tg-workbench-shell[data-tg-seam="twin-islands"]
@@ -3909,7 +4759,7 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
   .tg-workbench-shell[data-tg-seam="twin-islands"]
     [data-tg-room-stage="1"][data-inspector-open="1"]
     .tg-channel-error-bar {
-    margin-right: min(322px, max(14px, calc(100% - 260px)));
+    margin-right: min(calc(var(--tg-inspector-footprint, 310px) + 12px), max(14px, calc(100% - 260px)));
   }
 
   /* ----------------------------------------------------------------------
@@ -3950,14 +4800,6 @@ html.dark[data-mh-wallpaper] .tg-left-pane-shell:not([data-collapsed="1"]) .pane
     .tg-top-collapse-anchor {
     top: 45px;
     right: 17px;
-  }
-
-  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
-    .tg-workbench-shell[data-tg-seam="floating-left"]
-    .tg-left-pane-shell[data-collapsed="1"]
-    .tg-pane-list-scroll {
-    padding-left: 10px;
-    padding-right: 10px;
   }
 
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)

@@ -449,6 +449,36 @@ func ServeHostBridgeRoutes(
 		})
 	})
 
+	mux.HandleFunc("POST /api/host/save-file", func(w http.ResponseWriter, r *http.Request) {
+		if !guardLoopback(w, r) {
+			return
+		}
+		var req struct {
+			Filename string `json:"filename"`
+			Content  string `json:"content"`
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "无效的文件保存参数")
+			return
+		}
+		name := strings.TrimSpace(req.Filename)
+		if name == "" || len(req.Content) == 0 {
+			writeError(w, http.StatusBadRequest, "文件名与内容不能为空")
+			return
+		}
+		savedPath, cancelled, err := bridge.SaveAttachment(r.Context(), name, []byte(req.Content))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"cancelled":  cancelled,
+			"saved_path": savedPath,
+		})
+	})
+
 	mux.HandleFunc("POST /api/host/reveal-path", func(w http.ResponseWriter, r *http.Request) {
 		if !guardLoopback(w, r) {
 			return

@@ -7,6 +7,7 @@ import {
   Code2,
   Columns3,
   Copy,
+  FileKey2,
   FolderPlus,
   Image as ImageIcon,
   KeyRound,
@@ -114,6 +115,7 @@ interface TelegramCommandPaletteProps {
   onToggleTheme: () => void;
   onOpenCompose?: () => void;
   onOpenAddAccount?: () => void;
+  onOpenBackupAccount?: () => void;
   onEditAccount?: (acc: Account) => void;
   onOpenSettings?: () => void;
   onOpenUpdates?: () => void;
@@ -155,6 +157,7 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
   onToggleTheme,
   onOpenCompose,
   onOpenAddAccount,
+  onOpenBackupAccount,
   onEditAccount,
   onOpenSettings,
   onOpenUpdates,
@@ -923,6 +926,28 @@ export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> = ({
               run: () => {
                 onClose();
                 onOpenAddAccount();
+              },
+            },
+            {
+              id: 'cmd-backup-account',
+              keywords:
+                'backup export import migrate encrypted mlbak 备份 导出 导入 迁移 加密 恢复 还原',
+              title: tr(
+                '导出 / 导入邮箱口令加密备份包 (.mlbak)',
+                'Export / Import Encrypted Mailbox Backup (.mlbak)'
+              ),
+              subtitle: tr(
+                '一键备份或迁移邮箱配置、授权码、Outlook OAuth2 刷新令牌、代理及 /tg 分组',
+                'Back up or restore mailbox configs, app passwords, OAuth2 tokens, proxies & /tg folders'
+              ),
+              icon: <FileKey2 className="w-4 h-4 text-blue-500" />,
+              run: () => {
+                onClose();
+                if (onOpenBackupAccount) {
+                  onOpenBackupAccount();
+                } else {
+                  onOpenAddAccount();
+                }
               },
             },
           ]

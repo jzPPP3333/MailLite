@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { X, Layers, UserPlus, Server, KeyRound, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { X, Layers, UserPlus, Server, KeyRound, AlertCircle, CheckCircle2, FileKey2 } from 'lucide-react';
 import type { Account, ProviderPreset } from '../api/client';
 import { localizePreset, useI18n } from '../i18n';
 import { buildAccountSwitcherList } from '../utils/accountDetail';
@@ -8,13 +8,17 @@ import {
   parseAccountConnectionError,
 } from '../utils/accountError';
 import { AccountStatusDot, ProviderBadge } from './ProviderBadge';
+import { AccountBackupPanel } from './account/AccountBackupPanel';
 import { BatchImportPanel } from './account/BatchImportPanel';
 import { ProviderPickerGrid } from './account/ProviderPickerGrid';
 import { SingleAccountForm } from './account/SingleAccountForm';
 
+export type AccountModalTab = 'single' | 'batch' | 'backup';
+
 export interface AccountModalProps {
   open: boolean;
   editingAccount: Account | null;
+  initialTab?: AccountModalTab;
   accounts?: Account[];
   onSelectAccount?: (acc: Account) => void;
   onSyncAccount?: (id: number) => void;
@@ -26,6 +30,7 @@ export interface AccountModalProps {
 export const AccountModal: React.FC<AccountModalProps> = ({
   open,
   editingAccount,
+  initialTab = 'single',
   accounts = [],
   onSelectAccount,
   onSyncAccount,
@@ -34,7 +39,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   onSaved,
 }) => {
   const { isEn, tr } = useI18n();
-  const [tab, setTab] = useState<'single' | 'batch'>('single');
+  const [tab, setTab] = useState<AccountModalTab>('single');
   const [step, setStep] = useState<'pick' | 'form'>('pick');
   const [selectedPreset, setSelectedPreset] = useState<ProviderPreset | null>(
     null
@@ -46,7 +51,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setRecentlyHandledEmail('');
       return;
     }
-    setTab('single');
+    setTab(editingAccount ? 'single' : initialTab);
     if (editingAccount) {
       setStep('form');
       setSelectedPreset(null);
@@ -55,7 +60,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       setSelectedPreset(presets.find((p) => p.provider === 'gmail') || null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, editingAccount?.id]);
+  }, [open, editingAccount?.id, initialTab]);
 
   const localizedPresets = useMemo(
     () => presets.map((p) => localizePreset(p, isEn)),
@@ -296,6 +301,18 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 <Layers className="w-3.5 h-3.5" />
                 <span>{tr('批量导入', 'Batch Import')}</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setTab('backup')}
+                className={`pb-2.5 px-1 text-xs font-semibold border-b-2 flex items-center gap-1.5 cursor-pointer ${
+                  tab === 'backup'
+                    ? 'border-tg-accent text-tg-accent-ink dark:border-tg-accent-soft dark:text-tg-accent-soft'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-tg-muted dark:hover:text-white'
+                }`}
+              >
+                <FileKey2 className="w-3.5 h-3.5" />
+                <span>{tr('加密备份', 'Encrypted Backup')}</span>
+              </button>
             </div>
 
             {tab === 'single' && step === 'pick' && (
@@ -335,9 +352,15 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             onCompletedCurrentAccount={handleCompletedCurrentAccount}
             onClose={onClose}
           />
-        ) : (
+        ) : tab === 'batch' ? (
           <BatchImportPanel
             localizedPresets={localizedPresets}
+            onSaved={onSaved}
+            onClose={onClose}
+          />
+        ) : (
+          <AccountBackupPanel
+            accounts={accounts}
             onSaved={onSaved}
             onClose={onClose}
           />

@@ -85,11 +85,14 @@ export interface RoomAccountScopeDecisionInput {
   threadAccountIds?: readonly number[];
 }
 
-export interface CompactAccountLike {
-  id: number;
-  email: string;
-  display_name?: string;
-}
+export {
+  formatAccountCompactLabel,
+  resolveAccountCompactLabel,
+  splitCompactLabelParts,
+  type AccountRefInput,
+  type CompactAccountLike,
+  type CompactLabelParts,
+} from './accountCompactLabel.ts';
 
 /**
  * 归一化比较标题与邮箱地址，判断是否属于重复显示（忽略大小写、首尾空白与尖括号/引号）。
@@ -127,38 +130,6 @@ export function collectThreadAccountIds(
     }
   }
   return Array.from(set).sort((a, b) => a - b);
-}
-
-/**
- * 生成紧凑且无重名歧义的邮箱账号短标签：
- * - 优先使用用户配置的 display_name；
- * - 未配置 display_name 时默认取 @ 前缀；若存在多个无备注账号共享同一前缀，自动带出域名或完整邮箱消歧。
- */
-export function formatAccountCompactLabel(
-  account: CompactAccountLike | undefined | null,
-  allAccounts: readonly CompactAccountLike[]
-): string {
-  if (!account) return '';
-  const dn = (account.display_name || '').trim();
-  if (dn) return dn;
-  const email = (account.email || '').trim();
-  if (!email) return '';
-  const at = email.indexOf('@');
-  if (at <= 0) return email;
-  const local = email.slice(0, at);
-  const localLower = local.toLowerCase();
-  const hasPrefixCollision = allAccounts.some((other) => {
-    if (other.id === account.id) return false;
-    const otherDisplayName = (other.display_name || '').trim();
-    if (otherDisplayName) {
-      return otherDisplayName.toLowerCase() === localLower;
-    }
-    const otherEmail = (other.email || '').trim();
-    const oAt = otherEmail.indexOf('@');
-    if (oAt <= 0) return false;
-    return otherEmail.slice(0, oAt).toLowerCase() === localLower;
-  });
-  return hasPrefixCollision ? email : local;
 }
 
 /**

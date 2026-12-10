@@ -60,7 +60,10 @@ import {
   getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
 } from '../utils/officialFeedback';
-import { markQuietPaneScrolling } from '../utils/paneMotionCoordinator';
+import {
+  finishPaneCollapseTransition,
+  markQuietPaneScrolling,
+} from '../utils/paneMotionCoordinator';
 import {
   isEditableTextEntryElement,
   shouldAutoDismissInspectorOnFocusOrInput,
@@ -69,7 +72,9 @@ import {
 import {
   collectThreadAccountIds,
   formatAccountCompactLabel,
+  resolveAccountCompactLabel,
 } from '../utils/tgViewSwitchState';
+import { CompactAccountLabelText } from '../components/CompactAccountLabelText';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { renderTGFolderIcon } from './TelegramFolderModal';
 import {
@@ -117,7 +122,7 @@ interface TelegramContactInspectorProps {
 
 export const TelegramContactInspector: React.FC<
   TelegramContactInspectorProps
-> = ({
+> = React.memo(({
   open,
   activeChat,
   currentSenderThread,
@@ -406,7 +411,11 @@ export const TelegramContactInspector: React.FC<
     };
 
     const handlePointerDown = (ev: PointerEvent) => {
-      if (ev.button !== 0) {
+      if (
+        ev.button !== 0 ||
+        (ev.target instanceof Element &&
+          Boolean(ev.target.closest('[data-mh-resize-handle="1"]')))
+      ) {
         downPos = null;
         return;
       }
@@ -441,7 +450,7 @@ export const TelegramContactInspector: React.FC<
         insideDrawer: Boolean(drawerEl?.contains(target)),
         insideRoomStage: Boolean(roomStage),
         insideToggleTrigger: Boolean(
-          target.closest('[data-tg-inspector-toggle="1"]')
+          target.closest('[data-tg-inspector-toggle="1"], [data-mh-resize-handle="1"]')
         ),
         insideAvoidedReplyDock,
         isTextEntryTarget: isTextEntry,
@@ -640,6 +649,11 @@ export const TelegramContactInspector: React.FC<
   const panelBody = (
     <aside
       ref={drawerRef}
+      onTransitionEnd={(e) => {
+        if (e.target === e.currentTarget && e.propertyName === 'transform') {
+          finishPaneCollapseTransition('right');
+        }
+      }}
       data-open={effectiveOpen ? '1' : '0'}
       aria-hidden={!effectiveOpen}
       inert={!effectiveOpen || undefined}
@@ -1270,8 +1284,20 @@ export const TelegramContactInspector: React.FC<
                       {formatTGDatePill(item.received_at)}{' '}
                       {formatTGBubbleTime(item.received_at)}
                     </span>
-                    <span className="truncate max-w-[120px]">
-                      {item.account_name || item.account_email.split('@')[0]}
+                    <span
+                      title={item.account_email || undefined}
+                      className="inline-flex items-center min-w-0 max-w-[168px] overflow-hidden"
+                    >
+                      <CompactAccountLabelText
+                        label={resolveAccountCompactLabel(
+                          {
+                            accountId: item.account_id,
+                            accountEmail: item.account_email,
+                            accountName: item.account_name,
+                          },
+                          accounts
+                        )}
+                      />
                     </span>
                   </div>
 
@@ -1564,4 +1590,4 @@ export const TelegramContactInspector: React.FC<
       />
     </>
   );
-};
+});

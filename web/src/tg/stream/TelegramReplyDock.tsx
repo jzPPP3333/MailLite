@@ -29,6 +29,8 @@ import {
   type TGPrefAction,
 } from '../../api/client';
 import { ComposeAttachmentStrip } from '../../components/ComposeAttachmentStrip';
+import { CompactAccountLabelText } from '../../components/CompactAccountLabelText';
+import { formatAccountCompactLabel } from '../../utils/accountCompactLabel';
 import {
   getAttachmentPreviewKind,
 } from '../../components/AttachmentPreviewModal';
@@ -51,6 +53,10 @@ import {
   deduplicateAttachmentFiles,
   defaultDraftAttachmentStore,
 } from '../../utils/composeDraftStore';
+import {
+  PANE_TRANSITION_SETTLED_EVENT,
+  isPaneTransitioning,
+} from '../../utils/paneMotionCoordinator';
 import { formatTGBytes } from '../tgUtils';
 import {
   canSubmitReplyDock,
@@ -436,9 +442,25 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(measure);
+    let pendingAfterPane = false;
+    const onPaneSettled = () => {
+      if (!pendingAfterPane) return;
+      pendingAfterPane = false;
+      measure();
+    };
+    window.addEventListener(PANE_TRANSITION_SETTLED_EVENT, onPaneSettled);
+    const ro = new ResizeObserver(() => {
+      if (isPaneTransitioning()) {
+        pendingAfterPane = true;
+        return;
+      }
+      measure();
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onPaneSettled);
+      ro.disconnect();
+    };
   }, [replySubject, chatIdentity, isOTPBot, accounts.length, isOfficialFeedbackTarget, replyToEmail]);
 
   const latestReplyToRef = useRef(replyToEmail);
@@ -1071,6 +1093,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             : '';
           const routeBadge = resolveReplyDockRouteBadge({
             senderEmail: selectedAcc?.email,
+            senderCompactLabel: formatAccountCompactLabel(selectedAcc, accounts),
             recipientEmail: replyToEmail,
             accountCount: accounts.length,
             isChannelChat: activeChat.kind === 'channel',
@@ -1210,7 +1233,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                         )}
                         aria-haspopup="dialog"
                         aria-expanded={routeMenuOpen}
-                        className={`inline-flex items-center gap-1.5 max-w-[126px] px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer select-none ${
+                        className={`inline-flex items-center gap-1.5 max-w-[196px] min-w-0 overflow-hidden px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer select-none ${
                           routeBadge.needsAttention
                             ? 'bg-amber-500/14 hover:bg-amber-500/20 text-amber-700 dark:bg-amber-500/20 dark:hover:bg-amber-500/28 dark:text-amber-300 border border-amber-500/35'
                             : routeMenuOpen || routeBadge.hasCustomIndicator
@@ -1227,13 +1250,17 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                             )}`}
                           />
                         ) : null}
-                        <span className="truncate">
-                          {routeBadge.needsAttention
-                            ? tr('填收件人', 'Add To')
-                            : routeBadge.compactLabel ||
+                        {routeBadge.needsAttention ? (
+                          <span className="truncate">{tr('填收件人', 'Add To')}</span>
+                        ) : (
+                          <CompactAccountLabelText
+                            label={
+                              routeBadge.compactLabel ||
                               selectedAcc?.email ||
-                              tr('发/收件', 'Route')}
-                        </span>
+                              tr('发/收件', 'Route')
+                            }
+                          />
+                        )}
                         <ChevronDown
                           className={`w-3 h-3 shrink-0 opacity-75 transition-transform duration-150 ${
                             routeMenuOpen ? 'rotate-180' : ''
