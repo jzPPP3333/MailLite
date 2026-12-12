@@ -12,7 +12,7 @@
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/Community-LINUX%20DO-ffb003?style=flat-square&logo=linux&logoColor=white" alt="LINUX DO" /></a>
 </p>
 
-<p align="left"><strong>Local multi-mailbox inbox &amp; OTP extractor · No AI mail reading · No telemetry · Pure Go single binary &amp; desktop app</strong></p>
+<p align="left"><strong>Local multi-mailbox inbox &amp; OTP extractor · No AI mail reading · No telemetry · Single-binary Go backend (no CGO) &amp; desktop apps</strong></p>
 
 <p align="left">
   <strong>English</strong> | <a href="README.md">简体中文</a> &nbsp;·&nbsp;
