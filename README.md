@@ -23,7 +23,9 @@ MailLite 是一个运行在本地的多邮箱管理与验证码聚合工具，�
 
 服务端编译后是约 14～15 MB 的单个可执行文件（无 CGO，内置 React 前端与纯 Go SQLite FTS5 全文检索），同时挂几十个 IMAP 邮箱时内存占用通常在 30～50 MB 左右。除命令行与 Docker 部署外，也提供基于 Wails v3 的 macOS、Windows、Linux 桌面客户端。账号密码与邮件数据加密保存在本地。
 
-> **需要纯收件零外联版本？** 只收不发、物理移除全部 SMTP 发信、在线翻译、外部推送与自更新源码的纯收件版本已独立为单独仓库 **[`maillite-onlyin`](https://github.com/jzPPP3333/maillite-onlyin)**（详细对比见 [EDITIONS.md](EDITIONS.md)）。
+> **纯收件独立仓库与旧版 Lite 迁移**：只收不发、物理移除全部 SMTP 发信、在线翻译、外部推送与自更新源码的纯收件版已独立为 **[`jzPPP3333/maillite-onlyin`](https://github.com/jzPPP3333/maillite-onlyin)**（详细对比见 [EDITIONS.md](EDITIONS.md)）。
+> - **旧版 Lite 用户**：请卸载旧的 `MailLite Lite`（如 `v1.3.3`），前往 [maillite-onlyin Releases](https://github.com/jzPPP3333/maillite-onlyin/releases/latest) 安装新版 `MailLite OnlyIn`，或直接改用本仓库 Full 版；默认共用 `~/.mailbox-hub` 数据目录，原有邮箱与邮件会自动继承。
+> - **双版本共存**：两个桌面端可以同时安装，但默认都使用 `18888` 端口与 `~/.mailbox-hub` 目录，**不要同时运行两个默认安装版**；如需双开，请将其中一个改用便携版（`portable`）或修改其端口与数据目录。
 
 | 三栏收件视图（`/`） | `TeleMail` 对话视图（`/tg`）与接码审计 |
 | :---: | :---: |
