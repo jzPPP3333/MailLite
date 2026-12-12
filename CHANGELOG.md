@@ -8,6 +8,26 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.13] - 2026-12-12
+
+### 更新说明（简体中文）
+
+#### 新增与改进
+- **补充旧版 Lite 迁移说明与同步流程**：在双语 README 中增加旧版 Lite 迁移与并存指南，修正发版构建顺序，并新增面向独立只收件仓库 `maillite-onlyin` 的自动同步流水线。
+
+#### 问题修复
+- **精简 `/tg` 顶栏菜单重复的邮箱入口**：移除右侧功能菜单中与「全部邮箱」下拉菜单重复的邮箱添加及详情入口，仅在尚未配置任何邮箱时保留添加入口兜底。
+
+### What's New (English)
+
+#### Added & Changed
+- **Legacy Lite Migration Guide & Sync Automation**: Added migration and coexistence notes for legacy Lite users in the bilingual READMEs, fixed release frontend build ordering, and added CI auto-sync to the standalone `maillite-onlyin` repository.
+
+#### Fixed
+- **Deduplicated `/tg` Top Bar Mailbox Entries**: Removed duplicate mailbox add and detail items from the `/tg` app menu so account management stays in the All Mailboxes dropdown, keeping the add entry only when no accounts exist.
+
+---
+
 ## [v1.3.12] - 2026-12-10
 
 ### 更新说明（简体中文）
