@@ -12,7 +12,7 @@
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/Community-LINUX%20DO-ffb003?style=flat-square&logo=linux&logoColor=white" alt="LINUX DO" /></a>
 </p>
 
-<p align="left"><strong>Local multi-mailbox inbox &amp; OTP extractor · No AI mail reading · No telemetry · Pure Go single binary &amp; desktop app</strong></p>
+<p align="left"><strong>Local multi-mailbox inbox &amp; OTP extractor · No AI mail reading · No telemetry · Single-binary Go backend (no CGO) &amp; desktop apps</strong></p>
 
 <p align="left">
   <strong>English</strong> | <a href="README.md">简体中文</a> &nbsp;·&nbsp;
@@ -91,7 +91,7 @@ brew services start maillite
 
 Or download a standalone binary archive from [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest):
 ```bash
-tar -xzf maillite-full-v1.3.12-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.13-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # Listens on 18888 (loopback guard active); opens http://127.0.0.1:18888
 ./maillite-full-darwin-arm64 service install     # macOS LaunchAgent service: install | status | uninstall

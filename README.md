@@ -12,7 +12,7 @@
   <a href="https://linux.do/"><img src="https://img.shields.io/badge/Community-LINUX%20DO-ffb003?style=flat-square&logo=linux&logoColor=white" alt="LINUX DO" /></a>
 </p>
 
-<p align="left"><strong>本地多邮箱收发与验证码提取工具 · 不调用 AI 读信 · 无遥测上报 · 纯 Go 单文件与三端桌面客户端</strong></p>
+<p align="left"><strong>本地多邮箱收发与验证码提取工具 · 不调用 AI 读信 · 无遥测上报 · Go 单文件后端（无 CGO）与三端桌面客户端</strong></p>
 
 <p align="left">
   <strong>简体中文</strong> | <a href="README.en.md">English</a> &nbsp;·&nbsp;
@@ -91,7 +91,7 @@ brew services start maillite
 
 也可以从 [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest) 手动下载压缩包直接运行：
 ```bash
-tar -xzf maillite-full-v1.3.12-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.13-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # 默认监听 18888（仅允许本机回环直连），访问 http://127.0.0.1:18888
 ./maillite-full-darwin-arm64 service install     # 注册 macOS LaunchAgent 开机自启：install | status | uninstall

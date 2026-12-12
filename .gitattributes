@@ -1,0 +1,4 @@
+# Exclude tooling, release scripts, and packaging formulas from GitHub language stats
+scripts/** linguist-vendored
+Formula/** linguist-vendored
+docs/** linguist-documentation
