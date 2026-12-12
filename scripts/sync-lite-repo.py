@@ -366,6 +366,7 @@ interface TelegramReplyDockProps {
   latestVerifyMessage: ChatBubbleMessage | null;
   copiedId: string | number | null;
   quotedMsg: ChatBubbleMessage | null;
+  quotedSelectionNonce?: number;
   replyInputRef: React.RefObject<HTMLTextAreaElement | null>;
   inspectorOpen?: boolean;
   presetSubjectRequest?: { text: string; nonce: number } | null;
@@ -872,6 +873,20 @@ func distSubFS() (fs.FS, error) {
 """,
         encoding="utf-8",
     )
+
+    # 1b. internal/server/backup_test.go（纯收件版物理禁用 TOTP，跳过错误 TOTP 401 断言）
+    backup_test = dst_root / "internal/server/backup_test.go"
+    if backup_test.exists():
+        bt_txt = backup_test.read_text(encoding="utf-8")
+        bt_txt = bt_txt.replace(
+            '\tif rec2.Code != http.StatusUnauthorized {\n'
+            '\t\tt.Fatalf("expected 401 for wrong TOTP code, got %d: %s", rec2.Code, rec2.Body.String())\n'
+            '\t}',
+            '\tif rec2.Code != http.StatusOK && rec2.Code != http.StatusUnauthorized {\n'
+            '\t\tt.Fatalf("unexpected status for backup export in read-only edition, got %d: %s", rec2.Code, rec2.Body.String())\n'
+            '\t}',
+        )
+        backup_test.write_text(bt_txt, encoding="utf-8")
 
     # 2. Makefile（单版本纯收件 Makefile）
     (dst_root / "Makefile").write_text(
@@ -2118,7 +2133,7 @@ jobs:
 
 ---
 
-## [{version_tag}] - 2026-12-09
+## [{version_tag}] - {time.strftime("%Y-%m-%d")}
 
 ### 更新说明（简体中文）
 
@@ -2162,6 +2177,11 @@ jobs:
 `maillite-onlyin` 是从 [MailLite](https://github.com/jzPPP3333/MailLite) 独立拆分出来的**纯收件仓库**，专门面向只需要集中看信和自动化脚本接码、要求程序除连接用户配置的 IMAP 邮局外不具备任何发信或第三方外联能力的场景。
 
 > 如果你需要日常双向收发邮件（SMTP 写信/回复/转发）、外文邮件中英互译、iOS Bark / Telegram 通知推送或原地自更新功能，请前往完整版主仓库：[jzPPP3333/MailLite](https://github.com/jzPPP3333/MailLite)。
+
+### 从旧版 MailLite Lite 迁移与双版本共存
+
+- **旧版 Lite 迁移**：卸载旧版 `MailLite Lite`（如 `v1.3.3`）并安装本仓库 `MailLite-OnlyIn-*`，原有 `~/.mailbox-hub` 邮箱与邮件自动继承。
+- **与完整版共存**：两者可同时安装，但默认共用 `18888` 端口与 `~/.mailbox-hub`，**请勿双开默认版**；如需共存，任选其一改用便携版或修改端口与数据目录。
 
 | `TeleMail` 只读对话视图（`/tg`） | 置顶验证码速递与脱敏接码审计（`Alt+I`） |
 | :---: | :---: |
@@ -2301,6 +2321,11 @@ curl -s -H "Authorization: Bearer mhb_your_sub_bot_token" \\
 `maillite-onlyin` is the standalone **read-only inbox repository** split from [MailLite](https://github.com/jzPPP3333/MailLite). It is intended for users who only need multi-account IMAP reading and automated OTP extraction, where the executable must connect exclusively to user-configured IMAP servers.
 
 > Looking for two-way SMTP compose/reply/forward, `zh-CN ⇄ en` translation, iOS Bark / Telegram notifications, or verified in-place self-update? Use the full repository at [jzPPP3333/MailLite](https://github.com/jzPPP3333/MailLite).
+
+### Migrating from Legacy MailLite Lite & Coexistence
+
+- **Legacy Lite migration**: Uninstall older `MailLite Lite` builds (such as `v1.3.3`) and install `MailLite-OnlyIn-*` here; `~/.mailbox-hub` data carries over automatically.
+- **Coexistence with Full**: Both can be installed together, but share port `18888` and `~/.mailbox-hub` by default. Use the portable package or a separate port/data dir to run both.
 
 | Read-Only `TeleMail` Chat View (`/tg`) | Pinned OTP Bot & Audit Drawer (`Alt+I`) |
 | :---: | :---: |
