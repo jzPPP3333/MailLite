@@ -1090,7 +1090,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
           </div>
         )}
 
-        {/* 右侧圆形动作按钮组（经典三栏与邮箱详情入口统一收纳于 App 与功能菜单） */}
+        {/* 右侧圆形动作按钮组（经典三栏与系统功能统一收纳于 App 与功能菜单；邮箱添加/详情归口至「全部邮箱」下拉菜单） */}
         <div className="flex items-center gap-1 shrink-0 relative">
           {/* 1. App 与功能菜单 */}
           <button
@@ -1222,38 +1222,17 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                 <span>{tr('立即同步全部邮箱', 'Sync All Mailboxes')}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setAppMenuOpen(false);
-                  onOpenAddAccount();
-                }}
-                className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5 text-tg-accent" />
-                <span>{tr('添加或批量导入邮箱', 'Add / Import Mailboxes')}</span>
-              </button>
-
-              {accounts.length > 0 && onEditAccount && (
+              {accounts.length === 0 && (
                 <button
                   type="button"
                   onClick={() => {
                     setAppMenuOpen(false);
-                    const targetAcc =
-                      (accountScopeId > 0
-                        ? accounts.find((a) => a.id === accountScopeId)
-                        : undefined) || accounts[0];
-                    if (targetAcc) onEditAccount(targetAcc);
+                    onOpenAddAccount();
                   }}
-                  className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
+                  className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
                 >
-                  <span className="inline-flex items-center gap-2.5">
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-tg-accent" />
-                    <span>{tr('查看已添加邮箱详情', 'Mailbox Details & Settings')}</span>
-                  </span>
-                  <span className="px-1.5 py-0.5 rounded-full bg-black/[0.06] dark:bg-white/[0.1] text-[10px] font-semibold tabular-nums text-[#6e6e73] dark:text-tg-muted">
-                    {accounts.length}
-                  </span>
+                  <Plus className="w-3.5 h-3.5 text-tg-accent" />
+                  <span>{tr('添加或批量导入邮箱', 'Add / Import Mailboxes')}</span>
                 </button>
               )}
 
@@ -1507,6 +1486,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                         setMailboxMenuOpen(false);
                         onOpenAddAccount();
                       }}
+                      title={tr('添加或批量导入邮箱', 'Add or batch-import mailboxes')}
                       className="inline-flex items-center gap-0.5 text-tg-accent-ink dark:text-tg-accent-soft hover:underline cursor-pointer"
                     >
                       <Plus className="w-3 h-3" />
