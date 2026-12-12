@@ -88,6 +88,7 @@ REPO_EXCLUDED_PATHS = {
     "scripts/release-radar.sh",
     "scripts/sync-lite-repo.py",
     "scripts/sync-lite-repo.sh",
+    ".github/workflows/sync-onlyin.yml",
 }
 
 REPO_EXCLUDED_PREFIXES = (
@@ -1809,6 +1810,7 @@ jobs:
 
       - name: Run unit tests & build cross-platform CLI binaries
         run: |
+          make web
           make test
           make release VERSION=${GITHUB_REF_NAME}
 

@@ -1,0 +1,112 @@
+name: Sync MailLite OnlyIn
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      push_tag:
+        description: '同步后自动在 maillite-onlyin 推送同名版本标签以触发发版'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  ONLYIN_REPO: jzPPP3333/maillite-onlyin
+
+jobs:
+  sync-onlyin:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check ONLYIN_SYNC_TOKEN secret
+        id: token_check
+        env:
+          SYNC_TOKEN: ${{ secrets.ONLYIN_SYNC_TOKEN }}
+        run: |
+          if [ -z "${SYNC_TOKEN}" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::未配置 ONLYIN_SYNC_TOKEN Secret，已跳过自动同步到 ${ONLYIN_REPO}。如需启用跨仓自动同步，请在仓库 Settings -> Secrets -> Actions 添加具备 repo+workflow 权限的 PAT 命名为 ONLYIN_SYNC_TOKEN。"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout MailLite (source)
+        if: steps.token_check.outputs.ready == 'true'
+        uses: actions/checkout@v4
+        with:
+          path: maillite-src
+          fetch-depth: 0
+
+      - name: Checkout maillite-onlyin (target)
+        if: steps.token_check.outputs.ready == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ONLYIN_REPO }}
+          token: ${{ secrets.ONLYIN_SYNC_TOKEN }}
+          path: maillite-onlyin
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        if: steps.token_check.outputs.ready == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: maillite-src/web/package-lock.json
+
+      - name: Setup Go
+        if: steps.token_check.outputs.ready == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'maillite-src/go.mod'
+          check-latest: true
+
+      - name: Run physical read-only sync & verification
+        if: steps.token_check.outputs.ready == 'true'
+        run: |
+          cd maillite-src
+          ./scripts/sync-lite-repo.sh ../maillite-onlyin
+          cd ../maillite-onlyin
+          go test -race ./cmd/... ./internal/...
+
+      - name: Commit, push main & trigger OnlyIn release tag
+        if: steps.token_check.outputs.ready == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          PUSH_TAG_INPUT: ${{ inputs.push_tag }}
+        run: |
+          cd maillite-onlyin
+          SRC_VER="$(sed -n 's/^var version = "\(v[^"]*\)"/\1/p' cmd/mailbox-hub/main.go | head -n 1)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [ -n "$(git status --porcelain)" ]; then
+            git add -A
+            git commit -m "sync: align maillite-onlyin with MailLite ${SRC_VER}"
+            git push origin main
+          else
+            echo "No changes to commit in ${ONLYIN_REPO}"
+          fi
+
+          SHOULD_TAG="false"
+          if [ "${EVENT_NAME}" = "push" ]; then
+            SHOULD_TAG="true"
+            TARGET_TAG="${REF_NAME}"
+          elif [ "${PUSH_TAG_INPUT}" = "true" ]; then
+            SHOULD_TAG="true"
+            TARGET_TAG="${SRC_VER}"
+          fi
+
+          if [ "${SHOULD_TAG}" = "true" ] && [ -n "${TARGET_TAG}" ]; then
+            if git rev-parse "${TARGET_TAG}" >/dev/null 2>&1; then
+              echo "Tag ${TARGET_TAG} already exists in ${ONLYIN_REPO}, skipping tag push."
+            else
+              git tag -a "${TARGET_TAG}" -m "Release ${TARGET_TAG}"
+              git push origin "${TARGET_TAG}"
+            fi
+          fi
