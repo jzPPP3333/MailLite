@@ -23,7 +23,7 @@ import {
 } from '../utils/updateAvailability';
 
 const INITIAL_CHECK_DELAY_MS = 3_500;
-const PERIODIC_POLL_INTERVAL_MS = 60 * 60 * 1000;
+const PERIODIC_POLL_INTERVAL_MS = 15 * 60 * 1000;
 
 type Listener = () => void;
 
@@ -166,8 +166,8 @@ async function runSilentUpdateCheck(force = false): Promise<void> {
       }
 
       if (
-        typeof document !== 'undefined' &&
-        document.visibilityState !== 'visible' &&
+        typeof navigator !== 'undefined' &&
+        navigator.onLine === false &&
         !force
       ) {
         return;
@@ -216,7 +216,7 @@ function handleStorageEvent(ev: StorageEvent): void {
 }
 
 function handleWakeRecheck(): void {
-  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
   }
   const now = Date.now();
@@ -245,6 +245,7 @@ function ensureLifecycleStarted(): void {
   window.addEventListener('storage', handleStorageEvent);
   document.addEventListener('visibilitychange', handleWakeRecheck);
   window.addEventListener('focus', handleWakeRecheck);
+  window.addEventListener('online', handleWakeRecheck);
 
   window.setTimeout(() => {
     void runSilentUpdateCheck(false);

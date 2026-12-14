@@ -133,7 +133,7 @@ const trEn = (_zh: string, en: string) => en;
   assert.ok(freshCache);
   assert.equal(freshCache.releaseUrl, OFFICIAL_RELEASES_URL);
 
-  // 6 小时内同版本同 edition 不重复请求
+  // 1 小时内同版本同 edition 不重复请求
   assert.equal(
     shouldRunBackgroundUpdateCheck({
       cache: freshCache,
@@ -144,7 +144,7 @@ const trEn = (_zh: string, en: string) => en;
     false
   );
 
-  // 超过 6 小时触发后台静默复查
+  // 超过 1 小时触发后台静默复查
   assert.equal(
     shouldRunBackgroundUpdateCheck({
       cache: freshCache,
@@ -171,13 +171,13 @@ const trEn = (_zh: string, en: string) => en;
   });
   assert.equal(afterUpgradeSnap.hasUpdate, false);
 
-  // 失败冷却期内（30 分钟）不反复重试
+  // 失败冷却期内（5 分钟）不反复重试
   const erroredCache = normalizeUpdateAvailabilityCache({
     currentVersion: 'v1.3.5',
     edition: 'full',
     latestVersion: '',
     checkedAt: 0,
-    lastErrorAt: now - 5 * 60 * 1000,
+    lastErrorAt: now - 60 * 1000,
   });
   assert.equal(
     shouldRunBackgroundUpdateCheck({

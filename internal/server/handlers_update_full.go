@@ -205,6 +205,11 @@ func (s *Server) StopAutoUpdater() {
 	}
 }
 
+const (
+	autoUpdateCheckInterval = 1 * time.Hour
+	autoUpdateRetryInterval = 10 * time.Minute
+)
+
 func (s *Server) startAutoUpdaterWithDelay(initialDelay time.Duration) {
 	if s.store == nil || s.cfg == nil || strings.TrimSpace(s.cfg.DataDir) == "" {
 		s.autoUpdateMu.Lock()
@@ -245,20 +250,23 @@ func (s *Server) startAutoUpdaterWithDelay(initialDelay time.Duration) {
 			case <-ctx.Done():
 				return
 			case <-timer.C:
-				s.runAutoUpdateCycle(ctx)
-				timer.Reset(6 * time.Hour)
+				if s.runAutoUpdateCycle(ctx) {
+					timer.Reset(autoUpdateCheckInterval)
+				} else {
+					timer.Reset(autoUpdateRetryInterval)
+				}
 			}
 		}
 	}()
 }
 
-func (s *Server) runAutoUpdateCycle(ctx context.Context) {
+func (s *Server) runAutoUpdateCycle(ctx context.Context) bool {
 	proxyURL, src, dataDir, enabled := s.resolveUpdaterContext("")
 	if !enabled || strings.TrimSpace(dataDir) == "" {
-		return
+		return true
 	}
 	if !s.updating.CompareAndSwap(false, true) {
-		return
+		return true
 	}
 	defer s.updating.Store(false)
 
@@ -270,8 +278,8 @@ func (s *Server) runAutoUpdateCycle(ctx context.Context) {
 		},
 	})
 	if err != nil {
-		log.Printf("[updater] 后台自动检查/预下载更新失败（源: %s）: %v", src.Name, err)
-		return
+		log.Printf("[updater] 后台自动检查/预下载更新失败（源: %s），%v 后重试: %v", src.Name, autoUpdateRetryInterval, err)
+		return false
 	}
 	if staged != nil && checkRes != nil && checkRes.HasUpdate {
 		log.Printf("[updater] 已后台下载并验签新版本 %s（源: %s），将在下次启动时自动安装", staged.Version, src.Name)
@@ -281,4 +289,5 @@ func (s *Server) runAutoUpdateCycle(ctx context.Context) {
 			s.hub.Broadcast("update_staged", &pubStaged)
 		}
 	}
+	return true
 }
