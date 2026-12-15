@@ -452,15 +452,17 @@ END;
 
 const (
 	otpBackfillBatchSize    = 200
-	otpBackfillMigrationKey = "migration_otp_v5"
+	otpBackfillMigrationKey = "migration_otp_v6"
 )
 
 type otpBackfillPatch struct {
-	id        int64
-	snippet   string
-	textBody  string
-	otpCode   string
-	verifyURL string
+	id          int64
+	snippet     string
+	textBody    string
+	otpCode     string
+	verifyURL   string
+	otpTTLSec   int
+	otpPlatform string
 }
 
 // backfillOTPAndVerifyURLsOnce 在升级 OTP 规则、HTML 样式剥离器与 Magic Link 提取器后对存量邮件做分批幂等校准，防止大邮箱全表加载引发 OOM
@@ -477,7 +479,7 @@ func (s *Store) backfillOTPAndVerifyURLsOnce() error {
 	var lastID int64
 	for {
 		rows, qErr := s.readDB.Query(`
-			SELECT m.id, COALESCE(a.email, ''), m.to_address, m.subject, m.snippet, m.text_body, m.html_body, m.otp_code, m.verify_url
+			SELECT m.id, COALESCE(a.email, ''), m.from_address, m.to_address, m.subject, m.snippet, m.text_body, m.html_body, m.otp_code, m.verify_url, m.otp_ttl_sec, m.otp_platform
 			FROM messages m
 			LEFT JOIN accounts a ON a.id = m.account_id
 			WHERE m.id > ? AND m.is_deleted = 0 AND m.direction != 'outbound'
@@ -492,8 +494,9 @@ func (s *Store) backfillOTPAndVerifyURLsOnce() error {
 		rowCount := 0
 		for rows.Next() {
 			var id int64
-			var accEmail, toAddr, subj, oldSnippet, textB, htmlB, oldOTP, oldVerify string
-			if scanErr := rows.Scan(&id, &accEmail, &toAddr, &subj, &oldSnippet, &textB, &htmlB, &oldOTP, &oldVerify); scanErr != nil {
+			var accEmail, fromAddr, toAddr, subj, oldSnippet, textB, htmlB, oldOTP, oldVerify, oldPlat string
+			var oldTTL int
+			if scanErr := rows.Scan(&id, &accEmail, &fromAddr, &toAddr, &subj, &oldSnippet, &textB, &htmlB, &oldOTP, &oldVerify, &oldTTL, &oldPlat); scanErr != nil {
 				_ = rows.Close()
 				return fmt.Errorf("扫描待回填邮件行失败: %w", scanErr)
 			}
@@ -515,13 +518,25 @@ func (s *Store) backfillOTPAndVerifyURLsOnce() error {
 
 			newOTP := otp.ExtractWithHints(subj, nextText, htmlB, accEmail, toAddr)
 			newVerify := otp.ExtractVerifyURL(subj, nextText, htmlB)
-			if nextText != textB || nextSnippet != oldSnippet || newOTP != oldOTP || newVerify != oldVerify {
+			nextTTL := oldTTL
+			nextPlat := oldPlat
+			if (newOTP != oldOTP || newVerify != oldVerify) && (newOTP != "" || newVerify != "") {
+				if nextTTL <= 0 {
+					nextTTL = otp.ExtractTTLSeconds(subj, nextText, htmlB)
+				}
+				if strings.TrimSpace(nextPlat) == "" && strings.TrimSpace(fromAddr) != "" {
+					nextPlat, _ = otp.InferPlatformAndDomain(fromAddr)
+				}
+			}
+			if nextText != textB || nextSnippet != oldSnippet || newOTP != oldOTP || newVerify != oldVerify || nextTTL != oldTTL || nextPlat != oldPlat {
 				patches = append(patches, otpBackfillPatch{
-					id:        id,
-					snippet:   nextSnippet,
-					textBody:  nextText,
-					otpCode:   newOTP,
-					verifyURL: newVerify,
+					id:          id,
+					snippet:     nextSnippet,
+					textBody:    nextText,
+					otpCode:     newOTP,
+					verifyURL:   newVerify,
+					otpTTLSec:   nextTTL,
+					otpPlatform: nextPlat,
 				})
 			}
 		}
@@ -575,8 +590,8 @@ func (s *Store) applyOTPBackfillBatch(patches []otpBackfillPatch) error {
 
 	for _, p := range patches {
 		if _, err := tx.Exec(
-			`UPDATE messages SET snippet = ?, text_body = ?, otp_code = ?, verify_url = ? WHERE id = ?`,
-			p.snippet, p.textBody, p.otpCode, p.verifyURL, p.id,
+			`UPDATE messages SET snippet = ?, text_body = ?, otp_code = ?, verify_url = ?, otp_ttl_sec = ?, otp_platform = ? WHERE id = ?`,
+			p.snippet, p.textBody, p.otpCode, p.verifyURL, p.otpTTLSec, p.otpPlatform, p.id,
 		); err != nil {
 			return fmt.Errorf("更新回填邮件 #%d 失败: %w", p.id, err)
 		}

@@ -217,6 +217,79 @@ func TestExtractOTP(t *testing.T) {
 			text:    "주문번호: 889900 입니다. 1000분 및 1200초 이내에 처리됩니다.",
 			want:    "",
 		},
+		{
+			name:    "Qoder 登录验证码：邮箱紧接冒号跨行不因移除邮箱塌陷为账号前缀而误杀",
+			subject: "你的邮箱验证码",
+			text:    "你的邮箱验证码\n\n请使用以下验证码登录 Qoder 账号 ilikegeminiai+qszuu0xd2@gmail.com：\n\n704509\n\n验证码有效期 10 分钟。",
+			hints:   []string{"ilikegeminiai+qszuu0xd2@gmail.com"},
+			want:    "704509",
+		},
+		{
+			name:    "无邮箱中文验证码引导句跨行账号冒号不误杀",
+			subject: "登录验证码",
+			text:    "请使用以下验证码登录您的账号：\n\n704509\n\n10 分钟内有效。",
+			want:    "704509",
+		},
+		{
+			name:    "超36字节中文验证码引导句跨行账号冒号不误杀",
+			subject: "安全登录验证码",
+			text:    "请使用以下验证码登录您在平台注册的企业协作与开发认证账号：\n\n704509\n\n请勿泄露。",
+			want:    "704509",
+		},
+		{
+			name:    "跨行称呼语后紧跟独立验证码不误杀",
+			subject: "登录验证码",
+			text:    "您好：\n\n704509 是您的登录验证码，请在 10 分钟内完成验证。",
+			want:    "704509",
+		},
+		{
+			name:    "英文跨行称呼语后紧跟验证码不误杀",
+			subject: "Login verification code",
+			text:    "Hi,\n\n704509 is your verification code.",
+			want:    "704509",
+		},
+		{
+			name:    "同行称呼语后跟数字依然严格拦截",
+			subject: "安全验证提醒",
+			text:    "亲爱的 88481234，您的验证码功能已开启。\nHi 884812, your security code settings were updated.",
+			want:    "",
+		},
+		{
+			name:    "Steam 显式直连 5 位无元音全大写纯字母令牌",
+			subject: "更改您的 Steam 登录凭据",
+			text:    "czjcyr，您好！\n\n以下是您更改 Steam 登录凭据时所需的代码：\n\n您的帐户验证码是：    BHYFB",
+			want:    "BHYFB",
+		},
+		{
+			name:    "Steam 换行独立成行登录代码 5 位纯字母令牌",
+			subject: "您的 Steam 帐户：从新电脑访问",
+			text:    "czjcyr，您好！\n\n看起来您正在尝试使用新设备登录。此处是您访问帐户所需的\nSteam 令牌验证码：\n\n请求来自\n中国\n\n登录代码\nNFPCH\n\n不是您？",
+			want:    "NFPCH",
+		},
+		{
+			name:    "Steam 令牌验证码后紧邻空行独立 5 位纯字母令牌",
+			subject: "Steam 令牌验证码",
+			text:    "Steam 令牌验证码：\n\nNFPCH\n\n请勿向他人泄露。",
+			want:    "NFPCH",
+		},
+		{
+			name:    "Steam 普通安全通知含 CN 与验证器验证码字样但无实际令牌绝不误报",
+			subject: "Steam 上有新的登录操作",
+			text:    "Steam 上有新的登录操作\n来自您的帐户“czjcyr”\n登录地点：Jiangmen, Guangdong, CN\n授权方式：Steam 手机验证器验证码",
+			want:    "",
+		},
+		{
+			name:    "含常见5字母全大写英文词或黑名单词的验证码提醒绝不误报",
+			subject: "安全验证码提醒",
+			text:    "登录代码：\nSTEAM\nLOGIN\nHTTPS\nEMAIL\nCLICK\nCRYPT\nGLYPH",
+			want:    "",
+		},
+		{
+			name:    "独立字段标签跨行用户名与订单号依然严格拦截",
+			subject: "安全验证码提醒",
+			text:    "我们收到您的安全验证通知。\n\n用户名：\n\nUser3333\n\n订单号：\n889900",
+			want:    "",
+		},
 	}
 
 	for _, tc := range cases {

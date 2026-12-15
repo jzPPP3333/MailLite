@@ -268,11 +268,11 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 	}
 	_ = st.Close()
 
-	// 模拟升级前状态：仅存在旧版 migration_otp_v4='1' 标记且尚未写入新版 otpBackfillMigrationKey 时，重新打开应自动增量回填（包括小写混合验证码 6634f0 与繁体中文一次性验证码 555318 并清除误判的微软隐私声明链接）
-	spaceshipID, msTradID, err := func() (int64, int64, error) {
+	// 模拟升级前状态：仅存在旧版 migration_otp_v5='1' 标记且尚未写入新版 otpBackfillMigrationKey 时，重新打开应自动增量回填（包括小写混合验证码 6634f0、繁体中文一次性验证码 555318、Qoder 跨行邮箱验证码 704509 与 Steam 5 位纯字母令牌 NFPCH 并清除误判的微软隐私声明链接）
+	spaceshipID, msTradID, qoderID, steamID, err := func() (int64, int64, int64, int64, error) {
 		tmpSt, oErr := Open(dbFile, vault)
 		if oErr != nil {
-			return 0, 0, oErr
+			return 0, 0, 0, 0, oErr
 		}
 		defer tmpSt.Close()
 		spID, _, spErr := tmpSt.SaveMessage(MessageInsert{
@@ -288,7 +288,7 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 			OTPCode:     "",
 		})
 		if spErr != nil {
-			return 0, 0, spErr
+			return 0, 0, 0, 0, spErr
 		}
 		tradID, _, tradErr := tmpSt.SaveMessage(MessageInsert{
 			AccountID:   acc.ID,
@@ -303,7 +303,37 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 			OTPCode:     "",
 			VerifyURL:   "https://go.microsoft.com/fwlink/?LinkId=521839",
 		})
-		return spID, tradID, tradErr
+		if tradErr != nil {
+			return 0, 0, 0, 0, tradErr
+		}
+		qdID, _, qdErr := tmpSt.SaveMessage(MessageInsert{
+			AccountID:   acc.ID,
+			UID:         570,
+			Subject:     "你的邮箱验证码",
+			FromName:    "Qoder",
+			FromAddress: "noreply@qoder.com",
+			ToAddress:   "ilikegeminiai+qszuu0xd2@gmail.com",
+			ReceivedAt:  time.Now(),
+			Snippet:     "请使用以下验证码登录 Qoder 账号 ilikegeminiai+qszuu0xd2@gmail.com： 704509",
+			TextBody:    "你的邮箱验证码\n\n请使用以下验证码登录 Qoder 账号 ilikegeminiai+qszuu0xd2@gmail.com：\n\n704509\n\n验证码有效期 10 分钟。",
+			OTPCode:     "",
+		})
+		if qdErr != nil {
+			return 0, 0, 0, 0, qdErr
+		}
+		stID, _, stErr := tmpSt.SaveMessage(MessageInsert{
+			AccountID:   acc.ID,
+			UID:         571,
+			Subject:     "您的 Steam 帐户：从新电脑访问",
+			FromName:    "Steam Support",
+			FromAddress: "noreply@steampowered.com",
+			ToAddress:   "1234567890@qq.com",
+			ReceivedAt:  time.Now(),
+			Snippet:     "登录代码 NFPCH",
+			TextBody:    "czjcyr，您好！\n\n看起来您正在尝试使用新设备登录。此处是您访问帐户所需的\nSteam 令牌验证码：\n\n请求来自\n中国\n\n登录代码\nNFPCH\n\n不是您？",
+			OTPCode:     "",
+		})
+		return spID, tradID, qdID, stID, stErr
 	}()
 	if err != nil {
 		t.Fatalf("插入待回填邮件失败: %v", err)
@@ -313,7 +343,7 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 	if err != nil {
 		t.Fatalf("打开测试连接失败: %v", err)
 	}
-	_, _ = rawConn.Exec(`INSERT OR REPLACE INTO settings(key, value) VALUES('migration_otp_v4', '1')`)
+	_, _ = rawConn.Exec(`INSERT OR REPLACE INTO settings(key, value) VALUES('migration_otp_v5', '1')`)
 	_, _ = rawConn.Exec(`DELETE FROM settings WHERE key = ?`, otpBackfillMigrationKey)
 	_, _ = rawConn.Exec(`DELETE FROM settings WHERE key = ?`, otpMetaBackfillKey)
 	_ = rawConn.Close()
@@ -355,6 +385,25 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 	}
 	if fixedMSTrad.OTPPlatform != "Microsoft" {
 		t.Fatalf("期望旧库升级自动补齐 OTPPlatform=Microsoft, 实际得到 %q", fixedMSTrad.OTPPlatform)
+	}
+
+	fixedQoder, err := reopened.GetMessage(qoderID)
+	if err != nil {
+		t.Fatalf("读取回填后 Qoder 邮件失败: %v", err)
+	}
+	if fixedQoder.OTPCode != "704509" {
+		t.Fatalf("期望旧库升级自动回填 Qoder 验证码 704509, 实际得到 %q", fixedQoder.OTPCode)
+	}
+	if fixedQoder.OTPTTLSec != 600 {
+		t.Fatalf("期望旧库升级自动补齐 Qoder 有效期 600 秒, 实际得到 %d", fixedQoder.OTPTTLSec)
+	}
+
+	fixedSteam, err := reopened.GetMessage(steamID)
+	if err != nil {
+		t.Fatalf("读取回填后 Steam 邮件失败: %v", err)
+	}
+	if fixedSteam.OTPCode != "NFPCH" {
+		t.Fatalf("期望旧库升级自动回填 Steam 5 位纯字母令牌 NFPCH, 实际得到 %q", fixedSteam.OTPCode)
 	}
 }
 
