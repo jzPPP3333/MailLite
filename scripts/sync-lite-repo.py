@@ -716,6 +716,88 @@ import {
     )
     cm_path.write_text(cm_txt, encoding="utf-8")
 
+    # 13b. ClassicContactThreadView.tsx 断开 mailLanguage 与 mailReply 引用
+    cct_path = dst_root / "web/src/components/ClassicContactThreadView.tsx"
+    if cct_path.exists():
+        cct_txt = cct_path.read_text(encoding="utf-8")
+        cct_txt = assert_replace(
+            cct_txt,
+            "import { isStaleSameLangTranslation } from '../utils/mailLanguage';\n",
+            "",
+            "ClassicContactThreadView.tsx:mailLanguage",
+        )
+        cct_txt = assert_replace(
+            cct_txt,
+            "import { buildComposePresetFromDetail, type ComposeMode } from '../utils/mailReply';",
+            "type ComposeMode = 'compose' | 'reply' | 'reply_all' | 'forward';",
+            "ClassicContactThreadView.tsx:mailReply",
+        )
+        cct_txt = assert_replace(
+            cct_txt,
+            """      const staleSameLang = isStaleSameLangTranslation({
+        origSubject: msg.subject,
+        origText: fullTextById[msg.id] ?? msg.text_body,
+        origHTML: fullHTMLById[msg.id] ?? msg.html_body ?? '',
+        transSubject: msg.translated_subject,
+        transBody: msg.translated_body,
+        transHTML: fullTransHTMLById[msg.id] ?? msg.translated_html ?? '',
+      });""",
+            "      const staleSameLang = false;",
+            "ClassicContactThreadView.tsx:staleSameLang",
+        )
+        cct_txt = assert_replace(
+            cct_txt,
+            """      const preset = buildComposePresetFromDetail(effectiveDetail, 'forward', isEn);
+      onOpenComposeWithDraft({
+        mode: 'forward',
+        defaultAccountId: preset.defaultAccountId,
+        defaultTo: preset.defaultTo,
+        initialCc: preset.initialCc,
+        initialSubject: preset.initialSubject,
+        initialBody: preset.initialBody,
+        forwardFromMsgId: preset.forwardFromMsgId,
+        forwardedAttachmentsHint: effectiveDetail.attachments.filter(
+          (a) => !a.is_inline
+        ),
+      });""",
+            "      void effectiveDetail; void isEn; return;",
+            "ClassicContactThreadView.tsx:forwardPreset",
+        )
+        cct_txt = assert_replace(
+            cct_txt,
+            """      const preset = buildComposePresetFromDetail(effectiveDetail, 'reply', isEn);
+      onOpenComposeWithDraft({
+        mode: 'reply',
+        defaultAccountId: preset.defaultAccountId,
+        defaultTo: preset.defaultTo || contact?.senderAddress || senderKey,
+        initialCc: preset.initialCc,
+        initialSubject: preset.initialSubject,
+        initialBody: preset.initialBody,
+        replyToMsgId: preset.replyToMsgId,
+      });""",
+            "      void effectiveDetail; void isEn; void contact; void senderKey; return;",
+            "ClassicContactThreadView.tsx:replyPreset",
+        )
+        cct_path.write_text(cct_txt, encoding="utf-8")
+
+    # 13c. ClassicMessageContextMenu.tsx 断开 mailReply 引用
+    ccm_path = dst_root / "web/src/components/ClassicMessageContextMenu.tsx"
+    if ccm_path.exists():
+        ccm_txt = ccm_path.read_text(encoding="utf-8")
+        ccm_txt = assert_replace(
+            ccm_txt,
+            "import { canMessageReplyAll } from '../utils/mailReply';\n",
+            "",
+            "ClassicMessageContextMenu.tsx:mailReply",
+        )
+        ccm_txt = assert_replace(
+            ccm_txt,
+            "  const showReplyAll = Boolean(!IS_LITE_EDITION && onReplyAll && canMessageReplyAll(msg));",
+            "  const showReplyAll = false;",
+            "ClassicMessageContextMenu.tsx:showReplyAll",
+        )
+        ccm_path.write_text(ccm_txt, encoding="utf-8")
+
     # 14. web/tests/tgBubbleContextMenu.test.ts 移除转发预设段
     tcm_path = dst_root / "web/tests/tgBubbleContextMenu.test.ts"
     tcm_txt = tcm_path.read_text(encoding="utf-8")
