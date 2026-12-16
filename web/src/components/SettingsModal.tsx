@@ -36,6 +36,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 
 export interface SettingsModalProps {
   open: boolean;
+  viewContext?: 'classic' | 'tg';
   accounts?: Account[];
   onAccountsChanged?: () => void;
   onClose: () => void;
@@ -69,6 +70,7 @@ const INITIAL_SETTINGS: SystemSettings = {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
+  viewContext,
   accounts,
   onAccountsChanged,
   onClose,
@@ -299,6 +301,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <DesktopSettingsCard />
 
               <AppearancePrefsSection
+                viewContext={viewContext}
                 settings={settings}
                 onPatchSettings={handlePatchSettings}
               />

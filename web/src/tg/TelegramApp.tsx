@@ -2144,7 +2144,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           viewMode={viewMode} viewingArchived={viewingArchived}
           activeCustomFolderName={activeCustomFolder?.name}
           currentSenderThread={currentSenderThread}
-          accounts={accounts} accountScopeId={roomAccountScopeId} sidebarAccountScopeId={accountScopeId}
+          accounts={accounts} unreadCount={counts.unread} accountScopeId={roomAccountScopeId} sidebarAccountScopeId={accountScopeId}
           onChangeAccountScope={handleChangeAccountScopeFromRoom}
           streamKey={targetStreamKey} streamReady={effectiveStreamReady}
           snapBottomRequest={snapBottomRequest}
@@ -2339,6 +2339,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       {settingsOpen && (
         <SettingsModal
           open={settingsOpen}
+          viewContext="tg"
           accounts={accounts}
           onAccountsChanged={() => {
             loadOverview();

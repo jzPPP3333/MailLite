@@ -1736,10 +1736,18 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
 
   .classic-pane-feather-veil {
     top: 57px;
-    --pane-veil-rgb: 250 251 253;
+    --pane-veil-rgb: 239 238 234;
   }
 
   .dark .classic-pane-feather-veil {
+    --pane-veil-rgb: 20 20 22;
+  }
+
+  [data-classic-layout="tri-islands"] .classic-pane-feather-veil {
+    --pane-veil-rgb: 250 251 253;
+  }
+
+  .dark [data-classic-layout="tri-islands"] .classic-pane-feather-veil {
     --pane-veil-rgb: 30 30 32;
   }
 
@@ -2532,17 +2540,31 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
     padding-left: 12px;
     padding-right: 12px;
     border-radius: 11px;
-    background-color: var(--color-tg-accent);
-    border-color: var(--color-tg-accent);
+    background-color: #1c1b19;
+    border-color: #1c1b19;
     color: #ffffff;
   }
 
   .classic-sidebar-shell[data-collapsed="1"] .classic-primary-compose-btn:hover {
-    background-color: var(--color-tg-accent-hover);
+    background-color: #2f2e2b;
   }
 
   .classic-sidebar-shell[data-collapsed="1"] .classic-primary-compose-icon {
     color: #ffffff !important;
+  }
+
+  .dark .classic-sidebar-shell[data-collapsed="1"] .classic-primary-compose-btn {
+    background-color: #eceae3;
+    border-color: #eceae3;
+    color: #141416;
+  }
+
+  .dark .classic-sidebar-shell[data-collapsed="1"] .classic-primary-compose-btn:hover {
+    background-color: #ffffff;
+  }
+
+  .dark .classic-sidebar-shell[data-collapsed="1"] .classic-primary-compose-icon {
+    color: #141416 !important;
   }
 
   .classic-sidebar-shell[data-collapsed="1"] .classic-primary-tg-btn {
@@ -2732,13 +2754,13 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
     border-radius: calc(10px + var(--mh-morph-p, 0) * 1px);
     background-color: color-mix(
       in srgb,
-      var(--color-tg-accent) calc(var(--mh-morph-rail-opacity, 0) * 100%),
+      #1c1b19 calc(var(--mh-morph-rail-opacity, 0) * 100%),
       #ffffff
     );
     border-color: color-mix(
       in srgb,
-      var(--color-tg-accent) calc(var(--mh-morph-rail-opacity, 0) * 100%),
-      rgba(226, 232, 240, 0.9)
+      #1c1b19 calc(var(--mh-morph-rail-opacity, 0) * 100%),
+      rgba(24, 24, 27, 0.09)
     );
     transition: none !important;
   }
@@ -2746,13 +2768,13 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
   .dark .classic-sidebar-shell[data-morph-scrub="1"] .classic-primary-compose-btn {
     background-color: color-mix(
       in srgb,
-      var(--color-tg-accent) calc(var(--mh-morph-rail-opacity, 0) * 100%),
-      var(--color-tg-panel)
+      #eceae3 calc(var(--mh-morph-rail-opacity, 0) * 100%),
+      #232327
     );
     border-color: color-mix(
       in srgb,
-      var(--color-tg-accent) calc(var(--mh-morph-rail-opacity, 0) * 100%),
-      rgba(255, 255, 255, 0.09)
+      #eceae3 calc(var(--mh-morph-rail-opacity, 0) * 100%),
+      rgba(255, 255, 255, 0.1)
     );
   }
 
@@ -2760,7 +2782,15 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
     color: color-mix(
       in srgb,
       #ffffff calc(var(--mh-morph-rail-opacity, 0) * 100%),
-      var(--color-tg-accent)
+      #3b3935
+    ) !important;
+  }
+
+  .dark .classic-sidebar-shell[data-morph-scrub="1"] .classic-primary-compose-icon {
+    color: color-mix(
+      in srgb,
+      #141416 calc(var(--mh-morph-rail-opacity, 0) * 100%),
+      #dedcd5
     ) !important;
   }
 
@@ -3356,17 +3386,30 @@ html[data-mh-wallpaper="tg"] .tg-workbench-shell {
   background-color: transparent;
 }
 
-/* 1. 经典三岛工作台 (/) 双视图微透面板（左栏 + 中栏含中栏顶栏/搜索/胶囊/选中行 + 右栏含右栏顶栏/内嵌条） */
-html[data-mh-wallpaper="both"] .classic-sidebar-shell,
-html[data-mh-wallpaper="both"] .classic-list-island {
-  background-color: rgba(248, 250, 253, var(--mh-wp-panel-light, 0.72));
-  border-color: rgba(255, 255, 255, 0.58);
+/* 1. 经典浮纸雕版工作台 (/) 壁纸微透适配（温润暖石膏/暖石墨通透底盘 + 悬浮精装信纸） */
+html[data-mh-wallpaper="both"] .classic-editorial-workbench,
+html[data-mh-wallpaper="both"] .classic-detail-tray {
+  background-color: transparent;
 }
 
-html.dark[data-mh-wallpaper="both"] .classic-sidebar-shell,
+html[data-mh-wallpaper="both"] .classic-sidebar-shell {
+  background-color: rgba(239, 238, 234, var(--mh-wp-panel-light, 0.74));
+  border-color: rgba(24, 24, 27, 0.08);
+}
+
+html[data-mh-wallpaper="both"] .classic-list-island {
+  background-color: rgba(247, 246, 243, var(--mh-wp-panel-light, 0.78));
+  border-color: rgba(24, 24, 27, 0.075);
+}
+
+html.dark[data-mh-wallpaper="both"] .classic-sidebar-shell {
+  background-color: rgba(20, 20, 22, var(--mh-wp-panel-dark, 0.72));
+  border-color: rgba(255, 255, 255, 0.09);
+}
+
 html.dark[data-mh-wallpaper="both"] .classic-list-island {
-  background-color: rgba(28, 29, 34, var(--mh-wp-panel-dark, 0.70));
-  border-color: rgba(255, 255, 255, 0.125);
+  background-color: rgba(25, 25, 28, var(--mh-wp-panel-dark, 0.76));
+  border-color: rgba(255, 255, 255, 0.085);
 }
 
 html[data-mh-wallpaper="both"] .classic-sidebar-mini-rail {
@@ -3376,80 +3419,89 @@ html[data-mh-wallpaper="both"] .classic-sidebar-mini-rail {
 html[data-mh-wallpaper="both"] .classic-list-topbar,
 html[data-mh-wallpaper="both"] .classic-detail-topbar {
   background-color: rgba(255, 255, 255, 0.22);
-  border-bottom-color: rgba(15, 23, 42, 0.065);
+  border-bottom-color: rgba(24, 24, 27, 0.065);
 }
 
 html.dark[data-mh-wallpaper="both"] .classic-list-topbar,
 html.dark[data-mh-wallpaper="both"] .classic-detail-topbar {
-  background-color: rgba(255, 255, 255, 0.025);
-  border-bottom-color: rgba(255, 255, 255, 0.085);
+  background-color: rgba(255, 255, 255, 0.02);
+  border-bottom-color: rgba(255, 255, 255, 0.075);
 }
 
 html[data-mh-wallpaper="both"] .classic-list-filterbar {
   background-color: transparent;
-  border-bottom-color: rgba(15, 23, 42, 0.06);
+  border-bottom-color: rgba(24, 24, 27, 0.06);
 }
 
 html.dark[data-mh-wallpaper="both"] .classic-list-filterbar {
   background-color: transparent;
-  border-bottom-color: rgba(255, 255, 255, 0.08);
+  border-bottom-color: rgba(255, 255, 255, 0.075);
 }
 
 html[data-mh-wallpaper="both"] .classic-list-search-input:not(:focus) {
-  background-color: rgba(15, 23, 42, 0.055);
-  border-color: rgba(15, 23, 42, 0.04);
+  background-color: rgba(255, 255, 255, 0.56);
+  border-color: rgba(24, 24, 27, 0.08);
 }
 
 html.dark[data-mh-wallpaper="both"] .classic-list-search-input:not(:focus) {
-  background-color: rgba(0, 0, 0, 0.24);
-  border-color: rgba(255, 255, 255, 0.08);
-}
-
-html[data-mh-wallpaper="both"] .classic-filter-pill[data-pill-active="0"] {
-  background-color: rgba(15, 23, 42, 0.055);
-}
-
-html[data-mh-wallpaper="both"] .classic-filter-pill[data-pill-active="0"]:hover {
-  background-color: rgba(15, 23, 42, 0.095);
-}
-
-html.dark[data-mh-wallpaper="both"] .classic-filter-pill[data-pill-active="0"] {
-  background-color: rgba(255, 255, 255, 0.065);
-}
-
-html.dark[data-mh-wallpaper="both"] .classic-filter-pill[data-pill-active="0"]:hover {
-  background-color: rgba(255, 255, 255, 0.115);
+  background-color: rgba(0, 0, 0, 0.26);
+  border-color: rgba(255, 255, 255, 0.09);
 }
 
 html[data-mh-wallpaper="both"] .classic-mail-row[data-classic-selected="1"]:not([data-classic-highlighted="1"]) {
-  background-color: rgba(18, 115, 222, 0.14);
-  border-color: rgba(18, 115, 222, 0.24);
+  background-color: rgba(255, 255, 255, 0.86);
+  border-color: rgba(24, 24, 27, 0.09);
 }
 
 html.dark[data-mh-wallpaper="both"] .classic-mail-row[data-classic-selected="1"]:not([data-classic-highlighted="1"]) {
-  background-color: rgba(77, 163, 255, 0.20);
-  border-color: rgba(77, 163, 255, 0.28);
+  background-color: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.12);
 }
 
 @media (hover: hover) and (pointer: fine) {
   html[data-mh-wallpaper="both"] .classic-mail-row[data-classic-selected="0"]:not([data-classic-highlighted="1"]):hover {
-    background-color: rgba(255, 255, 255, 0.42);
-    border-color: rgba(15, 23, 42, 0.07);
+    background-color: rgba(255, 255, 255, 0.45);
+    border-color: rgba(24, 24, 27, 0.06);
   }
 
   html.dark[data-mh-wallpaper="both"] .classic-mail-row[data-classic-selected="0"]:not([data-classic-highlighted="1"]):hover {
-    background-color: rgba(255, 255, 255, 0.075);
-    border-color: rgba(255, 255, 255, 0.09);
+    background-color: rgba(255, 255, 255, 0.055);
+    border-color: rgba(255, 255, 255, 0.07);
   }
 }
 
 html[data-mh-wallpaper="both"] .classic-detail-island {
-  background-color: rgba(252, 253, 255, var(--mh-wp-reading-light, 0.78));
-  border-color: rgba(255, 255, 255, 0.62);
+  background-color: rgba(255, 255, 255, var(--mh-wp-reading-light, 0.88));
+  border-color: rgba(255, 255, 255, 0.65);
 }
 
 html.dark[data-mh-wallpaper="both"] .classic-detail-island {
-  background-color: rgba(28, 29, 34, var(--mh-wp-reading-dark, 0.76));
+  background-color: rgba(31, 31, 35, var(--mh-wp-reading-dark, 0.84));
+  border-color: rgba(255, 255, 255, 0.11);
+}
+
+/* 经典三岛模式 (data-classic-layout="tri-islands") 选中邮件卡与壁纸透底适配 */
+[data-classic-layout="tri-islands"] .classic-mail-row[data-classic-selected="1"]:not([data-classic-highlighted="1"]) {
+  background-color: #f3f5f8;
+  border-color: rgba(24, 24, 27, 0.09);
+  box-shadow: none;
+}
+
+.dark [data-classic-layout="tri-islands"] .classic-mail-row[data-classic-selected="1"]:not([data-classic-highlighted="1"]) {
+  background-color: var(--color-tg-panel);
+  border-color: rgba(255, 255, 255, 0.11);
+  box-shadow: none;
+}
+
+html[data-mh-wallpaper="both"] [data-classic-layout="tri-islands"] .classic-sidebar-shell,
+html[data-mh-wallpaper="both"] [data-classic-layout="tri-islands"] .classic-list-island {
+  background-color: rgba(248, 250, 253, var(--mh-wp-panel-light, 0.74));
+  border-color: rgba(255, 255, 255, 0.58);
+}
+
+html.dark[data-mh-wallpaper="both"] [data-classic-layout="tri-islands"] .classic-sidebar-shell,
+html.dark[data-mh-wallpaper="both"] [data-classic-layout="tri-islands"] .classic-list-island {
+  background-color: rgba(28, 29, 34, var(--mh-wp-panel-dark, 0.72));
   border-color: rgba(255, 255, 255, 0.125);
 }
 
@@ -3458,41 +3510,43 @@ html[data-mh-wallpaper="both"] .classic-detail-surface {
 }
 
 html[data-mh-wallpaper="both"] .classic-smart-strip,
+html[data-mh-wallpaper="both"] .classic-otp-pill,
 html[data-mh-wallpaper="both"] .classic-empty-badge,
 html[data-mh-wallpaper="both"] .classic-outline-chip,
 html[data-mh-wallpaper="both"] .classic-primary-compose-btn,
 html[data-mh-wallpaper="both"] .classic-account-grid-card[data-acc-active="0"][data-acc-err="0"] {
-  background-color: rgba(255, 255, 255, 0.50);
-  border-color: rgba(15, 23, 42, 0.075);
+  background-color: rgba(255, 255, 255, 0.62);
+  border-color: rgba(24, 24, 27, 0.085);
 }
 
 html[data-mh-wallpaper="both"] .classic-outline-chip:hover,
 html[data-mh-wallpaper="both"] .classic-primary-compose-btn:hover,
 html[data-mh-wallpaper="both"] .classic-account-grid-card[data-acc-active="0"][data-acc-err="0"]:hover {
-  background-color: rgba(255, 255, 255, 0.74);
+  background-color: rgba(255, 255, 255, 0.84);
 }
 
 html[data-mh-wallpaper="both"] .classic-account-grid-card[data-acc-active="1"] {
-  background-color: rgba(18, 115, 222, 0.14);
+  background-color: rgba(228, 225, 217, 0.82);
 }
 
 html.dark[data-mh-wallpaper="both"] .classic-smart-strip,
+html.dark[data-mh-wallpaper="both"] .classic-otp-pill,
 html.dark[data-mh-wallpaper="both"] .classic-empty-badge,
 html.dark[data-mh-wallpaper="both"] .classic-outline-chip,
 html.dark[data-mh-wallpaper="both"] .classic-primary-compose-btn,
 html.dark[data-mh-wallpaper="both"] .classic-account-grid-card[data-acc-active="0"][data-acc-err="0"] {
-  background-color: rgba(255, 255, 255, 0.055);
-  border-color: rgba(255, 255, 255, 0.085);
+  background-color: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.09);
 }
 
 html.dark[data-mh-wallpaper="both"] .classic-outline-chip:hover,
 html.dark[data-mh-wallpaper="both"] .classic-primary-compose-btn:hover,
 html.dark[data-mh-wallpaper="both"] .classic-account-grid-card[data-acc-active="0"][data-acc-err="0"]:hover {
-  background-color: rgba(255, 255, 255, 0.105);
+  background-color: rgba(255, 255, 255, 0.11);
 }
 
 html.dark[data-mh-wallpaper="both"] .classic-account-grid-card[data-acc-active="1"] {
-  background-color: rgba(77, 163, 255, 0.20);
+  background-color: rgba(255, 255, 255, 0.12);
 }
 
 /* 2. TeleMail (/tg) 左侧会话栏全链路清透适配（普通行零二次遮挡，整栏连贯透出底层光学磨砂壁纸） */
@@ -5006,6 +5060,119 @@ html[data-mh-privacy="on"][data-mh-privacy-peek="1"] [data-privacy]:hover img {
   opacity: 1 !important;
   filter: none !important;
 }
+
+/* ============================================================================
+ * 阅读区未打开邮件空态 · 情绪陪伴（极简低噪微动效，尊重 prefers-reduced-motion）
+ * ============================================================================ */
+
+.mood-serif-poem {
+  font-family: "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
+}
+
+.mood-dial-outer {
+  background: radial-gradient(circle at 50% 38%, rgba(15, 23, 42, 0.025), rgba(15, 23, 42, 0.008));
+}
+
+.dark .mood-dial-outer {
+  background: radial-gradient(circle at 50% 38%, rgba(255, 255, 255, 0.032), rgba(255, 255, 255, 0.008));
+}
+
+/* 壁纸模式下 TeleMail 底部沉底快捷栏自动叠加极轻磨砂药丸，保障可读性 */
+html[data-mh-wallpaper="both"] .tg-empty-footer-dock,
+html[data-mh-wallpaper="tg"] .tg-empty-footer-dock {
+  padding: 5px 14px;
+  border-radius: 999px;
+  background-color: rgba(252, 253, 255, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  color: #52525b;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.07);
+}
+
+html.dark[data-mh-wallpaper="both"] .tg-empty-footer-dock,
+html.dark[data-mh-wallpaper="tg"] .tg-empty-footer-dock {
+  padding: 5px 14px;
+  border-radius: 999px;
+  background-color: rgba(28, 29, 34, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  color: #aeaeb2;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mood-stage-enter {
+    animation: moodStageFadeIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .mood-postmark-stamp {
+    animation: moodStampPress 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .mood-pet-float {
+    animation: moodPetGentleFloat 4.8s ease-in-out infinite;
+  }
+
+  .mood-sleep-zzz {
+    animation: moodSleepDrift 3.6s ease-in-out infinite;
+  }
+
+  .mood-breathe-idle {
+    animation: moodBreatheIdle 6.8s ease-in-out infinite;
+  }
+}
+
+@keyframes moodStageFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes moodStampPress {
+  0% {
+    transform: scale(1.12) rotate(-14deg);
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(1) rotate(-10deg);
+    opacity: 1;
+  }
+}
+
+@keyframes moodPetGentleFloat {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes moodSleepDrift {
+  0%, 100% {
+    opacity: 0.4;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 0.9;
+    transform: translateY(-2.5px);
+  }
+}
+
+@keyframes moodBreatheIdle {
+  0%, 100% {
+    transform: scale(0.985);
+    opacity: 0.86;
+  }
+  50% {
+    transform: scale(1.025);
+    opacity: 1;
+  }
+}
+
 
 
 

@@ -10,8 +10,8 @@ import {
 
 export const UPDATE_AVAILABILITY_STORAGE_KEY = 'mh_update_availability_v1';
 export const UPDATE_STAGED_EVENT = 'maillite:update-staged';
-export const UPDATE_CHECK_TTL_MS = 6 * 60 * 60 * 1000;
-export const UPDATE_ERROR_COOLDOWN_MS = 30 * 60 * 1000;
+export const UPDATE_CHECK_TTL_MS = 1 * 60 * 60 * 1000;
+export const UPDATE_ERROR_COOLDOWN_MS = 5 * 60 * 1000;
 
 export interface UpdateAvailabilitySnapshot {
   hasUpdate: boolean;

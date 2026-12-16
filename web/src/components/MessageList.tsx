@@ -51,6 +51,8 @@ import {
 } from '../utils/officialFeedback';
 import { shouldAutoLoadNextOnScroll } from '../utils/pagination';
 import { formatLocalizedRelativeTime } from '../utils/time';
+import { formatOtpDisplayCode } from '../utils/classicScope';
+import type { ClassicLayoutStyle } from '../utils/classicLayoutPrefs';
 import { formatUpdateBadgeHint } from '../utils/updateAvailability';
 import { getProviderDotColor } from './ProviderBadge';
 import { SenderAvatar } from './SenderAvatar';
@@ -65,6 +67,7 @@ interface MessageListProps {
   counts?: OverviewCounts;
   selectedFilter?: MailFilter;
   selectedAccountId?: number;
+  layoutStyle?: ClassicLayoutStyle;
   listWidth?: number;
   loading: boolean;
   syncingAll: boolean;
@@ -110,6 +113,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   counts,
   selectedFilter = 'all',
   selectedAccountId = 0,
+  layoutStyle = 'floating-paper',
   listWidth = 388,
   loading,
   syncingAll,
@@ -252,45 +256,27 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
           `Current: Light${themeMode === 'system' ? ' (System)' : ''} · Click for Dark mode`
         );
 
-  const filterPills: Array<{ key: MailFilter; label: string; count?: number }> = [
-    {
-      key: 'all',
-      label: tr('全部', 'All'),
-      count: activeAccount
-        ? activeAccount.total_count
-        : selectedAccountId === 0
-        ? counts?.total
-        : undefined,
-    },
-    {
-      key: 'unread',
-      label: tr('未读', 'Unread'),
-      count: activeAccount
-        ? activeAccount.unread_count
-        : selectedAccountId === 0
-        ? counts?.unread
-        : undefined,
-    },
-    {
-      key: 'otp',
-      label: tr('验证码', 'OTP'),
-      count: selectedAccountId === 0 ? counts?.otp : undefined,
-    },
-    {
-      key: 'starred',
-      label: tr('星标', 'Starred'),
-      count: selectedAccountId === 0 ? counts?.starred : undefined,
-    },
-  ];
+  const isTriIslands = layoutStyle === 'tri-islands';
 
   return (
     <section
       style={{ '--mh-list-w': `${listWidth}px` } as React.CSSProperties}
-      className="classic-list-island w-full md:w-[var(--mh-list-w)] shrink-0 bg-white dark:bg-tg-canvas border-r border-black/[0.08] dark:border-white/[0.09] md:border md:border-[#dce1e9] md:dark:border-white/[0.10] md:rounded-2xl md:shadow-2xs md:dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)] md:overflow-hidden flex flex-col h-full safe-area-top"
+      className={`classic-list-island w-full md:w-[var(--mh-list-w)] shrink-0 flex flex-col h-full safe-area-top ${
+        isTriIslands
+          ? 'bg-white dark:bg-tg-canvas border-r border-black/[0.08] dark:border-white/[0.09] md:border md:border-[#dce1e9] md:dark:border-white/[0.10] md:rounded-2xl md:shadow-2xs md:dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)] md:overflow-hidden'
+          : 'bg-[#F7F6F3] dark:bg-[#19191C] border-r border-black/[0.055] dark:border-white/[0.06]'
+      }`}
     >
-      {/* 顶部标题与全局动作栏（严格 h-14 px-3 与左右岛顶栏水平一字贯通；左岛收起为窄轨后继续承接交通灯与导航，中岛顶栏零跳变） */}
-      <div className="classic-list-topbar h-14 px-3 flex items-center justify-between border-b border-[#eef1f6] dark:border-white/[0.08] shrink-0 desktop-drag-region">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* 顶部栏：桌面端直嵌极简搜索槽（h-14 与左栏齐平，零重复筛选栏）；移动端保留汉堡菜单与动作图标 */}
+      <div
+        className={`classic-list-topbar h-14 px-3 flex items-center justify-between gap-2 shrink-0 desktop-drag-region ${
+          isTriIslands
+            ? 'border-b border-[#eef1f6] dark:border-white/[0.08]'
+            : ''
+        }`}
+      >
+        {/* 移动端左侧菜单 + 标题 */}
+        <div className="flex md:hidden items-center gap-2 min-w-0 flex-1">
           <button
             onClick={onOpenMobileMenu}
             title={
@@ -303,54 +289,75 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                 ? `${tr('打开邮箱导航', 'Open mailbox menu')} · ${updateHint}`
                 : tr('打开邮箱导航', 'Open mailbox menu')
             }
-            className="relative md:hidden p-1.5 -ml-1 rounded-lg text-slate-600 dark:text-tg-muted hover:bg-black/[0.055] dark:hover:bg-white/[0.08] dark:hover:text-white cursor-pointer"
+            className="relative p-1.5 -ml-1 rounded-lg text-[#57554F] dark:text-[#A4A39D] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
           >
             <Menu className="w-4 h-4" />
             {updateState.hasUpdate && (
               <span
                 aria-hidden="true"
                 data-update-dot="1"
-                className="pointer-events-none absolute top-1 right-1 w-[7px] h-[7px] rounded-full bg-tg-accent dark:bg-tg-accent-soft ring-[1.5px] ring-white dark:ring-tg-canvas"
+                className="pointer-events-none absolute top-1 right-1 w-[7px] h-[7px] rounded-full bg-[#DC6850] ring-[1.5px] ring-[#F7F6F3] dark:ring-[#19191C]"
               />
             )}
           </button>
 
-          {activeAccount && onEditAccount ? (
-            <button
-              type="button"
-              onClick={() => onEditAccount(activeAccount)}
-              title={tr(
-                `点击查看 ${activeAccount.email} 邮箱详情与配置`,
-                `Click to view details & settings for ${activeAccount.email}`
-              )}
-              className="group inline-flex items-center gap-1.5 min-w-0 px-1.5 py-0.5 -ml-1 rounded-lg hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-            >
-              <h2
-                data-privacy="identity"
-                className="text-sm font-semibold text-slate-900 dark:text-tg-text truncate"
-              >
-                {title}
-              </h2>
-              <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400 group-hover:text-tg-accent dark:text-tg-subtle dark:group-hover:text-tg-accent-soft shrink-0 transition-colors" />
-            </button>
-          ) : (
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-tg-text truncate">
-              {title}
-            </h2>
-          )}
-          <span className="text-xs text-slate-400 dark:text-tg-subtle shrink-0 tabular-nums">
+          <h2 className="text-sm font-semibold text-[#1C1B19] dark:text-[#F2F1ED] truncate">
+            {title}
+          </h2>
+          <span className="text-xs text-[#8A8780] dark:text-[#7E7C76] shrink-0 tabular-nums">
             ({total})
           </span>
         </div>
 
-        <div className="flex items-center gap-1">
+        {/* 桌面端主搜索槽（融入顶栏，留出清爽顶部节奏） */}
+        <div className="hidden md:flex relative items-center flex-1 min-w-0 desktop-no-drag">
+          <Search className="w-3.5 h-3.5 text-[#8A8780] dark:text-[#7E7C76] absolute left-3 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder={tr('搜索邮件', 'Search mail')}
+            className="classic-list-search-input w-full h-8.5 pl-8.5 pr-12 text-[12.5px] bg-white/85 dark:bg-[#131315] text-[#1C1B19] dark:text-[#F2F1ED] placeholder:text-[#96938C] dark:placeholder:text-[#6E6C67] border border-black/[0.08] dark:border-white/[0.08] focus:bg-white dark:focus:bg-[#101012] focus:border-black/[0.2] dark:focus:border-white/[0.2] rounded-[9px] outline-none transition-all shadow-[0_1px_1px_rgba(24,24,27,0.025)]"
+          />
+          {searchQuery ? (
+            <button
+              onClick={() => onSearchChange('')}
+              title={tr('清空搜索', 'Clear search')}
+              aria-label={tr('清空搜索', 'Clear search')}
+              className="absolute right-2.5 text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          ) : (
+            onOpenPalette && (
+              <button
+                type="button"
+                onClick={onOpenPalette}
+                title={tr(
+                  '打开聚光灯全文搜索与快捷指令面板 (⌘K / Ctrl+K)',
+                  'Open Spotlight Command & Search Palette (⌘K / Ctrl+K)'
+                )}
+                aria-label={tr(
+                  '打开聚光灯全文搜索与快捷指令面板',
+                  'Open Spotlight Command & Search Palette'
+                )}
+                className="absolute right-1.5 px-1.5 py-0.5 rounded-[5px] bg-[#F4F3EE] hover:bg-[#ECEAE3] dark:bg-[#232327] dark:hover:bg-[#2C2C31] border border-black/[0.07] dark:border-white/[0.08] text-[10px] font-mono text-[#73716A] dark:text-[#96948E] cursor-pointer transition-colors"
+              >
+                ⌘K
+              </button>
+            )
+          )}
+        </div>
+
+        {/* 移动端顶部快捷图标 */}
+        <div className="flex md:hidden items-center gap-1 shrink-0">
           {!IS_LITE_EDITION && onOpenCompose && (
             <button
               type="button"
               onClick={onOpenCompose}
               title={tr('撰写新邮件 (C)', 'Compose new email (C)')}
               aria-label={tr('写信', 'Compose')}
-              className="md:hidden inline-flex p-1.5 rounded-lg text-tg-accent-ink hover:bg-tg-accent/10 dark:text-tg-accent-soft dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+              className="inline-flex p-1.5 rounded-lg text-[#484641] hover:bg-black/[0.05] dark:text-[#D4D2CC] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
             >
               <SquarePen className="w-4 h-4" />
             </button>
@@ -365,11 +372,11 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                 'MailLite Feedback Bot (feedback@maillite.dev)'
               )}
               aria-label={tr('官方反馈 Bot', 'Feedback Bot')}
-              className="md:hidden inline-flex relative p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
+              className="inline-flex relative p-1.5 rounded-lg text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
             >
               <MessageCircleMore className="w-4 h-4" />
               {(counts?.feedback_unread || 0) > 0 && (
-                <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-blue-600" />
+                <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[#DC6850]" />
               )}
             </button>
           )}
@@ -379,23 +386,23 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
               href="/tg"
               onClick={onSwitchTelegram}
               title={tr('切换 Telegram 对话看信 (/tg)', 'Switch to Telegram Chat View (/tg)')}
-              className="md:hidden inline-flex p-1.5 rounded-lg text-tg-accent-ink hover:bg-sky-50 dark:text-tg-accent-soft dark:hover:bg-white/[0.08] transition-colors"
+              className="inline-flex p-1.5 rounded-lg text-[#57554F] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:bg-white/[0.08] transition-colors"
             >
               <Send className="w-4 h-4" />
             </a>
           )}
 
-          <span className="md:hidden inline-flex">
+          <span className="inline-flex">
             <LangSwitchButton
               compact
-              className="text-slate-500 hover:text-slate-900 hover:bg-black/[0.055] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.08]"
+              className="text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08]"
             />
           </span>
 
           <button
             onClick={onToggleTheme}
             title={themeTooltip}
-            className="md:hidden inline-flex p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.055] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+            className="inline-flex p-1.5 rounded-lg text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
           >
             {resolvedTheme === 'dark' ? (
               <Sun className="w-4 h-4 text-amber-400" />
@@ -421,7 +428,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                   : tr('此邮箱已全部已读', 'All emails in this mailbox are read')
                 : tr('当前视图全部标为已读', 'Mark all as read')
             }
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.055] disabled:opacity-40 disabled:pointer-events-none dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] disabled:opacity-35 disabled:pointer-events-none dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
           >
             <CheckCheck className="w-4 h-4" />
           </button>
@@ -438,16 +445,14 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                 ? tr('立即同步此邮箱', 'Sync this mailbox now')
                 : tr('立即同步全部邮箱', 'Sync all mailboxes now')
             }
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.055] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
           >
             <RefreshCw
               className={`w-4 h-4 ${
                 syncingAll ||
                 (activeAccount &&
                   (syncingSingleAccount || activeAccount.status === 'syncing'))
-                  ? IS_LITE_EDITION
-                    ? 'animate-spin text-emerald-600 dark:text-emerald-400'
-                    : 'animate-spin text-tg-accent dark:text-tg-accent-soft'
+                  ? 'animate-spin text-[#1C1B19] dark:text-[#F2F1ED]'
                   : ''
               }`}
             />
@@ -455,151 +460,157 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
         </div>
       </div>
 
-      {/* 搜索框 + 四合一快速筛选胶囊 + 新鲜验证码条（严格锁定 px-3 垂直基准线） */}
-      <div className="classic-list-filterbar px-3 py-2.5 border-b border-[#eef1f6] dark:border-white/[0.08] space-y-2 shrink-0">
-        <div className="relative flex items-center">
-          <Search className="w-3.5 h-3.5 text-slate-400 dark:text-tg-subtle absolute left-3 pointer-events-none" />
+      {/* 作用域主标题行 + 移动端搜索 + 异常告警 + 暖象牙新鲜验证码微卡（已彻底移除重复的四合一筛选按钮） */}
+      <div className="classic-list-filterbar px-3 pt-0.5 pb-2.5 space-y-2.5 shrink-0">
+        {/* 移动端搜索槽 */}
+        <div className="relative flex md:hidden items-center">
+          <Search className="w-3.5 h-3.5 text-[#8A8780] dark:text-[#7E7C76] absolute left-3 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder={tr(
-              '搜索主题、发件人，或按 ⌘K 聚光灯...',
-              'Search subject, sender, or press ⌘K...'
-            )}
-            className={`classic-list-search-input w-full h-8 pl-8.5 pr-12 text-xs bg-[#f4f6f9] dark:bg-[#141416] text-slate-900 dark:text-tg-text placeholder:text-slate-400 dark:placeholder:text-tg-faint border border-transparent dark:border-white/[0.08] focus:bg-white dark:focus:bg-[#111113] rounded-[9px] outline-none transition-all ${
-              IS_LITE_EDITION
-                ? 'focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15'
-                : 'focus:border-tg-accent focus:ring-2 focus:ring-tg-accent/18'
-            }`}
+            placeholder={tr('搜索主题、发件人...', 'Search subject, sender...')}
+            className="classic-list-search-input w-full h-8 pl-8.5 pr-9 text-xs bg-white dark:bg-[#131315] text-[#1C1B19] dark:text-[#F2F1ED] placeholder:text-[#96938C] dark:placeholder:text-[#6E6C67] border border-black/[0.08] dark:border-white/[0.08] rounded-[9px] outline-none"
           />
-          {searchQuery ? (
+          {searchQuery && (
             <button
               onClick={() => onSearchChange('')}
               title={tr('清空搜索', 'Clear search')}
               aria-label={tr('清空搜索', 'Clear search')}
-              className="absolute right-2.5 text-slate-400 hover:text-slate-600 dark:text-tg-subtle dark:hover:text-white cursor-pointer"
+              className="absolute right-2.5 text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
-          ) : (
-            onOpenPalette && (
-              <button
-                type="button"
-                onClick={onOpenPalette}
-                title={tr(
-                  '打开聚光灯全文搜索与快捷指令面板 (⌘K / Ctrl+K)',
-                  'Open Spotlight Command & Search Palette (⌘K / Ctrl+K)'
-                )}
-                aria-label={tr(
-                  '打开聚光灯全文搜索与快捷指令面板',
-                  'Open Spotlight Command & Search Palette'
-                )}
-                className="absolute right-1.5 px-1.5 py-0.5 rounded-[5px] bg-white hover:bg-slate-50 dark:bg-tg-panel dark:hover:bg-tg-surface border border-slate-200/85 dark:border-white/[0.09] text-[10px] font-mono text-slate-500 dark:text-tg-muted shadow-2xs cursor-pointer transition-colors"
-              >
-                ⌘K
-              </button>
-            )
           )}
         </div>
 
-        {onSelectFilter && (
-          <div
-            role="tablist"
-            aria-label={tr('快速筛选邮件', 'Quick mail filter')}
-            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar"
-          >
-            {filterPills.map((p) => {
-              const active = selectedFilter === p.key;
-              const activeCls = IS_LITE_EDITION
-                ? 'bg-emerald-600 text-white font-semibold'
-                : 'bg-slate-900 text-white dark:bg-tg-accent dark:text-white font-semibold';
-              return (
-                <button
-                  key={p.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  data-pill-active={active ? '1' : '0'}
-                  onClick={() => onSelectFilter(p.key, selectedAccountId)}
-                  className={`classic-filter-pill px-2.5 py-1 rounded-[7px] text-[11.5px] inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer ${
-                    active
-                      ? activeCls
-                      : 'bg-[#f4f6f9] hover:bg-slate-200/75 text-slate-600 dark:bg-tg-panel dark:hover:bg-tg-panel-alt dark:text-tg-muted dark:hover:text-tg-text font-medium'
-                  }`}
-                >
-                  <span>{p.label}</span>
-                  {typeof p.count === 'number' && p.count > 0 && (
-                    <span
-                      className={`text-[10.5px] tabular-nums ${
-                        active ? 'opacity-85' : 'opacity-70'
-                      }`}
-                    >
-                      {p.count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-
-            {(selectedFilter === 'sent' ||
-              selectedFilter === 'spam' ||
-              selectedFilter === 'feedback') && (
-              <span
-                className={`px-2.5 py-1 rounded-[7px] text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 ${
-                  selectedFilter === 'spam'
-                    ? 'bg-rose-600 text-white'
-                    : selectedFilter === 'feedback'
-                    ? IS_LITE_EDITION
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-blue-600 text-white'
-                    : 'bg-sky-600 text-white'
-                }`}
-              >
-                {selectedFilter === 'spam'
-                  ? tr('垃圾邮件', 'Spam')
-                  : selectedFilter === 'feedback'
-                  ? tr('官方反馈 Bot', 'Feedback Bot')
-                  : tr('已发送', 'Sent')}
-              </span>
-            )}
-
-            {selectedFilter === 'feedback' && (
-              <div className="ml-auto flex items-center gap-1 shrink-0">
-                {!IS_LITE_EDITION && onOpenFeedbackCompose && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenFeedbackCompose()}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-500/16 dark:hover:bg-blue-500/25 dark:text-blue-300 text-[11px] font-semibold transition-colors cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>{tr('新反馈', 'New')}</span>
-                  </button>
+        {/* 桌面端方案 A 作用域主标题条（例如「工作主号 · 全部收件」+ 安静的操作图标与单账号一键复位） */}
+        <div className="hidden md:flex items-center justify-between gap-2 px-0.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            {activeAccount && onEditAccount ? (
+              <button
+                type="button"
+                onClick={() => onEditAccount(activeAccount)}
+                title={tr(
+                  `点击查看 ${activeAccount.email} 邮箱详情与配置`,
+                  `Click to view details & settings for ${activeAccount.email}`
                 )}
+                className="group inline-flex items-center gap-1.5 min-w-0 px-1 py-0.5 -ml-1 rounded-md hover:bg-black/[0.045] dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
+              >
+                <h2
+                  data-privacy="identity"
+                  className="text-[14.5px] font-semibold tracking-[-0.015em] text-[#1C1B19] dark:text-[#F2F1ED] truncate"
+                >
+                  {title}
+                </h2>
+                <SlidersHorizontal className="w-3 h-3 text-[#96938C] opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+              </button>
+            ) : (
+              <h2 className="text-[14.5px] font-semibold tracking-[-0.015em] text-[#1C1B19] dark:text-[#F2F1ED] truncate">
+                {title}
+              </h2>
+            )}
+            <span className="text-[11.5px] text-[#8E8B84] dark:text-[#7E7C76] shrink-0 tabular-nums">
+              {total}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            {activeAccount && onSelectFilter && (
+              <button
+                type="button"
+                onClick={() =>
+                  onSelectFilter(
+                    selectedFilter === 'feedback' ? 'all' : selectedFilter,
+                    0
+                  )
+                }
+                title={tr(
+                  '取消单账号限定，查看全部邮箱',
+                  'Clear account scope and view all mailboxes'
+                )}
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 mr-0.5 rounded-md text-[11px] font-medium text-[#6A6862] hover:text-[#1C1B19] bg-black/[0.045] hover:bg-black/[0.08] dark:text-[#A4A39D] dark:hover:text-white dark:bg-white/[0.07] dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
+              >
+                <span>{tr('全部', 'All')}</span>
+                <X className="w-2.5 h-2.5" />
+              </button>
+            )}
+            <button
+              onClick={onMarkAllRead}
+              disabled={Boolean(
+                activeAccount &&
+                  activeAccount.unread_count === 0 &&
+                  !messages.some((m) => !m.is_read)
+              )}
+              title={
+                activeAccount
+                  ? activeAccount.unread_count > 0
+                    ? tr(
+                        `将此邮箱 ${activeAccount.unread_count} 封未读标为已读`,
+                        `Mark ${activeAccount.unread_count} unread in this mailbox as read`
+                      )
+                    : tr('此邮箱已全部已读', 'All emails in this mailbox are read')
+                  : tr('当前视图全部标为已读', 'Mark all as read')
+              }
+              className="p-1.5 rounded-lg text-[#73716A] hover:text-[#1C1B19] hover:bg-black/[0.05] disabled:opacity-35 disabled:pointer-events-none dark:text-[#8E8C86] dark:hover:text-white dark:hover:bg-white/[0.075] transition-colors cursor-pointer"
+            >
+              <CheckCheck className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => {
+                if (activeAccount && onSyncAccount) {
+                  onSyncAccount(activeAccount.id);
+                } else {
+                  onSyncAll();
+                }
+              }}
+              title={
+                activeAccount && onSyncAccount
+                  ? tr('立即同步此邮箱', 'Sync this mailbox now')
+                  : tr('立即同步全部邮箱', 'Sync all mailboxes now')
+              }
+              className="p-1.5 rounded-lg text-[#73716A] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#8E8C86] dark:hover:text-white dark:hover:bg-white/[0.075] transition-colors cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${
+                  syncingAll ||
+                  (activeAccount &&
+                    (syncingSingleAccount || activeAccount.status === 'syncing'))
+                    ? 'animate-spin text-[#1C1B19] dark:text-[#F2F1ED]'
+                    : ''
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+
+        {/* 仅在官方反馈 Bot 视图下呈现极简快捷操作条 */}
+        {selectedFilter === 'feedback' && onSelectFilter && (
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <span className="text-[11px] font-medium text-[#73716A] dark:text-[#96948E]">
+              {tr('官方反馈往来', 'Official Feedback')}
+            </span>
+            <div className="flex items-center gap-1 shrink-0">
+              {!IS_LITE_EDITION && onOpenFeedbackCompose && (
                 <button
                   type="button"
-                  onClick={() => onSelectFilter('all', 0)}
-                  title={tr('返回全部收件', 'Back to Inbox')}
-                  aria-label={tr('返回全部收件', 'Back to Inbox')}
-                  className="inline-flex items-center justify-center w-6 h-6 rounded-[7px] bg-[#f4f6f9] hover:bg-slate-200/80 dark:bg-[#171c27] dark:hover:bg-white/[0.1] text-slate-500 dark:text-slate-400 transition-colors cursor-pointer"
+                  onClick={() => onOpenFeedbackCompose()}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white hover:bg-[#FCFBF9] border border-black/[0.09] text-[#1C1B19] dark:bg-[#242428] dark:hover:bg-[#2C2C31] dark:border-white/[0.10] dark:text-[#F2F1ED] text-[11px] font-medium transition-colors cursor-pointer"
                 >
-                  <X className="w-3 h-3" />
+                  <Plus className="w-3 h-3" />
+                  <span>{tr('新反馈', 'New')}</span>
                 </button>
-              </div>
-            )}
-
-            {activeAccount && (
+              )}
               <button
                 type="button"
                 onClick={() => onSelectFilter('all', 0)}
-                title={tr('退出单邮箱筛选，返回全部收件', 'Exit single mailbox, back to Inbox')}
+                title={tr('返回全部收件', 'Back to Inbox')}
                 aria-label={tr('返回全部收件', 'Back to Inbox')}
-                className="md:hidden inline-flex ml-auto items-center gap-0.5 px-2 py-1 rounded-[7px] bg-[#f4f6f9] hover:bg-slate-200/80 dark:bg-tg-panel dark:hover:bg-tg-surface text-[11px] font-medium text-slate-600 dark:text-tg-text shrink-0 transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-black/[0.045] hover:bg-black/[0.08] dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-[#6A6862] dark:text-[#A4A39D] transition-colors cursor-pointer"
               >
                 <X className="w-3 h-3" />
-                <span>{tr('全部邮箱', 'All')}</span>
               </button>
-            )}
+            </div>
           </div>
         )}
 
@@ -810,34 +821,34 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
             onMouseEnter={() => onPrefetchMessage?.(freshUnreadOTP)}
             onPointerDown={() => onPrefetchMessage?.(freshUnreadOTP)}
             onClick={() => onSelectMessage(freshUnreadOTP)}
-            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] bg-emerald-50 dark:bg-emerald-500/12 border border-emerald-200/90 dark:border-emerald-500/28 cursor-pointer"
+            className="classic-otp-pill flex items-center justify-between gap-2 px-3 py-2 rounded-[11px] bg-[#F2EDE1] hover:bg-[#ECE6D8] dark:bg-[#23211C] dark:hover:bg-[#292620] border border-[#E4DCCB] dark:border-[#363228] transition-colors cursor-pointer"
           >
-            <div className="min-w-0 flex items-center gap-1.5 text-xs">
-              <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-semibold shrink-0">
-                {tr('新验证码', 'New OTP')}
+            <div className="min-w-0 flex items-center gap-2 text-[12.5px]">
+              <span className="w-2 h-2 rounded-full bg-[#92A875] dark:bg-[#9BB37E] shrink-0" />
+              <span className="text-[#4B4944] dark:text-[#C5C2B9] truncate font-medium">
+                {freshUnreadOTP.from_name || freshUnreadOTP.from_address}{' '}
+                {tr('验证码', 'OTP')}
               </span>
-              <span className="font-mono font-bold text-emerald-950 dark:text-emerald-100 tracking-wider">
-                {freshUnreadOTP.otp_code}
-              </span>
-              <span className="text-[11px] text-emerald-700 dark:text-emerald-300/90 truncate">
-                · {freshUnreadOTP.from_name || freshUnreadOTP.from_address}
+              <span className="text-[#A8A49B] dark:text-[#66635C]">·</span>
+              <span
+                data-privacy="otp"
+                className="font-mono font-semibold text-[13.5px] text-[#1C1B19] dark:text-[#F4F2EC] tracking-[0.06em] shrink-0"
+              >
+                {formatOtpDisplayCode(freshUnreadOTP.otp_code)}
               </span>
             </div>
             <button
               type="button"
               onClick={(e) => handleCopyOTP(e, freshUnreadOTP)}
-              className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer transition-colors"
+              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-white hover:bg-[#FCFBF9] dark:bg-[#2E2C27] dark:hover:bg-[#38352F] border border-black/[0.09] dark:border-white/[0.11] shadow-[0_1px_1.5px_rgba(24,24,27,0.05)] text-[#272623] dark:text-[#F2F1ED] text-[11px] font-medium cursor-pointer transition-colors"
             >
               {copiedId === freshUnreadOTP.id ? (
                 <>
-                  <Check className="w-3 h-3" />
+                  <Check className="w-3 h-3 text-[#65804B] dark:text-[#9BB37E]" />
                   <span>{tr('已复制', 'Copied')}</span>
                 </>
               ) : (
-                <>
-                  <Copy className="w-3 h-3" />
-                  <span>{tr('一键复制', 'Copy Code')}</span>
-                </>
+                <span>{tr('复制', 'Copy')}</span>
               )}
             </button>
           </div>
@@ -1034,65 +1045,55 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                   onMouseEnter={() => onPrefetchMessage?.(msg)}
                   onPointerDown={() => onPrefetchMessage?.(msg)}
                   onClick={() => onSelectMessage(msg)}
-                  className={`classic-mail-row group px-2.5 py-2.5 rounded-[11px] border ${
+                  className={`classic-mail-row group px-2.5 py-2.5 rounded-[12px] border ${
                     highlighted
                       ? 'transition-all duration-300'
-                      : 'transition-colors duration-75'
+                      : 'transition-all duration-100'
                   } cursor-pointer relative flex items-start gap-2.5 ${
                     highlighted
-                      ? IS_LITE_EDITION
-                        ? 'bg-emerald-50 border-emerald-400 ring-2 ring-emerald-500/70 shadow-sm dark:bg-tg-panel-alt dark:border-emerald-400/70 dark:ring-emerald-500/50'
-                        : 'bg-blue-50 border-tg-accent/60 ring-2 ring-tg-accent/65 shadow-sm dark:bg-tg-panel-alt dark:border-tg-accent-soft/65 dark:ring-tg-accent/55'
+                      ? 'bg-white border-black/[0.16] ring-2 ring-[#DC6850]/35 shadow-sm dark:bg-[#27272C] dark:border-white/[0.18] dark:ring-[#E37A63]/35'
                       : selected
-                      ? IS_LITE_EDITION
-                        ? 'bg-emerald-50/75 border-emerald-200 dark:bg-tg-panel dark:border-emerald-400/35'
-                        : 'bg-[#f5f8ff] border-blue-200/95 dark:bg-tg-panel dark:border-white/[0.12]'
-                      : 'border-transparent hover:bg-slate-50 hover:border-slate-200/80 dark:hover:bg-tg-panel/75 dark:hover:border-white/[0.07]'
+                      ? 'bg-white border-black/[0.075] shadow-[0_1px_3px_rgba(24,24,27,0.055),0_4px_12px_rgba(24,24,27,0.025)] dark:bg-[#242428] dark:border-white/[0.09] dark:shadow-[0_2px_8px_rgba(0,0,0,0.34)]'
+                      : 'border-transparent hover:bg-black/[0.03] dark:hover:bg-white/[0.04]'
                   }`}
                 >
                   <SenderAvatar
                     address={avatarAddress}
                     name={avatarName}
                     sizeClass="w-8.5 h-8.5 mt-0.5"
-                    roundedClass="rounded-[9px]"
+                    roundedClass="rounded-full"
                   />
 
                   <div className="min-w-0 flex-1">
-                    {/* 第一行：内置未读蓝点 + 发件人 + 轻量化邮局色点标签 + 时间 */}
+                    {/* 第一行：克制暖珊瑚未读点 + 发件人 + 轻量化邮局色点标签 + 时间 */}
                     <div className="flex items-center justify-between gap-2 mb-0.5 md:group-hover:pr-32">
                       <div className="flex items-center gap-1.5 min-w-0">
                         {!msg.is_read && (
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                              IS_LITE_EDITION
-                                ? 'bg-emerald-600 dark:bg-emerald-400'
-                                : 'bg-tg-accent dark:bg-tg-accent-soft'
-                            }`}
-                          />
+                          <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-[#DC6850] dark:bg-[#E37A63]" />
                         )}
                         <span
                           data-privacy="identity"
-                          className={`text-[12.5px] truncate ${
+                          className={`text-[13px] truncate ${
                             !msg.is_read
-                              ? 'font-semibold text-[#1d1d1f] dark:text-tg-text'
-                              : 'font-medium text-slate-600 dark:text-tg-muted'
+                              ? 'font-semibold text-[#18181B] dark:text-[#F4F3EF]'
+                              : 'font-medium text-[#57554F] dark:text-[#A4A39D]'
                           }`}
                         >
                           {sender}
                         </span>
                         {isPeerFeedbackBot && (
-                          <span className="shrink-0 px-1 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9px] font-bold tracking-wider uppercase">
+                          <span className="shrink-0 px-1 py-[0.5px] rounded-[4px] bg-black/[0.06] text-[#484641] dark:bg-white/[0.1] dark:text-[#D4D2CC] text-[9px] font-bold tracking-wider uppercase">
                             BOT
                           </span>
                         )}
 
-                        {shortAcc && (
+                        {shortAcc && !activeAccount && (
                           <span
                             title={msg.account_email || shortAcc}
-                            className="inline-flex items-center gap-1 text-[10.5px] text-slate-400 dark:text-tg-subtle shrink-0 max-w-[168px] min-w-0 overflow-hidden"
+                            className="inline-flex items-center gap-1 text-[10.5px] text-[#8E8B84] dark:text-[#7E7C76] shrink-0 max-w-[140px] min-w-0 overflow-hidden"
                           >
                             <span
-                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${getProviderDotColor(
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 opacity-80 ${getProviderDotColor(
                                 msg.account_provider
                               )}`}
                             />
@@ -1138,8 +1139,8 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                             title={tr('点击一键复制验证码', 'Click to copy OTP code')}
                             className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-[1px] rounded-[5px] text-[10.8px] font-mono font-semibold border transition-all cursor-pointer ${
                               isCopied
-                                ? 'bg-emerald-600 text-white border-emerald-600'
-                                : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 dark:hover:bg-emerald-500/25'
+                                ? 'bg-[#1C1B19] text-white border-[#1C1B19] dark:bg-[#ECEAE3] dark:text-[#141416] dark:border-[#ECEAE3]'
+                                : 'bg-[#F2EDE1] text-[#35332E] border-[#E4DCCB] hover:bg-[#EAE3D2] dark:bg-[#292620] dark:text-[#E5DEC9] dark:border-[#3A352A] dark:hover:bg-[#332F27]'
                             }`}
                           >
                             {isCopied ? (
@@ -1188,7 +1189,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                         type="button"
                         onClick={(e) => handleCopyOTP(e, msg)}
                         title={tr('一键复制验证码', 'Copy OTP code')}
-                        className="px-1.5 py-0.5 rounded-[5px] bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-500/18 dark:hover:bg-emerald-500/28 dark:text-emerald-300 text-[10.5px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        className="px-1.5 py-0.5 rounded-[5px] bg-[#F2EDE1] hover:bg-[#EAE3D2] text-[#35332E] dark:bg-[#292620] dark:hover:bg-[#332F27] dark:text-[#E5DEC9] text-[10.5px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer"
                       >
                         {isCopied ? (
                           <Check className="w-3 h-3" />
