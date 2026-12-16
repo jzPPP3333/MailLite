@@ -1270,10 +1270,21 @@ func (s *Store) updateMessageBoolColumn(ids []int64, col string, val bool) ([]Me
 
 // GetOverviewCounts 返回侧边栏全局统计角标（主收件箱隔离垃圾箱与已发送，OTP 跨箱兜底）
 func (s *Store) GetOverviewCounts() (OverviewCounts, error) {
+	return s.GetOverviewCountsByAccount(0)
+}
+
+// GetOverviewCountsByAccount 返回全局（accountID <= 0）或指定单账号（accountID > 0）的侧边栏统计角标
+func (s *Store) GetOverviewCountsByAccount(accountID int64) (OverviewCounts, error) {
 	var c OverviewCounts
 	inboxCond := sqlInboxCondition("m")
 	spamCond := sqlSpamCondition("m")
 	feedbackCond := sqlOfficialFeedbackCondition("m", "a")
+	whereClause := "WHERE m.is_deleted = 0"
+	var args []any
+	if accountID > 0 {
+		whereClause += " AND m.account_id = ?"
+		args = append(args, accountID)
+	}
 	query := fmt.Sprintf(`
 		SELECT
 			COALESCE(SUM(CASE WHEN %[1]s THEN 1 ELSE 0 END), 0),
@@ -1287,9 +1298,9 @@ func (s *Store) GetOverviewCounts() (OverviewCounts, error) {
 			COALESCE(SUM(CASE WHEN m.is_read = 0 AND COALESCE(m.direction, 'inbound') != 'outbound' AND (%[3]s) THEN 1 ELSE 0 END), 0)
 		FROM messages m
 		JOIN accounts a ON a.id = m.account_id
-		WHERE m.is_deleted = 0
-	`, inboxCond, spamCond, feedbackCond)
-	err := s.readDB.QueryRow(query).Scan(
+		%[4]s
+	`, inboxCond, spamCond, feedbackCond, whereClause)
+	err := s.readDB.QueryRow(query, args...).Scan(
 		&c.Total, &c.Unread, &c.OTP, &c.Starred, &c.Sent, &c.Spam, &c.SpamUnread,
 		&c.Feedback, &c.FeedbackUnread,
 	)

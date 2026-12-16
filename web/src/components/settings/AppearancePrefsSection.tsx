@@ -28,19 +28,33 @@ import {
 } from '../../utils/bubbleHeight';
 import { useTGSeamStyle } from '../../hooks/useTGSeamStyle';
 import { TG_SEAM_AUTO_OPTIONS, TG_SEAM_OPTIONS } from '../../utils/tgSeamPrefs';
+import { useClassicLayoutStyle } from '../../hooks/useClassicLayoutStyle';
+import {
+  CLASSIC_LAYOUT_AUTO_OPTIONS,
+  CLASSIC_LAYOUT_OPTIONS,
+} from '../../utils/classicLayoutPrefs';
 import { PrivacyMaskPrefsCard } from './PrivacyMaskPrefsCard';
+import { EmptyMoodPrefsCard } from './EmptyMoodPrefsCard';
 import { WallpaperPrefsCard } from './WallpaperPrefsCard';
 
 export interface AppearancePrefsSectionProps {
+  viewContext?: 'classic' | 'tg';
   settings: SystemSettings;
   onPatchSettings: (patch: Partial<SystemSettings>) => void;
 }
 
 export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
+  viewContext,
   settings,
   onPatchSettings,
 }) => {
   const { tr } = useI18n();
+  const resolvedViewContext: 'classic' | 'tg' =
+    viewContext ??
+    (typeof window !== 'undefined' &&
+    window.location.pathname.startsWith('/tg')
+      ? 'tg'
+      : 'classic');
   const {
     attachmentThumbHeight,
     bubbleMaxHeight,
@@ -50,6 +64,12 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
     setCollapseLongBubbles,
   } = useMailDisplayPrefs();
   const { seamStyle, setSeamStyle, autoMode, setAutoMode } = useTGSeamStyle();
+  const {
+    layoutStyle: classicLayoutStyle,
+    setLayoutStyle: setClassicLayoutStyle,
+    autoMode: classicAutoMode,
+    setAutoMode: setClassicAutoMode,
+  } = useClassicLayoutStyle();
 
   const [thumbHeightDraft, setThumbHeightDraft] = useState(() =>
     String(attachmentThumbHeight)
@@ -121,88 +141,176 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
       {/* 0.25 隐私屏蔽（截屏与录屏分享） */}
       <PrivacyMaskPrefsCard />
 
-      {/* 0.5 TeleMail (/tg) 左栏与中栏交界衔接样式 */}
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-            {tr('TeleMail 分栏交界衔接', 'TeleMail Pane Seam')}
-          </span>
-          <span className="text-[11px] text-slate-400 dark:text-slate-500 font-mono">
-            Alt+1 / 2 / 4 / 0
-          </span>
-        </div>
-        <div className="rounded-xl bg-slate-50/90 dark:bg-tg-input/70 border border-slate-200/80 dark:border-tg-border p-2 space-y-1.5">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-            {TG_SEAM_OPTIONS.map((opt) => {
-              const active = seamStyle === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  onClick={() => setSeamStyle(opt.key)}
-                  aria-pressed={active}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer text-center ${
-                    active
-                      ? 'bg-white text-tg-accent-ink dark:bg-tg-elevated dark:text-white ring-1 ring-tg-accent/35 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/60 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-white/[0.06]'
-                  }`}
-                >
-                  {tr(opt.shortZh, opt.shortEn)}
-                </button>
-              );
-            })}
-          </div>
-          {(() => {
-            const cur =
-              TG_SEAM_OPTIONS.find((o) => o.key === seamStyle) ||
-              TG_SEAM_OPTIONS[0];
-            return (
-              <p className="px-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                {tr(cur.descZh, cur.descEn)}
-              </p>
-            );
-          })()}
+      {/* 0.35 阅读区空态情绪陪伴 */}
+      <EmptyMoodPrefsCard />
 
-          {/* 自动切换策略（极简一行，开启后展开说明） */}
-          <div className="pt-2 mt-1 border-t border-slate-200/70 dark:border-tg-border/70 space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                {tr('自动切换', 'Auto Switch')}
-              </span>
-              <div className="inline-flex items-center bg-slate-200/70 dark:bg-tg-panel/90 p-0.5 rounded-lg">
-                {TG_SEAM_AUTO_OPTIONS.map((opt) => {
-                  const active = autoMode === opt.key;
-                  return (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      onClick={() => setAutoMode(opt.key)}
-                      aria-pressed={active}
-                      className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
-                          : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-                      }`}
-                    >
-                      {tr(opt.shortZh, opt.shortEn)}
-                    </button>
-                  );
-                })}
-              </div>
+      {/* 0.5 当前视图专属布局风格：经典三栏 (/) 显示「经典三栏布局风格」，TeleMail (/tg) 显示「TeleMail 分栏交界衔接」 */}
+      {resolvedViewContext === 'classic' ? (
+        <div className="space-y-2" data-classic-layout-prefs-card="1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
+              {tr('经典三栏布局风格', 'Classic 3-Pane Layout')}
+            </span>
+            <span className="text-[11px] text-slate-400 dark:text-slate-500 font-mono">
+              Alt+1 / 2
+            </span>
+          </div>
+          <div className="rounded-xl bg-slate-50/90 dark:bg-tg-input/70 border border-slate-200/80 dark:border-tg-border p-2 space-y-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
+              {CLASSIC_LAYOUT_OPTIONS.map((opt) => {
+                const active = classicLayoutStyle === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    data-classic-layout-opt={opt.key}
+                    onClick={() => setClassicLayoutStyle(opt.key)}
+                    aria-pressed={active}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer text-center ${
+                      active
+                        ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white ring-1 ring-black/[0.12] dark:ring-white/[0.18] shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/60 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    {tr(opt.shortZh, opt.shortEn)}
+                  </button>
+                );
+              })}
             </div>
-            {autoMode !== 'off' && (() => {
-              const curAuto =
-                TG_SEAM_AUTO_OPTIONS.find((o) => o.key === autoMode) ||
-                TG_SEAM_AUTO_OPTIONS[0];
+            {(() => {
+              const cur =
+                CLASSIC_LAYOUT_OPTIONS.find((o) => o.key === classicLayoutStyle) ||
+                CLASSIC_LAYOUT_OPTIONS[0];
               return (
                 <p className="px-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  {tr(curAuto.descZh, curAuto.descEn)}
+                  {tr(cur.descZh, cur.descEn)}
                 </p>
               );
             })()}
+
+            <div className="pt-2 mt-1 border-t border-slate-200/70 dark:border-tg-border/70 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  {tr('自动切换', 'Auto Switch')}
+                </span>
+                <div className="inline-flex items-center bg-slate-200/70 dark:bg-tg-panel/90 p-0.5 rounded-lg">
+                  {CLASSIC_LAYOUT_AUTO_OPTIONS.map((opt) => {
+                    const active = classicAutoMode === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setClassicAutoMode(opt.key)}
+                        aria-pressed={active}
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
+                            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {tr(opt.shortZh, opt.shortEn)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              {classicAutoMode !== 'off' && (() => {
+                const curAuto =
+                  CLASSIC_LAYOUT_AUTO_OPTIONS.find(
+                    (o) => o.key === classicAutoMode
+                  ) || CLASSIC_LAYOUT_AUTO_OPTIONS[0];
+                return (
+                  <p className="px-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {tr(curAuto.descZh, curAuto.descEn)}
+                  </p>
+                );
+              })()}
+            </div>
           </div>
         </div>
-      </div>
+      ) : (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
+              {tr('TeleMail 分栏交界衔接', 'TeleMail Pane Seam')}
+            </span>
+            <span className="text-[11px] text-slate-400 dark:text-slate-500 font-mono">
+              Alt+1 / 2 / 4 / 0
+            </span>
+          </div>
+          <div className="rounded-xl bg-slate-50/90 dark:bg-tg-input/70 border border-slate-200/80 dark:border-tg-border p-2 space-y-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              {TG_SEAM_OPTIONS.map((opt) => {
+                const active = seamStyle === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setSeamStyle(opt.key)}
+                    aria-pressed={active}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer text-center ${
+                      active
+                        ? 'bg-white text-tg-accent-ink dark:bg-tg-elevated dark:text-white ring-1 ring-tg-accent/35 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/60 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    {tr(opt.shortZh, opt.shortEn)}
+                  </button>
+                );
+              })}
+            </div>
+            {(() => {
+              const cur =
+                TG_SEAM_OPTIONS.find((o) => o.key === seamStyle) ||
+                TG_SEAM_OPTIONS[0];
+              return (
+                <p className="px-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {tr(cur.descZh, cur.descEn)}
+                </p>
+              );
+            })()}
+
+            {/* 自动切换策略（极简一行，开启后展开说明） */}
+            <div className="pt-2 mt-1 border-t border-slate-200/70 dark:border-tg-border/70 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  {tr('自动切换', 'Auto Switch')}
+                </span>
+                <div className="inline-flex items-center bg-slate-200/70 dark:bg-tg-panel/90 p-0.5 rounded-lg">
+                  {TG_SEAM_AUTO_OPTIONS.map((opt) => {
+                    const active = autoMode === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setAutoMode(opt.key)}
+                        aria-pressed={active}
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
+                            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {tr(opt.shortZh, opt.shortEn)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              {autoMode !== 'off' && (() => {
+                const curAuto =
+                  TG_SEAM_AUTO_OPTIONS.find((o) => o.key === autoMode) ||
+                  TG_SEAM_AUTO_OPTIONS[0];
+                return (
+                  <p className="px-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {tr(curAuto.descZh, curAuto.descEn)}
+                  </p>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 1. 附件图片/视频缩略图自定义高度 */}
       <div className="space-y-2">

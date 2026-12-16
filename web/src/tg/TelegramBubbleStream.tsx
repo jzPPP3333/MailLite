@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive, ArrowDown, ArrowUp, Bug, Check, Copy, ExternalLink, Folder, HelpCircle,
-  KeyRound, Lightbulb, Loader2, Mail, MessageSquare, MoreHorizontal, Radio,
+  ArrowDown, ArrowUp, Bug, Check, Copy, ExternalLink, HelpCircle,
+  KeyRound, Lightbulb, Loader2, Mail, MoreHorizontal,
   ShieldCheck, Sparkles, Star,
 } from 'lucide-react';
 import {
@@ -15,6 +15,7 @@ import {
 import { MessageAttachmentTray } from '../components/MessageAttachmentTray';
 import { SenderAvatar } from '../components/SenderAvatar';
 import { WallpaperStage } from '../components/WallpaperStage';
+import { EmptyStageMood } from '../components/EmptyStageMood';
 import {
   filterVisibleMessageAttachments,
   resolveBubbleTextShellState,
@@ -145,6 +146,7 @@ interface TelegramBubbleStreamProps {
   activeCustomFolderName?: string;
   currentSenderThread?: SenderThread | null;
   accounts: Account[];
+  unreadCount?: number;
   accountScopeId?: number;
   sidebarAccountScopeId?: number;
   onChangeAccountScope?: (accountId: number) => void;
@@ -199,7 +201,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   const {
     activeChat, otpBotSummary, otpBotSubFilter = 'all', onChangeOTPBotSubFilter, onBotsChanged,
     viewMode = 'sender', viewingArchived = false, activeCustomFolderName,
-    currentSenderThread, accounts, accountScopeId = 0, sidebarAccountScopeId,
+    currentSenderThread, accounts, unreadCount, accountScopeId = 0, sidebarAccountScopeId,
     onChangeAccountScope, streamKey, streamReady, snapBottomRequest,
     messagesDesc, total, hasMoreOlder, loading, loadingOlder, loadOlderFailed = false,
     unreadBanner, focusedMessageTarget, chatDisplayMode, onChangeChatDisplayMode, inspectorOpen,
@@ -1729,7 +1731,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
 
   if (!activeChat) {
     return (
-      <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center justify-center px-6 pb-6 pt-[calc(1.5rem+env(safe-area-inset-top,0px))] select-none relative">
+      <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center px-6 pt-[calc(1.25rem+env(safe-area-inset-top,0px))] select-none relative">
         <WallpaperStage target="tg-chat" resolvedTheme={resolvedTheme} />
         <div className="hidden md:block absolute inset-x-0 top-0 h-13.5 z-10 desktop-drag-region" />
 
@@ -1739,64 +1741,20 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
             viewMode === 'sender' && emptyScopeId > 0
               ? accounts.find((a) => a.id === emptyScopeId)
               : undefined;
-          const emptyIcon =
-            viewMode === 'channel' ? (
-              <Radio className="w-5 h-5" />
-            ) : viewingArchived ? (
-              <Archive className="w-5 h-5" />
-            ) : activeCustomFolderName ? (
-              <Folder className="w-5 h-5" />
-            ) : (
-              <MessageSquare className="w-5 h-5" />
-            );
-          const emptyTitle =
-            viewMode === 'channel'
-              ? tr(
-                  '在左侧选择一个邮箱频道',
-                  'Select a mailbox channel on the left'
-                )
-              : viewingArchived
-              ? tr(
-                  '在左侧选择一个已归档会话',
-                  'Select an archived conversation on the left'
-                )
-              : activeCustomFolderName
-              ? tr(
-                  `在左侧选择「${activeCustomFolderName}」中的对话`,
-                  `Select a conversation in "${activeCustomFolderName}"`
-                )
-              : scopedAcc
-              ? tr(
-                  `在左侧选择「${scopedAcc.display_name || scopedAcc.email}」下的对话`,
-                  `Select a conversation in ${scopedAcc.display_name || scopedAcc.email}`
-                )
-              : tr(
-                  '在左侧选择一个联系人或订阅对话',
-                  'Select a conversation on the left to start reading'
-                );
-          const emptySubtitle =
-            viewMode === 'channel'
-              ? tr(
-                  `共 ${accounts.length} 个邮箱频道 · 按收件箱独立浏览邮件流 · Alt+↑/↓ 切换频道`,
-                  `${accounts.length} mailbox channels · Browse per-inbox feed · Alt+↑/↓ Switch Channel`
-                )
-              : tr(
-                  '⌘K 聚光灯全文检索 · Alt+↑/↓ 快速切换对话 · Alt+I 联系人信息侧栏',
-                  '⌘K Spotlight Search · Alt+↑/↓ Switch Chat · Alt+I Contact Info'
-                );
 
           return (
-            <div className="tg-empty-stage-card relative z-10 flex flex-col items-center">
-              <div className="w-12 h-12 rounded-2xl bg-[#f6f6f8] dark:bg-tg-bubble-in border border-black/[0.06] dark:border-white/[0.08] flex items-center justify-center text-tg-accent dark:text-tg-accent-soft mb-3">
-                {emptyIcon}
-              </div>
-              <div className="text-[14px] font-semibold text-[#1d1d1f] dark:text-tg-text text-center">
-                {emptyTitle}
-              </div>
-              <div className="mt-1.5 text-xs text-[#86868b] dark:text-tg-subtle text-center">
-                {emptySubtitle}
-              </div>
-            </div>
+            <EmptyStageMood
+              variant="tg"
+              unreadCount={unreadCount}
+              accountCount={accounts.length}
+              tgViewMode={viewMode}
+              tgViewingArchived={viewingArchived}
+              tgCustomFolderName={activeCustomFolderName}
+              tgScopedAccountLabel={
+                scopedAcc ? scopedAcc.display_name || scopedAcc.email : undefined
+              }
+              onOpenPalette={onOpenPalette}
+            />
           );
         })()}
       </main>

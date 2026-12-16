@@ -542,8 +542,18 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  getOverview: () =>
-    request<{ counts: OverviewCounts; accounts: Account[] }>('/api/overview'),
+  getOverview: (accountId?: number) => {
+    const query =
+      accountId && accountId > 0
+        ? `?account_id=${encodeURIComponent(String(accountId))}`
+        : '';
+    return request<{
+      counts: OverviewCounts;
+      accounts: Account[];
+      scoped_counts?: OverviewCounts;
+      scoped_account_id?: number;
+    }>(`/api/overview${query}`);
+  },
 
   getPresets: () => request<ProviderPreset[]>('/api/presets'),
 

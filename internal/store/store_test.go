@@ -1589,6 +1589,21 @@ func TestMailboxIsolationSentSpamCountsRestoreAndAccountSMTP(t *testing.T) {
 			accReload.TotalCount, accReload.UnreadCount, counts.Total, counts.Unread)
 	}
 
+	scopedCounts, err := st.GetOverviewCountsByAccount(acc.ID)
+	if err != nil {
+		t.Fatalf("GetOverviewCountsByAccount 失败: %v", err)
+	}
+	if scopedCounts != wantCounts {
+		t.Fatalf("单账号 GetOverviewCountsByAccount 不符: got=%+v, want=%+v", scopedCounts, wantCounts)
+	}
+	otherScoped, err := st.GetOverviewCountsByAccount(acc.ID + 999)
+	if err != nil {
+		t.Fatalf("不存在账号的 GetOverviewCountsByAccount 失败: %v", err)
+	}
+	if otherScoped != (OverviewCounts{}) {
+		t.Fatalf("不存在账号应返回全零统计: got=%+v", otherScoped)
+	}
+
 	// 3. 验证 ListMessages 各 filter 与关键词搜索穿透语义
 	inboxList, inboxTotal, err := st.ListMessages(MessageQuery{Filter: "all"})
 	if err != nil || inboxTotal != 2 || len(inboxList) != 2 {

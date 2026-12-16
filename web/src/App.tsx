@@ -74,6 +74,9 @@ import {
   isOfficialFeedbackEmail,
   pickFeedbackSenderAccountId,
 } from './utils/officialFeedback';
+import { resolveSidebarDisplayCounts } from './utils/classicScope';
+import { resolveClassicLayoutShortcutDigit } from './utils/classicLayoutPrefs';
+import { useClassicLayoutStyle } from './hooks/useClassicLayoutStyle';
 
 const LazyTelegramComposeModal = !IS_LITE_EDITION
   ? React.lazy(() =>
@@ -111,12 +114,21 @@ interface AppProps {
 export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const { isEn, tr } = useI18n();
   const { themeMode, resolvedTheme, toggleQuickTheme } = useTheme();
+  const {
+    layoutStyle: classicLayoutStyle,
+    setLayoutStyle: setClassicLayoutStyle,
+  } = useClassicLayoutStyle();
+  const isTriIslands = classicLayoutStyle === 'tri-islands';
   const [counts, setCounts] = useState<OverviewCounts>({
     total: 0,
     unread: 0,
     otp: 0,
     starred: 0,
   });
+  const [scopedOverview, setScopedOverview] = useState<{
+    accountId: number;
+    counts: OverviewCounts;
+  } | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
 
@@ -285,11 +297,30 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     });
   }, [getLiveDesktopSidebarCollapsed]);
 
-  const loadOverview = useCallback(async () => {
+  const overviewReqSeqRef = useRef(0);
+  const loadOverview = useCallback(async (overrideAccountId?: number) => {
+    const targetAccountId =
+      typeof overrideAccountId === 'number'
+        ? overrideAccountId
+        : filterRef.current.selectedAccountId;
+    const seq = ++overviewReqSeqRef.current;
     try {
-      const data = await api.getOverview();
+      const data = await api.getOverview(targetAccountId);
+      if (seq !== overviewReqSeqRef.current) return;
       setCounts(data.counts);
       setAccounts(data.accounts);
+      if (
+        targetAccountId > 0 &&
+        data.scoped_counts &&
+        data.scoped_account_id === targetAccountId
+      ) {
+        setScopedOverview({
+          accountId: targetAccountId,
+          counts: data.scoped_counts,
+        });
+      } else if (targetAccountId <= 0) {
+        setScopedOverview(null);
+      }
     } catch {
       // ignore
     }
@@ -446,8 +477,14 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   useEffect(() => {
     api.getPresets().then(setPresets).catch(() => null);
-    loadOverview();
-  }, [loadOverview]);
+  }, []);
+
+  useEffect(() => {
+    if (selectedAccountId <= 0) {
+      setScopedOverview(null);
+    }
+    void loadOverview(selectedAccountId);
+  }, [selectedAccountId, loadOverview]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -473,7 +510,12 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   useMailboxSSE({
     onConnectionChange: setSseConnected,
-    onOverviewCounts: setCounts,
+    onOverviewCounts: (nextGlobalCounts) => {
+      setCounts(nextGlobalCounts);
+      if (filterRef.current.selectedAccountId > 0) {
+        void loadOverview(filterRef.current.selectedAccountId);
+      }
+    },
     onAccountUpdated: (updated) => {
       setAccounts((prev) => upsertAccountInList(prev, updated));
     },
@@ -1238,6 +1280,21 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
       if (
         !isEditable &&
+        ev.altKey &&
+        !ev.metaKey &&
+        !ev.ctrlKey &&
+        !ev.shiftKey
+      ) {
+        const nextLayout = resolveClassicLayoutShortcutDigit(ev.code, ev.key);
+        if (nextLayout) {
+          ev.preventDefault();
+          setClassicLayoutStyle(nextLayout);
+          return;
+        }
+      }
+
+      if (
+        !isEditable &&
         ((ev.altKey && (ev.key.toLowerCase() === 'b' || ev.code === 'KeyB')) ||
           ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && ev.key === '\\'))
       ) {
@@ -1361,6 +1418,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     handleLoadMoreMessages,
     getLiveDesktopSidebarCollapsed,
     toggleDesktopSidebar,
+    setClassicLayoutStyle,
   ]);
 
   const handleReorderAccounts = useCallback(
@@ -1400,6 +1458,18 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     []
   );
 
+  const sidebarCounts = useMemo(
+    () =>
+      resolveSidebarDisplayCounts({
+        globalCounts: counts,
+        scopedCounts: scopedOverview?.counts ?? null,
+        scopedAccountId: scopedOverview?.accountId ?? 0,
+        selectedAccountId,
+        activeAccount,
+      }),
+    [counts, scopedOverview, selectedAccountId, activeAccount]
+  );
+
   const currentListTitle = useMemo(() => {
     const filterTitle = (() => {
       switch (selectedFilter) {
@@ -1424,9 +1494,12 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       const accTitle = activeAccount
         ? activeAccount.display_name || activeAccount.email
         : tr('账号收件箱', 'Mailbox');
-      return selectedFilter === 'all' ? accTitle : `${accTitle} · ${filterTitle}`;
+      return `${accTitle} · ${filterTitle}`;
     }
-    return filterTitle;
+    if (selectedFilter === 'feedback') {
+      return filterTitle;
+    }
+    return `${tr('全部邮箱', 'All Mailboxes')} · ${filterTitle}`;
   }, [selectedAccountId, activeAccount, selectedFilter, tr]);
 
   const handleSwitchTGLink = useCallback(
@@ -1492,7 +1565,14 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   );
 
   return (
-    <div className="h-dvh w-screen flex overflow-hidden bg-white md:bg-[#ebeef3] text-[#1d1d1f] dark:bg-tg-canvas md:dark:bg-[#111113] dark:text-tg-text md:p-2.5 md:gap-2.5 relative desktop-workbench-shell">
+    <div
+      data-classic-layout={classicLayoutStyle}
+      className={`classic-editorial-workbench h-dvh w-screen flex overflow-hidden relative desktop-workbench-shell ${
+        isTriIslands
+          ? 'bg-white md:bg-[#ebeef3] text-[#1d1d1f] dark:bg-tg-canvas md:dark:bg-[#111113] dark:text-tg-text md:p-2.5 md:gap-2.5'
+          : 'bg-white md:bg-[#EFEEEA] text-[#1C1B19] dark:bg-[#141416] md:dark:bg-[#141416] dark:text-[#F2F1ED] md:p-0 md:gap-0'
+      }`}
+    >
       <WallpaperStage target="classic" resolvedTheme={resolvedTheme} />
       {/* 仅在顶部 10px 外沿缝隙提供原生拖窗热区，避免根容器挂载 desktop-drag-region 导致子面板与所有弹窗继承拖拽属性 */}
       <div
@@ -1500,10 +1580,11 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         className="hidden md:block absolute inset-x-0 top-0 h-2.5 z-1 desktop-drag-region"
       />
       <Sidebar
-        counts={counts}
+        counts={sidebarCounts}
         accounts={accounts}
         selectedFilter={selectedFilter}
         selectedAccountId={selectedAccountId}
+        layoutStyle={classicLayoutStyle}
         sseConnected={sseConnected}
         themeMode={themeMode}
         resolvedTheme={resolvedTheme}
@@ -1535,7 +1616,11 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
                     'Drag to resize · Double-click to reset · Drag far left to collapse'
                   )
             }
-            className="absolute -right-2.5 inset-y-5 w-2.5 z-20"
+            className={
+              isTriIslands
+                ? 'absolute -right-2.5 inset-y-5 w-2.5 z-20'
+                : 'absolute -right-1.5 inset-y-4 w-3 z-20'
+            }
           />
         }
         mobileOpen={mobileMenuOpen}
@@ -1564,6 +1649,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           counts={counts}
           selectedFilter={selectedFilter}
           selectedAccountId={selectedAccountId}
+          layoutStyle={classicLayoutStyle}
           listWidth={listWidth}
           loading={loadingList}
           syncingAll={syncingAll}
@@ -1604,7 +1690,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           loadMoreFailed={loadMoreFailed}
           onLoadMore={handleLoadMoreMessages}
         />
-        {/* 桌面端中岛与右岛间隙隐形拖拽调宽热区（平时完全透明零残留条，悬停或拖拽时轻柔提示，支持双击恢复默认宽度） */}
+        {/* 桌面端中栏与右栏交界隐形拖拽调宽热区（平时完全透明，悬停轻柔提示，支持双击恢复默认宽度） */}
         <PaneResizeHandle
           anchor="left"
           motionSide="left"
@@ -1617,20 +1703,31 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             '左右拖动调整邮件列表宽度 · 双击恢复默认宽度',
             'Drag to resize message list · Double-click to reset'
           )}
-          className="absolute -right-2.5 inset-y-5 w-2.5 z-20"
+          className={
+            isTriIslands
+              ? 'absolute -right-2.5 inset-y-5 w-2.5 z-20'
+              : 'absolute -right-1.5 inset-y-4 w-3 z-20'
+          }
         />
       </div>
 
       <div
         className={`${
           mobileReading ? 'flex' : 'hidden md:flex'
-        } flex-1 min-w-0 h-full relative z-10`}
+        } classic-detail-tray flex-1 min-w-0 h-full relative z-10 ${
+          isTriIslands
+            ? 'md:p-0 md:bg-transparent'
+            : 'md:py-2.5 md:pr-2.5 md:pl-2 md:bg-[#F7F6F3] md:dark:bg-[#19191C]'
+        }`}
       >
         <MessageDetail
           detail={detail}
           pendingSummary={pendingDetailSummary}
           loading={loadingDetail}
           resolvedTheme={resolvedTheme}
+          layoutStyle={classicLayoutStyle}
+          unreadCount={counts.unread}
+          accountCount={accounts.length}
           onBackMobile={handleBackMobileFromDetail}
           onOpenPalette={handleOpenPalette}
           onToggleRead={handleToggleReadMessage}
@@ -1762,6 +1859,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       {settingsOpen && (
         <SettingsModal
           open={settingsOpen}
+          viewContext="classic"
           accounts={accounts}
           onAccountsChanged={() => {
             loadOverview();

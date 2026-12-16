@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -94,7 +95,7 @@ func (s *Server) handleSystemVersion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rt)
 }
 
-func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	counts, err := s.store.GetOverviewCounts()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -111,10 +112,21 @@ func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
 	if s.manager != nil {
 		s.manager.DecorateAccounts(accounts)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"counts":   counts,
 		"accounts": accounts,
-	})
+	}
+	if r != nil {
+		if rawAccID := strings.TrimSpace(r.URL.Query().Get("account_id")); rawAccID != "" {
+			if parsedAccID, parseErr := strconv.ParseInt(rawAccID, 10, 64); parseErr == nil && parsedAccID > 0 {
+				if scopedCounts, scopedErr := s.store.GetOverviewCountsByAccount(parsedAccID); scopedErr == nil {
+					resp["scoped_counts"] = scopedCounts
+					resp["scoped_account_id"] = parsedAccID
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {

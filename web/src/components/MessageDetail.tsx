@@ -72,6 +72,9 @@ import {
 } from '../utils/attachmentPreview';
 import { MessageAttachmentTray } from './MessageAttachmentTray';
 import { SenderAvatar } from './SenderAvatar';
+import { EmptyStageMood } from './EmptyStageMood';
+import { formatOtpDisplayCode } from '../utils/classicScope';
+import type { ClassicLayoutStyle } from '../utils/classicLayoutPrefs';
 
 export interface MailTranslationPatch {
   translated_subject: string;
@@ -85,6 +88,9 @@ interface MessageDetailProps {
   pendingSummary?: MessageSummary | null;
   loading: boolean;
   resolvedTheme: ResolvedTheme;
+  layoutStyle?: ClassicLayoutStyle;
+  unreadCount?: number;
+  accountCount?: number;
   onBackMobile: () => void;
   onOpenPalette?: () => void;
   onToggleRead: (msg: MessageSummary | MessageDetailType) => void;
@@ -101,6 +107,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   pendingSummary = null,
   loading,
   resolvedTheme,
+  layoutStyle = 'floating-paper',
+  unreadCount,
+  accountCount,
   onBackMobile,
   onOpenPalette,
   onToggleRead,
@@ -272,8 +281,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
     detail?.text_body,
   ]);
 
-  const islandShellCls =
-    'classic-detail-island flex-1 min-h-0 overflow-hidden bg-white dark:bg-tg-canvas md:rounded-2xl md:border md:border-[#dce1e9] md:dark:border-white/[0.10] md:shadow-2xs md:dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)]';
+  const isTriIslands = layoutStyle === 'tri-islands';
+  const islandShellCls = isTriIslands
+    ? 'classic-detail-island flex-1 min-h-0 overflow-hidden bg-white dark:bg-tg-canvas md:rounded-2xl md:border md:border-[#dce1e9] md:dark:border-white/[0.10] md:shadow-2xs md:dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)]'
+    : 'classic-detail-island flex-1 min-h-0 overflow-hidden bg-white dark:bg-[#1F1F23] md:rounded-[14px] md:border md:border-black/[0.075] md:dark:border-white/[0.085] md:shadow-[0_1px_2px_rgba(24,24,27,0.04),0_12px_30px_rgba(24,24,27,0.05)] md:dark:shadow-[0_4px_24px_rgba(0,0,0,0.48)]';
 
   if (loading && !activeMail && showInitialLoading) {
     return (
@@ -285,47 +296,14 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
 
   if (!activeMail) {
     return (
-      <main className={`${islandShellCls} flex flex-col items-center justify-center text-slate-400 dark:text-tg-faint select-none h-full px-6 text-center relative`}>
+      <main className={`${islandShellCls} flex flex-col items-center text-slate-400 dark:text-tg-faint select-none h-full px-6 text-center relative`}>
         <div className="hidden md:block absolute inset-x-0 top-0 h-14 desktop-drag-region" />
-        <div className="classic-empty-badge w-12 h-12 rounded-2xl bg-[#f6f6f8] dark:bg-tg-bubble-in border border-black/[0.06] dark:border-white/[0.08] flex items-center justify-center text-tg-accent dark:text-tg-accent-soft mb-3">
-          <MailOpen className="w-5 h-5" />
-        </div>
-        <p className="text-[14px] font-semibold text-[#1d1d1f] dark:text-tg-text">
-          {tr('选择一封邮件查看详情', 'Select a message to read')}
-        </p>
-        <p className="text-xs text-[#86868b] dark:text-tg-subtle mt-1.5">
-          {IS_LITE_EDITION
-            ? tr(
-                '支持富文本排版渲染、验证码提取、附件轻预览与原信导出',
-                'Rich HTML rendering, instant OTP extraction, attachment preview & .eml export'
-              )
-            : tr(
-                '支持富文本安全渲染、原位保留排版翻译、收发回信与附件轻预览',
-                'Safe HTML rendering, layout-preserving translation, quick reply & attachment preview'
-              )}
-        </p>
-        <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-400 dark:text-tg-subtle">
-          {onOpenPalette ? (
-            <button
-              type="button"
-              onClick={onOpenPalette}
-              className="classic-outline-chip inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white dark:bg-tg-panel border border-slate-200/90 dark:border-white/[0.09] text-slate-500 dark:text-tg-muted hover:text-slate-800 dark:hover:text-tg-text hover:border-slate-300 dark:hover:bg-tg-panel-alt shadow-2xs transition-colors cursor-pointer"
-            >
-              <kbd className="font-mono text-[10px] px-1 py-[1px] rounded bg-slate-100 dark:bg-tg-input">
-                ⌘K
-              </kbd>
-              <span>{tr('聚光灯全文搜索与快捷指令', 'Spotlight Search & Commands')}</span>
-            </button>
-          ) : null}
-          <span className="hidden sm:inline">
-            {IS_LITE_EDITION
-              ? tr('J/K 切换 · S 星标 · # 删除', 'J/K Navigate · S Star · # Delete')
-              : tr(
-                  'C 写信 · R 回复 · J/K 切换 · # 删除',
-                  'C Compose · R Reply · J/K Navigate · # Delete'
-                )}
-          </span>
-        </div>
+        <EmptyStageMood
+          variant="classic"
+          unreadCount={unreadCount}
+          accountCount={accountCount}
+          onOpenPalette={onOpenPalette}
+        />
       </main>
     );
   }
@@ -422,17 +400,23 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
     : '';
 
   const iconBtnCls =
-    'p-1.5 rounded-lg text-slate-500 dark:text-tg-muted hover:text-slate-900 dark:hover:text-white hover:bg-black/[0.055] dark:hover:bg-white/[0.08] transition-colors shrink-0 cursor-pointer';
+    'p-1.5 rounded-lg text-[#66645E] dark:text-[#989690] hover:text-[#18181B] dark:hover:text-[#F4F3EF] hover:bg-black/[0.05] dark:hover:bg-white/[0.075] transition-colors shrink-0 cursor-pointer';
 
   return (
     <main className={`${islandShellCls} flex flex-col min-w-0 h-full safe-area-top safe-area-bottom`}>
-      {/* 极简瘦身顶部工具栏：仅常驻高频操作 + ⋯ 更多渐进式披露菜单（严格 h-14 与左中两岛水平贯通） */}
-      <div className="classic-detail-topbar classic-detail-surface relative z-30 h-14 px-4 md:px-6 bg-white dark:bg-tg-canvas border-b border-[#eef1f6] dark:border-white/[0.08] flex items-center justify-between gap-2 shrink-0 desktop-drag-region">
+      {/* 悬浮精装信纸顶栏：零蓝光实体键帽 + 克制高频单色线性图标 + ⋯ 更多渐进式披露菜单 */}
+      <div
+        className={`classic-detail-topbar classic-detail-surface relative z-30 ${
+          isTriIslands
+            ? 'h-14 bg-white dark:bg-tg-canvas border-b border-[#eef1f6] dark:border-white/[0.08]'
+            : 'h-12.5 bg-white dark:bg-[#1F1F23] border-b border-black/[0.055] dark:border-white/[0.065]'
+        } px-4 md:px-6 flex items-center justify-between gap-2 shrink-0 desktop-drag-region`}
+      >
         <div className="flex items-center gap-1 min-w-0">
           <button
             type="button"
             onClick={onBackMobile}
-            className="md:hidden inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-tg-text hover:bg-black/[0.055] dark:hover:bg-white/[0.08] shrink-0 cursor-pointer"
+            className="md:hidden inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-[#484641] dark:text-[#D4D2CC] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{tr('返回', 'Back')}</span>
@@ -448,9 +432,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                   disabled={!detail}
                   onClick={() => detail && onReply(detail)}
                   title={tr('回复此邮件 (R)', 'Reply (R)')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-tg-accent hover:bg-tg-accent-hover disabled:opacity-55 text-white shadow-2xs transition-colors cursor-pointer disabled:cursor-wait"
+                  className="classic-outline-chip inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-medium bg-[#F4F3EE] hover:bg-[#EAE8E0] dark:bg-[#2A2A2F] dark:hover:bg-[#333339] border border-black/[0.08] dark:border-white/[0.10] disabled:opacity-50 text-[#1C1B19] dark:text-[#F2F1ED] shadow-[0_1px_1px_rgba(24,24,27,0.03)] transition-colors cursor-pointer disabled:cursor-wait"
                 >
-                  <Reply className="w-3.5 h-3.5" />
+                  <Reply className="w-3.5 h-3.5 stroke-[1.85]" />
                   <span>{tr('回复', 'Reply')}</span>
                 </button>
               )}
@@ -466,21 +450,21 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                     ? tr('一键保留排版译为英文', 'Translate to English')
                     : tr('一键保留排版译为中文', 'Translate to Chinese')
                 }
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:opacity-55 disabled:cursor-wait ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] text-xs font-medium border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-wait ${
                   showTranslated
-                    ? 'bg-tg-accent/10 text-tg-accent-ink border-tg-accent/25 dark:bg-tg-accent/22 dark:text-tg-accent-bright dark:border-tg-accent/40'
-                    : 'classic-outline-chip bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900 dark:bg-tg-panel dark:text-tg-text dark:border-white/[0.10] dark:hover:bg-tg-surface'
+                    ? 'bg-[#1C1B19] text-white border-[#1C1B19] dark:bg-[#ECEAE3] dark:text-[#141416] dark:border-[#ECEAE3]'
+                    : 'classic-outline-chip bg-white text-[#57554F] border-black/[0.08] hover:bg-[#F5F4F0] hover:text-[#1C1B19] dark:bg-transparent dark:text-[#B4B2AC] dark:border-white/[0.10] dark:hover:bg-white/[0.06] dark:hover:text-white'
                 }`}
               >
                 {translating ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
-                  <Languages className="w-3.5 h-3.5" />
+                  <Languages className="w-3.5 h-3.5 stroke-[1.8]" />
                 )}
                 <span>{tr('译', 'Translate')}</span>
               </button>
 
-              <div className="w-px h-4 bg-slate-200 dark:bg-white/[0.10] mx-0.5" />
+              <div className="w-px h-4 bg-black/[0.08] dark:bg-white/[0.09] mx-1" />
 
               <button
                 type="button"
@@ -941,24 +925,52 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
           Boolean(activeMail.otp_code) || Boolean(smartActionLink) || showBlockedImgHint;
 
         return (
-          <div className="classic-detail-surface px-4 md:px-6 pt-4 pb-3.5 bg-white dark:bg-tg-canvas border-b border-[#eef1f6] dark:border-white/[0.08] shrink-0 space-y-3">
+          <div
+            className={`classic-detail-surface px-5 md:px-7 pt-5 pb-4 ${
+              isTriIslands
+                ? 'bg-white dark:bg-tg-canvas border-b border-[#eef1f6] dark:border-white/[0.08]'
+                : 'bg-white dark:bg-[#1F1F23] border-b border-black/[0.055] dark:border-white/[0.065]'
+            } shrink-0 space-y-3.5`}
+          >
+            <h1
+              data-privacy="content"
+              className="text-[19px] md:text-[21px] font-bold tracking-[-0.02em] text-[#18181B] dark:text-[#F4F3EF] leading-[1.32] break-words"
+            >
+              {activeMail.subject || tr('（无主题）', '(No subject)')}
+            </h1>
+
             <div className="flex items-start gap-3">
               <SenderAvatar
                 address={avatarAddr}
                 name={avatarLabel}
-                sizeClass="w-10 h-10 mt-0.5"
-                roundedClass="rounded-[10px]"
+                sizeClass="w-9.5 h-9.5 mt-0.5"
+                roundedClass="rounded-full"
               />
 
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex items-baseline justify-between gap-3">
-                  <h1
-                    data-privacy="content"
-                    className="text-[17px] font-bold text-[#1d1d1f] dark:text-tg-text leading-snug break-words"
-                  >
-                    {activeMail.subject || tr('（无主题）', '(No subject)')}
-                  </h1>
-                  <span className="text-xs text-slate-400 dark:text-tg-subtle tabular-nums shrink-0">
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px] text-[#57554F] dark:text-[#A4A39D] min-w-0">
+                    <strong
+                      data-privacy="identity"
+                      className="font-semibold text-[#18181B] dark:text-[#F4F3EF]"
+                    >
+                      {routeDisplay.detail.senderPrimary}
+                    </strong>
+                    {isFromFeedbackBot && (
+                      <span className="px-1.5 py-[0.5px] rounded-[4px] bg-black/[0.06] text-[#484641] dark:bg-white/[0.10] dark:text-[#D4D2CC] text-[9.5px] font-bold tracking-wider uppercase">
+                        BOT
+                      </span>
+                    )}
+                    {routeDisplay.detail.senderEmail && (
+                      <span
+                        data-privacy="identity"
+                        className="text-xs text-[#8A8780] dark:text-[#7E7C76]"
+                      >
+                        &lt;{routeDisplay.detail.senderEmail}&gt;
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11.5px] text-[#8E8B84] dark:text-[#7E7C76] tabular-nums shrink-0">
                     {new Date(activeMail.received_at).toLocaleString(
                       isEn ? 'en-US' : 'zh-CN',
                       { hour12: false }
@@ -966,40 +978,12 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-tg-muted">
-                  <span className="inline-flex items-center gap-1.5 truncate max-w-full">
-                    <strong
-                      data-privacy="identity"
-                      className="font-semibold text-slate-800 dark:text-tg-text"
-                    >
-                      {routeDisplay.detail.senderPrimary}
-                    </strong>
-                    {isFromFeedbackBot && (
-                      <span className="px-1.5 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9.5px] font-bold tracking-wider uppercase">
-                        BOT
-                      </span>
-                    )}
-                    {routeDisplay.detail.senderEmail && (
-                      <span
-                        data-privacy="identity"
-                        className="text-slate-400 dark:text-tg-subtle"
-                      >
-                        &lt;{routeDisplay.detail.senderEmail}&gt;
-                      </span>
-                    )}
-                  </span>
-
-                  <span className="text-slate-300 dark:text-tg-faint">·</span>
-
-                  <span className="inline-flex flex-wrap items-center gap-1.5 text-[11.2px]">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#73716A] dark:text-[#96948E]">
+                  <span className="inline-flex flex-wrap items-center gap-1.5 text-[11.5px]">
                     <span>{routeDisplay.detail.recipientLabel}</span>
                     <strong
                       data-privacy="identity"
-                      className={`font-medium px-1.5 py-0.5 rounded-[5px] ${
-                        IS_LITE_EDITION
-                          ? 'text-emerald-700 bg-emerald-50 dark:text-emerald-300 dark:bg-emerald-500/18'
-                          : 'text-tg-accent-ink bg-tg-accent/10 dark:text-tg-accent-bright dark:bg-tg-accent/20'
-                      }`}
+                      className="font-medium px-1.5 py-0.5 rounded-[5px] text-[#3F3E3A] bg-[#F1F0EC] dark:text-[#D6D4CE] dark:bg-white/[0.07]"
                     >
                       {routeDisplay.detail.recipientPrimary}
                     </strong>
@@ -1113,32 +1097,35 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
               </div>
             )}
 
-            {/* 按需 36px 紧凑单行胶囊工具条（无验证码/激活链接/图片拦截时自动隐身） */}
+            {/* 方案 A 精装暖象牙智能条（无验证码/激活链接/图片拦截时自动隐身） */}
             {showSmartStrip && (
-              <div className="classic-smart-strip min-h-9 px-2.5 py-1 rounded-[9px] bg-[#f8fafc] dark:bg-tg-panel border border-slate-200/85 dark:border-white/[0.08] flex flex-wrap items-center gap-2 text-xs">
+              <div className="classic-smart-strip min-h-10 px-3 py-1.5 rounded-[10px] bg-[#F5F2EA] dark:bg-[#252420] border border-[#E7E0D0] dark:border-[#37342B] flex flex-wrap items-center gap-2.5 text-xs">
                 {activeMail.otp_code && (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[6px] bg-emerald-50 dark:bg-emerald-500/16 border border-emerald-200 dark:border-emerald-500/30 text-emerald-900 dark:text-emerald-200 font-semibold">
-                    <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span className="inline-flex items-center gap-2.5 text-[#1C1B19] dark:text-[#F4F2EC]">
+                    <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[#66645E] dark:text-[#A4A198] font-medium">
+                      <KeyRound className="w-3.5 h-3.5 text-[#7F9465] dark:text-[#9BB37E] shrink-0" />
+                      <span>{tr('验证码', 'Code')}</span>
+                    </span>
                     <span
                       data-privacy="otp"
-                      className="font-mono text-[13px] tracking-wider font-bold"
+                      className="font-mono text-[15px] tracking-[0.08em] font-bold"
                     >
-                      {activeMail.otp_code}
+                      {formatOtpDisplayCode(activeMail.otp_code)}
                     </span>
                     <button
                       type="button"
                       onClick={handleCopyCode}
-                      className="ml-0.5 inline-flex items-center gap-1 px-1.5 py-[1.5px] rounded-[4px] bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-semibold transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-white hover:bg-[#FCFBF9] dark:bg-[#312F29] dark:hover:bg-[#3A3730] border border-black/[0.09] dark:border-white/[0.12] shadow-[0_1px_1.5px_rgba(24,24,27,0.05)] text-[#272623] dark:text-[#F2F1ED] text-[11px] font-medium transition-colors cursor-pointer"
                     >
                       {copiedOTP ? (
                         <>
-                          <Check className="w-2.5 h-2.5" />
+                          <Check className="w-3 h-3 text-[#65804B] dark:text-[#9BB37E]" />
                           <span>{tr('已复制', 'Copied')}</span>
                         </>
                       ) : (
                         <>
-                          <Copy className="w-2.5 h-2.5" />
-                          <span>{tr('一键复制', 'Copy')}</span>
+                          <Copy className="w-3 h-3" />
+                          <span>{tr('复制', 'Copy')}</span>
                         </>
                       )}
                     </button>
@@ -1152,9 +1139,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                       target="_blank"
                       rel="noopener noreferrer"
                       title={smartActionLink.url}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] bg-tg-accent/10 hover:bg-tg-accent/18 dark:bg-tg-accent/24 dark:hover:bg-tg-accent/34 border border-tg-accent/25 dark:border-tg-accent/35 text-tg-accent-ink dark:text-tg-accent-bright font-medium transition-colors max-w-[280px]"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[7px] bg-white hover:bg-[#FCFBF9] dark:bg-[#312F29] dark:hover:bg-[#3A3730] border border-black/[0.09] dark:border-white/[0.12] shadow-[0_1px_1.5px_rgba(24,24,27,0.05)] text-[#272623] dark:text-[#F2F1ED] text-[11.5px] font-medium transition-colors max-w-[280px]"
                     >
-                      <ExternalLink className="w-3 h-3 shrink-0" />
+                      <ExternalLink className="w-3 h-3 text-[#73716A] dark:text-[#A4A198] shrink-0" />
                       <span className="truncate">
                         {formatSmartActionButtonLabel(smartActionLink, isEn)}
                       </span>
@@ -1166,11 +1153,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                         setCopiedVerify(true);
                         setTimeout(() => setCopiedVerify(false), 1800);
                       }}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11.3px] text-tg-accent-ink hover:text-tg-accent-hover dark:text-tg-accent-soft dark:hover:text-tg-accent-bright font-medium cursor-pointer shrink-0"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11.3px] text-[#6A6862] hover:text-[#1C1B19] dark:text-[#A4A198] dark:hover:text-white font-medium cursor-pointer shrink-0 transition-colors"
                     >
                       {copiedVerify ? (
                         <>
-                          <Check className="w-3 h-3" />
+                          <Check className="w-3 h-3 text-[#65804B] dark:text-[#9BB37E]" />
                           <span>{tr('已复制', 'Copied')}</span>
                         </>
                       ) : (
@@ -1218,12 +1205,22 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
         );
       })()}
 
-      {/* 无套娃平铺信纸正文区（严格锁定 px-4 md:px-6 24px 垂直左对齐基准线） */}
-      <div className="classic-detail-surface flex-1 min-h-0 overflow-hidden flex flex-col bg-white dark:bg-tg-canvas desktop-no-drag">
+      {/* 悬浮精装信纸 / 经典三岛正文区 */}
+      <div
+        className={`classic-detail-surface flex-1 min-h-0 overflow-hidden flex flex-col ${
+          isTriIslands ? 'bg-white dark:bg-tg-canvas' : 'bg-white dark:bg-[#1F1F23]'
+        } desktop-no-drag`}
+      >
         {(() => {
           if (!detail) {
             return (
-              <div className="classic-detail-surface w-full flex-1 min-h-0 bg-white dark:bg-tg-canvas px-4 md:px-6 py-5 flex items-center justify-center text-xs text-slate-400 dark:text-tg-faint">
+              <div
+                className={`classic-detail-surface w-full flex-1 min-h-0 ${
+                  isTriIslands
+                    ? 'bg-white dark:bg-tg-canvas'
+                    : 'bg-white dark:bg-[#1F1F23]'
+                } px-5 md:px-7 py-5 flex items-center justify-center text-xs text-[#8E8B84] dark:text-[#7E7C76]`}
+              >
                 {showInitialLoading ? (
                   <span className="inline-flex items-center gap-2">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1270,7 +1267,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
           return (
             <div
               ref={richScrollRef}
-              className="classic-detail-surface w-full flex-1 min-h-0 bg-white dark:bg-tg-canvas px-4 md:px-6 py-5 overflow-y-auto desktop-no-drag"
+              className={`classic-detail-surface w-full flex-1 min-h-0 ${
+                isTriIslands
+                  ? 'bg-white dark:bg-tg-canvas'
+                  : 'bg-white dark:bg-[#1F1F23]'
+              } px-5 md:px-7 py-5 overflow-y-auto desktop-no-drag`}
             >
               {activeRichHTML ? (
                 forceLightMail && resolvedTheme === 'dark' ? (
