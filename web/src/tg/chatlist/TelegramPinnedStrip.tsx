@@ -398,8 +398,8 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
                           ? tr(`${feedbackUnreadCount} 未读`, `${feedbackUnreadCount} unread`)
                           : 'BOT',
                       sub: tr(
-                        `${OFFICIAL_FEEDBACK_BOT_HANDLE} · 点击直接对话提建议或报 Bug`,
-                        `${OFFICIAL_FEEDBACK_BOT_HANDLE} · Chat with us`
+                        `${OFFICIAL_FEEDBACK_BOT_HANDLE} · 向开发者许愿，报 Bug / 提改进 / 新功能`,
+                        `${OFFICIAL_FEEDBACK_BOT_HANDLE} · Wish, report bugs or propose features`
                       ),
                     })
                   }

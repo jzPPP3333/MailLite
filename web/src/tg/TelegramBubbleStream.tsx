@@ -1789,6 +1789,12 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
 
   const feedbackQuickTopics = [
     {
+      key: 'wish',
+      icon: Sparkles,
+      label: tr('许愿新功能', 'Make a Wish'),
+      prefix: tr('[许愿] ', '[Wish] '),
+    },
+    {
       key: 'bug',
       icon: Bug,
       label: tr('报个 Bug', 'Report Bug'),
@@ -1797,7 +1803,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     {
       key: 'idea',
       icon: Lightbulb,
-      label: tr('功能建议', 'Suggestion'),
+      label: tr('改进建议', 'Improve'),
       prefix: tr('[建议] ', '[Idea] '),
     },
     {
@@ -1842,11 +1848,25 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
               {OFFICIAL_FEEDBACK_BOT_HANDLE} · {OFFICIAL_FEEDBACK_EMAIL}
             </span>
           </div>
-          <p className="mt-1 text-[12px] leading-relaxed text-[#6e6e73] dark:text-tg-muted">
+          <div className="mt-1.5 flex items-start gap-1.5 rounded-xl bg-tg-accent/[0.08] dark:bg-tg-accent/[0.14] px-2.5 py-2">
+            <Sparkles className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0 mt-[1.5px]" />
+            <p className="text-[11.5px] leading-relaxed font-medium text-tg-accent-ink dark:text-tg-accent-soft">
+              {IS_LITE_EDITION
+                ? tr(
+                    '用系统邮件向开发者许愿：Bug、改进、新功能都可以；详细说清楚你的需求会更快实现。',
+                    'Wish for bug fixes, improvements or new features via your mail app — the clearer your request, the sooner it ships.'
+                  )
+                : tr(
+                    '向开发者许愿：Bug、改进、新功能都欢迎；详细说清楚你的需求会更快实现，我们会尽量满足你的一切合理愿望。',
+                    'Wish for bug fixes, improvements or new features — the clearer your request, the sooner it ships.'
+                  )}
+            </p>
+          </div>
+          <p className="mt-1.5 text-[12px] leading-relaxed text-[#6e6e73] dark:text-tg-muted">
             {IS_LITE_EDITION
               ? tr(
-                  'Lite 纯收件版不包含任何发信模块。你可以通过系统邮件客户端发信至官方邮箱，开发者回复后将自动同步回当前对话。',
-                  'Lite edition is receive-only. Send feedback via your system mail app; official replies will appear right here.'
+                  'Lite 纯收件版不包含任何发信模块，开发者回复后将自动同步回当前对话。',
+                  'Lite edition is receive-only; official replies will appear right here.'
                 )
               : tr(
                   '纯标准邮件直连开发者，无任何第三方数据上报。点选下方标签或在底部直接输入（支持 ⌘V 粘贴截图），官方回信将实时推送至此。',

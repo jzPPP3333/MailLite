@@ -25,6 +25,7 @@ import {
   Bug,
   ExternalLink,
   Lightbulb,
+  Sparkles,
   MessageCircleMore,
   Plus,
   ArrowLeft,
@@ -1701,15 +1702,19 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                 <div className="mt-0.5 text-[11px] font-mono text-slate-400 dark:text-slate-500">
                   {OFFICIAL_FEEDBACK_BOT_HANDLE} · {OFFICIAL_FEEDBACK_EMAIL}
                 </div>
+                <div className="mt-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tg-accent/10 dark:bg-tg-accent/18 text-tg-accent-ink dark:text-tg-accent-soft text-[10.5px] font-semibold">
+                  <Sparkles className="w-3 h-3" />
+                  <span>{tr('向开发者许愿', 'Make a Wish')}</span>
+                </div>
                 <p className="mt-2 text-[11.5px] leading-relaxed text-slate-500 dark:text-slate-400">
                   {IS_LITE_EDITION
                     ? tr(
-                        '通过系统邮件客户端发信至官方邮箱，开发者回复后将自动同步至此处。',
-                        'Send feedback via your system mail app; official replies will sync right here.'
+                        'Bug、改进、新功能都可以通过系统邮件向开发者许愿；详细说清楚你的需求会更快实现。',
+                        'Wish for bug fixes, improvements or new features via your mail app — the clearer your request, the sooner it ships.'
                       )
                     : tr(
-                        '纯标准邮件直连开发者，支持粘贴截图；发出的反馈与官方回信都会集中展示在这里。',
-                        'Direct standard email to the developer. Sent feedback and official replies appear here.'
+                        'Bug、改进、新功能都可以直接向开发者许愿；详细说清楚你的需求会更快实现，我们会尽量满足你的一切合理愿望。',
+                        'Wish for bug fixes, improvements or new features — the clearer your request, the sooner it ships.'
                       )}
                 </p>
                 {IS_LITE_EDITION ? (
@@ -1763,8 +1768,18 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                     <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => onOpenFeedbackCompose('[Bug] ')}
+                        onClick={() =>
+                          onOpenFeedbackCompose(tr('[许愿] ', '[Wish] '))
+                        }
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>{tr('许个心愿', 'Make a Wish')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenFeedbackCompose('[Bug] ')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
                       >
                         <Bug className="w-3.5 h-3.5" />
                         <span>{tr('报个 Bug', 'Report Bug')}</span>
@@ -1777,7 +1792,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer"
                       >
                         <Lightbulb className="w-3.5 h-3.5" />
-                        <span>{tr('提个建议', 'Suggestion')}</span>
+                        <span>{tr('提个改进', 'Improve')}</span>
                       </button>
                     </div>
                   )

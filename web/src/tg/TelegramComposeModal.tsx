@@ -6,6 +6,7 @@ import {
   Reply,
   ReplyAll,
   Send,
+  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
@@ -1144,10 +1145,20 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           {/* 官方反馈专用辅助栏：快捷分类标签 + 版本/端型选择（仅收件人含官方反馈邮箱时显示） */}
           {isFeedbackRecipient && (
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-tg-border">
+              <div className="w-full flex items-center gap-1.5 px-2 py-1 rounded-lg bg-blue-50/80 dark:bg-blue-500/10 text-[11px] font-medium text-blue-700 dark:text-blue-300">
+                <Sparkles className="w-3 h-3 shrink-0" />
+                <span>
+                  {tr(
+                    '详细说清楚你的需求会更快实现：Bug、改进、新功能都欢迎。',
+                    'Detailed requests ship faster: bugs, improvements and new features are all welcome.'
+                  )}
+                </span>
+              </div>
               <div className="flex items-center gap-1 shrink-0">
                 {[
+                  { tag: tr('[许愿]', '[Wish]'), label: tr('许愿', 'Wish') },
                   { tag: '[Bug]', label: tr('Bug', 'Bug') },
-                  { tag: tr('[建议]', '[Idea]'), label: tr('建议', 'Idea') },
+                  { tag: tr('[建议]', '[Idea]'), label: tr('改进', 'Improve') },
                   { tag: tr('[咨询]', '[Help]'), label: tr('咨询', 'Help') },
                 ].map((preset) => {
                   const activeTag = subject.trimStart().startsWith(preset.tag);
@@ -1158,7 +1169,10 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                       onClick={() => {
                         markDirty();
                         const stripped = subject
-                          .replace(/^\[(Bug|建议|咨询|Idea|Help|Question)\]\s*/i, '')
+                          .replace(
+                            /^\[(Bug|建议|咨询|改进|许愿|Idea|Help|Question|Wish)\]\s*/i,
+                            ''
+                          )
                           .trimStart();
                         const next = `${preset.tag} ${stripped}`;
                         setSubject(next);
