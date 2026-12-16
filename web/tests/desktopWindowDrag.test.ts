@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   ACTIVE_MODAL_SELECTOR,
   evaluateWindowDragTarget,
@@ -180,6 +183,52 @@ function makeStyle(
       getComputedStyle: () => makeStyle({ '--wails-draggable': 'drag' }),
     }),
     false
+  );
+}
+
+// 7. 经典三栏右栏（聚合视图与单封视图）顶栏空白区必须保持原生拖窗热区，严禁左侧容器以 flex-1 + desktop-no-drag 吞没空白
+{
+  const testsDir = path.dirname(fileURLToPath(import.meta.url));
+  const threadViewSrc = fs.readFileSync(
+    path.resolve(testsDir, '../src/components/ClassicContactThreadView.tsx'),
+    'utf8'
+  );
+  const detailViewSrc = fs.readFileSync(
+    path.resolve(testsDir, '../src/components/MessageDetail.tsx'),
+    'utf8'
+  );
+
+  const threadTopbarMatch = threadViewSrc.match(
+    /classic-detail-topbar[\s\S]*?desktop-drag-region[\s\S]*?<div\s+className="([^"]+)"/
+  );
+  assert.ok(threadTopbarMatch, 'ClassicContactThreadView topbar should declare desktop-drag-region');
+  const threadLeftCls = threadTopbarMatch[1];
+  assert.ok(
+    !(threadLeftCls.includes('flex-1') && threadLeftCls.includes('desktop-no-drag')),
+    `ClassicContactThreadView topbar left wrapper must not combine flex-1 with desktop-no-drag: "${threadLeftCls}"`
+  );
+  assert.ok(
+    !threadLeftCls.includes('flex-1'),
+    `ClassicContactThreadView topbar left wrapper should shrink-wrap content to preserve drag whitespace: "${threadLeftCls}"`
+  );
+
+  const detailTopbarMatch = detailViewSrc.match(
+    /classic-detail-topbar[\s\S]*?desktop-drag-region[\s\S]*?<div\s+className="([^"]+)"/
+  );
+  assert.ok(detailTopbarMatch, 'MessageDetail topbar should declare desktop-drag-region');
+  const detailLeftCls = detailTopbarMatch[1];
+  assert.ok(
+    !(detailLeftCls.includes('flex-1') && detailLeftCls.includes('desktop-no-drag')),
+    `MessageDetail topbar left wrapper must not combine flex-1 with desktop-no-drag: "${detailLeftCls}"`
+  );
+
+  const detailLoadingMatch = detailViewSrc.match(
+    /if\s*\(loading && !activeMail && showInitialLoading\)\s*\{[\s\S]*?<\/main>/
+  );
+  assert.ok(detailLoadingMatch, 'MessageDetail loading branch should exist');
+  assert.ok(
+    detailLoadingMatch[0].includes('desktop-drag-region'),
+    'MessageDetail loading state should keep a top desktop-drag-region'
   );
 }
 
