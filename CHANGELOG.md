@@ -8,6 +8,30 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.15] - 2026-12-16
+
+### 更新说明（简体中文）
+
+#### 新增与改进
+- **经典三栏联系人分组、自定义目录与聚合线索视图**：经典三栏（`/`）新增按联系人分组与自定义目录标签、列表右键快捷菜单以及联系人聚合往来线索视图，并将回复入口收拢至顶栏。
+- **macOS 窗口交通灯按布局自适应**：桌面端在切换 `/` 与 `/tg` 或切换经典布局风格（悬浮信纸 / 三岛）时自动同步 macOS 交通灯像素坐标。
+- **侧栏融合刷新胶囊与邮箱切换条滚轮优化**：经典侧栏新增刷新状态胶囊；账号管理弹窗的已绑邮箱切换条支持鼠标滚轮直接横向滚动并自动定位当前选中邮箱。
+
+#### 问题修复
+- **修复气泡附件托盘宽度约束**：分离详情页与气泡托盘的图片/视频尺寸计算规则，避免竖图在气泡内被压窄或超宽图撑大容器。
+
+### What's New (English)
+
+#### Added & Changed
+- **Classic Contact Grouping, Custom Folders & Threaded View**: Added contact grouping, custom folder tagging, context menus, and a threaded conversation view in `/` with reply actions consolidated into the top bar.
+- **Layout-Aware macOS Traffic Lights**: Desktop window now syncs macOS traffic light coordinates when switching between `/` and `/tg` or toggling classic layout styles.
+- **Sidebar Refresh Capsule & Account Switcher Wheel Scroll**: Added an animated refresh capsule to the classic sidebar and enabled horizontal mouse-wheel scrolling with active-item centering in the Account Modal switcher.
+
+#### Fixed
+- **Bubble Attachment Tray Sizing**: Separated width clamping for bubble trays from full-width detail panels so tall images do not collapse and wide media does not over-expand bubbles.
+
+---
+
 ## [v1.3.14] - 2026-12-16
 
 ### 更新说明（简体中文）
