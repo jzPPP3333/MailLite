@@ -2657,11 +2657,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             onToggleStar={handleToggleStarInList}
             onDelete={handleDeleteMessage}
             onMarkSenderRead={handleMarkSenderRead}
-            onPrefAction={handlePrefAction}
             onOpenComposeWithDraft={
               !IS_LITE_EDITION ? handleOpenComposeFromThread : undefined
             }
-            onSentMessage={handleComposeSent}
             onTranslationUpdated={handleTranslationUpdated}
             onCopyToast={handleCopyToast}
           />

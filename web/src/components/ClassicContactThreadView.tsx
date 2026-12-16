@@ -30,7 +30,6 @@ import {
   type MessageDetail as MessageDetailType,
   type MessageSummary,
   type SenderThread,
-  type TGPrefAction,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { useI18n } from '../i18n';
@@ -74,7 +73,6 @@ import {
   formatTGDatePill,
   getDayKey,
 } from '../tg/tgUtils';
-import type { ActiveChatTarget } from '../tg/TelegramChatList';
 import { TelegramHTMLModal } from '../tg/TelegramHTMLModal';
 import { TelegramBubbleReplyQuote } from '../tg/stream/TelegramBubbleReplyQuote';
 import {
@@ -86,7 +84,6 @@ import {
   TelegramMessageContextMenu,
   type BubbleContextMenuState,
 } from '../tg/stream/TelegramMessageContextMenu';
-import { TelegramReplyDock } from '../tg/stream/TelegramReplyDock';
 import {
   AttachmentPreviewModal,
   type PreviewAttachmentTarget,
@@ -123,7 +120,6 @@ export interface ClassicContactThreadViewProps {
   onToggleStar: (msg: MessageSummary | MessageDetailType) => Promise<void> | void;
   onDelete: (msg: MessageSummary | MessageDetailType) => Promise<void> | void;
   onMarkSenderRead?: (senderKey: string) => Promise<void> | void;
-  onPrefAction?: (senderKey: string, action: TGPrefAction) => Promise<void> | void;
   onOpenComposeWithDraft?: (params: {
     mode: ComposeMode;
     defaultAccountId?: number;
@@ -135,7 +131,6 @@ export interface ClassicContactThreadViewProps {
     forwardFromMsgId?: number;
     forwardedAttachmentsHint?: Attachment[];
   }) => void;
-  onSentMessage: (sent: MessageSummary) => void;
   onTranslationUpdated?: (
     messageId: number,
     patch: {
@@ -173,9 +168,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   onToggleStar,
   onDelete,
   onMarkSenderRead,
-  onPrefAction,
   onOpenComposeWithDraft,
-  onSentMessage,
   onTranslationUpdated,
   onCopyToast,
 }) => {
@@ -201,8 +194,6 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   const [hasMoreOlder, setHasMoreOlder] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [highlightedId, setHighlightedId] = useState<number | null>(null);
-  const [quotedMsg, setQuotedMsg] = useState<ChatBubbleMessage | null>(null);
-  const [quotedSelectionNonce, setQuotedSelectionNonce] = useState(0);
   const [htmlModalMsg, setHtmlModalMsg] = useState<ChatBubbleMessage | null>(null);
   const [previewTarget, setPreviewTarget] = useState<PreviewAttachmentTarget | null>(null);
   const [bubbleCtxMenu, setBubbleCtxMenu] = useState<BubbleContextMenuState | null>(null);
@@ -222,7 +213,6 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
-  const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
   const reqSeqRef = useRef(0);
   const loadingOlderRef = useRef(false);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -257,30 +247,6 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
       contact.senderKey
     );
   }, [contact, isFeedbackBot, senderThread, tr]);
-
-  const activeChatTarget = useMemo<ActiveChatTarget | null>(() => {
-    if (!contact || !senderKey) return null;
-    return {
-      kind: 'sender',
-      senderKey,
-      senderName: headerName,
-      senderAddress: contact.senderAddress || senderKey,
-    };
-  }, [contact, senderKey, headerName]);
-
-  const latestOTPMessage = useMemo(() => {
-    for (let i = orderedMessages.length - 1; i >= 0; i--) {
-      if (orderedMessages[i].otp_code) return orderedMessages[i];
-    }
-    return null;
-  }, [orderedMessages]);
-
-  const latestVerifyMessage = useMemo(() => {
-    for (let i = orderedMessages.length - 1; i >= 0; i--) {
-      if (orderedMessages[i].verify_url) return orderedMessages[i];
-    }
-    return null;
-  }, [orderedMessages]);
 
   const unreadInLoaded = useMemo(
     () => orderedMessages.filter((m) => !m.is_read).length,
@@ -375,7 +341,6 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
   // 切换联系人或账号范围时重置局部 UI 状态并加载聚合往来流
   useEffect(() => {
-    setQuotedMsg(null);
     setBubbleCtxMenu(null);
     setMoreMenuOpen(false);
     setExpandedIds({});
@@ -684,13 +649,69 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     [onOpenComposeWithDraft, fullTextById, fullHTMLById, isEn]
   );
 
-  const handleQuoteReply = useCallback((msg: ChatBubbleMessage) => {
-    setQuotedMsg(msg);
-    setQuotedSelectionNonce((n) => n + 1);
-    requestAnimationFrame(() => {
-      replyInputRef.current?.focus();
+  const handleReplyMsg = useCallback(
+    async (msg: ChatBubbleMessage) => {
+      if (!onOpenComposeWithDraft) return;
+      let sourceDetail: MessageDetailType | null = null;
+      if (shouldFetchFullDetailForForward(msg, fullTextById, fullHTMLById)) {
+        try {
+          sourceDetail = await api.getMessage(msg.id, false);
+        } catch {
+          // 回退使用当前聚合流中已有正文
+        }
+      }
+      const effectiveDetail: MessageDetailType = sourceDetail || {
+        ...msg,
+        text_body: fullTextById[msg.id] ?? msg.text_body ?? '',
+        html_body: fullHTMLById[msg.id] ?? msg.html_body ?? '',
+        attachments: msg.attachments || [],
+      };
+      const preset = buildComposePresetFromDetail(effectiveDetail, 'reply', isEn);
+      onOpenComposeWithDraft({
+        mode: 'reply',
+        defaultAccountId: preset.defaultAccountId,
+        defaultTo: preset.defaultTo || contact?.senderAddress || senderKey,
+        initialCc: preset.initialCc,
+        initialSubject: preset.initialSubject,
+        initialBody: preset.initialBody,
+        replyToMsgId: preset.replyToMsgId,
+      });
+    },
+    [onOpenComposeWithDraft, fullTextById, fullHTMLById, isEn, contact, senderKey]
+  );
+
+  const handleHeaderReply = useCallback(() => {
+    if (!onOpenComposeWithDraft || !contact) return;
+    let target: ChatBubbleMessage | null = null;
+    for (let i = orderedMessages.length - 1; i >= 0; i--) {
+      if (orderedMessages[i].direction !== 'outbound') {
+        target = orderedMessages[i];
+        break;
+      }
+    }
+    if (!target && orderedMessages.length > 0) {
+      target = orderedMessages[orderedMessages.length - 1];
+    }
+    if (target) {
+      void handleReplyMsg(target);
+      return;
+    }
+    const defaultAccountId =
+      selectedAccountId > 0 ? selectedAccountId : accounts[0]?.id;
+    onOpenComposeWithDraft({
+      mode: 'compose',
+      defaultAccountId,
+      defaultTo: contact.senderAddress || senderKey,
     });
-  }, []);
+  }, [
+    onOpenComposeWithDraft,
+    contact,
+    orderedMessages,
+    handleReplyMsg,
+    selectedAccountId,
+    accounts,
+    senderKey,
+  ]);
 
   const handleJumpToReplyTarget = useCallback(
     async (targetId: number) => {
@@ -709,19 +730,6 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     setMessagesDesc((prev) => prev.map((m) => ({ ...m, is_read: true })));
     await onMarkSenderRead(senderKey);
   }, [senderKey, onMarkSenderRead]);
-
-  const handleDockSentMessage = useCallback(
-    (sent: MessageSummary) => {
-      onSentMessage(sent);
-      void loadThreadPage({ reset: true, offset: 0, silent: true }).then(() => {
-        requestAnimationFrame(() => {
-          const sc = scrollRef.current;
-          if (sc) sc.scrollTop = sc.scrollHeight;
-        });
-      });
-    },
-    [onSentMessage, loadThreadPage]
-  );
 
   const handleBubbleContextMenu = useCallback(
     (
@@ -886,7 +894,22 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
         </div>
 
         <div className="flex items-center gap-1 shrink-0 desktop-no-drag">
-          {/* 气泡 ⇄ 卡片 轻量排版切换 */}
+          {!IS_LITE_EDITION && onOpenComposeWithDraft && (
+            <>
+              <button
+                type="button"
+                onClick={handleHeaderReply}
+                title={tr('回复此联系人最新往来邮件', 'Reply to latest email')}
+                className="classic-outline-chip inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-medium bg-[#F4F3EE] hover:bg-[#EAE8E0] dark:bg-[#2A2A2F] dark:hover:bg-[#333339] border border-black/[0.08] dark:border-white/[0.10] text-[#1C1B19] dark:text-[#F2F1ED] shadow-[0_1px_1px_rgba(24,24,27,0.03)] transition-colors cursor-pointer"
+              >
+                <Reply className="w-3.5 h-3.5 stroke-[1.85]" />
+                <span>{tr('回复', 'Reply')}</span>
+              </button>
+              <div className="w-px h-4 bg-black/[0.08] dark:bg-white/[0.09] mx-0.5" />
+            </>
+          )}
+
+          {/* 紧凑对话 ⇄ 信纸卡片 轻量排版切换 */}
           <div
             role="group"
             aria-label={tr('聚合流样式', 'Thread stream style')}
@@ -896,7 +919,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
               type="button"
               onClick={() => onChangeThreadStyle('bubble')}
               aria-pressed={threadStyle === 'bubble'}
-              title={tr('对话气泡流（类似 TeleMail）', 'Chat bubbles (like TeleMail)')}
+              title={tr('紧凑对话流', 'Compact conversation flow')}
               className={`p-1 rounded-[6px] transition-colors cursor-pointer ${
                 threadStyle === 'bubble'
                   ? 'bg-white dark:bg-[#2C2C32] text-[#18181B] dark:text-white shadow-2xs'
@@ -1063,7 +1086,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                 <div className="px-1.5 py-1 space-y-1.5">
                   <div className="flex items-center justify-between gap-2 px-1">
                     <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-tg-subtle">
-                      {tr('气泡高度', 'Bubble Height')}
+                      {tr('卡片高度', 'Card Height')}
                     </span>
                     <span className="text-[10.5px] font-mono tabular-nums text-slate-400 dark:text-tg-subtle">
                       {bubbleMaxHeight}px
@@ -1118,7 +1141,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
             <span>{tr('暂无往来邮件', 'No messages in this conversation')}</span>
           </div>
         ) : (
-          <div className="max-w-3xl mx-auto space-y-3 pb-3">
+          <div className="max-w-3xl mx-auto space-y-3 pb-8">
             {hasMoreOlder && (
               <div className="flex justify-center pb-1">
                 <button
@@ -1345,11 +1368,11 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                                 </div>
 
                                 <div className="flex items-center gap-0.5 opacity-70 group-hover:opacity-100 transition-opacity shrink-0">
-                                  {!IS_LITE_EDITION && (
+                                  {!IS_LITE_EDITION && onOpenComposeWithDraft && (
                                     <button
                                       type="button"
-                                      onClick={() => handleQuoteReply(msg)}
-                                      title={tr('引用回复此邮件', 'Quote reply')}
+                                      onClick={() => void handleReplyMsg(msg)}
+                                      title={tr('回复此邮件', 'Reply')}
                                       className="p-1 rounded hover:bg-black/[0.06] dark:hover:bg-white/[0.10] cursor-pointer"
                                     >
                                       <Reply className="w-3 h-3" />
@@ -1498,11 +1521,11 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                           <span className="text-[11px] text-[#8A8780] dark:text-[#7E7C76] tabular-nums mr-1">
                             {formatTGBubbleTime(msg.received_at)}
                           </span>
-                          {!IS_LITE_EDITION && (
+                          {!IS_LITE_EDITION && onOpenComposeWithDraft && (
                             <button
                               type="button"
-                              onClick={() => handleQuoteReply(msg)}
-                              title={tr('引用回复', 'Quote reply')}
+                              onClick={() => void handleReplyMsg(msg)}
+                              title={tr('回复此邮件', 'Reply')}
                               className="p-1 rounded hover:bg-black/[0.06] dark:hover:bg-white/[0.10] text-[#6A6862] dark:text-[#989690] cursor-pointer"
                             >
                               <Reply className="w-3.5 h-3.5" />
@@ -1639,64 +1662,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
         )}
       </div>
 
-      {/* 底部快捷回复栏（复用 TeleMail 成熟发信/引用/贴图/草稿防丢底座，自然浮于聚合画布底部） */}
-      {!IS_LITE_EDITION && activeChatTarget && (
-        <div className="shrink-0 bg-[#FAF9F6] dark:bg-[#19191D] px-3 pt-1 pb-2.5">
-          <div className="max-w-3xl mx-auto">
-            <TelegramReplyDock
-            activeChat={activeChatTarget}
-            chatIdentity={`classic-thread:${senderKey}`}
-            headerTitle={headerName}
-            isOTPBot={false}
-            total={displayTotal}
-            unreadInLoaded={unreadInLoaded}
-            currentSenderThread={senderThread}
-            accounts={accounts}
-            orderedMessages={orderedMessages}
-            latestOTPMessage={latestOTPMessage}
-            latestVerifyMessage={latestVerifyMessage}
-            copiedId={copiedId}
-            quotedMsg={quotedMsg}
-            quotedSelectionNonce={quotedSelectionNonce}
-            replyInputRef={replyInputRef}
-            onClearQuotedMsg={() => setQuotedMsg(null)}
-            onJumpToMessage={(tid) => void handleJumpToReplyTarget(tid)}
-            onPreviewQuotedAttachment={(msgId, att) =>
-              setPreviewTarget({
-                messageId: msgId,
-                attachment: att,
-                attachments: [att],
-              })
-            }
-            onCopyTextWithKey={(val, key) => void handleCopyTextWithKey(val, key)}
-            onPrefAction={(sk, act) => {
-              void onPrefAction?.(sk, act);
-            }}
-            onMarkChatAllRead={() => void handleMarkAllReadInThread()}
-            onOpenComposeWithDraft={(
-              presetTo,
-              defaultAccountId,
-              draftBody,
-              draftSubject,
-              _draftFiles,
-              options
-            ) => {
-              onOpenComposeWithDraft?.({
-                mode: options?.replyToMsgId ? 'reply' : 'compose',
-                defaultAccountId,
-                defaultTo: presetTo,
-                initialSubject: draftSubject || options?.fallbackSubject,
-                initialBody: draftBody,
-                replyToMsgId: options?.replyToMsgId,
-              });
-            }}
-            onSentMessage={handleDockSentMessage}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* 右键单条气泡/卡片菜单 */}
+      {/* 右键单条邮件菜单 */}
       {bubbleCtxMenu && (
         <TelegramMessageContextMenu
           menu={bubbleCtxMenu}
@@ -1704,7 +1670,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
           isTranslating={Boolean(translatingIds[bubbleCtxMenu.msg.id])}
           onClose={() => setBubbleCtxMenu(null)}
           onJumpToReplyTarget={(tid) => void handleJumpToReplyTarget(tid)}
-          onQuoteReply={handleQuoteReply}
+          onQuoteReply={(m) => void handleReplyMsg(m)}
           onForward={
             !IS_LITE_EDITION && onOpenComposeWithDraft
               ? (m) => void handleForwardMsg(m)
