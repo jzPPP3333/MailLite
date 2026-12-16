@@ -1,4 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   Inbox,
   Mail,
@@ -38,7 +46,7 @@ import { getFolderColorStyles } from '../tg/tgUtils';
 import { IS_LITE_EDITION } from '../edition';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
 import { useMiniRailDockDrum } from '../hooks/useVerticalDockDrum';
-import { LangSwitchButton, useI18n } from '../i18n';
+import { useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import { maskProxyEndpoint } from '../utils/accountDetail';
 import { parseAccountConnectionError } from '../utils/accountError';
@@ -55,6 +63,12 @@ import {
   markQuietPaneScrolling,
 } from '../utils/paneMotionCoordinator';
 import { formatUpdateBadgeHint } from '../utils/updateAvailability';
+import {
+  TG_ORBIT_NUM_ARM_MS,
+  TG_ORBIT_SETTLE_HOLD_MS,
+  computeOrbitSettleDelayMs,
+  estimateRefreshDigitWidthPx,
+} from '../utils/tgRefreshOrbit';
 import { AccountStatusDot, ProviderBadge } from './ProviderBadge';
 
 function buildAccountHoverTitle(
@@ -105,7 +119,10 @@ interface SidebarProps {
   onClickFeedback?: () => void;
   onOpenAddAccount: () => void;
   onEditAccount: (acc: Account) => void;
-  onSyncAccount: (id: number) => void;
+  onSyncAll?: () => Promise<void> | void;
+  syncingAll?: boolean;
+  syncingAccountId?: number | null;
+  onSyncAccount: (id: number) => Promise<void> | void;
   onFullSyncAccount?: (id: number) => void;
   onReorderAccounts?: (orderedIds: number[]) => void;
   onOpenSettings: () => void;
@@ -154,6 +171,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onClickFeedback,
   onOpenAddAccount,
   onEditAccount,
+  onSyncAll,
+  syncingAll = false,
+  syncingAccountId = null,
   onSyncAccount,
   onFullSyncAccount,
   onReorderAccounts,
@@ -557,6 +577,201 @@ export const Sidebar: React.FC<SidebarProps> = ({
         : null,
     [accounts, selectedAccountId]
   );
+  const hasAnyAccountError = useMemo(
+    () => accounts.some((a) => a.status === 'error' && Boolean(a.last_error)),
+    [accounts]
+  );
+
+  // macOS 左上角同源融合刷新胶囊状态机（复用 TeleMail 彗星弧整圈回落物理曲线）
+  const cometGradId = useId();
+  const [refreshPhase, setRefreshPhase] = useState<'idle' | 'syncing' | 'settling'>('idle');
+  const [refreshNumArmed, setRefreshNumArmed] = useState(false);
+  const [localClickSyncing, setLocalClickSyncing] = useState(false);
+  const [numWidthPx, setNumWidthPx] = useState<number>(() =>
+    estimateRefreshDigitWidthPx(accounts.length)
+  );
+  const numMeasureRef = useRef<HTMLSpanElement | null>(null);
+  const spinStartedAtRef = useRef(0);
+  const numArmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const spinSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const settleDoneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevEffectiveSyncingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  const isTriggerSyncing =
+    syncingAll ||
+    Boolean(
+      activeScopedAccount &&
+        (syncingAccountId === activeScopedAccount.id ||
+          activeScopedAccount.status === 'syncing')
+    );
+  const effectiveSyncing = localClickSyncing || isTriggerSyncing;
+
+  const nowTimestamp = () =>
+    typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+
+  const beginOrbitSpin = useCallback(() => {
+    if (spinSettleTimerRef.current) {
+      clearTimeout(spinSettleTimerRef.current);
+      spinSettleTimerRef.current = null;
+    }
+    if (settleDoneTimerRef.current) {
+      clearTimeout(settleDoneTimerRef.current);
+      settleDoneTimerRef.current = null;
+    }
+    if (numArmTimerRef.current) {
+      clearTimeout(numArmTimerRef.current);
+      numArmTimerRef.current = null;
+    }
+    spinStartedAtRef.current = nowTimestamp();
+    setRefreshNumArmed(false);
+    setRefreshPhase('syncing');
+    numArmTimerRef.current = setTimeout(() => {
+      numArmTimerRef.current = null;
+      if (mountedRef.current) {
+        setRefreshNumArmed(true);
+      }
+    }, TG_ORBIT_NUM_ARM_MS);
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = numMeasureRef.current;
+    if (el && el.offsetWidth > 0) {
+      const measured = Math.round(el.offsetWidth * 2) / 2;
+      setNumWidthPx((prev) => (Math.abs(prev - measured) > 0.2 ? measured : prev));
+    } else {
+      const estimated = estimateRefreshDigitWidthPx(accounts.length);
+      setNumWidthPx((prev) => (Math.abs(prev - estimated) > 0.2 ? estimated : prev));
+    }
+  }, [accounts.length]);
+
+  useEffect(() => {
+    const startSettling = () => {
+      if (!mountedRef.current) return;
+      if (numArmTimerRef.current) {
+        clearTimeout(numArmTimerRef.current);
+        numArmTimerRef.current = null;
+      }
+      setRefreshNumArmed(true);
+      setRefreshPhase('settling');
+      if (settleDoneTimerRef.current) clearTimeout(settleDoneTimerRef.current);
+      settleDoneTimerRef.current = setTimeout(() => {
+        settleDoneTimerRef.current = null;
+        if (!mountedRef.current) return;
+        setRefreshPhase('idle');
+        setRefreshNumArmed(false);
+      }, TG_ORBIT_SETTLE_HOLD_MS);
+    };
+
+    if (effectiveSyncing) {
+      if (!prevEffectiveSyncingRef.current && refreshPhase !== 'syncing') {
+        beginOrbitSpin();
+      } else {
+        if (spinSettleTimerRef.current) {
+          clearTimeout(spinSettleTimerRef.current);
+          spinSettleTimerRef.current = null;
+        }
+        if (settleDoneTimerRef.current) {
+          clearTimeout(settleDoneTimerRef.current);
+          settleDoneTimerRef.current = null;
+        }
+      }
+    } else if (prevEffectiveSyncingRef.current) {
+      const elapsed = Math.max(0, nowTimestamp() - spinStartedAtRef.current);
+      const delayMs = computeOrbitSettleDelayMs(elapsed);
+      if (spinSettleTimerRef.current) clearTimeout(spinSettleTimerRef.current);
+      if (delayMs > 0) {
+        spinSettleTimerRef.current = setTimeout(() => {
+          spinSettleTimerRef.current = null;
+          startSettling();
+        }, delayMs);
+      } else {
+        startSettling();
+      }
+    }
+    prevEffectiveSyncingRef.current = effectiveSyncing;
+  }, [effectiveSyncing, refreshPhase, beginOrbitSpin]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (numArmTimerRef.current) clearTimeout(numArmTimerRef.current);
+      if (spinSettleTimerRef.current) clearTimeout(spinSettleTimerRef.current);
+      if (settleDoneTimerRef.current) clearTimeout(settleDoneTimerRef.current);
+    };
+  }, []);
+
+  const handleTopbarRefreshClick = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (accounts.length === 0) {
+        onOpenAddAccount();
+        return;
+      }
+      if (effectiveSyncing || refreshPhase === 'syncing') return;
+      beginOrbitSpin();
+      setLocalClickSyncing(true);
+      const syncTask = activeScopedAccount
+        ? onSyncAccount(activeScopedAccount.id)
+        : onSyncAll
+        ? onSyncAll()
+        : undefined;
+      Promise.resolve(syncTask)
+        .catch(() => undefined)
+        .finally(() => {
+          if (!mountedRef.current) return;
+          if (
+            typeof window !== 'undefined' &&
+            typeof window.requestAnimationFrame === 'function'
+          ) {
+            window.requestAnimationFrame(() => {
+              if (mountedRef.current) setLocalClickSyncing(false);
+            });
+          } else {
+            setLocalClickSyncing(false);
+          }
+        });
+    },
+    [
+      accounts.length,
+      activeScopedAccount,
+      beginOrbitSpin,
+      effectiveSyncing,
+      onOpenAddAccount,
+      onSyncAccount,
+      onSyncAll,
+      refreshPhase,
+    ]
+  );
+
+  const compactSyncDotCls = !sseConnected
+    ? 'bg-amber-400 animate-pulse'
+    : hasAnyAccountError
+    ? 'bg-rose-500'
+    : 'bg-emerald-500 dark:bg-emerald-400';
+
+  const activeScopedLabel = activeScopedAccount
+    ? formatAccountCompactLabel(activeScopedAccount, accounts) || activeScopedAccount.email
+    : '';
+  const topbarRefreshTooltip =
+    accounts.length === 0
+      ? tr('尚未添加邮箱 · 点击立即添加', 'No mailbox yet · Click to add')
+      : refreshPhase === 'syncing'
+      ? tr('正在同步邮箱...', 'Syncing mailboxes...')
+      : activeScopedAccount
+      ? tr(
+          `${listeningCount} / ${accounts.length} 个邮箱在线 · 点击刷新 ${activeScopedLabel}`,
+          `${listeningCount} / ${accounts.length} online · Click to sync ${activeScopedLabel}`
+        )
+      : !sseConnected
+      ? tr('实时通道重连中 · 点击立即同步全部邮箱', 'Reconnecting · Click to sync all mailboxes')
+      : tr(
+          `${listeningCount} / ${accounts.length} 个邮箱在线 · 点击同步全部邮箱`,
+          `${listeningCount} / ${accounts.length} online · Click to sync all mailboxes`
+        );
   const isTriIslands = layoutStyle === 'tri-islands';
   const showFeedbackPill =
     Boolean(onClickFeedback) &&
@@ -626,97 +841,88 @@ export const Sidebar: React.FC<SidebarProps> = ({
             allowDesktopMorph ? 'md:pr-[32px]' : ''
           }`}
         >
-        <div className="flex items-center gap-2 min-w-0 flex-1 desktop-classic-brand-full">
-          <img
-            src="/icon.svg?v=3"
-            alt="MailLite"
-            className="w-7 h-7 rounded-lg shadow-xs shrink-0"
-          />
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-tg-text leading-tight truncate">
-              <span className="truncate">MailLite</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                if (accounts.length === 0) {
-                  onOpenAddAccount();
-                  return;
-                }
-                const target =
-                  (selectedAccountId > 0
-                    ? accounts.find((a) => a.id === selectedAccountId)
-                    : undefined) || accounts[0];
-                if (target) onEditAccount(target);
-              }}
-              title={
-                accounts.length === 0
-                  ? tr('尚未添加邮箱 · 点击添加', 'No mailbox yet · Click to add')
-                  : tr('点击查看已添加邮箱详情与配置', 'Click to view connected mailbox details')
-              }
-              className="flex items-center gap-1.5 text-[11px] text-slate-500 hover:text-slate-800 dark:text-tg-muted dark:hover:text-white mt-0.5 cursor-pointer transition-colors max-w-full"
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                  sseConnected
-                    ? 'bg-emerald-500 dark:bg-emerald-400'
-                    : 'bg-amber-500 dark:bg-amber-400 animate-pulse'
-                }`}
-              />
-              <span className="truncate">
-                {!sseConnected
-                  ? tr('重连中...', 'Reconnecting...')
-                  : tr(`${accounts.length} 邮箱在线`, `${accounts.length} online`)}
-              </span>
-            </button>
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 desktop-classic-brand-full">
+            <img
+              src="/icon.svg?v=3"
+              alt="MailLite"
+              className="w-6 h-6 rounded-[7px] shadow-xs shrink-0"
+            />
+            <span className="text-[13.5px] font-semibold tracking-[-0.01em] text-slate-900 dark:text-tg-text leading-none truncate">
+              MailLite
+            </span>
           </div>
+
+          {/* 全平台统一：与 TeleMail (/tg) 同源的融合在线状态 × 点击即刷新胶囊（macOS 窗口态紧邻红黄绿交通灯一字居中，Web/Win 态紧邻品牌标识） */}
+          <button
+            type="button"
+            data-classic-sync-trigger="1"
+            data-rf-state={refreshPhase}
+            data-rf-armed={refreshNumArmed ? '1' : '0'}
+            data-compact="0"
+            style={
+              {
+                '--tg-sync-num-w': `${numWidthPx}px`,
+              } as React.CSSProperties
+            }
+            onClick={handleTopbarRefreshClick}
+            title={topbarRefreshTooltip}
+            aria-label={tr('刷新同步', 'Sync now')}
+            className={`tg-count-sync-btn inline-flex items-center shrink-0 tabular-nums cursor-pointer active:scale-[0.92] desktop-no-drag ${
+              refreshPhase === 'syncing'
+                ? !sseConnected
+                  ? 'bg-amber-500/12 text-amber-500 dark:bg-amber-400/16 dark:text-amber-300'
+                  : hasAnyAccountError
+                  ? 'bg-rose-500/12 text-rose-500 dark:bg-rose-400/16 dark:text-rose-400'
+                  : 'bg-black/[0.05] text-[#1d1d1f] dark:bg-white/[0.09] dark:text-white'
+                : 'bg-white hover:bg-[#f8f9fb] text-[#1d1d1f] shadow-[0_0_0_0.5px_rgba(0,0,0,0.10),0_1px_2px_rgba(0,0,0,0.05)] dark:bg-white/[0.13] dark:hover:bg-white/[0.18] dark:text-white dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.09)]'
+            }`}
+          >
+            <span className="tg-count-orbit-stage" aria-hidden="true">
+              <span className={`tg-count-sync-dot w-1.5 h-1.5 rounded-full ${compactSyncDotCls}`} />
+              <span className="tg-count-orbit-rotor">
+                <svg
+                  data-google-cycle={sseConnected && !hasAnyAccountError ? '1' : '0'}
+                  className={`tg-count-orbit-svg ${
+                    !sseConnected
+                      ? 'text-amber-500 dark:text-amber-300'
+                      : hasAnyAccountError
+                      ? 'text-rose-500 dark:text-rose-400'
+                      : 'text-[#4285f4]'
+                  }`}
+                  viewBox="0 0 26 26"
+                >
+                  <defs>
+                    <linearGradient
+                      id={`${cometGradId}-${allowDesktopMorph ? 'd' : 'm'}`}
+                      x1="95%"
+                      y1="52%"
+                      x2="32%"
+                      y2="10%"
+                    >
+                      <stop offset="0%" stopColor="currentColor" stopOpacity="0.16" />
+                      <stop offset="52%" stopColor="currentColor" stopOpacity="0.62" />
+                      <stop offset="100%" stopColor="currentColor" stopOpacity="1" />
+                    </linearGradient>
+                  </defs>
+                  <path
+                    className="tg-count-comet-arc"
+                    stroke={`url(#${cometGradId}-${allowDesktopMorph ? 'd' : 'm'})`}
+                    d="M 22.5 13 A 9.5 9.5 0 1 1 9.75 4.07"
+                  />
+                </svg>
+              </span>
+            </span>
+            <span
+              ref={allowDesktopMorph ? numMeasureRef : undefined}
+              className="tg-count-sync-num text-[11.5px] font-bold leading-none"
+            >
+              {accounts.length}
+            </span>
+          </button>
         </div>
 
-        {/* macOS 桌面窗口态：左上角由原生红黄绿三点坐镇，同轴展示轻量实时在线指示胶囊（保持空白区可丝滑拖窗） */}
-        <button
-          type="button"
-          onClick={() => {
-            if (accounts.length === 0) {
-              onOpenAddAccount();
-              return;
-            }
-            const target =
-              (selectedAccountId > 0
-                ? accounts.find((a) => a.id === selectedAccountId)
-                : undefined) || accounts[0];
-            if (target) onEditAccount(target);
-          }}
-          title={
-            !sseConnected
-              ? tr('MailLite · 实时通道重连中...', 'MailLite · Reconnecting...')
-              : accounts.length === 0
-              ? tr('MailLite · 点击添加第一个邮箱', 'MailLite · Click to add mailbox')
-              : tr(
-                  `MailLite · ${listeningCount} / ${accounts.length} 个邮箱在线监听中 · 点击查看邮箱详情`,
-                  `MailLite · ${listeningCount} / ${accounts.length} mailboxes online · Click for details`
-                )
-          }
-          className="items-center gap-1.5 min-w-0 shrink overflow-hidden whitespace-nowrap px-2 py-0.5 rounded-full bg-black/[0.035] hover:bg-black/[0.07] dark:bg-white/[0.055] dark:hover:bg-white/[0.1] border border-black/[0.05] dark:border-white/[0.07] text-[11px] font-medium text-slate-600 dark:text-tg-muted tabular-nums desktop-classic-brand-compact cursor-pointer transition-colors"
-        >
-          <span
-            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-              sseConnected
-                ? 'bg-emerald-500 dark:bg-emerald-400'
-                : 'bg-amber-500 dark:bg-amber-400 animate-pulse'
-            }`}
-          />
-          <span>
-            {!sseConnected
-              ? tr('重连中', 'Syncing')
-              : tr(`${accounts.length} 邮箱`, `${accounts.length} boxes`)}
-          </span>
-        </button>
-
-        <div className="flex items-center gap-0.5 shrink-0">
-          <LangSwitchButton
-            compact
-            className="text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09]"
-          />
+        <div className="flex items-center gap-0.5 shrink-0 desktop-no-drag">
 
           <button
             onClick={onToggleTheme}

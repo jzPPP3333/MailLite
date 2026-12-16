@@ -22,6 +22,13 @@ func effectiveWindowRoute(route string) string {
 	return "/"
 }
 
+func effectiveClassicLayout(layout string) string {
+	if strings.TrimSpace(layout) == "tri-islands" {
+		return "tri-islands"
+	}
+	return "floating-paper"
+}
+
 func (c *DesktopController) ensureMainWindow(initialRoute string) *application.WebviewWindow {
 	c.windowMu.Lock()
 	defer c.windowMu.Unlock()
@@ -142,10 +149,10 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 	c.mainWin = win
 	c.mu.Unlock()
 
-	syncMacTrafficLights(win, route)
+	syncMacTrafficLights(win, route, cfg.ClassicLayout)
 	win.Show()
 	win.Focus()
-	syncMacTrafficLights(win, route)
+	syncMacTrafficLights(win, route, cfg.ClassicLayout)
 	return win
 }
 
@@ -153,9 +160,10 @@ func (c *DesktopController) refreshWindowTrafficLights() {
 	c.mu.RLock()
 	win := c.mainWin
 	route := strings.TrimSpace(c.cfg.LastRoute)
+	classicLayout := strings.TrimSpace(c.cfg.ClassicLayout)
 	c.mu.RUnlock()
 	if win != nil {
-		syncMacTrafficLights(win, route)
+		syncMacTrafficLights(win, route, classicLayout)
 	}
 }
 
@@ -190,7 +198,7 @@ func (c *DesktopController) openMainWindowAtRoute(route string) {
 		c.mu.Unlock()
 		_ = saveDesktopConfig(paths, cfgCopy)
 		c.applyWindowTheme(cfgCopy.Theme)
-		syncMacTrafficLights(win, route)
+		syncMacTrafficLights(win, route, cfgCopy.ClassicLayout)
 	}
 }
 

@@ -983,21 +983,25 @@ func TestSwitchConnectionModeRollbackOnFailure(t *testing.T) {
 }
 
 func TestMacTrafficLightCoordsAndRouteSync(t *testing.T) {
-	classicLeft, classicY := resolveMacTrafficLightCoords("/")
-	if classicLeft != 22.0 || classicY != 38.0 {
-		t.Fatalf("经典三岛模式交通灯坐标不匹配: got=(%.1f, %.1f) want=(22.0, 38.0)", classicLeft, classicY)
+	paperLeft, paperY := resolveMacTrafficLightCoords("/", "floating-paper")
+	if paperLeft != 16.0 || paperY != 28.0 {
+		t.Fatalf("悬浮信纸三栏模式交通灯坐标不匹配: got=(%.1f, %.1f) want=(16.0, 28.0)", paperLeft, paperY)
 	}
-	tgLeft, tgY := resolveMacTrafficLightCoords("/tg")
+	triLeft, triY := resolveMacTrafficLightCoords("/", "tri-islands")
+	if triLeft != 22.0 || triY != 38.0 {
+		t.Fatalf("经典三岛模式交通灯坐标不匹配: got=(%.1f, %.1f) want=(22.0, 38.0)", triLeft, triY)
+	}
+	tgLeft, tgY := resolveMacTrafficLightCoords("/tg", "tri-islands")
 	if tgLeft != 16.0 || tgY != 27.0 {
 		t.Fatalf("TeleMail 分栏模式交通灯坐标不匹配: got=(%.1f, %.1f) want=(16.0, 27.0)", tgLeft, tgY)
 	}
-	defLeft, defY := resolveMacTrafficLightCoords("")
+	defLeft, defY := resolveMacTrafficLightCoords("", "")
 	if config.IsLite {
 		if defLeft != 16.0 || defY != 27.0 {
 			t.Fatalf("Lite 版默认空路由应命中 /tg 交通灯坐标: got=(%.1f, %.1f)", defLeft, defY)
 		}
-	} else if defLeft != 22.0 || defY != 38.0 {
-		t.Fatalf("Full 版默认空路由应命中经典三岛交通灯坐标: got=(%.1f, %.1f)", defLeft, defY)
+	} else if defLeft != 16.0 || defY != 28.0 {
+		t.Fatalf("Full 版默认空路由应命中悬浮信纸交通灯坐标: got=(%.1f, %.1f)", defLeft, defY)
 	}
 
 	tmp := t.TempDir()
@@ -1007,11 +1011,19 @@ func TestMacTrafficLightCoordsAndRouteSync(t *testing.T) {
 	}
 	ctrl := newDesktopController(paths, tmp)
 	routeTG := "/tg"
-	if _, err := ctrl.UpdateHostPrefs(context.Background(), server.HostPrefsUpdate{Route: &routeTG}); err != nil {
-		t.Fatalf("UpdateHostPrefs 同步 /tg 路由失败: %v", err)
+	layoutTri := "tri-islands"
+	if _, err := ctrl.UpdateHostPrefs(context.Background(), server.HostPrefsUpdate{
+		Route:         &routeTG,
+		ClassicLayout: &layoutTri,
+	}); err != nil {
+		t.Fatalf("UpdateHostPrefs 同步 /tg 路由与经典布局失败: %v", err)
 	}
-	if ctrl.cfg.LastRoute != "/tg" || loadDesktopConfig(paths).LastRoute != "/tg" {
-		t.Fatalf("前端切换 /tg 后未持久化同步 LastRoute: mem=%q disk=%q", ctrl.cfg.LastRoute, loadDesktopConfig(paths).LastRoute)
+	diskCfg := loadDesktopConfig(paths)
+	if ctrl.cfg.LastRoute != "/tg" || diskCfg.LastRoute != "/tg" {
+		t.Fatalf("前端切换 /tg 后未持久化同步 LastRoute: mem=%q disk=%q", ctrl.cfg.LastRoute, diskCfg.LastRoute)
+	}
+	if ctrl.cfg.ClassicLayout != "tri-islands" || diskCfg.ClassicLayout != "tri-islands" {
+		t.Fatalf("前端切换经典布局后未持久化同步 ClassicLayout: mem=%q disk=%q", ctrl.cfg.ClassicLayout, diskCfg.ClassicLayout)
 	}
 }
 

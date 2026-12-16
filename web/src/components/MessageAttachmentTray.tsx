@@ -10,6 +10,7 @@ import {
   getAttachmentPreviewKind,
   partitionMessageAttachments,
   resolveAttachmentChipMeta,
+  resolveAttachmentTraySizing,
 } from '../utils/attachmentPreview';
 import { formatTGBytes } from '../tg/tgUtils';
 import { AttachmentFileIcon } from './AttachmentFileIcon';
@@ -68,6 +69,10 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
     () => computeAttachmentThumbMetrics(attachmentThumbHeight, variant),
     [attachmentThumbHeight, variant]
   );
+  const traySizing = useMemo(
+    () => resolveAttachmentTraySizing(thumbMetrics, variant),
+    [thumbMetrics, variant]
+  );
 
   const prevThumbHeightRef = useRef(thumbMetrics.height);
   useEffect(() => {
@@ -110,6 +115,7 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
 
   const rowAlignCls = isAlignEnd ? 'justify-end' : 'justify-start';
   const colAlignCls = isAlignEnd ? 'items-end' : 'items-start';
+  const containerWidthCls = traySizing.fillWidth ? 'w-full min-w-0' : '';
   const { compactOverlay } = thumbMetrics;
 
   // 统一 zcode 净白/深灰精致浮卡材质（亮色白底细描边微影，暗色柔和浮层底；零位移，悬停仅边框轻提亮）
@@ -134,7 +140,7 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
-      className={`flex flex-col ${colAlignCls} gap-1.5 max-w-full ${
+      className={`flex flex-col ${colAlignCls} gap-1.5 ${containerWidthCls} max-w-full ${
         standaloneFocusClass
           ? `rounded-[16px] p-1 -m-1 transition-all duration-300${standaloneFocusClass}`
           : ''
@@ -149,8 +155,8 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
               ? { maxHeight: `${thumbMetrics.detailListMaxHeight}px` }
               : undefined
           }
-          className={`flex flex-wrap items-start ${rowAlignCls} gap-2 max-w-full ${
-            isDetail ? 'overflow-y-auto py-0.5 pr-1' : ''
+          className={`flex flex-wrap items-start ${rowAlignCls} gap-2 ${containerWidthCls} max-w-full ${
+            isDetail ? 'overflow-y-auto attachment-tray-scroll py-0.5 pr-1' : ''
           }`}
         >
           {inlineMedia.map((att) => {
@@ -182,16 +188,16 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                   isVideo
                     ? {
                         height: `${thumbMetrics.height}px`,
-                        width: `min(100%, ${thumbMetrics.videoWidth}px)`,
+                        width: traySizing.videoWidthCss,
                         borderRadius: `${thumbMetrics.borderRadius}px`,
                       }
                     : {
                         height: `${thumbMetrics.height}px`,
-                        minWidth: `min(100%, ${thumbMetrics.minWidth}px)`,
-                        maxWidth: `min(100%, ${thumbMetrics.maxWidth}px)`,
+                        minWidth: traySizing.imageMinWidthCss,
+                        maxWidth: traySizing.imageMaxWidthCss,
                         width: isLoaded
                           ? undefined
-                          : `min(100%, ${thumbMetrics.skeletonWidth}px)`,
+                          : traySizing.imageSkeletonWidthCss,
                         borderRadius: `${thumbMetrics.borderRadius}px`,
                       }
                 }
@@ -293,11 +299,10 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                           onContentResize?.();
                         }}
                         style={{
-                          height: `${thumbMetrics.height}px`,
-                          minWidth: `min(100%, ${thumbMetrics.minWidth}px)`,
-                          maxWidth: `min(100%, ${thumbMetrics.maxWidth}px)`,
+                          minWidth: '100%',
+                          maxWidth: traySizing.imageMaxWidthCss,
                         }}
-                        className={`block w-auto max-w-full object-cover transition-[opacity,filter] duration-150 group-hover/attimg:brightness-[1.04] ${
+                        className={`block h-full w-auto max-w-full object-cover transition-[opacity,filter] duration-150 group-hover/attimg:brightness-[1.04] ${
                           isLoaded ? 'opacity-100' : 'opacity-0'
                         }`}
                       />
@@ -346,7 +351,7 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
       {fileAttachments.length > 0 && (
         <div
           data-allhub-file-attachments-layout="zcode-pills"
-          className={`flex flex-wrap items-center ${rowAlignCls} gap-1.5 max-w-full`}
+          className={`flex flex-wrap items-center ${rowAlignCls} gap-1.5 ${containerWidthCls} max-w-full`}
         >
           {fileAttachments.map((att) => {
             const chipMeta = resolveAttachmentChipMeta(att.filename, att.content_type);

@@ -132,6 +132,44 @@ export function computeAttachmentThumbMetrics(
   };
 }
 
+export interface AttachmentTraySizing {
+  /** 是否占满父容器全宽（三栏详情与卡片内联占满可用宽度，气泡托盘保持贴合内容） */
+  fillWidth: boolean;
+  /** 视频卡片宽度 CSS 表达式 */
+  videoWidthCss: string;
+  /** 图片卡片最小宽度 CSS 表达式 */
+  imageMinWidthCss: string;
+  /** 图片卡片最大宽度 CSS 表达式 */
+  imageMaxWidthCss: string;
+  /** 图片加载骨架宽度 CSS 表达式 */
+  imageSkeletonWidthCss: string;
+}
+
+/**
+ * 计算不同展示变体下的附件托盘宽度约束：
+ * - `detail` / `card-inline`：父容器撑满全宽（`w-full`），使用 `min(100%, Npx)` 防止极窄分栏横向溢出；
+ * - `bubble-tray`：外层处于 shrink-to-fit 右/左对齐气泡环境，子项严禁混入 `%` 宽度约束，
+ *   改用视口绝对表达式 `min(calc(100vw - 48px), Npx)`，避免浏览器在固有宽度阶段将竖图压成单列或将超宽图虚撑至 540px。
+ */
+export function resolveAttachmentTraySizing(
+  metrics: Pick<
+    AttachmentThumbMetrics,
+    'minWidth' | 'maxWidth' | 'skeletonWidth' | 'videoWidth'
+  >,
+  variant: Exclude<AttachmentThumbVariant, 'inspector'>
+): AttachmentTraySizing {
+  const fillWidth = variant !== 'bubble-tray';
+  const clampBound = fillWidth ? '100%' : 'calc(100vw - 48px)';
+
+  return {
+    fillWidth,
+    videoWidthCss: `min(${clampBound}, ${metrics.videoWidth}px)`,
+    imageMinWidthCss: `min(${clampBound}, ${metrics.minWidth}px)`,
+    imageMaxWidthCss: `min(${clampBound}, ${metrics.maxWidth}px)`,
+    imageSkeletonWidthCss: `min(${clampBound}, ${metrics.skeletonWidth}px)`,
+  };
+}
+
 /**
  * 单张内联直显图片体积安全上限（15 MB），避免极端巨型未压缩位图拖慢列表滚动与带宽。
  * 超过此体积的图片仍保留文件卡片并支持点击弹窗预览或下载。

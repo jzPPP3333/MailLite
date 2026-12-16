@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X, Layers, UserPlus, Server, KeyRound, AlertCircle, CheckCircle2, FileKey2 } from 'lucide-react';
 import type { Account, ProviderPreset } from '../api/client';
 import { localizePreset, useI18n } from '../i18n';
@@ -45,6 +45,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     null
   );
   const [recentlyHandledEmail, setRecentlyHandledEmail] = useState('');
+  const switcherScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) {
@@ -87,6 +88,49 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     }
     return buildAccountSwitcherList(accounts);
   }, [editingAccount, onSelectAccount, accounts]);
+
+  // 鼠标滚轮直接横向滚动「已绑邮箱」切换条，并在滚动瞬间临时点亮滑条，静止后自动隐退
+  useEffect(() => {
+    if (!open || switcherAccounts.length === 0) return;
+    const el = switcherScrollRef.current;
+    if (!el) return;
+    let hideTimer: ReturnType<typeof setTimeout> | null = null;
+    const markScrolling = () => {
+      el.setAttribute('data-scrolling', '1');
+      if (hideTimer) clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        hideTimer = null;
+        el.removeAttribute('data-scrolling');
+      }, 720);
+    };
+    const handleWheel = (ev: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      if (Math.abs(ev.deltaY) <= Math.abs(ev.deltaX)) return;
+      const prev = el.scrollLeft;
+      el.scrollLeft += ev.deltaY;
+      if (el.scrollLeft !== prev) {
+        ev.preventDefault();
+        markScrolling();
+      }
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    el.addEventListener('scroll', markScrolling, { passive: true });
+    return () => {
+      if (hideTimer) clearTimeout(hideTimer);
+      el.removeAttribute('data-scrolling');
+      el.removeEventListener('wheel', handleWheel);
+      el.removeEventListener('scroll', markScrolling);
+    };
+  }, [open, switcherAccounts.length]);
+
+  // 打开弹窗或切换当前查看邮箱时，自动将高亮胶囊滚入横向可视区
+  useEffect(() => {
+    if (!open || !editingAccount) return;
+    const el = switcherScrollRef.current;
+    if (!el) return;
+    const activeBtn = el.querySelector<HTMLElement>('[data-account-switcher-active="1"]');
+    activeBtn?.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' });
+  }, [open, editingAccount?.id]);
 
   const handleCompletedCurrentAccount = (completedEmail: string): boolean => {
     if (!editingAccount || !editingErr || !onSelectAccount) return false;
@@ -171,7 +215,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
         {/* 已添加邮箱快速切换栏：异常邮箱置顶靠前，无需关闭弹窗即可自由点选任意已绑邮箱查看详情或修复 */}
         {editingAccount && onSelectAccount && (switcherAccounts.length > 0 || recentlyHandledEmail) && (
-          <div className="px-6 py-2.5 bg-slate-50/80 dark:bg-tg-canvas-deep border-b border-slate-100 dark:border-tg-border space-y-2 shrink-0">
+          <div className="px-6 pt-2.5 pb-1.5 bg-slate-50/80 dark:bg-tg-canvas-deep border-b border-slate-100 dark:border-tg-border space-y-2 shrink-0">
             {recentlyHandledEmail && (
               <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-emerald-700 dark:text-emerald-300">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
@@ -185,8 +229,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             )}
 
             {switcherAccounts.length > 0 && (
-              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-                <span className="shrink-0 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              <div className="account-switcher-bar flex items-start gap-2.5 min-w-0">
+                <span className="shrink-0 pt-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                   {errorAccounts.length > 0
                     ? tr(
                         `已绑邮箱 (${switcherAccounts.length} · ${errorAccounts.length} 异常):`,
@@ -197,7 +241,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                         `Mailboxes (${switcherAccounts.length}):`
                       )}
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div
+                  ref={switcherScrollRef}
+                  className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto account-switcher-scroll pb-1.5"
+                >
                   {switcherAccounts.map((acc) => {
                     const active = acc.id === editingAccount.id;
                     const isErr = acc.status === 'error' && Boolean(acc.last_error);
@@ -215,6 +262,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                       <button
                         key={acc.id}
                         type="button"
+                        data-account-switcher-active={active ? '1' : undefined}
                         onClick={() => {
                           setRecentlyHandledEmail('');
                           onSelectAccount(acc);

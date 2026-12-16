@@ -2505,6 +2505,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         onClickFeedback={handleSidebarFeedbackClick}
         onOpenAddAccount={handleOpenSidebarAddAccount}
         onEditAccount={handleEditSidebarAccount}
+        onSyncAll={handleSyncAll}
+        syncingAll={syncingAll}
+        syncingAccountId={syncingAccountId}
         onSyncAccount={handleSyncSingleAccount}
         onFullSyncAccount={handleFullSyncSingleAccount}
         onReorderAccounts={handleReorderAccounts}

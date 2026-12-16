@@ -784,6 +784,7 @@ func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.Host
 	c.mu.Lock()
 	langChanged := false
 	routeChanged := false
+	classicLayoutChanged := false
 	if req.CloseAction != nil {
 		switch *req.CloseAction {
 		case closeActionHide, closeActionDestroyWebview, closeActionQuit:
@@ -803,6 +804,12 @@ func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.Host
 		if c.cfg.LastRoute != *req.Route {
 			c.cfg.LastRoute = *req.Route
 			routeChanged = true
+		}
+	}
+	if req.ClassicLayout != nil && (*req.ClassicLayout == "floating-paper" || *req.ClassicLayout == "tri-islands") {
+		if c.cfg.ClassicLayout != *req.ClassicLayout {
+			c.cfg.ClassicLayout = *req.ClassicLayout
+			classicLayoutChanged = true
 		}
 	}
 	cfgCopy := c.cfg
@@ -838,8 +845,12 @@ func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.Host
 	if req.Theme != nil || routeChanged {
 		c.applyWindowTheme(cfgCopy.Theme)
 	}
-	if req.Route != nil && (*req.Route == "/" || *req.Route == "/tg") && win != nil {
-		syncMacTrafficLights(win, *req.Route)
+	if (req.Route != nil || classicLayoutChanged) && win != nil {
+		targetRoute := cfgCopy.LastRoute
+		if req.Route != nil && (*req.Route == "/" || *req.Route == "/tg") {
+			targetRoute = *req.Route
+		}
+		syncMacTrafficLights(win, targetRoute, cfgCopy.ClassicLayout)
 	}
 
 	return c.GetHostState(ctx)
