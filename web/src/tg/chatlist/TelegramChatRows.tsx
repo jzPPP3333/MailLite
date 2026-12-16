@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import {
-  AlertCircle, Archive, ArchiveRestore, ArrowUp, Bell, BellOff, Check, CheckCheck,
+  AlertCircle, Archive, ArchiveRestore, ArrowUp, Ban, Bell, BellOff, Check, CheckCheck,
   Download, FolderPlus, KeyRound, Link2, MoreVertical, Paperclip, Pencil, Pin, PinOff,
-  Radio, RefreshCw, RotateCcw, SlidersHorizontal, Star,
+  Radio, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Star,
 } from 'lucide-react';
 import type {
   Account, ChannelThread, SenderThread, TGCustomFolder,
@@ -953,6 +953,36 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
             </span>
           </button>
         )}
+
+      {!isOfficialFeedbackEmail(thread.sender_address || thread.sender_key) && (
+        <button
+          type="button"
+          onClick={() => {
+            onPrefAction(
+              thread.sender_key,
+              thread.is_blocked ? 'unblock' : 'block'
+            );
+            onClose();
+          }}
+          className={
+            thread.is_blocked
+              ? 'w-full px-3 py-1.5 rounded-xl flex items-center gap-2.5 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer'
+              : 'w-full px-3 py-1.5 rounded-xl flex items-center gap-2.5 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer'
+          }
+        >
+          {thread.is_blocked ? (
+            <>
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>{tr('取消屏蔽发件人', 'Unblock sender')}</span>
+            </>
+          ) : (
+            <>
+              <Ban className="w-3.5 h-3.5" />
+              <span>{tr('屏蔽发件人', 'Block sender')}</span>
+            </>
+          )}
+        </button>
+      )}
 
       <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
       <div className="px-2.5 py-1 text-[10.5px] font-semibold text-[#8e8e93]">

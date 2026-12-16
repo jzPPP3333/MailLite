@@ -229,6 +229,8 @@ export interface MessageSummary {
   otp_consumed_at?: number;
   otp_consumed_by?: string;
   direction?: 'inbound' | 'outbound' | string;
+  sender_key?: string;
+  sender_blocked?: boolean;
   is_read: boolean;
   is_starred: boolean;
   has_attachments: boolean;
@@ -267,6 +269,8 @@ export type TGPrefAction =
   | 'unmute'
   | 'archive'
   | 'unarchive'
+  | 'block'
+  | 'unblock'
   | 'set_people'
   | 'set_feeds'
   | 'clear_category'
@@ -313,6 +317,7 @@ export interface SenderThread {
   is_pinned: boolean;
   is_muted: boolean;
   is_archived: boolean;
+  is_blocked?: boolean;
   total_count: number;
   unread_count: number;
   otp_count: number;
@@ -564,6 +569,8 @@ export const api = {
 
   listMessages: (params: {
     account_id?: number;
+    folder_id?: number;
+    sender_key?: string;
     filter?: MailFilter | string;
     search?: string;
     limit?: number;
@@ -571,6 +578,10 @@ export const api = {
   }) => {
     const q = new URLSearchParams();
     if (params.account_id) q.set('account_id', String(params.account_id));
+    if (params.folder_id && params.folder_id > 0) {
+      q.set('folder_id', String(params.folder_id));
+    }
+    if (params.sender_key) q.set('sender_key', params.sender_key);
     if (params.filter) q.set('filter', params.filter);
     if (params.search) q.set('search', params.search);
     if (params.limit) q.set('limit', String(params.limit));
@@ -689,8 +700,13 @@ export const api = {
       body: JSON.stringify({ sender_keys: senderKeys, action }),
     }),
 
-  listTGFolders: () =>
-    request<{ folders: TGCustomFolder[] }>('/api/tg/folders'),
+  listTGFolders: (accountId?: number) => {
+    const query =
+      accountId && accountId > 0
+        ? `?account_id=${encodeURIComponent(String(accountId))}`
+        : '';
+    return request<{ folders: TGCustomFolder[] }>(`/api/tg/folders${query}`);
+  },
 
   createTGFolder: (input: TGCustomFolderInput) =>
     request<TGCustomFolder>('/api/tg/folders', {

@@ -31,7 +31,10 @@ import {
   type Account,
   type MailFilter,
   type OverviewCounts,
+  type TGCustomFolder,
 } from '../api/client';
+import { renderTGFolderIcon } from '../tg/TelegramFolderModal';
+import { getFolderColorStyles } from '../tg/tgUtils';
 import { IS_LITE_EDITION } from '../edition';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
 import { useMiniRailDockDrum } from '../hooks/useVerticalDockDrum';
@@ -92,6 +95,12 @@ interface SidebarProps {
   onCollapseDesktop: () => void;
   onExpandDesktop?: () => void;
   onSelectFilter: (filter: MailFilter, accountId?: number) => void;
+  customFolders?: TGCustomFolder[];
+  activeFolderId?: number;
+  onSelectFolder?: (folderId: number) => void;
+  onOpenCreateFolder?: (initialSenderKey?: string) => void;
+  onEditFolder?: (folder: TGCustomFolder) => void;
+  onReorderFolders?: (orderedIds: number[]) => void;
   onOpenCompose?: () => void;
   onClickFeedback?: () => void;
   onOpenAddAccount: () => void;
@@ -135,6 +144,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCollapseDesktop,
   onExpandDesktop,
   onSelectFilter,
+  customFolders = [],
+  activeFolderId = 0,
+  onSelectFolder,
+  onOpenCreateFolder,
+  onEditFolder,
+  onReorderFolders,
   onOpenCompose,
   onClickFeedback,
   onOpenAddAccount,
@@ -154,6 +169,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
       return false;
     }
   });
+  const [foldersFolded, setFoldersFolded] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mh_classic_folders_folded') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [draggingFolderId, setDraggingFolderId] = useState<number | null>(null);
+  const [dragOverFolderId, setDragOverFolderId] = useState<number | null>(null);
+
+  const toggleFoldersFold = () => {
+    setFoldersFolded((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('mh_classic_folders_folded', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleFolderDrop = (e: React.DragEvent, targetId: number) => {
+    e.preventDefault();
+    const srcId = draggingFolderId;
+    setDraggingFolderId(null);
+    setDragOverFolderId(null);
+    if (!onReorderFolders || srcId === null || srcId === targetId) return;
+    const ids = customFolders.map((f) => f.id);
+    const fromIdx = ids.indexOf(srcId);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+    const next = [...ids];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    onReorderFolders(next);
+  };
 
   // 首帧绘制完成后再启用宽度与位移过渡，避免刷新页面时从展开态闪缩至窄轨
   const [motionReady, setMotionReady] = useState(false);
@@ -919,7 +971,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
         {navItems.map((item) => {
-          const active = selectedFilter === item.key;
+          const active = activeFolderId === 0 && selectedFilter === item.key;
           const showRailBadge =
             item.badge > 0 &&
             (item.key === 'unread' ||
@@ -994,6 +1046,166 @@ export const Sidebar: React.FC<SidebarProps> = ({
           );
         })}
       </div>
+
+      {/* 联系人分类文件夹（与 TeleMail /tg 自定义文件夹双向同步，支持新建、右键编辑与拖拽排序） */}
+      {onSelectFolder && (
+        <div className="classic-folders-section px-3 py-2 border-t border-black/[0.055] dark:border-white/[0.06] shrink-0 overflow-hidden">
+          <div
+            aria-hidden={isRail || undefined}
+            inert={isRail || undefined}
+            className="classic-accounts-header-inner flex items-center justify-between gap-1 w-full min-w-0 mb-1"
+          >
+            <button
+              type="button"
+              onClick={toggleFoldersFold}
+              title={
+                foldersFolded
+                  ? tr('展开分类文件夹', 'Expand contact folders')
+                  : tr('收起分类文件夹', 'Collapse contact folders')
+              }
+              className="flex items-center gap-1 px-1 py-0.5 rounded-md text-[11px] font-medium tracking-wide text-[#7E7B74] hover:text-[#18181B] hover:bg-black/[0.045] dark:text-[#86847E] dark:hover:text-[#F2F1ED] dark:hover:bg-white/[0.06] transition-colors cursor-pointer min-w-0"
+            >
+              {foldersFolded ? (
+                <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="truncate">
+                {customFolders.length > 0
+                  ? tr(`分类文件夹 (${customFolders.length})`, `Folders (${customFolders.length})`)
+                  : tr('分类文件夹', 'Folders')}
+              </span>
+            </button>
+
+            {onOpenCreateFolder && (
+              <button
+                type="button"
+                onClick={() => {
+                  onCloseMobile();
+                  onOpenCreateFolder();
+                }}
+                title={tr('新建联系人分类文件夹', 'New contact folder')}
+                className="flex items-center gap-0.5 text-xs font-medium px-1.5 py-0.5 rounded-md text-[#484641] hover:text-[#18181B] hover:bg-black/[0.055] dark:text-[#BDBBB4] dark:hover:text-white dark:hover:bg-white/[0.075] transition-colors cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{tr('新建', 'New')}</span>
+              </button>
+            )}
+          </div>
+
+          {!foldersFolded && !isRail && (
+            <div className="space-y-0.5 max-h-36 overflow-y-auto pane-quiet-scrollbar">
+              {customFolders.length === 0 ? (
+                onOpenCreateFolder && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onCloseMobile();
+                      onOpenCreateFolder();
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-[8px] border border-dashed border-black/[0.10] hover:border-black/[0.22] dark:border-white/[0.10] dark:hover:border-white/[0.22] text-[11.5px] text-[#7E7B74] hover:text-[#18181B] dark:text-[#8E8C86] dark:hover:text-[#F2F1ED] flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{tr('按联系人/域名新建分类', 'Create contact folder')}</span>
+                  </button>
+                )
+              ) : (
+                customFolders.map((cf) => {
+                  const active = activeFolderId === cf.id;
+                  const st = getFolderColorStyles(cf.color);
+                  const isDragging = draggingFolderId === cf.id;
+                  const isDragOver =
+                    dragOverFolderId === cf.id &&
+                    draggingFolderId !== null &&
+                    draggingFolderId !== cf.id;
+                  return (
+                    <div
+                      key={cf.id}
+                      draggable={customFolders.length > 1 && Boolean(onReorderFolders)}
+                      onDragStart={(e) => {
+                        setDraggingFolderId(cf.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                        try {
+                          e.dataTransfer.setData('text/plain', String(cf.id));
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      onDragOver={(e) => {
+                        if (draggingFolderId === null) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (dragOverFolderId !== cf.id) setDragOverFolderId(cf.id);
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverFolderId === cf.id) setDragOverFolderId(null);
+                      }}
+                      onDrop={(e) => handleFolderDrop(e, cf.id)}
+                      onDragEnd={() => {
+                        setDraggingFolderId(null);
+                        setDragOverFolderId(null);
+                      }}
+                      onClick={() => {
+                        onSelectFolder(active ? 0 : cf.id);
+                        onCloseMobile();
+                      }}
+                      onContextMenu={(e) => {
+                        if (!onEditFolder) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onEditFolder(cf);
+                      }}
+                      title={tr(
+                        `${cf.name} · 点击筛选分类，右键编辑规则`,
+                        `${cf.name} · Click to filter, right-click to edit`
+                      )}
+                      className={`group w-full px-2.5 py-1.5 rounded-[8px] text-[12.5px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                        isDragging ? 'opacity-50 scale-[0.98]' : ''
+                      } ${
+                        isDragOver ? 'ring-2 ring-tg-accent/60' : ''
+                      } ${
+                        active
+                          ? 'bg-[#E4E1D9] text-[#18181B] font-semibold dark:bg-white/[0.095] dark:text-[#F5F4F0]'
+                          : 'text-[#4B4944] hover:bg-black/[0.04] hover:text-[#18181B] dark:text-[#A6A49E] dark:hover:bg-white/[0.055] dark:hover:text-[#F2F1ED]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0 flex-1">
+                        {renderTGFolderIcon(cf.icon, `w-3.5 h-3.5 shrink-0 ${st.idleIcon}`)}
+                        <span className="truncate">{cf.name}</span>
+                      </span>
+
+                      <span className="flex items-center gap-1 shrink-0">
+                        {onEditFolder && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onEditFolder(cf);
+                            }}
+                            title={tr('编辑分类规则', 'Edit folder rules')}
+                            className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#73716A] dark:text-[#96948E] transition-opacity cursor-pointer"
+                          >
+                            <SlidersHorizontal className="w-3 h-3" />
+                          </button>
+                        )}
+                        {cf.unread_count > 0 ? (
+                          <span className="text-[11px] font-semibold tabular-nums text-tg-accent-ink dark:text-tg-accent-soft">
+                            {cf.unread_count > 99 ? '99+' : cf.unread_count}
+                          </span>
+                        ) : cf.thread_count > 0 ? (
+                          <span className="text-[11px] tabular-nums text-[#84817A] dark:text-[#7E7C76]">
+                            {cf.thread_count}
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 邮箱账号分组标题（支持全部复位、列表 / 2×2 网格切换；窄轨态柔和收拢） */}
       <div className="classic-accounts-header px-3 pt-2.5 pb-1.5 border-t border-black/[0.055] dark:border-white/[0.06] flex items-center justify-between gap-1 shrink-0 overflow-hidden">

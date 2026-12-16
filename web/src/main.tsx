@@ -200,13 +200,14 @@ const RootRouter: React.FC = () => {
     };
   }, [isTG, tr]);
 
-  const navigateTo = useCallback((targetPath: '/' | '/tg') => {
+  const navigateTo = useCallback((targetPath: '/' | '/tg', searchQuery = '') => {
     const targetUi = targetPath === '/tg' ? 'tg' : 'classic';
     savePreferredUI(targetUi);
-    if (window.location.pathname !== targetPath) {
-      window.history.pushState({ mhUi: targetUi }, '', targetPath);
+    const fullUrl = searchQuery ? `${targetPath}${searchQuery.startsWith('?') ? searchQuery : `?${searchQuery}`}` : targetPath;
+    if (window.location.pathname !== targetPath || window.location.search !== (searchQuery ? (searchQuery.startsWith('?') ? searchQuery : `?${searchQuery}`) : '')) {
+      window.history.pushState({ mhUi: targetUi }, '', fullUrl);
     } else {
-      window.history.replaceState({ mhUi: targetUi }, '', targetPath);
+      window.history.replaceState({ mhUi: targetUi }, '', fullUrl);
     }
     setIsTG(targetPath === '/tg');
   }, []);
@@ -229,7 +230,7 @@ const RootRouter: React.FC = () => {
   }
   return (
     <>
-      <App onNavigateTelegram={() => navigateTo('/tg')} />
+      <App onNavigateTelegram={(query?: string) => navigateTo('/tg', query || '')} />
       <PrivacyModePill />
     </>
   );

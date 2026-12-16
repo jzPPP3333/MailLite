@@ -401,8 +401,9 @@ func (s *Store) scanSenderThreads(
 		case "starred":
 			filterConds = append(filterConds, "agg.starred_count > 0")
 		}
-		// 无搜索词时严格区分主列表（未归档）与归档夹；有搜索词时允许全局搜出归档联系人
+		// 无搜索词时严格区分主列表（未归档未屏蔽）与归档夹；有搜索词时允许全局搜出归档/已屏蔽联系人
 		if !hasSearch {
+			filterConds = append(filterConds, "COALESCE(sp.is_blocked, 0) = 0")
 			if q.Archived {
 				filterConds = append(filterConds, "COALESCE(sp.is_archived, 0) = 1")
 			} else {
@@ -448,7 +449,7 @@ func (s *Store) scanSenderThreads(
 		)
 		SELECT
 			agg.sender_key, agg.peer_name, agg.peer_addr,
-			COALESCE(sp.is_pinned, 0), COALESCE(sp.is_muted, 0), COALESCE(sp.is_archived, 0),
+			COALESCE(sp.is_pinned, 0), COALESCE(sp.is_muted, 0), COALESCE(sp.is_archived, 0), COALESCE(sp.is_blocked, 0),
 			COALESCE(sp.category_override, ''), COALESCE(sp.scene_override, ''), COALESCE(sp.custom_name, ''),
 			agg.total_count, agg.unread_count, agg.otp_count, agg.unread_otp_count,
 			agg.verify_count, agg.outbound_count, agg.starred_count, agg.account_count,
@@ -479,9 +480,9 @@ func (s *Store) scanSenderThreads(
 	for rows.Next() {
 		var t SenderThread
 		var peerName, peerAddr, rawOverride, rawSceneOverride, rawCustomName, accCSV, latestFromName, latestFromAddr, latestToAddr string
-		var pinned, muted, archived, unreadOTPCount, verifyCount, isRead, isStarred, hasAtt int
+		var pinned, muted, archived, blocked, unreadOTPCount, verifyCount, isRead, isStarred, hasAtt int
 		if err := rows.Scan(
-			&t.SenderKey, &peerName, &peerAddr, &pinned, &muted, &archived, &rawOverride, &rawSceneOverride, &rawCustomName,
+			&t.SenderKey, &peerName, &peerAddr, &pinned, &muted, &archived, &blocked, &rawOverride, &rawSceneOverride, &rawCustomName,
 			&t.TotalCount, &t.UnreadCount, &t.OTPCount, &unreadOTPCount, &verifyCount, &t.OutboundCount,
 			&t.StarredCount, &t.AccountCount, &accCSV,
 			&t.LastMessageID, &t.LastAccountID, &t.LastAccountEmail, &t.LastAccountName, &t.LastAccountProvider,
@@ -492,10 +493,11 @@ func (s *Store) scanSenderThreads(
 		}
 
 		isArchived := archived != 0
+		isBlocked := blocked != 0
 		if collectSidebar {
 			otpBot.TotalCount += t.OTPCount
 			otpBot.UnreadCount += unreadOTPCount
-			if isArchived {
+			if !isBlocked && isArchived {
 				arch.ThreadCount++
 				arch.UnreadCount += t.UnreadCount
 			}
@@ -521,7 +523,7 @@ func (s *Store) scanSenderThreads(
 				if fid == q.FolderID {
 					inTargetFolder = true
 				}
-				if collectSidebar && !isArchived {
+				if collectSidebar && !isArchived && !isBlocked {
 					snaps[i].folder.ThreadCount++
 					snaps[i].folder.UnreadCount += t.UnreadCount
 				}
@@ -531,7 +533,7 @@ func (s *Store) scanSenderThreads(
 		if targetFolderMissing || !inTargetFolder {
 			continue
 		}
-		if !hasSearch && q.Archived != isArchived {
+		if !hasSearch && (isBlocked || q.Archived != isArchived) {
 			continue
 		}
 		switch q.Filter {
@@ -564,6 +566,7 @@ func (s *Store) scanSenderThreads(
 		t.IsPinned = pinned != 0
 		t.IsMuted = muted != 0
 		t.IsArchived = isArchived
+		t.IsBlocked = isBlocked
 		t.LastIsRead = isRead != 0
 		t.LastIsStarred = isStarred != 0
 		t.LastHasAttachments = hasAtt != 0

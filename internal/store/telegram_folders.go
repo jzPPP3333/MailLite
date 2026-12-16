@@ -217,6 +217,58 @@ func (s *Store) ListTGCustomFoldersForAccount(accountID int64) ([]TGCustomFolder
 	return folders, nil
 }
 
+// resolveFolderMatchedSenderKeys 返回当前匹配指定自定义文件夹（含手工指定联系人、绑定的邮箱账号与域名通配规则）的 sender_key 集合
+func (s *Store) resolveFolderMatchedSenderKeys(folderID, accountID int64) ([]string, bool, error) {
+	snaps, existsMap, err := s.loadOrderedFolderRuleSnapshots()
+	if err != nil {
+		return nil, false, err
+	}
+	if !existsMap[folderID] {
+		return nil, false, nil
+	}
+	var target *folderRuleSnapshot
+	for i := range snaps {
+		if snaps[i].folder.ID == folderID {
+			target = &snaps[i]
+			break
+		}
+	}
+	if target == nil {
+		return nil, false, nil
+	}
+
+	rows, err := s.readDB.Query(`
+		SELECT
+			m.sender_key,
+			COALESCE(GROUP_CONCAT(DISTINCT m.account_id), '') AS acc_ids_csv,
+			MAX(CASE WHEN m.direction != 'outbound' AND TRIM(m.from_address) != '' THEN LOWER(TRIM(m.from_address)) ELSE '' END) AS peer_addr
+		FROM messages m
+		WHERE m.is_deleted = 0 AND (? <= 0 OR m.account_id = ?)
+		GROUP BY m.sender_key
+	`, accountID, accountID)
+	if err != nil {
+		return nil, true, err
+	}
+	defer rows.Close()
+
+	matched := make([]string, 0)
+	for rows.Next() {
+		var sk, accCSV, peerAddr string
+		if scanErr := rows.Scan(&sk, &accCSV, &peerAddr); scanErr != nil {
+			continue
+		}
+		skNorm := strings.ToLower(strings.TrimSpace(sk))
+		if skNorm == "" {
+			continue
+		}
+		accIDs := parseAccountIDsCSV(accCSV)
+		if target.matches(skNorm, peerAddr, accIDs) {
+			matched = append(matched, skNorm)
+		}
+	}
+	return matched, true, rows.Err()
+}
+
 // computeTGSidebarMeta 通过单次 sender_key 聚合扫描同时计算 OTP Bot 计数、归档夹摘要与自定义文件夹会话/未读统计
 func (s *Store) computeTGSidebarMeta(accountID int64, baseSnaps []folderRuleSnapshot) (OTPBotSummary, ArchivedSummary, []TGCustomFolder, error) {
 	snaps := make([]folderRuleSnapshot, len(baseSnaps))
@@ -235,6 +287,7 @@ func (s *Store) computeTGSidebarMeta(accountID int64, baseSnaps []folderRuleSnap
 			COALESCE(GROUP_CONCAT(DISTINCT m.account_id), '') AS acc_ids_csv,
 			MAX(CASE WHEN m.direction != 'outbound' AND TRIM(m.from_address) != '' THEN LOWER(TRIM(m.from_address)) ELSE '' END) AS peer_addr,
 			COALESCE(sp.is_archived, 0) AS is_archived,
+			COALESCE(sp.is_blocked, 0) AS is_blocked,
 			COALESCE(SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_cnt,
 			COALESCE(SUM(CASE WHEN m.otp_code != '' THEN 1 ELSE 0 END), 0) AS otp_cnt,
 			COALESCE(SUM(CASE WHEN m.otp_code != '' AND m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_otp_cnt
@@ -250,13 +303,16 @@ func (s *Store) computeTGSidebarMeta(accountID int64, baseSnaps []folderRuleSnap
 
 	for rows.Next() {
 		var sk, accCSV, peerAddr string
-		var isArchived, unreadCnt, otpCnt, unreadOTPCnt int
-		if rows.Scan(&sk, &accCSV, &peerAddr, &isArchived, &unreadCnt, &otpCnt, &unreadOTPCnt) != nil {
+		var isArchived, isBlocked, unreadCnt, otpCnt, unreadOTPCnt int
+		if rows.Scan(&sk, &accCSV, &peerAddr, &isArchived, &isBlocked, &unreadCnt, &otpCnt, &unreadOTPCnt) != nil {
 			continue
 		}
 		otpBot.TotalCount += otpCnt
 		otpBot.UnreadCount += unreadOTPCnt
 
+		if isBlocked != 0 {
+			continue
+		}
 		if isArchived != 0 {
 			arch.ThreadCount++
 			arch.UnreadCount += unreadCnt

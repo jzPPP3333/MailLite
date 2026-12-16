@@ -444,10 +444,58 @@ html[data-mh-wallpaper] .tg-chat-row[data-tg-pinned="1"]::before {
   );
 }
 
+.classic-mail-row {
+  --classic-row-bg: #f7f6f3;
+  transform-origin: center center;
+  backface-visibility: hidden;
+}
+
+.dark .classic-mail-row {
+  --classic-row-bg: #19191c;
+}
+
+[data-classic-layout="tri-islands"] .classic-mail-row {
+  --classic-row-bg: #ffffff;
+}
+
+.dark [data-classic-layout="tri-islands"] .classic-mail-row {
+  --classic-row-bg: var(--color-tg-canvas);
+}
+
+.classic-mail-row[data-classic-selected="1"] {
+  --classic-row-bg: #ffffff;
+}
+
+.dark .classic-mail-row[data-classic-selected="1"] {
+  --classic-row-bg: #242428;
+}
+
+[data-classic-layout="tri-islands"] .classic-mail-row[data-classic-selected="1"] {
+  --classic-row-bg: #dceafe;
+}
+
+.dark [data-classic-layout="tri-islands"] .classic-mail-row[data-classic-selected="1"] {
+  --classic-row-bg: #20344b;
+}
+
+.classic-mail-row[data-classic-highlighted="1"] {
+  --classic-row-bg: #ffffff;
+}
+
+.dark .classic-mail-row[data-classic-highlighted="1"] {
+  --classic-row-bg: #27272c;
+}
+
 .classic-mail-row-actions {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
+  background: linear-gradient(
+    to right,
+    transparent 0%,
+    var(--classic-row-bg) 16px,
+    var(--classic-row-bg) 100%
+  );
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -503,8 +551,25 @@ html[data-mh-wallpaper] .tg-chat-row[data-tg-pinned="1"]::before {
     pointer-events: auto;
   }
 
+  .classic-mail-row:not([data-classic-selected="1"]):hover {
+    --classic-row-bg: #efeee9;
+  }
+
+  .dark .classic-mail-row:not([data-classic-selected="1"]):hover {
+    --classic-row-bg: #222226;
+  }
+
+  [data-classic-layout="tri-islands"] .classic-mail-row:not([data-classic-selected="1"]):hover {
+    --classic-row-bg: #f4f5f7;
+  }
+
+  .dark [data-classic-layout="tri-islands"] .classic-mail-row:not([data-classic-selected="1"]):hover {
+    --classic-row-bg: #2b2b2f;
+  }
+
   .classic-mail-row:hover .classic-mail-row-time {
     opacity: 0;
+    visibility: hidden;
   }
 
   .classic-mail-row:hover .classic-mail-row-actions {
@@ -515,12 +580,25 @@ html[data-mh-wallpaper] .tg-chat-row[data-tg-pinned="1"]::before {
 
   .classic-mail-row:focus-within .classic-mail-row-time {
     opacity: 0;
+    visibility: hidden;
   }
 
   .classic-mail-row:focus-within .classic-mail-row-actions {
     opacity: 1;
     visibility: visible;
     pointer-events: auto;
+  }
+
+  /* 滚动期间与 /tg 保持一致：抑制悬停快捷条误触闪烁，滚停即恢复 */
+  .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:hover .classic-mail-row-actions {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:hover .classic-mail-row-time {
+    opacity: 1;
+    visibility: visible;
   }
 }
 

@@ -99,12 +99,20 @@ func resolveEffectiveUID(storageUID, remoteUID int64) uint32 {
 	return 0
 }
 
+func sqlBlockedSenderCondition(alias string) string {
+	p := ""
+	if alias != "" {
+		p = alias + "."
+	}
+	return fmt.Sprintf("EXISTS (SELECT 1 FROM sender_prefs sp_blk WHERE sp_blk.sender_key = %[1]ssender_key AND sp_blk.is_blocked = 1)", p)
+}
+
 func sqlInboxCondition(alias string) string {
 	p := ""
 	if alias != "" {
 		p = alias + "."
 	}
-	return fmt.Sprintf("COALESCE(%[1]sdirection, 'inbound') != 'outbound' AND UPPER(TRIM(COALESCE(%[1]smailbox, 'INBOX'))) IN ('', 'INBOX')", p)
+	return fmt.Sprintf("COALESCE(%[1]sdirection, 'inbound') != 'outbound' AND UPPER(TRIM(COALESCE(%[1]smailbox, 'INBOX'))) IN ('', 'INBOX') AND NOT %[2]s", p, sqlBlockedSenderCondition(alias))
 }
 
 func sqlSpamCondition(alias string) string {
@@ -112,7 +120,7 @@ func sqlSpamCondition(alias string) string {
 	if alias != "" {
 		p = alias + "."
 	}
-	return fmt.Sprintf("COALESCE(%[1]sdirection, 'inbound') != 'outbound' AND UPPER(TRIM(COALESCE(%[1]smailbox, 'INBOX'))) NOT IN ('', 'INBOX')", p)
+	return fmt.Sprintf("COALESCE(%[1]sdirection, 'inbound') != 'outbound' AND (UPPER(TRIM(COALESCE(%[1]smailbox, 'INBOX'))) NOT IN ('', 'INBOX') OR %[2]s)", p, sqlBlockedSenderCondition(alias))
 }
 
 // sqlTGDefaultVisibleCondition 定义 TeleMail (/tg) 默认主视图（未携带搜索词时）的可见邮件范围：
@@ -172,6 +180,8 @@ type MessageSummary struct {
 	OTPConsumedAt   int64     `json:"otp_consumed_at,omitempty"`
 	OTPConsumedBy   string    `json:"otp_consumed_by,omitempty"`
 	Direction       string    `json:"direction"`
+	SenderKey       string    `json:"sender_key,omitempty"`
+	SenderBlocked   bool      `json:"sender_blocked,omitempty"`
 	IsRead          bool      `json:"is_read"`
 	IsStarred       bool      `json:"is_starred"`
 	HasAttachments  bool      `json:"has_attachments"`
@@ -226,6 +236,8 @@ type MessageInsert struct {
 // MessageQuery 邮件筛选与全文搜索条件
 type MessageQuery struct {
 	AccountID int64
+	FolderID  int64  // > 0 时按自定义文件夹规则过滤
+	SenderKey string // 非空时查询指定联系人的全部往来邮件（含收发）
 	Filter    string // all | unread | otp | starred | sent | spam | feedback
 	Search    string
 	Limit     int
@@ -864,6 +876,7 @@ func messageSummaryColumns(msgAlias, accAlias string) string {
 			"%[1]s.mailbox, %[1]s.uid, %[1]s.remote_uid, %[1]s.message_id, %[1]s.subject, %[1]s.from_name, %[1]s.from_address, "+
 			"%[1]s.to_address, %[1]s.cc_address, %[1]s.reply_to, %[1]s.received_at, %[1]s.snippet, %[1]s.otp_code, %[1]s.verify_url, "+
 			"%[1]s.otp_ttl_sec, %[1]s.otp_platform, %[1]s.otp_consumed_at, %[1]s.otp_consumed_by, %[1]s.direction, "+
+			"%[1]s.sender_key, CASE WHEN EXISTS (SELECT 1 FROM sender_prefs sp_blk WHERE sp_blk.sender_key = %[1]s.sender_key AND sp_blk.is_blocked = 1) THEN 1 ELSE 0 END, "+
 			"%[1]s.is_read, %[1]s.is_starred, %[1]s.has_attachments, %[1]s.raw_size",
 		msgAlias, accAlias,
 	)
@@ -872,13 +885,14 @@ func messageSummaryColumns(msgAlias, accAlias string) string {
 func scanMessageSummary(sc rowScanner, extraDest ...any) (MessageSummary, error) {
 	var item MessageSummary
 	var uid, remoteUID int64
-	var isRead, isStarred, hasAtt int
-	dest := make([]any, 0, 28+len(extraDest))
+	var isBlocked, isRead, isStarred, hasAtt int
+	dest := make([]any, 0, 30+len(extraDest))
 	dest = append(dest,
 		&item.ID, &item.AccountID, &item.AccountEmail, &item.AccountName, &item.AccountProvider,
 		&item.Mailbox, &uid, &remoteUID, &item.MessageID, &item.Subject, &item.FromName, &item.FromAddress,
 		&item.ToAddress, &item.CcAddress, &item.ReplyTo, &item.ReceivedAt, &item.Snippet, &item.OTPCode, &item.VerifyURL,
 		&item.OTPTTLSec, &item.OTPPlatform, &item.OTPConsumedAt, &item.OTPConsumedBy, &item.Direction,
+		&item.SenderKey, &isBlocked,
 		&isRead, &isStarred, &hasAtt, &item.RawSize,
 	)
 	dest = append(dest, extraDest...)
@@ -892,6 +906,10 @@ func scanMessageSummary(sc rowScanner, extraDest ...any) (MessageSummary, error)
 	if item.Direction == "" {
 		item.Direction = "inbound"
 	}
+	if strings.TrimSpace(item.SenderKey) == "" {
+		item.SenderKey = ComputeConversationKey(item.Direction, item.FromAddress, item.FromName, item.ToAddress)
+	}
+	item.SenderBlocked = isBlocked != 0
 	item.IsRead = isRead != 0
 	item.IsStarred = isStarred != 0
 	item.HasAttachments = hasAtt != 0
@@ -916,23 +934,75 @@ func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
 		args = append(args, q.AccountID)
 	}
 
+	senderKeyNorm := strings.ToLower(strings.TrimSpace(q.SenderKey))
+	if senderKeyNorm != "" {
+		where = append(where, fmt.Sprintf("(%s) = ?", SenderKeyExpr))
+		args = append(args, senderKeyNorm)
+	}
+
+	if q.FolderID > 0 {
+		matchedKeys, foundFolder, fErr := s.resolveFolderMatchedSenderKeys(q.FolderID, q.AccountID)
+		if fErr != nil {
+			return nil, 0, fErr
+		}
+		if !foundFolder || len(matchedKeys) == 0 {
+			return []MessageSummary{}, 0, nil
+		}
+		placeholders := make([]string, len(matchedKeys))
+		for i, k := range matchedKeys {
+			placeholders[i] = "?"
+			args = append(args, k)
+		}
+		where = append(where, fmt.Sprintf("(%s) IN (%s)", SenderKeyExpr, strings.Join(placeholders, ",")))
+	}
+
 	kw := strings.TrimSpace(q.Search)
-	switch strings.ToLower(strings.TrimSpace(q.Filter)) {
-	case "sent":
-		where = append(where, "m.direction = 'outbound'")
-	case "spam":
-		where = append(where, sqlSpamCondition("m"))
-	case "otp":
-		where = append(where, "m.otp_code != ''")
-	case "starred":
-		where = append(where, "m.is_starred = 1")
-	case "unread":
-		where = append(where, "m.is_read = 0", sqlInboxCondition("m"))
-	case "feedback":
-		where = append(where, sqlOfficialFeedbackCondition("m", "a"))
-	default:
-		if kw == "" {
-			where = append(where, sqlInboxCondition("m"))
+	filterNorm := strings.ToLower(strings.TrimSpace(q.Filter))
+	if senderKeyNorm != "" {
+		// 指定联系人钻取视图默认包含与该联系人的全部收发往来，仅按轻量子筛过滤
+		switch filterNorm {
+		case "sent":
+			where = append(where, "m.direction = 'outbound'")
+		case "spam":
+			where = append(where, sqlSpamCondition("m"))
+		case "otp":
+			where = append(where, "m.otp_code != ''")
+		case "starred":
+			where = append(where, "m.is_starred = 1")
+		case "unread":
+			where = append(where, "m.is_read = 0")
+		}
+	} else if q.FolderID > 0 {
+		// 自定义文件夹视图包含文件夹内联系人的收发往来与正常可见邮件，排除已屏蔽发件人
+		where = append(where, sqlTGDefaultVisibleCondition("m"), "NOT "+sqlBlockedSenderCondition("m"))
+		switch filterNorm {
+		case "sent":
+			where = append(where, "m.direction = 'outbound'")
+		case "otp":
+			where = append(where, "m.otp_code != ''")
+		case "starred":
+			where = append(where, "m.is_starred = 1")
+		case "unread":
+			where = append(where, "m.is_read = 0")
+		}
+	} else {
+		switch filterNorm {
+		case "sent":
+			where = append(where, "m.direction = 'outbound'")
+		case "spam":
+			where = append(where, sqlSpamCondition("m"))
+		case "otp":
+			where = append(where, "m.otp_code != ''")
+		case "starred":
+			where = append(where, "m.is_starred = 1")
+		case "unread":
+			where = append(where, "m.is_read = 0", sqlInboxCondition("m"))
+		case "feedback":
+			where = append(where, sqlOfficialFeedbackCondition("m", "a"))
+		default:
+			if kw == "" {
+				where = append(where, sqlInboxCondition("m"))
+			}
 		}
 	}
 

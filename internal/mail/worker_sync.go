@@ -337,7 +337,7 @@ func (w *AccountWorker) dispatchNewlyArrived(ctx context.Context, newlyArrived [
 			}
 			inboundArrived = append(inboundArrived, m)
 			sKey := store.ComputeSenderKey(m.FromAddress, m.FromName)
-			if !w.store.IsSenderMuted(sKey) {
+			if !w.store.IsSenderMuted(sKey) && !w.store.IsSenderBlocked(sKey) {
 				unmuted = append(unmuted, m)
 			}
 		}
