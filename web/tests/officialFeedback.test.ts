@@ -280,6 +280,28 @@ assert(
   'should insert version tag after category prefix and append footer to body'
 );
 
+// 许愿 / Wish 标签同样视为反馈分类，版本号应嵌入标签之后
+const wishOutgoing = applyFeedbackVersionToOutgoing(
+  '[许愿] 希望支持批量导出邮件',
+  '场景：年终归档需要一次导出全部会话',
+  detectedMac,
+  { tr: trZh }
+);
+assert(
+  wishOutgoing.subject === '[许愿] [v1.3.2] 希望支持批量导出邮件',
+  'should insert version tag after wish category prefix'
+);
+const wishEnOutgoing = applyFeedbackVersionToOutgoing(
+  '[Wish] Batch export',
+  '',
+  detectedMac,
+  { tr: trEn }
+);
+assert(
+  wishEnOutgoing.subject === '[Wish] [v1.3.2] Batch export',
+  'should treat English Wish tag as a category prefix'
+);
+
 const plainOutgoing = applyFeedbackVersionToOutgoing(
   '希望支持快捷键',
   '',

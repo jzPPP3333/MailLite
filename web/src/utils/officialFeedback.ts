@@ -278,7 +278,7 @@ export function isFeedbackVersionCustomized(
 }
 
 const FEEDBACK_SUBJECT_CATEGORY_RE =
-  /^(\[(?:Bug|建议|咨询|Idea|Help|Question|MailLite\s*反馈|MailLite\s*Feedback)\])(?:\s+|$)/i;
+  /^(\[(?:Bug|建议|咨询|改进|许愿|Idea|Help|Question|Wish|MailLite\s*反馈|MailLite\s*Feedback)\])(?:\s+|$)/i;
 
 const REPLY_OR_FORWARD_SUBJECT_RE = /^(?:re|fwd|fw|回复|转发)\s*[:：]/i;
 

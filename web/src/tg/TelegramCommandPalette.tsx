@@ -1212,9 +1212,9 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
             {
               id: 'cmd-official-feedback',
               keywords:
-                'feedback official support bug suggest bot maillite 官方 反馈 机器人 建议 客服 报错 联系开发者',
+                'feedback official support bug suggest wish feature bot maillite 官方 反馈 许愿 愿望 机器人 建议 新功能 客服 报错 联系开发者',
               title: tr(
-                '与 MailLite 官方反馈 Bot 对话（报 Bug / 提建议）',
+                '与 MailLite 官方反馈 Bot 对话（许愿 / 报 Bug / 提改进）',
                 'Chat with MailLite Feedback Bot'
               ),
               subtitle: tr(
