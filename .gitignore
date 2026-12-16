@@ -42,3 +42,14 @@ __pycache__/
 Thumbs.db
 .idea/
 .vscode/
+
+# 本地 AI 协作规范、多工作树工位与内部运维脚本（仅保留本机，不提交至公开仓库）
+AGENTS.md
+TODO.md
+.agents/
+.cockpit.json
+.opencodereview/
+scripts/release-cockpit.py
+scripts/release-radar.sh
+scripts/feedback-intake.py
+scripts/cloudflare-feedback-worker.js
