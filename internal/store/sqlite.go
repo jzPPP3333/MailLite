@@ -353,6 +353,7 @@ END;
 			pinned_at DATETIME,
 			is_muted INTEGER NOT NULL DEFAULT 0,
 			is_archived INTEGER NOT NULL DEFAULT 0,
+			is_blocked INTEGER NOT NULL DEFAULT 0,
 			category_override TEXT NOT NULL DEFAULT '',
 			scene_override TEXT NOT NULL DEFAULT '',
 			custom_name TEXT NOT NULL DEFAULT '',
@@ -440,6 +441,12 @@ END;
 	}
 	if err := s.ensureColumn("sender_prefs", "custom_name", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
+	}
+	if err := s.ensureColumn("sender_prefs", "is_blocked", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if _, err := s.writeDB.Exec(`CREATE INDEX IF NOT EXISTS idx_sender_prefs_blocked ON sender_prefs(is_blocked, sender_key);`); err != nil {
+		return fmt.Errorf("创建屏蔽联系人索引失败: %w", err)
 	}
 	if err := s.normalizeOutboundMultiRecipientSenderKeys(); err != nil {
 		return err

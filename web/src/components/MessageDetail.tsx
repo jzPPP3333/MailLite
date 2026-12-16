@@ -74,6 +74,7 @@ import { MessageAttachmentTray } from './MessageAttachmentTray';
 import { SenderAvatar } from './SenderAvatar';
 import { EmptyStageMood } from './EmptyStageMood';
 import { formatOtpDisplayCode } from '../utils/classicScope';
+import type { ClassicDetailViewMode } from '../utils/classicContactView';
 import type { ClassicLayoutStyle } from '../utils/classicLayoutPrefs';
 
 export interface MailTranslationPatch {
@@ -99,7 +100,16 @@ interface MessageDetailProps {
   onReply?: (detail: MessageDetailType) => void;
   onReplyAll?: (detail: MessageDetailType) => void;
   onForward?: (detail: MessageDetailType) => void;
+  onViewContactMessages?: (contact: {
+    senderKey: string;
+    senderName: string;
+    senderAddress: string;
+  }) => void;
+  onUnblockSender?: (senderKey: string) => void;
   onTranslationUpdated?: (messageId: number, patch: MailTranslationPatch) => void;
+  detailViewMode?: ClassicDetailViewMode;
+  onChangeDetailViewMode?: (mode: ClassicDetailViewMode) => void;
+  contactMessageCount?: number;
 }
 
 export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
@@ -118,7 +128,12 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   onReply,
   onReplyAll,
   onForward,
+  onViewContactMessages,
+  onUnblockSender,
   onTranslationUpdated,
+  detailViewMode = 'single',
+  onChangeDetailViewMode,
+  contactMessageCount,
 }) => {
   const { isEn, tr } = useI18n();
   const hostApp = useIsHostApp();
@@ -412,7 +427,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
             : 'h-12.5 bg-white dark:bg-[#1F1F23] border-b border-black/[0.055] dark:border-white/[0.065]'
         } px-4 md:px-6 flex items-center justify-between gap-2 shrink-0 desktop-drag-region`}
       >
-        <div className="flex items-center gap-1 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 desktop-no-drag">
           <button
             type="button"
             onClick={onBackMobile}
@@ -421,6 +436,52 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
             <ArrowLeft className="w-4 h-4" />
             <span>{tr('返回', 'Back')}</span>
           </button>
+
+          {onChangeDetailViewMode && (
+            <div
+              role="tablist"
+              aria-label={tr('切换阅读模式', 'Switch reading mode')}
+              className="inline-flex items-center p-0.5 rounded-[9px] bg-[#F2F1EC] dark:bg-white/[0.075] border border-black/[0.06] dark:border-white/[0.08] shrink-0"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailViewMode === 'single'}
+                data-classic-detail-mode="single"
+                onClick={() => onChangeDetailViewMode('single')}
+                className={`px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
+                  detailViewMode === 'single'
+                    ? 'bg-white dark:bg-[#2C2C32] text-[#18181B] dark:text-[#F4F3EF] shadow-2xs'
+                    : 'text-[#6A6862] dark:text-[#989690] hover:text-[#18181B] dark:hover:text-white'
+                }`}
+              >
+                {tr('单封', 'Single')}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailViewMode === 'thread'}
+                data-classic-detail-mode="thread"
+                onClick={() => onChangeDetailViewMode('thread')}
+                title={tr(
+                  '像 TeleMail 一样在右栏聚合查看此联系人的全部往来邮件',
+                  'View all emails with this contact in a unified thread'
+                )}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
+                  detailViewMode === 'thread'
+                    ? 'bg-white dark:bg-[#2C2C32] text-[#18181B] dark:text-[#F4F3EF] shadow-2xs'
+                    : 'text-[#6A6862] dark:text-[#989690] hover:text-[#18181B] dark:hover:text-white'
+                }`}
+              >
+                <span>{tr('聚合', 'Thread')}</span>
+                {typeof contactMessageCount === 'number' && contactMessageCount > 1 && (
+                  <span className="text-[10px] tabular-nums opacity-70">
+                    {contactMessageCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-1 ml-auto shrink-0">
@@ -940,25 +1001,115 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
             </h1>
 
             <div className="flex items-start gap-3">
-              <SenderAvatar
-                address={avatarAddr}
-                name={avatarLabel}
-                sizeClass="w-9.5 h-9.5 mt-0.5"
-                roundedClass="rounded-full"
-              />
+              {(() => {
+                const contactKey = (
+                  activeMail.sender_key ||
+                  (isOutboundDetail ? activeMail.to_address : activeMail.from_address) ||
+                  ''
+                )
+                  .trim()
+                  .toLowerCase();
+                const contactPayload = contactKey
+                  ? {
+                      senderKey: contactKey,
+                      senderName: routeDisplay.detail.senderPrimary || contactKey,
+                      senderAddress:
+                        (isOutboundDetail
+                          ? activeMail.to_address
+                          : activeMail.from_address) || contactKey,
+                    }
+                  : null;
+                return (
+                  <button
+                    type="button"
+                    disabled={!onViewContactMessages || !contactPayload}
+                    onClick={() => {
+                      if (onViewContactMessages && contactPayload) {
+                        onViewContactMessages(contactPayload);
+                      }
+                    }}
+                    title={
+                      onViewContactMessages && contactPayload
+                        ? tr('点击查看此联系人的全部邮件', 'View all emails from this contact')
+                        : undefined
+                    }
+                    className={`shrink-0 rounded-full ${
+                      onViewContactMessages && contactPayload
+                        ? 'cursor-pointer hover:opacity-85 transition-opacity'
+                        : 'cursor-default'
+                    }`}
+                  >
+                    <SenderAvatar
+                      address={avatarAddr}
+                      name={avatarLabel}
+                      sizeClass="w-9.5 h-9.5 mt-0.5"
+                      roundedClass="rounded-full"
+                    />
+                  </button>
+                );
+              })()}
 
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex items-baseline justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px] text-[#57554F] dark:text-[#A4A39D] min-w-0">
-                    <strong
-                      data-privacy="identity"
-                      className="font-semibold text-[#18181B] dark:text-[#F4F3EF]"
-                    >
-                      {routeDisplay.detail.senderPrimary}
-                    </strong>
+                    {onViewContactMessages ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const contactKey = (
+                            activeMail.sender_key ||
+                            (isOutboundDetail
+                              ? activeMail.to_address
+                              : activeMail.from_address) ||
+                            ''
+                          )
+                            .trim()
+                            .toLowerCase();
+                          if (!contactKey) return;
+                          onViewContactMessages({
+                            senderKey: contactKey,
+                            senderName: routeDisplay.detail.senderPrimary || contactKey,
+                            senderAddress:
+                              (isOutboundDetail
+                                ? activeMail.to_address
+                                : activeMail.from_address) || contactKey,
+                          });
+                        }}
+                        title={tr(
+                          '点击查看此联系人的全部往来邮件',
+                          'Click to view all emails with this contact'
+                        )}
+                        className="font-semibold text-[#18181B] dark:text-[#F4F3EF] hover:text-tg-accent-ink dark:hover:text-tg-accent-soft hover:underline underline-offset-2 transition-colors cursor-pointer text-left"
+                      >
+                        <span data-privacy="identity">
+                          {routeDisplay.detail.senderPrimary}
+                        </span>
+                      </button>
+                    ) : (
+                      <strong
+                        data-privacy="identity"
+                        className="font-semibold text-[#18181B] dark:text-[#F4F3EF]"
+                      >
+                        {routeDisplay.detail.senderPrimary}
+                      </strong>
+                    )}
                     {isFromFeedbackBot && (
                       <span className="px-1.5 py-[0.5px] rounded-[4px] bg-black/[0.06] text-[#484641] dark:bg-white/[0.10] dark:text-[#D4D2CC] text-[9.5px] font-bold tracking-wider uppercase">
                         BOT
+                      </span>
+                    )}
+                    {activeMail.sender_blocked && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-[0.5px] rounded bg-rose-500/12 text-rose-600 dark:text-rose-400 text-[10px] font-semibold">
+                        <span>{tr('已屏蔽', 'Blocked')}</span>
+                        {onUnblockSender && activeMail.sender_key && (
+                          <button
+                            type="button"
+                            onClick={() => onUnblockSender(activeMail.sender_key!)}
+                            className="underline underline-offset-2 hover:text-rose-700 dark:hover:text-rose-300 cursor-pointer"
+                          >
+                            {tr('解除', 'Unblock')}
+                          </button>
+                        )}
                       </span>
                     )}
                     {routeDisplay.detail.senderEmail && (

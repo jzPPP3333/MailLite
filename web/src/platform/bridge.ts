@@ -36,6 +36,7 @@ export interface HostPrefsUpdate {
   language?: 'zh' | 'en';
   theme?: 'light' | 'dark' | 'system';
   route?: '/' | '/tg';
+  classic_layout?: 'floating-paper' | 'tri-islands';
 }
 
 export interface HostNavigatePayload {
@@ -63,6 +64,7 @@ let dragHandlerInstalled = false;
 
 let hostFullscreenSyncInstalled = false;
 let lastSyncedHostRoute: '/' | '/tg' | null = null;
+let lastSyncedHostClassicLayout: 'floating-paper' | 'tri-islands' | null = null;
 
 function postNativeWindowMessage(message: string): boolean {
   if (typeof window === 'undefined' || window !== window.top) return false;
@@ -234,6 +236,17 @@ export function syncHostRoute(route: '/' | '/tg'): void {
     if (lastSyncedHostRoute === route) return;
     lastSyncedHostRoute = route;
     void updateHostPrefs({ route });
+  });
+}
+
+export function syncHostClassicLayout(
+  classicLayout: 'floating-paper' | 'tri-islands'
+): void {
+  void initPlatformBridge().then((st) => {
+    if (!st.is_host) return;
+    if (lastSyncedHostClassicLayout === classicLayout) return;
+    lastSyncedHostClassicLayout = classicLayout;
+    void updateHostPrefs({ classic_layout: classicLayout });
   });
 }
 

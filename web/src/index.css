@@ -85,12 +85,21 @@
 }
 
 @media (min-width: 768px) {
-  /* 经典三岛工作台 (/)：四周保持均匀对称的 10px (p-2.5) 呼吸边距，交通灯原位居中内嵌于最左侧岛的 h-14 顶栏 */
+  /* 经典三栏工作台 (/)：
+     - 默认「悬浮信纸」贴边态 (p-0)：原生交通灯对齐 left=16pt, centerY=28pt（右缘 68px），顶栏 padding-left: 80px 留出 12px 舒适呼吸距；
+     - 「经典三岛」外框态 (p-2.5 / 10px 边距)：原生交通灯对齐 left=22pt, centerY=38pt（相对左岛右缘 64px），顶栏 padding-left: 74px 留出 10px 呼吸距 */
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-classic-sidebar {
     width: 280px;
   }
 
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-classic-sidebar-topbar {
+    padding-left: 80px;
+    padding-right: 10px;
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)
+    [data-classic-layout="tri-islands"]
+    .desktop-classic-sidebar-topbar {
     padding-left: 74px;
     padding-right: 10px;
   }
@@ -115,7 +124,7 @@ html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-modal-top
   padding-left: 84px;
 }
 
-html.maillite-route-classic.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-modal-topbar {
+html.maillite-route-classic[data-mh-classic-layout="tri-islands"].maillite-desktop-macos:not(.maillite-desktop-fullscreen) .desktop-modal-topbar {
   height: 66px;
   padding-top: 10px;
   padding-left: 88px;
@@ -308,6 +317,119 @@ html.dark[data-mh-pane-animating="1"] .pane-quiet-scrollbar::-webkit-scrollbar-t
   scrollbar-width: none;
 }
 
+/* 三栏邮件详情附件托盘细滚动条（仅在多图超过两行时紧贴最右缘轻柔浮现，避免 Windows 粗灰滚动槽突兀） */
+@supports not selector(::-webkit-scrollbar) {
+  .attachment-tray-scroll {
+    scrollbar-width: thin;
+  }
+}
+
+.attachment-tray-scroll::-webkit-scrollbar,
+html.maillite-desktop-windows .attachment-tray-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.attachment-tray-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.attachment-tray-scroll::-webkit-scrollbar-thumb,
+html.maillite-desktop-windows .attachment-tray-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.34);
+  border: 0;
+  border-radius: 9999px;
+}
+
+.attachment-tray-scroll::-webkit-scrollbar-thumb:hover,
+html.maillite-desktop-windows .attachment-tray-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.58);
+}
+
+.dark .attachment-tray-scroll::-webkit-scrollbar-thumb,
+html.maillite-desktop-windows.dark .attachment-tray-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border: 0;
+}
+
+.dark .attachment-tray-scroll::-webkit-scrollbar-thumb:hover,
+html.maillite-desktop-windows.dark .attachment-tray-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.30);
+}
+
+/* 邮箱详情弹窗「已绑邮箱」横向滑条：默认静默隐身零噪音，鼠标移上切换栏或滚动时浮现（固定 6px 槽位防抖动） */
+@supports not selector(::-webkit-scrollbar) {
+  .account-switcher-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+
+  .account-switcher-bar:hover .account-switcher-scroll,
+  .account-switcher-scroll[data-scrolling="1"] {
+    scrollbar-color: rgba(100, 116, 139, 0.48) transparent;
+  }
+
+  .dark .account-switcher-bar:hover .account-switcher-scroll,
+  .dark .account-switcher-scroll[data-scrolling="1"] {
+    scrollbar-color: rgba(255, 255, 255, 0.30) transparent;
+  }
+}
+
+.account-switcher-scroll::-webkit-scrollbar,
+html.maillite-desktop-windows .account-switcher-scroll::-webkit-scrollbar {
+  height: 6px;
+}
+
+.account-switcher-scroll::-webkit-scrollbar-track {
+  background: transparent;
+  border-radius: 9999px;
+}
+
+.account-switcher-bar:hover .account-switcher-scroll::-webkit-scrollbar-track,
+.account-switcher-scroll[data-scrolling="1"]::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.05);
+}
+
+.dark .account-switcher-bar:hover .account-switcher-scroll::-webkit-scrollbar-track,
+.dark .account-switcher-scroll[data-scrolling="1"]::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.account-switcher-scroll::-webkit-scrollbar-thumb,
+.dark .account-switcher-scroll::-webkit-scrollbar-thumb,
+html.maillite-desktop-windows .account-switcher-scroll::-webkit-scrollbar-thumb,
+html.maillite-desktop-windows.dark .account-switcher-scroll::-webkit-scrollbar-thumb {
+  background: transparent;
+  border: 0;
+  border-radius: 9999px;
+}
+
+.account-switcher-bar:hover .account-switcher-scroll::-webkit-scrollbar-thumb,
+.account-switcher-scroll[data-scrolling="1"]::-webkit-scrollbar-thumb,
+html.maillite-desktop-windows .account-switcher-bar:hover .account-switcher-scroll::-webkit-scrollbar-thumb,
+html.maillite-desktop-windows .account-switcher-scroll[data-scrolling="1"]::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.44);
+}
+
+.account-switcher-scroll::-webkit-scrollbar-thumb:hover,
+.account-switcher-scroll::-webkit-scrollbar-thumb:active,
+html.maillite-desktop-windows .account-switcher-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(71, 85, 105, 0.72);
+}
+
+.dark .account-switcher-bar:hover .account-switcher-scroll::-webkit-scrollbar-thumb,
+.dark .account-switcher-scroll[data-scrolling="1"]::-webkit-scrollbar-thumb,
+html.maillite-desktop-windows.dark .account-switcher-bar:hover .account-switcher-scroll::-webkit-scrollbar-thumb,
+html.maillite-desktop-windows.dark .account-switcher-scroll[data-scrolling="1"]::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.dark .account-switcher-scroll::-webkit-scrollbar-thumb:hover,
+.dark .account-switcher-scroll::-webkit-scrollbar-thumb:active,
+html.maillite-desktop-windows.dark .account-switcher-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.48);
+}
+
 /* ChatInbox 原生纯净无壁纸画布（日间纯白 / 夜间 macOS 深灰 #1e1e20） */
 .tg-chat-wallpaper {
   background-color: var(--color-tg-wallpaper-light);
@@ -444,10 +566,58 @@ html[data-mh-wallpaper] .tg-chat-row[data-tg-pinned="1"]::before {
   );
 }
 
+.classic-mail-row {
+  --classic-row-bg: #f7f6f3;
+  transform-origin: center center;
+  backface-visibility: hidden;
+}
+
+.dark .classic-mail-row {
+  --classic-row-bg: #19191c;
+}
+
+[data-classic-layout="tri-islands"] .classic-mail-row {
+  --classic-row-bg: #ffffff;
+}
+
+.dark [data-classic-layout="tri-islands"] .classic-mail-row {
+  --classic-row-bg: var(--color-tg-canvas);
+}
+
+.classic-mail-row[data-classic-selected="1"] {
+  --classic-row-bg: #ffffff;
+}
+
+.dark .classic-mail-row[data-classic-selected="1"] {
+  --classic-row-bg: #242428;
+}
+
+[data-classic-layout="tri-islands"] .classic-mail-row[data-classic-selected="1"] {
+  --classic-row-bg: #dceafe;
+}
+
+.dark [data-classic-layout="tri-islands"] .classic-mail-row[data-classic-selected="1"] {
+  --classic-row-bg: #20344b;
+}
+
+.classic-mail-row[data-classic-highlighted="1"] {
+  --classic-row-bg: #ffffff;
+}
+
+.dark .classic-mail-row[data-classic-highlighted="1"] {
+  --classic-row-bg: #27272c;
+}
+
 .classic-mail-row-actions {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
+  background: linear-gradient(
+    to right,
+    transparent 0%,
+    var(--classic-row-bg) 16px,
+    var(--classic-row-bg) 100%
+  );
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -503,8 +673,25 @@ html[data-mh-wallpaper] .tg-chat-row[data-tg-pinned="1"]::before {
     pointer-events: auto;
   }
 
+  .classic-mail-row:not([data-classic-selected="1"]):hover {
+    --classic-row-bg: #efeee9;
+  }
+
+  .dark .classic-mail-row:not([data-classic-selected="1"]):hover {
+    --classic-row-bg: #222226;
+  }
+
+  [data-classic-layout="tri-islands"] .classic-mail-row:not([data-classic-selected="1"]):hover {
+    --classic-row-bg: #f4f5f7;
+  }
+
+  .dark [data-classic-layout="tri-islands"] .classic-mail-row:not([data-classic-selected="1"]):hover {
+    --classic-row-bg: #2b2b2f;
+  }
+
   .classic-mail-row:hover .classic-mail-row-time {
     opacity: 0;
+    visibility: hidden;
   }
 
   .classic-mail-row:hover .classic-mail-row-actions {
@@ -515,12 +702,25 @@ html[data-mh-wallpaper] .tg-chat-row[data-tg-pinned="1"]::before {
 
   .classic-mail-row:focus-within .classic-mail-row-time {
     opacity: 0;
+    visibility: hidden;
   }
 
   .classic-mail-row:focus-within .classic-mail-row-actions {
     opacity: 1;
     visibility: visible;
     pointer-events: auto;
+  }
+
+  /* 滚动期间与 /tg 保持一致：抑制悬停快捷条误触闪烁，滚停即恢复 */
+  .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:hover .classic-mail-row-actions {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:hover .classic-mail-row-time {
+    opacity: 1;
+    visibility: visible;
   }
 }
 
@@ -2492,6 +2692,14 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .classic-sidebar-shell[data-morph-zone="1"] .classic-top-collapsible-row,
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .classic-sidebar-shell[data-collapsed="1"] .classic-top-collapsible-row,
   html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) .classic-sidebar-shell[data-collapse-preview="1"] .classic-top-collapsible-row {
+    min-width: calc(max(var(--classic-min-w, 244px), var(--classic-expanded-w, 280px)) - 91px);
+  }
+
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)[data-mh-pane-animating="1"][data-mh-pane-side="left"] [data-classic-layout="tri-islands"] .classic-top-collapsible-row,
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen)[data-mh-pane-snapping="left"] [data-classic-layout="tri-islands"] .classic-top-collapsible-row,
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) [data-classic-layout="tri-islands"] .classic-sidebar-shell[data-morph-zone="1"] .classic-top-collapsible-row,
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) [data-classic-layout="tri-islands"] .classic-sidebar-shell[data-collapsed="1"] .classic-top-collapsible-row,
+  html.maillite-desktop-macos:not(.maillite-desktop-fullscreen) [data-classic-layout="tri-islands"] .classic-sidebar-shell[data-collapse-preview="1"] .classic-top-collapsible-row {
     min-width: calc(max(var(--classic-min-w, 244px), var(--classic-expanded-w, 280px)) - 86px);
   }
 

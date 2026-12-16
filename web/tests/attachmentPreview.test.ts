@@ -14,6 +14,7 @@ import {
   partitionMessageAttachments,
   resolveAttachmentChipMeta,
   resolveAttachmentThumbPresetKey,
+  resolveAttachmentTraySizing,
   resolveBubbleTextShellState,
   resolvePreviewGallery,
   shouldInlineDisplayAttachment,
@@ -557,6 +558,44 @@ const inspectorHighMetrics = computeAttachmentThumbMetrics(200, 'inspector');
 assert(
   inspectorLowMetrics.height === 52 && inspectorHighMetrics.height === 144,
   'Inspector grid thumbnails should stay within safe [52, 144] bounds'
+);
+
+// 三栏详情与卡片内联占满全宽，气泡托盘禁用百分比避免 shrink-to-fit 竖图强制单列换行
+const detailSizing = resolveAttachmentTraySizing(
+  computeAttachmentThumbMetrics(78, 'detail'),
+  'detail'
+);
+assert(
+  detailSizing.fillWidth === true &&
+    detailSizing.imageMinWidthCss === 'min(100%, 78px)' &&
+    detailSizing.imageMaxWidthCss === 'min(100%, 137px)' &&
+    detailSizing.videoWidthCss === 'min(100%, 125px)',
+  'Detail attachment tray should fill available reading pane width with container-clamped bounds'
+);
+
+const cardInlineSizing = resolveAttachmentTraySizing(
+  computeAttachmentThumbMetrics(78, 'card-inline'),
+  'card-inline'
+);
+assert(
+  cardInlineSizing.fillWidth === true &&
+    cardInlineSizing.imageMinWidthCss === 'min(100%, 78px)',
+  'Card-inline attachment tray should also fill container width cleanly'
+);
+
+const bubbleSizing = resolveAttachmentTraySizing(
+  computeAttachmentThumbMetrics(78, 'bubble-tray'),
+  'bubble-tray'
+);
+assert(
+  bubbleSizing.fillWidth === false &&
+    !bubbleSizing.imageMinWidthCss.includes('%') &&
+    !bubbleSizing.imageMaxWidthCss.includes('%') &&
+    !bubbleSizing.videoWidthCss.includes('%') &&
+    !bubbleSizing.imageSkeletonWidthCss.includes('%') &&
+    bubbleSizing.imageMinWidthCss === 'min(calc(100vw - 48px), 78px)' &&
+    bubbleSizing.imageMaxWidthCss === 'min(calc(100vw - 48px), 137px)',
+  'Bubble tray sizing must avoid percentage constraints to prevent intrinsic single-column wrap bug'
 );
 
 console.log('attachmentPreview tests passed');

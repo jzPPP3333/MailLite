@@ -144,6 +144,19 @@ func (s *Server) handleUpdateTGPref(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if (act == "block" || act == "unblock") && s.hub != nil {
+		if accounts, aErr := s.store.ListAccounts(); aErr == nil {
+			for _, acc := range accounts {
+				if s.manager != nil {
+					s.manager.DecorateAccount(&acc)
+				}
+				s.hub.Broadcast("account_updated", acc)
+			}
+		}
+		if counts, cErr := s.store.GetOverviewCounts(); cErr == nil {
+			s.hub.Broadcast("overview_counts", counts)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"affected": affected,

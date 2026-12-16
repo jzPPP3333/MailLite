@@ -192,19 +192,23 @@ import (
 
 // resolveMacTrafficLightCoords 按当前激活的界面布局返回红黄绿交通灯的像素对齐坐标：
 //   - "/tg"（TeleMail 贴边分栏视图）：顶栏从 y=0 起、高 54px (h-13.5)，中轴线 y=27pt，左起点 x=16pt；
-//   - "/"（经典三岛收件工作台）：四周 10px 均匀衬底 + 岛顶栏高 56px (h-14)，中轴线 y=10+28=38pt，左起点 x=22pt（距左岛边 12pt）。
-func resolveMacTrafficLightCoords(route string) (left float64, centerY float64) {
+//   - "/" + "tri-islands"（经典三岛工作台）：四周 10px 均匀衬底 + 岛顶栏高 56px (h-14)，中轴线 y=10+28=38pt，左起点 x=22pt；
+//   - "/" + "floating-paper"（默认悬浮信纸贴边三栏）：四周 0px 贴边 + 顶栏高 56px (h-14)，中轴线 y=28pt，左起点 x=16pt。
+func resolveMacTrafficLightCoords(route string, classicLayout string) (left float64, centerY float64) {
 	if effectiveWindowRoute(route) == "/tg" {
 		return 16.0, 27.0
 	}
-	return 22.0, 38.0
+	if effectiveClassicLayout(classicLayout) == "tri-islands" {
+		return 22.0, 38.0
+	}
+	return 16.0, 28.0
 }
 
-func syncMacTrafficLights(win *application.WebviewWindow, route string) {
+func syncMacTrafficLights(win *application.WebviewWindow, route string, classicLayout string) {
 	if win == nil || application.Get() == nil {
 		return
 	}
-	left, centerY := resolveMacTrafficLightCoords(route)
+	left, centerY := resolveMacTrafficLightCoords(route, classicLayout)
 	application.InvokeAsync(func() {
 		ptr := win.NativeWindow()
 		if ptr == nil {

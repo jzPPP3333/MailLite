@@ -23,11 +23,14 @@ const maxEMLOnDemandAttachmentBytes = 15 * 1024 * 1024
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	accID, _ := strconv.ParseInt(q.Get("account_id"), 10, 64)
+	folderID, _ := strconv.ParseInt(q.Get("folder_id"), 10, 64)
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
 
 	items, total, err := s.store.ListMessages(store.MessageQuery{
 		AccountID: accID,
+		FolderID:  folderID,
+		SenderKey: q.Get("sender_key"),
 		Filter:    q.Get("filter"),
 		Search:    q.Get("search"),
 		Limit:     limit,

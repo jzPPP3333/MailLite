@@ -80,11 +80,12 @@ type HostState struct {
 
 // HostPrefsUpdate 为前端同步桌面/移动宿主偏好的增量更新载荷
 type HostPrefsUpdate struct {
-	CloseAction *string `json:"close_action,omitempty"`
-	Autostart   *bool   `json:"autostart,omitempty"`
-	Language    *string `json:"language,omitempty"`
-	Theme       *string `json:"theme,omitempty"`
-	Route       *string `json:"route,omitempty"`
+	CloseAction   *string `json:"close_action,omitempty"`
+	Autostart     *bool   `json:"autostart,omitempty"`
+	Language      *string `json:"language,omitempty"`
+	Theme         *string `json:"theme,omitempty"`
+	Route         *string `json:"route,omitempty"`
+	ClassicLayout *string `json:"classic_layout,omitempty"`
 }
 
 // ConnectionSwitchReq 描述切换本地托管与远程服务器模式的参数

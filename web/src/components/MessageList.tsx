@@ -27,6 +27,18 @@ import {
   Lightbulb,
   MessageCircleMore,
   Plus,
+  ArrowLeft,
+  MoreVertical,
+  Pin,
+  PinOff,
+  Archive,
+  ArchiveRestore,
+  BellOff,
+  Ban,
+  ShieldCheck,
+  Users,
+  ArrowUp,
+  Link2,
 } from 'lucide-react';
 import {
   copyText,
@@ -34,9 +46,15 @@ import {
   type MailFilter,
   type MessageSummary,
   type OverviewCounts,
+  type SenderThread,
+  type TGCategoryCounts,
+  type TGCustomFolder,
+  type TGPrefAction,
+  type TGSenderCategoryFilter,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
+import { useListDrumScroll } from '../hooks/useVerticalDockDrum';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import { parseAccountConnectionError } from '../utils/accountError';
@@ -50,10 +68,35 @@ import {
   isOfficialFeedbackEmail,
 } from '../utils/officialFeedback';
 import { shouldAutoLoadNextOnScroll } from '../utils/pagination';
+import { markQuietPaneScrolling } from '../utils/paneMotionCoordinator';
 import { formatLocalizedRelativeTime } from '../utils/time';
 import { formatOtpDisplayCode } from '../utils/classicScope';
 import type { ClassicLayoutStyle } from '../utils/classicLayoutPrefs';
 import { formatUpdateBadgeHint } from '../utils/updateAvailability';
+import {
+  formatMailTimeBucketLabel,
+  groupItemsByTimeBucket,
+  type ClassicContactDrillTarget,
+  type ClassicContactSubFilter,
+  type ClassicListViewMode,
+} from '../utils/classicContactView';
+import { isEditableContextMenuTarget } from '../utils/tgBubbleContextMenu';
+import { renderTGFolderIcon } from '../tg/TelegramFolderModal';
+import {
+  cleanPreviewText,
+  formatTGChatListTime,
+  getAvatarGradient,
+  getAvatarInitials,
+  getFolderColorStyles,
+  inferLocalSenderCategory,
+} from '../tg/tgUtils';
+import {
+  ClassicContactContextMenu,
+  ClassicMessageContextMenu,
+  resolveMessageContactIdentity,
+  type ClassicContactContextMenuState,
+  type ClassicMessageContextMenuState,
+} from './ClassicMessageContextMenu';
 import { getProviderDotColor } from './ProviderBadge';
 import { SenderAvatar } from './SenderAvatar';
 import {
@@ -98,13 +141,49 @@ interface MessageListProps {
   onToggleStar: (msg: MessageSummary) => void;
   onToggleRead?: (msg: MessageSummary) => void;
   onDeleteMessage?: (msg: MessageSummary) => void;
+  onReplyMessage?: (msg: MessageSummary) => void;
+  onReplyAllMessage?: (msg: MessageSummary) => void;
+  onForwardMessage?: (msg: MessageSummary) => void;
+  onComposeToContact?: (email: string) => void;
   onMarkAllRead: () => void;
+  onMarkSenderRead?: (senderKey: string) => void;
   onSyncAll: () => void;
   onSyncAccount?: (accountId: number) => void;
   loadingMore?: boolean;
   hasMore?: boolean;
   loadMoreFailed?: boolean;
   onLoadMore: (manual?: boolean) => void;
+  // 按联系人聚合、联系人钻取子视图与自定义文件夹分类联动
+  listViewMode?: ClassicListViewMode;
+  onChangeListViewMode?: (mode: ClassicListViewMode) => void;
+  customFolders?: TGCustomFolder[];
+  activeFolder?: TGCustomFolder | null;
+  onClearActiveFolder?: () => void;
+  onEditFolder?: (folder: TGCustomFolder) => void;
+  onOpenCreateFolder?: (initialSenderKey?: string) => void;
+  onToggleFolderMembership?: (folderId: number, senderKey: string) => void;
+  activeContact?: ClassicContactDrillTarget | null;
+  activeContactThread?: SenderThread | null;
+  contactSubFilter?: ClassicContactSubFilter;
+  onChangeContactSubFilter?: (next: ClassicContactSubFilter) => void;
+  onViewContactMessages?: (contact: ClassicContactDrillTarget) => void;
+  onOpenContactThread?: (msg: MessageSummary) => void;
+  onExitContactDrill?: () => void;
+  onOpenInTelegram?: (contact: ClassicContactDrillTarget) => void;
+  onPrefAction?: (senderKey: string, action: TGPrefAction) => void;
+  onCopyToast?: (text: string, toastLabel: string) => void;
+  contacts?: SenderThread[];
+  contactsTotal?: number;
+  contactsLoading?: boolean;
+  contactsHasMore?: boolean;
+  contactsLoadingMore?: boolean;
+  onLoadMoreContacts?: () => void;
+  contactCategory?: TGSenderCategoryFilter;
+  contactCategoryCounts?: TGCategoryCounts;
+  onChangeContactCategory?: (cat: TGSenderCategoryFilter) => void;
+  contactSortMode?: 'time' | 'unread_first' | 'volume';
+  onChangeContactSortMode?: (sort: 'time' | 'unread_first' | 'volume') => void;
+  senderThreadByKey?: ReadonlyMap<string, SenderThread>;
 }
 
 export const MessageList: React.FC<MessageListProps> = React.memo(({
@@ -142,31 +221,120 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   onToggleStar,
   onToggleRead,
   onDeleteMessage,
+  onReplyMessage,
+  onReplyAllMessage,
+  onForwardMessage,
+  onComposeToContact,
   onMarkAllRead,
+  onMarkSenderRead,
   onSyncAll,
   onSyncAccount,
   loadingMore = false,
   hasMore,
   loadMoreFailed = false,
   onLoadMore,
+  listViewMode = 'messages',
+  onChangeListViewMode,
+  customFolders = [],
+  activeFolder = null,
+  onClearActiveFolder,
+  onEditFolder,
+  onOpenCreateFolder,
+  onToggleFolderMembership,
+  activeContact = null,
+  activeContactThread = null,
+  contactSubFilter = 'all',
+  onChangeContactSubFilter,
+  onViewContactMessages,
+  onOpenContactThread,
+  onExitContactDrill,
+  onOpenInTelegram,
+  onPrefAction,
+  onCopyToast,
+  contacts = [],
+  contactsTotal = 0,
+  contactsLoading = false,
+  contactsHasMore = false,
+  contactsLoadingMore = false,
+  onLoadMoreContacts,
+  contactCategory = 'all',
+  contactCategoryCounts,
+  onChangeContactCategory,
+  contactSortMode = 'time',
+  onChangeContactSortMode,
+  senderThreadByKey,
 }) => {
   const { isEn, tr } = useI18n();
   const updateState = useUpdateAvailability();
   const updateHint = formatUpdateBadgeHint(updateState, tr);
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [copiedFeedbackAddr, setCopiedFeedbackAddr] = useState(false);
+  const [msgCtxMenu, setMsgCtxMenu] =
+    useState<ClassicMessageContextMenuState | null>(null);
+  const [contactCtxMenu, setContactCtxMenu] =
+    useState<ClassicContactContextMenuState | null>(null);
+  const [swipedMsgId, setSwipedMsgId] = useState<number | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number; id: number } | null>(
+    null
+  );
   const liteFeedbackVersion = useFeedbackVersionState();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const onLoadMoreRef = useRef(onLoadMore);
   onLoadMoreRef.current = onLoadMore;
+  const isContactListMode = !activeContact && listViewMode === 'contacts';
   const canLoadMore = (hasMore ?? messages.length < total) && messages.length < total;
+
+  const drumDepsKey = `${listViewMode}:${activeContact?.senderKey || ''}:${activeFolder?.id || 0}:${selectedFilter}:${selectedAccountId}:${messages.length}:${contacts.length}`;
+  useListDrumScroll(scrollRef, drumDepsKey, true);
+
+  const groupedMessages = React.useMemo(
+    () => groupItemsByTimeBucket(messages, (m) => m.received_at),
+    [messages]
+  );
+
+  const folderById = React.useMemo(() => {
+    const m = new Map<number, TGCustomFolder>();
+    for (const f of customFolders) m.set(f.id, f);
+    return m;
+  }, [customFolders]);
+
+  const handleOpenMsgContextMenu = (
+    e: React.MouseEvent,
+    msg: MessageSummary
+  ) => {
+    if (isEditableContextMenuTarget(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setContactCtxMenu(null);
+    setMsgCtxMenu({ anchorX: e.clientX, anchorY: e.clientY, msg });
+  };
+
+  const handleOpenContactContextMenu = (
+    e: React.MouseEvent,
+    thread: SenderThread
+  ) => {
+    if (isEditableContextMenuTarget(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setMsgCtxMenu(null);
+    setContactCtxMenu({ anchorX: e.clientX, anchorY: e.clientY, thread });
+  };
 
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = 0;
     }
-  }, [selectedAccountId, activeAccount?.id, selectedFilter]);
+    setSwipedMsgId(null);
+  }, [
+    selectedAccountId,
+    activeAccount?.id,
+    selectedFilter,
+    activeFolder?.id,
+    listViewMode,
+    activeContact?.senderKey,
+    contactSubFilter,
+  ]);
   useEffect(() => {
     if (!canLoadMore || loading || loadingMore || loadMoreFailed) return;
     const rootEl = scrollRef.current;
@@ -193,6 +361,18 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   const handleListScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
+    markQuietPaneScrolling(el);
+    if (isContactListMode) {
+      if (
+        contactsHasMore &&
+        !contactsLoading &&
+        !contactsLoadingMore &&
+        el.scrollHeight - el.scrollTop - el.clientHeight <= 200
+      ) {
+        onLoadMoreContacts?.();
+      }
+      return;
+    }
     if (
       shouldAutoLoadNextOnScroll({
         scrollTop: el.scrollTop,
@@ -484,105 +664,431 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
           )}
         </div>
 
-        {/* 桌面端方案 A 作用域主标题条（例如「工作主号 · 全部收件」+ 安静的操作图标与单账号一键复位） */}
-        <div className="hidden md:flex items-center justify-between gap-2 px-0.5">
-          <div className="flex items-center gap-1.5 min-w-0">
-            {activeAccount && onEditAccount ? (
-              <button
-                type="button"
-                onClick={() => onEditAccount(activeAccount)}
-                title={tr(
-                  `点击查看 ${activeAccount.email} 邮箱详情与配置`,
-                  `Click to view details & settings for ${activeAccount.email}`
-                )}
-                className="group inline-flex items-center gap-1.5 min-w-0 px-1 py-0.5 -ml-1 rounded-md hover:bg-black/[0.045] dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
-              >
-                <h2
-                  data-privacy="identity"
-                  className="text-[14.5px] font-semibold tracking-[-0.015em] text-[#1C1B19] dark:text-[#F2F1ED] truncate"
+        {/* 联系人钻取子视图头部（对标图 2：< 返回 + 联系人名与邮箱 + 全部/未读/星标分段 + 写信/已读/更多） */}
+        {activeContact ? (
+          <div className="rounded-[12px] bg-white/90 dark:bg-[#232327] border border-black/[0.075] dark:border-white/[0.085] p-2.5 space-y-2 shadow-[0_1px_3px_rgba(24,24,27,0.04)]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <button
+                  type="button"
+                  onClick={onExitContactDrill}
+                  title={tr('返回上一级列表 (Esc)', 'Back to previous list (Esc)')}
+                  aria-label={tr('返回上一级列表', 'Back to previous list')}
+                  className="p-1.5 -ml-0.5 rounded-lg text-[#57554F] hover:text-[#18181B] hover:bg-black/[0.06] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.09] transition-colors cursor-pointer shrink-0"
                 >
-                  {title}
-                </h2>
-                <SlidersHorizontal className="w-3 h-3 text-[#96938C] opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
-              </button>
-            ) : (
-              <h2 className="text-[14.5px] font-semibold tracking-[-0.015em] text-[#1C1B19] dark:text-[#F2F1ED] truncate">
-                {title}
-              </h2>
-            )}
-            <span className="text-[11.5px] text-[#8E8B84] dark:text-[#7E7C76] shrink-0 tabular-nums">
-              {total}
-            </span>
-          </div>
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+                <SenderAvatar
+                  address={activeContact.senderAddress || activeContact.senderKey}
+                  name={activeContact.senderName}
+                  sizeClass="w-8 h-8 shrink-0"
+                  roundedClass="rounded-full"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <h2
+                      data-privacy="identity"
+                      className="text-[13.5px] font-semibold text-[#18181B] dark:text-[#F4F3EF] truncate"
+                    >
+                      {activeContact.senderName}
+                    </h2>
+                    {(activeContactThread?.is_blocked ||
+                      messages.some((m) => m.sender_blocked)) && (
+                      <span className="shrink-0 px-1.5 py-[0.5px] rounded bg-rose-500/14 text-rose-600 dark:text-rose-400 text-[10px] font-semibold">
+                        {tr('已屏蔽', 'Blocked')}
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    data-privacy="identity"
+                    className="text-[11px] text-[#8A8780] dark:text-[#8E8C86] truncate font-mono"
+                  >
+                    {activeContact.senderAddress || activeContact.senderKey}
+                  </div>
+                </div>
+              </div>
 
-          <div className="flex items-center gap-0.5 shrink-0">
-            {activeAccount && onSelectFilter && (
-              <button
-                type="button"
-                onClick={() =>
-                  onSelectFilter(
-                    selectedFilter === 'feedback' ? 'all' : selectedFilter,
-                    0
-                  )
-                }
-                title={tr(
-                  '取消单账号限定，查看全部邮箱',
-                  'Clear account scope and view all mailboxes'
+              <div className="flex items-center gap-0.5 shrink-0">
+                {!IS_LITE_EDITION &&
+                  onComposeToContact &&
+                  activeContact.senderAddress && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onComposeToContact(activeContact.senderAddress)
+                      }
+                      title={tr('给此联系人写信', 'Compose email to contact')}
+                      className="p-1.5 rounded-lg text-[#57554F] hover:text-tg-accent-ink hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-tg-accent-soft dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                    >
+                      <SquarePen className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                {onMarkSenderRead && (
+                  <button
+                    type="button"
+                    onClick={() => onMarkSenderRead(activeContact.senderKey)}
+                    title={tr('此联系人全部标为已读', 'Mark all from contact read')}
+                    className="p-1.5 rounded-lg text-[#57554F] hover:text-[#18181B] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                  >
+                    <CheckCheck className="w-3.5 h-3.5" />
+                  </button>
                 )}
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 mr-0.5 rounded-md text-[11px] font-medium text-[#6A6862] hover:text-[#1C1B19] bg-black/[0.045] hover:bg-black/[0.08] dark:text-[#A4A39D] dark:hover:text-white dark:bg-white/[0.07] dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
-              >
-                <span>{tr('全部', 'All')}</span>
-                <X className="w-2.5 h-2.5" />
-              </button>
-            )}
-            <button
-              onClick={onMarkAllRead}
-              disabled={Boolean(
-                activeAccount &&
-                  activeAccount.unread_count === 0 &&
-                  !messages.some((m) => !m.is_read)
+                {activeContactThread && (
+                  <button
+                    type="button"
+                    onClick={(e) =>
+                      handleOpenContactContextMenu(e, activeContactThread)
+                    }
+                    title={tr('更多联系人操作', 'More contact actions')}
+                    className="p-1.5 rounded-lg text-[#57554F] hover:text-[#18181B] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                  >
+                    <MoreVertical className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              {onChangeContactSubFilter && (
+                <div
+                  role="tablist"
+                  aria-label={tr('筛选联系人邮件', 'Filter contact emails')}
+                  className="inline-flex items-center p-0.5 rounded-[8px] bg-black/[0.055] dark:bg-white/[0.07]"
+                >
+                  {(
+                    [
+                      { key: 'all', label: tr('全部', 'All') },
+                      { key: 'unread', label: tr('未读', 'Unread') },
+                      { key: 'starred', label: tr('星标', 'Starred') },
+                    ] as const
+                  ).map((tab) => {
+                    const active = contactSubFilter === tab.key;
+                    return (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => onChangeContactSubFilter(tab.key)}
+                        className={`px-2.5 py-0.5 rounded-[6px] text-[11px] font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-white text-[#18181B] shadow-2xs dark:bg-[#313137] dark:text-white'
+                            : 'text-[#6A6862] hover:text-[#18181B] dark:text-[#989690] dark:hover:text-white'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
               )}
-              title={
-                activeAccount
-                  ? activeAccount.unread_count > 0
-                    ? tr(
-                        `将此邮箱 ${activeAccount.unread_count} 封未读标为已读`,
-                        `Mark ${activeAccount.unread_count} unread in this mailbox as read`
-                      )
-                    : tr('此邮箱已全部已读', 'All emails in this mailbox are read')
-                  : tr('当前视图全部标为已读', 'Mark all as read')
-              }
-              className="p-1.5 rounded-lg text-[#73716A] hover:text-[#1C1B19] hover:bg-black/[0.05] disabled:opacity-35 disabled:pointer-events-none dark:text-[#8E8C86] dark:hover:text-white dark:hover:bg-white/[0.075] transition-colors cursor-pointer"
-            >
-              <CheckCheck className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={() => {
-                if (activeAccount && onSyncAccount) {
-                  onSyncAccount(activeAccount.id);
-                } else {
-                  onSyncAll();
-                }
-              }}
-              title={
-                activeAccount && onSyncAccount
-                  ? tr('立即同步此邮箱', 'Sync this mailbox now')
-                  : tr('立即同步全部邮箱', 'Sync all mailboxes now')
-              }
-              className="p-1.5 rounded-lg text-[#73716A] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#8E8C86] dark:hover:text-white dark:hover:bg-white/[0.075] transition-colors cursor-pointer"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${
-                  syncingAll ||
-                  (activeAccount &&
-                    (syncingSingleAccount || activeAccount.status === 'syncing'))
-                    ? 'animate-spin text-[#1C1B19] dark:text-[#F2F1ED]'
-                    : ''
-                }`}
-              />
-            </button>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {(activeContactThread?.is_blocked ||
+                  messages.some((m) => m.sender_blocked)) &&
+                  onPrefAction && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onPrefAction(activeContact.senderKey, 'unblock')
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold transition-colors cursor-pointer"
+                    >
+                      <ShieldCheck className="w-3 h-3" />
+                      <span>{tr('取消屏蔽', 'Unblock')}</span>
+                    </button>
+                  )}
+                <span className="text-[11px] text-[#8E8B84] dark:text-[#7E7C76] tabular-nums">
+                  {tr(`${total} 封往来`, `${total} msgs`)}
+                </span>
+              </div>
+            </div>
           </div>
-        </div>
+        ) : (
+          <>
+            {/* 桌面端作用域主标题条 + 「邮件 ⇄ 联系人」轻分段切换 + 安静的操作图标 */}
+            <div className="hidden md:flex items-center justify-between gap-2 px-0.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                {activeFolder ? (
+                  <button
+                    type="button"
+                    onClick={() => onEditFolder?.(activeFolder)}
+                    title={tr('点击编辑文件夹分类规则', 'Edit folder rules')}
+                    className="group inline-flex items-center gap-1.5 min-w-0 px-1 py-0.5 -ml-1 rounded-md hover:bg-black/[0.045] dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
+                  >
+                    {renderTGFolderIcon(
+                      activeFolder.icon,
+                      `w-3.5 h-3.5 shrink-0 ${getFolderColorStyles(activeFolder.color).idleIcon}`
+                    )}
+                    <h2 className="text-[14.5px] font-semibold tracking-[-0.015em] text-[#1C1B19] dark:text-[#F2F1ED] truncate">
+                      {activeFolder.name}
+                    </h2>
+                    <SlidersHorizontal className="w-3 h-3 text-[#96938C] opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                  </button>
+                ) : activeAccount && onEditAccount ? (
+                  <button
+                    type="button"
+                    onClick={() => onEditAccount(activeAccount)}
+                    title={tr(
+                      `点击查看 ${activeAccount.email} 邮箱详情与配置`,
+                      `Click to view details & settings for ${activeAccount.email}`
+                    )}
+                    className="group inline-flex items-center gap-1.5 min-w-0 px-1 py-0.5 -ml-1 rounded-md hover:bg-black/[0.045] dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
+                  >
+                    <h2
+                      data-privacy="identity"
+                      className="text-[14.5px] font-semibold tracking-[-0.015em] text-[#1C1B19] dark:text-[#F2F1ED] truncate"
+                    >
+                      {title}
+                    </h2>
+                    <SlidersHorizontal className="w-3 h-3 text-[#96938C] opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                  </button>
+                ) : (
+                  <h2 className="text-[14.5px] font-semibold tracking-[-0.015em] text-[#1C1B19] dark:text-[#F2F1ED] truncate">
+                    {title}
+                  </h2>
+                )}
+                <span className="text-[11.5px] text-[#8E8B84] dark:text-[#7E7C76] shrink-0 tabular-nums">
+                  {isContactListMode ? contactsTotal : total}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                {activeFolder && onClearActiveFolder && (
+                  <button
+                    type="button"
+                    onClick={onClearActiveFolder}
+                    title={tr('退出当前分类文件夹', 'Exit folder filter')}
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11px] font-medium text-[#6A6862] hover:text-[#1C1B19] bg-black/[0.045] hover:bg-black/[0.08] dark:text-[#A4A39D] dark:hover:text-white dark:bg-white/[0.07] dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                )}
+
+                {!activeFolder && activeAccount && onSelectFilter && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSelectFilter(
+                        selectedFilter === 'feedback' ? 'all' : selectedFilter,
+                        0
+                      )
+                    }
+                    title={tr(
+                      '取消单账号限定，查看全部邮箱',
+                      'Clear account scope and view all mailboxes'
+                    )}
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11px] font-medium text-[#6A6862] hover:text-[#1C1B19] bg-black/[0.045] hover:bg-black/[0.08] dark:text-[#A4A39D] dark:hover:text-white dark:bg-white/[0.07] dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
+                  >
+                    <span>{tr('全部', 'All')}</span>
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                )}
+
+                {onChangeListViewMode &&
+                  selectedFilter !== 'feedback' &&
+                  selectedFilter !== 'spam' &&
+                  selectedFilter !== 'sent' && (
+                    <div
+                      role="tablist"
+                      aria-label={tr('切换列表聚合方式', 'Switch list grouping')}
+                      className="inline-flex items-center p-0.5 rounded-[8px] bg-black/[0.055] dark:bg-white/[0.075]"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={listViewMode === 'messages'}
+                        onClick={() => onChangeListViewMode('messages')}
+                        className={`px-2 py-0.5 rounded-[6px] text-[11px] font-medium transition-colors cursor-pointer ${
+                          listViewMode === 'messages'
+                            ? 'bg-white text-[#18181B] shadow-2xs dark:bg-[#2B2B30] dark:text-white'
+                            : 'text-[#6A6862] hover:text-[#18181B] dark:text-[#989690] dark:hover:text-white'
+                        }`}
+                      >
+                        {tr('邮件', 'Mail')}
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={listViewMode === 'contacts'}
+                        onClick={() => onChangeListViewMode('contacts')}
+                        className={`px-2 py-0.5 rounded-[6px] text-[11px] font-medium transition-colors cursor-pointer ${
+                          listViewMode === 'contacts'
+                            ? 'bg-white text-tg-accent-ink shadow-2xs dark:bg-[#2B2B30] dark:text-tg-accent-soft'
+                            : 'text-[#6A6862] hover:text-[#18181B] dark:text-[#989690] dark:hover:text-white'
+                        }`}
+                      >
+                        {tr('联系人', 'People')}
+                      </button>
+                    </div>
+                  )}
+
+                <button
+                  onClick={onMarkAllRead}
+                  disabled={Boolean(
+                    !isContactListMode &&
+                      activeAccount &&
+                      activeAccount.unread_count === 0 &&
+                      !messages.some((m) => !m.is_read)
+                  )}
+                  title={
+                    activeAccount
+                      ? activeAccount.unread_count > 0
+                        ? tr(
+                            `将此邮箱 ${activeAccount.unread_count} 封未读标为已读`,
+                            `Mark ${activeAccount.unread_count} unread in this mailbox as read`
+                          )
+                        : tr('此邮箱已全部已读', 'All emails in this mailbox are read')
+                      : tr('当前视图全部标为已读', 'Mark all as read')
+                  }
+                  className="p-1.5 rounded-lg text-[#73716A] hover:text-[#1C1B19] hover:bg-black/[0.05] disabled:opacity-35 disabled:pointer-events-none dark:text-[#8E8C86] dark:hover:text-white dark:hover:bg-white/[0.075] transition-colors cursor-pointer"
+                >
+                  <CheckCheck className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => {
+                    if (activeAccount && onSyncAccount) {
+                      onSyncAccount(activeAccount.id);
+                    } else {
+                      onSyncAll();
+                    }
+                  }}
+                  title={
+                    activeAccount && onSyncAccount
+                      ? tr('立即同步此邮箱', 'Sync this mailbox now')
+                      : tr('立即同步全部邮箱', 'Sync all mailboxes now')
+                  }
+                  className="p-1.5 rounded-lg text-[#73716A] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#8E8C86] dark:hover:text-white dark:hover:bg-white/[0.075] transition-colors cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${
+                      syncingAll ||
+                      (activeAccount &&
+                        (syncingSingleAccount || activeAccount.status === 'syncing'))
+                        ? 'animate-spin text-[#1C1B19] dark:text-[#F2F1ED]'
+                        : ''
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {/* 移动端邮件/联系人轻切换条 */}
+            {onChangeListViewMode &&
+              selectedFilter !== 'feedback' &&
+              selectedFilter !== 'spam' &&
+              selectedFilter !== 'sent' && (
+                <div className="flex md:hidden items-center justify-between gap-2">
+                  <div className="inline-flex items-center p-0.5 rounded-[8px] bg-black/[0.055] dark:bg-white/[0.075]">
+                    <button
+                      type="button"
+                      onClick={() => onChangeListViewMode('messages')}
+                      className={`px-2.5 py-0.5 rounded-[6px] text-[11px] font-medium cursor-pointer ${
+                        listViewMode === 'messages'
+                          ? 'bg-white text-[#18181B] shadow-2xs dark:bg-[#2B2B30] dark:text-white'
+                          : 'text-[#6A6862] dark:text-[#989690]'
+                      }`}
+                    >
+                      {tr('邮件', 'Mail')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeListViewMode('contacts')}
+                      className={`px-2.5 py-0.5 rounded-[6px] text-[11px] font-medium cursor-pointer ${
+                        listViewMode === 'contacts'
+                          ? 'bg-white text-tg-accent-ink shadow-2xs dark:bg-[#2B2B30] dark:text-tg-accent-soft'
+                          : 'text-[#6A6862] dark:text-[#989690]'
+                      }`}
+                    >
+                      {tr('联系人', 'People')}
+                    </button>
+                  </div>
+                  {activeFolder && onClearActiveFolder && (
+                    <button
+                      type="button"
+                      onClick={onClearActiveFolder}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.08] text-[11px] text-[#57554F] dark:text-[#D4D2CC] cursor-pointer"
+                    >
+                      <span className="truncate max-w-[120px]">{activeFolder.name}</span>
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+
+            {/* 联系人聚合视图专属：真人/通知分类 + 排序切换 */}
+            {isContactListMode && onChangeContactCategory && (
+              <div className="flex items-center justify-between gap-1.5 px-0.5">
+                <div className="flex items-center gap-1 min-w-0">
+                  {(
+                    [
+                      {
+                        key: 'all' as const,
+                        label: tr('全部', 'All'),
+                        cnt: contactCategoryCounts?.all,
+                      },
+                      {
+                        key: 'people' as const,
+                        label: tr('真人', 'People'),
+                        cnt: contactCategoryCounts?.people,
+                      },
+                      {
+                        key: 'feeds' as const,
+                        label: tr('通知', 'Feeds'),
+                        cnt: contactCategoryCounts?.feeds,
+                      },
+                    ]
+                  ).map((pill) => {
+                    const active = contactCategory === pill.key;
+                    return (
+                      <button
+                        key={pill.key}
+                        type="button"
+                        onClick={() => onChangeContactCategory(pill.key)}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#1C1B19] text-white dark:bg-[#ECEAE3] dark:text-[#141416]'
+                            : 'bg-black/[0.05] hover:bg-black/[0.09] text-[#57554F] dark:bg-white/[0.07] dark:hover:bg-white/[0.12] dark:text-[#A4A39D]'
+                        }`}
+                      >
+                        <span>{pill.label}</span>
+                        {typeof pill.cnt === 'number' && pill.cnt > 0 && (
+                          <span className="text-[10px] opacity-75 tabular-nums">
+                            {pill.cnt}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {onChangeContactSortMode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const order: Array<'time' | 'unread_first' | 'volume'> = [
+                        'time',
+                        'unread_first',
+                        'volume',
+                      ];
+                      const next =
+                        order[(order.indexOf(contactSortMode) + 1) % order.length];
+                      onChangeContactSortMode(next);
+                    }}
+                    title={tr('点击切换联系人排序方式', 'Click to cycle contact sort order')}
+                    className="shrink-0 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-tg-accent/10 hover:bg-tg-accent/18 text-tg-accent-ink dark:bg-tg-accent/20 dark:hover:bg-tg-accent/28 dark:text-tg-accent-soft transition-colors cursor-pointer"
+                  >
+                    {contactSortMode === 'unread_first'
+                      ? tr('未读优先', 'Unread')
+                      : contactSortMode === 'volume'
+                      ? tr('往来最多', 'Volume')
+                      : tr('最近往来', 'Recent')}
+                  </button>
+                )}
+              </div>
+            )}
+          </>
+        )}
 
         {/* 仅在官方反馈 Bot 视图下呈现极简快捷操作条 */}
         {selectedFilter === 'feedback' && onSelectFilter && (
@@ -855,13 +1361,299 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
         )}
       </div>
 
-      {/* 邮件微卡列表流（严格锁定 px-3 垂直基准线，未读蓝点内置卡片中零越界） */}
+      {/* 邮件/联系人滚动列表流（接入 /tg 同款曲面滚筒景深 + 静默滚动条 + 渐变融入式悬停快捷操作 + 右键菜单） */}
       <div
         ref={scrollRef}
         onScroll={handleListScroll}
-        className="flex-1 overflow-y-auto px-3 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] space-y-1"
+        className="pane-quiet-scrollbar flex-1 overflow-y-auto px-3 pt-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] space-y-1"
       >
-        {loading && messages.length === 0 ? (
+        {isContactListMode ? (
+          contactsLoading && contacts.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400 dark:text-tg-faint">
+              {tr('正在加载联系人列表...', 'Loading contacts...')}
+            </div>
+          ) : contacts.length === 0 ? (
+            <div className="p-10 text-center flex flex-col items-center justify-center text-slate-400 dark:text-tg-faint">
+              <Users className="w-9 h-9 text-slate-300 dark:text-white/[0.18] mb-2 stroke-[1.5]" />
+              <p className="text-xs">
+                {tr('暂无匹配的联系人', 'No matching contacts')}
+              </p>
+            </div>
+          ) : (
+            <>
+              {contacts.map((thread) => {
+                const isFeedbackBot = isOfficialFeedbackEmail(
+                  thread.sender_address || thread.sender_key
+                );
+                const displayName = isFeedbackBot
+                  ? getOfficialFeedbackBotName(tr)
+                  : thread.sender_name || thread.sender_address || thread.sender_key;
+                const cat =
+                  thread.category ||
+                  inferLocalSenderCategory(
+                    thread.sender_address,
+                    thread.sender_key,
+                    thread.category_override,
+                    thread.otp_count,
+                    Boolean(thread.last_verify_url),
+                    thread.outbound_count || 0
+                  );
+                const grad = getAvatarGradient(thread.sender_key);
+                const initials = getAvatarInitials(displayName, thread.sender_address);
+                const primaryFolder =
+                  thread.folder_ids && thread.folder_ids.length > 0
+                    ? folderById.get(thread.folder_ids[0])
+                    : undefined;
+                const isPeopleUnread =
+                  thread.unread_count > 0 && cat === 'people' && !thread.is_muted;
+
+                return (
+                  <div key={thread.sender_key} data-drum-anchor="1">
+                    <div
+                      data-drum-target="1"
+                      data-classic-selected="0"
+                      onContextMenu={(e) =>
+                        handleOpenContactContextMenu(e, thread)
+                      }
+                      onClick={() =>
+                        onViewContactMessages?.({
+                          senderKey: thread.sender_key,
+                          senderName: displayName,
+                          senderAddress:
+                            thread.sender_address || thread.sender_key,
+                        })
+                      }
+                      className="classic-mail-row group px-2.5 py-2 rounded-[11px] border border-transparent hover:bg-black/[0.03] dark:hover:bg-white/[0.045] transition-colors cursor-pointer relative flex items-center gap-2.5"
+                    >
+                      <div className="relative shrink-0">
+                        <SenderAvatar
+                          address={thread.sender_address || thread.sender_key}
+                          name={isFeedbackBot ? 'MailLite' : displayName}
+                          sizeClass="w-9.5 h-9.5 shadow-2xs"
+                          roundedClass={
+                            isFeedbackBot
+                              ? 'rounded-full'
+                              : cat === 'feeds'
+                              ? 'rounded-[10px]'
+                              : 'rounded-full'
+                          }
+                          tgFallback={
+                            <div
+                              className={`w-9.5 h-9.5 ${
+                                isFeedbackBot
+                                  ? 'rounded-full'
+                                  : cat === 'feeds'
+                                  ? 'rounded-[10px]'
+                                  : 'rounded-full'
+                              } bg-gradient-to-br ${grad} flex items-center justify-center text-white font-bold text-[12.5px] shadow-2xs shrink-0`}
+                            >
+                              {initials}
+                            </div>
+                          }
+                        />
+                        {thread.is_pinned && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-white dark:bg-tg-elevated border border-black/[0.08] dark:border-white/[0.12] text-tg-accent flex items-center justify-center shadow-2xs"
+                          >
+                            <Pin className="w-2 h-2 rotate-45" />
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="relative flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span
+                              data-privacy="identity"
+                              className={`text-[13px] truncate ${
+                                thread.unread_count > 0
+                                  ? 'font-semibold text-[#18181B] dark:text-[#F4F3EF]'
+                                  : 'font-medium text-[#484641] dark:text-[#C5C3BD]'
+                              }`}
+                            >
+                              {displayName}
+                            </span>
+                            {primaryFolder && (
+                              <span
+                                className={`shrink-0 inline-flex items-center gap-0.5 px-1.5 py-[0.5px] rounded-full text-[9.5px] font-medium max-w-[74px] ${
+                                  getFolderColorStyles(primaryFolder.color).miniTag
+                                }`}
+                              >
+                                {renderTGFolderIcon(
+                                  primaryFolder.icon,
+                                  'w-2.5 h-2.5'
+                                )}
+                                <span className="truncate">{primaryFolder.name}</span>
+                              </span>
+                            )}
+                            {thread.is_muted && (
+                              <BellOff className="w-3 h-3 shrink-0 text-[#8e8e93] dark:text-tg-faint" />
+                            )}
+                            {thread.is_blocked && (
+                              <span className="shrink-0 px-1 py-[0.5px] rounded bg-rose-500/14 text-rose-600 dark:text-rose-400 text-[9.5px] font-semibold">
+                                {tr('已屏蔽', 'Blocked')}
+                              </span>
+                            )}
+                          </div>
+
+                          <span className="classic-mail-row-time text-[11px] text-[#8E8B84] dark:text-tg-subtle shrink-0 tabular-nums">
+                            {formatTGChatListTime(thread.last_received_at)}
+                          </span>
+
+                          {/* /tg 同款渐变融入式悬停快捷操作条 */}
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="classic-mail-row-actions hidden md:flex items-center gap-0.5 pl-5 absolute right-0 top-1/2 -translate-y-1/2 z-10"
+                          >
+                            {thread.unread_count > 0 && onMarkSenderRead && (
+                              <button
+                                type="button"
+                                onClick={() => onMarkSenderRead(thread.sender_key)}
+                                title={tr('标为已读', 'Mark as read')}
+                                className="p-1 rounded-md hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-tg-accent dark:text-tg-accent-soft transition-colors cursor-pointer"
+                              >
+                                <CheckCheck className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {onPrefAction && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onPrefAction(
+                                    thread.sender_key,
+                                    thread.is_pinned ? 'unpin' : 'pin'
+                                  )
+                                }
+                                title={
+                                  thread.is_pinned
+                                    ? tr('取消置顶', 'Unpin')
+                                    : tr('置顶联系人', 'Pin contact')
+                                }
+                                className="p-1 rounded-md hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white transition-colors cursor-pointer"
+                              >
+                                {thread.is_pinned ? (
+                                  <PinOff className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Pin className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
+                            {onPrefAction && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onPrefAction(
+                                    thread.sender_key,
+                                    thread.is_archived ? 'unarchive' : 'archive'
+                                  )
+                                }
+                                title={
+                                  thread.is_archived
+                                    ? tr('移出归档', 'Unarchive')
+                                    : tr('归档联系人', 'Archive')
+                                }
+                                className="p-1 rounded-md hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white transition-colors cursor-pointer"
+                              >
+                                {thread.is_archived ? (
+                                  <ArchiveRestore className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Archive className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) =>
+                                handleOpenContactContextMenu(e, thread)
+                              }
+                              title={tr('更多操作', 'More options')}
+                              className="p-1 rounded-md hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white transition-colors cursor-pointer"
+                            >
+                              <MoreVertical className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="mt-0.5 flex items-center justify-between gap-2">
+                          <div className="text-[12px] truncate flex items-center gap-1 min-w-0 text-[#73716A] dark:text-tg-subtle">
+                            {thread.last_direction === 'outbound' && (
+                              <ArrowUp className="w-3 h-3 shrink-0 opacity-75" />
+                            )}
+                            {thread.last_otp_code && (
+                              <span
+                                data-privacy="otp"
+                                className="font-mono font-semibold shrink-0 text-emerald-600 dark:text-emerald-400"
+                              >
+                                [{thread.last_otp_code}]
+                              </span>
+                            )}
+                            {!thread.last_otp_code && thread.last_verify_url && (
+                              <Link2 className="w-3 h-3 shrink-0 text-tg-accent" />
+                            )}
+                            {thread.last_has_attachments && (
+                              <Paperclip className="w-3 h-3 shrink-0 opacity-70" />
+                            )}
+                            <span data-privacy="content" className="truncate">
+                              {cleanPreviewText(thread.last_subject) ||
+                                cleanPreviewText(thread.last_snippet) ||
+                                tr('（无主题）', '(No subject)')}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="text-[10px] px-1.5 py-[0.5px] rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[#73716A] dark:text-tg-muted tabular-nums">
+                              {tr(`${thread.total_count} 封`, `${thread.total_count}`)}
+                            </span>
+                            {thread.unread_count > 0 && (
+                              <span
+                                className={`min-w-[18px] h-[18px] px-1.5 rounded-full text-[10.5px] font-semibold flex items-center justify-center tabular-nums ${
+                                  isPeopleUnread
+                                    ? 'bg-tg-accent text-white'
+                                    : 'bg-black/26 text-white dark:bg-white/24 dark:text-tg-text'
+                                }`}
+                              >
+                                {thread.unread_count > 99
+                                  ? '99+'
+                                  : thread.unread_count}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {contactsHasMore && onLoadMoreContacts && (
+                <div className="p-3 text-center">
+                  <button
+                    type="button"
+                    disabled={contactsLoadingMore}
+                    onClick={onLoadMoreContacts}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-medium text-tg-accent-ink hover:bg-tg-accent/10 dark:text-tg-accent-soft dark:hover:bg-white/[0.07] transition-colors cursor-pointer tabular-nums"
+                  >
+                    {contactsLoadingMore && (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    )}
+                    <span>
+                      {contactsLoadingMore
+                        ? tr(
+                            `正在加载更多联系人... (${contacts.length} / ${contactsTotal})`,
+                            `Loading more... (${contacts.length} / ${contactsTotal})`
+                          )
+                        : tr(
+                            `加载更多联系人 (${contacts.length} / ${contactsTotal})`,
+                            `Load more contacts (${contacts.length} / ${contactsTotal})`
+                          )}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </>
+          )
+        ) : loading && messages.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-400 dark:text-tg-faint">
             {tr('正在加载邮件列表...', 'Loading messages...')}
           </div>
@@ -1000,256 +1792,360 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
           </div>
         ) : (
           <>
-            {messages.map((msg) => {
-              const selected = selectedMessageId === msg.id;
-              const isOutbound = msg.direction === 'outbound';
-              const isPeerFeedbackBot = isOutbound
-                ? isOfficialFeedbackEmail(msg.to_address)
-                : isOfficialFeedbackEmail(msg.from_address);
-              const sender = isOutbound
-                ? `${tr('发至: ', 'To: ')}${
-                    isPeerFeedbackBot
-                      ? getOfficialFeedbackBotName(tr)
-                      : msg.to_address || tr('未知收件人', 'Unknown')
-                  }`
-                : isPeerFeedbackBot
-                ? getOfficialFeedbackBotName(tr)
-                : msg.from_name ||
-                  msg.from_address ||
-                  tr('未知发件人', 'Unknown Sender');
-              const avatarAddress = isOutbound ? msg.to_address : msg.from_address;
-              const avatarName = isPeerFeedbackBot
-                ? 'MailLite'
-                : isOutbound
-                ? msg.to_address
-                : msg.from_name;
-              const isCopied = copiedId === msg.id;
-              const shortAcc = resolveAccountCompactLabel(
-                {
-                  accountId: msg.account_id,
-                  accountEmail: msg.account_email,
-                  accountName: msg.account_name,
-                },
-                accounts
-              );
+            {groupedMessages.map((group) => (
+              <React.Fragment key={group.bucket}>
+                <div className="px-2 pt-1.5 pb-0.5 text-[11px] font-medium text-[#8E8B84] dark:text-[#7E7C76] select-none">
+                  {formatMailTimeBucketLabel(group.bucket, tr)}
+                </div>
+                {group.items.map((msg) => {
+                  const selected = selectedMessageId === msg.id;
+                  const isOutbound = msg.direction === 'outbound';
+                  const isPeerFeedbackBot = isOutbound
+                    ? isOfficialFeedbackEmail(msg.to_address)
+                    : isOfficialFeedbackEmail(msg.from_address);
+                  const sender = isOutbound
+                    ? `${tr('发至: ', 'To: ')}${
+                        isPeerFeedbackBot
+                          ? getOfficialFeedbackBotName(tr)
+                          : msg.to_address || tr('未知收件人', 'Unknown')
+                      }`
+                    : isPeerFeedbackBot
+                    ? getOfficialFeedbackBotName(tr)
+                    : msg.from_name ||
+                      msg.from_address ||
+                      tr('未知发件人', 'Unknown Sender');
+                  const avatarAddress = isOutbound ? msg.to_address : msg.from_address;
+                  const avatarName = isPeerFeedbackBot
+                    ? 'MailLite'
+                    : isOutbound
+                    ? msg.to_address
+                    : msg.from_name;
+                  const isCopied = copiedId === msg.id;
+                  const isSwiped = swipedMsgId === msg.id;
+                  const shortAcc = resolveAccountCompactLabel(
+                    {
+                      accountId: msg.account_id,
+                      accountEmail: msg.account_email,
+                      accountName: msg.account_name,
+                    },
+                    accounts
+                  );
 
-              const highlighted = highlightedMessageId === msg.id;
+                  const highlighted = highlightedMessageId === msg.id;
 
-              return (
-                <div
-                  key={msg.id}
-                  id={`classic-msg-${msg.id}`}
-                  data-msg-card-id={msg.id}
-                  data-classic-selected={selected ? '1' : '0'}
-                  data-classic-highlighted={highlighted ? '1' : '0'}
-                  onMouseEnter={() => onPrefetchMessage?.(msg)}
-                  onPointerDown={() => onPrefetchMessage?.(msg)}
-                  onClick={() => onSelectMessage(msg)}
-                  className={`classic-mail-row group px-2.5 py-2.5 rounded-[12px] border ${
-                    highlighted
-                      ? 'transition-all duration-300'
-                      : 'transition-all duration-100'
-                  } cursor-pointer relative flex items-start gap-2.5 ${
-                    highlighted
-                      ? 'bg-white border-black/[0.16] ring-2 ring-[#DC6850]/35 shadow-sm dark:bg-[#27272C] dark:border-white/[0.18] dark:ring-[#E37A63]/35'
-                      : selected
-                      ? 'bg-white border-black/[0.075] shadow-[0_1px_3px_rgba(24,24,27,0.055),0_4px_12px_rgba(24,24,27,0.025)] dark:bg-[#242428] dark:border-white/[0.09] dark:shadow-[0_2px_8px_rgba(0,0,0,0.34)]'
-                      : 'border-transparent hover:bg-black/[0.03] dark:hover:bg-white/[0.04]'
-                  }`}
-                >
-                  <SenderAvatar
-                    address={avatarAddress}
-                    name={avatarName}
-                    sizeClass="w-8.5 h-8.5 mt-0.5"
-                    roundedClass="rounded-full"
-                  />
-
-                  <div className="min-w-0 flex-1">
-                    {/* 第一行：克制暖珊瑚未读点 + 发件人 + 轻量化邮局色点标签 + 时间 */}
-                    <div className="flex items-center justify-between gap-2 mb-0.5 md:group-hover:pr-32">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        {!msg.is_read && (
-                          <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-[#DC6850] dark:bg-[#E37A63]" />
-                        )}
-                        <span
-                          data-privacy="identity"
-                          className={`text-[13px] truncate ${
-                            !msg.is_read
-                              ? 'font-semibold text-[#18181B] dark:text-[#F4F3EF]'
-                              : 'font-medium text-[#57554F] dark:text-[#A4A39D]'
-                          }`}
-                        >
-                          {sender}
-                        </span>
-                        {isPeerFeedbackBot && (
-                          <span className="shrink-0 px-1 py-[0.5px] rounded-[4px] bg-black/[0.06] text-[#484641] dark:bg-white/[0.1] dark:text-[#D4D2CC] text-[9px] font-bold tracking-wider uppercase">
-                            BOT
-                          </span>
-                        )}
-
-                        {shortAcc && !activeAccount && (
-                          <span
-                            title={msg.account_email || shortAcc}
-                            className="inline-flex items-center gap-1 text-[10.5px] text-[#8E8B84] dark:text-[#7E7C76] shrink-0 max-w-[140px] min-w-0 overflow-hidden"
-                          >
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full shrink-0 opacity-80 ${getProviderDotColor(
-                                msg.account_provider
-                              )}`}
-                            />
-                            <CompactAccountLabelText label={shortAcc} />
-                          </span>
-                        )}
-
-                        {!isOutbound &&
-                          msg.mailbox &&
-                          msg.mailbox.toUpperCase() !== 'INBOX' && (
-                            <span
-                              title={msg.mailbox}
-                              className="px-1.5 py-[0.5px] rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium shrink-0"
+                  return (
+                    <div
+                      key={msg.id}
+                      data-drum-anchor="1"
+                      className={`relative rounded-[12px] ${
+                        isSwiped ? 'overflow-hidden' : ''
+                      }`}
+                    >
+                      {/* 移动端左滑露出快捷动作底栏（对齐 /tg 手感） */}
+                      {isSwiped && (
+                        <div className="absolute inset-y-0 right-0 flex items-center gap-1 pr-1 z-10 md:hidden">
+                          {onToggleRead && !isOutbound && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleRead(msg);
+                                setSwipedMsgId(null);
+                              }}
+                              className="h-12 px-2.5 rounded-lg bg-tg-accent text-white text-[10.5px] font-semibold flex flex-col items-center justify-center cursor-pointer"
                             >
-                              {tr('垃圾箱', 'Spam')}
-                            </span>
+                              {msg.is_read ? (
+                                <Mail className="w-3.5 h-3.5" />
+                              ) : (
+                                <MailOpen className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {msg.is_read
+                                  ? tr('未读', 'Unread')
+                                  : tr('已读', 'Read')}
+                              </span>
+                            </button>
                           )}
-                      </div>
-
-                      <span className="classic-mail-row-time text-[11px] text-slate-400 dark:text-tg-subtle shrink-0 tabular-nums">
-                        {formatLocalizedRelativeTime(msg.received_at, isEn)}
-                      </span>
-                    </div>
-
-                    {/* 第二行：邮件主题 + 验证码芯片或附件/星标指示 */}
-                    <div className="flex items-center justify-between gap-2">
-                      <div
-                        data-privacy="content"
-                        className={`text-xs truncate ${
-                          !msg.is_read
-                            ? 'font-medium text-slate-800 dark:text-[#e5e5ea]'
-                            : 'text-slate-500 dark:text-tg-muted'
-                        }`}
-                      >
-                        {msg.subject || tr('（无主题）', '(No subject)')}
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {msg.otp_code ? (
                           <button
                             type="button"
-                            onClick={(e) => handleCopyOTP(e, msg)}
-                            title={tr('点击一键复制验证码', 'Click to copy OTP code')}
-                            className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-[1px] rounded-[5px] text-[10.8px] font-mono font-semibold border transition-all cursor-pointer ${
-                              isCopied
-                                ? 'bg-[#1C1B19] text-white border-[#1C1B19] dark:bg-[#ECEAE3] dark:text-[#141416] dark:border-[#ECEAE3]'
-                                : 'bg-[#F2EDE1] text-[#35332E] border-[#E4DCCB] hover:bg-[#EAE3D2] dark:bg-[#292620] dark:text-[#E5DEC9] dark:border-[#3A352A] dark:hover:bg-[#332F27]'
-                            }`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleStar(msg);
+                              setSwipedMsgId(null);
+                            }}
+                            className="h-12 px-2.5 rounded-lg bg-amber-500 text-white text-[10.5px] font-semibold flex flex-col items-center justify-center cursor-pointer"
                           >
-                            {isCopied ? (
-                              <>
-                                <Check className="w-2.5 h-2.5" />
-                                <span>{tr('已复制', 'Copied')}</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-2.5 h-2.5" />
-                                <span data-privacy="otp">{msg.otp_code}</span>
-                              </>
-                            )}
+                            <Star className="w-3.5 h-3.5" />
+                            <span>
+                              {msg.is_starred
+                                ? tr('取星', 'Unstar')
+                                : tr('星标', 'Star')}
+                            </span>
                           </button>
-                        ) : (
-                          <>
-                            {msg.has_attachments && (
-                              <Paperclip className="w-3.5 h-3.5 text-slate-400 dark:text-tg-subtle" />
-                            )}
-                            {msg.is_starred && (
-                              <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                            )}
-                          </>
-                        )}
+                          {onDeleteMessage && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteMessage(msg);
+                                setSwipedMsgId(null);
+                              }}
+                              className="h-12 px-2.5 rounded-lg bg-rose-600 text-white text-[10.5px] font-semibold flex flex-col items-center justify-center cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{tr('删除', 'Del')}</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      <div
+                        id={`classic-msg-${msg.id}`}
+                        data-drum-target="1"
+                        data-msg-card-id={msg.id}
+                        data-classic-selected={selected ? '1' : '0'}
+                        data-classic-highlighted={highlighted ? '1' : '0'}
+                        onMouseEnter={() => onPrefetchMessage?.(msg)}
+                        onPointerDown={() => onPrefetchMessage?.(msg)}
+                        onContextMenu={(e) => handleOpenMsgContextMenu(e, msg)}
+                        onTouchStart={(e) => {
+                          const t = e.touches[0];
+                          touchStartRef.current = {
+                            x: t.clientX,
+                            y: t.clientY,
+                            id: msg.id,
+                          };
+                        }}
+                        onTouchEnd={(e) => {
+                          const start = touchStartRef.current;
+                          if (!start || start.id !== msg.id) return;
+                          const end = e.changedTouches[0];
+                          const dx = end.clientX - start.x;
+                          const dy = Math.abs(end.clientY - start.y);
+                          if (dy < 30 && dx < -48) setSwipedMsgId(msg.id);
+                          else if (dy < 30 && dx > 36 && isSwiped)
+                            setSwipedMsgId(null);
+                        }}
+                        onClick={() => {
+                          if (isSwiped) {
+                            setSwipedMsgId(null);
+                            return;
+                          }
+                          onSelectMessage(msg);
+                        }}
+                        className={`classic-mail-row group px-2.5 py-2.5 rounded-[12px] border ${
+                          highlighted
+                            ? 'transition-all duration-300'
+                            : 'transition-all duration-100'
+                        } cursor-pointer relative flex items-start gap-2.5 ${
+                          isSwiped ? '-translate-x-36 md:translate-x-0' : ''
+                        } ${
+                          highlighted
+                            ? 'bg-white border-black/[0.16] ring-2 ring-[#DC6850]/35 shadow-sm dark:bg-[#27272C] dark:border-white/[0.18] dark:ring-[#E37A63]/35'
+                            : selected
+                            ? 'bg-white border-black/[0.075] shadow-[0_1px_3px_rgba(24,24,27,0.055),0_4px_12px_rgba(24,24,27,0.025)] dark:bg-[#242428] dark:border-white/[0.09] dark:shadow-[0_2px_8px_rgba(0,0,0,0.34)]'
+                            : 'border-transparent hover:bg-black/[0.03] dark:hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <SenderAvatar
+                          address={avatarAddress}
+                          name={avatarName}
+                          sizeClass="w-8.5 h-8.5 mt-0.5"
+                          roundedClass="rounded-full"
+                        />
+
+                        <div className="min-w-0 flex-1">
+                          {/* 第一行：未读点 + 发件人 + 邮局色点 + 时间 / 渐变融入式悬停快捷操作条（对齐 /tg，零文字跳动） */}
+                          <div className="relative flex items-center justify-between gap-2 mb-0.5">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              {!msg.is_read && (
+                                <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-[#DC6850] dark:bg-[#E37A63]" />
+                              )}
+                              <span
+                                data-privacy="identity"
+                                className={`text-[13px] truncate ${
+                                  !msg.is_read
+                                    ? 'font-semibold text-[#18181B] dark:text-[#F4F3EF]'
+                                    : 'font-medium text-[#57554F] dark:text-[#A4A39D]'
+                                }`}
+                              >
+                                {sender}
+                              </span>
+                              {isPeerFeedbackBot && (
+                                <span className="shrink-0 px-1 py-[0.5px] rounded-[4px] bg-black/[0.06] text-[#484641] dark:bg-white/[0.1] dark:text-[#D4D2CC] text-[9px] font-bold tracking-wider uppercase">
+                                  BOT
+                                </span>
+                              )}
+
+                              {shortAcc && !activeAccount && (
+                                <span
+                                  title={msg.account_email || shortAcc}
+                                  className="inline-flex items-center gap-1 text-[10.5px] text-[#8E8B84] dark:text-[#7E7C76] shrink-0 max-w-[140px] min-w-0 overflow-hidden"
+                                >
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full shrink-0 opacity-80 ${getProviderDotColor(
+                                      msg.account_provider
+                                    )}`}
+                                  />
+                                  <CompactAccountLabelText label={shortAcc} />
+                                </span>
+                              )}
+
+                              {msg.sender_blocked ? (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-[0.5px] rounded bg-rose-500/14 text-rose-600 dark:text-rose-400 text-[10px] font-medium shrink-0">
+                                  <Ban className="w-2.5 h-2.5" />
+                                  <span>{tr('已屏蔽', 'Blocked')}</span>
+                                </span>
+                              ) : (
+                                !isOutbound &&
+                                msg.mailbox &&
+                                msg.mailbox.toUpperCase() !== 'INBOX' && (
+                                  <span
+                                    title={msg.mailbox}
+                                    className="px-1.5 py-[0.5px] rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium shrink-0"
+                                  >
+                                    {tr('垃圾箱', 'Spam')}
+                                  </span>
+                                )
+                              )}
+                            </div>
+
+                            <span className="classic-mail-row-time text-[11px] text-slate-400 dark:text-tg-subtle shrink-0 tabular-nums">
+                              {formatLocalizedRelativeTime(msg.received_at, isEn)}
+                            </span>
+
+                            {/* /tg 同款渐变融入式悬停快捷操作条 + ⋮ 更多菜单 */}
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="classic-mail-row-actions hidden md:flex items-center gap-0.5 pl-5 absolute right-0 top-1/2 -translate-y-1/2 z-10"
+                            >
+                              {onToggleRead && !isOutbound && (
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleRead(msg)}
+                                  title={
+                                    msg.is_read
+                                      ? tr('标为未读 (U)', 'Mark Unread (U)')
+                                      : tr('标为已读 (U)', 'Mark Read (U)')
+                                  }
+                                  className="p-1 rounded-md text-[#6e6e73] hover:text-[#1d1d1f] hover:bg-black/[0.08] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
+                                >
+                                  {msg.is_read ? (
+                                    <Mail className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <MailOpen className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
+                                  )}
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => onToggleStar(msg)}
+                                title={
+                                  msg.is_starred
+                                    ? tr('取消星标 (S)', 'Unstar (S)')
+                                    : tr('加星标 (S)', 'Star (S)')
+                                }
+                                className="p-1 rounded-md text-[#6e6e73] hover:text-amber-500 hover:bg-black/[0.08] dark:text-tg-muted dark:hover:text-amber-400 dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
+                              >
+                                <Star
+                                  className={`w-3.5 h-3.5 ${
+                                    msg.is_starred
+                                      ? 'fill-amber-400 text-amber-400'
+                                      : ''
+                                  }`}
+                                />
+                              </button>
+
+                              {onDeleteMessage && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteMessage(msg)}
+                                  title={tr('删除 (#)', 'Delete (#)')}
+                                  className="p-1 rounded-md text-[#6e6e73] hover:text-rose-600 hover:bg-rose-500/12 dark:text-tg-muted dark:hover:text-rose-400 dark:hover:bg-rose-500/18 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={(e) => handleOpenMsgContextMenu(e, msg)}
+                                title={tr('更多操作（或右键邮件）', 'More options (or right-click)')}
+                                aria-label={tr('更多操作', 'More options')}
+                                className="p-1 rounded-md text-[#6e6e73] hover:text-[#1d1d1f] hover:bg-black/[0.08] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
+                              >
+                                <MoreVertical className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* 第二行：邮件主题 + 验证码芯片或附件/星标指示 */}
+                          <div className="flex items-center justify-between gap-2">
+                            <div
+                              data-privacy="content"
+                              className={`text-xs truncate ${
+                                !msg.is_read
+                                  ? 'font-medium text-slate-800 dark:text-[#e5e5ea]'
+                                  : 'text-slate-500 dark:text-tg-muted'
+                              }`}
+                            >
+                              {msg.subject || tr('（无主题）', '(No subject)')}
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {msg.otp_code ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleCopyOTP(e, msg)}
+                                  title={tr('点击一键复制验证码', 'Click to copy OTP code')}
+                                  className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-[1px] rounded-[5px] text-[10.8px] font-mono font-semibold border transition-all cursor-pointer ${
+                                    isCopied
+                                      ? 'bg-[#1C1B19] text-white border-[#1C1B19] dark:bg-[#ECEAE3] dark:text-[#141416] dark:border-[#ECEAE3]'
+                                      : 'bg-[#F2EDE1] text-[#35332E] border-[#E4DCCB] hover:bg-[#EAE3D2] dark:bg-[#292620] dark:text-[#E5DEC9] dark:border-[#3A352A] dark:hover:bg-[#332F27]'
+                                  }`}
+                                >
+                                  {isCopied ? (
+                                    <>
+                                      <Check className="w-2.5 h-2.5" />
+                                      <span>{tr('已复制', 'Copied')}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-2.5 h-2.5" />
+                                      <span data-privacy="otp">{msg.otp_code}</span>
+                                    </>
+                                  )}
+                                </button>
+                              ) : (
+                                <>
+                                  {msg.has_attachments && (
+                                    <Paperclip className="w-3.5 h-3.5 text-slate-400 dark:text-tg-subtle" />
+                                  )}
+                                  {msg.is_starred && (
+                                    <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* 第三行：单行摘要 */}
+                          {msg.snippet && (
+                            <p
+                              data-privacy="content"
+                              className="mt-0.5 text-[11.2px] text-slate-400 dark:text-tg-subtle line-clamp-1"
+                            >
+                              {msg.snippet}
+                            </p>
+                          )}
+                        </div>
                       </div>
                     </div>
-
-                    {/* 第三行：单行摘要 */}
-                    {msg.snippet && (
-                      <p
-                        data-privacy="content"
-                        className="mt-0.5 text-[11.2px] text-slate-400 dark:text-tg-subtle line-clamp-1"
-                      >
-                        {msg.snippet}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* 桌面端行悬停原地快捷操作组 */}
-                  <div
-                    onClick={(e) => e.stopPropagation()}
-                    className="classic-mail-row-actions hidden md:flex items-center gap-0.5 absolute right-2 top-1.5 bg-white dark:bg-tg-elevated border border-slate-200/95 dark:border-white/[0.12] rounded-[7px] px-1 py-0.5 shadow-xs z-10"
-                  >
-                    {msg.otp_code && (
-                      <button
-                        type="button"
-                        onClick={(e) => handleCopyOTP(e, msg)}
-                        title={tr('一键复制验证码', 'Copy OTP code')}
-                        className="px-1.5 py-0.5 rounded-[5px] bg-[#F2EDE1] hover:bg-[#EAE3D2] text-[#35332E] dark:bg-[#292620] dark:hover:bg-[#332F27] dark:text-[#E5DEC9] text-[10.5px] font-mono font-semibold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        {isCopied ? (
-                          <Check className="w-3 h-3" />
-                        ) : (
-                          <Copy className="w-3 h-3" />
-                        )}
-                        <span data-privacy="otp">{msg.otp_code}</span>
-                      </button>
-                    )}
-
-                    {onToggleRead && (
-                      <button
-                        type="button"
-                        onClick={() => onToggleRead(msg)}
-                        title={
-                          msg.is_read
-                            ? tr('标为未读 (U)', 'Mark Unread (U)')
-                            : tr('标为已读 (U)', 'Mark Read (U)')
-                        }
-                        className="p-1 rounded-[5px] text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
-                      >
-                        {msg.is_read ? (
-                          <Mail className="w-3.5 h-3.5" />
-                        ) : (
-                          <MailOpen className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => onToggleStar(msg)}
-                      title={
-                        msg.is_starred
-                          ? tr('取消星标 (S)', 'Unstar (S)')
-                          : tr('加星标 (S)', 'Star (S)')
-                      }
-                      className="p-1 rounded-[5px] text-slate-500 hover:text-amber-500 hover:bg-slate-100 dark:text-tg-muted dark:hover:text-amber-400 dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
-                    >
-                      <Star
-                        className={`w-3.5 h-3.5 ${
-                          msg.is_starred ? 'fill-amber-400 text-amber-400' : ''
-                        }`}
-                      />
-                    </button>
-
-                    {onDeleteMessage && (
-                      <button
-                        type="button"
-                        onClick={() => onDeleteMessage(msg)}
-                        title={tr('删除 (#)', 'Delete (#)')}
-                        className="p-1 rounded-[5px] text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:text-tg-muted dark:hover:text-rose-400 dark:hover:bg-rose-500/15 transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
+                  );
+                })}
+              </React.Fragment>
+            ))}
 
             {canLoadMore && (
               <div ref={loadMoreSentinelRef} className="p-3 text-center">
@@ -1292,6 +2188,64 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
           </>
         )}
       </div>
+
+      {/* 经典三栏邮件毛玻璃右键菜单（对齐 /tg tg-mac-menu 质感） */}
+      {msgCtxMenu && (
+        <ClassicMessageContextMenu
+          menu={msgCtxMenu}
+          senderThread={
+            senderThreadByKey?.get(
+              resolveMessageContactIdentity(msgCtxMenu.msg).senderKey
+            ) || null
+          }
+          customFolders={customFolders}
+          onClose={() => setMsgCtxMenu(null)}
+          onOpenMessage={onSelectMessage}
+          onReply={onReplyMessage}
+          onReplyAll={onReplyAllMessage}
+          onForward={onForwardMessage}
+          onOpenContactThread={onOpenContactThread}
+          onViewContactMessages={(c) => onViewContactMessages?.(c)}
+          onMarkSenderRead={(sk) => onMarkSenderRead?.(sk)}
+          onOpenInTelegram={onOpenInTelegram}
+          onPrefAction={(sk, act) => onPrefAction?.(sk, act)}
+          onToggleFolderMembership={(fid, sk) =>
+            onToggleFolderMembership?.(fid, sk)
+          }
+          onEditFolder={(cf) => onEditFolder?.(cf)}
+          onOpenCreateFolder={(sk) => onOpenCreateFolder?.(sk)}
+          onToggleRead={(m) => onToggleRead?.(m)}
+          onToggleStar={onToggleStar}
+          onCopyText={(text, label) => {
+            void copyText(text);
+            onCopyToast?.(text, label);
+          }}
+          onDelete={(m) => onDeleteMessage?.(m)}
+        />
+      )}
+
+      {/* 经典三栏联系人毛玻璃右键菜单 */}
+      {contactCtxMenu && (
+        <ClassicContactContextMenu
+          menu={contactCtxMenu}
+          customFolders={customFolders}
+          onClose={() => setContactCtxMenu(null)}
+          onViewContactMessages={(c) => onViewContactMessages?.(c)}
+          onComposeToContact={onComposeToContact}
+          onOpenInTelegram={onOpenInTelegram}
+          onPrefAction={(sk, act) => onPrefAction?.(sk, act)}
+          onToggleFolderMembership={(fid, sk) =>
+            onToggleFolderMembership?.(fid, sk)
+          }
+          onEditFolder={(cf) => onEditFolder?.(cf)}
+          onOpenCreateFolder={(sk) => onOpenCreateFolder?.(sk)}
+          onMarkSenderRead={(sk) => onMarkSenderRead?.(sk)}
+          onCopyText={(text, label) => {
+            void copyText(text);
+            onCopyToast?.(text, label);
+          }}
+        />
+      )}
     </section>
   );
 });

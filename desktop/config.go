@@ -39,10 +39,11 @@ type DesktopConfig struct {
 	LocalPort   int          `json:"local_port"`             // 默认 18888
 	DataDir     string       `json:"data_dir,omitempty"`     // 为空时自动使用 ~/.mailbox-hub（或便携目录 data/）
 	CloseAction string       `json:"close_action"`           // hide | destroy_webview | quit
-	Language    string       `json:"language"`               // zh | en
-	Theme       string       `json:"theme"`                  // light | dark | system
-	LastRoute   string       `json:"last_route,omitempty"`   // / | /tg
-	Bounds      WindowBounds `json:"bounds"`                 // 窗口尺寸记忆
+	Language      string       `json:"language"`                 // zh | en
+	Theme         string       `json:"theme"`                    // light | dark | system
+	LastRoute     string       `json:"last_route,omitempty"`     // / | /tg
+	ClassicLayout string       `json:"classic_layout,omitempty"` // floating-paper | tri-islands
+	Bounds        WindowBounds `json:"bounds"`                   // 窗口尺寸记忆
 }
 
 // DesktopPaths 记录当前启动解析出的配置与便携模式状态
@@ -220,6 +221,9 @@ func normalizeDesktopConfig(cfg *DesktopConfig) {
 	}
 	if cfg.Theme != "light" && cfg.Theme != "dark" && cfg.Theme != "system" {
 		cfg.Theme = "system"
+	}
+	if cfg.ClassicLayout != "" && cfg.ClassicLayout != "floating-paper" && cfg.ClassicLayout != "tri-islands" {
+		cfg.ClassicLayout = "floating-paper"
 	}
 	if cfg.Bounds.Width < 960 {
 		cfg.Bounds.Width = 1240

@@ -35,6 +35,7 @@ type SenderThread struct {
 	IsPinned            bool      `json:"is_pinned"`
 	IsMuted             bool      `json:"is_muted"`
 	IsArchived          bool      `json:"is_archived"`
+	IsBlocked           bool      `json:"is_blocked,omitempty"`
 	TotalCount          int       `json:"total_count"`
 	UnreadCount         int       `json:"unread_count"`
 	OTPCount            int       `json:"otp_count"`
@@ -147,7 +148,6 @@ type ChatBubbleMessage struct {
 	InReplyTo         string            `json:"in_reply_to,omitempty"`
 	References        string            `json:"references,omitempty"`
 	ReplyToPreview    *ChatReplyPreview `json:"reply_to_preview,omitempty"`
-	SenderKey         string            `json:"sender_key"`
 	TextBody          string            `json:"text_body"`
 	TextTruncated     bool              `json:"text_truncated"`
 	HTMLBody          string            `json:"html_body,omitempty"`
@@ -224,7 +224,7 @@ func (s *Store) UpdateSenderPrefsBatch(senderKeys []string, action string) (int,
 		}
 	} else {
 		switch act {
-		case "pin", "unpin", "mute", "unmute", "archive", "unarchive", "set_people", "set_feeds", "clear_category", "clear_scene":
+		case "pin", "unpin", "mute", "unmute", "archive", "unarchive", "block", "unblock", "set_people", "set_feeds", "clear_category", "clear_scene":
 		default:
 			return 0, errors.New("不支持的会话偏好操作")
 		}
@@ -278,6 +278,18 @@ func (s *Store) UpdateSenderPrefsBatch(senderKeys []string, action string) (int,
 				INSERT INTO sender_prefs(sender_key, is_archived, updated_at)
 				VALUES(?, 0, ?)
 				ON CONFLICT(sender_key) DO UPDATE SET is_archived = 0, updated_at = excluded.updated_at
+			`, key, now)
+		case "block":
+			_, execErr = tx.Exec(`
+				INSERT INTO sender_prefs(sender_key, is_blocked, is_pinned, updated_at)
+				VALUES(?, 1, 0, ?)
+				ON CONFLICT(sender_key) DO UPDATE SET is_blocked = 1, is_pinned = 0, pinned_at = NULL, updated_at = excluded.updated_at
+			`, key, now)
+		case "unblock":
+			_, execErr = tx.Exec(`
+				INSERT INTO sender_prefs(sender_key, is_blocked, updated_at)
+				VALUES(?, 0, ?)
+				ON CONFLICT(sender_key) DO UPDATE SET is_blocked = 0, updated_at = excluded.updated_at
 			`, key, now)
 		case "set_people":
 			_, execErr = tx.Exec(`
@@ -418,4 +430,15 @@ func (s *Store) IsSenderMuted(senderKey string) bool {
 	var muted int
 	err := s.readDB.QueryRow(`SELECT is_muted FROM sender_prefs WHERE sender_key = ?`, key).Scan(&muted)
 	return err == nil && muted != 0
+}
+
+// IsSenderBlocked 判断指定发件人是否已被用户屏蔽拉黑
+func (s *Store) IsSenderBlocked(senderKey string) bool {
+	key := strings.ToLower(strings.TrimSpace(senderKey))
+	if key == "" {
+		return false
+	}
+	var blocked int
+	err := s.readDB.QueryRow(`SELECT is_blocked FROM sender_prefs WHERE sender_key = ?`, key).Scan(&blocked)
+	return err == nil && blocked != 0
 }

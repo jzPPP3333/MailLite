@@ -74,7 +74,7 @@ assert.equal(
   'twin-islands macOS --tg-topbar-inset-x must equal padding-left + 12 + 2'
 );
 
-// 3. 经典三栏模式在拖拽走廊 (data-morph-zone="1") 同样保持 macOS 与 Web 锁宽同步
+// 3. 经典三栏模式在拖拽走廊 (data-morph-zone="1") 同样保持 macOS 与 Web 锁宽同步，且区分悬浮信纸 (80px) 与经典三岛 (74px) 交通灯左距
 assert.match(
   css,
   /\.classic-sidebar-shell\[data-morph-zone="1"\]\s+\.classic-top-collapsible-row/,
@@ -84,6 +84,32 @@ assert.match(
   css,
   /html\.maillite-desktop-macos:not\(\.maillite-desktop-fullscreen\)\s+\.classic-sidebar-shell\[data-morph-zone="1"\]\s+\.classic-top-collapsible-row/,
   'classic macOS topbar must lock min-width in data-morph-zone="1"'
+);
+
+const classicPaperTopbar = extractBlock(
+  /html\.maillite-desktop-macos:not\(\.maillite-desktop-fullscreen\)\s+\.desktop-classic-sidebar-topbar\s*\{[\s\S]*?\}/,
+  'macOS floating-paper .desktop-classic-sidebar-topbar'
+);
+assert.equal(
+  parsePxProp(classicPaperTopbar, 'padding-left', 'macOS floating-paper classic topbar'),
+  80,
+  'floating-paper macOS classic topbar must leave 80px (16 + 52 + 12px gap) for traffic lights'
+);
+
+const classicTriTopbar = extractBlock(
+  /html\.maillite-desktop-macos:not\(\.maillite-desktop-fullscreen\)\s+\[data-classic-layout="tri-islands"\]\s+\.desktop-classic-sidebar-topbar\s*\{[\s\S]*?\}/,
+  'macOS tri-islands .desktop-classic-sidebar-topbar'
+);
+assert.equal(
+  parsePxProp(classicTriTopbar, 'padding-left', 'macOS tri-islands classic topbar'),
+  74,
+  'tri-islands macOS classic topbar must keep 74px (12 + 52 + 10px gap) inside the 10px outer gutter'
+);
+
+assert.match(
+  css,
+  /html\.maillite-route-classic\[data-mh-classic-layout="tri-islands"\]\.maillite-desktop-macos:not\(\.maillite-desktop-fullscreen\)\s+\.desktop-modal-topbar/,
+  'Only tri-islands classic layout should offset modal topbar by extra 10px'
 );
 
 console.log('macTopbarInset tests passed');

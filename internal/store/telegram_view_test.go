@@ -814,3 +814,142 @@ func TestTelegramViewIsolatesSpamPromoWhileKeepingOTPFallback(t *testing.T) {
 		t.Fatalf("频道消息流数量应与频道卡片 TotalCount=3 对齐: total=%d, len=%d, err=%v", chTotal, len(chMsgs), err)
 	}
 }
+
+func TestClassicContactFolderAndBlockSender(t *testing.T) {
+	dir := t.TempDir()
+	vault := mustTestVault(t, dir)
+	st, err := Open(filepath.Join(dir, "classic_contact_block.db"), vault)
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:       "me@example.com",
+		DisplayName: "主号",
+		Provider:    "custom",
+		IMAPHost:    "imap.example.com",
+		IMAPPort:    993,
+		Password:    "secretpassword",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	if _, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         1,
+		FromName:    "Read Frog",
+		FromAddress: "updates@mail.readfrog.app",
+		ToAddress:   acc.Email,
+		Subject:     "Release #1",
+		TextBody:    "First update",
+		ReceivedAt:  now.Add(-3 * time.Minute),
+		IsRead:      false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "Sent",
+		MessageID:   "<out-rf-1@example.com>",
+		FromName:    "Me",
+		FromAddress: acc.Email,
+		ToAddress:   "updates@mail.readfrog.app",
+		Subject:     "Re: Release #1",
+		TextBody:    "Nice release!",
+		ReceivedAt:  now.Add(-2 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         2,
+		FromName:    "Noisy Promo",
+		FromAddress: "ads@noisy.shop",
+		ToAddress:   acc.Email,
+		Subject:     "Flash Sale 90% OFF",
+		TextBody:    "Buy now",
+		ReceivedAt:  now.Add(-1 * time.Minute),
+		IsRead:      false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 按 sender_key 查询该联系人全部往来邮件（含收发）
+	rfMsgs, rfTotal, err := st.ListMessages(MessageQuery{
+		SenderKey: "updates@mail.readfrog.app",
+		Limit:     20,
+	})
+	if err != nil || rfTotal != 2 || len(rfMsgs) != 2 {
+		t.Fatalf("按联系人查询应返回收发共 2 封邮件: total=%d len=%d err=%v", rfTotal, len(rfMsgs), err)
+	}
+	if rfMsgs[0].SenderKey != "updates@mail.readfrog.app" {
+		t.Fatalf("MessageSummary 应携带权威 SenderKey, got=%q", rfMsgs[0].SenderKey)
+	}
+
+	// 2. 按自定义文件夹（域名规则 + 指定联系人）查询经典三栏邮件流
+	folder, err := st.CreateTGCustomFolder(TGCustomFolderInput{
+		Name:     "阅读工具",
+		Icon:     "folder",
+		Color:    "blue",
+		Patterns: []string{"*@*.readfrog.app"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	folderMsgs, folderTotal, err := st.ListMessages(MessageQuery{
+		FolderID: folder.ID,
+		Limit:    20,
+	})
+	if err != nil || folderTotal != 2 || len(folderMsgs) != 2 {
+		t.Fatalf("按自定义文件夹查询应命中 2 封往来邮件: total=%d len=%d err=%v", folderTotal, len(folderMsgs), err)
+	}
+
+	// 3. 屏蔽发件人后：主收件箱、未读统计、TG 列表均自动隐藏，垃圾邮件箱可见并带 SenderBlocked 标记
+	if err := st.UpdateSenderPref("ads@noisy.shop", "block"); err != nil {
+		t.Fatalf("block 失败: %v", err)
+	}
+	if !st.IsSenderBlocked("ads@noisy.shop") {
+		t.Fatalf("IsSenderBlocked 应返回 true")
+	}
+
+	inboxMsgs, inboxTotal, err := st.ListMessages(MessageQuery{Filter: "all", Limit: 20})
+	if err != nil || inboxTotal != 1 || len(inboxMsgs) != 1 || inboxMsgs[0].FromAddress != "updates@mail.readfrog.app" {
+		t.Fatalf("屏蔽后主收件箱应仅剩 1 封 Read Frog: total=%d items=%+v err=%v", inboxTotal, inboxMsgs, err)
+	}
+
+	spamMsgs, spamTotal, err := st.ListMessages(MessageQuery{Filter: "spam", Limit: 20})
+	if err != nil || spamTotal != 1 || len(spamMsgs) != 1 || !spamMsgs[0].SenderBlocked {
+		t.Fatalf("屏蔽发件人邮件应落入垃圾箱并标记 SenderBlocked=true: total=%d items=%+v err=%v", spamTotal, spamMsgs, err)
+	}
+
+	counts, err := st.GetOverviewCounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.Total != 1 || counts.Unread != 1 || counts.Spam != 1 || counts.SpamUnread != 1 {
+		t.Fatalf("屏蔽后的概览计数不符预期: %+v", counts)
+	}
+
+	tgBundle, err := st.QueryTGThreadsView("sender", ThreadQuery{Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tgBundle.Total != 1 || tgBundle.Senders[0].SenderKey != "updates@mail.readfrog.app" {
+		t.Fatalf("屏蔽后 TG 默认列表应自动隐藏被屏蔽发件人: total=%d senders=%+v", tgBundle.Total, tgBundle.Senders)
+	}
+
+	// 4. 取消屏蔽后立即恢复回主收件箱
+	if err := st.UpdateSenderPref("ads@noisy.shop", "unblock"); err != nil {
+		t.Fatalf("unblock 失败: %v", err)
+	}
+	if st.IsSenderBlocked("ads@noisy.shop") {
+		t.Fatalf("unblock 后 IsSenderBlocked 应为 false")
+	}
+	inboxAfter, totalAfter, err := st.ListMessages(MessageQuery{Filter: "all", Limit: 20})
+	if err != nil || totalAfter != 2 || len(inboxAfter) != 2 {
+		t.Fatalf("取消屏蔽后主收件箱应恢复为 2 封邮件: total=%d len=%d err=%v", totalAfter, len(inboxAfter), err)
+	}
+}

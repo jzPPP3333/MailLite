@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { syncHostClassicLayout } from '../platform/bridge';
 import {
   CLASSIC_LAYOUT_AUTO_MODE_KEY,
   CLASSIC_LAYOUT_CHANGE_EVENT,
@@ -38,6 +39,7 @@ export function useClassicLayoutStyle(): {
         layoutStyle
       );
     }
+    syncHostClassicLayout(layoutStyle);
   }, [layoutStyle]);
 
   useEffect(() => {
