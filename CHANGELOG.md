@@ -8,6 +8,32 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.14] - 2026-12-16
+
+### 更新说明（简体中文）
+
+#### 新增与改进
+- **经典三栏布局风格与单账号统计**：经典三栏（`/`）新增可选布局风格，并在选中单个邮箱时按当前账号统计侧栏收件箱、未读、验证码、星标、已发送与垃圾箱角标。
+- **可自定义空态氛围面板**：`/` 与 `/tg` 未选中邮件时的空态区域新增多种可切换风格，可在外观设置中调整或关闭。
+- **优化更新蓝点检测频次与暂存重试**：收紧应用内版本更新蓝点的自动检查节奏，并改进更新包下载暂存失败后的重试机制。
+- **更新中英文 README 排版与截图**：调整仓库首页布局、精简章节结构并刷新最新界面截图。
+
+#### 问题修复
+- **修复跨行前缀误拒并支持 Steam 5 位令牌**：避免跨行文本前缀导致正常验证码被误过滤，并补齐对 Steam 5 位字母令牌的提取支持。
+
+### What's New (English)
+
+#### Added & Changed
+- **Classic Layout Styles & Per-Account Counts**: Added configurable layout styles for the classic 3-pane view (`/`) and scoped sidebar folder counts to the selected mailbox.
+- **Customizable Empty-State Mood Panel**: Added selectable empty-state styles for `/` and `/tg` in Appearance settings.
+- **Tighter Update Check Cadence & Stage Retry**: Refined automatic update badge check intervals and improved retry handling when staging update packages.
+- **Refreshed Bilingual README & Screenshots**: Updated the repository hero layout, streamlined sections, and refreshed screenshots.
+
+#### Fixed
+- **Cross-Line OTP Prefix Rejection & Steam 5-Letter Tokens**: Prevented unrelated text on preceding lines from rejecting valid OTP codes, and added extraction support for 5-letter Steam Guard tokens.
+
+---
+
 ## [v1.3.13] - 2026-12-12
 
 ### 更新说明（简体中文）
