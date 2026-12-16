@@ -1035,15 +1035,15 @@ const CommandPaletteInner: React.FC<CommandPaletteProps> = ({
             {
               id: 'cmd-updates',
               keywords:
-                'update upgrade version release mirror source auto 更新 升级 版本 下载源 镜像 自动更新',
+                'update upgrade version release auto 更新 升级 版本 自动更新',
               title: updateState.hasUpdate
-                ? `${tr('软件更新与下载源', 'Software Updates & Sources')} · ${updateShortLabel}`
-                : tr('软件更新与下载源', 'Software Updates & Sources'),
+                ? `${tr('软件更新', 'Software Updates')} · ${updateShortLabel}`
+                : tr('软件更新', 'Software Updates'),
               subtitle: updateState.hasUpdate
                 ? `${updateHint} · ${tr('点击查看更新说明与升级选项', 'Click to view release notes & upgrade')}`
                 : tr(
-                    '切换下载源、检查新版本与后台自动更新',
-                    'Switch download sources, check updates & auto-update'
+                    '检查新版本、查看更新说明与自动更新',
+                    'Check for updates, release notes & auto-update'
                   ),
               icon: (
                 <span className="relative inline-flex items-center justify-center">

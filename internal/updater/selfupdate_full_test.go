@@ -390,3 +390,61 @@ func TestStreamlinedAssetNamesAndUnifiedChecksumsFallback(t *testing.T) {
 		t.Fatalf("upgraded binary mismatch: got %q, want %q", got, newPayload)
 	}
 }
+
+func TestDesktopCheckDoesNotFallbackToCLIAssetWhenDesktopAssetMissing(t *testing.T) {
+	t.Setenv("MAILLITE_DESKTOP_MANAGED", "1")
+	origVer := config.Version
+	config.Version = "v1.3.14"
+	defer func() { config.Version = origVer }()
+
+	latestTag := "v1.3.15"
+	cliAsset := ExpectedAssetName("full", latestTag, runtime.GOOS, runtime.GOARCH)
+	releasePage := "https://github.com/jzPPP3333/MailLite/releases/tag/" + latestTag
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/jzPPP3333/MailLite/releases":
+			list := []map[string]any{
+				{
+					"tag_name":     latestTag,
+					"name":         latestTag,
+					"body":         "### 更新说明（简体中文）\n- 测试空窗期",
+					"html_url":     releasePage,
+					"published_at": "2026-12-16T14:27:37Z",
+					"assets": []map[string]any{
+						{"name": cliAsset, "size": 7246664, "browser_download_url": srv.URL + "/download/" + cliAsset},
+						{"name": "SHA256SUMS.txt", "size": 536, "browser_download_url": srv.URL + "/download/SHA256SUMS.txt"},
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(list)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	checkRes, err := CheckLatestRelease(context.Background(), CheckOptions{
+		APIBaseURL:        srv.URL,
+		AllowCustomOrigin: true,
+	})
+	if err != nil {
+		t.Fatalf("CheckLatestRelease failed: %v", err)
+	}
+	if checkRes.InstallMethod != InstallDesktop {
+		t.Fatalf("expected InstallDesktop, got %q", checkRes.InstallMethod)
+	}
+	if !checkRes.HasUpdate {
+		t.Fatalf("expected HasUpdate=true")
+	}
+	if checkRes.CanSelfUpdate {
+		t.Fatalf("expected CanSelfUpdate=false when desktop package is missing")
+	}
+	if checkRes.DesktopAssetURL != "" || checkRes.DesktopAssetSize != 0 {
+		t.Fatalf("expected empty desktop asset metadata, got url=%q size=%d", checkRes.DesktopAssetURL, checkRes.DesktopAssetSize)
+	}
+	if checkRes.DirectDownloadURL != releasePage {
+		t.Fatalf("desktop runtime must not fall back to CLI archive URL: got %q, want %q", checkRes.DirectDownloadURL, releasePage)
+	}
+}

@@ -6,16 +6,14 @@ import {
   CheckCircle2,
   Copy,
   Check,
+  Clock,
   ExternalLink,
   ShieldCheck,
   Terminal,
   Loader2,
   AlertTriangle,
   ArrowUpRight,
-  ChevronDown,
   ChevronUp,
-  Plus,
-  Trash2,
   FileText,
 } from 'lucide-react';
 import {
@@ -23,12 +21,10 @@ import {
   compareSemVerTags,
   copyText,
   formatBytes,
-  rewriteUrlWithUpdateSource,
   type InstallMethod,
   type ReleaseCheckInfo,
   type StagedUpdateInfo,
   type SystemVersionInfo,
-  type UpdateSource,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import {
@@ -38,9 +34,9 @@ import {
 import { useI18n } from '../i18n';
 import { openExternalUrl } from '../platform/bridge';
 import {
-  getLocalizedUpdateSourceName,
   OFFICIAL_GITHUB_SOURCE,
   resolveUpdateChecksumNotice,
+  resolveUpdateModalDisplay,
   sanitizeHttpsExternalUrl,
 } from '../utils/updateRelease';
 import {
@@ -55,8 +51,6 @@ export interface UpdateModalProps {
   initialVersionInfo?: SystemVersionInfo | null;
   onClose: () => void;
 }
-
-const FALLBACK_SOURCES: UpdateSource[] = [OFFICIAL_GITHUB_SOURCE];
 
 function safeHttpsUrl(
   raw?: string,
@@ -224,17 +218,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   onClose,
 }) => {
   const { isEn, tr } = useI18n();
-  const [sources, setSources] = useState<UpdateSource[]>(FALLBACK_SOURCES);
-  const [sourceId, setSourceId] = useState<string>('github');
   const [autoUpdate, setAutoUpdate] = useState<boolean>(false);
   const [canAutoUpdate, setCanAutoUpdate] = useState<boolean>(false);
   const [stagedUpdate, setStagedUpdate] = useState<StagedUpdateInfo | null>(null);
   const [savingConfig, setSavingConfig] = useState<boolean>(false);
-
-  const [customOpen, setCustomOpen] = useState<boolean>(false);
-  const [customName, setCustomName] = useState<string>('');
-  const [customBaseUrl, setCustomBaseUrl] = useState<string>('');
-  const [customErr, setCustomErr] = useState<string>('');
 
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -280,16 +267,14 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     };
   }, [clearAllTimers]);
 
-  const runCheck = useCallback(
-    async (overrideSourceId?: string) => {
+  const runCheck = useCallback(async () => {
       const seq = ++checkSeqRef.current;
       setChecking(true);
       setErrorMsg('');
       try {
-        const res = await api.checkSystemUpdate(
-          IS_LITE_EDITION ? 'github' : overrideSourceId,
-          { locale: isEn ? 'en' : 'zh' }
-        );
+        const res = await api.checkSystemUpdate(OFFICIAL_GITHUB_SOURCE.id, {
+          locale: isEn ? 'en' : 'zh',
+        });
         if (!mountedRef.current || seq !== checkSeqRef.current) return;
         publishUpdateCheckResult(res);
         setCheckResult(res);
@@ -305,7 +290,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         setErrorMsg(
           err instanceof Error
             ? err.message
-            : tr('检查更新失败，请切换下载源后重试', 'Update check failed. Try another source.')
+            : tr('检查更新失败，请稍后重试', 'Update check failed. Please try again.')
         );
         try {
           const info = await api.getSystemVersion();
@@ -319,9 +304,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           setChecking(false);
         }
       }
-    },
-    [isEn, tr]
-  );
+    }, [isEn, tr]);
 
   useEffect(() => {
     if (!open) {
@@ -335,39 +318,36 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     setRestartingTargetVer('');
     setApplying(false);
     setShowNotes(false);
-    setCustomOpen(false);
-    setCustomErr('');
     setErrorMsg('');
     if (initialVersionInfo) {
       setLocalInfo(initialVersionInfo);
     }
 
     (async () => {
-      let activeId = 'github';
       try {
         const cfg = await api.getUpdateConfig();
         if (cancelled || !mountedRef.current) return;
         publishUpdateConfig(cfg);
-        if (IS_LITE_EDITION) {
-          setSources(FALLBACK_SOURCES);
-          activeId = 'github';
-          setSourceId('github');
-        } else {
-          setSources(
-            cfg.sources && cfg.sources.length > 0 ? cfg.sources : FALLBACK_SOURCES
-          );
-          activeId = cfg.source_id || 'github';
-          setSourceId(activeId);
-        }
         setAutoUpdate(Boolean(cfg.auto_update));
         setCanAutoUpdate(Boolean(cfg.can_auto_update));
         setStagedUpdate(cfg.staged_update || null);
         setLocalInfo(cfg.runtime);
+        // 若旧版本曾保存第三方镜像源，静默恢复为 GitHub 官方源，避免后台自动更新继续走失效镜像
+        if (!IS_LITE_EDITION && cfg.source_id && cfg.source_id !== OFFICIAL_GITHUB_SOURCE.id) {
+          void api
+            .saveUpdateConfig({ source_id: OFFICIAL_GITHUB_SOURCE.id })
+            .then((nextCfg) => {
+              if (!cancelled && mountedRef.current) {
+                publishUpdateConfig(nextCfg);
+              }
+            })
+            .catch(() => {});
+        }
       } catch {
         // 兼容降级：继续执行版本检查
       }
       if (!cancelled && mountedRef.current) {
-        await runCheck(activeId);
+        await runCheck();
       }
     })();
 
@@ -402,46 +382,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     };
   }, [open, applying, restarting, onClose]);
 
-  const activeSource = useMemo(
-    () => sources.find((s) => s.id === sourceId) || sources[0] || FALLBACK_SOURCES[0],
-    [sources, sourceId]
-  );
-
-  const customSources = useMemo(
-    () => sources.filter((s) => !s.builtin),
-    [sources]
-  );
-
-  const handleSelectSource = async (nextId: string) => {
-    if (IS_LITE_EDITION) return;
-    const prevSourceId = sourceId;
-    setSourceId(nextId);
-    setSavingConfig(true);
-    setErrorMsg('');
-    try {
-      const cfg = await api.saveUpdateConfig({ source_id: nextId });
-      if (!mountedRef.current) return;
-      publishUpdateConfig(cfg);
-      setSources(cfg.sources);
-      setSourceId(cfg.source_id);
-      setAutoUpdate(Boolean(cfg.auto_update));
-      setCanAutoUpdate(Boolean(cfg.can_auto_update));
-      setStagedUpdate(cfg.staged_update || null);
-    } catch (err) {
-      if (!mountedRef.current) return;
-      setSourceId(prevSourceId);
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : tr('保存下载源失败', 'Failed to save download source')
-      );
-    } finally {
-      if (mountedRef.current) {
-        setSavingConfig(false);
-      }
-    }
-  };
-
   const handleToggleAutoUpdate = async () => {
     if (!canAutoUpdate || IS_LITE_EDITION || savingConfig || applying || restarting) {
       return;
@@ -451,7 +391,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     setSavingConfig(true);
     setErrorMsg('');
     try {
-      const cfg = await api.saveUpdateConfig({ auto_update: nextVal });
+      const cfg = await api.saveUpdateConfig({
+        auto_update: nextVal,
+        source_id: OFFICIAL_GITHUB_SOURCE.id,
+      });
       publishUpdateConfig(cfg);
       setAutoUpdate(Boolean(cfg.auto_update));
       setStagedUpdate(cfg.staged_update || null);
@@ -461,69 +404,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         err instanceof Error
           ? err.message
           : tr('保存自动更新开关失败', 'Failed to save auto-update setting')
-      );
-    } finally {
-      setSavingConfig(false);
-    }
-  };
-
-  const handleAddCustomSource = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setCustomErr('');
-    const name = customName.trim();
-    const base = customBaseUrl.trim();
-    if (!name) {
-      setCustomErr(tr('请填写下载源名称', 'Please enter a source name'));
-      return;
-    }
-    if (!base) {
-      setCustomErr(tr('请填写 HTTPS 镜像地址', 'Please enter an HTTPS mirror URL'));
-      return;
-    }
-    const newId = `custom_${Date.now().toString(36)}`;
-    const nextCustom: UpdateSource[] = [
-      ...customSources,
-      { id: newId, name, base_url: base, builtin: false },
-    ];
-    setSavingConfig(true);
-    try {
-      const cfg = await api.saveUpdateConfig({
-        custom_sources: nextCustom,
-        source_id: newId,
-      });
-      setSources(cfg.sources);
-      setSourceId(cfg.source_id);
-      setCustomName('');
-      setCustomBaseUrl('');
-      setCustomOpen(false);
-    } catch (err) {
-      setCustomErr(
-        err instanceof Error
-          ? err.message
-          : tr('添加自定义源失败', 'Failed to add custom source')
-      );
-    } finally {
-      setSavingConfig(false);
-    }
-  };
-
-  const handleDeleteCustomSource = async (delId: string) => {
-    setCustomErr('');
-    const nextCustom = customSources.filter((s) => s.id !== delId);
-    const nextActive = sourceId === delId ? 'github' : sourceId;
-    setSavingConfig(true);
-    try {
-      const cfg = await api.saveUpdateConfig({
-        custom_sources: nextCustom,
-        source_id: nextActive,
-      });
-      setSources(cfg.sources);
-      setSourceId(cfg.source_id);
-    } catch (err) {
-      setCustomErr(
-        err instanceof Error
-          ? err.message
-          : tr('删除自定义源失败', 'Failed to remove custom source')
       );
     } finally {
       setSavingConfig(false);
@@ -551,7 +431,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     setErrorMsg('');
     try {
       const res = await api.applySystemUpdate({
-        source_id: sourceId,
+        source_id: OFFICIAL_GITHUB_SOURCE.id,
       });
       if (!res.updated) {
         setApplying(false);
@@ -625,7 +505,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : tr('升级失败，请切换下载源重试或手动下载正式版', 'Update failed. Try another source or download manually.')
+          : tr('升级失败，请稍后重试或手动下载正式版', 'Update failed. Please retry or download manually.')
       );
     }
   };
@@ -639,41 +519,30 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     activeNotesRaw && selectLocalizedNotes(activeNotesRaw, isEn)
   );
 
-  // 根据当前选中的下载源，实时计算最新正式版下载直链
-  const computeLatestDownloadUrl = (): string => {
-    if (!checkResult?.latest_version) {
-      return `${GITHUB_RELEASES_URL}/latest`;
-    }
-    if (checkResult.source_id === activeSource.id && checkResult.direct_download_url) {
-      return checkResult.direct_download_url;
-    }
-    const isDesktop = info?.install_method === 'desktop';
-    const assetName = isDesktop
-      ? checkResult.desktop_asset_name || checkResult.asset_name
-      : checkResult.asset_name || checkResult.desktop_asset_name;
-    if (assetName) {
-      const rawGh = `${GITHUB_RELEASES_URL}/download/${checkResult.latest_version}/${assetName}`;
-      return rewriteUrlWithUpdateSource(rawGh, activeSource);
-    }
-    return checkResult.release_url || `${GITHUB_RELEASES_URL}/latest`;
-  };
-
-  const latestDownloadUrl = computeLatestDownloadUrl();
-
-  const isDesktopRuntime = info?.install_method === 'desktop';
-  const latestAssetSize = isDesktopRuntime
-    ? checkResult?.desktop_asset_size || checkResult?.asset_size
-    : checkResult?.asset_size || checkResult?.desktop_asset_size;
   const currentVersion = info?.current_version || '--';
   const latestVersion = checkResult?.latest_version || '--';
   const hasUpdate = Boolean(checkResult?.has_update);
-  const canSelfUpdate = Boolean(info?.can_self_update && !IS_LITE_EDITION);
   const hasStagedNewer = Boolean(
     stagedUpdate &&
       stagedUpdate.ready &&
       info?.current_version &&
       compareSemVerTags(info.current_version, stagedUpdate.version) < 0
   );
+  const {
+    isDesktopRuntime,
+    isDesktopAssetPending,
+    latestAssetSize,
+    latestDownloadUrl,
+    primaryActionMode,
+    showCliCommandSection,
+  } = resolveUpdateModalDisplay({
+    info,
+    checkResult,
+    isLite: IS_LITE_EDITION,
+    hasStagedNewer,
+    hasError: Boolean(errorMsg),
+    fallbackReleasesUrl: GITHUB_RELEASES_URL,
+  });
 
   const methodLabel = (m?: InstallMethod) => {
     switch (m) {
@@ -732,9 +601,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         '当前安装形态不支持后台原地替换，请手动升级或使用包管理器更新。',
         'Background in-place installation is unavailable for this install method.'
       );
-
-  const sourceDisplayName = (s: UpdateSource) =>
-    getLocalizedUpdateSourceName(s, isEn);
 
   const cardCls =
     'rounded-2xl border border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-[#12151c] p-4 sm:p-5';
@@ -830,153 +696,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
         {/* 主体 */}
         <div className="p-4 sm:p-5 space-y-4 overflow-y-auto text-xs">
-          {/* 1. 切换下载源（全宽卡片） */}
-          <div className={cardCls}>
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="min-w-0 space-y-1">
-                <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                  {tr('切换下载源', 'Download Source')}
-                </div>
-                <p className="text-[11.5px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  {IS_LITE_EDITION
-                    ? tr(
-                        'Lite 纯收件版仅通过浏览器直连 GitHub 官方源检查，不经第三方代理或后端外联。',
-                        'Lite edition checks releases directly from GitHub Official in your browser with zero third-party proxy or backend calls.'
-                      )
-                    : tr(
-                        '检测和下载仅使用所选来源；失败或超时不会自动切换，请手动选择其他来源重试。镜像代理由第三方提供。',
-                        'Checks and downloads only use the selected source without automatic fallback. Mirror proxies are provided by third parties.'
-                      )}
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <div className="relative">
-                  <select
-                    aria-label={tr('选择下载源', 'Select download source')}
-                    value={IS_LITE_EDITION ? 'github' : sourceId}
-                    disabled={IS_LITE_EDITION || savingConfig || applying || restarting}
-                    onChange={(e) => void handleSelectSource(e.target.value)}
-                    className="appearance-none pl-3 pr-8 py-2 rounded-xl border border-slate-200 dark:border-white/[0.12] bg-slate-50 dark:bg-[#0b0e14] text-slate-900 dark:text-slate-100 text-xs font-medium focus:outline-none focus:border-blue-500 dark:focus:border-slate-400 min-w-[164px] cursor-pointer disabled:opacity-50"
-                  >
-                    {(IS_LITE_EDITION ? FALLBACK_SOURCES : sources).map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {sourceDisplayName(s)}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
-                </div>
-
-                {!IS_LITE_EDITION && (
-                  <button
-                    type="button"
-                    disabled={applying || restarting}
-                    onClick={() => {
-                      setCustomErr('');
-                      setCustomOpen((v) => !v);
-                    }}
-                    className={primaryBtnCls}
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>{tr('添加自定义源', 'Add Custom Source')}</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* 展开的自定义源管理面板 */}
-            {!IS_LITE_EDITION && customOpen && (
-              <div className="mt-4 pt-3.5 border-t border-slate-200/80 dark:border-white/[0.08] space-y-3">
-                <form
-                  onSubmit={handleAddCustomSource}
-                  className="grid grid-cols-1 sm:grid-cols-[1fr_1.6fr_auto] gap-2 items-end"
-                >
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      {tr('源名称', 'Source Name')}
-                    </label>
-                    <input
-                      type="text"
-                      value={customName}
-                      onChange={(e) => setCustomName(e.target.value)}
-                      placeholder={tr('例如：自建加速镜像', 'e.g. Private Mirror')}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-white/[0.12] bg-slate-50 dark:bg-[#0b0e14] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-xs focus:outline-none focus:border-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      {tr(
-                        'HTTPS 镜像前缀（支持 {url} 占位符）',
-                        'HTTPS Mirror Prefix (optional {url} placeholder)'
-                      )}
-                    </label>
-                    <input
-                      type="url"
-                      value={customBaseUrl}
-                      onChange={(e) => setCustomBaseUrl(e.target.value)}
-                      placeholder="https://mirror.example.com"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-white/[0.12] bg-slate-50 dark:bg-[#0b0e14] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 font-mono text-xs focus:outline-none focus:border-blue-500"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={savingConfig}
-                    className={primaryBtnCls}
-                  >
-                    {savingConfig ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <span>{tr('添加并选用', 'Add & Use')}</span>
-                    )}
-                  </button>
-                </form>
-
-                {customErr && (
-                  <div className="text-[11px] text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    <span>{customErr}</span>
-                  </div>
-                )}
-
-                {customSources.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
-                      {tr('已添加的自定义源', 'Saved Custom Sources')}
-                    </div>
-                    <div className="space-y-1.5">
-                      {customSources.map((cs) => (
-                        <div
-                          key={cs.id}
-                          className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-[#0b0e14] border border-slate-200/70 dark:border-white/[0.06]"
-                        >
-                          <div className="min-w-0 flex items-center gap-2">
-                            <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                              {cs.name}
-                            </span>
-                            <span className="font-mono text-[11px] text-slate-400 truncate">
-                              {cs.base_url}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={savingConfig}
-                            onClick={() => void handleDeleteCustomSource(cs.id)}
-                            title={tr('删除此自定义源', 'Remove custom source')}
-                            className="p-1 rounded-md text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* 2. 当前客户端 / 服务更新主卡 */}
+          {/* 1. 当前客户端 / 服务更新主卡 */}
           <div className={`${cardCls} flex flex-col gap-4`}>
             <div className="space-y-3.5">
               <div className="flex items-center justify-between gap-2">
@@ -1094,12 +814,18 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </div>
             </div>
 
-            {/* 底部三枚主操作按钮 */}
-            <div className="grid grid-cols-3 gap-2 pt-0.5">
+            {/* 底部主操作按钮 */}
+            <div
+              className={`grid gap-2 pt-0.5 ${
+                primaryActionMode === 'desktop_manual_download'
+                  ? 'grid-cols-2'
+                  : 'grid-cols-3'
+              }`}
+            >
               <button
                 type="button"
                 disabled={checking || applying || restarting}
-                onClick={() => void runCheck(sourceId)}
+                onClick={() => void runCheck()}
                 className={secondaryBtnCls}
               >
                 <RefreshCw
@@ -1108,7 +834,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 <span className="truncate">{tr('检查更新', 'Check')}</span>
               </button>
 
-              {canSelfUpdate ? (
+              {primaryActionMode === 'self_update' && (
                 <button
                   type="button"
                   disabled={
@@ -1131,7 +857,26 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                       : tr('立即升级', 'Update Now')}
                   </span>
                 </button>
-              ) : (
+              )}
+
+              {primaryActionMode === 'desktop_asset_pending' && (
+                <button
+                  type="button"
+                  disabled
+                  title={tr(
+                    '新版本桌面安装包正在构建上传中，请稍后重新检查更新',
+                    'Desktop package is still being built and uploaded. Check again shortly.'
+                  )}
+                  className={primaryBtnCls}
+                >
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {tr('安装包准备中', 'Building...')}
+                  </span>
+                </button>
+              )}
+
+              {primaryActionMode === 'cli_command' && (
                 <button
                   type="button"
                   disabled={!info?.upgrade_command}
@@ -1156,12 +901,32 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 type="button"
                 disabled={applying || restarting}
                 onClick={() => handleOpenDownload(latestDownloadUrl)}
-                className={secondaryBtnCls}
+                className={
+                  primaryActionMode === 'desktop_manual_download'
+                    ? primaryBtnCls
+                    : secondaryBtnCls
+                }
               >
                 <Download className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{tr('下载正式版', 'Download')}</span>
+                <span className="truncate">
+                  {isDesktopAssetPending
+                    ? tr('查看发布页', 'View Release')
+                    : tr('下载正式版', 'Download')}
+                </span>
               </button>
             </div>
+
+            {isDesktopAssetPending && (
+              <div className="px-3 py-2.5 rounded-xl bg-amber-50/90 dark:bg-amber-500/[0.08] border border-amber-200/80 dark:border-amber-400/20 flex items-start gap-2 text-[11px] text-amber-800 dark:text-amber-200/90 leading-relaxed">
+                <Clock className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <span>
+                  {tr(
+                    `${latestVersion} 已发布，当前平台的桌面安装包仍在构建上传中，通常需要数分钟。请稍后点击「检查更新」，或前往 GitHub Releases 查看发布进度。`,
+                    `${latestVersion} is live, and the desktop installer for this platform is still being built and uploaded. Check again in a few minutes or view progress on GitHub Releases.`
+                  )}
+                </span>
+              </div>
+            )}
 
             {/* 次级轻入口：更新日志与官方 Releases */}
             <div className="pt-2.5 border-t border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between gap-3 text-[11.5px]">
@@ -1195,15 +960,15 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             </div>
           </div>
 
-          {/* 3. 执行态 / 验签提示 / 重启状态 */}
+          {/* 2. 执行态 / 验签提示 / 重启状态 */}
           {applying && (
             <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800/60 flex items-center gap-3 text-blue-800 dark:text-blue-200">
               <Loader2 className="w-4.5 h-4.5 animate-spin shrink-0 text-blue-600 dark:text-blue-400" />
               <div className="space-y-0.5 min-w-0">
                 <div className="font-semibold text-xs">
                   {tr(
-                    `正在通过「${sourceDisplayName(activeSource)}」下载 ${latestVersion} 并校验 SHA-256 签名...`,
-                    `Downloading ${latestVersion} via ${sourceDisplayName(activeSource)} and verifying SHA-256...`
+                    `正在从 GitHub 官方源下载 ${latestVersion} 并校验 SHA-256 签名...`,
+                    `Downloading ${latestVersion} from GitHub Official and verifying SHA-256...`
                   )}
                 </div>
                 <div className="text-[11px] opacity-85">
@@ -1252,8 +1017,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 <div className="font-medium break-words">{errorMsg}</div>
                 <div className="text-[11px] opacity-85">
                   {tr(
-                    '当前不会自动切换其他来源，请在顶部切换下载源后重试，或点击「下载正式版」手动安装。',
-                    'Automatic source switching is disabled. Pick another source above or download manually.'
+                    '请检查网络连接或系统代理后重试，也可点击「下载正式版」手动安装。',
+                    'Check your network or proxy settings and try again, or download the release manually.'
                   )}
                 </div>
               </div>
@@ -1284,9 +1049,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             </div>
           )}
 
-          {/* 5. 终端升级指引（适用于 Docker / Homebrew / 只读目录 / Lite 或失败兜底） */}
-          {info?.upgrade_command &&
-            (!canSelfUpdate || Boolean(errorMsg)) && (
+          {/* 4. 终端升级指引（仅适用于 Docker / Homebrew / 只读目录 / 独立服务端） */}
+          {showCliCommandSection && info?.upgrade_command && (
               <div className="p-3.5 rounded-2xl bg-white dark:bg-[#12151c] border border-slate-200/90 dark:border-white/[0.08] space-y-2">
                 <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-medium text-[11.5px]">
                   <Terminal className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -1325,9 +1089,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               <span>
                 {resolveUpdateChecksumNotice({
                   isLite: IS_LITE_EDITION,
-                  sourceId: activeSource.id,
-                  checksumSource:
-                    checkResult?.checksum_source || stagedUpdate?.checksum_source,
+                  sourceId: OFFICIAL_GITHUB_SOURCE.id,
+                  checksumSource: 'official',
                   isEn,
                 })}
               </span>

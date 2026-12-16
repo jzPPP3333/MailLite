@@ -5,6 +5,7 @@ import {
   isTrustedOfficialGitHubUrl,
   OFFICIAL_RELEASES_URL,
   resolveUpdateChecksumNotice,
+  resolveUpdateModalDisplay,
   sanitizeHttpsExternalUrl,
   sanitizeOfficialDownloadUrl,
   sanitizeOfficialGitHubUrl,
@@ -160,6 +161,11 @@ const runtime: UpdateRuntimeInfo = {
     '非官方域名 desktop 下载链接必须被过滤'
   );
   assert.equal(
+    result.direct_download_url,
+    'https://github.com/jzPPP3333/maillite-onlyin/releases/tag/v1.3.5',
+    '桌面端缺失桌面安装包时，直链必须回退到 Release 页面而不能错指 CLI 压缩包'
+  );
+  assert.equal(
     result.asset_url,
     'https://github.com/jzPPP3333/maillite-onlyin/releases/download/v1.3.5/maillite-onlyin-v1.3.5-darwin-arm64.tar.gz'
   );
@@ -253,6 +259,99 @@ const runtime: UpdateRuntimeInfo = {
     streamlinedRes.desktop_checksums_url,
     'https://github.com/jzPPP3333/MailLite/releases/download/v1.4.0/SHA256SUMS.txt'
   );
+}
+
+// 5. 更新弹窗状态推导：桌面端空窗期不误显「升级命令」且不回退 CLI 体积与直链
+{
+  const releasePage = 'https://github.com/jzPPP3333/MailLite/releases/tag/v1.3.15';
+  const pendingDesktop = resolveUpdateModalDisplay({
+    info: {
+      install_method: 'desktop',
+      can_self_update: false,
+      upgrade_command: 'https://github.com/jzPPP3333/MailLite/releases/latest',
+    },
+    checkResult: {
+      latest_version: 'v1.3.15',
+      has_update: true,
+      release_url: releasePage,
+      asset_name: 'maillite-full-v1.3.15-darwin-arm64.tar.gz',
+      asset_url: 'https://github.com/jzPPP3333/MailLite/releases/download/v1.3.15/maillite-full-v1.3.15-darwin-arm64.tar.gz',
+      asset_size: 7246664,
+      desktop_asset_name: 'MailLite-Full-v1.3.15-macos-arm64.dmg',
+      desktop_asset_url: undefined,
+      desktop_asset_size: 0,
+      direct_download_url: releasePage,
+    },
+  });
+  assert.equal(pendingDesktop.isDesktopAssetPending, true);
+  assert.equal(pendingDesktop.primaryActionMode, 'desktop_asset_pending');
+  assert.equal(pendingDesktop.latestAssetSize, undefined);
+  assert.equal(pendingDesktop.latestDownloadUrl, releasePage);
+  assert.equal(pendingDesktop.showCliCommandSection, false);
+
+  const readyDesktop = resolveUpdateModalDisplay({
+    info: {
+      install_method: 'desktop',
+      can_self_update: true,
+      upgrade_command: 'https://github.com/jzPPP3333/MailLite/releases/latest',
+    },
+    checkResult: {
+      latest_version: 'v1.3.15',
+      has_update: true,
+      release_url: releasePage,
+      asset_size: 7246664,
+      desktop_asset_name: 'MailLite-Full-v1.3.15-macos-arm64.dmg',
+      desktop_asset_url: 'https://github.com/jzPPP3333/MailLite/releases/download/v1.3.15/MailLite-Full-v1.3.15-macos-arm64.dmg',
+      desktop_asset_size: 18_500_000,
+      direct_download_url: 'https://github.com/jzPPP3333/MailLite/releases/download/v1.3.15/MailLite-Full-v1.3.15-macos-arm64.dmg',
+    },
+  });
+  assert.equal(readyDesktop.isDesktopAssetPending, false);
+  assert.equal(readyDesktop.primaryActionMode, 'self_update');
+  assert.equal(readyDesktop.latestAssetSize, 18_500_000);
+  assert.equal(
+    readyDesktop.latestDownloadUrl,
+    'https://github.com/jzPPP3333/MailLite/releases/download/v1.3.15/MailLite-Full-v1.3.15-macos-arm64.dmg'
+  );
+  assert.equal(readyDesktop.showCliCommandSection, false);
+
+  const readonlyDesktop = resolveUpdateModalDisplay({
+    info: {
+      install_method: 'desktop',
+      can_self_update: false,
+      upgrade_command: 'https://github.com/jzPPP3333/MailLite/releases/latest',
+    },
+    checkResult: {
+      latest_version: 'v1.3.15',
+      has_update: true,
+      release_url: releasePage,
+      desktop_asset_url: 'https://github.com/jzPPP3333/MailLite/releases/download/v1.3.15/MailLite-Full-v1.3.15-macos-arm64.dmg',
+      desktop_asset_size: 18_500_000,
+    },
+  });
+  assert.equal(readonlyDesktop.isDesktopAssetPending, false);
+  assert.equal(readonlyDesktop.primaryActionMode, 'desktop_manual_download');
+  assert.equal(readonlyDesktop.showCliCommandSection, false);
+
+  const homebrewCli = resolveUpdateModalDisplay({
+    info: {
+      install_method: 'homebrew',
+      can_self_update: false,
+      upgrade_command: 'brew update && brew upgrade maillite',
+    },
+    checkResult: {
+      latest_version: 'v1.3.15',
+      has_update: true,
+      release_url: releasePage,
+      asset_name: 'maillite-full-v1.3.15-darwin-arm64.tar.gz',
+      asset_url: 'https://github.com/jzPPP3333/MailLite/releases/download/v1.3.15/maillite-full-v1.3.15-darwin-arm64.tar.gz',
+      asset_size: 7246664,
+      direct_download_url: 'https://github.com/jzPPP3333/MailLite/releases/download/v1.3.15/maillite-full-v1.3.15-darwin-arm64.tar.gz',
+    },
+  });
+  assert.equal(homebrewCli.primaryActionMode, 'cli_command');
+  assert.equal(homebrewCli.showCliCommandSection, true);
+  assert.equal(homebrewCli.latestAssetSize, 7246664);
 }
 
 console.log('updateRelease tests passed.');

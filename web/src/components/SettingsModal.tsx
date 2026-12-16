@@ -470,8 +470,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           'Check latest releases directly from GitHub Official & download manually; zero non-IMAP outbound backend calls'
                         )
                       : tr(
-                          '支持切换官方/自定义镜像源、后台自动更新（默认关闭）与桌面端/服务端 SHA-256 验签升级',
-                          'Switch download sources, opt-in auto-update & SHA-256 verified upgrades'
+                          '支持后台自动更新（默认关闭）与桌面端/服务端 SHA-256 验签升级',
+                          'Opt-in background auto-update & SHA-256 verified upgrades'
                         )}
                   </div>
                 </div>
