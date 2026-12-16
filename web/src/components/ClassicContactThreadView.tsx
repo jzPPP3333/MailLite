@@ -795,7 +795,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
             : 'h-12.5 bg-white dark:bg-[#1F1F23] border-b border-black/[0.055] dark:border-white/[0.065]'
         } px-3.5 md:px-5 flex items-center justify-between gap-2 shrink-0 desktop-drag-region`}
       >
-        <div className="flex items-center gap-2 min-w-0 flex-1 desktop-no-drag">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={onBackMobile}
@@ -809,7 +809,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
           <div
             role="tablist"
             aria-label={tr('切换阅读模式', 'Switch reading mode')}
-            className="inline-flex items-center p-0.5 rounded-[9px] bg-[#F2F1EC] dark:bg-white/[0.075] border border-black/[0.06] dark:border-white/[0.08] shrink-0"
+            className="inline-flex items-center p-0.5 rounded-[9px] bg-[#F2F1EC] dark:bg-white/[0.075] border border-black/[0.06] dark:border-white/[0.08] shrink-0 desktop-no-drag"
           >
             <button
               type="button"
