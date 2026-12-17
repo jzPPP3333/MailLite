@@ -5652,6 +5652,9 @@ html.dark[data-mh-wallpaper="tg"] .tg-workbench-shell[data-tg-seam] .tg-stream-h
     margin: 10px 10px 4px;
     border-radius: 20px;
     height: 52px;
+    /* 覆盖 floating-left 接缝为对齐旧高度留下的 padding-top: 8px，避免内容在 52px 悬浮顶栏里整体下沉 4px */
+    padding-top: 0;
+    padding-bottom: 0;
     padding-left: 14px;
     padding-right: 10px;
     border: 1px solid rgba(15, 23, 42, 0.08);
@@ -6045,7 +6048,7 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-ma
   transition-duration: 0.12s;
 }
 .dark .classic-view-capsule {
-  background: rgba(48, 37, 32, 0.94);
+  background: rgba(42, 42, 47, 0.94);
   box-shadow: 0 4px 10px -4px rgba(0, 0, 0, 0.5);
 }
 .dark .classic-view-capsule:hover {
@@ -6072,15 +6075,15 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-ma
     inset 0 1px 0 rgba(255, 255, 255, 0.82);
 }
 .dark .classic-view-capsule-bg.is-mail {
-  background: linear-gradient(135deg, rgba(74, 53, 43, 0.96) 0%, rgba(56, 42, 35, 0.96) 100%);
+  background: linear-gradient(135deg, rgba(54, 54, 60, 0.96) 0%, rgba(44, 44, 50, 0.96) 100%);
   box-shadow:
-    inset 0 0 0 1px rgba(224, 154, 124, 0.28),
+    inset 0 0 0 1px rgba(217, 139, 106, 0.34),
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 .dark .classic-view-capsule-bg.is-contacts {
-  background: linear-gradient(135deg, rgba(43, 61, 52, 0.96) 0%, rgba(33, 48, 40, 0.96) 100%);
+  background: linear-gradient(135deg, rgba(50, 56, 54, 0.96) 0%, rgba(42, 47, 46, 0.96) 100%);
   box-shadow:
-    inset 0 0 0 1px rgba(143, 196, 168, 0.28),
+    inset 0 0 0 1px rgba(143, 196, 168, 0.32),
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 .classic-view-capsule[data-mode="mail"] .classic-view-capsule-bg.is-mail,

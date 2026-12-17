@@ -2919,7 +2919,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   return (
     <div
       data-classic-layout={classicLayoutStyle}
-      data-mh-palette="warm-paper"
+      data-mh-palette={resolvedTheme === 'light' ? 'warm-paper' : undefined}
       className={`classic-editorial-workbench h-dvh w-screen flex overflow-hidden relative desktop-workbench-shell ${
         isTriIslands
           ? 'bg-white md:bg-[#ebeef3] text-[#1d1d1f] dark:bg-tg-canvas md:dark:bg-[#111113] dark:text-tg-text md:p-2.5 md:gap-2.5'
