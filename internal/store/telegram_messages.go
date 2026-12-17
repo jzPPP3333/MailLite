@@ -44,7 +44,8 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 		where = append(where, "m.account_id = ?")
 		args = append(args, q.AccountID)
 	}
-	switch q.Filter {
+	filterNorm := strings.ToLower(strings.TrimSpace(q.Filter))
+	switch filterNorm {
 	case "unread":
 		where = append(where, "m.is_read = 0")
 	case "otp":
@@ -61,13 +62,15 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 		where = append(where, "m.otp_consumed_at = 0")
 	case "starred":
 		where = append(where, "m.is_starred = 1")
+	case "spam":
+		where = append(where, sqlSpamCondition("m"))
 	}
 	appendSearchCondition(&where, &args, q.Search)
 
 	baseWhereSQL := strings.Join(where, " AND ")
 	whereSQL := baseWhereSQL
 	hasSearch := strings.TrimSpace(q.Search) != ""
-	if !hasSearch {
+	if !hasSearch && filterNorm != "spam" {
 		whereSQL = baseWhereSQL + " AND " + sqlTGDefaultVisibleCondition("m")
 	}
 
@@ -85,7 +88,7 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 		return nil, 0, err
 	}
 	// 若用户通过全局搜索点进了仅含普通 Spam 邮件的发件人对话，自动穿透回退展示该会话内容，避免空白聊天室
-	if total == 0 && !hasSearch && strings.TrimSpace(q.SenderKey) != "" {
+	if total == 0 && !hasSearch && strings.TrimSpace(q.SenderKey) != "" && whereSQL != baseWhereSQL {
 		whereSQL = baseWhereSQL
 		if err := queryCount(whereSQL); err != nil {
 			return nil, 0, err
@@ -611,11 +614,87 @@ func (s *Store) MarkSenderRead(senderKey string, accountID int64) ([]MessageFlag
 	var ids []int64
 	for rows.Next() {
 		var id int64
-		if scanErr := rows.Scan(&id); scanErr == nil {
-			ids = append(ids, id)
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			_ = rows.Close()
+			return nil, scanErr
 		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
 	}
 	_ = rows.Close()
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return s.SetMessagesRead(ids, true)
+}
+
+// MarkSendersRead 批量将多个发件人会话内的全部未读入站邮件标为已读
+func (s *Store) MarkSendersRead(senderKeys []string, accountID int64) ([]MessageFlagTarget, error) {
+	seen := make(map[string]struct{}, len(senderKeys))
+	keys := make([]string, 0, len(senderKeys))
+	for _, raw := range senderKeys {
+		key := strings.ToLower(strings.TrimSpace(raw))
+		if key == "" {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+
+	idSeen := make(map[int64]struct{})
+	var ids []int64
+	const chunkSize = 400
+	for start := 0; start < len(keys); start += chunkSize {
+		end := start + chunkSize
+		if end > len(keys) {
+			end = len(keys)
+		}
+		chunk := keys[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, 0, len(chunk)+1)
+		for i, key := range chunk {
+			placeholders[i] = "?"
+			args = append(args, key)
+		}
+		query := fmt.Sprintf(`
+			SELECT m.id
+			FROM messages m
+			WHERE m.is_deleted = 0 AND m.is_read = 0 AND m.direction != 'outbound' AND (%s) IN (%s)
+		`, SenderKeyExpr, strings.Join(placeholders, ","))
+		if accountID > 0 {
+			query += " AND m.account_id = ?"
+			args = append(args, accountID)
+		}
+		rows, err := s.readDB.Query(query, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id int64
+			if scanErr := rows.Scan(&id); scanErr != nil {
+				_ = rows.Close()
+				return nil, scanErr
+			}
+			if _, ok := idSeen[id]; !ok {
+				idSeen[id] = struct{}{}
+				ids = append(ids, id)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -637,9 +716,15 @@ func (s *Store) MarkOTPRead(accountID int64) ([]MessageFlagTarget, error) {
 	var ids []int64
 	for rows.Next() {
 		var id int64
-		if scanErr := rows.Scan(&id); scanErr == nil {
-			ids = append(ids, id)
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			_ = rows.Close()
+			return nil, scanErr
 		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
 	}
 	_ = rows.Close()
 	if len(ids) == 0 {

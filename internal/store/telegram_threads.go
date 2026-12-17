@@ -184,7 +184,9 @@ func (s *Store) QueryTGThreadsView(mode string, q ThreadQuery) (*TGThreadsBundle
 	}
 
 	// 无全文搜索词时（最核心高频路径）：1 次 messages 聚合扫描同时算出全部会话列表、分类计数、自定义文件夹统计、归档摘要与 OTP Bot 计数
-	if strings.TrimSpace(q.Search) == "" {
+	// 垃圾箱筛选需展示默认主视图隔离的普通垃圾邮件，同时侧栏角标仍需维持不受筛选影响的全局统计
+	isSpamFilter := strings.EqualFold(strings.TrimSpace(q.Filter), "spam")
+	if strings.TrimSpace(q.Search) == "" && !isSpamFilter {
 		return s.scanSenderThreads(q, folderSnaps, folderExists, true)
 	}
 
@@ -298,9 +300,12 @@ func sortUniqueAccountIDs(ids []int64) []int64 {
 	return out
 }
 
-func (s *Store) hydrateCrossAccountIDs(threads []SenderThread) {
+func (s *Store) hydrateCrossAccountIDs(threads []SenderThread, visibleCond string) {
 	if len(threads) == 0 {
 		return
+	}
+	if strings.TrimSpace(visibleCond) == "" {
+		visibleCond = sqlTGDefaultVisibleCondition("m")
 	}
 	placeholders := make([]string, 0, len(threads))
 	args := make([]any, 0, len(threads))
@@ -325,7 +330,7 @@ func (s *Store) hydrateCrossAccountIDs(threads []SenderThread) {
 		FROM messages m
 		WHERE m.is_deleted = 0 AND %s AND (%s) IN (%s)
 		GROUP BY sender_key
-	`, SenderKeyExpr, sqlTGDefaultVisibleCondition("m"), SenderKeyExpr, strings.Join(placeholders, ","))
+	`, SenderKeyExpr, visibleCond, SenderKeyExpr, strings.Join(placeholders, ","))
 	rows, err := s.readDB.Query(query, args...)
 	if err != nil {
 		return
@@ -385,15 +390,20 @@ func (s *Store) scanSenderThreads(
 		args = append(args, q.AccountID)
 	}
 
+	filterNorm := strings.ToLower(strings.TrimSpace(q.Filter))
+	isSpamFilter := filterNorm == "spam"
 	filterSQL := ""
 	hasSearch := strings.TrimSpace(q.Search) != ""
-	if !hasSearch {
+	if isSpamFilter && !collectSidebar {
+		// 垃圾箱视图只聚合垃圾箱内邮件，计数与消息流口径保持一致
+		where = append(where, sqlSpamCondition("m"))
+	} else if !hasSearch {
 		where = append(where, sqlTGDefaultVisibleCondition("m"))
 	}
 	if !collectSidebar {
 		appendSenderThreadSearchCondition(&where, &args, q.Search)
 		var filterConds []string
-		switch q.Filter {
+		switch filterNorm {
 		case "unread":
 			filterConds = append(filterConds, "agg.unread_count > 0")
 		case "otp":
@@ -403,11 +413,14 @@ func (s *Store) scanSenderThreads(
 		}
 		// 无搜索词时严格区分主列表（未归档未屏蔽）与归档夹；有搜索词时允许全局搜出归档/已屏蔽联系人
 		if !hasSearch {
-			filterConds = append(filterConds, "COALESCE(sp.is_blocked, 0) = 0")
-			if q.Archived {
-				filterConds = append(filterConds, "COALESCE(sp.is_archived, 0) = 1")
-			} else {
-				filterConds = append(filterConds, "COALESCE(sp.is_archived, 0) = 0")
+			// 已屏蔽发件人会被归入垃圾邮件语义，在垃圾箱视图中保留展示并豁免 is_archived 隐藏，避免已归档+已屏蔽产生幽灵未读
+			if !isSpamFilter {
+				filterConds = append(filterConds, "COALESCE(sp.is_blocked, 0) = 0")
+				if q.Archived {
+					filterConds = append(filterConds, "COALESCE(sp.is_archived, 0) = 1")
+				} else {
+					filterConds = append(filterConds, "COALESCE(sp.is_archived, 0) = 0")
+				}
 			}
 		}
 		if len(filterConds) > 0 {
@@ -533,10 +546,10 @@ func (s *Store) scanSenderThreads(
 		if targetFolderMissing || !inTargetFolder {
 			continue
 		}
-		if !hasSearch && (isBlocked || q.Archived != isArchived) {
+		if !hasSearch && !isSpamFilter && (isBlocked || q.Archived != isArchived) {
 			continue
 		}
-		switch q.Filter {
+		switch filterNorm {
 		case "unread":
 			if t.UnreadCount <= 0 {
 				continue
@@ -549,6 +562,8 @@ func (s *Store) scanSenderThreads(
 			if t.StarredCount <= 0 {
 				continue
 			}
+		case "spam":
+			// 垃圾箱条件下 base 已限定为垃圾邮件，无需二次过滤
 		}
 
 		t.FolderIDs = folderIDs
@@ -604,7 +619,11 @@ func (s *Store) scanSenderThreads(
 		paged = filtered[q.Offset:end]
 	}
 	if q.AccountID > 0 && len(paged) > 0 {
-		s.hydrateCrossAccountIDs(paged)
+		cond := sqlTGDefaultVisibleCondition("m")
+		if isSpamFilter {
+			cond = sqlSpamCondition("m")
+		}
+		s.hydrateCrossAccountIDs(paged, cond)
 	}
 
 	return &TGThreadsBundle{
@@ -702,9 +721,13 @@ func (s *Store) ListChannelThreads(filter, search string) ([]ChannelThread, erro
 		return []ChannelThread{}, nil
 	}
 
+	filterNorm := strings.ToLower(strings.TrimSpace(filter))
+	isSpam := filterNorm == "spam"
 	where := []string{"m.is_deleted = 0"}
 	var args []any
-	if strings.TrimSpace(search) == "" {
+	if isSpam {
+		where = append(where, sqlSpamCondition("m"))
+	} else if strings.TrimSpace(search) == "" {
 		where = append(where, sqlTGDefaultVisibleCondition("m"))
 	}
 	appendSearchCondition(&where, &args, search)
@@ -818,7 +841,7 @@ func (s *Store) ListChannelThreads(filter, search string) ([]ChannelThread, erro
 			ch.LastHasAttachments = st.hasAtt
 		}
 
-		switch filter {
+		switch filterNorm {
 		case "unread":
 			if ch.UnreadCount == 0 {
 				continue
@@ -829,6 +852,10 @@ func (s *Store) ListChannelThreads(filter, search string) ([]ChannelThread, erro
 			}
 		case "starred":
 			if ch.StarredCount == 0 {
+				continue
+			}
+		case "spam":
+			if ch.TotalCount == 0 {
 				continue
 			}
 		}

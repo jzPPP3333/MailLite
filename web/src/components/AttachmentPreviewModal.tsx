@@ -7,13 +7,18 @@ import {
   ExternalLink,
   FileText,
   Film,
+  FolderDown,
   Image as ImageIcon,
   Loader2,
   X,
 } from 'lucide-react';
 import { api, formatBytes, type Attachment } from '../api/client';
 import { useI18n } from '../i18n';
-import { handleAttachmentLinkClick } from '../platform/bridge';
+import {
+  downloadAttachmentsBatch,
+  handleAttachmentLinkClick,
+} from '../platform/bridge';
+import { buildBatchArchiveFilename } from '../utils/attachmentSelection';
 import {
   ImageLightboxStage,
   type LightboxImageMeta,
@@ -57,6 +62,7 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
   const [mediaLoading, setMediaLoading] = useState(true);
   const [mediaError, setMediaError] = useState(false);
   const [imageMeta, setImageMeta] = useState<LightboxImageMeta | null>(null);
+  const [downloadingAll, setDownloadingAll] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const gallery = useMemo(() => {
@@ -166,6 +172,36 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
     }
   }, [hasGalleryNav, kind, mediaError, msgId, att?.id]);
 
+  const allDownloadItems = useMemo(() => {
+    const source =
+      target?.attachments && target.attachments.length > 0
+        ? target.attachments
+        : gallery.items;
+    return source.filter((item) => !item.is_inline);
+  }, [target?.attachments, gallery.items]);
+
+  const handleDownloadAllGallery = async () => {
+    if (downloadingAll || !msgId || allDownloadItems.length < 2) return;
+    setDownloadingAll(true);
+    try {
+      await downloadAttachmentsBatch(
+        allDownloadItems.map((item) => ({
+          message_id: msgId,
+          attachment_id: item.id,
+          filename: item.filename,
+        })),
+        {
+          archiveName: buildBatchArchiveFilename(
+            allDownloadItems.length,
+            `maillite-msg-${msgId}`
+          ),
+        }
+      );
+    } finally {
+      setDownloadingAll(false);
+    }
+  };
+
   if (!target || !att || !kind) return null;
 
   const inlineUrl = api.getAttachmentUrl(msgId, att.id, true);
@@ -241,6 +277,33 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
               <ExternalLink className="w-3.5 h-3.5" />
               <span>{tr('新窗口打开', 'Open Tab')}</span>
             </a>
+          )}
+
+          {allDownloadItems.length > 1 && (
+            <button
+              type="button"
+              disabled={downloadingAll}
+              onClick={() => void handleDownloadAllGallery()}
+              title={tr(
+                `一键下载全部 ${allDownloadItems.length} 个附件`,
+                `Download all ${allDownloadItems.length} attachments`
+              )}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/18 disabled:opacity-55 text-white text-xs font-medium transition-colors cursor-pointer disabled:cursor-wait"
+            >
+              {downloadingAll ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <FolderDown className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="hidden sm:inline">
+                {downloadingAll
+                  ? tr('打包中...', 'Saving...')
+                  : tr(
+                      `全部下载 (${allDownloadItems.length})`,
+                      `Download All (${allDownloadItems.length})`
+                    )}
+              </span>
+            </button>
           )}
 
           <a

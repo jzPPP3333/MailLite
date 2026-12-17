@@ -1,13 +1,18 @@
 package server
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +21,7 @@ import (
 
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/crypto"
+	"mailbox-hub/internal/mail"
 	"mailbox-hub/internal/notify"
 	"mailbox-hub/internal/store"
 )
@@ -801,4 +807,419 @@ func TestHostBridgeTestNotifyAndOpenSettingsEndpoints(t *testing.T) {
 	if lanRR.Code != http.StatusForbidden {
 		t.Fatalf("局域网非回环请求 /api/notify/open-settings 必须返回 403，实际=%d", lanRR.Code)
 	}
+}
+
+type fakeBatchDirHostBridge struct {
+	fakeHostBridge
+	savedDirFiles []HostAttachmentFile
+}
+
+func (f *fakeBatchDirHostBridge) SaveAttachmentsToDir(_ context.Context, files []HostAttachmentFile) (string, string, int, bool, error) {
+	f.mu.Lock()
+	f.savedDirFiles = append([]HostAttachmentFile(nil), files...)
+	f.mu.Unlock()
+	return "/tmp/export/a.png", "/tmp/export", len(files), false, nil
+}
+
+func TestHostSaveAttachmentsBatchDirAndZipFallback(t *testing.T) {
+	fetchStub := func(_ context.Context, _ *http.Request, msgID, attID int64) (string, []byte, error) {
+		switch fmt.Sprintf("%d:%d", msgID, attID) {
+		case "1:1":
+			return "photo.jpg", []byte("JPG-1"), nil
+		case "1:2":
+			return "photo.jpg", []byte("JPG-2"), nil
+		default:
+			return "", nil, errors.New("not found")
+		}
+	}
+
+	postReq := func(mux *http.ServeMux, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18888/api/host/save-attachments", strings.NewReader(body))
+		req.Host = "127.0.0.1:18888"
+		req.RemoteAddr = "127.0.0.1:56111"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://127.0.0.1:18888")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// 1. 宿主实现 HostBatchAttachmentSaver -> 走原文件目录保存 (mode=dir)
+	dirBridge := &fakeBatchDirHostBridge{}
+	muxDir := http.NewServeMux()
+	ServeHostBridgeRoutes(muxDir, dirBridge, NewRedirectSigner(), fetchStub)
+	rrDir := postReq(muxDir, `{"items":[{"message_id":1,"attachment_id":1},{"message_id":1,"attachment_id":2},{"message_id":9,"attachment_id":9}]}`)
+	if rrDir.Code != http.StatusOK {
+		t.Fatalf("dir batch save failed: %d %s", rrDir.Code, rrDir.Body.String())
+	}
+	var dirResp map[string]any
+	_ = json.Unmarshal(rrDir.Body.Bytes(), &dirResp)
+	if dirResp["mode"] != "dir" || int(dirResp["saved_count"].(float64)) != 2 || int(dirResp["skipped_count"].(float64)) != 1 || dirResp["saved_dir"] != "/tmp/export" {
+		t.Fatalf("unexpected dir batch response: %+v", dirResp)
+	}
+	if len(dirBridge.savedDirFiles) != 2 {
+		t.Fatalf("expected 2 files passed to SaveAttachmentsToDir, got %d", len(dirBridge.savedDirFiles))
+	}
+
+	// 2. 仅 1 个项时直接单文件另存为 (mode=single)
+	rrSingle := postReq(muxDir, `{"items":[{"message_id":1,"attachment_id":1}]}`)
+	if rrSingle.Code != http.StatusOK {
+		t.Fatalf("single save failed: %d %s", rrSingle.Code, rrSingle.Body.String())
+	}
+	var singleResp map[string]any
+	_ = json.Unmarshal(rrSingle.Body.Bytes(), &singleResp)
+	if singleResp["mode"] != "single" || int(singleResp["saved_count"].(float64)) != 1 {
+		t.Fatalf("unexpected single mode response: %+v", singleResp)
+	}
+
+	// 3. 宿主未实现 HostBatchAttachmentSaver -> 自动降级打包 ZIP (mode=zip)
+	var capturedZip []byte
+	var capturedZipName string
+	zipOnlyBridge := &zipCapturingHostBridge{
+		onSave: func(name string, data []byte) {
+			capturedZipName = name
+			capturedZip = append([]byte(nil), data...)
+		},
+	}
+	muxZip := http.NewServeMux()
+	ServeHostBridgeRoutes(muxZip, zipOnlyBridge, NewRedirectSigner(), fetchStub)
+	rrZip := postReq(muxZip, `{"archive_name":"trip-pics","items":[{"message_id":1,"attachment_id":1},{"message_id":1,"attachment_id":2}]}`)
+	if rrZip.Code != http.StatusOK {
+		t.Fatalf("zip fallback failed: %d %s", rrZip.Code, rrZip.Body.String())
+	}
+	if capturedZipName != "trip-pics.zip" {
+		t.Fatalf("expected trip-pics.zip, got %q", capturedZipName)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(capturedZip), int64(len(capturedZip)))
+	if err != nil || len(zr.File) != 2 {
+		t.Fatalf("invalid fallback zip: err=%v len=%d", err, len(zr.File))
+	}
+	names := map[string]string{}
+	for _, zf := range zr.File {
+		rc, _ := zf.Open()
+		raw, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		names[zf.Name] = string(raw)
+	}
+	if names["photo.jpg"] != "JPG-1" || names["photo (2).jpg"] != "JPG-2" {
+		t.Fatalf("unexpected deduped zip files: %+v", names)
+	}
+}
+
+type zipCapturingHostBridge struct {
+	fakeHostBridge
+	onSave func(name string, data []byte)
+}
+
+func (z *zipCapturingHostBridge) SaveAttachment(_ context.Context, name string, data []byte) (string, bool, error) {
+	if z.onSave != nil {
+		z.onSave(name, data)
+	}
+	return "/tmp/" + name, false, nil
+}
+
+func TestHostSaveAttachmentsSecurityFilenameBoundaryAndMessageIDs(t *testing.T) {
+	// 1. 越界路径返回 403、超大附件返回 413、客户端 filename 不可覆写服务端扩展名、context 取消立即中止
+	t.Run("stub-security-and-filename", func(t *testing.T) {
+		var fetched []string
+		fetchStub := func(_ context.Context, _ *http.Request, msgID, attID int64) (string, []byte, error) {
+			key := fmt.Sprintf("%d:%d", msgID, attID)
+			fetched = append(fetched, key)
+			switch key {
+			case "1:1":
+				return "photo.jpg", []byte("REAL-JPG"), nil
+			case "1:2":
+				return "", []byte("FALLBACK-TXT"), nil
+			case "2:1":
+				return "", nil, fmt.Errorf("%w: escape", mail.ErrAttachmentPathOutsideDir)
+			case "3:1":
+				return "", nil, fmt.Errorf("%w: too big", mail.ErrAttachmentTooLarge)
+			default:
+				return "", nil, errors.New("not found")
+			}
+		}
+
+		dirBridge := &fakeBatchDirHostBridge{}
+		mux := http.NewServeMux()
+		ServeHostBridgeRoutes(mux, dirBridge, NewRedirectSigner(), fetchStub)
+
+		post := func(ctx context.Context, body string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18888/api/host/save-attachments", strings.NewReader(body))
+			if ctx != nil {
+				req = req.WithContext(ctx)
+			}
+			req.Host = "127.0.0.1:18888"
+			req.RemoteAddr = "127.0.0.1:56201"
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", "http://127.0.0.1:18888")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, req)
+			return rr
+		}
+
+		// 客户端企图用 evil.exe 覆盖服务端 photo.jpg -> 必须保留 photo.jpg；服务端空名时才回退客户端 hint.txt
+		rrSafe := post(nil, `{"items":[{"message_id":1,"attachment_id":1,"filename":"evil.exe"},{"message_id":1,"attachment_id":2,"filename":"hint.txt"}]}`)
+		if rrSafe.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rrSafe.Code, rrSafe.Body.String())
+		}
+		if len(dirBridge.savedDirFiles) != 2 {
+			t.Fatalf("expected 2 files, got %d", len(dirBridge.savedDirFiles))
+		}
+		if dirBridge.savedDirFiles[0].Filename != "photo.jpg" {
+			t.Fatalf("客户端 filename 绝不能覆写服务端真实文件名: got=%q want=photo.jpg", dirBridge.savedDirFiles[0].Filename)
+		}
+		if dirBridge.savedDirFiles[1].Filename != "hint.txt" {
+			t.Fatalf("服务端文件名为空时应回退 item.Filename: got=%q want=hint.txt", dirBridge.savedDirFiles[1].Filename)
+		}
+
+		// 路径越界必须立即返回 403 Forbidden
+		rrOutside := post(nil, `{"items":[{"message_id":2,"attachment_id":1},{"message_id":1,"attachment_id":1}]}`)
+		if rrOutside.Code != http.StatusForbidden {
+			t.Fatalf("路径越界预期 403，实际=%d body=%s", rrOutside.Code, rrOutside.Body.String())
+		}
+
+		// 单附件超限必须立即返回 413 Request Entity Too Large
+		rrLarge := post(nil, `{"items":[{"message_id":3,"attachment_id":1}]}`)
+		if rrLarge.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("附件超限预期 413，实际=%d body=%s", rrLarge.Code, rrLarge.Body.String())
+		}
+
+		// 请求 context 已取消时应立即中止循环，不再调用 fetchStub
+		fetched = nil
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		rrCancel := post(canceledCtx, `{"items":[{"message_id":1,"attachment_id":1}]}`)
+		if rrCancel.Code != http.StatusRequestTimeout || len(fetched) != 0 {
+			t.Fatalf("已取消请求应立即中止且不拉取附件: code=%d fetched=%v", rrCancel.Code, fetched)
+		}
+	})
+
+	// 2. 完整 Server 链路验证：message_ids 展开（忽略内联）、真实越界文件 403 与 /api/host/save-messages-eml
+	t.Run("server-message-ids-outside-and-save-eml", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := &config.Config{Host: "127.0.0.1", Port: 18888, DataDir: dir, DisableKey: true, DesktopManaged: true}
+		if err := cfg.EnsureDirs(); err != nil {
+			t.Fatal(err)
+		}
+		vault, err := crypto.NewVaultFromDir(dir, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := store.Open(filepath.Join(dir, "host_batch.db"), vault)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+
+		hub := notify.NewHub()
+		mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+		defer mgr.Stop()
+		srv := New(cfg, st, mgr, hub)
+
+		var savedName string
+		var savedData []byte
+		zipBridge := &zipCapturingHostBridge{
+			onSave: func(name string, data []byte) {
+				savedName = name
+				savedData = append([]byte(nil), data...)
+			},
+		}
+		srv.SetHostBridge(zipBridge)
+
+		acc, err := st.CreateAccount(store.AccountInput{
+			Email:    "host@example.com",
+			Provider: "custom",
+			IMAPHost: "imap.example.com",
+			IMAPPort: 993,
+			Password: "secret",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fA := filepath.Join(cfg.AttachmentsDir(), "a.pdf")
+		fB := filepath.Join(cfg.AttachmentsDir(), "b.txt")
+		fInline := filepath.Join(cfg.AttachmentsDir(), "inline.png")
+		outsideFile := filepath.Join(t.TempDir(), "escape.txt")
+		_ = os.WriteFile(fA, []byte("PDF-A"), 0o600)
+		_ = os.WriteFile(fB, []byte("TXT-B"), 0o600)
+		_ = os.WriteFile(fInline, []byte("PNG"), 0o600)
+		_ = os.WriteFile(outsideFile, []byte("SECRET"), 0o600)
+
+		msg1, _, err := st.SaveMessage(store.MessageInsert{
+			AccountID:      acc.ID,
+			UID:            1,
+			Subject:        "Host Batch 1",
+			FromAddress:    "alice@example.com",
+			ToAddress:      acc.Email,
+			ReceivedAt:     time.Now(),
+			TextBody:       "Body 1",
+			HasAttachments: true,
+			Attachments: []store.Attachment{
+				{PartID: "2", Filename: "doc.pdf", ContentType: "application/pdf", Size: 5, LocalPath: fA},
+				{PartID: "3", Filename: "logo.png", ContentType: "image/png", Size: 3, IsInline: true, LocalPath: fInline},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg2, _, err := st.SaveMessage(store.MessageInsert{
+			AccountID:      acc.ID,
+			UID:            2,
+			Subject:        "Host Batch 2",
+			FromAddress:    "bob@example.com",
+			ToAddress:      acc.Email,
+			ReceivedAt:     time.Now(),
+			TextBody:       "Body 2",
+			HasAttachments: true,
+			Attachments: []store.Attachment{
+				{PartID: "2", Filename: "notes.txt", ContentType: "text/plain", Size: 5, LocalPath: fB},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgOutside, _, err := st.SaveMessage(store.MessageInsert{
+			AccountID:      acc.ID,
+			UID:            3,
+			Subject:        "Outside Att",
+			FromAddress:    "eve@example.com",
+			ToAddress:      acc.Email,
+			ReceivedAt:     time.Now(),
+			HasAttachments: true,
+			Attachments: []store.Attachment{
+				{PartID: "2", Filename: "escape.txt", ContentType: "text/plain", Size: 6, LocalPath: outsideFile},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgNoAtt, _, err := st.SaveMessage(store.MessageInsert{
+			AccountID:   acc.ID,
+			UID:         4,
+			Subject:     "No Att",
+			FromAddress: "carol@example.com",
+			ToAddress:   acc.Email,
+			ReceivedAt:  time.Now(),
+			TextBody:    "Only text",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		postHost := func(path, body string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18888"+path, strings.NewReader(body))
+			req.Host = "127.0.0.1:18888"
+			req.RemoteAddr = "127.0.0.1:56202"
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", "http://127.0.0.1:18888")
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			rr := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rr, req)
+			return rr
+		}
+
+		// 2a. /api/host/save-attachments 使用 message_ids 展开（单封仅 1 真实附件走 single 模式，忽略内联）
+		rrSingleMsg := postHost("/api/host/save-attachments", fmt.Sprintf(`{"message_ids":[%d,%d]}`, msg1, msg1))
+		if rrSingleMsg.Code != http.StatusOK {
+			t.Fatalf("message_ids single failed: %d %s", rrSingleMsg.Code, rrSingleMsg.Body.String())
+		}
+		var singleResp map[string]any
+		_ = json.Unmarshal(rrSingleMsg.Body.Bytes(), &singleResp)
+		if singleResp["mode"] != "single" || int(singleResp["saved_count"].(float64)) != 1 || savedName != "doc.pdf" || string(savedData) != "PDF-A" {
+			t.Fatalf("unexpected message_ids single result: resp=%+v name=%q data=%q", singleResp, savedName, string(savedData))
+		}
+
+		// 2b. message_ids 多封展开走 ZIP 降级（因 zipBridge 未实现 HostBatchAttachmentSaver）
+		rrMultiMsg := postHost("/api/host/save-attachments", fmt.Sprintf(`{"message_ids":[%d,%d],"archive_name":"msgs-bundle"}`, msg1, msg2))
+		if rrMultiMsg.Code != http.StatusOK {
+			t.Fatalf("message_ids multi failed: %d %s", rrMultiMsg.Code, rrMultiMsg.Body.String())
+		}
+		var multiResp map[string]any
+		_ = json.Unmarshal(rrMultiMsg.Body.Bytes(), &multiResp)
+		if multiResp["mode"] != "zip" || int(multiResp["saved_count"].(float64)) != 2 || savedName != "msgs-bundle.zip" {
+			t.Fatalf("unexpected message_ids zip result: resp=%+v name=%q", multiResp, savedName)
+		}
+		zr, err := zip.NewReader(bytes.NewReader(savedData), int64(len(savedData)))
+		if err != nil || len(zr.File) != 2 {
+			t.Fatalf("invalid zip from message_ids: err=%v len=%d", err, len(zr.File))
+		}
+
+		// 2c. message_ids 指向目录外真实附件 -> 403 Forbidden
+		rrEsc := postHost("/api/host/save-attachments", fmt.Sprintf(`{"message_ids":[%d]}`, msgOutside))
+		if rrEsc.Code != http.StatusForbidden {
+			t.Fatalf("受控目录外附件应返回 403，实际=%d body=%s", rrEsc.Code, rrEsc.Body.String())
+		}
+
+		// 2d. message_ids 无附件 -> 404；>200 封 -> 400
+		if rr := postHost("/api/host/save-attachments", fmt.Sprintf(`{"message_ids":[%d]}`, msgNoAtt)); rr.Code != http.StatusNotFound {
+			t.Fatalf("无附件邮件应返回 404，实际=%d", rr.Code)
+		}
+		over200 := make([]int64, 201)
+		for i := range over200 {
+			over200[i] = int64(i + 1)
+		}
+		over200Body, _ := json.Marshal(map[string]any{"message_ids": over200})
+		if rr := postHost("/api/host/save-attachments", string(over200Body)); rr.Code != http.StatusBadRequest {
+			t.Fatalf(">200 message_ids 应返回 400，实际=%d", rr.Code)
+		}
+
+		// 2e. POST /api/host/save-messages-eml：跨站/非 JSON 鉴权阻断 (403)
+		badEMLReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18888/api/host/save-messages-eml", strings.NewReader(fmt.Sprintf(`{"ids":[%d]}`, msg1)))
+		badEMLReq.Host = "127.0.0.1:18888"
+		badEMLReq.RemoteAddr = "127.0.0.1:56203"
+		badEMLReq.Header.Set("Content-Type", "text/plain")
+		badEMLReq.Header.Set("Origin", "http://127.0.0.1:18888")
+		badEMLReq.Header.Set("Sec-Fetch-Site", "same-origin")
+		badEMLRR := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(badEMLRR, badEMLReq)
+		if badEMLRR.Code != http.StatusForbidden {
+			t.Fatalf("非 JSON save-messages-eml 应返回 403，实际=%d", badEMLRR.Code)
+		}
+
+		// 2f. POST /api/host/save-messages-eml 单封 -> mode="single" 直接保存 .eml
+		rrEMLSingle := postHost("/api/host/save-messages-eml", fmt.Sprintf(`{"ids":[%d,%d]}`, msg1, msg1))
+		if rrEMLSingle.Code != http.StatusOK {
+			t.Fatalf("save-messages-eml single failed: %d %s", rrEMLSingle.Code, rrEMLSingle.Body.String())
+		}
+		var emlSingleResp map[string]any
+		_ = json.Unmarshal(rrEMLSingle.Body.Bytes(), &emlSingleResp)
+		wantEMLName := fmt.Sprintf("maillite-%d.eml", msg1)
+		if emlSingleResp["mode"] != "single" || int(emlSingleResp["saved_count"].(float64)) != 1 || int(emlSingleResp["skipped_count"].(float64)) != 0 || savedName != wantEMLName || !strings.Contains(string(savedData), "Host Batch 1") {
+			t.Fatalf("unexpected save-messages-eml single: resp=%+v name=%q", emlSingleResp, savedName)
+		}
+
+		// 2g. POST /api/host/save-messages-eml 多封（含不存在 ID 跳过）-> mode="zip" 打包保存
+		rrEMLZip := postHost("/api/host/save-messages-eml", fmt.Sprintf(`{"ids":[%d,%d,999999],"archive_name":"exported-mails"}`, msg1, msg2))
+		if rrEMLZip.Code != http.StatusOK {
+			t.Fatalf("save-messages-eml zip failed: %d %s", rrEMLZip.Code, rrEMLZip.Body.String())
+		}
+		var emlZipResp map[string]any
+		_ = json.Unmarshal(rrEMLZip.Body.Bytes(), &emlZipResp)
+		if emlZipResp["mode"] != "zip" || int(emlZipResp["saved_count"].(float64)) != 2 || int(emlZipResp["skipped_count"].(float64)) != 1 || savedName != "exported-mails.zip" {
+			t.Fatalf("unexpected save-messages-eml zip: resp=%+v name=%q", emlZipResp, savedName)
+		}
+		emlZR, err := zip.NewReader(bytes.NewReader(savedData), int64(len(savedData)))
+		if err != nil || len(emlZR.File) != 2 {
+			t.Fatalf("invalid EML zip: err=%v len=%d", err, len(emlZR.File))
+		}
+
+		// 2h. 空 ids -> 400、>100 ids -> 400、全部不存在 -> 404
+		if rr := postHost("/api/host/save-messages-eml", `{"ids":[0,-5]}`); rr.Code != http.StatusBadRequest {
+			t.Fatalf("empty ids expected 400, got %d", rr.Code)
+		}
+		over100 := make([]int64, 101)
+		for i := range over100 {
+			over100[i] = int64(i + 1)
+		}
+		over100Body, _ := json.Marshal(map[string]any{"ids": over100})
+		if rr := postHost("/api/host/save-messages-eml", string(over100Body)); rr.Code != http.StatusBadRequest {
+			t.Fatalf(">100 ids expected 400, got %d", rr.Code)
+		}
+		if rr := postHost("/api/host/save-messages-eml", `{"ids":[999999]}`); rr.Code != http.StatusNotFound {
+			t.Fatalf("all missing ids expected 404, got %d", rr.Code)
+		}
+	})
 }

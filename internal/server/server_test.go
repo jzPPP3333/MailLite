@@ -1,8 +1,13 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +17,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/crypto"
@@ -2389,5 +2395,809 @@ func TestServerTGPrefsAliasRestoresOriginalSenderName(t *testing.T) {
 	emptyRes := postPref(`{"sender_key":"nobody@example.com","action":"clear_alias"}`)
 	if emptyRes["custom_name"] != "" || emptyRes["sender_name"] != "" {
 		t.Fatalf("unexpected clear_alias empty fallback response: %+v", emptyRes)
+	}
+}
+
+func TestBatchDownloadAttachmentsZipDedupeAndGuards(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:       "127.0.0.1",
+		Port:       18899,
+		DataDir:    dir,
+		DisableKey: true,
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(cfg.DBPath(), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	srv := New(cfg, st, mgr, hub)
+
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:    "batch@example.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	attDir := cfg.AttachmentsDir()
+	p1 := filepath.Join(attDir, "a1.png")
+	p2 := filepath.Join(attDir, "a2.png")
+	p3 := filepath.Join(attDir, "a3.txt")
+	outside := filepath.Join(dir, "secret.txt")
+	_ = os.WriteFile(p1, []byte("PNG-DATA-ONE"), 0o644)
+	_ = os.WriteFile(p2, []byte("PNG-DATA-TWO"), 0o644)
+	_ = os.WriteFile(p3, []byte("NOTES-DATA-THREE"), 0o644)
+	_ = os.WriteFile(outside, []byte("TOP-SECRET"), 0o600)
+
+	msg1ID, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:      acc.ID,
+		UID:            501,
+		Subject:        "Photos 1",
+		FromAddress:    "alice@example.com",
+		ReceivedAt:     time.Now(),
+		HasAttachments: true,
+		Attachments: []store.Attachment{
+			{PartID: "2", Filename: "photo.png", ContentType: "image/png", Size: 12, LocalPath: p1},
+			{PartID: "3", Filename: "PHOTO.PNG", ContentType: "image/png", Size: 12, LocalPath: p2},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg2ID, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:      acc.ID,
+		UID:            502,
+		Subject:        "Notes & Escape",
+		FromAddress:    "alice@example.com",
+		ReceivedAt:     time.Now(),
+		HasAttachments: true,
+		Attachments: []store.Attachment{
+			{PartID: "2", Filename: "notes.txt", ContentType: "text/plain", Size: 16, LocalPath: p3},
+			{PartID: "3", Filename: "escape.txt", ContentType: "text/plain", Size: 10, LocalPath: outside},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d1, err := st.GetMessage(msg1ID)
+	if err != nil || len(d1.Attachments) != 2 {
+		t.Fatalf("unexpected msg1 detail: err=%v", err)
+	}
+	d2, err := st.GetMessage(msg2ID)
+	if err != nil || len(d2.Attachments) != 2 {
+		t.Fatalf("unexpected msg2 detail: err=%v", err)
+	}
+
+	postBatch := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18899/api/attachments/batch-download", strings.NewReader(body))
+		req.Host = "127.0.0.1:18899"
+		req.RemoteAddr = "127.0.0.1:54901"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://127.0.0.1:18899")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 跨邮件打包 + 大小写不敏感重名自动编号 + 跳过不存在项
+	payload, _ := json.Marshal(map[string]any{
+		"archive_name": "album-photos",
+		"items": []map[string]any{
+			{"message_id": msg1ID, "attachment_id": d1.Attachments[0].ID},
+			{"message_id": msg1ID, "attachment_id": d1.Attachments[1].ID},
+			{"message_id": msg2ID, "attachment_id": d2.Attachments[0].ID},
+			{"message_id": msg1ID, "attachment_id": d1.Attachments[0].ID}, // 重复项自动去重
+			{"message_id": 999999, "attachment_id": 888888},               // 不存在项记入 skipped
+		},
+	})
+	rec := postBatch(string(payload))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 ZIP, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/zip" {
+		t.Fatalf("expected application/zip, got %q", ct)
+	}
+	if rec.Header().Get("X-Batch-Included-Count") != "3" || rec.Header().Get("X-Batch-Skipped-Count") != "1" {
+		t.Fatalf("unexpected batch count headers: included=%q skipped=%q", rec.Header().Get("X-Batch-Included-Count"), rec.Header().Get("X-Batch-Skipped-Count"))
+	}
+	if !strings.Contains(rec.Header().Get("Content-Disposition"), "album-photos.zip") {
+		t.Fatalf("unexpected Content-Disposition: %q", rec.Header().Get("Content-Disposition"))
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	if err != nil {
+		t.Fatalf("invalid zip payload: %v", err)
+	}
+	if len(zr.File) != 3 {
+		t.Fatalf("expected 3 files in zip, got %d", len(zr.File))
+	}
+	gotContents := make(map[string]string, 3)
+	for _, zf := range zr.File {
+		rc, err := zf.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotContents[zf.Name] = string(raw)
+	}
+	if gotContents["photo.png"] != "PNG-DATA-ONE" || gotContents["PHOTO (2).PNG"] != "PNG-DATA-TWO" || gotContents["notes.txt"] != "NOTES-DATA-THREE" {
+		t.Fatalf("unexpected zip entries: %+v", gotContents)
+	}
+
+	// 2. 越界路径必须返回 403 拒绝且绝不泄露内容
+	escapePayload, _ := json.Marshal(map[string]any{
+		"items": []map[string]any{
+			{"message_id": msg2ID, "attachment_id": d2.Attachments[1].ID},
+		},
+	})
+	recEscape := postBatch(string(escapePayload))
+	if recEscape.Code != http.StatusForbidden || strings.Contains(recEscape.Body.String(), "TOP-SECRET") {
+		t.Fatalf("expected 403 without leaking secret, got code=%d body=%s", recEscape.Code, recEscape.Body.String())
+	}
+
+	// 3. 空参数返回 400
+	if recEmpty := postBatch(`{"items":[]}`); recEmpty.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty items, got %d", recEmpty.Code)
+	}
+}
+
+func TestMessageActionsMarkViewReadAndBatch(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:       "127.0.0.1",
+		Port:       18895,
+		DataDir:    dir,
+		DisableKey: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "mark_view_read_actions.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+
+	srv := New(cfg, st, mgr, hub)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	disabled := false
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:    "owner@example.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "owner pass 1234",
+		Enabled:  &disabled,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+
+	uid := uint32(0)
+	save := func(in store.MessageInsert) int64 {
+		t.Helper()
+		uid++
+		in.AccountID = acc.ID
+		in.UID = uid
+		if in.ToAddress == "" {
+			in.ToAddress = acc.Email
+		}
+		if in.ReceivedAt.IsZero() {
+			in.ReceivedAt = time.Now()
+		}
+		id, _, sErr := st.SaveMessage(in)
+		if sErr != nil {
+			t.Fatalf("SaveMessage 失败: %v", sErr)
+		}
+		return id
+	}
+
+	m1 := save(store.MessageInsert{Mailbox: "INBOX", FromName: "Alice", FromAddress: "alice@example.com", Subject: "Project alpha", IsRead: false})
+	m2 := save(store.MessageInsert{Mailbox: "INBOX", FromName: "Alice", FromAddress: "alice@example.com", Subject: "Project beta", IsRead: false})
+	m3 := save(store.MessageInsert{Mailbox: "INBOX", FromName: "OTP", FromAddress: "otp@service.dev", Subject: "Your OTP code", OTPCode: "654321", IsRead: false})
+	m4 := save(store.MessageInsert{Mailbox: "Spam", FromName: "Promo", FromAddress: "promo@spam.dev", Subject: "Spam promo", IsRead: false})
+	m5 := save(store.MessageInsert{Mailbox: "INBOX", FromName: "Carol", FromAddress: "carol@partner.dev", Subject: "Partner update", IsRead: false})
+	m6 := save(store.MessageInsert{Mailbox: "INBOX", FromName: "Frank", FromAddress: "frank@example.com", Subject: "Unrelated mail", IsRead: false})
+
+	folder, err := st.CreateTGCustomFolder(store.TGCustomFolderInput{
+		Name:       "合作伙伴",
+		Icon:       "briefcase",
+		Color:      "emerald",
+		SenderKeys: []string{"carol@partner.dev"},
+	})
+	if err != nil {
+		t.Fatalf("CreateTGCustomFolder 失败: %v", err)
+	}
+
+	postAction := func(body string) (int, int) {
+		t.Helper()
+		resp, pErr := http.Post(ts.URL+"/api/messages/actions", "application/json", bytes.NewBufferString(body))
+		if pErr != nil {
+			t.Fatalf("POST /api/messages/actions 失败: %v", pErr)
+		}
+		defer resp.Body.Close()
+		var payload struct {
+			OK       bool `json:"ok"`
+			Affected int  `json:"affected"`
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST /api/messages/actions 期望 200, 实际 %d", resp.StatusCode)
+		}
+		if dErr := json.NewDecoder(resp.Body).Decode(&payload); dErr != nil || !payload.OK {
+			t.Fatalf("响应解析异常: payload=%+v, err=%v", payload, dErr)
+		}
+		return resp.StatusCode, payload.Affected
+	}
+	isRead := func(id int64) bool {
+		t.Helper()
+		d, gErr := st.GetMessage(id)
+		if gErr != nil {
+			t.Fatalf("GetMessage(%d) 失败: %v", id, gErr)
+		}
+		return d.IsRead
+	}
+	readOverview := func() store.OverviewCounts {
+		t.Helper()
+		r, oErr := http.Get(ts.URL + "/api/overview")
+		if oErr != nil || r.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/overview 失败: %v", oErr)
+		}
+		defer r.Body.Close()
+		var payload struct {
+			Counts store.OverviewCounts `json:"counts"`
+		}
+		if dErr := json.NewDecoder(r.Body).Decode(&payload); dErr != nil {
+			t.Fatalf("overview 解析失败: %v", dErr)
+		}
+		return payload.Counts
+	}
+
+	// 1. mark_view_read + filter=spam：仅标垃圾箱未读
+	_, affected := postAction(`{"action":"mark_view_read","account_id":` + jsonNumber(acc.ID) + `,"filter":"spam"}`)
+	if affected != 1 || !isRead(m4) {
+		t.Fatalf("mark_view_read filter=spam 期望 affected=1 且垃圾邮件已读: affected=%d", affected)
+	}
+	if c := readOverview(); c.Unread != 5 || c.SpamUnread != 0 {
+		t.Fatalf("mark_view_read spam 后统计异常: %+v", c)
+	}
+
+	// 2. mark_view_read + search：仅标命中搜索关键词的未读
+	_, affected = postAction(`{"action":"mark_view_read","account_id":` + jsonNumber(acc.ID) + `,"search":"Project"}`)
+	if affected != 2 || !isRead(m1) || !isRead(m2) || isRead(m3) {
+		t.Fatalf("mark_view_read search 结果异常: affected=%d m1=%v m2=%v m3=%v", affected, isRead(m1), isRead(m2), isRead(m3))
+	}
+	if c := readOverview(); c.Unread != 3 {
+		t.Fatalf("mark_view_read search 后统计异常: %+v", c)
+	}
+
+	// 3. mark_view_read + folder_id：仅标自定义文件夹内联系人的未读
+	_, affected = postAction(`{"action":"mark_view_read","account_id":` + jsonNumber(acc.ID) + `,"folder_id":` + jsonNumber(folder.ID) + `}`)
+	if affected != 1 || !isRead(m5) || isRead(m6) {
+		t.Fatalf("mark_view_read folder_id 结果异常: affected=%d m5=%v m6=%v", affected, isRead(m5), isRead(m6))
+	}
+	if c := readOverview(); c.Unread != 2 {
+		t.Fatalf("mark_view_read folder_id 后统计异常: %+v", c)
+	}
+
+	// 4. mark_view_read 默认收件箱：标剩余主收件箱未读
+	_, affected = postAction(`{"action":"mark_view_read","account_id":` + jsonNumber(acc.ID) + `}`)
+	if affected != 2 || !isRead(m3) || !isRead(m6) {
+		t.Fatalf("mark_view_read 默认收件箱结果异常: affected=%d m3=%v m6=%v", affected, isRead(m3), isRead(m6))
+	}
+	if c := readOverview(); c.Unread != 0 || c.SpamUnread != 0 {
+		t.Fatalf("mark_view_read 默认收件箱后统计异常: %+v", c)
+	}
+
+	// 5. 多 id 批量 mark_unread / mark_read / star / delete / restore
+	batchIDs := jsonNumber(m1) + `,` + jsonNumber(m2)
+	_, affected = postAction(`{"action":"mark_unread","ids":[` + batchIDs + `]}`)
+	if affected != 2 || isRead(m1) || isRead(m2) {
+		t.Fatalf("批量 mark_unread 异常: affected=%d m1=%v m2=%v", affected, isRead(m1), isRead(m2))
+	}
+	if c := readOverview(); c.Unread != 2 {
+		t.Fatalf("批量 mark_unread 后统计异常: %+v", c)
+	}
+	_, affected = postAction(`{"action":"mark_read","ids":[` + batchIDs + `]}`)
+	if affected != 2 || !isRead(m1) || !isRead(m2) {
+		t.Fatalf("批量 mark_read 异常: affected=%d m1=%v m2=%v", affected, isRead(m1), isRead(m2))
+	}
+	if c := readOverview(); c.Unread != 0 {
+		t.Fatalf("批量 mark_read 后统计异常: %+v", c)
+	}
+	_, affected = postAction(`{"action":"star","ids":[` + batchIDs + `]}`)
+	if affected != 2 {
+		t.Fatalf("批量 star 期望 affected=2, got=%d", affected)
+	}
+	for _, id := range []int64{m1, m2} {
+		d, gErr := st.GetMessage(id)
+		if gErr != nil || !d.IsStarred {
+			t.Fatalf("批量 star 后邮件 %d 未加星: %+v, err=%v", id, d, gErr)
+		}
+	}
+	_, affected = postAction(`{"action":"delete","ids":[` + batchIDs + `]}`)
+	if affected != 2 {
+		t.Fatalf("批量 delete 期望 affected=2, got=%d", affected)
+	}
+	if c := readOverview(); c.Total != 3 {
+		t.Fatalf("批量 delete 后主收件箱总数期望 3, 实际 %+v", c)
+	}
+	_, affected = postAction(`{"action":"restore","ids":[` + batchIDs + `]}`)
+	if affected != 2 {
+		t.Fatalf("批量 restore 期望 affected=2, got=%d", affected)
+	}
+	if c := readOverview(); c.Total != 5 || c.Starred != 2 {
+		t.Fatalf("批量 restore 后统计期望恢复, 实际 %+v", c)
+	}
+}
+
+func TestBatchExportEMLAndMessageAttachmentsAndSendersRead(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:       "127.0.0.1",
+		Port:       18897,
+		DataDir:    dir,
+		DisableKey: true,
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(cfg.DBPath(), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+	srv := New(cfg, st, mgr, hub)
+
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:    "batch-extra@example.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	attDir := cfg.AttachmentsDir()
+	fA := filepath.Join(attDir, "report-a.txt")
+	fB := filepath.Join(attDir, "report-b.txt")
+	fInline := filepath.Join(attDir, "inline-logo.png")
+	_ = os.WriteFile(fA, []byte("REPORT-A"), 0o644)
+	_ = os.WriteFile(fB, []byte("REPORT-B"), 0o644)
+	_ = os.WriteFile(fInline, []byte("LOGO"), 0o644)
+
+	msgA, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:      acc.ID,
+		UID:            701,
+		MessageID:      "batch-701@example.com",
+		Subject:        "Batch A",
+		FromAddress:    "alice@example.com",
+		ToAddress:      acc.Email,
+		ReceivedAt:     time.Now(),
+		IsRead:         false,
+		HasAttachments: true,
+		Attachments: []store.Attachment{
+			{PartID: "2", Filename: "report.txt", ContentType: "text/plain", Size: 8, LocalPath: fA},
+			{PartID: "3", Filename: "logo.png", ContentType: "image/png", Size: 4, IsInline: true, LocalPath: fInline},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgB, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:      acc.ID,
+		UID:            702,
+		MessageID:      "batch-702@example.com",
+		Subject:        "Batch B",
+		FromAddress:    "bob@example.com",
+		ToAddress:      acc.Email,
+		ReceivedAt:     time.Now(),
+		IsRead:         false,
+		HasAttachments: true,
+		Attachments: []store.Attachment{
+			{PartID: "2", Filename: "report.txt", ContentType: "text/plain", Size: 8, LocalPath: fB},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgC, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		UID:         703,
+		MessageID:   "batch-703@example.com",
+		Subject:     "Batch C no attachment",
+		FromAddress: "carol@example.com",
+		ToAddress:   acc.Email,
+		ReceivedAt:  time.Now(),
+		IsRead:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	post := func(path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18897"+path, strings.NewReader(body))
+		req.Host = "127.0.0.1:18897"
+		req.RemoteAddr = "127.0.0.1:54901"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://127.0.0.1:18897")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	unzip := func(t *testing.T, body []byte) map[string]string {
+		t.Helper()
+		zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+		if err != nil {
+			t.Fatalf("invalid zip payload: %v", err)
+		}
+		out := make(map[string]string, len(zr.File))
+		for _, zf := range zr.File {
+			rc, err := zf.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := io.ReadAll(rc)
+			_ = rc.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[zf.Name] = string(raw)
+		}
+		return out
+	}
+
+	// 1. 批量导出 .eml ZIP：去重 ID、跳过无效 ID、ZIP 内容可解包
+	emlPayload, _ := json.Marshal(map[string]any{
+		"ids":          []int64{msgA, msgB, msgA, 0, 999999},
+		"archive_name": "mail-exports",
+	})
+	recEML := post("/api/messages/batch-eml", string(emlPayload))
+	if recEML.Code != http.StatusOK {
+		t.Fatalf("batch-eml expected 200, got %d: %s", recEML.Code, recEML.Body.String())
+	}
+	if ct := recEML.Header().Get("Content-Type"); ct != "application/zip" {
+		t.Fatalf("expected application/zip, got %q", ct)
+	}
+	if recEML.Header().Get("X-Batch-Included-Count") != "2" || recEML.Header().Get("X-Batch-Skipped-Count") != "1" {
+		t.Fatalf("unexpected eml batch headers: included=%q skipped=%q", recEML.Header().Get("X-Batch-Included-Count"), recEML.Header().Get("X-Batch-Skipped-Count"))
+	}
+	if !strings.Contains(recEML.Header().Get("Content-Disposition"), "mail-exports.zip") {
+		t.Fatalf("unexpected Content-Disposition: %q", recEML.Header().Get("Content-Disposition"))
+	}
+	emlFiles := unzip(t, recEML.Body.Bytes())
+	if len(emlFiles) != 2 {
+		t.Fatalf("expected 2 eml files in zip, got %d", len(emlFiles))
+	}
+	emlA, ok := emlFiles[fmt.Sprintf("maillite-%d.eml", msgA)]
+	if !ok || !strings.Contains(emlA, "Batch A") {
+		t.Fatalf("missing or invalid EML A entry: keys=%v content=%q", emlFiles, emlA)
+	}
+	emlB, ok := emlFiles[fmt.Sprintf("maillite-%d.eml", msgB)]
+	if !ok || !strings.Contains(emlB, "Batch B") {
+		t.Fatalf("missing or invalid EML B entry: keys=%v content=%q", emlFiles, emlB)
+	}
+	// 默认压缩包名
+	recEMLDefault := post("/api/messages/batch-eml", fmt.Sprintf(`{"ids":[%d,%d]}`, msgA, msgB))
+	if recEMLDefault.Code != http.StatusOK || !strings.Contains(recEMLDefault.Header().Get("Content-Disposition"), "maillite-emails-2.zip") {
+		t.Fatalf("default archive name mismatch: code=%d cd=%q", recEMLDefault.Code, recEMLDefault.Header().Get("Content-Disposition"))
+	}
+	// 空 ID 400、全部跳过 404、超限 400
+	if rec := post("/api/messages/batch-eml", `{"ids":[0,-1]}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty ids, got %d", rec.Code)
+	}
+	if rec := post("/api/messages/batch-eml", `{"ids":[999999]}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when all skipped, got %d", rec.Code)
+	}
+	tooMany := make([]int64, 101)
+	for i := range tooMany {
+		tooMany[i] = int64(i + 1)
+	}
+	tooManyBody, _ := json.Marshal(map[string]any{"ids": tooMany})
+	if rec := post("/api/messages/batch-eml", string(tooManyBody)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for >100 ids, got %d", rec.Code)
+	}
+
+	// 2. 按 message_ids 打包附件（忽略内联与无附件邮件，重名自动编号）
+	attPayload, _ := json.Marshal(map[string]any{
+		"message_ids":  []int64{msgA, msgB},
+		"archive_name": "mail-batch",
+	})
+	recAtt := post("/api/attachments/batch-download", string(attPayload))
+	if recAtt.Code != http.StatusOK {
+		t.Fatalf("batch-download by message_ids expected 200, got %d: %s", recAtt.Code, recAtt.Body.String())
+	}
+	if recAtt.Header().Get("X-Batch-Included-Count") != "2" {
+		t.Fatalf("expected 2 included attachments, got %q", recAtt.Header().Get("X-Batch-Included-Count"))
+	}
+	attFiles := unzip(t, recAtt.Body.Bytes())
+	if len(attFiles) != 2 || attFiles["report.txt"] != "REPORT-A" || attFiles["report (2).txt"] != "REPORT-B" {
+		t.Fatalf("unexpected attachment zip entries: %+v", attFiles)
+	}
+	if _, hasInline := attFiles["logo.png"]; hasInline {
+		t.Fatalf("inline attachment should be excluded")
+	}
+	if rec := post("/api/attachments/batch-download", fmt.Sprintf(`{"message_ids":[%d]}`, msgC)); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when no downloadable attachments, got %d", rec.Code)
+	}
+
+	// 3. mark_senders_read 批量标记多个发件人未读入站邮件
+	readBody, _ := json.Marshal(map[string]any{
+		"action":      "mark_senders_read",
+		"account_id":  acc.ID,
+		"sender_keys": []string{"ALICE@example.com", "bob@example.com", "alice@example.com"},
+	})
+	recRead := post("/api/messages/actions", string(readBody))
+	if recRead.Code != http.StatusOK {
+		t.Fatalf("mark_senders_read expected 200, got %d: %s", recRead.Code, recRead.Body.String())
+	}
+	var readResp struct {
+		OK       bool `json:"ok"`
+		Affected int  `json:"affected"`
+	}
+	if err := json.Unmarshal(recRead.Body.Bytes(), &readResp); err != nil {
+		t.Fatal(err)
+	}
+	if !readResp.OK || readResp.Affected != 2 {
+		t.Fatalf("unexpected mark_senders_read response: %+v", readResp)
+	}
+	for _, id := range []int64{msgA, msgB} {
+		d, gErr := st.GetMessage(id)
+		if gErr != nil || !d.IsRead {
+			t.Fatalf("message %d should be marked read, err=%v", id, gErr)
+		}
+	}
+
+	// 4. 自定义文件夹按 sender_keys 批量加入/移出
+	folder, err := st.CreateTGCustomFolder(store.TGCustomFolderInput{Name: "批量分组", Icon: "folder", Color: "blue"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	folderPath := "/api/tg/folders/" + strconv.FormatInt(folder.ID, 10) + "/membership"
+	recAdd := post(folderPath, `{"sender_keys":["Alice@Example.com","bob@example.com","alice@example.com",""],"action":"add"}`)
+	if recAdd.Code != http.StatusOK {
+		t.Fatalf("tg folder batch add expected 200, got %d: %s", recAdd.Code, recAdd.Body.String())
+	}
+	var folderResp struct {
+		OK       bool `json:"ok"`
+		Affected int  `json:"affected"`
+	}
+	if err := json.Unmarshal(recAdd.Body.Bytes(), &folderResp); err != nil {
+		t.Fatal(err)
+	}
+	if !folderResp.OK || folderResp.Affected != 2 {
+		t.Fatalf("unexpected batch add response: %+v", folderResp)
+	}
+	recRemove := post(folderPath, `{"sender_keys":["alice@example.com"],"action":"remove"}`)
+	if recRemove.Code != http.StatusOK {
+		t.Fatalf("tg folder batch remove expected 200, got %d: %s", recRemove.Code, recRemove.Body.String())
+	}
+	folderResp = struct {
+		OK       bool `json:"ok"`
+		Affected int  `json:"affected"`
+	}{}
+	if err := json.Unmarshal(recRemove.Body.Bytes(), &folderResp); err != nil {
+		t.Fatal(err)
+	}
+	if !folderResp.OK || folderResp.Affected != 1 {
+		t.Fatalf("unexpected batch remove response: %+v", folderResp)
+	}
+	// 单 sender_key 旧路径保持兼容
+	recSingle := post(folderPath, `{"sender_key":"alice@example.com","action":"add"}`)
+	if recSingle.Code != http.StatusOK || !strings.Contains(recSingle.Body.String(), `"in_folder":true`) {
+		t.Fatalf("legacy single membership failed: code=%d body=%s", recSingle.Code, recSingle.Body.String())
+	}
+
+	// 5. handleTGFolderMembership 合并 sender_key + sender_keys、500 上限校验与不存在文件夹 404
+	recMerged := post(folderPath, `{"sender_key":"carol@example.com","sender_keys":["bob@example.com","CAROL@example.com"],"action":"add"}`)
+	if recMerged.Code != http.StatusOK || !strings.Contains(recMerged.Body.String(), `"affected":2`) {
+		t.Fatalf("merged sender_key + sender_keys expected affected=2, got code=%d body=%s", recMerged.Code, recMerged.Body.String())
+	}
+	tooManySenders := make([]string, maxTGFolderMembershipBatch+1)
+	for i := range tooManySenders {
+		tooManySenders[i] = fmt.Sprintf("user-%d@example.com", i)
+	}
+	overLimitBody, _ := json.Marshal(map[string]any{"sender_keys": tooManySenders, "action": "add"})
+	if recOver := post(folderPath, string(overLimitBody)); recOver.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when sender_keys > %d, got %d", maxTGFolderMembershipBatch, recOver.Code)
+	}
+	if recMissing := post("/api/tg/folders/999999/membership", `{"sender_keys":[""],"action":"add"}`); recMissing.Code != http.StatusNotFound {
+		t.Fatalf("non-existent folder with empty sender_keys expected 404, got %d body=%s", recMissing.Code, recMissing.Body.String())
+	}
+
+	// 6. batch-download 按 message_ids 超过 200 封返回 400
+	overMsgIDs := make([]int64, maxBatchDownloadAttachments+1)
+	for i := range overMsgIDs {
+		overMsgIDs[i] = int64(i + 1)
+	}
+	overMsgBody, _ := json.Marshal(map[string]any{"message_ids": overMsgIDs})
+	if rec := post("/api/attachments/batch-download", string(overMsgBody)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for >%d message_ids, got %d", maxBatchDownloadAttachments, rec.Code)
+	}
+
+	// 7. 已取消 context 应提前中止 batch-download 与 batch-eml
+	for _, ep := range []struct {
+		path string
+		body string
+	}{
+		{"/api/attachments/batch-download", fmt.Sprintf(`{"message_ids":[%d]}`, msgA)},
+		{"/api/messages/batch-eml", fmt.Sprintf(`{"ids":[%d]}`, msgA)},
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18897"+ep.path, strings.NewReader(ep.body)).WithContext(ctx)
+		req.Host = "127.0.0.1:18897"
+		req.RemoteAddr = "127.0.0.1:54902"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "http://127.0.0.1:18897")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestTimeout {
+			t.Fatalf("%s with canceled ctx expected 408, got %d", ep.path, rec.Code)
+		}
+	}
+}
+
+type failAfterBytesResponseWriter struct {
+	header  http.Header
+	buf     bytes.Buffer
+	limit   int
+	status  int
+	failed  bool
+}
+
+func (f *failAfterBytesResponseWriter) Header() http.Header {
+	if f.header == nil {
+		f.header = make(http.Header)
+	}
+	return f.header
+}
+
+func (f *failAfterBytesResponseWriter) WriteHeader(code int) {
+	f.status = code
+}
+
+func (f *failAfterBytesResponseWriter) Write(p []byte) (int, error) {
+	if f.failed || f.buf.Len() >= f.limit {
+		f.failed = true
+		return 0, errors.New("simulated write failure")
+	}
+	remain := f.limit - f.buf.Len()
+	if len(p) > remain {
+		_, _ = f.buf.Write(p[:remain])
+		f.failed = true
+		return remain, errors.New("simulated write failure")
+	}
+	return f.buf.Write(p)
+}
+
+func TestSanitizeBatchFilenameUTF8WindowsReservedAndZipAbort(t *testing.T) {
+	// 1. UTF-8 超长汉字文件名按字节预算逐 rune 截断，总字节 <= 180 且保留有效 UTF-8 与扩展名
+	longCJK := strings.Repeat("项目验收报告", 20) + ".pdf" // 120 runes = 360 bytes + 4 bytes
+	gotCJK := sanitizeBatchAttachmentFilename(longCJK, "fallback.bin")
+	if len(gotCJK) > maxSanitizedFilenameBytes {
+		t.Fatalf("截断后总字节数超过 %d: len=%d got=%q", maxSanitizedFilenameBytes, len(gotCJK), gotCJK)
+	}
+	if !utf8.ValidString(gotCJK) || !strings.HasSuffix(gotCJK, ".pdf") {
+		t.Fatalf("截断后 UTF-8 非法或丢失扩展名: got=%q", gotCJK)
+	}
+
+	// 2. 截断后去掉多余点/空格，绝不生成 .pdf 隐藏文件名
+	hiddenDot := strings.Repeat(" .", 110) + ".pdf"
+	gotHidden := sanitizeBatchAttachmentFilename(hiddenDot, "fallback.bin")
+	if strings.HasPrefix(gotHidden, ".") || gotHidden == ".pdf" {
+		t.Fatalf("不应生成隐藏文件名: got=%q", gotHidden)
+	}
+	onlyDots := ".....pdf"
+	if got := sanitizeBatchAttachmentFilename(onlyDots, "fallback.bin"); strings.HasPrefix(got, ".") {
+		t.Fatalf("前导点未清洗: got=%q", got)
+	}
+
+	// 3. Windows 保留设备名及带扩展名变体全部加 _ 前缀
+	reservedCases := map[string]string{
+		"CON":        "_CON",
+		"con.txt":    "_con.txt",
+		"PRN.pdf":    "_PRN.pdf",
+		"aux":        "_aux",
+		"NUL.tar.gz": "_NUL.tar.gz",
+		"COM1.doc":   "_COM1.doc",
+		"com9":       "_com9",
+		"LPT1.xlsx":  "_LPT1.xlsx",
+		"lpt9.png":   "_lpt9.png",
+	}
+	for input, want := range reservedCases {
+		if got := sanitizeBatchAttachmentFilename(input, "fallback.bin"); got != want {
+			t.Fatalf("Windows 保留名 %q 清洗异常: got=%q want=%q", input, got, want)
+		}
+	}
+	if got := sanitizeBatchAttachmentFilename("console.txt", "fallback.bin"); got != "console.txt" {
+		t.Fatalf("普通文件名不应被误加前缀: got=%q", got)
+	}
+
+	// 4. 流式写 ZIP 中途写入失败时不调用 zw.Close() 补合法 EOCD 尾块
+	dir := t.TempDir()
+	cfg := &config.Config{Host: "127.0.0.1", Port: 18898, DataDir: dir, DisableKey: true}
+	_ = cfg.EnsureDirs()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "zip_abort.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+	srv := New(cfg, st, mgr, hub)
+
+	acc, _ := st.CreateAccount(store.AccountInput{
+		Email: "zip@example.com", Provider: "custom", IMAPHost: "imap.example.com", IMAPPort: 993, Password: "secret",
+	})
+	bigPayload := bytes.Repeat([]byte("Z"), 8192)
+	bigFile := filepath.Join(cfg.AttachmentsDir(), "big.bin")
+	_ = os.WriteFile(bigFile, bigPayload, 0o600)
+	msgID, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:      acc.ID,
+		UID:            1,
+		Subject:        "Big",
+		FromAddress:    "s@example.com",
+		ToAddress:      acc.Email,
+		ReceivedAt:     time.Now(),
+		HasAttachments: true,
+		Attachments: []store.Attachment{
+			{PartID: "2", Filename: "big.bin", ContentType: "application/octet-stream", Size: int64(len(bigPayload)), LocalPath: bigFile},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18898/api/attachments/batch-download", strings.NewReader(fmt.Sprintf(`{"message_ids":[%d]}`, msgID)))
+	req.Host = "127.0.0.1:18898"
+	req.RemoteAddr = "127.0.0.1:54909"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://127.0.0.1:18898")
+	fw := &failAfterBytesResponseWriter{limit: 64}
+	srv.Handler().ServeHTTP(fw, req)
+	if _, zErr := zip.NewReader(bytes.NewReader(fw.buf.Bytes()), int64(fw.buf.Len())); zErr == nil {
+		t.Fatalf("中途写入失败的响应绝不应成为合法完整 ZIP")
 	}
 }

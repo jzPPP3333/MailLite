@@ -230,3 +230,79 @@ export function resolveClassicDetailContactTarget(params: {
   }
   return activeContact;
 }
+
+export interface ClassicThreadCacheSnapshot<T> {
+  items: T[];
+  total: number;
+  hasMoreOlder: boolean;
+  updatedAt: number;
+}
+
+export interface ClassicThreadSnapshotCache<T> {
+  get: (key: string) => ClassicThreadCacheSnapshot<T> | undefined;
+  set: (key: string, snap: ClassicThreadCacheSnapshot<T>) => void;
+  patchMessage: (msgId: number, patcher: (item: T) => T) => void;
+  removeMessage: (msgId: number) => void;
+  clear: () => void;
+}
+
+export function createClassicThreadSnapshotCache<T extends { id: number }>(
+  maxEntries: number = 32
+): ClassicThreadSnapshotCache<T> {
+  const limit = Math.max(1, Math.floor(maxEntries));
+  const store = new Map<string, ClassicThreadCacheSnapshot<T>>();
+
+  const get = (key: string): ClassicThreadCacheSnapshot<T> | undefined => {
+    const snap = store.get(key);
+    if (!snap) return undefined;
+    // 命中时刷新 LRU 顺序
+    store.delete(key);
+    store.set(key, snap);
+    return snap;
+  };
+
+  const set = (key: string, snap: ClassicThreadCacheSnapshot<T>): void => {
+    if (store.has(key)) store.delete(key);
+    store.set(key, snap);
+    while (store.size > limit) {
+      const oldestKey = store.keys().next().value;
+      if (oldestKey === undefined) break;
+      store.delete(oldestKey);
+    }
+  };
+
+  const patchMessage = (msgId: number, patcher: (item: T) => T): void => {
+    for (const [key, snap] of store.entries()) {
+      if (!snap.items.some((item) => item.id === msgId)) continue;
+      store.set(key, {
+        ...snap,
+        items: snap.items.map((item) => (item.id === msgId ? patcher(item) : item)),
+      });
+    }
+  };
+
+  const removeMessage = (msgId: number): void => {
+    for (const [key, snap] of store.entries()) {
+      let removed = 0;
+      const nextItems = snap.items.filter((item) => {
+        if (item.id === msgId) {
+          removed += 1;
+          return false;
+        }
+        return true;
+      });
+      if (removed === 0) continue;
+      store.set(key, {
+        ...snap,
+        items: nextItems,
+        total: Math.max(0, snap.total - removed),
+      });
+    }
+  };
+
+  const clear = (): void => {
+    store.clear();
+  };
+
+  return { get, set, patchMessage, removeMessage, clear };
+}

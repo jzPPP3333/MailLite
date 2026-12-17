@@ -1,6 +1,7 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/hmac"
@@ -11,16 +12,20 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"golang.org/x/net/html"
 
+	"mailbox-hub/internal/mail"
 	"mailbox-hub/internal/notify"
+	"mailbox-hub/internal/store"
 )
 
 // ErrHostPermissionDenied 表示原生宿主桥接拒绝未授权路径或跨信任域操作
@@ -93,6 +98,110 @@ type ConnectionSwitchReq struct {
 	Mode      string `json:"mode"` // local | remote
 	RemoteURL string `json:"remote_url,omitempty"`
 	LocalPort int    `json:"local_port,omitempty"`
+}
+
+// HostAttachmentFile 表示批量保存到本机文件夹时的单个待写入附件
+type HostAttachmentFile struct {
+	Filename string
+	Data     []byte
+}
+
+// HostBatchAttachmentSaver 为支持直接选择文件夹并保存多附件原文件的宿主可选扩展接口；
+// 未实现该接口的宿主会自动降级为 ZIP 打包后调用 HostBridge.SaveAttachment。
+type HostBatchAttachmentSaver interface {
+	SaveAttachmentsToDir(ctx context.Context, files []HostAttachmentFile) (revealFilePath string, savedDir string, savedCount int, cancelled bool, err error)
+}
+
+// HostMessageAttachmentLister 为代理模式（Attach / Remote）下按邮件 ID 展开非内联附件的可选扩展接口。
+type HostMessageAttachmentLister interface {
+	ListAttachmentsByMessageIDs(ctx context.Context, srcReq *http.Request, msgIDs []int64) ([]store.Attachment, error)
+}
+
+type hostBridgeUnwrapper interface {
+	UnwrapHostBridge() HostBridge
+}
+
+func resolveHostBridgeStore(bridge HostBridge) *store.Store {
+	for bridge != nil {
+		if dyn, ok := bridge.(*dynamicHostBridgeProxy); ok && dyn != nil && dyn.srv != nil {
+			return dyn.srv.store
+		}
+		if unwrap, ok := bridge.(hostBridgeUnwrapper); ok {
+			bridge = unwrap.UnwrapHostBridge()
+			continue
+		}
+		break
+	}
+	return nil
+}
+
+func resolveHostMessageAttachmentLister(bridge HostBridge) HostMessageAttachmentLister {
+	for bridge != nil {
+		if lister, ok := bridge.(HostMessageAttachmentLister); ok {
+			return lister
+		}
+		if dyn, ok := bridge.(*dynamicHostBridgeProxy); ok {
+			bridge = dyn.active()
+			continue
+		}
+		if unwrap, ok := bridge.(hostBridgeUnwrapper); ok {
+			bridge = unwrap.UnwrapHostBridge()
+			continue
+		}
+		break
+	}
+	return nil
+}
+
+func resolveHostBatchAttachmentSaver(bridge HostBridge) HostBatchAttachmentSaver {
+	for bridge != nil {
+		if saver, ok := bridge.(HostBatchAttachmentSaver); ok {
+			return saver
+		}
+		if dyn, ok := bridge.(*dynamicHostBridgeProxy); ok {
+			bridge = dyn.active()
+			continue
+		}
+		if unwrap, ok := bridge.(hostBridgeUnwrapper); ok {
+			bridge = unwrap.UnwrapHostBridge()
+			continue
+		}
+		break
+	}
+	return nil
+}
+
+func buildBatchZipBytes(files []HostAttachmentFile) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	usedNames := make(map[string]int, len(files))
+	now := time.Now()
+	for idx, f := range files {
+		fallback := fmt.Sprintf("attachment-%d.bin", idx+1)
+		cleanName := sanitizeBatchAttachmentFilename(f.Filename, fallback)
+		uniqueName := dedupeBatchFilename(cleanName, usedNames)
+		hdr := &zip.FileHeader{
+			Name:     uniqueName,
+			Modified: now,
+			Method:   zip.Deflate,
+		}
+		if shouldStoreUncompressedInZip(uniqueName) {
+			hdr.Method = zip.Store
+		}
+		entry, err := zw.CreateHeader(hdr)
+		if err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+		if _, err := entry.Write(f.Data); err != nil {
+			_ = zw.Close()
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // HostBridge 定义极薄的跨端原生宿主能力接口（供 Wails v3 桌面端与未来 gomobile 手机壳共同实现）。
@@ -432,6 +541,18 @@ func ServeHostBridgeRoutes(
 		}
 		name, data, err := fetchAttachment(r.Context(), r, req.MessageID, targetAttID)
 		if err != nil {
+			if r.Context().Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				writeError(w, http.StatusRequestTimeout, "请求已取消")
+				return
+			}
+			if errors.Is(err, mail.ErrAttachmentPathOutsideDir) {
+				writeError(w, http.StatusForbidden, "附件路径超出受控目录边界")
+				return
+			}
+			if errors.Is(err, mail.ErrAttachmentTooLarge) {
+				writeError(w, http.StatusRequestEntityTooLarge, err.Error())
+				return
+			}
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
@@ -447,6 +568,330 @@ func ServeHostBridgeRoutes(
 			"ok":         true,
 			"cancelled":  cancelled,
 			"saved_path": savedPath,
+		})
+	})
+
+	mux.HandleFunc("POST /api/host/save-attachments", func(w http.ResponseWriter, r *http.Request) {
+		if !guardLoopback(w, r) {
+			return
+		}
+		var req struct {
+			Items       []batchAttachmentItemReq `json:"items"`
+			MessageIDs  []int64                  `json:"message_ids"`
+			ArchiveName string                   `json:"archive_name"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, defaultMaxJSONBodyBytes)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "无效的批量附件下载参数")
+			return
+		}
+		items := dedupeBatchItems(req.Items)
+		if len(items) == 0 && len(req.MessageIDs) > 0 {
+			msgIDs := dedupePositiveInt64s(req.MessageIDs)
+			if len(msgIDs) > maxBatchDownloadAttachments {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("单次最多按 %d 封邮件批量保存附件", maxBatchDownloadAttachments))
+				return
+			}
+			if len(msgIDs) > 0 {
+				var (
+					atts []store.Attachment
+					err  error
+				)
+				if st := resolveHostBridgeStore(bridge); st != nil {
+					atts, err = st.ListAttachmentsByMessageIDs(msgIDs)
+				} else if lister := resolveHostMessageAttachmentLister(bridge); lister != nil {
+					atts, err = lister.ListAttachmentsByMessageIDs(r.Context(), r, msgIDs)
+				} else {
+					writeError(w, http.StatusServiceUnavailable, "当前模式暂不支持按邮件批量展开附件")
+					return
+				}
+				if err != nil {
+					if r.Context().Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+						writeError(w, http.StatusRequestTimeout, "请求已取消")
+						return
+					}
+					if errors.Is(err, mail.ErrAttachmentPathOutsideDir) {
+						writeError(w, http.StatusForbidden, "附件路径超出受控目录边界")
+						return
+					}
+					writeError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				if len(atts) == 0 {
+					writeError(w, http.StatusNotFound, "所选邮件中没有可保存的附件")
+					return
+				}
+				mapped := make([]batchAttachmentItemReq, 0, len(atts))
+				for _, a := range atts {
+					mapped = append(mapped, batchAttachmentItemReq{
+						MessageID:    a.MessageID,
+						AttachmentID: a.ID,
+						Filename:     a.Filename,
+					})
+				}
+				items = dedupeBatchItems(mapped)
+			}
+		}
+		if len(items) == 0 {
+			writeError(w, http.StatusBadRequest, "请至少选择一个有效附件")
+			return
+		}
+		if len(items) > maxBatchDownloadAttachments {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("单次最多批量保存 %d 个附件", maxBatchDownloadAttachments))
+			return
+		}
+		if fetchAttachment == nil {
+			writeError(w, http.StatusServiceUnavailable, "当前模式暂不支持附件拉取")
+			return
+		}
+
+		files := make([]HostAttachmentFile, 0, len(items))
+		var totalBytes int64
+		skippedCount := 0
+		var lastErr error
+		for _, item := range items {
+			if r.Context().Err() != nil {
+				writeError(w, http.StatusRequestTimeout, "请求已取消")
+				return
+			}
+			name, data, err := fetchAttachment(r.Context(), r, item.MessageID, item.AttachmentID)
+			if err != nil {
+				if r.Context().Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					writeError(w, http.StatusRequestTimeout, "请求已取消")
+					return
+				}
+				if errors.Is(err, mail.ErrAttachmentPathOutsideDir) {
+					writeError(w, http.StatusForbidden, "附件路径超出受控目录边界")
+					return
+				}
+				if errors.Is(err, mail.ErrAttachmentTooLarge) {
+					writeError(w, http.StatusRequestEntityTooLarge, err.Error())
+					return
+				}
+				skippedCount++
+				lastErr = err
+				continue
+			}
+			if totalBytes+int64(len(data)) > maxBatchDownloadTotalBytes {
+				writeError(w, http.StatusRequestEntityTooLarge, "所选附件总大小超过 256MB 保存上限，请分批保存")
+				return
+			}
+			totalBytes += int64(len(data))
+			// 落盘文件名始终以服务端真实文件名为准，仅在服务端文件名为空时才回退客户端提示名，禁止覆写扩展名
+			effectiveName := strings.TrimSpace(name)
+			if effectiveName == "" {
+				effectiveName = strings.TrimSpace(item.Filename)
+			}
+			fallback := fmt.Sprintf("attachment-%d-%d.bin", item.MessageID, item.AttachmentID)
+			files = append(files, HostAttachmentFile{
+				Filename: sanitizeBatchAttachmentFilename(effectiveName, fallback),
+				Data:     data,
+			})
+		}
+
+		if len(files) == 0 {
+			msg := "未找到可保存的有效附件"
+			if lastErr != nil {
+				msg = lastErr.Error()
+			}
+			writeError(w, http.StatusBadGateway, msg)
+			return
+		}
+
+		// 仅 1 个有效附件时直接走单文件另存为，不套 ZIP 壳也不多问文件夹
+		if len(files) == 1 {
+			savedPath, cancelled, err := bridge.SaveAttachment(r.Context(), files[0].Filename, files[0].Data)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			savedCount := 0
+			if !cancelled {
+				savedCount = 1
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":            true,
+				"cancelled":     cancelled,
+				"saved_path":    savedPath,
+				"saved_count":   savedCount,
+				"skipped_count": skippedCount,
+				"mode":          "single",
+			})
+			return
+		}
+
+		if saver := resolveHostBatchAttachmentSaver(bridge); saver != nil {
+			revealPath, savedDir, savedCount, cancelled, err := saver.SaveAttachmentsToDir(r.Context(), files)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":            true,
+				"cancelled":     cancelled,
+				"saved_path":    revealPath,
+				"saved_dir":     savedDir,
+				"saved_count":   savedCount,
+				"skipped_count": skippedCount,
+				"mode":          "dir",
+			})
+			return
+		}
+
+		zipBytes, err := buildBatchZipBytes(files)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		archiveName := sanitizeBatchArchiveName(req.ArchiveName, len(files))
+		savedPath, cancelled, err := bridge.SaveAttachment(r.Context(), archiveName, zipBytes)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		savedCount := 0
+		if !cancelled {
+			savedCount = len(files)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"cancelled":     cancelled,
+			"saved_path":    savedPath,
+			"saved_count":   savedCount,
+			"skipped_count": skippedCount,
+			"mode":          "zip",
+		})
+	})
+
+	mux.HandleFunc("POST /api/host/save-messages-eml", func(w http.ResponseWriter, r *http.Request) {
+		if !guardLoopback(w, r) {
+			return
+		}
+		var req struct {
+			IDs         []int64 `json:"ids"`
+			ArchiveName string  `json:"archive_name"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, defaultMaxJSONBodyBytes)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "无效的批量导出邮件参数")
+			return
+		}
+		ids := dedupePositiveInt64s(req.IDs)
+		if len(ids) == 0 {
+			writeError(w, http.StatusBadRequest, "请至少选择一封有效邮件")
+			return
+		}
+		if len(ids) > maxBatchExportEMLs {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("单次最多批量导出 %d 封邮件", maxBatchExportEMLs))
+			return
+		}
+		if fetchAttachment == nil {
+			writeError(w, http.StatusServiceUnavailable, "当前模式暂不支持邮件导出")
+			return
+		}
+
+		files := make([]HostAttachmentFile, 0, len(ids))
+		var totalBytes int64
+		skippedCount := 0
+		var lastErr error
+		for _, id := range ids {
+			if r.Context().Err() != nil {
+				writeError(w, http.StatusRequestTimeout, "请求已取消")
+				return
+			}
+			name, rawEML, err := fetchAttachment(r.Context(), r, id, 0)
+			if err != nil {
+				if r.Context().Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					writeError(w, http.StatusRequestTimeout, "请求已取消")
+					return
+				}
+				if errors.Is(err, mail.ErrAttachmentPathOutsideDir) {
+					writeError(w, http.StatusForbidden, "附件路径超出受控目录边界")
+					return
+				}
+				if errors.Is(err, mail.ErrAttachmentTooLarge) {
+					writeError(w, http.StatusRequestEntityTooLarge, err.Error())
+					return
+				}
+				skippedCount++
+				lastErr = err
+				continue
+			}
+			if totalBytes+int64(len(rawEML)) > maxBatchDownloadTotalBytes {
+				writeError(w, http.StatusRequestEntityTooLarge, "所选邮件总大小超过 256MB 导出上限，请分批导出")
+				return
+			}
+			totalBytes += int64(len(rawEML))
+
+			fallback := fmt.Sprintf("maillite-%d.eml", id)
+			cleanName := sanitizeBatchAttachmentFilename(name, fallback)
+			if !strings.HasSuffix(strings.ToLower(cleanName), ".eml") {
+				cleanName += ".eml"
+			}
+			files = append(files, HostAttachmentFile{
+				Filename: cleanName,
+				Data:     rawEML,
+			})
+		}
+
+		if len(files) == 0 {
+			msg := "未找到可导出的有效邮件"
+			status := http.StatusNotFound
+			if lastErr != nil {
+				msg = lastErr.Error()
+				if !strings.Contains(msg, "不存在") && !strings.Contains(strings.ToLower(msg), "no rows") {
+					status = http.StatusBadGateway
+				}
+			}
+			writeError(w, status, msg)
+			return
+		}
+
+		if len(files) == 1 {
+			savedPath, cancelled, err := bridge.SaveAttachment(r.Context(), files[0].Filename, files[0].Data)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			savedCount := 0
+			if !cancelled {
+				savedCount = 1
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":            true,
+				"cancelled":     cancelled,
+				"saved_path":    savedPath,
+				"saved_count":   savedCount,
+				"skipped_count": skippedCount,
+				"mode":          "single",
+			})
+			return
+		}
+
+		zipBytes, err := buildBatchZipBytes(files)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		rawArchiveName := strings.TrimSpace(req.ArchiveName)
+		if rawArchiveName == "" {
+			rawArchiveName = fmt.Sprintf("maillite-emails-%d.zip", len(files))
+		}
+		archiveName := sanitizeBatchArchiveName(rawArchiveName, len(files))
+		savedPath, cancelled, err := bridge.SaveAttachment(r.Context(), archiveName, zipBytes)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		savedCount := 0
+		if !cancelled {
+			savedCount = len(files)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"cancelled":     cancelled,
+			"saved_path":    savedPath,
+			"saved_count":   savedCount,
+			"skipped_count": skippedCount,
+			"mode":          "zip",
 		})
 	})
 
@@ -673,9 +1118,30 @@ func (s *Server) fetchAttachmentBytes(ctx context.Context, _ *http.Request, msgI
 	if err != nil {
 		return "", nil, err
 	}
-	data, err := os.ReadFile(localPath)
+	if !s.isAttachmentPathAllowed(localPath) {
+		return "", nil, fmt.Errorf("%w: 附件路径超出受控目录边界", mail.ErrAttachmentPathOutsideDir)
+	}
+	st, err := os.Stat(localPath)
 	if err != nil {
 		return "", nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return "", nil, errors.New("不支持读取非普通附件文件")
+	}
+	if st.Size() > maxBatchDownloadTotalBytes {
+		return "", nil, fmt.Errorf("%w: 单个附件体积超过 256MB 上限", mail.ErrAttachmentTooLarge)
+	}
+	f, err := os.Open(localPath)
+	if err != nil {
+		return "", nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBatchDownloadTotalBytes+1))
+	if err != nil {
+		return "", nil, err
+	}
+	if int64(len(data)) > maxBatchDownloadTotalBytes {
+		return "", nil, fmt.Errorf("%w: 单个附件体积超过 256MB 上限", mail.ErrAttachmentTooLarge)
 	}
 	name := strings.TrimSpace(att.Filename)
 	if name == "" {

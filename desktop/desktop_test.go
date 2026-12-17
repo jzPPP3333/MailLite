@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
@@ -1453,5 +1454,179 @@ func TestBuildDesktopNotificationOptionsCrossPlatform(t *testing.T) {
 	linuxOpts := buildDesktopNotificationOptions("linux", "notif-linux-1", basePayload)
 	if linuxOpts.ThreadID != "email.arrived" || linuxOpts.Subtitle != basePayload.Subtitle || linuxOpts.Body != basePayload.Body {
 		t.Fatalf("Linux 应保留独立 Subtitle/Body 与 email.arrived ThreadID: %+v", linuxOpts)
+	}
+}
+
+func TestWriteUniqueAttachmentFileNoOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	// 预先存在同名文件，验证绝不覆盖原有文件
+	existing := filepath.Join(dir, "photo.jpg")
+	if err := os.WriteFile(existing, []byte("ORIGINAL"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p1, err := writeUniqueAttachmentFile(dir, "../photo.jpg", []byte("COPY-1"))
+	if err != nil {
+		t.Fatalf("first write failed: %v", err)
+	}
+	p2, err := writeUniqueAttachmentFile(dir, "photo.jpg", []byte("COPY-2"))
+	if err != nil {
+		t.Fatalf("second write failed: %v", err)
+	}
+	if filepath.Base(p1) != "photo (1).jpg" || filepath.Base(p2) != "photo (2).jpg" {
+		t.Fatalf("unexpected unique filenames: p1=%q p2=%q", p1, p2)
+	}
+
+	origRaw, _ := os.ReadFile(existing)
+	raw1, _ := os.ReadFile(p1)
+	raw2, _ := os.ReadFile(p2)
+	if string(origRaw) != "ORIGINAL" || string(raw1) != "COPY-1" || string(raw2) != "COPY-2" {
+		t.Fatalf("unexpected file contents: orig=%q c1=%q c2=%q", string(origRaw), string(raw1), string(raw2))
+	}
+}
+
+func TestDesktopSanitizeFilenameAndSaveAttachmentsIntoDirGuards(t *testing.T) {
+	// 1. 桌面端文件名清洗：UTF-8 汉字超长截断 <= 180 字节、Windows 保留名加 _ 前缀、不产生隐藏名
+	longName := strings.Repeat("桌面批量附件", 20) + ".pdf"
+	cleaned := sanitizeDesktopBatchFilename(longName, "fallback.bin")
+	if len(cleaned) > 180 || !utf8.ValidString(cleaned) || !strings.HasSuffix(cleaned, ".pdf") {
+		t.Fatalf("桌面端 UTF-8 截断异常: len=%d got=%q", len(cleaned), cleaned)
+	}
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"CON", "_CON"},
+		{"con.txt", "_con.txt"},
+		{"NUL.pdf", "_NUL.pdf"},
+		{"COM1.zip", "_COM1.zip"},
+		{"LPT9.png", "_LPT9.png"},
+	} {
+		if got := sanitizeDesktopBatchFilename(tc.in, "fallback.bin"); got != tc.want {
+			t.Fatalf("桌面端保留名 %q 清洗异常: got=%q want=%q", tc.in, got, tc.want)
+		}
+	}
+
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{
+		ConfigFile:     filepath.Join(tmp, "desktop.json"),
+		DefaultDataDir: tmp,
+	}, tmp)
+
+	// 2. 目标路径不是目录（普通文件）或不存在 -> 必须失败且不注册 allowRevealPath
+	plainFile := filepath.Join(tmp, "not-a-dir.txt")
+	if err := os.WriteFile(plainFile, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ctrl.saveAttachmentsIntoDir(context.Background(), plainFile, []server.HostAttachmentFile{
+		{Filename: "a.txt", Data: []byte("A")},
+	}); err == nil {
+		t.Fatal("目标路径为普通文件时应拒绝写入")
+	}
+	if _, _, err := ctrl.saveAttachmentsIntoDir(context.Background(), filepath.Join(tmp, "missing-dir"), []server.HostAttachmentFile{
+		{Filename: "a.txt", Data: []byte("A")},
+	}); err == nil {
+		t.Fatal("目标目录不存在时应拒绝写入")
+	}
+
+	// 3. 中途 context 取消 / 写入失败：清理已写入半成品文件，不误删原有文件，且绝不提前注册 allowRevealPath
+	failDir := filepath.Join(tmp, "fail-dir")
+	if err := os.MkdirAll(failDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	preExisting := filepath.Join(failDir, "keep.txt")
+	if err := os.WriteFile(preExisting, []byte("KEEP"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 构造已取消 context 测试
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := ctrl.saveAttachmentsIntoDir(canceledCtx, failDir, []server.HostAttachmentFile{
+		{Filename: "first.txt", Data: []byte("1")},
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("已取消 context 预期返回 context.Canceled，实际=%v", err)
+	}
+
+	// 构造中途第二个文件写入失败：验证第一个已写入文件被自动清理、原有 keep.txt 完好、且未注册 allowRevealPath
+	callIdx := 0
+	var firstTempPath string
+	_, _, midErr := ctrl.saveAttachmentsIntoDirWithWriter(context.Background(), failDir, []server.HostAttachmentFile{
+		{Filename: "part1.pdf", Data: []byte("PART-1")},
+		{Filename: "part2.pdf", Data: []byte("PART-2")},
+	}, func(dir, name string, data []byte) (string, error) {
+		callIdx++
+		if callIdx == 1 {
+			p, wErr := writeUniqueAttachmentFile(dir, name, data)
+			firstTempPath = p
+			return p, wErr
+		}
+		return "", errors.New("disk full")
+	})
+	if midErr == nil || !strings.Contains(midErr.Error(), "disk full") {
+		t.Fatalf("中途写入失败预期返回错误，实际=%v", midErr)
+	}
+	if firstTempPath == "" {
+		t.Fatal("首个文件预期先真实落盘")
+	}
+	if _, statErr := os.Stat(firstTempPath); !os.IsNotExist(statErr) {
+		t.Fatalf("中途失败后必须清理已写入半成品文件 %q，statErr=%v", firstTempPath, statErr)
+	}
+	ctrl.mu.RLock()
+	midAllowed := ctrl.isAllowedSavedPathLocked(cleanAbsPath(firstTempPath))
+	ctrl.mu.RUnlock()
+	if midAllowed {
+		t.Fatalf("中途失败时绝不能将已清理文件注册进 allowRevealPath: %q", firstTempPath)
+	}
+
+	// 验证正常全部写入成功后才注册 allowRevealPath(firstSaved)
+	okDir := filepath.Join(tmp, "ok-dir")
+	if err := os.MkdirAll(okDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	firstPath, count, err := ctrl.saveAttachmentsIntoDir(context.Background(), okDir, []server.HostAttachmentFile{
+		{Filename: "first.pdf", Data: []byte("PDF-1")},
+		{Filename: "CON.txt", Data: []byte("RESERVED-2")},
+	})
+	if err != nil || count != 2 {
+		t.Fatalf("正常批量写入目录失败: count=%d err=%v", count, err)
+	}
+	if filepath.Base(firstPath) != "first.pdf" {
+		t.Fatalf("firstSaved 异常: %q", firstPath)
+	}
+	if _, err := os.Stat(filepath.Join(okDir, "_CON.txt")); err != nil {
+		t.Fatalf("保留名文件应落盘为 _CON.txt: %v", err)
+	}
+	// 验证已登记 allowRevealPath
+	ctrl.mu.RLock()
+	allowed := ctrl.isAllowedSavedPathLocked(cleanAbsPath(firstPath))
+	ctrl.mu.RUnlock()
+	if !allowed {
+		t.Fatalf("全部写入成功后应将 firstSaved 注册进 allowRevealPath: %q", firstPath)
+	}
+
+	// 验证只读目录写入失败不注册 allowRevealPath（非 root 下生效）
+	if os.Geteuid() != 0 {
+		roDir := filepath.Join(tmp, "ro-dir")
+		if err := os.MkdirAll(roDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(roDir, 0o755)
+		_, _, roErr := ctrl.saveAttachmentsIntoDir(context.Background(), roDir, []server.HostAttachmentFile{
+			{Filename: "denied.txt", Data: []byte("NO")},
+		})
+		if roErr == nil {
+			t.Fatal("只读目录写入应失败")
+		}
+		ctrl.mu.RLock()
+		roAllowed := ctrl.isAllowedSavedPathLocked(cleanAbsPath(filepath.Join(roDir, "denied.txt")))
+		ctrl.mu.RUnlock()
+		if roAllowed {
+			t.Fatal("写入失败时绝不能注册 allowRevealPath")
+		}
+	}
+	// 原有文件完好无损
+	if raw, err := os.ReadFile(preExisting); err != nil || string(raw) != "KEEP" {
+		t.Fatalf("目录原有文件不应受影响: %q err=%v", string(raw), err)
 	}
 }

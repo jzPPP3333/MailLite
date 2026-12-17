@@ -1,15 +1,22 @@
 import React, { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Archive,
   ArrowLeft,
+  BellOff,
+  Check,
+  CheckCheck,
   ChevronDown,
   ChevronRight,
   Code2,
+  Folder,
+  FolderPlus,
   KeyRound,
   Loader2,
   PanelLeft,
   PanelLeftOpen,
+  Pin,
   Receipt,
   Search,
   ShieldCheck,
@@ -17,6 +24,7 @@ import {
   Sparkles,
   SquarePen,
   Users,
+  X,
 } from 'lucide-react';
 import type {
   Account,
@@ -46,6 +54,15 @@ import {
   shouldHideFeedbackBotForOfficialSelf,
 } from '../utils/officialFeedback';
 import { shouldAutoLoadNextOnScroll } from '../utils/pagination';
+import {
+  invertThreadSelectionKeys,
+  pruneSelectedThreadKeys,
+  selectThreadKeyRange,
+  selectUnreadThreadKeys,
+  summarizeThreadSelection,
+  toggleSelectAllThreadKeys,
+  toggleThreadSelectionKey,
+} from '../utils/mailSelection';
 import {
   PANE_COLLAPSE_FLIP_EVENT,
   PANE_TRANSITION_SETTLED_EVENT,
@@ -90,7 +107,7 @@ import {
 } from './tgUtils';
 
 export type TGViewMode = 'sender' | 'channel';
-export type TGFolderFilter = 'all' | 'unread' | 'otp' | 'starred';
+export type TGFolderFilter = 'all' | 'unread' | 'otp' | 'starred' | 'spam';
 
 export type ActiveChatTarget =
   | { kind: 'otp_bot' }
@@ -157,6 +174,16 @@ interface TelegramChatListProps {
   onLoadMoreThreads?: (manual?: boolean) => void;
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
   onMarkSenderRead: (senderKey: string) => void;
+  onMarkAllChatsRead?: () => void | Promise<unknown>;
+  markingAllChatsRead?: boolean;
+  onBatchMarkSendersRead?: (senderKeys: string[]) => Promise<void>;
+  onBatchSenderPrefs?: (
+    senderKeys: string[],
+    action: 'archive' | 'unarchive' | 'mute' | 'unmute' | 'pin' | 'unpin' | 'block'
+  ) => Promise<void>;
+  onBatchAddSendersToFolder?: (folderId: number, senderKeys: string[]) => Promise<void>;
+  dismissSelectionNonce?: number;
+  onSelectionModeChange?: (active: boolean) => void;
   onEditSenderAlias?: (thread: SenderThread) => void;
   onOpenCompose: () => void;
   onSyncAll: () => void | Promise<unknown>;
@@ -225,6 +252,13 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   onLoadMoreThreads,
   onPrefAction,
   onMarkSenderRead,
+  onMarkAllChatsRead,
+  markingAllChatsRead = false,
+  onBatchMarkSendersRead,
+  onBatchSenderPrefs,
+  onBatchAddSendersToFolder,
+  dismissSelectionNonce = 0,
+  onSelectionModeChange,
   onEditSenderAlias,
   onOpenCompose,
   onSyncAll,
@@ -242,6 +276,37 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   const updateHint = formatUpdateBadgeHint(updateState, tr);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [swipedKey, setSwipedKey] = useState<string | null>(null);
+
+  // ==================== 左侧会话列表多选（仅在 sender 视图生效） ====================
+  const [threadSelectionMode, setThreadSelectionMode] = useState(false);
+  const [selectedThreadKeys, setSelectedThreadKeys] = useState<Set<string>>(() => new Set());
+  const [threadSelectionAnchorKey, setThreadSelectionAnchorKey] = useState<string | null>(null);
+  const [threadBatchBusy, setThreadBatchBusy] = useState(false);
+  const [threadFolderMenuOpen, setThreadFolderMenuOpen] = useState(false);
+  const [threadFolderMenuPos, setThreadFolderMenuPos] = useState<{
+    left: number;
+    top: number;
+    maxHeight: number;
+  } | null>(null);
+  const sendersRef = useRef(senders);
+  sendersRef.current = senders;
+  const threadSelectionAnchorRef = useRef(threadSelectionAnchorKey);
+  threadSelectionAnchorRef.current = threadSelectionAnchorKey;
+  const threadFolderTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const threadFolderPopupRef = useRef<HTMLDivElement | null>(null);
+
+  const loadedThreadKeys = useMemo(
+    () => senders.map((item) => item.sender_key),
+    [senders]
+  );
+  const threadSelectionSummary = useMemo(
+    () => summarizeThreadSelection(selectedThreadKeys, senders),
+    [selectedThreadKeys, senders]
+  );
+  const hasUnreadSendersInList = useMemo(
+    () => senders.some((item) => item.unread_count > 0),
+    [senders]
+  );
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const scrollSeamHostRef = useRef<HTMLDivElement | null>(null);
   const desktopCollapsedRef = useRef(desktopCollapsed);
@@ -692,11 +757,21 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   useEffect(() => {
     if (!ctxMenu) return;
     const closeCtx = () => setCtxMenu(null);
+    const onCtxKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setCtxMenu(null);
+      }
+    };
     window.addEventListener('click', closeCtx);
     window.addEventListener('scroll', closeCtx, true);
+    window.addEventListener('keydown', onCtxKeyDown, true);
     return () => {
       window.removeEventListener('click', closeCtx);
       window.removeEventListener('scroll', closeCtx, true);
+      window.removeEventListener('keydown', onCtxKeyDown, true);
     };
   }, [ctxMenu]);
 
@@ -707,6 +782,242 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     const y = Math.max(12, Math.min(e.clientY, window.innerHeight - 380));
     setCtxMenu({ x, y, thread });
   }, []);
+
+  const exitThreadSelectionMode = useCallback(() => {
+    setThreadSelectionMode(false);
+    setSelectedThreadKeys(new Set());
+    setThreadSelectionAnchorKey(null);
+    setThreadFolderMenuOpen(false);
+  }, []);
+
+  const handleToggleThreadSelectionMode = useCallback(() => {
+    setThreadSelectionMode((prev) => !prev);
+    setSelectedThreadKeys(new Set());
+    setThreadSelectionAnchorKey(null);
+    setThreadFolderMenuOpen(false);
+  }, []);
+
+  // 切换视图/账号范围/文件夹/归档夹时自动退出多选并清空选中
+  useEffect(() => {
+    setThreadSelectionMode(false);
+    setSelectedThreadKeys(new Set());
+    setThreadSelectionAnchorKey(null);
+    setThreadBatchBusy(false);
+    setThreadFolderMenuOpen(false);
+  }, [viewMode, accountScopeId, activeFolderId, viewingArchived, folder]);
+
+  // 会话列表变化时清理已失效的选中 key
+  useEffect(() => {
+    setSelectedThreadKeys((prev) => {
+      if (prev.size === 0) return prev;
+      const next = pruneSelectedThreadKeys(prev, loadedThreadKeys);
+      if (next.size === prev.size) {
+        let same = true;
+        for (const key of next) {
+          if (!prev.has(key)) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return prev;
+      }
+      return next;
+    });
+  }, [loadedThreadKeys]);
+
+  const prevDismissSelectionNonceRef = useRef(dismissSelectionNonce);
+  useEffect(() => {
+    if (dismissSelectionNonce !== prevDismissSelectionNonceRef.current) {
+      prevDismissSelectionNonceRef.current = dismissSelectionNonce;
+      if (dismissSelectionNonce > 0) {
+        exitThreadSelectionMode();
+      }
+    }
+  }, [dismissSelectionNonce, exitThreadSelectionMode]);
+
+  const prevThreadSelectionModeRef = useRef(threadSelectionMode);
+  useEffect(() => {
+    if (prevThreadSelectionModeRef.current !== threadSelectionMode) {
+      prevThreadSelectionModeRef.current = threadSelectionMode;
+      onSelectionModeChange?.(threadSelectionMode);
+    }
+  }, [threadSelectionMode, onSelectionModeChange]);
+
+  // 多选态键盘支持：Escape 避让全局弹窗/右键菜单并优先关闭文件夹浮层，Cmd/Ctrl + A 全选/取消全选
+  useEffect(() => {
+    if (!threadSelectionMode) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (document.querySelector('[data-mh-modal-open="1"]')) return;
+      const target = ev.target as HTMLElement | null;
+      const isEditable = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable ||
+            target.closest('[contenteditable="true"]'))
+      );
+      if (ev.key === 'Escape') {
+        if (ctxMenu) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (threadFolderMenuOpen) {
+          setThreadFolderMenuOpen(false);
+          return;
+        }
+        exitThreadSelectionMode();
+        return;
+      }
+      if ((ev.metaKey || ev.ctrlKey) && (ev.key === 'a' || ev.key === 'A')) {
+        if (isEditable) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const keys = sendersRef.current.map((item) => item.sender_key);
+        setSelectedThreadKeys((prev) => toggleSelectAllThreadKeys(prev, keys));
+        setThreadSelectionAnchorKey(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [threadSelectionMode, threadFolderMenuOpen, ctxMenu, exitThreadSelectionMode]);
+
+  useEffect(() => {
+    if (desktopCollapsed || customFolders.length === 0) {
+      setThreadFolderMenuOpen(false);
+    }
+  }, [desktopCollapsed, customFolders.length]);
+
+  const updateThreadFolderMenuPos = useCallback(() => {
+    const triggerEl = threadFolderTriggerRef.current;
+    if (!triggerEl || typeof window === 'undefined') return;
+    const rect = triggerEl.getBoundingClientRect();
+    const menuWidth = 192;
+    const pad = 8;
+    const gap = 4;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const left = Math.max(pad, Math.min(rect.left, vw - menuWidth - pad));
+    const spaceBelow = Math.max(80, vh - rect.bottom - pad - gap);
+    const spaceAbove = Math.max(80, rect.top - pad - gap);
+    const openUpward = spaceBelow < 160 && spaceAbove > spaceBelow;
+    const maxHeight = Math.min(224, openUpward ? spaceAbove : spaceBelow);
+    const actualHeight = threadFolderPopupRef.current?.offsetHeight || 0;
+    const renderedHeight =
+      actualHeight > 0 ? Math.min(actualHeight, maxHeight) : maxHeight;
+    const rawTop = openUpward ? rect.top - gap - renderedHeight : rect.bottom + gap;
+    const top = Math.max(pad, Math.min(rawTop, vh - pad - renderedHeight));
+    setThreadFolderMenuPos((prev) =>
+      prev &&
+      Math.abs(prev.left - left) < 0.5 &&
+      Math.abs(prev.top - top) < 0.5 &&
+      Math.abs(prev.maxHeight - maxHeight) < 0.5
+        ? prev
+        : { left, top, maxHeight }
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!threadFolderMenuOpen) {
+      setThreadFolderMenuPos(null);
+      return;
+    }
+    updateThreadFolderMenuPos();
+    const raf = window.requestAnimationFrame(updateThreadFolderMenuPos);
+    const onResize = () => updateThreadFolderMenuPos();
+    const onScroll = (e: Event) => {
+      if (
+        e.target instanceof Node &&
+        threadFolderPopupRef.current?.contains(e.target)
+      ) {
+        return;
+      }
+      updateThreadFolderMenuPos();
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [threadFolderMenuOpen, customFolders.length, updateThreadFolderMenuPos]);
+
+  useEffect(() => {
+    if (!threadFolderMenuOpen) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target;
+      if (
+        target instanceof Node &&
+        (threadFolderTriggerRef.current?.contains(target) ||
+          threadFolderPopupRef.current?.contains(target))
+      ) {
+        return;
+      }
+      setThreadFolderMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown, true);
+    document.addEventListener('touchstart', onPointerDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown, true);
+      document.removeEventListener('touchstart', onPointerDown, true);
+    };
+  }, [threadFolderMenuOpen]);
+
+  const handleToggleThreadSelect = useCallback((senderKey: string, shiftKey: boolean) => {
+    const orderedKeys = sendersRef.current.map((item) => item.sender_key);
+    setSelectedThreadKeys((prev) =>
+      shiftKey
+        ? selectThreadKeyRange(prev, orderedKeys, threadSelectionAnchorRef.current, senderKey)
+        : toggleThreadSelectionKey(prev, senderKey)
+    );
+    setThreadSelectionAnchorKey(senderKey);
+    setThreadSelectionMode(true);
+  }, []);
+
+  const handleSelectThreadForBatch = useCallback((thread: SenderThread) => {
+    const key = (thread.sender_key || '').trim().toLowerCase();
+    if (!key) return;
+    setThreadSelectionMode(true);
+    setSelectedThreadKeys((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+    setThreadSelectionAnchorKey(thread.sender_key);
+  }, []);
+
+  const handleToggleAllThreadsSelection = useCallback(() => {
+    const keys = sendersRef.current.map((item) => item.sender_key);
+    setSelectedThreadKeys((prev) => toggleSelectAllThreadKeys(prev, keys));
+    setThreadSelectionAnchorKey(null);
+  }, []);
+
+  const handleInvertThreadsSelection = useCallback(() => {
+    const keys = sendersRef.current.map((item) => item.sender_key);
+    setSelectedThreadKeys((prev) => invertThreadSelectionKeys(prev, keys));
+    setThreadSelectionAnchorKey(null);
+  }, []);
+
+  const handleSelectUnreadThreads = useCallback(() => {
+    setSelectedThreadKeys(selectUnreadThreadKeys(sendersRef.current));
+    setThreadSelectionAnchorKey(null);
+  }, []);
+
+  const runThreadBatchTask = useCallback(
+    async (task: () => Promise<void>) => {
+      if (threadBatchBusy) return;
+      setThreadBatchBusy(true);
+      try {
+        await task();
+      } catch {
+        // 失败提示由上层统一处理
+      } finally {
+        setThreadBatchBusy(false);
+      }
+    },
+    [threadBatchBusy]
+  );
 
   const toggleSceneCollapse = (scene: TGSceneKey) => {
     setCollapsedScenes((prev) => {
@@ -1471,6 +1782,9 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         onOpenContextMenu={openContextMenu}
         onMarkSenderRead={onMarkSenderRead}
         onPrefAction={onPrefAction}
+        selectionMode={threadSelectionMode && viewMode === 'sender'}
+        checked={selectedThreadKeys.has(item.sender_key.trim().toLowerCase())}
+        onToggleSelect={handleToggleThreadSelect}
       />
     );
   };
@@ -1604,6 +1918,10 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         onOpenPalette={onOpenPalette}
         onOpenTriage={onOpenTriage}
         onRefreshTriage={onRefreshTriage}
+        onMarkAllChatsRead={onMarkAllChatsRead}
+        markingAllChatsRead={markingAllChatsRead}
+        threadSelectionMode={threadSelectionMode}
+        onToggleThreadSelectionMode={handleToggleThreadSelectionMode}
         onOpenCompose={onOpenCompose}
         onSyncAll={onSyncAll}
         onSyncAccount={onSyncAccount}
@@ -1686,6 +2004,262 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                   </button>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 吸顶会话批量操作栏：位于顶栏下方、会话列表上方，玻璃态与 TG 侧栏视觉统一 */}
+      {threadSelectionMode && viewMode === 'sender' && !desktopCollapsed && (
+        <div
+          data-tg-thread-batch-bar="1"
+          className="shrink-0 px-2.5 py-1.5 bg-white/80 dark:bg-tg-panel/90 backdrop-blur-xl border-b border-black/[0.07] dark:border-white/[0.09] flex flex-col gap-1.5 z-30 text-xs"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <button
+              type="button"
+              disabled={threadBatchBusy}
+              onClick={handleToggleAllThreadsSelection}
+              title={
+                threadSelectionSummary.allSelected
+                  ? tr('取消全选', 'Clear selection')
+                  : tr('全选当前已加载会话', 'Select all loaded chats')
+              }
+              aria-label={
+                threadSelectionSummary.allSelected
+                  ? tr('取消全选', 'Clear selection')
+                  : tr('全选', 'Select all')
+              }
+              className={`w-4 h-4 shrink-0 rounded-[5px] border flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40 ${
+                threadSelectionSummary.allSelected
+                  ? 'bg-tg-accent border-tg-accent text-white'
+                  : 'border-black/[0.22] dark:border-white/[0.28] hover:border-tg-accent'
+              }`}
+            >
+              {threadSelectionSummary.allSelected && (
+                <Check className="w-3 h-3 text-white" />
+              )}
+            </button>
+            <span className="text-[11.5px] font-medium text-[#1d1d1f] dark:text-tg-text truncate tabular-nums">
+              {tr(
+                `已选 ${threadSelectionSummary.selectedCount} 个会话`,
+                `${threadSelectionSummary.selectedCount} selected`
+              )}
+            </span>
+            <button
+              type="button"
+              disabled={threadBatchBusy}
+              onClick={handleInvertThreadsSelection}
+              title={tr('反选当前会话列表', 'Invert selection')}
+              className="shrink-0 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-black/[0.05] hover:bg-black/[0.09] text-[#57554F] dark:bg-white/[0.08] dark:hover:bg-white/[0.13] dark:text-tg-muted transition-colors cursor-pointer disabled:opacity-40"
+            >
+              {tr('反选', 'Invert')}
+            </button>
+            {hasUnreadSendersInList && (
+              <button
+                type="button"
+                disabled={threadBatchBusy}
+                onClick={handleSelectUnreadThreads}
+                title={tr('选中所有未读会话', 'Select unread chats')}
+                className="shrink-0 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:bg-white/[0.12] dark:hover:bg-white/[0.16] dark:text-tg-accent-soft transition-colors cursor-pointer disabled:opacity-40"
+              >
+                {tr('未读', 'Unread')}
+              </button>
+            )}
+            <div className="flex-1 min-w-0" />
+            <button
+              type="button"
+              onClick={exitThreadSelectionMode}
+              title={tr('退出多选会话', 'Exit chat selection')}
+              aria-label={tr('退出多选会话', 'Exit chat selection')}
+              className="w-6 h-6 shrink-0 rounded-full tg-mac-icon-btn flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            {onBatchMarkSendersRead && (
+              <button
+                type="button"
+                disabled={
+                  threadSelectionSummary.selectedCount === 0 ||
+                  threadBatchBusy ||
+                  threadSelectionSummary.unreadSelectedKeys.length === 0
+                }
+                onClick={() =>
+                  void runThreadBatchTask(() =>
+                    onBatchMarkSendersRead(threadSelectionSummary.unreadSelectedKeys)
+                  )
+                }
+                title={tr('标为已读', 'Mark as read')}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11px] font-medium bg-tg-accent/10 hover:bg-tg-accent/18 text-tg-accent-ink dark:bg-tg-accent/20 dark:hover:bg-tg-accent/30 dark:text-tg-accent-soft transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-default"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                <span>{tr('标已读', 'Read')}</span>
+              </button>
+            )}
+
+            {onBatchSenderPrefs && (
+              <>
+                <button
+                  type="button"
+                  disabled={
+                    threadSelectionSummary.selectedCount === 0 || threadBatchBusy
+                  }
+                  onClick={() =>
+                    void runThreadBatchTask(() =>
+                      onBatchSenderPrefs(
+                        threadSelectionSummary.selectedKeys,
+                        threadSelectionSummary.primaryArchiveAction
+                      )
+                    )
+                  }
+                  title={
+                    threadSelectionSummary.primaryArchiveAction === 'archive'
+                      ? tr('归档所选会话', 'Archive selected chats')
+                      : tr('取消归档所选会话', 'Unarchive selected chats')
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11px] font-medium bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#1d1d1f] dark:text-tg-text transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-default"
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  <span>
+                    {threadSelectionSummary.primaryArchiveAction === 'archive'
+                      ? tr('归档', 'Archive')
+                      : tr('取消归档', 'Unarchive')}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={
+                    threadSelectionSummary.selectedCount === 0 || threadBatchBusy
+                  }
+                  onClick={() =>
+                    void runThreadBatchTask(() =>
+                      onBatchSenderPrefs(
+                        threadSelectionSummary.selectedKeys,
+                        threadSelectionSummary.primaryMuteAction
+                      )
+                    )
+                  }
+                  title={
+                    threadSelectionSummary.primaryMuteAction === 'mute'
+                      ? tr('静音所选会话', 'Mute selected chats')
+                      : tr('取消静音所选会话', 'Unmute selected chats')
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11px] font-medium bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#1d1d1f] dark:text-tg-text transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-default"
+                >
+                  <BellOff className="w-3.5 h-3.5" />
+                  <span>
+                    {threadSelectionSummary.primaryMuteAction === 'mute'
+                      ? tr('静音', 'Mute')
+                      : tr('取消静音', 'Unmute')}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={
+                    threadSelectionSummary.selectedCount === 0 || threadBatchBusy
+                  }
+                  onClick={() =>
+                    void runThreadBatchTask(() =>
+                      onBatchSenderPrefs(
+                        threadSelectionSummary.selectedKeys,
+                        threadSelectionSummary.primaryPinAction
+                      )
+                    )
+                  }
+                  title={
+                    threadSelectionSummary.primaryPinAction === 'pin'
+                      ? tr('置顶所选会话', 'Pin selected chats')
+                      : tr('取消置顶所选会话', 'Unpin selected chats')
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11px] font-medium bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#1d1d1f] dark:text-tg-text transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-default"
+                >
+                  <Pin className="w-3.5 h-3.5" />
+                  <span>
+                    {threadSelectionSummary.primaryPinAction === 'pin'
+                      ? tr('置顶', 'Pin')
+                      : tr('取消置顶', 'Unpin')}
+                  </span>
+                </button>
+              </>
+            )}
+
+            <div className="relative">
+              <button
+                ref={threadFolderTriggerRef}
+                type="button"
+                disabled={
+                  threadSelectionSummary.selectedCount === 0 ||
+                  threadBatchBusy ||
+                  (!onBatchAddSendersToFolder && customFolders.length > 0)
+                }
+                aria-haspopup="menu"
+                aria-expanded={threadFolderMenuOpen}
+                onClick={() => {
+                  if (customFolders.length === 0) {
+                    if (onOpenCreateFolder) {
+                      onOpenCreateFolder(threadSelectionSummary.selectedKeys[0] || '');
+                    }
+                    return;
+                  }
+                  setThreadFolderMenuOpen((prev) => !prev);
+                }}
+                title={tr('归入自定义文件夹', 'Add to folder')}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-default ${
+                  threadFolderMenuOpen
+                    ? 'bg-tg-accent/20 text-tg-accent-ink dark:bg-tg-accent/30 dark:text-tg-accent-soft'
+                    : 'bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#1d1d1f] dark:text-tg-text'
+                }`}
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                <span>{tr('归入文件夹', 'Folder')}</span>
+              </button>
+
+              {threadFolderMenuOpen &&
+                customFolders.length > 0 &&
+                threadFolderMenuPos &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                  <div
+                    ref={threadFolderPopupRef}
+                    role="menu"
+                    style={{
+                      position: 'fixed',
+                      left: threadFolderMenuPos.left,
+                      top: threadFolderMenuPos.top,
+                      maxHeight: threadFolderMenuPos.maxHeight,
+                    }}
+                    className="z-[90] w-48 overflow-y-auto pane-quiet-scrollbar rounded-xl bg-white/95 dark:bg-tg-elevated/95 backdrop-blur-xl border border-black/[0.1] dark:border-white/[0.12] shadow-lg p-1 text-xs"
+                  >
+                    {customFolders.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        role="menuitem"
+                        disabled={threadBatchBusy || !onBatchAddSendersToFolder}
+                        onClick={() => {
+                          setThreadFolderMenuOpen(false);
+                          if (!onBatchAddSendersToFolder) return;
+                          void runThreadBatchTask(() =>
+                            onBatchAddSendersToFolder(
+                              f.id,
+                              threadSelectionSummary.selectedKeys
+                            )
+                          );
+                        }}
+                        className="w-full px-2 py-1.5 rounded-lg flex items-center gap-2 text-left text-[11px] font-medium text-[#1d1d1f] dark:text-tg-text hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer disabled:opacity-35"
+                      >
+                        <Folder className="w-3.5 h-3.5 shrink-0 text-tg-accent" />
+                        <span className="truncate">{f.name}</span>
+                      </button>
+                    ))}
+                  </div>,
+                  document.body
+                )}
             </div>
           </div>
         </div>
@@ -2436,6 +3010,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
           onOpenCreateFolder={onOpenCreateFolder}
           onMarkSenderRead={onMarkSenderRead}
           onEditSenderAlias={onEditSenderAlias}
+          onSelectForBatch={handleSelectThreadForBatch}
         />
       )}
     </>

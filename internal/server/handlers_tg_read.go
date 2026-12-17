@@ -1,12 +1,15 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"mailbox-hub/internal/store"
 )
+
+const maxTGFolderMembershipBatch = 500
 
 func (s *Server) handleTGThreads(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -267,10 +270,51 @@ func (s *Server) handleTGFolderMembership(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req struct {
-		SenderKey string `json:"sender_key"`
-		Action    string `json:"action"` // add | remove | toggle
+		SenderKey  string   `json:"sender_key"`
+		SenderKeys []string `json:"sender_keys"`
+		Action     string   `json:"action"` // add | remove | toggle
 	}
 	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &req, false, "请求参数错误") {
+		return
+	}
+	if len(req.SenderKeys) > 0 {
+		rawKeys := make([]string, 0, len(req.SenderKeys)+1)
+		if strings.TrimSpace(req.SenderKey) != "" {
+			rawKeys = append(rawKeys, req.SenderKey)
+		}
+		rawKeys = append(rawKeys, req.SenderKeys...)
+
+		seen := make(map[string]struct{}, len(rawKeys))
+		mergedKeys := make([]string, 0, len(rawKeys))
+		for _, raw := range rawKeys {
+			key := strings.ToLower(strings.TrimSpace(raw))
+			if key == "" {
+				continue
+			}
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			mergedKeys = append(mergedKeys, key)
+			if len(mergedKeys) > maxTGFolderMembershipBatch {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("单次最多批量更新 %d 个联系人文件夹归属", maxTGFolderMembershipBatch))
+				return
+			}
+		}
+
+		affected, err := s.store.UpdateTGFolderMembershipBatch(id, mergedKeys, req.Action)
+		if err != nil {
+			if strings.Contains(err.Error(), "不存在") {
+				writeError(w, http.StatusNotFound, err.Error())
+				return
+			}
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"affected": affected,
+		})
 		return
 	}
 	inFolder, err := s.store.UpdateTGFolderMembership(id, req.SenderKey, req.Action)

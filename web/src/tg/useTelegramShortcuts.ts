@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ChannelThread, ChatBubbleMessage, MessageSummary, SenderThread } from '../api/client';
+import type { ChannelThread, ChatBubbleMessage, MessageSummary, SenderThread, TGPrefAction } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import type { ActiveChatTarget, TGViewMode } from './TelegramChatList';
 
@@ -27,6 +27,10 @@ export interface UndoToastState {
   markedReadOTPIDs: number[];
   archivedSenderKeys: string[];
   deletedMessageIds?: number[];
+  prefUndo?: {
+    senderKeys: string[];
+    action: TGPrefAction;
+  };
 }
 
 export function useTelegramUndoToast(durationMs = 8500) {

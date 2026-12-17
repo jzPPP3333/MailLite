@@ -32,7 +32,8 @@ export function buildTGStreamKey(params: BuildTGStreamKeyParams): string {
     return `channel:${target.accountId}|scope:${target.accountId}|filter:${chFilter}|q:${cleanSearch}`;
   }
   const scope = accountScopeId > 0 ? accountScopeId : 0;
-  return `sender:${target.senderKey}|scope:${scope}|filter:all|q:${cleanSearch}`;
+  const senderFilter = folder === 'spam' ? 'spam' : 'all';
+  return `sender:${target.senderKey}|scope:${scope}|filter:${senderFilter}|q:${cleanSearch}`;
 }
 
 export interface SnapBottomRequest {

@@ -19,11 +19,9 @@ import {
   type OverviewCounts,
   type ProviderPreset,
   type SenderThread,
-  type TGCategoryCounts,
   type TGCustomFolder,
   type TGCustomFolderInput,
   type TGPrefAction,
-  type TGSenderCategoryFilter,
 } from './api/client';
 import { Sidebar } from './components/Sidebar';
 import { MessageList } from './components/MessageList';
@@ -31,7 +29,12 @@ import {
   MessageDetail,
   type MailTranslationPatch,
 } from './components/MessageDetail';
-import { ClassicContactThreadView } from './components/ClassicContactThreadView';
+import {
+  ClassicContactThreadView,
+  clearClassicThreadCache,
+  patchClassicThreadCacheMessage,
+  removeClassicThreadCacheMessage,
+} from './components/ClassicContactThreadView';
 import { AccountModal, type AccountModalTab } from './components/AccountModal';
 import { CommandPalette } from './components/CommandPalette';
 import { PaneResizeHandle } from './components/PaneResizeHandle';
@@ -91,7 +94,6 @@ import {
   writeClassicDetailViewMode,
   writeClassicThreadStyle,
   type ClassicContactDrillTarget,
-  type ClassicContactSubFilter,
   type ClassicDetailViewMode,
   type ClassicListViewMode,
   type ClassicThreadStyle,
@@ -126,6 +128,9 @@ interface ActiveComposeConfig {
 interface DeleteUndoSnapshot {
   deletedId: number;
   summary: MessageSummary;
+  // 批量删除扩展：一次性恢复全部已删邮件（向后兼容单封删除）
+  deletedIds?: number[];
+  summaries?: MessageSummary[];
 }
 
 interface AppProps {
@@ -170,17 +175,11 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [contactsExhausted, setContactsExhausted] = useState(false);
   const contactsLoadingMoreRef = useRef(false);
   const contactsNextOffsetRef = useRef(0);
-  const [contactCategory, setContactCategory] =
-    useState<TGSenderCategoryFilter>('all');
-  const [contactCategoryCounts, setContactCategoryCounts] =
-    useState<TGCategoryCounts>({ all: 0, people: 0, feeds: 0 });
   const [contactSortMode, setContactSortMode] = useState<
     'time' | 'unread_first' | 'volume'
   >('time');
   const [activeContact, setActiveContact] =
     useState<ClassicContactDrillTarget | null>(null);
-  const [contactSubFilter, setContactSubFilter] =
-    useState<ClassicContactSubFilter>('all');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
 
@@ -194,6 +193,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const nextOffsetFloorRef = useRef(0);
   const [syncingAll, setSyncingAll] = useState(false);
   const [syncingAccountId, setSyncingAccountId] = useState<number | null>(null);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
 
   const [selectedMessageId, setSelectedMessageId] = useState<number | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<number | null>(null);
@@ -299,15 +299,22 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [deleteUndo, setDeleteUndo] = useState<DeleteUndoSnapshot | null>(null);
   const deleteUndoRef = useRef<DeleteUndoSnapshot | null>(null);
   deleteUndoRef.current = deleteUndo;
+  const [batchPrefUndo, setBatchPrefUndo] = useState<{
+    senderKeys: string[];
+    undoAction: TGPrefAction;
+    label: string;
+  } | null>(null);
   const pendingDeletesRef = useRef<Map<number, Promise<unknown>>>(new Map());
   const [sentToast, setSentToast] = useState<string | null>(null);
 
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const batchPrefUndoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sentToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return () => {
       if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      if (batchPrefUndoTimerRef.current) clearTimeout(batchPrefUndoTimerRef.current);
       if (sentToastTimerRef.current) clearTimeout(sentToastTimerRef.current);
     };
   }, []);
@@ -317,7 +324,6 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     selectedAccountId,
     activeFolderId,
     activeContact,
-    contactSubFilter,
     listViewMode,
     debouncedSearch,
   });
@@ -326,7 +332,6 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     selectedAccountId,
     activeFolderId,
     activeContact,
-    contactSubFilter,
     listViewMode,
     debouncedSearch,
   };
@@ -502,7 +507,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           mode: 'sender',
           account_id: selectedAccountId,
           folder_id: activeFolderId,
-          category: contactCategory,
+          category: 'all',
           filter: mappedFilter,
           sort: contactSortMode,
           search: debouncedSearch,
@@ -512,7 +517,6 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         if (seq !== contactsReqSeqRef.current) return;
         const incoming = res.senders || [];
         mergeKnownSenders(incoming);
-        if (res.category_counts) setContactCategoryCounts(res.category_counts);
         if (Array.isArray(res.custom_folders)) {
           setCustomFolders(res.custom_folders);
         }
@@ -552,7 +556,6 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       selectedAccountId,
       activeFolderId,
       selectedFilter,
-      contactCategory,
       contactSortMode,
       debouncedSearch,
       mergeKnownSenders,
@@ -597,11 +600,12 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
               )
             : PAGE_SIZE;
 
+        const scopedContact = listViewMode === 'contacts' ? null : activeContact;
         const res = await api.listMessages({
           account_id: selectedAccountId,
-          folder_id: activeContact ? undefined : activeFolderId,
-          sender_key: activeContact?.senderKey,
-          filter: activeContact ? contactSubFilter : selectedFilter,
+          folder_id: scopedContact ? undefined : activeFolderId,
+          sender_key: scopedContact?.senderKey,
+          filter: scopedContact ? 'all' : selectedFilter,
           search: debouncedSearch,
           limit: requestLimit,
           offset,
@@ -669,8 +673,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     [
       selectedAccountId,
       activeFolderId,
+      listViewMode,
       activeContact,
-      contactSubFilter,
       selectedFilter,
       debouncedSearch,
       prefetchMessageDetail,
@@ -697,7 +701,6 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       .listTGThreads({ mode: 'sender', limit: 160, offset: 0 })
       .then((res) => {
         if (res.senders) mergeKnownSenders(res.senders);
-        if (res.category_counts) setContactCategoryCounts(res.category_counts);
         if (Array.isArray(res.custom_folders)) setCustomFolders(res.custom_folders);
       })
       .catch(() => null);
@@ -719,12 +722,16 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   }, [searchInput]);
 
   useEffect(() => {
-    if (listViewMode === 'contacts' && !activeContact) {
+    if (listViewMode === 'contacts') {
       void loadContacts(true, false);
-      return;
     }
-    loadMessages(true, 0);
-  }, [loadMessages, loadContacts, listViewMode, activeContact]);
+  }, [loadContacts, listViewMode]);
+
+  useEffect(() => {
+    if (listViewMode !== 'contacts') {
+      void loadMessages(true, 0);
+    }
+  }, [loadMessages, listViewMode]);
 
   const historyRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
@@ -774,6 +781,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       }
     },
     onNewMessage: (incoming) => {
+      clearClassicThreadCache();
       setThreadRefreshToken((t) => t + 1);
       const cur = filterRef.current;
       const matchAccount =
@@ -788,7 +796,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       if (cur.activeFolderId > 0) {
         void loadFolders(cur.selectedAccountId);
       }
-      if (cur.listViewMode === 'contacts' && !cur.activeContact) {
+      if (cur.listViewMode === 'contacts') {
         void loadContacts(true, true);
         return;
       }
@@ -806,10 +814,6 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           .trim()
           .toLowerCase();
         const matchContact = incomingSenderKey === cur.activeContact.senderKey;
-        const matchSub =
-          cur.contactSubFilter === 'all' ||
-          (cur.contactSubFilter === 'unread' && !incoming.is_read) ||
-          (cur.contactSubFilter === 'starred' && incoming.is_starred);
         const matchSearchDrill =
           !cur.debouncedSearch ||
           incoming.subject
@@ -819,7 +823,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             .toLowerCase()
             .includes(cur.debouncedSearch.toLowerCase()) ||
           incoming.otp_code.includes(cur.debouncedSearch);
-        if (matchAccount && matchContact && matchSub && matchSearchDrill) {
+        if (matchAccount && matchContact && matchSearchDrill) {
           const alreadyExists = messagesRef.current.some(
             (m) => m.id === incoming.id
           );
@@ -936,15 +940,20 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         senderName: contact.senderName || contact.senderAddress || normalizedKey,
         senderAddress: contact.senderAddress || normalizedKey,
       });
-      setContactSubFilter('all');
-      setMobileReading(false);
+      // 联系人目录模式下中栏保持平铺联系人目录；邮件模式下中栏展示单人筛选胶囊条并可一键清除；右栏统一承载聚合流
+      detailReqSeqRef.current += 1;
+      setDetail(null);
+      setSelectedMessageId(null);
+      handleChangeDetailViewMode('thread');
+      setMobileReading(
+        typeof window !== 'undefined' && window.innerWidth < 768
+      );
     },
-    []
+    [handleChangeDetailViewMode]
   );
 
   const handleExitContactDrill = useCallback(() => {
     setActiveContact(null);
-    setContactSubFilter('all');
   }, []);
 
   const focusMessageById = useCallback(async (target: number | 'latest') => {
@@ -1137,6 +1146,16 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const sseConnectedRef = useRef(sseConnected);
   sseConnectedRef.current = sseConnected;
 
+  const handleChangeListViewMode = useCallback(
+    (mode: ClassicListViewMode) => {
+      setListViewMode(mode);
+      if (mode === 'messages') {
+        setActiveContact(null);
+      }
+    },
+    []
+  );
+
   const handleSelectMessage = useCallback(
     async (msg: MessageSummary) => {
       const seq = ++detailReqSeqRef.current;
@@ -1164,6 +1183,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           prev.map((m) => (m.id === msg.id ? { ...m, is_read: true } : m))
         );
         detailCacheRef.current.patch(msg.id, (d) => ({ ...d, is_read: true }));
+        patchClassicThreadCacheMessage(msg.id, (m) =>
+          m.direction === 'outbound' ? m : { ...m, is_read: true }
+        );
         api
           .messageAction('mark_read', [msg.id])
           .then(() => {
@@ -1229,6 +1251,10 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         ...d,
         is_starred: nextStar,
       }));
+      patchClassicThreadCacheMessage(msg.id, (m) => ({
+        ...m,
+        is_starred: nextStar,
+      }));
       setMessages((prev) =>
         prev.map((m) => (m.id === msg.id ? { ...m, is_starred: nextStar } : m))
       );
@@ -1248,6 +1274,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         ...d,
         is_read: nextRead,
       }));
+      patchClassicThreadCacheMessage(msg.id, (m) =>
+        m.direction === 'outbound' ? m : { ...m, is_read: nextRead }
+      );
       setDetail((prev) =>
         prev && prev.id === msg.id ? { ...prev, is_read: nextRead } : prev
       );
@@ -1268,6 +1297,14 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     setDeleteUndo(null);
   }, []);
 
+  const dismissBatchPrefUndo = useCallback(() => {
+    if (batchPrefUndoTimerRef.current) {
+      clearTimeout(batchPrefUndoTimerRef.current);
+      batchPrefUndoTimerRef.current = null;
+    }
+    setBatchPrefUndo(null);
+  }, []);
+
   const handleDeleteMessage = useCallback(
     async (targetMsg: MessageSummary | MessageDetailType) => {
       const curList = messagesRef.current;
@@ -1279,6 +1316,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
       // 乐观移除并平滑切走下一封（桌面端连续批处理）
       detailCacheRef.current.delete(targetMsg.id);
+      removeClassicThreadCacheMessage(targetMsg.id);
       setMessages((prev) => prev.filter((m) => m.id !== targetMsg.id));
       setTotalMessages((t) => Math.max(0, t - 1));
       if (idx >= 0) {
@@ -1298,8 +1336,14 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         }
       }
 
+      dismissBatchPrefUndo();
       if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-      setDeleteUndo({ deletedId: targetMsg.id, summary: summarySnapshot });
+      setDeleteUndo({
+        deletedId: targetMsg.id,
+        summary: summarySnapshot,
+        deletedIds: [targetMsg.id],
+        summaries: [summarySnapshot],
+      });
       undoTimerRef.current = setTimeout(() => {
         undoTimerRef.current = null;
         setDeleteUndo(null);
@@ -1311,10 +1355,16 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         await delPromise;
         loadOverview();
       } catch {
-        if (deleteUndoRef.current?.deletedId === targetMsg.id) {
+        clearClassicThreadCache();
+        if (
+          (deleteUndoRef.current?.deletedIds || [deleteUndoRef.current?.deletedId]).includes(
+            targetMsg.id
+          )
+        ) {
           dismissDeleteUndo();
         }
         loadOverview();
+        setThreadRefreshToken((t) => t + 1);
         loadMessages(true, 0, true).catch(() => null);
       } finally {
         if (pendingDeletesRef.current.get(targetMsg.id) === delPromise) {
@@ -1322,76 +1372,551 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         }
       }
     },
-    [selectedMessageId, handleSelectMessage, loadOverview, loadMessages, dismissDeleteUndo]
+    [
+      selectedMessageId,
+      handleSelectMessage,
+      loadOverview,
+      loadMessages,
+      dismissDeleteUndo,
+      dismissBatchPrefUndo,
+    ]
   );
 
   const handleUndoDelete = useCallback(async () => {
     if (!deleteUndo) return;
     const snap = deleteUndo;
     dismissDeleteUndo();
+    const restoreIds =
+      snap.deletedIds && snap.deletedIds.length > 0
+        ? snap.deletedIds
+        : [snap.deletedId];
     try {
-      const inflight = pendingDeletesRef.current.get(snap.deletedId);
-      if (inflight) {
-        await Promise.allSettled([inflight]);
+      const inflightList: Promise<unknown>[] = [];
+      for (const id of restoreIds) {
+        const inflight = pendingDeletesRef.current.get(id);
+        if (inflight) inflightList.push(inflight);
       }
-      await api.messageAction('restore', [snap.deletedId]);
+      if (inflightList.length > 0) {
+        await Promise.allSettled(inflightList);
+      }
+      // 批量场景：一次性恢复全部已删邮件
+      await api.messageAction('restore', restoreIds);
+      clearClassicThreadCache();
       await Promise.all([loadOverview(), loadMessages(true, 0, true)]);
       setThreadRefreshToken((t) => t + 1);
-      void handleSelectMessage(snap.summary);
+      if (restoreIds.length === 1) {
+        void handleSelectMessage(snap.summary);
+      }
     } catch {
+      clearClassicThreadCache();
       loadOverview();
       loadMessages(true, 0, true).catch(() => null);
     }
   }, [deleteUndo, dismissDeleteUndo, loadOverview, loadMessages, handleSelectMessage]);
 
-  const handleMarkAllRead = useCallback(async () => {
-    if (selectedFilter === 'spam') {
-      await api.messageAction('mark_spam_read', [], selectedAccountId);
-    } else if (selectedFilter === 'feedback') {
-      await api.messageAction(
-        'mark_sender_read',
-        [],
-        selectedAccountId,
-        OFFICIAL_FEEDBACK_EMAIL
+  const showBatchPrefUndo = useCallback(
+    (payload: { senderKeys: string[]; undoAction: TGPrefAction; label: string }) => {
+      dismissDeleteUndo();
+      if (batchPrefUndoTimerRef.current) {
+        clearTimeout(batchPrefUndoTimerRef.current);
+      }
+      setBatchPrefUndo(payload);
+      batchPrefUndoTimerRef.current = setTimeout(() => {
+        batchPrefUndoTimerRef.current = null;
+        setBatchPrefUndo(null);
+      }, 5000);
+    },
+    [dismissDeleteUndo]
+  );
+
+  const showQuickToast = useCallback((text: string, durationMs = 3000) => {
+    if (sentToastTimerRef.current) clearTimeout(sentToastTimerRef.current);
+    setSentToast(text);
+    sentToastTimerRef.current = setTimeout(() => {
+      sentToastTimerRef.current = null;
+      setSentToast(null);
+    }, durationMs);
+  }, []);
+
+  const handleUndoBatchPref = useCallback(async () => {
+    if (!batchPrefUndo) return;
+    const snap = batchPrefUndo;
+    dismissBatchPrefUndo();
+    try {
+      await api.updateTGPrefsBatch(snap.senderKeys, snap.undoAction);
+    } catch (err) {
+      showQuickToast(
+        err instanceof Error ? err.message : tr('撤销失败', 'Undo failed')
       );
-    } else {
-      await api.messageAction('mark_all_read', [], selectedAccountId);
     }
-    if (filterRef.current.selectedFilter === 'unread') {
-      setMessages([]);
-      setTotalMessages(0);
-      nextOffsetFloorRef.current = 0;
-      setListExhausted(true);
-    } else {
-      setMessages((prev) => prev.map((m) => ({ ...m, is_read: true })));
-    }
-    const matchesMarkScope = (item: {
-      account_id: number;
-      direction?: string;
-      mailbox?: string;
-      from_address?: string;
-    }) => {
-      if (selectedAccountId !== 0 && item.account_id !== selectedAccountId) {
-        return false;
-      }
-      if (item.direction === 'outbound') {
-        return false;
-      }
-      if (selectedFilter === 'feedback') {
-        return isOfficialFeedbackEmail(item.from_address);
-      }
-      const mbUpper = (item.mailbox || '').trim().toUpperCase();
-      const isSpam = mbUpper !== '' && mbUpper !== 'INBOX';
-      return selectedFilter === 'spam' ? isSpam : !isSpam;
-    };
-    detailCacheRef.current.patchAll((d) =>
-      matchesMarkScope(d) ? { ...d, is_read: true } : d
-    );
-    setDetail((prev) =>
-      prev && matchesMarkScope(prev) ? { ...prev, is_read: true } : prev
-    );
     loadOverview();
-  }, [selectedFilter, selectedAccountId, loadOverview]);
+    loadMessages(true, 0, true).catch(() => null);
+    loadContacts();
+    clearClassicThreadCache();
+    setThreadRefreshToken((t) => t + 1);
+  }, [
+    batchPrefUndo,
+    dismissBatchPrefUndo,
+    showQuickToast,
+    loadOverview,
+    loadMessages,
+    loadContacts,
+    tr,
+  ]);
+
+  const handleMarkAllRead = useCallback(async () => {
+    if (markingAllRead) return;
+    setMarkingAllRead(true);
+    try {
+      const contact =
+        filterRef.current.listViewMode === 'contacts'
+          ? null
+          : filterRef.current.activeContact;
+      const folderId = filterRef.current.activeFolderId;
+      const search = filterRef.current.debouncedSearch.trim();
+      let affected = 0;
+      if (contact?.senderKey) {
+        const res = await api.messageAction(
+          'mark_view_read',
+          [],
+          selectedAccountId,
+          contact.senderKey,
+          {
+            search: search || undefined,
+          }
+        );
+        affected = res?.affected ?? 0;
+      } else if (folderId > 0) {
+        const res = await api.messageAction(
+          'mark_view_read',
+          [],
+          selectedAccountId,
+          '',
+          {
+            folderId,
+            filter: selectedFilter !== 'all' ? selectedFilter : undefined,
+            search: search || undefined,
+          }
+        );
+        affected = res?.affected ?? 0;
+      } else if (
+        search !== '' ||
+        selectedFilter === 'otp' ||
+        selectedFilter === 'starred' ||
+        selectedFilter === 'unread' ||
+        selectedFilter === 'spam' ||
+        selectedFilter === 'feedback' ||
+        selectedFilter === 'all'
+      ) {
+        const res = await api.messageAction(
+          'mark_view_read',
+          [],
+          selectedAccountId,
+          '',
+          {
+            filter: selectedFilter !== 'all' ? selectedFilter : undefined,
+            search: search || undefined,
+          }
+        );
+        affected = res?.affected ?? 0;
+      } else {
+        const res = await api.messageAction(
+          'mark_all_read',
+          [],
+          selectedAccountId
+        );
+        affected = res?.affected ?? 0;
+      }
+
+      const visibleMsgIds = new Set(messagesRef.current.map((m) => m.id));
+      const inUnreadScope = !contact && selectedFilter === 'unread';
+      if (inUnreadScope) {
+        setMessages([]);
+        setTotalMessages(0);
+        nextOffsetFloorRef.current = 0;
+        setListExhausted(true);
+      } else {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.direction === 'outbound' ? m : { ...m, is_read: true }
+          )
+        );
+      }
+
+      const matchesMarkScope = (item: {
+        account_id: number;
+        direction?: string;
+        mailbox?: string;
+        from_address?: string;
+        from_name?: string;
+        to_address?: string;
+        sender_key?: string;
+      }) => {
+        if (selectedAccountId !== 0 && item.account_id !== selectedAccountId) {
+          return false;
+        }
+        if (item.direction === 'outbound') {
+          return false;
+        }
+        if (contact?.senderKey) {
+          const mk = (
+            item.sender_key ||
+            computeConversationKey(
+              item.direction,
+              item.from_address,
+              item.from_name,
+              item.to_address
+            )
+          )
+            .trim()
+            .toLowerCase();
+          return mk === contact.senderKey.trim().toLowerCase();
+        }
+        if (selectedFilter === 'feedback') {
+          return isOfficialFeedbackEmail(item.from_address);
+        }
+        const mbUpper = (item.mailbox || '').trim().toUpperCase();
+        const isSpam = mbUpper !== '' && mbUpper !== 'INBOX';
+        return selectedFilter === 'spam' ? isSpam : !isSpam;
+      };
+
+      const hasNarrowScopedFilter =
+        folderId > 0 ||
+        search !== '' ||
+        selectedFilter === 'otp' ||
+        selectedFilter === 'starred';
+      if (hasNarrowScopedFilter) {
+        // 细粒度范围（文件夹/搜索/验证码/星标）下清空详情缓存，防止宽泛 patchAll 污染不命中的缓存详情
+        detailCacheRef.current.clear();
+        setDetail((prev) => {
+          if (!prev || prev.direction === 'outbound') return prev;
+          if (!matchesMarkScope(prev)) return prev;
+          if (folderId === 0 && search === '') {
+            if (selectedFilter === 'otp' && !prev.otp_code) return prev;
+            if (selectedFilter === 'starred' && !prev.is_starred) return prev;
+            return { ...prev, is_read: true };
+          }
+          return visibleMsgIds.has(prev.id) ? { ...prev, is_read: true } : prev;
+        });
+      } else {
+        detailCacheRef.current.patchAll((d) =>
+          matchesMarkScope(d) ? { ...d, is_read: true } : d
+        );
+        setDetail((prev) =>
+          prev && matchesMarkScope(prev) ? { ...prev, is_read: true } : prev
+        );
+      }
+
+      if (contact?.senderKey) {
+        const skNorm = contact.senderKey.trim().toLowerCase();
+        setContacts((prev) =>
+          prev.map((c) =>
+            c.sender_key.toLowerCase() === skNorm ? { ...c, unread_count: 0 } : c
+          )
+        );
+        setAllKnownSenders((prev) =>
+          prev.map((c) =>
+            c.sender_key.toLowerCase() === skNorm ? { ...c, unread_count: 0 } : c
+          )
+        );
+      } else {
+        void loadContacts(true, true);
+      }
+      clearClassicThreadCache();
+      setThreadRefreshToken((t) => t + 1);
+      void loadOverview();
+      showQuickToast(
+        affected > 0
+          ? tr(
+              `已将 ${affected} 封邮件标为已读`,
+              `Marked ${affected} emails as read`
+            )
+          : tr('当前视图没有未读邮件', 'No unread emails in current view'),
+        2600
+      );
+    } catch {
+      showQuickToast(tr('操作失败，请稍后重试', 'Action failed, try again'), 2600);
+    } finally {
+      setMarkingAllRead(false);
+    }
+  }, [
+    markingAllRead,
+    selectedFilter,
+    selectedAccountId,
+    loadOverview,
+    loadContacts,
+    showQuickToast,
+    tr,
+  ]);
+
+  const handleBatchMessageAction = useCallback(
+    async (
+      action: 'mark_read' | 'mark_unread' | 'star' | 'unstar' | 'delete',
+      ids: number[]
+    ): Promise<boolean> => {
+      const seen = new Set<number>();
+      const validIds: number[] = [];
+      for (const raw of ids || []) {
+        const id = Number(raw);
+        if (!Number.isFinite(id) || id <= 0 || seen.has(id)) continue;
+        seen.add(id);
+        validIds.push(id);
+      }
+      if (validIds.length === 0) return false;
+      const idSet = new Set(validIds);
+
+      if (action === 'delete') {
+        const curList = messagesRef.current;
+        const snapshots = curList.filter((m) => idSet.has(m.id));
+        const firstIdx = curList.findIndex((m) => idSet.has(m.id));
+        const nextCandidate =
+          firstIdx >= 0
+            ? curList.slice(firstIdx).find((m) => !idSet.has(m.id)) ||
+              curList
+                .slice(0, firstIdx)
+                .reverse()
+                .find((m) => !idSet.has(m.id)) ||
+              null
+            : null;
+        const removedCount = snapshots.length;
+
+        for (const id of validIds) {
+          detailCacheRef.current.delete(id);
+          removeClassicThreadCacheMessage(id);
+        }
+        setMessages((prev) => prev.filter((m) => !idSet.has(m.id)));
+        setTotalMessages((t) => Math.max(0, t - removedCount));
+        nextOffsetFloorRef.current = Math.max(
+          0,
+          nextOffsetFloorRef.current - removedCount
+        );
+
+        if (selectedMessageId !== null && idSet.has(selectedMessageId)) {
+          const isDesktop =
+            typeof window !== 'undefined' && window.innerWidth >= 768;
+          if (isDesktop && nextCandidate) {
+            void handleSelectMessage(nextCandidate);
+          } else {
+            detailReqSeqRef.current++;
+            setDetail(null);
+            setSelectedMessageId(null);
+            setMobileReading(false);
+          }
+        }
+
+        dismissBatchPrefUndo();
+        if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+        const fallbackSummary: MessageSummary =
+          snapshots[0] ||
+          ({
+            id: validIds[0],
+          } as MessageSummary);
+        setDeleteUndo({
+          deletedId: validIds[0],
+          summary: fallbackSummary,
+          deletedIds: validIds,
+          summaries: snapshots,
+        });
+        undoTimerRef.current = setTimeout(() => {
+          undoTimerRef.current = null;
+          setDeleteUndo(null);
+        }, 5000);
+
+        const delPromise = api.messageAction('delete', validIds);
+        for (const id of validIds) {
+          pendingDeletesRef.current.set(id, delPromise);
+        }
+        try {
+          await delPromise;
+          loadOverview();
+          setThreadRefreshToken((t) => t + 1);
+          return true;
+        } catch {
+          clearClassicThreadCache();
+          const curUndoIds = deleteUndoRef.current?.deletedIds || [
+            deleteUndoRef.current?.deletedId,
+          ];
+          if (validIds.some((id) => curUndoIds.includes(id))) {
+            dismissDeleteUndo();
+          }
+          loadOverview();
+          setThreadRefreshToken((t) => t + 1);
+          loadMessages(true, 0, true).catch(() => null);
+          return false;
+        } finally {
+          for (const id of validIds) {
+            if (pendingDeletesRef.current.get(id) === delPromise) {
+              pendingDeletesRef.current.delete(id);
+            }
+          }
+        }
+      }
+
+      // 标为已读 / 标为未读：仅作用于命中 ID 的入站邮件
+      if (action === 'mark_read' || action === 'mark_unread') {
+        const nextRead = action === 'mark_read';
+        setMessages((prev) =>
+          prev.map((m) =>
+            idSet.has(m.id) && m.direction !== 'outbound'
+              ? { ...m, is_read: nextRead }
+              : m
+          )
+        );
+        detailCacheRef.current.patchAll((d) =>
+          idSet.has(d.id) && d.direction !== 'outbound'
+            ? { ...d, is_read: nextRead }
+            : d
+        );
+        for (const id of validIds) {
+          patchClassicThreadCacheMessage(id, (m) =>
+            m.direction === 'outbound' ? m : { ...m, is_read: nextRead }
+          );
+        }
+        setDetail((prev) =>
+          prev && idSet.has(prev.id) && prev.direction !== 'outbound'
+            ? { ...prev, is_read: nextRead }
+            : prev
+        );
+      } else {
+        const nextStar = action === 'star';
+        setMessages((prev) =>
+          prev.map((m) =>
+            idSet.has(m.id) ? { ...m, is_starred: nextStar } : m
+          )
+        );
+        detailCacheRef.current.patchAll((d) =>
+          idSet.has(d.id) ? { ...d, is_starred: nextStar } : d
+        );
+        for (const id of validIds) {
+          patchClassicThreadCacheMessage(id, (m) => ({
+            ...m,
+            is_starred: nextStar,
+          }));
+        }
+        setDetail((prev) =>
+          prev && idSet.has(prev.id)
+            ? { ...prev, is_starred: nextStar }
+            : prev
+        );
+      }
+
+      try {
+        await api.messageAction(action, validIds);
+        loadOverview();
+        setThreadRefreshToken((t) => t + 1);
+        const n = validIds.length;
+        showQuickToast(
+          action === 'mark_read'
+            ? tr(`已将 ${n} 封邮件标为已读`, `Marked ${n} emails as read`)
+            : action === 'mark_unread'
+            ? tr(`已将 ${n} 封邮件标为未读`, `Marked ${n} emails as unread`)
+            : action === 'star'
+            ? tr(`已为 ${n} 封邮件加星标`, `Starred ${n} emails`)
+            : tr(`已取消 ${n} 封邮件的星标`, `Unstarred ${n} emails`),
+          2600
+        );
+        return true;
+      } catch {
+        // 失败回滚：整体重拉当前列表、聚合流与统计
+        clearClassicThreadCache();
+        loadOverview();
+        setThreadRefreshToken((t) => t + 1);
+        loadMessages(true, 0, true).catch(() => null);
+        showQuickToast(
+          tr('批量操作失败，已刷新列表', 'Batch action failed, list refreshed'),
+          2600
+        );
+        return false;
+      }
+    },
+    [
+      selectedMessageId,
+      handleSelectMessage,
+      loadOverview,
+      loadMessages,
+      dismissDeleteUndo,
+      dismissBatchPrefUndo,
+      showQuickToast,
+      tr,
+    ]
+  );
+
+  const handleBatchSenderPrefAction = useCallback(
+    async (senderKeys: string[], action: 'archive' | 'mute' | 'block') => {
+      const seen = new Set<string>();
+      const validKeys: string[] = [];
+      for (const raw of senderKeys || []) {
+        const key = typeof raw === 'string' ? raw.trim() : '';
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        validKeys.push(key);
+      }
+      if (validKeys.length === 0) return;
+      try {
+        await api.updateTGPrefsBatch(validKeys, action);
+        const n = validKeys.length;
+        const undoAction: TGPrefAction =
+          action === 'archive' ? 'unarchive' : action === 'mute' ? 'unmute' : 'unblock';
+        const label =
+          action === 'archive'
+            ? tr(`已归档 ${n} 位发件人`, `Archived ${n} senders`)
+            : action === 'mute'
+              ? tr(`已静音 ${n} 位发件人`, `Muted ${n} senders`)
+              : tr(`已屏蔽 ${n} 位发件人`, `Blocked ${n} senders`);
+        loadOverview();
+        loadContacts();
+        clearClassicThreadCache();
+        setThreadRefreshToken((t) => t + 1);
+        if (action === 'block') {
+          loadMessages(true, 0, true).catch(() => null);
+        }
+        showBatchPrefUndo({ senderKeys: validKeys, undoAction, label });
+      } catch (err) {
+        showQuickToast(
+          err instanceof Error ? err.message : tr('操作失败', 'Action failed')
+        );
+      }
+    },
+    [
+      loadOverview,
+      loadContacts,
+      loadMessages,
+      showBatchPrefUndo,
+      showQuickToast,
+      tr,
+    ]
+  );
+
+  const handleBatchAddSendersToFolder = useCallback(
+    async (folderId: number, senderKeys: string[]) => {
+      const seen = new Set<string>();
+      const validKeys: string[] = [];
+      for (const raw of senderKeys || []) {
+        const key = typeof raw === 'string' ? raw.trim() : '';
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        validKeys.push(key);
+      }
+      if (validKeys.length === 0) return;
+      try {
+        await api.updateTGFolderMembershipBatch(folderId, validKeys, 'add');
+        const folderName =
+          customFolders.find((f) => f.id === folderId)?.name || '';
+        await Promise.all([loadFolders(), loadContacts()]);
+        showQuickToast(
+          tr(
+            `已将 ${validKeys.length} 位发件人归入「${folderName}」`,
+            `Added ${validKeys.length} senders to "${folderName}"`
+          )
+        );
+      } catch (err) {
+        showQuickToast(
+          err instanceof Error ? err.message : tr('操作失败', 'Action failed')
+        );
+      }
+    },
+    [customFolders, loadFolders, loadContacts, showQuickToast, tr]
+  );
 
   const handleSyncAll = useCallback(async () => {
     setSyncingAll(true);
@@ -1522,15 +2047,6 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     });
   }, [handleOpenNewCompose]);
 
-  const showQuickToast = useCallback((text: string) => {
-    if (sentToastTimerRef.current) clearTimeout(sentToastTimerRef.current);
-    setSentToast(text);
-    sentToastTimerRef.current = setTimeout(() => {
-      sentToastTimerRef.current = null;
-      setSentToast(null);
-    }, 3000);
-  }, []);
-
   const handleOpenDetailCompose = useCallback(
     async (targetDetail: MessageDetailType, mode: 'reply' | 'reply_all' | 'forward') => {
       if (IS_LITE_EDITION) return;
@@ -1646,6 +2162,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           .toLowerCase();
         return pk === skNorm ? { ...prev, is_read: true } : prev;
       });
+      clearClassicThreadCache();
+      setThreadRefreshToken((t) => t + 1);
       void loadOverview();
       void loadFolders();
       showQuickToast(tr('已将该联系人全部标为已读', 'Marked all from contact as read'));
@@ -1717,10 +2235,12 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
                 : c
             )
           );
+          clearClassicThreadCache();
+          setThreadRefreshToken((t) => t + 1);
           await Promise.all([
             loadOverview(),
             loadFolders(),
-            listViewMode === 'contacts' && !activeContact
+            listViewMode === 'contacts'
               ? loadContacts(true, true)
               : loadMessages(true, 0, true),
           ]);
@@ -1737,7 +2257,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             mode: 'sender',
             account_id: selectedAccountId,
             folder_id: activeFolderId,
-            category: contactCategory,
+            category: 'all',
             sort: contactSortMode,
             search: debouncedSearch,
             limit: 160,
@@ -1746,11 +2266,10 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           .catch(() => null);
         if (res?.senders) {
           mergeKnownSenders(res.senders);
-          if (listViewMode === 'contacts' && !activeContact) {
+          if (listViewMode === 'contacts') {
             setContacts(res.senders);
             setContactsTotal(res.total || res.senders.length);
           }
-          if (res.category_counts) setContactCategoryCounts(res.category_counts);
           if (Array.isArray(res.custom_folders)) setCustomFolders(res.custom_folders);
         }
         const labelMap: Partial<Record<TGPrefAction, string>> = {
@@ -1773,11 +2292,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     [
       selectedAccountId,
       activeFolderId,
-      contactCategory,
       contactSortMode,
       debouncedSearch,
       listViewMode,
-      activeContact,
       loadOverview,
       loadFolders,
       loadContacts,
@@ -1812,7 +2329,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         }
       }
       await loadFolders();
-      if (listViewMode === 'contacts' && !activeContact) {
+      if (listViewMode === 'contacts') {
         void loadContacts(true, true);
       } else {
         void loadMessages(true, 0, true);
@@ -1823,7 +2340,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           : tr('已新建分类文件夹', 'Folder created')
       );
     },
-    [loadFolders, loadContacts, loadMessages, listViewMode, activeContact, showQuickToast, tr]
+    [loadFolders, loadContacts, loadMessages, listViewMode, showQuickToast, tr]
   );
 
   const handleDeleteFolder = useCallback(
@@ -1831,14 +2348,14 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       await api.deleteTGFolder(folderId);
       setActiveFolderId((prev) => (prev === folderId ? 0 : prev));
       await loadFolders();
-      if (listViewMode === 'contacts' && !activeContact) {
+      if (listViewMode === 'contacts') {
         void loadContacts(true, true);
       } else {
         void loadMessages(true, 0, true);
       }
       showQuickToast(tr('已删除分类文件夹', 'Folder deleted'));
     },
-    [loadFolders, loadContacts, loadMessages, listViewMode, activeContact, showQuickToast, tr]
+    [loadFolders, loadContacts, loadMessages, listViewMode, showQuickToast, tr]
   );
 
   const handleReorderFolders = useCallback(
@@ -1874,7 +2391,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         const res = await api.updateTGFolderMembership(folderId, skNorm, 'toggle');
         await loadFolders();
         if (activeFolderId === folderId) {
-          if (listViewMode === 'contacts' && !activeContact) {
+          if (listViewMode === 'contacts') {
             void loadContacts(true, true);
           } else {
             void loadMessages(true, 0, true);
@@ -1901,7 +2418,6 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     [
       activeFolderId,
       listViewMode,
-      activeContact,
       customFolders,
       loadFolders,
       loadContacts,
@@ -1920,6 +2436,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   const handleComposeSent = useCallback(
     (_sent: MessageSummary) => {
+      clearClassicThreadCache();
       loadOverview();
       loadMessages(true, 0, true).catch(() => null);
       setThreadRefreshToken((t) => t + 1);
@@ -2192,40 +2709,6 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     return map;
   }, [allKnownSenders, contacts]);
 
-  const activeContactThread = useMemo(() => {
-    if (!activeContact) return null;
-    const hit = senderThreadByKey.get(activeContact.senderKey);
-    if (hit) return hit;
-    const sampleMsg = messages[0];
-    return {
-      sender_key: activeContact.senderKey,
-      sender_name: activeContact.senderName,
-      sender_address: activeContact.senderAddress,
-      is_pinned: false,
-      is_muted: false,
-      is_archived: false,
-      is_blocked: Boolean(sampleMsg?.sender_blocked),
-      total_count: totalMessages,
-      unread_count: messages.filter((m) => !m.is_read).length,
-      otp_count: 0,
-      starred_count: 0,
-      last_message_id: sampleMsg?.id || 0,
-      last_account_id: sampleMsg?.account_id || 0,
-      last_account_email: sampleMsg?.account_email || '',
-      last_account_name: sampleMsg?.account_name || '',
-      last_account_provider: sampleMsg?.account_provider || '',
-      last_direction: sampleMsg?.direction || 'inbound',
-      last_subject: sampleMsg?.subject || '',
-      last_snippet: sampleMsg?.snippet || '',
-      last_otp_code: sampleMsg?.otp_code || '',
-      last_verify_url: sampleMsg?.verify_url || '',
-      last_received_at: sampleMsg?.received_at || '',
-      last_is_read: Boolean(sampleMsg?.is_read),
-      last_is_starred: Boolean(sampleMsg?.is_starred),
-      last_has_attachments: Boolean(sampleMsg?.has_attachments),
-    } satisfies SenderThread;
-  }, [activeContact, senderThreadByKey, messages, totalMessages]);
-
   const pendingDetailSummary = useMemo(() => {
     if (selectedMessageId === null) return null;
     if (detail && detail.id === selectedMessageId) return null;
@@ -2301,6 +2784,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const handleTranslationUpdated = useCallback(
     (messageId: number, patch: MailTranslationPatch) => {
       detailCacheRef.current.patch(messageId, (d) => ({ ...d, ...patch }));
+      patchClassicThreadCacheMessage(messageId, (m) => ({ ...m, ...patch }));
       setDetail((prev) =>
         prev && prev.id === messageId ? { ...prev, ...patch } : prev
       );
@@ -2344,12 +2828,13 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       const accTitle = activeAccount
         ? activeAccount.display_name || activeAccount.email
         : tr('账号收件箱', 'Mailbox');
-      return `${accTitle} · ${filterTitle}`;
+      // 收件箱本身已是默认语义，不再叠加重复后缀
+      return selectedFilter === 'all'
+        ? accTitle
+        : `${accTitle} · ${filterTitle}`;
     }
-    if (selectedFilter === 'feedback') {
-      return filterTitle;
-    }
-    return `${tr('全部邮箱', 'All Mailboxes')} · ${filterTitle}`;
+    // 全部邮箱范围下，标题直接使用当前智能信箱名（如「全部收件」「未读邮件」），避免「全部邮箱 · 全部收件」重复
+    return filterTitle;
   }, [selectedAccountId, activeAccount, selectedFilter, tr]);
 
   const handleSwitchTGLink = useCallback(
@@ -2434,6 +2919,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   return (
     <div
       data-classic-layout={classicLayoutStyle}
+      data-mh-palette="warm-paper"
       className={`classic-editorial-workbench h-dvh w-screen flex overflow-hidden relative desktop-workbench-shell ${
         isTriIslands
           ? 'bg-white md:bg-[#ebeef3] text-[#1d1d1f] dark:bg-tg-canvas md:dark:bg-[#111113] dark:text-tg-text md:p-2.5 md:gap-2.5'
@@ -2563,6 +3049,10 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           onForwardMessage={!IS_LITE_EDITION ? handleListForward : undefined}
           onComposeToContact={!IS_LITE_EDITION ? handleComposeToContact : undefined}
           onMarkAllRead={handleMarkAllRead}
+          markingAllRead={markingAllRead}
+          onBatchAction={handleBatchMessageAction}
+          onBatchSenderPrefAction={handleBatchSenderPrefAction}
+          onBatchAddSendersToFolder={handleBatchAddSendersToFolder}
           onMarkSenderRead={handleMarkSenderRead}
           onSyncAll={handleSyncAll}
           onSyncAccount={handleSyncSingleAccount}
@@ -2571,7 +3061,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           loadMoreFailed={loadMoreFailed}
           onLoadMore={handleLoadMoreMessages}
           listViewMode={listViewMode}
-          onChangeListViewMode={setListViewMode}
+          onChangeListViewMode={handleChangeListViewMode}
           customFolders={customFolders}
           activeFolder={activeFolder}
           onClearActiveFolder={() => setActiveFolderId(0)}
@@ -2579,9 +3069,6 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           onOpenCreateFolder={handleOpenCreateFolder}
           onToggleFolderMembership={handleToggleFolderMembership}
           activeContact={activeContact}
-          activeContactThread={activeContactThread}
-          contactSubFilter={contactSubFilter}
-          onChangeContactSubFilter={setContactSubFilter}
           onViewContactMessages={handleViewContactMessages}
           onOpenContactThread={handleOpenContactThread}
           onExitContactDrill={handleExitContactDrill}
@@ -2594,9 +3081,6 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           contactsHasMore={!contactsExhausted && contacts.length < contactsTotal}
           contactsLoadingMore={contactsLoadingMore}
           onLoadMoreContacts={handleLoadMoreContacts}
-          contactCategory={contactCategory}
-          contactCategoryCounts={contactCategoryCounts}
-          onChangeContactCategory={setContactCategory}
           contactSortMode={contactSortMode}
           onChangeContactSortMode={setContactSortMode}
           senderThreadByKey={senderThreadByKey}
@@ -2659,6 +3143,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             onToggleRead={handleToggleReadMessage}
             onToggleStar={handleToggleStarInList}
             onDelete={handleDeleteMessage}
+            onBatchAction={handleBatchMessageAction}
             onMarkSenderRead={handleMarkSenderRead}
             onOpenComposeWithDraft={
               !IS_LITE_EDITION ? handleOpenComposeFromThread : undefined
@@ -2693,15 +3178,28 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         )}
       </div>
 
-      {/* 删除 5 秒底部无损恢复胶囊 */}
-      {deleteUndo && (
+      {/* 删除 / 发件人治理 5 秒底部无损恢复胶囊 */}
+      {(deleteUndo || batchPrefUndo) && (
         <div className="fixed left-1/2 bottom-5 z-50 px-4 py-2.5 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-2xl flex items-center gap-3 tg-toast-up max-w-[92vw] desktop-no-drag">
           <span className="truncate">
-            {tr('已移至删除', 'Moved to Trash')}
+            {batchPrefUndo
+              ? batchPrefUndo.label
+              : (() => {
+                  const n = deleteUndo?.deletedIds?.length || 1;
+                  return n > 1
+                    ? tr(`已删除 ${n} 封邮件`, `Deleted ${n} emails`)
+                    : tr('已移至删除', 'Moved to Trash');
+                })()}
           </span>
           <button
             type="button"
-            onClick={handleUndoDelete}
+            onClick={() => {
+              if (batchPrefUndo) {
+                void handleUndoBatchPref();
+              } else {
+                void handleUndoDelete();
+              }
+            }}
             className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-white font-semibold cursor-pointer transition-colors ${
               IS_LITE_EDITION
                 ? 'bg-emerald-600 hover:bg-emerald-500'
@@ -2713,7 +3211,13 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           </button>
           <button
             type="button"
-            onClick={dismissDeleteUndo}
+            onClick={() => {
+              if (batchPrefUndo) {
+                dismissBatchPrefUndo();
+              } else {
+                dismissDeleteUndo();
+              }
+            }}
             title={tr('关闭', 'Dismiss')}
             className="p-0.5 rounded-full text-white/60 hover:text-white cursor-pointer shrink-0"
           >
@@ -2723,7 +3227,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       )}
 
       {/* 发送成功轻量胶囊 Toast */}
-      {!deleteUndo && sentToast && (
+      {!deleteUndo && !batchPrefUndo && sentToast && (
         <div className="fixed left-1/2 bottom-5 z-50 px-4 py-2 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-xl flex items-center gap-2 tg-toast-up desktop-no-drag">
           <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <span>{sentToast}</span>

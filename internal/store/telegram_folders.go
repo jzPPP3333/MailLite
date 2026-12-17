@@ -604,6 +604,77 @@ func (s *Store) DeleteTGCustomFolder(id int64) error {
 	return nil
 }
 
+// UpdateTGFolderMembershipBatch 批量将多个联系人加入或移出指定自定义文件夹（仅支持 add | remove）
+func (s *Store) UpdateTGFolderMembershipBatch(folderID int64, senderKeys []string, action string) (int, error) {
+	if folderID <= 0 {
+		return 0, errors.New("无效的文件夹 ID")
+	}
+	act := strings.ToLower(strings.TrimSpace(action))
+	if act == "" {
+		act = "add"
+	}
+	if act != "add" && act != "remove" {
+		return 0, errors.New("不支持的文件夹成员操作")
+	}
+	seen := make(map[string]struct{}, len(senderKeys))
+	keys := make([]string, 0, len(senderKeys))
+	for _, raw := range senderKeys {
+		key := strings.ToLower(strings.TrimSpace(raw))
+		if key == "" {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		s.writeMu.Lock()
+		var fid int64
+		err := s.writeDB.QueryRow(`SELECT id FROM tg_folders WHERE id = ?`, folderID).Scan(&fid)
+		s.writeMu.Unlock()
+		if err != nil {
+			return 0, errors.New("目标文件夹不存在")
+		}
+		return 0, nil
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	var fid int64
+	if err := tx.QueryRow(`SELECT id FROM tg_folders WHERE id = ?`, folderID).Scan(&fid); err != nil {
+		_ = tx.Rollback()
+		return 0, errors.New("目标文件夹不存在")
+	}
+	now := time.Now().UTC()
+	for _, key := range keys {
+		if act == "add" {
+			if _, err := tx.Exec(`
+				INSERT OR IGNORE INTO tg_folder_senders(folder_id, sender_key, created_at)
+				VALUES(?, ?, ?)
+			`, folderID, key, now); err != nil {
+				_ = tx.Rollback()
+				return 0, err
+			}
+		} else {
+			if _, err := tx.Exec(`DELETE FROM tg_folder_senders WHERE folder_id = ? AND sender_key = ?`, folderID, key); err != nil {
+				_ = tx.Rollback()
+				return 0, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(keys), nil
+}
+
 // UpdateTGFolderMembership 快捷将单个联系人加入或移出指定自定义文件夹
 func (s *Store) UpdateTGFolderMembership(folderID int64, senderKey, action string) (bool, error) {
 	if folderID <= 0 {

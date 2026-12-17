@@ -303,7 +303,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
 
   if (loading && !activeMail && showInitialLoading) {
     return (
-      <main className={`${islandShellCls} flex items-center justify-center text-xs text-slate-400 dark:text-tg-faint h-full`}>
+      <main className={`${islandShellCls} flex items-center justify-center text-xs text-slate-400 dark:text-tg-faint h-full relative`}>
+        <div className="hidden md:block absolute inset-x-0 top-0 h-14 desktop-drag-region" />
         {tr('正在读取邮件正文...', 'Loading message...')}
       </main>
     );
@@ -427,7 +428,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
             : 'h-12.5 bg-white dark:bg-[#1F1F23] border-b border-black/[0.055] dark:border-white/[0.065]'
         } px-4 md:px-6 flex items-center justify-between gap-2 shrink-0 desktop-drag-region`}
       >
-        <div className="flex items-center gap-2 min-w-0 desktop-no-drag">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={onBackMobile}
@@ -441,7 +442,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
             <div
               role="tablist"
               aria-label={tr('切换阅读模式', 'Switch reading mode')}
-              className="inline-flex items-center p-0.5 rounded-[9px] bg-[#F2F1EC] dark:bg-white/[0.075] border border-black/[0.06] dark:border-white/[0.08] shrink-0"
+              className="inline-flex items-center p-0.5 rounded-[9px] bg-[#F2F1EC] dark:bg-white/[0.075] border border-black/[0.06] dark:border-white/[0.08] shrink-0 desktop-no-drag"
             >
               <button
                 type="button"

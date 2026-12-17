@@ -51,9 +51,9 @@ type Server struct {
 	autoUpdateMu      sync.Mutex
 	autoUpdateCancel  context.CancelFunc
 	autoUpdateStopped bool
-	hostBridgeMu     sync.RWMutex
-	hostBridge     HostBridge
-	redirectSigner *RedirectSigner
+	hostBridgeMu      sync.RWMutex
+	hostBridge        HostBridge
+	redirectSigner    *RedirectSigner
 
 	otpAuditMu   sync.Mutex
 	otpAuditLogs []OTPAuditEntry
@@ -954,7 +954,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/messages/{id}", s.handleGetMessage)
 	s.mux.HandleFunc("GET /api/messages/{id}/html", s.handleGetMessageHTML)
 	s.mux.HandleFunc("GET /api/messages/{id}/raw", s.handleExportMessageEML)
+	s.mux.HandleFunc("POST /api/messages/batch-eml", s.handleBatchExportMessagesEML)
 	s.mux.HandleFunc("GET /api/messages/{id}/attachments/{attId}", s.handleDownloadAttachment)
+	s.mux.HandleFunc("POST /api/attachments/batch-download", s.handleBatchDownloadAttachments)
 
 	// 类 TG 对话/频道聚合只读看信接口（Lite 与 Full 双版本内置核心特色）
 	s.mux.HandleFunc("GET /api/tg/threads", s.handleTGThreads)
