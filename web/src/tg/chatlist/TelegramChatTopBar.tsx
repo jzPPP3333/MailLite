@@ -7,10 +7,10 @@ import React, {
   useState,
 } from 'react';
 import {
-  AlertCircle, Archive, ArrowLeft, ArrowUpDown, Check, Clock,
+  AlertCircle, Archive, ArrowLeft, ArrowUpDown, Check, CheckCheck, CheckSquare, Clock,
   Columns3, EyeOff, Folder, FolderPlus, Inbox, KeyRound, Layers, LayoutGrid,
   ListChecks, Mail, Moon, PanelLeft, PanelLeftOpen, Plus, Radio, RefreshCw, Search,
-  Settings, SlidersHorizontal, Sparkles, SquarePen, Star, Sun, X,
+  Settings, SlidersHorizontal, Sparkles, SquarePen, Star, Sun, Trash2, X,
 } from 'lucide-react';
 import {
   copyText,
@@ -99,6 +99,10 @@ interface TelegramChatTopBarProps {
   onOpenPalette: () => void;
   onOpenTriage: () => void;
   onRefreshTriage?: () => void;
+  onMarkAllChatsRead?: () => void | Promise<unknown>;
+  markingAllChatsRead?: boolean;
+  threadSelectionMode?: boolean;
+  onToggleThreadSelectionMode?: () => void;
   onOpenCompose: () => void;
   onSyncAll: () => void | Promise<unknown>;
   onSyncAccount?: (id: number) => void | Promise<unknown>;
@@ -123,6 +127,8 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
     onOpenCreateFolder, onEditFolder, onReorderFolders, onToggleArchivedView,
     onChangeAccountScope, onSearchChange, onSearchEnterFirst, onOpenPalette,
     onOpenTriage, onRefreshTriage, onOpenCompose, onSyncAll, onSyncAccount,
+    onMarkAllChatsRead, markingAllChatsRead = false,
+    threadSelectionMode = false, onToggleThreadSelectionMode,
     onOpenAddAccount, onEditAccount, onOpenSettings, onOpenUpdates, onToggleTheme,
     onSwitchClassic,
   } = props;
@@ -407,6 +413,12 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
       badge: scopedAccount ? 0 : counts.starred,
       icon: <Star className="w-3.5 h-3.5" />,
     },
+    {
+      key: 'spam',
+      label: tr('垃圾箱', 'Spam'),
+      badge: scopedAccount ? 0 : counts.spam || 0,
+      icon: <Trash2 className="w-3.5 h-3.5" />,
+    },
   ];
 
   const sortOptions: Array<{
@@ -479,6 +491,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
     if (folder === 'unread') return tr('未读', 'Unread');
     if (folder === 'otp') return tr('验证码', 'OTP');
     if (folder === 'starred') return tr('已加星标', 'Starred');
+    if (folder === 'spam') return tr('垃圾箱', 'Spam');
     if (groupSortMode === 'scene') return tr('智能场景', 'Scenes');
     if (groupSortMode === 'volume') return tr('往来频次', 'Top Volume');
     if (groupSortMode === 'unread_first') return tr('未读优先', 'Unread First');
@@ -651,6 +664,47 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
       ? 'bg-rose-500'
       : getProviderDotColor(scopedAccount.provider)
     : '';
+
+  // 一键全部已读的作用范围说明与当前范围未读数（与 TelegramApp.handleMarkAllChatsRead 的后端范围保持一致）
+  const markAllReadScopeHint = (() => {
+    const scopeParts: string[] = [];
+    if (scopedAccount) {
+      scopeParts.push(scopedAccountLabel || scopedAccount.email);
+    }
+    if (
+      viewMode === 'sender' &&
+      !viewingArchived &&
+      activeFolderId > 0 &&
+      activeCustomFolder
+    ) {
+      scopeParts.push(activeCustomFolder.name);
+    }
+    if (folder === 'otp') {
+      scopeParts.push(tr('验证码', 'OTP'));
+    } else if (folder === 'starred') {
+      scopeParts.push(tr('已加星标', 'Starred'));
+    } else if (folder === 'spam') {
+      scopeParts.push(tr('垃圾箱', 'Spam'));
+    }
+    if (scopeParts.length > 0) return scopeParts.join(' · ');
+    return tr('全部邮箱', 'All Boxes');
+  })();
+  const markAllReadScopeUnread = (() => {
+    if (searchQuery.trim()) return 0;
+    if (
+      viewMode === 'sender' &&
+      !viewingArchived &&
+      activeFolderId > 0 &&
+      activeCustomFolder
+    ) {
+      if (scopedAccount || folder === 'otp' || folder === 'starred' || folder === 'spam') return 0;
+      return activeCustomFolder.unread_count || 0;
+    }
+    if (folder === 'otp') return scopedAccount ? 0 : otpBot?.unread_count || 0;
+    if (folder === 'starred') return 0;
+    if (folder === 'spam') return scopedAccount ? 0 : counts.spam_unread || 0;
+    return scopedAccount ? scopedAccount.unread_count || 0 : counts.unread;
+  })();
   const mailboxCapsuleVisual: OpticalCapsuleVisual = React.useMemo(
     () =>
       scopedAccount
@@ -1209,6 +1263,65 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                   </span>
                 )}
               </button>
+
+              {onMarkAllChatsRead && (
+                <button
+                  type="button"
+                  disabled={markingAllChatsRead}
+                  onClick={() => {
+                    setAppMenuOpen(false);
+                    void onMarkAllChatsRead();
+                  }}
+                  title={tr(
+                    `一键将「${markAllReadScopeHint}」范围内的未读标为已读`,
+                    `Mark all unread in "${markAllReadScopeHint}" as read`
+                  )}
+                  className={`w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] ${
+                    markingAllChatsRead ? 'opacity-50 cursor-default' : 'cursor-pointer'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5 min-w-0">
+                    <CheckCheck className="w-3.5 h-3.5 text-tg-accent shrink-0" />
+                    <span className="truncate">
+                      {tr('一键全部已读', 'Mark all as read')}
+                      <span className="text-[10px] text-[#8e8e93] ml-1">
+                        {markAllReadScopeHint}
+                      </span>
+                    </span>
+                  </span>
+                  {markAllReadScopeUnread > 0 && (
+                    <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-tg-accent/14 text-tg-accent-ink dark:bg-white/[0.12] dark:text-tg-accent-soft text-[10px] font-semibold tabular-nums">
+                      {markAllReadScopeUnread > 99 ? '99+' : markAllReadScopeUnread}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {viewMode === 'sender' && onToggleThreadSelectionMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAppMenuOpen(false);
+                    onToggleThreadSelectionMode();
+                  }}
+                  className={`w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer ${
+                    threadSelectionMode
+                      ? 'bg-tg-accent/14 text-tg-accent-ink dark:bg-white/[0.12] dark:text-tg-accent-soft'
+                      : ''
+                  }`}
+                >
+                  <CheckSquare
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      threadSelectionMode ? 'text-tg-accent' : 'text-tg-accent'
+                    }`}
+                  />
+                  <span>
+                    {threadSelectionMode
+                      ? tr('退出多选会话', 'Exit chat selection')
+                      : tr('多选会话', 'Select chats')}
+                  </span>
+                </button>
+              )}
 
               <button
                 type="button"

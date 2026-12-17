@@ -939,10 +939,10 @@ func TestTGScenesSortingAndCustomFolders(t *testing.T) {
 		sceneBySender[th.SenderKey] = th.Scene
 	}
 	wantScenes := map[string]string{
-		"noreply@tm.openai.com":          "security",
-		"receipts@stripe.com":            "billing",
-		"noreply@notify.cloudflare.com":  "dev",
-		"linus@kernel.org":               "people",
+		"noreply@tm.openai.com":           "security",
+		"receipts@stripe.com":             "billing",
+		"noreply@notify.cloudflare.com":   "dev",
+		"linus@kernel.org":                "people",
 		"newsletter@mail.designweekly.io": "promo",
 	}
 	for sk, want := range wantScenes {
@@ -2511,5 +2511,453 @@ func TestOutboundDedupeForRewrittenMessageIDAndStartupMigration(t *testing.T) {
 	healedDetail, err := reopened.GetMessage(healedID)
 	if err != nil || healedDetail.InReplyTo != "<root@example.com>" || healedDetail.References != "<root@example.com>" {
 		t.Fatalf("自愈后应无损继承原本地临时记录的线程头: %+v, err=%v", healedDetail, err)
+	}
+}
+
+func TestMarkQueryReadScopes(t *testing.T) {
+	dir := t.TempDir()
+	vault := mustTestVault(t, dir)
+	st, err := Open(filepath.Join(dir, "mark_view_read.db"), vault)
+	if err != nil {
+		t.Fatalf("初始化库失败: %v", err)
+	}
+	defer st.Close()
+
+	disabled := false
+	acc, err := st.CreateAccount(AccountInput{
+		Email:    "owner@example.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "owner pass 1234",
+		Enabled:  &disabled,
+	})
+	if err != nil {
+		t.Fatalf("创建账号失败: %v", err)
+	}
+
+	uidCounter := uint32(0)
+	save := func(in MessageInsert) int64 {
+		t.Helper()
+		uidCounter++
+		in.AccountID = acc.ID
+		if in.UID == 0 {
+			in.UID = uidCounter
+		}
+		if in.ToAddress == "" {
+			in.ToAddress = acc.Email
+		}
+		if in.ReceivedAt.IsZero() {
+			in.ReceivedAt = time.Now()
+		}
+		if in.Direction == "" {
+			in.Direction = "inbound"
+		}
+		id, _, sErr := st.SaveMessage(in)
+		if sErr != nil {
+			t.Fatalf("保存邮件失败: %v", sErr)
+		}
+		return id
+	}
+	isRead := func(id int64) bool {
+		t.Helper()
+		d, gErr := st.GetMessage(id)
+		if gErr != nil {
+			t.Fatalf("读取邮件 %d 失败: %v", id, gErr)
+		}
+		return d.IsRead
+	}
+
+	// 1. 默认收件箱：只标收件箱未读，不误标垃圾箱与已发送
+	aliceInbox := save(MessageInsert{Mailbox: "INBOX", FromName: "Alice", FromAddress: "alice@example.com", Subject: "Daily sync notes", IsRead: false})
+	otpInbox := save(MessageInsert{Mailbox: "INBOX", FromName: "OTP", FromAddress: "otp@service.dev", Subject: "登录验证码", OTPCode: "123456", IsRead: false})
+	starredInbox := save(MessageInsert{Mailbox: "INBOX", FromName: "Star", FromAddress: "star@example.com", Subject: "星标报告", IsStarred: true, IsRead: false})
+	spamUnread := save(MessageInsert{Mailbox: "Spam", FromName: "Promo", FromAddress: "promo@spam.dev", Subject: "Spam promo", IsRead: false})
+	sentUnread := save(MessageInsert{Mailbox: "Sent", Direction: "outbound", FromAddress: acc.Email, ToAddress: "alice@example.com", Subject: "Sent item", IsRead: false})
+
+	targets, err := st.MarkQueryRead(MessageQuery{AccountID: acc.ID})
+	if err != nil {
+		t.Fatalf("默认收件箱 MarkQueryRead 失败: %v", err)
+	}
+	if len(targets) != 3 {
+		t.Fatalf("默认收件箱应标记 3 封未读, got=%d", len(targets))
+	}
+	if !isRead(aliceInbox) || !isRead(otpInbox) || !isRead(starredInbox) {
+		t.Fatalf("默认收件箱未读邮件未被标为已读")
+	}
+	if isRead(spamUnread) {
+		t.Fatalf("默认收件箱不应误标垃圾箱邮件")
+	}
+	if isRead(sentUnread) {
+		t.Fatalf("默认收件箱不应误标已发送邮件")
+	}
+
+	// 2. 垃圾箱筛选：只标垃圾箱未读
+	spamExtra := save(MessageInsert{Mailbox: "Spam", FromName: "Promo2", FromAddress: "promo2@spam.dev", Subject: "Another spam", IsRead: false})
+	targets, err = st.MarkQueryRead(MessageQuery{AccountID: acc.ID, Filter: "spam"})
+	if err != nil || len(targets) != 2 {
+		t.Fatalf("垃圾箱筛选 MarkQueryRead 异常: targets=%d, err=%v", len(targets), err)
+	}
+	if !isRead(spamUnread) || !isRead(spamExtra) {
+		t.Fatalf("垃圾箱筛选未标未读垃圾邮件")
+	}
+
+	// 3. 搜索关键词筛选：只标命中搜索结果的未读
+	searchHit := save(MessageInsert{Mailbox: "INBOX", FromName: "Bob", FromAddress: "bob@example.com", Subject: "Alpha needle report", IsRead: false})
+	searchMiss := save(MessageInsert{Mailbox: "INBOX", FromName: "Bob", FromAddress: "bob@example.com", Subject: "Beta haystack report", IsRead: false})
+	targets, err = st.MarkQueryRead(MessageQuery{AccountID: acc.ID, Search: "needle"})
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("搜索筛选 MarkQueryRead 异常: targets=%d, err=%v", len(targets), err)
+	}
+	if !isRead(searchHit) || isRead(searchMiss) {
+		t.Fatalf("搜索筛选应仅标记命中搜索结果的未读邮件")
+	}
+
+	// 4. 发件人筛选
+	daveUnread := save(MessageInsert{Mailbox: "INBOX", FromName: "Dave", FromAddress: "dave@example.com", Subject: "Dave mail", IsRead: false})
+	erinUnread := save(MessageInsert{Mailbox: "INBOX", FromName: "Erin", FromAddress: "erin@example.com", Subject: "Erin mail", IsRead: false})
+	targets, err = st.MarkQueryRead(MessageQuery{AccountID: acc.ID, SenderKey: "dave@example.com"})
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("发件人筛选 MarkQueryRead 异常: targets=%d, err=%v", len(targets), err)
+	}
+	if !isRead(daveUnread) || isRead(erinUnread) {
+		t.Fatalf("发件人筛选应仅标记指定联系人的未读邮件")
+	}
+
+	// 5. 星标 / 验证码筛选
+	starredFilterHit := save(MessageInsert{Mailbox: "INBOX", FromName: "Star2", FromAddress: "star2@example.com", Subject: "Starred filter item", IsStarred: true, IsRead: false})
+	starredFilterMiss := save(MessageInsert{Mailbox: "INBOX", FromName: "Plain", FromAddress: "plain@example.com", Subject: "Plain item", IsRead: false})
+	targets, err = st.MarkQueryRead(MessageQuery{AccountID: acc.ID, Filter: "starred"})
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("星标筛选 MarkQueryRead 异常: targets=%d, err=%v", len(targets), err)
+	}
+	if !isRead(starredFilterHit) || isRead(starredFilterMiss) {
+		t.Fatalf("星标筛选应仅标记星标未读邮件")
+	}
+
+	otpFilterHit := save(MessageInsert{Mailbox: "INBOX", FromName: "OTP2", FromAddress: "otp2@service.dev", Subject: "Code 999111", OTPCode: "999111", IsRead: false})
+	otpFilterMiss := save(MessageInsert{Mailbox: "INBOX", FromName: "NoOTP", FromAddress: "nootp@example.com", Subject: "Normal mail", IsRead: false})
+	targets, err = st.MarkQueryRead(MessageQuery{AccountID: acc.ID, Filter: "otp"})
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("验证码筛选 MarkQueryRead 异常: targets=%d, err=%v", len(targets), err)
+	}
+	if !isRead(otpFilterHit) || isRead(otpFilterMiss) {
+		t.Fatalf("验证码筛选应仅标记验证码未读邮件")
+	}
+
+	// 6. 自定义文件夹：只标文件夹内联系人的未读邮件（不标外部的 frank）
+	carolUnread := save(MessageInsert{Mailbox: "INBOX", FromName: "Carol", FromAddress: "carol@partner.dev", Subject: "Partner update", IsRead: false})
+	frankUnread := save(MessageInsert{Mailbox: "INBOX", FromName: "Frank", FromAddress: "frank@example.com", Subject: "Unrelated mail", IsRead: false})
+	folder, err := st.CreateTGCustomFolder(TGCustomFolderInput{
+		Name:       "合作伙伴",
+		Icon:       "briefcase",
+		Color:      "emerald",
+		SenderKeys: []string{"carol@partner.dev"},
+	})
+	if err != nil {
+		t.Fatalf("创建自定义文件夹失败: %v", err)
+	}
+	targets, err = st.MarkQueryRead(MessageQuery{AccountID: acc.ID, FolderID: folder.ID})
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("自定义文件夹 MarkQueryRead 异常: targets=%d, err=%v", len(targets), err)
+	}
+	if !isRead(carolUnread) || isRead(frankUnread) {
+		t.Fatalf("自定义文件夹应仅标记文件夹内联系人的未读邮件")
+	}
+
+	// 不存在的文件夹返回空且不报错
+	emptyTargets, err := st.MarkQueryRead(MessageQuery{AccountID: acc.ID, FolderID: 999999})
+	if err != nil || len(emptyTargets) != 0 {
+		t.Fatalf("不存在文件夹应返回空: targets=%d, err=%v", len(emptyTargets), err)
+	}
+}
+
+func TestBatchMailExtrasStore(t *testing.T) {
+	dir := t.TempDir()
+	vault := mustTestVault(t, dir)
+	st, err := Open(filepath.Join(dir, "batch_extras.db"), vault)
+	if err != nil {
+		t.Fatalf("初始化库失败: %v", err)
+	}
+	defer st.Close()
+
+	acc1, err := st.CreateAccount(AccountInput{
+		Email:    "batch1@example.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "batch1 secret",
+	})
+	if err != nil {
+		t.Fatalf("创建账号 1 失败: %v", err)
+	}
+	acc2, err := st.CreateAccount(AccountInput{
+		Email:    "batch2@example.com",
+		Provider: "gmail",
+		IMAPHost: "imap.gmail.com",
+		IMAPPort: 993,
+		Password: "batch2 secret",
+	})
+	if err != nil {
+		t.Fatalf("创建账号 2 失败: %v", err)
+	}
+
+	uid := uint32(0)
+	saveMsg := func(in MessageInsert) int64 {
+		t.Helper()
+		uid++
+		in.AccountID = acc1.ID
+		if in.UID == 0 {
+			in.UID = uid
+		}
+		if in.ReceivedAt.IsZero() {
+			in.ReceivedAt = time.Now()
+		}
+		id, _, sErr := st.SaveMessage(in)
+		if sErr != nil {
+			t.Fatalf("保存邮件失败: %v", sErr)
+		}
+		return id
+	}
+
+	// 1. ListAttachmentsByMessageIDs 忽略内联附件与已软删邮件
+	msg1 := saveMsg(MessageInsert{
+		FromAddress:    "alice@example.com",
+		ToAddress:      acc1.Email,
+		Subject:        "with real and inline",
+		IsRead:         true,
+		HasAttachments: true,
+		Attachments: []Attachment{
+			{PartID: "1", Filename: "logo.png", ContentType: "image/png", IsInline: true, Size: 3},
+			{PartID: "2", Filename: "real1.pdf", ContentType: "application/pdf", Size: 10, LocalPath: "/tmp/real1.pdf"},
+		},
+	})
+	msg2 := saveMsg(MessageInsert{
+		FromAddress:    "alice@example.com",
+		ToAddress:      acc1.Email,
+		Subject:        "with real two",
+		IsRead:         true,
+		HasAttachments: true,
+		Attachments: []Attachment{
+			{PartID: "3", Filename: "real2.txt", ContentType: "text/plain", Size: 5},
+		},
+	})
+	msgDeleted := saveMsg(MessageInsert{
+		FromAddress:    "alice@example.com",
+		ToAddress:      acc1.Email,
+		Subject:        "deleted with attachment",
+		HasAttachments: true,
+		Attachments: []Attachment{
+			{PartID: "4", Filename: "deleted.txt", ContentType: "text/plain", Size: 5},
+		},
+	})
+	if _, err := st.SoftDeleteMessages([]int64{msgDeleted}); err != nil {
+		t.Fatalf("软删邮件失败: %v", err)
+	}
+
+	atts, err := st.ListAttachmentsByMessageIDs([]int64{msg2, msg1, msgDeleted, msg2, 0, -3})
+	if err != nil {
+		t.Fatalf("ListAttachmentsByMessageIDs 失败: %v", err)
+	}
+	if len(atts) != 2 {
+		t.Fatalf("应返回 2 个真实非内联附件，got=%d (%+v)", len(atts), atts)
+	}
+	if atts[0].MessageID != msg1 || atts[0].Filename != "real1.pdf" || atts[1].MessageID != msg2 || atts[1].Filename != "real2.txt" {
+		t.Fatalf("附件排序或过滤不符合预期: %+v", atts)
+	}
+	if atts[0].IsInline || !atts[0].Cached || atts[0].Mailbox != "INBOX" || atts[0].MessageUID != 1 {
+		t.Fatalf("附件字段映射不符合预期: %+v", atts[0])
+	}
+	if atts[1].Cached {
+		t.Fatalf("无本地路径附件 Cached 应为 false: %+v", atts[1])
+	}
+	emptyAtts, err := st.ListAttachmentsByMessageIDs([]int64{0, -1})
+	if err != nil || len(emptyAtts) != 0 {
+		t.Fatalf("无效 ID 应返回空列表: len=%d err=%v", len(emptyAtts), err)
+	}
+
+	// 2. MarkSendersRead 多发件人 / 账号过滤 / 排除出站
+	aliceUnread1 := saveMsg(MessageInsert{FromAddress: "alice@example.com", ToAddress: acc1.Email, Subject: "alice unread 1", IsRead: false})
+	aliceUnread2 := saveMsg(MessageInsert{FromAddress: "alice@example.com", ToAddress: acc1.Email, Subject: "alice unread 2", IsRead: false})
+	aliceRead := saveMsg(MessageInsert{FromAddress: "alice@example.com", ToAddress: acc1.Email, Subject: "alice already read", IsRead: true})
+	bobUnread := saveMsg(MessageInsert{FromAddress: "bob@example.com", ToAddress: acc1.Email, Subject: "bob unread", IsRead: false})
+	aliceOutbound := saveMsg(MessageInsert{Direction: "outbound", FromAddress: acc1.Email, ToAddress: "alice@example.com", Subject: "outbound to alice", IsRead: false})
+	acc2AliceUnread := func() int64 {
+		id, _, sErr := st.SaveMessage(MessageInsert{AccountID: acc2.ID, UID: 9001, FromAddress: "alice@example.com", ToAddress: acc2.Email, Subject: "acc2 alice unread", IsRead: false, ReceivedAt: time.Now()})
+		if sErr != nil {
+			t.Fatalf("保存账号 2 邮件失败: %v", sErr)
+		}
+		return id
+	}()
+
+	readState := func(id int64) bool {
+		t.Helper()
+		d, gErr := st.GetMessage(id)
+		if gErr != nil {
+			t.Fatalf("读取邮件 %d 失败: %v", id, gErr)
+		}
+		return d.IsRead
+	}
+
+	targets, err := st.MarkSendersRead([]string{" ALICE@example.com ", "alice@example.com", "bob@example.com", ""}, acc1.ID)
+	if err != nil {
+		t.Fatalf("MarkSendersRead 失败: %v", err)
+	}
+	if len(targets) != 3 {
+		t.Fatalf("账号 1 应标记 3 封未读入站邮件，got=%d", len(targets))
+	}
+	if !readState(aliceUnread1) || !readState(aliceUnread2) || !readState(bobUnread) {
+		t.Fatalf("目标发件人的未读入站邮件应被标为已读")
+	}
+	if !readState(aliceRead) {
+		t.Fatalf("已读邮件状态不应被破坏")
+	}
+	if readState(aliceOutbound) {
+		t.Fatalf("出站邮件不应被 MarkSendersRead 标为已读")
+	}
+	if readState(acc2AliceUnread) {
+		t.Fatalf("限定账号时不应影响其他账号邮件")
+	}
+	// 不限账号时跨账号标记，且仍排除出站
+	targets, err = st.MarkSendersRead([]string{"alice@example.com"}, 0)
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("跨账号 MarkSendersRead 异常: targets=%d err=%v", len(targets), err)
+	}
+	if !readState(acc2AliceUnread) || readState(aliceOutbound) {
+		t.Fatalf("跨账号标记结果不符合预期")
+	}
+	emptyTargets, err := st.MarkSendersRead([]string{"  ", ""}, acc1.ID)
+	if err != nil || len(emptyTargets) != 0 {
+		t.Fatalf("空发件人列表应返回空: targets=%d err=%v", len(emptyTargets), err)
+	}
+
+	// 3. UpdateTGFolderMembershipBatch 批量 add/remove 与幂等性
+	folder, err := st.CreateTGCustomFolder(TGCustomFolderInput{Name: "批量文件夹", Icon: "folder", Color: "blue"})
+	if err != nil {
+		t.Fatalf("创建自定义文件夹失败: %v", err)
+	}
+	folderKeys := func() []string {
+		t.Helper()
+		rows, qErr := st.writeDB.Query(`SELECT sender_key FROM tg_folder_senders WHERE folder_id = ? ORDER BY sender_key ASC`, folder.ID)
+		if qErr != nil {
+			t.Fatalf("查询文件夹成员失败: %v", qErr)
+		}
+		defer rows.Close()
+		var keys []string
+		for rows.Next() {
+			var k string
+			if sErr := rows.Scan(&k); sErr != nil {
+				t.Fatalf("扫描文件夹成员失败: %v", sErr)
+			}
+			keys = append(keys, k)
+		}
+		return keys
+	}
+
+	affected, err := st.UpdateTGFolderMembershipBatch(folder.ID, []string{"Alice@Example.com", " bob@example.com ", "alice@example.com", ""}, "add")
+	if err != nil || affected != 2 {
+		t.Fatalf("批量 add 失败: affected=%d err=%v", affected, err)
+	}
+	affected, err = st.UpdateTGFolderMembershipBatch(folder.ID, []string{"alice@example.com", "bob@example.com"}, "add")
+	if err != nil || affected != 2 {
+		t.Fatalf("重复批量 add 应幂等: affected=%d err=%v", affected, err)
+	}
+	if got := folderKeys(); len(got) != 2 || got[0] != "alice@example.com" || got[1] != "bob@example.com" {
+		t.Fatalf("批量 add 成员不符合预期: %v", got)
+	}
+	affected, err = st.UpdateTGFolderMembershipBatch(folder.ID, []string{"alice@example.com"}, "remove")
+	if err != nil || affected != 1 {
+		t.Fatalf("批量 remove 失败: affected=%d err=%v", affected, err)
+	}
+	if got := folderKeys(); len(got) != 1 || got[0] != "bob@example.com" {
+		t.Fatalf("批量 remove 后成员不符合预期: %v", got)
+	}
+	if n, err := st.UpdateTGFolderMembershipBatch(folder.ID, []string{"", "   "}, "add"); err != nil || n != 0 {
+		t.Fatalf("空列表批量操作应返回 0: n=%d err=%v", n, err)
+	}
+	if _, err := st.UpdateTGFolderMembershipBatch(folder.ID, []string{"carol@example.com"}, "toggle"); err == nil {
+		t.Fatalf("批量操作不支持 toggle，应报错")
+	}
+	if _, err := st.UpdateTGFolderMembershipBatch(999999, []string{"carol@example.com"}, "add"); err == nil || !strings.Contains(err.Error(), "不存在") {
+		t.Fatalf("不存在的文件夹应报错: %v", err)
+	}
+	if _, err := st.UpdateTGFolderMembershipBatch(999999, []string{"", "   "}, "add"); err == nil || !strings.Contains(err.Error(), "不存在") {
+		t.Fatalf("不存在的文件夹即便 keys 为空也必须先报文件夹不存在: %v", err)
+	}
+}
+
+func TestMarkQueryReadLargeCustomFolderChunking(t *testing.T) {
+	dir := t.TempDir()
+	vault := mustTestVault(t, dir)
+	st, err := Open(filepath.Join(dir, "mark_query_chunk.db"), vault)
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:    "chunk@example.com",
+		Provider: "custom",
+		IMAPHost: "imap.example.com",
+		IMAPPort: 993,
+		Password: "secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	folder, err := st.CreateTGCustomFolder(TGCustomFolderInput{
+		Name:     "超大通配分组",
+		Icon:     "folder",
+		Color:    "blue",
+		Patterns: []string{"*@*.bulk.test"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const totalSenders = sqliteMaxIDChunk + 40
+	now := time.Now().UTC()
+	for i := 0; i < totalSenders; i++ {
+		if _, _, err := st.SaveMessage(MessageInsert{
+			AccountID:   acc.ID,
+			UID:         uint32(i + 1),
+			FromAddress: fmt.Sprintf("u%d@s%d.bulk.test", i, i),
+			ToAddress:   acc.Email,
+			Subject:     fmt.Sprintf("Bulk #%d", i),
+			TextBody:    "unread bulk message",
+			ReceivedAt:  now.Add(-time.Duration(i) * time.Second),
+			IsRead:      false,
+		}); err != nil {
+			t.Fatalf("插入第 %d 封邮件失败: %v", i, err)
+		}
+	}
+	// 额外插入 1 封不在该分组内的未读邮件，确认不被误标
+	outsideID, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         uint32(totalSenders + 10),
+		FromAddress: "keep@other.org",
+		ToAddress:   acc.Email,
+		Subject:     "Keep Unread",
+		ReceivedAt:  now,
+		IsRead:      false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	targets, err := st.MarkQueryRead(MessageQuery{
+		AccountID: acc.ID,
+		FolderID:  folder.ID,
+	})
+	if err != nil {
+		t.Fatalf("MarkQueryRead 分块处理超过 %d 个联系人失败: %v", sqliteMaxIDChunk, err)
+	}
+	if len(targets) != totalSenders {
+		t.Fatalf("预期标记 %d 封未读邮件，实际=%d", totalSenders, len(targets))
+	}
+	outsideMsg, err := st.GetMessage(outsideID)
+	if err != nil || outsideMsg.IsRead {
+		t.Fatalf("分组外邮件不应被误标为已读: msg=%+v err=%v", outsideMsg, err)
 	}
 }

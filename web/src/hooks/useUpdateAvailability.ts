@@ -31,7 +31,6 @@ const listeners = new Set<Listener>();
 
 let runtimeInfo: SystemVersionInfo | null = null;
 let stagedInfo: StagedUpdateInfo | null = null;
-let preferredSourceId = 'github';
 let cacheRecord: UpdateAvailabilityCacheRecord | null = readCacheFromStorage();
 let currentSnapshot: UpdateAvailabilitySnapshot =
   deriveUpdateAvailabilityFromCache(cacheRecord, runtimeInfo, stagedInfo);
@@ -105,9 +104,6 @@ export function publishUpdateConfig(cfg: UpdateConfigInfo | null | undefined): v
   if (cfg.runtime) {
     runtimeInfo = cfg.runtime;
   }
-  if (cfg.source_id) {
-    preferredSourceId = cfg.source_id;
-  }
   stagedInfo = cfg.staged_update || null;
   recomputeFromCurrentState();
 }
@@ -174,10 +170,7 @@ async function runSilentUpdateCheck(force = false): Promise<void> {
       }
 
       const locale = getCurrentLocale() === 'en' ? 'en' : 'zh';
-      const res = await api.checkSystemUpdate(
-        IS_LITE_EDITION ? 'github' : cfg.source_id || preferredSourceId,
-        { locale }
-      );
+      const res = await api.checkSystemUpdate('github', { locale });
       publishUpdateCheckResult(res);
     } catch {
       const now = Date.now();

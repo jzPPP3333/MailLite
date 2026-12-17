@@ -3272,6 +3272,150 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
     visibility 0s linear 0s;
 }
 
+/* 右栏联系人详情 · 双层磨砂景深子组件（Hero 身份头卡 / 统一微浮子卡 / 快捷瓦片 / 7 天周历胶囊槽 / 左侧 3px 彩色竖条子卡）
+   使用零特异性 :where(...) 置于顶层：既确保 Tailwind v4 原样保留，
+   又保证 JSX 中的 Tailwind 激活态工具类与下方壁纸微透明规则都能无冲突覆写 */
+:where(.tg-inspector-hero-card) {
+  position: relative;
+  border-radius: 18px;
+  padding: 12px 13px;
+  background-color: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(15, 23, 42, 0.065);
+  box-shadow:
+    0 8px 20px rgba(15, 23, 42, 0.06),
+    0 1px 3px rgba(15, 23, 42, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
+
+:where(.dark .tg-inspector-hero-card) {
+  background-color: rgba(255, 255, 255, 0.075);
+  border-color: rgba(255, 255, 255, 0.11);
+  box-shadow:
+    0 10px 24px rgba(0, 0, 0, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+:where(.tg-inspector-card) {
+  border-radius: 18px;
+  background-color: rgba(255, 255, 255, 0.84);
+  border: 1px solid rgba(15, 23, 42, 0.06);
+  box-shadow:
+    0 2px 10px rgba(15, 23, 42, 0.045),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94);
+}
+
+:where(.dark .tg-inspector-card) {
+  background-color: rgba(255, 255, 255, 0.055);
+  border-color: rgba(255, 255, 255, 0.085);
+  box-shadow:
+    0 2px 12px rgba(0, 0, 0, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+:where(.tg-inspector-tile) {
+  border-radius: 14px;
+  background-color: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(15, 23, 42, 0.06);
+  box-shadow:
+    0 1px 4px rgba(15, 23, 42, 0.045),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94);
+  transition:
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.2s ease;
+}
+
+:where(.dark .tg-inspector-tile) {
+  background-color: rgba(255, 255, 255, 0.065);
+  border-color: rgba(255, 255, 255, 0.085);
+  box-shadow:
+    0 1px 6px rgba(0, 0, 0, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+:where(.tg-inspector-tile:hover) {
+  transform: translateY(-1px);
+  background-color: rgba(255, 255, 255, 0.96);
+  box-shadow:
+    0 6px 16px rgba(15, 23, 42, 0.07),
+    inset 0 1px 0 rgba(255, 255, 255, 0.98);
+}
+
+:where(.dark .tg-inspector-tile:hover) {
+  background-color: rgba(255, 255, 255, 0.115);
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+:where(.tg-inspector-tile:active) {
+  transform: translateY(0) scale(0.985);
+}
+
+:where(.tg-inspector-week-strip) {
+  border-radius: 14px;
+  background-color: rgba(15, 23, 42, 0.045);
+  box-shadow:
+    inset 0 1px 2px rgba(15, 23, 42, 0.07),
+    inset 0 0 0 1px rgba(15, 23, 42, 0.035);
+}
+
+:where(.dark .tg-inspector-week-strip) {
+  background-color: rgba(0, 0, 0, 0.26);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.36),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.055);
+}
+
+:where(.tg-inspector-accent-row) {
+  position: relative;
+  border-radius: 14px;
+  background-color: rgba(255, 255, 255, 0.84);
+  border: 1px solid rgba(15, 23, 42, 0.06);
+  box-shadow:
+    0 1px 3px rgba(15, 23, 42, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94);
+  transition:
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.18s ease,
+    box-shadow 0.2s ease;
+}
+
+:where(.dark .tg-inspector-accent-row) {
+  background-color: rgba(255, 255, 255, 0.055);
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.085);
+}
+
+:where(.tg-inspector-accent-row:hover) {
+  transform: translateY(-1px);
+  background-color: rgba(255, 255, 255, 0.96);
+  box-shadow:
+    0 6px 16px rgba(15, 23, 42, 0.07),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
+
+:where(.dark .tg-inspector-accent-row:hover) {
+  background-color: rgba(255, 255, 255, 0.095);
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :where(.tg-inspector-tile),
+  :where(.tg-inspector-tile:hover),
+  :where(.tg-inspector-tile:active),
+  :where(.tg-inspector-accent-row),
+  :where(.tg-inspector-accent-row:hover) {
+    transform: none;
+    transition: none;
+  }
+}
+
 /* 对话消息流主列与底部输入岛自适应对称弹性宽轨（窄中屏保持紧凑，拉宽软件时在可见净宽内 1:1 居中对称并弹性舒展至 1080px / 1028px） */
 .tg-stream-content-col {
   max-width: 812px;
@@ -3297,7 +3441,7 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
     width: var(--mh-tg-inspector-w, 302px);
     z-index: 30;
     border-radius: 20px;
-    background-color: rgba(250, 250, 252, 0.93);
+    background-color: rgba(242, 244, 248, 0.93);
     -webkit-backdrop-filter: blur(24px) saturate(180%);
     backdrop-filter: blur(24px) saturate(180%);
     border: 1px solid rgba(0, 0, 0, 0.085);
@@ -4056,6 +4200,43 @@ html.dark[data-mh-wallpaper="tg"] .tg-otp-connect-panel .dark\:bg-tg-canvas {
 html.dark[data-mh-wallpaper="both"] .tg-inspector-tile:hover,
 html.dark[data-mh-wallpaper="tg"] .tg-inspector-tile:hover {
   background-color: rgba(255, 255, 255, 0.11);
+}
+
+/* 右栏嵌套磨砂子组件（Hero 头卡 / 左侧竖条子卡 / 周历胶囊槽）壁纸微透明适配 */
+html[data-mh-wallpaper="both"] .tg-inspector-hero-card,
+html[data-mh-wallpaper="tg"] .tg-inspector-hero-card,
+html[data-mh-wallpaper="both"] .tg-inspector-accent-row,
+html[data-mh-wallpaper="tg"] .tg-inspector-accent-row {
+  background-color: rgba(255, 255, 255, 0.56);
+  border-color: rgba(15, 23, 42, 0.07);
+}
+
+html[data-mh-wallpaper="both"] .tg-inspector-accent-row:hover,
+html[data-mh-wallpaper="tg"] .tg-inspector-accent-row:hover {
+  background-color: rgba(255, 255, 255, 0.78);
+}
+
+html.dark[data-mh-wallpaper="both"] .tg-inspector-hero-card,
+html.dark[data-mh-wallpaper="tg"] .tg-inspector-hero-card,
+html.dark[data-mh-wallpaper="both"] .tg-inspector-accent-row,
+html.dark[data-mh-wallpaper="tg"] .tg-inspector-accent-row {
+  background-color: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.095);
+}
+
+html.dark[data-mh-wallpaper="both"] .tg-inspector-accent-row:hover,
+html.dark[data-mh-wallpaper="tg"] .tg-inspector-accent-row:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+html[data-mh-wallpaper="both"] .tg-inspector-week-strip,
+html[data-mh-wallpaper="tg"] .tg-inspector-week-strip {
+  background-color: rgba(15, 23, 42, 0.055);
+}
+
+html.dark[data-mh-wallpaper="both"] .tg-inspector-week-strip,
+html.dark[data-mh-wallpaper="tg"] .tg-inspector-week-strip {
+  background-color: rgba(0, 0, 0, 0.28);
 }
 
 html[data-mh-wallpaper="both"] .tg-chat-wallpaper .bg-tg-bubble-in-light,
@@ -5381,6 +5562,728 @@ html.dark[data-mh-wallpaper="tg"] .tg-empty-footer-dock {
   }
 }
 
+/* ==========================================================================
+   A. 对话气泡 & /tg 中栏顶栏 玻璃高光质感
+   - 气泡使用零特异性 :where(...)，绝不压制壁纸微透引擎；
+   - /tg 中栏顶栏升级为半透明毛玻璃 + 1px 顶部高光与柔和投影，保留全部按钮与布局。
+   ========================================================================== */
 
+.tg-workbench-shell[data-tg-seam] .tg-stream-header {
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  backdrop-filter: blur(22px) saturate(175%);
+  background-color: rgba(255, 255, 255, 0.76);
+  background-image: none;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.075);
+  box-shadow:
+    0 4px 16px rgba(15, 23, 42, 0.045),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88);
+}
 
+html.dark .tg-workbench-shell[data-tg-seam] .tg-stream-header {
+  background-color: rgba(34, 34, 38, 0.76);
+  background-image: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow:
+    0 6px 20px rgba(0, 0, 0, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
 
+html[data-mh-wallpaper="both"] .tg-workbench-shell[data-tg-seam] .tg-stream-header,
+html[data-mh-wallpaper="tg"] .tg-workbench-shell[data-tg-seam] .tg-stream-header {
+  background-color: rgba(252, 253, 255, 0.54);
+  background-image: none;
+  border-bottom-color: rgba(15, 23, 42, 0.07);
+}
+
+html.dark[data-mh-wallpaper="both"] .tg-workbench-shell[data-tg-seam] .tg-stream-header,
+html.dark[data-mh-wallpaper="tg"] .tg-workbench-shell[data-tg-seam] .tg-stream-header {
+  background-color: rgba(24, 26, 34, 0.52);
+  background-image: none;
+  border-bottom-color: rgba(255, 255, 255, 0.09);
+}
+
+:where(.tg-bubble-text-in, .tg-bubble-rich-in, .tg-card-msg-surface) {
+  -webkit-backdrop-filter: blur(16px) saturate(165%);
+  backdrop-filter: blur(16px) saturate(165%);
+  border: 1px solid rgba(15, 23, 42, 0.065);
+  box-shadow:
+    0 4px 14px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+:where(.dark .tg-bubble-text-in, .dark .tg-bubble-rich-in, .dark .tg-card-msg-surface) {
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.11);
+}
+
+:where(.tg-bubble-text-out, .tg-bubble-rich-out) {
+  -webkit-backdrop-filter: blur(16px) saturate(170%);
+  backdrop-filter: blur(16px) saturate(170%);
+  background-image: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.34) 0%,
+    rgba(255, 255, 255, 0) 60%
+  );
+  border: 1px solid rgba(18, 115, 222, 0.14);
+  box-shadow:
+    0 6px 18px rgba(18, 115, 222, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+
+:where(.dark .tg-bubble-text-out, .dark .tg-bubble-rich-out) {
+  background-image: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.1) 0%,
+    rgba(255, 255, 255, 0) 58%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+/* ==========================================================================
+   /tg 中栏悬浮圆角毛玻璃顶栏（仅桌面分栏态 >= 768px 生效）
+   ========================================================================== */
+@media (min-width: 768px) {
+  .tg-workbench-shell[data-tg-seam] .tg-stream-header {
+    margin: 10px 10px 4px;
+    border-radius: 20px;
+    height: 52px;
+    padding-left: 14px;
+    padding-right: 10px;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    background-color: rgba(255, 255, 255, 0.78);
+    background-image: none;
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    backdrop-filter: blur(24px) saturate(180%);
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  }
+
+  /* 右栏展开时，悬浮圆角顶栏与右栏抽屉保持 10px 对称呼吸缝，并校正胶囊内隐藏按钮负边距 */
+  .tg-workbench-shell:not([data-tg-seam="classic"])
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-stream-header {
+    margin-right: min(calc(var(--tg-inspector-footprint, 312px) + 10px), max(10px, calc(100% - 220px)));
+    padding-right: 10px;
+  }
+
+  .tg-workbench-shell:not([data-tg-seam="classic"])
+    [data-tg-room-stage="1"][data-inspector-open="1"]
+    .tg-stream-header-actions-capsule
+    .tg-header-inspector-btn {
+    margin-left: -4px;
+  }
+
+  html.dark .tg-workbench-shell[data-tg-seam] .tg-stream-header {
+    background-color: rgba(34, 35, 41, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+
+  html[data-mh-wallpaper="both"] .tg-workbench-shell[data-tg-seam] .tg-stream-header,
+  html[data-mh-wallpaper="tg"] .tg-workbench-shell[data-tg-seam] .tg-stream-header {
+    border-radius: 20px;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    background-color: rgba(255, 255, 255, 0.56);
+    background-image: none;
+  }
+
+  html.dark[data-mh-wallpaper="both"] .tg-workbench-shell[data-tg-seam] .tg-stream-header,
+  html.dark[data-mh-wallpaper="tg"] .tg-workbench-shell[data-tg-seam] .tg-stream-header {
+    border-radius: 20px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background-color: rgba(34, 35, 41, 0.54);
+    background-image: none;
+  }
+
+  .tg-stream-header-actions-capsule {
+    background: rgba(15, 23, 42, 0.045);
+    border: 1px solid rgba(15, 23, 42, 0.07);
+  }
+
+  html.dark .tg-stream-header-actions-capsule {
+    background: rgba(0, 0, 0, 0.26);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+  }
+}
+/* ==========================================================================
+   暖纸主题配色（Warm Paper Palette）— 经典三栏 (/) 专属
+   暖米白纸张底 + 陶土红强调 + 鼠尾草绿建议态
+   - 通过语义 CSS 变量驱动 --color-tg-accent* / --color-tg-* Token，不破坏 hover/focus
+   - 浅色与暗色均保留清晰阶梯表面色（底板 / 输入凹槽 / 次底面 / 主纸面 / 抬升卡片 / 选中行 / 高位悬浮）
+   - 精准非子串类选择器置于 @layer utilities 且以 :where() 对齐特异性，零 !important、零误杀 hover:
+   ========================================================================== */
+.classic-editorial-workbench[data-mh-palette="warm-paper"] {
+  --wp-paper: #fffdf9;
+  --wp-paper-tint: #fdfaf5;
+  --wp-paper-2: #fbf8f3;
+  --wp-sand: #f2ece3;
+  --wp-sand-deep: #ebe3d7;
+  --wp-surface-chip: #f1ebe1;
+  --wp-surface-chip-hover: #e7dfd2;
+  --wp-hover-row: #f1ebe2;
+  --wp-ink: #29241e;
+  --wp-ink-soft: #484138;
+  --wp-muted: #82786b;
+  --wp-faint: #a69b8d;
+  --wp-accent: #b45836;
+  --wp-accent-deep: #8f4227;
+  --wp-accent-soft: #f5e7dd;
+  --wp-sage: #3f7a58;
+  --wp-sage-deep: #2f5f45;
+  --wp-sage-soft: #e7f2eb;
+  --wp-blue: #456c89;
+  --wp-gold: #b78743;
+  --wp-danger: #c4483f;
+
+  --color-white: #fffdf9;
+  --color-black: #29241e;
+  --color-tg-accent: #b45836;
+  --color-tg-accent-hover: #8f4227;
+  --color-tg-accent-ink: #8f4227;
+  --color-tg-accent-soft: #d98b6a;
+  background-color: var(--wp-sand);
+  color: var(--wp-ink);
+}
+
+/* 深色态：暖石墨纸张（7 级阶梯表面色，杜绝背景拍平） */
+html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] {
+  --wp-sand: #12100e;
+  --wp-input: #141210;
+  --wp-paper-2: #181512;
+  --wp-paper: #201c18;
+  --wp-elevated: #27221d;
+  --wp-selected: #2c2620;
+  --wp-elevated-alt: #332c25;
+  --wp-hover-row: #241f1b;
+  --wp-sand-deep: #2a241f;
+  --wp-ink: #efe9dd;
+  --wp-ink-soft: #d4ccbf;
+  --wp-muted: #a29786;
+  --wp-faint: #766c60;
+  --wp-accent: #cf7a57;
+  --wp-accent-deep: #e2a084;
+  --wp-accent-soft: #3a2a22;
+  --wp-sage: #6fa889;
+  --wp-sage-deep: #93c7aa;
+  --wp-sage-soft: #1e2c23;
+
+  --color-tg-canvas: #181512;
+  --color-tg-canvas-deep: #12100e;
+  --color-tg-panel: #201c18;
+  --color-tg-panel-alt: #27221d;
+  --color-tg-input: #141210;
+  --color-tg-surface: #27221d;
+  --color-tg-elevated: #2c2620;
+  --color-tg-elevated-alt: #332c25;
+  --color-tg-hover: #2f2822;
+  --color-tg-border: #332c25;
+  --color-tg-border-strong: #41382f;
+  --color-tg-text: #efe9dd;
+  --color-tg-muted: #a29786;
+  --color-tg-subtle: #8e8374;
+  --color-tg-faint: #6f6559;
+  --color-tg-accent: #c9744f;
+  --color-tg-accent-hover: #d98b6a;
+  --color-tg-accent-ink: #e3a183;
+  --color-tg-accent-soft: #f2bca2;
+  background-color: var(--wp-sand);
+  color: var(--wp-ink);
+}
+
+/* 暖纸核心壳层结构色（语义类选择器） */
+html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-sidebar-shell {
+  background-color: var(--wp-sand);
+  border-color: rgba(69, 54, 37, 0.1);
+  color: var(--wp-ink);
+}
+html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-list-island {
+  background-color: var(--wp-paper-2);
+  border-color: rgba(69, 54, 37, 0.09);
+}
+html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-detail-tray {
+  background-color: var(--wp-sand);
+}
+html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-detail-island {
+  background-color: var(--wp-paper);
+  border-color: rgba(69, 54, 37, 0.11);
+  box-shadow: 0 1px 2px rgba(45, 32, 18, 0.04), 0 12px 30px rgba(45, 32, 18, 0.06);
+}
+html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-list-topbar {
+  background-color: rgba(251, 248, 243, 0.86);
+  border-color: rgba(69, 54, 37, 0.08);
+}
+html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-detail-topbar {
+  background-color: var(--wp-paper);
+  border-color: rgba(69, 54, 37, 0.09);
+}
+html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-list-filterbar {
+  background-color: transparent;
+}
+html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-list-search-input {
+  background-color: var(--wp-paper);
+  color: var(--wp-ink);
+  border-color: rgba(69, 54, 37, 0.13);
+}
+html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-list-search-input::placeholder {
+  color: var(--wp-faint);
+}
+
+html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-sidebar-shell {
+  background-color: var(--wp-paper);
+  border-color: rgba(255, 255, 255, 0.08);
+  color: var(--wp-ink);
+}
+html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-list-island {
+  background-color: var(--wp-paper-2);
+  border-color: rgba(255, 255, 255, 0.075);
+}
+html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-detail-tray {
+  background-color: var(--wp-sand);
+}
+html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-detail-island {
+  background-color: var(--wp-paper);
+  border-color: rgba(255, 255, 255, 0.09);
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.44);
+}
+html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-list-topbar {
+  background-color: rgba(24, 21, 18, 0.9);
+  border-color: rgba(255, 255, 255, 0.07);
+}
+html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-detail-topbar {
+  background-color: var(--wp-paper);
+  border-color: rgba(255, 255, 255, 0.075);
+}
+html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-list-filterbar {
+  background-color: transparent;
+}
+html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-list-search-input {
+  background-color: var(--wp-input);
+  color: var(--wp-ink);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-list-search-input::placeholder {
+  color: var(--wp-faint);
+}
+
+/* 列表行渐隐悬停快捷条背景变量与暖纸色板对齐 */
+html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-mail-row {
+  --classic-row-bg: var(--wp-paper-2);
+}
+html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-mail-row[data-classic-selected="1"],
+html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-mail-row[data-classic-highlighted="1"] {
+  --classic-row-bg: var(--wp-paper);
+}
+html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-mail-row {
+  --classic-row-bg: var(--wp-paper-2);
+}
+html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-mail-row[data-classic-selected="1"] {
+  --classic-row-bg: var(--wp-selected);
+}
+html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-mail-row[data-classic-highlighted="1"] {
+  --classic-row-bg: var(--wp-elevated-alt);
+}
+@media (hover: hover) and (pointer: fine) {
+  html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-mail-row:not([data-classic-selected="1"]):hover {
+    --classic-row-bg: var(--wp-hover-row);
+  }
+  html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-mail-row:not([data-classic-selected="1"]):hover {
+    --classic-row-bg: var(--wp-hover-row);
+  }
+}
+
+/* 精准非子串工具类映射（位于 @layer utilities 末尾且通过 :where 保持同级特异性，不覆盖 hover/focus 伪类） */
+@layer utilities {
+  /* 浅色暖纸：文字层级 */
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .text-\[\#1C1B19\],
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .text-\[\#18181B\] {
+    color: var(--wp-ink);
+  }
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .text-\[\#57554F\],
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .text-\[\#484641\],
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .text-\[\#4B4944\],
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .text-\[\#6A6862\],
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .text-\[\#66645E\] {
+    color: var(--wp-ink-soft);
+  }
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .text-\[\#73716A\],
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .text-\[\#8A8780\],
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .text-\[\#8E8B84\],
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .text-\[\#96938C\] {
+    color: var(--wp-muted);
+  }
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .hover\:text-\[\#1C1B19\]:hover,
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .hover\:text-\[\#18181B\]:hover {
+    color: var(--wp-ink);
+  }
+
+  /* 浅色暖纸：分层表面色 */
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .bg-\[\#EFEEEA\],
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .md\:bg-\[\#EFEEEA\] {
+    background-color: var(--wp-sand);
+  }
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .bg-\[\#E4E1D9\] {
+    background-color: var(--wp-sand-deep);
+  }
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .bg-\[\#F2F1EC\],
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .bg-\[\#F4F3EE\] {
+    background-color: var(--wp-surface-chip);
+  }
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .hover\:bg-\[\#EAE8E0\]:hover {
+    background-color: var(--wp-surface-chip-hover);
+  }
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .bg-\[\#F7F6F3\],
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .bg-\[\#FAF9F6\] {
+    background-color: var(--wp-paper-2);
+  }
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .bg-\[\#FCFBF9\] {
+    background-color: var(--wp-paper-tint);
+  }
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .bg-\[\#1C1B19\] {
+    background-color: var(--wp-ink);
+  }
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .bg-\[\#DC6850\] {
+    background-color: var(--wp-accent);
+  }
+
+  /* 浅色暖纸：聚合流发件气泡（冷蓝收敛为陶土红暖色） */
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .bg-\[\#E3F0FF\] {
+    background-color: var(--wp-accent-soft);
+  }
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .border-\[\#C5DDFB\] {
+    border-color: rgba(180, 88, 54, 0.24);
+  }
+  :where(html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"]) .text-\[\#142234\] {
+    color: #3b2a21;
+  }
+
+  /* 暗色暖石墨：按层级严格分梯映射，不拍平任何层 */
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:bg-\[\#141416\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .md\:dark\:bg-\[\#141416\] {
+    background-color: var(--wp-sand);
+  }
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:bg-\[\#131315\] {
+    background-color: var(--wp-input);
+  }
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:bg-\[\#19191C\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .md\:dark\:bg-\[\#19191C\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:bg-\[\#19191D\] {
+    background-color: var(--wp-paper-2);
+  }
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:bg-\[\#1E1E22\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:bg-\[\#1F1F23\] {
+    background-color: var(--wp-paper);
+  }
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:bg-\[\#232327\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:bg-\[\#232328\] {
+    background-color: var(--wp-elevated);
+  }
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:bg-\[\#242428\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:bg-\[\#242429\] {
+    background-color: var(--wp-selected);
+  }
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:bg-\[\#25252A\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:bg-\[\#26262A\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:bg-\[\#27272C\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:bg-\[\#2A2A2F\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:bg-\[\#2C2C32\] {
+    background-color: var(--wp-elevated-alt);
+  }
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:hover\:bg-\[\#2E2E35\]:hover,
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:hover\:bg-\[\#333339\]:hover {
+    background-color: #3c342c;
+  }
+
+  /* 暗色暖石墨：文字层级 */
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:text-\[\#F2F1ED\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:text-\[\#F4F3EF\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:text-\[\#ECEBE6\] {
+    color: var(--wp-ink);
+  }
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:text-\[\#D4D2CC\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:text-\[\#C5C3BD\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:text-\[\#C5C3BC\] {
+    color: var(--wp-ink-soft);
+  }
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:text-\[\#A4A39D\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:text-\[\#989690\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:text-\[\#96948E\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:text-\[\#8E8C86\],
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:text-\[\#7E7C76\] {
+    color: var(--wp-muted);
+  }
+
+  /* 暗色暖石墨：聚合流发件气泡 */
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:bg-\[\#1E3A5F\] {
+    background-color: #3a2a22;
+  }
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:border-\[\#2E5280\] {
+    border-color: rgba(207, 122, 87, 0.38);
+  }
+  :where(html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"]) .dark\:text-\[\#F2F6FC\] {
+    color: #f3e9df;
+  }
+}
+
+/* 经典三栏 邮件 ⇄ 联系人：原创火漆信封 ⇄ 联系人名片单胶囊切换（暖纸编辑部风格，平滑纸页滑换过渡） */
+.classic-view-capsule {
+  width: 44px;
+  background: rgba(255, 250, 245, 0.94);
+  box-shadow: 0 3px 8px -4px rgba(60, 43, 30, 0.22);
+  transition:
+    box-shadow 0.36s ease,
+    transform 0.24s cubic-bezier(0.22, 1.15, 0.36, 1);
+}
+.classic-view-capsule:hover {
+  box-shadow: 0 5px 12px -4px rgba(60, 43, 30, 0.28);
+}
+.classic-view-capsule:active {
+  transform: scale(0.965);
+  transition-duration: 0.12s;
+}
+.dark .classic-view-capsule {
+  background: rgba(48, 37, 32, 0.94);
+  box-shadow: 0 4px 10px -4px rgba(0, 0, 0, 0.5);
+}
+.dark .classic-view-capsule:hover {
+  box-shadow: 0 6px 14px -4px rgba(0, 0, 0, 0.56);
+}
+
+/* 背景与描边使用双图层透明度交叉渐变，彻底避免渐变背景瞬时跳变 */
+.classic-view-capsule-bg {
+  border-radius: 9999px;
+  opacity: 0;
+  will-change: opacity;
+  transition: opacity 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.classic-view-capsule-bg.is-mail {
+  background: linear-gradient(135deg, rgba(255, 251, 246, 0.98) 0%, rgba(247, 233, 222, 0.98) 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(180, 88, 54, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82);
+}
+.classic-view-capsule-bg.is-contacts {
+  background: linear-gradient(135deg, rgba(247, 252, 248, 0.98) 0%, rgba(231, 242, 235, 0.98) 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(63, 122, 88, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82);
+}
+.dark .classic-view-capsule-bg.is-mail {
+  background: linear-gradient(135deg, rgba(74, 53, 43, 0.96) 0%, rgba(56, 42, 35, 0.96) 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(224, 154, 124, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.dark .classic-view-capsule-bg.is-contacts {
+  background: linear-gradient(135deg, rgba(43, 61, 52, 0.96) 0%, rgba(33, 48, 40, 0.96) 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(143, 196, 168, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.classic-view-capsule[data-mode="mail"] .classic-view-capsule-bg.is-mail,
+.classic-view-capsule[data-mode="contacts"] .classic-view-capsule-bg.is-contacts {
+  opacity: 1;
+}
+
+/* 图标方向性纸页滑换：仅使用合成层 translate + scale + opacity，避免 3D 旋转抖动 */
+.classic-view-capsule-glyph {
+  z-index: 1;
+  opacity: 0;
+  will-change: transform, opacity;
+  transition:
+    opacity 0.28s ease,
+    transform 0.48s cubic-bezier(0.22, 1.12, 0.36, 1);
+}
+.classic-view-capsule[data-mode="mail"] .is-mail,
+.classic-view-capsule[data-mode="contacts"] .is-contacts {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+}
+.classic-view-capsule[data-mode="contacts"] .is-mail {
+  opacity: 0;
+  transform: translate3d(-7px, 0, 0) scale(0.78);
+}
+.classic-view-capsule[data-mode="mail"] .is-contacts {
+  opacity: 0;
+  transform: translate3d(7px, 0, 0) scale(0.78);
+}
+
+/* 火漆信封：暖纸信封 + 陶土折盖 + 金棕封蜡 */
+.classic-envelope {
+  position: relative;
+  width: 21px;
+  height: 15px;
+  border-radius: 4px;
+  background: #FFFDF9;
+  border: 1.4px solid #B45836;
+  box-shadow: 0 1px 2px rgba(143, 66, 39, 0.18);
+}
+.classic-envelope::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 9px;
+  background: linear-gradient(135deg, #D98B6A 0%, #B45836 100%);
+  clip-path: polygon(0 0, 100% 0, 50% 72%);
+  border-radius: 2.5px 2.5px 0 0;
+}
+.classic-envelope-seal {
+  position: absolute;
+  left: 50%;
+  bottom: -2px;
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 35% 30%, #F0CA8A 0%, #C99A50 58%, #A97A33 100%);
+  border: 1px solid #FFF8EC;
+  box-shadow: 0 1px 2px rgba(120, 82, 24, 0.35);
+  transition: transform 0.28s cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+.dark .classic-envelope {
+  background: #2B2320;
+  border-color: #D98B6A;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+.dark .classic-envelope::before {
+  background: linear-gradient(135deg, #E7A88B 0%, #C9744F 100%);
+}
+.dark .classic-envelope-seal {
+  border-color: #2B2320;
+}
+
+/* 联系人名片：暖白卡片 + 叠放双头像 + 两行信息条 */
+.classic-contact-card {
+  width: 22px;
+  height: 15px;
+  border-radius: 4px;
+  background: #FFFDF9;
+  border: 1.4px solid #3F7A58;
+  box-shadow: 0 1px 2px rgba(47, 95, 69, 0.18);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 2.5px;
+  box-sizing: border-box;
+}
+.classic-contact-people {
+  position: relative;
+  width: 8px;
+  height: 9px;
+  flex-shrink: 0;
+}
+.classic-contact-people i {
+  position: absolute;
+  display: block;
+  border-radius: 9999px;
+  border: 1px solid #FFFDF9;
+  box-sizing: border-box;
+}
+.classic-contact-people i:first-child {
+  left: 0;
+  top: 1px;
+  width: 6px;
+  height: 6px;
+  background: linear-gradient(135deg, #8AC0A3 0%, #3F7A58 100%);
+  z-index: 2;
+  transition: transform 0.28s cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+.classic-contact-people i:last-child {
+  right: 0;
+  bottom: 0;
+  width: 5px;
+  height: 5px;
+  background: linear-gradient(135deg, #8BB8D0 0%, #456C89 100%);
+  z-index: 3;
+  transition: transform 0.28s cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+.classic-contact-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  padding-right: 2px;
+}
+.classic-contact-lines i {
+  display: block;
+  height: 1.5px;
+  border-radius: 9999px;
+  background: #3F7A58;
+  opacity: 0.72;
+}
+.classic-contact-lines i:first-child {
+  width: 100%;
+}
+.classic-contact-lines i:last-child {
+  width: 62%;
+  opacity: 0.45;
+}
+.dark .classic-contact-card {
+  background: #1E2923;
+  border-color: #8FC4A8;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+.dark .classic-contact-people i {
+  border-color: #1E2923;
+}
+.dark .classic-contact-lines i {
+  background: #A6D4BB;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .classic-view-capsule[data-mode="mail"]:hover .classic-envelope-seal {
+    transform: scale(1.22) rotate(12deg);
+  }
+  .classic-view-capsule[data-mode="contacts"]:hover .classic-contact-people i:first-child {
+    transform: translate3d(-1px, -1px, 0);
+  }
+  .classic-view-capsule[data-mode="contacts"]:hover .classic-contact-people i:last-child {
+    transform: translate3d(1px, 1px, 0);
+  }
+}
+
+/* 邮件 ⇄ 联系人切换时：列表行与行内元信息（标签 / 时间 / 封数胶囊 / 未读圆点 / 徽标）的顺滑衔接入场 */
+@keyframes classicSwapRowIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes classicSwapChipIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(6px, 0, 0) scale(0.72);
+  }
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+.classic-list-swapping .classic-swap-row {
+  animation: classicSwapRowIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--swap-i, 0) * 18ms);
+  will-change: transform, opacity;
+}
+.classic-list-swapping [data-swap-chip] {
+  animation: classicSwapChipIn 0.5s cubic-bezier(0.22, 1.25, 0.36, 1) both;
+  animation-delay: calc(140ms + var(--swap-i, 0) * 18ms + var(--chip-i, 0) * 42ms);
+  will-change: transform, opacity;
+}
+@media (prefers-reduced-motion: reduce) {
+  .classic-list-swapping .classic-swap-row,
+  .classic-list-swapping [data-swap-chip] {
+    animation: none !important;
+  }
+}

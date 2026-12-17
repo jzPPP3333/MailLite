@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle, ArrowDown, ArrowLeft, BellOff, Check, CheckCheck, ChevronDown, Code2,
+  AlertCircle, ArrowDown, ArrowLeft, BellOff, Check, CheckCheck, CheckSquare, ChevronDown, Code2,
   FileText, Filter, FoldVertical, Image as ImageIcon, KeyRound, LayoutList, ListFilter,
   MailOpen, MessageSquare, PanelRight, RefreshCw, Search,
   ShieldCheck, SlidersHorizontal, UnfoldVertical, X,
@@ -21,7 +21,13 @@ import {
   useMagneticMenuTrack,
   type OpticalCapsuleVisual,
 } from '../OpticalMailboxCapsule';
-import { getAvatarGradient, getAvatarInitials, inferLocalSenderCategory } from '../tgUtils';
+import {
+  formatSceneShortLabel,
+  getAvatarGradient,
+  getAvatarInitials,
+  inferLocalSenderCategory,
+  inferLocalSenderScene,
+} from '../tgUtils';
 import { SenderAvatar } from '../../components/SenderAvatar';
 import {
   OFFICIAL_FEEDBACK_BOT_HANDLE,
@@ -224,6 +230,8 @@ interface TelegramStreamHeaderProps {
   onSyncAccount: (id: number) => void;
   onEditAccount: (acc: Account) => void;
   onJumpToFirstUnread: () => void;
+  selectionMode?: boolean;
+  onToggleSelectionMode?: () => void;
 }
 
 export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props) => {
@@ -237,7 +245,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
     onCopyHeaderOTP, onChangeChatDisplayMode, onChangeDefaultBodyMode,
     onToggleAllowRemoteImages, onChangeAttachmentThumbHeight, onChangeBubbleMaxHeight, onToggleCollapseLongBubbles, onToggleSearchBar, onCloseSearchBar,
     onChatSearchChange, onMarkChatAllRead, onSyncAccount, onEditAccount,
-    onJumpToFirstUnread,
+    onJumpToFirstUnread, selectionMode = false, onToggleSelectionMode,
   } = props;
   const activeThumbPreset = resolveAttachmentThumbPresetKey(attachmentThumbHeight);
   const activeBubbleHeightPreset = resolveBubbleMaxHeightPresetKey(bubbleMaxHeight);
@@ -321,6 +329,30 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
 
   const inlineSearchActive = searchBarOpen || Boolean(chatSearch);
 
+  const senderScenePillLabel = useMemo(() => {
+    if (activeChat.kind !== 'sender' || isOTPBot || meta.isOfficialFeedbackBot) return null;
+    if (meta.isFeedSender) return tr('订阅通知', 'Feeds');
+    const scene = inferLocalSenderScene(
+      activeChat.senderAddress,
+      activeChat.senderKey,
+      headerTitle,
+      currentSenderThread?.last_subject,
+      currentSenderThread?.category,
+      currentSenderThread?.scene_override,
+      currentSenderThread?.otp_count || 0,
+      Boolean(currentSenderThread?.last_verify_url)
+    );
+    return formatSceneShortLabel(scene, tr);
+  }, [
+    activeChat,
+    isOTPBot,
+    meta.isOfficialFeedbackBot,
+    meta.isFeedSender,
+    headerTitle,
+    currentSenderThread,
+    tr,
+  ]);
+
   return (
     <>
       <header
@@ -362,7 +394,19 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                       ? 'rounded-[9px]'
                       : 'rounded-full'
                   }
-                  tgFallback={null}
+                  tgFallback={
+                    <div
+                      className={`w-8.5 h-8.5 ${
+                        meta.isOfficialFeedbackBot
+                          ? 'rounded-full'
+                          : meta.isFeedSender
+                          ? 'rounded-[9px]'
+                          : 'rounded-full'
+                      } bg-gradient-to-br ${meta.avatarGrad} flex items-center justify-center text-white font-bold text-xs shadow-2xs`}
+                    >
+                      {meta.avatarInitials}
+                    </div>
+                  }
                 />
                 {meta.isOfficialFeedbackBot && (
                   <span
@@ -395,6 +439,11 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                 >
                   {headerTitle}
                 </span>
+                {senderScenePillLabel && (
+                  <span className="hidden sm:inline-flex shrink-0 px-1.5 py-[1px] rounded-full bg-tg-accent/12 dark:bg-tg-accent/22 text-tg-accent-ink dark:text-tg-accent-soft text-[10px] font-semibold">
+                    {senderScenePillLabel}
+                  </span>
+                )}
                 {(isOTPBot || meta.isOfficialFeedbackBot) && (
                   <span className="shrink-0 px-1.5 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9.5px] font-bold tracking-wider uppercase">
                     BOT
@@ -554,7 +603,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
         </div>
 
         {/* 右侧：对标 ChatInbox 右上角黄金三控件（筛选对话浮层胶囊 + 搜索胶囊 ⌘K + 联系人信息栏开关） */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="tg-stream-header-actions-capsule inline-flex items-center gap-1 p-1 rounded-full shrink-0">
           {channelAccount && channelAccount.status === 'error' && channelAccount.last_error && (() => {
             const parsedErr = parseAccountConnectionError(channelAccount.last_error);
             return (
@@ -590,6 +639,29 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
               className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-colors cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${channelAccount.status === 'syncing' ? 'animate-spin text-tg-accent' : ''}`} />
+            </button>
+          )}
+
+          {/* 0. 多选邮件开关（激活态高亮，配合气泡流左侧勾选框与批量操作栏） */}
+          {onToggleSelectionMode && (
+            <button
+              type="button"
+              data-tg-selection-toggle="1"
+              aria-pressed={selectionMode}
+              onClick={onToggleSelectionMode}
+              title={
+                selectionMode
+                  ? tr('退出多选邮件', 'Exit email selection')
+                  : tr('多选邮件', 'Select emails')
+              }
+              aria-label={tr('多选邮件', 'Select emails')}
+              className={`w-7.5 h-7.5 rounded-full inline-flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
+                selectionMode
+                  ? 'bg-tg-accent text-white shadow-xs'
+                  : 'tg-mac-icon-btn'
+              }`}
+            >
+              <CheckSquare className="w-3.5 h-3.5" />
             </button>
           )}
 
@@ -822,6 +894,18 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                 <button
                   type="button"
                   onClick={() => {
+                    onToggleSearchBar();
+                    setViewFilterOpen(false);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-xl flex items-center gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
+                >
+                  <Search className="w-3.5 h-3.5 text-tg-accent" />
+                  <span>{tr('在当前对话中搜索', 'Search in Conversation')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
                     onMarkChatAllRead();
                     setViewFilterOpen(false);
                   }}
@@ -847,8 +931,8 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
             </div>
           </div>
 
-          {/* 2. 紧凑对话内搜索按钮（点击原位平滑展开搜索框，⌘K 全局聚光灯照常生效） */}
-          {inlineSearchActive ? (
+          {/* 2. 对话内搜索框（仅在激活时原位展开；未激活时由筛选菜单中的入口开启，避免顶栏重复图标） */}
+          {inlineSearchActive && (
             <div className="h-7.5 w-40 sm:w-54 px-2.5 rounded-full bg-black/[0.055] dark:bg-white/[0.08] border border-tg-accent/60 flex items-center gap-1.5">
               <Search className="w-3.5 h-3.5 text-tg-accent shrink-0" />
               <input
@@ -882,16 +966,6 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
-          ) : (
-            <button
-              type="button"
-              onClick={onToggleSearchBar}
-              title={tr('在当前对话中搜索（按 ⌘K 全局搜索）', 'Search in this conversation (⌘K for Spotlight)')}
-              aria-label={tr('搜索本对话', 'Search conversation')}
-              className="w-7.5 h-7.5 rounded-full tg-mac-icon-btn flex items-center justify-center transition-all cursor-pointer shrink-0"
-            >
-              <Search className="w-3.5 h-3.5" />
-            </button>
           )}
 
           {/* 3. 右侧联系人信息侧栏开关（方案 B 全高右岛展开时原位交棒给右栏右上角同坐标开关，消除相邻双关闭按钮冗余） */}

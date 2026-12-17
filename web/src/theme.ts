@@ -45,6 +45,7 @@ export function applyThemeToDOM(resolved: ResolvedTheme): void {
   const root = document.documentElement;
   root.classList.toggle('dark', isDark);
   root.style.colorScheme = isDark ? 'dark' : 'light';
+  root.removeAttribute('data-mh-palette');
 
   let meta = document.getElementById('mh-theme-color') as HTMLMetaElement | null;
   if (!meta) {

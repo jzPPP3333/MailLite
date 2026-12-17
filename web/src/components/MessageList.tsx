@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Search,
   RefreshCw,
@@ -28,7 +29,6 @@ import {
   Sparkles,
   MessageCircleMore,
   Plus,
-  ArrowLeft,
   MoreVertical,
   Pin,
   PinOff,
@@ -36,10 +36,15 @@ import {
   ArchiveRestore,
   BellOff,
   Ban,
-  ShieldCheck,
   Users,
   ArrowUp,
   Link2,
+  CheckSquare,
+  ListChecks,
+  MoreHorizontal,
+  Download,
+  FolderPlus,
+  Folder,
 } from 'lucide-react';
 import {
   copyText,
@@ -48,10 +53,8 @@ import {
   type MessageSummary,
   type OverviewCounts,
   type SenderThread,
-  type TGCategoryCounts,
   type TGCustomFolder,
   type TGPrefAction,
-  type TGSenderCategoryFilter,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
@@ -69,6 +72,21 @@ import {
   isOfficialFeedbackEmail,
 } from '../utils/officialFeedback';
 import { shouldAutoLoadNextOnScroll } from '../utils/pagination';
+import {
+  invertMailSelectionIds,
+  pruneSelectedMailIds,
+  selectAttachmentMailIds,
+  selectMailIdRange,
+  selectStarredMailIds,
+  selectUnreadMailIds,
+  summarizeMailSelection,
+  toggleMailSelectionId,
+  toggleSelectAllMailIds,
+} from '../utils/mailSelection';
+import {
+  downloadMessagesEMLBatch,
+  downloadMessageAttachmentsBatch,
+} from '../platform/bridge';
 import { markQuietPaneScrolling } from '../utils/paneMotionCoordinator';
 import { formatLocalizedRelativeTime } from '../utils/time';
 import { formatOtpDisplayCode } from '../utils/classicScope';
@@ -78,7 +96,6 @@ import {
   formatMailTimeBucketLabel,
   groupItemsByTimeBucket,
   type ClassicContactDrillTarget,
-  type ClassicContactSubFilter,
   type ClassicListViewMode,
 } from '../utils/classicContactView';
 import { isEditableContextMenuTarget } from '../utils/tgBubbleContextMenu';
@@ -127,6 +144,8 @@ interface MessageListProps {
   resolvedTheme: ResolvedTheme;
   onToggleTheme: () => void;
   onSwitchTelegram?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
+  onMarkAllRead?: () => void;
+  markingAllRead?: boolean;
   onExpandSidebar?: () => void;
   onOpenMobileMenu: () => void;
   onOpenPalette?: () => void;
@@ -146,7 +165,18 @@ interface MessageListProps {
   onReplyAllMessage?: (msg: MessageSummary) => void;
   onForwardMessage?: (msg: MessageSummary) => void;
   onComposeToContact?: (email: string) => void;
-  onMarkAllRead: () => void;
+  onBatchAction?: (
+    action: 'mark_read' | 'mark_unread' | 'star' | 'unstar' | 'delete',
+    ids: number[]
+  ) => Promise<boolean | void> | boolean | void;
+  onBatchSenderPrefAction?: (
+    senderKeys: string[],
+    action: 'archive' | 'mute' | 'block'
+  ) => Promise<void>;
+  onBatchAddSendersToFolder?: (
+    folderId: number,
+    senderKeys: string[]
+  ) => Promise<void>;
   onMarkSenderRead?: (senderKey: string) => void;
   onSyncAll: () => void;
   onSyncAccount?: (accountId: number) => void;
@@ -164,9 +194,6 @@ interface MessageListProps {
   onOpenCreateFolder?: (initialSenderKey?: string) => void;
   onToggleFolderMembership?: (folderId: number, senderKey: string) => void;
   activeContact?: ClassicContactDrillTarget | null;
-  activeContactThread?: SenderThread | null;
-  contactSubFilter?: ClassicContactSubFilter;
-  onChangeContactSubFilter?: (next: ClassicContactSubFilter) => void;
   onViewContactMessages?: (contact: ClassicContactDrillTarget) => void;
   onOpenContactThread?: (msg: MessageSummary) => void;
   onExitContactDrill?: () => void;
@@ -179,9 +206,6 @@ interface MessageListProps {
   contactsHasMore?: boolean;
   contactsLoadingMore?: boolean;
   onLoadMoreContacts?: () => void;
-  contactCategory?: TGSenderCategoryFilter;
-  contactCategoryCounts?: TGCategoryCounts;
-  onChangeContactCategory?: (cat: TGSenderCategoryFilter) => void;
   contactSortMode?: 'time' | 'unread_first' | 'volume';
   onChangeContactSortMode?: (sort: 'time' | 'unread_first' | 'volume') => void;
   senderThreadByKey?: ReadonlyMap<string, SenderThread>;
@@ -208,8 +232,9 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   resolvedTheme,
   onToggleTheme,
   onSwitchTelegram,
+  onMarkAllRead,
+  markingAllRead = false,
   onOpenMobileMenu,
-  onOpenPalette,
   onOpenCompose,
   onClickFeedback,
   onOpenFeedbackCompose,
@@ -226,7 +251,9 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   onReplyAllMessage,
   onForwardMessage,
   onComposeToContact,
-  onMarkAllRead,
+  onBatchAction,
+  onBatchSenderPrefAction,
+  onBatchAddSendersToFolder,
   onMarkSenderRead,
   onSyncAll,
   onSyncAccount,
@@ -243,9 +270,6 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   onOpenCreateFolder,
   onToggleFolderMembership,
   activeContact = null,
-  activeContactThread = null,
-  contactSubFilter = 'all',
-  onChangeContactSubFilter,
   onViewContactMessages,
   onOpenContactThread,
   onExitContactDrill,
@@ -258,9 +282,6 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   contactsHasMore = false,
   contactsLoadingMore = false,
   onLoadMoreContacts,
-  contactCategory = 'all',
-  contactCategoryCounts,
-  onChangeContactCategory,
   contactSortMode = 'time',
   onChangeContactSortMode,
   senderThreadByKey,
@@ -283,16 +304,288 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const onLoadMoreRef = useRef(onLoadMore);
   onLoadMoreRef.current = onLoadMore;
-  const isContactListMode = !activeContact && listViewMode === 'contacts';
+  const isContactListMode = listViewMode === 'contacts';
   const canLoadMore = (hasMore ?? messages.length < total) && messages.length < total;
+  // 邮件 ⇄ 联系人切换时的列表衔接动画：仅在切换后的短暂窗口内给行与元信息芯片挂入场动画
+  const [listSwapAnimating, setListSwapAnimating] = useState(false);
+  const prevListViewModeRef = useRef(listViewMode);
+  useEffect(() => {
+    if (prevListViewModeRef.current === listViewMode) return;
+    prevListViewModeRef.current = listViewMode;
+    setListSwapAnimating(true);
+    const timer = window.setTimeout(() => setListSwapAnimating(false), 760);
+    return () => window.clearTimeout(timer);
+  }, [listViewMode]);
 
-  const drumDepsKey = `${listViewMode}:${activeContact?.senderKey || ''}:${activeFolder?.id || 0}:${selectedFilter}:${selectedAccountId}:${messages.length}:${contacts.length}`;
+  // ===== 多选模式（经典视图批量操作） =====
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedMailIds, setSelectedMailIds] = useState<Set<number>>(
+    () => new Set<number>()
+  );
+  const [selectionAnchorId, setSelectionAnchorId] = useState<number | null>(
+    null
+  );
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const moreMenuPortalRef = useRef<HTMLDivElement | null>(null);
+  const [moreMenuPos, setMoreMenuPos] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
+  const [searchExpanded, setSearchExpanded] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (!searchExpanded) return;
+    const id = window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [searchExpanded]);
+
+  const orderedMailIds = React.useMemo(
+    () => messages.map((m) => m.id),
+    [messages]
+  );
+
+  const exitSelectionMode = () => {
+    setSelectionMode(false);
+    setSelectedMailIds(new Set<number>());
+    setSelectionAnchorId(null);
+    setMoreMenuOpen(false);
+  };
+
+  const enterSelectionMode = (initialId?: number) => {
+    setSelectionMode(true);
+    if (typeof initialId === 'number' && initialId > 0) {
+      setSelectedMailIds((prev) => toggleMailSelectionId(prev, initialId));
+      setSelectionAnchorId(initialId);
+    }
+  };
+
+  // 切换视图上下文时自动退出多选并清空选中
+  useEffect(() => {
+    setSelectionMode(false);
+    setSelectedMailIds(new Set<number>());
+    setSelectionAnchorId(null);
+    setMoreMenuOpen(false);
+  }, [
+    selectedFilter,
+    selectedAccountId,
+    activeFolder?.id,
+    activeContact?.senderKey,
+    listViewMode,
+  ]);
+
+  // 「更多」弹出菜单：退出多选时自动关闭；仅当既无选中邮件也无全视图已读入口时才关闭
+  useEffect(() => {
+    if (
+      !selectionMode ||
+      isContactListMode ||
+      (selectedMailIds.size === 0 && !onMarkAllRead)
+    ) {
+      setMoreMenuOpen(false);
+    }
+  }, [selectionMode, isContactListMode, selectedMailIds.size, onMarkAllRead]);
+
+  // 使用 Portal 渲染「更多」菜单，避免被 tri-islands 的 md:overflow-hidden 裁切，并贴合视口安全边界
+  useLayoutEffect(() => {
+    if (!moreMenuOpen) {
+      setMoreMenuPos(null);
+      return;
+    }
+    const updatePosition = () => {
+      const btn = moreMenuBtnRef.current;
+      if (!btn || typeof window === 'undefined') return;
+      const rect = btn.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const pad = 8;
+      const width = Math.min(256, Math.max(180, vw - pad * 2));
+      const left = Math.min(
+        Math.max(pad, rect.right - width),
+        Math.max(pad, vw - width - pad)
+      );
+      const spaceBelow = vh - rect.bottom - 10;
+      const spaceAbove = rect.top - 10;
+      const preferAbove = spaceBelow < 220 && spaceAbove > spaceBelow;
+      const availHeight = Math.max(140, Math.min(440, preferAbove ? spaceAbove : spaceBelow));
+      const top = preferAbove
+        ? Math.max(pad, rect.top - Math.min(availHeight, 340) - 6)
+        : Math.max(pad, rect.bottom + 6);
+      setMoreMenuPos({ top, left, width, maxHeight: availHeight });
+    };
+    updatePosition();
+    const onScrollOrResize = (ev: Event) => {
+      if (
+        ev.type === 'scroll' &&
+        moreMenuPortalRef.current &&
+        ev.target instanceof Node &&
+        moreMenuPortalRef.current.contains(ev.target)
+      ) {
+        return;
+      }
+      updatePosition();
+    };
+    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    return () => {
+      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+    };
+  }, [moreMenuOpen]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target;
+      if (target instanceof Node) {
+        if (moreMenuRef.current?.contains(target)) return;
+        if (moreMenuPortalRef.current?.contains(target)) return;
+      }
+      setMoreMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown, true);
+    document.addEventListener('touchstart', onPointerDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown, true);
+      document.removeEventListener('touchstart', onPointerDown, true);
+    };
+  }, [moreMenuOpen]);
+
+  // 列表变化时清理已不在列表中的失效 ID
+  useEffect(() => {
+    setSelectedMailIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = pruneSelectedMailIds(prev, orderedMailIds);
+      if (next.size === prev.size) return prev;
+      return next;
+    });
+  }, [orderedMailIds]);
+
+  const selectionSummary = React.useMemo(
+    () => summarizeMailSelection(selectedMailIds, messages),
+    [selectedMailIds, messages]
+  );
+
+  const hasUnreadInList = React.useMemo(
+    () =>
+      messages.some((m) => m.direction !== 'outbound' && !m.is_read),
+    [messages]
+  );
+
+  const hasStarredInList = React.useMemo(
+    () => messages.some((m) => Boolean(m.is_starred)),
+    [messages]
+  );
+
+  const hasAttachmentInList = React.useMemo(
+    () => messages.some((m) => Boolean(m.has_attachments)),
+    [messages]
+  );
+
+  const handleToggleSelectAll = () => {
+    setSelectedMailIds((prev) => toggleSelectAllMailIds(prev, orderedMailIds));
+  };
+
+  const handleToggleMailCheck = (id: number, shiftKey: boolean) => {
+    setSelectedMailIds((prev) =>
+      shiftKey
+        ? selectMailIdRange(prev, orderedMailIds, selectionAnchorId, id)
+        : toggleMailSelectionId(prev, id)
+    );
+    setSelectionAnchorId(id);
+  };
+
+  const runBatchAction = async (
+    action: 'mark_read' | 'mark_unread' | 'star' | 'unstar' | 'delete',
+    ids: number[]
+  ) => {
+    if (!onBatchAction || batchBusy || ids.length === 0) return;
+    setBatchBusy(true);
+    try {
+      const result = await onBatchAction(action, ids);
+      if (result !== false && action === 'delete') {
+        exitSelectionMode();
+      }
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const runBatchTask = async (task: () => Promise<void>) => {
+    if (batchBusy) return;
+    setBatchBusy(true);
+    try {
+      await task();
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleSelectForBatch = (msg: MessageSummary) => {
+    setSelectionMode(true);
+    setSelectedMailIds((prev) => {
+      if (prev.has(msg.id)) return prev;
+      const next = new Set(prev);
+      next.add(msg.id);
+      return next;
+    });
+    setSelectionAnchorId(msg.id);
+  };
+
+  // 键盘快捷键：Esc 退出多选；⌘/Ctrl + A 全选/取消全选
+  useEffect(() => {
+    if (isContactListMode || !selectionMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditableContextMenuTarget(e.target)) return;
+      if (
+        typeof document !== 'undefined' &&
+        Boolean(document.querySelector('[data-mh-modal-open="1"]'))
+      ) {
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (moreMenuOpen) {
+          setMoreMenuOpen(false);
+          return;
+        }
+        exitSelectionMode();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && (e.key === 'a' || e.key === 'A')) {
+        e.preventDefault();
+        e.stopPropagation();
+        setSelectedMailIds((prev) =>
+          toggleSelectAllMailIds(prev, orderedMailIds)
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [isContactListMode, selectionMode, orderedMailIds, moreMenuOpen]);
+
+  const drumDepsKey = `${listViewMode}:${activeFolder?.id || 0}:${selectedFilter}:${selectedAccountId}:${messages.length}:${contacts.length}`;
   useListDrumScroll(scrollRef, drumDepsKey, true);
 
   const groupedMessages = React.useMemo(
     () => groupItemsByTimeBucket(messages, (m) => m.received_at),
     [messages]
   );
+  const mailSwapIndexById = React.useMemo(() => {
+    const map = new Map<number, number>();
+    let i = 0;
+    for (const group of groupedMessages) {
+      for (const m of group.items) map.set(m.id, i++);
+    }
+    return map;
+  }, [groupedMessages]);
 
   const folderById = React.useMemo(() => {
     const m = new Map<number, TGCustomFolder>();
@@ -334,7 +627,6 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     activeFolder?.id,
     listViewMode,
     activeContact?.senderKey,
-    contactSubFilter,
   ]);
   useEffect(() => {
     if (!canLoadMore || loading || loadingMore || loadMoreFailed) return;
@@ -439,10 +731,56 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
 
   const isTriIslands = layoutStyle === 'tri-islands';
 
+  // 联系人视图与无法切联系人视图的场景（垃圾邮件/已发送/官方反馈），顶栏同一槽位承载当前范围一键已读
+  const contactMarkAllReadTitle = (() => {
+    if (markingAllRead) {
+      return tr('正在标为已读...', 'Marking as read...');
+    }
+    if (!isContactListMode && activeContact) {
+      const name =
+        activeContact.senderName ||
+        activeContact.senderAddress ||
+        activeContact.senderKey;
+      return tr(
+        `将「${name}」的全部邮件标为已读`,
+        `Mark all emails from "${name}" as read`
+      );
+    }
+    if (activeFolder) {
+      return tr(
+        `将「${activeFolder.name}」文件夹内全部邮件标为已读`,
+        `Mark all emails in folder "${activeFolder.name}" as read`
+      );
+    }
+    if (searchQuery.trim() !== '') {
+      return tr('将搜索结果全部标为已读', 'Mark all search results as read');
+    }
+    if (selectedFilter === 'spam') {
+      return tr('将垃圾邮件全部标为已读', 'Mark all spam as read');
+    }
+    if (selectedFilter === 'feedback') {
+      return tr('将官方反馈全部标为已读', 'Mark all feedback as read');
+    }
+    if (activeAccount) {
+      return tr(
+        '将此邮箱全部未读标为已读',
+        'Mark all unread in this mailbox as read'
+      );
+    }
+    return tr('将全部收件箱标为已读', 'Mark all inboxes as read');
+  })();
+
+  const showSearchField = searchExpanded || searchQuery.trim() !== '';
+  const canSwitchListView =
+    Boolean(onChangeListViewMode) &&
+    selectedFilter !== 'feedback' &&
+    selectedFilter !== 'spam' &&
+    selectedFilter !== 'sent';
+
   return (
     <section
       style={{ '--mh-list-w': `${listWidth}px` } as React.CSSProperties}
-      className={`classic-list-island w-full md:w-[var(--mh-list-w)] shrink-0 flex flex-col h-full safe-area-top ${
+      className={`classic-list-island @container w-full md:w-[var(--mh-list-w)] shrink-0 flex flex-col h-full safe-area-top ${
         isTriIslands
           ? 'bg-white dark:bg-tg-canvas border-r border-black/[0.08] dark:border-white/[0.09] md:border md:border-[#dce1e9] md:dark:border-white/[0.10] md:rounded-2xl md:shadow-2xs md:dark:shadow-[0_2px_14px_rgba(0,0,0,0.42)] md:overflow-hidden'
           : 'bg-[#F7F6F3] dark:bg-[#19191C] border-r border-black/[0.055] dark:border-white/[0.06]'
@@ -490,44 +828,247 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
           </span>
         </div>
 
-        {/* 桌面端主搜索槽（融入顶栏，留出清爽顶部节奏） */}
-        <div className="hidden md:flex relative items-center flex-1 min-w-0 desktop-no-drag">
-          <Search className="w-3.5 h-3.5 text-[#8A8780] dark:text-[#7E7C76] absolute left-3 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder={tr('搜索邮件', 'Search mail')}
-            className="classic-list-search-input w-full h-8.5 pl-8.5 pr-12 text-[12.5px] bg-white/85 dark:bg-[#131315] text-[#1C1B19] dark:text-[#F2F1ED] placeholder:text-[#96938C] dark:placeholder:text-[#6E6C67] border border-black/[0.08] dark:border-white/[0.08] focus:bg-white dark:focus:bg-[#101012] focus:border-black/[0.2] dark:focus:border-white/[0.2] rounded-[9px] outline-none transition-all shadow-[0_1px_1px_rgba(24,24,27,0.025)]"
-          />
-          {searchQuery ? (
-            <button
-              onClick={() => onSearchChange('')}
-              title={tr('清空搜索', 'Clear search')}
-              aria-label={tr('清空搜索', 'Clear search')}
-              className="absolute right-2.5 text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          ) : (
-            onOpenPalette && (
+        {/* 桌面端统一顶栏：作用域标题 + 紧凑搜索胶囊 + 邮件/联系人磨砂胶囊切换 + 轻操作 */}
+        <div className="hidden md:flex items-center justify-between gap-2 flex-1 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            {activeFolder ? (
               <button
                 type="button"
-                onClick={onOpenPalette}
-                title={tr(
-                  '打开聚光灯全文搜索与快捷指令面板 (⌘K / Ctrl+K)',
-                  'Open Spotlight Command & Search Palette (⌘K / Ctrl+K)'
-                )}
-                aria-label={tr(
-                  '打开聚光灯全文搜索与快捷指令面板',
-                  'Open Spotlight Command & Search Palette'
-                )}
-                className="absolute right-1.5 px-1.5 py-0.5 rounded-[5px] bg-[#F4F3EE] hover:bg-[#ECEAE3] dark:bg-[#232327] dark:hover:bg-[#2C2C31] border border-black/[0.07] dark:border-white/[0.08] text-[10px] font-mono text-[#73716A] dark:text-[#96948E] cursor-pointer transition-colors"
+                onClick={() => onEditFolder?.(activeFolder)}
+                title={tr('点击编辑文件夹分类规则', 'Edit folder rules')}
+                className="group inline-flex items-center gap-1.5 min-w-0 px-1 py-0.5 -ml-1 rounded-md hover:bg-black/[0.045] dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
               >
-                ⌘K
+                {renderTGFolderIcon(
+                  activeFolder.icon,
+                  `w-3.5 h-3.5 shrink-0 ${getFolderColorStyles(activeFolder.color).idleIcon}`
+                )}
+                <h2 className="text-[13.5px] font-semibold tracking-[-0.015em] text-[#1C1B19] dark:text-[#F2F1ED] truncate">
+                  {activeFolder.name}
+                </h2>
+                <SlidersHorizontal className="w-3 h-3 text-[#96938C] opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
               </button>
-            )
-          )}
+            ) : activeAccount && onEditAccount ? (
+              <button
+                type="button"
+                onClick={() => onEditAccount(activeAccount)}
+                title={tr(
+                  `点击查看 ${activeAccount.email} 邮箱详情与配置`,
+                  `Click to view details & settings for ${activeAccount.email}`
+                )}
+                className="group inline-flex items-center gap-1.5 min-w-0 px-1 py-0.5 -ml-1 rounded-md hover:bg-black/[0.045] dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
+              >
+                <h2
+                  data-privacy="identity"
+                  className="text-[13.5px] font-semibold tracking-[-0.015em] text-[#1C1B19] dark:text-[#F2F1ED] truncate"
+                >
+                  {title}
+                </h2>
+                <SlidersHorizontal className="w-3 h-3 text-[#96938C] opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+              </button>
+            ) : (
+              <h2 className="text-[13.5px] font-semibold tracking-[-0.015em] text-[#1C1B19] dark:text-[#F2F1ED] truncate">
+                {title}
+              </h2>
+            )}
+            <span className="text-[11px] text-[#8E8B84] dark:text-[#7E7C76] shrink-0 tabular-nums">
+              {isContactListMode ? contactsTotal : total}
+            </span>
+            {activeFolder && onClearActiveFolder && (
+              <button
+                type="button"
+                onClick={onClearActiveFolder}
+                title={tr('退出当前分类文件夹', 'Exit folder filter')}
+                className="inline-flex items-center justify-center w-5 h-5 rounded-full text-[#6A6862] hover:text-[#1C1B19] bg-black/[0.045] hover:bg-black/[0.08] dark:text-[#A4A39D] dark:hover:text-white dark:bg-white/[0.07] dark:hover:bg-white/[0.12] transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            )}
+            {!activeFolder && activeAccount && onSelectFilter && (
+              <button
+                type="button"
+                onClick={() =>
+                  onSelectFilter(
+                    selectedFilter === 'feedback' ? 'all' : selectedFilter,
+                    0
+                  )
+                }
+                title={tr(
+                  '取消单账号限定，查看全部邮箱',
+                  'Clear account scope and view all mailboxes'
+                )}
+                className="inline-flex items-center gap-0.5 px-1.5 h-5 rounded-full text-[10.5px] font-medium text-[#6A6862] hover:text-[#1C1B19] bg-black/[0.045] hover:bg-black/[0.08] dark:text-[#A4A39D] dark:hover:text-white dark:bg-white/[0.07] dark:hover:bg-white/[0.12] transition-colors cursor-pointer shrink-0"
+              >
+                <span>{tr('全部', 'All')}</span>
+                <X className="w-2.5 h-2.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {/* 紧凑搜索胶囊：默认只占小胶囊，点击原地展开为输入框 */}
+            <div className="classic-search-capsule relative flex items-center h-7 rounded-full">
+              {showSearchField ? (
+                <>
+                  <Search className="w-3 h-3 text-[#8A8780] dark:text-[#7E7C76] absolute left-2.5 pointer-events-none" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => onSearchChange(e.target.value)}
+                    onBlur={() => {
+                      if (!searchQuery.trim()) setSearchExpanded(false);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        onSearchChange('');
+                        setSearchExpanded(false);
+                      }
+                    }}
+                    placeholder={tr('搜索邮件', 'Search mail')}
+                    aria-label={tr('搜索邮件', 'Search mail')}
+                    className="classic-list-search-input w-[176px] max-w-[42vw] h-7 pl-7 pr-6 text-[11.5px] bg-white/85 dark:bg-[#131315] text-[#1C1B19] dark:text-[#F2F1ED] placeholder:text-[#96938C] dark:placeholder:text-[#6E6C67] border border-black/[0.08] dark:border-white/[0.08] focus:bg-white dark:focus:bg-[#101012] focus:border-black/[0.2] dark:focus:border-white/[0.2] rounded-full outline-none transition-all shadow-[0_1px_1px_rgba(24,24,27,0.025)]"
+                  />
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      if (searchQuery) onSearchChange('');
+                      else setSearchExpanded(false);
+                    }}
+                    title={searchQuery ? tr('清空搜索', 'Clear search') : tr('收起搜索', 'Collapse search')}
+                    aria-label={searchQuery ? tr('清空搜索', 'Clear search') : tr('收起搜索', 'Collapse search')}
+                    className="absolute right-2 text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </>
+              ) : (
+                <div className="inline-flex items-center h-7 rounded-full bg-white/78 dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.10] shadow-[0_1px_1px_rgba(24,24,27,0.03)] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setSearchExpanded(true)}
+                    title={tr('搜索主题、发件人或邮箱', 'Search subject, sender or mailbox')}
+                    aria-label={tr('搜索邮件', 'Search mail')}
+                    className="inline-flex items-center gap-1 h-full pl-2.5 pr-1.5 text-[11px] font-medium text-[#6A6862] hover:text-[#1C1B19] dark:text-[#A4A39D] dark:hover:text-white hover:bg-white dark:hover:bg-white/[0.10] transition-colors cursor-pointer"
+                  >
+                    <Search className="w-3 h-3" />
+                    <span className="hidden @[430px]:inline">{tr('搜索', 'Search')}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {canSwitchListView && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={listViewMode === 'contacts'}
+                data-mode={listViewMode === 'contacts' ? 'contacts' : 'mail'}
+                aria-label={
+                  listViewMode === 'contacts'
+                    ? tr('当前为联系人，点击切换到邮件', 'Contacts view · click to switch to Mail')
+                    : tr('当前为邮件，点击切换到联系人', 'Mail view · click to switch to Contacts')
+                }
+                title={
+                  listViewMode === 'contacts'
+                    ? tr('当前联系人视图 · 点击切回邮件列表', 'Contacts view · click to switch to mail list')
+                    : tr('当前邮件视图 · 点击切换到联系人', 'Mail view · click to switch to contacts')
+                }
+                onClick={() =>
+                  onChangeListViewMode?.(
+                    listViewMode === 'contacts' ? 'messages' : 'contacts'
+                  )
+                }
+                className="classic-view-capsule relative h-6.5 rounded-full overflow-hidden cursor-pointer shrink-0 select-none"
+              >
+                <span aria-hidden="true" className="classic-view-capsule-bg is-mail pointer-events-none absolute inset-0" />
+                <span aria-hidden="true" className="classic-view-capsule-bg is-contacts pointer-events-none absolute inset-0" />
+                <span
+                  aria-hidden="true"
+                  className="classic-view-capsule-glyph is-mail pointer-events-none absolute inset-0 flex items-center justify-center"
+                >
+                  <span className="classic-envelope">
+                    <span className="classic-envelope-seal" />
+                  </span>
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="classic-view-capsule-glyph is-contacts pointer-events-none absolute inset-0 flex items-center justify-center"
+                >
+                  <span className="classic-contact-card">
+                    <span className="classic-contact-people"><i /><i /></span>
+                    <span className="classic-contact-lines"><i /><i /></span>
+                  </span>
+                </span>
+              </button>
+            )}
+
+            {!isContactListMode && onBatchAction && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectionMode) exitSelectionMode();
+                  else enterSelectionMode();
+                }}
+                title={
+                  selectionMode
+                    ? tr('退出多选 (Esc)', 'Exit multi-select (Esc)')
+                    : tr('多选邮件', 'Select emails')
+                }
+                aria-label={
+                  selectionMode
+                    ? tr('退出多选', 'Exit multi-select')
+                    : tr('多选邮件', 'Select emails')
+                }
+                className={`p-1.5 rounded-full transition-colors cursor-pointer ${
+                  selectionMode
+                    ? 'text-tg-accent bg-tg-accent/12 dark:text-tg-accent-soft dark:bg-tg-accent/20'
+                    : 'text-[#73716A] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#8E8C86] dark:hover:text-white dark:hover:bg-white/[0.075]'
+                }`}
+              >
+                {selectionMode ? (
+                  <ListChecks className="w-3.5 h-3.5" />
+                ) : (
+                  <CheckSquare className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
+            {(isContactListMode || !canSwitchListView) && onMarkAllRead && (
+              <button
+                type="button"
+                onClick={onMarkAllRead}
+                disabled={markingAllRead}
+                title={contactMarkAllReadTitle}
+                aria-label={contactMarkAllReadTitle}
+                className="p-1.5 rounded-full text-[#73716A] hover:text-[#1C1B19] hover:bg-black/[0.05] disabled:opacity-35 disabled:pointer-events-none dark:text-[#8E8C86] dark:hover:text-white dark:hover:bg-white/[0.075] transition-colors cursor-pointer"
+              >
+                <CheckCheck className={`w-3.5 h-3.5 ${markingAllRead ? 'animate-pulse' : ''}`} />
+              </button>
+            )}
+            <button
+              onClick={() => {
+                if (activeAccount && onSyncAccount) onSyncAccount(activeAccount.id);
+                else onSyncAll();
+              }}
+              title={
+                activeAccount && onSyncAccount
+                  ? tr('立即同步此邮箱', 'Sync this mailbox now')
+                  : tr('立即同步全部邮箱', 'Sync all mailboxes now')
+              }
+              className="p-1.5 rounded-full text-[#73716A] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#8E8C86] dark:hover:text-white dark:hover:bg-white/[0.075] transition-colors cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${
+                  syncingAll ||
+                  (activeAccount &&
+                    (syncingSingleAccount || activeAccount.status === 'syncing'))
+                    ? 'animate-spin text-[#1C1B19] dark:text-[#F2F1ED]'
+                    : ''
+                }`}
+              />
+            </button>
+          </div>
         </div>
 
         {/* 移动端顶部快捷图标 */}
@@ -592,27 +1133,51 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
             )}
           </button>
 
-          <button
-            onClick={onMarkAllRead}
-            disabled={Boolean(
-              activeAccount &&
-                activeAccount.unread_count === 0 &&
-                !messages.some((m) => !m.is_read)
-            )}
-            title={
-              activeAccount
-                ? activeAccount.unread_count > 0
-                  ? tr(
-                      `将此邮箱 ${activeAccount.unread_count} 封未读标为已读`,
-                      `Mark ${activeAccount.unread_count} unread in this mailbox as read`
-                    )
-                  : tr('此邮箱已全部已读', 'All emails in this mailbox are read')
-                : tr('当前视图全部标为已读', 'Mark all as read')
-            }
-            className="p-1.5 rounded-lg text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] disabled:opacity-35 disabled:pointer-events-none dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-          >
-            <CheckCheck className="w-4 h-4" />
-          </button>
+          {!isContactListMode && onBatchAction && (
+            <button
+              type="button"
+              onClick={() => {
+                if (selectionMode) {
+                  exitSelectionMode();
+                } else {
+                  enterSelectionMode();
+                }
+              }}
+              title={
+                selectionMode
+                  ? tr('退出多选', 'Exit multi-select')
+                  : tr('多选邮件', 'Select emails')
+              }
+              aria-label={
+                selectionMode
+                  ? tr('退出多选', 'Exit multi-select')
+                  : tr('多选邮件', 'Select emails')
+              }
+              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                selectionMode
+                  ? 'text-tg-accent bg-tg-accent/12 dark:text-tg-accent-soft dark:bg-tg-accent/20'
+                  : 'text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08]'
+              }`}
+            >
+              {selectionMode ? (
+                <ListChecks className="w-4 h-4" />
+              ) : (
+                <CheckSquare className="w-4 h-4" />
+              )}
+            </button>
+          )}
+          {(isContactListMode || !canSwitchListView) && onMarkAllRead && (
+            <button
+              type="button"
+              onClick={onMarkAllRead}
+              disabled={markingAllRead}
+              title={contactMarkAllReadTitle}
+              aria-label={contactMarkAllReadTitle}
+              className="p-1.5 rounded-lg text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] disabled:opacity-35 disabled:pointer-events-none dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+            >
+              <CheckCheck className={`w-4 h-4 ${markingAllRead ? 'animate-pulse' : ''}`} />
+            </button>
+          )}
           <button
             onClick={() => {
               if (activeAccount && onSyncAccount) {
@@ -665,345 +1230,54 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
           )}
         </div>
 
-        {/* 联系人钻取子视图头部（对标图 2：< 返回 + 联系人名与邮箱 + 全部/未读/星标分段 + 写信/已读/更多） */}
-        {activeContact ? (
-          <div className="rounded-[12px] bg-white/90 dark:bg-[#232327] border border-black/[0.075] dark:border-white/[0.085] p-2.5 space-y-2 shadow-[0_1px_3px_rgba(24,24,27,0.04)]">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0 flex-1">
-                <button
-                  type="button"
-                  onClick={onExitContactDrill}
-                  title={tr('返回上一级列表 (Esc)', 'Back to previous list (Esc)')}
-                  aria-label={tr('返回上一级列表', 'Back to previous list')}
-                  className="p-1.5 -ml-0.5 rounded-lg text-[#57554F] hover:text-[#18181B] hover:bg-black/[0.06] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.09] transition-colors cursor-pointer shrink-0"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                </button>
-                <SenderAvatar
-                  address={activeContact.senderAddress || activeContact.senderKey}
-                  name={activeContact.senderName}
-                  sizeClass="w-8 h-8 shrink-0"
-                  roundedClass="rounded-full"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <h2
-                      data-privacy="identity"
-                      className="text-[13.5px] font-semibold text-[#18181B] dark:text-[#F4F3EF] truncate"
-                    >
-                      {activeContact.senderName}
-                    </h2>
-                    {(activeContactThread?.is_blocked ||
-                      messages.some((m) => m.sender_blocked)) && (
-                      <span className="shrink-0 px-1.5 py-[0.5px] rounded bg-rose-500/14 text-rose-600 dark:text-rose-400 text-[10px] font-semibold">
-                        {tr('已屏蔽', 'Blocked')}
-                      </span>
-                    )}
-                  </div>
-                  <div
-                    data-privacy="identity"
-                    className="text-[11px] text-[#8A8780] dark:text-[#8E8C86] truncate font-mono"
-                  >
-                    {activeContact.senderAddress || activeContact.senderKey}
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-0.5 shrink-0">
-                {!IS_LITE_EDITION &&
-                  onComposeToContact &&
-                  activeContact.senderAddress && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onComposeToContact(activeContact.senderAddress)
-                      }
-                      title={tr('给此联系人写信', 'Compose email to contact')}
-                      className="p-1.5 rounded-lg text-[#57554F] hover:text-tg-accent-ink hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-tg-accent-soft dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-                    >
-                      <SquarePen className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                {onMarkSenderRead && (
-                  <button
-                    type="button"
-                    onClick={() => onMarkSenderRead(activeContact.senderKey)}
-                    title={tr('此联系人全部标为已读', 'Mark all from contact read')}
-                    className="p-1.5 rounded-lg text-[#57554F] hover:text-[#18181B] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-                  >
-                    <CheckCheck className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                {activeContactThread && (
-                  <button
-                    type="button"
-                    onClick={(e) =>
-                      handleOpenContactContextMenu(e, activeContactThread)
-                    }
-                    title={tr('更多联系人操作', 'More contact actions')}
-                    className="p-1.5 rounded-lg text-[#57554F] hover:text-[#18181B] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-                  >
-                    <MoreVertical className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
-              {onChangeContactSubFilter && (
-                <div
-                  role="tablist"
-                  aria-label={tr('筛选联系人邮件', 'Filter contact emails')}
-                  className="inline-flex items-center p-0.5 rounded-[8px] bg-black/[0.055] dark:bg-white/[0.07]"
-                >
-                  {(
-                    [
-                      { key: 'all', label: tr('全部', 'All') },
-                      { key: 'unread', label: tr('未读', 'Unread') },
-                      { key: 'starred', label: tr('星标', 'Starred') },
-                    ] as const
-                  ).map((tab) => {
-                    const active = contactSubFilter === tab.key;
-                    return (
-                      <button
-                        key={tab.key}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => onChangeContactSubFilter(tab.key)}
-                        className={`px-2.5 py-0.5 rounded-[6px] text-[11px] font-medium transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-white text-[#18181B] shadow-2xs dark:bg-[#313137] dark:text-white'
-                            : 'text-[#6A6862] hover:text-[#18181B] dark:text-[#989690] dark:hover:text-white'
-                        }`}
-                      >
-                        {tab.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                {(activeContactThread?.is_blocked ||
-                  messages.some((m) => m.sender_blocked)) &&
-                  onPrefAction && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onPrefAction(activeContact.senderKey, 'unblock')
-                      }
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold transition-colors cursor-pointer"
-                    >
-                      <ShieldCheck className="w-3 h-3" />
-                      <span>{tr('取消屏蔽', 'Unblock')}</span>
-                    </button>
-                  )}
-                <span className="text-[11px] text-[#8E8B84] dark:text-[#7E7C76] tabular-nums">
-                  {tr(`${total} 封往来`, `${total} msgs`)}
-                </span>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <>
-            {/* 桌面端作用域主标题条 + 「邮件 ⇄ 联系人」轻分段切换 + 安静的操作图标 */}
-            <div className="hidden md:flex items-center justify-between gap-2 px-0.5">
-              <div className="flex items-center gap-1.5 min-w-0">
-                {activeFolder ? (
-                  <button
-                    type="button"
-                    onClick={() => onEditFolder?.(activeFolder)}
-                    title={tr('点击编辑文件夹分类规则', 'Edit folder rules')}
-                    className="group inline-flex items-center gap-1.5 min-w-0 px-1 py-0.5 -ml-1 rounded-md hover:bg-black/[0.045] dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
-                  >
-                    {renderTGFolderIcon(
-                      activeFolder.icon,
-                      `w-3.5 h-3.5 shrink-0 ${getFolderColorStyles(activeFolder.color).idleIcon}`
-                    )}
-                    <h2 className="text-[14.5px] font-semibold tracking-[-0.015em] text-[#1C1B19] dark:text-[#F2F1ED] truncate">
-                      {activeFolder.name}
-                    </h2>
-                    <SlidersHorizontal className="w-3 h-3 text-[#96938C] opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
-                  </button>
-                ) : activeAccount && onEditAccount ? (
-                  <button
-                    type="button"
-                    onClick={() => onEditAccount(activeAccount)}
-                    title={tr(
-                      `点击查看 ${activeAccount.email} 邮箱详情与配置`,
-                      `Click to view details & settings for ${activeAccount.email}`
-                    )}
-                    className="group inline-flex items-center gap-1.5 min-w-0 px-1 py-0.5 -ml-1 rounded-md hover:bg-black/[0.045] dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
-                  >
-                    <h2
-                      data-privacy="identity"
-                      className="text-[14.5px] font-semibold tracking-[-0.015em] text-[#1C1B19] dark:text-[#F2F1ED] truncate"
-                    >
-                      {title}
-                    </h2>
-                    <SlidersHorizontal className="w-3 h-3 text-[#96938C] opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
-                  </button>
-                ) : (
-                  <h2 className="text-[14.5px] font-semibold tracking-[-0.015em] text-[#1C1B19] dark:text-[#F2F1ED] truncate">
-                    {title}
-                  </h2>
-                )}
-                <span className="text-[11.5px] text-[#8E8B84] dark:text-[#7E7C76] shrink-0 tabular-nums">
-                  {isContactListMode ? contactsTotal : total}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1 shrink-0">
-                {activeFolder && onClearActiveFolder && (
-                  <button
-                    type="button"
-                    onClick={onClearActiveFolder}
-                    title={tr('退出当前分类文件夹', 'Exit folder filter')}
-                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11px] font-medium text-[#6A6862] hover:text-[#1C1B19] bg-black/[0.045] hover:bg-black/[0.08] dark:text-[#A4A39D] dark:hover:text-white dark:bg-white/[0.07] dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
-                  >
-                    <X className="w-2.5 h-2.5" />
-                  </button>
-                )}
-
-                {!activeFolder && activeAccount && onSelectFilter && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onSelectFilter(
-                        selectedFilter === 'feedback' ? 'all' : selectedFilter,
-                        0
-                      )
-                    }
-                    title={tr(
-                      '取消单账号限定，查看全部邮箱',
-                      'Clear account scope and view all mailboxes'
-                    )}
-                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11px] font-medium text-[#6A6862] hover:text-[#1C1B19] bg-black/[0.045] hover:bg-black/[0.08] dark:text-[#A4A39D] dark:hover:text-white dark:bg-white/[0.07] dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
-                  >
-                    <span>{tr('全部', 'All')}</span>
-                    <X className="w-2.5 h-2.5" />
-                  </button>
-                )}
-
-                {onChangeListViewMode &&
-                  selectedFilter !== 'feedback' &&
-                  selectedFilter !== 'spam' &&
-                  selectedFilter !== 'sent' && (
-                    <div
-                      role="tablist"
-                      aria-label={tr('切换列表聚合方式', 'Switch list grouping')}
-                      className="inline-flex items-center p-0.5 rounded-[8px] bg-black/[0.055] dark:bg-white/[0.075]"
-                    >
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={listViewMode === 'messages'}
-                        onClick={() => onChangeListViewMode('messages')}
-                        className={`px-2 py-0.5 rounded-[6px] text-[11px] font-medium transition-colors cursor-pointer ${
-                          listViewMode === 'messages'
-                            ? 'bg-white text-[#18181B] shadow-2xs dark:bg-[#2B2B30] dark:text-white'
-                            : 'text-[#6A6862] hover:text-[#18181B] dark:text-[#989690] dark:hover:text-white'
-                        }`}
-                      >
-                        {tr('邮件', 'Mail')}
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={listViewMode === 'contacts'}
-                        onClick={() => onChangeListViewMode('contacts')}
-                        className={`px-2 py-0.5 rounded-[6px] text-[11px] font-medium transition-colors cursor-pointer ${
-                          listViewMode === 'contacts'
-                            ? 'bg-white text-tg-accent-ink shadow-2xs dark:bg-[#2B2B30] dark:text-tg-accent-soft'
-                            : 'text-[#6A6862] hover:text-[#18181B] dark:text-[#989690] dark:hover:text-white'
-                        }`}
-                      >
-                        {tr('联系人', 'People')}
-                      </button>
-                    </div>
-                  )}
-
-                <button
-                  onClick={onMarkAllRead}
-                  disabled={Boolean(
-                    !isContactListMode &&
-                      activeAccount &&
-                      activeAccount.unread_count === 0 &&
-                      !messages.some((m) => !m.is_read)
-                  )}
-                  title={
-                    activeAccount
-                      ? activeAccount.unread_count > 0
-                        ? tr(
-                            `将此邮箱 ${activeAccount.unread_count} 封未读标为已读`,
-                            `Mark ${activeAccount.unread_count} unread in this mailbox as read`
-                          )
-                        : tr('此邮箱已全部已读', 'All emails in this mailbox are read')
-                      : tr('当前视图全部标为已读', 'Mark all as read')
-                  }
-                  className="p-1.5 rounded-lg text-[#73716A] hover:text-[#1C1B19] hover:bg-black/[0.05] disabled:opacity-35 disabled:pointer-events-none dark:text-[#8E8C86] dark:hover:text-white dark:hover:bg-white/[0.075] transition-colors cursor-pointer"
-                >
-                  <CheckCheck className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={() => {
-                    if (activeAccount && onSyncAccount) {
-                      onSyncAccount(activeAccount.id);
-                    } else {
-                      onSyncAll();
-                    }
-                  }}
-                  title={
-                    activeAccount && onSyncAccount
-                      ? tr('立即同步此邮箱', 'Sync this mailbox now')
-                      : tr('立即同步全部邮箱', 'Sync all mailboxes now')
-                  }
-                  className="p-1.5 rounded-lg text-[#73716A] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#8E8C86] dark:hover:text-white dark:hover:bg-white/[0.075] transition-colors cursor-pointer"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${
-                      syncingAll ||
-                      (activeAccount &&
-                        (syncingSingleAccount || activeAccount.status === 'syncing'))
-                        ? 'animate-spin text-[#1C1B19] dark:text-[#F2F1ED]'
-                        : ''
-                    }`}
-                  />
-                </button>
-              </div>
-            </div>
-
-            {/* 移动端邮件/联系人轻切换条 */}
+        {/* 移动端邮件/联系人轻切换条 */}
             {onChangeListViewMode &&
               selectedFilter !== 'feedback' &&
               selectedFilter !== 'spam' &&
               selectedFilter !== 'sent' && (
                 <div className="flex md:hidden items-center justify-between gap-2">
-                  <div className="inline-flex items-center p-0.5 rounded-[8px] bg-black/[0.055] dark:bg-white/[0.075]">
-                    <button
-                      type="button"
-                      onClick={() => onChangeListViewMode('messages')}
-                      className={`px-2.5 py-0.5 rounded-[6px] text-[11px] font-medium cursor-pointer ${
-                        listViewMode === 'messages'
-                          ? 'bg-white text-[#18181B] shadow-2xs dark:bg-[#2B2B30] dark:text-white'
-                          : 'text-[#6A6862] dark:text-[#989690]'
-                      }`}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={listViewMode === 'contacts'}
+                    data-mode={listViewMode === 'contacts' ? 'contacts' : 'mail'}
+                    aria-label={
+                      listViewMode === 'contacts'
+                        ? tr('当前为联系人，点击切换到邮件', 'Contacts view · click to switch to Mail')
+                        : tr('当前为邮件，点击切换到联系人', 'Mail view · click to switch to Contacts')
+                    }
+                    title={
+                      listViewMode === 'contacts'
+                        ? tr('当前联系人视图 · 点击切回邮件列表', 'Contacts view · click to switch to mail list')
+                        : tr('当前邮件视图 · 点击切换到联系人', 'Mail view · click to switch to contacts')
+                    }
+                    onClick={() =>
+                      onChangeListViewMode(
+                        listViewMode === 'contacts' ? 'messages' : 'contacts'
+                      )
+                    }
+                    className="classic-view-capsule relative h-6.5 rounded-full overflow-hidden cursor-pointer shrink-0 select-none"
+                  >
+                    <span aria-hidden="true" className="classic-view-capsule-bg is-mail pointer-events-none absolute inset-0" />
+                    <span aria-hidden="true" className="classic-view-capsule-bg is-contacts pointer-events-none absolute inset-0" />
+                    <span
+                      aria-hidden="true"
+                      className="classic-view-capsule-glyph is-mail pointer-events-none absolute inset-0 flex items-center justify-center"
                     >
-                      {tr('邮件', 'Mail')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onChangeListViewMode('contacts')}
-                      className={`px-2.5 py-0.5 rounded-[6px] text-[11px] font-medium cursor-pointer ${
-                        listViewMode === 'contacts'
-                          ? 'bg-white text-tg-accent-ink shadow-2xs dark:bg-[#2B2B30] dark:text-tg-accent-soft'
-                          : 'text-[#6A6862] dark:text-[#989690]'
-                      }`}
+                      <span className="classic-envelope">
+                        <span className="classic-envelope-seal" />
+                      </span>
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="classic-view-capsule-glyph is-contacts pointer-events-none absolute inset-0 flex items-center justify-center"
                     >
-                      {tr('联系人', 'People')}
-                    </button>
-                  </div>
+                      <span className="classic-contact-card">
+                        <span className="classic-contact-people"><i /><i /></span>
+                        <span className="classic-contact-lines"><i /><i /></span>
+                      </span>
+                    </span>
+                  </button>
                   {activeFolder && onClearActiveFolder && (
                     <button
                       type="button"
@@ -1017,80 +1291,83 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                 </div>
               )}
 
-            {/* 联系人聚合视图专属：真人/通知分类 + 排序切换 */}
-            {isContactListMode && onChangeContactCategory && (
-              <div className="flex items-center justify-between gap-1.5 px-0.5">
-                <div className="flex items-center gap-1 min-w-0">
-                  {(
-                    [
-                      {
-                        key: 'all' as const,
-                        label: tr('全部', 'All'),
-                        cnt: contactCategoryCounts?.all,
-                      },
-                      {
-                        key: 'people' as const,
-                        label: tr('真人', 'People'),
-                        cnt: contactCategoryCounts?.people,
-                      },
-                      {
-                        key: 'feeds' as const,
-                        label: tr('通知', 'Feeds'),
-                        cnt: contactCategoryCounts?.feeds,
-                      },
-                    ]
-                  ).map((pill) => {
-                    const active = contactCategory === pill.key;
-                    return (
-                      <button
-                        key={pill.key}
-                        type="button"
-                        onClick={() => onChangeContactCategory(pill.key)}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-[#1C1B19] text-white dark:bg-[#ECEAE3] dark:text-[#141416]'
-                            : 'bg-black/[0.05] hover:bg-black/[0.09] text-[#57554F] dark:bg-white/[0.07] dark:hover:bg-white/[0.12] dark:text-[#A4A39D]'
-                        }`}
-                      >
-                        <span>{pill.label}</span>
-                        {typeof pill.cnt === 'number' && pill.cnt > 0 && (
-                          <span className="text-[10px] opacity-75 tabular-nums">
-                            {pill.cnt}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
+            {/* 经典邮件视图下的单联系人筛选胶囊条：提供清晰的当前过滤状态与一键退出入口 */}
+            {!isContactListMode && activeContact && (
+              <div
+                data-classic-contact-filter="1"
+                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[10px] bg-tg-accent/10 dark:bg-tg-accent/18 border border-tg-accent/20 dark:border-tg-accent/28"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <SenderAvatar
+                    address={activeContact.senderAddress || activeContact.senderKey}
+                    name={activeContact.senderName || activeContact.senderAddress || activeContact.senderKey}
+                    sizeClass="w-5 h-5 shrink-0"
+                    roundedClass="rounded-full"
+                  />
+                  <div className="min-w-0 flex items-baseline gap-1.5">
+                    <span
+                      data-privacy="identity"
+                      className="text-[12px] font-semibold text-[#1C1B19] dark:text-[#F2F1ED] truncate"
+                    >
+                      {activeContact.senderName ||
+                        activeContact.senderAddress ||
+                        activeContact.senderKey}
+                    </span>
+                    {activeContact.senderAddress &&
+                      activeContact.senderAddress.toLowerCase() !==
+                        (activeContact.senderName || '').toLowerCase() && (
+                        <span
+                          data-privacy="identity"
+                          className="text-[10.5px] text-[#73716A] dark:text-[#989690] truncate"
+                        >
+                          {activeContact.senderAddress}
+                        </span>
+                      )}
+                  </div>
                 </div>
-
-                {onChangeContactSortMode && (
+                {onExitContactDrill && (
                   <button
                     type="button"
-                    onClick={() => {
-                      const order: Array<'time' | 'unread_first' | 'volume'> = [
-                        'time',
-                        'unread_first',
-                        'volume',
-                      ];
-                      const next =
-                        order[(order.indexOf(contactSortMode) + 1) % order.length];
-                      onChangeContactSortMode(next);
-                    }}
-                    title={tr('点击切换联系人排序方式', 'Click to cycle contact sort order')}
-                    className="shrink-0 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-tg-accent/10 hover:bg-tg-accent/18 text-tg-accent-ink dark:bg-tg-accent/20 dark:hover:bg-tg-accent/28 dark:text-tg-accent-soft transition-colors cursor-pointer"
+                    onClick={onExitContactDrill}
+                    title={tr(
+                      '清除联系人筛选，返回全部邮件 (Esc)',
+                      'Clear contact filter (Esc)'
+                    )}
+                    aria-label={tr('清除联系人筛选', 'Clear contact filter')}
+                    className="shrink-0 inline-flex items-center justify-center w-5 h-5 rounded-full text-[#6A6862] hover:text-[#1C1B19] hover:bg-black/[0.08] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
                   >
-                    {contactSortMode === 'unread_first'
-                      ? tr('未读优先', 'Unread')
-                      : contactSortMode === 'volume'
-                      ? tr('往来最多', 'Volume')
-                      : tr('最近往来', 'Recent')}
+                    <X className="w-3 h-3" />
                   </button>
                 )}
               </div>
             )}
-          </>
-        )}
 
+            {/* 联系人聚合视图：分类胶囊已去掉，仅保留排序切换 */}
+            {isContactListMode && onChangeContactSortMode && (
+              <div className="flex items-center justify-end gap-1.5 px-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const order: Array<'time' | 'unread_first' | 'volume'> = [
+                      'time',
+                      'unread_first',
+                      'volume',
+                    ];
+                    const next =
+                      order[(order.indexOf(contactSortMode) + 1) % order.length];
+                    onChangeContactSortMode(next);
+                  }}
+                  title={tr('点击切换联系人排序方式', 'Click to cycle contact sort order')}
+                  className="shrink-0 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-tg-accent/10 hover:bg-tg-accent/18 text-tg-accent-ink dark:bg-tg-accent/20 dark:hover:bg-tg-accent/24 dark:text-tg-accent-soft transition-colors cursor-pointer"
+                >
+                  {contactSortMode === 'unread_first'
+                    ? tr('未读优先', 'Unread')
+                    : contactSortMode === 'volume'
+                    ? tr('往来最多', 'Volume')
+                    : tr('最近往来', 'Recent')}
+                </button>
+              </div>
+            )}
         {/* 仅在官方反馈 Bot 视图下呈现极简快捷操作条 */}
         {selectedFilter === 'feedback' && onSelectFilter && (
           <div className="flex items-center justify-between gap-2 px-0.5">
@@ -1362,11 +1639,525 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
         )}
       </div>
 
+      {/* 多选浮动操作栏（多选模式下吸顶展示，位于列表头部下方、列表内容上方） */}
+      {selectionMode && !isContactListMode && (
+        <div className="classic-batch-bar px-3 pb-2 shrink-0 relative z-30">
+          <div className="rounded-[12px] bg-white dark:bg-[#232327] border border-black/[0.08] dark:border-white/[0.09] px-2.5 py-2 shadow-[0_1px_3px_rgba(24,24,27,0.05)] space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={selectionSummary.allSelected}
+                  disabled={batchBusy}
+                  onClick={handleToggleSelectAll}
+                  title={
+                    selectionSummary.allSelected
+                      ? tr('取消全选', 'Deselect all')
+                      : tr('全选当前列表', 'Select all in list')
+                  }
+                  aria-label={
+                    selectionSummary.allSelected
+                      ? tr('取消全选', 'Deselect all')
+                      : tr('全选当前列表', 'Select all in list')
+                  }
+                  className={`w-4 h-4 shrink-0 rounded-[5px] border flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
+                    selectionSummary.allSelected
+                      ? 'bg-tg-accent border-tg-accent text-white'
+                      : 'border-black/[0.22] dark:border-white/[0.28] hover:border-tg-accent'
+                  }`}
+                >
+                  {selectionSummary.allSelected && (
+                    <Check className="w-3 h-3 text-white" />
+                  )}
+                </button>
+                <span className="text-[11.5px] font-medium text-[#1C1B19] dark:text-[#F2F1ED] truncate tabular-nums">
+                  {tr(
+                    `已选 ${selectionSummary.selectedCount} 封`,
+                    `${selectionSummary.selectedCount} selected`
+                  )}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={exitSelectionMode}
+                title={tr('取消', 'Cancel')}
+                aria-label={tr('取消', 'Cancel')}
+                className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-medium text-[#6A6862] hover:text-[#1C1B19] hover:bg-black/[0.06] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.1] transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>{tr('取消', 'Cancel')}</span>
+              </button>
+            </div>
+
+            {/* 快捷勾选芯片行 */}
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={() =>
+                  setSelectedMailIds(
+                    invertMailSelectionIds(selectedMailIds, orderedMailIds)
+                  )
+                }
+                title={tr('反选当前列表', 'Invert selection')}
+                className="shrink-0 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-black/[0.05] hover:bg-black/[0.09] text-[#57554F] dark:bg-white/[0.08] dark:hover:bg-white/[0.13] dark:text-[#C5C2B9] transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+              >
+                {tr('反选', 'Invert')}
+              </button>
+              {hasUnreadInList && (
+                <button
+                  type="button"
+                  disabled={batchBusy}
+                  onClick={() =>
+                    setSelectedMailIds(selectUnreadMailIds(messages))
+                  }
+                  className="shrink-0 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-tg-accent/10 hover:bg-tg-accent/18 text-tg-accent-ink dark:bg-tg-accent/20 dark:hover:bg-tg-accent/28 dark:text-tg-accent-soft transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  {tr('未读', 'Unread')}
+                </button>
+              )}
+              {hasStarredInList && (
+                <button
+                  type="button"
+                  disabled={batchBusy}
+                  onClick={() =>
+                    setSelectedMailIds(selectStarredMailIds(messages))
+                  }
+                  className="shrink-0 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:bg-amber-400/15 dark:hover:bg-amber-400/25 dark:text-amber-300 transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  {tr('星标', 'Starred')}
+                </button>
+              )}
+              {hasAttachmentInList && (
+                <button
+                  type="button"
+                  disabled={batchBusy}
+                  onClick={() =>
+                    setSelectedMailIds(selectAttachmentMailIds(messages))
+                  }
+                  className="shrink-0 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 dark:bg-sky-400/15 dark:hover:bg-sky-400/25 dark:text-sky-300 transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+                >
+                  {tr('附件', 'Attach')}
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                disabled={
+                  selectionSummary.selectedCount === 0 ||
+                  batchBusy ||
+                  selectionSummary.unreadSelectedIds.length === 0
+                }
+                onClick={() =>
+                  void runBatchAction(
+                    'mark_read',
+                    selectionSummary.unreadSelectedIds
+                  )
+                }
+                title={tr('标为已读', 'Mark as read')}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
+                  selectionSummary.unreadSelectedIds.length > 0
+                    ? 'bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:bg-tg-accent/20 dark:hover:bg-tg-accent/30 dark:text-tg-accent-soft'
+                    : 'bg-black/[0.045] text-[#57554F] dark:bg-white/[0.07] dark:text-[#A4A39D]'
+                }`}
+              >
+                <MailOpen className="w-3.5 h-3.5" />
+                <span>{tr('标为已读', 'Mark read')}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={
+                  selectionSummary.selectedCount === 0 ||
+                  batchBusy ||
+                  selectionSummary.readSelectedIds.length === 0
+                }
+                onClick={() =>
+                  void runBatchAction(
+                    'mark_unread',
+                    selectionSummary.readSelectedIds
+                  )
+                }
+                title={tr('标为未读', 'Mark as unread')}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11px] font-medium bg-black/[0.045] hover:bg-black/[0.08] text-[#57554F] dark:bg-white/[0.07] dark:hover:bg-white/[0.12] dark:text-[#A4A39D] transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>{tr('标为未读', 'Mark unread')}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={selectionSummary.selectedCount === 0 || batchBusy}
+                onClick={() =>
+                  void runBatchAction(
+                    selectionSummary.primaryStarAction,
+                    selectionSummary.selectedIds
+                  )
+                }
+                title={
+                  selectionSummary.primaryStarAction === 'star'
+                    ? tr('加星标', 'Star')
+                    : tr('取消星标', 'Unstar')
+                }
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11px] font-medium bg-black/[0.045] hover:bg-amber-500/12 text-[#57554F] hover:text-amber-600 dark:bg-white/[0.07] dark:hover:bg-amber-400/15 dark:text-[#A4A39D] dark:hover:text-amber-300 transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+              >
+                <Star className="w-3.5 h-3.5" />
+                <span>
+                  {selectionSummary.primaryStarAction === 'star'
+                    ? tr('加星标', 'Star')
+                    : tr('取消星标', 'Unstar')}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={selectionSummary.selectedCount === 0 || batchBusy}
+                onClick={() =>
+                  void runBatchAction('delete', selectionSummary.selectedIds)
+                }
+                title={tr('删除', 'Delete')}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11px] font-medium bg-rose-500/10 hover:bg-rose-500/18 text-rose-600 dark:bg-rose-500/16 dark:hover:bg-rose-500/26 dark:text-rose-400 transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{tr('删除', 'Delete')}</span>
+              </button>
+
+              <div ref={moreMenuRef} className="relative ml-auto shrink-0">
+                <button
+                  ref={moreMenuBtnRef}
+                  type="button"
+                  disabled={
+                    batchBusy ||
+                    (selectionSummary.selectedCount === 0 && !onMarkAllRead)
+                  }
+                  aria-haspopup="menu"
+                  aria-expanded={moreMenuOpen}
+                  onClick={() => setMoreMenuOpen((prev) => !prev)}
+                  title={tr('更多批量操作', 'More batch actions')}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
+                    moreMenuOpen
+                      ? 'bg-tg-accent/20 text-tg-accent-ink dark:bg-tg-accent/30 dark:text-tg-accent-soft'
+                      : 'bg-black/[0.045] hover:bg-black/[0.09] text-[#57554F] dark:bg-white/[0.07] dark:hover:bg-white/[0.13] dark:text-[#A4A39D]'
+                  }`}
+                >
+                  <MoreHorizontal className="w-3.5 h-3.5" />
+                  <span>{tr('更多', 'More')}</span>
+                </button>
+
+                {moreMenuOpen &&
+                  moreMenuPos &&
+                  typeof document !== 'undefined' &&
+                  createPortal(
+                    <div
+                      ref={moreMenuPortalRef}
+                      role="menu"
+                      style={{
+                        top: `${moreMenuPos.top}px`,
+                        left: `${moreMenuPos.left}px`,
+                        width: `${moreMenuPos.width}px`,
+                        maxHeight: `${moreMenuPos.maxHeight}px`,
+                      }}
+                      className="fixed z-[80] overflow-y-auto pane-quiet-scrollbar rounded-[12px] bg-white dark:bg-[#26262A] border border-black/[0.1] dark:border-white/[0.12] shadow-[0_10px_30px_rgba(24,24,27,0.18)] dark:shadow-[0_12px_34px_rgba(0,0,0,0.5)] p-1.5 space-y-1.5 desktop-no-drag"
+                    >
+                      {/* 当前视图快捷操作（不增加首屏顶栏常驻按钮拥挤度） */}
+                      {onMarkAllRead && (
+                        <div className="space-y-0.5 pb-1 border-b border-black/[0.06] dark:border-white/[0.08]">
+                          <div className="px-1.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#9A968D] dark:text-[#77746C]">
+                            {tr('当前视图', 'Current view')}
+                          </div>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            disabled={batchBusy || markingAllRead}
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              onMarkAllRead();
+                            }}
+                            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[8px] text-left text-[11.5px] font-medium text-[#272623] dark:text-[#F2F1ED] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+                          >
+                            <CheckCheck className="w-3.5 h-3.5 shrink-0 text-tg-accent dark:text-tg-accent-soft" />
+                            <span className="truncate">{contactMarkAllReadTitle}</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {/* 下载与导出 */}
+                      <div className="space-y-0.5">
+                        <div className="px-1.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#9A968D] dark:text-[#77746C]">
+                          {tr('下载与导出', 'Download & export')}
+                        </div>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={batchBusy || selectionSummary.selectedCount === 0}
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            void runBatchTask(async () => {
+                              await downloadMessagesEMLBatch(
+                                selectionSummary.selectedIds
+                              );
+                            });
+                          }}
+                          className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[8px] text-left text-[11.5px] font-medium text-[#272623] dark:text-[#F2F1ED] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+                        >
+                          <Download className="w-3.5 h-3.5 shrink-0 text-[#6A6862] dark:text-[#A4A39D]" />
+                          <span className="truncate">
+                            {tr(
+                              `导出原信 .eml (ZIP · ${selectionSummary.selectedCount})`,
+                              `Export .eml (ZIP · ${selectionSummary.selectedCount})`
+                            )}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={
+                            batchBusy ||
+                            selectionSummary.attachmentSelectedIds.length === 0
+                          }
+                          title={
+                            selectionSummary.attachmentSelectedIds.length === 0
+                              ? tr('所选邮件中无附件', 'No attachments in selected emails')
+                              : undefined
+                          }
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            void runBatchTask(async () => {
+                              await downloadMessageAttachmentsBatch(
+                                selectionSummary.attachmentSelectedIds
+                              );
+                            });
+                          }}
+                          className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[8px] text-left text-[11.5px] font-medium text-[#272623] dark:text-[#F2F1ED] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+                        >
+                          <Paperclip className="w-3.5 h-3.5 shrink-0 text-[#6A6862] dark:text-[#A4A39D]" />
+                          <span className="truncate">
+                            {tr(
+                              `打包全部附件 (ZIP · ${selectionSummary.attachmentSelectedIds.length} 封)`,
+                              `Download all attachments (ZIP · ${selectionSummary.attachmentSelectedIds.length})`
+                            )}
+                          </span>
+                        </button>
+                      </div>
+
+                      {/* 快捷复制 */}
+                      {(selectionSummary.selectedOtpCodes.length > 0 ||
+                        selectionSummary.selectedAddresses.length > 0) && (
+                        <div className="pt-1 border-t border-black/[0.06] dark:border-white/[0.08] space-y-0.5">
+                          <div className="px-1.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#9A968D] dark:text-[#77746C]">
+                            {tr('快捷复制', 'Quick copy')}
+                          </div>
+                          {selectionSummary.selectedOtpCodes.length > 0 && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={batchBusy}
+                              onClick={() => {
+                                setMoreMenuOpen(false);
+                                const n = selectionSummary.selectedOtpCodes.length;
+                                void runBatchTask(async () => {
+                                  const text =
+                                    selectionSummary.selectedOtpCodes.join('\n');
+                                  await copyText(text);
+                                  onCopyToast?.(
+                                    text,
+                                    tr(`已复制 ${n} 个验证码`, `Copied ${n} OTP codes`)
+                                  );
+                                });
+                              }}
+                              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[8px] text-left text-[11.5px] font-medium text-[#272623] dark:text-[#F2F1ED] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+                            >
+                              <KeyRound className="w-3.5 h-3.5 shrink-0 text-[#6A6862] dark:text-[#A4A39D]" />
+                              <span className="truncate">
+                                {tr(
+                                  `复制验证码 (${selectionSummary.selectedOtpCodes.length})`,
+                                  `Copy OTP codes (${selectionSummary.selectedOtpCodes.length})`
+                                )}
+                              </span>
+                            </button>
+                          )}
+                          {selectionSummary.selectedAddresses.length > 0 && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={batchBusy}
+                              onClick={() => {
+                                setMoreMenuOpen(false);
+                                const n = selectionSummary.selectedAddresses.length;
+                                void runBatchTask(async () => {
+                                  const text =
+                                    selectionSummary.selectedAddresses.join(', ');
+                                  await copyText(text);
+                                  onCopyToast?.(
+                                    text,
+                                    tr(`已复制 ${n} 个发件人地址`, `Copied ${n} sender addresses`)
+                                  );
+                                });
+                              }}
+                              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[8px] text-left text-[11.5px] font-medium text-[#272623] dark:text-[#F2F1ED] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+                            >
+                              <Copy className="w-3.5 h-3.5 shrink-0 text-[#6A6862] dark:text-[#A4A39D]" />
+                              <span className="truncate">
+                                {tr(
+                                  `复制发件人地址 (${selectionSummary.selectedAddresses.length})`,
+                                  `Copy sender addresses (${selectionSummary.selectedAddresses.length})`
+                                )}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {/* 发件人批量治理 */}
+                      {selectionSummary.selectedSenderKeys.length > 0 &&
+                        (onBatchSenderPrefAction || onBatchAddSendersToFolder) && (
+                          <div className="pt-1 border-t border-black/[0.06] dark:border-white/[0.08] space-y-0.5">
+                            <div className="px-1.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#9A968D] dark:text-[#77746C]">
+                              {tr('发件人批量治理', 'Sender actions')}
+                            </div>
+
+                            {onBatchAddSendersToFolder && (
+                              <>
+                                {customFolders.length > 0 ? (
+                                  <>
+                                    <div className="px-1.5 py-0.5 text-[10.5px] font-medium text-[#6A6862] dark:text-[#A4A39D]">
+                                      {tr('归入自定义文件夹', 'Add to folder')}
+                                    </div>
+                                    <div className="max-h-32 overflow-y-auto pane-quiet-scrollbar space-y-0.5">
+                                      {customFolders.map((f) => (
+                                        <button
+                                          key={f.id}
+                                          type="button"
+                                          role="menuitem"
+                                          disabled={batchBusy}
+                                          onClick={() => {
+                                            setMoreMenuOpen(false);
+                                            const keys =
+                                              selectionSummary.selectedSenderKeys;
+                                            void runBatchTask(() =>
+                                              onBatchAddSendersToFolder(f.id, keys)
+                                            );
+                                          }}
+                                          className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[8px] text-left text-[11.5px] font-medium text-[#272623] dark:text-[#F2F1ED] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+                                        >
+                                          <Folder className="w-3.5 h-3.5 shrink-0 text-[#6A6862] dark:text-[#A4A39D]" />
+                                          <span className="truncate">{f.name}</span>
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    disabled={batchBusy || !onOpenCreateFolder}
+                                    onClick={() => {
+                                      setMoreMenuOpen(false);
+                                      onOpenCreateFolder?.(
+                                        selectionSummary.selectedSenderKeys[0]
+                                      );
+                                    }}
+                                    className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[8px] text-left text-[11.5px] font-medium text-[#272623] dark:text-[#F2F1ED] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+                                  >
+                                    <FolderPlus className="w-3.5 h-3.5 shrink-0 text-[#6A6862] dark:text-[#A4A39D]" />
+                                    <span className="truncate">
+                                      {tr('新建文件夹并归入', 'Create folder and add')}
+                                    </span>
+                                  </button>
+                                )}
+                              </>
+                            )}
+
+                            {onBatchSenderPrefAction && (
+                              <>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  disabled={batchBusy}
+                                  onClick={() => {
+                                    setMoreMenuOpen(false);
+                                    const keys = selectionSummary.selectedSenderKeys;
+                                    void runBatchTask(() =>
+                                      onBatchSenderPrefAction(keys, 'archive')
+                                    );
+                                  }}
+                                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[8px] text-left text-[11.5px] font-medium text-[#272623] dark:text-[#F2F1ED] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+                                >
+                                  <Archive className="w-3.5 h-3.5 shrink-0 text-[#6A6862] dark:text-[#A4A39D]" />
+                                  <span className="truncate">
+                                    {tr(
+                                      `归档 ${selectionSummary.selectedSenderKeys.length} 位发件人`,
+                                      `Archive ${selectionSummary.selectedSenderKeys.length} senders`
+                                    )}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  disabled={batchBusy}
+                                  onClick={() => {
+                                    setMoreMenuOpen(false);
+                                    const keys = selectionSummary.selectedSenderKeys;
+                                    void runBatchTask(() =>
+                                      onBatchSenderPrefAction(keys, 'mute')
+                                    );
+                                  }}
+                                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[8px] text-left text-[11.5px] font-medium text-[#272623] dark:text-[#F2F1ED] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+                                >
+                                  <BellOff className="w-3.5 h-3.5 shrink-0 text-[#6A6862] dark:text-[#A4A39D]" />
+                                  <span className="truncate">
+                                    {tr(
+                                      `静音 ${selectionSummary.selectedSenderKeys.length} 位发件人`,
+                                      `Mute ${selectionSummary.selectedSenderKeys.length} senders`
+                                    )}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  disabled={batchBusy}
+                                  onClick={() => {
+                                    setMoreMenuOpen(false);
+                                    const keys = selectionSummary.selectedSenderKeys;
+                                    void runBatchTask(() =>
+                                      onBatchSenderPrefAction(keys, 'block')
+                                    );
+                                  }}
+                                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[8px] text-left text-[11.5px] font-medium text-rose-600 hover:bg-rose-500/10 dark:text-rose-400 dark:hover:bg-rose-500/15 transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+                                >
+                                  <Ban className="w-3.5 h-3.5 shrink-0" />
+                                  <span className="truncate">
+                                    {tr(
+                                      `屏蔽 ${selectionSummary.selectedSenderKeys.length} 位发件人`,
+                                      `Block ${selectionSummary.selectedSenderKeys.length} senders`
+                                    )}
+                                  </span>
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
+                    </div>,
+                    document.body
+                  )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 邮件/联系人滚动列表流（接入 /tg 同款曲面滚筒景深 + 静默滚动条 + 渐变融入式悬停快捷操作 + 右键菜单） */}
       <div
         ref={scrollRef}
         onScroll={handleListScroll}
-        className="pane-quiet-scrollbar flex-1 overflow-y-auto px-3 pt-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] space-y-1"
+        className={`pane-quiet-scrollbar flex-1 overflow-y-auto px-3 pt-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] space-y-1 ${
+          listSwapAnimating ? 'classic-list-swapping' : ''
+        }`}
       >
         {isContactListMode ? (
           contactsLoading && contacts.length === 0 ? (
@@ -1382,7 +2173,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
             </div>
           ) : (
             <>
-              {contacts.map((thread) => {
+              {contacts.map((thread, rowIdx) => {
                 const isFeedbackBot = isOfficialFeedbackEmail(
                   thread.sender_address || thread.sender_key
                 );
@@ -1407,12 +2198,22 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                     : undefined;
                 const isPeopleUnread =
                   thread.unread_count > 0 && cat === 'people' && !thread.is_muted;
+                const isSelectedContact = Boolean(
+                  activeContact &&
+                    activeContact.senderKey.trim().toLowerCase() ===
+                      thread.sender_key.trim().toLowerCase()
+                );
 
                 return (
-                  <div key={thread.sender_key} data-drum-anchor="1">
+                  <div
+                    key={thread.sender_key}
+                    data-drum-anchor="1"
+                    className="classic-swap-row"
+                    style={{ '--swap-i': Math.min(rowIdx, 10) } as React.CSSProperties}
+                  >
                     <div
                       data-drum-target="1"
-                      data-classic-selected="0"
+                      data-classic-selected={isSelectedContact ? '1' : '0'}
                       onContextMenu={(e) =>
                         handleOpenContactContextMenu(e, thread)
                       }
@@ -1424,7 +2225,11 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                             thread.sender_address || thread.sender_key,
                         })
                       }
-                      className="classic-mail-row group px-2.5 py-2 rounded-[11px] border border-transparent hover:bg-black/[0.03] dark:hover:bg-white/[0.045] transition-colors cursor-pointer relative flex items-center gap-2.5"
+                      className={`classic-mail-row group px-2.5 py-2 rounded-[11px] border transition-colors cursor-pointer relative flex items-center gap-2.5 ${
+                        isSelectedContact
+                          ? 'bg-white border-black/[0.10] shadow-[0_1px_3px_rgba(24,24,27,0.06)] dark:bg-[#242428] dark:border-white/[0.12]'
+                          : 'border-transparent hover:bg-black/[0.03] dark:hover:bg-white/[0.045]'
+                      }`}
                     >
                       <div className="relative shrink-0">
                         <SenderAvatar
@@ -1477,6 +2282,8 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                             </span>
                             {primaryFolder && (
                               <span
+                                data-swap-chip="1"
+                                style={{ '--chip-i': 0 } as React.CSSProperties}
                                 className={`shrink-0 inline-flex items-center gap-0.5 px-1.5 py-[0.5px] rounded-full text-[9.5px] font-medium max-w-[74px] ${
                                   getFolderColorStyles(primaryFolder.color).miniTag
                                 }`}
@@ -1489,16 +2296,28 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                               </span>
                             )}
                             {thread.is_muted && (
-                              <BellOff className="w-3 h-3 shrink-0 text-[#8e8e93] dark:text-tg-faint" />
+                              <BellOff
+                                data-swap-chip="1"
+                                style={{ '--chip-i': 0 } as React.CSSProperties}
+                                className="w-3 h-3 shrink-0 text-[#8e8e93] dark:text-tg-faint"
+                              />
                             )}
                             {thread.is_blocked && (
-                              <span className="shrink-0 px-1 py-[0.5px] rounded bg-rose-500/14 text-rose-600 dark:text-rose-400 text-[9.5px] font-semibold">
+                              <span
+                                data-swap-chip="1"
+                                style={{ '--chip-i': 0 } as React.CSSProperties}
+                                className="shrink-0 px-1 py-[0.5px] rounded bg-rose-500/14 text-rose-600 dark:text-rose-400 text-[9.5px] font-semibold"
+                              >
                                 {tr('已屏蔽', 'Blocked')}
                               </span>
                             )}
                           </div>
 
-                          <span className="classic-mail-row-time text-[11px] text-[#8E8B84] dark:text-tg-subtle shrink-0 tabular-nums">
+                          <span
+                            data-swap-chip="1"
+                            style={{ '--chip-i': 1 } as React.CSSProperties}
+                            className="classic-mail-row-time text-[11px] text-[#8E8B84] dark:text-tg-subtle shrink-0 tabular-nums"
+                          >
                             {formatTGChatListTime(thread.last_received_at)}
                           </span>
 
@@ -1603,11 +2422,17 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">
-                            <span className="text-[10px] px-1.5 py-[0.5px] rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[#73716A] dark:text-tg-muted tabular-nums">
+                            <span
+                              data-swap-chip="1"
+                              style={{ '--chip-i': 2 } as React.CSSProperties}
+                              className="text-[10px] px-1.5 py-[0.5px] rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[#73716A] dark:text-tg-muted tabular-nums"
+                            >
                               {tr(`${thread.total_count} 封`, `${thread.total_count}`)}
                             </span>
                             {thread.unread_count > 0 && (
                               <span
+                                data-swap-chip="1"
+                                style={{ '--chip-i': 3 } as React.CSSProperties}
                                 className={`min-w-[18px] h-[18px] px-1.5 rounded-full text-[10.5px] font-semibold flex items-center justify-center tabular-nums ${
                                   isPeopleUnread
                                     ? 'bg-tg-accent text-white'
@@ -1847,14 +2672,21 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                   );
 
                   const highlighted = highlightedMessageId === msg.id;
+                  const isMailChecked =
+                    selectionMode && selectedMailIds.has(msg.id);
 
                   return (
                     <div
                       key={msg.id}
                       data-drum-anchor="1"
-                      className={`relative rounded-[12px] ${
+                      className={`classic-swap-row relative rounded-[12px] ${
                         isSwiped ? 'overflow-hidden' : ''
                       }`}
+                      style={
+                        {
+                          '--swap-i': Math.min(mailSwapIndexById.get(msg.id) ?? 0, 10),
+                        } as React.CSSProperties
+                      }
                     >
                       {/* 移动端左滑露出快捷动作底栏（对齐 /tg 手感） */}
                       {isSwiped && (
@@ -1922,6 +2754,12 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                         data-classic-highlighted={highlighted ? '1' : '0'}
                         onMouseEnter={() => onPrefetchMessage?.(msg)}
                         onPointerDown={() => onPrefetchMessage?.(msg)}
+                        onMouseDown={(e) => {
+                          // 多选 / Shift 区间连选时阻止浏览器默认文本选区
+                          if (e.button === 0 && (selectionMode || e.shiftKey)) {
+                            e.preventDefault();
+                          }
+                        }}
                         onContextMenu={(e) => handleOpenMsgContextMenu(e, msg)}
                         onTouchStart={(e) => {
                           const t = e.touches[0];
@@ -1941,7 +2779,40 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                           else if (dy < 30 && dx > 36 && isSwiped)
                             setSwipedMsgId(null);
                         }}
-                        onClick={() => {
+                        onClick={(e) => {
+                          if (selectionMode && !isContactListMode) {
+                            // 多选模式下点击整行切换勾选，不再触发单封打开阅读
+                            e.preventDefault();
+                            handleToggleMailCheck(msg.id, e.shiftKey);
+                            return;
+                          }
+                          if (
+                            !isContactListMode &&
+                            (e.metaKey || e.ctrlKey || e.shiftKey)
+                          ) {
+                            // 桌面端快捷手势：Cmd/Ctrl 或 Shift + 点击直接进入多选并勾选
+                            e.preventDefault();
+                            const anchorId =
+                              e.shiftKey && selectedMessageId !== null
+                                ? selectedMessageId
+                                : null;
+                            setSelectionMode(true);
+                            setSelectedMailIds(() =>
+                              e.shiftKey
+                                ? selectMailIdRange(
+                                    new Set<number>(),
+                                    orderedMailIds,
+                                    anchorId,
+                                    msg.id
+                                  )
+                                : toggleMailSelectionId(
+                                    new Set<number>(),
+                                    msg.id
+                                  )
+                            );
+                            setSelectionAnchorId(msg.id);
+                            return;
+                          }
                           if (isSwiped) {
                             setSwipedMsgId(null);
                             return;
@@ -1955,26 +2826,80 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                         } cursor-pointer relative flex items-start gap-2.5 ${
                           isSwiped ? '-translate-x-36 md:translate-x-0' : ''
                         } ${
-                          highlighted
+                          isMailChecked
+                            ? 'bg-tg-accent/[0.07] border-tg-accent/45 dark:bg-tg-accent/[0.14] dark:border-tg-accent/55'
+                            : highlighted
                             ? 'bg-white border-black/[0.16] ring-2 ring-[#DC6850]/35 shadow-sm dark:bg-[#27272C] dark:border-white/[0.18] dark:ring-[#E37A63]/35'
                             : selected
                             ? 'bg-white border-black/[0.075] shadow-[0_1px_3px_rgba(24,24,27,0.055),0_4px_12px_rgba(24,24,27,0.025)] dark:bg-[#242428] dark:border-white/[0.09] dark:shadow-[0_2px_8px_rgba(0,0,0,0.34)]'
                             : 'border-transparent hover:bg-black/[0.03] dark:hover:bg-white/[0.04]'
                         }`}
                       >
-                        <SenderAvatar
-                          address={avatarAddress}
-                          name={avatarName}
-                          sizeClass="w-8.5 h-8.5 mt-0.5"
-                          roundedClass="rounded-full"
-                        />
+                        {selectionMode ? (
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={isMailChecked}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleToggleMailCheck(msg.id, e.shiftKey);
+                            }}
+                            title={
+                              isMailChecked
+                                ? tr('取消选择', 'Deselect')
+                                : tr('选择此邮件', 'Select this email')
+                            }
+                            aria-label={
+                              isMailChecked
+                                ? tr('取消选择', 'Deselect')
+                                : tr('选择此邮件', 'Select this email')
+                            }
+                            className={`w-8.5 h-8.5 mt-0.5 shrink-0 rounded-[9px] border flex items-center justify-center transition-colors cursor-pointer ${
+                              isMailChecked
+                                ? 'bg-tg-accent border-tg-accent text-white shadow-2xs'
+                                : 'border-black/[0.22] dark:border-white/[0.28] bg-white/70 dark:bg-white/[0.04] hover:border-tg-accent'
+                            }`}
+                          >
+                            {isMailChecked && (
+                              <Check className="w-4 h-4 text-white" />
+                            )}
+                          </button>
+                        ) : (
+                          <div className="relative shrink-0">
+                            <SenderAvatar
+                              address={avatarAddress}
+                              name={avatarName}
+                              sizeClass="w-8.5 h-8.5 mt-0.5"
+                              roundedClass="rounded-full"
+                            />
+                            {onBatchAction && !isContactListMode && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  e.preventDefault();
+                                  enterSelectionMode(msg.id);
+                                }}
+                                title={tr('多选此邮件', 'Select this email')}
+                                aria-label={tr('多选此邮件', 'Select this email')}
+                                className="hidden md:flex opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity absolute inset-0 mt-0.5 w-8.5 h-8.5 rounded-[9px] border border-black/[0.18] dark:border-white/[0.24] bg-white/85 dark:bg-[#1C1B19]/85 items-center justify-center cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5 text-[#8A8780] dark:text-[#A4A39D]" />
+                              </button>
+                            )}
+                          </div>
+                        )}
 
                         <div className="min-w-0 flex-1">
                           {/* 第一行：未读点 + 发件人 + 邮局色点 + 时间 / 渐变融入式悬停快捷操作条（对齐 /tg，零文字跳动） */}
                           <div className="relative flex items-center justify-between gap-2 mb-0.5">
                             <div className="flex items-center gap-1.5 min-w-0">
                               {!msg.is_read && (
-                                <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-[#DC6850] dark:bg-[#E37A63]" />
+                                <span
+                                  data-swap-chip="1"
+                                  style={{ '--chip-i': 0 } as React.CSSProperties}
+                                  className="w-1.5 h-1.5 rounded-full shrink-0 bg-[#DC6850] dark:bg-[#E37A63]"
+                                />
                               )}
                               <span
                                 data-privacy="identity"
@@ -2025,11 +2950,16 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                               )}
                             </div>
 
-                            <span className="classic-mail-row-time text-[11px] text-slate-400 dark:text-tg-subtle shrink-0 tabular-nums">
+                            <span
+                              data-swap-chip="1"
+                              style={{ '--chip-i': 1 } as React.CSSProperties}
+                              className="classic-mail-row-time text-[11px] text-slate-400 dark:text-tg-subtle shrink-0 tabular-nums"
+                            >
                               {formatLocalizedRelativeTime(msg.received_at, isEn)}
                             </span>
 
-                            {/* /tg 同款渐变融入式悬停快捷操作条 + ⋮ 更多菜单 */}
+                            {/* /tg 同款渐变融入式悬停快捷操作条 + ⋮ 更多菜单（多选模式下隐藏，避免与批量勾选混淆） */}
+                            {!selectionMode && (
                             <div
                               onClick={(e) => e.stopPropagation()}
                               className="classic-mail-row-actions hidden md:flex items-center gap-0.5 pl-5 absolute right-0 top-1/2 -translate-y-1/2 z-10"
@@ -2093,6 +3023,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                                 <MoreVertical className="w-3.5 h-3.5" />
                               </button>
                             </div>
+                            )}
                           </div>
 
                           {/* 第二行：邮件主题 + 验证码芯片或附件/星标指示 */}
@@ -2108,7 +3039,11 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                               {msg.subject || tr('（无主题）', '(No subject)')}
                             </div>
 
-                            <div className="flex items-center gap-1.5 shrink-0">
+                            <div
+                              data-swap-chip="1"
+                              style={{ '--chip-i': 2 } as React.CSSProperties}
+                              className="flex items-center gap-1.5 shrink-0"
+                            >
                               {msg.otp_code ? (
                                 <button
                                   type="button"
@@ -2231,6 +3166,13 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
           onOpenCreateFolder={(sk) => onOpenCreateFolder?.(sk)}
           onToggleRead={(m) => onToggleRead?.(m)}
           onToggleStar={onToggleStar}
+          onSelectForBatch={
+            onBatchAction
+              ? (m) => {
+                  handleSelectForBatch(m);
+                }
+              : undefined
+          }
           onCopyText={(text, label) => {
             void copyText(text);
             onCopyToast?.(text, label);

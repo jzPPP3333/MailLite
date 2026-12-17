@@ -375,6 +375,36 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const pendingDeletesRef = useRef<Map<number, Promise<unknown>>>(new Map());
   const historyRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // 全局 / 当前视图一键已读与批量操作共用的轻量提示（2.6 秒自动消失，不带撤销按钮，与 undoToast 互不干扰）
+  const [markingAllChatsRead, setMarkingAllChatsRead] = useState(false);
+  const [quickToast, setQuickToast] = useState<string | null>(null);
+  const quickToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // 协调左侧会话多选与右侧气泡多选互斥，避免两侧同时激活导致 Cmd+A / Esc 串层
+  const [dismissThreadSelectionNonce, setDismissThreadSelectionNonce] = useState(0);
+  const [dismissBubbleSelectionNonce, setDismissBubbleSelectionNonce] = useState(0);
+  const handleThreadSelectionModeChange = useCallback((active: boolean) => {
+    if (active) setDismissBubbleSelectionNonce((n) => n + 1);
+  }, []);
+  const handleBubbleSelectionModeChange = useCallback((active: boolean) => {
+    if (active) setDismissThreadSelectionNonce((n) => n + 1);
+  }, []);
+
+  const showQuickToast = useCallback((text: string, durationMs = 2600) => {
+    if (quickToastTimerRef.current) clearTimeout(quickToastTimerRef.current);
+    setQuickToast(text);
+    quickToastTimerRef.current = setTimeout(() => {
+      quickToastTimerRef.current = null;
+      setQuickToast(null);
+    }, durationMs);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (quickToastTimerRef.current) clearTimeout(quickToastTimerRef.current);
+    };
+  }, []);
+
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [accountModalTab, setAccountModalTab] = useState<'single' | 'batch' | 'backup'>('single');
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
@@ -700,6 +730,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             ? channelFilter
             : target.kind === 'otp_bot'
             ? (otpBotSubFilter as unknown as TGFolderFilter)
+            : folder === 'spam'
+            ? 'spam'
             : 'all',
         search: debouncedChatSearch,
       });
@@ -770,6 +802,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           }
         } else {
           params.sender_key = target.senderKey;
+          if (folder === 'spam') params.filter = 'spam';
           if (roomAccountScopeId > 0) params.account_id = roomAccountScopeId;
         }
 
@@ -899,7 +932,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         }
       }
     },
-    [debouncedChatSearch, viewMode, roomAccountScopeId, channelFilter, otpBotSubFilter]
+    [debouncedChatSearch, viewMode, roomAccountScopeId, channelFilter, otpBotSubFilter, folder]
   );
 
   useEffect(() => {
@@ -941,6 +974,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             ? nextChannelFilter
             : target.kind === 'otp_bot'
             ? (otpBotSubFilter as unknown as TGFolderFilter)
+            : folder === 'spam'
+            ? 'spam'
             : 'all',
         search: '',
       });
@@ -983,6 +1018,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         }
       } else {
         params.sender_key = target.senderKey;
+        if (folder === 'spam') params.filter = 'spam';
         if (nextRoomScope > 0) params.account_id = nextRoomScope;
       }
 
@@ -1516,6 +1552,15 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     setFolderModalOpen(true);
   }, []);
 
+  const loadCustomFolders = useCallback(async () => {
+    try {
+      const res = await api.listTGFolders();
+      if (Array.isArray(res?.folders)) setCustomFolders(res.folders);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const handleOpenEditFolder = useCallback((target: TGCustomFolder) => {
     setEditingFolder(target);
     setInitialFolderSenderKey('');
@@ -1616,6 +1661,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       }
       if (snap.markedReadOTPIDs.length > 0) await api.messageAction('mark_unread', snap.markedReadOTPIDs);
       if (snap.archivedSenderKeys.length > 0) await api.updateTGPrefsBatch(snap.archivedSenderKeys, 'unarchive');
+      if (snap.prefUndo && snap.prefUndo.senderKeys.length > 0) {
+        await api.updateTGPrefsBatch(snap.prefUndo.senderKeys, snap.prefUndo.action);
+      }
       streamCacheRef.current.clear();
       loadOverview();
       loadThreads(true);
@@ -1645,6 +1693,143 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     loadOverview();
     loadThreads(true);
   });
+
+  const handleBatchMarkSendersRead = useStableCallback(async (senderKeys: string[]) => {
+    const validKeys: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of senderKeys) {
+      const key = typeof raw === 'string' ? raw.trim() : '';
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      validKeys.push(key);
+    }
+    if (validKeys.length === 0) return;
+    try {
+      await api.messageAction('mark_senders_read', [], accountScopeId, '', { senderKeys: validKeys });
+      const keySet = new Set(validKeys.map((k) => k.toLowerCase()));
+      const patchRead = (m: ChatBubbleMessage): ChatBubbleMessage => {
+        const msgKey = (m.sender_key || '').trim().toLowerCase();
+        return keySet.has(msgKey) &&
+          m.direction !== 'outbound' &&
+          (accountScopeId === 0 || m.account_id === accountScopeId)
+          ? { ...m, is_read: true }
+          : m;
+      };
+      streamCacheRef.current.patchAllMessages(patchRead);
+      setMessagesDesc((prev) => prev.map(patchRead));
+      showQuickToast(
+        tr(`已将 ${validKeys.length} 个会话标为已读`, `Marked ${validKeys.length} chats as read`)
+      );
+    } catch {
+      showQuickToast(tr('操作失败，请稍后重试', 'Action failed, please retry'));
+    }
+    loadOverview();
+    loadThreads(true);
+    refreshTriageBadge();
+  });
+
+  const handleBatchSenderPrefs = useStableCallback(
+    async (
+      senderKeys: string[],
+      action: 'archive' | 'unarchive' | 'mute' | 'unmute' | 'pin' | 'unpin' | 'block'
+    ) => {
+      const validKeys: string[] = [];
+      const seen = new Set<string>();
+      for (const raw of senderKeys) {
+        const key = typeof raw === 'string' ? raw.trim() : '';
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        validKeys.push(key);
+      }
+      if (validKeys.length === 0) return;
+      const undoAction: TGPrefAction =
+        action === 'archive'
+          ? 'unarchive'
+          : action === 'unarchive'
+          ? 'archive'
+          : action === 'mute'
+          ? 'unmute'
+          : action === 'unmute'
+          ? 'mute'
+          : action === 'pin'
+          ? 'unpin'
+          : action === 'unpin'
+          ? 'pin'
+          : 'unblock';
+      const verb = (() => {
+        switch (action) {
+          case 'archive':
+            return tr('已归档', 'Archived');
+          case 'unarchive':
+            return tr('已取消归档', 'Unarchived');
+          case 'mute':
+            return tr('已静音', 'Muted');
+          case 'unmute':
+            return tr('已取消静音', 'Unmuted');
+          case 'pin':
+            return tr('已置顶', 'Pinned');
+          case 'unpin':
+            return tr('已取消置顶', 'Unpinned');
+          case 'block':
+            return tr('已屏蔽', 'Blocked');
+          default:
+            return tr('已更新', 'Updated');
+        }
+      })();
+      const message = tr(
+        `${verb} ${validKeys.length} 个会话`,
+        `${verb} ${validKeys.length} chats`
+      );
+      try {
+        await api.updateTGPrefsBatch(validKeys, action);
+        if (action === 'block' || action === 'archive') {
+          streamCacheRef.current.clear();
+        }
+        loadOverview();
+        loadThreads(true);
+        refreshTriageBadge();
+        showUndoToast(
+          {
+            message,
+            markedReadOTPIDs: [],
+            archivedSenderKeys: [],
+            prefUndo: { senderKeys: validKeys, action: undoAction },
+          },
+          5000
+        );
+      } catch {
+        showQuickToast(tr('操作失败，请稍后重试', 'Action failed, please retry'));
+      }
+    }
+  );
+
+  const handleBatchAddSendersToFolder = useStableCallback(
+    async (folderId: number, senderKeys: string[]) => {
+      const validKeys: string[] = [];
+      const seen = new Set<string>();
+      for (const raw of senderKeys) {
+        const key = typeof raw === 'string' ? raw.trim() : '';
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        validKeys.push(key);
+      }
+      if (!Number.isFinite(folderId) || folderId <= 0 || validKeys.length === 0) return;
+      const folderName = customFolders.find((f) => f.id === folderId)?.name || '';
+      try {
+        await api.updateTGFolderMembershipBatch(folderId, validKeys, 'add');
+        await loadCustomFolders();
+        loadThreads(true);
+        showQuickToast(
+          tr(
+            `已将 ${validKeys.length} 个会话归入「${folderName}」`,
+            `Added ${validKeys.length} chats to "${folderName}"`
+          )
+        );
+      } catch {
+        showQuickToast(tr('操作失败，请稍后重试', 'Action failed, please retry'));
+      }
+    }
+  );
 
   const handleSearchEnterFirst = () => {
     if (viewMode === 'sender' && senders.length > 0) {
@@ -1890,6 +2075,185 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     loadThreads(true);
   });
 
+  const handleMarkAllChatsRead = useStableCallback(async () => {
+    if (markingAllChatsRead) return;
+    setMarkingAllChatsRead(true);
+    try {
+      const search = debouncedSearch.trim() || undefined;
+      const effectiveAccountId = viewMode === 'sender' ? accountScopeId : 0;
+      const effectiveFolderId =
+        viewMode === 'sender' && !viewingArchived && activeFolderId > 0
+          ? activeFolderId
+          : undefined;
+      const effectiveFilter = folder !== 'all' ? folder : undefined;
+
+      const res = await api.messageAction('mark_view_read', [], effectiveAccountId, '', {
+        folderId: effectiveFolderId,
+        filter: effectiveFilter,
+        search,
+      });
+      const affected = res?.affected ?? 0;
+
+      if (effectiveFolderId || Boolean(search)) {
+        // 自定义文件夹或搜索词范围较细，直接清空本地缓存并重拉当前会话，避免把范围外缓存会话误置为已读
+        streamCacheRef.current.clear();
+        if (activeChatRef.current) {
+          loadChatMessages(activeChatRef.current, true, 0).catch(() => null);
+        }
+      } else {
+        const inMarkScope = (m: ChatBubbleMessage) => {
+          if (effectiveAccountId > 0 && m.account_id !== effectiveAccountId) return false;
+          if (folder === 'otp') return Boolean(m.otp_code);
+          if (folder === 'starred') return Boolean(m.is_starred);
+          if (folder === 'spam') {
+            const mb = (m.mailbox || '').trim().toUpperCase();
+            return (
+              (m.direction || 'inbound') !== 'outbound' &&
+              (Boolean(m.sender_blocked) || (mb !== '' && mb !== 'INBOX'))
+            );
+          }
+          const mb = (m.mailbox || '').trim().toUpperCase();
+          return !Boolean(m.sender_blocked) && (mb === '' || mb === 'INBOX');
+        };
+        const patchRead = (m: ChatBubbleMessage): ChatBubbleMessage =>
+          inMarkScope(m) && m.direction !== 'outbound' ? { ...m, is_read: true } : m;
+        streamCacheRef.current.patchAllMessages(patchRead);
+        setMessagesDesc((prev) => prev.map(patchRead));
+      }
+      setUnreadBanner(null);
+      loadOverview();
+      loadThreads(true);
+      refreshTriageBadge();
+      showQuickToast(
+        affected > 0
+          ? tr(`已将 ${affected} 封邮件标为已读`, `Marked ${affected} emails as read`)
+          : tr('当前范围没有未读邮件', 'No unread emails in current scope')
+      );
+    } catch {
+      showQuickToast(tr('操作失败，请稍后重试', 'Action failed, please retry'));
+    } finally {
+      setMarkingAllChatsRead(false);
+    }
+  });
+
+  const handleBatchBubbleAction = useStableCallback(
+    async (
+      action: 'mark_read' | 'mark_unread' | 'star' | 'unstar' | 'delete',
+      ids: number[]
+    ): Promise<boolean> => {
+      const validIds: number[] = [];
+      const seen = new Set<number>();
+      for (const id of ids) {
+        if (!Number.isFinite(id) || id <= 0 || seen.has(id)) continue;
+        seen.add(id);
+        validIds.push(id);
+      }
+      if (validIds.length === 0) return false;
+      const idSet = new Set(validIds);
+
+      if (action === 'delete') {
+        const removedInLoaded = messagesDescRef.current.filter((m) => idSet.has(m.id)).length;
+        if (removedInLoaded > 0) {
+          chatNextOffsetRef.current = Math.max(0, chatNextOffsetRef.current - removedInLoaded);
+        }
+        setMessagesDesc((prev) => prev.filter((m) => !idSet.has(m.id)));
+        setTotalChatMessages((t) => Math.max(0, t - removedInLoaded));
+        for (const id of validIds) {
+          streamCacheRef.current.removeMessage(id);
+        }
+        showUndoToast(
+          {
+            message: tr(`已删除 ${validIds.length} 封邮件`, `Deleted ${validIds.length} emails`),
+            markedReadOTPIDs: [],
+            archivedSenderKeys: [],
+            deletedMessageIds: validIds,
+          },
+          5000
+        );
+        const delPromise = api.messageAction('delete', validIds);
+        for (const id of validIds) {
+          pendingDeletesRef.current.set(id, delPromise);
+        }
+        let ok = false;
+        try {
+          await delPromise;
+          ok = true;
+          loadOverview();
+          loadThreads(true);
+        } catch {
+          streamCacheRef.current.clear();
+          if (undoToastRef.current?.deletedMessageIds?.some((id) => idSet.has(id))) {
+            dismissUndoToast();
+          }
+          loadOverview();
+          loadThreads(true);
+          if (activeChatRef.current) {
+            loadChatMessages(activeChatRef.current, true, 0).catch(() => null);
+          }
+        } finally {
+          for (const id of validIds) {
+            if (pendingDeletesRef.current.get(id) === delPromise) {
+              pendingDeletesRef.current.delete(id);
+            }
+          }
+        }
+        return ok;
+      }
+
+      if (action === 'mark_read' || action === 'mark_unread') {
+        const nextRead = action === 'mark_read';
+        const patchRead = (m: ChatBubbleMessage): ChatBubbleMessage =>
+          idSet.has(m.id) && m.direction !== 'outbound' ? { ...m, is_read: nextRead } : m;
+        setMessagesDesc((prev) => prev.map(patchRead));
+        streamCacheRef.current.patchAllMessages(patchRead);
+        let ok = false;
+        try {
+          await api.messageAction(action, validIds);
+          ok = true;
+          showQuickToast(
+            nextRead
+              ? tr(`已将 ${validIds.length} 封邮件标为已读`, `Marked ${validIds.length} emails as read`)
+              : tr(`已将 ${validIds.length} 封邮件标为未读`, `Marked ${validIds.length} emails as unread`)
+          );
+        } catch {
+          showQuickToast(tr('操作失败，请稍后重试', 'Action failed, please retry'));
+          streamCacheRef.current.clear();
+          if (activeChatRef.current) {
+            void loadChatMessages(activeChatRef.current, true, 0).catch(() => null);
+          }
+        }
+        loadOverview();
+        loadThreads(true);
+        return ok;
+      }
+
+      const nextStar = action === 'star';
+      const patchStar = (m: ChatBubbleMessage): ChatBubbleMessage =>
+        idSet.has(m.id) ? { ...m, is_starred: nextStar } : m;
+      setMessagesDesc((prev) => prev.map(patchStar));
+      streamCacheRef.current.patchAllMessages(patchStar);
+      let ok = false;
+      try {
+        await api.messageAction(action, validIds);
+        ok = true;
+        showQuickToast(
+          nextStar
+            ? tr(`已为 ${validIds.length} 封邮件加星标`, `Starred ${validIds.length} emails`)
+            : tr(`已取消 ${validIds.length} 封邮件星标`, `Unstarred ${validIds.length} emails`)
+        );
+      } catch {
+        showQuickToast(tr('操作失败，请稍后重试', 'Action failed, please retry'));
+        streamCacheRef.current.clear();
+        if (activeChatRef.current) {
+          void loadChatMessages(activeChatRef.current, true, 0).catch(() => null);
+        }
+      }
+      loadOverview();
+      loadThreads(true);
+      return ok;
+    }
+  );
+
   const handleUpdateCachedTranslation = useCallback(
     (msgId: number, subject: string, body: string, hasHTML: boolean, translatedHTML?: string) => {
       const patch = <T extends ChatBubbleMessage>(m: T): T =>
@@ -1946,10 +2310,12 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             ? channelFilter
             : activeChat?.kind === 'otp_bot'
             ? (otpBotSubFilter as unknown as TGFolderFilter)
+            : folder === 'spam'
+            ? 'spam'
             : 'all',
         search: debouncedChatSearch,
       }),
-    [activeChat, viewMode, roomAccountScopeId, channelFilter, otpBotSubFilter, debouncedChatSearch]
+    [activeChat, viewMode, roomAccountScopeId, channelFilter, otpBotSubFilter, folder, debouncedChatSearch]
   );
 
   const isLiveStreamSynced = Boolean(targetStreamKey && loadedStreamKey === targetStreamKey);
@@ -2090,6 +2456,13 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onPrefetchChat={handlePrefetchChat}
           onLoadMoreThreads={handleLoadMoreThreads}
           onPrefAction={handlePrefAction} onMarkSenderRead={handleMarkSenderReadInList}
+          onMarkAllChatsRead={handleMarkAllChatsRead}
+          markingAllChatsRead={markingAllChatsRead}
+          onBatchMarkSendersRead={handleBatchMarkSendersRead}
+          onBatchSenderPrefs={handleBatchSenderPrefs}
+          onBatchAddSendersToFolder={handleBatchAddSendersToFolder}
+          dismissSelectionNonce={dismissThreadSelectionNonce}
+          onSelectionModeChange={handleThreadSelectionModeChange}
           onEditSenderAlias={handleRequestEditSenderAlias}
           onOpenCompose={handleOpenComposeNew}
           onSyncAll={handleSyncAll} onSyncAccount={handleSyncSingleAccount}
@@ -2168,6 +2541,14 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onPrefAction={handlePrefAction} onSentMessage={handleSentMessage}
           onSyncAccount={handleSyncSingleAccount} onEditAccount={openEditAccountModal}
           onUpdateCachedTranslation={handleUpdateCachedTranslation}
+          onBatchAction={handleBatchBubbleAction}
+          customFolders={customFolders}
+          onOpenCreateFolder={handleOpenCreateFolder}
+          onBatchSenderPrefs={handleBatchSenderPrefs}
+          onBatchAddSendersToFolder={handleBatchAddSendersToFolder}
+          onQuickToast={showQuickToast}
+          dismissSelectionNonce={dismissBubbleSelectionNonce}
+          onSelectionModeChange={handleBubbleSelectionModeChange}
         />
 
         <TelegramContactInspector
@@ -2232,6 +2613,16 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {quickToast && (
+        <div
+          className={`fixed left-1/2 z-50 px-4 py-2 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-2xl flex items-center gap-2 tg-toast-up max-w-[92vw] pointer-events-none ${
+            undoToast ? 'bottom-18' : 'bottom-5'
+          }`}
+        >
+          <span className="truncate">{quickToast}</span>
         </div>
       )}
 

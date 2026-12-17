@@ -801,6 +801,41 @@ func TestTelegramViewIsolatesSpamPromoWhileKeepingOTPFallback(t *testing.T) {
 		t.Fatalf("搜索态侧栏文件夹统计与默认态不一致: %+v", searchBundle.CustomFolders)
 	}
 
+	// 验证 /tg 垃圾箱筛选：展示被默认视图隔离的普通垃圾邮件，同时保留跨箱验证码，且不混入普通收件箱联系人
+	spamBundle, err := st.QueryTGThreadsView("sender", ThreadQuery{Filter: "spam", Limit: 50})
+	if err != nil {
+		t.Fatalf("垃圾箱筛选查询失败: %v", err)
+	}
+	if spamBundle.Total != 2 || len(spamBundle.Senders) != 2 {
+		t.Fatalf("垃圾箱筛选应返回 2 个联系人会话，实际 total=%d, senders=%+v", spamBundle.Total, spamBundle.Senders)
+	}
+	spamCounts := make(map[string]int, len(spamBundle.Senders))
+	for _, s := range spamBundle.Senders {
+		spamCounts[s.SenderKey] = s.TotalCount
+	}
+	if spamCounts["promo@spammer.biz"] != 1 || spamCounts["auth@service.io"] != 1 {
+		t.Fatalf("垃圾箱筛选会话计数异常: %+v", spamCounts)
+	}
+	if spamBundle.OTPBot.TotalCount != 1 {
+		t.Fatalf("垃圾箱筛选不应污染侧栏 OTP 统计: %+v", spamBundle.OTPBot)
+	}
+	spamMsgs, spamTotal, err := st.ListChatMessages(ChatMessageQuery{
+		SenderKey: "promo@spammer.biz",
+		Filter:    "spam",
+		Limit:     50,
+	})
+	if err != nil || spamTotal != 1 || len(spamMsgs) != 1 || spamMsgs[0].Subject != "90% OFF Cheap Casino Deal" {
+		t.Fatalf("垃圾箱会话消息流应只见垃圾邮件: total=%d len=%d err=%v", spamTotal, len(spamMsgs), err)
+	}
+	allMsgs, allTotal, err := st.ListChatMessages(ChatMessageQuery{
+		SenderKey: "alice@partner.dev",
+		Filter:    "spam",
+		Limit:     50,
+	})
+	if err != nil || allTotal != 0 || len(allMsgs) != 0 {
+		t.Fatalf("普通联系人不应出现在垃圾箱消息流中: total=%d len=%d err=%v", allTotal, len(allMsgs), err)
+	}
+
 	// 验证邮箱频道聚合视图与频道内消息列表同样隔离纯垃圾邮件
 	chBundle, err := st.QueryTGThreadsView("channel", ThreadQuery{Limit: 50})
 	if err != nil {
@@ -951,5 +986,179 @@ func TestClassicContactFolderAndBlockSender(t *testing.T) {
 	inboxAfter, totalAfter, err := st.ListMessages(MessageQuery{Filter: "all", Limit: 20})
 	if err != nil || totalAfter != 2 || len(inboxAfter) != 2 {
 		t.Fatalf("取消屏蔽后主收件箱应恢复为 2 封邮件: total=%d len=%d err=%v", totalAfter, len(inboxAfter), err)
+	}
+}
+
+func TestTGSpamNormalizationChannelSearchAndArchivedBlockedVisibility(t *testing.T) {
+	dir := t.TempDir()
+	vault := mustTestVault(t, dir)
+	st, err := Open(filepath.Join(dir, "tg_spam_edge.db"), vault)
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	accSpam, err := st.CreateAccount(AccountInput{
+		Email:       "spam-box@example.com",
+		DisplayName: "含垃圾箱账号",
+		Provider:    "custom",
+		IMAPHost:    "imap.example.com",
+		IMAPPort:    993,
+		Password:    "secret123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accClean, err := st.CreateAccount(AccountInput{
+		Email:       "clean-box@example.com",
+		DisplayName: "干净账号",
+		Provider:    "custom",
+		IMAPHost:    "imap.example.com",
+		IMAPPort:    993,
+		Password:    "secret123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	// accSpam：1 封正常收件箱邮件（含关键字 "KEYWORDXYZ"），1 封 Spam 邮件（含关键字 "KEYWORDXYZ"），1 封被同时归档+屏蔽发件人的未读邮件
+	if _, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   accSpam.ID,
+		Mailbox:     "INBOX",
+		UID:         1,
+		FromName:    "Normal Friend",
+		FromAddress: "friend@good.dev",
+		ToAddress:   accSpam.Email,
+		Subject:     "Normal KEYWORDXYZ message",
+		TextBody:    "normal inbox KEYWORDXYZ",
+		ReceivedAt:  now.Add(-5 * time.Minute),
+		IsRead:      true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   accSpam.ID,
+		Mailbox:     "Spam",
+		UID:         2,
+		FromName:    "Spammer",
+		FromAddress: "promo@junk.biz",
+		ToAddress:   accSpam.Email,
+		Subject:     "Junk KEYWORDXYZ promo",
+		TextBody:    "spam body KEYWORDXYZ",
+		ReceivedAt:  now.Add(-4 * time.Minute),
+		IsRead:      false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   accSpam.ID,
+		Mailbox:     "INBOX",
+		UID:         3,
+		FromName:    "Ghost Blocked",
+		FromAddress: "ghost@blocked.biz",
+		ToAddress:   accSpam.Email,
+		Subject:     "Archived and blocked unread",
+		TextBody:    "should remain visible in spam view",
+		ReceivedAt:  now.Add(-3 * time.Minute),
+		IsRead:      false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// accClean：只有正常收件箱邮件（含关键字 "KEYWORDXYZ"），没有任何垃圾邮件
+	if _, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   accClean.ID,
+		Mailbox:     "INBOX",
+		UID:         1,
+		FromName:    "Clean Sender",
+		FromAddress: "clean@good.dev",
+		ToAddress:   accClean.Email,
+		Subject:     "Clean KEYWORDXYZ mail",
+		TextBody:    "clean body KEYWORDXYZ",
+		ReceivedAt:  now.Add(-2 * time.Minute),
+		IsRead:      false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 将 ghost@blocked.biz 同时设为已归档 + 已屏蔽
+	if err := st.UpdateSenderPref("ghost@blocked.biz", "archive"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateSenderPref("ghost@blocked.biz", "block"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. ListChatMessages 传入大写/带空白 Filter=" SPAM " 必须生效，普通发件人返回 0 条且不穿透回退
+	upperSpamNormal, totalNormal, err := st.ListChatMessages(ChatMessageQuery{
+		SenderKey: "friend@good.dev",
+		Filter:    " SPAM ",
+		Limit:     20,
+	})
+	if err != nil || totalNormal != 0 || len(upperSpamNormal) != 0 {
+		t.Fatalf("Filter=\" SPAM \" 不应返回普通收件箱邮件: total=%d len=%d err=%v", totalNormal, len(upperSpamNormal), err)
+	}
+	upperSpamHit, totalHit, err := st.ListChatMessages(ChatMessageQuery{
+		SenderKey: "promo@junk.biz",
+		Filter:    "SPAM",
+		Limit:     20,
+	})
+	if err != nil || totalHit != 1 || len(upperSpamHit) != 1 || upperSpamHit[0].Subject != "Junk KEYWORDXYZ promo" {
+		t.Fatalf("Filter=\"SPAM\" 应精确命中垃圾邮件: total=%d len=%d err=%v", totalHit, len(upperSpamHit), err)
+	}
+
+	// 2. mode=channel & filter=spam & search=KEYWORDXYZ：仅返回有命中垃圾邮件的 accSpam（1 条），不混入正常邮件，也不返回无垃圾邮件的 accClean
+	chBundle, err := st.QueryTGThreadsView("channel", ThreadQuery{
+		Filter: "SPAM",
+		Search: "KEYWORDXYZ",
+	})
+	if err != nil {
+		t.Fatalf("channel spam+search 查询失败: %v", err)
+	}
+	if len(chBundle.Channels) != 1 || chBundle.Channels[0].AccountID != accSpam.ID || chBundle.Channels[0].TotalCount != 1 {
+		t.Fatalf("channel filter=spam&search 应仅返回含命中垃圾邮件的频道: %+v", chBundle.Channels)
+	}
+
+	// 无搜索词时 mode=channel & filter=spam 同样应过滤掉 TotalCount==0 的 accClean
+	chSpamNoSearch, err := st.ListChannelThreads("spam", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chSpamNoSearch) != 1 || chSpamNoSearch[0].AccountID != accSpam.ID || chSpamNoSearch[0].TotalCount != 2 {
+		t.Fatalf("channel filter=spam 应仅返回有垃圾邮件的频道(2封): %+v", chSpamNoSearch)
+	}
+
+	// 3. 已归档 + 已屏蔽发件人在垃圾箱视图可见（消除幽灵未读），在主视图与归档夹仍隐藏
+	spamSenderBundle, err := st.QueryTGThreadsView("sender", ThreadQuery{Filter: "spam", Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundGhost := false
+	for _, s := range spamSenderBundle.Senders {
+		if s.SenderKey == "ghost@blocked.biz" && s.IsArchived && s.IsBlocked && s.UnreadCount == 1 {
+			foundGhost = true
+		}
+	}
+	if !foundGhost {
+		t.Fatalf("同时已归档+已屏蔽的发件人必须在垃圾箱视图可见: senders=%+v", spamSenderBundle.Senders)
+	}
+
+	mainBundle, err := st.QueryTGThreadsView("sender", ThreadQuery{Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range mainBundle.Senders {
+		if s.SenderKey == "ghost@blocked.biz" {
+			t.Fatalf("已屏蔽发件人不应出现在主视图: %+v", s)
+		}
+	}
+	archBundle, err := st.QueryTGThreadsView("sender", ThreadQuery{Archived: true, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range archBundle.Senders {
+		if s.SenderKey == "ghost@blocked.biz" {
+			t.Fatalf("已屏蔽发件人不应出现在普通归档夹: %+v", s)
+		}
 	}
 }

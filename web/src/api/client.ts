@@ -625,11 +625,19 @@ export const api = {
       | 'restore'
       | 'mark_all_read'
       | 'mark_sender_read'
+      | 'mark_senders_read'
       | 'mark_otp_read'
-      | 'mark_spam_read',
+      | 'mark_spam_read'
+      | 'mark_view_read',
     ids: number[] = [],
     accountId = 0,
-    senderKey = ''
+    senderKey = '',
+    viewScope?: {
+      folderId?: number;
+      filter?: string;
+      search?: string;
+      senderKeys?: string[];
+    }
   ) =>
     request<{ ok: boolean; affected: number }>('/api/messages/actions', {
       method: 'POST',
@@ -638,6 +646,12 @@ export const api = {
         ids,
         account_id: accountId,
         sender_key: senderKey,
+        ...(viewScope?.folderId ? { folder_id: viewScope.folderId } : {}),
+        ...(viewScope?.filter ? { filter: viewScope.filter } : {}),
+        ...(viewScope?.search ? { search: viewScope.search } : {}),
+        ...(Array.isArray(viewScope?.senderKeys)
+          ? { sender_keys: viewScope.senderKeys }
+          : {}),
       }),
     }),
 
@@ -741,6 +755,19 @@ export const api = {
       {
         method: 'POST',
         body: JSON.stringify({ sender_key: senderKey, action }),
+      }
+    ),
+
+  updateTGFolderMembershipBatch: (
+    folderId: number,
+    senderKeys: string[],
+    action: 'add' | 'remove' = 'add'
+  ) =>
+    request<{ ok: boolean; affected: number }>(
+      `/api/tg/folders/${folderId}/membership`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ sender_keys: senderKeys, action }),
       }
     ),
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  CheckSquare,
   Copy,
   CornerUpLeft,
   Download,
@@ -58,6 +59,7 @@ interface TelegramMessageContextMenuProps {
   onToggleRead: (msg: ChatBubbleMessage) => void;
   onChangeBodyMode: (msg: ChatBubbleMessage, mode: DefaultMailBodyMode) => void;
   onDelete: (msg: ChatBubbleMessage) => void;
+  onSelectForBatch?: (msg: ChatBubbleMessage) => void;
 }
 
 const ESTIMATED_MENU_WIDTH = 212;
@@ -80,6 +82,7 @@ export const TelegramMessageContextMenu: React.FC<
   onToggleRead,
   onChangeBodyMode,
   onDelete,
+  onSelectForBatch,
 }) => {
   const { tr } = useI18n();
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -433,6 +436,21 @@ export const TelegramMessageContextMenu: React.FC<
               ? tr('标为未读', 'Mark as unread')
               : tr('标为已读', 'Mark as read')}
           </span>
+        </button>
+      )}
+
+      {onSelectForBatch && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onSelectForBatch(msg);
+            onClose();
+          }}
+          className={itemCls}
+        >
+          <CheckSquare className={iconCls} />
+          <span>{tr('多选此邮件', 'Select email')}</span>
         </button>
       )}
 

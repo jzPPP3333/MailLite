@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -14,7 +15,7 @@ import (
 )
 
 var (
-	reRemoteImageRef = regexp.MustCompile(`(?is)(?:<(?:img|source|video|image)\b[^>]*\b(?:src|srcset|poster|xlink:href|href)\s*=\s*["']?\s*(?:https?:)?//|(?:url|(?:-webkit-)?image-set)\s*\(\s*["']?\s*(?:https?:)?//|<link\b[^>]*\bhref\s*=\s*["']?\s*(?:https?:)?//)`)
+	reRemoteImageRef  = regexp.MustCompile(`(?is)(?:<(?:img|source|video|image)\b[^>]*\b(?:src|srcset|poster|xlink:href|href)\s*=\s*["']?\s*(?:https?:)?//|(?:url|(?:-webkit-)?image-set)\s*\(\s*["']?\s*(?:https?:)?//|<link\b[^>]*\bhref\s*=\s*["']?\s*(?:https?:)?//)`)
 	reInlineCIDQuoted = regexp.MustCompile(`(?i)(\bsrc\s*=\s*["'])cid:([^"'>\s]+)(["'])`)
 	reInlineCIDBare   = regexp.MustCompile(`(?i)(\bsrc\s*=\s*)cid:([^"'>\s]+)`)
 	reInlineCIDCSS    = regexp.MustCompile(`(?i)(url\(\s*["']?)cid:([^)"'\s]+)(["']?\s*\))`)
@@ -916,17 +917,25 @@ func scanMessageSummary(sc rowScanner, extraDest ...any) (MessageSummary, error)
 	return item, nil
 }
 
-// ListMessages 按条件与全文索引查询邮件摘要列表及匹配总数
-func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
-	if q.Limit <= 0 || q.Limit > 200 {
-		q.Limit = 60
+// buildMessageQueryWhere 根据视图筛选条件构建共享 WHERE 子句与参数，供列表查询与精准一键已读共用
+func (s *Store) buildMessageQueryWhere(q MessageQuery) (whereSQL string, args []any, empty bool, err error) {
+	var folderKeys []string
+	if q.FolderID > 0 {
+		matchedKeys, foundFolder, fErr := s.resolveFolderMatchedSenderKeys(q.FolderID, q.AccountID)
+		if fErr != nil {
+			return "", nil, false, fErr
+		}
+		if !foundFolder || len(matchedKeys) == 0 {
+			return "", nil, true, nil
+		}
+		folderKeys = matchedKeys
 	}
-	if q.Offset < 0 {
-		q.Offset = 0
-	}
+	whereSQL, args = buildMessageQueryWhereWithFolderKeys(q, folderKeys)
+	return whereSQL, args, false, nil
+}
 
+func buildMessageQueryWhereWithFolderKeys(q MessageQuery, folderKeys []string) (whereSQL string, args []any) {
 	var where []string
-	var args []any
 
 	where = append(where, "m.is_deleted = 0")
 	if q.AccountID > 0 {
@@ -940,16 +949,9 @@ func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
 		args = append(args, senderKeyNorm)
 	}
 
-	if q.FolderID > 0 {
-		matchedKeys, foundFolder, fErr := s.resolveFolderMatchedSenderKeys(q.FolderID, q.AccountID)
-		if fErr != nil {
-			return nil, 0, fErr
-		}
-		if !foundFolder || len(matchedKeys) == 0 {
-			return []MessageSummary{}, 0, nil
-		}
-		placeholders := make([]string, len(matchedKeys))
-		for i, k := range matchedKeys {
+	if q.FolderID > 0 && len(folderKeys) > 0 {
+		placeholders := make([]string, len(folderKeys))
+		for i, k := range folderKeys {
 			placeholders[i] = "?"
 			args = append(args, k)
 		}
@@ -1020,7 +1022,98 @@ func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
 		}
 	}
 
-	whereSQL := strings.Join(where, " AND ")
+	whereSQL = strings.Join(where, " AND ")
+	return whereSQL, args
+}
+
+// MarkQueryRead 将符合指定视图筛选条件（账号、文件夹、发件人、过滤条件、搜索关键词）的未读邮件一键标为已读
+func (s *Store) MarkQueryRead(q MessageQuery) ([]MessageFlagTarget, error) {
+	collectUnreadIDs := func(whereSQL string, args []any, idSeen map[int64]struct{}, ids *[]int64) error {
+		query := fmt.Sprintf(`
+			SELECT m.id
+			FROM messages m
+			JOIN accounts a ON a.id = m.account_id
+			WHERE %s AND m.is_read = 0 AND m.direction != 'outbound'
+		`, whereSQL)
+		rows, err := s.readDB.Query(query, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id int64
+			if scanErr := rows.Scan(&id); scanErr != nil {
+				_ = rows.Close()
+				return scanErr
+			}
+			if _, ok := idSeen[id]; !ok {
+				idSeen[id] = struct{}{}
+				*ids = append(*ids, id)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+		return nil
+	}
+
+	idSeen := make(map[int64]struct{})
+	var ids []int64
+
+	if q.FolderID > 0 {
+		matchedKeys, foundFolder, fErr := s.resolveFolderMatchedSenderKeys(q.FolderID, q.AccountID)
+		if fErr != nil {
+			return nil, fErr
+		}
+		if !foundFolder || len(matchedKeys) == 0 {
+			return nil, nil
+		}
+		for start := 0; start < len(matchedKeys); start += sqliteMaxIDChunk {
+			end := start + sqliteMaxIDChunk
+			if end > len(matchedKeys) {
+				end = len(matchedKeys)
+			}
+			whereSQL, args := buildMessageQueryWhereWithFolderKeys(q, matchedKeys[start:end])
+			if err := collectUnreadIDs(whereSQL, args, idSeen, &ids); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		whereSQL, args, empty, err := s.buildMessageQueryWhere(q)
+		if err != nil {
+			return nil, err
+		}
+		if empty {
+			return nil, nil
+		}
+		if err := collectUnreadIDs(whereSQL, args, idSeen, &ids); err != nil {
+			return nil, err
+		}
+	}
+
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return s.SetMessagesRead(ids, true)
+}
+
+// ListMessages 按条件与全文索引查询邮件摘要列表及匹配总数
+func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
+	if q.Limit <= 0 || q.Limit > 200 {
+		q.Limit = 60
+	}
+	if q.Offset < 0 {
+		q.Offset = 0
+	}
+
+	whereSQL, args, empty, wErr := s.buildMessageQueryWhere(q)
+	if wErr != nil {
+		return nil, 0, wErr
+	}
+	if empty {
+		return []MessageSummary{}, 0, nil
+	}
 
 	var total int
 	countSQL := fmt.Sprintf(`
@@ -1155,6 +1248,80 @@ func (s *Store) GetAttachment(messageID, attID int64) (*Attachment, error) {
 	a.IsInline = inline != 0
 	a.Cached = a.LocalPath != ""
 	return &a, nil
+}
+
+// ListAttachmentsByMessageIDs 按邮件 ID 列表查询全部非内联真实附件（去重过滤无效 ID，按 sqliteMaxIDChunk 分块）
+func (s *Store) ListAttachmentsByMessageIDs(messageIDs []int64) ([]Attachment, error) {
+	seen := make(map[int64]struct{}, len(messageIDs))
+	uniqIDs := make([]int64, 0, len(messageIDs))
+	for _, id := range messageIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqIDs = append(uniqIDs, id)
+	}
+	if len(uniqIDs) == 0 {
+		return []Attachment{}, nil
+	}
+	sort.Slice(uniqIDs, func(i, j int) bool { return uniqIDs[i] < uniqIDs[j] })
+
+	out := make([]Attachment, 0)
+	for start := 0; start < len(uniqIDs); start += sqliteMaxIDChunk {
+		end := start + sqliteMaxIDChunk
+		if end > len(uniqIDs) {
+			end = len(uniqIDs)
+		}
+		chunk := uniqIDs[start:end]
+		placeholders := make([]string, len(chunk))
+		idArgs := make([]any, len(chunk))
+		for i, id := range chunk {
+			placeholders[i] = "?"
+			idArgs[i] = id
+		}
+		rows, err := s.readDB.Query(fmt.Sprintf(`
+			SELECT
+				att.id, att.message_id, m.account_id, m.mailbox, m.uid, m.remote_uid,
+				att.part_id, att.encoding, att.filename, att.content_type,
+				att.content_id, att.is_inline, att.size, att.local_path
+			FROM attachments att
+			JOIN messages m ON m.id = att.message_id
+			WHERE att.message_id IN (%s) AND m.is_deleted = 0 AND att.is_inline = 0
+			ORDER BY att.message_id ASC, att.id ASC
+		`, strings.Join(placeholders, ",")), idArgs...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var a Attachment
+			var uid, remoteUID int64
+			var inline int
+			if err := rows.Scan(
+				&a.ID, &a.MessageID, &a.AccountID, &a.Mailbox, &uid, &remoteUID,
+				&a.PartID, &a.Encoding, &a.Filename, &a.ContentType,
+				&a.ContentID, &inline, &a.Size, &a.LocalPath,
+			); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			if a.Mailbox == "" {
+				a.Mailbox = "INBOX"
+			}
+			a.MessageUID = resolveEffectiveUID(uid, remoteUID)
+			a.IsInline = inline != 0
+			a.Cached = a.LocalPath != ""
+			out = append(out, a)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
 }
 
 // UpdateAttachmentLocalPath 记录按需拉取后的本地附件缓存文件路径

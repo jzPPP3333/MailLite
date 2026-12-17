@@ -545,8 +545,8 @@ export async function checkGitHubReleaseFromBrowser(
     );
 
     const directUrl =
-      localInfo.install_method === 'desktop' && desktopUrl
-        ? desktopUrl
+      localInfo.install_method === 'desktop'
+        ? desktopUrl || releaseUrl
         : assetUrl || desktopUrl || releaseUrl;
 
     return {
@@ -592,5 +592,117 @@ export async function checkGitHubReleaseFromBrowser(
     desktop_checksums_url: latest.desktop_checksums_url,
     direct_download_url: latest.direct_download_url,
     releases,
+  };
+}
+
+export type UpdatePrimaryActionMode =
+  | 'self_update'
+  | 'desktop_asset_pending'
+  | 'desktop_manual_download'
+  | 'cli_command';
+
+export interface UpdateModalDisplayState {
+  isDesktopRuntime: boolean;
+  isDesktopAssetPending: boolean;
+  latestAssetSize?: number;
+  latestDownloadUrl: string;
+  primaryActionMode: UpdatePrimaryActionMode;
+  showCliCommandSection: boolean;
+}
+
+/**
+ * 统一推导软件更新弹窗的包体大小、下载直链与主操作按钮模式：
+ * - 桌面端绝不回退显示或下载 CLI 压缩包（避免空窗期错显 6.9 MB 与错下 .tar.gz）
+ * - 桌面端新版安装包尚未上传时进入 desktop_asset_pending 态，不再误渲染「升级命令」
+ */
+export function resolveUpdateModalDisplay(params: {
+  info?: Pick<UpdateRuntimeInfo, 'install_method' | 'can_self_update' | 'upgrade_command'> | null;
+  checkResult?: Pick<
+    UpdateReleaseCheckResult,
+    | 'latest_version'
+    | 'has_update'
+    | 'release_url'
+    | 'asset_name'
+    | 'asset_url'
+    | 'asset_size'
+    | 'desktop_asset_name'
+    | 'desktop_asset_url'
+    | 'desktop_asset_size'
+    | 'direct_download_url'
+  > | null;
+  isLite?: boolean;
+  hasStagedNewer?: boolean;
+  hasError?: boolean;
+  fallbackReleasesUrl?: string;
+}): UpdateModalDisplayState {
+  const {
+    info,
+    checkResult,
+    isLite = false,
+    hasStagedNewer = false,
+    hasError = false,
+    fallbackReleasesUrl = OFFICIAL_RELEASES_URL,
+  } = params;
+
+  const isDesktopRuntime = info?.install_method === 'desktop';
+  const hasUpdate = Boolean(checkResult?.has_update);
+  const canSelfUpdate = Boolean(info?.can_self_update && !isLite);
+  const hasDesktopAsset = Boolean(checkResult?.desktop_asset_url);
+
+  const isDesktopAssetPending = Boolean(
+    isDesktopRuntime &&
+      hasUpdate &&
+      !hasStagedNewer &&
+      !canSelfUpdate &&
+      !hasDesktopAsset
+  );
+
+  const latestAssetSize = isDesktopRuntime
+    ? checkResult?.desktop_asset_size || undefined
+    : checkResult?.asset_size || checkResult?.desktop_asset_size || undefined;
+
+  let latestDownloadUrl = `${fallbackReleasesUrl}/latest`;
+  if (checkResult?.latest_version) {
+    if (isDesktopRuntime) {
+      if (checkResult.desktop_asset_url) {
+        latestDownloadUrl = checkResult.desktop_asset_url;
+      } else {
+        latestDownloadUrl = checkResult.release_url || fallbackReleasesUrl;
+      }
+    } else if (checkResult.direct_download_url) {
+      latestDownloadUrl = checkResult.direct_download_url;
+    } else if (checkResult.asset_url) {
+      latestDownloadUrl = checkResult.asset_url;
+    } else if (checkResult.asset_name) {
+      latestDownloadUrl = `${fallbackReleasesUrl}/download/${checkResult.latest_version}/${checkResult.asset_name}`;
+    } else {
+      latestDownloadUrl = checkResult.release_url || `${fallbackReleasesUrl}/latest`;
+    }
+  }
+
+  let primaryActionMode: UpdatePrimaryActionMode;
+  if (canSelfUpdate) {
+    primaryActionMode = 'self_update';
+  } else if (isDesktopAssetPending) {
+    primaryActionMode = 'desktop_asset_pending';
+  } else if (isDesktopRuntime) {
+    primaryActionMode = 'desktop_manual_download';
+  } else {
+    primaryActionMode = 'cli_command';
+  }
+
+  const showCliCommandSection = Boolean(
+    !isDesktopRuntime &&
+      info?.upgrade_command &&
+      (!canSelfUpdate || hasError)
+  );
+
+  return {
+    isDesktopRuntime,
+    isDesktopAssetPending,
+    latestAssetSize,
+    latestDownloadUrl,
+    primaryActionMode,
+    showCliCommandSection,
   };
 }

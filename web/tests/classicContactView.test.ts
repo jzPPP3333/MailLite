@@ -132,3 +132,97 @@ test('resolveClassicDetailContactTarget 正确解析收件/发件与兜底钻取
   });
   assert.equal(fallback?.senderKey, 'carol@example.com');
 });
+
+import { createClassicThreadSnapshotCache } from '../src/utils/classicContactView.ts';
+
+test('createClassicThreadSnapshotCache 命中刷新 LRU 顺序且超限淘汰最久未用', () => {
+  const cache = createClassicThreadSnapshotCache<{ id: number; is_read?: boolean }>(2);
+  const snap = (ids: number[]) => ({
+    items: ids.map((id) => ({ id })),
+    total: ids.length,
+    hasMoreOlder: false,
+    updatedAt: 1,
+  });
+
+  cache.set('a', snap([1]));
+  cache.set('b', snap([2]));
+  // 命中 a 刷新顺序，b 变为最久未用
+  assert.equal(cache.get('a')?.items[0]?.id, 1);
+  cache.set('c', snap([3]));
+
+  assert.equal(cache.get('b'), undefined);
+  assert.equal(cache.get('a')?.items[0]?.id, 1);
+  assert.equal(cache.get('c')?.items[0]?.id, 3);
+});
+
+test('createClassicThreadSnapshotCache patchMessage 跨槽更新消息且不破坏顺序', () => {
+  const cache = createClassicThreadSnapshotCache<{ id: number; is_read?: boolean }>(8);
+  cache.set('s1', {
+    items: [
+      { id: 3, is_read: false },
+      { id: 2, is_read: false },
+      { id: 1, is_read: false },
+    ],
+    total: 3,
+    hasMoreOlder: false,
+    updatedAt: 1,
+  });
+  cache.set('s2', {
+    items: [
+      { id: 2, is_read: false },
+      { id: 5, is_read: false },
+    ],
+    total: 2,
+    hasMoreOlder: false,
+    updatedAt: 2,
+  });
+
+  cache.patchMessage(2, (item) => ({ ...item, is_read: true }));
+
+  const s1 = cache.get('s1');
+  assert.deepEqual(
+    s1?.items.map((m) => [m.id, m.is_read]),
+    [
+      [3, false],
+      [2, true],
+      [1, false],
+    ]
+  );
+  const s2 = cache.get('s2');
+  assert.deepEqual(
+    s2?.items.map((m) => [m.id, m.is_read]),
+    [
+      [2, true],
+      [5, false],
+    ]
+  );
+});
+
+test('createClassicThreadSnapshotCache removeMessage 移除消息并递减 total 且不小于 0', () => {
+  const cache = createClassicThreadSnapshotCache<{ id: number }>(8);
+  cache.set('s1', {
+    items: [{ id: 1 }, { id: 2 }, { id: 3 }],
+    total: 10,
+    hasMoreOlder: true,
+    updatedAt: 1,
+  });
+  cache.set('zero', {
+    items: [{ id: 7 }],
+    total: 0,
+    hasMoreOlder: false,
+    updatedAt: 1,
+  });
+
+  cache.removeMessage(2);
+  const s1 = cache.get('s1');
+  assert.deepEqual(s1?.items.map((m) => m.id), [1, 3]);
+  assert.equal(s1?.total, 9);
+  assert.equal(s1?.hasMoreOlder, true);
+
+  cache.removeMessage(7);
+  assert.equal(cache.get('zero')?.total, 0);
+  assert.deepEqual(cache.get('zero')?.items, []);
+
+  cache.removeMessage(999);
+  assert.equal(cache.get('s1')?.total, 9);
+});

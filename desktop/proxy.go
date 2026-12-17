@@ -19,7 +19,9 @@ import (
 	"sync"
 	"time"
 
+	"mailbox-hub/internal/mail"
 	"mailbox-hub/internal/server"
+	"mailbox-hub/internal/store"
 )
 
 const maxAttachmentSaveBytes = 64 * 1024 * 1024
@@ -175,7 +177,7 @@ func startLocalHostProxyWithFrontend(upstreamRaw string, bridge server.HostBridg
 	}
 
 	mux := http.NewServeMux()
-	server.ServeHostBridgeRoutes(mux, bridge, signer, p.fetchUpstreamAttachment)
+	server.ServeHostBridgeRoutes(mux, &proxyHostBridge{HostBridge: bridge, proxy: p}, signer, p.fetchUpstreamAttachment)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if !isRemote && embeddedUI != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) && !strings.HasPrefix(r.URL.Path, "/api/") {
 			cleanPath := strings.TrimPrefix(r.URL.Path, "/")
@@ -447,6 +449,12 @@ func (p *localHostProxy) fetchUpstreamAttachment(ctx context.Context, srcReq *ht
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusForbidden {
+			return "", nil, fmt.Errorf("%w: 上游返回状态 403", mail.ErrAttachmentPathOutsideDir)
+		}
+		if resp.StatusCode == http.StatusRequestEntityTooLarge {
+			return "", nil, fmt.Errorf("%w: 上游返回状态 413", mail.ErrAttachmentTooLarge)
+		}
 		return "", nil, fmt.Errorf("上游返回状态 %d", resp.StatusCode)
 	}
 
@@ -455,7 +463,7 @@ func (p *localHostProxy) fetchUpstreamAttachment(ctx context.Context, srcReq *ht
 		return "", nil, err
 	}
 	if len(data) > maxAttachmentSaveBytes {
-		return "", nil, errors.New("附件体积超过 64MB 上限")
+		return "", nil, fmt.Errorf("%w: 附件体积超过 64MB 上限", mail.ErrAttachmentTooLarge)
 	}
 
 	filename := parseDispositionFilename(resp.Header.Get("Content-Disposition"))
@@ -467,6 +475,95 @@ func (p *localHostProxy) fetchUpstreamAttachment(ctx context.Context, srcReq *ht
 		}
 	}
 	return filename, data, nil
+}
+
+type proxyHostBridge struct {
+	server.HostBridge
+	proxy *localHostProxy
+}
+
+func (b *proxyHostBridge) UnwrapHostBridge() server.HostBridge {
+	if b == nil {
+		return nil
+	}
+	return b.HostBridge
+}
+
+func (b *proxyHostBridge) ListAttachmentsByMessageIDs(ctx context.Context, srcReq *http.Request, msgIDs []int64) ([]store.Attachment, error) {
+	if b == nil || b.proxy == nil {
+		return nil, errors.New("代理宿主未初始化")
+	}
+	return b.proxy.fetchUpstreamMessageAttachments(ctx, srcReq, msgIDs)
+}
+
+func (p *localHostProxy) fetchUpstreamMessageAttachments(ctx context.Context, srcReq *http.Request, msgIDs []int64) ([]store.Attachment, error) {
+	client := &http.Client{Timeout: 30 * time.Second}
+	out := make([]store.Attachment, 0, len(msgIDs)*2)
+	const maxExpandedAttachments = 201 // 多取 1 条交给上层统一触发 200 上限校验
+
+	for _, msgID := range msgIDs {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if msgID <= 0 {
+			continue
+		}
+		target := strings.TrimRight(p.upstream.String(), "/") + fmt.Sprintf("/api/messages/%d", msgID)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return nil, err
+		}
+		hasAuthCookie := false
+		if srcReq != nil {
+			if rawCookie := strings.TrimSpace(srcReq.Header.Get("Cookie")); rawCookie != "" {
+				req.Header.Set("Cookie", rawCookie)
+			}
+			if ck, cErr := srcReq.Cookie("mh_lan_auth"); cErr == nil && strings.TrimSpace(ck.Value) != "" {
+				hasAuthCookie = true
+			}
+		}
+		if !hasAuthCookie {
+			if cached := p.UpstreamAuthCookie(); cached != nil {
+				req.AddCookie(cached)
+			}
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		var detail struct {
+			Attachments []store.Attachment `json:"attachments"`
+		}
+		decodeErr := func() error {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusNotFound {
+				return nil
+			}
+			if resp.StatusCode == http.StatusForbidden {
+				return fmt.Errorf("%w: 上游返回状态 403", mail.ErrAttachmentPathOutsideDir)
+			}
+			if resp.StatusCode != http.StatusOK {
+				return fmt.Errorf("上游查询邮件 %d 附件失败: 状态 %d", msgID, resp.StatusCode)
+			}
+			return json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&detail)
+		}()
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+		for _, att := range detail.Attachments {
+			if att.IsInline || att.ID <= 0 {
+				continue
+			}
+			if att.MessageID <= 0 {
+				att.MessageID = msgID
+			}
+			out = append(out, att)
+			if len(out) >= maxExpandedAttachments {
+				return out, nil
+			}
+		}
+	}
+	return out, nil
 }
 
 func parseDispositionFilename(rawHeader string) string {

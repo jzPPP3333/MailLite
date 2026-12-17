@@ -149,7 +149,7 @@ func CheckLatestRelease(ctx context.Context, opts CheckOptions) (*ReleaseCheckRe
 
 	rawReleases, err := fetchReleasesViaSelectedSource(ctx, apiBase, webBase, repo, src, opts)
 	if err != nil {
-		return nil, fmt.Errorf("通过「%s」检查更新失败（不会自动切源，请手动切换其他来源重试）: %w", src.Name, err)
+		return nil, fmt.Errorf("通过「%s」检查更新失败: %w", src.Name, err)
 	}
 	if len(rawReleases) == 0 {
 		return nil, errors.New("未获取到有效的正式版本记录")
@@ -310,8 +310,12 @@ func buildReleaseItem(
 		item.DesktopChecksumsURL = rewriteDownloadForSource(dlPrefix+"/SHA256SUMS-desktop.txt", src)
 	}
 
-	if rt.InstallMethod == InstallDesktop && item.DesktopAssetURL != "" {
-		item.DirectDownloadURL = item.DesktopAssetURL
+	if rt.InstallMethod == InstallDesktop {
+		if item.DesktopAssetURL != "" {
+			item.DirectDownloadURL = item.DesktopAssetURL
+		} else {
+			item.DirectDownloadURL = safeReleaseURL
+		}
 	} else if item.AssetURL != "" {
 		item.DirectDownloadURL = item.AssetURL
 	} else if item.DesktopAssetURL != "" {

@@ -1,9 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Image as ImageIcon } from 'lucide-react';
+import {
+  Check,
+  CheckSquare,
+  Download,
+  Image as ImageIcon,
+  Loader2,
+  X,
+} from 'lucide-react';
 import { api, type Attachment } from '../api/client';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs } from '../mailPrefs';
-import { handleAttachmentLinkClick } from '../platform/bridge';
+import {
+  downloadAttachmentsBatch,
+  handleAttachmentLinkClick,
+} from '../platform/bridge';
 import {
   computeAttachmentThumbMetrics,
   filterVisibleMessageAttachments,
@@ -12,6 +22,17 @@ import {
   resolveAttachmentChipMeta,
   resolveAttachmentTraySizing,
 } from '../utils/attachmentPreview';
+import {
+  buildAttachmentSelectionKey,
+  buildBatchArchiveFilename,
+  pruneSelectedAttachmentKeys,
+  selectAttachmentKeyRange,
+  summarizeAttachmentSelection,
+  toAttachmentSelectionItems,
+  toggleAttachmentSelectionKey,
+  toggleSelectAllAttachmentKeys,
+  toggleSelectMediaAttachmentKeys,
+} from '../utils/attachmentSelection';
 import { formatTGBytes } from '../tg/tgUtils';
 import { AttachmentFileIcon } from './AttachmentFileIcon';
 import { VideoThumbnailPreview } from './VideoThumbnailPreview';
@@ -62,6 +83,10 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
   const { attachmentThumbHeight } = useMailDisplayPrefs();
   const [failedMediaIds, setFailedMediaIds] = useState<Record<number, boolean>>({});
   const [loadedImageIds, setLoadedImageIds] = useState<Record<number, boolean>>({});
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [downloadingBatch, setDownloadingBatch] = useState(false);
+  const lastAnchorKeyRef = useRef<string | null>(null);
   const onContentResizeRef = useRef(onContentResize);
   onContentResizeRef.current = onContentResize;
 
@@ -93,6 +118,10 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
   useEffect(() => {
     setFailedMediaIds({});
     setLoadedImageIds({});
+    setSelectionMode(false);
+    setSelectedKeys(new Set());
+    setDownloadingBatch(false);
+    lastAnchorKeyRef.current = null;
   }, [messageId]);
 
   const visibleAttachments = useMemo(
@@ -104,6 +133,120 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
     () => partitionMessageAttachments(visibleAttachments, failedMediaIds),
     [visibleAttachments, failedMediaIds]
   );
+
+  const orderedAttachments = useMemo(
+    () => [...inlineMedia, ...fileAttachments],
+    [inlineMedia, fileAttachments]
+  );
+
+  const selectionItems = useMemo(
+    () =>
+      toAttachmentSelectionItems(
+        orderedAttachments.map((att) => ({ messageId, attachment: att }))
+      ),
+    [orderedAttachments, messageId]
+  );
+
+  const orderedSelectionKeys = useMemo(
+    () => selectionItems.map((item) => item.key),
+    [selectionItems]
+  );
+
+  const effectiveSelectedKeys = useMemo(
+    () => pruneSelectedAttachmentKeys(selectedKeys, selectionItems),
+    [selectedKeys, selectionItems]
+  );
+
+  const selectionSummary = useMemo(
+    () => summarizeAttachmentSelection(selectionItems, effectiveSelectedKeys),
+    [selectionItems, effectiveSelectedKeys]
+  );
+
+  const supportsBatchActions = selectionItems.length >= 2;
+  const isSelecting = supportsBatchActions && selectionMode;
+
+  useEffect(() => {
+    if (!isSelecting) return;
+    const rafId = window.requestAnimationFrame(() => {
+      onContentResizeRef.current?.();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isSelecting]);
+
+  useEffect(() => {
+    if (!isSelecting) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key !== 'Escape') return;
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector('[data-mh-modal-open="1"]')
+      ) {
+        return;
+      }
+      ev.preventDefault();
+      ev.stopPropagation();
+      setSelectionMode(false);
+      setSelectedKeys(new Set());
+      lastAnchorKeyRef.current = null;
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [isSelecting]);
+
+  const handleToggleItemSelection = (key: string, shiftKey = false) => {
+    if (!supportsBatchActions) return;
+    if (!selectionMode) {
+      setSelectionMode(true);
+    }
+    setSelectedKeys((prev) => {
+      const pruned = pruneSelectedAttachmentKeys(prev, selectionItems);
+      if (shiftKey && lastAnchorKeyRef.current) {
+        return selectAttachmentKeyRange(
+          pruned,
+          orderedSelectionKeys,
+          lastAnchorKeyRef.current,
+          key
+        );
+      }
+      return toggleAttachmentSelectionKey(pruned, key);
+    });
+    lastAnchorKeyRef.current = key;
+  };
+
+  const handleExitSelection = () => {
+    setSelectionMode(false);
+    setSelectedKeys(new Set());
+    lastAnchorKeyRef.current = null;
+  };
+
+  const handleTriggerBatchDownload = async (
+    targetItems: typeof selectionItems,
+    exitOnSuccess: boolean
+  ) => {
+    if (downloadingBatch || targetItems.length === 0) return;
+    setDownloadingBatch(true);
+    try {
+      const res = await downloadAttachmentsBatch(
+        targetItems.map((it) => ({
+          message_id: it.messageId,
+          attachment_id: it.attachmentId,
+          filename: it.filename,
+        })),
+        {
+          archiveName: buildBatchArchiveFilename(
+            targetItems.length,
+            `maillite-msg-${messageId}`
+          ),
+        }
+      );
+      if (exitOnSuccess && res.ok && !res.cancelled) {
+        handleExitSelection();
+      }
+    } finally {
+      setDownloadingBatch(false);
+    }
+  };
 
   if (inlineMedia.length === 0 && fileAttachments.length === 0) {
     return null;
@@ -127,6 +270,31 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
     ? 'bg-white hover:bg-[#f7f7f9] dark:bg-[#2a2a2e] dark:hover:bg-[#333338] border border-black/[0.09] hover:border-black/[0.16] dark:border-white/[0.11] dark:hover:border-white/[0.19] shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.24)] transition-colors duration-150'
     : 'bg-white/92 hover:bg-white dark:bg-[#2a2a2d] dark:hover:bg-[#323236] border border-black/[0.08] hover:border-black/[0.15] dark:border-white/[0.11] dark:hover:border-white/[0.19] shadow-2xs transition-colors duration-150';
 
+  const hasMixedMediaAndFiles =
+    selectionSummary.mediaCount > 0 && selectionSummary.fileCount > 0;
+  const hasAnyVideo = inlineMedia.some(
+    (att) => getAttachmentPreviewKind(att) === 'video'
+  );
+  const summaryLabel =
+    selectionSummary.fileCount === 0
+      ? hasAnyVideo
+        ? tr(
+            `${selectionSummary.totalCount} 项媒体`,
+            `${selectionSummary.totalCount} media`
+          )
+        : tr(
+            `${selectionSummary.totalCount} 张照片`,
+            `${selectionSummary.totalCount} photos`
+          )
+      : tr(
+          `${selectionSummary.totalCount} 个附件`,
+          `${selectionSummary.totalCount} attachments`
+        );
+
+  const mediaOnlyLabel = hasAnyVideo
+    ? tr('仅媒体', 'Media only')
+    : tr('仅照片', 'Photos only');
+
   let imageCounter = 0;
   let videoCounter = 0;
 
@@ -135,6 +303,7 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
       data-allhub-attachment-placement={
         isBubbleTray ? 'zcode-below-bubble' : variant
       }
+      data-allhub-attachment-selecting={isSelecting ? '1' : undefined}
       onContextMenu={onContextMenu}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -146,6 +315,143 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
           : ''
       } ${className}`}
     >
+      {supportsBatchActions && (
+        <div
+          data-allhub-attachment-batch-bar="1"
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          className={`flex flex-wrap items-center ${rowAlignCls} gap-1.5 ${containerWidthCls} max-w-full text-[11px] select-none`}
+        >
+          {isSelecting ? (
+            <div className="inline-flex flex-wrap items-center gap-1 px-2 py-1 rounded-full bg-white/95 dark:bg-[#2a2a2e] border border-tg-accent/35 dark:border-tg-accent/45 shadow-2xs max-w-full">
+              <span className="font-medium text-[#1d1d1f] dark:text-tg-text tabular-nums px-1">
+                {tr(
+                  `已选 ${selectionSummary.selectedCount}/${selectionSummary.totalCount}`,
+                  `${selectionSummary.selectedCount}/${selectionSummary.totalCount} selected`
+                )}
+                {selectionSummary.selectedSize > 0
+                  ? ` · ${formatTGBytes(selectionSummary.selectedSize)}`
+                  : ''}
+              </span>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedKeys((prev) =>
+                    toggleSelectAllAttachmentKeys(
+                      pruneSelectedAttachmentKeys(prev, selectionItems),
+                      selectionItems
+                    )
+                  )
+                }
+                className="px-2 py-0.5 rounded-full text-[11px] font-medium text-[#4a4a4f] hover:text-[#1d1d1f] hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.10] transition-colors cursor-pointer"
+              >
+                {selectionSummary.allSelected
+                  ? tr('取消全选', 'Clear')
+                  : tr('全选', 'All')}
+              </button>
+
+              {hasMixedMediaAndFiles && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedKeys((prev) =>
+                      toggleSelectMediaAttachmentKeys(
+                        pruneSelectedAttachmentKeys(prev, selectionItems),
+                        selectionItems
+                      )
+                    )
+                  }
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                    selectionSummary.allMediaSelected
+                      ? 'bg-tg-accent/15 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft'
+                      : 'text-[#4a4a4f] hover:text-[#1d1d1f] hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.10]'
+                  }`}
+                >
+                  {mediaOnlyLabel}
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={downloadingBatch || selectionSummary.selectedCount === 0}
+                onClick={() =>
+                  void handleTriggerBatchDownload(
+                    selectionSummary.selectedItems,
+                    true
+                  )
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-tg-accent hover:bg-tg-accent-hover disabled:opacity-45 text-white text-[11px] font-medium transition-colors cursor-pointer disabled:cursor-not-allowed"
+              >
+                {downloadingBatch ? (
+                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                ) : (
+                  <Download className="w-3 h-3 shrink-0" />
+                )}
+                <span>
+                  {downloadingBatch
+                    ? tr('下载中...', 'Saving...')
+                    : tr(
+                        `下载 (${selectionSummary.selectedCount})`,
+                        `Download (${selectionSummary.selectedCount})`
+                      )}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExitSelection}
+                title={tr('退出选择 (Esc)', 'Cancel selection (Esc)')}
+                aria-label={tr('退出选择', 'Cancel selection')}
+                className="w-5 h-5 rounded-full inline-flex items-center justify-center text-[#86868b] hover:text-[#1d1d1f] hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.10] transition-colors cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          ) : (
+            <div className="inline-flex flex-wrap items-center gap-1.5 text-[#73737a] dark:text-tg-subtle">
+              <span className="tabular-nums">
+                {summaryLabel}
+                {selectionSummary.totalSize > 0
+                  ? ` · ${formatTGBytes(selectionSummary.totalSize)}`
+                  : ''}
+              </span>
+
+              <button
+                type="button"
+                data-allhub-attachment-select-btn="1"
+                onClick={() => setSelectionMode(true)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/[0.045] hover:bg-black/[0.085] dark:bg-white/[0.07] dark:hover:bg-white/[0.13] text-[#3a3a3f] dark:text-tg-text/90 font-medium transition-colors cursor-pointer"
+              >
+                <CheckSquare className="w-3 h-3 opacity-80 shrink-0" />
+                <span>{tr('选择', 'Select')}</span>
+              </button>
+
+              <button
+                type="button"
+                data-allhub-attachment-download-all="1"
+                disabled={downloadingBatch}
+                onClick={() =>
+                  void handleTriggerBatchDownload(selectionItems, false)
+                }
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-tg-accent/12 hover:bg-tg-accent/20 dark:bg-tg-accent/22 dark:hover:bg-tg-accent/32 text-tg-accent-ink dark:text-tg-accent-soft font-medium disabled:opacity-55 transition-colors cursor-pointer disabled:cursor-wait"
+              >
+                {downloadingBatch ? (
+                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                ) : (
+                  <Download className="w-3 h-3 shrink-0" />
+                )}
+                <span>
+                  {downloadingBatch
+                    ? tr('打包中...', 'Preparing...')
+                    : tr('一键下载', 'Download All')}
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {inlineMedia.length > 0 && (
         <div
           data-allhub-inline-images-layout="zcode-tray"
@@ -156,7 +462,7 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
               : undefined
           }
           className={`flex flex-wrap items-start ${rowAlignCls} gap-2 ${containerWidthCls} max-w-full ${
-            isDetail ? 'overflow-y-auto attachment-tray-scroll py-0.5 pr-1' : ''
+            isDetail ? 'overflow-y-auto attachment-tray-scroll p-1 -mx-1' : ''
           }`}
         >
           {inlineMedia.map((att) => {
@@ -166,6 +472,8 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
             const downloadUrl = api.getAttachmentUrl(messageId, att.id, false);
             const canPreview = Boolean(onPreviewAttachment);
             const isLoaded = Boolean(loadedImageIds[att.id]);
+            const itemKey = buildAttachmentSelectionKey(messageId, att.id);
+            const isSelected = effectiveSelectedKeys.has(itemKey);
             const sizeLabel =
               att.size > 0
                 ? formatTGBytes(att.size)
@@ -184,6 +492,7 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                 key={att.id}
                 data-bubble-image-order={isVideo ? undefined : order}
                 data-bubble-video-order={isVideo ? order : undefined}
+                data-attachment-selected={isSelected ? '1' : undefined}
                 style={
                   isVideo
                     ? {
@@ -205,13 +514,23 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                   isVideo ? 'group/attvid' : 'group/attimg'
                 } relative shrink-0 max-w-full overflow-hidden ${mediaCardSurfaceCls} ${
                   isVideo ? 'bg-slate-900/95 dark:bg-black/80' : ''
+                } ${
+                  isSelected
+                    ? 'ring-2 ring-tg-accent border-tg-accent/70 dark:border-tg-accent'
+                    : ''
                 }`}
               >
                 <a
                   href={canPreview ? inlineUrl : downloadUrl}
-                  download={canPreview ? undefined : att.filename}
+                  download={canPreview || isSelecting ? undefined : att.filename}
                   data-privacy="media"
                   onClick={(e) => {
+                    if (isSelecting) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleToggleItemSelection(itemKey, e.shiftKey);
+                      return;
+                    }
                     if (canPreview && onPreviewAttachment) {
                       e.preventDefault();
                       onPreviewAttachment(att);
@@ -220,7 +539,12 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                     handleAttachmentLinkClick(e, messageId, att.id, att.filename);
                   }}
                   title={
-                    canPreview
+                    isSelecting
+                      ? `${fullBadgeText} · ${att.filename} (${sizeLabel}) · ${tr(
+                          '点击选中或取消（按住 Shift 连选）',
+                          'Click to toggle selection (Shift+click for range)'
+                        )}`
+                      : canPreview
                       ? isVideo
                         ? `${fullBadgeText} · ${att.filename} (${sizeLabel}) · ${tr(
                             '点击播放视频',
@@ -236,12 +560,16 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                         )}`
                   }
                   aria-label={
-                    canPreview
+                    isSelecting
+                      ? `${tr('选择附件', 'Select')} ${fullBadgeText} ${att.filename}`
+                      : canPreview
                       ? `${fullBadgeText} ${att.filename} (${sizeLabel})`
                       : `${tr('下载附件', 'Download')} ${fullBadgeText} ${att.filename}`
                   }
                   className={`relative block h-full w-full overflow-hidden ${
-                    canPreview
+                    isSelecting
+                      ? 'cursor-pointer'
+                      : canPreview
                       ? isVideo
                         ? 'cursor-pointer'
                         : 'cursor-zoom-in'
@@ -302,9 +630,11 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                           minWidth: '100%',
                           maxWidth: traySizing.imageMaxWidthCss,
                         }}
-                        className={`block h-full w-auto max-w-full object-cover transition-[opacity,filter] duration-150 group-hover/attimg:brightness-[1.04] ${
-                          isLoaded ? 'opacity-100' : 'opacity-0'
-                        }`}
+                        className={`block h-full w-auto max-w-full object-cover transition-[opacity,filter] duration-150 ${
+                          isSelected
+                            ? 'brightness-[0.94]'
+                            : 'group-hover/attimg:brightness-[1.04]'
+                        } ${isLoaded ? 'opacity-100' : 'opacity-0'}`}
                       />
                     </>
                   )}
@@ -321,27 +651,74 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                   </span>
                 </a>
 
-                <a
-                  href={downloadUrl}
-                  download={att.filename}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleAttachmentLinkClick(e, messageId, att.id, att.filename);
-                  }}
-                  title={tr('下载原文件', 'Download original file')}
-                  aria-label={tr('下载原文件', 'Download original file')}
-                  className={`absolute bg-slate-950/60 hover:bg-slate-950/82 border border-white/15 text-white backdrop-blur-xs flex items-center justify-center opacity-0 pointer-events-none ${
-                    compactOverlay
-                      ? 'top-1 right-1 w-5 h-5 rounded-[6px]'
-                      : 'top-1.5 right-1.5 w-6 h-6 rounded-[8px]'
-                  } ${
-                    isVideo
-                      ? 'group-hover/attvid:opacity-100 group-hover/attvid:pointer-events-auto'
-                      : 'group-hover/attimg:opacity-100 group-hover/attimg:pointer-events-auto'
-                  } focus-visible:opacity-100 focus-visible:pointer-events-auto transition-opacity`}
-                >
-                  <Download className={compactOverlay ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
-                </a>
+                {supportsBatchActions && (
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={isSelected}
+                    aria-label={
+                      isSelected
+                        ? `${tr('取消选择', 'Deselect')} ${att.filename}`
+                        : `${tr('选择', 'Select')} ${att.filename}`
+                    }
+                    title={tr('勾选此附件（按住 Shift 连选）', 'Select attachment (Shift+click for range)')}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleToggleItemSelection(itemKey, e.shiftKey);
+                    }}
+                    className={`absolute z-10 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
+                      compactOverlay
+                        ? 'top-1 left-1 w-4.5 h-4.5'
+                        : 'top-1.5 left-1.5 w-5 h-5'
+                    } ${
+                      isSelected
+                        ? 'bg-tg-accent border-white/90 text-white opacity-100 shadow-xs'
+                        : isSelecting
+                        ? 'bg-slate-950/48 hover:bg-slate-950/72 border-white/85 text-transparent opacity-100 backdrop-blur-[2px]'
+                        : `bg-slate-950/45 hover:bg-slate-950/72 border-white/80 text-transparent backdrop-blur-[2px] opacity-0 pointer-events-none ${
+                            isVideo
+                              ? 'group-hover/attvid:opacity-100 group-hover/attvid:pointer-events-auto'
+                              : 'group-hover/attimg:opacity-100 group-hover/attimg:pointer-events-auto'
+                          } focus-visible:opacity-100 focus-visible:pointer-events-auto`
+                    }`}
+                  >
+                    {isSelected && (
+                      <Check
+                        className={
+                          compactOverlay
+                            ? 'w-2.5 h-2.5 stroke-[3]'
+                            : 'w-3 h-3 stroke-[3]'
+                        }
+                      />
+                    )}
+                  </button>
+                )}
+
+                {!isSelecting && (
+                  <a
+                    href={downloadUrl}
+                    download={att.filename}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleAttachmentLinkClick(e, messageId, att.id, att.filename);
+                    }}
+                    title={tr('下载原文件', 'Download original file')}
+                    aria-label={tr('下载原文件', 'Download original file')}
+                    className={`absolute bg-slate-950/60 hover:bg-slate-950/82 border border-white/15 text-white backdrop-blur-xs flex items-center justify-center opacity-0 pointer-events-none ${
+                      compactOverlay
+                        ? 'top-1 right-1 w-5 h-5 rounded-[6px]'
+                        : 'top-1.5 right-1.5 w-6 h-6 rounded-[8px]'
+                    } ${
+                      isVideo
+                        ? 'group-hover/attvid:opacity-100 group-hover/attvid:pointer-events-auto'
+                        : 'group-hover/attimg:opacity-100 group-hover/attimg:pointer-events-auto'
+                    } focus-visible:opacity-100 focus-visible:pointer-events-auto transition-opacity`}
+                  >
+                    <Download className={compactOverlay ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
+                  </a>
+                )}
               </div>
             );
           })}
@@ -358,9 +735,13 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
             const previewKind = getAttachmentPreviewKind(att);
             const downloadUrl = api.getAttachmentUrl(messageId, att.id, false);
             const canPreview = Boolean(previewKind && onPreviewAttachment);
+            const itemKey = buildAttachmentSelectionKey(messageId, att.id);
+            const isSelected = effectiveSelectedKeys.has(itemKey);
             const sizeText =
               att.size > 0 ? formatTGBytes(att.size) : tr('未知大小', 'Unknown size');
-            const actionHint = canPreview
+            const actionHint = isSelecting
+              ? tr('点击选中或取消（按住 Shift 连选）', 'Click to toggle selection')
+              : canPreview
               ? previewKind === 'video'
                 ? tr('点击播放视频', 'Click to play video')
                 : tr('点击预览附件', 'Click to preview')
@@ -370,12 +751,23 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
               <div
                 key={att.id}
                 data-allhub-attachment-pill="1"
-                className={`group/attfile inline-flex items-center h-[30px] rounded-full ${filePillSurfaceCls} max-w-full overflow-hidden`}
+                data-attachment-selected={isSelected ? '1' : undefined}
+                className={`group/attfile inline-flex items-center h-[30px] rounded-full ${
+                  isSelected
+                    ? 'bg-tg-accent/[0.10] dark:bg-tg-accent/[0.22] border border-tg-accent/65 dark:border-tg-accent/75 shadow-2xs transition-colors duration-150'
+                    : filePillSurfaceCls
+                } max-w-full overflow-hidden`}
               >
                 <a
                   href={downloadUrl}
-                  download={canPreview ? undefined : att.filename}
+                  download={canPreview || isSelecting ? undefined : att.filename}
                   onClick={(e) => {
+                    if (isSelecting) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleToggleItemSelection(itemKey, e.shiftKey);
+                      return;
+                    }
                     if (canPreview && onPreviewAttachment) {
                       e.preventDefault();
                       onPreviewAttachment(att);
@@ -384,8 +776,22 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                     handleAttachmentLinkClick(e, messageId, att.id, att.filename);
                   }}
                   title={`${att.filename} · ${chipMeta.extLabel} · ${sizeText} · ${actionHint}`}
-                  className="inline-flex items-center gap-1.5 pl-2.5 pr-1 h-full min-w-0 cursor-pointer"
+                  className={`inline-flex items-center gap-1.5 ${
+                    isSelecting ? 'pl-2 pr-2.5' : 'pl-2.5 pr-1'
+                  } h-full min-w-0 cursor-pointer`}
                 >
+                  {isSelecting && (
+                    <span
+                      aria-hidden="true"
+                      className={`w-4 h-4 rounded-full flex items-center justify-center border shrink-0 transition-colors ${
+                        isSelected
+                          ? 'bg-tg-accent border-tg-accent text-white'
+                          : 'border-black/25 dark:border-white/30 bg-white/80 dark:bg-black/25'
+                      }`}
+                    >
+                      {isSelected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                    </span>
+                  )}
                   <AttachmentFileIcon
                     filename={att.filename}
                     contentType={att.content_type}
@@ -399,19 +805,21 @@ export const MessageAttachmentTray: React.FC<MessageAttachmentTrayProps> = ({
                   </span>
                 </a>
 
-                <a
-                  href={downloadUrl}
-                  download={att.filename}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleAttachmentLinkClick(e, messageId, att.id, att.filename);
-                  }}
-                  title={`${tr('下载原文件', 'Download original file')} (${sizeText})`}
-                  aria-label={`${tr('下载原文件', 'Download original file')} ${att.filename}`}
-                  className="mr-1 w-[22px] h-[22px] rounded-full flex items-center justify-center text-[#86868b] hover:text-tg-accent-ink hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-tg-accent-soft dark:hover:bg-white/[0.10] shrink-0 transition-colors"
-                >
-                  <Download className="w-3 h-3" />
-                </a>
+                {!isSelecting && (
+                  <a
+                    href={downloadUrl}
+                    download={att.filename}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleAttachmentLinkClick(e, messageId, att.id, att.filename);
+                    }}
+                    title={`${tr('下载原文件', 'Download original file')} (${sizeText})`}
+                    aria-label={`${tr('下载原文件', 'Download original file')} ${att.filename}`}
+                    className="mr-1 w-[22px] h-[22px] rounded-full flex items-center justify-center text-[#86868b] hover:text-tg-accent-ink hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-tg-accent-soft dark:hover:bg-white/[0.10] shrink-0 transition-colors"
+                  >
+                    <Download className="w-3 h-3" />
+                  </a>
+                )}
               </div>
             );
           })}

@@ -922,7 +922,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-0.5 shrink-0 desktop-no-drag">
+        <div className="flex items-center gap-0.5 shrink-0">
 
           <button
             onClick={onToggleTheme}

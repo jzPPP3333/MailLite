@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import {
-  AlertCircle, Archive, ArchiveRestore, ArrowUp, Ban, Bell, BellOff, Check, CheckCheck,
+  AlertCircle, Archive, ArchiveRestore, ArrowUp, Ban, Bell, BellOff, Check, CheckCheck, CheckSquare,
   Download, FolderPlus, KeyRound, Link2, MoreVertical, Paperclip, Pencil, Pin, PinOff,
   Radio, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Star,
 } from 'lucide-react';
@@ -73,12 +73,15 @@ interface TelegramSenderRowProps {
   onOpenContextMenu: (e: React.MouseEvent, thread: SenderThread) => void;
   onMarkSenderRead: (senderKey: string) => void;
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
+  selectionMode?: boolean;
+  checked?: boolean;
+  onToggleSelect?: (senderKey: string, shiftKey: boolean) => void;
 }
 
 export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
   item, selected, isSwiped, primaryFolder, groupSortMode, accounts = [], accountsCount,
   accountScopeId, onSelectChat, onPrefetchChat, onSwipeChange, onOpenContextMenu,
-  onMarkSenderRead, onPrefAction,
+  onMarkSenderRead, onPrefAction, selectionMode = false, checked = false, onToggleSelect,
 }) => {
   const { tr } = useI18n();
   const touchStartRef = useRef<{ x: number; y: number; key: string } | null>(null);
@@ -205,6 +208,13 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
         data-dock-item="1"
         data-tg-selected={selected ? '1' : undefined}
         data-tg-pinned={item.is_pinned ? '1' : undefined}
+        data-tg-thread-selection={selectionMode ? '1' : undefined}
+        data-tg-thread-checked={selectionMode && checked ? '1' : undefined}
+        onMouseDown={(e) => {
+          if ((selectionMode || e.metaKey || e.ctrlKey || e.shiftKey) && e.shiftKey) {
+            e.preventDefault();
+          }
+        }}
         onContextMenu={(e) => onOpenContextMenu(e, item)}
         onPointerDown={(e) => {
           if (e.button === 0 && !selected && !isSwiped) {
@@ -250,10 +260,36 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
           if (dy < 30 && dx < -48) onSwipeChange(item.sender_key);
           else if (dy < 30 && dx > 36 && isSwiped) onSwipeChange(null);
         }}
-        onClick={() => {
+        onClick={(e) => {
+          if (selectionMode) {
+            e.preventDefault();
+            if (e.shiftKey) {
+              try {
+                window.getSelection()?.removeAllRanges();
+              } catch {
+                // ignore
+              }
+            }
+            onToggleSelect?.(item.sender_key, e.shiftKey);
+            return;
+          }
           if (isSwiped) {
             onSwipeChange(null);
             return;
+          }
+          if (e.metaKey || e.ctrlKey || e.shiftKey) {
+            if (onToggleSelect) {
+              e.preventDefault();
+              if (e.shiftKey) {
+                try {
+                  window.getSelection()?.removeAllRanges();
+                } catch {
+                  // ignore
+                }
+              }
+              onToggleSelect(item.sender_key, e.shiftKey);
+              return;
+            }
           }
           onSelectChat({
             kind: 'sender',
@@ -264,8 +300,31 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
         }}
         className={`tg-chat-row flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer ${
           isSwiped ? '-translate-x-36 md:translate-x-0' : ''
+        } ${
+          selectionMode
+            ? `select-none ${checked ? 'bg-tg-accent/10 ring-1 ring-tg-accent/40 dark:bg-tg-accent/16' : 'hover:bg-black/[0.03] dark:hover:bg-white/[0.05]'}`
+            : ''
         }`}
       >
+        {selectionMode && (
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={checked}
+            aria-label={checked ? tr('取消选择会话', 'Deselect chat') : tr('选择会话', 'Select chat')}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSelect?.(item.sender_key, e.shiftKey);
+            }}
+            className={`shrink-0 w-[18px] h-[18px] rounded-full border-[1.5px] flex items-center justify-center transition-colors cursor-pointer ${
+              checked
+                ? 'bg-tg-accent border-tg-accent text-white'
+                : 'border-black/25 dark:border-white/30 bg-transparent hover:border-tg-accent'
+            }`}
+          >
+            {checked && <Check className="w-3 h-3 stroke-[3]" />}
+          </button>
+        )}
         {/* 优先匹配零外联离线品牌矢量图标，官方反馈 Bot 叠加认证蓝勾，其余未命中则回退人物圆头像 / 订阅圆角方形渐变头像 */}
         <div className="relative shrink-0">
           <SenderAvatar
@@ -375,7 +434,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
 
             <div
               onClick={(e) => e.stopPropagation()}
-              className="tg-chat-row-actions hidden md:flex items-center gap-0.5 pl-4 absolute right-0 top-1/2 -translate-y-1/2 z-10"
+              className={`${selectionMode ? 'hidden' : 'hidden md:flex'} tg-chat-row-actions items-center gap-0.5 pl-4 absolute right-0 top-1/2 -translate-y-1/2 z-10`}
             >
               {item.unread_count > 0 && (
                 <button
@@ -525,7 +584,10 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
   prev.onSwipeChange === next.onSwipeChange &&
   prev.onOpenContextMenu === next.onOpenContextMenu &&
   prev.onMarkSenderRead === next.onMarkSenderRead &&
-  prev.onPrefAction === next.onPrefAction
+  prev.onPrefAction === next.onPrefAction &&
+  prev.selectionMode === next.selectionMode &&
+  prev.checked === next.checked &&
+  prev.onToggleSelect === next.onToggleSelect
 );
 
 interface TelegramChannelRowProps {
@@ -852,12 +914,13 @@ interface TelegramChatContextMenuProps {
   onOpenCreateFolder: (initialSenderKey?: string) => void;
   onMarkSenderRead: (senderKey: string) => void;
   onEditSenderAlias?: (thread: SenderThread) => void;
+  onSelectForBatch?: (thread: SenderThread) => void;
 }
 
 export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = ({
   ctxMenu, customFolders, onClose, onPrefAction, onEditFolder,
   onToggleFolderMembership, onOpenCreateFolder, onMarkSenderRead,
-  onEditSenderAlias,
+  onEditSenderAlias, onSelectForBatch,
 }) => {
   const { tr } = useI18n();
   const thread = ctxMenu.thread;
@@ -872,6 +935,20 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
       onClick={(e) => e.stopPropagation()}
       className="fixed z-50 w-58 max-h-[82vh] overflow-y-auto p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in"
     >
+      {onSelectForBatch && (
+        <button
+          type="button"
+          onClick={() => {
+            onSelectForBatch(thread);
+            onClose();
+          }}
+          className={menuItemCls}
+        >
+          <CheckSquare className="w-3.5 h-3.5 text-tg-accent" />
+          <span>{tr('多选此会话', 'Select chat')}</span>
+        </button>
+      )}
+
       <button
         type="button"
         onClick={() => {

@@ -692,6 +692,145 @@ func (c *DesktopController) SaveAttachment(_ context.Context, filename string, d
 	return target, false, nil
 }
 
+func sanitizeDesktopBatchFilename(raw string, fallback string) string {
+	return server.SanitizeBatchAttachmentFilename(raw, fallback)
+}
+
+// writeUniqueAttachmentFile 将单个附件以原子排他方式写入目标目录，若遇同名文件自动追加 (1)/(2) 避免静默覆盖。
+func writeUniqueAttachmentFile(targetDir, filename string, data []byte) (string, error) {
+	safeName := sanitizeDesktopBatchFilename(filename, "attachment.bin")
+	ext := filepath.Ext(safeName)
+	base := strings.TrimSuffix(safeName, ext)
+
+	for seq := 0; seq < 10000; seq++ {
+		candName := safeName
+		if seq > 0 {
+			candName = fmt.Sprintf("%s (%d)%s", base, seq, ext)
+		}
+		dest := filepath.Join(targetDir, candName)
+		f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err != nil {
+			if errors.Is(err, os.ErrExist) {
+				continue
+			}
+			return "", err
+		}
+		_, writeErr := f.Write(data)
+		closeErr := f.Close()
+		if writeErr != nil {
+			_ = os.Remove(dest)
+			return "", writeErr
+		}
+		if closeErr != nil {
+			_ = os.Remove(dest)
+			return "", closeErr
+		}
+		return dest, nil
+	}
+	return "", fmt.Errorf("目标目录中同名文件过多: %s", safeName)
+}
+
+func (c *DesktopController) saveAttachmentsIntoDir(ctx context.Context, targetDir string, files []server.HostAttachmentFile) (string, int, error) {
+	return c.saveAttachmentsIntoDirWithWriter(ctx, targetDir, files, writeUniqueAttachmentFile)
+}
+
+func (c *DesktopController) saveAttachmentsIntoDirWithWriter(
+	ctx context.Context,
+	targetDir string,
+	files []server.HostAttachmentFile,
+	writeFn func(dir, name string, data []byte) (string, error),
+) (string, int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", 0, err
+	}
+	info, err := os.Stat(targetDir)
+	if err != nil {
+		return "", 0, fmt.Errorf("目标保存目录不可访问: %w", err)
+	}
+	if !info.IsDir() {
+		return "", 0, errors.New("目标保存路径不是有效目录")
+	}
+
+	writtenPaths := make([]string, 0, len(files))
+	cleanup := func() {
+		for _, p := range writtenPaths {
+			_ = os.Remove(p)
+		}
+	}
+
+	for idx, item := range files {
+		if err := ctx.Err(); err != nil {
+			cleanup()
+			return "", 0, err
+		}
+		fallback := fmt.Sprintf("attachment-%d.bin", idx+1)
+		name := sanitizeDesktopBatchFilename(item.Filename, fallback)
+		savedPath, wErr := writeFn(targetDir, name, item.Data)
+		if wErr != nil {
+			cleanup()
+			return "", 0, fmt.Errorf("写入文件 %s 失败: %w", name, wErr)
+		}
+		writtenPaths = append(writtenPaths, savedPath)
+	}
+
+	firstSaved := ""
+	if len(writtenPaths) > 0 {
+		firstSaved = writtenPaths[0]
+		c.allowRevealPath(firstSaved)
+	}
+	return firstSaved, len(writtenPaths), nil
+}
+
+func (c *DesktopController) SaveAttachmentsToDir(ctx context.Context, files []server.HostAttachmentFile) (string, string, int, bool, error) {
+	if len(files) == 0 {
+		return "", "", 0, false, errors.New("没有可保存的附件")
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return "", "", 0, false, ctx.Err()
+	}
+
+	c.mu.RLock()
+	wailsApp := c.wailsApp
+	win := c.mainWin
+	lang := c.cfg.Language
+	c.mu.RUnlock()
+
+	if wailsApp == nil || wailsApp.Dialog == nil {
+		return "", "", 0, false, errors.New("桌面保存对话框未就绪")
+	}
+
+	title := fmt.Sprintf("选择附件保存文件夹（共 %d 个文件）", len(files))
+	if lang == "en" {
+		title = fmt.Sprintf("Choose Folder to Save %d Attachments", len(files))
+	}
+
+	dlg := wailsApp.Dialog.OpenFile().
+		SetTitle(title).
+		CanChooseFiles(false).
+		CanChooseDirectories(true).
+		CanCreateDirectories(true)
+	if win != nil {
+		dlg.AttachToWindow(win)
+	}
+	selectedDir, err := dlg.PromptForSingleSelection()
+	if err != nil {
+		return "", "", 0, false, err
+	}
+	targetDir := strings.TrimSpace(selectedDir)
+	if targetDir == "" {
+		return "", "", 0, true, nil
+	}
+
+	firstSaved, written, wErr := c.saveAttachmentsIntoDir(ctx, targetDir, files)
+	if wErr != nil {
+		return "", "", 0, false, wErr
+	}
+	return firstSaved, targetDir, written, false, nil
+}
+
 func hasUnsafeSchemeOrUNCPrefix(p string) bool {
 	if strings.Contains(p, "://") || strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, "//") {
 		return true

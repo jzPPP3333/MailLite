@@ -861,44 +861,633 @@ export function emitHostNavigateLocal(payload: HostNavigatePayload): void {
 
 function showHostDownloadToast(savedPath: string, isBackup = false): void {
   if (typeof document === 'undefined' || !savedPath) return;
-  const existing = document.getElementById('mh-host-download-toast');
-  if (existing) existing.remove();
-
-  const isEn = (localStorage.getItem('mh_lang') || '').toLowerCase() === 'en';
+  const isEn = isEnLocale();
   const fileName = savedPath.split(/[/\\]/).pop() || savedPath;
-
-  const toast = document.createElement('div');
-  toast.id = 'mh-host-download-toast';
-  toast.className =
-    'fixed right-5 bottom-5 z-[120] max-w-sm px-3.5 py-2.5 rounded-xl bg-slate-900/94 dark:bg-slate-800/95 text-white text-xs shadow-2xl border border-white/12 flex items-center gap-3 tg-pop-in';
-
-  const textSpan = document.createElement('span');
-  textSpan.className = 'truncate';
-  textSpan.textContent = isBackup
+  const label = isBackup
     ? isEn
       ? `Saved backup: ${fileName}`
       : `已保存备份包：${fileName}`
     : isEn
       ? `Saved: ${fileName}`
       : `已保存附件：${fileName}`;
+  showDownloadFeedbackToast({
+    message: label,
+    revealPath: savedPath,
+  });
+}
 
-  const revealBtn = document.createElement('button');
-  revealBtn.type = 'button';
-  revealBtn.className =
-    'shrink-0 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium cursor-pointer';
-  revealBtn.textContent = isEn ? 'Show in Folder' : '打开所在目录';
-  revealBtn.onclick = () => {
-    void revealHostPath(savedPath);
-    toast.remove();
-  };
+function showDownloadFeedbackToast(opts: {
+  message: string;
+  revealPath?: string;
+  tone?: 'default' | 'error';
+  durationMs?: number;
+}): void {
+  if (typeof document === 'undefined' || !opts.message) return;
+  const existing = document.getElementById('mh-host-download-toast');
+  if (existing) existing.remove();
 
+  const isEn = isEnLocale();
+  const isError = opts.tone === 'error';
+
+  const toast = document.createElement('div');
+  toast.id = 'mh-host-download-toast';
+  toast.className = isError
+    ? 'fixed right-5 bottom-5 z-[120] max-w-sm px-3.5 py-2.5 rounded-xl bg-rose-950/94 text-rose-100 text-xs shadow-2xl border border-rose-400/25 flex items-center gap-3 tg-pop-in'
+    : 'fixed right-5 bottom-5 z-[120] max-w-sm px-3.5 py-2.5 rounded-xl bg-slate-900/94 dark:bg-slate-800/95 text-white text-xs shadow-2xl border border-white/12 flex items-center gap-3 tg-pop-in';
+
+  const textSpan = document.createElement('span');
+  textSpan.className = 'truncate';
+  textSpan.textContent = opts.message;
   toast.appendChild(textSpan);
-  toast.appendChild(revealBtn);
+
+  if (!isError && opts.revealPath && isHostApp()) {
+    const revealBtn = document.createElement('button');
+    revealBtn.type = 'button';
+    revealBtn.className =
+      'shrink-0 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium cursor-pointer';
+    revealBtn.textContent = isEn ? 'Show in Folder' : '打开所在目录';
+    revealBtn.onclick = () => {
+      void revealHostPath(opts.revealPath!);
+      toast.remove();
+    };
+    toast.appendChild(revealBtn);
+  }
+
   document.body.appendChild(toast);
 
   window.setTimeout(() => {
     toast.remove();
-  }, 5500);
+  }, opts.durationMs ?? (isError ? 4500 : 5500));
+}
+
+export interface BatchAttachmentDownloadItem {
+  message_id: number;
+  attachment_id: number;
+  filename: string;
+}
+
+export interface BatchAttachmentDownloadResult {
+  ok: boolean;
+  cancelled?: boolean;
+  saved_count?: number;
+  skipped_count?: number;
+  saved_path?: string;
+  saved_dir?: string;
+  mode?: 'single' | 'dir' | 'zip' | 'web-single' | 'web-zip';
+  error?: string;
+}
+
+function parseContentDispositionFilename(raw: string | null): string {
+  if (!raw) return '';
+  const utf8Match = raw.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^"|"$/g, ''));
+    } catch {
+      // fallback to plain filename
+    }
+  }
+  const plainMatch = raw.match(/filename\s*=\s*(?:"([^"]+)"|([^;]+))/i);
+  const candidate = (plainMatch?.[1] || plainMatch?.[2] || '').trim();
+  return candidate.replace(/^"|"$/g, '');
+}
+
+function triggerBrowserUrlDownload(url: string, filename: string): void {
+  if (typeof document === 'undefined') return;
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
+async function postHostBatchAttachmentsSave(
+  payload: Record<string, unknown>,
+  archiveName: string,
+  isEn: boolean
+): Promise<BatchAttachmentDownloadResult> {
+  try {
+    const res = await fetch('/api/host/save-attachments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const errMsg = await resolveBatchFetchError(
+        res,
+        isEn,
+        'Batch save failed',
+        '批量保存失败'
+      );
+      showDownloadFeedbackToast({ message: errMsg, tone: 'error' });
+      return { ok: false, error: errMsg };
+    }
+    const data = await res.json().catch(() => ({}));
+    const cancelled = Boolean(data.cancelled);
+    const savedCount = Number(data.saved_count || 0);
+    const skippedCount = Number(data.skipped_count || 0);
+    const savedPath = String(data.saved_path || '');
+    const savedDir = String(data.saved_dir || '');
+    const mode = (data.mode || 'dir') as BatchAttachmentDownloadResult['mode'];
+
+    if (!cancelled && savedCount > 0) {
+      const folderName = savedDir ? savedDir.split(/[/\\]/).pop() || savedDir : '';
+      const fileName = savedPath ? savedPath.split(/[/\\]/).pop() || savedPath : '';
+      const skipSuffix =
+        skippedCount > 0
+          ? isEn
+            ? ` (${skippedCount} skipped)`
+            : `（跳过 ${skippedCount} 个不可用）`
+          : '';
+      let msg = '';
+      if (mode === 'dir' && folderName) {
+        msg = isEn
+          ? `Saved ${savedCount} files to ${folderName}${skipSuffix}`
+          : `已保存 ${savedCount} 个附件到「${folderName}」${skipSuffix}`;
+      } else if (mode === 'zip' && savedPath) {
+        const zipName = fileName || archiveName;
+        msg = isEn
+          ? `Saved ${savedCount} files as ${zipName}${skipSuffix}`
+          : `已打包保存 ${savedCount} 个附件：${zipName}${skipSuffix}`;
+      } else if (mode === 'single' && fileName) {
+        msg = isEn
+          ? `Saved: ${fileName}${skipSuffix}`
+          : `已保存附件：${fileName}${skipSuffix}`;
+      } else {
+        msg = isEn
+          ? `Saved ${savedCount} files${skipSuffix}`
+          : `已保存 ${savedCount} 个附件${skipSuffix}`;
+      }
+      showDownloadFeedbackToast({
+        message: msg,
+        revealPath: savedPath || undefined,
+      });
+    }
+
+    return {
+      ok: true,
+      cancelled,
+      saved_count: savedCount,
+      skipped_count: skippedCount,
+      saved_path: savedPath,
+      saved_dir: savedDir,
+      mode,
+    };
+  } catch (err: unknown) {
+    const errMsg =
+      err instanceof Error
+        ? err.message
+        : isEn
+          ? 'Failed to save attachments'
+          : '批量保存附件失败';
+    showDownloadFeedbackToast({ message: errMsg, tone: 'error' });
+    return { ok: false, error: errMsg };
+  }
+}
+
+/**
+ * 统一多附件一键下载入口：
+ * - 单选 1 个附件：直接下载原文件（Web 原生 <a download> / 桌面端单文件另存为），不套多余 ZIP 壳；
+ * - 多选 ≥2 个附件：桌面宿主模式调用原生目录选择器直接落盘原文件（自动去重防覆盖并支持一键定位）；
+ *   Web 浏览器模式调用 /api/attachments/batch-download 一次性打包 ZIP 下载，绕开浏览器多文件弹窗拦截。
+ */
+export async function downloadAttachmentsBatch(
+  rawItems: readonly BatchAttachmentDownloadItem[],
+  options?: { archiveName?: string }
+): Promise<BatchAttachmentDownloadResult> {
+  const isEn = isEnLocale();
+  const seen = new Set<string>();
+  const items: BatchAttachmentDownloadItem[] = [];
+  for (const it of rawItems) {
+    if (!it || it.message_id <= 0 || it.attachment_id <= 0) continue;
+    const key = `${it.message_id}:${it.attachment_id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({
+      message_id: it.message_id,
+      attachment_id: it.attachment_id,
+      filename: (it.filename || '').trim() || `attachment-${it.attachment_id}.bin`,
+    });
+  }
+
+  if (items.length === 0) {
+    return {
+      ok: false,
+      error: isEn ? 'Please select at least one attachment' : '请至少选择一个附件',
+    };
+  }
+
+  // 单项直下原文件
+  if (items.length === 1) {
+    const only = items[0];
+    if (isHostApp()) {
+      const res = await saveHostAttachment(
+        only.message_id,
+        only.attachment_id,
+        only.filename
+      );
+      if (res.ok && !res.cancelled && res.saved_path) {
+        showHostDownloadToast(res.saved_path);
+      } else if (!res.ok && res.error) {
+        showDownloadFeedbackToast({ message: res.error, tone: 'error' });
+      }
+      return {
+        ok: res.ok,
+        cancelled: res.cancelled,
+        saved_count: res.ok && !res.cancelled ? 1 : 0,
+        saved_path: res.saved_path,
+        mode: 'single',
+        error: res.error,
+      };
+    }
+    triggerBrowserUrlDownload(
+      `/api/messages/${only.message_id}/attachments/${only.attachment_id}`,
+      only.filename
+    );
+    return { ok: true, saved_count: 1, mode: 'web-single' };
+  }
+
+  const archiveName =
+    (options?.archiveName || '').trim() || `maillite-attachments-${items.length}.zip`;
+
+  // 桌面原生宿主模式：弹出目录选择器直接保存原文件（或自动降级保存 ZIP）
+  if (isHostApp()) {
+    return postHostBatchAttachmentsSave(
+      {
+        items,
+        archive_name: archiveName,
+      },
+      archiveName,
+      isEn
+    );
+  }
+
+  // 普通浏览器模式：调用流式 ZIP 打包接口，一次性触发下载
+  try {
+    const res = await fetch('/api/attachments/batch-download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: items.map(({ message_id, attachment_id }) => ({
+          message_id,
+          attachment_id,
+        })),
+        archive_name: archiveName,
+      }),
+    });
+    if (!res.ok) {
+      const errMsg = await resolveBatchFetchError(
+        res,
+        isEn,
+        'Batch download failed',
+        '批量下载失败'
+      );
+      showDownloadFeedbackToast({ message: errMsg, tone: 'error' });
+      return { ok: false, error: errMsg };
+    }
+    const parsed = await downloadZipResponseWithToast(res, archiveName, items.length);
+
+    const skipSuffix =
+      parsed.skippedCount > 0
+        ? isEn
+          ? ` (${parsed.skippedCount} skipped)`
+          : `（跳过 ${parsed.skippedCount} 个不可用）`
+        : '';
+    showDownloadFeedbackToast({
+      message: isEn
+        ? `Downloading ${parsed.includedCount} attachments (ZIP)${skipSuffix}`
+        : `已开始下载 ${parsed.includedCount} 个附件（ZIP）${skipSuffix}`,
+      durationMs: 4000,
+    });
+
+    return {
+      ok: true,
+      saved_count: parsed.includedCount,
+      skipped_count: parsed.skippedCount,
+      mode: 'web-zip',
+    };
+  } catch (err: unknown) {
+    const errMsg =
+      err instanceof Error
+        ? err.message
+        : isEn
+          ? 'Batch download failed'
+          : '批量下载附件失败';
+    showDownloadFeedbackToast({ message: errMsg, tone: 'error' });
+    return { ok: false, error: errMsg };
+  }
+}
+
+function dedupePositiveMessageIds(messageIds: readonly number[]): number[] {
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const raw of messageIds) {
+    const id = Number(raw);
+    if (!Number.isFinite(id) || id <= 0 || !Number.isInteger(id)) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+async function resolveBatchFetchError(
+  res: Response,
+  isEn: boolean,
+  fallbackEn: string,
+  fallbackZh: string
+): Promise<string> {
+  const data = (await res.json().catch(() => ({}))) as { error?: unknown };
+  const serverError = typeof data?.error === 'string' ? data.error.trim() : '';
+  if (serverError) return serverError;
+  return isEn ? `${fallbackEn} (${res.status})` : `${fallbackZh} (${res.status})`;
+}
+
+async function downloadZipResponseWithToast(
+  res: Response,
+  fallbackArchiveName: string,
+  fallbackIncludedCount: number
+): Promise<{ includedCount: number; skippedCount: number }> {
+  const blob = await res.blob();
+  const resolvedName =
+    parseContentDispositionFilename(res.headers.get('Content-Disposition')) ||
+    fallbackArchiveName;
+  const includedHeader = res.headers.get('X-Batch-Included-Count');
+  const skippedHeader = res.headers.get('X-Batch-Skipped-Count');
+  const parsedIncluded =
+    includedHeader != null && includedHeader !== '' ? Number(includedHeader) : Number.NaN;
+  const includedCount = Number.isFinite(parsedIncluded) ? parsedIncluded : fallbackIncludedCount;
+  const skippedCount = Number(skippedHeader || 0) || 0;
+
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    triggerBrowserUrlDownload(objectUrl, resolvedName);
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+  }
+  return { includedCount, skippedCount };
+}
+
+/**
+ * 批量导出邮件为 .eml：
+ * - 单封：复用单封 .eml 导出（桌面端原生另存为 / Web 直下 raw）；
+ * - 多封：桌面宿主模式调用 /api/host/save-messages-eml 走原生文件/目录保存对话框；
+ *   Web 模式调用 /api/messages/batch-eml 一次性打包 ZIP 下载并反馈导出数与跳过数。
+ */
+export async function downloadMessagesEMLBatch(
+  messageIds: readonly number[],
+  options?: { archiveName?: string }
+): Promise<BatchAttachmentDownloadResult> {
+  const isEn = isEnLocale();
+  const uniqueIds = dedupePositiveMessageIds(messageIds);
+  if (uniqueIds.length === 0) {
+    return {
+      ok: false,
+      error: isEn ? 'Please select at least one message' : '请至少选择一封邮件',
+    };
+  }
+
+  if (uniqueIds.length === 1) {
+    const onlyId = uniqueIds[0];
+    const filename = `maillite-${onlyId}.eml`;
+    if (isHostApp()) {
+      const res = await saveHostAttachment(onlyId, 0, filename, true);
+      if (res.ok && !res.cancelled && res.saved_path) {
+        showHostDownloadToast(res.saved_path);
+      } else if (!res.ok && res.error) {
+        showDownloadFeedbackToast({ message: res.error, tone: 'error' });
+      }
+      return {
+        ok: res.ok,
+        cancelled: res.cancelled,
+        saved_count: res.ok && !res.cancelled ? 1 : 0,
+        saved_path: res.saved_path,
+        mode: 'single',
+        error: res.error,
+      };
+    }
+    triggerBrowserUrlDownload(`/api/messages/${onlyId}/raw`, filename);
+    return { ok: true, saved_count: 1, mode: 'web-single' };
+  }
+
+  const archiveName =
+    (options?.archiveName || '').trim() || `maillite-emails-${uniqueIds.length}.zip`;
+
+  if (isHostApp()) {
+    try {
+      const res = await fetch('/api/host/save-messages-eml', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ids: uniqueIds,
+          archive_name: archiveName,
+        }),
+      });
+      if (!res.ok) {
+        const errMsg = await resolveBatchFetchError(
+          res,
+          isEn,
+          'Batch export failed',
+          '批量导出邮件失败'
+        );
+        showDownloadFeedbackToast({ message: errMsg, tone: 'error' });
+        return { ok: false, error: errMsg };
+      }
+      const data = await res.json().catch(() => ({}));
+      const cancelled = Boolean(data.cancelled);
+      const savedCount = Number(data.saved_count || 0);
+      const skippedCount = Number(data.skipped_count || 0);
+      const savedPath = String(data.saved_path || '');
+      const savedDir = String(data.saved_dir || '');
+      const mode = (data.mode || 'zip') as BatchAttachmentDownloadResult['mode'];
+
+      if (!cancelled && savedCount > 0) {
+        const folderName = savedDir ? savedDir.split(/[/\\]/).pop() || savedDir : '';
+        const fileName = savedPath ? savedPath.split(/[/\\]/).pop() || savedPath : '';
+        const skipSuffix =
+          skippedCount > 0
+            ? isEn
+              ? ` (${skippedCount} skipped)`
+              : `（跳过 ${skippedCount} 封）`
+            : '';
+        let msg = '';
+        if (mode === 'dir' && folderName) {
+          msg = isEn
+            ? `Saved ${savedCount} messages (.eml) to ${folderName}${skipSuffix}`
+            : `已导出 ${savedCount} 封邮件到「${folderName}」${skipSuffix}`;
+        } else if (mode === 'single' && fileName) {
+          msg = isEn
+            ? `Saved message: ${fileName}${skipSuffix}`
+            : `已导出原信：${fileName}${skipSuffix}`;
+        } else if (savedPath) {
+          const zipName = fileName || archiveName;
+          msg = isEn
+            ? `Saved ${savedCount} messages as ${zipName}${skipSuffix}`
+            : `已打包导出 ${savedCount} 封邮件：${zipName}${skipSuffix}`;
+        } else {
+          msg = isEn
+            ? `Saved ${savedCount} messages${skipSuffix}`
+            : `已导出 ${savedCount} 封邮件${skipSuffix}`;
+        }
+        showDownloadFeedbackToast({
+          message: msg,
+          revealPath: savedPath || undefined,
+        });
+      }
+
+      return {
+        ok: true,
+        cancelled,
+        saved_count: savedCount,
+        skipped_count: skippedCount,
+        saved_path: savedPath,
+        saved_dir: savedDir,
+        mode,
+      };
+    } catch (err: unknown) {
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : isEn
+            ? 'Batch export failed'
+            : '批量导出邮件失败';
+      showDownloadFeedbackToast({ message: errMsg, tone: 'error' });
+      return { ok: false, error: errMsg };
+    }
+  }
+
+  try {
+    const res = await fetch('/api/messages/batch-eml', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ids: uniqueIds,
+        archive_name: archiveName,
+      }),
+    });
+    if (!res.ok) {
+      const errMsg = await resolveBatchFetchError(
+        res,
+        isEn,
+        'Batch export failed',
+        '批量导出邮件失败'
+      );
+      showDownloadFeedbackToast({ message: errMsg, tone: 'error' });
+      return { ok: false, error: errMsg };
+    }
+    const parsed = await downloadZipResponseWithToast(res, archiveName, uniqueIds.length);
+    const skipSuffix =
+      parsed.skippedCount > 0
+        ? isEn
+          ? ` (${parsed.skippedCount} skipped)`
+          : `（跳过 ${parsed.skippedCount} 封）`
+        : '';
+    showDownloadFeedbackToast({
+      message: isEn
+        ? `Downloading ${parsed.includedCount} messages (EML ZIP)${skipSuffix}`
+        : `已开始下载 ${parsed.includedCount} 封邮件（EML ZIP）${skipSuffix}`,
+      durationMs: 4000,
+    });
+    return {
+      ok: true,
+      saved_count: parsed.includedCount,
+      skipped_count: parsed.skippedCount,
+      mode: 'web-zip',
+    };
+  } catch (err: unknown) {
+    const errMsg =
+      err instanceof Error
+        ? err.message
+        : isEn
+          ? 'Batch export failed'
+          : '批量导出邮件失败';
+    showDownloadFeedbackToast({ message: errMsg, tone: 'error' });
+    return { ok: false, error: errMsg };
+  }
+}
+
+/**
+ * 按邮件 ID 列表批量下载这些邮件的全部真实附件：
+ * - 桌面宿主模式：调用 /api/host/save-attachments（支持 dir / single / zip 三模式与定位文件）；
+ * - 普通浏览器模式：调用 /api/attachments/batch-download 打包 ZIP 下载。
+ */
+export async function downloadMessageAttachmentsBatch(
+  messageIds: readonly number[],
+  options?: { archiveName?: string }
+): Promise<BatchAttachmentDownloadResult> {
+  const isEn = isEnLocale();
+  const uniqueIds = dedupePositiveMessageIds(messageIds);
+  if (uniqueIds.length === 0) {
+    return {
+      ok: false,
+      error: isEn ? 'Please select at least one message' : '请至少选择一封邮件',
+    };
+  }
+  const archiveName =
+    (options?.archiveName || '').trim() || `maillite-attachments-${uniqueIds.length}.zip`;
+
+  if (isHostApp()) {
+    return postHostBatchAttachmentsSave(
+      {
+        message_ids: uniqueIds,
+        archive_name: archiveName,
+      },
+      archiveName,
+      isEn
+    );
+  }
+
+  try {
+    const res = await fetch('/api/attachments/batch-download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message_ids: uniqueIds,
+        archive_name: archiveName,
+      }),
+    });
+    if (!res.ok) {
+      const errMsg = await resolveBatchFetchError(
+        res,
+        isEn,
+        'Batch download failed',
+        '批量下载附件失败'
+      );
+      showDownloadFeedbackToast({ message: errMsg, tone: 'error' });
+      return { ok: false, error: errMsg };
+    }
+    const parsed = await downloadZipResponseWithToast(res, archiveName, uniqueIds.length);
+    const skipSuffix =
+      parsed.skippedCount > 0
+        ? isEn
+          ? ` (${parsed.skippedCount} skipped)`
+          : `（跳过 ${parsed.skippedCount} 个不可用）`
+        : '';
+    showDownloadFeedbackToast({
+      message: isEn
+        ? `Downloading ${parsed.includedCount} attachments (ZIP)${skipSuffix}`
+        : `已开始下载 ${parsed.includedCount} 个附件（ZIP）${skipSuffix}`,
+      durationMs: 4000,
+    });
+    return {
+      ok: true,
+      saved_count: parsed.includedCount,
+      skipped_count: parsed.skippedCount,
+      mode: 'web-zip',
+    };
+  } catch (err: unknown) {
+    const errMsg =
+      err instanceof Error
+        ? err.message
+        : isEn
+          ? 'Batch download failed'
+          : '批量下载附件失败';
+    showDownloadFeedbackToast({ message: errMsg, tone: 'error' });
+    return { ok: false, error: errMsg };
+  }
 }
 
 /**

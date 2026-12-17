@@ -20,6 +20,7 @@ import {
   UserSearch,
   Image as ImageIcon,
   ChevronUp,
+  X,
 } from 'lucide-react';
 import {
   api,
@@ -37,6 +38,7 @@ import { useMailDisplayPrefs, type DefaultMailBodyMode } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
 import type { ClassicLayoutStyle } from '../utils/classicLayoutPrefs';
 import {
+  createClassicThreadSnapshotCache,
   mergeClassicThreadMessagesDesc,
   type ClassicContactDrillTarget,
   type ClassicDetailViewMode,
@@ -54,6 +56,7 @@ import {
 } from '../utils/bubbleHeight';
 import { isStaleSameLangTranslation } from '../utils/mailLanguage';
 import { buildComposePresetFromDetail, type ComposeMode } from '../utils/mailReply';
+import { summarizeMailSelection } from '../utils/mailSelection';
 import {
   getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
@@ -92,8 +95,25 @@ import { MessageAttachmentTray } from './MessageAttachmentTray';
 import { SenderAvatar } from './SenderAvatar';
 import { EmptyStageMood } from './EmptyStageMood';
 
-const THREAD_PAGE_SIZE = 40;
+const THREAD_PAGE_SIZE = 16;
 const MAX_AUTO_FOCUS_PAGES = 4;
+// 模块级常驻 LRU 快照缓存：即使组件在「单封 ⇄ 聚合」间卸载重挂也能 0ms 秒开
+const classicThreadCache = createClassicThreadSnapshotCache<ChatBubbleMessage>(32);
+
+export function patchClassicThreadCacheMessage(
+  msgId: number,
+  patcher: (item: ChatBubbleMessage) => ChatBubbleMessage
+): void {
+  classicThreadCache.patchMessage(msgId, patcher);
+}
+
+export function removeClassicThreadCacheMessage(msgId: number): void {
+  classicThreadCache.removeMessage(msgId);
+}
+
+export function clearClassicThreadCache(): void {
+  classicThreadCache.clear();
+}
 
 export interface ClassicContactThreadViewProps {
   contact: ClassicContactDrillTarget | null;
@@ -119,6 +139,10 @@ export interface ClassicContactThreadViewProps {
   onToggleRead: (msg: MessageSummary | MessageDetailType) => Promise<void> | void;
   onToggleStar: (msg: MessageSummary | MessageDetailType) => Promise<void> | void;
   onDelete: (msg: MessageSummary | MessageDetailType) => Promise<void> | void;
+  onBatchAction?: (
+    action: 'mark_read' | 'mark_unread' | 'star' | 'unstar' | 'delete',
+    ids: number[]
+  ) => Promise<boolean | void> | boolean | void;
   onMarkSenderRead?: (senderKey: string) => Promise<void> | void;
   onOpenComposeWithDraft?: (params: {
     mode: ComposeMode;
@@ -167,6 +191,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   onToggleRead,
   onToggleStar,
   onDelete,
+  onBatchAction,
   onMarkSenderRead,
   onOpenComposeWithDraft,
   onTranslationUpdated,
@@ -197,6 +222,10 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   const [htmlModalMsg, setHtmlModalMsg] = useState<ChatBubbleMessage | null>(null);
   const [previewTarget, setPreviewTarget] = useState<PreviewAttachmentTarget | null>(null);
   const [bubbleCtxMenu, setBubbleCtxMenu] = useState<BubbleContextMenuState | null>(null);
+  // 聚合邮件多选（右键「多选此邮件」或点击批量勾选进入）
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set<number>());
+  const [batchBusy, setBatchBusy] = useState(false);
 
   const [copiedId, setCopiedId] = useState<string | number | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
@@ -215,6 +244,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const reqSeqRef = useRef(0);
   const loadingOlderRef = useRef(false);
+  const loadingDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoFocusPageTriesRef = useRef(0);
@@ -257,6 +287,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     return () => {
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (loadingDelayTimerRef.current) clearTimeout(loadingDelayTimerRef.current);
     };
   }, []);
 
@@ -273,6 +304,12 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     };
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.isComposing || ev.keyCode === 229) return;
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector('[data-mh-modal-open="1"]')
+      ) {
+        return;
+      }
       if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
@@ -295,7 +332,17 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
       if (opts.reset) {
         loadingOlderRef.current = false;
         setLoadingOlder(false);
-        if (!opts.silent) setLoading(true);
+        if (loadingDelayTimerRef.current) {
+          clearTimeout(loadingDelayTimerRef.current);
+          loadingDelayTimerRef.current = null;
+        }
+        if (!opts.silent) {
+          // 120ms 延迟计时器：请求足够快时直接渲染，避免“闪一下转圈”
+          loadingDelayTimerRef.current = setTimeout(() => {
+            loadingDelayTimerRef.current = null;
+            if (seq === reqSeqRef.current) setLoading(true);
+          }, 120);
+        }
       } else {
         loadingOlderRef.current = true;
         setLoadingOlder(true);
@@ -318,7 +365,14 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
         setTotal(res.total);
         setMessagesDesc((prev) => {
           const next = mergeClassicThreadMessagesDesc(prev, res.items, opts.reset);
-          setHasMoreOlder(next.length < res.total && res.items.length > 0);
+          const nextHasMore = next.length < res.total && res.items.length > 0;
+          setHasMoreOlder(nextHasMore);
+          classicThreadCache.set(scopeKey, {
+            items: next,
+            total: res.total,
+            hasMoreOlder: nextHasMore,
+            updatedAt: Date.now(),
+          });
           return next;
         });
       } catch {
@@ -328,6 +382,10 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
       } finally {
         if (seq === reqSeqRef.current) {
           if (opts.reset) {
+            if (loadingDelayTimerRef.current) {
+              clearTimeout(loadingDelayTimerRef.current);
+              loadingDelayTimerRef.current = null;
+            }
             setLoading(false);
           } else {
             loadingOlderRef.current = false;
@@ -336,13 +394,16 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
         }
       }
     },
-    [senderKey, selectedAccountId]
+    [senderKey, selectedAccountId, scopeKey]
   );
 
   // 切换联系人或账号范围时重置局部 UI 状态并加载聚合往来流
   useEffect(() => {
     setBubbleCtxMenu(null);
     setMoreMenuOpen(false);
+    setSelectionMode(false);
+    setSelectedIds(new Set<number>());
+    setBatchBusy(false);
     setExpandedIds({});
     setRichModeOverrideIds({});
     setFullTextById({});
@@ -353,9 +414,27 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     autoFocusPageTriesRef.current = 0;
     lastHandledFocusRef.current = '';
     if (!senderKey) {
+      if (loadingDelayTimerRef.current) {
+        clearTimeout(loadingDelayTimerRef.current);
+        loadingDelayTimerRef.current = null;
+      }
+      setLoading(false);
       setMessagesDesc([]);
       setTotal(0);
       setHasMoreOlder(false);
+      return;
+    }
+    const cached = classicThreadCache.get(scopeKey);
+    if (cached) {
+      if (loadingDelayTimerRef.current) {
+        clearTimeout(loadingDelayTimerRef.current);
+        loadingDelayTimerRef.current = null;
+      }
+      setMessagesDesc(cached.items);
+      setTotal(cached.total);
+      setHasMoreOlder(cached.hasMoreOlder);
+      setLoading(false);
+      void loadThreadPage({ reset: true, offset: 0, silent: true });
       return;
     }
     setMessagesDesc([]);
@@ -539,6 +618,13 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
       setTranslateErrById((prev) => ({ ...prev, [msg.id]: '' }));
       try {
         const res = await api.translateMessage(msg.id, staleSameLang);
+        classicThreadCache.patchMessage(msg.id, (item) => ({
+          ...item,
+          translated_subject: res.translated_subject || '',
+          translated_body: res.translated_body || '',
+          translated_html: res.translated_html || '',
+          has_translated_html: Boolean(res.has_translated_html),
+        }));
         setMessagesDesc((prev) =>
           prev.map((m) =>
             m.id === msg.id
@@ -587,6 +673,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   const handleToggleStarMsg = useCallback(
     async (msg: ChatBubbleMessage) => {
       const nextStar = !msg.is_starred;
+      classicThreadCache.patchMessage(msg.id, (item) => ({ ...item, is_starred: nextStar }));
       setMessagesDesc((prev) =>
         prev.map((m) => (m.id === msg.id ? { ...m, is_starred: nextStar } : m))
       );
@@ -598,6 +685,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   const handleToggleReadMsg = useCallback(
     async (msg: ChatBubbleMessage) => {
       const nextRead = !msg.is_read;
+      classicThreadCache.patchMessage(msg.id, (item) => ({ ...item, is_read: nextRead }));
       setMessagesDesc((prev) =>
         prev.map((m) => (m.id === msg.id ? { ...m, is_read: nextRead } : m))
       );
@@ -608,6 +696,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
   const handleDeleteMsg = useCallback(
     async (msg: ChatBubbleMessage) => {
+      classicThreadCache.removeMessage(msg.id);
       setMessagesDesc((prev) => prev.filter((m) => m.id !== msg.id));
       setTotal((prev) => Math.max(0, prev - 1));
       await onDelete(msg);
@@ -727,9 +816,174 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
   const handleMarkAllReadInThread = useCallback(async () => {
     if (!senderKey || !onMarkSenderRead) return;
-    setMessagesDesc((prev) => prev.map((m) => ({ ...m, is_read: true })));
+    messagesDesc.forEach((m) => {
+      if (m.direction === 'outbound') return;
+      classicThreadCache.patchMessage(m.id, (item) =>
+        item.direction === 'outbound' ? item : { ...item, is_read: true }
+      );
+    });
+    setMessagesDesc((prev) =>
+      prev.map((m) => (m.direction === 'outbound' ? m : { ...m, is_read: true }))
+    );
     await onMarkSenderRead(senderKey);
-  }, [senderKey, onMarkSenderRead]);
+  }, [senderKey, onMarkSenderRead, messagesDesc]);
+
+  const handleSelectForBatch = useCallback((msg: ChatBubbleMessage) => {
+    if (!onBatchAction) return;
+    setSelectionMode(true);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (Number.isFinite(msg.id) && msg.id > 0) next.add(msg.id);
+      return next;
+    });
+  }, [onBatchAction]);
+
+  const exitSelectionMode = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedIds(new Set<number>());
+    setBatchBusy(false);
+  }, []);
+
+  const toggleThreadSelection = useCallback((id: number) => {
+    if (!Number.isFinite(id) || id <= 0) return;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }, []);
+
+  const allLoadedSelected = useMemo(() => {
+    if (orderedMessages.length === 0) return false;
+    return orderedMessages.every((m) => selectedIds.has(m.id));
+  }, [orderedMessages, selectedIds]);
+
+  const selectionSummary = useMemo(
+    () => summarizeMailSelection(selectedIds, orderedMessages),
+    [selectedIds, orderedMessages]
+  );
+
+  const handleToggleSelectAllLoaded = useCallback(() => {
+    setSelectedIds((prev) => {
+      const ids = orderedMessages
+        .map((m) => m.id)
+        .filter((id) => Number.isFinite(id) && id > 0);
+      if (ids.length > 0 && ids.every((id) => prev.has(id))) {
+        return new Set<number>();
+      }
+      return new Set<number>(ids);
+    });
+  }, [orderedMessages]);
+
+  // 消息刷新/删除后裁剪已失效的选中项
+  useEffect(() => {
+    if (selectedIds.size === 0) return;
+    const alive = new Set(orderedMessages.map((m) => m.id));
+    setSelectedIds((prev) => {
+      let changed = false;
+      const next = new Set<number>();
+      prev.forEach((id) => {
+        if (alive.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [orderedMessages, selectedIds.size]);
+
+  // 多选模式按 Esc 退出（弹窗打开时避让；若更多菜单打开则先关菜单）
+  useEffect(() => {
+    if (!selectionMode || bubbleCtxMenu || htmlModalMsg || previewTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector('[data-mh-modal-open="1"]')
+      ) {
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (moreMenuOpen) {
+          setMoreMenuOpen(false);
+          return;
+        }
+        exitSelectionMode();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [
+    selectionMode,
+    bubbleCtxMenu,
+    htmlModalMsg,
+    previewTarget,
+    moreMenuOpen,
+    exitSelectionMode,
+  ]);
+
+  const runThreadBatchAction = useCallback(
+    async (
+      action: 'mark_read' | 'mark_unread' | 'star' | 'unstar' | 'delete',
+      overrideIds?: number[]
+    ) => {
+      if (!onBatchAction || batchBusy) return;
+      const rawIds = overrideIds ?? Array.from(selectedIds);
+      const ids = rawIds.filter((id) => Number.isFinite(id) && id > 0);
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      setBatchBusy(true);
+      if (action === 'mark_read' || action === 'mark_unread') {
+        const nextRead = action === 'mark_read';
+        for (const id of ids) {
+          classicThreadCache.patchMessage(id, (item) =>
+            item.direction === 'outbound' ? item : { ...item, is_read: nextRead }
+          );
+        }
+        setMessagesDesc((prev) =>
+          prev.map((m) =>
+            idSet.has(m.id) && m.direction !== 'outbound'
+              ? { ...m, is_read: nextRead }
+              : m
+          )
+        );
+      } else if (action === 'star' || action === 'unstar') {
+        const nextStar = action === 'star';
+        for (const id of ids) {
+          classicThreadCache.patchMessage(id, (item) => ({ ...item, is_starred: nextStar }));
+        }
+        setMessagesDesc((prev) =>
+          prev.map((m) => (idSet.has(m.id) ? { ...m, is_starred: nextStar } : m))
+        );
+      } else if (action === 'delete') {
+        for (const id of ids) classicThreadCache.removeMessage(id);
+        setMessagesDesc((prev) => prev.filter((m) => !idSet.has(m.id)));
+        setTotal((prev) => Math.max(0, prev - ids.length));
+      }
+      try {
+        const result = await onBatchAction(action, ids);
+        const succeeded = result !== false;
+        setBatchBusy(false);
+        if (succeeded) {
+          setSelectionMode(false);
+          setSelectedIds(new Set<number>());
+        } else {
+          void loadThreadPage({ reset: true, offset: 0, silent: true });
+        }
+      } catch {
+        setBatchBusy(false);
+        void loadThreadPage({ reset: true, offset: 0, silent: true });
+      }
+    },
+    [onBatchAction, batchBusy, selectedIds, loadThreadPage]
+  );
 
   const handleBubbleContextMenu = useCallback(
     (
@@ -783,6 +1037,29 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
   const iconBtnCls =
     'p-1.5 rounded-lg text-[#66645E] dark:text-[#989690] hover:text-[#18181B] dark:hover:text-[#F4F3EF] hover:bg-black/[0.05] dark:hover:bg-white/[0.075] transition-colors shrink-0 cursor-pointer';
+  const renderThreadSelectCheckbox = (
+    msgId: number,
+    checked: boolean,
+    extraCls = ''
+  ) => (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={checked}
+      aria-label={tr('选择此邮件', 'Select this email')}
+      onClick={(e) => {
+        e.stopPropagation();
+        toggleThreadSelection(msgId);
+      }}
+      className={`w-4 h-4 shrink-0 rounded-[5px] border flex items-center justify-center transition-colors cursor-pointer ${
+        checked
+          ? 'bg-[#B45836] border-[#B45836] text-white dark:bg-[#D98B6A] dark:border-[#D98B6A] dark:text-[#1F1714]'
+          : 'bg-white/85 dark:bg-white/[0.07] border-black/20 dark:border-white/25 text-transparent hover:border-[#B45836] dark:hover:border-[#D98B6A]'
+      } ${extraCls}`}
+    >
+      <Check className="w-3 h-3 stroke-[2.6]" />
+    </button>
+  );
   const displayTotal = Math.max(total, orderedMessages.length);
 
   return (
@@ -893,7 +1170,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
           </button>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0 desktop-no-drag">
+        <div className="flex items-center gap-1 shrink-0">
           {!IS_LITE_EDITION && onOpenComposeWithDraft && (
             <>
               <button
@@ -1124,6 +1401,93 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
         </div>
       </div>
 
+      {/* 聚合邮件多选：右键「多选此邮件」后进入，工具条收纳已读 / 未读 / 星标 / 删除 */}
+      {selectionMode && onBatchAction && (
+        <div className="classic-thread-bulkbar shrink-0 px-4 md:px-6 py-2 flex items-center gap-1.5 flex-wrap bg-white dark:bg-[#1F1F23] border-b border-black/[0.06] dark:border-white/[0.08]">
+          <button
+            type="button"
+            onClick={exitSelectionMode}
+            title={tr('退出多选 (Esc)', 'Exit selection (Esc)')}
+            aria-label={tr('退出多选', 'Exit selection')}
+            className="p-1 rounded-lg text-[#6A6862] dark:text-[#989690] hover:bg-black/[0.06] dark:hover:bg-white/[0.10] transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+          <span className="text-[12px] font-semibold text-[#1C1B19] dark:text-[#F2F1ED] tabular-nums">
+            {tr(`已选 ${selectedIds.size} 封`, `${selectedIds.size} selected`)}
+          </span>
+          <button
+            type="button"
+            onClick={handleToggleSelectAllLoaded}
+            className="ml-1 px-2 py-1 rounded-lg text-[11.5px] font-medium text-tg-accent-ink dark:text-tg-accent-soft bg-tg-accent/10 hover:bg-tg-accent/18 dark:bg-tg-accent/20 dark:hover:bg-tg-accent/28 transition-colors cursor-pointer"
+          >
+            {allLoadedSelected ? tr('取消全选', 'Clear') : tr('全选', 'Select all')}
+          </button>
+          <div className="flex-1" />
+          <div className="flex items-center gap-1 flex-wrap">
+            {(
+              [
+                {
+                  action: 'mark_read' as const,
+                  label: tr('已读', 'Read'),
+                  icon: CheckCheck,
+                  ids: selectionSummary.unreadSelectedIds,
+                  disabled:
+                    batchBusy ||
+                    selectionSummary.selectedCount === 0 ||
+                    selectionSummary.unreadSelectedIds.length === 0,
+                },
+                {
+                  action: 'mark_unread' as const,
+                  label: tr('未读', 'Unread'),
+                  icon: Mail,
+                  ids: selectionSummary.readSelectedIds,
+                  disabled:
+                    batchBusy ||
+                    selectionSummary.selectedCount === 0 ||
+                    selectionSummary.readSelectedIds.length === 0,
+                },
+                {
+                  action: selectionSummary.primaryStarAction,
+                  label:
+                    selectionSummary.primaryStarAction === 'star'
+                      ? tr('星标', 'Star')
+                      : tr('取消星标', 'Unstar'),
+                  icon: Star,
+                  ids: selectionSummary.selectedIds,
+                  disabled: batchBusy || selectionSummary.selectedCount === 0,
+                },
+                {
+                  action: 'delete' as const,
+                  label: tr('删除', 'Delete'),
+                  icon: Trash2,
+                  ids: selectionSummary.selectedIds,
+                  disabled: batchBusy || selectionSummary.selectedCount === 0,
+                },
+              ]
+            ).map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.action}
+                  type="button"
+                  disabled={item.disabled}
+                  onClick={() => void runThreadBatchAction(item.action, item.ids)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none ${
+                    item.action === 'delete'
+                      ? 'text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 dark:hover:bg-rose-500/15'
+                      : 'text-[#484641] dark:text-[#D4D2CC] hover:bg-black/[0.06] dark:hover:bg-white/[0.09]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* 主体聚合消息流 */}
       <div
         ref={scrollRef}
@@ -1175,6 +1539,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                 !prevMsg || getDayKey(prevMsg.received_at) !== getDayKey(msg.received_at);
               const isOutbound = msg.direction === 'outbound';
               const isCurrentSelected = selectedMessageId === msg.id;
+              const isMailSelected = selectionMode && selectedIds.has(msg.id);
               const isFlashHighlighted = highlightedId === msg.id;
               const isTranslatedOpen = Boolean(translatedOpenIds[msg.id]);
               const isTranslating = Boolean(translatingIds[msg.id]);
@@ -1257,7 +1622,13 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                         >
                           {bubbleShell.showTextBubble && (
                             <div
-                              onClick={() => onSelectMessageFromThread(msg, false)}
+                              onClick={() => {
+                                if (selectionMode) {
+                                  toggleThreadSelection(msg.id);
+                                  return;
+                                }
+                                onSelectMessageFromThread(msg, false);
+                              }}
                               onContextMenu={(e) =>
                                 handleBubbleContextMenu(
                                   e,
@@ -1271,7 +1642,13 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                                 isOutbound
                                   ? 'bg-[#E3F0FF] dark:bg-[#1E3A5F] border-[#C5DDFB] dark:border-[#2E5280] text-[#142234] dark:text-[#F2F6FC] rounded-br-[6px]'
                                   : 'bg-white dark:bg-[#242429] border-black/[0.075] dark:border-white/[0.09] text-[#1C1B19] dark:text-[#F2F1ED] rounded-bl-[6px] shadow-[0_1px_2px_rgba(24,24,27,0.03)]'
-                              } ${highlightRingCls}`}
+                              } ${
+                                selectionMode
+                                  ? isMailSelected
+                                    ? 'ring-2 ring-[#B45836]/60 dark:ring-[#E08C6E]/65'
+                                    : ''
+                                  : highlightRingCls
+                              }`}
                             >
                               {replyTarget && (
                                 <TelegramBubbleReplyQuote
@@ -1288,6 +1665,8 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                               {/* 主题与收发元信息头 */}
                               <div className="flex items-start justify-between gap-2 mb-1">
                                 <div className="min-w-0 flex items-center flex-wrap gap-1.5">
+                                  {selectionMode &&
+                                    renderThreadSelectCheckbox(msg.id, isMailSelected)}
                                   {!msg.is_read && !isOutbound && (
                                     <span
                                       title={tr('未读邮件', 'Unread')}
@@ -1440,6 +1819,12 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                             </div>
                           )}
 
+                          {!bubbleShell.showTextBubble && selectionMode && (
+                            <div className="flex items-center">
+                              {renderThreadSelectCheckbox(msg.id, isMailSelected)}
+                            </div>
+                          )}
+
                           {visibleAttachments.length > 0 && (
                             <MessageAttachmentTray
                               messageId={msg.id}
@@ -1476,7 +1861,13 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                     /* 信纸卡片流模式：全宽精装信纸堆叠，保留收/发标识 */
                     <article
                       data-classic-thread-msg={msg.id}
-                      onClick={() => onSelectMessageFromThread(msg, false)}
+                      onClick={() => {
+                        if (selectionMode) {
+                          toggleThreadSelection(msg.id);
+                          return;
+                        }
+                        onSelectMessageFromThread(msg, false);
+                      }}
                       onContextMenu={(e) =>
                         handleBubbleContextMenu(
                           e,
@@ -1486,13 +1877,23 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                           replyTarget?.id
                         )
                       }
-                      className={`group rounded-[14px] bg-white dark:bg-[#232328] border transition-all cursor-pointer overflow-hidden ${
-                        isCurrentSelected
+                      className={`group relative rounded-[14px] bg-white dark:bg-[#232328] border transition-all cursor-pointer overflow-hidden ${
+                        selectionMode
+                          ? isMailSelected
+                            ? 'border-[#B45836]/65 dark:border-[#E08C6E]/70 ring-2 ring-[#B45836]/25 dark:ring-[#E08C6E]/25 shadow-sm'
+                            : 'border-black/[0.075] dark:border-white/[0.085] shadow-[0_1px_2px_rgba(24,24,27,0.03)]'
+                          : isCurrentSelected
                           ? 'border-[#DC6850]/55 dark:border-[#E37A63]/55 shadow-sm'
                           : 'border-black/[0.075] dark:border-white/[0.085] shadow-[0_1px_2px_rgba(24,24,27,0.03)]'
-                      } ${highlightRingCls}`}
+                      } ${selectionMode ? '' : highlightRingCls}`}
                     >
-                      <div className="px-4 py-3 border-b border-black/[0.05] dark:border-white/[0.06] flex items-center justify-between gap-2 bg-[#FCFBF9] dark:bg-white/[0.02]">
+                      {selectionMode &&
+                        renderThreadSelectCheckbox(
+                          msg.id,
+                          isMailSelected,
+                          'absolute left-3 top-[13px] z-10'
+                        )}
+                      <div className={`${selectionMode ? 'pl-9 pr-4' : 'px-4'} py-3 border-b border-black/[0.05] dark:border-white/[0.06] flex items-center justify-between gap-2 bg-[#FCFBF9] dark:bg-white/[0.02]`}>
                         <div className="min-w-0 flex items-center gap-2">
                           <span
                             className={`px-1.5 py-[1px] rounded text-[10px] font-semibold shrink-0 ${
@@ -1516,7 +1917,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
                         <div
                           onClick={(e) => e.stopPropagation()}
-                          className="flex items-center gap-1 shrink-0"
+                          className={`${selectionMode ? 'hidden' : 'flex'} items-center gap-1 shrink-0`}
                         >
                           <span className="text-[11px] text-[#8A8780] dark:text-[#7E7C76] tabular-nums mr-1">
                             {formatTGBubbleTime(msg.received_at)}
@@ -1683,6 +2084,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
           onOpenHTMLModal={(m) => setHtmlModalMsg(m)}
           onToggleStar={(m) => void handleToggleStarMsg(m)}
           onToggleRead={(m) => void handleToggleReadMsg(m)}
+          onSelectForBatch={onBatchAction ? handleSelectForBatch : undefined}
           onChangeBodyMode={(m, mode) =>
             setRichModeOverrideIds((prev) => ({ ...prev, [m.id]: mode }))
           }
@@ -1696,6 +2098,13 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
         resolvedTheme={resolvedTheme}
         onClose={() => setHtmlModalMsg(null)}
         onTranslationCached={(msgId, subject, body, hasHTML, translatedHTML) => {
+          classicThreadCache.patchMessage(msgId, (item) => ({
+            ...item,
+            translated_subject: subject,
+            translated_body: body,
+            translated_html: translatedHTML || '',
+            has_translated_html: hasHTML,
+          }));
           setMessagesDesc((prev) =>
             prev.map((m) =>
               m.id === msgId
