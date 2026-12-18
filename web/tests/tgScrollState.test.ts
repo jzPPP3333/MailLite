@@ -5,6 +5,7 @@ import {
   computeBodyToggleScrollTop,
   computePaneResizeAnchorScrollTop,
   computePrependScrollCompensation,
+  computeReadingAnchorScrollTop,
   createTGStreamSnapshotCache,
   decideStreamLayoutScrollAction,
   evaluateStickyBottomOnScroll,
@@ -15,6 +16,7 @@ import {
   shouldKeepStickToBottomOnScroll,
   type PaneResizeScrollAnchor,
   type PrependAnchorSnapshot,
+  type ReadingScrollAnchor,
   type StreamScrollTrackerState,
 } from '../src/utils/tgScrollState.ts';
 
@@ -959,6 +961,109 @@ function assert(cond: unknown, msg: string): void {
   assert(
     removedOtp === 1 && cache.get('otp_bot|scope:0|filter:otp|q:') === undefined,
     '含验证码的新邮件应精准失效 otp_bot 缓存'
+  );
+}
+
+// 18. 阅读锚点滚动补偿：上方内容撑高/收缩时保持当前阅读消息视觉位置不变
+{
+  const anchor: ReadingScrollAnchor = {
+    streamKey: 'k1',
+    messageId: 42,
+    topOffset: -350,
+  };
+  // 上方富文本/图片撑高 500px，锚点消息被推下至 +150：scrollTop 同步 +500
+  assert(
+    computeReadingAnchorScrollTop({
+      anchor,
+      currentScrollTop: 1000,
+      scrollHeight: 5000,
+      clientHeight: 600,
+      currentAnchorTopOffset: 150,
+    }) === 1500,
+    '锚点上方内容撑高时 scrollTop 应正向补偿，保持阅读位置不漂移'
+  );
+
+  // 上方内容收缩：锚点从 topOffset 100 上移至 -50，scrollTop 应反向补偿 -150
+  const shrinkAnchor: ReadingScrollAnchor = {
+    streamKey: 'k1',
+    messageId: 42,
+    topOffset: 100,
+  };
+  assert(
+    computeReadingAnchorScrollTop({
+      anchor: shrinkAnchor,
+      currentScrollTop: 1000,
+      scrollHeight: 5000,
+      clientHeight: 600,
+      currentAnchorTopOffset: -50,
+    }) === 850,
+    '锚点上方内容收缩时 scrollTop 应反向补偿'
+  );
+
+  // 漂移 < 1px（如仅下方内容增长）：无需补偿返回 null
+  assert(
+    computeReadingAnchorScrollTop({
+      anchor: shrinkAnchor,
+      currentScrollTop: 1000,
+      scrollHeight: 5200,
+      clientHeight: 600,
+      currentAnchorTopOffset: 100.4,
+    }) === null,
+    '锚点漂移小于 1px 时应返回 null 避免无意义滚动'
+  );
+
+  // 夹紧到 [0, maxScrollTop]
+  assert(
+    computeReadingAnchorScrollTop({
+      anchor: shrinkAnchor,
+      currentScrollTop: 100,
+      scrollHeight: 5000,
+      clientHeight: 600,
+      currentAnchorTopOffset: -500,
+    }) === 0,
+    '正向补偿后低于 0 时应夹紧到 0'
+  );
+  assert(
+    computeReadingAnchorScrollTop({
+      anchor,
+      currentScrollTop: 1300,
+      scrollHeight: 2000,
+      clientHeight: 600,
+      currentAnchorTopOffset: 150,
+    }) === 1400,
+    '补偿后超过 maxScrollTop 时应夹紧到最大可滚位置'
+  );
+
+  // 隐藏态或锚点偏移无效时返回 null
+  assert(
+    computeReadingAnchorScrollTop({
+      anchor: shrinkAnchor,
+      currentScrollTop: 1000,
+      scrollHeight: 5000,
+      clientHeight: 0,
+      currentAnchorTopOffset: 200,
+    }) === null,
+    'clientHeight <= 0 应返回 null'
+  );
+  assert(
+    computeReadingAnchorScrollTop({
+      anchor: shrinkAnchor,
+      currentScrollTop: 1000,
+      scrollHeight: 5000,
+      clientHeight: 600,
+      currentAnchorTopOffset: null,
+    }) === null,
+    'currentAnchorTopOffset 为 null 应返回 null'
+  );
+  assert(
+    computeReadingAnchorScrollTop({
+      anchor: shrinkAnchor,
+      currentScrollTop: 1000,
+      scrollHeight: 5000,
+      clientHeight: 600,
+      currentAnchorTopOffset: Number.NaN,
+    }) === null,
+    'currentAnchorTopOffset 为 NaN 应返回 null'
   );
 }
 

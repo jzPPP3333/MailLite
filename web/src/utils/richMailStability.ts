@@ -187,8 +187,10 @@ export function resolveImageReservationAttrs(params: {
 
 export function shouldUseEagerImageLoad(
   imageIndex: number,
-  hasCachedDimensions: boolean
+  hasCachedDimensions: boolean,
+  prioritizeEager = true
 ): boolean {
+  if (!prioritizeEager) return false;
   return hasCachedDimensions || imageIndex < RICH_EAGER_IMAGE_COUNT;
 }
 

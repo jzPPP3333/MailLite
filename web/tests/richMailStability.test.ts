@@ -84,6 +84,12 @@ clearRichMailStabilityCachesForTest();
   assert.equal(shouldUseEagerImageLoad(RICH_EAGER_IMAGE_COUNT - 1, false), true);
   assert.equal(shouldUseEagerImageLoad(RICH_EAGER_IMAGE_COUNT, false), false);
   assert.equal(shouldUseEagerImageLoad(RICH_EAGER_IMAGE_COUNT + 4, true), true);
+  assert.equal(shouldUseEagerImageLoad(0, false, false), false);
+  assert.equal(shouldUseEagerImageLoad(0, true, false), false);
+  assert.equal(
+    shouldUseEagerImageLoad(RICH_EAGER_IMAGE_COUNT - 1, false, true),
+    true
+  );
 }
 
 // 4. 折叠态结果缓存：切回已访问折叠邮件首帧直接以折叠态启动，零先展开再坍缩双提交

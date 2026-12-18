@@ -51,12 +51,14 @@ import {
   computeBodyToggleScrollTop,
   computePaneResizeAnchorScrollTop,
   computePrependScrollCompensation,
+  computeReadingAnchorScrollTop,
   evaluateStickyBottomOnScroll,
   resolveInitialStreamScrollAction,
   type BodyToggleScrollAnchor,
   type BodyToggleScrollMode,
   type PaneResizeScrollAnchor,
   type PrependAnchorSnapshot,
+  type ReadingScrollAnchor,
   type SnapBottomRequest,
 } from '../utils/tgScrollState';
 import { buildComposePresetFromDetail, type ComposeMode } from '../utils/mailReply';
@@ -290,6 +292,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   const orderedMessagesRef = useRef<ChatBubbleMessage[]>(orderedMessages);
   orderedMessagesRef.current = orderedMessages;
   const bodyToggleAnchorRef = useRef<BodyToggleScrollAnchor | null>(null);
+  const readingAnchorRef = useRef<ReadingScrollAnchor | null>(null);
   const programmaticScrollTopRef = useRef<number | null>(null);
   const activeChatIdentityRef = useRef<string>('');
   const expandedIdsRef = useRef<Record<number, boolean>>({});
@@ -469,6 +472,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     setExpandedIds({});
     userUpIntentUntilRef.current = 0;
     bodyToggleAnchorRef.current = null;
+    readingAnchorRef.current = null;
     programmaticScrollTopRef.current = null;
     paneResizeAnchorRef.current = null;
     if (paneAnchorClearTimerRef.current) {
@@ -490,6 +494,75 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       clearTimeout(prependSettleTimerRef.current);
       prependSettleTimerRef.current = null;
     }
+  };
+
+  const clearReadingAnchor = () => {
+    readingAnchorRef.current = null;
+  };
+
+  const captureReadingAnchor = (targetEl: HTMLDivElement) => {
+    if (stickToBottomRef.current || targetEl.clientHeight <= 0) {
+      readingAnchorRef.current = null;
+      return;
+    }
+    const scrollRect = targetEl.getBoundingClientRect();
+    const msgs = orderedMessagesRef.current;
+    for (let i = 0; i < msgs.length; i++) {
+      const candidateId = msgs[i].id;
+      const node = document.getElementById(`tg-msg-${candidateId}`);
+      if (!node) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.bottom > scrollRect.top + 8) {
+        readingAnchorRef.current = {
+          streamKey,
+          messageId: candidateId,
+          topOffset: rect.top - scrollRect.top,
+        };
+        break;
+      }
+    }
+  };
+
+  const syncActiveReadingAnchor = (targetEl: HTMLDivElement): boolean => {
+    const anchor = readingAnchorRef.current;
+    if (stickToBottomRef.current || !anchor || targetEl.clientHeight <= 0) {
+      return false;
+    }
+    if (anchor.streamKey !== streamKey) {
+      clearReadingAnchor();
+      return false;
+    }
+    if (Math.abs(targetEl.scrollHeight - lastKnownScrollHeightRef.current) < 1) {
+      return false;
+    }
+    const node = document.getElementById(`tg-msg-${anchor.messageId}`);
+    if (!node) {
+      clearReadingAnchor();
+      return false;
+    }
+    const currentAnchorTopOffset =
+      node.getBoundingClientRect().top - targetEl.getBoundingClientRect().top;
+    const nextTop = computeReadingAnchorScrollTop({
+      anchor,
+      currentScrollTop: targetEl.scrollTop,
+      scrollHeight: targetEl.scrollHeight,
+      clientHeight: targetEl.clientHeight,
+      currentAnchorTopOffset,
+    });
+    if (nextTop === null) {
+      lastKnownScrollHeightRef.current = targetEl.scrollHeight;
+      return false;
+    }
+    if (Math.abs(targetEl.scrollTop - nextTop) >= 0.5) {
+      targetEl.scrollTop = nextTop;
+      programmaticScrollTopRef.current = targetEl.scrollTop;
+    }
+    lastKnownScrollTopRef.current = targetEl.scrollTop;
+    lastKnownScrollHeightRef.current = targetEl.scrollHeight;
+    lastKnownClientHeightRef.current = targetEl.clientHeight;
+    anchor.topOffset =
+      node.getBoundingClientRect().top - targetEl.getBoundingClientRect().top;
+    return true;
   };
 
   const clearPaneResizeAnchor = () => {
@@ -517,6 +590,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   };
 
   const capturePaneResizeAnchor = (el: HTMLDivElement) => {
+    clearReadingAnchor();
     if (
       el.clientHeight <= 0 ||
       bodyToggleAnchorRef.current ||
@@ -628,6 +702,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     if (localNode) {
       clearPrependAnchor();
       clearPaneResizeAnchor();
+      clearReadingAnchor();
       bodyToggleAnchorRef.current = null;
       programmaticScrollTopRef.current = null;
       stickToBottomRef.current = false;
@@ -707,6 +782,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
 
   const captureBodyToggleAnchor = (messageId: number, mode: BodyToggleScrollMode) => {
     clearPaneResizeAnchor();
+    clearReadingAnchor();
     stickToBottomRef.current = false;
     const scrollEl = scrollRef.current;
     const msgEl =
@@ -774,6 +850,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       prevLatestIdRef.current = 0;
       stickToBottomRef.current = true;
       bodyToggleAnchorRef.current = null;
+      readingAnchorRef.current = null;
       programmaticScrollTopRef.current = null;
       clearPrependAnchor();
       clearPaneResizeAnchor();
@@ -822,6 +899,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         lastKnownScrollTopRef.current = scrollEl.scrollTop;
         lastKnownScrollHeightRef.current = scrollEl.scrollHeight;
         lastKnownClientHeightRef.current = curClientH;
+      } else {
+        syncActiveReadingAnchor(scrollEl);
       }
     };
 
@@ -888,6 +967,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     const applyFocusScrollAndHighlight = (targetId: number, nonce: number) => {
       clearPrependAnchor();
       clearPaneResizeAnchor();
+      clearReadingAnchor();
       bodyToggleAnchorRef.current = null;
       programmaticScrollTopRef.current = null;
       lastHandledFocusNonceRef.current = nonce;
@@ -966,6 +1046,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     const performScrollToBottom = (targetEl: HTMLDivElement, smooth: boolean) => {
       clearPrependAnchor();
       clearPaneResizeAnchor();
+      clearReadingAnchor();
       bodyToggleAnchorRef.current = null;
       programmaticScrollTopRef.current = null;
       userUpIntentUntilRef.current = 0;
@@ -1060,10 +1141,13 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       lastKnownScrollTopRef.current = el.scrollTop;
       lastKnownScrollHeightRef.current = el.scrollHeight;
       lastKnownClientHeightRef.current = el.clientHeight;
+    } else {
+      syncActiveReadingAnchor(el);
     }
   };
 
   const capturePrependAnchor = (el: HTMLDivElement) => {
+    clearReadingAnchor();
     const scrollRect = el.getBoundingClientRect();
     let anchorId = orderedMessages[0]?.id || 0;
     let anchorContentBottom = 0;
@@ -1176,6 +1260,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       userScrolledUp,
     });
     stickToBottomRef.current = evaluation.stickToBottom;
+    if (stickToBottomRef.current) {
+      clearReadingAnchor();
+    } else {
+      captureReadingAnchor(el);
+    }
     lastKnownScrollTopRef.current = el.scrollTop;
     lastKnownScrollHeightRef.current = el.scrollHeight;
     lastKnownClientHeightRef.current = el.clientHeight;
@@ -1205,6 +1294,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     if (!el) return;
     clearPrependAnchor();
     clearPaneResizeAnchor();
+    clearReadingAnchor();
     bodyToggleAnchorRef.current = null;
     programmaticScrollTopRef.current = null;
     userUpIntentUntilRef.current = 0;
@@ -2885,6 +2975,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
             )
           ) : (
             orderedMessages.map((msg, idx) => {
+              const prioritizeImages =
+                idx >= orderedMessages.length - 2 ||
+                focusedMessageTarget?.id === msg.id;
               const prevMsg = idx > 0 ? orderedMessages[idx - 1] : null;
               const showDateDivider =
                 !prevMsg || getDayKey(prevMsg.received_at) !== getDayKey(msg.received_at);
@@ -3284,6 +3377,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                         collapseLongBubbles={collapseLongBubbles}
                         transErr={transErr}
                         copiedId={copiedId}
+                        prioritizeImages={prioritizeImages}
                         onToggleExpand={() => handleExpandText(msg, expanded)}
                         onContentResize={handleRichContentResize}
                         onCopyTextWithKey={handleCopyTextWithKey}
@@ -3375,6 +3469,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 transErr={transErr}
                                 copiedId={copiedId}
                                 hideAttachments={true}
+                                prioritizeImages={prioritizeImages}
                                 onToggleExpand={() => handleExpandText(msg, expanded)}
                                 onContentResize={handleRichContentResize}
                                 onCopyTextWithKey={handleCopyTextWithKey}
@@ -3638,6 +3733,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 copiedId={copiedId}
                                 hideInlineOTPActions={headerMeta.isOTPBot}
                                 hideAttachments={true}
+                                prioritizeImages={prioritizeImages}
                                 onToggleExpand={() => handleExpandText(msg, expanded)}
                                 onContentResize={handleRichContentResize}
                                 onCopyTextWithKey={handleCopyTextWithKey}
