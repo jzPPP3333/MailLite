@@ -6290,3 +6290,50 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-ma
     animation: none !important;
   }
 }
+
+/* 经典三栏进入多选模式：头像右下角选择角标弹性浮现，逐行轻微错峰，行高与头像位置保持不变 */
+@keyframes classicSelectBadgeIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 2px, 0) scale(0.45);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+.classic-select-badge {
+  transform-origin: center;
+  animation: classicSelectBadgeIn 0.3s cubic-bezier(0.22, 1.35, 0.36, 1) backwards;
+  animation-delay: calc(min(var(--swap-i, 0), 8) * 14ms);
+  will-change: transform, opacity;
+}
+@media (prefers-reduced-motion: reduce) {
+  .classic-select-badge {
+    animation: none !important;
+  }
+}
+
+/* 进入多选模式时批量操作栏自上而下柔和展开，避免列表瞬间被顶下去 */
+@keyframes classicBatchBarIn {
+  0% {
+    opacity: 0;
+    max-height: 0;
+    transform: translate3d(0, -6px, 0);
+  }
+  100% {
+    opacity: 1;
+    max-height: 200px;
+    transform: translate3d(0, 0, 0);
+  }
+}
+.classic-batch-bar {
+  overflow: hidden;
+  animation: classicBatchBarIn 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: max-height, opacity, transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  .classic-batch-bar {
+    animation: none !important;
+  }
+}

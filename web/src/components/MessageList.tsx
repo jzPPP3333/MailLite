@@ -1641,43 +1641,15 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
 
       {/* 多选浮动操作栏（多选模式下吸顶展示，位于列表头部下方、列表内容上方） */}
       {selectionMode && !isContactListMode && (
-        <div className="classic-batch-bar px-3 pb-2 shrink-0 relative z-30">
-          <div className="rounded-[12px] bg-white dark:bg-[#232327] border border-black/[0.08] dark:border-white/[0.09] px-2.5 py-2 shadow-[0_1px_3px_rgba(24,24,27,0.05)] space-y-1.5">
+        <div className="classic-batch-bar px-3 shrink-0 relative z-30">
+          <div className="border-b border-black/[0.07] dark:border-white/[0.08] px-0.5 pt-0.5 pb-2 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={selectionSummary.allSelected}
-                  disabled={batchBusy}
-                  onClick={handleToggleSelectAll}
-                  title={
-                    selectionSummary.allSelected
-                      ? tr('取消全选', 'Deselect all')
-                      : tr('全选当前列表', 'Select all in list')
-                  }
-                  aria-label={
-                    selectionSummary.allSelected
-                      ? tr('取消全选', 'Deselect all')
-                      : tr('全选当前列表', 'Select all in list')
-                  }
-                  className={`w-4 h-4 shrink-0 rounded-[5px] border flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
-                    selectionSummary.allSelected
-                      ? 'bg-tg-accent border-tg-accent text-white'
-                      : 'border-black/[0.22] dark:border-white/[0.28] hover:border-tg-accent'
-                  }`}
-                >
-                  {selectionSummary.allSelected && (
-                    <Check className="w-3 h-3 text-white" />
-                  )}
-                </button>
-                <span className="text-[11.5px] font-medium text-[#1C1B19] dark:text-[#F2F1ED] truncate tabular-nums">
-                  {tr(
-                    `已选 ${selectionSummary.selectedCount} 封`,
-                    `${selectionSummary.selectedCount} selected`
-                  )}
-                </span>
-              </div>
+              <span className="text-[11.5px] font-medium text-[#1C1B19] dark:text-[#F2F1ED] truncate tabular-nums">
+                {tr(
+                  `已选 ${selectionSummary.selectedCount} 封`,
+                  `${selectionSummary.selectedCount} selected`
+                )}
+              </span>
 
               <button
                 type="button"
@@ -1694,6 +1666,26 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
 
             {/* 快捷勾选芯片行 */}
             <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                disabled={batchBusy}
+                aria-pressed={selectionSummary.allSelected}
+                onClick={handleToggleSelectAll}
+                title={
+                  selectionSummary.allSelected
+                    ? tr('取消全选', 'Deselect all')
+                    : tr('全选当前列表', 'Select all in list')
+                }
+                className={`shrink-0 px-2 py-0.5 rounded-full text-[10.5px] font-medium transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
+                  selectionSummary.allSelected
+                    ? 'bg-tg-accent/14 hover:bg-tg-accent/22 text-tg-accent-ink dark:bg-tg-accent/24 dark:hover:bg-tg-accent/32 dark:text-tg-accent-soft'
+                    : 'bg-black/[0.05] hover:bg-black/[0.09] text-[#57554F] dark:bg-white/[0.08] dark:hover:bg-white/[0.13] dark:text-[#C5C2B9]'
+                }`}
+              >
+                {selectionSummary.allSelected
+                  ? tr('取消全选', 'Deselect all')
+                  : tr('全选', 'Select all')}
+              </button>
               <button
                 type="button"
                 disabled={batchBusy}
@@ -2854,40 +2846,43 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                                 ? tr('取消选择', 'Deselect')
                                 : tr('选择此邮件', 'Select this email')
                             }
-                            className={`w-8.5 h-8.5 mt-0.5 shrink-0 rounded-[9px] border flex items-center justify-center transition-colors cursor-pointer ${
-                              isMailChecked
-                                ? 'bg-tg-accent border-tg-accent text-white shadow-2xs'
-                                : 'border-black/[0.22] dark:border-white/[0.28] bg-white/70 dark:bg-white/[0.04] hover:border-tg-accent'
-                            }`}
+                            className="group/mail-select relative w-8.5 h-8.5 mt-0.5 shrink-0 rounded-full cursor-pointer"
                           >
-                            {isMailChecked && (
-                              <Check className="w-4 h-4 text-white" />
-                            )}
+                            <span
+                              aria-hidden="true"
+                              className={`classic-select-avatar block w-8.5 h-8.5 rounded-full transition-opacity duration-200 ease-out ${
+                                isMailChecked ? 'opacity-55' : 'opacity-100'
+                              }`}
+                            >
+                              <SenderAvatar
+                                address={avatarAddress}
+                                name={avatarName}
+                                sizeClass="w-8.5 h-8.5"
+                                roundedClass="rounded-full"
+                              />
+                            </span>
+                            <span
+                              aria-hidden="true"
+                              className={`classic-select-badge absolute -right-0.5 -bottom-0.5 w-4 h-4 rounded-full flex items-center justify-center border-[1.5px] border-white dark:border-[#1c1c20] transition-[background-color,border-color,box-shadow] duration-200 ease-out ${
+                                isMailChecked
+                                  ? 'bg-tg-accent text-white shadow-[0_1px_3px_rgba(0,0,0,0.24)]'
+                                  : 'bg-white dark:bg-[#2a2a2f] text-transparent shadow-[0_1px_2px_rgba(0,0,0,0.14)] group-hover/mail-select:border-tg-accent/55'
+                              }`}
+                            >
+                              {isMailChecked ? (
+                                <Check className="w-2.5 h-2.5 stroke-[3]" />
+                              ) : (
+                                <span className="w-1.5 h-1.5 rounded-full bg-black/15 dark:bg-white/25 transition-colors duration-200 group-hover/mail-select:bg-tg-accent/50" />
+                              )}
+                            </span>
                           </button>
                         ) : (
-                          <div className="relative shrink-0">
-                            <SenderAvatar
-                              address={avatarAddress}
-                              name={avatarName}
-                              sizeClass="w-8.5 h-8.5 mt-0.5"
-                              roundedClass="rounded-full"
-                            />
-                            {onBatchAction && !isContactListMode && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  e.preventDefault();
-                                  enterSelectionMode(msg.id);
-                                }}
-                                title={tr('多选此邮件', 'Select this email')}
-                                aria-label={tr('多选此邮件', 'Select this email')}
-                                className="hidden md:flex opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity absolute inset-0 mt-0.5 w-8.5 h-8.5 rounded-[9px] border border-black/[0.18] dark:border-white/[0.24] bg-white/85 dark:bg-[#1C1B19]/85 items-center justify-center cursor-pointer"
-                              >
-                                <Check className="w-3.5 h-3.5 text-[#8A8780] dark:text-[#A4A39D]" />
-                              </button>
-                            )}
-                          </div>
+                          <SenderAvatar
+                            address={avatarAddress}
+                            name={avatarName}
+                            sizeClass="w-8.5 h-8.5 mt-0.5"
+                            roundedClass="rounded-full shrink-0"
+                          />
                         )}
 
                         <div className="min-w-0 flex-1">
@@ -2964,6 +2959,17 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                               onClick={(e) => e.stopPropagation()}
                               className="classic-mail-row-actions hidden md:flex items-center gap-0.5 pl-5 absolute right-0 top-1/2 -translate-y-1/2 z-10"
                             >
+                              {onBatchAction && !isContactListMode && (
+                                <button
+                                  type="button"
+                                  onClick={() => enterSelectionMode(msg.id)}
+                                  title={tr('多选此邮件', 'Select this email')}
+                                  aria-label={tr('多选此邮件', 'Select this email')}
+                                  className="p-1 rounded-md text-[#6e6e73] hover:text-[#1d1d1f] hover:bg-black/[0.08] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
+                                >
+                                  <CheckSquare className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                               {onToggleRead && !isOutbound && (
                                 <button
                                   type="button"
