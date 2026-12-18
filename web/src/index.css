@@ -6314,26 +6314,46 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-ma
   }
 }
 
-/* 进入多选模式时批量操作栏自上而下柔和展开，避免列表瞬间被顶下去 */
-@keyframes classicBatchBarIn {
-  0% {
-    opacity: 0;
-    max-height: 0;
-    transform: translate3d(0, -6px, 0);
-  }
-  100% {
-    opacity: 1;
-    max-height: 200px;
-    transform: translate3d(0, 0, 0);
-  }
-}
+/* 批量操作栏常驻挂载：以 grid 行高 0fr → 1fr 平滑展开/收起，内容轻微下滑淡入，避免 max-height 动画的顿挫与列表跳动 */
 .classic-batch-bar {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-rows 0.44s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.26s ease;
+  will-change: grid-template-rows, opacity;
+}
+.classic-batch-bar[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+.classic-batch-bar-clip {
+  min-height: 0;
   overflow: hidden;
-  animation: classicBatchBarIn 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
-  will-change: max-height, opacity, transform;
+  transform: translate3d(0, -8px, 0);
+  transition: transform 0.44s cubic-bezier(0.32, 0.72, 0, 1);
+  will-change: transform;
+}
+.classic-batch-bar[data-open='true'] .classic-batch-bar-clip {
+  transform: translate3d(0, 0, 0);
+}
+.classic-batch-bar-inner {
+  border-bottom: 1px solid transparent;
+  transition: border-color 0.3s ease 0.08s;
+}
+.classic-batch-bar[data-open='true'] .classic-batch-bar-inner {
+  border-bottom-color: rgba(0, 0, 0, 0.07);
+}
+.dark .classic-batch-bar[data-open='true'] .classic-batch-bar-inner {
+  border-bottom-color: rgba(255, 255, 255, 0.08);
 }
 @media (prefers-reduced-motion: reduce) {
-  .classic-batch-bar {
-    animation: none !important;
+  .classic-batch-bar,
+  .classic-batch-bar-clip,
+  .classic-batch-bar-inner {
+    transition: none !important;
   }
 }
