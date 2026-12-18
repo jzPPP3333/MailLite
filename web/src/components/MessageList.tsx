@@ -1639,10 +1639,15 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
         )}
       </div>
 
-      {/* 多选浮动操作栏（多选模式下吸顶展示，位于列表头部下方、列表内容上方） */}
-      {selectionMode && !isContactListMode && (
-        <div className="classic-batch-bar px-3 shrink-0 relative z-30">
-          <div className="border-b border-black/[0.07] dark:border-white/[0.08] px-0.5 pt-0.5 pb-2 space-y-1.5">
+      {/* 多选浮动操作栏（始终挂载并以 grid 行高平滑展开/收起，避免列表跳动） */}
+      <div
+        className="classic-batch-bar px-3 shrink-0 relative z-30"
+        data-open={selectionMode && !isContactListMode}
+        aria-hidden={!(selectionMode && !isContactListMode)}
+        inert={!(selectionMode && !isContactListMode)}
+      >
+        <div className="classic-batch-bar-clip">
+          <div className="classic-batch-bar-inner px-0.5 pt-0.5 pb-2 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11.5px] font-medium text-[#1C1B19] dark:text-[#F2F1ED] truncate tabular-nums">
                 {tr(
@@ -2141,7 +2146,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
             </div>
           </div>
         </div>
-      )}
+      </div>
 
       {/* 邮件/联系人滚动列表流（接入 /tg 同款曲面滚筒景深 + 静默滚动条 + 渐变融入式悬停快捷操作 + 右键菜单） */}
       <div
