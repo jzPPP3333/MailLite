@@ -1630,3 +1630,46 @@ func TestDesktopSanitizeFilenameAndSaveAttachmentsIntoDirGuards(t *testing.T) {
 		t.Fatalf("目录原有文件不应受影响: %q err=%v", string(raw), err)
 	}
 }
+
+func TestMacOSBuildScriptAllowsWebContentHTTPImages(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "scripts", "build-desktop-macos.sh"))
+	if err != nil {
+		t.Fatalf("读取 macOS 构建脚本失败: %v", err)
+	}
+	script := string(raw)
+
+	const atsKey = "<key>NSAppTransportSecurity</key>"
+	start := strings.Index(script, atsKey)
+	if start < 0 {
+		t.Fatalf("构建脚本缺少 %s", atsKey)
+	}
+	rest := script[start+len(atsKey):]
+	dictStart := strings.Index(rest, "<dict>")
+	dictEnd := strings.Index(rest, "</dict>")
+	if dictStart < 0 || dictEnd < 0 || dictEnd < dictStart {
+		t.Fatalf("NSAppTransportSecurity 缺少有效的 <dict> 段")
+	}
+	section := rest[dictStart : dictEnd+len("</dict>")]
+
+	idxLocal := strings.Index(section, "<key>NSAllowsLocalNetworking</key>")
+	if idxLocal < 0 {
+		t.Fatalf("NSAppTransportSecurity 缺少 NSAllowsLocalNetworking")
+	}
+	afterLocal := section[idxLocal+len("<key>NSAllowsLocalNetworking</key>"):]
+	if !strings.HasPrefix(strings.TrimSpace(afterLocal), "<true/>") {
+		t.Fatalf("NSAllowsLocalNetworking 后必须紧跟 <true/>")
+	}
+
+	idxWeb := strings.Index(section, "<key>NSAllowsArbitraryLoadsInWebContent</key>")
+	if idxWeb < 0 {
+		t.Fatalf("NSAppTransportSecurity 缺少 NSAllowsArbitraryLoadsInWebContent")
+	}
+	afterWeb := section[idxWeb+len("<key>NSAllowsArbitraryLoadsInWebContent</key>"):]
+	if !strings.HasPrefix(strings.TrimSpace(afterWeb), "<true/>") {
+		t.Fatalf("NSAllowsArbitraryLoadsInWebContent 后必须紧跟 <true/>")
+	}
+
+	if strings.Contains(section, "<key>NSAllowsArbitraryLoads</key>") {
+		t.Fatalf("NSAppTransportSecurity 不得包含 NSAllowsArbitraryLoads")
+	}
+}
