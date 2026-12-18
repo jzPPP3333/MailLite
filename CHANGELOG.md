@@ -8,6 +8,34 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.16] - 2026-12-18
+
+### 更新说明（简体中文）
+
+#### 新增与改进
+- **全视图批量多选、导出与桌面原生落盘**：`/` 与 `/tg` 支持批量多选（`Shift` 连选与 `Cmd/Ctrl+A` 全选），可执行已读/未读、星标、5 秒撤回删除、批量导出 `.eml` 与打包下载附件；桌面端批量保存附件支持选择本机目录落盘。
+- **经典三栏浅色暖纸色调与平铺联系人视图**：经典三栏浅色模式启用暖纸色调（深色模式保持原有中性深灰），中栏顶栏整合紧凑搜索与邮件/联系人切换胶囊，联系人列表改为中栏平铺展示并联动右栏聚合往来流。
+- **TeleMail 垃圾箱视图、精准一键已读与近 7 天往来节奏**：`/tg` 新增垃圾箱独立视图并支持按当前账号、自定义文件夹及筛选条件一键标为已读；右侧联系人详情面板新增近 7 天往来节奏条与附件分类多选下载。
+
+#### 问题修复
+- **修复 macOS 桌面端部分 HTTP 邮件外链图无法加载**：在 macOS 应用配置中仅针对 WebContent 放开 HTTP 图片加载，保留其余网络请求的默认 ATS 策略。
+- **修复 TeleMail 翻阅历史邮件时画面跳动**：对离屏富文本邮件图片启用延迟加载，并在用户离开底部阅读历史消息时自动补偿滚动偏移，避免上方图片加载撑高导致阅读位置漂移。
+- **修复经典三栏右栏顶栏拖窗热区与 `/tg` 悬浮顶栏居中**：收紧经典三栏右栏顶栏禁拖区域并在正文加载态保留拖窗热区，同时修正 `/tg` 52px 悬浮顶栏内元素下沉 4px 的对齐偏移。
+
+### What's New (English)
+
+#### Added & Changed
+- **Batch Multi-Select, Export & Native Desktop Saving**: Added multi-select (`Shift` range and `Cmd/Ctrl+A`) in `/` and `/tg` for batch read/unread, star, 5-second undo delete, `.eml` ZIP export, and attachment downloads, with native folder saving on desktop.
+- **Warm-Paper Light Palette & Flat Contact Directory**: Applied a warm-paper light palette to `/` while keeping neutral dark tones, combining search and a mail/contact switch pill in the middle top bar with right-pane threaded history.
+- **TeleMail Spam View, Scoped Mark-All-Read & 7-Day Activity**: Added a Spam view and scoped mark-all-read across account, custom folder, and filter views in `/tg`, plus a 7-day contact activity strip and filterable batch attachment download in the right inspector.
+
+#### Fixed
+- **macOS Desktop HTTP Mail Image Loading**: Enabled `NSAllowsArbitraryLoadsInWebContent` in the macOS app bundle so HTTP remote images render inside mail bodies without relaxing general ATS rules.
+- **TeleMail Scroll Drift While Reading Older Mail**: Deferred loading for offscreen rich-mail images and anchored non-sticky scroll positions so newly loaded images above the viewport do not shift the active reading view.
+- **Classic Topbar Window Drag Region & `/tg` Floating Header Alignment**: Restored empty-space window dragging on classic detail and loading topbars, and fixed a 4px vertical downward offset inside the 52px `/tg` floating header.
+
+---
+
 ## [v1.3.15] - 2026-12-16
 
 ### 更新说明（简体中文）
