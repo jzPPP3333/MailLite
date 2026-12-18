@@ -310,6 +310,7 @@ interface TelegramMessageBodyProps {
   onChangeModeOverride: (mode: DefaultMailBodyMode) => void;
   onOpenHTMLModal: () => void;
   onPreviewAttachment?: (att: Attachment) => void;
+  prioritizeImages?: boolean;
 }
 
 export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
@@ -319,7 +320,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
   transErr, copiedId, hideInlineOTPActions = false,
   hideAttachments = false, onToggleExpand,
   onContentResize, onCopyTextWithKey, onChangeModeOverride, onOpenHTMLModal,
-  onPreviewAttachment,
+  onPreviewAttachment, prioritizeImages = true,
 }) => {
   const { isEn, tr } = useI18n();
   const {
@@ -444,6 +445,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
             expandLabel={tr('展开正文 ▾', 'Expand body ▾')}
             collapseLabel={tr('收起正文 ▴', 'Collapse ▴')}
             loadingLabel={tr('加载全文…', 'Loading…')}
+            prioritizeImages={prioritizeImages}
           />
         </div>
       ) : (

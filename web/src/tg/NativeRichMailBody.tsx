@@ -915,6 +915,7 @@ export interface NativeRichMailBodyProps {
   expandLabel?: string;
   collapseLabel?: string;
   loadingLabel?: string;
+  prioritizeImages?: boolean;
 }
 
 export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
@@ -935,7 +936,10 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
   expandLabel = '',
   collapseLabel = '',
   loadingLabel,
+  prioritizeImages = true,
 }) => {
+  const prioritizeImagesRef = useRef(prioritizeImages);
+  prioritizeImagesRef.current = prioritizeImages;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const measureTargetRef = useRef<HTMLDivElement | null>(null);
   const onContentResizeRef = useRef(onContentResize);
@@ -1220,7 +1224,13 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         if (reservation.aspectRatio && !cleanEl.style.aspectRatio) {
           cleanEl.style.aspectRatio = reservation.aspectRatio;
         }
-        if (shouldUseEagerImageLoad(imgIndex, Boolean(cachedDims))) {
+        if (
+          shouldUseEagerImageLoad(
+            imgIndex,
+            Boolean(cachedDims),
+            prioritizeImagesRef.current
+          )
+        ) {
           cleanEl.setAttribute('loading', 'eager');
           cleanEl.setAttribute('decoding', 'sync');
         } else {

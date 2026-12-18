@@ -142,6 +142,8 @@ cat > "${TMP_BUNDLE}/Contents/Info.plist" <<EOF
   <dict>
     <key>NSAllowsLocalNetworking</key>
     <true/>
+    <key>NSAllowsArbitraryLoadsInWebContent</key>
+    <true/>
   </dict>
 </dict>
 </plist>
