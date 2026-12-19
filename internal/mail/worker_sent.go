@@ -26,6 +26,10 @@ var knownSpamMailboxNames = map[string]bool{
 	"spam mail":    true,
 	"bulk":         true,
 	"bulk mail":    true,
+	"inbox.junk":   true,
+	"inbox.spam":   true,
+	"inbox/junk":   true,
+	"inbox/spam":   true,
 	"垃圾邮件":         true,
 	"垃圾箱":          true,
 }
@@ -182,8 +186,8 @@ func discoverSpecialMailboxesOnClient(
 		}
 	}
 
-	// 兼容 Dovecot / cPanel 等将 Sent 置于 INBOX.Sent 子命名空间的自建邮局
-	if sentMailbox == "" && len(topDelims) > 0 {
+	// 兼容 Dovecot / cPanel 等将 Sent 或 Junk/Spam 置于 INBOX.* 子命名空间的自建邮局
+	if (sentMailbox == "" || spamMailbox == "") && len(topDelims) > 0 {
 		for _, subPat := range topDelims {
 			var subBoxes []*imap.ListData
 			lErr := runWithConnTimeout(ctx, rawConn, 10*time.Second, func() error {
@@ -195,7 +199,7 @@ func discoverSpecialMailboxesOnClient(
 				return spamMailbox, "", retryErr
 			}
 			spamMailbox, sentMailbox = matchSpecialBoxesFromList(subBoxes, spamMailbox, sentMailbox)
-			if sentMailbox != "" {
+			if sentMailbox != "" && spamMailbox != "" {
 				break
 			}
 		}

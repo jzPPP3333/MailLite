@@ -588,3 +588,53 @@ func TestParseReplyToInReplyToAndFoldedReferencesHeaders(t *testing.T) {
 		t.Fatalf("超长 References 应裁剪为首根 ID + 最近 24 个 ID (共 25 个), 实际 len=%d, tokens=%v", len(gotTokens), gotTokens)
 	}
 }
+
+func TestParseUnpaddedBase64AndLongQuotedPrintableOTP(t *testing.T) {
+	// 1. 缺少 '=' padding 的 Base64 multipart 邮件（"Your login code is: 482910" 26 字节，无 '==' 时标准库在 24 字节处截断为 "4829"）
+	unpaddedB64 := strings.TrimRight(base64.StdEncoding.EncodeToString([]byte("Your login code is: 482910")), "=")
+	rawB64Mail := strings.Join([]string{
+		"From: Service <noreply@example.com>",
+		"To: user@example.com",
+		"Delivered-To: 88481234@qq.com",
+		"Subject: Sign in",
+		"MIME-Version: 1.0",
+		`Content-Type: multipart/alternative; boundary="b64bound"`,
+		"",
+		"--b64bound",
+		"Content-Type: text/plain; charset=utf-8",
+		"Content-Transfer-Encoding: base64",
+		"",
+		unpaddedB64,
+		"--b64bound--",
+		"",
+	}, "\r\n")
+
+	parsedB64, err := ParseRawMessage([]byte(rawB64Mail), t.TempDir(), 1, 601, time.Now(), "user@example.com")
+	if err != nil {
+		t.Fatalf("解析无 padding Base64 邮件失败: %v", err)
+	}
+	if parsedB64.OTPCode != "482910" {
+		t.Fatalf("无 padding Base64 尾部验证码被截断: got=%q, want=482910 (text=%q)", parsedB64.OTPCode, parsedB64.TextBody)
+	}
+
+	// 2. 单行超过 8KB 的压缩 HTML Quoted-Printable 邮件（标准库 bufio.Reader 4096 字节上限会报 ErrBufferFull 截断）
+	longPadding := strings.Repeat("<span>welcome </span>", 450) // > 9000 bytes single line
+	rawQPMail := strings.Join([]string{
+		"From: SaaS <noreply@saas.example>",
+		"To: user@example.com",
+		"Subject: Security verification",
+		"MIME-Version: 1.0",
+		"Content-Type: text/html; charset=utf-8",
+		"Content-Transfer-Encoding: quoted-printable",
+		"",
+		"<html><body>" + longPadding + "<p>Your verification code is=3A 918273</p></body></html>",
+	}, "\r\n")
+
+	parsedQP, err := ParseRawMessage([]byte(rawQPMail), t.TempDir(), 1, 602, time.Now(), "user@example.com")
+	if err != nil {
+		t.Fatalf("解析超长单行 Quoted-Printable 邮件失败: %v", err)
+	}
+	if parsedQP.OTPCode != "918273" {
+		t.Fatalf("超长单行 Quoted-Printable 尾部验证码丢失: got=%q, want=918273", parsedQP.OTPCode)
+	}
+}

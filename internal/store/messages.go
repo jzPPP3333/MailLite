@@ -463,8 +463,29 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 	storageUID := computeStorageUID(mbox, in.UID)
 
 	var existingID int64
-	err = tx.QueryRow(`SELECT id FROM messages WHERE account_id = ? AND uid = ?`, in.AccountID, storageUID).Scan(&existingID)
+	var existingOTP, existingVerify string
+	err = tx.QueryRow(`SELECT id, otp_code, verify_url FROM messages WHERE account_id = ? AND uid = ?`, in.AccountID, storageUID).Scan(&existingID, &existingOTP, &existingVerify)
 	if err == nil {
+		// 二次同步自愈：若历史入库时未提取出验证码/确认链接而本次同步已识别，原地补写
+		if (existingOTP == "" && in.OTPCode != "") || (existingVerify == "" && in.VerifyURL != "") {
+			healTTL := in.OTPTTLSec
+			if healTTL <= 0 {
+				healTTL = otp.ExtractTTLSeconds(in.Subject, in.TextBody, in.HTMLBody)
+			}
+			healPlat := strings.TrimSpace(in.OTPPlatform)
+			if healPlat == "" && strings.TrimSpace(in.FromAddress) != "" {
+				healPlat, _ = otp.InferPlatformAndDomain(in.FromAddress)
+			}
+			_, _ = tx.Exec(`
+				UPDATE messages
+				SET otp_code = CASE WHEN otp_code = '' AND ? != '' THEN ? ELSE otp_code END,
+					verify_url = CASE WHEN verify_url = '' AND ? != '' THEN ? ELSE verify_url END,
+					otp_ttl_sec = CASE WHEN otp_ttl_sec <= 0 AND ? > 0 THEN ? ELSE otp_ttl_sec END,
+					otp_platform = CASE WHEN TRIM(otp_platform) = '' AND ? != '' THEN ? ELSE otp_platform END
+				WHERE id = ?
+			`, in.OTPCode, in.OTPCode, in.VerifyURL, in.VerifyURL, healTTL, healTTL, healPlat, healPlat, existingID)
+			_ = tx.Commit()
+		}
 		return existingID, false, nil
 	}
 	if err != sql.ErrNoRows {
@@ -577,6 +598,10 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 		}
 		if otpPlatform == "" && strings.TrimSpace(in.FromAddress) != "" {
 			otpPlatform, _ = otp.InferPlatformAndDomain(in.FromAddress)
+		}
+		// 若该接码平台此前曾被一键分拣归档，收到全新验证码/确认链接时自动移出归档夹确保主列表可见
+		if senderKey != "" {
+			_, _ = tx.Exec(`UPDATE sender_prefs SET is_archived = 0, updated_at = ? WHERE sender_key = ? AND is_archived = 1`, time.Now().UTC(), senderKey)
 		}
 	}
 

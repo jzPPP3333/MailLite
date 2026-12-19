@@ -322,6 +322,84 @@ func TestExtractOTP(t *testing.T) {
 			text:    "Promo code: SAVE2026, Zip code: 94043. Your signup code is 618294.",
 			want:    "618294",
 		},
+		{
+			name:    "Apple 官方中文账户代码泛化所有格提取",
+			subject: "您的 Apple 账户代码",
+			text:    "您的 Apple 账户代码为：482910。请勿向任何人共享此代码。",
+			want:    "482910",
+		},
+		{
+			name:    "Apple 官方英文 Account code 泛化所有格提取",
+			subject: "Your Apple Account code",
+			text:    "Your Apple Account code is: 739105. Do not share it with anyone.",
+			want:    "739105",
+		},
+		{
+			name:    "Cloudflare Access PIN 体系提取",
+			subject: "Cloudflare Access login",
+			text:    "Your Cloudflare Access PIN is: 839201",
+			want:    "839201",
+		},
+		{
+			name:    "无冠词动词 Use code NNN to sign in 提取",
+			subject: "Sign in to Linear",
+			text:    "Use code 518042 to sign in to your workspace.",
+			want:    "518042",
+		},
+		{
+			name:    "银行与云厂商中文动态口令提取",
+			subject: "安全验证通知",
+			text:    "尊敬的客户，您本次操作的动态口令是：629401，5分钟内有效。",
+			want:    "629401",
+		},
+		{
+			name:    "Slack 跨行连字符验证码提取且不被页脚年份区间 1997-2026 干扰",
+			subject: "Slack confirmation code",
+			html:    `<div><p>Confirm your email address with the code below</p><h2>G4K-9M2</h2><footer>Copyright 1997-2026 Slack Technologies</footer></div>`,
+			want:    "G4K-9M2",
+		},
+		{
+			name:    "跨行纯数字 3-3 连字符验证码提取",
+			subject: "Verification code",
+			html:    `<div><p>Please enter this verification code</p><p>482-910</p></div>`,
+			want:    "482-910",
+		},
+		{
+			name:    "现代响应式邮件 mso-hide:all 与 Tailwind --tw-bg-opacity:0 不误删验证码",
+			subject: "Your login code",
+			html:    `<div><!--[if mso]><p>000000</p><![endif]--><div style="mso-hide:all; --tw-bg-opacity: 0; font-size: 28px;">849201</div><p>Enter this login code to continue.</p></div>`,
+			want:    "849201",
+		},
+		{
+			name:    "HTML 分组 span 3+3 拆散数字自动归一化提取",
+			subject: "登录验证码",
+			html:    `<div><p>您的登录验证码如下</p><div><span>482</span><span>910</span></div></div>`,
+			want:    "482910",
+		},
+		{
+			name:    "HTML Flex 块级 div 单字符逐格多行自动合并提取",
+			subject: "Verification code",
+			html:    `<div><p>Enter your verification code</p><div style="display:flex"><div>7</div><div>3</div><div>9</div><div>2</div><div>0</div><div>4</div></div></div>`,
+			want:    "739204",
+		},
+		{
+			name:    "标题含验证码锚点而正文仅含纯数字的跨段联合提取",
+			subject: "2FA 设置代码",
+			text:    "394812\n\n5 分钟内有效。",
+			want:    "394812",
+		},
+		{
+			name:    "HTML 内含 Retina 图片 @2x.png 资源路径不误拉黑同名验证码",
+			subject: "Your verification code",
+			html:    `<div><img src="https://cdn.example.com/assets/582910@2x.png"><p>Your verification code is 582910.</p></div>`,
+			want:    "582910",
+		},
+		{
+			name:    "俄语与法语多语种验证码提取",
+			subject: "Код подтверждения",
+			text:    "Ваш код подтверждения: 591024",
+			want:    "591024",
+		},
 	}
 
 	for _, tc := range cases {

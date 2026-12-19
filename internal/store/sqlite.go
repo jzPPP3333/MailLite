@@ -459,7 +459,7 @@ END;
 
 const (
 	otpBackfillBatchSize    = 200
-	otpBackfillMigrationKey = "migration_otp_v7"
+	otpBackfillMigrationKey = "migration_otp_v8"
 )
 
 type otpBackfillPatch struct {

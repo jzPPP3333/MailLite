@@ -23,6 +23,7 @@ export interface MailboxSSEHandlers {
   onNewMessage?: (msg: MessageSummary) => void;
   onFocusMessage?: (payload: { message_id: number }) => void;
   onConnectionChange?: (connected: boolean) => void;
+  onReconnect?: () => void;
 }
 
 // 从当前地址栏无副作用读取待定位的邮件目标（支持 ?msg=123 / ?message_id=123 / ?focus_msg=123 / ?msg=latest）
@@ -66,12 +67,19 @@ export function useMailboxSSE(handlers: MailboxSSEHandlers): void {
     let es: EventSource | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let disposed = false;
+    let hasConnectedOnce = false;
 
     const connect = () => {
       if (disposed) return;
       es = new EventSource('/api/events');
       es.onopen = () => {
-        if (!disposed) handlersRef.current.onConnectionChange?.(true);
+        if (disposed) return;
+        const isReconnect = hasConnectedOnce;
+        hasConnectedOnce = true;
+        handlersRef.current.onConnectionChange?.(true);
+        if (isReconnect) {
+          handlersRef.current.onReconnect?.();
+        }
       };
       es.onerror = () => {
         if (disposed) return;

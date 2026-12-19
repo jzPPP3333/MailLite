@@ -429,8 +429,38 @@ const RootRouter: React.FC = () => {
 
   useEffect(() => {
     return onHostNavigate((payload) => {
-      if (payload.route === '/tg' || payload.route === '/') {
-        navigateTo(payload.route);
+      const rawRoute = typeof payload.route === 'string' ? payload.route.trim() : '';
+      let targetPath: '/' | '/tg' | null = null;
+      const params = new URLSearchParams();
+
+      if (rawRoute === '/' || rawRoute.startsWith('/?')) {
+        targetPath = '/';
+        const qIdx = rawRoute.indexOf('?');
+        if (qIdx >= 0) {
+          new URLSearchParams(rawRoute.slice(qIdx + 1)).forEach((v, k) => params.set(k, v));
+        }
+      } else if (rawRoute === '/tg' || rawRoute.startsWith('/tg?')) {
+        targetPath = '/tg';
+        const qIdx = rawRoute.indexOf('?');
+        if (qIdx >= 0) {
+          new URLSearchParams(rawRoute.slice(qIdx + 1)).forEach((v, k) => params.set(k, v));
+        }
+      }
+
+      if (payload.chat === 'otp_bot' || payload.chat === 'otp') {
+        targetPath = '/tg';
+        params.set('chat', 'otp');
+      } else if (targetPath === '/tg' && typeof payload.sender_key === 'string' && payload.sender_key.trim()) {
+        params.set('sender', payload.sender_key.trim());
+      }
+
+      const mid = Number(payload.message_id || 0);
+      if (Number.isInteger(mid) && mid > 0) {
+        params.set('message_id', String(mid));
+      }
+
+      if (targetPath) {
+        navigateTo(targetPath, params.toString());
       }
     });
   }, [navigateTo]);

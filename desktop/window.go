@@ -57,7 +57,11 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 	if route == "" {
 		route = strings.TrimSpace(cfg.LastRoute)
 	}
-	if route == "/tg" || route == "/" {
+	baseRoute := route
+	if qIdx := strings.IndexByte(baseRoute, '?'); qIdx >= 0 {
+		baseRoute = baseRoute[:qIdx]
+	}
+	if baseRoute == "/tg" || baseRoute == "/" {
 		targetURL += route
 	}
 
@@ -149,10 +153,10 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 	c.mainWin = win
 	c.mu.Unlock()
 
-	syncMacTrafficLights(win, route, cfg.ClassicLayout)
+	syncMacTrafficLights(win, baseRoute, cfg.ClassicLayout)
 	win.Show()
 	win.Focus()
-	syncMacTrafficLights(win, route, cfg.ClassicLayout)
+	syncMacTrafficLights(win, baseRoute, cfg.ClassicLayout)
 	return win
 }
 
@@ -190,15 +194,19 @@ func (c *DesktopController) openMainWindowAtRoute(route string) {
 	if win == nil {
 		return
 	}
-	if route == "/" || route == "/tg" {
+	baseRoute := strings.TrimSpace(route)
+	if qIdx := strings.IndexByte(baseRoute, '?'); qIdx >= 0 {
+		baseRoute = baseRoute[:qIdx]
+	}
+	if baseRoute == "/" || baseRoute == "/tg" {
 		c.mu.Lock()
-		c.cfg.LastRoute = route
+		c.cfg.LastRoute = baseRoute
 		cfgCopy := c.cfg
 		paths := c.paths
 		c.mu.Unlock()
 		_ = saveDesktopConfig(paths, cfgCopy)
 		c.applyWindowTheme(cfgCopy.Theme)
-		syncMacTrafficLights(win, route, cfgCopy.ClassicLayout)
+		syncMacTrafficLights(win, baseRoute, cfgCopy.ClassicLayout)
 	}
 }
 

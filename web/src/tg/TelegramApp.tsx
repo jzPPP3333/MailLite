@@ -15,6 +15,7 @@ import { WallpaperStage } from '../components/WallpaperStage';
 import { IS_LITE_EDITION } from '../edition';
 import { AnimatedFloatingPresence, useRetainedValue } from '../hooks/useAnimeMotion';
 import {
+  clearWarmWorkbenchCache,
   notifyBootDataReady,
   readWarmDefaultMessages,
   readWarmDefaultTGThreads,
@@ -1414,6 +1415,15 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   useMailboxSSE({
     onConnectionChange: setSseConnected,
+    onReconnect: () => {
+      clearWarmWorkbenchCache();
+      streamCacheRef.current.clear();
+      const cur = runtimeRef.current;
+      cur.loadThreads(true);
+      if (cur.activeChat && !cur.debouncedChatSearch) {
+        cur.loadChatMessages(cur.activeChat, true, 0, true).catch(() => null);
+      }
+    },
     onOverviewCounts: setCounts,
     onAccountUpdated: (updated) => {
       setAccounts((prev) => upsertAccountInList(prev, updated));

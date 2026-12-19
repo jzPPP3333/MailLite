@@ -169,9 +169,9 @@ func ParseRawMessage(raw []byte, attachmentsDir string, accountID int64, uid uin
 func parseRawMessageDepth(raw []byte, attachmentsDir string, accountID int64, uid uint32, fallbackDate time.Time, depth int, extraRecipientHints ...string) (*ParsedMessage, error) {
 	parsed, needEncodingRetry, err := parseRawMessageOnce(raw, attachmentsDir, accountID, uid, fallbackDate, depth, extraRecipientHints...)
 	if needEncodingRetry {
-		normalized := normalizeRawTransferEncoding(raw)
-		if !bytes.Equal(normalized, raw) {
-			if retried, _, rErr := parseRawMessageOnce(normalized, attachmentsDir, accountID, uid, fallbackDate, depth, extraRecipientHints...); rErr == nil && retried != nil {
+		repaired := repairRawTransferBodies(normalizeRawTransferEncoding(raw))
+		if !bytes.Equal(repaired, raw) {
+			if retried, _, rErr := parseRawMessageOnce(repaired, attachmentsDir, accountID, uid, fallbackDate, depth, extraRecipientHints...); rErr == nil && retried != nil {
 				return retried, nil
 			}
 		}
@@ -225,6 +225,7 @@ func isTolerableEntityError(err error) bool {
 }
 
 func populateMessageHeaderFields(out *ParsedMessage, hdr gomail.Header) {
+	fallbackDate := out.ReceivedAt
 	if msgID, err := hdr.MessageID(); err == nil {
 		out.MessageID = msgID
 	} else if rawID := strings.Trim(hdr.Get("Message-ID"), "<> \t\r\n"); rawID != "" {
@@ -241,6 +242,9 @@ func populateMessageHeaderFields(out *ParsedMessage, hdr gomail.Header) {
 		if parsedDt, dErr := netmail.ParseDate(rawDate); dErr == nil && !parsedDt.IsZero() {
 			out.ReceivedAt = parsedDt
 		}
+	}
+	if !fallbackDate.IsZero() && !out.ReceivedAt.IsZero() && out.ReceivedAt.After(fallbackDate.Add(15*time.Minute)) {
+		out.ReceivedAt = fallbackDate
 	}
 	if fromList, err := hdr.AddressList("From"); err == nil && len(fromList) > 0 {
 		out.FromName = decodeIfRFC2047(fromList[0].Name)
@@ -589,6 +593,10 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 		}
 	}
 
+	var fallbackInlinePlainParts []string
+	var fallbackInlineHTMLParts []string
+	sawRecoverablePartErr := false
+
 	for {
 		p, partErr := mr.NextPart()
 		if partErr == io.EOF {
@@ -614,12 +622,17 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 			explicitFilename := extractInlineExplicitFilename(h)
 
 			bodyBytes, readErr := io.ReadAll(io.LimitReader(p.Body, 25*1024*1024))
-			if readErr != nil && len(bodyBytes) == 0 {
-				// 若因短 Base64 缺少 '=' padding 触发读取失败，交给编码归一化重试挽救
-				if strings.Contains(strings.ToLower(h.Get("Content-Transfer-Encoding")), "base64") {
-					return out, true, nil
+			if readErr != nil {
+				encVal := strings.ToLower(h.Get("Content-Transfer-Encoding"))
+				if strings.Contains(encVal, "base64") || strings.Contains(encVal, "quoted") {
+					sawRecoverablePartErr = true
 				}
-				continue
+				if len(bodyBytes) == 0 {
+					if sawRecoverablePartErr {
+						return out, true, nil
+					}
+					continue
+				}
 			}
 
 			if strings.HasPrefix(ct, "message/rfc822") || strings.HasPrefix(ct, "message/global") {
@@ -651,6 +664,11 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 			} else if ct == "" && cid == "" && explicitFilename == "" && len(bodyBytes) > 0 {
 				plainParts = append(plainParts, decodeBytesWithCharsetHint(bodyBytes, partCharset))
 			} else if len(bodyBytes) > 0 {
+				if strings.HasPrefix(ct, "text/plain") {
+					fallbackInlinePlainParts = append(fallbackInlinePlainParts, decodeBytesWithCharsetHint(bodyBytes, partCharset))
+				} else if strings.HasPrefix(ct, "text/html") {
+					fallbackInlineHTMLParts = append(fallbackInlineHTMLParts, decodeBytesWithCharsetHint(bodyBytes, partCharset))
+				}
 				// 保留 Apple Mail / iCloud / Gmail / 飞书等默认以 Content-Disposition: inline 发送的 PDF/文档/压缩包与内联图片
 				attIdx++
 				filename := explicitFilename
@@ -715,9 +733,18 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 		}
 	}
 
+	if sawRecoverablePartErr {
+		return out, true, nil
+	}
+
 	if len(plainParts) == 0 && len(htmlParts) == 0 {
-		plainParts = embeddedPlainParts
-		htmlParts = embeddedHTMLParts
+		if len(fallbackInlinePlainParts) > 0 || len(fallbackInlineHTMLParts) > 0 {
+			plainParts = fallbackInlinePlainParts
+			htmlParts = fallbackInlineHTMLParts
+		} else {
+			plainParts = embeddedPlainParts
+			htmlParts = embeddedHTMLParts
+		}
 	}
 
 	out.TextBody = strings.TrimSpace(strings.Join(plainParts, "\n\n"))
@@ -727,9 +754,12 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 		out.TextBody = htmlToPlainSnippet(out.HTMLBody, 0)
 	}
 	out.Snippet = buildSnippet(out.TextBody, out.HTMLBody)
-	otpHints := make([]string, 0, len(extraRecipientHints)+1)
+	otpHints := make([]string, 0, len(extraRecipientHints)+2)
 	otpHints = append(otpHints, extraRecipientHints...)
 	otpHints = append(otpHints, out.ToAddress)
+	if envRecip := extractFallbackRecipient(mr.Header); envRecip != "" && envRecip != out.ToAddress {
+		otpHints = append(otpHints, envRecip)
+	}
 	out.OTPCode = otp.ExtractWithHints(out.Subject, out.TextBody, out.HTMLBody, otpHints...)
 	if out.OTPCode == "" && embeddedOTP != "" {
 		out.OTPCode = embeddedOTP
@@ -841,6 +871,10 @@ func DecodePartBytes(raw []byte, transferEncoding, charsetName string) ([]byte, 
 		decoded, err = decodeLenientBase64(raw)
 	case "quoted-printable", "quoted_printable":
 		decoded, err = io.ReadAll(quotedprintable.NewReader(bytes.NewReader(raw)))
+		if err != nil {
+			decoded = decodeLenientQuotedPrintable(raw)
+			err = nil
+		}
 	default:
 		decoded = raw
 	}
@@ -885,6 +919,177 @@ func decodeLenientBase64(raw []byte) ([]byte, error) {
 		return out[:n], nil
 	}
 	return nil, err
+}
+
+func fromHexByte(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10, true
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+// decodeLenientQuotedPrintable 无单行 4KB 长度限制的容错 Quoted-Printable 解码器，防止超长压缩单行 HTML 在中途报 bufio.ErrBufferFull 丢失验证码
+func decodeLenientQuotedPrintable(raw []byte) []byte {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]byte, 0, len(raw))
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '=' {
+			out = append(out, raw[i])
+			continue
+		}
+		j := i + 1
+		for j < len(raw) && (raw[j] == ' ' || raw[j] == '\t') {
+			j++
+		}
+		if j < len(raw) && raw[j] == '\r' {
+			if j+1 < len(raw) && raw[j+1] == '\n' {
+				i = j + 1
+				continue
+			}
+			i = j
+			continue
+		}
+		if j < len(raw) && raw[j] == '\n' {
+			i = j
+			continue
+		}
+		if i+2 < len(raw) {
+			hi, ok1 := fromHexByte(raw[i+1])
+			lo, ok2 := fromHexByte(raw[i+2])
+			if ok1 && ok2 {
+				out = append(out, (hi<<4)|lo)
+				i += 2
+				continue
+			}
+		}
+		out = append(out, '=')
+	}
+	return out
+}
+
+// repairRawTransferBodies 为原始 RFC822/MIME 分片修补缺失 '=' padding 的 Base64 块与超 900 字节的 Quoted-Printable 单行
+func repairRawTransferBodies(raw []byte) []byte {
+	if len(raw) == 0 {
+		return raw
+	}
+	lines := bytes.SplitAfter(raw, []byte("\n"))
+	var out bytes.Buffer
+	out.Grow(len(raw) + 256)
+
+	inHeaders := true
+	curEnc := ""
+	var partBody [][]byte
+
+	flushPartBody := func() {
+		if len(partBody) == 0 {
+			return
+		}
+		switch curEnc {
+		case "base64":
+			for idx, ln := range partBody {
+				trimmed := bytes.TrimRight(ln, "\r\n \t")
+				if len(trimmed) > 0 && !bytes.HasPrefix(trimmed, []byte("--")) {
+					isLastB64 := true
+					for k := idx + 1; k < len(partBody); k++ {
+						tk := bytes.TrimRight(partBody[k], "\r\n \t")
+						if len(tk) == 0 {
+							continue
+						}
+						if !bytes.HasPrefix(tk, []byte("--")) {
+							isLastB64 = false
+						}
+						break
+					}
+					if isLastB64 {
+						rawNoPad := bytes.TrimRight(trimmed, "=")
+						rem := len(rawNoPad) % 4
+						if rem == 2 || rem == 3 {
+							pad := bytes.Repeat([]byte("="), 4-rem)
+							eol := ln[len(trimmed):]
+							out.Write(rawNoPad)
+							out.Write(pad)
+							out.Write(eol)
+							continue
+						}
+					}
+				}
+				out.Write(ln)
+			}
+		case "quoted-printable":
+			for _, ln := range partBody {
+				if len(ln) <= 900 || bytes.HasPrefix(ln, []byte("--")) {
+					out.Write(ln)
+					continue
+				}
+				body := ln
+				var eol []byte
+				if bytes.HasSuffix(body, []byte("\r\n")) {
+					eol = []byte("\r\n")
+					body = body[:len(body)-2]
+				} else if bytes.HasSuffix(body, []byte("\n")) {
+					eol = []byte("\n")
+					body = body[:len(body)-1]
+				}
+				for len(body) > 900 {
+					cut := 880
+					if body[cut-1] == '=' {
+						cut--
+					} else if cut >= 2 && body[cut-2] == '=' {
+						cut -= 2
+					}
+					out.Write(body[:cut])
+					out.WriteString("=\r\n")
+					body = body[cut:]
+				}
+				out.Write(body)
+				out.Write(eol)
+			}
+		default:
+			for _, ln := range partBody {
+				out.Write(ln)
+			}
+		}
+		partBody = partBody[:0]
+	}
+
+	for _, ln := range lines {
+		trimmed := bytes.TrimRight(ln, "\r\n")
+		if bytes.HasPrefix(trimmed, []byte("--")) && len(trimmed) > 2 {
+			flushPartBody()
+			out.Write(ln)
+			inHeaders = true
+			curEnc = ""
+			continue
+		}
+		if inHeaders {
+			out.Write(ln)
+			if len(bytes.TrimSpace(trimmed)) == 0 {
+				inHeaders = false
+				continue
+			}
+			lower := strings.ToLower(string(trimmed))
+			if strings.HasPrefix(lower, "content-transfer-encoding:") {
+				v := strings.TrimSpace(lower[len("content-transfer-encoding:"):])
+				if strings.HasPrefix(v, "base64") {
+					curEnc = "base64"
+				} else if strings.HasPrefix(v, "quoted-printable") {
+					curEnc = "quoted-printable"
+				}
+			}
+		} else {
+			partBody = append(partBody, ln)
+		}
+	}
+	flushPartBody()
+	return out.Bytes()
 }
 
 // ParsePartPath 将数据库存储的 "1.2" 解析回 []int{1, 2}

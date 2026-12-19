@@ -747,11 +747,14 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   );
 
   const freshUnreadOTP = React.useMemo(() => {
-    const latestOTP = messages.find((m) => Boolean(m.otp_code));
-    if (!latestOTP || latestOTP.is_read) return undefined;
-    const ts = new Date(latestOTP.received_at).getTime();
-    if (Number.isNaN(ts) || Date.now() - ts > 15 * 60 * 1000) return undefined;
-    return latestOTP;
+    const now = Date.now();
+    return messages.find((m) => {
+      if (!m.otp_code || m.is_read) return false;
+      const ts = new Date(m.received_at).getTime();
+      if (Number.isNaN(ts)) return false;
+      const ttlMs = Math.max(15 * 60 * 1000, (m.otp_ttl_sec || 0) * 1000);
+      return now - ts <= ttlMs;
+    });
   }, [messages]);
 
   const retainedActiveContact = useRetainedValue(activeContact);

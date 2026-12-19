@@ -75,15 +75,23 @@ func (c *DesktopController) setupNotificationCallbacks() {
 		delete(c.notifTargets, notifID)
 		c.mu.Unlock()
 
-		// 点击原生系统通知：立即唤醒或重建主窗，并直达对应邮件/会话/验证码速递 Bot
-		c.ensureMainWindow("")
+		// 点击原生系统通知：立即唤醒或重建主窗，并通过带参路由 + 事件双通道直达对应邮件/会话/验证码速递 Bot
 		if !ok {
+			c.ensureMainWindow("")
 			return
 		}
+		initRoute := ""
 		nav := map[string]any{}
 		if payload.OTPCode != "" {
 			nav["chat"] = "otp_bot"
 			nav["route"] = "/tg"
+			if payload.MessageID > 0 {
+				initRoute = fmt.Sprintf("/tg?chat=otp&message_id=%d", payload.MessageID)
+			} else {
+				initRoute = "/tg?chat=otp"
+			}
+		} else if payload.MessageID > 0 {
+			initRoute = fmt.Sprintf("/?message_id=%d", payload.MessageID)
 		}
 		if payload.MessageID > 0 {
 			nav["message_id"] = payload.MessageID
@@ -91,9 +99,10 @@ func (c *DesktopController) setupNotificationCallbacks() {
 		if payload.SenderKey != "" {
 			nav["sender_key"] = payload.SenderKey
 		}
+		c.ensureMainWindow(initRoute)
 		if len(nav) > 0 {
 			go func() {
-				// 若是从省内存销毁状态刚重建的窗口，留出短暂挂载缓冲后再派发定位
+				// 若是从省内存销毁状态刚重建或跨视图切换的窗口，留出短暂挂载缓冲后再派发定位
 				time.Sleep(350 * time.Millisecond)
 				c.emitHostNavigate(nav)
 			}()

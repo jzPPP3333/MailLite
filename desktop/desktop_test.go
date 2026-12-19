@@ -204,9 +204,9 @@ func TestAttachProbeAvoidsDuplicateEngineAndBlocksHotMigrate(t *testing.T) {
 		t.Fatal("attach 模式下绝不应再创建第二个进程内 Engine")
 	}
 
-	// attach 模式下严禁直接热拷贝活跃 SQLite WAL，必须立即返回清晰可读错误提示
+	// attach 模式下严禁直接热拷贝活跃 SQLite WAL，必须立即返回清晰可读错误提示（兼容 zh/en 双语系统环境）
 	_, _, migErr := ctrl.PickAndMigrateDataDir(context.Background())
-	if migErr == nil || !strings.Contains(migErr.Error(), "后台常驻服务") {
+	if migErr == nil || (!strings.Contains(migErr.Error(), "后台常驻服务") && !strings.Contains(migErr.Error(), "running background service")) {
 		t.Fatalf("attach 模式下 PickAndMigrateDataDir 必须拒绝热迁移并提示暂停后台服务，got=%v", migErr)
 	}
 }

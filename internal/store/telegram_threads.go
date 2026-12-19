@@ -100,20 +100,20 @@ func (s *Store) fillLatestOTPBotFields(accountID int64, out *OTPBotSummary) {
 		out.FreshCount = fresh
 	}
 
-	if out.TotalCount <= 0 {
-		return
-	}
-
 	var recvAt time.Time
 	var fromName, fromAddr string
+	whereClause := "m.is_deleted = 0 AND m.otp_code != ''"
+	if out.TotalCount <= 0 {
+		whereClause = "m.is_deleted = 0 AND m.verify_url != ''"
+	}
 	err := s.readDB.QueryRow(fmt.Sprintf(`
 		SELECT m.id, m.from_name, m.from_address, a.email, m.subject, m.otp_code, m.verify_url, m.received_at
 		FROM messages m
 		JOIN accounts a ON a.id = m.account_id
-		WHERE m.is_deleted = 0 AND m.otp_code != ''%s
+		WHERE %s%s
 		ORDER BY m.received_at DESC, m.id DESC
 		LIMIT 1
-	`, accFilter), args...).Scan(
+	`, whereClause, accFilter), args...).Scan(
 		&out.LastMessageID, &fromName, &fromAddr, &out.LastAccount, &out.LastSubject, &out.LastOTPCode, &out.LastVerifyURL, &recvAt,
 	)
 	if err == nil {
@@ -459,6 +459,11 @@ func (s *Store) scanSenderThreads(
 		latest AS (
 			SELECT base.*, ROW_NUMBER() OVER (PARTITION BY sender_key ORDER BY received_at DESC, id DESC) AS rn
 			FROM base
+		),
+		fresh_otp AS (
+			SELECT sender_key, otp_code, ROW_NUMBER() OVER (PARTITION BY sender_key ORDER BY received_at DESC, id DESC) AS rn
+			FROM base
+			WHERE is_read = 0 AND otp_code != '' AND received_at >= ?
 		)
 		SELECT
 			agg.sender_key, agg.peer_name, agg.peer_addr,
@@ -469,16 +474,24 @@ func (s *Store) scanSenderThreads(
 			COALESCE(agg.account_ids_csv, ''),
 			latest.id, latest.account_id, latest.account_email, latest.account_name,
 			latest.account_provider, latest.direction, latest.from_name, latest.from_address,
-			latest.to_address, latest.subject, latest.snippet, latest.otp_code, latest.verify_url,
+			latest.to_address, latest.subject, latest.snippet,
+			COALESCE(NULLIF(latest.otp_code, ''), fresh_otp.otp_code, ''),
+			latest.verify_url,
 			latest.received_at, latest.is_read, latest.is_starred, latest.has_attachments
 		FROM agg
 		JOIN latest ON latest.sender_key = agg.sender_key AND latest.rn = 1
+		LEFT JOIN fresh_otp ON fresh_otp.sender_key = agg.sender_key AND fresh_otp.rn = 1
 		LEFT JOIN sender_prefs sp ON sp.sender_key = agg.sender_key
 		WHERE 1=1%s
 		ORDER BY COALESCE(sp.is_pinned, 0) DESC, sp.pinned_at DESC, latest.received_at DESC, latest.id DESC
 	`, SenderKeyExpr, strings.Join(where, " AND "), filterSQL)
 
-	rows, err := s.readDB.Query(listSQL, args...)
+	freshCutoff := time.Now().Add(-15 * time.Minute).UTC()
+	queryArgs := make([]any, 0, len(args)+1)
+	queryArgs = append(queryArgs, args...)
+	queryArgs = append(queryArgs, freshCutoff)
+
+	rows, err := s.readDB.Query(listSQL, queryArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -756,17 +769,30 @@ func (s *Store) ListChannelThreads(filter, search string) ([]ChannelThread, erro
 		latest AS (
 			SELECT base.*, ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY received_at DESC, id DESC) AS rn
 			FROM base
+		),
+		fresh_otp AS (
+			SELECT account_id, otp_code, ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY received_at DESC, id DESC) AS rn
+			FROM base
+			WHERE is_read = 0 AND otp_code != '' AND received_at >= ?
 		)
 		SELECT
 			agg.account_id, agg.total_count, agg.unread_count, agg.otp_count, agg.starred_count,
 			latest.id, latest.direction, latest.from_name, latest.from_address, latest.subject,
-			latest.snippet, latest.otp_code, latest.verify_url, latest.received_at,
+			latest.snippet,
+			COALESCE(NULLIF(latest.otp_code, ''), fresh_otp.otp_code, ''),
+			latest.verify_url, latest.received_at,
 			latest.is_read, latest.is_starred, latest.has_attachments
 		FROM agg
 		JOIN latest ON latest.account_id = agg.account_id AND latest.rn = 1
+		LEFT JOIN fresh_otp ON fresh_otp.account_id = agg.account_id AND fresh_otp.rn = 1
 	`, whereSQL)
 
-	rows, err := s.readDB.Query(msgQuery, args...)
+	chFreshCutoff := time.Now().Add(-15 * time.Minute).UTC()
+	chArgs := make([]any, 0, len(args)+1)
+	chArgs = append(chArgs, args...)
+	chArgs = append(chArgs, chFreshCutoff)
+
+	rows, err := s.readDB.Query(msgQuery, chArgs...)
 	if err != nil {
 		return nil, err
 	}

@@ -460,6 +460,83 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 	if opaqueCode != "394812" || opaquePlat != "" {
 		t.Fatalf("期望不透明中继邮件自动回填验证码 394812 且清除误标的 Apple 平台, 实际 code=%q plat=%q", opaqueCode, opaquePlat)
 	}
+
+	// 验证二次同步自愈、归档发件人收到新验证码自动出档、以及会话摘要未读鲜码不被后续通知冲空
+	healID, _, err := reopened.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         901,
+		Subject:     "Temp mail",
+		FromName:    "GitHub",
+		FromAddress: "noreply@github.com",
+		ToAddress:   "me@gmail.com",
+		ReceivedAt:  time.Now().Add(-2 * time.Minute),
+		OTPCode:     "",
+	})
+	if err != nil {
+		t.Fatalf("插入初始无码记录失败: %v", err)
+	}
+	_, _, err = reopened.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         901,
+		Subject:     "Temp mail",
+		FromName:    "GitHub",
+		FromAddress: "noreply@github.com",
+		ToAddress:   "me@gmail.com",
+		ReceivedAt:  time.Now().Add(-2 * time.Minute),
+		OTPCode:     "654321",
+	})
+	if err != nil {
+		t.Fatalf("二次同步补写失败: %v", err)
+	}
+	healedMsg, _ := reopened.GetMessage(healID)
+	if healedMsg.OTPCode != "654321" {
+		t.Fatalf("期望二次同步自动补齐 OTPCode=654321, 实际得到 %q", healedMsg.OTPCode)
+	}
+
+	if err := reopened.UpdateSenderPref("noreply@github.com", "archive"); err != nil {
+		t.Fatalf("归档发件人失败: %v", err)
+	}
+	_, _, _ = reopened.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         902,
+		Subject:     "Your GitHub launch code",
+		FromName:    "GitHub",
+		FromAddress: "noreply@github.com",
+		ToAddress:   "me@gmail.com",
+		ReceivedAt:  time.Now().Add(-1 * time.Minute),
+		OTPCode:     "17653194",
+		IsRead:      false,
+	})
+	_, _, _ = reopened.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         903,
+		Subject:     "[GitHub] A new device signed in",
+		FromName:    "GitHub",
+		FromAddress: "noreply@github.com",
+		ToAddress:   "me@gmail.com",
+		ReceivedAt:  time.Now(),
+		OTPCode:     "",
+		IsRead:      false,
+	})
+	threadsAfterFollowup, _, _, err := reopened.ListSenderThreadsWithCounts(ThreadQuery{AccountID: acc.ID, Category: "all"})
+	if err != nil {
+		t.Fatalf("查询跟进通知后的会话列表失败: %v", err)
+	}
+	foundGH := false
+	for _, th := range threadsAfterFollowup {
+		if th.SenderKey == "noreply@github.com" {
+			foundGH = true
+			if th.IsArchived {
+				t.Fatalf("收到新验证码后发件人应自动解除归档状态")
+			}
+			if th.LastOTPCode != "17653194" {
+				t.Fatalf("未读鲜码不应被紧随其后的安全提醒冲空: got=%q, want=17653194", th.LastOTPCode)
+			}
+		}
+	}
+	if !foundGH {
+		t.Fatalf("主会话列表中未找到自动出档的 noreply@github.com")
+	}
 }
 
 func TestFullSyncStateSyncedUIDSetAndSenderKeyBackfill(t *testing.T) {
