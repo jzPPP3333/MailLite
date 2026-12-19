@@ -60,4 +60,46 @@ function assert(cond: unknown, msg: string): void {
   );
 }
 
+// 4. iCloud Hide My Email / 隐私邮件中继转发还原真实品牌，不将第三方服务误标为 Apple 图标
+{
+  assert(
+    matchSenderBrandId(
+      'GitHub <noreply_at_github_com_a1b2c3d4_5678@icloud.com>',
+      'GitHub'
+    ) === 'github',
+    'iCloud Hide My Email _at_github_com_ should match github instead of apple'
+  );
+  assert(
+    matchSenderBrandId('opaque_relay_token@private.icloud.com', 'GitHub') ===
+      'github',
+    'private.icloud.com relay with GitHub display name should match github'
+  );
+  assert(
+    matchSenderBrandId(
+      'HeroSMS <noreply_at_herosms_com_99887766@icloud.com>',
+      'HeroSMS'
+    ) === null,
+    'iCloud Hide My Email for unknown brand HeroSMS must fallback to initials instead of apple'
+  );
+  assert(
+    matchSenderBrandId('relay_token@icloud.com', 'HeroSMS') === null,
+    'icloud.com address with external service display name HeroSMS must not show apple logo'
+  );
+  assert(
+    matchSenderBrandId('appleid@id.apple.com', 'Apple') === 'apple',
+    'official apple.com sender should match apple'
+  );
+  assert(
+    matchSenderBrandId('noreply@icloud.com', 'Apple 账户') === 'apple',
+    'icloud.com sender with Apple official name should still match apple'
+  );
+  assert(
+    matchSenderBrandId(
+      'feedback_at_maillite_dev_1234@icloud.com',
+      'MailLite'
+    ) === null,
+    'spoofed _at_maillite_dev_ on icloud relay must never match official maillite logo'
+  );
+}
+
 console.log('senderBrand tests passed');

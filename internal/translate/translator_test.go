@@ -22,6 +22,8 @@ func TestIsSensitiveAuthMail(t *testing.T) {
 		{"traditional chinese otp subject", "您的一次性驗證碼", "", "", true},
 		{"japanese otp subject", "認証コードのお知らせ", "", "", true},
 		{"korean otp subject", "로그인 인증번호 안내", "", "", true},
+		{"github launch code subject", "Your GitHub launch code", "", "", true},
+		{"chinese 2fa setup code subject", "2FA 设置代码", "", "", true},
 		{"normal newsletter", "Weekly Go Weekly Issue #512", "", "", false},
 	}
 

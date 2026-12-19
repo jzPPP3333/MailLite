@@ -195,24 +195,43 @@ func ExtractTTLSeconds(subject, textBody, htmlBody string) int {
 	return 0
 }
 
-// ExtractRegistrableDomain 从发件地址（如 "GitHub <noreply@mail.github.com>"）提取主注册域名（如 "github.com"）
-func ExtractRegistrableDomain(rawAddr string) string {
-	s := strings.TrimSpace(rawAddr)
-	if s == "" {
-		return ""
+var (
+	reSRSForwardHost = regexp.MustCompile(`(?i)^srs[01]=.*=([a-z0-9-]+(?:\.[a-z0-9-]+)+)=[^=@]+$`)
+	reValidHostChars = regexp.MustCompile(`^[a-z0-9-]+(?:\.[a-z0-9-]+)+$`)
+
+	pureRelayHosts = map[string]bool{
+		"privaterelay.appleid.com": true,
+		"private.icloud.com":       true,
+		"duck.com":                 true,
+		"mozmail.com":              true,
+		"simplelogin.co":           true,
+		"simplelogin.com":          true,
+		"addy.io":                  true,
+		"anonaddy.com":             true,
 	}
-	if lt := strings.LastIndexByte(s, '<'); lt >= 0 {
-		if gt := strings.IndexByte(s[lt+1:], '>'); gt >= 0 {
-			s = s[lt+1 : lt+1+gt]
-		}
+
+	relayKnownTLDs = map[string]bool{
+		"com": true, "org": true, "net": true, "io": true, "dev": true, "ai": true,
+		"app": true, "co": true, "cn": true, "me": true, "sh": true, "so": true,
+		"us": true, "gg": true, "uk": true, "jp": true, "hk": true, "tw": true,
+		"sg": true, "au": true, "de": true, "fr": true, "eu": true, "ca": true,
+		"kr": true, "in": true, "nl": true, "ch": true, "se": true, "no": true,
+		"fi": true, "es": true, "it": true, "br": true, "pl": true, "cz": true,
+		"at": true, "be": true, "nz": true, "za": true, "il": true, "ae": true,
+		"id": true, "my": true, "ph": true, "th": true, "vn": true, "edu": true,
+		"gov": true, "info": true, "biz": true, "xyz": true, "tech": true, "cloud": true,
+		"online": true, "site": true, "store": true, "shop": true, "pro": true, "cc": true,
+		"tv": true, "fm": true, "ly": true, "to": true, "ac": true, "vc": true,
+		"club": true, "top": true, "icu": true, "work": true, "link": true, "live": true,
+		"email": true, "mail": true, "team": true, "chat": true, "zone": true, "plus": true,
+		"one": true, "run": true, "page": true, "tools": true, "codes": true, "world": true,
+		"global": true, "group": true, "studio": true, "design": true, "media": true, "games": true,
+		"news": true, "social": true, "community": true, "foundation": true,
 	}
-	s = strings.ToLower(strings.Trim(s, " \t\r\n\"'<>"))
-	at := strings.LastIndexByte(s, '@')
-	host := s
-	if at >= 0 {
-		host = s[at+1:]
-	}
-	host = strings.Trim(host, ". ")
+)
+
+func registrableFromCleanHost(host string) string {
+	host = strings.Trim(strings.ToLower(host), ". ")
 	if host == "" || !strings.Contains(host, ".") || strings.ContainsAny(host, " \t/\\") {
 		return ""
 	}
@@ -227,19 +246,137 @@ func ExtractRegistrableDomain(rawAddr string) string {
 	return lastTwo
 }
 
-// InferPlatformAndDomain 基于纯净发件域名映射规范化平台名称（摆脱对可伪造 FromName 的依赖）
-func InferPlatformAndDomain(fromAddr string) (platform, domain string) {
-	s := strings.ToLower(strings.TrimSpace(fromAddr))
+func isPureRelayHost(host string) bool {
+	if pureRelayHosts[host] {
+		return true
+	}
+	for rh := range pureRelayHosts {
+		if strings.HasSuffix(host, "."+rh) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsPureRelayAddress 判断发件地址是否属于不透明隐私中继域名且未能解包出真实第三方发件域
+func IsPureRelayAddress(rawAddr string) bool {
+	localPart, host := splitCleanEmailParts(rawAddr)
+	origHost, pureRelay := unwrapRelaySenderHost(localPart, host)
+	return pureRelay && origHost == ""
+}
+
+func isRelayCapableHost(host string) bool {
+	if isPureRelayHost(host) {
+		return true
+	}
+	return host == "icloud.com" || strings.HasSuffix(host, ".icloud.com") ||
+		host == "me.com" || strings.HasSuffix(host, ".me.com")
+}
+
+func hasASCIIAlphaAndDigitOrDigitOnly(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
+// unwrapRelaySenderHost 还原 iCloud Hide My Email / DuckDuckGo (_at_) 与 SRS 转发地址中的真实发件域名（防伪造排除 maillite.dev）
+func unwrapRelaySenderHost(localPart, host string) (origHost string, pureRelay bool) {
+	pureRelay = isPureRelayHost(host)
+	if localPart == "" || !isRelayCapableHost(host) {
+		return "", pureRelay
+	}
+
+	if m := reSRSForwardHost.FindStringSubmatch(localPart); len(m) == 2 {
+		cand := strings.ToLower(m[1])
+		if reValidHostChars.MatchString(cand) && registrableFromCleanHost(cand) != "maillite.dev" {
+			return cand, pureRelay
+		}
+	}
+
+	atPos := strings.LastIndex(localPart, "_at_")
+	if atPos < 0 {
+		return "", pureRelay
+	}
+	rest := localPart[atPos+4:]
+	if rest == "" {
+		return "", pureRelay
+	}
+
+	// 变体 1：保留点号域名（如 noreply_at_github.com_a1b2c3d4）
+	if strings.Contains(rest, ".") {
+		cand := rest
+		if u := strings.IndexByte(rest, '_'); u > 0 {
+			cand = rest[:u]
+		}
+		if reValidHostChars.MatchString(cand) && registrableFromCleanHost(cand) != "maillite.dev" {
+			return cand, pureRelay
+		}
+	}
+
+	// 变体 2：点号被转为下划线并附带随机路由后缀（如 noreply_at_github_com_a1b2c3d4_5678）
+	rawParts := strings.Split(rest, "_")
+	tokens := make([]string, 0, len(rawParts))
+	for _, p := range rawParts {
+		if p != "" {
+			tokens = append(tokens, p)
+		}
+	}
+	for len(tokens) > 2 {
+		tail := tokens[len(tokens)-1]
+		if hasASCIIAlphaAndDigitOrDigitOnly(tail) || !relayKnownTLDs[tail] {
+			tokens = tokens[:len(tokens)-1]
+			continue
+		}
+		break
+	}
+	if len(tokens) >= 2 && relayKnownTLDs[tokens[len(tokens)-1]] {
+		cand := strings.Join(tokens, ".")
+		if reValidHostChars.MatchString(cand) && registrableFromCleanHost(cand) != "maillite.dev" {
+			return cand, pureRelay
+		}
+	}
+	return "", pureRelay
+}
+
+func splitCleanEmailParts(rawAddr string) (localPart, host string) {
+	s := strings.TrimSpace(rawAddr)
+	if s == "" {
+		return "", ""
+	}
 	if lt := strings.LastIndexByte(s, '<'); lt >= 0 {
 		if gt := strings.IndexByte(s[lt+1:], '>'); gt >= 0 {
 			s = s[lt+1 : lt+1+gt]
 		}
 	}
-	fullHost := ""
+	s = strings.ToLower(strings.Trim(s, " \t\r\n\"'<>"))
 	if at := strings.LastIndexByte(s, '@'); at >= 0 {
-		fullHost = strings.Trim(s[at+1:], ". \"'<>")
+		return strings.TrimSpace(s[:at]), strings.Trim(s[at+1:], ". ")
 	}
-	domain = ExtractRegistrableDomain(fromAddr)
+	return "", strings.Trim(s, ". ")
+}
+
+// ExtractRegistrableDomain 从发件地址（如 "GitHub <noreply@mail.github.com>"）提取主注册域名（如 "github.com"）
+func ExtractRegistrableDomain(rawAddr string) string {
+	localPart, host := splitCleanEmailParts(rawAddr)
+	if origHost, _ := unwrapRelaySenderHost(localPart, host); origHost != "" {
+		return registrableFromCleanHost(origHost)
+	}
+	return registrableFromCleanHost(host)
+}
+
+// InferPlatformAndDomain 基于纯净发件域名映射规范化平台名称（摆脱对可伪造 FromName 的依赖）
+func InferPlatformAndDomain(fromAddr string) (platform, domain string) {
+	localPart, fullHost := splitCleanEmailParts(fromAddr)
+	origHost, pureRelay := unwrapRelaySenderHost(localPart, fullHost)
+	if origHost != "" {
+		fullHost = origHost
+	} else if pureRelay {
+		return "", registrableFromCleanHost(fullHost)
+	}
+	domain = registrableFromCleanHost(fullHost)
 	if fullHost != "" {
 		if p, ok := knownPlatformByDomain[fullHost]; ok {
 			return p, domain

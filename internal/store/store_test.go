@@ -268,11 +268,11 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 	}
 	_ = st.Close()
 
-	// 模拟升级前状态：仅存在旧版 migration_otp_v5='1' 标记且尚未写入新版 otpBackfillMigrationKey 时，重新打开应自动增量回填（包括小写混合验证码 6634f0、繁体中文一次性验证码 555318、Qoder 跨行邮箱验证码 704509 与 Steam 5 位纯字母令牌 NFPCH 并清除误判的微软隐私声明链接）
-	spaceshipID, msTradID, qoderID, steamID, err := func() (int64, int64, int64, int64, error) {
+	// 模拟升级前状态：仅存在旧版 migration_otp_v6='1' 标记且尚未写入新版 otpBackfillMigrationKey 时，重新打开应自动增量回填（包括小写混合验证码 6634f0、繁体中文一次性验证码 555318、Qoder 跨行邮箱验证码 704509、Steam 5 位纯字母令牌 NFPCH、GitHub launch code 17653194 与 iCloud Hide My Email 平台纠偏）
+	spaceshipID, msTradID, qoderID, steamID, ghLaunchID, err := func() (int64, int64, int64, int64, int64, error) {
 		tmpSt, oErr := Open(dbFile, vault)
 		if oErr != nil {
-			return 0, 0, 0, 0, oErr
+			return 0, 0, 0, 0, 0, oErr
 		}
 		defer tmpSt.Close()
 		spID, _, spErr := tmpSt.SaveMessage(MessageInsert{
@@ -288,7 +288,7 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 			OTPCode:     "",
 		})
 		if spErr != nil {
-			return 0, 0, 0, 0, spErr
+			return 0, 0, 0, 0, 0, spErr
 		}
 		tradID, _, tradErr := tmpSt.SaveMessage(MessageInsert{
 			AccountID:   acc.ID,
@@ -304,7 +304,7 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 			VerifyURL:   "https://go.microsoft.com/fwlink/?LinkId=521839",
 		})
 		if tradErr != nil {
-			return 0, 0, 0, 0, tradErr
+			return 0, 0, 0, 0, 0, tradErr
 		}
 		qdID, _, qdErr := tmpSt.SaveMessage(MessageInsert{
 			AccountID:   acc.ID,
@@ -319,7 +319,7 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 			OTPCode:     "",
 		})
 		if qdErr != nil {
-			return 0, 0, 0, 0, qdErr
+			return 0, 0, 0, 0, 0, qdErr
 		}
 		stID, _, stErr := tmpSt.SaveMessage(MessageInsert{
 			AccountID:   acc.ID,
@@ -333,7 +333,43 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 			TextBody:    "czjcyr，您好！\n\n看起来您正在尝试使用新设备登录。此处是您访问帐户所需的\nSteam 令牌验证码：\n\n请求来自\n中国\n\n登录代码\nNFPCH\n\n不是您？",
 			OTPCode:     "",
 		})
-		return spID, tradID, qdID, stID, stErr
+		if stErr != nil {
+			return 0, 0, 0, 0, 0, stErr
+		}
+		ghID, _, ghErr := tmpSt.SaveMessage(MessageInsert{
+			AccountID:   acc.ID,
+			UID:         572,
+			Subject:     "🚀 Your GitHub launch code",
+			FromName:    "GitHub",
+			FromAddress: "noreply_at_github_com_a1b2c3d4_5678@icloud.com",
+			ToAddress:   "chenzijie0511@163.com",
+			ReceivedAt:  time.Now(),
+			Snippet:     "Here's your GitHub launch code!",
+			TextBody:    "Here's your GitHub launch code!\n\nContinue signing up for GitHub by entering the code below:\n\n17653194\n\nNot able to enter the code? Paste the following link into your browser:\nhttps://github.com/account_verifications/confirm/ac70a17c-b34e-4bdf-9479-3abe1ed584c1/17653194",
+			OTPCode:     "",
+			VerifyURL:   "https://github.com/account_verifications/confirm/ac70a17c-b34e-4bdf-9479-3abe1ed584c1/17653194",
+		})
+		var opaqueRelayID int64
+		if ghErr == nil {
+			_, _ = tmpSt.writeDB.Exec(`UPDATE messages SET otp_platform = 'Apple' WHERE id = ?`, ghID)
+			opaqueRelayID, _, ghErr = tmpSt.SaveMessage(MessageInsert{
+				AccountID:   acc.ID,
+				UID:         573,
+				Subject:     "2FA 设置代码",
+				FromName:    "HeroSMS",
+				FromAddress: "opaque123@private.icloud.com",
+				ToAddress:   "chenzijie0511@163.com",
+				ReceivedAt:  time.Now(),
+				Snippet:     "您的 HeroSMS 账户 2FA 设置代码为：394812",
+				TextBody:    "您好，您的 HeroSMS 账户 2FA 设置代码为：\n\n394812\n\n请在 10 分钟内完成绑定。",
+				OTPCode:     "",
+			})
+			if ghErr == nil {
+				_, _ = tmpSt.writeDB.Exec(`UPDATE messages SET otp_platform = 'Apple' WHERE id = ?`, opaqueRelayID)
+			}
+		}
+		_ = opaqueRelayID
+		return spID, tradID, qdID, stID, ghID, ghErr
 	}()
 	if err != nil {
 		t.Fatalf("插入待回填邮件失败: %v", err)
@@ -343,7 +379,7 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 	if err != nil {
 		t.Fatalf("打开测试连接失败: %v", err)
 	}
-	_, _ = rawConn.Exec(`INSERT OR REPLACE INTO settings(key, value) VALUES('migration_otp_v5', '1')`)
+	_, _ = rawConn.Exec(`INSERT OR REPLACE INTO settings(key, value) VALUES('migration_otp_v6', '1')`)
 	_, _ = rawConn.Exec(`DELETE FROM settings WHERE key = ?`, otpBackfillMigrationKey)
 	_, _ = rawConn.Exec(`DELETE FROM settings WHERE key = ?`, otpMetaBackfillKey)
 	_ = rawConn.Close()
@@ -404,6 +440,25 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 	}
 	if fixedSteam.OTPCode != "NFPCH" {
 		t.Fatalf("期望旧库升级自动回填 Steam 5 位纯字母令牌 NFPCH, 实际得到 %q", fixedSteam.OTPCode)
+	}
+
+	fixedGHLaunch, err := reopened.GetMessage(ghLaunchID)
+	if err != nil {
+		t.Fatalf("读取回填后 GitHub launch code 邮件失败: %v", err)
+	}
+	if fixedGHLaunch.OTPCode != "17653194" {
+		t.Fatalf("期望旧库升级自动回填 GitHub launch code 17653194, 实际得到 %q", fixedGHLaunch.OTPCode)
+	}
+	if fixedGHLaunch.OTPPlatform != "GitHub" {
+		t.Fatalf("期望旧库升级自动将 iCloud 转发的 GitHub 邮件平台从 Apple 纠偏为 GitHub, 实际得到 %q", fixedGHLaunch.OTPPlatform)
+	}
+
+	var opaquePlat, opaqueCode string
+	if err := reopened.readDB.QueryRow(`SELECT otp_code, otp_platform FROM messages WHERE account_id = ? AND uid = 573`, acc.ID).Scan(&opaqueCode, &opaquePlat); err != nil {
+		t.Fatalf("读取不透明中继回填邮件失败: %v", err)
+	}
+	if opaqueCode != "394812" || opaquePlat != "" {
+		t.Fatalf("期望不透明中继邮件自动回填验证码 394812 且清除误标的 Apple 平台, 实际 code=%q plat=%q", opaqueCode, opaquePlat)
 	}
 }
 

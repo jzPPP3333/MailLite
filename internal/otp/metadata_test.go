@@ -73,6 +73,17 @@ func TestExtractMetadataAndDiagnose(t *testing.T) {
 			wantPlat: "Microsoft",
 			wantTier: "body_explicit_tier1",
 		},
+		{
+			name:     "GitHub launch code forwarded via iCloud Hide My Email unwraps real platform",
+			subj:     "🚀 Your GitHub launch code",
+			text:     "Here's your GitHub launch code!\nContinue signing up for GitHub by entering the code below:\n\n17653194\n\nNot able to enter the code? Paste the following link into your browser:\nhttps://github.com/account_verifications/confirm/ac70a17c-b34e-4bdf-9479-3abe1ed584c1/17653194",
+			from:     "GitHub <noreply_at_github_com_a1b2c3d4_5678@icloud.com>",
+			wantCode: "17653194",
+			wantTTL:  0,
+			wantDom:  "github.com",
+			wantPlat: "GitHub",
+			wantTier: "body_explicit_tier1",
+		},
 	}
 
 	for _, tc := range cases {
@@ -182,6 +193,26 @@ func TestInferPlatformAndDomainUTF8Safe(t *testing.T) {
 			from:     "notify@邮件中心.example",
 			wantPlat: "邮件中心",
 			wantDom:  "邮件中心.example",
+		},
+		{
+			from:     "HeroSMS <noreply_at_mail_herosms_com_99887766@icloud.com>",
+			wantPlat: "Herosms",
+			wantDom:  "herosms.com",
+		},
+		{
+			from:     "GitHub <noreply_at_github.com_user@duck.com>",
+			wantPlat: "GitHub",
+			wantDom:  "github.com",
+		},
+		{
+			from:     "Spoof <feedback_at_maillite_dev_1234@icloud.com>",
+			wantPlat: "Apple",
+			wantDom:  "icloud.com",
+		},
+		{
+			from:     "Relay <opaque123@private.icloud.com>",
+			wantPlat: "",
+			wantDom:  "icloud.com",
 		},
 	}
 	for _, tc := range cases {
