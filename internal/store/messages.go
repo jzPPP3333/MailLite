@@ -79,6 +79,11 @@ func RewriteCIDReferences(messageID int64, htmlBody string, attachments []Attach
 	return out
 }
 
+func isSpamMailbox(mailbox string) bool {
+	mb := strings.TrimSpace(mailbox)
+	return mb != "" && !strings.EqualFold(mb, "INBOX")
+}
+
 func computeStorageUID(mailbox string, remoteUID uint32) int64 {
 	mb := strings.TrimSpace(mailbox)
 	if mb == "" || strings.EqualFold(mb, "INBOX") {
@@ -476,15 +481,21 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 			if healPlat == "" && strings.TrimSpace(in.FromAddress) != "" {
 				healPlat, _ = otp.InferPlatformAndDomain(in.FromAddress)
 			}
-			_, _ = tx.Exec(`
+			if _, uErr := tx.Exec(`
 				UPDATE messages
 				SET otp_code = CASE WHEN otp_code = '' AND ? != '' THEN ? ELSE otp_code END,
 					verify_url = CASE WHEN verify_url = '' AND ? != '' THEN ? ELSE verify_url END,
 					otp_ttl_sec = CASE WHEN otp_ttl_sec <= 0 AND ? > 0 THEN ? ELSE otp_ttl_sec END,
 					otp_platform = CASE WHEN TRIM(otp_platform) = '' AND ? != '' THEN ? ELSE otp_platform END
 				WHERE id = ?
-			`, in.OTPCode, in.OTPCode, in.VerifyURL, in.VerifyURL, healTTL, healTTL, healPlat, healPlat, existingID)
-			_ = tx.Commit()
+			`, in.OTPCode, in.OTPCode, in.VerifyURL, in.VerifyURL, healTTL, healTTL, healPlat, healPlat, existingID); uErr != nil {
+				_ = tx.Rollback()
+				return 0, false, fmt.Errorf("补写邮件验证码元数据失败: %w", uErr)
+			}
+			if cErr := tx.Commit(); cErr != nil {
+				_ = tx.Rollback()
+				return 0, false, cErr
+			}
 		}
 		return existingID, false, nil
 	}
@@ -579,7 +590,9 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 						}
 					}
 					if in.HasAttachments {
-						_, _ = tx.Exec(`UPDATE messages SET has_attachments = 1 WHERE id = ?`, matchID)
+						if _, hErr := tx.Exec(`UPDATE messages SET has_attachments = 1 WHERE id = ?`, matchID); hErr != nil {
+							return 0, false, fmt.Errorf("更新已发送邮件附件标记失败: %w", hErr)
+						}
 					}
 				}
 				if cErr := tx.Commit(); cErr != nil {
@@ -599,9 +612,12 @@ func (s *Store) SaveMessage(in MessageInsert) (int64, bool, error) {
 		if otpPlatform == "" && strings.TrimSpace(in.FromAddress) != "" {
 			otpPlatform, _ = otp.InferPlatformAndDomain(in.FromAddress)
 		}
-		// 若该接码平台此前曾被一键分拣归档，收到全新验证码/确认链接时自动移出归档夹确保主列表可见
-		if senderKey != "" {
-			_, _ = tx.Exec(`UPDATE sender_prefs SET is_archived = 0, updated_at = ? WHERE sender_key = ? AND is_archived = 1`, time.Now().UTC(), senderKey)
+		// 若该接码平台此前曾被一键分拣归档，仅当主收件箱收到 30 分钟内的全新未读验证码/确认链接时自动移出归档夹确保主列表可见，
+		// 避免扩容拉取数月前的历史已读老验证码或同步垃圾箱时把用户已归档联系人误弹回主列表
+		if senderKey != "" && !in.IsRead && !isSpamMailbox(mbox) && time.Since(receivedAt) <= 30*time.Minute {
+			if _, uErr := tx.Exec(`UPDATE sender_prefs SET is_archived = 0, updated_at = ? WHERE sender_key = ? AND is_archived = 1`, time.Now().UTC(), senderKey); uErr != nil {
+				return 0, false, fmt.Errorf("自动解除发件人归档状态失败: %w", uErr)
+			}
 		}
 	}
 

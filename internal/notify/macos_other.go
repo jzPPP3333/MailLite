@@ -128,12 +128,18 @@ $toast = [Windows.UI.Notifications.ToastNotification]::New($xml)
 
 // OpenSystemNotificationSettings 在 Windows 或 Linux 打开系统通知设置面板
 func OpenSystemNotificationSettings() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
+	startDetached := func(name string, args ...string) error {
+		cmd := exec.Command(name, args...)
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		go func() { _ = cmd.Wait() }()
+		return nil
+	}
 
 	switch runtime.GOOS {
 	case "windows":
-		return exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", "ms-settings:notifications").Start()
+		return startDetached("rundll32", "url.dll,FileProtocolHandler", "ms-settings:notifications")
 	default:
 		for _, cand := range []struct {
 			bin  string
@@ -145,7 +151,7 @@ func OpenSystemNotificationSettings() error {
 			{bin: "xfce4-notifyd-config", args: nil},
 		} {
 			if path, err := exec.LookPath(cand.bin); err == nil && path != "" {
-				return exec.CommandContext(ctx, path, cand.args...).Start()
+				return startDetached(path, cand.args...)
 			}
 		}
 		return errors.New("当前桌面环境不支持自动打开系统通知设置，请手动开启通知权限")

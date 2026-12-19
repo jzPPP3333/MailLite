@@ -40,7 +40,7 @@ export interface HostPrefsUpdate {
 }
 
 export interface HostNavigatePayload {
-  route?: '/' | '/tg';
+  route?: '/' | '/tg' | (string & {});
   chat?: 'otp_bot' | string;
   message_id?: number;
   sender_key?: string;

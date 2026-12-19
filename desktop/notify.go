@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -73,6 +74,8 @@ func (c *DesktopController) setupNotificationCallbacks() {
 		c.mu.Lock()
 		payload, ok := c.notifTargets[notifID]
 		delete(c.notifTargets, notifID)
+		lastRoute := c.cfg.LastRoute
+		hasExistingWin := c.mainWin != nil
 		c.mu.Unlock()
 
 		// 点击原生系统通知：立即唤醒或重建主窗，并通过带参路由 + 事件双通道直达对应邮件/会话/验证码速递 Bot
@@ -80,6 +83,7 @@ func (c *DesktopController) setupNotificationCallbacks() {
 			c.ensureMainWindow("")
 			return
 		}
+		prefRoute := effectiveWindowRoute(lastRoute)
 		initRoute := ""
 		nav := map[string]any{}
 		if payload.OTPCode != "" {
@@ -90,8 +94,26 @@ func (c *DesktopController) setupNotificationCallbacks() {
 			} else {
 				initRoute = "/tg?chat=otp"
 			}
-		} else if payload.MessageID > 0 {
-			initRoute = fmt.Sprintf("/?message_id=%d", payload.MessageID)
+		} else if payload.MessageID > 0 || payload.SenderKey != "" {
+			nav["route"] = prefRoute
+			if !hasExistingWin {
+				if prefRoute == "/tg" {
+					q := url.Values{}
+					if strings.TrimSpace(payload.SenderKey) != "" {
+						q.Set("sender", strings.TrimSpace(payload.SenderKey))
+					}
+					if payload.MessageID > 0 {
+						q.Set("message_id", fmt.Sprintf("%d", payload.MessageID))
+					}
+					if enc := q.Encode(); enc != "" {
+						initRoute = "/tg?" + enc
+					} else {
+						initRoute = "/tg"
+					}
+				} else if payload.MessageID > 0 {
+					initRoute = fmt.Sprintf("/?message_id=%d", payload.MessageID)
+				}
+			}
 		}
 		if payload.MessageID > 0 {
 			nav["message_id"] = payload.MessageID

@@ -2200,7 +2200,11 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         setComposeInitialFiles([]);
         setComposeOpen(true);
       }
-      if (payload.chat === 'otp_bot') {
+      const isOTPBotTarget =
+        payload.chat === 'otp_bot' ||
+        payload.chat === 'otp' ||
+        (typeof payload.route === 'string' && /[?&]chat=otp(?:_bot)?\b/i.test(payload.route));
+      if (isOTPBotTarget) {
         setRoomAccountScopeId(viewMode === 'channel' ? 0 : accountScopeId);
         setActiveChat({ kind: 'otp_bot' });
         setMobileInRoom(true);

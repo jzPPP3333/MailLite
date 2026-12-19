@@ -171,13 +171,26 @@ func parseRawMessageDepth(raw []byte, attachmentsDir string, accountID int64, ui
 	if needEncodingRetry {
 		repaired := repairRawTransferBodies(normalizeRawTransferEncoding(raw))
 		if !bytes.Equal(repaired, raw) {
-			if retried, _, rErr := parseRawMessageOnce(repaired, attachmentsDir, accountID, uid, fallbackDate, depth, extraRecipientHints...); rErr == nil && retried != nil {
-				return retried, nil
+			if retried, retryNeedFix, rErr := parseRawMessageOnce(repaired, attachmentsDir, accountID, uid, fallbackDate, depth, extraRecipientHints...); rErr == nil && retried != nil {
+				origBodyLen := 0
+				if parsed != nil {
+					origBodyLen = len(parsed.TextBody) + len(parsed.HTMLBody)
+				}
+				retriedBodyLen := len(retried.TextBody) + len(retried.HTMLBody)
+				if !retryNeedFix && (retriedBodyLen > 0 || origBodyLen == 0) {
+					return retried, nil
+				}
+				if retriedBodyLen > origBodyLen {
+					parsed = retried
+					err = nil
+					needEncodingRetry = retryNeedFix
+				}
 			}
 		}
 	}
 	if err == nil && parsed != nil {
-		if parsed.TextBody != "" || parsed.HTMLBody != "" || len(parsed.Attachments) > 0 || len(bytes.TrimSpace(raw)) == 0 {
+		hasBody := parsed.TextBody != "" || parsed.HTMLBody != ""
+		if hasBody || (!needEncodingRetry && len(parsed.Attachments) > 0) || len(bytes.TrimSpace(raw)) == 0 {
 			return parsed, nil
 		}
 		fallback := parseFallbackRawMessage(raw, fallbackDate, extraRecipientHints...)
@@ -604,7 +617,8 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 		}
 		if partErr != nil {
 			if message.IsUnknownEncoding(partErr) {
-				return out, true, nil
+				sawRecoverablePartErr = true
+				break
 			}
 			if isTolerableEntityError(partErr) && p != nil {
 				// 继续读取未知字符集分片原始字节并按分片 charset 提示转码
@@ -628,9 +642,6 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 					sawRecoverablePartErr = true
 				}
 				if len(bodyBytes) == 0 {
-					if sawRecoverablePartErr {
-						return out, true, nil
-					}
 					continue
 				}
 			}
@@ -733,10 +744,6 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 		}
 	}
 
-	if sawRecoverablePartErr {
-		return out, true, nil
-	}
-
 	if len(plainParts) == 0 && len(htmlParts) == 0 {
 		if len(fallbackInlinePlainParts) > 0 || len(fallbackInlineHTMLParts) > 0 {
 			plainParts = fallbackInlinePlainParts
@@ -777,7 +784,7 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 			}
 		}
 	}
-	return out, false, nil
+	return out, sawRecoverablePartErr, nil
 }
 
 // TextPartSpec 描述大邮件中需要单独拉取的文本分片路径与编码
@@ -975,11 +982,101 @@ func decodeLenientQuotedPrintable(raw []byte) []byte {
 	return out
 }
 
-// repairRawTransferBodies 为原始 RFC822/MIME 分片修补缺失 '=' padding 的 Base64 块与超 900 字节的 Quoted-Printable 单行
+var reMIMEBoundaryParam = regexp.MustCompile(`(?i)\bboundary\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s;()<>@,;:\\"/\[\]?=]+))`)
+
+func collectDeclaredMIMEBoundaries(raw []byte) map[string]struct{} {
+	res := make(map[string]struct{})
+	matches := reMIMEBoundaryParam.FindAllSubmatch(raw, -1)
+	for _, m := range matches {
+		for idx := 1; idx <= 3; idx++ {
+			if len(m[idx]) > 0 {
+				b := strings.TrimSpace(string(m[idx]))
+				if b != "" {
+					res[b] = struct{}{}
+				}
+				break
+			}
+		}
+	}
+	return res
+}
+
+func isDeclaredMIMEBoundaryLine(trimmedLine []byte, boundaries map[string]struct{}) bool {
+	if len(boundaries) == 0 || !bytes.HasPrefix(trimmedLine, []byte("--")) {
+		return false
+	}
+	rest := strings.TrimRight(string(trimmedLine[2:]), " \t")
+	if _, ok := boundaries[rest]; ok {
+		return true
+	}
+	if strings.HasSuffix(rest, "--") {
+		base := rest[:len(rest)-2]
+		if _, ok := boundaries[base]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// escapeBareEqualsInQPLine 将 Quoted-Printable 单行中既非软换行也非合法 2 位十六进制的裸 '=' 转义为 '=3D'
+func escapeBareEqualsInQPLine(ln []byte) []byte {
+	if !bytes.ContainsRune(ln, '=') {
+		return ln
+	}
+	body := ln
+	var eol []byte
+	if bytes.HasSuffix(body, []byte("\r\n")) {
+		eol = []byte("\r\n")
+		body = body[:len(body)-2]
+	} else if bytes.HasSuffix(body, []byte("\n")) {
+		eol = []byte("\n")
+		body = body[:len(body)-1]
+	}
+	trimmedRight := bytes.TrimRight(body, " \t")
+	softBreakIdx := -1
+	if len(trimmedRight) > 0 && trimmedRight[len(trimmedRight)-1] == '=' {
+		softBreakIdx = len(trimmedRight) - 1
+	}
+
+	changed := false
+	var buf bytes.Buffer
+	for i := 0; i < len(body); i++ {
+		if body[i] != '=' || i == softBreakIdx {
+			if changed {
+				buf.WriteByte(body[i])
+			}
+			continue
+		}
+		if i+2 < len(body) {
+			_, ok1 := fromHexByte(body[i+1])
+			_, ok2 := fromHexByte(body[i+2])
+			if ok1 && ok2 {
+				if changed {
+					buf.WriteByte('=')
+				}
+				continue
+			}
+		}
+		if !changed {
+			changed = true
+			buf.Grow(len(ln) + 16)
+			buf.Write(body[:i])
+		}
+		buf.WriteString("=3D")
+	}
+	if !changed {
+		return ln
+	}
+	buf.Write(eol)
+	return buf.Bytes()
+}
+
+// repairRawTransferBodies 为原始 RFC822/MIME 分片修补缺失 '=' padding 的 Base64 块、裸 '=' 与超 900 字节的 Quoted-Printable 单行
 func repairRawTransferBodies(raw []byte) []byte {
 	if len(raw) == 0 {
 		return raw
 	}
+	boundaries := collectDeclaredMIMEBoundaries(raw)
 	lines := bytes.SplitAfter(raw, []byte("\n"))
 	var out bytes.Buffer
 	out.Grow(len(raw) + 256)
@@ -996,14 +1093,14 @@ func repairRawTransferBodies(raw []byte) []byte {
 		case "base64":
 			for idx, ln := range partBody {
 				trimmed := bytes.TrimRight(ln, "\r\n \t")
-				if len(trimmed) > 0 && !bytes.HasPrefix(trimmed, []byte("--")) {
+				if len(trimmed) > 0 && !isDeclaredMIMEBoundaryLine(trimmed, boundaries) {
 					isLastB64 := true
 					for k := idx + 1; k < len(partBody); k++ {
 						tk := bytes.TrimRight(partBody[k], "\r\n \t")
 						if len(tk) == 0 {
 							continue
 						}
-						if !bytes.HasPrefix(tk, []byte("--")) {
+						if !isDeclaredMIMEBoundaryLine(tk, boundaries) {
 							isLastB64 = false
 						}
 						break
@@ -1024,8 +1121,14 @@ func repairRawTransferBodies(raw []byte) []byte {
 				out.Write(ln)
 			}
 		case "quoted-printable":
-			for _, ln := range partBody {
-				if len(ln) <= 900 || bytes.HasPrefix(ln, []byte("--")) {
+			for _, origLn := range partBody {
+				trimmedOrig := bytes.TrimRight(origLn, "\r\n")
+				if isDeclaredMIMEBoundaryLine(trimmedOrig, boundaries) {
+					out.Write(origLn)
+					continue
+				}
+				ln := escapeBareEqualsInQPLine(origLn)
+				if len(ln) <= 900 {
 					out.Write(ln)
 					continue
 				}
@@ -1062,7 +1165,7 @@ func repairRawTransferBodies(raw []byte) []byte {
 
 	for _, ln := range lines {
 		trimmed := bytes.TrimRight(ln, "\r\n")
-		if bytes.HasPrefix(trimmed, []byte("--")) && len(trimmed) > 2 {
+		if isDeclaredMIMEBoundaryLine(trimmed, boundaries) {
 			flushPartBody()
 			out.Write(ln)
 			inHeaders = true

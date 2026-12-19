@@ -44,8 +44,9 @@ RequestExecutionLevel user
 !insertmacro MUI_LANGUAGE "English"
 
 Section "Install"
-  ; 覆盖安装前先安全关闭后台系统托盘驻留的旧版进程，防止 Windows 文件锁导致新二进制写入失败
-  nsExec::ExecToLog 'taskkill /F /IM "${EXEC_NAME}"'
+  ; 覆盖安装前先安全关闭后台系统托盘驻留的旧版进程及 WebView2 子进程树，防止 Windows 文件锁导致新二进制写入失败
+  nsExec::ExecToLog 'taskkill /F /T /IM "${EXEC_NAME}"'
+  Pop $0
   Sleep 400
 
   SetOutPath "$INSTDIR"

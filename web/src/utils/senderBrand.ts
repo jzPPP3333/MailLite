@@ -171,6 +171,7 @@ export function matchSenderBrandId(address?: string, name?: string): string | nu
         return rule.brand;
       }
     }
+    return null;
   } else if (domain && !domainEndsWith(domain, PURE_RELAY_DOMAINS)) {
     const isSharedICloud = domainEndsWith(domain, ICLOUD_SHARED_DOMAINS);
     if (!isSharedICloud || !label || RE_APPLE_OFFICIAL_NAME.test(label)) {
