@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import type { SystemSettings } from '../../api/client';
 import { IS_LITE_EDITION } from '../../edition';
+import { useAnimeSlidingPill } from '../../hooks/useAnimeMotion';
 import { useI18n } from '../../i18n';
 import { useMailDisplayPrefs } from '../../mailPrefs';
 import {
@@ -101,6 +102,15 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
     [attachmentThumbHeight]
   );
 
+  const classicLayoutPill = useAnimeSlidingPill(classicLayoutStyle, resolvedViewContext);
+  const classicAutoPill = useAnimeSlidingPill(classicAutoMode, resolvedViewContext);
+  const tgSeamPill = useAnimeSlidingPill(seamStyle, resolvedViewContext);
+  const tgAutoPill = useAnimeSlidingPill(autoMode, resolvedViewContext);
+  const thumbPresetPill = useAnimeSlidingPill(activeThumbPreset);
+  const bubblePresetPill = useAnimeSlidingPill(
+    collapseLongBubbles ? activeBubbleHeightPreset : null
+  );
+
   const commitThumbHeightDraft = () => {
     const trimmed = thumbHeightDraft.trim();
     if (!trimmed) {
@@ -156,19 +166,28 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
             </span>
           </div>
           <div className="rounded-xl bg-slate-50/90 dark:bg-tg-input/70 border border-slate-200/80 dark:border-tg-border p-2 space-y-1.5">
-            <div className="grid grid-cols-2 gap-1.5">
+            <div
+              ref={classicLayoutPill.containerRef}
+              className="relative grid grid-cols-2 gap-1.5"
+            >
+              <span
+                ref={classicLayoutPill.pillRef}
+                aria-hidden="true"
+                className="anime-sliding-pill rounded-lg bg-white dark:bg-tg-elevated ring-1 ring-black/[0.12] dark:ring-white/[0.18] shadow-2xs"
+              />
               {CLASSIC_LAYOUT_OPTIONS.map((opt) => {
                 const active = classicLayoutStyle === opt.key;
                 return (
                   <button
                     key={opt.key}
                     type="button"
+                    data-pill-key={opt.key}
                     data-classic-layout-opt={opt.key}
                     onClick={() => setClassicLayoutStyle(opt.key)}
                     aria-pressed={active}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer text-center ${
+                    className={`relative z-10 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-center ${
                       active
-                        ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white ring-1 ring-black/[0.12] dark:ring-white/[0.18] shadow-2xs'
+                        ? 'text-slate-900 dark:text-white'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-white/60 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-white/[0.06]'
                     }`}
                   >
@@ -193,18 +212,27 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
                 <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
                   {tr('自动切换', 'Auto Switch')}
                 </span>
-                <div className="inline-flex items-center bg-slate-200/70 dark:bg-tg-panel/90 p-0.5 rounded-lg">
+                <div
+                  ref={classicAutoPill.containerRef}
+                  className="relative inline-flex items-center bg-slate-200/70 dark:bg-tg-panel/90 p-0.5 rounded-lg"
+                >
+                  <span
+                    ref={classicAutoPill.pillRef}
+                    aria-hidden="true"
+                    className="anime-sliding-pill rounded-md bg-white dark:bg-tg-elevated shadow-2xs"
+                  />
                   {CLASSIC_LAYOUT_AUTO_OPTIONS.map((opt) => {
                     const active = classicAutoMode === opt.key;
                     return (
                       <button
                         key={opt.key}
                         type="button"
+                        data-pill-key={opt.key}
                         onClick={() => setClassicAutoMode(opt.key)}
                         aria-pressed={active}
-                        className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                        className={`relative z-10 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
                           active
-                            ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
+                            ? 'text-slate-900 dark:text-white'
                             : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                         }`}
                       >
@@ -239,18 +267,27 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
             </span>
           </div>
           <div className="rounded-xl bg-slate-50/90 dark:bg-tg-input/70 border border-slate-200/80 dark:border-tg-border p-2 space-y-1.5">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            <div
+              ref={tgSeamPill.containerRef}
+              className="relative grid grid-cols-2 sm:grid-cols-4 gap-1.5"
+            >
+              <span
+                ref={tgSeamPill.pillRef}
+                aria-hidden="true"
+                className="anime-sliding-pill rounded-lg bg-white dark:bg-tg-elevated ring-1 ring-tg-accent/35 shadow-2xs"
+              />
               {TG_SEAM_OPTIONS.map((opt) => {
                 const active = seamStyle === opt.key;
                 return (
                   <button
                     key={opt.key}
                     type="button"
+                    data-pill-key={opt.key}
                     onClick={() => setSeamStyle(opt.key)}
                     aria-pressed={active}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer text-center ${
+                    className={`relative z-10 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-center ${
                       active
-                        ? 'bg-white text-tg-accent-ink dark:bg-tg-elevated dark:text-white ring-1 ring-tg-accent/35 shadow-2xs'
+                        ? 'text-tg-accent-ink dark:text-white'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-white/60 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-white/[0.06]'
                     }`}
                   >
@@ -276,18 +313,27 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
                 <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
                   {tr('自动切换', 'Auto Switch')}
                 </span>
-                <div className="inline-flex items-center bg-slate-200/70 dark:bg-tg-panel/90 p-0.5 rounded-lg">
+                <div
+                  ref={tgAutoPill.containerRef}
+                  className="relative inline-flex items-center bg-slate-200/70 dark:bg-tg-panel/90 p-0.5 rounded-lg"
+                >
+                  <span
+                    ref={tgAutoPill.pillRef}
+                    aria-hidden="true"
+                    className="anime-sliding-pill rounded-md bg-white dark:bg-tg-elevated shadow-2xs"
+                  />
                   {TG_SEAM_AUTO_OPTIONS.map((opt) => {
                     const active = autoMode === opt.key;
                     return (
                       <button
                         key={opt.key}
                         type="button"
+                        data-pill-key={opt.key}
                         onClick={() => setAutoMode(opt.key)}
                         aria-pressed={active}
-                        className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                        className={`relative z-10 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
                           active
-                            ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
+                            ? 'text-slate-900 dark:text-white'
                             : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                         }`}
                       >
@@ -321,7 +367,15 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
             >
               {tr('附件缩略图高度', 'Attachment Thumbnails')}
             </label>
-            <div className="flex items-center bg-slate-100 dark:bg-tg-input p-1 rounded-xl">
+            <div
+              ref={thumbPresetPill.containerRef}
+              className="relative flex items-center bg-slate-100 dark:bg-tg-input p-1 rounded-xl"
+            >
+              <span
+                ref={thumbPresetPill.pillRef}
+                aria-hidden="true"
+                className="anime-sliding-pill rounded-lg bg-white dark:bg-tg-elevated shadow-2xs"
+              />
               {ATTACHMENT_THUMB_HEIGHT_PRESETS.map((preset) => {
                 const active = activeThumbPreset === preset.key;
                 const label =
@@ -334,11 +388,12 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
                   <button
                     key={preset.key}
                     type="button"
+                    data-pill-key={preset.key}
                     onClick={() => setAttachmentThumbHeight(preset.height)}
                     title={`${label} (${preset.height}px)`}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                    className={`relative z-10 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                       active
-                        ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
+                        ? 'text-slate-900 dark:text-white'
                         : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                     }`}
                   >
@@ -562,7 +617,15 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
           >
             {tr('消息气泡最大高度', 'Message Bubble Max Height')}
           </label>
-          <div className="flex items-center bg-slate-100 dark:bg-tg-input p-1 rounded-xl">
+          <div
+            ref={bubblePresetPill.containerRef}
+            className="relative flex items-center bg-slate-100 dark:bg-tg-input p-1 rounded-xl"
+          >
+            <span
+              ref={bubblePresetPill.pillRef}
+              aria-hidden="true"
+              className="anime-sliding-pill rounded-lg bg-white dark:bg-tg-elevated shadow-2xs"
+            />
             {BUBBLE_MAX_HEIGHT_PRESETS.map((preset) => {
               const active =
                 collapseLongBubbles && activeBubbleHeightPreset === preset.key;
@@ -576,14 +639,15 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
                 <button
                   key={preset.key}
                   type="button"
+                  data-pill-key={preset.key}
                   onClick={() => {
                     if (!collapseLongBubbles) setCollapseLongBubbles(true);
                     setBubbleMaxHeight(preset.height);
                   }}
                   title={`${label} (${preset.height}px)`}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  className={`relative z-10 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                     active
-                      ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
+                      ? 'text-slate-900 dark:text-white'
                       : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                   }`}
                 >

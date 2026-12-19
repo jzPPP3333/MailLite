@@ -58,9 +58,18 @@ import {
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
+import {
+  usePopoverPresence,
+  useRetainedValue,
+} from '../hooks/useAnimeMotion';
 import { useListDrumScroll } from '../hooks/useVerticalDockDrum';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
+import {
+  runPaperRevealAnimation,
+  triggerMicroFeedback,
+  type CancellableMotionHandle,
+} from '../utils/animeMotion';
 import { parseAccountConnectionError } from '../utils/accountError';
 import { resolveAccountCompactLabel } from '../utils/accountCompactLabel';
 import { CompactAccountLabelText } from './CompactAccountLabelText';
@@ -317,6 +326,36 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     return () => window.clearTimeout(timer);
   }, [listViewMode]);
 
+  // 左侧邮箱账号 / 智能信箱 / 分类文件夹切换时的列表轻柔叠化衔接（跳过首屏初始化，高频连点自动保护）
+  const scopeSignature = `${selectedAccountId}:${selectedFilter}:${activeFolder?.id ?? 0}`;
+  const prevScopeSignatureRef = useRef(scopeSignature);
+  const pendingScopeRevealRef = useRef(false);
+  const scopeRevealHandleRef = useRef<CancellableMotionHandle | null>(null);
+
+  useLayoutEffect(() => {
+    if (prevScopeSignatureRef.current !== scopeSignature) {
+      prevScopeSignatureRef.current = scopeSignature;
+      pendingScopeRevealRef.current = true;
+      if (scrollRef.current) {
+        scrollRef.current.scrollTop = 0;
+      }
+    }
+    if (pendingScopeRevealRef.current && !loading) {
+      pendingScopeRevealRef.current = false;
+      scopeRevealHandleRef.current?.cancel();
+      scopeRevealHandleRef.current = runPaperRevealAnimation(
+        scrollRef.current,
+        'classic-account-scope-switch'
+      );
+    }
+  }, [scopeSignature, loading]);
+
+  useEffect(() => {
+    return () => {
+      scopeRevealHandleRef.current?.cancel();
+    };
+  }, []);
+
   // ===== 多选模式（经典视图批量操作） =====
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedMailIds, setSelectedMailIds] = useState<Set<number>>(
@@ -329,13 +368,18 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const moreMenuBtnRef = useRef<HTMLButtonElement | null>(null);
-  const moreMenuPortalRef = useRef<HTMLDivElement | null>(null);
+  const batchMorePopover = usePopoverPresence<HTMLDivElement>(
+    moreMenuOpen,
+    'top right'
+  );
+  const moreMenuPortalRef = batchMorePopover.menuRef;
   const [moreMenuPos, setMoreMenuPos] = useState<{
     top: number;
     left: number;
     width: number;
     maxHeight: number;
   } | null>(null);
+  const activeMoreMenuPos = useRetainedValue(moreMenuPos);
   const [searchExpanded, setSearchExpanded] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
@@ -395,7 +439,6 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   // 使用 Portal 渲染「更多」菜单，避免被 tri-islands 的 md:overflow-hidden 裁切，并贴合视口安全边界
   useLayoutEffect(() => {
     if (!moreMenuOpen) {
-      setMoreMenuPos(null);
       return;
     }
     const updatePosition = () => {
@@ -711,9 +754,22 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     return latestOTP;
   }, [messages]);
 
-  const handleCopyOTP = async (e: React.MouseEvent, msg: MessageSummary) => {
+  const retainedActiveContact = useRetainedValue(activeContact);
+  const showActiveContactBar = !isContactListMode && Boolean(activeContact);
+  const showFeedbackShortcutBar = Boolean(
+    selectedFilter === 'feedback' && onSelectFilter
+  );
+  const retainedFreshOTP = useRetainedValue(freshUnreadOTP ?? null);
+  const showFreshUnreadOTP = Boolean(freshUnreadOTP);
+
+  const handleCopyOTP = async (
+    e: React.MouseEvent<HTMLElement>,
+    msg: MessageSummary
+  ) => {
     e.stopPropagation();
     if (!msg.otp_code) return;
+    const btnEl = e.currentTarget;
+    triggerMicroFeedback(btnEl, 'check');
     await copyText(msg.otp_code);
     setCopiedId(msg.id);
     setTimeout(() => {
@@ -908,58 +964,60 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            {/* 紧凑搜索胶囊：默认只占小胶囊，点击原地展开为输入框 */}
-            <div className="classic-search-capsule relative flex items-center h-7 rounded-full">
-              {showSearchField ? (
-                <>
-                  <Search className="w-3 h-3 text-[#8A8780] dark:text-[#7E7C76] absolute left-2.5 pointer-events-none" />
-                  <input
-                    ref={searchInputRef}
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => onSearchChange(e.target.value)}
-                    onBlur={() => {
-                      if (!searchQuery.trim()) setSearchExpanded(false);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') {
-                        e.preventDefault();
-                        onSearchChange('');
-                        setSearchExpanded(false);
-                      }
-                    }}
-                    placeholder={tr('搜索邮件', 'Search mail')}
-                    aria-label={tr('搜索邮件', 'Search mail')}
-                    className="classic-list-search-input w-[176px] max-w-[42vw] h-7 pl-7 pr-6 text-[11.5px] bg-white/85 dark:bg-[#131315] text-[#1C1B19] dark:text-[#F2F1ED] placeholder:text-[#96938C] dark:placeholder:text-[#6E6C67] border border-black/[0.08] dark:border-white/[0.08] focus:bg-white dark:focus:bg-[#101012] focus:border-black/[0.2] dark:focus:border-white/[0.2] rounded-full outline-none transition-all shadow-[0_1px_1px_rgba(24,24,27,0.025)]"
-                  />
-                  <button
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      if (searchQuery) onSearchChange('');
-                      else setSearchExpanded(false);
-                    }}
-                    title={searchQuery ? tr('清空搜索', 'Clear search') : tr('收起搜索', 'Collapse search')}
-                    aria-label={searchQuery ? tr('清空搜索', 'Clear search') : tr('收起搜索', 'Collapse search')}
-                    className="absolute right-2 text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white cursor-pointer"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </>
-              ) : (
-                <div className="inline-flex items-center h-7 rounded-full bg-white/78 dark:bg-white/[0.08] border border-black/[0.08] dark:border-white/[0.10] shadow-[0_1px_1px_rgba(24,24,27,0.03)] overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => setSearchExpanded(true)}
-                    title={tr('搜索主题、发件人或邮箱', 'Search subject, sender or mailbox')}
-                    aria-label={tr('搜索邮件', 'Search mail')}
-                    className="inline-flex items-center gap-1 h-full pl-2.5 pr-1.5 text-[11px] font-medium text-[#6A6862] hover:text-[#1C1B19] dark:text-[#A4A39D] dark:hover:text-white hover:bg-white dark:hover:bg-white/[0.10] transition-colors cursor-pointer"
-                  >
-                    <Search className="w-3 h-3" />
-                    <span className="hidden @[430px]:inline">{tr('搜索', 'Search')}</span>
-                  </button>
-                </div>
-              )}
+            {/* 紧凑搜索胶囊：点击原地平滑展开为输入框，宽度与内容同步过渡 */}
+            <div
+              className="classic-search-capsule relative flex items-center h-7 rounded-full"
+              data-open={showSearchField}
+            >
+              <button
+                type="button"
+                onClick={() => setSearchExpanded(true)}
+                title={tr('搜索主题、发件人或邮箱', 'Search subject, sender or mailbox')}
+                aria-label={tr('搜索邮件', 'Search mail')}
+                aria-hidden={showSearchField}
+                tabIndex={showSearchField ? -1 : 0}
+                className="classic-search-trigger inline-flex items-center justify-center w-full h-full text-[#6A6862] hover:text-[#1C1B19] dark:text-[#A4A39D] dark:hover:text-white cursor-pointer"
+              >
+                <Search className="w-3 h-3" />
+              </button>
+              <div className="classic-search-field relative flex items-center w-full h-full">
+                <Search className="w-3 h-3 text-[#8A8780] dark:text-[#7E7C76] absolute left-2.5 pointer-events-none" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => onSearchChange(e.target.value)}
+                  onBlur={() => {
+                    if (!searchQuery.trim()) setSearchExpanded(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      onSearchChange('');
+                      setSearchExpanded(false);
+                    }
+                  }}
+                  placeholder={tr('搜索邮件', 'Search mail')}
+                  aria-label={tr('搜索邮件', 'Search mail')}
+                  aria-hidden={!showSearchField}
+                  tabIndex={showSearchField ? 0 : -1}
+                  className="classic-list-search-input w-full min-w-0 h-7 pl-7 pr-6 text-[11.5px] bg-transparent text-[#1C1B19] dark:text-[#F2F1ED] placeholder:text-[#96938C] dark:placeholder:text-[#6E6C67] rounded-full outline-none"
+                />
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    if (searchQuery) onSearchChange('');
+                    else setSearchExpanded(false);
+                  }}
+                  title={searchQuery ? tr('清空搜索', 'Clear search') : tr('收起搜索', 'Collapse search')}
+                  aria-label={searchQuery ? tr('清空搜索', 'Clear search') : tr('收起搜索', 'Collapse search')}
+                  tabIndex={showSearchField ? 0 : -1}
+                  className="absolute right-2 text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
             </div>
 
             {canSwitchListView && (
@@ -1125,7 +1183,10 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
           </span>
 
           <button
-            onClick={onToggleTheme}
+            onClick={(e) => {
+              triggerMicroFeedback(e.currentTarget, 'theme');
+              onToggleTheme();
+            }}
             title={themeTooltip}
             className="inline-flex p-1.5 rounded-lg text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
           >
@@ -1295,55 +1356,81 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
               )}
 
             {/* 经典邮件视图下的单联系人筛选胶囊条：提供清晰的当前过滤状态与一键退出入口 */}
-            {!isContactListMode && activeContact && (
-              <div
-                data-classic-contact-filter="1"
-                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[10px] bg-tg-accent/10 dark:bg-tg-accent/18 border border-tg-accent/20 dark:border-tg-accent/28"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <SenderAvatar
-                    address={activeContact.senderAddress || activeContact.senderKey}
-                    name={activeContact.senderName || activeContact.senderAddress || activeContact.senderKey}
-                    sizeClass="w-5 h-5 shrink-0"
-                    roundedClass="rounded-full"
-                  />
-                  <div className="min-w-0 flex items-baseline gap-1.5">
-                    <span
-                      data-privacy="identity"
-                      className="text-[12px] font-semibold text-[#1C1B19] dark:text-[#F2F1ED] truncate"
+            <div
+              className="classic-fold-grid"
+              style={{ marginTop: 0 }}
+              data-open={showActiveContactBar ? 'true' : 'false'}
+              aria-hidden={!showActiveContactBar || undefined}
+              inert={!showActiveContactBar || undefined}
+            >
+              <div className="classic-fold-clip">
+                {retainedActiveContact && (
+                  <div className="pt-1.5">
+                    <div
+                      data-classic-contact-filter={
+                        showActiveContactBar ? '1' : undefined
+                      }
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[10px] bg-tg-accent/10 dark:bg-tg-accent/18 border border-tg-accent/20 dark:border-tg-accent/28"
                     >
-                      {activeContact.senderName ||
-                        activeContact.senderAddress ||
-                        activeContact.senderKey}
-                    </span>
-                    {activeContact.senderAddress &&
-                      activeContact.senderAddress.toLowerCase() !==
-                        (activeContact.senderName || '').toLowerCase() && (
-                        <span
-                          data-privacy="identity"
-                          className="text-[10.5px] text-[#73716A] dark:text-[#989690] truncate"
+                      <div className="flex items-center gap-2 min-w-0">
+                        <SenderAvatar
+                          address={
+                            retainedActiveContact.senderAddress ||
+                            retainedActiveContact.senderKey
+                          }
+                          name={
+                            retainedActiveContact.senderName ||
+                            retainedActiveContact.senderAddress ||
+                            retainedActiveContact.senderKey
+                          }
+                          sizeClass="w-5 h-5 shrink-0"
+                          roundedClass="rounded-full"
+                        />
+                        <div className="min-w-0 flex items-baseline gap-1.5">
+                          <span
+                            data-privacy="identity"
+                            className="text-[12px] font-semibold text-[#1C1B19] dark:text-[#F2F1ED] truncate"
+                          >
+                            {retainedActiveContact.senderName ||
+                              retainedActiveContact.senderAddress ||
+                              retainedActiveContact.senderKey}
+                          </span>
+                          {retainedActiveContact.senderAddress &&
+                            retainedActiveContact.senderAddress.toLowerCase() !==
+                              (
+                                retainedActiveContact.senderName || ''
+                              ).toLowerCase() && (
+                              <span
+                                data-privacy="identity"
+                                className="text-[10.5px] text-[#73716A] dark:text-[#989690] truncate"
+                              >
+                                {retainedActiveContact.senderAddress}
+                              </span>
+                            )}
+                        </div>
+                      </div>
+                      {onExitContactDrill && (
+                        <button
+                          type="button"
+                          onClick={onExitContactDrill}
+                          title={tr(
+                            '清除联系人筛选，返回全部邮件 (Esc)',
+                            'Clear contact filter (Esc)'
+                          )}
+                          aria-label={tr(
+                            '清除联系人筛选',
+                            'Clear contact filter'
+                          )}
+                          className="shrink-0 inline-flex items-center justify-center w-5 h-5 rounded-full text-[#6A6862] hover:text-[#1C1B19] hover:bg-black/[0.08] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
                         >
-                          {activeContact.senderAddress}
-                        </span>
+                          <X className="w-3 h-3" />
+                        </button>
                       )}
+                    </div>
                   </div>
-                </div>
-                {onExitContactDrill && (
-                  <button
-                    type="button"
-                    onClick={onExitContactDrill}
-                    title={tr(
-                      '清除联系人筛选，返回全部邮件 (Esc)',
-                      'Clear contact filter (Esc)'
-                    )}
-                    aria-label={tr('清除联系人筛选', 'Clear contact filter')}
-                    className="shrink-0 inline-flex items-center justify-center w-5 h-5 rounded-full text-[#6A6862] hover:text-[#1C1B19] hover:bg-black/[0.08] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.12] transition-colors cursor-pointer"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
                 )}
               </div>
-            )}
+            </div>
 
             {/* 联系人聚合视图：分类胶囊已去掉，仅保留排序切换 */}
             {isContactListMode && onChangeContactSortMode && (
@@ -1372,31 +1459,41 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
               </div>
             )}
         {/* 仅在官方反馈 Bot 视图下呈现极简快捷操作条 */}
-        {selectedFilter === 'feedback' && onSelectFilter && (
-          <div className="flex items-center justify-between gap-2 px-0.5">
-            <span className="text-[11px] font-medium text-[#73716A] dark:text-[#96948E]">
-              {tr('官方反馈往来', 'Official Feedback')}
-            </span>
-            <div className="flex items-center gap-1 shrink-0">
-              {!IS_LITE_EDITION && onOpenFeedbackCompose && (
-                <button
-                  type="button"
-                  onClick={() => onOpenFeedbackCompose()}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white hover:bg-[#FCFBF9] border border-black/[0.09] text-[#1C1B19] dark:bg-[#242428] dark:hover:bg-[#2C2C31] dark:border-white/[0.10] dark:text-[#F2F1ED] text-[11px] font-medium transition-colors cursor-pointer"
-                >
-                  <Plus className="w-3 h-3" />
-                  <span>{tr('新反馈', 'New')}</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => onSelectFilter('all', 0)}
-                title={tr('返回全部收件', 'Back to Inbox')}
-                aria-label={tr('返回全部收件', 'Back to Inbox')}
-                className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-black/[0.045] hover:bg-black/[0.08] dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-[#6A6862] dark:text-[#A4A39D] transition-colors cursor-pointer"
-              >
-                <X className="w-3 h-3" />
-              </button>
+        {onSelectFilter && (
+          <div
+            className="classic-fold-grid"
+            style={{ marginTop: 0 }}
+            data-open={showFeedbackShortcutBar ? 'true' : 'false'}
+            aria-hidden={!showFeedbackShortcutBar || undefined}
+            inert={!showFeedbackShortcutBar || undefined}
+          >
+            <div className="classic-fold-clip">
+              <div className="pt-1.5 flex items-center justify-between gap-2 px-0.5">
+                <span className="text-[11px] font-medium text-[#73716A] dark:text-[#96948E]">
+                  {tr('官方反馈往来', 'Official Feedback')}
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  {!IS_LITE_EDITION && onOpenFeedbackCompose && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenFeedbackCompose()}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white hover:bg-[#FCFBF9] border border-black/[0.09] text-[#1C1B19] dark:bg-[#242428] dark:hover:bg-[#2C2C31] dark:border-white/[0.10] dark:text-[#F2F1ED] text-[11px] font-medium transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>{tr('新反馈', 'New')}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onSelectFilter('all', 0)}
+                    title={tr('返回全部收件', 'Back to Inbox')}
+                    aria-label={tr('返回全部收件', 'Back to Inbox')}
+                    className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-black/[0.045] hover:bg-black/[0.08] dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-[#6A6862] dark:text-[#A4A39D] transition-colors cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -1603,43 +1700,62 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
           );
         })()}
 
-        {freshUnreadOTP && (
-          <div
-            onMouseEnter={() => onPrefetchMessage?.(freshUnreadOTP)}
-            onPointerDown={() => onPrefetchMessage?.(freshUnreadOTP)}
-            onClick={() => onSelectMessage(freshUnreadOTP)}
-            className="classic-otp-pill flex items-center justify-between gap-2 px-3 py-2 rounded-[11px] bg-[#F2EDE1] hover:bg-[#ECE6D8] dark:bg-[#23211C] dark:hover:bg-[#292620] border border-[#E4DCCB] dark:border-[#363228] transition-colors cursor-pointer"
-          >
-            <div className="min-w-0 flex items-center gap-2 text-[12.5px]">
-              <span className="w-2 h-2 rounded-full bg-[#92A875] dark:bg-[#9BB37E] shrink-0" />
-              <span className="text-[#4B4944] dark:text-[#C5C2B9] truncate font-medium">
-                {freshUnreadOTP.from_name || freshUnreadOTP.from_address}{' '}
-                {tr('验证码', 'OTP')}
-              </span>
-              <span className="text-[#A8A49B] dark:text-[#66635C]">·</span>
-              <span
-                data-privacy="otp"
-                className="font-mono font-semibold text-[13.5px] text-[#1C1B19] dark:text-[#F4F2EC] tracking-[0.06em] shrink-0"
-              >
-                {formatOtpDisplayCode(freshUnreadOTP.otp_code)}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={(e) => handleCopyOTP(e, freshUnreadOTP)}
-              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-white hover:bg-[#FCFBF9] dark:bg-[#2E2C27] dark:hover:bg-[#38352F] border border-black/[0.09] dark:border-white/[0.11] shadow-[0_1px_1.5px_rgba(24,24,27,0.05)] text-[#272623] dark:text-[#F2F1ED] text-[11px] font-medium cursor-pointer transition-colors"
-            >
-              {copiedId === freshUnreadOTP.id ? (
-                <>
-                  <Check className="w-3 h-3 text-[#65804B] dark:text-[#9BB37E]" />
-                  <span>{tr('已复制', 'Copied')}</span>
-                </>
-              ) : (
-                <span>{tr('复制', 'Copy')}</span>
-              )}
-            </button>
+        <div
+          className="classic-fold-grid"
+          style={{ marginTop: 0 }}
+          data-open={showFreshUnreadOTP ? 'true' : 'false'}
+          aria-hidden={!showFreshUnreadOTP || undefined}
+          inert={!showFreshUnreadOTP || undefined}
+        >
+          <div className="classic-fold-clip">
+            {retainedFreshOTP && (
+              <div className="pt-1.5">
+                <div
+                  onMouseEnter={() =>
+                    freshUnreadOTP && onPrefetchMessage?.(freshUnreadOTP)
+                  }
+                  onPointerDown={() =>
+                    freshUnreadOTP && onPrefetchMessage?.(freshUnreadOTP)
+                  }
+                  onClick={() =>
+                    freshUnreadOTP && onSelectMessage(freshUnreadOTP)
+                  }
+                  className="classic-otp-pill flex items-center justify-between gap-2 px-3 py-2 rounded-[11px] bg-[#F2EDE1] hover:bg-[#ECE6D8] dark:bg-[#23211C] dark:hover:bg-[#292620] border border-[#E4DCCB] dark:border-[#363228] transition-colors cursor-pointer"
+                >
+                  <div className="min-w-0 flex items-center gap-2 text-[12.5px]">
+                    <span className="w-2 h-2 rounded-full bg-[#92A875] dark:bg-[#9BB37E] shrink-0" />
+                    <span className="text-[#4B4944] dark:text-[#C5C2B9] truncate font-medium">
+                      {retainedFreshOTP.from_name ||
+                        retainedFreshOTP.from_address}{' '}
+                      {tr('验证码', 'OTP')}
+                    </span>
+                    <span className="text-[#A8A49B] dark:text-[#66635C]">·</span>
+                    <span
+                      data-privacy="otp"
+                      className="font-mono font-semibold text-[13.5px] text-[#1C1B19] dark:text-[#F4F2EC] tracking-[0.06em] shrink-0"
+                    >
+                      {formatOtpDisplayCode(retainedFreshOTP.otp_code)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => handleCopyOTP(e, retainedFreshOTP)}
+                    className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-white hover:bg-[#FCFBF9] dark:bg-[#2E2C27] dark:hover:bg-[#38352F] border border-black/[0.09] dark:border-white/[0.11] shadow-[0_1px_1.5px_rgba(24,24,27,0.05)] text-[#272623] dark:text-[#F2F1ED] text-[11px] font-medium cursor-pointer transition-colors"
+                  >
+                    {copiedId === retainedFreshOTP.id ? (
+                      <>
+                        <Check className="w-3 h-3 text-[#65804B] dark:text-[#9BB37E]" />
+                        <span>{tr('已复制', 'Copied')}</span>
+                      </>
+                    ) : (
+                      <span>{tr('复制', 'Copy')}</span>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </div>
 
       {/* 多选浮动操作栏（始终挂载并以 grid 行高平滑展开/收起，避免列表跳动） */}
@@ -1849,18 +1965,19 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                   <span>{tr('更多', 'More')}</span>
                 </button>
 
-                {moreMenuOpen &&
-                  moreMenuPos &&
+                {batchMorePopover.mounted &&
+                  activeMoreMenuPos &&
                   typeof document !== 'undefined' &&
                   createPortal(
                     <div
                       ref={moreMenuPortalRef}
                       role="menu"
                       style={{
-                        top: `${moreMenuPos.top}px`,
-                        left: `${moreMenuPos.left}px`,
-                        width: `${moreMenuPos.width}px`,
-                        maxHeight: `${moreMenuPos.maxHeight}px`,
+                        top: `${activeMoreMenuPos.top}px`,
+                        left: `${activeMoreMenuPos.left}px`,
+                        width: `${activeMoreMenuPos.width}px`,
+                        maxHeight: `${activeMoreMenuPos.maxHeight}px`,
+                        pointerEvents: moreMenuOpen ? 'auto' : 'none',
                       }}
                       className="fixed z-[80] overflow-y-auto pane-quiet-scrollbar rounded-[12px] bg-white dark:bg-[#26262A] border border-black/[0.1] dark:border-white/[0.12] shadow-[0_10px_30px_rgba(24,24,27,0.18)] dark:shadow-[0_12px_34px_rgba(0,0,0,0.5)] p-1.5 space-y-1.5 desktop-no-drag"
                     >
@@ -2557,7 +2674,9 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                     <div className="flex flex-wrap items-center justify-center gap-1.5">
                       <button
                         type="button"
-                        onClick={async () => {
+                        onClick={async (e) => {
+                          const btnEl = e.currentTarget;
+                          triggerMicroFeedback(btnEl, 'check');
                           await copyText(OFFICIAL_FEEDBACK_EMAIL);
                           setCopiedFeedbackAddr(true);
                           setTimeout(() => setCopiedFeedbackAddr(false), 1800);
@@ -2717,6 +2836,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
+                              triggerMicroFeedback(e.currentTarget, 'star');
                               onToggleStar(msg);
                               setSwipedMsgId(null);
                             }}
@@ -2999,7 +3119,10 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
 
                               <button
                                 type="button"
-                                onClick={() => onToggleStar(msg)}
+                                onClick={(e) => {
+                                  triggerMicroFeedback(e.currentTarget, 'star');
+                                  onToggleStar(msg);
+                                }}
                                 title={
                                   msg.is_starred
                                     ? tr('取消星标 (S)', 'Unstar (S)')

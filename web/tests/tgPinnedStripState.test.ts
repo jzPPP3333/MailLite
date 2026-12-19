@@ -1,6 +1,8 @@
 import {
   TG_DISMISSED_OTP_PILL_ID_KEY,
   TG_MAX_VISIBLE_PINNED_DIALOGS,
+  TG_OTP_BOT_PINNED_KEY,
+  TG_OTP_BOT_VIRTUAL_KEY,
   TG_OTP_PILL_FRESH_WINDOW_MS,
   TG_PINNED_SCROLL_SEAM_RAMP_PX,
   TG_PINNED_STRIP_COLLAPSED_KEY,
@@ -12,20 +14,26 @@ import {
   computePinnedScrollMorphRange,
   computePinnedScrollSeamProgress,
   evaluatePinnedScrollMorphVisuals,
+  findOTPBotTimeInsertIndex,
   isOTPTimestampFresh,
+  matchesOTPBotSearch,
+  parseOTPBotPinned,
   parsePinnedStripCollapsed,
   partitionPinnedDialogs,
   resolveActivePinnedScrollHost,
+  resolveOTPBotListPlacement,
   resolvePinnedDialogsWheelForwardDelta,
   resolvePinnedMorphIdleSettleTarget,
   resolvePinnedScrollAutoCompact,
   resolvePinnedStripWheelHandoff,
   resolveSelectionScrollSyncScope,
   scrollChildIntoContainerNearest,
+  serializeOTPBotPinned,
   serializePinnedStripCollapsed,
   shouldDismissPinnedScrollPeek,
   shouldPinDialogsDock,
   shouldShowDynamicOTPPill,
+  shouldShowOTPBotInPinnedStrip,
   shouldShowPinnedStripRail,
   stepPinnedMorphFollower,
 } from '../src/utils/tgPinnedStripState.ts';
@@ -956,6 +964,210 @@ const enTr = (_zh: string, en: string) => en;
     keyboardSwitch.allowMainListScroll === true &&
       keyboardSwitch.allowStripScroll === true,
     '真正切换选中会话时应正常滚入主列表或置顶胶囊可视区'
+  );
+}
+
+// 15. 验证码速递 Bot (@otp_bot) 列表虚拟对话行：自然时间混排、独立置顶/取消置顶、横向栏/窄轨去重与搜索筛选
+{
+  assert(
+    TG_OTP_BOT_PINNED_KEY === 'mh_tg_otp_bot_pinned' &&
+      TG_OTP_BOT_VIRTUAL_KEY === '__tg_otp_bot__',
+    '@otp_bot 置顶存储键与虚拟会话键应保持稳定'
+  );
+  assert(parseOTPBotPinned(null) === true, '默认置顶（进入置顶对话框托盘）');
+  assert(parseOTPBotPinned('0') === false && parseOTPBotPinned('false') === false, '0/false 应解析为未置顶');
+  assert(parseOTPBotPinned('1') === true && parseOTPBotPinned('true') === true, '1/true 应解析为已置顶');
+  assert(serializeOTPBotPinned(true) === '1' && serializeOTPBotPinned(false) === '0', '置顶偏好序列化正确');
+
+  // 顶部横向栏单邮箱 / 验证码筛选下保留 @otp_bot 入口
+  assert(
+    shouldShowOTPBotInPinnedStrip({
+      viewingArchived: false,
+      activeFolderId: 0,
+      folder: 'all',
+      otpUnreadCount: 0,
+    }) === true &&
+      shouldShowOTPBotInPinnedStrip({
+        viewingArchived: false,
+        activeFolderId: 0,
+        folder: 'otp',
+        otpUnreadCount: 0,
+      }) === true &&
+      shouldShowOTPBotInPinnedStrip({
+        viewingArchived: false,
+        activeFolderId: 0,
+        folder: 'unread',
+        otpUnreadCount: 2,
+      }) === true &&
+      shouldShowOTPBotInPinnedStrip({
+        viewingArchived: false,
+        activeFolderId: 0,
+        folder: 'unread',
+        otpUnreadCount: 0,
+      }) === false &&
+      shouldShowOTPBotInPinnedStrip({
+        viewingArchived: false,
+        activeFolderId: 0,
+        folder: 'spam',
+        otpUnreadCount: 2,
+      }) === false &&
+      shouldShowOTPBotInPinnedStrip({
+        viewingArchived: true,
+        activeFolderId: 0,
+        folder: 'all',
+        otpUnreadCount: 2,
+      }) === false,
+    '横向栏 @otp_bot 可见性应覆盖 all/otp/有未读的 unread，并排除归档/垃圾箱/自定义文件夹'
+  );
+
+  // 搜索匹配
+  assert(
+    matchesOTPBotSearch('验证码') === true &&
+      matchesOTPBotSearch('@otp_bot') === true &&
+      matchesOTPBotSearch('849206', { last_otp_code: '849206' }) === true &&
+      matchesOTPBotSearch('github', { last_sender_name: 'GitHub' }) === true &&
+      matchesOTPBotSearch('invoice-xyz', { last_sender_name: 'Stripe' }) === false,
+    '列表内联搜索应支持命中中文名、@otp_bot、最新验证码及发件人，并过滤无关词'
+  );
+
+  const t1 = '2026-12-19T10:00:00Z';
+  const t2 = '2026-12-19T08:00:00Z';
+  const t3 = '2026-12-19T06:00:00Z';
+  const basePlacement = {
+    viewMode: 'sender' as const,
+    viewingArchived: false,
+    activeFolderId: 0,
+    folder: 'all' as const,
+    groupSortMode: 'time' as const,
+    searchQuery: '',
+    manualStripShowingOTPBot: false,
+    desktopCollapsed: false,
+    accountsCount: 1,
+    otpBotPinned: false,
+    otpTotalCount: 3,
+    otpUnreadCount: 1,
+    otpLastReceivedAt: '2026-12-19T09:00:00Z',
+    otpLastCode: '849206',
+    otpLastSenderName: 'GitHub',
+    otpLastSubject: 'Your verification code',
+    unpinnedTimestamps: [t1, t2, t3],
+    leadingPinnedCount: 2,
+  };
+
+  // 未置顶 + 置顶对话框模式：按最新验证码时间 (09:00) 插入在 10:00 之后、08:00 之前 (index = 1)
+  const midMix = resolveOTPBotListPlacement(basePlacement);
+  assert(
+    midMix.showInPinnedDock === false &&
+      midMix.showInMainList === true &&
+      midMix.insertBeforeIndex === 1,
+    '未置顶时 @otp_bot 应按最新收码时间自然混排在普通联系人栏对应位置 (index=1)'
+  );
+
+  // 最新验证码比全部普通联系人更新：自动顶到普通联系人栏首位 (index = 0)
+  const topMix = resolveOTPBotListPlacement({
+    ...basePlacement,
+    otpLastReceivedAt: '2026-12-19T11:30:00Z',
+  });
+  assert(
+    topMix.showInMainList === true && topMix.insertBeforeIndex === 0,
+    '收到最新验证码时应自动浮到普通联系人栏首位 (index=0)'
+  );
+
+  // 从未收到过验证码且处于全部聊天：落至普通列表末尾，不抢占真人来信首行；切到验证码筛选时排首位
+  const zeroOtpAll = resolveOTPBotListPlacement({
+    ...basePlacement,
+    otpTotalCount: 0,
+    otpUnreadCount: 0,
+    otpLastReceivedAt: '',
+  });
+  assert(
+    zeroOtpAll.showInMainList === true && zeroOtpAll.insertBeforeIndex === 3,
+    '0 封验证码在全部视图下应落至列表末尾不抢占真人首行'
+  );
+  const zeroOtpFilter = resolveOTPBotListPlacement({
+    ...basePlacement,
+    folder: 'otp',
+    otpTotalCount: 0,
+    otpUnreadCount: 0,
+    otpLastReceivedAt: '',
+  });
+  assert(
+    zeroOtpFilter.showInMainList === true && zeroOtpFilter.insertBeforeIndex === 0,
+    '切到验证码筛选时即使 0 封码也应在首位展示 @otp_bot'
+  );
+
+  // 用户主动置顶 @otp_bot：进入纵向置顶对话框，不再出现在普通联系人栏
+  const pinnedDock = resolveOTPBotListPlacement({
+    ...basePlacement,
+    otpBotPinned: true,
+  });
+  assert(
+    pinnedDock.showInPinnedDock === true && pinnedDock.showInMainList === false,
+    '用户置顶 @otp_bot 后应进入置顶对话框托盘'
+  );
+
+  // 手动展开横向置顶栏（且栏内展示 OTP Bot）或收起为窄轨：列表内自动去重隐藏
+  const stripOpenDedup = resolveOTPBotListPlacement({
+    ...basePlacement,
+    manualStripShowingOTPBot: true,
+  });
+  assert(
+    stripOpenDedup.showInPinnedDock === false && stripOpenDedup.showInMainList === false,
+    '手动展开横向快捷栏时列表内应自动去重隐藏 @otp_bot'
+  );
+  const railDedup = resolveOTPBotListPlacement({
+    ...basePlacement,
+    otpBotPinned: true,
+    desktopCollapsed: true,
+  });
+  assert(
+    railDedup.showInPinnedDock === false && railDedup.showInMainList === false,
+    '收起为窄轨时顶部已有独立 @otp_bot 圆钮，列表内应去重隐藏'
+  );
+
+  // 搜索命中时：未置顶排在 leadingPinnedCount 之后的对应时间位，已置顶排在搜索结果首位 (0)
+  const searchUnpinned = resolveOTPBotListPlacement({
+    ...basePlacement,
+    searchQuery: '验证码',
+    otpBotPinned: false,
+    leadingPinnedCount: 2,
+  });
+  assert(
+    searchUnpinned.showInPinnedDock === false &&
+      searchUnpinned.showInMainList === true &&
+      searchUnpinned.insertBeforeIndex === 3,
+    '搜索命中且未置顶时应避开前置置顶行按时间插入 (2 + 1 = 3)'
+  );
+  const searchPinned = resolveOTPBotListPlacement({
+    ...basePlacement,
+    searchQuery: 'otp',
+    otpBotPinned: true,
+    leadingPinnedCount: 2,
+  });
+  assert(
+    searchPinned.showInPinnedDock === false &&
+      searchPinned.showInMainList === true &&
+      searchPinned.insertBeforeIndex === 0,
+    '搜索命中且已置顶时应排在搜索结果首位'
+  );
+
+  // 场景 / 未读优先 / 频次排序模式：交由主列表归组展示，不进置顶托盘
+  const sceneMode = resolveOTPBotListPlacement({
+    ...basePlacement,
+    groupSortMode: 'scene',
+    otpBotPinned: true,
+  });
+  assert(
+    sceneMode.showInPinnedDock === false && sceneMode.showInMainList === true,
+    '智能场景模式下应交由安全分组主列表渲染'
+  );
+
+  // 时间插入辅助函数
+  assert(
+    findOTPBotTimeInsertIndex([t1, t2, t3], '2026-12-19T09:00:00Z', false) === 1 &&
+      findOTPBotTimeInsertIndex([t1, t2, t3], '2026-12-19T09:00:00Z', true) === 0 &&
+      findOTPBotTimeInsertIndex([t1, t2, t3], '', false) === 3,
+    'findOTPBotTimeInsertIndex 应准确处理置顶、按时间插入与空时间戳兜底'
   );
 }
 

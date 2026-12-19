@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import { Check, RotateCcw, X } from 'lucide-react';
 import {
+  ApiRequestError,
   api,
   applyAccountOrder,
   type Account,
@@ -42,6 +43,16 @@ import { SettingsModal } from './components/SettingsModal';
 import { UpdateModal } from './components/UpdateModal';
 import { WallpaperStage } from './components/WallpaperStage';
 import { IS_LITE_EDITION } from './edition';
+import { AnimatedFloatingPresence, useRetainedValue } from './hooks/useAnimeMotion';
+import {
+  clearWarmWorkbenchCache,
+  invalidateWarmMessagesAndThreads,
+  notifyBootDataReady,
+  readWarmDefaultMessages,
+  readWarmDefaultTGThreads,
+  readWarmOverview,
+  readWarmPresets,
+} from './utils/workbenchWarmCache';
 import {
   createMessageDetailCache,
   pickNeighborPrefetchIds,
@@ -145,27 +156,43 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     setLayoutStyle: setClassicLayoutStyle,
   } = useClassicLayoutStyle();
   const isTriIslands = classicLayoutStyle === 'tri-islands';
-  const [counts, setCounts] = useState<OverviewCounts>({
-    total: 0,
-    unread: 0,
-    otp: 0,
-    starred: 0,
-  });
+  const initialWarmOverview = useMemo(() => readWarmOverview(), []);
+  const initialWarmPresets = useMemo(() => readWarmPresets(), []);
+  const initialWarmMessages = useMemo(() => readWarmDefaultMessages(), []);
+  const initialWarmTG = useMemo(() => readWarmDefaultTGThreads(), []);
+
+  const [counts, setCounts] = useState<OverviewCounts>(
+    () =>
+      initialWarmOverview?.counts ?? {
+        total: 0,
+        unread: 0,
+        otp: 0,
+        starred: 0,
+      }
+  );
   const [scopedOverview, setScopedOverview] = useState<{
     accountId: number;
     counts: OverviewCounts;
   } | null>(null);
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [presets, setPresets] = useState<ProviderPreset[]>([]);
+  const [accounts, setAccounts] = useState<Account[]>(
+    () => initialWarmOverview?.accounts ?? []
+  );
+  const [presets, setPresets] = useState<ProviderPreset[]>(
+    () => initialWarmPresets ?? []
+  );
 
   const [selectedFilter, setSelectedFilter] = useState<MailFilter>('all');
   const [selectedAccountId, setSelectedAccountId] = useState<number>(0);
-  const [customFolders, setCustomFolders] = useState<TGCustomFolder[]>([]);
+  const [customFolders, setCustomFolders] = useState<TGCustomFolder[]>(
+    () => initialWarmTG?.response?.custom_folders ?? []
+  );
   const [activeFolderId, setActiveFolderId] = useState<number>(0);
   const [folderModalOpen, setFolderModalOpen] = useState(false);
   const [editingFolder, setEditingFolder] = useState<TGCustomFolder | null>(null);
   const [initialFolderSenderKey, setInitialFolderSenderKey] = useState('');
-  const [allKnownSenders, setAllKnownSenders] = useState<SenderThread[]>([]);
+  const [allKnownSenders, setAllKnownSenders] = useState<SenderThread[]>(
+    () => initialWarmTG?.response?.senders ?? []
+  );
 
   const [listViewMode, setListViewMode] = useState<ClassicListViewMode>('messages');
   const [contacts, setContacts] = useState<SenderThread[]>([]);
@@ -183,14 +210,24 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
 
-  const [messages, setMessages] = useState<MessageSummary[]>([]);
-  const [totalMessages, setTotalMessages] = useState(0);
-  const [loadingList, setLoadingList] = useState(true);
+  const [messages, setMessages] = useState<MessageSummary[]>(
+    () => initialWarmMessages?.items ?? []
+  );
+  const [totalMessages, setTotalMessages] = useState(
+    () => initialWarmMessages?.total ?? 0
+  );
+  const [loadingList, setLoadingList] = useState(() => !initialWarmMessages);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreFailed, setLoadMoreFailed] = useState(false);
-  const [listExhausted, setListExhausted] = useState(false);
+  const [listExhausted, setListExhausted] = useState(() =>
+    Boolean(
+      initialWarmMessages &&
+        (initialWarmMessages.items.length < PAGE_SIZE ||
+          initialWarmMessages.items.length >= initialWarmMessages.total)
+    )
+  );
   const loadingMoreRef = useRef(false);
-  const nextOffsetFloorRef = useRef(0);
+  const nextOffsetFloorRef = useRef(initialWarmMessages?.items.length ?? 0);
   const [syncingAll, setSyncingAll] = useState(false);
   const [syncingAccountId, setSyncingAccountId] = useState<number | null>(null);
   const [markingAllRead, setMarkingAllRead] = useState(false);
@@ -296,6 +333,10 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     open: false,
     mode: 'compose',
   });
+  const [composeChunkMounted, setComposeChunkMounted] = useState(false);
+  if (composeConfig.open && !composeChunkMounted) {
+    setComposeChunkMounted(true);
+  }
   const [deleteUndo, setDeleteUndo] = useState<DeleteUndoSnapshot | null>(null);
   const deleteUndoRef = useRef<DeleteUndoSnapshot | null>(null);
   deleteUndoRef.current = deleteUndo;
@@ -306,6 +347,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   } | null>(null);
   const pendingDeletesRef = useRef<Map<number, Promise<unknown>>>(new Map());
   const [sentToast, setSentToast] = useState<string | null>(null);
+  const retainedDeleteUndo = useRetainedValue(deleteUndo);
+  const retainedBatchPrefUndo = useRetainedValue(batchPrefUndo);
+  const retainedSentToast = useRetainedValue(sentToast);
 
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const batchPrefUndoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -403,8 +447,17 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       } else if (targetAccountId <= 0) {
         setScopedOverview(null);
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      if (
+        seq === overviewReqSeqRef.current &&
+        err instanceof ApiRequestError &&
+        err.status === 401
+      ) {
+        clearWarmWorkbenchCache();
+        setAccounts([]);
+        setScopedOverview(null);
+        setCounts({ total: 0, unread: 0, otp: 0, starred: 0 });
+      }
     }
   }, []);
 
@@ -570,6 +623,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         if (seq === contactsReqSeqRef.current) {
           if (resetOffset) {
             setContactsLoading(false);
+            notifyBootDataReady();
           } else {
             contactsLoadingMoreRef.current = false;
             setContactsLoadingMore(false);
@@ -592,6 +646,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     if (contactsRef.current.length >= contactsTotal) return;
     void loadContacts(false, false);
   }, [contactsLoading, contactsExhausted, contactsTotal, loadContacts]);
+
+  const hasWarmBootSnapshotRef = useRef(Boolean(initialWarmMessages));
 
   const loadMessages = useCallback(
     async (resetOffset = true, currentLen = 0, silent = false) => {
@@ -636,6 +692,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           offset,
         });
         if (seq !== listReqSeqRef.current) return;
+        hasWarmBootSnapshotRef.current = false;
         setTotalMessages(res.total);
 
         if (resetOffset) {
@@ -680,14 +737,24 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           setListExhausted(merged.exhausted);
           setMessages(merged.items);
         }
-      } catch {
-        if (seq === listReqSeqRef.current && !resetOffset) {
-          setLoadMoreFailed(true);
+      } catch (err) {
+        if (seq === listReqSeqRef.current) {
+          if (err instanceof ApiRequestError && err.status === 401) {
+            hasWarmBootSnapshotRef.current = false;
+            clearWarmWorkbenchCache();
+            setMessages([]);
+            setTotalMessages(0);
+            setListExhausted(true);
+            nextOffsetFloorRef.current = 0;
+          } else if (!resetOffset) {
+            setLoadMoreFailed(true);
+          }
         }
       } finally {
         if (seq === listReqSeqRef.current) {
           if (resetOffset) {
             setLoadingList(false);
+            notifyBootDataReady();
           } else {
             loadingMoreRef.current = false;
             setLoadingMore(false);
@@ -754,9 +821,27 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   useEffect(() => {
     if (listViewMode !== 'contacts') {
-      void loadMessages(true, 0);
+      const isDefaultScope =
+        selectedAccountId === 0 &&
+        activeFolderId === 0 &&
+        !activeContact &&
+        selectedFilter === 'all' &&
+        !debouncedSearch;
+      if (!isDefaultScope) {
+        hasWarmBootSnapshotRef.current = false;
+      }
+      const useSilent = hasWarmBootSnapshotRef.current && isDefaultScope;
+      void loadMessages(true, 0, useSilent);
     }
-  }, [loadMessages, listViewMode]);
+  }, [
+    loadMessages,
+    listViewMode,
+    selectedAccountId,
+    activeFolderId,
+    activeContact,
+    selectedFilter,
+    debouncedSearch,
+  ]);
 
   const historyRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
@@ -781,8 +866,26 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       setAccounts((prev) => upsertAccountInList(prev, updated));
     },
     onAccountDeleted: (delId) => {
+      clearWarmWorkbenchCache();
+      detailCacheRef.current.clear();
+      clearClassicThreadCache();
       setAccounts((prev) => prev.filter((a) => a.id !== delId));
       setSelectedAccountId((prev) => (prev === delId ? 0 : prev));
+      setMessages((prev) => prev.filter((m) => m.account_id !== delId));
+      setDetail((prev) => {
+        if (prev && prev.account_id === delId) {
+          setSelectedMessageId(null);
+          return null;
+        }
+        return prev;
+      });
+      setThreadRefreshToken((t) => t + 1);
+      void loadOverview(
+        filterRef.current.selectedAccountId === delId
+          ? 0
+          : filterRef.current.selectedAccountId
+      );
+      loadMessagesRef.current(true, 0, true).catch(() => null);
     },
     onAccountsReordered: (orderedIds) => {
       setAccounts((prev) => applyAccountOrder(prev, orderedIds));
@@ -806,6 +909,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       }
     },
     onNewMessage: (incoming) => {
+      invalidateWarmMessagesAndThreads();
       clearClassicThreadCache();
       setThreadRefreshToken((t) => t + 1);
       const cur = filterRef.current;
@@ -3210,60 +3314,72 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       </div>
 
       {/* 删除 / 发件人治理 5 秒底部无损恢复胶囊 */}
-      {(deleteUndo || batchPrefUndo) && (
-        <div className="fixed left-1/2 bottom-5 z-50 px-4 py-2.5 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-2xl flex items-center gap-3 tg-toast-up max-w-[92vw] desktop-no-drag">
-          <span className="truncate">
-            {batchPrefUndo
-              ? batchPrefUndo.label
-              : (() => {
-                  const n = deleteUndo?.deletedIds?.length || 1;
-                  return n > 1
-                    ? tr(`已删除 ${n} 封邮件`, `Deleted ${n} emails`)
-                    : tr('已移至删除', 'Moved to Trash');
-                })()}
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              if (batchPrefUndo) {
-                void handleUndoBatchPref();
-              } else {
-                void handleUndoDelete();
-              }
-            }}
-            className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-white font-semibold cursor-pointer transition-colors ${
-              IS_LITE_EDITION
-                ? 'bg-emerald-600 hover:bg-emerald-500'
-                : 'bg-tg-accent hover:bg-tg-accent-hover'
-            }`}
-          >
-            <RotateCcw className="w-3 h-3" />
-            <span>{tr('撤销', 'Undo')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (batchPrefUndo) {
-                dismissBatchPrefUndo();
-              } else {
-                dismissDeleteUndo();
-              }
-            }}
-            title={tr('关闭', 'Dismiss')}
-            className="p-0.5 rounded-full text-white/60 hover:text-white cursor-pointer shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+      <div className="fixed inset-x-0 bottom-5 z-50 flex justify-center pointer-events-none px-4">
+        <AnimatedFloatingPresence
+          show={Boolean(deleteUndo || batchPrefUndo)}
+          kind="toast-bottom"
+          className="pointer-events-auto desktop-no-drag"
+        >
+          <div className="px-4 py-2.5 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-2xl flex items-center gap-3 max-w-[92vw]">
+            <span className="truncate">
+              {(batchPrefUndo ?? retainedBatchPrefUndo)
+                ? (batchPrefUndo ?? retainedBatchPrefUndo)?.label
+                : (() => {
+                    const n = (deleteUndo ?? retainedDeleteUndo)?.deletedIds?.length || 1;
+                    return n > 1
+                      ? tr(`已删除 ${n} 封邮件`, `Deleted ${n} emails`)
+                      : tr('已移至删除', 'Moved to Trash');
+                  })()}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (batchPrefUndo) {
+                  void handleUndoBatchPref();
+                } else {
+                  void handleUndoDelete();
+                }
+              }}
+              className={`mh-pressable shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-white font-semibold cursor-pointer ${
+                IS_LITE_EDITION
+                  ? 'bg-emerald-600 hover:bg-emerald-500'
+                  : 'bg-tg-accent hover:bg-tg-accent-hover'
+              }`}
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>{tr('撤销', 'Undo')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (batchPrefUndo) {
+                  dismissBatchPrefUndo();
+                } else {
+                  dismissDeleteUndo();
+                }
+              }}
+              title={tr('关闭', 'Dismiss')}
+              className="mh-pressable p-0.5 rounded-full text-white/60 hover:text-white cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </AnimatedFloatingPresence>
+      </div>
 
       {/* 发送成功轻量胶囊 Toast */}
-      {!deleteUndo && !batchPrefUndo && sentToast && (
-        <div className="fixed left-1/2 bottom-5 z-50 px-4 py-2 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-xl flex items-center gap-2 tg-toast-up desktop-no-drag">
-          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          <span>{sentToast}</span>
-        </div>
-      )}
+      <div className="fixed inset-x-0 bottom-5 z-50 flex justify-center pointer-events-none px-4">
+        <AnimatedFloatingPresence
+          show={Boolean(!deleteUndo && !batchPrefUndo && sentToast)}
+          kind="toast-bottom"
+          className="pointer-events-none desktop-no-drag"
+        >
+          <div className="px-4 py-2 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-xl flex items-center gap-2">
+            <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span>{sentToast ?? retainedSentToast}</span>
+          </div>
+        </AnimatedFloatingPresence>
+      </div>
 
       {/* ⌘K / Ctrl+K 聚光灯全局搜索与快捷指令面板 */}
       <CommandPalette
@@ -3305,7 +3421,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         onSwitchTelegram={onNavigateTelegram}
       />
 
-      {!IS_LITE_EDITION && LazyTelegramComposeModal && composeConfig.open && (
+      {!IS_LITE_EDITION && LazyTelegramComposeModal && composeChunkMounted && (
         <Suspense fallback={null}>
           <LazyTelegramComposeModal
             open={composeConfig.open}
@@ -3327,54 +3443,48 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         </Suspense>
       )}
 
-      {accountModalOpen && (
-        <AccountModal
-          open={accountModalOpen}
-          editingAccount={liveEditingAccount}
-          initialTab={accountModalTab}
-          accounts={accounts}
-          onSelectAccount={setEditingAccount}
-          onSyncAccount={handleSyncSingleAccount}
-          presets={presets}
-          onClose={() => setAccountModalOpen(false)}
-          onSaved={() => {
-            loadOverview();
-            loadMessages(true, 0);
-          }}
-        />
-      )}
+      <AccountModal
+        open={accountModalOpen}
+        editingAccount={liveEditingAccount}
+        initialTab={accountModalTab}
+        accounts={accounts}
+        onSelectAccount={setEditingAccount}
+        onSyncAccount={handleSyncSingleAccount}
+        presets={presets}
+        onClose={() => setAccountModalOpen(false)}
+        onSaved={() => {
+          loadOverview();
+          loadMessages(true, 0);
+        }}
+      />
 
-      {settingsOpen && (
-        <SettingsModal
-          open={settingsOpen}
-          viewContext="classic"
-          accounts={accounts}
-          onAccountsChanged={() => {
-            loadOverview();
-            loadMessages(true, 0);
-          }}
-          onClose={() => setSettingsOpen(false)}
-        />
-      )}
+      <SettingsModal
+        open={settingsOpen}
+        viewContext="classic"
+        accounts={accounts}
+        onAccountsChanged={() => {
+          loadOverview();
+          loadMessages(true, 0);
+        }}
+        onClose={() => setSettingsOpen(false)}
+      />
 
-      {folderModalOpen && (
-        <TelegramFolderModal
-          open={folderModalOpen}
-          editingFolder={editingFolder}
-          allFolders={customFolders}
-          initialSenderKey={initialFolderSenderKey}
-          accounts={accounts}
-          knownSenders={allKnownSenders}
-          onClose={() => {
-            setFolderModalOpen(false);
-            setEditingFolder(null);
-            setInitialFolderSenderKey('');
-          }}
-          onSave={handleSaveFolder}
-          onReorderFolders={handleReorderFolders}
-          onDelete={handleDeleteFolder}
-        />
-      )}
+      <TelegramFolderModal
+        open={folderModalOpen}
+        editingFolder={editingFolder}
+        allFolders={customFolders}
+        initialSenderKey={initialFolderSenderKey}
+        accounts={accounts}
+        knownSenders={allKnownSenders}
+        onClose={() => {
+          setFolderModalOpen(false);
+          setEditingFolder(null);
+          setInitialFolderSenderKey('');
+        }}
+        onSave={handleSaveFolder}
+        onReorderFolders={handleReorderFolders}
+        onDelete={handleDeleteFolder}
+      />
 
       <UpdateModal
         open={updateModalOpen}

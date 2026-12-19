@@ -23,7 +23,13 @@ import {
   useFeedbackVersionState,
 } from '../components/FeedbackVersionPicker';
 import { IS_LITE_EDITION } from '../edition';
+import { useModalPresence, useRetainedValue } from '../hooks/useAnimeMotion';
 import { trStatic, useI18n } from '../i18n';
+import {
+  runComposeSentFlight,
+  triggerMicroFeedback,
+  type CancellableMotionHandle,
+} from '../utils/animeMotion';
 import { extractClipboardImageFiles } from '../utils/composeAttachments';
 import {
   MAX_OUTGOING_ATTACHMENT_BYTES,
@@ -149,6 +155,13 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   onSent,
 }) => {
   const { tr } = useI18n();
+  const [sentJustFlew, setSentJustFlew] = useState(false);
+  const { mounted, backdropRef, panelRef } = useModalPresence<
+    HTMLDivElement,
+    HTMLFormElement
+  >(!IS_LITE_EDITION && open, {
+    exitDurationMs: sentJustFlew ? 0 : 150,
+  });
   const [fromAccountId, setFromAccountId] = useState<number>(0);
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
@@ -162,6 +175,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [sending, setSending] = useState(false);
   const [errMsg, setErrMsg] = useState('');
+  const retainedErrMsg = useRetainedValue(errMsg || null);
   const feedbackVersionState = useFeedbackVersionState(initialFeedbackVersion);
   const isFeedbackRecipient = extractEmailAddresses(to).some((addr) =>
     isOfficialFeedbackEmail(addr)
@@ -181,6 +195,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   const bccInputRef = useRef<HTMLInputElement | null>(null);
   const subjectInputRef = useRef<HTMLInputElement | null>(null);
   const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const sendBtnRef = useRef<HTMLButtonElement | null>(null);
+  const flightHandleRef = useRef<CancellableMotionHandle | null>(null);
+  const sentFlyingRef = useRef(false);
   const wasOpenRef = useRef(false);
   const isDirtyRef = useRef(false);
   const pendingSaveRef = useRef(false);
@@ -319,6 +336,8 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     window.addEventListener('pagehide', onPageHide);
     window.addEventListener('beforeunload', onPageHide);
     return () => {
+      flightHandleRef.current?.cancel();
+      flightHandleRef.current = null;
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('beforeunload', onPageHide);
       flushPendingDraftSaveRef.current();
@@ -345,6 +364,15 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       0;
 
     if (justOpened) {
+      flightHandleRef.current?.cancel();
+      flightHandleRef.current = null;
+      sentFlyingRef.current = false;
+      setSentJustFlew(false);
+      if (panelRef.current) panelRef.current.style.opacity = '';
+      if (backdropRef.current) {
+        backdropRef.current.style.opacity = '';
+        backdropRef.current.style.pointerEvents = '';
+      }
       const myGen = ++loadGenRef.current;
       const incomingFiles =
         initialFiles && initialFiles.length > 0 ? [...initialFiles] : [];
@@ -610,7 +638,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     if (!open) return;
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.isComposing || ev.keyCode === 229) return;
-      if (ev.key === 'Escape' && !sending) {
+      if (ev.key === 'Escape' && !sending && !sentFlyingRef.current) {
         ev.preventDefault();
         ev.stopPropagation();
         flushPendingDraftSaveRef.current();
@@ -621,9 +649,10 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, sending, onClose]);
 
-  if (IS_LITE_EDITION || !open) return null;
+  if (IS_LITE_EDITION || !mounted || (sentJustFlew && !open)) return null;
 
   const handleRequestClose = () => {
+    if (sending || sentFlyingRef.current) return;
     flushPendingDraftSave();
     onClose();
   };
@@ -755,6 +784,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     sendingRef.current = true;
     setSending(true);
     setErrMsg('');
+    triggerMicroFeedback(sendBtnRef.current, 'send');
     try {
       const atts: OutgoingAttachmentInput[] = [];
       for (const f of files) {
@@ -809,17 +839,35 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       void defaultDraftAttachmentStore.removeFiles(draftStorageKey);
       prevSavedFilesRef.current = [];
       setRestoredDraft(false);
-      onSent(sent);
-      onClose();
+
+      sentFlyingRef.current = true;
+      setSentJustFlew(true);
+      if (backdropRef.current) {
+        backdropRef.current.style.pointerEvents = 'none';
+        backdropRef.current.removeAttribute('data-mh-modal-open');
+      }
+      flightHandleRef.current?.cancel();
+      flightHandleRef.current = runComposeSentFlight(
+        panelRef.current,
+        backdropRef.current,
+        () => {
+          if (panelRef.current) panelRef.current.style.opacity = '0';
+          if (backdropRef.current) backdropRef.current.style.opacity = '0';
+          sentFlyingRef.current = false;
+          sendingRef.current = false;
+          setSending(false);
+          onSent(sent);
+          onClose();
+        }
+      );
     } catch (err: unknown) {
+      sendingRef.current = false;
+      setSending(false);
       setErrMsg(
         err instanceof Error
           ? err.message
           : tr('发送邮件失败', 'Failed to send email')
       );
-    } finally {
-      sendingRef.current = false;
-      setSending(false);
     }
   };
 
@@ -851,15 +899,20 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   const hasFileDrag = (dt: React.DragEvent['dataTransfer']) =>
     Array.from(dt?.types || []).includes('Files');
 
+  const isModalInteractive = open && !sentJustFlew;
+
   return (
     <div
-      data-mh-modal-open="1"
+      ref={backdropRef}
+      data-mh-modal-open={isModalInteractive ? '1' : undefined}
       role="dialog"
-      aria-modal="true"
+      aria-modal={isModalInteractive ? 'true' : undefined}
+      style={!isModalInteractive ? { pointerEvents: 'none' } : undefined}
       onClick={handleRequestClose}
       className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 desktop-no-drag"
     >
       <form
+        ref={panelRef}
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
         onPaste={(e) => {
@@ -903,7 +956,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             appendIncomingAttachments(dropped);
           }
         }}
-        className={`relative w-full max-w-xl rounded-2xl bg-white dark:bg-tg-panel border shadow-2xl overflow-hidden flex flex-col max-h-[90vh] transition-all tg-pop-in ${
+        className={`relative w-full max-w-xl rounded-2xl bg-white dark:bg-tg-panel border shadow-2xl overflow-hidden flex flex-col max-h-[90vh] transition-[border-color,box-shadow,background-color] ${
           isDraggingFiles
             ? 'border-dashed border-2 border-blue-500 ring-4 ring-blue-500/15'
             : 'border-slate-200 dark:border-tg-elevated'
@@ -951,7 +1004,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         </div>
 
         {/* 紧凑信头输入区 */}
-        <div className="px-5 pt-3 pb-4 overflow-y-auto space-y-2.5 text-xs flex-1">
+        <div className="px-5 pt-3 pb-4 overflow-y-auto flex flex-col text-xs flex-1">
           {/* 发件身份 */}
           <div className="flex items-center gap-2.5 pb-2 border-b border-slate-100 dark:border-tg-border">
             <span className="w-12 shrink-0 text-slate-400 dark:text-tg-muted font-medium">
@@ -980,7 +1033,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           </div>
 
           {/* 收件人 To + 按需展开 Cc / Bcc */}
-          <div className="flex items-center gap-2.5 pb-2 border-b border-slate-100 dark:border-tg-border">
+          <div className="mt-2.5 flex items-center gap-2.5 pb-2 border-b border-slate-100 dark:border-tg-border">
             <span className="w-12 shrink-0 text-slate-400 dark:text-tg-muted font-medium">
               {tr('收件人', 'To')}
             </span>
@@ -1030,70 +1083,90 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             )}
           </div>
 
-          {/* 按需展开：抄送 Cc */}
-          {showCc && (
-            <div className="flex items-center gap-2.5 pb-2 border-b border-slate-100 dark:border-tg-border">
-              <span className="w-12 shrink-0 text-slate-400 dark:text-tg-muted font-medium">
-                {tr('抄送', 'Cc')}
-              </span>
-              <input
-                ref={ccInputRef}
-                type="text"
-                data-privacy="identity"
-                value={cc}
-                onChange={(e) => {
-                  markDirty();
-                  setCc(e.target.value);
-                }}
-                placeholder={tr('抄送邮箱地址...', 'Cc recipients...')}
-                className="flex-1 min-w-0 py-1 bg-transparent text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none"
-              />
-              {!cc.trim() && (
-                <button
-                  type="button"
-                  onClick={() => setShowCc(false)}
-                  title={tr('收起抄送', 'Hide Cc')}
-                  className="p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+          {/* 按需展开：抄送 Cc（0fr -> 1fr 平滑折叠） */}
+          <div
+            data-open={showCc ? 'true' : 'false'}
+            className="classic-fold-grid"
+          >
+            <div
+              inert={!showCc ? true : undefined}
+              className="classic-fold-clip"
+            >
+              <div className="pt-2.5 flex items-center gap-2.5 pb-2 border-b border-slate-100 dark:border-tg-border">
+                <span className="w-12 shrink-0 text-slate-400 dark:text-tg-muted font-medium">
+                  {tr('抄送', 'Cc')}
+                </span>
+                <input
+                  ref={ccInputRef}
+                  type="text"
+                  tabIndex={showCc ? 0 : -1}
+                  data-privacy="identity"
+                  value={cc}
+                  onChange={(e) => {
+                    markDirty();
+                    setCc(e.target.value);
+                  }}
+                  placeholder={tr('抄送邮箱地址...', 'Cc recipients...')}
+                  className="flex-1 min-w-0 py-1 bg-transparent text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none"
+                />
+                {!cc.trim() && (
+                  <button
+                    type="button"
+                    tabIndex={showCc ? 0 : -1}
+                    onClick={() => setShowCc(false)}
+                    title={tr('收起抄送', 'Hide Cc')}
+                    className="p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
-          )}
+          </div>
 
-          {/* 按需展开：密送 Bcc */}
-          {showBcc && (
-            <div className="flex items-center gap-2.5 pb-2 border-b border-slate-100 dark:border-tg-border">
-              <span className="w-12 shrink-0 text-slate-400 dark:text-tg-muted font-medium">
-                {tr('密送', 'Bcc')}
-              </span>
-              <input
-                ref={bccInputRef}
-                type="text"
-                data-privacy="identity"
-                value={bcc}
-                onChange={(e) => {
-                  markDirty();
-                  setBcc(e.target.value);
-                }}
-                placeholder={tr('密送邮箱地址...', 'Bcc recipients...')}
-                className="flex-1 min-w-0 py-1 bg-transparent text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none"
-              />
-              {!bcc.trim() && (
-                <button
-                  type="button"
-                  onClick={() => setShowBcc(false)}
-                  title={tr('收起密送', 'Hide Bcc')}
-                  className="p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+          {/* 按需展开：密送 Bcc（0fr -> 1fr 平滑折叠） */}
+          <div
+            data-open={showBcc ? 'true' : 'false'}
+            className="classic-fold-grid"
+          >
+            <div
+              inert={!showBcc ? true : undefined}
+              className="classic-fold-clip"
+            >
+              <div className="pt-2.5 flex items-center gap-2.5 pb-2 border-b border-slate-100 dark:border-tg-border">
+                <span className="w-12 shrink-0 text-slate-400 dark:text-tg-muted font-medium">
+                  {tr('密送', 'Bcc')}
+                </span>
+                <input
+                  ref={bccInputRef}
+                  type="text"
+                  tabIndex={showBcc ? 0 : -1}
+                  data-privacy="identity"
+                  value={bcc}
+                  onChange={(e) => {
+                    markDirty();
+                    setBcc(e.target.value);
+                  }}
+                  placeholder={tr('密送邮箱地址...', 'Bcc recipients...')}
+                  className="flex-1 min-w-0 py-1 bg-transparent text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-tg-faint outline-none"
+                />
+                {!bcc.trim() && (
+                  <button
+                    type="button"
+                    tabIndex={showBcc ? 0 : -1}
+                    onClick={() => setShowBcc(false)}
+                    title={tr('收起密送', 'Hide Bcc')}
+                    className="p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
-          )}
+          </div>
 
           {/* 主题 Subject */}
-          <div className="flex items-center gap-2.5 pb-2 border-b border-slate-100 dark:border-tg-border">
+          <div className="mt-2.5 flex items-center gap-2.5 pb-2 border-b border-slate-100 dark:border-tg-border">
             <span className="w-12 shrink-0 text-slate-400 dark:text-tg-muted font-medium">
               {tr('主题', 'Subject')}
             </span>
@@ -1144,7 +1217,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
 
           {/* 官方反馈专用辅助栏：快捷分类标签 + 版本/端型选择（仅收件人含官方反馈邮箱时显示） */}
           {isFeedbackRecipient && (
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-tg-border">
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-tg-border">
               <div className="w-full flex items-center gap-1.5 px-2 py-1 rounded-lg bg-blue-50/80 dark:bg-blue-500/10 text-[11px] font-medium text-blue-700 dark:text-blue-300">
                 <Sparkles className="w-3 h-3 shrink-0" />
                 <span>
@@ -1217,7 +1290,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           )}
 
           {/* 正文输入区（支持粘贴截图加附件 + ⌘Enter 发送） */}
-          <div className="pt-1">
+          <div className="mt-2.5 pt-1">
             <textarea
               ref={bodyTextareaRef}
               rows={8}
@@ -1243,35 +1316,51 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           </div>
 
           {/* 转发原信附件自动复用提示 + 本地新增附件（图片直显缩略图与序号，支持点击查看大图） */}
-          <ComposeAttachmentStrip
-            files={files}
-            variant="modal"
-            onRemoveFile={(idx) =>
-              updateAttachments((prev) => prev.filter((_, i) => i !== idx))
+          <div
+            className={
+              files.length > 0 ||
+              (mode === 'forward' && nonInlineForwarded.length > 0)
+                ? 'mt-2.5'
+                : ''
             }
-            forwardedHint={
-              mode === 'forward' && nonInlineForwarded.length > 0 ? (
-                <span
-                  title={nonInlineForwarded.map((a) => a.filename).join(', ')}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/45 border border-blue-200/80 dark:border-blue-800/60 text-blue-700 dark:text-blue-300 text-[11px] font-medium"
-                >
-                  <Paperclip className="w-3 h-3 shrink-0" />
-                  <span>
-                    {tr(
-                      `将自动附带原信 ${nonInlineForwarded.length} 个附件`,
-                      `Will auto-attach ${nonInlineForwarded.length} original file(s)`
-                    )}
+          >
+            <ComposeAttachmentStrip
+              files={files}
+              variant="modal"
+              onRemoveFile={(idx) =>
+                updateAttachments((prev) => prev.filter((_, i) => i !== idx))
+              }
+              forwardedHint={
+                mode === 'forward' && nonInlineForwarded.length > 0 ? (
+                  <span
+                    title={nonInlineForwarded.map((a) => a.filename).join(', ')}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/45 border border-blue-200/80 dark:border-blue-800/60 text-blue-700 dark:text-blue-300 text-[11px] font-medium"
+                  >
+                    <Paperclip className="w-3 h-3 shrink-0" />
+                    <span>
+                      {tr(
+                        `将自动附带原信 ${nonInlineForwarded.length} 个附件`,
+                        `Will auto-attach ${nonInlineForwarded.length} original file(s)`
+                      )}
+                    </span>
                   </span>
-                </span>
-              ) : undefined
-            }
-          />
+                ) : undefined
+              }
+            />
+          </div>
 
-          {errMsg && (
-            <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-300">
-              {errMsg}
+          <div
+            data-open={errMsg ? 'true' : 'false'}
+            className="classic-fold-grid"
+          >
+            <div inert={!errMsg ? true : undefined} className="classic-fold-clip">
+              <div className="pt-2.5">
+                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-300">
+                  {errMsg || retainedErrMsg}
+                </div>
+              </div>
             </div>
-          )}
+          </div>
         </div>
 
         {/* 底栏动作 */}
@@ -1294,7 +1383,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               type="button"
               onClick={() => fileInputRef.current?.click()}
               title={tr('添加附件或直接粘贴截图/视频/文件 (⌘V)', 'Attach files or paste screenshots, videos & files (⌘V)')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-tg-muted hover:bg-slate-200/70 dark:hover:bg-tg-hover transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-tg-muted hover:bg-slate-200/70 dark:hover:bg-tg-hover cursor-pointer mh-pressable"
             >
               <Paperclip className="w-3.5 h-3.5" />
               <span>{tr('添加附件', 'Attach')}</span>
@@ -1308,9 +1397,10 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           </div>
 
           <button
+            ref={sendBtnRef}
             type="submit"
             disabled={sending}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 dark:bg-tg-accent dark:hover:bg-tg-accent-hover text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 dark:bg-tg-accent dark:hover:bg-tg-accent-hover text-white text-xs font-semibold shadow-xs cursor-pointer disabled:opacity-60 mh-pressable"
           >
             {sending ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />

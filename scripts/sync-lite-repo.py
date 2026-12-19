@@ -622,9 +622,9 @@ import {
     hm_txt = assert_replace(
         hm_txt,
         """  const targetTranslateLang = detectMailTargetLang(
-    message.subject,
-    message.text_body,
-    message.html_body
+    retainedMsg.subject,
+    retainedMsg.text_body || '',
+    retainedMsg.html_body
   );""",
         "  const targetTranslateLang = 'zh-CN' as 'zh-CN' | 'en';",
         "TelegramHTMLModal.tsx:targetTranslateLang",
@@ -632,12 +632,12 @@ import {
     hm_txt = assert_replace(
         hm_txt,
         """    const staleSameLang = isStaleSameLangTranslation({
-      origSubject: message.subject,
-      origText: message.text_body,
-      origHTML: message.html_body,
-      transSubject: translatedSubject || message.translated_subject,
-      transBody: message.translated_body,
-      transHTML: message.translated_html,
+      origSubject: retainedMsg.subject,
+      origText: retainedMsg.text_body || '',
+      origHTML: retainedMsg.html_body,
+      transSubject: translatedSubject || retainedMsg.translated_subject || '',
+      transBody: retainedMsg.translated_body || '',
+      transHTML: retainedMsg.translated_html,
     });""",
         "    const staleSameLang = false;",
         "TelegramHTMLModal.tsx:staleSameLang",

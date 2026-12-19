@@ -1,4 +1,6 @@
 export const TG_PINNED_STRIP_COLLAPSED_KEY = 'mh_tg_pinned_strip_collapsed';
+export const TG_OTP_BOT_PINNED_KEY = 'mh_tg_otp_bot_pinned';
+export const TG_OTP_BOT_VIRTUAL_KEY = '__tg_otp_bot__';
 export const TG_DISMISSED_OTP_PILL_ID_KEY = 'mh_tg_dismissed_otp_pill_id';
 export const TG_OTP_PILL_FRESH_WINDOW_MS = 15 * 60 * 1000;
 export const TG_OTP_PILL_CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
@@ -871,4 +873,203 @@ export function scrollChildIntoContainerNearest(
     container.scrollLeft = nextOffset;
   }
   return true;
+}
+
+/**
+ * 解析「验证码速递 Bot」在会话列表中的独立置顶偏好。
+ * 默认置顶（true）：进入纵向置顶对话框，并在下滑自动缩略胶囊中持续保留快捷圆圈；
+ * 用户显式取消置顶（"0" / "false"）后，作为普通联系人栏对话行按最新验证码接收时间自然混排。
+ */
+export function parseOTPBotPinned(raw: string | null): boolean {
+  if (raw === '0' || raw === 'false') return false;
+  if (raw === '1' || raw === 'true') return true;
+  return true;
+}
+
+export function serializeOTPBotPinned(pinned: boolean): string {
+  return pinned ? '1' : '0';
+}
+
+/**
+ * 判断顶部横向快捷栏是否应展示「验证码速递 Bot」槽位。
+ * 与官方反馈 Bot 不同，后端 GetOTPBotSummary 已完整支持单邮箱过滤，因此单邮箱范围与「验证码」筛选下同样保留入口。
+ */
+export function shouldShowOTPBotInPinnedStrip(params: {
+  viewingArchived: boolean;
+  activeFolderId: number;
+  folder: 'all' | 'unread' | 'otp' | 'starred' | 'spam';
+  otpUnreadCount: number;
+}): boolean {
+  if (params.viewingArchived || params.activeFolderId !== 0) return false;
+  if (params.folder === 'all' || params.folder === 'otp') return true;
+  if (params.folder === 'unread') return params.otpUnreadCount > 0;
+  return false;
+}
+
+export interface OTPBotSearchMeta {
+  last_otp_code?: string;
+  last_sender_name?: string;
+  last_subject?: string;
+}
+
+/**
+ * 判断列表内联搜索关键词是否命中「验证码速递 Bot」。
+ */
+export function matchesOTPBotSearch(
+  searchQuery: string,
+  meta?: OTPBotSearchMeta
+): boolean {
+  const q = searchQuery.trim().toLowerCase();
+  if (!q) return true;
+  const haystack = [
+    '验证码速递 bot',
+    '验证码',
+    '接码',
+    'otp express bot',
+    '@otp_bot',
+    'otp',
+    'bot',
+    meta?.last_otp_code || '',
+    meta?.last_sender_name || '',
+    meta?.last_subject || '',
+  ]
+    .join(' ')
+    .toLowerCase();
+  return haystack.includes(q);
+}
+
+export interface OTPBotListPlacementParams {
+  viewMode: 'sender' | 'channel';
+  viewingArchived: boolean;
+  activeFolderId: number;
+  folder: 'all' | 'unread' | 'otp' | 'starred' | 'spam';
+  groupSortMode: 'time' | 'scene' | 'unread_first' | 'volume';
+  searchQuery: string;
+  /** 横向置顶栏是否正处于手动展开且包含验证码 Bot 入口（此时列表内去重隐藏） */
+  manualStripShowingOTPBot: boolean;
+  /** 桌面端是否已收起为窄轨（窄轨顶部已有独立固定 @otp_bot 圆钮，列表内去重隐藏） */
+  desktopCollapsed?: boolean;
+  accountsCount: number;
+  otpBotPinned: boolean;
+  otpTotalCount: number;
+  otpUnreadCount: number;
+  otpLastReceivedAt?: string;
+  otpLastCode?: string;
+  otpLastSenderName?: string;
+  otpLastSubject?: string;
+  /** 当前常规时间流中用于比较插入位置的普通联系人时间戳（降序） */
+  unpinnedTimestamps: readonly (string | undefined)[];
+  /** 非置顶托盘混排（如搜索过滤态）下排在普通联系人之前的置顶联系人数量 */
+  leadingPinnedCount?: number;
+}
+
+export interface OTPBotListPlacement {
+  /** 是否进入纵向置顶对话框托盘（仅常规 time 模式且非搜索态且用户已置顶时） */
+  showInPinnedDock: boolean;
+  /** 是否渲染在主会话列表内（普通联系人栏 / scene 安全组 / unread_first 分层 / volume 列表） */
+  showInMainList: boolean;
+  /** 在 time 模式列表中的插入位置索引；非 time 模式或不显示时为 -1 */
+  insertBeforeIndex: number;
+}
+
+/**
+ * 裁决「验证码速递 Bot (@otp_bot)」在左侧会话列表中的落位：
+ * - 手动展开横向快捷栏（且栏内展示 OTP Bot）或收起为窄轨时：列表内去重隐藏；
+ * - 常规时间序下已置顶（且非搜索态）：进入纵向置顶对话框；
+ * - 未置顶（或处于搜索态）：按最新验证码接收时间自然混排进普通联系人栏（新验证码到来自动顶到普通栏首位，无历史验证码时落至列表末尾不抢占真人来信首行）；
+ * - 场景分组 / 未读优先 / 往来频次模式下：由主列表按对应维度归组渲染。
+ */
+export function resolveOTPBotListPlacement(
+  params: OTPBotListPlacementParams
+): OTPBotListPlacement {
+  if (
+    params.viewMode !== 'sender' ||
+    params.viewingArchived ||
+    params.activeFolderId !== 0 ||
+    params.manualStripShowingOTPBot ||
+    params.desktopCollapsed
+  ) {
+    return { showInPinnedDock: false, showInMainList: false, insertBeforeIndex: -1 };
+  }
+  if (params.accountsCount === 0 && params.otpTotalCount <= 0) {
+    return { showInPinnedDock: false, showInMainList: false, insertBeforeIndex: -1 };
+  }
+  if (params.folder === 'starred' || params.folder === 'spam') {
+    return { showInPinnedDock: false, showInMainList: false, insertBeforeIndex: -1 };
+  }
+  if (params.folder === 'unread' && params.otpUnreadCount <= 0) {
+    return { showInPinnedDock: false, showInMainList: false, insertBeforeIndex: -1 };
+  }
+
+  const trimmedSearch = params.searchQuery.trim();
+  if (
+    trimmedSearch.length > 0 &&
+    !matchesOTPBotSearch(trimmedSearch, {
+      last_otp_code: params.otpLastCode,
+      last_sender_name: params.otpLastSenderName,
+      last_subject: params.otpLastSubject,
+    })
+  ) {
+    return { showInPinnedDock: false, showInMainList: false, insertBeforeIndex: -1 };
+  }
+
+  if (params.groupSortMode !== 'time') {
+    return { showInPinnedDock: false, showInMainList: true, insertBeforeIndex: -1 };
+  }
+
+  if (params.otpBotPinned && trimmedSearch.length === 0) {
+    return { showInPinnedDock: true, showInMainList: false, insertBeforeIndex: -1 };
+  }
+
+  const leadingPinned =
+    trimmedSearch.length > 0 ? Math.max(0, params.leadingPinnedCount || 0) : 0;
+  if (params.otpBotPinned && trimmedSearch.length > 0) {
+    return { showInPinnedDock: false, showInMainList: true, insertBeforeIndex: 0 };
+  }
+
+  const botTs = params.otpLastReceivedAt
+    ? Date.parse(params.otpLastReceivedAt)
+    : NaN;
+  if (!Number.isFinite(botTs)) {
+    const fallbackIdx =
+      params.folder === 'otp' ||
+      trimmedSearch.length > 0 ||
+      params.unpinnedTimestamps.length === 0
+        ? leadingPinned
+        : leadingPinned + params.unpinnedTimestamps.length;
+    return {
+      showInPinnedDock: false,
+      showInMainList: true,
+      insertBeforeIndex: fallbackIdx,
+    };
+  }
+
+  const relIdx = params.unpinnedTimestamps.findIndex((raw) => {
+    const ts = raw ? Date.parse(raw) : NaN;
+    return !Number.isFinite(ts) || ts <= botTs;
+  });
+  const insertRel = relIdx === -1 ? params.unpinnedTimestamps.length : relIdx;
+  return {
+    showInPinnedDock: false,
+    showInMainList: true,
+    insertBeforeIndex: leadingPinned + insertRel,
+  };
+}
+
+/**
+ * 计算 @otp_bot 在一组按时间降序排列的会话中的自然插入索引（供 scene / unread_first 等分组模式复用）。
+ */
+export function findOTPBotTimeInsertIndex(
+  timestamps: readonly (string | undefined)[],
+  otpLastReceivedAt?: string,
+  pinned = false
+): number {
+  if (pinned) return 0;
+  const botTs = otpLastReceivedAt ? Date.parse(otpLastReceivedAt) : NaN;
+  if (!Number.isFinite(botTs)) return timestamps.length;
+  const idx = timestamps.findIndex((raw) => {
+    const ts = raw ? Date.parse(raw) : NaN;
+    return !Number.isFinite(ts) || ts <= botTs;
+  });
+  return idx === -1 ? timestamps.length : idx;
 }

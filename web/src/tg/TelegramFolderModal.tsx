@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -24,6 +24,7 @@ import type {
   TGCustomFolderInput,
 } from '../api/client';
 import { SenderAvatar } from '../components/SenderAvatar';
+import { useModalPresence, useRetainedValue } from '../hooks/useAnimeMotion';
 import { useI18n } from '../i18n';
 import { isOfficialFeedbackEmail } from '../utils/officialFeedback';
 import {
@@ -146,6 +147,17 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
   onDelete,
 }) => {
   const { tr } = useI18n();
+  const { mounted, backdropRef, panelRef } = useModalPresence(open);
+  const retainedEditingFolder = useRetainedValue(editingFolder);
+  const wasEditingWhenOpenRef = useRef<boolean>(Boolean(editingFolder));
+  if (open) {
+    wasEditingWhenOpenRef.current = Boolean(editingFolder);
+  }
+  const activeEditingFolder = open
+    ? editingFolder
+    : wasEditingWhenOpenRef.current
+    ? retainedEditingFolder
+    : null;
   const [name, setName] = useState('');
   const [icon, setIcon] = useState<TGFolderIconName>('folder');
   const [color, setColor] = useState<TGFolderColorName>('blue');
@@ -188,6 +200,7 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
@@ -282,14 +295,14 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
       });
   }, [knownSenders, selectedSenders, senderSearch]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
-  const editingIndex = editingFolder
-    ? allFolders.findIndex((f) => f.id === editingFolder.id)
+  const editingIndex = activeEditingFolder
+    ? allFolders.findIndex((f) => f.id === activeEditingFolder.id)
     : -1;
 
   const handleShiftFolderOrder = (delta: -1 | 1) => {
-    if (!editingFolder || !onReorderFolders || editingIndex < 0) return;
+    if (!activeEditingFolder || !onReorderFolders || editingIndex < 0) return;
     const targetIdx = editingIndex + delta;
     if (targetIdx < 0 || targetIdx >= allFolders.length) return;
     const ids = allFolders.map((f) => f.id);
@@ -390,7 +403,7 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
           account_ids: selectedAccounts,
           patterns: finalPatterns,
         },
-        editingFolder?.id
+        activeEditingFolder?.id
       );
       onClose();
     } catch (err) {
@@ -405,14 +418,14 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
   };
 
   const handleDelete = async () => {
-    if (!editingFolder || !onDelete) return;
+    if (!activeEditingFolder || !onDelete) return;
     if (!confirmDelete) {
       setConfirmDelete(true);
       return;
     }
     setSaving(true);
     try {
-      await onDelete(editingFolder.id);
+      await onDelete(activeEditingFolder.id);
       onClose();
     } catch (err) {
       setErrorMsg(
@@ -427,15 +440,18 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
 
   return (
     <div
-      data-mh-modal-open="1"
+      ref={backdropRef}
+      data-mh-modal-open={open ? '1' : undefined}
       role="dialog"
-      aria-modal="true"
+      aria-modal={open ? 'true' : undefined}
+      style={!open ? { pointerEvents: 'none' } : undefined}
       onClick={onClose}
       className="fixed inset-0 z-50 bg-slate-900/45 dark:bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 desktop-no-drag"
     >
       <div
+        ref={panelRef}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg max-h-[90vh] rounded-2xl bg-white dark:bg-tg-panel border border-slate-200/80 dark:border-tg-elevated shadow-2xl flex flex-col overflow-hidden tg-pop-in"
+        className="w-full max-w-lg max-h-[90vh] rounded-2xl bg-white dark:bg-tg-panel border border-slate-200/80 dark:border-tg-elevated shadow-2xl flex flex-col overflow-hidden"
       >
         {/* 弹窗顶栏 */}
         <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-tg-canvas flex items-center justify-between gap-2 shrink-0">
@@ -445,7 +461,7 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                {editingFolder
+                {activeEditingFolder
                   ? tr('编辑会话文件夹', 'Edit Chat Folder')
                   : tr('新建 Telegram 会话文件夹', 'New Chat Folder')}
               </h3>
@@ -459,7 +475,7 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            {editingFolder && onReorderFolders && allFolders.length > 1 && (
+            {activeEditingFolder && onReorderFolders && allFolders.length > 1 && (
               <div className="inline-flex items-center gap-0.5 mr-1 px-1 py-0.5 rounded-full bg-slate-100 dark:bg-tg-surface">
                 <button
                   type="button"
@@ -490,7 +506,7 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-tg-subtle dark:hover:text-white dark:hover:bg-tg-hover cursor-pointer"
+              className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-tg-subtle dark:hover:text-white dark:hover:bg-tg-hover cursor-pointer mh-pressable"
             >
               <X className="w-4 h-4" />
             </button>
@@ -500,7 +516,7 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
         <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col">
           <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-4">
             {/* 新建时展示一键模板 */}
-            {!editingFolder && (
+            {!activeEditingFolder && (
               <div>
                 <div className="text-[11px] font-semibold text-slate-500 dark:text-tg-muted mb-1.5">
                   {tr('常用模板一键填入', 'Quick Presets')}
@@ -646,7 +662,7 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
                 <button
                   type="button"
                   onClick={() => commitPatternTokens(patternInput)}
-                  className="h-8 px-2.5 rounded-xl bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:bg-tg-selected dark:hover:bg-tg-selected/85 dark:text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  className="h-8 px-2.5 rounded-xl bg-tg-accent/12 hover:bg-tg-accent/20 text-tg-accent-ink dark:bg-tg-selected dark:hover:bg-tg-selected/85 dark:text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 mh-pressable"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>{tr('添加', 'Add')}</span>
@@ -898,12 +914,12 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
 
           {/* 粘性常驻底栏操作区（永不随内容滚出视口） */}
           <div className="px-4 py-3 border-t border-slate-200/80 dark:border-tg-canvas bg-white dark:bg-tg-panel flex items-center justify-between gap-2 shrink-0">
-            {editingFolder && onDelete ? (
+            {activeEditingFolder && onDelete ? (
               <button
                 type="button"
                 disabled={saving}
                 onClick={handleDelete}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer mh-pressable ${
                   confirmDelete
                     ? 'bg-rose-600 text-white'
                     : 'text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/15'
@@ -929,18 +945,18 @@ export const TelegramFolderModal: React.FC<TelegramFolderModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-3.5 py-1.5 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-tg-muted dark:hover:bg-tg-hover cursor-pointer"
+                className="px-3.5 py-1.5 rounded-xl text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-tg-muted dark:hover:bg-tg-hover cursor-pointer mh-pressable"
               >
                 {tr('取消', 'Cancel')}
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="px-4 py-1.5 rounded-xl bg-tg-accent hover:bg-tg-accent-hover disabled:opacity-55 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+                className="px-4 py-1.5 rounded-xl bg-tg-accent hover:bg-tg-accent-hover disabled:opacity-55 text-white text-xs font-semibold shadow-2xs cursor-pointer mh-pressable"
               >
                 {saving
                   ? tr('保存中...', 'Saving...')
-                  : editingFolder
+                  : activeEditingFolder
                   ? tr('保存修改', 'Save Changes')
                   : tr('创建文件夹', 'Create Folder')}
               </button>

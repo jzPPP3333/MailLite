@@ -33,9 +33,14 @@ import {
   type SenderThread,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { useAnimeSlidingPill } from '../hooks/useAnimeMotion';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs, type DefaultMailBodyMode } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
+import {
+  runPaperRevealAnimation,
+  triggerMicroFeedback,
+} from '../utils/animeMotion';
 import type { ClassicLayoutStyle } from '../utils/classicLayoutPrefs';
 import {
   createClassicThreadSnapshotCache,
@@ -256,8 +261,19 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
   const senderKey = contact?.senderKey?.trim().toLowerCase() || '';
   const scopeKey = `${senderKey}|${selectedAccountId}`;
+  const prevRevealedScopeRef = useRef<string>('');
 
   const orderedMessages = useMemo(() => [...messagesDesc].reverse(), [messagesDesc]);
+  const detailModePill = useAnimeSlidingPill<HTMLDivElement>(
+    senderKey ? detailViewMode : null,
+    `${isEn ? 'en' : 'zh'}:${Math.max(total, orderedMessages.length)}:${Boolean(
+      contact && senderKey
+    )}`
+  );
+  const threadStylePill = useAnimeSlidingPill<HTMLDivElement>(
+    senderKey ? threadStyle : null,
+    Boolean(contact && senderKey)
+  );
   const replyLookupIndex = useMemo(
     () => buildReplyLookupIndex(orderedMessages),
     [orderedMessages]
@@ -466,6 +482,20 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     }
   }, [orderedMessages.length]);
 
+  useLayoutEffect(() => {
+    if (!senderKey) {
+      prevRevealedScopeRef.current = '';
+      return;
+    }
+    if (prevRevealedScopeRef.current === scopeKey) return;
+    prevRevealedScopeRef.current = scopeKey;
+    const handle = runPaperRevealAnimation(
+      scrollRef.current,
+      'classic-contact-thread'
+    );
+    return () => handle.cancel();
+  }, [scopeKey, senderKey]);
+
   const scrollToAndHighlightMessage = useCallback(
     (msgId: number, behavior: ScrollBehavior = 'smooth') => {
       const container = scrollRef.current;
@@ -539,8 +569,16 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   ]);
 
   const handleCopyTextWithKey = useCallback(
-    async (val: string, key: string | number, toastLabel?: string) => {
+    async (
+      val: string,
+      key: string | number,
+      toastLabel?: string,
+      feedbackEl?: HTMLElement | null
+    ) => {
       if (!val) return;
+      if (feedbackEl) {
+        triggerMicroFeedback(feedbackEl, 'check');
+      }
       await copyText(val);
       setCopiedId(key);
       if (toastLabel && onCopyToast) {
@@ -1084,19 +1122,26 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
           {/* 单封 ⇄ 聚合 分段切换胶囊 */}
           <div
+            ref={detailModePill.containerRef}
             role="tablist"
             aria-label={tr('切换阅读模式', 'Switch reading mode')}
-            className="inline-flex items-center p-0.5 rounded-[9px] bg-[#F2F1EC] dark:bg-white/[0.075] border border-black/[0.06] dark:border-white/[0.08] shrink-0 desktop-no-drag"
+            className="relative inline-flex items-center p-0.5 rounded-[9px] bg-[#F2F1EC] dark:bg-white/[0.075] border border-black/[0.06] dark:border-white/[0.08] shrink-0 desktop-no-drag"
           >
+            <span
+              ref={detailModePill.pillRef}
+              aria-hidden="true"
+              className="anime-sliding-pill rounded-[7px] bg-white dark:bg-[#2C2C32] shadow-2xs"
+            />
             <button
               type="button"
               role="tab"
+              data-pill-key="single"
               aria-selected={detailViewMode === 'single'}
               data-classic-detail-mode="single"
               onClick={() => onChangeDetailViewMode('single')}
-              className={`px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
+              className={`relative z-[1] px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
                 detailViewMode === 'single'
-                  ? 'bg-white dark:bg-[#2C2C32] text-[#18181B] dark:text-[#F4F3EF] shadow-2xs'
+                  ? 'text-[#18181B] dark:text-[#F4F3EF]'
                   : 'text-[#6A6862] dark:text-[#989690] hover:text-[#18181B] dark:hover:text-white'
               }`}
             >
@@ -1105,12 +1150,13 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
             <button
               type="button"
               role="tab"
+              data-pill-key="thread"
               aria-selected={detailViewMode === 'thread'}
               data-classic-detail-mode="thread"
               onClick={() => onChangeDetailViewMode('thread')}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
+              className={`relative z-[1] inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
                 detailViewMode === 'thread'
-                  ? 'bg-white dark:bg-[#2C2C32] text-[#18181B] dark:text-[#F4F3EF] shadow-2xs'
+                  ? 'text-[#18181B] dark:text-[#F4F3EF]'
                   : 'text-[#6A6862] dark:text-[#989690] hover:text-[#18181B] dark:hover:text-white'
               }`}
             >
@@ -1177,7 +1223,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                 type="button"
                 onClick={handleHeaderReply}
                 title={tr('回复此联系人最新往来邮件', 'Reply to latest email')}
-                className="classic-outline-chip inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-medium bg-[#F4F3EE] hover:bg-[#EAE8E0] dark:bg-[#2A2A2F] dark:hover:bg-[#333339] border border-black/[0.08] dark:border-white/[0.10] text-[#1C1B19] dark:text-[#F2F1ED] shadow-[0_1px_1px_rgba(24,24,27,0.03)] transition-colors cursor-pointer"
+                className="classic-outline-chip mh-pressable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-medium bg-[#F4F3EE] hover:bg-[#EAE8E0] dark:bg-[#2A2A2F] dark:hover:bg-[#333339] border border-black/[0.08] dark:border-white/[0.10] text-[#1C1B19] dark:text-[#F2F1ED] shadow-[0_1px_1px_rgba(24,24,27,0.03)] transition-colors cursor-pointer"
               >
                 <Reply className="w-3.5 h-3.5 stroke-[1.85]" />
                 <span>{tr('回复', 'Reply')}</span>
@@ -1188,18 +1234,25 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
           {/* 紧凑对话 ⇄ 信纸卡片 轻量排版切换 */}
           <div
+            ref={threadStylePill.containerRef}
             role="group"
             aria-label={tr('聚合流样式', 'Thread stream style')}
-            className="inline-flex items-center p-0.5 rounded-[8px] bg-black/[0.045] dark:bg-white/[0.07]"
+            className="relative inline-flex items-center p-0.5 rounded-[8px] bg-black/[0.045] dark:bg-white/[0.07]"
           >
+            <span
+              ref={threadStylePill.pillRef}
+              aria-hidden="true"
+              className="anime-sliding-pill rounded-[6px] bg-white dark:bg-[#2C2C32] shadow-2xs"
+            />
             <button
               type="button"
+              data-pill-key="bubble"
               onClick={() => onChangeThreadStyle('bubble')}
               aria-pressed={threadStyle === 'bubble'}
               title={tr('紧凑对话流', 'Compact conversation flow')}
-              className={`p-1 rounded-[6px] transition-colors cursor-pointer ${
+              className={`relative z-[1] p-1 rounded-[6px] transition-colors cursor-pointer ${
                 threadStyle === 'bubble'
-                  ? 'bg-white dark:bg-[#2C2C32] text-[#18181B] dark:text-white shadow-2xs'
+                  ? 'text-[#18181B] dark:text-white'
                   : 'text-[#73716A] dark:text-[#8E8C86] hover:text-[#18181B] dark:hover:text-white'
               }`}
             >
@@ -1207,12 +1260,13 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
             </button>
             <button
               type="button"
+              data-pill-key="card"
               onClick={() => onChangeThreadStyle('card')}
               aria-pressed={threadStyle === 'card'}
               title={tr('信纸卡片流（按时间堆叠）', 'Email cards timeline')}
-              className={`p-1 rounded-[6px] transition-colors cursor-pointer ${
+              className={`relative z-[1] p-1 rounded-[6px] transition-colors cursor-pointer ${
                 threadStyle === 'card'
-                  ? 'bg-white dark:bg-[#2C2C32] text-[#18181B] dark:text-white shadow-2xs'
+                  ? 'text-[#18181B] dark:text-white'
                   : 'text-[#73716A] dark:text-[#8E8C86] hover:text-[#18181B] dark:hover:text-white'
               }`}
             >
@@ -1402,8 +1456,15 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
       </div>
 
       {/* 聚合邮件多选：右键「多选此邮件」后进入，工具条收纳已读 / 未读 / 星标 / 删除 */}
-      {selectionMode && onBatchAction && (
-        <div className="classic-thread-bulkbar shrink-0 px-4 md:px-6 py-2 flex items-center gap-1.5 flex-wrap bg-white dark:bg-[#1F1F23] border-b border-black/[0.06] dark:border-white/[0.08]">
+      {onBatchAction && (
+        <div
+          className="classic-fold-grid shrink-0"
+          data-open={selectionMode ? 'true' : 'false'}
+          aria-hidden={!selectionMode || undefined}
+          inert={!selectionMode || undefined}
+        >
+          <div className="classic-fold-clip">
+            <div className="classic-thread-bulkbar px-4 md:px-6 py-2 flex items-center gap-1.5 flex-wrap bg-white dark:bg-[#1F1F23] border-b border-black/[0.06] dark:border-white/[0.08]">
           <button
             type="button"
             onClick={exitSelectionMode}
@@ -1484,6 +1545,8 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                 </button>
               );
             })}
+          </div>
+            </div>
           </div>
         </div>
       )}
@@ -1782,7 +1845,10 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                                   )}
                                   <button
                                     type="button"
-                                    onClick={() => void handleToggleStarMsg(msg)}
+                                    onClick={(e) => {
+                                      triggerMicroFeedback(e.currentTarget, 'star');
+                                      void handleToggleStarMsg(msg);
+                                    }}
                                     title={
                                       msg.is_starred
                                         ? tr('取消星标', 'Unstar')
@@ -1973,7 +2039,10 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleToggleStarMsg(msg)}
+                            onClick={(e) => {
+                              triggerMicroFeedback(e.currentTarget, 'star');
+                              void handleToggleStarMsg(msg);
+                            }}
                             title={
                               msg.is_starred
                                 ? tr('取消星标', 'Unstar')

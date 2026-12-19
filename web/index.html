@@ -50,13 +50,17 @@
           root.style.colorScheme = isDark ? 'dark' : 'light';
           var meta = document.getElementById('mh-theme-color');
           if (meta) {
-            meta.setAttribute('content', isDark ? '#1e1e20' : '#f8fafc');
+            meta.setAttribute('content', isDark ? '#0e1117' : '#f4f3ef');
           }
         } catch (e) {}
       })();
     </script>
+    <style>
+      html { background-color: #f4f3ef; }
+      html.dark { background-color: #0e1117; }
+    </style>
   </head>
-  <body class="bg-slate-50 text-[#1d1d1f] dark:bg-[#1e1e20] dark:text-[#f2f2f7] antialiased selection:bg-blue-100 selection:text-blue-900 dark:selection:bg-[#4da3ff]/32 dark:selection:text-white">
+  <body class="bg-[#f4f3ef] text-[#1d1d1f] dark:bg-[#0e1117] dark:text-[#f2f2f7] antialiased selection:bg-blue-100 selection:text-blue-900 dark:selection:bg-[#4da3ff]/32 dark:selection:text-white">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

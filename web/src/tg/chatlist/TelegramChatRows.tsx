@@ -1,12 +1,13 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle, Archive, ArchiveRestore, ArrowUp, Ban, Bell, BellOff, Check, CheckCheck, CheckSquare,
-  Download, FolderPlus, KeyRound, Link2, MoreVertical, Paperclip, Pencil, Pin, PinOff,
+  Copy, Download, FolderPlus, KeyRound, Link2, MoreVertical, Paperclip, Pencil, Pin, PinOff,
   Radio, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Star,
 } from 'lucide-react';
-import type {
-  Account, ChannelThread, SenderThread, TGCustomFolder,
-  TGListGroupSortMode, TGPrefAction, TGSceneKey,
+import {
+  copyText,
+  type Account, type ChannelThread, type OTPBotSummary, type SenderThread,
+  type TGCustomFolder, type TGListGroupSortMode, type TGPrefAction, type TGSceneKey,
 } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { CompactAccountLabelText } from '../../components/CompactAccountLabelText';
@@ -29,6 +30,11 @@ export interface ContextMenuState {
   x: number;
   y: number;
   thread: SenderThread;
+}
+
+export interface OTPBotContextMenuState {
+  x: number;
+  y: number;
 }
 
 export function resolveThreadScene(item: SenderThread): TGSceneKey {
@@ -1171,6 +1177,386 @@ export const TelegramChatContextMenu: React.FC<TelegramChatContextMenuProps> = (
           </button>
         </>
       )}
+    </div>
+  );
+};
+
+interface TelegramOTPBotRowProps {
+  otpBot: OTPBotSummary;
+  selected: boolean;
+  isPinned: boolean;
+  groupSortMode: TGListGroupSortMode;
+  accountsCount: number;
+  accountScopeId: number;
+  desktopCollapsed?: boolean;
+  selectionMode?: boolean;
+  onSelectChat: (chat: ActiveChatTarget) => void;
+  onPrefetchChat?: (chat: ActiveChatTarget) => void;
+  onTogglePinned?: () => void;
+  onOpenContextMenu?: (e: React.MouseEvent) => void;
+}
+
+export const TelegramOTPBotRow: React.FC<TelegramOTPBotRowProps> = React.memo(({
+  otpBot,
+  selected,
+  isPinned,
+  groupSortMode,
+  accountsCount,
+  accountScopeId,
+  desktopCollapsed = false,
+  selectionMode = false,
+  onSelectChat,
+  onPrefetchChat,
+  onTogglePinned,
+  onOpenContextMenu,
+}) => {
+  const { tr } = useI18n();
+  const [copiedCode, setCopiedCode] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverPrefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (hoverPrefetchTimerRef.current) clearTimeout(hoverPrefetchTimerRef.current);
+    };
+  }, []);
+
+  const botName = tr('验证码速递 Bot', 'OTP Express Bot');
+  const timeStr = formatTGChatListTime(otpBot.last_received_at);
+  const previewSubject = cleanPreviewText(otpBot.last_subject);
+  const previewCore = previewSubject
+    ? otpBot.last_sender_name
+      ? `${otpBot.last_sender_name} · ${previewSubject}`
+      : previewSubject
+    : otpBot.last_sender_name ||
+      tr('跨邮箱实时聚合一次性验证码', 'Real-time OTP codes across mailboxes');
+  const dockBadgeLabel =
+    otpBot.unread_count > 0
+      ? tr(`${otpBot.unread_count} 未读`, `${otpBot.unread_count} unread`)
+      : otpBot.last_otp_code
+      ? `[${otpBot.last_otp_code}]`
+      : 'BOT';
+  const dockSubLabel = timeStr ? `${previewCore} · ${timeStr}` : previewCore;
+  const hoverBtnCls =
+    'hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white';
+
+  const handleQuickCopy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!otpBot.last_otp_code) return;
+    await copyText(otpBot.last_otp_code);
+    setCopiedCode(true);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedCode(false), 1800);
+  };
+
+  return (
+    <div
+      data-drum-anchor="1"
+      data-dock-slot={!desktopCollapsed ? '1' : undefined}
+      data-dock-title={botName}
+      data-dock-badge={dockBadgeLabel || undefined}
+      data-dock-sub={dockSubLabel || undefined}
+      data-pinned-outer={isPinned ? '1' : undefined}
+      data-tg-otp-bot-row="1"
+      className="tg-otp-list-row-wrap"
+    >
+      <div className="tg-otp-list-row-inner">
+        <div className="tg-sender-row-outer relative rounded-[10px]">
+          <div
+            data-drum-target="1"
+            data-dock-item={!desktopCollapsed ? '1' : undefined}
+            data-tg-selected={selected ? '1' : undefined}
+            data-tg-pinned={isPinned ? '1' : undefined}
+            onContextMenu={(e) => onOpenContextMenu?.(e)}
+            onPointerDown={(e) => {
+              if (e.button === 0 && !selected) {
+                onPrefetchChat?.({ kind: 'otp_bot' });
+              }
+            }}
+            onMouseEnter={() => {
+              if (selected || !onPrefetchChat) return;
+              if (hoverPrefetchTimerRef.current) {
+                clearTimeout(hoverPrefetchTimerRef.current);
+              }
+              hoverPrefetchTimerRef.current = setTimeout(() => {
+                hoverPrefetchTimerRef.current = null;
+                onPrefetchChat({ kind: 'otp_bot' });
+              }, 65);
+            }}
+            onMouseLeave={() => {
+              if (hoverPrefetchTimerRef.current) {
+                clearTimeout(hoverPrefetchTimerRef.current);
+                hoverPrefetchTimerRef.current = null;
+              }
+            }}
+            onClick={() => onSelectChat({ kind: 'otp_bot' })}
+            className="tg-chat-row flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer"
+          >
+            {/* 翠绿钥匙圆头像 */}
+            <div className="relative shrink-0">
+              <div className="w-10.5 h-10.5 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white shadow-2xs shrink-0">
+                <KeyRound className="w-4.5 h-4.5" />
+              </div>
+              {isPinned && otpBot.unread_count === 0 && (
+                <span
+                  aria-hidden="true"
+                  className="tg-row-rail-pin pointer-events-none absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-white dark:bg-tg-elevated border border-black/[0.08] dark:border-white/[0.12] text-[#86868b] dark:text-tg-muted flex items-center justify-center shadow-2xs"
+                >
+                  <Pin className="w-2 h-2 rotate-45" />
+                </span>
+              )}
+              {otpBot.unread_count > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="tg-row-rail-badge pointer-events-none absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums border-[1.5px] border-[var(--tg-badge-ring-bg,var(--tg-row-bg))] shadow-2xs"
+                >
+                  {otpBot.unread_count > 99 ? '99+' : otpBot.unread_count}
+                </span>
+              )}
+            </div>
+
+            <div className="tg-row-detail-col min-w-0 flex-1 overflow-hidden">
+              {/* 第一行：Bot 名称 + BOT 标识 + 时间 / 悬停快捷操作 */}
+              <div className="relative flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1 min-w-0">
+                  <span
+                    className={`text-[13.5px] truncate text-[#1d1d1f] dark:text-tg-text ${
+                      otpBot.unread_count > 0 ? 'font-bold' : 'font-semibold'
+                    }`}
+                  >
+                    {botName}
+                  </span>
+                  <span className="shrink-0 px-1.5 py-[0.5px] rounded-[4px] bg-emerald-500/14 text-emerald-700 dark:bg-emerald-500/24 dark:text-emerald-300 text-[9.5px] font-bold tracking-wider uppercase">
+                    BOT
+                  </span>
+                </div>
+
+                <div className="tg-chat-row-time flex items-center gap-1 shrink-0">
+                  {isPinned && (
+                    <Pin className="w-3 h-3 rotate-45 text-tg-accent/85 dark:text-tg-accent-soft/90" />
+                  )}
+                  {timeStr && (
+                    <span
+                      className={`text-[11px] tabular-nums ${
+                        otpBot.unread_count > 0
+                          ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                          : 'text-[#86868b] dark:text-tg-subtle'
+                      }`}
+                    >
+                      {timeStr}
+                    </span>
+                  )}
+                </div>
+
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className={`${
+                    selectionMode ? 'hidden' : 'hidden md:flex'
+                  } tg-chat-row-actions items-center gap-0.5 pl-4 absolute right-0 top-1/2 -translate-y-1/2 z-10`}
+                >
+                  {otpBot.last_otp_code && (
+                    <button
+                      type="button"
+                      onClick={(e) => void handleQuickCopy(e)}
+                      title={tr(
+                        `一键复制最新验证码 ${otpBot.last_otp_code}`,
+                        `Copy latest OTP ${otpBot.last_otp_code}`
+                      )}
+                      className={`p-1 rounded-md transition-colors cursor-pointer ${
+                        copiedCode
+                          ? 'bg-emerald-600 text-white'
+                          : 'hover:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {copiedCode ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )}
+
+                  {onTogglePinned && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onTogglePinned();
+                      }}
+                      title={
+                        isPinned
+                          ? tr('取消置顶（回到普通联系人栏）', 'Unpin (return to regular list)')
+                          : tr('置顶到置顶对话框', 'Pin to pinned dialogs')
+                      }
+                      className={`p-1 rounded-md transition-colors cursor-pointer ${hoverBtnCls}`}
+                    >
+                      {isPinned ? (
+                        <PinOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Pin className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )}
+
+                  {onOpenContextMenu && (
+                    <button
+                      type="button"
+                      onClick={(e) => onOpenContextMenu(e)}
+                      title={tr('更多选项', 'More options')}
+                      className={`p-1 rounded-md transition-colors cursor-pointer ${hoverBtnCls}`}
+                    >
+                      <MoreVertical className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* 第二行：最新验证码摘要 + 未读 / 频次 / 关联邮箱 */}
+              <div className="mt-0.5 flex items-center justify-between gap-2">
+                <div
+                  className={`text-[12.5px] truncate flex items-center gap-1 min-w-0 ${
+                    otpBot.unread_count > 0
+                      ? 'text-[#3a3a3c] dark:text-[#d1d1d6]'
+                      : 'text-[#86868b] dark:text-tg-subtle'
+                  }`}
+                >
+                  {otpBot.last_otp_code && (
+                    <span
+                      data-privacy="otp"
+                      className="font-mono font-semibold shrink-0 tabular-nums text-emerald-600 dark:text-emerald-400"
+                    >
+                      [{otpBot.last_otp_code}]
+                    </span>
+                  )}
+                  {!otpBot.last_otp_code && otpBot.last_verify_url && (
+                    <Link2 className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  )}
+                  <span data-privacy="content" className="truncate">
+                    {previewCore}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  {groupSortMode === 'volume' && otpBot.total_count > 0 && (
+                    <span
+                      title={tr(
+                        `累计聚合验证码 ${otpBot.total_count} 条`,
+                        `${otpBot.total_count} OTP messages`
+                      )}
+                      className="shrink-0 text-[10px] px-1.5 py-[1px] rounded-full font-semibold tabular-nums bg-black/[0.06] dark:bg-white/[0.1] text-[#6e6e73] dark:text-tg-muted"
+                    >
+                      {tr(`${otpBot.total_count} 条`, `${otpBot.total_count}`)}
+                    </span>
+                  )}
+
+                  {otpBot.unread_count > 0 ? (
+                    <span className="shrink-0 min-w-[18px] h-[18px] px-1.5 rounded-full bg-emerald-600 text-white text-[11px] font-semibold flex items-center justify-center tabular-nums">
+                      {otpBot.unread_count > 99 ? '99+' : otpBot.unread_count}
+                    </span>
+                  ) : (
+                    accountsCount > 1 &&
+                    accountScopeId === 0 &&
+                    otpBot.last_account && (
+                      <span
+                        data-privacy="identity"
+                        title={tr(
+                          `最近收码邮箱: ${otpBot.last_account}`,
+                          `Latest OTP mailbox: ${otpBot.last_account}`
+                        )}
+                        className="shrink-0 inline-flex items-center text-[10px] px-1.5 py-[1px] rounded max-w-[132px] min-w-0 overflow-hidden bg-black/[0.05] dark:bg-white/[0.07] text-[#86868b] dark:text-tg-faint truncate"
+                      >
+                        {otpBot.last_account}
+                      </span>
+                    )
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+interface TelegramOTPBotContextMenuProps {
+  ctxMenu: OTPBotContextMenuState;
+  otpBot: OTPBotSummary;
+  isPinned: boolean;
+  onClose: () => void;
+  onTogglePinned: () => void;
+  onSelectOTPBot: () => void;
+}
+
+export const TelegramOTPBotContextMenu: React.FC<TelegramOTPBotContextMenuProps> = ({
+  ctxMenu,
+  otpBot,
+  isPinned,
+  onClose,
+  onTogglePinned,
+  onSelectOTPBot,
+}) => {
+  const { tr } = useI18n();
+  const menuItemCls =
+    'w-full px-3 py-1.5 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer';
+
+  return (
+    <div
+      style={{ left: ctxMenu.x, top: ctxMenu.y }}
+      onClick={(e) => e.stopPropagation()}
+      className="fixed z-50 w-56 p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in"
+    >
+      <button
+        type="button"
+        onClick={() => {
+          onTogglePinned();
+          onClose();
+        }}
+        className={menuItemCls}
+      >
+        {isPinned ? (
+          <>
+            <PinOff className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted" />
+            <span>{tr('取消置顶（回普通栏）', 'Unpin from pinned dock')}</span>
+          </>
+        ) : (
+          <>
+            <Pin className="w-3.5 h-3.5 text-tg-accent" />
+            <span>{tr('置顶到置顶对话框', 'Pin to pinned dialogs')}</span>
+          </>
+        )}
+      </button>
+
+      {otpBot.last_otp_code && (
+        <button
+          type="button"
+          onClick={() => {
+            void copyText(otpBot.last_otp_code);
+            onClose();
+          }}
+          className={menuItemCls}
+        >
+          <Copy className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+          <span className="truncate">
+            {tr('复制最新验证码 ', 'Copy OTP ')}
+            <span data-privacy="otp">{otpBot.last_otp_code}</span>
+          </span>
+        </button>
+      )}
+
+      <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
+      <button
+        type="button"
+        onClick={() => {
+          onSelectOTPBot();
+          onClose();
+        }}
+        className={menuItemCls}
+      >
+        <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+        <span>{tr('打开验证码速递 Bot', 'Open OTP Express Bot')}</span>
+      </button>
     </div>
   );
 };

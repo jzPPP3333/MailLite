@@ -54,6 +54,7 @@ import {
   GitHubIcon,
 } from '../components/GitHubIcon';
 import { IS_LITE_EDITION } from '../edition';
+import { useModalPresence } from '../hooks/useAnimeMotion';
 import { usePrivacyMask } from '../hooks/usePrivacyMask';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
 import { useTGSeamStyle } from '../hooks/useTGSeamStyle';
@@ -138,8 +139,15 @@ interface PaletteEntry {
   run: () => void | Promise<void>;
 }
 
-const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
+interface TelegramCommandPaletteInnerProps extends TelegramCommandPaletteProps {
+  backdropRef: React.RefObject<HTMLDivElement | null>;
+  panelRef: React.RefObject<HTMLDivElement | null>;
+}
+
+const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = ({
   open,
+  backdropRef,
+  panelRef,
   senders,
   channels,
   customFolders = [],
@@ -1401,8 +1409,6 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, entries, safeIndex, onClose]);
 
-  if (!open) return null;
-
   const sectionTitle = (sec: PaletteEntry['section']) => {
     switch (sec) {
       case 'otp':
@@ -1420,15 +1426,19 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
 
   return (
     <div
+      ref={backdropRef}
+      data-mh-modal-open={open ? '1' : undefined}
       onClick={onClose}
       role="dialog"
-      aria-modal="true"
+      aria-modal={open ? 'true' : undefined}
       aria-label={tr('聚光灯全文搜索与快捷指令面板', 'Spotlight Command Palette')}
+      style={!open ? { pointerEvents: 'none' } : undefined}
       className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-start justify-center pt-[10vh] px-3 sm:px-6 desktop-no-drag"
     >
       <div
+        ref={panelRef}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl rounded-2xl bg-white/98 dark:bg-tg-panel/98 backdrop-blur-xl border border-slate-200/90 dark:border-tg-elevated shadow-2xl overflow-hidden flex flex-col max-h-[76vh] tg-pop-in"
+        className="w-full max-w-xl rounded-2xl bg-white/98 dark:bg-tg-panel/98 backdrop-blur-xl border border-slate-200/90 dark:border-tg-elevated shadow-2xl overflow-hidden flex flex-col max-h-[76vh]"
       >
         {/* 聚光灯搜索输入栏 */}
         <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-tg-canvas flex items-center gap-3">
@@ -1575,12 +1585,21 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteProps> = ({
   );
 };
 
-// 关闭态零开销拦截：避免左栏开合或列表变更时在后台重算全量联系人、频道与指令列表
+// 关闭态零开销拦截：避免左栏开合或列表变更时在后台重算全量联系人、频道与指令列表；同时通过 useModalPresence 实现 150ms 极速打开 + 115ms 干脆收合
 export const TelegramCommandPalette: React.FC<TelegramCommandPaletteProps> =
   React.memo(
     (props) => {
-      if (!props.open) return null;
-      return <TelegramCommandPaletteInner {...props} />;
+      const { mounted, backdropRef, panelRef } = useModalPresence(props.open, {
+        variant: 'palette',
+      });
+      if (!mounted) return null;
+      return (
+        <TelegramCommandPaletteInner
+          {...props}
+          backdropRef={backdropRef}
+          panelRef={panelRef}
+        />
+      );
     },
     (prev, next) => !prev.open && !next.open
   );

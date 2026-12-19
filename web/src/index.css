@@ -949,8 +949,8 @@ html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg
 
 html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg-pinned-flow-grid {
   transition:
-    grid-template-rows 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.18s ease;
+    grid-template-rows 0.44s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.26s ease;
 }
 
 /* 4+ 置顶会话展开/收起：纯 CSS grid 折叠，零 JS 测高抖动 */
@@ -972,8 +972,8 @@ html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg
 
 .tg-genie-stage[data-genie-ready="1"] .tg-pinned-extra-grid {
   transition:
-    grid-template-rows 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.18s ease;
+    grid-template-rows 0.44s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.26s ease;
 }
 
 .tg-pinned-dialogs-motion {
@@ -1164,8 +1164,8 @@ html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg
 
 .tg-optical-pill[data-motion-ready="1"] .tg-optical-trigger {
   transition:
-    width 0.23s cubic-bezier(0.32, 0.72, 0, 1),
-    padding-right 0.2s cubic-bezier(0.32, 0.72, 0, 1);
+    width 0.32s cubic-bezier(0.32, 0.72, 0, 1),
+    padding-right 0.24s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 .tg-optical-pill:hover {
@@ -1241,12 +1241,12 @@ html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg
 }
 
 .tg-optical-entering {
-  animation: tgOpticalFocusIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: tgOpticalFocusIn 0.26s cubic-bezier(0.32, 0.72, 0, 1) both;
 }
 
 .tg-optical-leaving {
   pointer-events: none;
-  animation: tgOpticalDissolveOut 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: tgOpticalDissolveOut 0.24s cubic-bezier(0.32, 0.72, 0, 1) both;
 }
 
 /* 款式 D：静止态极简对称隐藏，仅单邮箱态悬停（或聚焦/触控屏）时右侧丝滑滑出柔光微圆叉 */
@@ -1335,11 +1335,11 @@ html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transform: translate3d(0, -6px, 0) scale(0.95);
+  transform: translate3d(0, -6px, 0) scale(0.96);
   transition:
-    transform 0.18s cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 0.13s ease,
-    visibility 0s linear 0.18s;
+    transform 0.28s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.22s ease,
+    visibility 0s linear 0.28s;
 }
 
 .tg-mailbox-lens-menu[data-menu-open="1"] {
@@ -1348,8 +1348,8 @@ html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg
   pointer-events: auto;
   transform: translate3d(0, 0, 0) scale(1);
   transition:
-    transform 0.22s cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 0.15s ease-out,
+    transform 0.26s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.18s ease-out,
     visibility 0s linear 0s;
 }
 
@@ -1384,9 +1384,9 @@ html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg
   pointer-events: none;
   will-change: transform, height, opacity;
   transition:
-    transform 0.18s cubic-bezier(0.32, 0.72, 0, 1),
-    height 0.18s cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 0.14s ease;
+    transform 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+    height 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.16s ease;
   z-index: 0;
 }
 
@@ -1419,12 +1419,12 @@ html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg
 }
 
 .tg-scope-stream-entering {
-  animation: tgScopeStreamIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: tgScopeStreamIn 0.3s cubic-bezier(0.32, 0.72, 0, 1) 0.06s both;
 }
 
 .tg-scope-stream-leaving {
   pointer-events: none;
-  animation: tgScopeStreamOut 0.18s ease-out forwards;
+  animation: tgScopeStreamOut 0.2s cubic-bezier(0.32, 0.72, 0, 1) forwards;
 }
 
 /* TeleMail 顶栏融合数字刷新徽章：CoreAnimation 硬件匀速旋转单弧 + 整圈 3 点钟切点精准对齐数字位 */
@@ -2078,6 +2078,7 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
 }
 
 .tg-subbar-collapse-inner {
+  min-width: 0;
   min-height: 0;
   overflow: visible;
 }
@@ -2091,6 +2092,18 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
 
 .tg-rail-otp-collapse-inner,
 .tg-rail-bottom-dock-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 展开态列表内的 @otp_bot 虚拟行：桌面端收起为窄轨时在 Frame 0 同步平滑归零，与顶部窄轨快捷槽无缝接力零重影 */
+.tg-otp-list-row-wrap {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.tg-otp-list-row-inner {
   min-height: 0;
   overflow: hidden;
 }
@@ -2287,6 +2300,12 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
     pointer-events: auto;
   }
 
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-otp-list-row-wrap {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    pointer-events: none;
+  }
+
   .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"])
     .tg-pane-list-track {
     transform: translate3d(
@@ -2399,7 +2418,8 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
 
   .tg-left-pane-shell[data-motion-ready="1"] .tg-subbar-collapse-grid,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-otp-collapse-grid,
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-bottom-dock-grid {
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-bottom-dock-grid,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-otp-list-row-wrap {
     transition:
       grid-template-rows 0.28s cubic-bezier(0.32, 0.72, 0, 1),
       opacity 0.2s ease;
@@ -6357,5 +6377,299 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-ma
   .classic-batch-bar-clip,
   .classic-batch-bar-inner {
     transition: none !important;
+  }
+}
+
+/* 中栏搜索胶囊展开/收起：常驻挂载，宽度与内容交叉过渡，和批量栏共用同一套缓动 */
+.classic-search-capsule {
+  width: 28px;
+  background-color: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow: 0 1px 1px rgba(24, 24, 27, 0.03);
+  overflow: hidden;
+  transition:
+    width 0.44s cubic-bezier(0.32, 0.72, 0, 1),
+    background-color 0.3s ease,
+    border-color 0.3s ease;
+  will-change: width;
+}
+.dark .classic-search-capsule {
+  background-color: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+.classic-search-capsule[data-open='true'] {
+  width: min(176px, 42vw);
+}
+.classic-search-trigger {
+  position: absolute;
+  inset: 0;
+  opacity: 1;
+  transition: opacity 0.2s ease;
+}
+.classic-search-capsule[data-open='true'] .classic-search-trigger {
+  opacity: 0;
+  pointer-events: none;
+}
+.classic-search-field {
+  opacity: 0;
+  pointer-events: none;
+  transform: translate3d(-6px, 0, 0);
+  transition:
+    opacity 0.2s ease,
+    transform 0.44s cubic-bezier(0.32, 0.72, 0, 1);
+  will-change: opacity, transform;
+}
+.classic-search-capsule[data-open='true'] .classic-search-field {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate3d(0, 0, 0);
+  transition:
+    opacity 0.28s ease 0.06s,
+    transform 0.44s cubic-bezier(0.32, 0.72, 0, 1);
+}
+html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-search-capsule {
+  background-color: var(--wp-paper);
+  border-color: rgba(69, 54, 37, 0.13);
+}
+html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-search-capsule {
+  background-color: var(--wp-input);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .classic-search-capsule,
+  .classic-search-trigger,
+  .classic-search-field {
+    transition: none !important;
+  }
+}
+
+/* 通用折叠网格：与批量栏一致的 0fr → 1fr 缓动，用于侧栏分组、摘要等可展开区域 */
+.classic-fold-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-rows 0.44s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.26s ease;
+  will-change: grid-template-rows, opacity;
+}
+.classic-fold-grid[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+.classic-fold-grid > .classic-fold-clip {
+  min-height: 0;
+  overflow: hidden;
+  transform: translate3d(0, -6px, 0);
+  transition: transform 0.44s cubic-bezier(0.32, 0.72, 0, 1);
+  will-change: transform;
+}
+.classic-fold-grid[data-open='true'] > .classic-fold-clip {
+  transform: translate3d(0, 0, 0);
+}
+@media (prefers-reduced-motion: reduce) {
+  .classic-fold-grid,
+  .classic-fold-grid > .classic-fold-clip {
+    transition: none !important;
+  }
+}
+
+/* 侧栏邮箱账号列表折叠：列表 flex-grow 平滑收拢/铺满，内容轻微下滑淡入，摘要独立绝对定位淡入不挤压列表 */
+.classic-accounts-list-fold {
+  flex: 0 1 0;
+  min-height: 0;
+  overflow: hidden;
+  flex-grow: 0;
+  opacity: 0;
+  transition:
+    flex-grow 0.44s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.22s ease;
+  will-change: flex-grow;
+}
+.classic-accounts-list-fold[data-open='true'] {
+  flex-grow: 1;
+  opacity: 1;
+  transition:
+    flex-grow 0.44s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.3s ease 0.05s;
+}
+.classic-accounts-list-fold > [data-accounts-list] {
+  transform: translate3d(0, -8px, 0);
+  transition: transform 0.44s cubic-bezier(0.32, 0.72, 0, 1);
+}
+.classic-accounts-list-fold[data-open='true'] > [data-accounts-list] {
+  transform: translate3d(0, 0, 0);
+}
+.classic-accounts-fold-summary {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  opacity: 0;
+  transform: translate3d(0, 4px, 0);
+  pointer-events: none;
+  transition:
+    opacity 0.18s ease,
+    transform 0.36s cubic-bezier(0.32, 0.72, 0, 1);
+}
+.classic-accounts-fold-summary[data-open='true'] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  pointer-events: auto;
+  transition:
+    opacity 0.26s ease 0.14s,
+    transform 0.44s cubic-bezier(0.32, 0.72, 0, 1) 0.08s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .classic-accounts-list-fold,
+  .classic-accounts-list-fold > [data-accounts-list],
+  .classic-accounts-fold-summary {
+    transition: none !important;
+  }
+}
+
+/* 长邮件正文展开/收起：max-height 显式高度过渡，采用 overflow: clip 彻底杜绝拖拽选字或页内搜索产生隐式 scrollTop 吞掉信头 */
+.tg-body-expand-stage {
+  overflow: clip;
+  transition: max-height 0.44s cubic-bezier(0.32, 0.72, 0, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .tg-body-expand-stage {
+    transition: none !important;
+  }
+}
+
+/* /tg 主列表恒定预留滚动条槽位：切换邮箱后会话数变化导致滚动条出现/消失时，内容宽度不横移，双缓冲叠化保持完全对齐 */
+.tg-pane-list-scroll {
+  scrollbar-gutter: stable;
+}
+
+/* ======================== Anime.js 5.1 全局动效体系底座 ======================== */
+
+/* 1. 分段控制器共享物理滑块（由 useAnimeSlidingPill + createAnimatable 驱动） */
+.anime-sliding-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, width, height;
+  transition: opacity 0.16s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+}
+.anime-sliding-pill-fullwidth {
+  width: 100% !important;
+}
+
+/* 2. 主交互按钮物理按压微下沉反馈（遵循 Emil 150ms 强 ease-out 触感法则） */
+.mh-pressable {
+  transition:
+    transform 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    opacity 160ms ease,
+    box-shadow 160ms ease;
+}
+.mh-pressable:active:not(:disabled):not([aria-disabled='true']) {
+  transform: scale(0.968);
+}
+
+/* 3. /tg 对话顶栏内联搜索胶囊平滑伸缩（与经典三栏 .classic-search-capsule 对齐） */
+.tg-stream-search-fold {
+  display: inline-grid;
+  grid-template-columns: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-columns 0.36s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.2s ease,
+    margin 0.36s cubic-bezier(0.32, 0.72, 0, 1);
+}
+.tg-stream-search-fold[data-open='true'] {
+  grid-template-columns: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+.tg-stream-search-fold > .tg-stream-search-clip {
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* 4. 顶层双工作台（经典三栏 `/` ⇄ TeleMail `/tg`）View Transitions 光学揭幕与叠化 */
+html[data-mh-workbench-vt='iris']::view-transition-old(root),
+html[data-mh-workbench-vt='iris']::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+html[data-mh-workbench-vt='iris']::view-transition-old(root) {
+  z-index: 1;
+}
+html[data-mh-workbench-vt='iris']::view-transition-new(root) {
+  z-index: 2;
+}
+html[data-mh-workbench-vt='fade']::view-transition-old(root) {
+  animation: mhWorkbenchFadeOut 165ms cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+html[data-mh-workbench-vt='fade']::view-transition-new(root) {
+  animation: mhWorkbenchFadeIn 215ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes mhWorkbenchFadeOut {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.992);
+  }
+}
+
+@keyframes mhWorkbenchFadeIn {
+  from {
+    opacity: 0;
+    transform: scale(1.006);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* 5. TeleMail 新消息气泡流式微弹入场（仅增量新发/新收气泡挂载） */
+@keyframes tgFreshBubbleSpringIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.972);
+  }
+  68% {
+    opacity: 1;
+    transform: translate3d(0, -1px, 0) scale(1.004);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+.tg-fresh-bubble-enter {
+  animation: tgFreshBubbleSpringIn 290ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mh-pressable,
+  .tg-stream-search-fold,
+  .anime-sliding-pill {
+    transition: none !important;
+  }
+  .mh-pressable:active:not(:disabled):not([aria-disabled='true']) {
+    transform: none !important;
+  }
+  .tg-fresh-bubble-enter,
+  html[data-mh-workbench-vt='fade']::view-transition-old(root),
+  html[data-mh-workbench-vt='fade']::view-transition-new(root) {
+    animation: none !important;
   }
 }

@@ -1,7 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, KeyRound, Search } from 'lucide-react';
 import type { ProviderPreset } from '../../api/client';
+import { useAnimeSlidingPill } from '../../hooks/useAnimeMotion';
 import { useI18n } from '../../i18n';
+import { runStaggerEntrance } from '../../utils/animeMotion';
 import { ProviderBadge } from '../ProviderBadge';
 
 export type ProviderCategoryFilter = 'all' | 'personal' | 'enterprise';
@@ -17,10 +19,27 @@ export const ProviderPickerGrid: React.FC<ProviderPickerGridProps> = ({
   localizedPresets,
   onSelectPreset,
 }) => {
-  const { tr } = useI18n();
+  const { isEn, tr } = useI18n();
   const [categoryFilter, setCategoryFilter] =
     useState<ProviderCategoryFilter>('all');
   const [providerSearch, setProviderSearch] = useState('');
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const { containerRef: catContainerRef, pillRef: catPillRef } =
+    useAnimeSlidingPill(categoryFilter, `${isEn}-${presets.length}`);
+
+  useLayoutEffect(() => {
+    const gridEl = gridRef.current;
+    if (!gridEl) return;
+    const cards = gridEl.querySelectorAll<HTMLElement>('[data-provider-card]');
+    const handle = runStaggerEntrance(cards, {
+      grid: [2, Math.max(1, Math.ceil(cards.length / 2))],
+      stepMs: 22,
+      fromY: 6,
+    });
+    return () => {
+      handle.cancel();
+    };
+  }, [categoryFilter]);
 
   const filteredPresets = useMemo(() => {
     const q = providerSearch.trim().toLowerCase();
@@ -75,15 +94,24 @@ export const ProviderPickerGrid: React.FC<ProviderPickerGridProps> = ({
     <div className="p-6 overflow-y-auto space-y-4">
       {/* 分类筛选 + 搜索栏 */}
       <div className="flex flex-col sm:flex-row gap-2.5 sm:items-center justify-between">
-        <div className="flex items-center gap-1 bg-slate-100 dark:bg-tg-input p-1 rounded-xl shrink-0">
+        <div
+          ref={catContainerRef}
+          className="relative flex items-center gap-1 bg-slate-100 dark:bg-tg-input p-1 rounded-xl shrink-0"
+        >
+          <span
+            ref={catPillRef}
+            aria-hidden="true"
+            className="anime-sliding-pill rounded-lg bg-white dark:bg-tg-elevated shadow-2xs"
+          />
           {categories.map((cat) => (
             <button
               key={cat.key}
               type="button"
+              data-pill-key={cat.key}
               onClick={() => setCategoryFilter(cat.key)}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+              className={`relative z-10 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                 categoryFilter === cat.key
-                  ? 'bg-white text-slate-900 dark:bg-tg-elevated dark:text-white shadow-2xs'
+                  ? 'text-slate-900 dark:text-white'
                   : 'text-slate-600 hover:text-slate-900 dark:text-tg-muted dark:hover:text-white'
               }`}
             >
@@ -108,12 +136,13 @@ export const ProviderPickerGrid: React.FC<ProviderPickerGridProps> = ({
       </div>
 
       {/* 服务商双列卡片网格 */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+      <div ref={gridRef} className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         {filteredPresets.map((p) => (
           <div
             key={p.provider}
+            data-provider-card
             onClick={() => onSelectPreset(p)}
-            className="group p-3.5 rounded-xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-tg-panel-alt hover:border-tg-accent/60 dark:hover:border-tg-accent-soft/55 hover:bg-blue-50/30 dark:hover:bg-tg-surface transition-all cursor-pointer flex flex-col justify-between gap-2.5"
+            className="group p-3.5 rounded-xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-tg-panel-alt hover:border-tg-accent/60 dark:hover:border-tg-accent-soft/55 hover:bg-blue-50/30 dark:hover:bg-tg-surface cursor-pointer flex flex-col justify-between gap-2.5 mh-pressable"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-3 min-w-0">

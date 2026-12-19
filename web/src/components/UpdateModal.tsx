@@ -27,6 +27,7 @@ import {
   type SystemVersionInfo,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { useModalPresence } from '../hooks/useAnimeMotion';
 import {
   publishUpdateCheckResult,
   publishUpdateConfig,
@@ -218,6 +219,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   onClose,
 }) => {
   const { isEn, tr } = useI18n();
+  const { mounted, backdropRef, panelRef } = useModalPresence(open);
   const [autoUpdate, setAutoUpdate] = useState<boolean>(false);
   const [canAutoUpdate, setCanAutoUpdate] = useState<boolean>(false);
   const [stagedUpdate, setStagedUpdate] = useState<StagedUpdateInfo | null>(null);
@@ -510,7 +512,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     }
   };
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const info = checkResult || localInfo;
 
@@ -607,21 +609,23 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const versionBoxCls =
     'rounded-xl border border-slate-200/80 dark:border-white/[0.07] bg-slate-50/90 dark:bg-[#0b0e14] px-3.5 py-3';
   const secondaryBtnCls =
-    'inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-white/[0.11] bg-slate-50/80 hover:bg-slate-100 dark:bg-white/[0.03] dark:hover:bg-white/[0.08] text-slate-700 dark:text-slate-200 font-medium text-xs whitespace-nowrap transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed';
+    'inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-white/[0.11] bg-slate-50/80 hover:bg-slate-100 dark:bg-white/[0.03] dark:hover:bg-white/[0.08] text-slate-700 dark:text-slate-200 font-medium text-xs whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed mh-pressable';
   const primaryBtnCls =
-    'inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:hover:bg-slate-100 dark:text-slate-950 font-semibold text-xs whitespace-nowrap shadow-xs transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed';
+    'inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:hover:bg-slate-100 dark:text-slate-950 font-semibold text-xs whitespace-nowrap shadow-xs cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed mh-pressable';
 
   return (
     <div
-      data-mh-modal-open="1"
+      ref={backdropRef}
+      data-mh-modal-open={open ? '1' : undefined}
       role="dialog"
-      aria-modal="true"
+      aria-modal={open ? 'true' : undefined}
       onClick={() => {
         if (!applying && !restarting) onClose();
       }}
       className="fixed inset-0 z-[70] bg-black/55 dark:bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 desktop-no-drag"
     >
       <div
+        ref={panelRef}
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-[580px] rounded-2xl bg-slate-100/95 dark:bg-[#0b0d12] border border-slate-200 dark:border-white/[0.09] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
       >
@@ -687,7 +691,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               disabled={applying || restarting}
               onClick={onClose}
               aria-label={tr('关闭', 'Close')}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-white dark:hover:bg-white/10 cursor-pointer disabled:opacity-40"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-white dark:hover:bg-white/10 cursor-pointer disabled:opacity-40 mh-pressable"
             >
               <X className="w-4 h-4" />
             </button>
@@ -697,7 +701,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         {/* 主体 */}
         <div className="p-4 sm:p-5 space-y-4 overflow-y-auto text-xs">
           {/* 1. 当前客户端 / 服务更新主卡 */}
-          <div className={`${cardCls} flex flex-col gap-4`}>
+          <div data-anime-stagger className={`${cardCls} flex flex-col gap-4`}>
             <div className="space-y-3.5">
               <div className="flex items-center justify-between gap-2">
                 <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -1027,7 +1031,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
           {/* 4. 结构化更新日志折叠区 */}
           {showNotes && hasCleanedNotes && (
-            <div className="rounded-2xl border border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-[#12151c] overflow-hidden">
+            <div
+              data-anime-stagger
+              className="rounded-2xl border border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-[#12151c] overflow-hidden"
+            >
               <button
                 type="button"
                 onClick={() => setShowNotes(false)}
@@ -1051,7 +1058,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
           {/* 4. 终端升级指引（仅适用于 Docker / Homebrew / 只读目录 / 独立服务端） */}
           {showCliCommandSection && info?.upgrade_command && (
-              <div className="p-3.5 rounded-2xl bg-white dark:bg-[#12151c] border border-slate-200/90 dark:border-white/[0.08] space-y-2">
+              <div
+                data-anime-stagger
+                className="p-3.5 rounded-2xl bg-white dark:bg-[#12151c] border border-slate-200/90 dark:border-white/[0.08] space-y-2"
+              >
                 <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-medium text-[11.5px]">
                   <Terminal className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                   <span>{methodGuidance(info.install_method)}</span>
@@ -1083,7 +1093,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             )}
 
           {/* 6. 底部安全校验声明 */}
-          <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-slate-500 dark:text-slate-400 flex-wrap">
+          <div
+            data-anime-stagger
+            className="flex items-center justify-between gap-2 px-1 text-[11px] text-slate-500 dark:text-slate-400 flex-wrap"
+          >
             <div className="inline-flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <span>

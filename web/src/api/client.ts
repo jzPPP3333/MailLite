@@ -1,4 +1,12 @@
 import { IS_LITE_EDITION } from '../edition';
+import {
+  clearWarmWorkbenchCache,
+  invalidateWarmMessagesAndThreads,
+  writeWarmDefaultMessages,
+  writeWarmDefaultTGThreads,
+  writeWarmOverview,
+  writeWarmPresets,
+} from '../utils/workbenchWarmCache.ts';
 import { copyHostClipboard, isHostApp } from '../platform/bridge';
 import {
   checkGitHubReleaseFromBrowser,
@@ -537,6 +545,9 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401) {
+      clearWarmWorkbenchCache();
+    }
     throw new ApiRequestError(
       data.error || `请求失败 (${res.status})`,
       res.status,
@@ -557,10 +568,19 @@ export const api = {
       accounts: Account[];
       scoped_counts?: OverviewCounts;
       scoped_account_id?: number;
-    }>(`/api/overview${query}`);
+    }>(`/api/overview${query}`).then((res) => {
+      if (!accountId || accountId <= 0) {
+        writeWarmOverview(res);
+      }
+      return res;
+    });
   },
 
-  getPresets: () => request<ProviderPreset[]>('/api/presets'),
+  getPresets: () =>
+    request<ProviderPreset[]>('/api/presets').then((res) => {
+      writeWarmPresets(res);
+      return res;
+    }),
 
   resolvePreset: (email: string) =>
     request<ProviderPreset>(
@@ -588,7 +608,20 @@ export const api = {
     if (params.offset) q.set('offset', String(params.offset));
     return request<{ items: MessageSummary[]; total: number }>(
       `/api/messages?${q.toString()}`
-    );
+    ).then((res) => {
+      const isDefaultInbox =
+        (!params.account_id || params.account_id === 0) &&
+        (!params.folder_id || params.folder_id === 0) &&
+        !params.sender_key &&
+        (!params.filter || params.filter === 'all') &&
+        !params.search &&
+        (!params.offset || params.offset === 0) &&
+        (!params.limit || params.limit >= 30);
+      if (isDefaultInbox) {
+        writeWarmDefaultMessages(res);
+      }
+      return res;
+    });
   },
 
   getMessage: (id: number, markRead = true) =>
@@ -653,6 +686,9 @@ export const api = {
           ? { sender_keys: viewScope.senderKeys }
           : {}),
       }),
+    }).then((res) => {
+      invalidateWarmMessagesAndThreads();
+      return res;
     }),
 
   listTGThreads: (params: {
@@ -684,13 +720,34 @@ export const api = {
     if (params.search) q.set('search', params.search);
     if (params.limit) q.set('limit', String(params.limit));
     if (params.offset) q.set('offset', String(params.offset));
-    return request<TGThreadsResponse>(`/api/tg/threads?${q.toString()}`);
+    return request<TGThreadsResponse>(`/api/tg/threads?${q.toString()}`).then(
+      (res) => {
+        const isDefaultSenderList =
+          (!params.mode || params.mode === 'sender') &&
+          (!params.account_id || params.account_id === 0) &&
+          (!params.folder_id || params.folder_id === 0) &&
+          (!params.category || params.category === 'all') &&
+          (!params.filter || params.filter === 'all') &&
+          (!params.sort || params.sort === 'time') &&
+          !params.archived &&
+          !params.search &&
+          (!params.offset || params.offset === 0) &&
+          (!params.limit || params.limit >= 30);
+        if (isDefaultSenderList) {
+          writeWarmDefaultTGThreads(res);
+        }
+        return res;
+      }
+    );
   },
 
   updateTGPref: (senderKey: string, action: TGPrefAction) =>
     request<{ ok: boolean; affected?: number }>('/api/tg/prefs', {
       method: 'POST',
       body: JSON.stringify({ sender_key: senderKey, action }),
+    }).then((res) => {
+      invalidateWarmMessagesAndThreads();
+      return res;
     }),
 
   updateTGAlias: (senderKey: string, customName: string) =>
@@ -706,12 +763,18 @@ export const api = {
         action: customName.trim() ? 'set_alias' : 'clear_alias',
         custom_name: customName,
       }),
+    }).then((res) => {
+      invalidateWarmMessagesAndThreads();
+      return res;
     }),
 
   updateTGPrefsBatch: (senderKeys: string[], action: TGPrefAction) =>
     request<{ ok: boolean; affected?: number }>('/api/tg/prefs', {
       method: 'POST',
       body: JSON.stringify({ sender_keys: senderKeys, action }),
+    }).then((res) => {
+      invalidateWarmMessagesAndThreads();
+      return res;
     }),
 
   listTGFolders: (accountId?: number) => {
@@ -786,6 +849,9 @@ export const api = {
         request<MessageSummary>('/api/tg/send', {
           method: 'POST',
           body: JSON.stringify(payload),
+        }).then((res) => {
+          invalidateWarmMessagesAndThreads();
+          return res;
         }),
 
   sendMail: IS_LITE_EDITION
@@ -796,6 +862,9 @@ export const api = {
         request<MessageSummary>('/api/tg/send', {
           method: 'POST',
           body: JSON.stringify(payload),
+        }).then((res) => {
+          invalidateWarmMessagesAndThreads();
+          return res;
         }),
 
   listTGMessages: (params: {
@@ -822,6 +891,9 @@ export const api = {
     request<Account>('/api/accounts', {
       method: 'POST',
       body: JSON.stringify(input),
+    }).then((res) => {
+      clearWarmWorkbenchCache();
+      return res;
     }),
 
   batchImportAccounts: (lines: string, initialFetchLimit = 50) =>
@@ -833,6 +905,9 @@ export const api = {
     }>('/api/accounts/batch', {
       method: 'POST',
       body: JSON.stringify({ lines, initial_fetch_limit: initialFetchLimit }),
+    }).then((res) => {
+      clearWarmWorkbenchCache();
+      return res;
     }),
 
   getBackupGuard: () =>
@@ -859,23 +934,35 @@ export const api = {
     request<BackupImportResult>('/api/accounts/backup/import', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }).then((res) => {
+      clearWarmWorkbenchCache();
+      return res;
     }),
 
   updateAccount: (id: number, input: AccountInput) =>
     request<Account>(`/api/accounts/${id}`, {
       method: 'PUT',
       body: JSON.stringify(input),
+    }).then((res) => {
+      clearWarmWorkbenchCache();
+      return res;
     }),
 
   deleteAccount: (id: number) =>
     request<{ ok: boolean }>(`/api/accounts/${id}`, {
       method: 'DELETE',
+    }).then((res) => {
+      clearWarmWorkbenchCache();
+      return res;
     }),
 
   reorderAccounts: (orderedIds: number[]) =>
     request<Account[]>('/api/accounts/reorder', {
       method: 'PUT',
       body: JSON.stringify({ ordered_ids: orderedIds }),
+    }).then((res) => {
+      clearWarmWorkbenchCache();
+      return res;
     }),
 
   testAccount: (input: AccountInput & { account_id?: number }) =>
@@ -988,7 +1075,10 @@ export const api = {
     request<{ ok: boolean; session_epoch: number }>(
       '/api/settings/revoke-sessions',
       { method: 'POST' }
-    ),
+    ).then((res) => {
+      clearWarmWorkbenchCache();
+      return res;
+    }),
 
   enableTOTP: (secret: string, code: string) =>
     request<{ ok: boolean; totp_enabled: boolean }>(

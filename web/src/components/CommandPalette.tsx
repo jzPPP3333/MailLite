@@ -43,6 +43,7 @@ import {
   type OverviewCounts,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { useModalPresence } from '../hooks/useAnimeMotion';
 import { usePrivacyMask } from '../hooks/usePrivacyMask';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
 import { useWallpaper } from '../hooks/useWallpaper';
@@ -118,8 +119,15 @@ function cleanText(raw?: string): string {
     .trim();
 }
 
-const CommandPaletteInner: React.FC<CommandPaletteProps> = ({
+interface CommandPaletteInnerProps extends CommandPaletteProps {
+  backdropRef: React.RefObject<HTMLDivElement | null>;
+  panelRef: React.RefObject<HTMLDivElement | null>;
+}
+
+const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
   open,
+  backdropRef,
+  panelRef,
   counts,
   accounts,
   recentMessages,
@@ -1302,8 +1310,6 @@ const CommandPaletteInner: React.FC<CommandPaletteProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, entries, safeIndex, onClose]);
 
-  if (!open) return null;
-
   const sectionTitle = (sec: PaletteEntry['section']) => {
     switch (sec) {
       case 'otp':
@@ -1321,15 +1327,18 @@ const CommandPaletteInner: React.FC<CommandPaletteProps> = ({
 
   return (
     <div
+      ref={backdropRef}
+      data-mh-modal-open={open ? '1' : undefined}
       onClick={onClose}
       role="dialog"
-      aria-modal="true"
+      aria-modal={open ? 'true' : undefined}
       aria-label={tr('聚光灯全文搜索与快捷指令面板', 'Spotlight Command Palette')}
       className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-start justify-center pt-[10vh] px-3 sm:px-6 desktop-no-drag"
     >
       <div
+        ref={panelRef}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl rounded-2xl bg-white/98 dark:bg-tg-panel/98 backdrop-blur-xl border border-slate-200/90 dark:border-tg-elevated shadow-2xl overflow-hidden flex flex-col max-h-[76vh] tg-pop-in"
+        className="w-full max-w-xl rounded-2xl bg-white/98 dark:bg-tg-panel/98 backdrop-blur-xl border border-slate-200/90 dark:border-tg-elevated shadow-2xl overflow-hidden flex flex-col max-h-[76vh]"
       >
         {/* 聚光灯搜索输入栏 */}
         <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-tg-canvas flex items-center gap-2.5">
@@ -1507,11 +1516,20 @@ const CommandPaletteInner: React.FC<CommandPaletteProps> = ({
   );
 };
 
-// 关闭态零开销拦截：避免宿主切换侧栏或更新列表时在后台重算近千行指令与图标列表
+// 关闭态零开销拦截：避免宿主切换侧栏或更新列表时在后台重算近千行指令与图标列表；同时通过 useModalPresence 实现 150ms 极速打开 + 115ms 干脆收合
 export const CommandPalette: React.FC<CommandPaletteProps> = React.memo(
   (props) => {
-    if (!props.open) return null;
-    return <CommandPaletteInner {...props} />;
+    const { mounted, backdropRef, panelRef } = useModalPresence(props.open, {
+      variant: 'palette',
+    });
+    if (!mounted) return null;
+    return (
+      <CommandPaletteInner
+        {...props}
+        backdropRef={backdropRef}
+        panelRef={panelRef}
+      />
+    );
   },
   (prev, next) => !prev.open && !next.open
 );
