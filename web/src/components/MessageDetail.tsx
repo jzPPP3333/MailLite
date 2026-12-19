@@ -304,7 +304,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   if (loading && !activeMail && showInitialLoading) {
     return (
       <main className={`${islandShellCls} flex items-center justify-center text-xs text-slate-400 dark:text-tg-faint h-full relative`}>
-        <div className="hidden md:block absolute inset-x-0 top-0 h-14 desktop-drag-region" />
+        <div className="hidden md:block absolute inset-x-0 top-0 h-14 z-20 desktop-drag-region" />
         {tr('正在读取邮件正文...', 'Loading message...')}
       </main>
     );
@@ -313,7 +313,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   if (!activeMail) {
     return (
       <main className={`${islandShellCls} flex flex-col items-center text-slate-400 dark:text-tg-faint select-none h-full px-6 text-center relative`}>
-        <div className="hidden md:block absolute inset-x-0 top-0 h-14 desktop-drag-region" />
+        <div className="hidden md:block absolute inset-x-0 top-0 h-14 z-20 desktop-drag-region" />
         <EmptyStageMood
           variant="classic"
           unreadCount={unreadCount}

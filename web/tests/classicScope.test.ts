@@ -17,13 +17,35 @@ assert.deepEqual(resolveSmartMailboxClick('otp', 0), {
   accountId: 0,
 });
 
-// 2. 已选中账号时，点击左栏智能信箱按当前选中账号筛选
-assert.deepEqual(resolveSmartMailboxClick('otp', 7), {
+// 2. 已选中账号时：
+//    - 点击「全部收件」(all) 一步退出单邮箱限定回到全部邮箱；
+//    - 首次点击其他专项智能信箱按当前选中账号筛选，再次点击同一已激活专项信箱退出单邮箱限定
+assert.deepEqual(resolveSmartMailboxClick('all', 7, 'all', 0), {
+  filter: 'all',
+  accountId: 0,
+});
+assert.deepEqual(resolveSmartMailboxClick('all', 7, 'otp', 0), {
+  filter: 'all',
+  accountId: 0,
+});
+assert.deepEqual(resolveSmartMailboxClick('all', 7, 'all', 3), {
+  filter: 'all',
+  accountId: 0,
+});
+assert.deepEqual(resolveSmartMailboxClick('otp', 7, 'all', 0), {
   filter: 'otp',
   accountId: 7,
 });
-assert.deepEqual(resolveSmartMailboxClick('spam', 7), {
+assert.deepEqual(resolveSmartMailboxClick('spam', 7, 'all', 0), {
   filter: 'spam',
+  accountId: 7,
+});
+assert.deepEqual(resolveSmartMailboxClick('otp', 7, 'otp', 0), {
+  filter: 'otp',
+  accountId: 0,
+});
+assert.deepEqual(resolveSmartMailboxClick('otp', 7, 'otp', 5), {
+  filter: 'otp',
   accountId: 7,
 });
 

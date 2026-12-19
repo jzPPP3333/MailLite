@@ -230,6 +230,80 @@ function makeStyle(
     detailLoadingMatch[0].includes('desktop-drag-region'),
     'MessageDetail loading state should keep a top desktop-drag-region'
   );
+
+  // 8. WKWebView user-select 防护与空态 / 侧栏 / 外沿缝隙顶栏拖拽热区完整性回归校验
+  const indexCssSrc = fs.readFileSync(
+    path.resolve(testsDir, '../src/index.css'),
+    'utf8'
+  );
+  const dragRegionCssMatch = indexCssSrc.match(
+    /html\.maillite-desktop\s+\.desktop-drag-region\s*\{([^}]*)\}/
+  );
+  assert.ok(dragRegionCssMatch, 'index.css must define html.maillite-desktop .desktop-drag-region');
+  assert.ok(
+    /user-select:\s*none/.test(dragRegionCssMatch[1]) &&
+      /-webkit-user-select:\s*none/.test(dragRegionCssMatch[1]),
+    'desktop-drag-region must force user-select: none and -webkit-user-select: none so WKWebView does not compute -webkit-user-select: text'
+  );
+
+  const detailEmptyMatch = detailViewSrc.match(
+    /if\s*\(!activeMail\)\s*\{[\s\S]*?<\/main>/
+  );
+  assert.ok(detailEmptyMatch, 'MessageDetail empty branch should exist');
+  assert.ok(
+    /z-20[^"]*desktop-drag-region|desktop-drag-region[^"]*z-20/.test(detailEmptyMatch[0]),
+    'MessageDetail empty state drag strip must sit above EmptyStageMood (z-20 > z-10)'
+  );
+
+  const threadEmptyMatch = threadViewSrc.match(
+    /if\s*\(!contact\s*\|\|\s*!senderKey\)\s*\{[\s\S]*?<\/main>/
+  );
+  assert.ok(threadEmptyMatch, 'ClassicContactThreadView empty branch should exist');
+  assert.ok(
+    /z-20[^"]*desktop-drag-region|desktop-drag-region[^"]*z-20/.test(threadEmptyMatch[0]),
+    'ClassicContactThreadView empty state drag strip must sit above EmptyStageMood (z-20 > z-10)'
+  );
+
+  const bubbleStreamSrc = fs.readFileSync(
+    path.resolve(testsDir, '../src/tg/TelegramBubbleStream.tsx'),
+    'utf8'
+  );
+  const tgEmptyMatch = bubbleStreamSrc.match(
+    /if\s*\(!activeChat\)\s*\{[\s\S]*?<\/main>/
+  );
+  assert.ok(tgEmptyMatch, 'TelegramBubbleStream empty branch should exist');
+  assert.ok(
+    /z-20[^"]*desktop-drag-region|desktop-drag-region[^"]*z-20/.test(tgEmptyMatch[0]),
+    'TelegramBubbleStream empty state drag strip must sit above EmptyStageMood (z-20 > z-10)'
+  );
+
+  const inspectorSrc = fs.readFileSync(
+    path.resolve(testsDir, '../src/tg/TelegramContactInspector.tsx'),
+    'utf8'
+  );
+  const inspectorAsideMatch = inspectorSrc.match(
+    /className="([^"]*tg-inspector-floating-drawer[^"]*)"/
+  );
+  assert.ok(inspectorAsideMatch, 'TelegramContactInspector drawer root should exist');
+  assert.ok(
+    !inspectorAsideMatch[1].includes('desktop-no-drag'),
+    'TelegramContactInspector root aside must not set desktop-no-drag over its topbar'
+  );
+  assert.ok(
+    /tg-inspector-topbar[^"]*desktop-drag-region/.test(inspectorSrc),
+    'TelegramContactInspector topbar should declare desktop-drag-region'
+  );
+
+  const msgListSrc = fs.readFileSync(
+    path.resolve(testsDir, '../src/components/MessageList.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    /const\s+drilledContactKey\s*=\s*isContactListMode\s*\?\s*''\s*:\s*activeContact\?\.senderKey/.test(
+      msgListSrc
+    ),
+    'MessageList scroll-to-top effect must ignore activeContact changes while in contacts directory mode'
+  );
 }
 
 console.log('desktopWindowDrag tests passed');

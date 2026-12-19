@@ -480,6 +480,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       if (!resetOffset && contactsLoadingMoreRef.current) return;
       const seq = ++contactsReqSeqRef.current;
       const CONTACTS_PAGE = 120;
+      const MAX_CONTACTS_SILENT_REFRESH_LIMIT = 300;
       if (resetOffset) {
         contactsLoadingMoreRef.current = false;
         setContactsLoadingMore(false);
@@ -497,6 +498,14 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         const offset = resetOffset
           ? 0
           : Math.max(contactsNextOffsetRef.current, contactsRef.current.length);
+        const requestLimit =
+          resetOffset && silent
+            ? computeSilentRefreshLimit(
+                contactsRef.current.length,
+                CONTACTS_PAGE,
+                MAX_CONTACTS_SILENT_REFRESH_LIMIT
+              )
+            : CONTACTS_PAGE;
         const mappedFilter =
           selectedFilter === 'unread' ||
           selectedFilter === 'otp' ||
@@ -511,7 +520,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           filter: mappedFilter,
           sort: contactSortMode,
           search: debouncedSearch,
-          limit: CONTACTS_PAGE,
+          limit: requestLimit,
           offset,
         });
         if (seq !== contactsReqSeqRef.current) return;
@@ -520,13 +529,29 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         if (Array.isArray(res.custom_folders)) {
           setCustomFolders(res.custom_folders);
         }
-        setContactsTotal(res.total || 0);
+        const totalCount = res.total || 0;
+        setContactsTotal(totalCount);
         if (resetOffset) {
-          contactsNextOffsetRef.current = incoming.length;
-          setContactsExhausted(
-            incoming.length < CONTACTS_PAGE || incoming.length >= (res.total || 0)
-          );
-          setContacts(incoming);
+          if (silent) {
+            const mergedSnap = mergeSilentRefreshSnapshot({
+              prev: contactsRef.current,
+              freshHead: incoming,
+              total: totalCount,
+              pageSize: CONTACTS_PAGE,
+              requestedLimit: requestLimit,
+              maxBackendLimit: MAX_CONTACTS_SILENT_REFRESH_LIMIT,
+              getKey: (s) => s.sender_key.trim().toLowerCase(),
+            });
+            contactsNextOffsetRef.current = mergedSnap.nextOffset;
+            setContactsExhausted(mergedSnap.exhausted);
+            setContacts(mergedSnap.items);
+          } else {
+            contactsNextOffsetRef.current = incoming.length;
+            setContactsExhausted(
+              incoming.length < CONTACTS_PAGE || incoming.length >= totalCount
+            );
+            setContacts(incoming);
+          }
         } else {
           const seen = new Set(contactsRef.current.map((s) => s.sender_key));
           const appended = [
@@ -2252,25 +2277,27 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           return;
         }
 
-        const res = await api
-          .listTGThreads({
-            mode: 'sender',
-            account_id: selectedAccountId,
-            folder_id: activeFolderId,
-            category: 'all',
-            sort: contactSortMode,
-            search: debouncedSearch,
-            limit: 160,
-            offset: 0,
-          })
-          .catch(() => null);
-        if (res?.senders) {
-          mergeKnownSenders(res.senders);
-          if (listViewMode === 'contacts') {
-            setContacts(res.senders);
-            setContactsTotal(res.total || res.senders.length);
+        if (listViewMode === 'contacts') {
+          await loadContacts(true, true);
+        } else {
+          const res = await api
+            .listTGThreads({
+              mode: 'sender',
+              account_id: selectedAccountId,
+              folder_id: activeFolderId,
+              category: 'all',
+              sort: contactSortMode,
+              search: debouncedSearch,
+              limit: 160,
+              offset: 0,
+            })
+            .catch(() => null);
+          if (res?.senders) {
+            mergeKnownSenders(res.senders);
+            if (Array.isArray(res.custom_folders)) {
+              setCustomFolders(res.custom_folders);
+            }
           }
-          if (Array.isArray(res.custom_folders)) setCustomFolders(res.custom_folders);
         }
         const labelMap: Partial<Record<TGPrefAction, string>> = {
           pin: tr('已置顶联系人', 'Contact pinned'),
@@ -3115,6 +3142,10 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             : 'md:py-2.5 md:pr-2.5 md:pl-2 md:bg-[#F7F6F3] md:dark:bg-[#19191C]'
         }`}
       >
+        <div
+          aria-hidden="true"
+          className="hidden md:block absolute inset-x-0 top-0 h-3 -z-10 desktop-drag-region"
+        />
         {detailViewMode === 'thread' && detailContactTarget ? (
           <ClassicContactThreadView
             contact={detailContactTarget}

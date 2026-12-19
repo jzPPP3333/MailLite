@@ -1024,7 +1024,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   if (!contact || !senderKey) {
     return (
       <main className={`${islandShellCls} flex flex-col items-center text-slate-400 dark:text-tg-faint select-none h-full px-6 text-center relative`}>
-        <div className="hidden md:block absolute inset-x-0 top-0 h-14 desktop-drag-region" />
+        <div className="hidden md:block absolute inset-x-0 top-0 h-14 z-20 desktop-drag-region" />
         <EmptyStageMood
           variant="classic"
           unreadCount={unreadCount}
