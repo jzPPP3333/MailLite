@@ -12,12 +12,105 @@ export function extractSenderDomain(raw?: string): string {
   return email.slice(atIdx + 1).replace(/[>\s]+$/g, '');
 }
 
+function extractSenderLocalPart(raw?: string): string {
+  if (!raw) return '';
+  const trimmed = raw.trim().toLowerCase();
+  const angle = trimmed.match(/<([^>]+)>/);
+  const email = angle ? angle[1] : trimmed;
+  const atIdx = email.lastIndexOf('@');
+  if (atIdx <= 0) return '';
+  return email.slice(0, atIdx).trim();
+}
+
 export function domainEndsWith(domain: string, targets: string[]): boolean {
   if (!domain) return false;
   for (const t of targets) {
     if (domain === t || domain.endsWith(`.${t}`)) return true;
   }
   return false;
+}
+
+const PURE_RELAY_DOMAINS = [
+  'privaterelay.appleid.com',
+  'private.icloud.com',
+  'duck.com',
+  'mozmail.com',
+  'simplelogin.co',
+  'simplelogin.com',
+  'addy.io',
+  'anonaddy.com',
+];
+
+const ICLOUD_SHARED_DOMAINS = ['icloud.com', 'me.com'];
+
+const RE_APPLE_OFFICIAL_NAME =
+  /^(?:apple|icloud|app\s*store|itunes|testflight|find\s*my)\b|(?:apple\s*(?:id|account|support|developer|music|tv|pay|card|care|store|账户|帳戶|帳號|团队|團隊|支持)|icloud)/i;
+
+const RE_SRS_FORWARD = /^srs[01]=.*=([a-z0-9-]+(?:\.[a-z0-9-]+)+)=[^=@]+$/i;
+const RE_VALID_HOST = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
+
+const RELAY_KNOWN_TLDS = new Set([
+  'com', 'org', 'net', 'io', 'dev', 'ai', 'app', 'co', 'cn', 'me', 'sh', 'so',
+  'us', 'gg', 'uk', 'jp', 'hk', 'tw', 'sg', 'au', 'de', 'fr', 'eu', 'ca', 'kr',
+  'in', 'nl', 'ch', 'se', 'no', 'fi', 'es', 'it', 'br', 'pl', 'cz', 'at', 'be',
+  'nz', 'za', 'il', 'ae', 'id', 'my', 'ph', 'th', 'vn', 'edu', 'gov', 'info',
+  'biz', 'xyz', 'tech', 'cloud', 'online', 'site', 'store', 'shop', 'pro', 'cc',
+  'tv', 'fm', 'ly', 'to', 'ac', 'vc', 'club', 'top', 'icu', 'work', 'link',
+  'live', 'email', 'mail', 'team', 'chat', 'zone', 'plus', 'one', 'run', 'page',
+  'tools', 'codes', 'world', 'global', 'group', 'studio', 'design', 'media',
+  'games', 'news', 'social', 'community', 'foundation',
+]);
+
+// 解包 iCloud Hide My Email / DuckDuckGo (_at_) 与 SRS 转发地址中的真实第三方发件域名（防钓鱼：绝不还原为 maillite.dev）
+export function unwrapRelaySenderDomain(raw?: string): string {
+  const domain = extractSenderDomain(raw);
+  const local = extractSenderLocalPart(raw);
+  if (
+    !domain ||
+    !local ||
+    (!domainEndsWith(domain, PURE_RELAY_DOMAINS) &&
+      !domainEndsWith(domain, ICLOUD_SHARED_DOMAINS))
+  ) {
+    return '';
+  }
+
+  const srsMatch = local.match(RE_SRS_FORWARD);
+  if (srsMatch?.[1]) {
+    const cand = srsMatch[1].toLowerCase();
+    if (RE_VALID_HOST.test(cand) && !domainEndsWith(cand, ['maillite.dev'])) {
+      return cand;
+    }
+  }
+
+  const atPos = local.lastIndexOf('_at_');
+  if (atPos < 0) return '';
+  const rest = local.slice(atPos + 4);
+  if (!rest) return '';
+
+  if (rest.includes('.')) {
+    const uIdx = rest.indexOf('_');
+    const cand = uIdx > 0 ? rest.slice(0, uIdx) : rest;
+    if (RE_VALID_HOST.test(cand) && !domainEndsWith(cand, ['maillite.dev'])) {
+      return cand;
+    }
+  }
+
+  const tokens = rest.split('_').filter(Boolean);
+  while (tokens.length > 2) {
+    const tail = tokens[tokens.length - 1];
+    if (/\d/.test(tail) || !RELAY_KNOWN_TLDS.has(tail)) {
+      tokens.pop();
+      continue;
+    }
+    break;
+  }
+  if (tokens.length >= 2 && RELAY_KNOWN_TLDS.has(tokens[tokens.length - 1])) {
+    const cand = tokens.join('.');
+    if (RE_VALID_HOST.test(cand) && !domainEndsWith(cand, ['maillite.dev'])) {
+      return cand;
+    }
+  }
+  return '';
 }
 
 export const SENDER_DOMAIN_RULES: Array<{ brand: string; domains: string[] }> = [
@@ -68,14 +161,27 @@ export const SENDER_NAME_KEYWORDS: Array<{ brand: string; pattern: RegExp }> = [
 
 export function matchSenderBrandId(address?: string, name?: string): string | null {
   const domain = extractSenderDomain(address);
-  if (domain) {
+  const label = (name || '').trim();
+  const unwrappedRelayDomain = unwrapRelaySenderDomain(address);
+
+  if (unwrappedRelayDomain) {
     for (const rule of SENDER_DOMAIN_RULES) {
-      if (domainEndsWith(domain, rule.domains)) {
+      if (rule.brand === 'maillite') continue;
+      if (domainEndsWith(unwrappedRelayDomain, rule.domains)) {
         return rule.brand;
       }
     }
+  } else if (domain && !domainEndsWith(domain, PURE_RELAY_DOMAINS)) {
+    const isSharedICloud = domainEndsWith(domain, ICLOUD_SHARED_DOMAINS);
+    if (!isSharedICloud || !label || RE_APPLE_OFFICIAL_NAME.test(label)) {
+      for (const rule of SENDER_DOMAIN_RULES) {
+        if (domainEndsWith(domain, rule.domains)) {
+          return rule.brand;
+        }
+      }
+    }
   }
-  const label = (name || '').trim();
+
   if (label) {
     for (const kw of SENDER_NAME_KEYWORDS) {
       if (kw.pattern.test(label)) {

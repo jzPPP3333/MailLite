@@ -290,6 +290,38 @@ func TestExtractOTP(t *testing.T) {
 			text:    "我们收到您的安全验证通知。\n\n用户名：\n\nUser3333\n\n订单号：\n889900",
 			want:    "",
 		},
+		{
+			name:    "GitHub launch code 注册8位验证码与底部确认链接并存提取",
+			subject: "🚀 Your GitHub launch code",
+			text:    "Here's your GitHub launch code!\n\nContinue signing up for GitHub by entering the code below:\n\n17653194\n\nOpen GitHub\n\nNot able to enter the code? Paste the following link into your browser:\nhttps://github.com/account_verifications/confirm/ac70a17c-b34e-4bdf-9479-3abe1ed584c1/17653194",
+			html:    `<div><h1>Here's your GitHub launch code!</h1><p>Continue signing up for GitHub by entering the code below:</p><p style="font-size:32px">17653194</p><a href="https://github.com/login">Open GitHub</a><p>Not able to enter the code? Paste the following link into your browser:<br><a href="https://github.com/account_verifications/confirm/ac70a17c-b34e-4bdf-9479-3abe1ed584c1/17653194">https://github.com/account_verifications/confirm/ac70a17c-b34e-4bdf-9479-3abe1ed584c1/17653194</a></p></div>`,
+			hints:   []string{"chenzijie0511@163.com"},
+			want:    "17653194",
+		},
+		{
+			name:    "HeroSMS 中文 2FA 设置代码提取",
+			subject: "2FA 设置代码",
+			text:    "您好，您的 HeroSMS 账户 2FA 设置代码为：\n\n394812\n\n请在 10 分钟内完成绑定。",
+			want:    "394812",
+		},
+		{
+			name:    "英文 2FA setup code 与输入引导句提取",
+			subject: "Two-factor setup",
+			text:    "Continue setting up 2FA by entering this code:\n\n904182",
+			want:    "904182",
+		},
+		{
+			name:    "技术代码审查邮件含 the code below 与端口号绝不误报为验证码",
+			subject: "Re: [org/repo] Fix HTTP listener (#4829)",
+			text:    "Please review the code below:\nListen on port 8080 with timeout 5000.",
+			want:    "",
+		},
+		{
+			name:    "复合邮件中同时含邮编与优惠码时拒绝干扰并准确提取验证码",
+			subject: "Your signup code",
+			text:    "Promo code: SAVE2026, Zip code: 94043. Your signup code is 618294.",
+			want:    "618294",
+		},
 	}
 
 	for _, tc := range cases {
