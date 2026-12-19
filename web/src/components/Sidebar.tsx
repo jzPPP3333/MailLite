@@ -1199,7 +1199,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               data-dock-item={allowDesktopMorph ? '1' : undefined}
               onClick={() => {
-                const next = resolveSmartMailboxClick(item.key, selectedAccountId);
+                const next = resolveSmartMailboxClick(
+                  item.key,
+                  selectedAccountId,
+                  selectedFilter,
+                  activeFolderId
+                );
                 onSelectFilter(next.filter, next.accountId);
                 onCloseMobile();
               }}

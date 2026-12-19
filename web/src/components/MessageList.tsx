@@ -615,6 +615,9 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     setContactCtxMenu({ anchorX: e.clientX, anchorY: e.clientY, thread });
   };
 
+  const drilledContactKey = isContactListMode
+    ? ''
+    : activeContact?.senderKey || '';
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = 0;
@@ -626,7 +629,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     selectedFilter,
     activeFolder?.id,
     listViewMode,
-    activeContact?.senderKey,
+    drilledContactKey,
   ]);
   useEffect(() => {
     if (!canLoadMore || loading || loadingMore || loadMoreFailed) return;

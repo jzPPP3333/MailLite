@@ -2414,16 +2414,20 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       className="tg-workbench-shell h-dvh w-screen flex overflow-hidden bg-white dark:bg-tg-canvas text-[#1d1d1f] dark:text-tg-text relative"
     >
       <WallpaperStage target="tg-root" resolvedTheme={resolvedTheme} />
-      {/* 顶部 8px 底层外沿拖窗热区：当启用悬浮左岛或双圆角岛外边距时，外沿缝隙同样支持原生拖窗 */}
+      {/* 顶部外沿拖窗热区：当启用悬浮左岛或双圆角岛外边距时，外沿缝隙同样支持原生拖窗 */}
       <div
         aria-hidden="true"
-        className="hidden md:block absolute inset-x-0 top-0 h-2 z-1 desktop-drag-region"
+        className="hidden md:block absolute inset-x-0 top-0 h-3 z-1 desktop-drag-region"
       />
       <div
         className={`tg-left-pane-slot ${
           mobileInRoom && activeChat ? 'hidden' : 'flex'
         } md:flex w-full md:w-auto h-full shrink-0 relative z-25`}
       >
+        <div
+          aria-hidden="true"
+          className="hidden md:block absolute inset-x-0 top-0 h-3 -z-10 desktop-drag-region"
+        />
         <TelegramChatList
           viewMode={viewMode} categoryCounts={categoryCounts}
           folder={folder} customFolders={customFolders} activeFolderId={activeFolderId}
@@ -2508,6 +2512,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         }
         className={`${mobileInRoom && activeChat ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full relative z-10 overflow-hidden`}
       >
+        <div
+          aria-hidden="true"
+          className="hidden md:block absolute inset-x-0 top-0 h-3 -z-10 desktop-drag-region"
+        />
         <TelegramBubbleStream
           activeChat={activeChat}
           otpBotSummary={otpBot}

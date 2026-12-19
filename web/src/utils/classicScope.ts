@@ -2,13 +2,28 @@ import type { Account, MailFilter, OverviewCounts } from '../api/client';
 
 /**
  * 点击左栏「智能信箱」按钮时解析目标筛选作用域：
- * - 若当前已选中某邮箱账号（selectedAccountId > 0），则保留该账号，只按选中账号查看对应信箱；
- * - 若当前未选中账号（selectedAccountId === 0），则按全部邮箱查看对应信箱。
+ * - 点击「全部收件」(filter === 'all')：始终退出单个邮箱限定，回到全局「全部邮箱」(accountId = 0)；
+ * - 点击其他专项智能信箱（未读/验证码/星标/已发送/垃圾邮件）：
+ *   - 若当前已选中某邮箱账号且尚未处于该信箱（或正处于自定义文件夹），则保留该账号查看对应信箱；
+ *   - 若再次点击当前已激活的同一智能信箱，则退出单账号限定回到全部邮箱；
+ *   - 若当前未选中账号（selectedAccountId === 0），则按全部邮箱查看对应信箱。
  */
 export function resolveSmartMailboxClick(
   filter: MailFilter,
-  selectedAccountId: number
+  selectedAccountId: number,
+  currentFilter?: MailFilter,
+  activeFolderId = 0
 ): { filter: MailFilter; accountId: number } {
+  if (filter === 'all') {
+    return { filter: 'all', accountId: 0 };
+  }
+  if (
+    selectedAccountId > 0 &&
+    currentFilter === filter &&
+    activeFolderId === 0
+  ) {
+    return { filter, accountId: 0 };
+  }
   return {
     filter,
     accountId: selectedAccountId > 0 ? selectedAccountId : 0,

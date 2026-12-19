@@ -2103,7 +2103,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     return (
       <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center px-6 pt-[calc(1.25rem+env(safe-area-inset-top,0px))] select-none relative">
         <WallpaperStage target="tg-chat" resolvedTheme={resolvedTheme} />
-        <div className="hidden md:block absolute inset-x-0 top-0 h-13.5 z-10 desktop-drag-region" />
+        <div className="hidden md:block absolute inset-x-0 top-0 h-13.5 z-20 desktop-drag-region" />
 
         {(() => {
           const emptyScopeId = sidebarAccountScopeId ?? accountScopeId;

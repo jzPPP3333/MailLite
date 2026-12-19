@@ -838,10 +838,10 @@ export const TelegramContactInspector: React.FC<
       aria-hidden={!effectiveOpen}
       inert={!effectiveOpen || undefined}
       aria-label={tr('联系人信息侧栏', 'Contact inspector')}
-      className="tg-inspector-floating-drawer flex flex-col select-none overflow-hidden max-md:safe-area-top desktop-no-drag"
+      className="tg-inspector-floating-drawer flex flex-col select-none overflow-hidden max-md:safe-area-top"
     >
       {/* 悬浮抽屉紧凑顶栏：桌面端与左栏等高对称，右上角原位承接会话顶栏的 PanelRight 侧栏开关（免移位连点开/关） */}
-      <div className="tg-inspector-topbar h-13.5 md:h-11 px-3.5 border-b border-black/[0.055] dark:border-white/[0.07] flex items-center justify-between shrink-0">
+      <div className="tg-inspector-topbar h-13.5 md:h-11 px-3.5 border-b border-black/[0.055] dark:border-white/[0.07] flex items-center justify-between shrink-0 desktop-drag-region">
         <span className="text-[11.5px] font-semibold text-[#86868b] dark:text-tg-subtle">
           {isOTPBot || isOfficialFeedbackBot
             ? tr('Bot 详情', 'Bot Info')
@@ -874,7 +874,7 @@ export const TelegramContactInspector: React.FC<
       <div
         ref={inspectorScrollRef}
         onScroll={(e) => markQuietPaneScrolling(e.currentTarget)}
-        className="pane-quiet-scrollbar flex-1 min-h-0 overflow-y-auto px-3.5 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] space-y-4"
+        className="pane-quiet-scrollbar flex-1 min-h-0 overflow-y-auto px-3.5 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] space-y-4 desktop-no-drag"
       >
         {/* 紧凑精致的身份 Hero 磨砂头卡：横向头像 + 标题区 + 右侧备注微按钮，底部数字指标行 */}
         <div className="tg-inspector-hero-card">
