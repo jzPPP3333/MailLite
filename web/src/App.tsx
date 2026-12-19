@@ -856,6 +856,13 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   useMailboxSSE({
     onConnectionChange: setSseConnected,
+    onReconnect: () => {
+      clearWarmWorkbenchCache();
+      detailCacheRef.current.clear();
+      clearClassicThreadCache();
+      void loadOverview(filterRef.current.selectedAccountId);
+      loadMessagesRef.current(true, 0, true).catch(() => null);
+    },
     onOverviewCounts: (nextGlobalCounts) => {
       setCounts(nextGlobalCounts);
       if (filterRef.current.selectedAccountId > 0) {

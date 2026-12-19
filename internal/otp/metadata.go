@@ -404,7 +404,11 @@ func Diagnose(subject, textBody, htmlBody, fromAddr string, recipientHints ...st
 	subject = truncateUTF8Bytes(subject, 4*1024)
 	textBody = truncateUTF8Bytes(textBody, maxOTPTextScanBytes)
 	htmlBody = truncateUTF8Bytes(htmlBody, maxOTPHTMLScanBytes)
-	excludedMap := collectExcludedTokens(subject, textBody, htmlBody, recipientHints...)
+	plainFromHTML := ""
+	if strings.TrimSpace(htmlBody) != "" {
+		plainFromHTML = truncateUTF8Bytes(HTMLToPlainText(htmlBody), maxOTPTextScanBytes)
+	}
+	excludedMap := collectExcludedTokens(subject, textBody, plainFromHTML, recipientHints...)
 
 	excludedList := make([]string, 0, len(excludedMap))
 	for k := range excludedMap {
@@ -418,8 +422,8 @@ func Diagnose(subject, textBody, htmlBody, fromAddr string, recipientHints ...st
 		effectiveText = ""
 	}
 	cleanText := sanitizeText(effectiveText)
-	if strings.TrimSpace(htmlBody) != "" {
-		cleanHTML := sanitizeHTML(htmlBody)
+	if plainFromHTML != "" {
+		cleanHTML := sanitizeText(plainFromHTML)
 		if cleanText == "" {
 			cleanText = cleanHTML
 		} else if cleanHTML != "" && cleanHTML != cleanText {
@@ -457,6 +461,12 @@ func Diagnose(subject, textBody, htmlBody, fromAddr string, recipientHints ...st
 			} else if c := scoreWindowCandidates(cleanText, false, excludedMap); c != "" {
 				code = c
 				tier = "body_window_tier3"
+			} else if cleanSubj != "" && cleanText != "" && reKeywordsGate.MatchString(cleanSubj) {
+				headCombined := cleanSubj + "\n" + truncateUTF8Runes(cleanText, 160)
+				if c := scoreWindowCandidates(headCombined, false, excludedMap); c != "" {
+					code = c
+					tier = "subject_body_cross_window_tier4"
+				}
 			}
 		}
 	}

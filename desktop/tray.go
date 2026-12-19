@@ -164,8 +164,11 @@ func (c *DesktopController) refreshTrayMenu() {
 	}
 
 	menu.Add(tr("打开「验证码速递 Bot」", "Open OTP Express Bot")).OnClick(func(_ *application.Context) {
-		c.openMainWindowAtRoute("/tg")
-		c.emitHostNavigate(map[string]any{"route": "/tg", "chat": "otp_bot"})
+		c.openMainWindowAtRoute("/tg?chat=otp")
+		go func() {
+			time.Sleep(250 * time.Millisecond)
+			c.emitHostNavigate(map[string]any{"route": "/tg", "chat": "otp_bot"})
+		}()
 	})
 
 	menu.Add(tr("立即同步全部邮箱", "Sync All Mailboxes Now")).OnClick(func(_ *application.Context) {

@@ -156,8 +156,8 @@ func (c *DesktopController) startBackendLocked() error {
 	probeURL := fmt.Sprintf("http://127.0.0.1:%d", localPort)
 	if info, ok := probeLocalMailLiteHealth(probeURL); ok {
 		if sameCanonicalDir(info.DataDir, targetDir) {
-			log.Printf("[desktop] 检测到同目录 MailLite 服务已在 :%d 运行，自动进入「本地附着模式」避免双 IMAP 与 SQLite 争锁", localPort)
-			return c.startAttachBackend(probeURL, localPort, targetDir)
+			log.Printf("[desktop] 检测到同目录 MailLite 服务已在 :%d 运行 (version=%s)，自动进入「本地附着模式」避免双 IMAP 与 SQLite 争锁", localPort, info.Version)
+			return c.startAttachBackend(probeURL, localPort, targetDir, info.Version)
 		}
 		if strings.TrimSpace(info.DataDir) == "" {
 			legacyOnPort = true
@@ -276,12 +276,22 @@ func (c *DesktopController) startInProcessBackend(preferredPort int, dataDir str
 	return nil
 }
 
-func (c *DesktopController) startAttachBackend(upstreamURL string, port int, dataDir string) error {
+func (c *DesktopController) startAttachBackend(upstreamURL string, port int, dataDir string, upstreamVersion ...string) error {
 	px, err := startLocalHostProxy(upstreamURL, c, false)
 	if err != nil {
 		return err
 	}
 	cancelWatcher := c.startBackgroundSSEWatcher(upstreamURL, px)
+
+	upVer := ""
+	if len(upstreamVersion) > 0 {
+		upVer = updater.NormalizeTag(strings.TrimSpace(upstreamVersion[0]))
+	}
+	curVer := updater.NormalizeTag(config.Version)
+	notice := fmt.Sprintf("已智能附着到本机已有后台 MailLite 服务 (127.0.0.1:%d)，避免重复建立 IMAP 连接与数据库锁竞争", port)
+	if upVer != "" && curVer != "" && upVer != "dev" && curVer != "dev" && upVer != "v0.0.0" && curVer != "v0.0.0" && upVer != curVer {
+		notice = fmt.Sprintf("检测到本机后台服务版本 (%s) 与当前桌面端 (%s) 不一致，收信与验证码提取实际由 :%d 后台服务执行；建议重启后台守护服务以应用最新规则", upVer, curVer, port)
+	}
 
 	c.mu.Lock()
 	c.activeMode = "attach"
@@ -291,9 +301,11 @@ func (c *DesktopController) startAttachBackend(upstreamURL string, port int, dat
 	c.backendBaseURL = upstreamURL
 	c.activePort = port
 	c.activeDataDir = dataDir
-	c.attachedNotice = fmt.Sprintf("已智能附着到本机已有后台 MailLite 服务 (127.0.0.1:%d)，避免重复建立 IMAP 连接与数据库锁竞争", port)
+	c.attachedNotice = notice
 	c.cancelWatcher = cancelWatcher
 	c.mu.Unlock()
+
+	go c.seedInitialTrayCountersFromUpstream(upstreamURL, px)
 	return nil
 }
 
@@ -315,6 +327,8 @@ func (c *DesktopController) startRemoteBackend(remoteURL string) error {
 	c.attachedNotice = fmt.Sprintf("当前连接远程 MailLite 服务器：%s", remoteURL)
 	c.cancelWatcher = cancelWatcher
 	c.mu.Unlock()
+
+	go c.seedInitialTrayCountersFromUpstream(remoteURL, px)
 	return nil
 }
 
@@ -394,8 +408,55 @@ func (c *DesktopController) seedInitialTrayCountersFromStore(st *store.Store) {
 	if counts, err := st.GetOverviewCounts(); err == nil {
 		c.updateUnreadCount(counts.Unread)
 	}
-	if otpSummary, err := st.GetOTPBotSummary(0); err == nil && otpSummary.LastOTPCode != "" {
-		c.recordLatestOTP(otpSummary.LastOTPCode, otpSummary.LastSenderName, otpSummary.LastVerifyURL, 0)
+	if otpSummary, err := st.GetOTPBotSummary(0); err == nil && otpSummary.LastOTPCode != "" && otpSummary.LastReceivedAt != nil {
+		if time.Since(*otpSummary.LastReceivedAt) <= 30*time.Minute {
+			c.recordLatestOTPAt(otpSummary.LastOTPCode, otpSummary.LastSenderName, otpSummary.LastVerifyURL, otpSummary.LastMessageID, *otpSummary.LastReceivedAt)
+		}
+	}
+}
+
+func (c *DesktopController) seedInitialTrayCountersFromUpstream(baseURL string, px *localHostProxy) {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return
+	}
+	client := &http.Client{Timeout: 4 * time.Second}
+
+	doGet := func(path string, dst any) bool {
+		req, err := http.NewRequest(http.MethodGet, base+path, nil)
+		if err != nil {
+			return false
+		}
+		if px != nil {
+			if ck := px.UpstreamAuthCookie(); ck != nil {
+				req.AddCookie(ck)
+			}
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return false
+		}
+		return json.NewDecoder(resp.Body).Decode(dst) == nil
+	}
+
+	var ov struct {
+		Counts store.OverviewCounts `json:"counts"`
+	}
+	if doGet("/api/overview", &ov) {
+		c.updateUnreadCount(ov.Counts.Unread)
+	}
+
+	var tgResp struct {
+		OTPBot store.OTPBotSummary `json:"otp_bot"`
+	}
+	if doGet("/api/tg/threads?limit=1", &tgResp) && tgResp.OTPBot.LastOTPCode != "" && tgResp.OTPBot.LastReceivedAt != nil {
+		if time.Since(*tgResp.OTPBot.LastReceivedAt) <= 30*time.Minute {
+			c.recordLatestOTPAt(tgResp.OTPBot.LastOTPCode, tgResp.OTPBot.LastSenderName, tgResp.OTPBot.LastVerifyURL, tgResp.OTPBot.LastMessageID, *tgResp.OTPBot.LastReceivedAt)
+		}
 	}
 }
 
@@ -488,9 +549,16 @@ func (c *DesktopController) updateUnreadCount(unread int) {
 }
 
 func (c *DesktopController) recordLatestOTP(code, sender, verifyURL string, msgID int64) {
+	c.recordLatestOTPAt(code, sender, verifyURL, msgID, time.Now())
+}
+
+func (c *DesktopController) recordLatestOTPAt(code, sender, verifyURL string, msgID int64, receivedAt time.Time) {
 	code = strings.TrimSpace(code)
 	if code == "" {
 		return
+	}
+	if receivedAt.IsZero() {
+		receivedAt = time.Now()
 	}
 	c.mu.Lock()
 	c.latestOTP = latestOTPCache{
@@ -498,7 +566,7 @@ func (c *DesktopController) recordLatestOTP(code, sender, verifyURL string, msgI
 		Sender:     strings.TrimSpace(sender),
 		VerifyURL:  strings.TrimSpace(verifyURL),
 		MessageID:  msgID,
-		ReceivedAt: time.Now(),
+		ReceivedAt: receivedAt,
 	}
 	c.mu.Unlock()
 	c.refreshTrayMenu()

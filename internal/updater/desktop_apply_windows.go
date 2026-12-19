@@ -21,7 +21,7 @@ func applyDesktopPackage(pkgPath string, rt RuntimeInfo, dataDir string) (restar
 		}
 		expectedBin := "MailLite.exe"
 		if strings.EqualFold(rt.Edition, "lite") {
-			expectedBin = "MailLite-Lite.exe"
+			expectedBin = "MailLite-OnlyIn.exe"
 		}
 		binBytes, exErr := extractVerifiedBinary(rawBytes, filepath.Base(pkgPath), expectedBin)
 		if exErr != nil {

@@ -132,7 +132,8 @@ export function parseInitialChatFromLocation(): {
   }
   const q = new URLSearchParams(window.location.search);
   const mobileInRoom = Boolean(q.get('chat') || q.get('sender') || q.get('channel'));
-  if (q.get('chat') === 'otp') {
+  const chatParam = (q.get('chat') || '').trim().toLowerCase();
+  if (chatParam === 'otp' || chatParam === 'otp_bot') {
     return { activeChat: { kind: 'otp_bot' }, mobileInRoom };
   }
   const chId = Number(q.get('channel') || 0);

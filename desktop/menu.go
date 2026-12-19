@@ -2,6 +2,7 @@ package main
 
 import (
 	"runtime"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
@@ -52,8 +53,11 @@ func (c *DesktopController) installAppMenu() {
 		c.openMainWindowAtRoute("/")
 	})
 	viewMenu.Add(tr("验证码速递 Bot", "OTP Express Bot")).SetAccelerator("CmdOrCtrl+3").OnClick(func(_ *application.Context) {
-		c.openMainWindowAtRoute("/tg")
-		c.emitHostNavigate(map[string]any{"route": "/tg", "chat": "otp_bot"})
+		c.openMainWindowAtRoute("/tg?chat=otp")
+		go func() {
+			time.Sleep(250 * time.Millisecond)
+			c.emitHostNavigate(map[string]any{"route": "/tg", "chat": "otp_bot"})
+		}()
 	})
 	viewMenu.AddSeparator()
 	viewMenu.Add(tr("立即同步全部邮箱", "Sync All Mailboxes")).SetAccelerator("CmdOrCtrl+Shift+S").OnClick(func(_ *application.Context) {

@@ -15,6 +15,7 @@ import { WallpaperStage } from '../components/WallpaperStage';
 import { IS_LITE_EDITION } from '../edition';
 import { AnimatedFloatingPresence, useRetainedValue } from '../hooks/useAnimeMotion';
 import {
+  clearWarmWorkbenchCache,
   notifyBootDataReady,
   readWarmDefaultMessages,
   readWarmDefaultTGThreads,
@@ -1414,6 +1415,15 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   useMailboxSSE({
     onConnectionChange: setSseConnected,
+    onReconnect: () => {
+      clearWarmWorkbenchCache();
+      streamCacheRef.current.clear();
+      const cur = runtimeRef.current;
+      cur.loadThreads(true);
+      if (cur.activeChat && !cur.debouncedChatSearch) {
+        cur.loadChatMessages(cur.activeChat, true, 0, true).catch(() => null);
+      }
+    },
     onOverviewCounts: setCounts,
     onAccountUpdated: (updated) => {
       setAccounts((prev) => upsertAccountInList(prev, updated));
@@ -2190,7 +2200,11 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         setComposeInitialFiles([]);
         setComposeOpen(true);
       }
-      if (payload.chat === 'otp_bot') {
+      const isOTPBotTarget =
+        payload.chat === 'otp_bot' ||
+        payload.chat === 'otp' ||
+        (typeof payload.route === 'string' && /[?&]chat=otp(?:_bot)?\b/i.test(payload.route));
+      if (isOTPBotTarget) {
         setRoomAccountScopeId(viewMode === 'channel' ? 0 : accountScopeId);
         setActiveChat({ kind: 'otp_bot' });
         setMobileInRoom(true);
