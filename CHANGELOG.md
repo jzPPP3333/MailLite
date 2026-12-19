@@ -8,6 +8,32 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.17] - 2026-12-20
+
+### 更新说明（简体中文）
+
+#### 新增与改进
+- **全局交互动效、冷启动过渡与双向视图切换**：为模态框、抽屉、菜单与悬浮提示接入弹簧进退场动画及连续分段滑块；新增冷启动品牌舞台、跨工作台内存热快照以及 `/` 与 `/tg` 双向反向切换过渡。
+- **TeleMail 验证码速递 Bot 独立置顶与列表混排**：`/tg` 支持将 `@otp_bot` 独立置顶到顶部托盘，取消置顶时按最新收码时间自动归入常规会话列表并支持各模式排序与键盘上下导航。
+- **验证码提取扩展与隐私中继品牌解包**：新增对 GitHub 8 位启动码、双因素设置码及多语种分组验证码的识别，解包 iCloud 隐藏邮件地址与 DuckDuckGo 中继真实品牌，并补齐 Windows/Linux 守护模式系统通知与自动复制。
+
+#### 问题修复
+- **增强非标准 MIME 邮件解析与 SSE 重连状态同步**：修复无填充 Base64 尾块、含裸等号或超长单行的 Quoted-Printable 邮件截断丢失验证码的问题，并在 SSE 断线重连后自动刷新概览与列表状态。
+- **修复桌面通知跳转、窗口顶栏拖拽与长邮件收起锚定**：保持点击系统通知时的当前视图偏好，修复 Windows 覆盖安装文件锁与 `attach` 模式版本提示；补齐空态和右侧抽屉顶栏拖拽热区、三栏单邮箱退出及长邮件收起视口锚定。
+
+### What's New (English)
+
+#### Added & Changed
+- **Fluid UI Motion, Boot Stage & Bidirectional View Switch**: Added spring enter/exit transitions and sliding pill indicators across modals, drawers, menus, and toasts, plus a boot stage, warm snapshots, and directional transitions between `/` and `/tg`.
+- **Independent Pinning & List Placement for `@otp_bot`**: Supported pinning or unpinning `@otp_bot` in `/tg` so it either stays in the pinned strip or sorts inline with regular chats by latest code time with keyboard navigation.
+- **Broader OTP Extraction & Relay Brand Unwrapping**: Added extraction for GitHub launch codes, 2FA setup codes, and multilingual grouped codes, unwrapped iCloud Hide My Email and DuckDuckGo relay brands, and added Windows/Linux CLI notifications.
+
+#### Fixed
+- **Lenient MIME Decoding & SSE Reconnect State Sync**: Repaired unpadded Base64 blocks and bare-equals or ultra-long Quoted-Printable lines so trailing OTP codes are preserved, and refreshed inbox caches automatically after SSE reconnects.
+- **Notification Routing, Topbar Dragging & Collapse Anchoring**: Preserved the active `/` or `/tg` view when clicking notifications, fixed Windows installer file locks, and restored topbar drag regions, All-Inbox exit, and long-mail collapse anchoring.
+
+---
+
 ## [v1.3.16] - 2026-12-18
 
 ### 更新说明（简体中文）
