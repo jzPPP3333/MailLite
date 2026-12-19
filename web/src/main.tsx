@@ -16,7 +16,13 @@ import { useGlobalPrivacyMaskShortcut } from './hooks/usePrivacyMask';
 import { getCurrentLocale, I18nProvider, useI18n } from './i18n';
 import { initPlatformBridge, onHostNavigate, syncHostRoute } from './platform/bridge';
 import { TelegramApp } from './tg/TelegramApp';
-import { canRunRichMotion, safeRevertAnimations } from './utils/animeMotion';
+import {
+  buildWorkbenchFallbackPlan,
+  buildWorkbenchIrisPlan,
+  canRunRichMotion,
+  resolveWorkbenchDirection,
+  safeRevertAnimations,
+} from './utils/animeMotion';
 import { applyPrivacyMaskDomAttrs, readPrivacyMaskPrefs } from './utils/privacyPrefs';
 import './index.css';
 
@@ -152,10 +158,34 @@ const RootRouter: React.FC = () => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const stageAnimRef = useRef<WAAPIAnimation | null>(null);
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const vtSeqRef = useRef<number>(0);
+  const vtAnimsRef = useRef<Animation[]>([]);
   const lastOriginRef = useRef<{ x: number; y: number; ts: number } | null>(null);
+
+  const cancelActiveVTAnimations = useCallback((anims?: Animation[]) => {
+    const list = anims ?? vtAnimsRef.current;
+    for (const anim of list) {
+      try {
+        anim.cancel();
+      } catch {
+        // 忽略已释放动画实例
+      }
+    }
+    if (!anims || anims === vtAnimsRef.current) {
+      vtAnimsRef.current = [];
+    } else {
+      vtAnimsRef.current = vtAnimsRef.current.filter((a) => !anims.includes(a));
+    }
+  }, []);
 
   const { tr } = useI18n();
   useGlobalPrivacyMaskShortcut();
+
+  useEffect(() => {
+    return () => {
+      cancelActiveVTAnimations();
+    };
+  }, [cancelActiveVTAnimations]);
 
   // 捕获最近一次指针/按钮触发坐标，用于 `/` ⇄ `/tg` ViewTransition 光学光圈揭幕定位
   useEffect(() => {
@@ -196,91 +226,121 @@ const RootRouter: React.FC = () => {
     el.style.opacity = '';
   }, []);
 
-  const triggerWorkbenchSwitch = useCallback((nextIsTG: boolean) => {
-    const prevIsTG = isTGRef.current;
-    if (prevIsTG === nextIsTG) return;
-    isTGRef.current = nextIsTG;
+  const triggerWorkbenchSwitch = useCallback(
+    (nextIsTG: boolean, options?: { preferIris?: boolean }) => {
+      const prevIsTG = isTGRef.current;
+      if (prevIsTG === nextIsTG) return;
+      isTGRef.current = nextIsTG;
 
-    if (!canRunRichMotion()) {
-      lastOriginRef.current = null;
-      setIsTG(nextIsTG);
-      return;
-    }
-
-    const now = performance.now();
-    const recentOrigin =
-      lastOriginRef.current && now - lastOriginRef.current.ts <= 650
-        ? lastOriginRef.current
-        : null;
-    lastOriginRef.current = null;
-
-    const docWithVT = document as Document & {
-      startViewTransition?: (cb: () => void) => ViewTransitionLike;
-    };
-    const isMacDesktopWebView =
-      document.documentElement.classList.contains('maillite-desktop-macos');
-
-    if (typeof docWithVT.startViewTransition === 'function' && !isMacDesktopWebView) {
-      const supportsClipCircle =
-        typeof CSS !== 'undefined' &&
-        typeof CSS.supports === 'function' &&
-        CSS.supports('clip-path', 'circle(50% at 50% 50%)');
-      const useIrisReveal = Boolean(recentOrigin && supportsClipCircle);
-
-      try {
-        document.documentElement.setAttribute(
-          'data-mh-workbench-vt',
-          useIrisReveal ? 'iris' : 'fade'
-        );
-        const vt = docWithVT.startViewTransition(() => {
-          try {
-            flushSync(() => {
-              setIsTG(nextIsTG);
-            });
-          } catch {
-            setIsTG(nextIsTG);
-          }
-        });
-
-        if (useIrisReveal && recentOrigin && vt.ready) {
-          const vw = window.innerWidth || 1440;
-          const vh = window.innerHeight || 900;
-          const ox = Math.round(Math.min(vw, Math.max(0, recentOrigin.x)));
-          const oy = Math.round(Math.min(vh, Math.max(0, recentOrigin.y)));
-          const maxR = Math.ceil(
-            Math.hypot(Math.max(ox, vw - ox), Math.max(oy, vh - oy)) + 24
-          );
-          void vt.ready
-            .then(() => {
-              document.documentElement.animate(
-                {
-                  clipPath: [
-                    `circle(20px at ${ox}px ${oy}px)`,
-                    `circle(${maxR}px at ${ox}px ${oy}px)`,
-                  ],
-                },
-                {
-                  duration: 300,
-                  easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-                  pseudoElement: '::view-transition-new(root)',
-                }
-              );
-            })
-            .catch(() => undefined);
-        }
-
-        void vt.finished.finally(() => {
-          document.documentElement.removeAttribute('data-mh-workbench-vt');
-        });
+      if (!canRunRichMotion()) {
+        lastOriginRef.current = null;
+        setIsTG(nextIsTG);
         return;
-      } catch {
-        document.documentElement.removeAttribute('data-mh-workbench-vt');
       }
-    }
 
-    setIsTG(nextIsTG);
-    setFallbackSwitchSeq((s) => s + 1);
-  }, []);
+      const preferIris = options?.preferIris ?? true;
+      const now = performance.now();
+      const recentOrigin =
+        preferIris &&
+        lastOriginRef.current &&
+        now - lastOriginRef.current.ts <= 650
+          ? lastOriginRef.current
+          : null;
+      lastOriginRef.current = null;
+
+      const docWithVT = document as Document & {
+        startViewTransition?: (cb: () => void) => ViewTransitionLike;
+      };
+      const isMacDesktopWebView =
+        document.documentElement.classList.contains('maillite-desktop-macos');
+
+      if (typeof docWithVT.startViewTransition === 'function' && !isMacDesktopWebView) {
+        const supportsClipCircle =
+          typeof CSS !== 'undefined' &&
+          typeof CSS.supports === 'function' &&
+          CSS.supports('clip-path', 'circle(50% at 50% 50%)');
+        const useIrisReveal = Boolean(recentOrigin && supportsClipCircle);
+        const direction = resolveWorkbenchDirection(nextIsTG);
+        const mySeq = ++vtSeqRef.current;
+        const myAnims: Animation[] = [];
+        // 启动新一轮 ViewTransition 前立即撤销上一轮挂在 documentElement 上的 fill:forwards 伪元素动画，
+        // 防止上一轮 to-classic 的 ::view-transition-old(root) circle(0px) 残留导致下一轮底层旧视图首帧被裁空
+        cancelActiveVTAnimations();
+
+        try {
+          document.documentElement.setAttribute(
+            'data-mh-workbench-vt',
+            useIrisReveal ? 'iris' : 'fade'
+          );
+          document.documentElement.setAttribute('data-mh-workbench-dir', direction);
+          const vt = docWithVT.startViewTransition(() => {
+            try {
+              flushSync(() => {
+                setIsTG(nextIsTG);
+              });
+            } catch {
+              setIsTG(nextIsTG);
+            }
+          });
+
+          if (useIrisReveal && recentOrigin && vt.ready) {
+            const plan = buildWorkbenchIrisPlan({
+              nextIsTG,
+              originX: recentOrigin.x,
+              originY: recentOrigin.y,
+              viewportWidth: window.innerWidth || 1440,
+              viewportHeight: window.innerHeight || 900,
+            });
+            const readyPromise = vt.ready;
+            void (async () => {
+              try {
+                await readyPromise;
+                if (mySeq !== vtSeqRef.current) return;
+                for (const layer of plan.layers) {
+                  const anim = document.documentElement.animate(layer.keyframes, {
+                    duration: layer.durationMs,
+                    delay: layer.delayMs ?? 0,
+                    easing: layer.easing,
+                    fill: 'forwards',
+                    pseudoElement: layer.pseudoElement,
+                  });
+                  myAnims.push(anim);
+                  vtAnimsRef.current.push(anim);
+                }
+              } catch {
+                // 旧过渡在就绪前被新切换中断时安全忽略
+              }
+            })();
+          }
+
+          void (async () => {
+            try {
+              await vt.finished;
+            } catch {
+              // 快速连点跳过旧 ViewTransition 时会产生预期内的 AbortError，静默吸收避免未捕获拒绝报错
+            } finally {
+              cancelActiveVTAnimations(myAnims);
+              if (mySeq === vtSeqRef.current) {
+                document.documentElement.removeAttribute('data-mh-workbench-vt');
+                document.documentElement.removeAttribute('data-mh-workbench-dir');
+              }
+            }
+          })();
+          return;
+        } catch {
+          cancelActiveVTAnimations(myAnims);
+          if (mySeq === vtSeqRef.current) {
+            document.documentElement.removeAttribute('data-mh-workbench-vt');
+            document.documentElement.removeAttribute('data-mh-workbench-dir');
+          }
+        }
+      }
+
+      setIsTG(nextIsTG);
+      setFallbackSwitchSeq((s) => s + 1);
+    },
+    [cancelActiveVTAnimations]
+  );
 
   // 不支持 ViewTransition 或 macOS WKWebView 沙箱模式下的单实例合成器显影兜底（结束与中断严格 revert 归零内联样式）
   useLayoutEffect(() => {
@@ -309,12 +369,13 @@ const RootRouter: React.FC = () => {
       clearStageInlineStyles();
     };
 
-    settleTimerRef.current = setTimeout(settleCleanly, 240);
+    const plan = buildWorkbenchFallbackPlan(isTG);
+    settleTimerRef.current = setTimeout(settleCleanly, plan.settleSafetyMs);
     stageAnimRef.current = waapi.animate(stageEl, {
-      opacity: [0.76, 1],
-      transform: [isTG ? 'scale(0.992)' : 'scale(1.008)', 'scale(1)'],
-      duration: 185,
-      ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
+      opacity: plan.opacity,
+      transform: plan.transform,
+      duration: plan.durationMs,
+      ease: plan.easing,
       onComplete: () => {
         if (settleTimerRef.current) {
           clearTimeout(settleTimerRef.current);
@@ -379,7 +440,7 @@ const RootRouter: React.FC = () => {
     }
 
     const onPopState = () => {
-      triggerWorkbenchSwitch(detectIsTelegramRoute());
+      triggerWorkbenchSwitch(detectIsTelegramRoute(), { preferIris: false });
     };
     // 兼容 Safari / Safari Web App (Add to Dock)：当阅读器不可用并透传 ⌘⇧R 时，按用户直觉执行刷新
     const onCaptureKeyDown = (ev: KeyboardEvent) => {
@@ -404,7 +465,11 @@ const RootRouter: React.FC = () => {
   }, [isTG, tr, triggerWorkbenchSwitch]);
 
   const navigateTo = useCallback(
-    (targetPath: '/' | '/tg', searchQuery = '') => {
+    (
+      targetPath: '/' | '/tg',
+      searchQuery = '',
+      options?: { preferIris?: boolean }
+    ) => {
       const targetUi = targetPath === '/tg' ? 'tg' : 'classic';
       const nextIsTG = targetPath === '/tg';
       savePreferredUI(targetUi);
@@ -422,7 +487,7 @@ const RootRouter: React.FC = () => {
       } else {
         window.history.replaceState({ mhUi: targetUi }, '', fullUrl);
       }
-      triggerWorkbenchSwitch(nextIsTG);
+      triggerWorkbenchSwitch(nextIsTG, options);
     },
     [triggerWorkbenchSwitch]
   );
@@ -460,7 +525,7 @@ const RootRouter: React.FC = () => {
       }
 
       if (targetPath) {
-        navigateTo(targetPath, params.toString());
+        navigateTo(targetPath, params.toString(), { preferIris: false });
       }
     });
   }, [navigateTo]);

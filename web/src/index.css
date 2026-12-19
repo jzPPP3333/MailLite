@@ -6598,44 +6598,86 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-se
   overflow: hidden;
 }
 
-/* 4. 顶层双工作台（经典三栏 `/` ⇄ TeleMail `/tg`）View Transitions 光学揭幕与叠化 */
+/* 4. 顶层双工作台（经典三栏 `/` ⇄ TeleMail `/tg`）双向对称 View Transitions 光学揭幕与推进叠化 */
+html[data-mh-workbench-vt='iris']::view-transition-group(root),
 html[data-mh-workbench-vt='iris']::view-transition-old(root),
 html[data-mh-workbench-vt='iris']::view-transition-new(root) {
   animation: none;
   mix-blend-mode: normal;
 }
-html[data-mh-workbench-vt='iris']::view-transition-old(root) {
+/* 经典三栏 → /tg：新视图置于顶层自触发点向外光圈展开揭幕 */
+html[data-mh-workbench-vt='iris'][data-mh-workbench-dir='to-tg']::view-transition-old(root),
+html[data-mh-workbench-vt='iris']:not([data-mh-workbench-dir])::view-transition-old(root) {
   z-index: 1;
 }
-html[data-mh-workbench-vt='iris']::view-transition-new(root) {
+html[data-mh-workbench-vt='iris'][data-mh-workbench-dir='to-tg']::view-transition-new(root),
+html[data-mh-workbench-vt='iris']:not([data-mh-workbench-dir])::view-transition-new(root) {
   z-index: 2;
 }
-html[data-mh-workbench-vt='fade']::view-transition-old(root) {
-  animation: mhWorkbenchFadeOut 165ms cubic-bezier(0.32, 0.72, 0, 1) both;
+/* /tg → 经典三栏：旧视图置于顶层向触发点反向收拢，显露底层经典三栏 */
+html[data-mh-workbench-vt='iris'][data-mh-workbench-dir='to-classic']::view-transition-old(root) {
+  z-index: 2;
 }
-html[data-mh-workbench-vt='fade']::view-transition-new(root) {
-  animation: mhWorkbenchFadeIn 215ms cubic-bezier(0.22, 1, 0.36, 1) both;
+html[data-mh-workbench-vt='iris'][data-mh-workbench-dir='to-classic']::view-transition-new(root) {
+  z-index: 1;
+}
+/* 无点击原点（命令面板键盘触发、浏览器前进/后退等）：双向对称水平推进叠化 */
+html[data-mh-workbench-vt='fade'][data-mh-workbench-dir='to-tg']::view-transition-old(root),
+html[data-mh-workbench-vt='fade']:not([data-mh-workbench-dir])::view-transition-old(root) {
+  animation: mhWorkbenchOutLeft 185ms cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+html[data-mh-workbench-vt='fade'][data-mh-workbench-dir='to-tg']::view-transition-new(root),
+html[data-mh-workbench-vt='fade']:not([data-mh-workbench-dir])::view-transition-new(root) {
+  animation: mhWorkbenchInFromRight 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+html[data-mh-workbench-vt='fade'][data-mh-workbench-dir='to-classic']::view-transition-old(root) {
+  animation: mhWorkbenchOutRight 175ms cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+html[data-mh-workbench-vt='fade'][data-mh-workbench-dir='to-classic']::view-transition-new(root) {
+  animation: mhWorkbenchInFromLeft 225ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-@keyframes mhWorkbenchFadeOut {
+@keyframes mhWorkbenchOutLeft {
   from {
     opacity: 1;
-    transform: scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
   }
   to {
     opacity: 0;
-    transform: scale(0.992);
+    transform: translate3d(-18px, 0, 0) scale(0.992);
   }
 }
 
-@keyframes mhWorkbenchFadeIn {
+@keyframes mhWorkbenchInFromRight {
   from {
     opacity: 0;
-    transform: scale(1.006);
+    transform: translate3d(22px, 0, 0) scale(1.004);
   }
   to {
     opacity: 1;
-    transform: scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes mhWorkbenchOutRight {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(18px, 0, 0) scale(0.992);
+  }
+}
+
+@keyframes mhWorkbenchInFromLeft {
+  from {
+    opacity: 0;
+    transform: translate3d(-22px, 0, 0) scale(1.004);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
@@ -6668,8 +6710,8 @@ html[data-mh-workbench-vt='fade']::view-transition-new(root) {
     transform: none !important;
   }
   .tg-fresh-bubble-enter,
-  html[data-mh-workbench-vt='fade']::view-transition-old(root),
-  html[data-mh-workbench-vt='fade']::view-transition-new(root) {
+  html[data-mh-workbench-vt]::view-transition-old(root),
+  html[data-mh-workbench-vt]::view-transition-new(root) {
     animation: none !important;
   }
 }

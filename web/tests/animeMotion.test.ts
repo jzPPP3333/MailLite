@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import type { JSAnimation, WAAPIAnimation } from 'animejs';
 import {
   ANIME_SPRINGS,
+  buildWorkbenchFallbackPlan,
+  buildWorkbenchIrisPlan,
   canRunBrowserAnimation,
   prefersReducedMotion,
   resetRapidRepeatChannelForTest,
+  resolveWorkbenchDirection,
   runModalEnterAnimation,
   runModalExitAnimation,
   runPaperRevealAnimation,
@@ -201,4 +204,65 @@ await (async () => {
   assert.equal(readWarmDefaultMessages(), null);
   assert.equal(readWarmDefaultTGThreads(), null);
   assert.equal(readWarmPresets()?.length, 1);
+
+  // 7. 顶层双工作台（经典三栏 `/` ⇄ TeleMail `/tg`）双向对称过渡规划
+  assert.equal(resolveWorkbenchDirection(true), 'to-tg');
+  assert.equal(resolveWorkbenchDirection(false), 'to-classic');
+
+  const irisToTG = buildWorkbenchIrisPlan({
+    nextIsTG: true,
+    originX: -12,
+    originY: 42,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+  });
+  assert.equal(irisToTG.direction, 'to-tg');
+  assert.equal(irisToTG.originX, 0);
+  assert.equal(irisToTG.originY, 42);
+  assert.equal(irisToTG.layers[0]?.pseudoElement, '::view-transition-new(root)');
+  assert.equal(
+    irisToTG.layers[0]?.keyframes[0]?.clipPath,
+    'circle(8px at 0px 42px)'
+  );
+  assert.equal(
+    irisToTG.layers[0]?.keyframes[1]?.clipPath,
+    `circle(${irisToTG.maxRadius}px at 0px 42px)`
+  );
+  assert.equal(irisToTG.layers[1]?.pseudoElement, '::view-transition-new(root)');
+  assert.deepEqual(irisToTG.layers[1]?.keyframes, [{ opacity: 0 }, { opacity: 1 }]);
+  assert.equal(irisToTG.layers[2]?.pseudoElement, '::view-transition-old(root)');
+
+  const irisToClassic = buildWorkbenchIrisPlan({
+    nextIsTG: false,
+    originX: 300,
+    originY: 28,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+  });
+  assert.equal(irisToClassic.direction, 'to-classic');
+  assert.equal(irisToClassic.layers[0]?.pseudoElement, '::view-transition-old(root)');
+  assert.equal(
+    irisToClassic.layers[0]?.keyframes[0]?.clipPath,
+    `circle(${irisToClassic.maxRadius}px at 300px 28px)`
+  );
+  assert.equal(
+    irisToClassic.layers[0]?.keyframes[1]?.clipPath,
+    'circle(0px at 300px 28px)'
+  );
+  // 退出收拢应略快于进入展开，且尾段淡出与主时长严格对齐
+  assert.ok(irisToClassic.layers[0]!.durationMs < irisToTG.layers[0]!.durationMs);
+  assert.equal(
+    (irisToClassic.layers[1]!.delayMs ?? 0) + irisToClassic.layers[1]!.durationMs,
+    irisToClassic.layers[0]!.durationMs
+  );
+  assert.equal(irisToClassic.layers[2]?.pseudoElement, '::view-transition-new(root)');
+
+  const fallbackToTG = buildWorkbenchFallbackPlan(true);
+  const fallbackToClassic = buildWorkbenchFallbackPlan(false);
+  assert.equal(fallbackToTG.direction, 'to-tg');
+  assert.equal(fallbackToClassic.direction, 'to-classic');
+  assert.match(fallbackToTG.transform[0], /translate3d\(18px,/);
+  assert.match(fallbackToClassic.transform[0], /translate3d\(-18px,/);
+  assert.ok(fallbackToTG.settleSafetyMs > fallbackToTG.durationMs);
+  assert.ok(fallbackToClassic.settleSafetyMs > fallbackToClassic.durationMs);
 })();
