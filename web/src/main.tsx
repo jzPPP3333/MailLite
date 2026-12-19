@@ -1,12 +1,22 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
+import { flushSync } from 'react-dom';
 import ReactDOM from 'react-dom/client';
+import { waapi, type WAAPIAnimation } from 'animejs';
 import { App } from './App';
+import { BootSplashStage } from './components/BootSplashStage';
 import { PrivacyModePill } from './components/PrivacyModePill';
 import { IS_LITE_EDITION } from './edition';
 import { useGlobalPrivacyMaskShortcut } from './hooks/usePrivacyMask';
 import { getCurrentLocale, I18nProvider, useI18n } from './i18n';
 import { initPlatformBridge, onHostNavigate, syncHostRoute } from './platform/bridge';
 import { TelegramApp } from './tg/TelegramApp';
+import { canRunRichMotion, safeRevertAnimations } from './utils/animeMotion';
 import { applyPrivacyMaskDomAttrs, readPrivacyMaskPrefs } from './utils/privacyPrefs';
 import './index.css';
 
@@ -116,7 +126,7 @@ function syncRouteHeadBranding(
       ? tr('TeleMail · 多邮箱对话看信台', 'TeleMail · Chat-Style Multi-Mailbox Inbox')
       : tr('TeleMail · Telegram 对话看信台', 'TeleMail · Chat-Style Multi-Mailbox Inbox');
     if (mf) mf.setAttribute('href', '/tg-manifest.webmanifest?v=3');
-    if (at) at.setAttribute('content', IS_LITE_EDITION ? 'TeleMail Lite' : 'TeleMail');
+    if (at) at.setAttribute('content', 'TeleMail');
   } else {
     document.title = tr(
       'MailLite · 多邮箱聚合收件台',
@@ -127,10 +137,203 @@ function syncRouteHeadBranding(
   }
 }
 
+type ViewTransitionLike = {
+  ready?: Promise<void>;
+  finished: Promise<void>;
+};
+
 const RootRouter: React.FC = () => {
-  const [isTG, setIsTG] = useState<boolean>(() => detectIsTelegramRoute());
+  const [initialBootIsTG] = useState<boolean>(() => detectIsTelegramRoute());
+  const [isTG, setIsTG] = useState<boolean>(initialBootIsTG);
+  const [fallbackSwitchSeq, setFallbackSwitchSeq] = useState<number>(0);
+
+  const isTGRef = useRef<boolean>(isTG);
+  isTGRef.current = isTG;
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const stageAnimRef = useRef<WAAPIAnimation | null>(null);
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastOriginRef = useRef<{ x: number; y: number; ts: number } | null>(null);
+
   const { tr } = useI18n();
   useGlobalPrivacyMaskShortcut();
+
+  // 捕获最近一次指针/按钮触发坐标，用于 `/` ⇄ `/tg` ViewTransition 光学光圈揭幕定位
+  useEffect(() => {
+    const capturePointer = (ev: PointerEvent) => {
+      if (ev.clientX > 0 || ev.clientY > 0) {
+        lastOriginRef.current = { x: ev.clientX, y: ev.clientY, ts: performance.now() };
+      }
+    };
+    const captureClick = (ev: MouseEvent) => {
+      if (ev.clientX > 0 || ev.clientY > 0) {
+        lastOriginRef.current = { x: ev.clientX, y: ev.clientY, ts: performance.now() };
+        return;
+      }
+      if (ev.target instanceof Element) {
+        const rect = ev.target.getBoundingClientRect();
+        if (rect.width > 0 || rect.height > 0) {
+          lastOriginRef.current = {
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+            ts: performance.now(),
+          };
+        }
+      }
+    };
+    window.addEventListener('pointerdown', capturePointer, { capture: true, passive: true });
+    window.addEventListener('click', captureClick, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', capturePointer, { capture: true });
+      window.removeEventListener('click', captureClick, { capture: true });
+    };
+  }, []);
+
+  const clearStageInlineStyles = useCallback(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    el.style.clipPath = '';
+    el.style.transform = '';
+    el.style.opacity = '';
+  }, []);
+
+  const triggerWorkbenchSwitch = useCallback((nextIsTG: boolean) => {
+    const prevIsTG = isTGRef.current;
+    if (prevIsTG === nextIsTG) return;
+    isTGRef.current = nextIsTG;
+
+    if (!canRunRichMotion()) {
+      lastOriginRef.current = null;
+      setIsTG(nextIsTG);
+      return;
+    }
+
+    const now = performance.now();
+    const recentOrigin =
+      lastOriginRef.current && now - lastOriginRef.current.ts <= 650
+        ? lastOriginRef.current
+        : null;
+    lastOriginRef.current = null;
+
+    const docWithVT = document as Document & {
+      startViewTransition?: (cb: () => void) => ViewTransitionLike;
+    };
+    const isMacDesktopWebView =
+      document.documentElement.classList.contains('maillite-desktop-macos');
+
+    if (typeof docWithVT.startViewTransition === 'function' && !isMacDesktopWebView) {
+      const supportsClipCircle =
+        typeof CSS !== 'undefined' &&
+        typeof CSS.supports === 'function' &&
+        CSS.supports('clip-path', 'circle(50% at 50% 50%)');
+      const useIrisReveal = Boolean(recentOrigin && supportsClipCircle);
+
+      try {
+        document.documentElement.setAttribute(
+          'data-mh-workbench-vt',
+          useIrisReveal ? 'iris' : 'fade'
+        );
+        const vt = docWithVT.startViewTransition(() => {
+          try {
+            flushSync(() => {
+              setIsTG(nextIsTG);
+            });
+          } catch {
+            setIsTG(nextIsTG);
+          }
+        });
+
+        if (useIrisReveal && recentOrigin && vt.ready) {
+          const vw = window.innerWidth || 1440;
+          const vh = window.innerHeight || 900;
+          const ox = Math.round(Math.min(vw, Math.max(0, recentOrigin.x)));
+          const oy = Math.round(Math.min(vh, Math.max(0, recentOrigin.y)));
+          const maxR = Math.ceil(
+            Math.hypot(Math.max(ox, vw - ox), Math.max(oy, vh - oy)) + 24
+          );
+          void vt.ready
+            .then(() => {
+              document.documentElement.animate(
+                {
+                  clipPath: [
+                    `circle(20px at ${ox}px ${oy}px)`,
+                    `circle(${maxR}px at ${ox}px ${oy}px)`,
+                  ],
+                },
+                {
+                  duration: 300,
+                  easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                  pseudoElement: '::view-transition-new(root)',
+                }
+              );
+            })
+            .catch(() => undefined);
+        }
+
+        void vt.finished.finally(() => {
+          document.documentElement.removeAttribute('data-mh-workbench-vt');
+        });
+        return;
+      } catch {
+        document.documentElement.removeAttribute('data-mh-workbench-vt');
+      }
+    }
+
+    setIsTG(nextIsTG);
+    setFallbackSwitchSeq((s) => s + 1);
+  }, []);
+
+  // 不支持 ViewTransition 或 macOS WKWebView 沙箱模式下的单实例合成器显影兜底（结束与中断严格 revert 归零内联样式）
+  useLayoutEffect(() => {
+    if (fallbackSwitchSeq === 0) return;
+
+    safeRevertAnimations([stageAnimRef.current]);
+    stageAnimRef.current = null;
+    if (settleTimerRef.current) {
+      clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+
+    const stageEl = stageRef.current;
+    if (!stageEl || !canRunRichMotion()) {
+      clearStageInlineStyles();
+      return;
+    }
+
+    clearStageInlineStyles();
+    let settled = false;
+    const settleCleanly = () => {
+      if (settled) return;
+      settled = true;
+      safeRevertAnimations([stageAnimRef.current]);
+      stageAnimRef.current = null;
+      clearStageInlineStyles();
+    };
+
+    settleTimerRef.current = setTimeout(settleCleanly, 240);
+    stageAnimRef.current = waapi.animate(stageEl, {
+      opacity: [0.76, 1],
+      transform: [isTG ? 'scale(0.992)' : 'scale(1.008)', 'scale(1)'],
+      duration: 185,
+      ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
+      onComplete: () => {
+        if (settleTimerRef.current) {
+          clearTimeout(settleTimerRef.current);
+          settleTimerRef.current = null;
+        }
+        settleCleanly();
+      },
+    });
+
+    return () => {
+      if (settleTimerRef.current) {
+        clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+      }
+      safeRevertAnimations([stageAnimRef.current]);
+      stageAnimRef.current = null;
+      clearStageInlineStyles();
+    };
+  }, [fallbackSwitchSeq, isTG, clearStageInlineStyles]);
 
   useEffect(() => {
     const p = window.location.pathname.toLowerCase();
@@ -176,7 +379,7 @@ const RootRouter: React.FC = () => {
     }
 
     const onPopState = () => {
-      setIsTG(detectIsTelegramRoute());
+      triggerWorkbenchSwitch(detectIsTelegramRoute());
     };
     // 兼容 Safari / Safari Web App (Add to Dock)：当阅读器不可用并透传 ⌘⇧R 时，按用户直觉执行刷新
     const onCaptureKeyDown = (ev: KeyboardEvent) => {
@@ -198,19 +401,31 @@ const RootRouter: React.FC = () => {
       window.removeEventListener('popstate', onPopState);
       window.removeEventListener('keydown', onCaptureKeyDown, { capture: true });
     };
-  }, [isTG, tr]);
+  }, [isTG, tr, triggerWorkbenchSwitch]);
 
-  const navigateTo = useCallback((targetPath: '/' | '/tg', searchQuery = '') => {
-    const targetUi = targetPath === '/tg' ? 'tg' : 'classic';
-    savePreferredUI(targetUi);
-    const fullUrl = searchQuery ? `${targetPath}${searchQuery.startsWith('?') ? searchQuery : `?${searchQuery}`}` : targetPath;
-    if (window.location.pathname !== targetPath || window.location.search !== (searchQuery ? (searchQuery.startsWith('?') ? searchQuery : `?${searchQuery}`) : '')) {
-      window.history.pushState({ mhUi: targetUi }, '', fullUrl);
-    } else {
-      window.history.replaceState({ mhUi: targetUi }, '', fullUrl);
-    }
-    setIsTG(targetPath === '/tg');
-  }, []);
+  const navigateTo = useCallback(
+    (targetPath: '/' | '/tg', searchQuery = '') => {
+      const targetUi = targetPath === '/tg' ? 'tg' : 'classic';
+      const nextIsTG = targetPath === '/tg';
+      savePreferredUI(targetUi);
+      const normalizedQuery = searchQuery
+        ? searchQuery.startsWith('?')
+          ? searchQuery
+          : `?${searchQuery}`
+        : '';
+      const fullUrl = normalizedQuery ? `${targetPath}${normalizedQuery}` : targetPath;
+      if (
+        window.location.pathname !== targetPath ||
+        window.location.search !== normalizedQuery
+      ) {
+        window.history.pushState({ mhUi: targetUi }, '', fullUrl);
+      } else {
+        window.history.replaceState({ mhUi: targetUi }, '', fullUrl);
+      }
+      triggerWorkbenchSwitch(nextIsTG);
+    },
+    [triggerWorkbenchSwitch]
+  );
 
   useEffect(() => {
     return onHostNavigate((payload) => {
@@ -220,19 +435,26 @@ const RootRouter: React.FC = () => {
     });
   }, [navigateTo]);
 
-  if (isTG) {
-    return (
-      <>
-        <TelegramApp onNavigateClassic={() => navigateTo('/')} />
-        <PrivacyModePill />
-      </>
-    );
-  }
   return (
-    <>
-      <App onNavigateTelegram={(query?: string) => navigateTo('/tg', query || '')} />
+    <div className="relative h-dvh w-screen overflow-hidden bg-[#f4f3ef] dark:bg-[#0e1117]">
+      <div
+        ref={stageRef}
+        data-mh-workbench-active={isTG ? 'tg' : 'classic'}
+        className="relative z-20 h-dvh w-screen"
+      >
+        {isTG ? (
+          <TelegramApp key="wb-tg" onNavigateClassic={() => navigateTo('/')} />
+        ) : (
+          <App
+            key="wb-classic"
+            onNavigateTelegram={(query?: string) => navigateTo('/tg', query || '')}
+          />
+        )}
+      </div>
+
       <PrivacyModePill />
-    </>
+      <BootSplashStage initialIsTG={initialBootIsTG} />
+    </div>
   );
 };
 

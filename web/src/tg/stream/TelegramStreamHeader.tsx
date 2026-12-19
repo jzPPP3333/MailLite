@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle, ArrowDown, ArrowLeft, BellOff, Check, CheckCheck, CheckSquare, ChevronDown, Code2,
   FileText, Filter, FoldVertical, Image as ImageIcon, KeyRound, LayoutList, ListFilter,
@@ -10,6 +10,7 @@ import { getProviderDotColor } from '../../components/ProviderBadge';
 import { useI18n } from '../../i18n';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
 import { parseAccountConnectionError } from '../../utils/accountError';
+import { triggerMicroFeedback } from '../../utils/animeMotion';
 import {
   collectThreadAccountIds,
   formatAccountCompactLabel,
@@ -254,6 +255,15 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
   const scopedAccount = accountScopeId > 0 ? accounts.find((a) => a.id === accountScopeId) : undefined;
   const [viewFilterOpen, setViewFilterOpen] = useState(false);
   const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
+  const inlineSearchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!searchBarOpen) return;
+    const timer = window.setTimeout(() => {
+      inlineSearchInputRef.current?.focus();
+    }, 20);
+    return () => window.clearTimeout(timer);
+  }, [searchBarOpen]);
 
   const scopeAccounts = useMemo(() => {
     if (activeChat.kind === 'otp_bot') {
@@ -588,7 +598,10 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
           {latestOTPMessage && (
             <button
               type="button"
-              onClick={() => onCopyHeaderOTP(latestOTPMessage.otp_code)}
+              onClick={(e) => {
+                triggerMicroFeedback(e.currentTarget, 'check');
+                onCopyHeaderOTP(latestOTPMessage.otp_code);
+              }}
               title={tr('一键复制本会话最新验证码', 'Copy latest OTP in this chat')}
               className={`hidden lg:inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold transition-colors cursor-pointer tabular-nums shrink-0 ${
                 copiedId === 'header'
@@ -931,42 +944,57 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
             </div>
           </div>
 
-          {/* 2. 对话内搜索框（仅在激活时原位展开；未激活时由筛选菜单中的入口开启，避免顶栏重复图标） */}
-          {inlineSearchActive && (
-            <div className="h-7.5 w-40 sm:w-54 px-2.5 rounded-full bg-black/[0.055] dark:bg-white/[0.08] border border-tg-accent/60 flex items-center gap-1.5">
-              <Search className="w-3.5 h-3.5 text-tg-accent shrink-0" />
-              <input
-                type="text"
-                value={chatSearch}
-                onChange={(e) => onChatSearchChange(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                  if (e.key === 'Escape') onCloseSearchBar();
-                }}
-                placeholder={tr('搜索本对话...', 'Search chat...')}
-                autoFocus
-                className="flex-1 min-w-0 text-xs bg-transparent text-[#1d1d1f] dark:text-tg-text placeholder:text-[#8e8e93] outline-none"
-              />
-              {onOpenPalette && !chatSearch && (
+          {/* 2. 对话内搜索框（常驻 .tg-stream-search-fold 水平 0fr → 1fr 平滑伸缩，不硬挤压左侧按钮） */}
+          <div
+            className={`tg-stream-search-fold ${
+              inlineSearchActive ? 'mx-0' : '-mx-0.5'
+            }`}
+            data-open={inlineSearchActive ? 'true' : 'false'}
+            aria-hidden={!inlineSearchActive || undefined}
+            inert={!inlineSearchActive || undefined}
+          >
+            <div className="tg-stream-search-clip">
+              <div className="h-7.5 w-40 sm:w-54 px-2.5 rounded-full bg-black/[0.055] dark:bg-white/[0.08] border border-tg-accent/60 flex items-center gap-1.5">
+                <Search className="w-3.5 h-3.5 text-tg-accent shrink-0" />
+                <input
+                  ref={inlineSearchInputRef}
+                  type="text"
+                  tabIndex={inlineSearchActive ? 0 : -1}
+                  value={chatSearch}
+                  onChange={(e) => onChatSearchChange(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.key === 'Escape') onCloseSearchBar();
+                  }}
+                  placeholder={tr('搜索本对话...', 'Search chat...')}
+                  className="flex-1 min-w-0 text-xs bg-transparent text-[#1d1d1f] dark:text-tg-text placeholder:text-[#8e8e93] outline-none"
+                />
+                {onOpenPalette && !chatSearch && (
+                  <button
+                    type="button"
+                    tabIndex={inlineSearchActive ? 0 : -1}
+                    onClick={onOpenPalette}
+                    title={tr(
+                      '打开全局聚光灯搜索面板 (⌘K)',
+                      'Open Spotlight Search (⌘K)'
+                    )}
+                    className="hidden sm:inline-flex px-1 py-0.5 rounded bg-white/80 dark:bg-white/[0.1] text-[10px] font-mono text-[#6e6e73] dark:text-tg-muted hover:text-[#1d1d1f] dark:hover:text-white cursor-pointer shrink-0"
+                  >
+                    ⌘K
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={onOpenPalette}
-                  title={tr('打开全局聚光灯搜索面板 (⌘K)', 'Open Spotlight Search (⌘K)')}
-                  className="hidden sm:inline-flex px-1 py-0.5 rounded bg-white/80 dark:bg-white/[0.1] text-[10px] font-mono text-[#6e6e73] dark:text-tg-muted hover:text-[#1d1d1f] dark:hover:text-white cursor-pointer shrink-0"
+                  tabIndex={inlineSearchActive ? 0 : -1}
+                  onClick={onCloseSearchBar}
+                  title={tr('关闭搜索', 'Close search')}
+                  className="text-[#8e8e93] hover:text-[#1d1d1f] dark:hover:text-white cursor-pointer shrink-0"
                 >
-                  ⌘K
+                  <X className="w-3.5 h-3.5" />
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={onCloseSearchBar}
-                title={tr('关闭搜索', 'Close search')}
-                className="text-[#8e8e93] hover:text-[#1d1d1f] dark:hover:text-white cursor-pointer shrink-0"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+              </div>
             </div>
-          )}
+          </div>
 
           {/* 3. 右侧联系人信息侧栏开关（方案 B 全高右岛展开时原位交棒给右栏右上角同坐标开关，消除相邻双关闭按钮冗余） */}
           <button

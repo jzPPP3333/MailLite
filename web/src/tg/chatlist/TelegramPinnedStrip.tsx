@@ -37,8 +37,10 @@ interface TelegramPinnedStripProps {
   otpBot: OTPBotSummary;
   pinnedSenders: SenderThread[];
   showQuickBots?: boolean;
+  showOTPQuickBot?: boolean;
   showFeedbackBot?: boolean;
   feedbackUnreadCount?: number;
+  otpBotPinned?: boolean;
   hasExpandableDialogs?: boolean;
   autoCompacted?: boolean;
   activeChat: ActiveChatTarget | null;
@@ -53,6 +55,7 @@ interface TelegramPinnedStripProps {
   onSelectChat: (chat: ActiveChatTarget) => void;
   onPrefetchChat?: (chat: ActiveChatTarget) => void;
   onOpenContextMenu: (e: React.MouseEvent, thread: SenderThread) => void;
+  onOpenOTPBotContextMenu?: (e: React.MouseEvent) => void;
   onForwardVerticalWheel?: (deltaY: number) => void;
 }
 
@@ -71,8 +74,10 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
   otpBot,
   pinnedSenders,
   showQuickBots = true,
+  showOTPQuickBot,
   showFeedbackBot = false,
   feedbackUnreadCount = 0,
+  otpBotPinned = true,
   autoCompacted = false,
   activeChat,
   open,
@@ -83,6 +88,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
   onSelectChat,
   onPrefetchChat,
   onOpenContextMenu,
+  onOpenOTPBotContextMenu,
   onForwardVerticalWheel,
 }) => {
   const { tr } = useI18n();
@@ -132,13 +138,15 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
     activeChat?.kind === 'sender' &&
     isOfficialFeedbackEmail(activeChat.senderKey);
 
-  // 自动下滑缩略态以置顶联系人圆圈为主角；仅在手动快捷栏态或存在新鲜验证码/未读时紧凑附带快捷 Bot
+  // 自动下滑缩略态以置顶联系人圆圈为主角；当 @otp_bot 已被置顶、存在新鲜验证码/未读或正处于选中态时持续保留快捷圆圈
   const hasFreshOTP = Boolean(
     otpBot.last_otp_code && isOTPTimestampFresh(otpBot.last_received_at)
   );
+  const allowOTPQuickBot = showOTPQuickBot ?? showQuickBots;
   const renderOTPBotSlot =
-    showQuickBots &&
+    allowOTPQuickBot &&
     (!autoCompacted ||
+      otpBotPinned ||
       hasFreshOTP ||
       otpBot.unread_count > 0 ||
       isOTPBotSelected ||
@@ -307,6 +315,11 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
               >
                 <button
                   type="button"
+                  onContextMenu={(e) => {
+                    if (!onOpenOTPBotContextMenu) return;
+                    setHoverPreview(null);
+                    onOpenOTPBotContextMenu(e);
+                  }}
                   onMouseEnter={(e) =>
                     showOrbHoverPreview(e.currentTarget, {
                       title: tr('验证码速递 Bot', 'OTP Express Bot'),

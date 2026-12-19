@@ -182,6 +182,14 @@ export function useListDrumScroll(
       if (anchor.dataset.pinnedOuter === '1') {
         continue;
       }
+      // 跳过处于 inert / aria-hidden 或折叠收起分组 (.classic-fold-grid[data-open="false"]) 内的隐藏行
+      if (
+        anchor.closest(
+          '[inert], [aria-hidden="true"], .classic-fold-grid[data-open="false"]'
+        )
+      ) {
+        continue;
+      }
       const r = anchor.getBoundingClientRect();
 
       if (r.bottom < vpTop - margin) {
@@ -450,6 +458,15 @@ export function useMiniRailDockDrum({
         hasActiveScrollBox && scrollEl && scrollEl.contains(slot)
       );
 
+      if (
+        slot.closest(
+          '[inert], [aria-hidden="true"], .classic-fold-grid[data-open="false"]'
+        )
+      ) {
+        weightsMapRef.current.set(slot, 0);
+        continue;
+      }
+
       // 主滚动容器外只有窄轨顶部 OTP 槽位与底部工具槽位；在主滚动容器内一旦远低于视口下边界且远离指针影响半径即可提前跳过测量
       const rect = slot.getBoundingClientRect();
       if (
@@ -465,10 +482,7 @@ export function useMiniRailDockDrum({
         }
       }
 
-      const hiddenOrCollapsed =
-        rect.height < 4 ||
-        rect.width < 4 ||
-        (!inMainScroll && Boolean(slot.closest('[inert], [aria-hidden="true"]')));
+      const hiddenOrCollapsed = rect.height < 4 || rect.width < 4;
       if (hiddenOrCollapsed) {
         weightsMapRef.current.set(slot, 0);
         continue;

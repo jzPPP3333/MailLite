@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Check, ChevronDown, ChevronUp, Copy, ExternalLink, KeyRound, Link2, Loader2,
 } from 'lucide-react';
@@ -331,8 +331,30 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
     isLongText,
     isServerTruncated,
     displayedText,
+    rawBody,
     smartActionLink: stateActionLink,
   } = bodyState;
+  // 收起动画期间渲染期同步保留完整文本，消除点击收起第 0 帧闪回截断摘要导致的高度瞬跳
+  const [holdFullTextForCollapse, setHoldFullTextForCollapse] = useState(false);
+  const [prevExpandedState, setPrevExpandedState] = useState(expanded);
+  const justCollapsedPlain = prevExpandedState && !expanded;
+  if (expanded !== prevExpandedState) {
+    setPrevExpandedState(expanded);
+    if (prevExpandedState && !expanded) {
+      setHoldFullTextForCollapse(true);
+    } else if (expanded && holdFullTextForCollapse) {
+      setHoldFullTextForCollapse(false);
+    }
+  }
+  useEffect(() => {
+    if (!holdFullTextForCollapse) return;
+    const timer = window.setTimeout(() => setHoldFullTextForCollapse(false), 460);
+    return () => window.clearTimeout(timer);
+  }, [holdFullTextForCollapse]);
+  const visiblePlainText =
+    expanded || holdFullTextForCollapse || justCollapsedPlain
+      ? rawBody
+      : displayedText;
   const collapseMetrics = useMemo(
     () => computeBubbleCollapseMetrics(bubbleMaxHeight, variant),
     [bubbleMaxHeight, variant]
@@ -386,6 +408,130 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
     isServerTruncated || (collapseLongBubbles && isPlainMeasuredLong)
   );
   const shouldClampPlain = showPlainCollapse && !expanded;
+  const plainStageRef = useRef<HTMLDivElement | null>(null);
+  const prevPlainExpandedRef = useRef(expanded);
+  const plainExpandSettledRef = useRef(expanded);
+  const plainExpandRoRef = useRef<ResizeObserver | null>(null);
+  const [plainAnimatedMaxHeight, setPlainAnimatedMaxHeight] = useState<number | undefined>(() =>
+    showPlainCollapse && !expanded ? collapseMetrics.maxHeight : undefined
+  );
+  useLayoutEffect(() => {
+    const wasExpanded = prevPlainExpandedRef.current;
+    prevPlainExpandedRef.current = expanded;
+    plainExpandRoRef.current?.disconnect();
+    plainExpandRoRef.current = null;
+
+    if (!showPlainCollapse) {
+      plainExpandSettledRef.current = expanded;
+      setPlainAnimatedMaxHeight(undefined);
+      return;
+    }
+
+    if (!expanded) {
+      plainExpandSettledRef.current = false;
+      if (wasExpanded) {
+        const stageEl = plainStageRef.current;
+        const innerEl = plainTextRef.current;
+        const measuredPx = Math.ceil(
+          (plainAnimatedMaxHeight !== undefined
+            ? stageEl?.getBoundingClientRect().height
+            : innerEl?.getBoundingClientRect().height ||
+              stageEl?.getBoundingClientRect().height) ||
+            stageEl?.scrollHeight ||
+            collapseMetrics.maxHeight
+        );
+        const startH = Math.max(collapseMetrics.maxHeight, measuredPx);
+        const reduced =
+          typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (startH > collapseMetrics.maxHeight && !reduced && stageEl) {
+          stageEl.style.overflow = 'clip';
+          stageEl.style.maxHeight = `${startH}px`;
+          void stageEl.offsetHeight;
+          setPlainAnimatedMaxHeight(startH);
+          const raf = requestAnimationFrame(() => {
+            setPlainAnimatedMaxHeight(collapseMetrics.maxHeight);
+          });
+          return () => cancelAnimationFrame(raf);
+        }
+      }
+      setPlainAnimatedMaxHeight(collapseMetrics.maxHeight);
+      return;
+    }
+
+    if (!wasExpanded) {
+      plainExpandSettledRef.current = false;
+      const stageEl = plainStageRef.current;
+      if (stageEl) {
+        stageEl.style.overflow = 'clip';
+        stageEl.style.maxHeight = `${collapseMetrics.maxHeight}px`;
+        void stageEl.offsetHeight;
+      }
+      setPlainAnimatedMaxHeight(collapseMetrics.maxHeight);
+
+      const settleExpanded = () => {
+        if (plainExpandSettledRef.current) return;
+        plainExpandSettledRef.current = true;
+        plainExpandRoRef.current?.disconnect();
+        plainExpandRoRef.current = null;
+        setPlainAnimatedMaxHeight(undefined);
+      };
+
+      const raf = requestAnimationFrame(() => {
+        if (plainExpandSettledRef.current) return;
+        const measure = () => {
+          if (plainExpandSettledRef.current) return;
+          const target = plainStageRef.current;
+          if (target) {
+            setPlainAnimatedMaxHeight(
+              Math.max(collapseMetrics.maxHeight, target.scrollHeight)
+            );
+          }
+        };
+        measure();
+        if (typeof ResizeObserver !== 'undefined' && plainTextRef.current) {
+          const ro = new ResizeObserver(measure);
+          ro.observe(plainTextRef.current);
+          plainExpandRoRef.current = ro;
+        }
+      });
+      const fallbackTimer = window.setTimeout(settleExpanded, 480);
+
+      return () => {
+        cancelAnimationFrame(raf);
+        window.clearTimeout(fallbackTimer);
+        plainExpandRoRef.current?.disconnect();
+        plainExpandRoRef.current = null;
+      };
+    }
+
+    if (plainExpandSettledRef.current) {
+      setPlainAnimatedMaxHeight(undefined);
+    }
+  }, [expanded, showPlainCollapse, collapseMetrics.maxHeight]);
+
+  const handlePlainStageTransitionEnd = (
+    e: React.TransitionEvent<HTMLDivElement>
+  ) => {
+    if (e.target !== plainStageRef.current || e.propertyName !== 'max-height') {
+      return;
+    }
+    if (expanded) {
+      plainExpandSettledRef.current = true;
+      plainExpandRoRef.current?.disconnect();
+      plainExpandRoRef.current = null;
+      setPlainAnimatedMaxHeight(undefined);
+    }
+  };
+
+  const appliedPlainMaxHeight = !showPlainCollapse
+    ? undefined
+    : !expanded
+      ? justCollapsedPlain
+        ? plainAnimatedMaxHeight
+        : (plainAnimatedMaxHeight ?? collapseMetrics.maxHeight)
+      : plainAnimatedMaxHeight;
   const smartActionLink = useMemo(
     () =>
       stateActionLink !== undefined
@@ -450,15 +596,17 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
         </div>
       ) : (
         <div className="relative">
-          {displayedText && (
+          {visiblePlainText && (
             <div
+              ref={plainStageRef}
+              onTransitionEnd={handlePlainStageTransitionEnd}
               style={
-                shouldClampPlain
-                  ? { maxHeight: `${collapseMetrics.maxHeight}px`, overflow: 'clip' }
+                showPlainCollapse && appliedPlainMaxHeight !== undefined
+                  ? { maxHeight: `${appliedPlainMaxHeight}px`, overflow: 'clip' }
                   : undefined
               }
-              className={`${isCard ? 'mt-3 ' : ''}${
-                shouldClampPlain ? 'tg-fade-mask pb-5' : ''
+              className={`${isCard ? 'mt-3 ' : ''}tg-body-expand-stage${
+                shouldClampPlain ? ' tg-fade-mask pb-5' : ''
               }`.trim()}
             >
               <div
@@ -472,7 +620,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                     : 'text-[#1d1d1f] dark:text-tg-text'
                 } text-[15px] leading-[1.6] whitespace-pre-wrap break-words`}
               >
-                {renderLinkedText(displayedText)}
+                {renderLinkedText(visiblePlainText)}
               </div>
             </div>
           )}

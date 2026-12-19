@@ -1847,15 +1847,145 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
   const isLongRichBody = collapsible && (forceCollapsible || isMeasuredLong);
   const shouldClamp = isLongRichBody && !expanded;
 
+  // 长邮件展开/收起：用显式 px 高度 + max-height 过渡实现丝滑展开，展开落定后解除 maxHeight 钳制避免后续懒加载图片被裁切
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const prevExpandedRef = useRef(expanded);
+  const expandSettledRef = useRef(expanded);
+  const expandRoRef = useRef<ResizeObserver | null>(null);
+  const [prevExpandedState, setPrevExpandedState] = useState(expanded);
+  const [animatedMaxHeight, setAnimatedMaxHeight] = useState<number | undefined>(() =>
+    isLongRichBody && !expanded ? collapseMaxHeight : undefined
+  );
+
+  const justCollapsedRender = prevExpandedState && !expanded;
+  if (expanded !== prevExpandedState) {
+    setPrevExpandedState(expanded);
+  }
+
+  useLayoutEffect(() => {
+    const wasExpanded = prevExpandedRef.current;
+    prevExpandedRef.current = expanded;
+    expandRoRef.current?.disconnect();
+    expandRoRef.current = null;
+
+    if (!isLongRichBody) {
+      expandSettledRef.current = expanded;
+      setAnimatedMaxHeight(undefined);
+      return;
+    }
+
+    if (!expanded) {
+      expandSettledRef.current = false;
+      if (wasExpanded) {
+        const stageEl = stageRef.current;
+        const innerEl = hostRef.current;
+        const measuredPx = Math.ceil(
+          (animatedMaxHeight !== undefined
+            ? stageEl?.getBoundingClientRect().height
+            : innerEl?.getBoundingClientRect().height ||
+              stageEl?.getBoundingClientRect().height) ||
+            stageEl?.scrollHeight ||
+            collapseMaxHeight
+        );
+        const startH = Math.max(collapseMaxHeight, measuredPx);
+        const reduced =
+          typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (startH > collapseMaxHeight && !reduced && stageEl) {
+          stageEl.style.overflow = 'clip';
+          stageEl.style.maxHeight = `${startH}px`;
+          void stageEl.offsetHeight;
+          setAnimatedMaxHeight(startH);
+          const raf = requestAnimationFrame(() => {
+            setAnimatedMaxHeight(collapseMaxHeight);
+          });
+          return () => cancelAnimationFrame(raf);
+        }
+      }
+      setAnimatedMaxHeight(collapseMaxHeight);
+      return;
+    }
+
+    if (!wasExpanded) {
+      expandSettledRef.current = false;
+      const stageEl = stageRef.current;
+      if (stageEl) {
+        stageEl.style.overflow = 'clip';
+        stageEl.style.maxHeight = `${collapseMaxHeight}px`;
+        void stageEl.offsetHeight;
+      }
+      setAnimatedMaxHeight(collapseMaxHeight);
+
+      const settleExpanded = () => {
+        if (expandSettledRef.current) return;
+        expandSettledRef.current = true;
+        expandRoRef.current?.disconnect();
+        expandRoRef.current = null;
+        setAnimatedMaxHeight(undefined);
+      };
+
+      const raf = requestAnimationFrame(() => {
+        if (expandSettledRef.current) return;
+        const measure = () => {
+          if (expandSettledRef.current) return;
+          const target = stageRef.current;
+          if (!target) return;
+          setAnimatedMaxHeight(Math.max(collapseMaxHeight, target.scrollHeight));
+        };
+        measure();
+        if (typeof ResizeObserver !== 'undefined' && hostRef.current) {
+          const ro = new ResizeObserver(measure);
+          ro.observe(hostRef.current);
+          expandRoRef.current = ro;
+        }
+      });
+      const fallbackTimer = window.setTimeout(settleExpanded, 480);
+
+      return () => {
+        cancelAnimationFrame(raf);
+        window.clearTimeout(fallbackTimer);
+        expandRoRef.current?.disconnect();
+        expandRoRef.current = null;
+      };
+    }
+
+    if (expandSettledRef.current) {
+      setAnimatedMaxHeight(undefined);
+    }
+  }, [expanded, isLongRichBody, collapseMaxHeight, collapseCacheKey]);
+
+  const handleStageTransitionEnd = (e: React.TransitionEvent<HTMLDivElement>) => {
+    if (e.target !== stageRef.current || e.propertyName !== 'max-height') {
+      return;
+    }
+    if (expanded) {
+      expandSettledRef.current = true;
+      expandRoRef.current?.disconnect();
+      expandRoRef.current = null;
+      setAnimatedMaxHeight(undefined);
+    }
+  };
+
+  const appliedMaxHeight = !isLongRichBody
+    ? undefined
+    : !expanded
+      ? justCollapsedRender
+        ? animatedMaxHeight
+        : (animatedMaxHeight ?? collapseMaxHeight)
+      : animatedMaxHeight;
+
   return (
     <div className="relative w-full min-w-0">
       <div
+        ref={stageRef}
+        onTransitionEnd={handleStageTransitionEnd}
         style={
-          shouldClamp
-            ? { maxHeight: `${collapseMaxHeight}px`, overflow: 'clip' }
+          isLongRichBody && appliedMaxHeight !== undefined
+            ? { maxHeight: `${appliedMaxHeight}px`, overflow: 'clip' }
             : undefined
         }
-        className={shouldClamp ? 'tg-fade-mask pb-5' : ''}
+        className={`tg-body-expand-stage${shouldClamp ? ' tg-fade-mask pb-5' : ''}`}
       >
         <div ref={hostRef} data-privacy="rich" className="w-full min-w-0" />
       </div>

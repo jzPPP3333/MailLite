@@ -5,7 +5,7 @@ import {
   type ChatBubbleMessage, type MessageSummary, type OTPBotSummary,
   type OverviewCounts, type ProviderPreset, type SenderThread,
   type TGCategoryCounts, type TGCustomFolder, type TGCustomFolderInput,
-  type TGListGroupSortMode, type TGPrefAction,
+  type TGListGroupSortMode, type TGPrefAction, type TGSceneKey,
 } from '../api/client';
 import { AccountModal } from '../components/AccountModal';
 import { PaneResizeHandle } from '../components/PaneResizeHandle';
@@ -13,6 +13,14 @@ import { SettingsModal } from '../components/SettingsModal';
 import { UpdateModal } from '../components/UpdateModal';
 import { WallpaperStage } from '../components/WallpaperStage';
 import { IS_LITE_EDITION } from '../edition';
+import { AnimatedFloatingPresence, useRetainedValue } from '../hooks/useAnimeMotion';
+import {
+  notifyBootDataReady,
+  readWarmDefaultMessages,
+  readWarmDefaultTGThreads,
+  readWarmOverview,
+  readWarmPresets,
+} from '../utils/workbenchWarmCache';
 import {
   applyAccountOrder,
   clearFocusMessageFromLocation,
@@ -62,7 +70,9 @@ import { TelegramContactInspector } from './TelegramContactInspector';
 import { TelegramFolderModal } from './TelegramFolderModal';
 import { TelegramHTMLModal } from './TelegramHTMLModal';
 import { TelegramTriageModal, type TriageExecutionResult } from './TelegramTriageModal';
-import { computeConversationKey } from './tgUtils';
+import { resolveThreadScene } from './chatlist/TelegramChatRows';
+import { shouldHideFeedbackBotForOfficialSelf } from '../utils/officialFeedback';
+import { TG_SCENE_ORDER, computeConversationKey } from './tgUtils';
 import {
   doesMessageMatchActiveRoom, getChatIdentity, parseInitialChatFromLocation,
   useDebouncedTrimmed, usePersistedState,
@@ -84,9 +94,16 @@ import {
   shouldFallbackEmptyScopedRoom,
 } from '../utils/tgViewSwitchState';
 import {
+  TG_OTP_BOT_PINNED_KEY,
   TG_PINNED_STRIP_COLLAPSED_KEY,
+  findOTPBotTimeInsertIndex,
+  parseOTPBotPinned,
   parsePinnedStripCollapsed,
+  resolveOTPBotListPlacement,
+  serializeOTPBotPinned,
   serializePinnedStripCollapsed,
+  shouldShowOTPBotInPinnedStrip,
+  shouldShowPinnedStripRail,
 } from '../utils/tgPinnedStripState';
 import { useTGSeamStyle } from '../hooks/useTGSeamStyle';
 import {
@@ -128,9 +145,19 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     return forceShowLab;
   });
 
-  const [counts, setCounts] = useState<OverviewCounts>(INITIAL_COUNTS);
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [presets, setPresets] = useState<ProviderPreset[]>([]);
+  const initialWarmOverview = useMemo(() => readWarmOverview(), []);
+  const initialWarmPresets = useMemo(() => readWarmPresets(), []);
+  const initialWarmTG = useMemo(() => readWarmDefaultTGThreads(), []);
+
+  const [counts, setCounts] = useState<OverviewCounts>(
+    () => initialWarmOverview?.counts ?? INITIAL_COUNTS
+  );
+  const [accounts, setAccounts] = useState<Account[]>(
+    () => initialWarmOverview?.accounts ?? []
+  );
+  const [presets, setPresets] = useState<ProviderPreset[]>(
+    () => initialWarmPresets ?? []
+  );
 
   const initialRoute = useMemo(() => parseInitialChatFromLocation(), []);
   const [viewMode, setViewModePersisted] = usePersistedState<TGViewMode>(
@@ -141,9 +168,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         initialRoute.activeChat
       )
   );
-  const [categoryCounts, setCategoryCounts] = useState<TGCategoryCounts>(INITIAL_CAT_COUNTS);
   const [folder, setFolder] = useState<TGFolderFilter>('all');
-  const [customFolders, setCustomFolders] = useState<TGCustomFolder[]>([]);
+  const [customFolders, setCustomFolders] = useState<TGCustomFolder[]>(
+    () => initialWarmTG?.response?.custom_folders ?? []
+  );
   const [activeFolderId, setActiveFolderId] = useState<number>(0);
   const [groupSortMode, setGroupSortMode] = usePersistedState<TGListGroupSortMode>(
     'mh_tg_group_sort',
@@ -152,6 +180,21 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [viewingArchived, setViewingArchived] = useState(false);
   const [accountScopeId, setAccountScopeId] = useState<number>(0);
   const [roomAccountScopeId, setRoomAccountScopeId] = useState<number>(0);
+  const canHydrateInitialWarmTG = Boolean(
+    viewMode === 'sender' &&
+      accountScopeId === 0 &&
+      !viewingArchived &&
+      folder === 'all' &&
+      activeFolderId === 0 &&
+      groupSortMode === 'time' &&
+      initialWarmTG?.response?.senders
+  );
+  const [categoryCounts, setCategoryCounts] = useState<TGCategoryCounts>(
+    () =>
+      accountScopeId === 0 && !viewingArchived
+        ? initialWarmTG?.response?.category_counts ?? INITIAL_CAT_COUNTS
+        : INITIAL_CAT_COUNTS
+  );
   const [chatDisplayMode, setChatDisplayMode] = usePersistedState<'bubble' | 'card'>(
     'mh_tg_display_mode',
     (raw) => (raw === 'card' ? 'card' : 'bubble')
@@ -291,26 +334,54 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       parsePinnedStripCollapsed,
       serializePinnedStripCollapsed
     );
+  const [otpBotPinned, setOtpBotPinned] = usePersistedState<boolean>(
+    TG_OTP_BOT_PINNED_KEY,
+    parseOTPBotPinned,
+    serializeOTPBotPinned
+  );
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch] = useDebouncedTrimmed(searchInput, 200);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [senders, setSenders] = useState<SenderThread[]>([]);
+  const [senders, setSenders] = useState<SenderThread[]>(
+    () => (canHydrateInitialWarmTG ? initialWarmTG?.response?.senders ?? [] : [])
+  );
   const sendersRef = useRef(senders);
   sendersRef.current = senders;
-  const [totalSenders, setTotalSenders] = useState(0);
+  const [totalSenders, setTotalSenders] = useState(
+    () => (canHydrateInitialWarmTG ? initialWarmTG?.response?.total ?? 0 : 0)
+  );
   const [loadingMoreThreads, setLoadingMoreThreads] = useState(false);
   const [loadMoreThreadsFailed, setLoadMoreThreadsFailed] = useState(false);
   const [threadsExhausted, setThreadsExhausted] = useState(false);
   const loadingMoreThreadsRef = useRef(false);
-  const threadsNextOffsetRef = useRef(0);
-  const [pinnedSenders, setPinnedSenders] = useState<SenderThread[]>([]);
+  const threadsNextOffsetRef = useRef(
+    canHydrateInitialWarmTG ? initialWarmTG?.response?.senders?.length ?? 0 : 0
+  );
+  const [pinnedSenders, setPinnedSenders] = useState<SenderThread[]>(
+    () =>
+      canHydrateInitialWarmTG && initialWarmTG?.response?.senders
+        ? initialWarmTG.response.senders.filter((s) => s.is_pinned)
+        : []
+  );
   const [channels, setChannels] = useState<ChannelThread[]>([]);
-  const [otpBot, setOtpBot] = useState<OTPBotSummary>(INITIAL_OTP_BOT);
-  const [archivedSummary, setArchivedSummary] = useState<ArchivedSummary>({ thread_count: 0, unread_count: 0 });
+  const [otpBot, setOtpBot] = useState<OTPBotSummary>(
+    () =>
+      canHydrateInitialWarmTG
+        ? initialWarmTG?.response?.otp_bot ?? INITIAL_OTP_BOT
+        : INITIAL_OTP_BOT
+  );
+  const [archivedSummary, setArchivedSummary] = useState<ArchivedSummary>(
+    () =>
+      canHydrateInitialWarmTG
+        ? initialWarmTG?.response?.archived ?? { thread_count: 0, unread_count: 0 }
+        : { thread_count: 0, unread_count: 0 }
+  );
   const [triageBadgeCount, setTriageBadgeCount] = useState(0);
-  const [loadingThreads, setLoadingThreads] = useState(true);
+  const [loadingThreads, setLoadingThreads] = useState(
+    () => !canHydrateInitialWarmTG
+  );
   const [syncingAll, setSyncingAll] = useState(false);
 
   const [activeChat, setActiveChat] = useState<ActiveChatTarget | null>(initialRoute.activeChat);
@@ -345,6 +416,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   const [htmlModalMessage, setHtmlModalMessage] = useState<ChatBubbleMessage | null>(null);
   const [composeOpen, setComposeOpen] = useState(false);
+  const [composeChunkMounted, setComposeChunkMounted] = useState(false);
+  if (composeOpen && !composeChunkMounted) {
+    setComposeChunkMounted(true);
+  }
   const [composeMode, setComposeMode] = useState<ComposeMode>('compose');
   const [composeDefaultTo, setComposeDefaultTo] = useState('');
   const [composeDefaultAccountId, setComposeDefaultAccountId] = useState<number | undefined>(undefined);
@@ -372,12 +447,14 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const { undoToast, showUndoToast, dismissUndoToast } = useTelegramUndoToast();
   const undoToastRef = useRef(undoToast);
   undoToastRef.current = undoToast;
+  const retainedUndoToast = useRetainedValue(undoToast);
   const pendingDeletesRef = useRef<Map<number, Promise<unknown>>>(new Map());
   const historyRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 全局 / 当前视图一键已读与批量操作共用的轻量提示（2.6 秒自动消失，不带撤销按钮，与 undoToast 互不干扰）
   const [markingAllChatsRead, setMarkingAllChatsRead] = useState(false);
   const [quickToast, setQuickToast] = useState<string | null>(null);
+  const retainedQuickToast = useRetainedValue(quickToast);
   const quickToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 协调左侧会话多选与右侧气泡多选互斥，避免两侧同时激活导致 Cmd+A / Esc 串层
@@ -663,6 +740,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       } finally {
         if (seq === threadsReqSeqRef.current) {
           setLoadingThreads(false);
+          notifyBootDataReady();
           if (!resetOffset) {
             loadingMoreThreadsRef.current = false;
             setLoadingMoreThreads(false);
@@ -935,13 +1013,24 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     [debouncedChatSearch, viewMode, roomAccountScopeId, channelFilter, otpBotSubFilter, folder]
   );
 
+  const consumedWarmTGRef = useRef(canHydrateInitialWarmTG);
+
   useEffect(() => {
     api.getPresets().then(setPresets).catch(() => null);
     loadOverview();
+    // 空闲帧静默预热经典三栏首屏邮件快照，使后续切回 `/` 第 0ms 零空白呈现
+    const warmClassicTimer = window.setTimeout(() => {
+      if (!readWarmDefaultMessages()) {
+        api.listMessages({ filter: 'all', limit: 50, offset: 0 }).catch(() => null);
+      }
+    }, 520);
+    return () => window.clearTimeout(warmClassicTimer);
   }, [loadOverview]);
 
   useEffect(() => {
-    loadThreads(false);
+    const useSilent = consumedWarmTGRef.current;
+    consumedWarmTGRef.current = false;
+    loadThreads(useSilent);
   }, [loadThreads]);
 
   useEffect(() => {
@@ -1120,8 +1209,198 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     [activeChat, accountScopeId, roomAccountScopeId]
   );
 
+  const senderNavTargets = useMemo<ActiveChatTarget[]>(() => {
+    const toSenderTarget = (s: SenderThread): ActiveChatTarget => ({
+      kind: 'sender',
+      senderKey: s.sender_key,
+      senderName: s.sender_name,
+      senderAddress: s.sender_address,
+    });
+
+    const pinnedTargets: ActiveChatTarget[] = [];
+    const unpinnedTargets: ActiveChatTarget[] = [];
+    const unpinnedTimestamps: (string | undefined)[] = [];
+    for (const s of senders) {
+      const target = toSenderTarget(s);
+      if (s.is_pinned) {
+        pinnedTargets.push(target);
+      } else {
+        unpinnedTargets.push(target);
+        unpinnedTimestamps.push(s.last_received_at);
+      }
+    }
+
+    const showFeedbackBot =
+      accounts.length > 0 &&
+      !shouldHideFeedbackBotForOfficialSelf(accounts, accountScopeId);
+    const canShowRail = shouldShowPinnedStripRail({
+      viewingArchived,
+      searchQuery: searchInput,
+      activeFolderId,
+      accountsCount: accounts.length,
+      otpTotalCount: otpBot.total_count,
+      showFeedbackBot,
+      viewMode,
+      pinnedSendersCount: pinnedSenders.length,
+    });
+    const manualStripShowingOTPBot =
+      canShowRail &&
+      !pinnedStripCollapsed &&
+      shouldShowOTPBotInPinnedStrip({
+        viewingArchived,
+        activeFolderId,
+        folder,
+        otpUnreadCount: otpBot.unread_count,
+      });
+    const placement = resolveOTPBotListPlacement({
+      viewMode,
+      viewingArchived,
+      activeFolderId,
+      folder,
+      groupSortMode,
+      searchQuery: searchInput,
+      manualStripShowingOTPBot,
+      desktopCollapsed: sidebarCollapsed,
+      accountsCount: accounts.length,
+      otpBotPinned,
+      otpTotalCount: otpBot.total_count,
+      otpUnreadCount: otpBot.unread_count,
+      otpLastReceivedAt: otpBot.last_received_at,
+      otpLastCode: otpBot.last_otp_code,
+      otpLastSenderName: otpBot.last_sender_name,
+      otpLastSubject: otpBot.last_subject,
+      unpinnedTimestamps,
+      leadingPinnedCount: pinnedTargets.length,
+    });
+
+    if (groupSortMode === 'scene') {
+      const buckets = new Map<TGSceneKey, SenderThread[]>();
+      for (const sc of TG_SCENE_ORDER) {
+        buckets.set(sc, []);
+      }
+      for (const s of senders) {
+        buckets.get(resolveThreadScene(s))?.push(s);
+      }
+      const out: ActiveChatTarget[] = [];
+      for (const sc of TG_SCENE_ORDER) {
+        const items = buckets.get(sc) || [];
+        const includeOtpBot = sc === 'security' && placement.showInMainList;
+        const otpInsertIdx = includeOtpBot
+          ? findOTPBotTimeInsertIndex(
+              items.map((x) => x.last_received_at),
+              otpBot.last_received_at,
+              otpBotPinned
+            )
+          : -1;
+        for (let i = 0; i < items.length; i++) {
+          if (includeOtpBot && i === otpInsertIdx) {
+            out.push({ kind: 'otp_bot' });
+          }
+          out.push(toSenderTarget(items[i]));
+        }
+        if (includeOtpBot && otpInsertIdx >= items.length) {
+          out.push({ kind: 'otp_bot' });
+        }
+      }
+      return out;
+    }
+
+    if (groupSortMode === 'unread_first') {
+      type Tier = 'unread' | 'starred' | 'read';
+      const grouped: Record<
+        Tier,
+        Array<{ target: ActiveChatTarget; lastReceivedAt?: string }>
+      > = {
+        unread: [],
+        starred: [],
+        read: [],
+      };
+      for (const s of senders) {
+        const tier: Tier =
+          s.unread_count > 0 ? 'unread' : s.starred_count > 0 ? 'starred' : 'read';
+        grouped[tier].push({
+          target: toSenderTarget(s),
+          lastReceivedAt: s.last_received_at,
+        });
+      }
+      if (placement.showInMainList) {
+        const otpTier: Tier = otpBot.unread_count > 0 ? 'unread' : 'read';
+        const targetList = grouped[otpTier];
+        const idx = findOTPBotTimeInsertIndex(
+          targetList.map((e) => e.lastReceivedAt),
+          otpBot.last_received_at,
+          otpBotPinned
+        );
+        targetList.splice(idx, 0, { target: { kind: 'otp_bot' } });
+      }
+      return [
+        ...grouped.unread.map((e) => e.target),
+        ...grouped.starred.map((e) => e.target),
+        ...grouped.read.map((e) => e.target),
+      ];
+    }
+
+    if (groupSortMode === 'volume') {
+      const volumeTargets = senders.map(toSenderTarget);
+      if (!placement.showInMainList) {
+        return volumeTargets;
+      }
+      const otpInsertIdx = otpBotPinned
+        ? 0
+        : (() => {
+            const idx = senders.findIndex(
+              (s) => (s.total_count || 0) <= (otpBot.total_count || 0)
+            );
+            return idx === -1 ? senders.length : idx;
+          })();
+      volumeTargets.splice(
+        Math.max(0, Math.min(volumeTargets.length, otpInsertIdx)),
+        0,
+        { kind: 'otp_bot' }
+      );
+      return volumeTargets;
+    }
+
+    if (placement.showInPinnedDock) {
+      return [{ kind: 'otp_bot' }, ...pinnedTargets, ...unpinnedTargets];
+    }
+    const baseTargets = [...pinnedTargets, ...unpinnedTargets];
+    if (!placement.showInMainList) {
+      return baseTargets;
+    }
+    const idx =
+      placement.insertBeforeIndex < 0
+        ? baseTargets.length
+        : searchInput.trim().length > 0
+        ? placement.insertBeforeIndex
+        : pinnedTargets.length + placement.insertBeforeIndex;
+    const clamped = Math.max(0, Math.min(baseTargets.length, idx));
+    baseTargets.splice(clamped, 0, { kind: 'otp_bot' });
+    return baseTargets;
+  }, [
+    senders,
+    accounts,
+    accountScopeId,
+    viewingArchived,
+    searchInput,
+    activeFolderId,
+    otpBot.total_count,
+    otpBot.unread_count,
+    otpBot.last_received_at,
+    otpBot.last_otp_code,
+    otpBot.last_sender_name,
+    otpBot.last_subject,
+    viewMode,
+    pinnedSenders.length,
+    pinnedStripCollapsed,
+    folder,
+    groupSortMode,
+    sidebarCollapsed,
+    otpBotPinned,
+  ]);
+
   const { handleOpenHTMLModal, handleCloseHTMLModal, handleBackMobileRoom } = useTelegramShortcuts({
-    viewMode, senders, channels, activeChat, paletteOpen, triageOpen,
+    viewMode, senders, senderNavTargets, channels, activeChat, paletteOpen, triageOpen,
     htmlModalMessage, composeOpen, accountModalOpen, settingsOpen,
     folderModalOpen, chatSearchInput, inspectorOpen, sidebarCollapsed,
     setPaletteOpen, setTriageOpen, setHtmlModalMessage, setComposeOpen,
@@ -1832,14 +2111,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   );
 
   const handleSearchEnterFirst = () => {
-    if (viewMode === 'sender' && senders.length > 0) {
-      const first = senders[0];
-      handleSelectChat({
-        kind: 'sender',
-        senderKey: first.sender_key,
-        senderName: first.sender_name,
-        senderAddress: first.sender_address,
-      });
+    if (viewMode === 'sender' && senderNavTargets.length > 0) {
+      handleSelectChat(senderNavTargets[0]);
       searchInputRef.current?.blur();
     } else if (viewMode === 'channel' && channels.length > 0) {
       handleSelectChat({ kind: 'channel', accountId: channels[0].account_id });
@@ -2383,6 +2656,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const handleTogglePinnedStrip = useStableCallback(() => {
     setPinnedStripCollapsed(!pinnedStripCollapsed);
   });
+  const handleToggleOTPBotPinned = useStableCallback(() => {
+    setOtpBotPinned(!otpBotPinned);
+  });
   const handleCollapseSidebar = useCallback(() => setSidebarCollapsed(true), [setSidebarCollapsed]);
   const handleExpandSidebar = useCallback(() => setSidebarCollapsed(false), [setSidebarCollapsed]);
   const handleChangeViewMode = useCallback((m: 'sender' | 'channel') => {
@@ -2446,6 +2722,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           }
           pinnedStripCollapsed={pinnedStripCollapsed}
           onTogglePinnedStrip={handleTogglePinnedStrip}
+          otpBotPinned={otpBotPinned}
+          onToggleOTPBotPinned={handleToggleOTPBotPinned}
           onToggleSidebar={handleCollapseSidebar}
           onExpandSidebar={handleExpandSidebar}
           onChangeViewMode={handleChangeViewMode}
@@ -2603,36 +2881,48 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         )}
       </div>
 
-      {undoToast && (
-        <div className="fixed left-1/2 bottom-5 z-50 px-4 py-2.5 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-2xl flex items-center gap-3 tg-toast-up max-w-[92vw]">
-          <span className="truncate">{undoToast.message}</span>
-          <button
-            type="button"
-            onClick={handleUndoTriage}
-            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-tg-accent hover:bg-tg-accent-hover text-white font-semibold cursor-pointer transition-colors"
-          >
-            <RotateCcw className="w-3 h-3" />
-            <span>{tr('撤销', 'Undo')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={dismissUndoToast}
-            className="p-0.5 rounded-full text-white/60 hover:text-white cursor-pointer shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {quickToast && (
-        <div
-          className={`fixed left-1/2 z-50 px-4 py-2 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-2xl flex items-center gap-2 tg-toast-up max-w-[92vw] pointer-events-none ${
-            undoToast ? 'bottom-18' : 'bottom-5'
-          }`}
+      <div className="fixed inset-x-0 bottom-5 z-50 flex justify-center pointer-events-none px-4">
+        <AnimatedFloatingPresence
+          show={Boolean(undoToast)}
+          kind="toast-bottom"
+          className="pointer-events-auto desktop-no-drag"
         >
-          <span className="truncate">{quickToast}</span>
-        </div>
-      )}
+          <div className="px-4 py-2.5 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-2xl flex items-center gap-3 max-w-[92vw]">
+            <span className="truncate">{(undoToast ?? retainedUndoToast)?.message}</span>
+            <button
+              type="button"
+              onClick={handleUndoTriage}
+              className="mh-pressable shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-tg-accent hover:bg-tg-accent-hover text-white font-semibold cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>{tr('撤销', 'Undo')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={dismissUndoToast}
+              className="mh-pressable p-0.5 rounded-full text-white/60 hover:text-white cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </AnimatedFloatingPresence>
+      </div>
+
+      <div
+        className={`fixed inset-x-0 z-50 flex justify-center pointer-events-none px-4 transition-[bottom] duration-250 ease-out ${
+          undoToast ? 'bottom-18' : 'bottom-5'
+        }`}
+      >
+        <AnimatedFloatingPresence
+          show={Boolean(quickToast)}
+          kind="toast-bottom"
+          className="pointer-events-none"
+        >
+          <div className="px-4 py-2 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-2xl flex items-center gap-2 max-w-[92vw]">
+            <span className="truncate">{quickToast ?? retainedQuickToast}</span>
+          </div>
+        </AnimatedFloatingPresence>
+      </div>
 
       <TelegramCommandPalette
         open={paletteOpen} senders={senders} channels={channels}
@@ -2660,31 +2950,25 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         onSwitchClassic={onNavigateClassic}
       />
 
-      {triageOpen && (
-        <TelegramTriageModal
-          open={triageOpen} accountScopeId={accountScopeId}
-          onClose={() => setTriageOpen(false)} onApplied={handleTriageApplied}
-        />
-      )}
+      <TelegramTriageModal
+        open={triageOpen} accountScopeId={accountScopeId}
+        onClose={() => setTriageOpen(false)} onApplied={handleTriageApplied}
+      />
 
-      {folderModalOpen && (
-        <TelegramFolderModal
-          open={folderModalOpen} editingFolder={editingFolder} allFolders={customFolders}
-          initialSenderKey={initialFolderSenderKey} accounts={accounts}
-          knownSenders={allKnownSenders.length > 0 ? allKnownSenders : senders}
-          onClose={() => setFolderModalOpen(false)} onSave={handleSaveCustomFolder}
-          onReorderFolders={handleReorderCustomFolders} onDelete={handleDeleteCustomFolder}
-        />
-      )}
+      <TelegramFolderModal
+        open={folderModalOpen} editingFolder={editingFolder} allFolders={customFolders}
+        initialSenderKey={initialFolderSenderKey} accounts={accounts}
+        knownSenders={allKnownSenders.length > 0 ? allKnownSenders : senders}
+        onClose={() => setFolderModalOpen(false)} onSave={handleSaveCustomFolder}
+        onReorderFolders={handleReorderCustomFolders} onDelete={handleDeleteCustomFolder}
+      />
 
-      {htmlModalMessage && (
-        <TelegramHTMLModal
-          message={htmlModalMessage} resolvedTheme={resolvedTheme}
-          onClose={handleCloseHTMLModal} onTranslationCached={handleUpdateCachedTranslation}
-        />
-      )}
+      <TelegramHTMLModal
+        message={htmlModalMessage} resolvedTheme={resolvedTheme}
+        onClose={handleCloseHTMLModal} onTranslationCached={handleUpdateCachedTranslation}
+      />
 
-      {!IS_LITE_EDITION && LazyTelegramComposeModal && composeOpen && (
+      {!IS_LITE_EDITION && LazyTelegramComposeModal && composeChunkMounted && (
         <Suspense fallback={null}>
           <LazyTelegramComposeModal
             open={composeOpen}
@@ -2719,36 +3003,32 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         </Suspense>
       )}
 
-      {accountModalOpen && (
-        <AccountModal
-          open={accountModalOpen} editingAccount={liveEditingAccount}
-          initialTab={accountModalTab}
-          accounts={accounts} onSelectAccount={setEditingAccount}
-          onSyncAccount={handleSyncSingleAccount} presets={presets}
-          onClose={() => setAccountModalOpen(false)}
-          onSaved={() => {
-            loadOverview();
-            loadThreads(true);
-            refreshTriageBadge();
-            if (activeChat) loadChatMessages(activeChat, true, 0);
-          }}
-        />
-      )}
+      <AccountModal
+        open={accountModalOpen} editingAccount={liveEditingAccount}
+        initialTab={accountModalTab}
+        accounts={accounts} onSelectAccount={setEditingAccount}
+        onSyncAccount={handleSyncSingleAccount} presets={presets}
+        onClose={() => setAccountModalOpen(false)}
+        onSaved={() => {
+          loadOverview();
+          loadThreads(true);
+          refreshTriageBadge();
+          if (activeChat) loadChatMessages(activeChat, true, 0);
+        }}
+      />
 
-      {settingsOpen && (
-        <SettingsModal
-          open={settingsOpen}
-          viewContext="tg"
-          accounts={accounts}
-          onAccountsChanged={() => {
-            loadOverview();
-            loadThreads(true);
-            refreshTriageBadge();
-            if (activeChat) loadChatMessages(activeChat, true, 0);
-          }}
-          onClose={() => setSettingsOpen(false)}
-        />
-      )}
+      <SettingsModal
+        open={settingsOpen}
+        viewContext="tg"
+        accounts={accounts}
+        onAccountsChanged={() => {
+          loadOverview();
+          loadThreads(true);
+          refreshTriageBadge();
+          if (activeChat) loadChatMessages(activeChat, true, 0);
+        }}
+        onClose={() => setSettingsOpen(false)}
+      />
 
       <UpdateModal
         open={updateModalOpen}

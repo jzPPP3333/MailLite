@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, formatBytes, type Attachment } from '../api/client';
+import { useModalPresence, useRetainedValue } from '../hooks/useAnimeMotion';
 import { useI18n } from '../i18n';
 import {
   downloadAttachmentsBatch,
@@ -59,6 +60,15 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
   onClose,
 }) => {
   const { tr } = useI18n();
+  const retainedTarget = useRetainedValue(target);
+  const effectiveTarget = target ?? retainedTarget;
+  const isOpen = Boolean(
+    target && getAttachmentPreviewKind(target.attachment)
+  );
+  const { mounted, backdropRef, panelRef } = useModalPresence(isOpen, {
+    variant: 'lightbox',
+  });
+
   const [mediaLoading, setMediaLoading] = useState(true);
   const [mediaError, setMediaError] = useState(false);
   const [imageMeta, setImageMeta] = useState<LightboxImageMeta | null>(null);
@@ -66,18 +76,22 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const gallery = useMemo(() => {
-    if (!target) return { items: [] as Attachment[], activeIndex: 0 };
-    return resolvePreviewGallery(target.attachments, target.attachment);
-  }, [target]);
+    if (!effectiveTarget) return { items: [] as Attachment[], activeIndex: 0 };
+    return resolvePreviewGallery(
+      effectiveTarget.attachments,
+      effectiveTarget.attachment
+    );
+  }, [effectiveTarget]);
 
   const [activeIndex, setActiveIndex] = useState(gallery.activeIndex);
 
   useEffect(() => {
+    if (!target) return;
     setActiveIndex(gallery.activeIndex);
-  }, [target?.messageId, target?.attachment.id, gallery.activeIndex]);
+  }, [target, target?.messageId, target?.attachment.id, gallery.activeIndex]);
 
-  const att = gallery.items[activeIndex] ?? target?.attachment ?? null;
-  const msgId = target?.messageId ?? 0;
+  const att = gallery.items[activeIndex] ?? effectiveTarget?.attachment ?? null;
+  const msgId = effectiveTarget?.messageId ?? 0;
   const kind = att ? getAttachmentPreviewKind(att) : null;
   const hasGalleryNav = gallery.items.length > 1;
   const imageOrder = useMemo(() => {
@@ -115,7 +129,17 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
     setImageMeta(null);
   }, [msgId, att?.id]);
 
-  // 切换附件或关闭灯箱时显式停播并释放 WKWebView 媒体管线，避免后台残音
+  // 退出预览瞬间立即暂停播放，卸载或切项时释放媒体管线，避免后台残音
+  useEffect(() => {
+    if (!isOpen && videoRef.current) {
+      try {
+        videoRef.current.pause();
+      } catch {
+        // ignore
+      }
+    }
+  }, [isOpen]);
+
   useEffect(() => {
     const el = videoRef.current;
     return () => {
@@ -174,11 +198,11 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
 
   const allDownloadItems = useMemo(() => {
     const source =
-      target?.attachments && target.attachments.length > 0
-        ? target.attachments
+      effectiveTarget?.attachments && effectiveTarget.attachments.length > 0
+        ? effectiveTarget.attachments
         : gallery.items;
     return source.filter((item) => !item.is_inline);
-  }, [target?.attachments, gallery.items]);
+  }, [effectiveTarget?.attachments, gallery.items]);
 
   const handleDownloadAllGallery = async () => {
     if (downloadingAll || !msgId || allDownloadItems.length < 2) return;
@@ -202,7 +226,7 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
     }
   };
 
-  if (!target || !att || !kind) return null;
+  if (!mounted || !effectiveTarget || !att || !kind) return null;
 
   const inlineUrl = api.getAttachmentUrl(msgId, att.id, true);
   const downloadUrl = api.getAttachmentUrl(msgId, att.id, false);
@@ -223,9 +247,10 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
 
   const modalContent = (
     <div
-      data-mh-modal-open="1"
+      ref={backdropRef}
+      data-mh-modal-open={isOpen ? '1' : undefined}
       role="dialog"
-      aria-modal="true"
+      aria-modal={isOpen ? 'true' : undefined}
       aria-label={att.filename}
       onClick={onClose}
       className="fixed inset-0 z-[80] bg-black/82 backdrop-blur-md flex flex-col select-none desktop-no-drag"
@@ -321,7 +346,7 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
             onClick={onClose}
             title={tr('关闭预览 (Esc)', 'Close preview (Esc)')}
             aria-label={tr('关闭预览', 'Close preview')}
-            className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/80 hover:text-white transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/80 hover:text-white cursor-pointer mh-pressable"
           >
             <X className="w-4 h-4" />
           </button>
@@ -330,6 +355,7 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({
 
       {/* 预览画布主体 */}
       <div
+        ref={panelRef}
         data-privacy="media"
         className={`relative flex-1 min-h-0 flex items-center justify-center overflow-hidden ${
           kind === 'image' ? '' : 'p-3 sm:p-6'

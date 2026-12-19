@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Archive, ArrowDown, ArrowUp, Ban, BellOff, Bug, Check, CheckSquare, Copy, Download, ExternalLink, Folder, FolderPlus, HelpCircle,
   KeyRound, Lightbulb, Loader2, Mail, MailOpen, MoreHorizontal, Paperclip,
@@ -25,6 +26,11 @@ import {
   useFeedbackVersionState,
 } from '../components/FeedbackVersionPicker';
 import { IS_LITE_EDITION } from '../edition';
+import {
+  AnimatedFloatingPresence,
+  usePopoverPresence,
+  useRetainedValue,
+} from '../hooks/useAnimeMotion';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs, type DefaultMailBodyMode } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
@@ -291,7 +297,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   const paneAnchorClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const orderedMessagesRef = useRef<ChatBubbleMessage[]>(orderedMessages);
   orderedMessagesRef.current = orderedMessages;
-  const bodyToggleAnchorRef = useRef<BodyToggleScrollAnchor | null>(null);
+  const bodyToggleAnchorRef = useRef<
+    (BodyToggleScrollAnchor & { expiresAt: number; initialHeight: number }) | null
+  >(null);
+  const bodyToggleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const readingAnchorRef = useRef<ReadingScrollAnchor | null>(null);
   const programmaticScrollTopRef = useRef<number | null>(null);
   const activeChatIdentityRef = useRef<string>('');
@@ -316,6 +325,61 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   const [floatingDockHeight, setFloatingDockHeight] = useState(134);
   const [showDelayedLoading, setShowDelayedLoading] = useState(false);
   const isAwaitingInitialMessages = loading && orderedMessages.length === 0;
+
+  const freshBubbleTrackerRef = useRef<{
+    streamKey: string;
+    seededReady: boolean;
+    lastSearch: string;
+    seenIds: Set<number>;
+    maxSeenId: number;
+    freshIds: Set<number>;
+  }>({
+    streamKey: '',
+    seededReady: false,
+    lastSearch: '',
+    seenIds: new Set<number>(),
+    maxSeenId: 0,
+    freshIds: new Set<number>(),
+  });
+
+  // 记录当前会话已渲染消息集合：切换会话/首次加载/搜索过滤/向上翻页加载历史均静默记录不播入场动画；
+  // 仅当会话已就绪后尾部增量新增的消息（新发回信或 SSE 实时收信）赋予 tg-fresh-bubble-enter
+  {
+    const tracker = freshBubbleTrackerRef.current;
+    if (tracker.streamKey !== streamKey) {
+      tracker.streamKey = streamKey;
+      tracker.seededReady = false;
+      tracker.lastSearch = chatSearch;
+      tracker.seenIds.clear();
+      tracker.maxSeenId = 0;
+      tracker.freshIds.clear();
+    }
+    const searchChanged = tracker.lastSearch !== chatSearch;
+    if (searchChanged) {
+      tracker.lastSearch = chatSearch;
+    }
+    if (!tracker.seededReady) {
+      for (const m of orderedMessages) {
+        tracker.seenIds.add(m.id);
+        if (m.id > tracker.maxSeenId) tracker.maxSeenId = m.id;
+      }
+      if (streamReady && !isAwaitingInitialMessages) {
+        tracker.seededReady = true;
+      }
+    } else {
+      let nextMaxId = tracker.maxSeenId;
+      for (const m of orderedMessages) {
+        if (!tracker.seenIds.has(m.id)) {
+          tracker.seenIds.add(m.id);
+          if (!searchChanged && !loadingOlder && m.id > tracker.maxSeenId) {
+            tracker.freshIds.add(m.id);
+          }
+        }
+        if (m.id > nextMaxId) nextMaxId = m.id;
+      }
+      tracker.maxSeenId = nextMaxId;
+    }
+  }
 
   // 本地 SQLite 查询通常 5~35ms 返回：前 180ms 保持纯净画布不闪黑框骨架屏，仅慢速拉取时淡入轻量加载胶囊
   useEffect(() => {
@@ -471,6 +535,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     setFullTransHTMLById({});
     setExpandedIds({});
     userUpIntentUntilRef.current = 0;
+    if (bodyToggleTimerRef.current) {
+      clearTimeout(bodyToggleTimerRef.current);
+      bodyToggleTimerRef.current = null;
+    }
     bodyToggleAnchorRef.current = null;
     readingAnchorRef.current = null;
     programmaticScrollTopRef.current = null;
@@ -703,7 +771,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       clearPrependAnchor();
       clearPaneResizeAnchor();
       clearReadingAnchor();
-      bodyToggleAnchorRef.current = null;
+      clearBodyToggleAnchor(false);
       programmaticScrollTopRef.current = null;
       stickToBottomRef.current = false;
       setHighlightedMsgId(targetId);
@@ -729,6 +797,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       if (scrollRefineTimerRef.current) clearTimeout(scrollRefineTimerRef.current);
       if (prependSettleTimerRef.current) clearTimeout(prependSettleTimerRef.current);
       if (paneAnchorClearTimerRef.current) clearTimeout(paneAnchorClearTimerRef.current);
+      if (bodyToggleTimerRef.current) clearTimeout(bodyToggleTimerRef.current);
     };
   }, []);
 
@@ -780,9 +849,33 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     return true;
   };
 
+  const nowPerfMs = () =>
+    typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+  const clearBodyToggleAnchor = (recaptureReading = false) => {
+    if (bodyToggleTimerRef.current) {
+      clearTimeout(bodyToggleTimerRef.current);
+      bodyToggleTimerRef.current = null;
+    }
+    const hadAnchor = bodyToggleAnchorRef.current !== null;
+    bodyToggleAnchorRef.current = null;
+    if (
+      recaptureReading &&
+      hadAnchor &&
+      scrollRef.current &&
+      !stickToBottomRef.current
+    ) {
+      captureReadingAnchor(scrollRef.current);
+    }
+  };
+
   const captureBodyToggleAnchor = (messageId: number, mode: BodyToggleScrollMode) => {
     clearPaneResizeAnchor();
     clearReadingAnchor();
+    if (bodyToggleTimerRef.current) {
+      clearTimeout(bodyToggleTimerRef.current);
+      bodyToggleTimerRef.current = null;
+    }
     stickToBottomRef.current = false;
     const scrollEl = scrollRef.current;
     const msgEl =
@@ -793,38 +886,85 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     }
     const scrollRect = scrollEl.getBoundingClientRect();
     const msgRect = msgEl.getBoundingClientRect();
+    const expiresAt = nowPerfMs() + 520;
     bodyToggleAnchorRef.current = {
       messageId,
       mode,
       beforeTopOffset: msgRect.top - scrollRect.top,
       beforeBottomOffset: msgRect.bottom - scrollRect.top,
+      initialHeight: msgRect.height,
+      expiresAt,
     };
+    bodyToggleTimerRef.current = setTimeout(() => {
+      bodyToggleTimerRef.current = null;
+      if (
+        bodyToggleAnchorRef.current &&
+        nowPerfMs() >= bodyToggleAnchorRef.current.expiresAt - 8
+      ) {
+        bodyToggleAnchorRef.current = null;
+        if (scrollRef.current && !stickToBottomRef.current) {
+          captureReadingAnchor(scrollRef.current);
+        }
+      }
+    }, 530);
   };
 
-  const applyPendingBodyToggleAnchor = () => {
+  const applyPendingBodyToggleAnchor = (): boolean => {
     const anchor = bodyToggleAnchorRef.current;
     const el = scrollRef.current;
-    if (!anchor || !el) return;
+    if (!anchor || !el) return false;
+    if (nowPerfMs() > anchor.expiresAt) {
+      clearBodyToggleAnchor(true);
+      return false;
+    }
     const msgEl =
       typeof document !== 'undefined'
         ? document.getElementById(`tg-msg-${anchor.messageId}`)
         : null;
     if (!msgEl) {
-      bodyToggleAnchorRef.current = null;
-      return;
+      clearBodyToggleAnchor(false);
+      return false;
     }
     const scrollRect = el.getBoundingClientRect();
     const msgRect = msgEl.getBoundingClientRect();
-    const nextScrollTop = computeBodyToggleScrollTop({
-      mode: anchor.mode,
-      scrollTop: el.scrollTop,
-      scrollHeight: el.scrollHeight,
-      clientHeight: el.clientHeight,
-      beforeTopOffset: anchor.beforeTopOffset,
-      beforeBottomOffset: anchor.beforeBottomOffset,
-      afterTopOffset: msgRect.top - scrollRect.top,
-      afterHeight: msgRect.height,
-    });
+    const afterTopOffset = msgRect.top - scrollRect.top;
+    const afterHeight = msgRect.height;
+    const pad = 16;
+    const effectiveMode: 'expand' | 'collapse' =
+      anchor.mode === 'auto'
+        ? afterHeight < anchor.initialHeight - 4
+          ? 'collapse'
+          : 'expand'
+        : anchor.mode;
+
+    let nextScrollTop: number;
+    if (
+      effectiveMode === 'collapse' &&
+      anchor.beforeTopOffset < pad &&
+      el.clientHeight > 0
+    ) {
+      const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      const targetTopOffset =
+        anchor.beforeBottomOffset <= el.clientHeight - pad
+          ? Math.max(pad + 48, anchor.beforeBottomOffset) - afterHeight
+          : Math.max(
+              anchor.beforeTopOffset,
+              el.clientHeight - pad - afterHeight
+            );
+      const delta = afterTopOffset - targetTopOffset;
+      nextScrollTop = Math.max(0, Math.min(maxScrollTop, el.scrollTop + delta));
+    } else {
+      nextScrollTop = computeBodyToggleScrollTop({
+        mode: effectiveMode,
+        scrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        beforeTopOffset: anchor.beforeTopOffset,
+        beforeBottomOffset: anchor.beforeBottomOffset,
+        afterTopOffset,
+        afterHeight,
+      });
+    }
     stickToBottomRef.current = false;
     if (Math.abs(el.scrollTop - nextScrollTop) >= 0.5) {
       el.scrollTop = nextScrollTop;
@@ -839,6 +979,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     if (!farFromBottom) {
       setNewBelowCount((prev) => (prev !== 0 ? 0 : prev));
     }
+    return true;
   };
 
   const hasActiveChat = Boolean(activeChat);
@@ -849,7 +990,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       settledStreamKeyRef.current = '';
       prevLatestIdRef.current = 0;
       stickToBottomRef.current = true;
-      bodyToggleAnchorRef.current = null;
+      clearBodyToggleAnchor(false);
       readingAnchorRef.current = null;
       programmaticScrollTopRef.current = null;
       clearPrependAnchor();
@@ -877,7 +1018,12 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         return;
       }
       prevClientH = curClientH;
-      if (curClientH <= 0 || bodyToggleAnchorRef.current) return;
+      if (curClientH <= 0) return;
+      if (bodyToggleAnchorRef.current) {
+        if (applyPendingBodyToggleAnchor()) {
+          return;
+        }
+      }
       if (prependAnchorRef.current) {
         if (!loadingOlderLiveRef.current) {
           syncActivePrependAnchor(scrollEl);
@@ -968,7 +1114,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       clearPrependAnchor();
       clearPaneResizeAnchor();
       clearReadingAnchor();
-      bodyToggleAnchorRef.current = null;
+      clearBodyToggleAnchor(false);
       programmaticScrollTopRef.current = null;
       lastHandledFocusNonceRef.current = nonce;
       stickToBottomRef.current = false;
@@ -1047,7 +1193,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       clearPrependAnchor();
       clearPaneResizeAnchor();
       clearReadingAnchor();
-      bodyToggleAnchorRef.current = null;
+      clearBodyToggleAnchor(false);
       programmaticScrollTopRef.current = null;
       userUpIntentUntilRef.current = 0;
       stickToBottomRef.current = true;
@@ -1096,17 +1242,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     viewportReadyTick,
   ]);
 
-  // 单条消息展开/收起正文、切换译文或单条排版模式后，同帧同步锚定阅读位置，阻止高度坍缩触底钳制或被 ResizeObserver 强拉至最新邮件
+  // 单条消息展开/收起正文、切换译文或单条排版模式后，在 520ms 动画窗口内持续同步锚定阅读位置，阻止高度坍缩触底跳飞或被 ResizeObserver 强拉至最新邮件
   useLayoutEffect(() => {
     if (!bodyToggleAnchorRef.current) return;
     applyPendingBodyToggleAnchor();
-    const activeAnchor = bodyToggleAnchorRef.current;
-    queueMicrotask(() => {
-      if (bodyToggleAnchorRef.current === activeAnchor) {
-        applyPendingBodyToggleAnchor();
-        bodyToggleAnchorRef.current = null;
-      }
-    });
   }, [
     expandedIds,
     fullTextById,
@@ -1119,7 +1258,12 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
 
   const handleRichContentResize = () => {
     const el = scrollRef.current;
-    if (!el || el.clientHeight <= 0 || bodyToggleAnchorRef.current) return;
+    if (!el || el.clientHeight <= 0) return;
+    if (bodyToggleAnchorRef.current) {
+      if (applyPendingBodyToggleAnchor()) {
+        return;
+      }
+    }
     if (prependAnchorRef.current) {
       if (!loadingOlderLiveRef.current) {
         syncActivePrependAnchor(el);
@@ -1191,7 +1335,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   const triggerLoadOlder = (manual = false) => {
     if (!canLoadOlder || loading || loadingOlder) return;
     if (!manual && loadOlderFailed) return;
-    bodyToggleAnchorRef.current = null;
+    clearBodyToggleAnchor(false);
     programmaticScrollTopRef.current = null;
     const el = scrollRef.current;
     if (el) {
@@ -1222,6 +1366,12 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     const now = Date.now();
     const prevScrollTop = lastKnownScrollTopRef.current;
     const userScrolledUp = now < userUpIntentUntilRef.current;
+
+    if (!userScrolledUp && bodyToggleAnchorRef.current) {
+      if (applyPendingBodyToggleAnchor()) {
+        return;
+      }
+    }
 
     // 分栏开合/调宽过渡及补测护栏窗口期内：由分栏锚点接管被动 scrollTop 变化，防止宽度改变导致高度缩水钳制时误改贴底态或误触历史加载
     if (
@@ -1295,7 +1445,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     clearPrependAnchor();
     clearPaneResizeAnchor();
     clearReadingAnchor();
-    bodyToggleAnchorRef.current = null;
+    clearBodyToggleAnchor(false);
     programmaticScrollTopRef.current = null;
     userUpIntentUntilRef.current = 0;
     stickToBottomRef.current = true;
@@ -1352,6 +1502,19 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   const [batchBusy, setBatchBusy] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const batchMorePopover = usePopoverPresence<HTMLDivElement>(
+    moreMenuOpen,
+    'top right'
+  );
+  const moreMenuPortalRef = batchMorePopover.menuRef;
+  const [moreMenuPos, setMoreMenuPos] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
+  const retainedMoreMenuPos = useRetainedValue(moreMenuPos);
   const selectionAnchorRef = useRef<number | null>(null);
   selectionAnchorRef.current = selectionAnchorId;
 
@@ -1494,12 +1657,62 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     }
   }, [selectionMode, selectedMailIds.size]);
 
+  // 批量栏「更多」Portal 菜单定位与视口安全边界（规避 .classic-fold-clip overflow:hidden 裁切）
+  useLayoutEffect(() => {
+    if (!moreMenuOpen) return;
+    const updatePos = () => {
+      const btn = moreMenuBtnRef.current;
+      if (!btn || typeof window === 'undefined') return;
+      const rect = btn.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const pad = 8;
+      const width = Math.min(256, Math.max(180, vw - pad * 2));
+      const left = Math.min(
+        Math.max(pad, rect.right - width),
+        Math.max(pad, vw - width - pad)
+      );
+      const spaceBelow = vh - rect.bottom - 10;
+      const spaceAbove = rect.top - 10;
+      const preferAbove = spaceBelow < 220 && spaceAbove > spaceBelow;
+      const availHeight = Math.max(
+        140,
+        Math.min(440, preferAbove ? spaceAbove : spaceBelow)
+      );
+      const top = preferAbove
+        ? Math.max(pad, rect.top - Math.min(availHeight, 340) - 6)
+        : Math.max(pad, rect.bottom + 6);
+      setMoreMenuPos({ top, left, width, maxHeight: availHeight });
+    };
+    updatePos();
+    const onScrollOrResize = (ev: Event) => {
+      if (
+        ev.type === 'scroll' &&
+        moreMenuPortalRef.current &&
+        ev.target instanceof Node &&
+        moreMenuPortalRef.current.contains(ev.target)
+      ) {
+        return;
+      }
+      updatePos();
+    };
+    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    return () => {
+      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+    };
+  }, [moreMenuOpen, moreMenuPortalRef]);
+
   // 「更多」浮层点击外部关闭
   useEffect(() => {
     if (!moreMenuOpen) return;
     const onPointerDown = (e: MouseEvent | TouchEvent) => {
-      const root = moreMenuRef.current;
-      if (root && e.target instanceof Node && root.contains(e.target)) return;
+      const target = e.target;
+      if (target instanceof Node) {
+        if (moreMenuRef.current?.contains(target)) return;
+        if (moreMenuPortalRef.current?.contains(target)) return;
+      }
       setMoreMenuOpen(false);
     };
     document.addEventListener('mousedown', onPointerDown, true);
@@ -1508,7 +1721,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       document.removeEventListener('mousedown', onPointerDown, true);
       document.removeEventListener('touchstart', onPointerDown, true);
     };
-  }, [moreMenuOpen]);
+  }, [moreMenuOpen, moreMenuPortalRef]);
 
   // 消息列表变化时清理已失效的选中 ID
   useEffect(() => {
@@ -2378,8 +2591,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         onToggleSelectionMode={onBatchAction ? handleToggleSelectionMode : undefined}
       />
 
-      {selectionMode && (
-        <div className="tg-mail-batch-bar px-3 sm:px-4 py-1.5 bg-white/95 dark:bg-tg-canvas/95 backdrop-blur-md border-b border-black/[0.08] dark:border-white/[0.09] flex flex-wrap items-center gap-1.5 shrink-0 z-30 text-xs">
+      <div
+        className="classic-fold-grid shrink-0 z-30"
+        data-open={selectionMode ? 'true' : 'false'}
+        aria-hidden={!selectionMode || undefined}
+        inert={!selectionMode || undefined}
+      >
+        <div className="classic-fold-clip">
+          <div className="tg-mail-batch-bar px-3 sm:px-4 py-1.5 bg-white/95 dark:bg-tg-canvas/95 backdrop-blur-md border-b border-black/[0.08] dark:border-white/[0.09] flex flex-wrap items-center gap-1.5 text-xs">
           <button
             type="button"
             onClick={handleToggleSelectAllMails}
@@ -2513,6 +2732,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
 
           <div ref={moreMenuRef} className="relative shrink-0">
             <button
+              ref={moreMenuBtnRef}
               type="button"
               disabled={selectionSummary.selectedCount === 0 || batchBusy}
               aria-haspopup="menu"
@@ -2529,11 +2749,22 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
               <span className="hidden sm:inline">{tr('更多', 'More')}</span>
             </button>
 
-            {moreMenuOpen && (
-              <div
-                role="menu"
-                className="absolute right-0 top-full mt-1 z-50 w-64 max-w-[calc(100vw-2rem)] max-h-[min(70vh,440px)] overflow-y-auto pane-quiet-scrollbar rounded-[12px] bg-white dark:bg-[#26262A] border border-black/[0.1] dark:border-white/[0.12] shadow-[0_10px_30px_rgba(24,24,27,0.18)] dark:shadow-[0_12px_34px_rgba(0,0,0,0.5)] p-1.5 space-y-1.5"
-              >
+            {batchMorePopover.mounted &&
+              retainedMoreMenuPos &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={moreMenuPortalRef}
+                  role="menu"
+                  style={{
+                    top: `${retainedMoreMenuPos.top}px`,
+                    left: `${retainedMoreMenuPos.left}px`,
+                    width: `${retainedMoreMenuPos.width}px`,
+                    maxHeight: `${retainedMoreMenuPos.maxHeight}px`,
+                    pointerEvents: moreMenuOpen ? 'auto' : 'none',
+                  }}
+                  className="fixed z-[80] overflow-y-auto pane-quiet-scrollbar rounded-[12px] bg-white dark:bg-[#26262A] border border-black/[0.1] dark:border-white/[0.12] shadow-[0_10px_30px_rgba(24,24,27,0.18)] dark:shadow-[0_12px_34px_rgba(0,0,0,0.5)] p-1.5 space-y-1.5 desktop-no-drag"
+                >
                 <div className="space-y-0.5">
                   <div className="px-1.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#9A968D] dark:text-[#77746C]">
                     {tr('下载与导出', 'Download & export')}
@@ -2768,8 +2999,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                       )}
                     </div>
                   )}
-              </div>
-            )}
+                </div>,
+                document.body
+              )}
           </div>
 
           <button
@@ -2781,8 +3013,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
           >
             <X className="w-3.5 h-3.5" />
           </button>
+          </div>
         </div>
-      )}
+      </div>
 
       {headerMeta.isOTPBot && (
         <TelegramHeaderPinnedBar
@@ -2794,15 +3027,21 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         />
       )}
 
-      {botToast && (
-        <div
-          className={`tg-room-centered-toast absolute ${
-            headerMeta.isOTPBot ? 'top-26' : 'top-16'
-          } left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-[#18181b]/92 dark:bg-tg-elevated/95 backdrop-blur-md border border-white/12 text-white text-xs font-medium shadow-lg pointer-events-none transition-[left] duration-200`}
+      <div
+        className={`tg-room-centered-toast absolute ${
+          headerMeta.isOTPBot ? 'top-26' : 'top-16'
+        } left-1/2 -translate-x-1/2 z-30 pointer-events-none transition-[left] duration-200`}
+      >
+        <AnimatedFloatingPresence
+          show={Boolean(botToast)}
+          kind="toast-top"
+          role="status"
+          ariaLive="polite"
+          className="px-3.5 py-1.5 rounded-full bg-[#18181b]/92 dark:bg-tg-elevated/95 backdrop-blur-md border border-white/12 text-white text-xs font-medium shadow-lg pointer-events-none whitespace-nowrap"
         >
           {botToast}
-        </div>
-      )}
+        </AnimatedFloatingPresence>
+      </div>
 
       {/* 对话正序滚动主视口（纯净无壁纸画布，禁用原生 overflow-anchor 由 DOM 锚点精确接管零跳动历史拼接） */}
       <div
@@ -2812,11 +3051,13 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
           const el = scrollRef.current;
           if (el && e.clientX >= el.getBoundingClientRect().right - 18) {
             clearPaneResizeAnchor();
+            clearBodyToggleAnchor(true);
           }
         }}
         onWheel={(e) => {
           if (Math.abs(e.deltaY) > 1) {
             clearPaneResizeAnchor();
+            clearBodyToggleAnchor(true);
           }
           if (e.deltaY < -1) {
             userUpIntentUntilRef.current = Date.now() + 360;
@@ -2847,6 +3088,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
           if (prevY !== null && curY !== undefined) {
             if (Math.abs(curY - prevY) > 3) {
               clearPaneResizeAnchor();
+              clearBodyToggleAnchor(true);
             }
             if (curY - prevY > 3) {
               userUpIntentUntilRef.current = Date.now() + 360;
@@ -2881,6 +3123,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
             e.key === ' '
           ) {
             clearPaneResizeAnchor();
+            clearBodyToggleAnchor(true);
           }
           if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') {
             userUpIntentUntilRef.current = Date.now() + 360;
@@ -3190,6 +3433,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
               const isFocusedHighlight = highlightedMsgId === msg.id;
               const isMenuActive = bubbleCtxMenu?.msg.id === msg.id;
               const isMailSelected = selectionMode && selectedMailIds.has(msg.id);
+              const isFreshBubbleEnter =
+                freshBubbleTrackerRef.current.freshIds.has(msg.id);
               const focusRingClass = isFocusedHighlight
                 ? ' ring-2 ring-tg-accent ring-offset-2 ring-offset-white dark:ring-offset-tg-canvas shadow-[0_0_20px_rgba(36,129,204,0.28)]'
                 : isMenuActive
@@ -3200,7 +3445,21 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                 <div
                   key={msg.id}
                   id={`tg-msg-${msg.id}`}
+                  onAnimationEnd={
+                    isFreshBubbleEnter
+                      ? (e) => {
+                          if (e.target === e.currentTarget) {
+                            freshBubbleTrackerRef.current.freshIds.delete(msg.id);
+                            e.currentTarget.classList.remove(
+                              'tg-fresh-bubble-enter'
+                            );
+                          }
+                        }
+                      : undefined
+                  }
                   className={`tg-stream-msg-item${
+                    isFreshBubbleEnter ? ' tg-fresh-bubble-enter' : ''
+                  }${
                     selectionMode ? ' relative pl-7 select-none' : ''
                   }${
                     isMailSelected
@@ -3958,52 +4217,56 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         </div>
       </div>
 
-      {/* 右下角双层浮动导航球栈：未读验证码钥匙圆球 + 回到底部圆球（动态跟随悬浮岛高度避让） */}
-      {(headerMeta.isOTPBot && unreadOTPMessages.length > 0) ||
-      showScrollBottom ||
-      newBelowCount > 0 ? (
-        <div
-          style={{ bottom: `${floatingDockHeight + 10}px` }}
-          className={`absolute right-5 ${
-            inspectorOpen
-              ? 'md:right-[calc(var(--tg-inspector-footprint,312px)+12px)]'
-              : ''
-          } z-20 flex flex-col items-center gap-2.5 transition-[bottom,right] duration-200 ease-out`}
+      {/* 右下角双层浮动导航球栈：未读验证码钥匙圆球 + 回到底部圆球（动态跟随悬浮岛高度避让 + 双向弹性进退场） */}
+      <div
+        style={{ bottom: `${floatingDockHeight + 10}px` }}
+        className={`pointer-events-none absolute right-5 ${
+          inspectorOpen
+            ? 'md:right-[calc(var(--tg-inspector-footprint,312px)+12px)]'
+            : ''
+        } z-20 flex flex-col items-center gap-2.5 transition-[bottom,right] duration-200 ease-out`}
+      >
+        <AnimatedFloatingPresence
+          show={headerMeta.isOTPBot && unreadOTPMessages.length > 0}
+          kind="orb"
+          className="pointer-events-auto"
         >
-          {headerMeta.isOTPBot && unreadOTPMessages.length > 0 && (
-            <button
-              type="button"
-              onClick={handleJumpNextUnreadOTP}
-              title={tr(
-                `逐条跳读未读验证码 (${unreadOTPMessages.length})`,
-                `Jump to unread OTP (${unreadOTPMessages.length})`
-              )}
-              className="relative w-9.5 h-9.5 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 text-white shadow-md flex items-center justify-center hover:scale-105 transition-transform cursor-pointer"
-            >
-              <KeyRound className="w-4 h-4" />
-              <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-700 border border-white/30 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                {unreadOTPMessages.length > 99 ? '99+' : unreadOTPMessages.length}
-              </span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleJumpNextUnreadOTP}
+            title={tr(
+              `逐条跳读未读验证码 (${unreadOTPMessages.length})`,
+              `Jump to unread OTP (${unreadOTPMessages.length})`
+            )}
+            className="relative w-9.5 h-9.5 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 text-white shadow-md flex items-center justify-center hover:scale-105 transition-transform cursor-pointer"
+          >
+            <KeyRound className="w-4 h-4" />
+            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-700 border border-white/30 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+              {unreadOTPMessages.length > 99 ? '99+' : unreadOTPMessages.length}
+            </span>
+          </button>
+        </AnimatedFloatingPresence>
 
-          {(showScrollBottom || newBelowCount > 0) && (
-            <button
-              type="button"
-              onClick={() => scrollToBottom(true)}
-              title={tr('回到底部最新消息', 'Jump to latest message')}
-              className="relative w-9.5 h-9.5 rounded-full tg-mac-icon-btn flex items-center justify-center hover:scale-105 transition-transform cursor-pointer"
-            >
-              <ArrowDown className="w-4 h-4" />
-              {newBelowCount > 0 && (
-                <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                  {newBelowCount}
-                </span>
-              )}
-            </button>
-          )}
-        </div>
-      ) : null}
+        <AnimatedFloatingPresence
+          show={showScrollBottom || newBelowCount > 0}
+          kind="orb"
+          className="pointer-events-auto"
+        >
+          <button
+            type="button"
+            onClick={() => scrollToBottom(true)}
+            title={tr('回到底部最新消息', 'Jump to latest message')}
+            className="relative w-9.5 h-9.5 rounded-full tg-mac-icon-btn flex items-center justify-center hover:scale-105 transition-transform cursor-pointer"
+          >
+            <ArrowDown className="w-4 h-4" />
+            {newBelowCount > 0 && (
+              <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-tg-accent text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                {newBelowCount}
+              </span>
+            )}
+          </button>
+        </AnimatedFloatingPresence>
+      </div>
 
       {/* 底部真悬浮毛玻璃输入岛槽位：叠加于消息流之上，滚动时历史消息柔和滑过岛底 */}
       <div

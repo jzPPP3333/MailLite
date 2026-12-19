@@ -32,6 +32,7 @@ import {
   type MessageSummary,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { useAnimeSlidingPill } from '../hooks/useAnimeMotion';
 import { buildMailSandboxUrl } from '../hooks/useMailSandboxUrl';
 import { useI18n } from '../i18n';
 import {
@@ -43,6 +44,10 @@ import {
   type DefaultMailBodyMode,
 } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
+import {
+  runPaperRevealAnimation,
+  triggerMicroFeedback,
+} from '../utils/animeMotion';
 import {
   formatSmartActionButtonLabel,
   resolveSmartMailActionLink,
@@ -178,10 +183,16 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   const [transRev, setTransRev] = useState(0);
   const [translateErr, setTranslateErr] = useState('');
   const translateReqSeqRef = useRef(0);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const prevRevealedDetailIdRef = useRef<number | null>(detail?.id ?? null);
   const richScrollRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const activeMail: MessageDetailType | MessageSummary | null =
     detail || pendingSummary;
+  const detailModePill = useAnimeSlidingPill<HTMLDivElement>(
+    onChangeDetailViewMode ? detailViewMode : null,
+    `${isEn ? 'en' : 'zh'}:${contactMessageCount ?? 0}:${Boolean(activeMail)}`
+  );
   const activeMailKey = detail
     ? `full-${detail.id}`
     : pendingSummary
@@ -225,6 +236,21 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
       richScrollRef.current.scrollTop = 0;
     }
   }, [activeMail?.id, bodyMode]);
+
+  useLayoutEffect(() => {
+    const currentId = detail?.id ?? null;
+    if (!currentId) {
+      prevRevealedDetailIdRef.current = null;
+      return;
+    }
+    if (prevRevealedDetailIdRef.current === currentId) return;
+    prevRevealedDetailIdRef.current = currentId;
+    const handle = runPaperRevealAnimation(
+      stageRef.current,
+      'classic-mail-detail'
+    );
+    return () => handle.cancel();
+  }, [detail?.id]);
 
   useEffect(() => {
     setBodyMode(defaultBodyMode);
@@ -332,8 +358,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
     !IS_LITE_EDITION && detail && canMessageReplyAll(detail)
   );
 
-  const handleCopyCode = async () => {
+  const handleCopyCode = async (e: React.MouseEvent<HTMLElement>) => {
     if (!activeMail.otp_code) return;
+    const btnEl = e.currentTarget;
+    triggerMicroFeedback(btnEl, 'check');
     await copyText(activeMail.otp_code);
     setCopiedOTP(true);
     setTimeout(() => setCopiedOTP(false), 1800);
@@ -440,19 +468,26 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
 
           {onChangeDetailViewMode && (
             <div
+              ref={detailModePill.containerRef}
               role="tablist"
               aria-label={tr('切换阅读模式', 'Switch reading mode')}
-              className="inline-flex items-center p-0.5 rounded-[9px] bg-[#F2F1EC] dark:bg-white/[0.075] border border-black/[0.06] dark:border-white/[0.08] shrink-0 desktop-no-drag"
+              className="relative inline-flex items-center p-0.5 rounded-[9px] bg-[#F2F1EC] dark:bg-white/[0.075] border border-black/[0.06] dark:border-white/[0.08] shrink-0 desktop-no-drag"
             >
+              <span
+                ref={detailModePill.pillRef}
+                aria-hidden="true"
+                className="anime-sliding-pill rounded-[7px] bg-white dark:bg-[#2C2C32] shadow-2xs"
+              />
               <button
                 type="button"
                 role="tab"
+                data-pill-key="single"
                 aria-selected={detailViewMode === 'single'}
                 data-classic-detail-mode="single"
                 onClick={() => onChangeDetailViewMode('single')}
-                className={`px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
+                className={`relative z-[1] px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
                   detailViewMode === 'single'
-                    ? 'bg-white dark:bg-[#2C2C32] text-[#18181B] dark:text-[#F4F3EF] shadow-2xs'
+                    ? 'text-[#18181B] dark:text-[#F4F3EF]'
                     : 'text-[#6A6862] dark:text-[#989690] hover:text-[#18181B] dark:hover:text-white'
                 }`}
               >
@@ -461,6 +496,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
               <button
                 type="button"
                 role="tab"
+                data-pill-key="thread"
                 aria-selected={detailViewMode === 'thread'}
                 data-classic-detail-mode="thread"
                 onClick={() => onChangeDetailViewMode('thread')}
@@ -468,9 +504,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                   '像 TeleMail 一样在右栏聚合查看此联系人的全部往来邮件',
                   'View all emails with this contact in a unified thread'
                 )}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
+                className={`relative z-[1] inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
                   detailViewMode === 'thread'
-                    ? 'bg-white dark:bg-[#2C2C32] text-[#18181B] dark:text-[#F4F3EF] shadow-2xs'
+                    ? 'text-[#18181B] dark:text-[#F4F3EF]'
                     : 'text-[#6A6862] dark:text-[#989690] hover:text-[#18181B] dark:hover:text-white'
                 }`}
               >
@@ -494,7 +530,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                   disabled={!detail}
                   onClick={() => detail && onReply(detail)}
                   title={tr('回复此邮件 (R)', 'Reply (R)')}
-                  className="classic-outline-chip inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-medium bg-[#F4F3EE] hover:bg-[#EAE8E0] dark:bg-[#2A2A2F] dark:hover:bg-[#333339] border border-black/[0.08] dark:border-white/[0.10] disabled:opacity-50 text-[#1C1B19] dark:text-[#F2F1ED] shadow-[0_1px_1px_rgba(24,24,27,0.03)] transition-colors cursor-pointer disabled:cursor-wait"
+                  className="classic-outline-chip mh-pressable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-medium bg-[#F4F3EE] hover:bg-[#EAE8E0] dark:bg-[#2A2A2F] dark:hover:bg-[#333339] border border-black/[0.08] dark:border-white/[0.10] disabled:opacity-50 text-[#1C1B19] dark:text-[#F2F1ED] shadow-[0_1px_1px_rgba(24,24,27,0.03)] transition-colors cursor-pointer disabled:cursor-wait"
                 >
                   <Reply className="w-3.5 h-3.5 stroke-[1.85]" />
                   <span>{tr('回复', 'Reply')}</span>
@@ -530,7 +566,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
 
               <button
                 type="button"
-                onClick={() => onToggleStar(activeMail)}
+                onClick={(e) => {
+                  triggerMicroFeedback(e.currentTarget, 'star');
+                  onToggleStar(activeMail);
+                }}
                 title={
                   activeMail.is_starred
                     ? tr('取消星标 (S)', 'Unstar (S)')
@@ -604,7 +643,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
 
               <button
                 type="button"
-                onClick={() => onToggleStar(activeMail)}
+                onClick={(e) => {
+                  triggerMicroFeedback(e.currentTarget, 'star');
+                  onToggleStar(activeMail);
+                }}
                 title={
                   activeMail.is_starred
                     ? tr('取消星标 (S)', 'Unstar (S)')
@@ -1300,7 +1342,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                     </a>
                     <button
                       type="button"
-                      onClick={async () => {
+                      onClick={async (e) => {
+                        const btnEl = e.currentTarget;
+                        triggerMicroFeedback(btnEl, 'check');
                         await copyText(smartActionLink.url);
                         setCopiedVerify(true);
                         setTimeout(() => setCopiedVerify(false), 1800);
@@ -1359,6 +1403,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
 
       {/* 悬浮精装信纸 / 经典三岛正文区 */}
       <div
+        ref={stageRef}
         className={`classic-detail-surface flex-1 min-h-0 overflow-hidden flex flex-col ${
           isTriIslands ? 'bg-white dark:bg-tg-canvas' : 'bg-white dark:bg-[#1F1F23]'
         } desktop-no-drag`}

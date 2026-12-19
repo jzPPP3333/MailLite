@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   CheckSquare,
@@ -20,9 +20,15 @@ import {
 } from 'lucide-react';
 import { api, type ChatBubbleMessage } from '../../api/client';
 import { IS_LITE_EDITION } from '../../edition';
+import { useAnimeSlidingPill } from '../../hooks/useAnimeMotion';
 import { useI18n } from '../../i18n';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
 import { handleRawMessageExportClick } from '../../platform/bridge';
+import {
+  runPopoverEnterAnimation,
+  runPopoverExitAnimation,
+  type CancellableMotionHandle,
+} from '../../utils/animeMotion';
 import { detectMailTargetLang } from '../../utils/mailLanguage';
 import {
   computeBubbleContextMenuPosition,
@@ -86,8 +92,34 @@ export const TelegramMessageContextMenu: React.FC<
 }) => {
   const { tr } = useI18n();
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const animHandleRef = useRef<CancellableMotionHandle | null>(null);
+  const closingRef = useRef(false);
+  const sessionGenRef = useRef(0);
   const { msg, isOutbound, effectiveBodyMode, rawBody, selectedText, linkHref } =
     menu;
+  const { containerRef: modePillWrapRef, pillRef: modePillRef } =
+    useAnimeSlidingPill(effectiveBodyMode, msg.id);
+
+  const dismissAnimated = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    const dismissGen = sessionGenRef.current;
+    if (menuRef.current) {
+      menuRef.current.style.pointerEvents = 'none';
+    }
+    animHandleRef.current?.cancel();
+    animHandleRef.current = runPopoverExitAnimation(
+      menuRef.current,
+      () => {
+        if (dismissGen !== sessionGenRef.current || !closingRef.current) {
+          return;
+        }
+        closingRef.current = false;
+        onClose();
+      },
+      110
+    );
+  }, [onClose]);
 
   const [pos, setPos] = useState(() => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
@@ -105,6 +137,10 @@ export const TelegramMessageContextMenu: React.FC<
   useLayoutEffect(() => {
     const el = menuRef.current;
     if (!el || typeof window === 'undefined') return;
+    sessionGenRef.current += 1;
+    closingRef.current = false;
+    animHandleRef.current?.cancel();
+    el.style.pointerEvents = '';
     const rect = el.getBoundingClientRect();
     const next = computeBubbleContextMenuPosition({
       anchorX: menu.anchorX,
@@ -117,27 +153,29 @@ export const TelegramMessageContextMenu: React.FC<
     setPos((prev) =>
       prev.x === next.x && prev.y === next.y ? prev : next
     );
-  }, [
-    menu.anchorX,
-    menu.anchorY,
-    menu.msg.id,
-    menu.selectedText,
-    menu.linkHref,
-    isTranslatedOpen,
-  ]);
+    const originX = Math.max(0, Math.round(menu.anchorX - next.x));
+    const originY = Math.max(0, Math.round(menu.anchorY - next.y));
+    animHandleRef.current = runPopoverEnterAnimation(
+      el,
+      `${originX}px ${originY}px`
+    );
+    return () => {
+      animHandleRef.current?.cancel();
+    };
+  }, [menu, isTranslatedOpen]);
 
   useEffect(() => {
     const onPointerDown = (ev: MouseEvent | PointerEvent) => {
       if (isEventTargetInsideMenu(ev.target, menuRef.current)) {
         return;
       }
-      onClose();
+      dismissAnimated();
     };
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') {
         ev.stopPropagation();
-        onClose();
+        dismissAnimated();
       }
     };
     const onExternalScroll = (ev: Event) => {
@@ -162,7 +200,7 @@ export const TelegramMessageContextMenu: React.FC<
       window.removeEventListener('resize', onDismiss);
       window.removeEventListener('blur', onDismiss);
     };
-  }, [onClose]);
+  }, [onClose, dismissAnimated]);
 
   const copyPayload = resolveBubbleCopyPayload({
     selectedText,
@@ -213,7 +251,7 @@ export const TelegramMessageContextMenu: React.FC<
         e.preventDefault();
         e.stopPropagation();
       }}
-      className="fixed z-50 w-52 max-h-[82vh] overflow-y-auto p-1.5 rounded-xl tg-mac-menu text-[#1d1d1f] dark:text-tg-text tg-pop-in select-none desktop-no-drag"
+      className="fixed z-50 w-52 max-h-[82vh] overflow-y-auto p-1.5 rounded-xl tg-mac-menu text-[#1d1d1f] dark:text-tg-text select-none desktop-no-drag"
     >
       {actions.copySelection && (
         <button
@@ -250,7 +288,8 @@ export const TelegramMessageContextMenu: React.FC<
         >
           <KeyRound className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
           <span className="truncate font-mono">
-            {tr(`复制验证码 ${msg.otp_code}`, `Copy OTP ${msg.otp_code}`)}
+            {tr('复制验证码 ', 'Copy OTP ')}
+            <span data-privacy="otp">{msg.otp_code}</span>
           </span>
         </button>
       )}
@@ -470,20 +509,29 @@ export const TelegramMessageContextMenu: React.FC<
 
       {actions.bodyModeSegment && (
         <div className="mt-1 pt-1 border-t border-black/[0.07] dark:border-white/[0.09] px-1">
-          <div className="grid grid-cols-3 gap-0.5 p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.07] text-[11px]">
+          <div
+            ref={modePillWrapRef}
+            className="relative grid grid-cols-3 gap-0.5 p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.07] text-[11px]"
+          >
+            <span
+              ref={modePillRef}
+              aria-hidden="true"
+              className="anime-sliding-pill rounded-md bg-white dark:bg-tg-elevated shadow-2xs"
+            />
             {bodyModeOptions.map((opt) => {
               const active = effectiveBodyMode === opt.key;
               return (
                 <button
                   key={opt.key}
                   type="button"
+                  data-pill-key={opt.key}
                   onClick={() => {
                     onChangeBodyMode(msg, opt.key);
                     onClose();
                   }}
-                  className={`py-1 rounded-md font-medium text-center transition-colors cursor-pointer ${
+                  className={`relative z-10 py-1 rounded-md font-medium text-center transition-colors cursor-pointer ${
                     active
-                      ? 'bg-white dark:bg-tg-elevated text-tg-accent-ink dark:text-white shadow-2xs'
+                      ? 'text-tg-accent-ink dark:text-white'
                       : 'text-[#6e6e73] dark:text-tg-muted hover:text-[#1d1d1f] dark:hover:text-white'
                   }`}
                 >

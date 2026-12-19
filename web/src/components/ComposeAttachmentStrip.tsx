@@ -14,6 +14,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import {
+  useAnimeAutoLayout,
+  useModalPresence,
+  useRetainedValue,
+} from '../hooks/useAnimeMotion';
 import { useI18n } from '../i18n';
 import { formatTGBytes } from '../tg/tgUtils';
 import {
@@ -62,6 +67,24 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
   const [previewImageMeta, setPreviewImageMeta] =
     useState<LightboxImageMeta | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const fileIdMapRef = useRef<WeakMap<File, number>>(new WeakMap());
+  const nextFileIdRef = useRef<number>(1);
+  const getFileStableId = (file: File): number => {
+    const existing = fileIdMapRef.current.get(file);
+    if (existing !== undefined) return existing;
+    const assigned = nextFileIdRef.current++;
+    fileIdMapRef.current.set(file, assigned);
+    return assigned;
+  };
+  const layoutKey = files.map((f) => getFileStableId(f)).join(',');
+  const { rootRef: stripLayoutRef, recordBeforeChange } =
+    useAnimeAutoLayout<HTMLDivElement>(layoutKey);
+
+  const handleRemoveWithLayout = (originalIndex: number) => {
+    recordBeforeChange();
+    onRemoveFile(originalIndex);
+  };
 
   // 清理已移出列表的 failedFiles 引用，避免集合无限增长
   useEffect(() => {
@@ -187,10 +210,6 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
     };
   }, [activePreviewKind, activePreviewUrl]);
 
-  if (!forwardedHint && files.length === 0) {
-    return null;
-  }
-
   const activeOrderBadge = activePreviewItem
     ? activePreviewItem.kind === 'video'
       ? tr(
@@ -203,174 +222,212 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
         )
     : '';
 
+  const liveLightboxSnap =
+    activePreviewItem && activePreviewUrl
+      ? {
+          item: activePreviewItem,
+          url: activePreviewUrl,
+          index: previewIndex,
+          total: mediaItems.length,
+          orderBadge: activeOrderBadge,
+        }
+      : null;
+  const retainedLightboxSnap = useRetainedValue(liveLightboxSnap);
+  const {
+    mounted: lightboxMounted,
+    backdropRef: lightboxBackdropRef,
+    panelRef: lightboxPanelRef,
+  } = useModalPresence(Boolean(liveLightboxSnap), { variant: 'lightbox' });
+  const effectiveLightbox = liveLightboxSnap ?? retainedLightboxSnap;
+
+  useEffect(() => {
+    if (!liveLightboxSnap && previewVideoRef.current) {
+      try {
+        previewVideoRef.current.pause();
+      } catch {
+        // ignore
+      }
+    }
+  }, [liveLightboxSnap]);
+
+  if (!forwardedHint && files.length === 0 && !lightboxMounted) {
+    return null;
+  }
+
   return (
     <>
-      <div className={isDock ? 'px-3 pt-1.5 space-y-1.5' : 'pt-1 space-y-1.5'}>
-        {/* 图片与视频附件紧凑直显缩略图（对齐微信引用高度：小小的也能看清，带贴边编号角标 + 点击灯箱预览/播放） */}
-        {mediaItems.length > 0 && (
-          <div
-            className={
-              isDock
-                ? 'flex items-center gap-2.5 overflow-x-auto pt-1.5 pb-0.5 pr-1.5'
-                : 'flex flex-wrap items-center gap-2.5 pt-1.5 pr-1.5 max-h-[144px] overflow-y-auto'
-            }
-          >
-            {mediaItems.map((item) => {
-              const src = urlMap.get(item.file);
-              const isVideo = item.kind === 'video';
-              const badgeText = isVideo
-                ? tr(`视频 ${item.videoOrder}`, `Video ${item.videoOrder}`)
-                : tr(`图 ${item.imageOrder}`, `Img ${item.imageOrder}`);
-              const compactBadgeText = isVideo
-                ? tr(`视频${item.videoOrder}`, `V${item.videoOrder}`)
-                : tr(`图${item.imageOrder}`, `#${item.imageOrder}`);
-              const sizeText = formatTGBytes(item.file.size);
-              return (
-                <div
-                  key={`${item.file.name}-${item.originalIndex}`}
-                  data-compose-image-order={
-                    item.kind === 'image' ? item.imageOrder : undefined
-                  }
-                  data-compose-video-order={
-                    item.kind === 'video' ? item.videoOrder : undefined
-                  }
-                  className={`${
-                    isVideo ? 'group/attvid' : 'group/cimg'
-                  } relative shrink-0`}
-                >
-                  {/* 媒体缩略图画布：固定紧凑高度、无冗余底栏 */}
-                  <button
-                    type="button"
-                    onClick={() => setPreviewFile(item.file)}
-                    title={
-                      isVideo
-                        ? tr(
-                            `点击播放视频（${badgeText} · ${item.file.name} · ${sizeText}）`,
-                            `Click to play video (${badgeText} · ${item.file.name} · ${sizeText})`
-                          )
-                        : tr(
-                            `点击查看大图（${badgeText} · ${item.file.name} · ${sizeText}）`,
-                            `Click to view full image (${badgeText} · ${item.file.name} · ${sizeText})`
-                          )
+      {(Boolean(forwardedHint) || files.length > 0) && (
+        <div
+          ref={stripLayoutRef}
+          className={isDock ? 'px-3 pt-1.5 space-y-1.5' : 'pt-1 space-y-1.5'}
+        >
+          {/* 图片与视频附件紧凑直显缩略图（对齐微信引用高度：小小的也能看清，带贴边编号角标 + 点击灯箱预览/播放） */}
+          {mediaItems.length > 0 && (
+            <div
+              className={
+                isDock
+                  ? 'flex items-center gap-2.5 overflow-x-auto pt-1.5 pb-0.5 pr-1.5'
+                  : 'flex flex-wrap items-center gap-2.5 pt-1.5 pr-1.5 max-h-[144px] overflow-y-auto'
+              }
+            >
+              {mediaItems.map((item) => {
+                const src = urlMap.get(item.file);
+                const isVideo = item.kind === 'video';
+                const badgeText = isVideo
+                  ? tr(`视频 ${item.videoOrder}`, `Video ${item.videoOrder}`)
+                  : tr(`图 ${item.imageOrder}`, `Img ${item.imageOrder}`);
+                const compactBadgeText = isVideo
+                  ? tr(`视频${item.videoOrder}`, `V${item.videoOrder}`)
+                  : tr(`图${item.imageOrder}`, `#${item.imageOrder}`);
+                const sizeText = formatTGBytes(item.file.size);
+                return (
+                  <div
+                    key={getFileStableId(item.file)}
+                    data-compose-image-order={
+                      item.kind === 'image' ? item.imageOrder : undefined
                     }
-                    className={`relative flex items-center justify-center overflow-hidden border transition-all duration-150 ${
-                      isVideo ? 'cursor-pointer' : 'cursor-zoom-in'
-                    } ${
-                      isDock
-                        ? isVideo
-                          ? 'h-[44px] w-[72px] rounded-[11px] bg-slate-900/92 border-black/[0.10] hover:border-black/[0.20] dark:border-white/[0.15] dark:hover:border-white/[0.26] shadow-[0_1px_3px_rgba(15,23,42,0.08)]'
-                          : 'h-[44px] min-w-[44px] max-w-[92px] rounded-[11px] bg-white dark:bg-[#2a2a2d] border-black/[0.09] hover:border-black/[0.18] dark:border-white/[0.13] dark:hover:border-white/[0.24] shadow-[0_1px_3px_rgba(15,23,42,0.06),0_2px_8px_rgba(15,23,42,0.04)] dark:shadow-[0_2px_8px_rgba(0,0,0,0.3)]'
-                        : isVideo
-                        ? 'h-[52px] sm:h-[56px] w-[86px] sm:w-[92px] rounded-[12px] bg-slate-900/92 border-black/[0.10] hover:border-black/[0.20] dark:border-white/[0.15] dark:hover:border-white/[0.26] shadow-[0_1px_3px_rgba(15,23,42,0.08)]'
-                        : 'h-[52px] sm:h-[56px] min-w-[52px] max-w-[116px] rounded-[12px] bg-white dark:bg-[#2a2a2d] border-black/[0.09] hover:border-black/[0.18] dark:border-white/[0.13] dark:hover:border-white/[0.24] shadow-[0_1px_3px_rgba(15,23,42,0.06),0_2px_8px_rgba(15,23,42,0.04)] dark:shadow-[0_2px_8px_rgba(0,0,0,0.3)]'
-                    }`}
+                    data-compose-video-order={
+                      item.kind === 'video' ? item.videoOrder : undefined
+                    }
+                    className={`${
+                      isVideo ? 'group/attvid' : 'group/cimg'
+                    } relative shrink-0`}
                   >
-                    {isVideo ? (
-                      src ? (
-                        <VideoThumbnailPreview
+                    {/* 媒体缩略图画布：固定紧凑高度、无冗余底栏 */}
+                    <button
+                      type="button"
+                      onClick={() => setPreviewFile(item.file)}
+                      title={
+                        isVideo
+                          ? tr(
+                              `点击播放视频（${badgeText} · ${item.file.name} · ${sizeText}）`,
+                              `Click to play video (${badgeText} · ${item.file.name} · ${sizeText})`
+                            )
+                          : tr(
+                              `点击查看大图（${badgeText} · ${item.file.name} · ${sizeText}）`,
+                              `Click to view full image (${badgeText} · ${item.file.name} · ${sizeText})`
+                            )
+                      }
+                      className={`relative flex items-center justify-center overflow-hidden border transition-colors duration-150 mh-pressable ${
+                        isVideo ? 'cursor-pointer' : 'cursor-zoom-in'
+                      } ${
+                        isDock
+                          ? isVideo
+                            ? 'h-[44px] w-[72px] rounded-[11px] bg-slate-900/92 border-black/[0.10] hover:border-black/[0.20] dark:border-white/[0.15] dark:hover:border-white/[0.26] shadow-[0_1px_3px_rgba(15,23,42,0.08)]'
+                            : 'h-[44px] min-w-[44px] max-w-[92px] rounded-[11px] bg-white dark:bg-[#2a2a2d] border-black/[0.09] hover:border-black/[0.18] dark:border-white/[0.13] dark:hover:border-white/[0.24] shadow-[0_1px_3px_rgba(15,23,42,0.06),0_2px_8px_rgba(15,23,42,0.04)] dark:shadow-[0_2px_8px_rgba(0,0,0,0.3)]'
+                          : isVideo
+                          ? 'h-[52px] sm:h-[56px] w-[86px] sm:w-[92px] rounded-[12px] bg-slate-900/92 border-black/[0.10] hover:border-black/[0.20] dark:border-white/[0.15] dark:hover:border-white/[0.26] shadow-[0_1px_3px_rgba(15,23,42,0.08)]'
+                          : 'h-[52px] sm:h-[56px] min-w-[52px] max-w-[116px] rounded-[12px] bg-white dark:bg-[#2a2a2d] border-black/[0.09] hover:border-black/[0.18] dark:border-white/[0.13] dark:hover:border-white/[0.24] shadow-[0_1px_3px_rgba(15,23,42,0.06),0_2px_8px_rgba(15,23,42,0.04)] dark:shadow-[0_2px_8px_rgba(0,0,0,0.3)]'
+                      }`}
+                    >
+                      {isVideo ? (
+                        src ? (
+                          <VideoThumbnailPreview
+                            src={src}
+                            variant="compose"
+                            onError={() => handleMediaError(item.file)}
+                          />
+                        ) : (
+                          <Film className="w-4 h-4 text-white/60" />
+                        )
+                      ) : src ? (
+                        <img
                           src={src}
-                          variant="compose"
+                          alt={`${badgeText} ${item.file.name}`}
+                          decoding="async"
                           onError={() => handleMediaError(item.file)}
+                          className="block h-full w-auto max-w-full object-cover"
                         />
                       ) : (
-                        <Film className="w-4 h-4 text-white/60" />
-                      )
-                    ) : src ? (
-                      <img
-                        src={src}
-                        alt={`${badgeText} ${item.file.name}`}
-                        decoding="async"
-                        onError={() => handleMediaError(item.file)}
-                        className="block h-full w-auto max-w-full object-cover"
-                      />
-                    ) : (
-                      <ImageIcon className="w-4 h-4 text-slate-400/70 dark:text-tg-subtle" />
-                    )}
+                        <ImageIcon className="w-4 h-4 text-slate-400/70 dark:text-tg-subtle" />
+                      )}
 
-                    {/* 左下角极简毛玻璃编号角标 */}
-                    <span className="pointer-events-none absolute bottom-0.5 left-0.5 px-1 py-[1.5px] rounded-[5px] bg-slate-950/60 dark:bg-black/72 text-white/95 text-[9px] font-medium leading-none tracking-tight tabular-nums backdrop-blur-[3px]">
-                      {compactBadgeText}
-                    </span>
-                  </button>
+                      {/* 左下角极简毛玻璃编号角标 */}
+                      <span className="pointer-events-none absolute bottom-0.5 left-0.5 px-1 py-[1.5px] rounded-[5px] bg-slate-950/60 dark:bg-black/72 text-white/95 text-[9px] font-medium leading-none tracking-tight tabular-nums backdrop-blur-[3px]">
+                        {compactBadgeText}
+                      </span>
+                    </button>
 
-                  {/* 右上角轻巧外挂移除按钮 */}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRemoveFile(item.originalIndex);
-                    }}
-                    title={tr(`移除${badgeText}`, `Remove ${badgeText}`)}
-                    aria-label={tr(
-                      `移除${badgeText} ${item.file.name}`,
-                      `Remove ${badgeText} ${item.file.name}`
-                    )}
-                    className="absolute -top-1.5 -right-1.5 z-10 w-4 h-4 rounded-full bg-slate-800/85 hover:bg-rose-500 dark:bg-[#2c2c2e] dark:hover:bg-rose-500 text-white border border-white/85 dark:border-[#1c1c1e] flex items-center justify-center shadow-xs transition-colors cursor-pointer"
-                  >
-                    <X className="w-2.5 h-2.5 stroke-[2.5]" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
+                    {/* 右上角轻巧外挂移除按钮 */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleRemoveWithLayout(item.originalIndex);
+                      }}
+                      title={tr(`移除${badgeText}`, `Remove ${badgeText}`)}
+                      aria-label={tr(
+                        `移除${badgeText} ${item.file.name}`,
+                        `Remove ${badgeText} ${item.file.name}`
+                      )}
+                      className="absolute -top-1.5 -right-1.5 z-10 w-4 h-4 rounded-full bg-slate-800/85 hover:bg-rose-500 dark:bg-[#2c2c2e] dark:hover:bg-rose-500 text-white border border-white/85 dark:border-[#1c1c1e] flex items-center justify-center shadow-xs transition-colors cursor-pointer"
+                    >
+                      <X className="w-2.5 h-2.5 stroke-[2.5]" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
-        {/* 转发原信提示与普通文件附件（对齐 zcode 单行圆角药丸芯片与彩色语义图标） */}
-        {(forwardedHint || fileItems.length > 0) && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {forwardedHint}
+          {/* 转发原信提示与普通文件附件（对齐 zcode 单行圆角药丸芯片与彩色语义图标） */}
+          {(forwardedHint || fileItems.length > 0) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {forwardedHint}
 
-            {fileItems.map((item) => {
-              const sizeText = formatTGBytes(item.file.size);
-              return (
-                <span
-                  key={`${item.file.name}-${item.originalIndex}`}
-                  title={`${item.file.name} (${sizeText})`}
-                  className={`inline-flex items-center gap-1.5 rounded-full bg-[#f2f3f5] dark:bg-white/[0.08] border border-black/[0.06] dark:border-white/[0.10] text-[#1d1d1f] dark:text-tg-text ${
-                    isDock ? 'h-[26px] pl-2.5 pr-1.5 text-[11px]' : 'h-[28px] pl-2.5 pr-2 text-xs'
-                  }`}
-                >
-                  <AttachmentFileIcon
-                    filename={item.file.name}
-                    contentType={item.file.type}
-                    className={isDock ? 'w-3 h-3' : 'w-3.5 h-3.5'}
-                  />
+              {fileItems.map((item) => {
+                const sizeText = formatTGBytes(item.file.size);
+                return (
                   <span
-                    className={`${
-                      isDock ? 'max-w-[144px]' : 'max-w-[168px]'
-                    } truncate font-medium leading-none`}
+                    key={getFileStableId(item.file)}
+                    title={`${item.file.name} (${sizeText})`}
+                    className={`inline-flex items-center gap-1.5 rounded-full bg-[#f2f3f5] dark:bg-white/[0.08] border border-black/[0.06] dark:border-white/[0.10] text-[#1d1d1f] dark:text-tg-text ${
+                      isDock ? 'h-[26px] pl-2.5 pr-1.5 text-[11px]' : 'h-[28px] pl-2.5 pr-2 text-xs'
+                    }`}
                   >
-                    {item.file.name}
+                    <AttachmentFileIcon
+                      filename={item.file.name}
+                      contentType={item.file.type}
+                      className={isDock ? 'w-3 h-3' : 'w-3.5 h-3.5'}
+                    />
+                    <span
+                      className={`${
+                        isDock ? 'max-w-[144px]' : 'max-w-[168px]'
+                      } truncate font-medium leading-none`}
+                    >
+                      {item.file.name}
+                    </span>
+                    <span className="text-[10px] text-[#86868b] dark:text-tg-muted tabular-nums shrink-0 leading-none">
+                      {sizeText}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveWithLayout(item.originalIndex)}
+                      title={tr('移除附件', 'Remove attachment')}
+                      aria-label={`${tr('移除附件', 'Remove attachment')} ${item.file.name}`}
+                      className="w-4 h-4 rounded-full flex items-center justify-center text-[#8e8e93] hover:text-rose-500 hover:bg-black/[0.06] dark:hover:bg-white/[0.10] transition-colors cursor-pointer shrink-0"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
                   </span>
-                  <span className="text-[10px] text-[#86868b] dark:text-tg-muted tabular-nums shrink-0 leading-none">
-                    {sizeText}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onRemoveFile(item.originalIndex)}
-                    title={tr('移除附件', 'Remove attachment')}
-                    aria-label={`${tr('移除附件', 'Remove attachment')} ${item.file.name}`}
-                    className="w-4 h-4 rounded-full flex items-center justify-center text-[#8e8e93] hover:text-rose-500 hover:bg-black/[0.06] dark:hover:bg-white/[0.10] transition-colors cursor-pointer shrink-0"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </span>
-              );
-            })}
-          </div>
-        )}
-      </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 本地待发媒体高清预览灯箱（Portal 挂载至 body，隔离写信窗层叠上下文） */}
-      {activePreviewItem &&
-        activePreviewUrl &&
+      {lightboxMounted &&
+        effectiveLightbox &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            data-mh-modal-open="1"
+            ref={lightboxBackdropRef}
+            data-mh-modal-open={liveLightboxSnap ? '1' : undefined}
             role="dialog"
-            aria-modal="true"
-            aria-label={activePreviewItem.file.name}
+            aria-modal={liveLightboxSnap ? 'true' : undefined}
+            aria-label={effectiveLightbox.item.file.name}
             onClick={(e) => {
               e.stopPropagation();
               setPreviewFile(null);
@@ -384,7 +441,7 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="w-8 h-8 rounded-lg bg-white/10 flex items-center justify-center shrink-0">
-                  {activePreviewItem.kind === 'video' ? (
+                  {effectiveLightbox.item.kind === 'video' ? (
                     <Film className="w-4 h-4 text-sky-300" />
                   ) : (
                     <ImageIcon className="w-4 h-4 text-sky-300" />
@@ -393,26 +450,26 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="px-1.5 py-0.5 rounded-md bg-white/15 text-[11px] font-semibold text-white shrink-0 tabular-nums">
-                      {activeOrderBadge}
+                      {effectiveLightbox.orderBadge}
                     </span>
                     <span className="text-xs sm:text-sm font-semibold text-white truncate">
-                      {activePreviewItem.file.name}
+                      {effectiveLightbox.item.file.name}
                     </span>
                   </div>
                   <div className="text-[11px] text-white/60 tabular-nums">
-                    {mediaItems.length > 1
+                    {effectiveLightbox.total > 1
                       ? `${tr(
-                          `第 ${previewIndex + 1} / ${mediaItems.length} 项`,
-                          `${previewIndex + 1} / ${mediaItems.length}`
+                          `第 ${effectiveLightbox.index + 1} / ${effectiveLightbox.total} 项`,
+                          `${effectiveLightbox.index + 1} / ${effectiveLightbox.total}`
                         )} · `
                       : ''}
-                    {activePreviewItem.kind === 'image' && previewImageMeta
+                    {effectiveLightbox.item.kind === 'image' && previewImageMeta
                       ? `${previewImageMeta.naturalWidth} × ${previewImageMeta.naturalHeight} · `
                       : ''}
-                    {activePreviewItem.kind === 'video'
+                    {effectiveLightbox.item.kind === 'video'
                       ? `${tr('待发视频预览', 'Video Preview')} · `
                       : `${tr('待发图片预览', 'Image Preview')} · `}
-                    {formatTGBytes(activePreviewItem.file.size)}
+                    {formatTGBytes(effectiveLightbox.item.file.size)}
                   </div>
                 </div>
               </div>
@@ -421,8 +478,8 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const idxToRemove = activePreviewItem.originalIndex;
-                    if (mediaItems.length > 1) {
+                    const idxToRemove = effectiveLightbox.item.originalIndex;
+                    if (mediaItems.length > 1 && previewIndex >= 0) {
                       const nextCandidate =
                         mediaItems[previewIndex + 1] ||
                         mediaItems[previewIndex - 1];
@@ -430,14 +487,14 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
                     } else {
                       setPreviewFile(null);
                     }
-                    onRemoveFile(idxToRemove);
+                    handleRemoveWithLayout(idxToRemove);
                   }}
                   title={
-                    activePreviewItem.kind === 'video'
+                    effectiveLightbox.item.kind === 'video'
                       ? tr('移除这段视频', 'Remove this video')
                       : tr('移除这张图片', 'Remove this image')
                   }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-rose-500/85 text-white/90 hover:text-white text-xs font-medium transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-rose-500/85 text-white/90 hover:text-white text-xs font-medium cursor-pointer mh-pressable"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>{tr('移除', 'Remove')}</span>
@@ -451,7 +508,7 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
                   }}
                   title={tr('关闭预览 (Esc)', 'Close preview (Esc)')}
                   aria-label={tr('关闭预览', 'Close preview')}
-                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/80 hover:text-white transition-colors cursor-pointer"
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/80 hover:text-white cursor-pointer mh-pressable"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -460,11 +517,12 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
 
             {/* 预览画布主体（多媒体时支持左右切换） */}
             <div
+              ref={lightboxPanelRef}
               className={`relative flex-1 min-h-0 flex items-center justify-center overflow-hidden ${
-                activePreviewItem.kind === 'image' ? '' : 'p-3 sm:p-6'
+                effectiveLightbox.item.kind === 'image' ? '' : 'p-3 sm:p-6'
               }`}
             >
-              {mediaItems.length > 1 && (
+              {mediaItems.length > 1 && previewIndex >= 0 && (
                 <button
                   type="button"
                   onClick={(e) => {
@@ -476,13 +534,13 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
                   }}
                   title={tr('上一项 (←)', 'Previous (←)')}
                   aria-label={tr('上一项', 'Previous media')}
-                  className="absolute left-3 sm:left-5 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/50 hover:bg-black/72 border border-white/15 text-white/85 hover:text-white flex items-center justify-center backdrop-blur-xs transition-colors cursor-pointer"
+                  className="absolute left-3 sm:left-5 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/50 hover:bg-black/72 border border-white/15 text-white/85 hover:text-white flex items-center justify-center backdrop-blur-xs cursor-pointer mh-pressable"
                 >
                   <ChevronLeft className="w-5 h-5" />
                 </button>
               )}
 
-              {activePreviewItem.kind === 'video' ? (
+              {effectiveLightbox.item.kind === 'video' ? (
                 <div
                   onClick={(e) => e.stopPropagation()}
                   className="relative max-w-full max-h-full flex items-center justify-center"
@@ -499,9 +557,9 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
                     </div>
                   ) : (
                     <video
-                      key={activePreviewUrl}
+                      key={effectiveLightbox.url}
                       ref={previewVideoRef}
-                      src={activePreviewUrl}
+                      src={effectiveLightbox.url}
                       controls
                       autoPlay
                       playsInline
@@ -512,16 +570,16 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
                 </div>
               ) : (
                 <ImageLightboxStage
-                  src={activePreviewUrl}
-                  alt={activePreviewItem.file.name}
-                  resetKey={activePreviewUrl}
+                  src={effectiveLightbox.url}
+                  alt={effectiveLightbox.item.file.name}
+                  resetKey={effectiveLightbox.url}
                   hasGalleryNav={mediaItems.length > 1}
                   onBackdropClick={() => setPreviewFile(null)}
                   onImageMeta={setPreviewImageMeta}
                 />
               )}
 
-              {mediaItems.length > 1 && (
+              {mediaItems.length > 1 && previewIndex >= 0 && (
                 <button
                   type="button"
                   onClick={(e) => {
@@ -531,7 +589,7 @@ export const ComposeAttachmentStrip: React.FC<ComposeAttachmentStripProps> = ({
                   }}
                   title={tr('下一项 (→)', 'Next (→)')}
                   aria-label={tr('下一项', 'Next media')}
-                  className="absolute right-3 sm:right-5 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/50 hover:bg-black/72 border border-white/15 text-white/85 hover:text-white flex items-center justify-center backdrop-blur-xs transition-colors cursor-pointer"
+                  className="absolute right-3 sm:right-5 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-black/50 hover:bg-black/72 border border-white/15 text-white/85 hover:text-white flex items-center justify-center backdrop-blur-xs cursor-pointer mh-pressable"
                 >
                   <ChevronRight className="w-5 h-5" />
                 </button>

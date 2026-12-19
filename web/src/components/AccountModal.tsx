@@ -1,7 +1,22 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { X, Layers, UserPlus, Server, KeyRound, AlertCircle, CheckCircle2, FileKey2 } from 'lucide-react';
 import type { Account, ProviderPreset } from '../api/client';
+import {
+  useAnimeSlidingPill,
+  useModalPresence,
+  useRetainedValue,
+} from '../hooks/useAnimeMotion';
 import { localizePreset, useI18n } from '../i18n';
+import {
+  runPaperRevealAnimation,
+  type CancellableMotionHandle,
+} from '../utils/animeMotion';
 import { buildAccountSwitcherList } from '../utils/accountDetail';
 import {
   localizeParsedErrorSummary,
@@ -27,6 +42,68 @@ export interface AccountModalProps {
   onSaved: () => void;
 }
 
+const AccountModeTabsBar: React.FC<{
+  tab: AccountModalTab;
+  isEn: boolean;
+  tr: (zh: string, en: string) => string;
+  onSelectTab: (next: AccountModalTab) => void;
+}> = ({ tab, isEn, tr, onSelectTab }) => {
+  const { containerRef, pillRef } = useAnimeSlidingPill(tab, isEn);
+  const items: Array<{
+    key: AccountModalTab;
+    label: string;
+    icon: React.ReactNode;
+  }> = [
+    {
+      key: 'single',
+      label: tr('选择服务商接入', 'Choose Provider'),
+      icon: <UserPlus className="w-3.5 h-3.5" />,
+    },
+    {
+      key: 'batch',
+      label: tr('批量导入', 'Batch Import'),
+      icon: <Layers className="w-3.5 h-3.5" />,
+    },
+    {
+      key: 'backup',
+      label: tr('加密备份', 'Encrypted Backup'),
+      icon: <FileKey2 className="w-3.5 h-3.5" />,
+    },
+  ];
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-tg-input text-xs"
+    >
+      <span
+        ref={pillRef}
+        aria-hidden="true"
+        className="anime-sliding-pill rounded-lg bg-white dark:bg-tg-panel shadow-xs"
+      />
+      {items.map((item) => {
+        const active = tab === item.key;
+        return (
+          <button
+            key={item.key}
+            type="button"
+            data-pill-key={item.key}
+            onClick={() => onSelectTab(item.key)}
+            className={`relative z-10 px-2.5 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              active
+                ? 'text-tg-accent-ink dark:text-white'
+                : 'text-slate-500 hover:text-slate-800 dark:text-tg-muted dark:hover:text-white'
+            }`}
+          >
+            {item.icon}
+            <span>{item.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+
 export const AccountModal: React.FC<AccountModalProps> = ({
   open,
   editingAccount,
@@ -39,6 +116,18 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   onSaved,
 }) => {
   const { isEn, tr } = useI18n();
+  const { mounted, backdropRef, panelRef } = useModalPresence(open);
+  const retainedEditingAccount = useRetainedValue(editingAccount);
+  const wasEditingWhenOpenRef = useRef<boolean>(Boolean(editingAccount));
+  if (open) {
+    wasEditingWhenOpenRef.current = Boolean(editingAccount);
+  }
+  const activeEditingAccount = open
+    ? editingAccount
+    : wasEditingWhenOpenRef.current
+    ? retainedEditingAccount
+    : null;
+
   const [tab, setTab] = useState<AccountModalTab>('single');
   const [step, setStep] = useState<'pick' | 'form'>('pick');
   const [selectedPreset, setSelectedPreset] = useState<ProviderPreset | null>(
@@ -46,6 +135,10 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   );
   const [recentlyHandledEmail, setRecentlyHandledEmail] = useState('');
   const switcherScrollRef = useRef<HTMLDivElement | null>(null);
+  const bodyStageRef = useRef<HTMLDivElement | null>(null);
+  const bodyRevealRef = useRef<CancellableMotionHandle | null>(null);
+  const prevStageKeyRef = useRef<string>('');
+  const wasOpenForStageRef = useRef<boolean>(open);
 
   useEffect(() => {
     if (!open) {
@@ -70,10 +163,12 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
   const editingErr = useMemo(
     () =>
-      editingAccount && editingAccount.status === 'error' && editingAccount.last_error
-        ? parseAccountConnectionError(editingAccount.last_error)
+      activeEditingAccount &&
+      activeEditingAccount.status === 'error' &&
+      activeEditingAccount.last_error
+        ? parseAccountConnectionError(activeEditingAccount.last_error)
         : null,
-    [editingAccount]
+    [activeEditingAccount]
   );
 
   const errorAccounts = useMemo(
@@ -83,11 +178,58 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   );
 
   const switcherAccounts = useMemo(() => {
-    if (!editingAccount || !onSelectAccount) {
+    if (!activeEditingAccount || !onSelectAccount) {
       return [];
     }
     return buildAccountSwitcherList(accounts);
-  }, [editingAccount, onSelectAccount, accounts]);
+  }, [activeEditingAccount, onSelectAccount, accounts]);
+
+  const currentStageKey = activeEditingAccount
+    ? `edit:${activeEditingAccount.id}`
+    : tab === 'single'
+    ? `single:${step}`
+    : tab;
+
+  useLayoutEffect(() => {
+    if (!open || !mounted) {
+      wasOpenForStageRef.current = false;
+      prevStageKeyRef.current = currentStageKey;
+      return;
+    }
+    if (!wasOpenForStageRef.current) {
+      wasOpenForStageRef.current = true;
+      prevStageKeyRef.current = currentStageKey;
+      return;
+    }
+    if (prevStageKeyRef.current !== currentStageKey) {
+      prevStageKeyRef.current = currentStageKey;
+      bodyRevealRef.current?.cancel();
+      bodyRevealRef.current = runPaperRevealAnimation(
+        bodyStageRef.current,
+        'account-modal-stage'
+      );
+    }
+  }, [open, mounted, currentStageKey]);
+
+  useEffect(() => {
+    return () => {
+      bodyRevealRef.current?.cancel();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   // 鼠标滚轮直接横向滚动「已绑邮箱」切换条，并在滚动瞬间临时点亮滑条，静止后自动隐退
   useEffect(() => {
@@ -133,15 +275,17 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   }, [open, editingAccount?.id]);
 
   const handleCompletedCurrentAccount = (completedEmail: string): boolean => {
-    if (!editingAccount || !editingErr || !onSelectAccount) return false;
-    const remaining = errorAccounts.filter((a) => a.id !== editingAccount.id);
+    if (!activeEditingAccount || !editingErr || !onSelectAccount) return false;
+    const remaining = errorAccounts.filter(
+      (a) => a.id !== activeEditingAccount.id
+    );
     if (remaining.length === 0) return false;
     setRecentlyHandledEmail(completedEmail);
     onSelectAccount(remaining[0]);
     return true;
   };
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const selectProviderCard = (p: ProviderPreset) => {
     setSelectedPreset(p);
@@ -150,30 +294,34 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
   return (
     <div
-      data-mh-modal-open="1"
+      ref={backdropRef}
+      data-mh-modal-open={open ? '1' : undefined}
       role="dialog"
-      aria-modal="true"
+      aria-modal={open ? 'true' : undefined}
       className="fixed inset-0 z-50 bg-black/45 dark:bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 desktop-no-drag"
     >
-      <div className="bg-white dark:bg-tg-panel rounded-2xl shadow-xl border border-slate-200 dark:border-tg-elevated w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]">
+      <div
+        ref={panelRef}
+        className="bg-white dark:bg-tg-panel rounded-2xl shadow-xl border border-slate-200 dark:border-tg-elevated w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]"
+      >
         {/* 弹窗头部 */}
         <div className="px-6 py-4 border-b border-slate-100 dark:border-tg-border flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <h3 className="text-base font-semibold text-slate-900 dark:text-tg-text truncate">
-              {editingAccount
+              {activeEditingAccount
                 ? editingErr?.kind === 'auth'
                   ? tr(
-                      `重新认证邮箱 · ${editingAccount.email}`,
-                      `Re-authenticate · ${editingAccount.email}`
+                      `重新认证邮箱 · ${activeEditingAccount.email}`,
+                      `Re-authenticate · ${activeEditingAccount.email}`
                     )
                   : editingErr
                   ? tr(
-                      `修复邮箱连接 · ${editingAccount.email}`,
-                      `Fix Connection · ${editingAccount.email}`
+                      `修复邮箱连接 · ${activeEditingAccount.email}`,
+                      `Fix Connection · ${activeEditingAccount.email}`
                     )
                   : tr(
-                      `邮箱详情 · ${editingAccount.email}`,
-                      `Mailbox Details · ${editingAccount.email}`
+                      `邮箱详情 · ${activeEditingAccount.email}`,
+                      `Mailbox Details · ${activeEditingAccount.email}`
                     )
                 : tr('添加邮箱账户', 'Add Mailbox')}
             </h3>
@@ -193,7 +341,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 </span>
               </span>
             )}
-            {!editingAccount && (
+            {!activeEditingAccount && (
               <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-100 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30">
                 {tr(
                   `${presets.length} 家内置预设 · 含授权码指引`,
@@ -207,14 +355,14 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             onClick={onClose}
             title={tr('关闭', 'Close')}
             aria-label={tr('关闭', 'Close')}
-            className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover cursor-pointer"
+            className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover cursor-pointer mh-pressable"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* 已添加邮箱快速切换栏：异常邮箱置顶靠前，无需关闭弹窗即可自由点选任意已绑邮箱查看详情或修复 */}
-        {editingAccount && onSelectAccount && (switcherAccounts.length > 0 || recentlyHandledEmail) && (
+        {activeEditingAccount && onSelectAccount && (switcherAccounts.length > 0 || recentlyHandledEmail) && (
           <div className="px-6 pt-2.5 pb-1.5 bg-slate-50/80 dark:bg-tg-canvas-deep border-b border-slate-100 dark:border-tg-border space-y-2 shrink-0">
             {recentlyHandledEmail && (
               <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-emerald-700 dark:text-emerald-300">
@@ -246,7 +394,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto account-switcher-scroll pb-1.5"
                 >
                   {switcherAccounts.map((acc) => {
-                    const active = acc.id === editingAccount.id;
+                    const active = acc.id === activeEditingAccount.id;
                     const isErr = acc.status === 'error' && Boolean(acc.last_error);
                     const parsed = isErr
                       ? parseAccountConnectionError(acc.last_error)
@@ -272,7 +420,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                             ? `${acc.email} · ${localizeParsedErrorSummary(parsed, isEn)}`
                             : `${acc.email} · ${tr(`${acc.total_count} 封`, `${acc.total_count} msgs`)}`
                         }
-                        className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition-all cursor-pointer ${
+                        className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs cursor-pointer mh-pressable ${
                           active
                             ? isErr
                               ? 'bg-rose-600 text-white border-rose-600 font-semibold shadow-2xs'
@@ -322,46 +470,14 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         )}
 
         {/* 顶部模式切换栏 */}
-        {!editingAccount && (
-          <div className="px-6 pt-2.5 flex items-center justify-between border-b border-slate-100 dark:border-tg-border shrink-0">
-            <div className="flex gap-4">
-              <button
-                type="button"
-                onClick={() => setTab('single')}
-                className={`pb-2.5 px-1 text-xs font-semibold border-b-2 flex items-center gap-1.5 cursor-pointer ${
-                  tab === 'single'
-                    ? 'border-tg-accent text-tg-accent-ink dark:border-tg-accent-soft dark:text-tg-accent-soft'
-                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-tg-muted dark:hover:text-white'
-                }`}
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>{tr('选择服务商接入', 'Choose Provider')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('batch')}
-                className={`pb-2.5 px-1 text-xs font-semibold border-b-2 flex items-center gap-1.5 cursor-pointer ${
-                  tab === 'batch'
-                    ? 'border-tg-accent text-tg-accent-ink dark:border-tg-accent-soft dark:text-tg-accent-soft'
-                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-tg-muted dark:hover:text-white'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5" />
-                <span>{tr('批量导入', 'Batch Import')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('backup')}
-                className={`pb-2.5 px-1 text-xs font-semibold border-b-2 flex items-center gap-1.5 cursor-pointer ${
-                  tab === 'backup'
-                    ? 'border-tg-accent text-tg-accent-ink dark:border-tg-accent-soft dark:text-tg-accent-soft'
-                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-tg-muted dark:hover:text-white'
-                }`}
-              >
-                <FileKey2 className="w-3.5 h-3.5" />
-                <span>{tr('加密备份', 'Encrypted Backup')}</span>
-              </button>
-            </div>
+        {!activeEditingAccount && (
+          <div className="px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-tg-border shrink-0">
+            <AccountModeTabsBar
+              tab={tab}
+              isEn={isEn}
+              tr={tr}
+              onSelectTab={setTab}
+            />
 
             {tab === 'single' && step === 'pick' && (
               <button
@@ -372,7 +488,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   );
                   if (custom) selectProviderCard(custom);
                 }}
-                className="mb-1.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-tg-border-strong hover:bg-slate-50 dark:bg-tg-elevated dark:hover:bg-tg-hover text-[11px] font-medium text-slate-600 dark:text-tg-text cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-tg-border-strong hover:bg-slate-50 dark:bg-tg-elevated dark:hover:bg-tg-hover text-[11px] font-medium text-slate-600 dark:text-tg-text cursor-pointer mh-pressable"
               >
                 <Server className="w-3 h-3" />
                 <span>{tr('手动 IMAP', 'Manual IMAP')}</span>
@@ -382,37 +498,42 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         )}
 
         {/* 主体区域 */}
-        {tab === 'single' && step === 'pick' && !editingAccount ? (
-          <ProviderPickerGrid
-            presets={presets}
-            localizedPresets={localizedPresets}
-            onSelectPreset={selectProviderCard}
-          />
-        ) : tab === 'single' ? (
-          <SingleAccountForm
-            editingAccount={editingAccount}
-            selectedPreset={selectedPreset}
-            presets={presets}
-            localizedPresets={localizedPresets}
-            onBackToPicker={() => setStep('pick')}
-            onSaved={onSaved}
-            onSyncAccount={onSyncAccount}
-            onCompletedCurrentAccount={handleCompletedCurrentAccount}
-            onClose={onClose}
-          />
-        ) : tab === 'batch' ? (
-          <BatchImportPanel
-            localizedPresets={localizedPresets}
-            onSaved={onSaved}
-            onClose={onClose}
-          />
-        ) : (
-          <AccountBackupPanel
-            accounts={accounts}
-            onSaved={onSaved}
-            onClose={onClose}
-          />
-        )}
+        <div
+          ref={bodyStageRef}
+          className="flex-1 min-h-0 flex flex-col overflow-hidden"
+        >
+          {tab === 'single' && step === 'pick' && !activeEditingAccount ? (
+            <ProviderPickerGrid
+              presets={presets}
+              localizedPresets={localizedPresets}
+              onSelectPreset={selectProviderCard}
+            />
+          ) : tab === 'single' ? (
+            <SingleAccountForm
+              editingAccount={activeEditingAccount}
+              selectedPreset={selectedPreset}
+              presets={presets}
+              localizedPresets={localizedPresets}
+              onBackToPicker={() => setStep('pick')}
+              onSaved={onSaved}
+              onSyncAccount={onSyncAccount}
+              onCompletedCurrentAccount={handleCompletedCurrentAccount}
+              onClose={onClose}
+            />
+          ) : tab === 'batch' ? (
+            <BatchImportPanel
+              localizedPresets={localizedPresets}
+              onSaved={onSaved}
+              onClose={onClose}
+            />
+          ) : (
+            <AccountBackupPanel
+              accounts={accounts}
+              onSaved={onSaved}
+              onClose={onClose}
+            />
+          )}
+        </div>
       </div>
     </div>
   );

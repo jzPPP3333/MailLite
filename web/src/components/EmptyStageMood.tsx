@@ -1,4 +1,14 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  animate,
+  createScope,
+  createTimeline,
+  spring,
+  stagger,
+  svg,
+  waapi,
+  type Scope,
+} from 'animejs';
 import {
   Archive,
   CloudSun,
@@ -14,6 +24,7 @@ import {
 import { useEmptyMoodPrefs } from '../hooks/useEmptyMoodPrefs';
 import { usePrivacyMask } from '../hooks/usePrivacyMask';
 import { useI18n } from '../i18n';
+import { canRunRichMotion } from '../utils/animeMotion';
 import {
   AMBIENT_QUOTES,
   BREATHE_SESSION_TOTAL_MS,
@@ -70,10 +81,10 @@ const PeriodIcon: React.FC<{ period: DayPeriod; className?: string }> = ({
 };
 
 /**
- * 经典三栏（/）与 TeleMail（/tg）共用的未打开邮件空态组件（布局 A）：
- * - 上半主视觉区采用光学居中（微上移）与舒展留白，彻底与工具快捷键解耦
- * - 下方快捷栏自然沉底（Flex 分层，矮窗口下绝不与主视觉重叠）
- * - 默认在 4 种克制情绪场景间无重复随机轮换；隐私屏蔽开启时自动脱敏数字与名称
+ * 经典三栏（/）与 TeleMail（/tg）共用的未打开邮件空态组件（Anime.js 5.1 增强版）：
+ * - 上半主视觉区采用光学居中（微上移）与舒展留白，彻底与工具快捷键解耦；
+ * - 集成 Anime.js `createScope`、`svg.createDrawable` 矢量流光描边、`createTimeline` 印章物理轨迹与独立微弹簧交互；
+ * - 点击互动时保持漂浮相位连续，台词与诗句采用微焦距光学叠化换词，零重挂载跳帧。
  */
 export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
   variant,
@@ -98,13 +109,81 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
   const [stampIndex, setStampIndex] = useState<number>(() =>
     Math.floor(Math.random() * POSTMARK_VARIANTS.length)
   );
-  const [stampPulseKey, setStampPulseKey] = useState(0);
   const [petBubbleIndex, setPetBubbleIndex] = useState(0);
-  const [petBounceKey, setPetBounceKey] = useState(0);
 
   const [breatheActive, setBreatheActive] = useState(false);
   const [breatheElapsedMs, setBreatheElapsedMs] = useState(0);
   const breatheStartRef = useRef<number>(0);
+
+  const stageRootRef = useRef<HTMLDivElement | null>(null);
+  const scopeRef = useRef<Scope | null>(null);
+  const breatheArcRef = useRef<SVGCircleElement | null>(null);
+  const stampTimelineRef = useRef<ReturnType<typeof createTimeline> | null>(null);
+
+  // 初始化 Anime.js 组件级沙箱 Scope：统一管理首帧 SVG 矢量描边入场与卸载自动回收
+  useEffect(() => {
+    const rootEl = stageRootRef.current;
+    if (!rootEl || !moodEnabled || !canRunRichMotion()) return;
+
+    const scope = createScope({
+      root: rootEl,
+      mediaQueries: {
+        reduceMotion: '(prefers-reduced-motion: reduce)',
+      },
+    }).add((self) => {
+      if (self?.matches.reduceMotion) return;
+
+      // 1. 对场景内标记了 [data-mood-draw] 或时段图标内部的几何线条执行柔和流光描边入场
+      const drawNodes = rootEl.querySelectorAll<SVGGeometryElement>(
+        '[data-mood-draw="1"], [data-ambient-icon] svg path, [data-ambient-icon] svg circle, [data-ambient-icon] svg line'
+      );
+      if (drawNodes.length > 0) {
+        const drawables = svg.createDrawable(drawNodes);
+        animate(drawables, {
+          draw: ['0 0', '0 1'],
+          duration: 560,
+          delay: stagger(34, { start: 40, ease: 'outQuad' }),
+          ease: 'outCubic',
+        });
+      }
+
+      // 2. 主体文案与元信息轻柔错峰浮现
+      const textItems = rootEl.querySelectorAll<HTMLElement>('[data-mood-stagger]');
+      if (textItems.length > 0) {
+        waapi.animate(textItems, {
+          opacity: [0, 1],
+          transform: ['translate3d(0, 6px, 0)', 'translate3d(0, 0, 0)'],
+          duration: 280,
+          delay: stagger(55, { start: 70 }),
+          ease: 'outCubic',
+        });
+      }
+    });
+
+    scopeRef.current = scope;
+    return () => {
+      stampTimelineRef.current?.cancel();
+      stampTimelineRef.current = null;
+      scope.revert();
+      scopeRef.current = null;
+    };
+  }, [moodEnabled, scene]);
+
+  const animateCopyCrossfade = useCallback((selector: string) => {
+    const rootEl = stageRootRef.current;
+    if (!rootEl || !canRunRichMotion()) return;
+    const targets = rootEl.querySelectorAll<HTMLElement>(selector);
+    if (targets.length === 0) return;
+    animate(targets, {
+      opacity: [0.18, 1],
+      translateY: [5, 0],
+      filter: ['blur(2px)', 'blur(0px)'],
+      duration: 250,
+      delay: stagger(55),
+      ease: 'outCubic',
+      composition: 'replace',
+    });
+  }, []);
 
   // 分钟级精准对齐刷新时钟
   useEffect(() => {
@@ -123,11 +202,35 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
     };
   }, [moodEnabled]);
 
-  // 15 秒呼吸引导（仅轻点表盘时启动，随时可再次点击中止）
+  // 15 秒呼吸引导（仅轻点表盘时启动，驱动 SVG 进度圆环连续描绘，随时可再次点击中止）
   useEffect(() => {
-    if (!breatheActive) return;
+    const arcEl = breatheArcRef.current;
+    if (!breatheActive) {
+      if (arcEl && canRunRichMotion()) {
+        const drawable = svg.createDrawable(arcEl);
+        animate(drawable, {
+          draw: '0 0',
+          duration: 260,
+          ease: 'outCubic',
+          composition: 'replace',
+        });
+      }
+      return;
+    }
+
     breatheStartRef.current = Date.now();
     setBreatheElapsedMs(0);
+
+    let arcAnim: ReturnType<typeof animate> | null = null;
+    if (arcEl && canRunRichMotion()) {
+      const drawable = svg.createDrawable(arcEl);
+      arcAnim = animate(drawable, {
+        draw: ['0 0', '0 1'],
+        duration: BREATHE_SESSION_TOTAL_MS,
+        ease: 'linear',
+        composition: 'replace',
+      });
+    }
 
     let finishTimer: ReturnType<typeof setTimeout> | null = null;
     const interval = setInterval(() => {
@@ -145,6 +248,7 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
     return () => {
       clearInterval(interval);
       if (finishTimer) clearTimeout(finishTimer);
+      arcAnim?.cancel();
     };
   }, [breatheActive]);
 
@@ -210,7 +314,7 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
               <button
                 type="button"
                 onClick={onOpenPalette}
-                className="hover:text-[#1d1d1f] dark:hover:text-tg-muted transition-colors cursor-pointer"
+                className="mh-pressable hover:text-[#1d1d1f] dark:hover:text-tg-muted transition-colors cursor-pointer"
               >
                 {tr('⌘K 聚光灯全文检索', '⌘K Spotlight Search')}
               </button>
@@ -230,7 +334,7 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
           <button
             type="button"
             onClick={onOpenPalette}
-            className="classic-outline-chip inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white dark:bg-tg-panel/85 border border-slate-200/90 dark:border-white/[0.08] text-slate-500 dark:text-tg-subtle hover:text-slate-800 dark:hover:text-tg-text hover:border-slate-300 dark:hover:bg-tg-panel-alt shadow-2xs transition-colors cursor-pointer"
+            className="mh-pressable classic-outline-chip inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white dark:bg-tg-panel/85 border border-slate-200/90 dark:border-white/[0.08] text-slate-500 dark:text-tg-subtle hover:text-slate-800 dark:hover:text-tg-text hover:border-slate-300 dark:hover:bg-tg-panel-alt shadow-2xs cursor-pointer"
           >
             <kbd className="font-mono text-[10px] px-1 py-[1px] rounded bg-slate-100 dark:bg-tg-input text-slate-500 dark:text-tg-muted">
               ⌘K
@@ -321,24 +425,46 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
       const activeQuote = AMBIENT_QUOTES[quoteIndex % AMBIENT_QUOTES.length];
       const cycleQuote = () => {
         setQuoteIndex((prev) => (prev + 1) % AMBIENT_QUOTES.length);
+        const rootEl = stageRootRef.current;
+        if (rootEl && canRunRichMotion()) {
+          const badge = rootEl.querySelector<HTMLElement>('[data-ambient-icon]');
+          if (badge) {
+            animate(badge, {
+              scale: [1, 0.92, 1.07, 1],
+              rotate: [0, -10, 6, 0],
+              ease: spring({ bounce: 0.36, duration: 420 }),
+              composition: 'replace',
+              onComplete: () => {
+                badge.style.transform = '';
+              },
+            });
+          }
+          requestAnimationFrame(() => animateCopyCrossfade('[data-mood-copy]'));
+        }
       };
 
       return (
         <div data-mood-scene="ambient" className={centerCardCls}>
           <button
             type="button"
+            data-ambient-icon="1"
             onClick={cycleQuote}
             aria-label={tr(periodCopy.tagZh, periodCopy.tagEn)}
-            className="classic-empty-badge w-[54px] h-[54px] rounded-[18px] bg-[#f6f6f8] dark:bg-tg-bubble-in/85 border border-black/[0.06] dark:border-white/[0.08] flex items-center justify-center text-tg-accent dark:text-tg-accent-soft mb-5 transition-transform duration-150 active:scale-[0.95] cursor-pointer"
+            className="classic-empty-badge w-[54px] h-[54px] rounded-[18px] bg-[#f6f6f8] dark:bg-tg-bubble-in/85 border border-black/[0.06] dark:border-white/[0.08] flex items-center justify-center text-tg-accent dark:text-tg-accent-soft mb-5 cursor-pointer"
           >
             <PeriodIcon period={period} />
           </button>
 
-          <p className="text-[15.5px] font-medium tracking-[0.01em] text-[#1d1d1f] dark:text-[#e5e5ea]">
+          <p
+            data-mood-stagger="1"
+            className="text-[15.5px] font-medium tracking-[0.01em] text-[#1d1d1f] dark:text-[#e5e5ea]"
+          >
             {tr(periodCopy.greetingZh, periodCopy.greetingEn)}
           </p>
 
           <p
+            data-mood-stagger="1"
+            data-mood-copy="1"
             onClick={cycleQuote}
             className="mt-2.5 text-[12.5px] leading-[1.7] text-[#86868b] dark:text-[#7c7c82] max-w-[340px] cursor-pointer hover:text-[#52525b] dark:hover:text-tg-muted transition-colors"
           >
@@ -355,19 +481,64 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
 
       const cycleStamp = () => {
         setStampIndex((prev) => (prev + 1) % POSTMARK_VARIANTS.length);
-        setStampPulseKey((k) => k + 1);
+        const rootEl = stageRootRef.current;
+        if (rootEl && canRunRichMotion()) {
+          const stampBtn = rootEl.querySelector<HTMLElement>('[data-postmark-btn]');
+          if (stampBtn) {
+            // [data-postmark-btn] 已通过 Tailwind `-rotate-10` 具备独立 CSS `rotate: -10deg`，此处采用相对零位微抖动并在落定后清空内联 transform
+            stampTimelineRef.current?.cancel();
+            const tl = createTimeline({
+              onComplete: () => {
+                stampBtn.style.transform = '';
+              },
+            });
+            tl.add(stampBtn, {
+              scale: [1, 1.07, 0.91, 1],
+              rotate: [4, -3, 0],
+              ease: spring({ bounce: 0.34, duration: 380 }),
+            });
+            stampTimelineRef.current = tl;
+          }
+          requestAnimationFrame(() => animateCopyCrossfade('[data-poem-line]'));
+        }
       };
 
       return (
         <div data-mood-scene="postmark" className={centerCardCls}>
           <button
-            key={stampPulseKey}
             type="button"
+            data-postmark-btn="1"
             onClick={cycleStamp}
             aria-label={tr('当日邮戳', 'Daily postmark')}
-            className="mood-postmark-stamp w-[64px] h-[64px] rounded-full border border-dashed border-tg-accent/35 dark:border-tg-accent-soft/35 bg-[#f6f6f8]/75 dark:bg-white/[0.025] text-tg-accent dark:text-tg-accent-soft flex items-center justify-center -rotate-10 mb-5 transition-transform duration-150 hover:-rotate-6 active:scale-[0.93] cursor-pointer"
+            className="mood-postmark-stamp relative w-[66px] h-[66px] rounded-full bg-[#f6f6f8]/75 dark:bg-white/[0.025] text-tg-accent dark:text-tg-accent-soft flex items-center justify-center -rotate-10 mb-5 cursor-pointer"
           >
-            <div className="w-[50px] h-[50px] rounded-full border border-current/25 flex flex-col items-center justify-center leading-none gap-[2.5px]">
+            {/* 精细矢量双环邮戳边框（支持 svg.createDrawable 流光描边入场） */}
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 66 66"
+              fill="none"
+              className="absolute inset-0 w-full h-full pointer-events-none"
+            >
+              <circle
+                cx="33"
+                cy="33"
+                r="31.5"
+                stroke="currentColor"
+                strokeOpacity="0.38"
+                strokeWidth="1.15"
+                strokeDasharray="3.2 2.6"
+              />
+              <circle
+                data-mood-draw="1"
+                cx="33"
+                cy="33"
+                r="25"
+                stroke="currentColor"
+                strokeOpacity="0.28"
+                strokeWidth="1.05"
+              />
+            </svg>
+            <div className="relative z-10 w-[50px] h-[50px] rounded-full flex flex-col items-center justify-center leading-none gap-[2.5px]">
               <span className="font-mono text-[7.5px] tracking-[0.09em] opacity-85">
                 {activeStamp.topLabel}
               </span>
@@ -380,13 +551,23 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
             </div>
           </button>
 
-          <p className="mood-serif-poem text-[15.5px] leading-[1.78] font-normal text-[#1d1d1f] dark:text-[#e5e5ea] max-w-[330px]">
-            {poemLines[0]}
+          <p
+            data-mood-stagger="1"
+            className="mood-serif-poem text-[15.5px] leading-[1.78] font-normal text-[#1d1d1f] dark:text-[#e5e5ea] max-w-[330px]"
+          >
+            <span data-poem-line="1" className="inline-block">
+              {poemLines[0]}
+            </span>
             <br />
-            {poemLines[1]}
+            <span data-poem-line="2" className="inline-block">
+              {poemLines[1]}
+            </span>
           </p>
 
-          <p className="mt-2.5 text-[12px] text-[#86868b] dark:text-[#7c7c82] tabular-nums">
+          <p
+            data-mood-stagger="1"
+            className="mt-2.5 text-[12px] text-[#86868b] dark:text-[#7c7c82] tabular-nums"
+          >
             {postmarkMeta.monthShort} {postmarkMeta.dayNum} · {clockText} · {inboxLine.badgePill}
           </p>
         </div>
@@ -402,13 +583,37 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
 
       const handlePetTap = () => {
         setPetBubbleIndex((prev) => (prev + 1) % companionBubbles.length);
-        setPetBounceKey((k) => k + 1);
+        const rootEl = stageRootRef.current;
+        if (rootEl && canRunRichMotion()) {
+          const petActor = rootEl.querySelector<SVGGElement>('[data-pet-actor]');
+          const petLetter = rootEl.querySelector<SVGGElement>('[data-pet-letter]');
+          if (petActor) {
+            animate(petActor, {
+              translateY: [0, -6.5, 0],
+              scaleX: [1, 0.96, 1.03, 1],
+              scaleY: [1, 1.06, 0.97, 1],
+              transformOrigin: '39px 58px',
+              ease: spring({ bounce: 0.44, duration: 460 }),
+              composition: 'replace',
+            });
+          }
+          if (petLetter) {
+            animate(petLetter, {
+              rotate: [0, -7, 4, 0],
+              translateY: [0, -3, 0],
+              transformOrigin: '66px 54px',
+              duration: 420,
+              ease: 'outBack(1.8)',
+              composition: 'replace',
+            });
+          }
+          requestAnimationFrame(() => animateCopyCrossfade('[data-mood-copy]'));
+        }
       };
 
       return (
         <div data-mood-scene="companion" className={centerCardCls}>
           <button
-            key={petBounceKey}
             type="button"
             onClick={handlePetTap}
             aria-label={tr('守信小猫', 'Quiet inbox cat')}
@@ -419,81 +624,95 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
               height="74"
               viewBox="0 0 96 76"
               fill="none"
-              className="mood-pet-float transition-transform duration-150 group-active:scale-[0.94]"
+              className="mood-pet-float transition-transform duration-150 group-active:scale-[0.95]"
             >
-              {/* 小信封 */}
-              <rect
-                x="54"
-                y="46"
-                width="24"
-                height="16"
-                rx="3"
-                className="fill-[#f6f6f8] dark:fill-tg-bubble-in stroke-tg-accent/70 dark:stroke-tg-accent-soft/75"
-                strokeWidth="1.5"
-              />
-              <path
-                d="M56 48.5L66 55.5L76 48.5"
-                className="stroke-tg-accent/70 dark:stroke-tg-accent-soft/75"
-                strokeWidth="1.35"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              {/* 极简圆润小猫轮廓 */}
-              <path
-                d="M22 57C22 42 29 33 41 33C50.5 33 56.5 39.5 56.5 51V59C56.5 61 54.8 62.5 52.8 62.5H26C23.8 62.5 22 60.8 22 58.6V57Z"
-                className="fill-[#f6f6f8] dark:fill-tg-bubble-in stroke-black/[0.16] dark:stroke-white/[0.20]"
-                strokeWidth="1.5"
-              />
-              {/* 双耳 */}
-              <path
-                d="M27 35L24.5 23L35 30.5"
-                className="fill-[#f6f6f8] dark:fill-tg-bubble-in stroke-black/[0.16] dark:stroke-white/[0.20]"
-                strokeWidth="1.5"
-                strokeLinejoin="round"
-              />
-              <path
-                d="M46 34L49.5 23L40 30.5"
-                className="fill-[#f6f6f8] dark:fill-tg-bubble-in stroke-black/[0.16] dark:stroke-white/[0.20]"
-                strokeWidth="1.5"
-                strokeLinejoin="round"
-              />
-              {/* 眼神 */}
-              {isSleepy || isInboxZero ? (
-                <>
-                  <path
-                    d="M31 43C32.1 41.6 34 41.6 35.1 43"
-                    className="stroke-[#1d1d1f]/75 dark:stroke-tg-text/80"
-                    strokeWidth="1.55"
-                    strokeLinecap="round"
-                  />
-                  <path
-                    d="M41 43C42.1 41.6 44 41.6 45.1 43"
-                    className="stroke-[#1d1d1f]/75 dark:stroke-tg-text/80"
-                    strokeWidth="1.55"
-                    strokeLinecap="round"
-                  />
-                </>
-              ) : (
-                <>
-                  <circle cx="33" cy="42.5" r="1.7" className="fill-[#1d1d1f]/75 dark:fill-tg-text/80" />
-                  <circle cx="43" cy="42.5" r="1.7" className="fill-[#1d1d1f]/75 dark:fill-tg-text/80" />
-                </>
-              )}
-              {/* 小鼻尖与胡须 */}
-              <circle cx="38" cy="46.2" r="1.15" className="fill-tg-accent dark:fill-tg-accent-soft" />
-              <path
-                d="M25.5 46H20.5M26 48.8H21.5M50 46H54.5M49.5 48.8H54"
-                className="stroke-black/[0.14] dark:stroke-white/[0.18]"
-                strokeWidth="1.15"
-                strokeLinecap="round"
-              />
-              {/* 卷尾 */}
-              <path
-                d="M22 57C15 57 13.5 50 17 45.5"
-                className="stroke-black/[0.16] dark:stroke-white/[0.20]"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-              />
+              {/* 小信封（独立运动组，轻拍小猫时微翘呼应） */}
+              <g data-pet-letter="1">
+                <rect
+                  data-mood-draw="1"
+                  x="54"
+                  y="46"
+                  width="24"
+                  height="16"
+                  rx="3"
+                  className="fill-[#f6f6f8] dark:fill-tg-bubble-in stroke-tg-accent/70 dark:stroke-tg-accent-soft/75"
+                  strokeWidth="1.5"
+                />
+                <path
+                  data-mood-draw="1"
+                  d="M56 48.5L66 55.5L76 48.5"
+                  className="stroke-tg-accent/70 dark:stroke-tg-accent-soft/75"
+                  strokeWidth="1.35"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </g>
+              {/* 小猫主体（独立弹性组，零重挂载保留外层 CSS 漂浮相位） */}
+              <g data-pet-actor="1">
+                {/* 极简圆润小猫轮廓 */}
+                <path
+                  data-mood-draw="1"
+                  d="M22 57C22 42 29 33 41 33C50.5 33 56.5 39.5 56.5 51V59C56.5 61 54.8 62.5 52.8 62.5H26C23.8 62.5 22 60.8 22 58.6V57Z"
+                  className="fill-[#f6f6f8] dark:fill-tg-bubble-in stroke-black/[0.16] dark:stroke-white/[0.20]"
+                  strokeWidth="1.5"
+                />
+                {/* 双耳 */}
+                <path
+                  data-mood-draw="1"
+                  d="M27 35L24.5 23L35 30.5"
+                  className="fill-[#f6f6f8] dark:fill-tg-bubble-in stroke-black/[0.16] dark:stroke-white/[0.20]"
+                  strokeWidth="1.5"
+                  strokeLinejoin="round"
+                />
+                <path
+                  data-mood-draw="1"
+                  d="M46 34L49.5 23L40 30.5"
+                  className="fill-[#f6f6f8] dark:fill-tg-bubble-in stroke-black/[0.16] dark:stroke-white/[0.20]"
+                  strokeWidth="1.5"
+                  strokeLinejoin="round"
+                />
+                {/* 眼神 */}
+                {isSleepy || isInboxZero ? (
+                  <>
+                    <path
+                      data-mood-draw="1"
+                      d="M31 43C32.1 41.6 34 41.6 35.1 43"
+                      className="stroke-[#1d1d1f]/75 dark:stroke-tg-text/80"
+                      strokeWidth="1.55"
+                      strokeLinecap="round"
+                    />
+                    <path
+                      data-mood-draw="1"
+                      d="M41 43C42.1 41.6 44 41.6 45.1 43"
+                      className="stroke-[#1d1d1f]/75 dark:stroke-tg-text/80"
+                      strokeWidth="1.55"
+                      strokeLinecap="round"
+                    />
+                  </>
+                ) : (
+                  <>
+                    <circle cx="33" cy="42.5" r="1.7" className="fill-[#1d1d1f]/75 dark:fill-tg-text/80" />
+                    <circle cx="43" cy="42.5" r="1.7" className="fill-[#1d1d1f]/75 dark:fill-tg-text/80" />
+                  </>
+                )}
+                {/* 小鼻尖与胡须 */}
+                <circle cx="38" cy="46.2" r="1.15" className="fill-tg-accent dark:fill-tg-accent-soft" />
+                <path
+                  data-mood-draw="1"
+                  d="M25.5 46H20.5M26 48.8H21.5M50 46H54.5M49.5 48.8H54"
+                  className="stroke-black/[0.14] dark:stroke-white/[0.18]"
+                  strokeWidth="1.15"
+                  strokeLinecap="round"
+                />
+                {/* 卷尾 */}
+                <path
+                  data-mood-draw="1"
+                  d="M22 57C15 57 13.5 50 17 45.5"
+                  className="stroke-black/[0.16] dark:stroke-white/[0.20]"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+              </g>
               {isSleepy ? (
                 <g className="mood-sleep-zzz">
                   <text
@@ -519,11 +738,18 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
             </svg>
           </button>
 
-          <p className="text-[15.5px] font-medium tracking-[0.01em] text-[#1d1d1f] dark:text-[#e5e5ea]">
+          <p
+            data-mood-stagger="1"
+            data-mood-copy="1"
+            className="text-[15.5px] font-medium tracking-[0.01em] text-[#1d1d1f] dark:text-[#e5e5ea]"
+          >
             {activeBubble}
           </p>
 
-          <p className="mt-2 text-[12.5px] text-[#86868b] dark:text-[#7c7c82]">
+          <p
+            data-mood-stagger="1"
+            className="mt-2 text-[12.5px] text-[#86868b] dark:text-[#7c7c82]"
+          >
             {variant === 'tg' &&
             (tgViewMode === 'channel' ||
               tgViewingArchived ||
@@ -539,7 +765,7 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
       );
     }
 
-    // ===================== 方案 D：静谧时钟（双细环舒展比例，轻点表盘可呼吸 15s） =====================
+    // ===================== 方案 D：静谧时钟（双细环 + SVG 呼吸进度轨迹） =====================
     const toggleBreathe = () => {
       setBreatheActive((prev) => {
         if (prev) {
@@ -548,12 +774,27 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
         }
         return true;
       });
+      const rootEl = stageRootRef.current;
+      if (rootEl && canRunRichMotion()) {
+        const dial = rootEl.querySelector<HTMLElement>('[data-breathe-dial]');
+        if (dial) {
+          animate(dial, {
+            scale: [0.96, 1],
+            ease: spring({ bounce: 0.3, duration: 340 }),
+            composition: 'replace',
+            onComplete: () => {
+              dial.style.transform = '';
+            },
+          });
+        }
+      }
     };
 
     return (
       <div data-mood-scene="breathe" className={centerCardCls}>
         <button
           type="button"
+          data-breathe-dial="1"
           onClick={toggleBreathe}
           aria-pressed={breatheActive}
           aria-label={tr('轻点表盘跟随呼吸 15 秒', 'Click dial for a 15-second breath')}
@@ -572,11 +813,34 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
               breatheActive ? '' : 'mood-breathe-idle'
             }`}
           />
-          {/* 内圈发丝细线，增加精工表盘层次 */}
-          <span
+          {/* SVG 呼吸进度导引弧线（轻点开启 15s 正念呼吸时由 svg.createDrawable 连续描绘） */}
+          <svg
             aria-hidden="true"
-            className="absolute inset-[9px] rounded-full border border-black/[0.04] dark:border-white/[0.045] pointer-events-none"
-          />
+            viewBox="0 0 132 132"
+            fill="none"
+            className="absolute inset-0 w-full h-full -rotate-90 pointer-events-none"
+          >
+            <circle
+              data-mood-draw="1"
+              cx="66"
+              cy="66"
+              r="57"
+              stroke="currentColor"
+              strokeWidth="0.9"
+              className="text-black/[0.045] dark:text-white/[0.05]"
+            />
+            <circle
+              ref={breatheArcRef}
+              cx="66"
+              cy="66"
+              r="57"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+              style={{ opacity: breatheActive ? 0.85 : 0, transition: 'opacity 0.25s ease' }}
+              className="text-tg-accent dark:text-tg-accent-soft"
+            />
+          </svg>
           <span className="relative z-10 flex flex-col items-center">
             <span className="text-[32px] font-extralight tracking-[-0.025em] text-[#1d1d1f] dark:text-tg-text tabular-nums leading-none">
               {clockText}
@@ -589,11 +853,17 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
           </span>
         </button>
 
-        <p className="text-[15.5px] font-medium tracking-[0.01em] text-[#1d1d1f] dark:text-[#e5e5ea]">
+        <p
+          data-mood-stagger="1"
+          className="text-[15.5px] font-medium tracking-[0.01em] text-[#1d1d1f] dark:text-[#e5e5ea]"
+        >
           {tr(periodCopy.breatheTitleZh, periodCopy.breatheTitleEn)}
         </p>
 
-        <p className="mt-2 text-[12.5px] text-[#86868b] dark:text-[#7c7c82]">
+        <p
+          data-mood-stagger="1"
+          className="mt-2 text-[12.5px] text-[#86868b] dark:text-[#7c7c82]"
+        >
           {breatheActive && breathInfo.phase !== 'done'
             ? tr(
                 `跟随圆环缓慢呼吸 · 剩余 ${breathInfo.remainingSec} 秒`,
@@ -606,7 +876,10 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
   };
 
   return (
-    <div className="relative z-10 w-full flex-1 min-h-0 flex flex-col items-center">
+    <div
+      ref={stageRootRef}
+      className="relative z-10 w-full flex-1 min-h-0 flex flex-col items-center"
+    >
       {/* 光学居中主舞台：微上移 -translate-y-3，矮窗口下靠 flex-1 自动收缩防撞车 */}
       <div className="flex-1 min-h-0 w-full flex flex-col items-center justify-center py-6 -translate-y-2 sm:-translate-y-3">
         {renderCenterContent()}

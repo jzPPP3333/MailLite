@@ -157,6 +157,7 @@ export function parseInitialChatFromLocation(): {
 interface UseTelegramShortcutsParams {
   viewMode: TGViewMode;
   senders: SenderThread[];
+  senderNavTargets?: ActiveChatTarget[];
   channels: ChannelThread[];
   activeChat: ActiveChatTarget | null;
   paletteOpen: boolean;
@@ -184,7 +185,7 @@ interface UseTelegramShortcutsParams {
 
 export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
   const {
-    viewMode, senders, channels, activeChat, paletteOpen, triageOpen,
+    viewMode, senders, senderNavTargets, channels, activeChat, paletteOpen, triageOpen,
     htmlModalMessage, composeOpen, accountModalOpen, settingsOpen,
     folderModalOpen, chatSearchInput, inspectorOpen, sidebarCollapsed = false,
     setPaletteOpen, setTriageOpen, setHtmlModalMessage, setComposeOpen,
@@ -259,21 +260,26 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
       );
 
       const stepSelectChat = (delta: 1 | -1) => {
-        if (viewMode === 'sender' && senders.length > 0) {
-          const curIdx =
-            activeChat?.kind === 'sender'
-              ? senders.findIndex((s) => s.sender_key === activeChat.senderKey)
-              : -1;
+        if (viewMode === 'sender') {
+          const targets: ActiveChatTarget[] =
+            senderNavTargets && senderNavTargets.length > 0
+              ? senderNavTargets
+              : senders.map((s) => ({
+                  kind: 'sender' as const,
+                  senderKey: s.sender_key,
+                  senderName: s.sender_name,
+                  senderAddress: s.sender_address,
+                }));
+          if (targets.length === 0) return;
+          const activeId = getChatIdentity(activeChat);
+          const curIdx = activeId
+            ? targets.findIndex((t) => getChatIdentity(t) === activeId)
+            : -1;
           const next =
-            senders[
-              curIdx < 0 ? 0 : (curIdx + delta + senders.length) % senders.length
+            targets[
+              curIdx < 0 ? 0 : (curIdx + delta + targets.length) % targets.length
             ];
-          onSelectChat({
-            kind: 'sender',
-            senderKey: next.sender_key,
-            senderName: next.sender_name,
-            senderAddress: next.sender_address,
-          });
+          onSelectChat(next);
         } else if (viewMode === 'channel' && channels.length > 0) {
           const curIdx =
             activeChat?.kind === 'channel'
@@ -406,7 +412,7 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    viewMode, senders, channels, activeChat, paletteOpen, triageOpen,
+    viewMode, senders, senderNavTargets, channels, activeChat, paletteOpen, triageOpen,
     htmlModalMessage, composeOpen, accountModalOpen, settingsOpen,
     folderModalOpen, chatSearchInput, inspectorOpen, sidebarCollapsed,
     setPaletteOpen, setTriageOpen, setComposeOpen, setChatSearchInput,

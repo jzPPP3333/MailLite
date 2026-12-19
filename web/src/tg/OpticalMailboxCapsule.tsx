@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createAnimatable, type AnimatableObject } from 'animejs';
 import { CompactAccountLabelText } from '../components/CompactAccountLabelText';
+import { ANIME_SPRINGS, canRunRichMotion, prefersReducedMotion } from '../utils/animeMotion';
 
 export interface OpticalCapsuleVisual {
   key: string;
@@ -7,6 +9,7 @@ export interface OpticalCapsuleVisual {
   label: string;
   suffix?: string;
   showErrorDot?: boolean;
+  isIdentity?: boolean;
 }
 
 interface OpticalMailboxCapsuleProps {
@@ -38,7 +41,14 @@ export const OpticalMailboxCapsule: React.FC<OpticalMailboxCapsuleProps> = ({
   onClick,
   onClear,
 }) => {
-  const [current, setCurrent] = useState<OpticalCapsuleVisual>(visual);
+  const resolvedVisual = React.useMemo<OpticalCapsuleVisual>(
+    () => ({
+      ...visual,
+      isIdentity: visual.isIdentity ?? scoped,
+    }),
+    [visual, scoped]
+  );
+  const [current, setCurrent] = useState<OpticalCapsuleVisual>(() => resolvedVisual);
   const [leaving, setLeaving] = useState<OpticalCapsuleVisual | null>(null);
   const [animatingIn, setAnimatingIn] = useState(false);
   const [measuredTriggerWidth, setMeasuredTriggerWidth] = useState<number | null>(
@@ -49,24 +59,25 @@ export const OpticalMailboxCapsule: React.FC<OpticalMailboxCapsuleProps> = ({
   const leaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useLayoutEffect(() => {
-    if (visual.key !== current.key) {
+    if (resolvedVisual.key !== current.key) {
       setLeaving(current);
-      setCurrent(visual);
+      setCurrent(resolvedVisual);
       setAnimatingIn(true);
       if (leaveTimerRef.current) clearTimeout(leaveTimerRef.current);
       leaveTimerRef.current = setTimeout(() => {
         setLeaving(null);
         setAnimatingIn(false);
         leaveTimerRef.current = null;
-      }, 210);
+      }, 260);
     } else if (
-      visual.label !== current.label ||
-      visual.suffix !== current.suffix ||
-      visual.showErrorDot !== current.showErrorDot
+      resolvedVisual.label !== current.label ||
+      resolvedVisual.suffix !== current.suffix ||
+      resolvedVisual.showErrorDot !== current.showErrorDot ||
+      resolvedVisual.isIdentity !== current.isIdentity
     ) {
-      setCurrent(visual);
+      setCurrent(resolvedVisual);
     }
-  }, [visual, current]);
+  }, [resolvedVisual, current]);
 
   useEffect(() => {
     return () => {
@@ -104,7 +115,7 @@ export const OpticalMailboxCapsule: React.FC<OpticalMailboxCapsuleProps> = ({
       <CompactAccountLabelText
         label={item.label}
         className={maxLabelCls}
-        privacyMask={scoped}
+        privacyMask={Boolean(item.isIdentity)}
       />
       {item.suffix && (
         <span className="text-[10px] opacity-80 shrink-0">{item.suffix}</span>
@@ -124,7 +135,7 @@ export const OpticalMailboxCapsule: React.FC<OpticalMailboxCapsuleProps> = ({
         className={`pointer-events-none fixed -left-[9999px] -top-[9999px] invisible inline-flex items-center font-medium whitespace-nowrap ${shellHeightCls} ${triggerPadCls}`}
       >
         <span className="inline-flex items-center gap-1.5">
-          {renderLayerContent(visual)}
+          {renderLayerContent(resolvedVisual)}
         </span>
       </span>
 
@@ -204,17 +215,20 @@ export const OpticalMailboxCapsule: React.FC<OpticalMailboxCapsuleProps> = ({
 };
 
 /**
- * 120fps 零重绘光影跟随轨道 Hook：
- * - 完全绕过 React setState 重渲染，直接写入 GPU 合成层 transform；
- * - 首次冷移入菜单时原地即亮（无从 y=0 乱飞拖影），相邻行扫动时 85ms 极速紧贴鼠标零滞后。
+ * 120fps 零重绘光影跟随轨道 Hook（Anime.js 5.1 createAnimatable 连续重定目标驱动）：
+ * - 完全绕过 React setState 重渲染，直接在当前运动速度与像素坐标上平滑混合（Retargeting）；
+ * - 首次冷移入菜单时原地即亮（无从 y=0 乱飞拖影），切换激活项带微欠阻尼弹簧滑移，相邻行扫动紧贴鼠标零滞后。
  */
 export function useMagneticMenuTrack(open: boolean, activeDependency: unknown) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const activeBgRef = useRef<HTMLDivElement | null>(null);
   const hoverMagnetRef = useRef<HTMLDivElement | null>(null);
+  const activeAnimRef = useRef<AnimatableObject | null>(null);
+  const hoverAnimRef = useRef<AnimatableObject | null>(null);
   const isWarmRef = useRef(false);
+  const activeInitRef = useRef(false);
 
-  const syncActiveBox = useCallback(() => {
+  const syncActiveBox = useCallback((immediate = false) => {
     const track = trackRef.current;
     const actEl = activeBgRef.current;
     if (!track || !actEl) return;
@@ -223,21 +237,46 @@ export function useMagneticMenuTrack(open: boolean, activeDependency: unknown) {
       actEl.style.opacity = '0';
       return;
     }
-    actEl.style.height = `${target.offsetHeight}px`;
-    actEl.style.transform = `translate3d(0, ${target.offsetTop}px, 0)`;
+    const top = target.offsetTop;
+    const height = target.offsetHeight;
+
+    if (!activeAnimRef.current && canRunRichMotion()) {
+      activeAnimRef.current = createAnimatable(actEl, {
+        y: { duration: 250, ease: ANIME_SPRINGS.pillSlide(), unit: 'px' },
+        height: { duration: 220, ease: 'outQuart', unit: 'px' },
+      });
+    }
+
+    const shouldSnap = immediate || !activeInitRef.current || prefersReducedMotion();
+    if (shouldSnap || !activeAnimRef.current) {
+      if (activeAnimRef.current) {
+        activeAnimRef.current.y(top, 0);
+        activeAnimRef.current.height(height, 0);
+      } else {
+        actEl.style.height = `${height}px`;
+        actEl.style.transform = `translate3d(0, ${top}px, 0)`;
+      }
+      actEl.style.opacity = '1';
+      activeInitRef.current = true;
+      return;
+    }
+
+    activeAnimRef.current.y(top);
+    activeAnimRef.current.height(height);
     actEl.style.opacity = '1';
   }, []);
 
   useLayoutEffect(() => {
     if (!open) {
       isWarmRef.current = false;
+      activeInitRef.current = false;
       if (hoverMagnetRef.current) {
         hoverMagnetRef.current.style.opacity = '0';
       }
       return;
     }
-    syncActiveBox();
-    const raf = requestAnimationFrame(syncActiveBox);
+    syncActiveBox(!activeInitRef.current);
+    const raf = requestAnimationFrame(() => syncActiveBox(false));
     return () => cancelAnimationFrame(raf);
   }, [open, activeDependency, syncActiveBox]);
 
@@ -248,18 +287,30 @@ export function useMagneticMenuTrack(open: boolean, activeDependency: unknown) {
       if (!mag || el.offsetHeight <= 0) return;
       const top = el.offsetTop;
       const height = el.offsetHeight;
-      if (!isWarmRef.current) {
+
+      if (!hoverAnimRef.current && canRunRichMotion()) {
+        hoverAnimRef.current = createAnimatable(mag, {
+          y: { duration: 95, ease: 'outQuart', unit: 'px' },
+          height: { duration: 95, ease: 'outQuart', unit: 'px' },
+        });
+      }
+
+      if (!isWarmRef.current || prefersReducedMotion() || !hoverAnimRef.current) {
+        if (hoverAnimRef.current) {
+          hoverAnimRef.current.y(top, 0);
+          hoverAnimRef.current.height(height, 0);
+        } else {
+          mag.style.height = `${height}px`;
+          mag.style.transform = `translate3d(0, ${top}px, 0)`;
+        }
         mag.style.transition = 'opacity 90ms ease';
-        mag.style.height = `${height}px`;
-        mag.style.transform = `translate3d(0, ${top}px, 0)`;
         void mag.offsetHeight;
         mag.style.opacity = '1';
         isWarmRef.current = true;
       } else {
-        mag.style.transition =
-          'transform 85ms cubic-bezier(0.2, 0, 0, 1), height 85ms cubic-bezier(0.2, 0, 0, 1), opacity 90ms ease';
-        mag.style.height = `${height}px`;
-        mag.style.transform = `translate3d(0, ${top}px, 0)`;
+        mag.style.transition = 'opacity 90ms ease';
+        hoverAnimRef.current.y(top);
+        hoverAnimRef.current.height(height);
         mag.style.opacity = '1';
       }
     },
@@ -271,6 +322,15 @@ export function useMagneticMenuTrack(open: boolean, activeDependency: unknown) {
     if (hoverMagnetRef.current) {
       hoverMagnetRef.current.style.opacity = '0';
     }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      activeAnimRef.current?.revert();
+      hoverAnimRef.current?.revert();
+      activeAnimRef.current = null;
+      hoverAnimRef.current = null;
+    };
   }, []);
 
   return {

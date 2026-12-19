@@ -41,7 +41,9 @@ import {
 } from '../../components/FeedbackVersionPicker';
 import { getProviderDotColor } from '../../components/ProviderBadge';
 import { IS_LITE_EDITION } from '../../edition';
+import { useRetainedValue } from '../../hooks/useAnimeMotion';
 import { useI18n } from '../../i18n';
+import { triggerMicroFeedback } from '../../utils/animeMotion';
 import {
   MAX_OUTGOING_ATTACHMENT_BYTES,
   MAX_OUTGOING_ATTACHMENT_COUNT,
@@ -235,6 +237,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const subjectInputRef = useRef<HTMLInputElement | null>(null);
   const recipientInputRef = useRef<HTMLInputElement | null>(null);
+  const sendBtnRef = useRef<HTMLButtonElement | null>(null);
   const lastAppliedQuoteNonceRef = useRef<number>(quotedSelectionNonce ?? 0);
   const lastAppliedPresetNonceRef = useRef<number>(0);
 
@@ -294,12 +297,20 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     setFailedQuotedImageIds({});
   }, [quotedMsg?.id]);
 
+  const retainedQuotedMsg = useRetainedValue(quotedMsg);
   const quotedPreview = useMemo(
     () =>
       quotedMsg
         ? extractQuotedMessagePreview(quotedMsg, failedQuotedImageIds)
         : null,
     [quotedMsg, failedQuotedImageIds]
+  );
+  const retainedQuotedPreview = useMemo(
+    () =>
+      retainedQuotedMsg
+        ? extractQuotedMessagePreview(retainedQuotedMsg, failedQuotedImageIds)
+        : null,
+    [retainedQuotedMsg, failedQuotedImageIds]
   );
   const routeMenuWrapRef = useRef<HTMLDivElement | null>(null);
   const userEditedReplyFromRef = useRef(false);
@@ -835,6 +846,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       return;
     }
 
+    triggerMicroFeedback(sendBtnRef.current, 'send');
     sendingIdentitiesRef.current.add(originIdentity);
     setSendingReply(true);
     setSendErr('');
@@ -1560,138 +1572,177 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
           );
         })()}
 
-        {/* 按需微信风格引用条：仅主动点击某条邮件「引用回复」时出现，含 36px 小巧清晰引用图片/视频缩略图 */}
-        {quotedMsg && quotedPreview && (() => {
-          const firstMedia = quotedPreview.inlineMedia[0] || null;
-          const isFirstMediaVideo = firstMedia
-            ? getAttachmentPreviewKind(firstMedia) === 'video'
-            : false;
-          const imgCount = quotedPreview.inlineImages.length;
-          const vidCount = quotedPreview.inlineVideos.length;
-          const fallbackSummary =
-            quotedPreview.summaryText ||
-            (imgCount > 0 && vidCount > 0
-              ? tr(
-                  `[${imgCount} 张图片 · ${vidCount} 个视频]`,
-                  `[${imgCount} images · ${vidCount} videos]`
-                )
-              : imgCount > 1
-              ? tr(`[${imgCount} 张图片]`, `[${imgCount} images]`)
-              : imgCount === 1
-              ? tr('[图片]', '[Image]')
-              : vidCount > 1
-              ? tr(`[${vidCount} 个视频]`, `[${vidCount} videos]`)
-              : vidCount === 1
-              ? tr('[视频]', '[Video]')
-              : tr('（无内容）', '(No content)'));
-          const senderName =
-            quotedPreview.senderLabel || tr('该邮件', 'This message');
+        {/* 按需微信风格引用条：常驻 .classic-fold-grid 配合 useRetainedValue 平滑呼吸伸缩，含 36px 小巧清晰引用图片/视频缩略图 */}
+        {(() => {
+          const showQuotedBar = Boolean(quotedMsg && quotedPreview);
+          const activeQuotedMsg = quotedMsg || retainedQuotedMsg;
+          const activeQuotedPreview = quotedPreview || retainedQuotedPreview;
           return (
             <div
-              data-reply-quoted-bar="1"
-              className="mx-3 mt-1.5 px-2.5 py-1.5 rounded-[10px] bg-black/[0.04] dark:bg-white/[0.06] border border-black/[0.06] dark:border-white/[0.08] flex items-center gap-2 min-w-0"
+              className="classic-fold-grid"
+              data-open={showQuotedBar ? 'true' : 'false'}
+              aria-hidden={!showQuotedBar || undefined}
+              inert={!showQuotedBar || undefined}
             >
-              <span className="w-[2.5px] self-stretch min-h-[26px] rounded-full bg-tg-accent/75 shrink-0" />
-              <button
-                type="button"
-                onClick={() => {
-                  if (onJumpToMessage) {
-                    onJumpToMessage(quotedMsg.id);
-                    return;
-                  }
-                  document
-                    .getElementById(`tg-msg-${quotedMsg.id}`)
-                    ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                }}
-                title={tr('点击定位到被引用的邮件', 'Jump to quoted email')}
-                className="flex-1 min-w-0 text-left cursor-pointer group/qbar"
-              >
-                <div className="text-[11px] font-semibold text-tg-accent-ink dark:text-tg-accent-soft truncate leading-tight">
-                  {tr(`引用 · ${senderName}`, `Replying to ${senderName}`)}
-                </div>
-                <div className="text-[11.5px] text-[#55555a] dark:text-[#b5b5bc] group-hover/qbar:text-[#1d1d1f] dark:group-hover/qbar:text-white truncate leading-snug mt-0.5 transition-colors">
-                  {fallbackSummary}
-                </div>
-              </button>
-
-              {firstMedia && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onPreviewQuotedAttachment?.(quotedMsg.id, firstMedia)
-                  }
-                  title={
-                    onPreviewQuotedAttachment
-                      ? isFirstMediaVideo
+              <div className="classic-fold-clip">
+                {activeQuotedMsg &&
+                  activeQuotedPreview &&
+                  (() => {
+                    const firstMedia = activeQuotedPreview.inlineMedia[0] || null;
+                    const isFirstMediaVideo = firstMedia
+                      ? getAttachmentPreviewKind(firstMedia) === 'video'
+                      : false;
+                    const imgCount = activeQuotedPreview.inlineImages.length;
+                    const vidCount = activeQuotedPreview.inlineVideos.length;
+                    const fallbackSummary =
+                      activeQuotedPreview.summaryText ||
+                      (imgCount > 0 && vidCount > 0
                         ? tr(
-                            `点击播放引用视频（${firstMedia.filename}）`,
-                            `Click to play quoted video (${firstMedia.filename})`
+                            `[${imgCount} 张图片 · ${vidCount} 个视频]`,
+                            `[${imgCount} images · ${vidCount} videos]`
                           )
-                        : tr(
-                            `点击查看引用图片（${firstMedia.filename}）`,
-                            `Click to view quoted image (${firstMedia.filename})`
-                          )
-                      : firstMedia.filename
-                  }
-                  className={`${
-                    isFirstMediaVideo ? 'group/attvid' : ''
-                  } relative shrink-0 h-[36px] ${
-                    isFirstMediaVideo
-                      ? 'w-[54px]'
-                      : 'min-w-[36px] max-w-[68px]'
-                  } rounded-[6px] overflow-hidden border border-black/[0.09] dark:border-white/[0.14] bg-black/[0.04] dark:bg-white/[0.07] flex items-center justify-center ${
-                    onPreviewQuotedAttachment
-                      ? isFirstMediaVideo
-                        ? 'cursor-pointer hover:border-tg-accent/70 transition-colors'
-                        : 'cursor-zoom-in hover:border-tg-accent/70 transition-colors'
-                      : 'cursor-default'
-                  }`}
-                >
-                  {isFirstMediaVideo ? (
-                    <VideoThumbnailPreview
-                      src={api.getAttachmentUrl(quotedMsg.id, firstMedia.id, true)}
-                      variant="quote"
-                      onError={() =>
-                        setFailedQuotedImageIds((prev) =>
-                          prev[firstMedia.id]
-                            ? prev
-                            : { ...prev, [firstMedia.id]: true }
-                        )
-                      }
-                    />
-                  ) : (
-                    <img
-                      src={api.getAttachmentUrl(quotedMsg.id, firstMedia.id, true)}
-                      alt={firstMedia.filename}
-                      loading="lazy"
-                      decoding="async"
-                      onError={() =>
-                        setFailedQuotedImageIds((prev) =>
-                          prev[firstMedia.id]
-                            ? prev
-                            : { ...prev, [firstMedia.id]: true }
-                        )
-                      }
-                      className="block max-h-full max-w-full w-auto h-auto object-contain"
-                    />
-                  )}
-                  {quotedPreview.extraMediaCount > 0 && (
-                    <span className="pointer-events-none absolute bottom-0 right-0 px-1 py-[1px] rounded-tl-[4px] bg-black/75 text-white text-[9px] font-semibold leading-none tabular-nums">
-                      +{quotedPreview.extraMediaCount}
-                    </span>
-                  )}
-                </button>
-              )}
+                        : imgCount > 1
+                        ? tr(`[${imgCount} 张图片]`, `[${imgCount} images]`)
+                        : imgCount === 1
+                        ? tr('[图片]', '[Image]')
+                        : vidCount > 1
+                        ? tr(`[${vidCount} 个视频]`, `[${vidCount} videos]`)
+                        : vidCount === 1
+                        ? tr('[视频]', '[Video]')
+                        : tr('（无内容）', '(No content)'));
+                    const senderName =
+                      activeQuotedPreview.senderLabel ||
+                      tr('该邮件', 'This message');
+                    return (
+                      <div
+                        data-reply-quoted-bar={showQuotedBar ? '1' : undefined}
+                        className="mx-3 mt-1.5 px-2.5 py-1.5 rounded-[10px] bg-black/[0.04] dark:bg-white/[0.06] border border-black/[0.06] dark:border-white/[0.08] flex items-center gap-2 min-w-0"
+                      >
+                        <span className="w-[2.5px] self-stretch min-h-[26px] rounded-full bg-tg-accent/75 shrink-0" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onJumpToMessage) {
+                              onJumpToMessage(activeQuotedMsg.id);
+                              return;
+                            }
+                            document
+                              .getElementById(`tg-msg-${activeQuotedMsg.id}`)
+                              ?.scrollIntoView({
+                                behavior: 'smooth',
+                                block: 'center',
+                              });
+                          }}
+                          title={tr(
+                            '点击定位到被引用的邮件',
+                            'Jump to quoted email'
+                          )}
+                          className="flex-1 min-w-0 text-left cursor-pointer group/qbar"
+                        >
+                          <div className="text-[11px] font-semibold text-tg-accent-ink dark:text-tg-accent-soft truncate leading-tight">
+                            {tr(
+                              `引用 · ${senderName}`,
+                              `Replying to ${senderName}`
+                            )}
+                          </div>
+                          <div className="text-[11.5px] text-[#55555a] dark:text-[#b5b5bc] group-hover/qbar:text-[#1d1d1f] dark:group-hover/qbar:text-white truncate leading-snug mt-0.5 transition-colors">
+                            {fallbackSummary}
+                          </div>
+                        </button>
 
-              <button
-                type="button"
-                onClick={() => onClearQuotedMsg(chatIdentity)}
-                title={tr('取消引用', 'Clear quote')}
-                aria-label={tr('取消引用', 'Clear quote')}
-                className="p-1 rounded-full text-[#8e8e93] hover:text-[#1d1d1f] hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.10] shrink-0 transition-colors cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+                        {firstMedia && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onPreviewQuotedAttachment?.(
+                                activeQuotedMsg.id,
+                                firstMedia
+                              )
+                            }
+                            title={
+                              onPreviewQuotedAttachment
+                                ? isFirstMediaVideo
+                                  ? tr(
+                                      `点击播放引用视频（${firstMedia.filename}）`,
+                                      `Click to play quoted video (${firstMedia.filename})`
+                                    )
+                                  : tr(
+                                      `点击查看引用图片（${firstMedia.filename}）`,
+                                      `Click to view quoted image (${firstMedia.filename})`
+                                    )
+                                : firstMedia.filename
+                            }
+                            className={`${
+                              isFirstMediaVideo ? 'group/attvid' : ''
+                            } relative shrink-0 h-[36px] ${
+                              isFirstMediaVideo
+                                ? 'w-[54px]'
+                                : 'min-w-[36px] max-w-[68px]'
+                            } rounded-[6px] overflow-hidden border border-black/[0.09] dark:border-white/[0.14] bg-black/[0.04] dark:bg-white/[0.07] flex items-center justify-center ${
+                              onPreviewQuotedAttachment
+                                ? isFirstMediaVideo
+                                  ? 'cursor-pointer hover:border-tg-accent/70 transition-colors'
+                                  : 'cursor-zoom-in hover:border-tg-accent/70 transition-colors'
+                                : 'cursor-default'
+                            }`}
+                          >
+                            {isFirstMediaVideo ? (
+                              <VideoThumbnailPreview
+                                src={api.getAttachmentUrl(
+                                  activeQuotedMsg.id,
+                                  firstMedia.id,
+                                  true
+                                )}
+                                variant="quote"
+                                onError={() =>
+                                  setFailedQuotedImageIds((prev) =>
+                                    prev[firstMedia.id]
+                                      ? prev
+                                      : { ...prev, [firstMedia.id]: true }
+                                  )
+                                }
+                              />
+                            ) : (
+                              <img
+                                src={api.getAttachmentUrl(
+                                  activeQuotedMsg.id,
+                                  firstMedia.id,
+                                  true
+                                )}
+                                alt={firstMedia.filename}
+                                loading="lazy"
+                                decoding="async"
+                                onError={() =>
+                                  setFailedQuotedImageIds((prev) =>
+                                    prev[firstMedia.id]
+                                      ? prev
+                                      : { ...prev, [firstMedia.id]: true }
+                                  )
+                                }
+                                className="block max-h-full max-w-full w-auto h-auto object-contain"
+                              />
+                            )}
+                            {activeQuotedPreview.extraMediaCount > 0 && (
+                              <span className="pointer-events-none absolute bottom-0 right-0 px-1 py-[1px] rounded-tl-[4px] bg-black/75 text-white text-[9px] font-semibold leading-none tabular-nums">
+                                +{activeQuotedPreview.extraMediaCount}
+                              </span>
+                            )}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => onClearQuotedMsg(chatIdentity)}
+                          title={tr('取消引用', 'Clear quote')}
+                          aria-label={tr('取消引用', 'Clear quote')}
+                          className="p-1 rounded-full text-[#8e8e93] hover:text-[#1d1d1f] hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.10] shrink-0 transition-colors cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })()}
+              </div>
             </div>
           );
         })()}
@@ -1798,6 +1849,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
           </button>
 
           <button
+            ref={sendBtnRef}
             type="submit"
             disabled={!canSend}
             title={tr(
@@ -1805,7 +1857,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
               `Send to ${headerTitle} (⌘+Enter)`
             )}
             aria-label={tr('发送', 'Send')}
-            className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
+            className={`mh-pressable w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
               canSend
                 ? 'bg-tg-accent hover:bg-tg-accent-hover text-white shadow-xs'
                 : 'bg-black/[0.06] dark:bg-white/[0.08] text-[#8e8e93] dark:text-tg-faint cursor-default'

@@ -15,6 +15,7 @@ import {
   type TGTriagePlan,
   type TriageSenderCandidate,
 } from '../api/client';
+import { useModalPresence } from '../hooks/useAnimeMotion';
 import { useI18n } from '../i18n';
 import {
   cleanPreviewText,
@@ -42,6 +43,7 @@ export const TelegramTriageModal: React.FC<TelegramTriageModalProps> = ({
   onApplied,
 }) => {
   const { tr } = useI18n();
+  const { mounted, backdropRef, panelRef } = useModalPresence(open);
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
   const [plan, setPlan] = useState<TGTriagePlan | null>(null);
@@ -50,6 +52,20 @@ export const TelegramTriageModal: React.FC<TelegramTriageModalProps> = ({
     {}
   );
   const [errMsg, setErrMsg] = useState('');
+  const [prevOpen, setPrevOpen] = useState(open);
+
+  const justOpened = open && !prevOpen;
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) {
+      setLoading(true);
+      setApplying(false);
+      setPlan(null);
+      setMarkOTPsRead(true);
+      setSelectedFeeds({});
+      setErrMsg('');
+    }
+  }
 
   const fetchPlan = useCallback(async () => {
     setLoading(true);
@@ -79,19 +95,22 @@ export const TelegramTriageModal: React.FC<TelegramTriageModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const onKey = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
-  const feedList: TriageSenderCandidate[] = plan?.feed_senders || [];
+  const effectiveLoading = loading || justOpened;
+  const activePlan = justOpened ? null : plan;
+  const feedList: TriageSenderCandidate[] = activePlan?.feed_senders || [];
   const chosenFeedKeys = feedList
     .filter((f) => selectedFeeds[f.sender_key])
     .map((f) => f.sender_key);
-  const otpIDs = markOTPsRead ? plan?.unread_otp_ids || [] : [];
+  const otpIDs = markOTPsRead ? activePlan?.unread_otp_ids || [] : [];
   const totalSelectedActions = otpIDs.length + chosenFeedKeys.length;
 
   const toggleAllFeeds = () => {
@@ -127,22 +146,25 @@ export const TelegramTriageModal: React.FC<TelegramTriageModalProps> = ({
   };
 
   const isClean =
-    !loading &&
-    plan &&
-    (plan.unread_otp_count || 0) === 0 &&
+    !effectiveLoading &&
+    activePlan &&
+    (activePlan.unread_otp_count || 0) === 0 &&
     feedList.length === 0;
 
   return (
     <div
-      data-mh-modal-open="1"
+      ref={backdropRef}
+      data-mh-modal-open={open ? '1' : undefined}
       role="dialog"
-      aria-modal="true"
+      aria-modal={open ? 'true' : undefined}
+      style={!open ? { pointerEvents: 'none' } : undefined}
       onClick={onClose}
       className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 desktop-no-drag"
     >
       <div
+        ref={panelRef}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-2xl bg-white dark:bg-tg-panel border border-slate-200 dark:border-tg-elevated shadow-2xl flex flex-col max-h-[84vh] overflow-hidden tg-pop-in"
+        className="w-full max-w-lg rounded-2xl bg-white dark:bg-tg-panel border border-slate-200 dark:border-tg-elevated shadow-2xl flex flex-col max-h-[84vh] overflow-hidden"
       >
         {/* 顶栏 */}
         <div className="px-5 py-3.5 border-b border-slate-200/80 dark:border-tg-canvas flex items-center justify-between gap-2 shrink-0">
@@ -167,19 +189,19 @@ export const TelegramTriageModal: React.FC<TelegramTriageModalProps> = ({
             <button
               type="button"
               onClick={fetchPlan}
-              disabled={loading}
+              disabled={effectiveLoading}
               title={tr('重新扫描待整理项', 'Rescan inbox')}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover cursor-pointer"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover cursor-pointer mh-pressable"
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
+                className={`w-3.5 h-3.5 ${effectiveLoading ? 'animate-spin' : ''}`}
               />
             </button>
             <button
               type="button"
               onClick={onClose}
               title={tr('关闭', 'Close')}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover cursor-pointer"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-tg-muted dark:hover:text-white dark:hover:bg-tg-hover cursor-pointer mh-pressable"
             >
               <X className="w-4 h-4" />
             </button>
@@ -194,7 +216,7 @@ export const TelegramTriageModal: React.FC<TelegramTriageModalProps> = ({
             </div>
           )}
 
-          {loading ? (
+          {effectiveLoading ? (
             <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-slate-400 dark:text-tg-subtle">
               <Loader2 className="w-5 h-5 animate-spin text-tg-accent" />
               <span>
@@ -222,8 +244,11 @@ export const TelegramTriageModal: React.FC<TelegramTriageModalProps> = ({
           ) : (
             <>
               {/* 分组 1：未读验证码一键标为已读 */}
-              {(plan?.unread_otp_count || 0) > 0 && (
-                <div className="rounded-xl bg-slate-50 dark:bg-tg-surface border border-slate-200/80 dark:border-tg-border p-3">
+              {(activePlan?.unread_otp_count || 0) > 0 && (
+                <div
+                  data-anime-stagger
+                  className="rounded-xl bg-slate-50 dark:bg-tg-surface border border-slate-200/80 dark:border-tg-border p-3"
+                >
                   <div
                     role="checkbox"
                     aria-checked={markOTPsRead}
@@ -256,14 +281,14 @@ export const TelegramTriageModal: React.FC<TelegramTriageModalProps> = ({
                         <div className="text-xs font-semibold text-slate-900 dark:text-white">
                           {tr('登录与安全验证码', 'Verification Codes')}{' '}
                           <span className="text-slate-400 dark:text-tg-subtle font-normal tabular-nums">
-                            ({plan?.unread_otp_count})
+                            ({activePlan?.unread_otp_count})
                           </span>
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-tg-subtle truncate">
-                          {(plan?.stale_unread_otp_count || 0) > 0
+                          {(activePlan?.stale_unread_otp_count || 0) > 0
                             ? tr(
-                                `含 ${plan?.stale_unread_otp_count} 封超过 24 小时的旧码 · 保留原信仅消除未读红点`,
-                                `Includes ${plan?.stale_unread_otp_count} older than 24h · Marks as read safely`
+                                `含 ${activePlan?.stale_unread_otp_count} 封超过 24 小时的旧码 · 保留原信仅消除未读红点`,
+                                `Includes ${activePlan?.stale_unread_otp_count} older than 24h · Marks as read safely`
                               )
                             : tr(
                                 '安全保留原邮件，仅批量消除未读红点',
@@ -282,7 +307,10 @@ export const TelegramTriageModal: React.FC<TelegramTriageModalProps> = ({
 
               {/* 分组 2：机器通知与订阅会话批量归档折叠 */}
               {feedList.length > 0 && (
-                <div className="rounded-xl bg-slate-50 dark:bg-tg-surface border border-slate-200/80 dark:border-tg-border overflow-hidden">
+                <div
+                  data-anime-stagger
+                  className="rounded-xl bg-slate-50 dark:bg-tg-surface border border-slate-200/80 dark:border-tg-border overflow-hidden"
+                >
                   <div className="px-3 py-2.5 border-b border-slate-200/70 dark:border-tg-border flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
                       <Rss className="w-3.5 h-3.5 text-tg-accent" />
@@ -382,7 +410,7 @@ export const TelegramTriageModal: React.FC<TelegramTriageModalProps> = ({
             type="button"
             disabled={applying || totalSelectedActions === 0}
             onClick={handleApply}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-tg-accent hover:bg-tg-accent-hover disabled:opacity-45 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-tg-accent hover:bg-tg-accent-hover disabled:opacity-45 text-white text-xs font-semibold shadow-xs cursor-pointer mh-pressable"
           >
             {applying ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />

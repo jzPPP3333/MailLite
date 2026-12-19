@@ -26,6 +26,7 @@ import { useUpdateAvailability } from '../../hooks/useUpdateAvailability';
 import { useI18n } from '../../i18n';
 import type { ResolvedTheme, ThemeMode } from '../../theme';
 import { parseAccountConnectionError } from '../../utils/accountError';
+import { triggerMicroFeedback } from '../../utils/animeMotion';
 import {
   PANE_TRANSITION_SETTLED_EVENT,
   isPaneTransitioning,
@@ -608,11 +609,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
   }, []);
 
   const showInlineSearch = searchOpen || Boolean(searchQuery);
-  const showSecondControlBar =
-    !viewingArchived &&
-    (accounts.length > 0 ||
-      (viewMode === 'sender' && customFolders.length > 0) ||
-      (canShowPinnedStrip && Boolean(onTogglePinnedStrip)));
+  const showSecondControlBar = !viewingArchived;
 
   const toggleChatMenu = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -1365,7 +1362,8 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
 
               <button
                 type="button"
-                onClick={() => {
+                onClick={(e) => {
+                  triggerMicroFeedback(e.currentTarget, 'theme');
                   onToggleTheme();
                   setAppMenuOpen(false);
                 }}
@@ -1500,52 +1498,68 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
         className="tg-subbar-collapse-grid relative z-10"
       >
         <div className="tg-subbar-collapse-inner">
-      {/* 按需滑出的内联过滤框（默认折叠，点击右上放大镜或有词时展开） */}
-      {showInlineSearch && (
-        <div className="px-3 pb-2 shrink-0 tg-pop-in">
-          <div className="relative flex items-center">
-            <Search className="w-3.5 h-3.5 text-[#8e8e93] absolute left-3 pointer-events-none" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  onSearchEnterFirst();
-                } else if (e.key === 'Escape') {
-                  onSearchChange('');
-                  setSearchOpen(false);
-                }
-              }}
-              placeholder={tr('过滤列表，或点 ⌘K 全文搜索...', 'Filter list, or click ⌘K...')}
-              className="tg-left-search-input w-full pl-8.5 pr-16 py-1.5 text-xs rounded-xl bg-black/[0.055] dark:bg-tg-input text-[#1d1d1f] dark:text-tg-text placeholder:text-[#8e8e93] border border-transparent focus:bg-white dark:focus:bg-tg-input focus:border-tg-accent outline-none transition-all"
-            />
-            <div className="absolute right-1.5 flex items-center gap-1">
-              {searchQuery && (
+      {/* 按需滑出的内联过滤框（常驻挂载经 0fr → 1fr 平滑展开/收起，消除会话列表硬跳） */}
+      <div
+        className="classic-fold-grid shrink-0"
+        data-open={showInlineSearch ? 'true' : 'false'}
+        aria-hidden={!showInlineSearch || undefined}
+        inert={!showInlineSearch || undefined}
+      >
+        <div className="classic-fold-clip">
+          <div className="px-3 pb-2">
+            <div className="relative flex items-center">
+              <Search className="w-3.5 h-3.5 text-[#8e8e93] absolute left-3 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                tabIndex={showInlineSearch ? 0 : -1}
+                value={searchQuery}
+                onChange={(e) => onSearchChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    onSearchEnterFirst();
+                  } else if (e.key === 'Escape') {
+                    onSearchChange('');
+                    setSearchOpen(false);
+                  }
+                }}
+                placeholder={tr(
+                  '过滤列表，或点 ⌘K 全文搜索...',
+                  'Filter list, or click ⌘K...'
+                )}
+                className="tg-left-search-input w-full pl-8.5 pr-16 py-1.5 text-xs rounded-xl bg-black/[0.055] dark:bg-tg-input text-[#1d1d1f] dark:text-tg-text placeholder:text-[#8e8e93] border border-transparent focus:bg-white dark:focus:bg-tg-input focus:border-tg-accent outline-none transition-all"
+              />
+              <div className="absolute right-1.5 flex items-center gap-1">
+                {searchQuery && (
+                  <button
+                    type="button"
+                    tabIndex={showInlineSearch ? 0 : -1}
+                    onClick={() => onSearchChange('')}
+                    title={tr('清空关键词', 'Clear')}
+                    className="p-0.5 text-[#8e8e93] hover:text-[#1d1d1f] dark:hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => onSearchChange('')}
-                  title={tr('清空关键词', 'Clear')}
-                  className="p-0.5 text-[#8e8e93] hover:text-[#1d1d1f] dark:hover:text-white cursor-pointer"
+                  tabIndex={showInlineSearch ? 0 : -1}
+                  onClick={onOpenPalette}
+                  title={tr(
+                    '打开聚光灯全文搜索面板 (⌘K)',
+                    'Open Spotlight Search (⌘K)'
+                  )}
+                  className="px-1.5 py-0.5 rounded-md bg-white/90 dark:bg-white/[0.1] text-[10px] font-mono text-[#6e6e73] dark:text-tg-muted shadow-2xs cursor-pointer"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  ⌘K
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={onOpenPalette}
-                title={tr('打开聚光灯全文搜索面板 (⌘K)', 'Open Spotlight Search (⌘K)')}
-                className="px-1.5 py-0.5 rounded-md bg-white/90 dark:bg-white/[0.1] text-[10px] font-mono text-[#6e6e73] dark:text-tg-muted shadow-2xs cursor-pointer"
-              >
-                ⌘K
-              </button>
+              </div>
             </div>
           </div>
         </div>
-      )}
+      </div>
 
       {/* 第二行紧凑控制条：左侧「全部邮箱 ▾」对话框式下拉选择 + 自定义文件夹（若有），右侧置顶快捷栏 0 高度折叠/展开箭头 */}
       {showSecondControlBar && (
@@ -1861,8 +1875,9 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
             )}
           </div>
 
-          {/* 右侧固定：单形态灵动岛变形胶囊（三圆圈 ⇄ 微缩卡片 物理形变；来验证码时液态膨胀为一键复制验证码胶囊） */}
-          {canShowPinnedStrip && onTogglePinnedStrip && (() => {
+          {/* 右侧固定双子胶囊微仪组：左侧「经典三栏 (/)」一键切换 + 右侧单形态灵动岛（三圆圈 ⇄ 微缩卡片 ⇄ 新鲜验证码一键复制） */}
+          {(() => {
+            const hasPinnedIsland = Boolean(canShowPinnedStrip && onTogglePinnedStrip);
             const dots =
               pinnedPreviewDots && pinnedPreviewDots.length > 0
                 ? pinnedPreviewDots
@@ -1878,8 +1893,42 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
               ? 'card'
               : 'dots';
             const isLongOtp = rawOtpCode.length > 6;
-
+            const yieldClassicForOtp = hasPinnedIsland && islandMode === 'otp';
             return (
+              <div
+                data-tg-right-twin-dock="independent"
+                data-otp-yield={yieldClassicForOtp ? '1' : '0'}
+                className={`inline-flex items-center shrink-0 transition-[gap] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  yieldClassicForOtp ? 'gap-0' : 'gap-1.5'
+                }`}
+              >
+                <a
+                  href="/"
+                  data-tg-classic-entry="1"
+                  tabIndex={yieldClassicForOtp ? -1 : 0}
+                  aria-hidden={yieldClassicForOtp || undefined}
+                  onClick={(e) => {
+                    if (yieldClassicForOtp) {
+                      e.preventDefault();
+                      return;
+                    }
+                    setChatMenuOpen(false);
+                    setMailboxMenuOpen(false);
+                    setAppMenuOpen(false);
+                    onSwitchClassic(e);
+                  }}
+                  title={tr('切换到经典三栏视图 (/)', 'Switch to Classic 3-Pane View (/)')}
+                  aria-label={tr('切换到经典三栏视图', 'Switch to Classic 3-Pane View')}
+                  className={`group/classic inline-flex items-center justify-center h-6.5 rounded-full bg-black/[0.055] hover:bg-black/[0.095] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#52525b] hover:text-[#18181b] dark:text-[#a6a8b0] dark:hover:text-white transition-[width,opacity,transform,background-color,color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 shrink-0 select-none overflow-hidden ${
+                    yieldClassicForOtp
+                      ? 'w-0 opacity-0 scale-75 pointer-events-none'
+                      : 'w-6.5 opacity-100 scale-100 cursor-pointer'
+                  }`}
+                >
+                  <Columns3 className="w-[13px] h-[13px] shrink-0 stroke-[1.85] transition-transform duration-150 group-hover/classic:scale-[1.06]" />
+                </a>
+
+                {hasPinnedIsland && (
               <button
                 type="button"
                 data-tg-pinned-strip-toggle={pinnedStripCollapsed ? 'expand' : 'collapse'}
@@ -1887,19 +1936,20 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                 data-otp-long={isLongOtp ? '1' : '0'}
                 data-otp-copied={otpCopied ? '1' : '0'}
                 aria-expanded={isStripOpen}
-                onClick={() => {
+                onClick={(e) => {
                   if (islandMode === 'otp') {
+                    triggerMicroFeedback(e.currentTarget, 'check');
                     void handleCopyIslandOTP();
                     return;
                   }
-                  onTogglePinnedStrip();
+                  onTogglePinnedStrip?.();
                 }}
                 onContextMenu={(e) => {
                   if (islandMode !== 'otp') return;
                   e.preventDefault();
                   e.stopPropagation();
                   if (rawOtpMsgId > 0) persistDismissedOtpId(rawOtpMsgId);
-                  onTogglePinnedStrip();
+                  onTogglePinnedStrip?.();
                 }}
                 title={
                   islandMode === 'otp'
@@ -1988,6 +2038,8 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                   {otpCopied ? tr('已复制', 'Copied') : rawOtpCode}
                 </span>
               </button>
+                )}
+              </div>
             );
           })()}
         </div>
