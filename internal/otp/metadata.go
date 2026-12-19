@@ -258,6 +258,13 @@ func isPureRelayHost(host string) bool {
 	return false
 }
 
+// IsPureRelayAddress 判断发件地址是否属于不透明隐私中继域名且未能解包出真实第三方发件域
+func IsPureRelayAddress(rawAddr string) bool {
+	localPart, host := splitCleanEmailParts(rawAddr)
+	origHost, pureRelay := unwrapRelaySenderHost(localPart, host)
+	return pureRelay && origHost == ""
+}
+
 func isRelayCapableHost(host string) bool {
 	if isPureRelayHost(host) {
 		return true

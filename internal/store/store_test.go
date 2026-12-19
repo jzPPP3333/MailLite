@@ -349,9 +349,26 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 			OTPCode:     "",
 			VerifyURL:   "https://github.com/account_verifications/confirm/ac70a17c-b34e-4bdf-9479-3abe1ed584c1/17653194",
 		})
+		var opaqueRelayID int64
 		if ghErr == nil {
 			_, _ = tmpSt.writeDB.Exec(`UPDATE messages SET otp_platform = 'Apple' WHERE id = ?`, ghID)
+			opaqueRelayID, _, ghErr = tmpSt.SaveMessage(MessageInsert{
+				AccountID:   acc.ID,
+				UID:         573,
+				Subject:     "2FA 设置代码",
+				FromName:    "HeroSMS",
+				FromAddress: "opaque123@private.icloud.com",
+				ToAddress:   "chenzijie0511@163.com",
+				ReceivedAt:  time.Now(),
+				Snippet:     "您的 HeroSMS 账户 2FA 设置代码为：394812",
+				TextBody:    "您好，您的 HeroSMS 账户 2FA 设置代码为：\n\n394812\n\n请在 10 分钟内完成绑定。",
+				OTPCode:     "",
+			})
+			if ghErr == nil {
+				_, _ = tmpSt.writeDB.Exec(`UPDATE messages SET otp_platform = 'Apple' WHERE id = ?`, opaqueRelayID)
+			}
 		}
+		_ = opaqueRelayID
 		return spID, tradID, qdID, stID, ghID, ghErr
 	}()
 	if err != nil {
@@ -434,6 +451,14 @@ func TestMigrationOTPV3CleansCSSAndFixesFalsePositiveQQ(t *testing.T) {
 	}
 	if fixedGHLaunch.OTPPlatform != "GitHub" {
 		t.Fatalf("期望旧库升级自动将 iCloud 转发的 GitHub 邮件平台从 Apple 纠偏为 GitHub, 实际得到 %q", fixedGHLaunch.OTPPlatform)
+	}
+
+	var opaquePlat, opaqueCode string
+	if err := reopened.readDB.QueryRow(`SELECT otp_code, otp_platform FROM messages WHERE account_id = ? AND uid = 573`, acc.ID).Scan(&opaqueCode, &opaquePlat); err != nil {
+		t.Fatalf("读取不透明中继回填邮件失败: %v", err)
+	}
+	if opaqueCode != "394812" || opaquePlat != "" {
+		t.Fatalf("期望不透明中继邮件自动回填验证码 394812 且清除误标的 Apple 平台, 实际 code=%q plat=%q", opaqueCode, opaquePlat)
 	}
 }
 

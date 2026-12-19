@@ -679,7 +679,7 @@ func (s *Store) backfillOTPMetadataOnce() error {
 			lastID = id
 			ttl := otp.ExtractTTLSeconds(subj, textB, htmlB)
 			plat, _ := otp.InferPlatformAndDomain(fromAddr)
-			if plat == "" {
+			if plat == "" && !otp.IsPureRelayAddress(fromAddr) {
 				plat = curPlat
 			}
 			if ttl != curTTL || plat != curPlat {
