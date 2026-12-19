@@ -794,3 +794,161 @@ export function runComposeSentFlight(
     },
   };
 }
+
+export type WorkbenchTransitionDirection = 'to-tg' | 'to-classic';
+
+export interface WorkbenchIrisLayerAnim {
+  pseudoElement: '::view-transition-new(root)' | '::view-transition-old(root)';
+  keyframes: Keyframe[];
+  durationMs: number;
+  delayMs?: number;
+  easing: string;
+}
+
+export interface WorkbenchIrisPlan {
+  direction: WorkbenchTransitionDirection;
+  originX: number;
+  originY: number;
+  maxRadius: number;
+  layers: WorkbenchIrisLayerAnim[];
+}
+
+export interface WorkbenchFallbackPlan {
+  direction: WorkbenchTransitionDirection;
+  opacity: [number, number];
+  transform: [string, string];
+  durationMs: number;
+  easing: string;
+  settleSafetyMs: number;
+}
+
+export function resolveWorkbenchDirection(
+  nextIsTG: boolean
+): WorkbenchTransitionDirection {
+  return nextIsTG ? 'to-tg' : 'to-classic';
+}
+
+/**
+ * 顶层工作台（经典三栏 `/` ⇄ TeleMail `/tg`）点击原点双向光学光圈规划：
+ * - to-tg：新工作台置于顶层，从触发按钮向外光圈展开揭幕，旧视图在底层轻微放大沉入（零边缘露底）；
+ * - to-classic：旧对话工作台置于顶层，向触发按钮反向收拢并在尾段柔和消隐，底层经典三栏轻稳回落显露。
+ */
+export function buildWorkbenchIrisPlan(params: {
+  nextIsTG: boolean;
+  originX: number;
+  originY: number;
+  viewportWidth: number;
+  viewportHeight: number;
+}): WorkbenchIrisPlan {
+  const vw = Math.max(1, params.viewportWidth);
+  const vh = Math.max(1, params.viewportHeight);
+  const originX = Math.round(Math.min(vw, Math.max(0, params.originX)));
+  const originY = Math.round(Math.min(vh, Math.max(0, params.originY)));
+  const maxRadius = Math.ceil(
+    Math.hypot(Math.max(originX, vw - originX), Math.max(originY, vh - originY)) + 24
+  );
+
+  if (params.nextIsTG) {
+    return {
+      direction: 'to-tg',
+      originX,
+      originY,
+      maxRadius,
+      layers: [
+        {
+          pseudoElement: '::view-transition-new(root)',
+          keyframes: [
+            { clipPath: `circle(8px at ${originX}px ${originY}px)` },
+            { clipPath: `circle(${maxRadius}px at ${originX}px ${originY}px)` },
+          ],
+          durationMs: 340,
+          easing: 'cubic-bezier(0.38, 0.06, 0.22, 1)',
+        },
+        {
+          pseudoElement: '::view-transition-new(root)',
+          keyframes: [{ opacity: 0 }, { opacity: 1 }],
+          delayMs: 0,
+          durationMs: 45,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        },
+        {
+          pseudoElement: '::view-transition-old(root)',
+          keyframes: [
+            { transform: 'scale(1)', opacity: 1 },
+            { transform: 'scale(1.012)', opacity: 0.84 },
+          ],
+          durationMs: 340,
+          easing: 'cubic-bezier(0.38, 0.06, 0.22, 1)',
+        },
+      ],
+    };
+  }
+
+  return {
+    direction: 'to-classic',
+    originX,
+    originY,
+    maxRadius,
+    layers: [
+      {
+        pseudoElement: '::view-transition-old(root)',
+        keyframes: [
+          { clipPath: `circle(${maxRadius}px at ${originX}px ${originY}px)` },
+          { clipPath: `circle(0px at ${originX}px ${originY}px)` },
+        ],
+        durationMs: 295,
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+      },
+      {
+        pseudoElement: '::view-transition-old(root)',
+        keyframes: [{ opacity: 1 }, { opacity: 0 }],
+        delayMs: 210,
+        durationMs: 85,
+        easing: 'cubic-bezier(0.32, 0.72, 0, 1)',
+      },
+      {
+        pseudoElement: '::view-transition-new(root)',
+        keyframes: [
+          { transform: 'scale(1.012)', opacity: 0.84 },
+          { transform: 'scale(1)', opacity: 1 },
+        ],
+        durationMs: 295,
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+      },
+    ],
+  };
+}
+
+/**
+ * 不支持 View Transition 或 macOS WKWebView 沙箱模式下的双向单实例兜底过渡参数：
+ * - to-tg：自右侧轻柔推入；
+ * - to-classic：自左侧轻柔滑回。
+ */
+export function buildWorkbenchFallbackPlan(
+  nextIsTG: boolean
+): WorkbenchFallbackPlan {
+  if (nextIsTG) {
+    return {
+      direction: 'to-tg',
+      opacity: [0.68, 1],
+      transform: [
+        'translate3d(18px, 0, 0) scale(0.994)',
+        'translate3d(0, 0, 0) scale(1)',
+      ],
+      durationMs: 220,
+      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+      settleSafetyMs: 290,
+    };
+  }
+  return {
+    direction: 'to-classic',
+    opacity: [0.68, 1],
+    transform: [
+      'translate3d(-18px, 0, 0) scale(0.994)',
+      'translate3d(0, 0, 0) scale(1)',
+    ],
+    durationMs: 205,
+    easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+    settleSafetyMs: 275,
+  };
+}
