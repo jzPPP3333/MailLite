@@ -920,7 +920,7 @@ export function buildWorkbenchIrisPlan(params: {
 }
 
 /**
- * 不支持 View Transition 或 macOS WKWebView 沙箱模式下的双向单实例兜底过渡参数：
+ * 不支持 View Transition 的旧版引擎双向单实例兜底过渡参数：
  * - to-tg：自右侧轻柔推入；
  * - to-classic：自左侧轻柔滑回。
  */

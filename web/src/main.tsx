@@ -232,7 +232,7 @@ const RootRouter: React.FC = () => {
       if (prevIsTG === nextIsTG) return;
       isTGRef.current = nextIsTG;
 
-      if (!canRunRichMotion()) {
+      if (!canRunRichMotion() || document.visibilityState === 'hidden') {
         lastOriginRef.current = null;
         setIsTG(nextIsTG);
         return;
@@ -251,10 +251,8 @@ const RootRouter: React.FC = () => {
       const docWithVT = document as Document & {
         startViewTransition?: (cb: () => void) => ViewTransitionLike;
       };
-      const isMacDesktopWebView =
-        document.documentElement.classList.contains('maillite-desktop-macos');
 
-      if (typeof docWithVT.startViewTransition === 'function' && !isMacDesktopWebView) {
+      if (typeof docWithVT.startViewTransition === 'function') {
         const supportsClipCircle =
           typeof CSS !== 'undefined' &&
           typeof CSS.supports === 'function' &&
@@ -342,7 +340,7 @@ const RootRouter: React.FC = () => {
     [cancelActiveVTAnimations]
   );
 
-  // 不支持 ViewTransition 或 macOS WKWebView 沙箱模式下的单实例合成器显影兜底（结束与中断严格 revert 归零内联样式）
+  // 不支持 ViewTransition 的旧版引擎单实例合成器显影兜底（结束与中断严格 revert 归零内联样式）
   useLayoutEffect(() => {
     if (fallbackSwitchSeq === 0) return;
 
