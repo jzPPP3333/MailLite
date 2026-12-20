@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   EXPANDED_LIST_DRUM_PRESET,
   MINI_RAIL_DOCK_DRUM_PRESET,
@@ -100,5 +103,81 @@ assert.ok(halfGainDrum.opacity > bottomWithOverflow.opacity && halfGainDrum.opac
 
 const fullGainDrum = blendAdaptiveDrumByGain(bottomWithOverflow, 1);
 assert.deepEqual(fullGainDrum, bottomWithOverflow);
+
+// 7. 源码级静态防回归断言：消除信件/联系人上下滑动边缘滚筒缩放、离屏高度跳变与悬停闪烁
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const readSrc = (relPath: string) =>
+  fs.readFileSync(path.resolve(__dirname, '..', relPath), 'utf8');
+
+const messageListSrc = readSrc('src/components/MessageList.tsx');
+const tgChatListSrc = readSrc('src/tg/TelegramChatList.tsx');
+const tgChatRowsSrc = readSrc('src/tg/chatlist/TelegramChatRows.tsx');
+const dockHookSrc = readSrc('src/hooks/useVerticalDockDrum.tsx');
+const indexCssSrc = readSrc('src/index.css');
+
+// 7.1 MessageList 与 TelegramChatList 不再挂载 useListDrumScroll，且已清理无用滚筒 DOM 属性
+assert.equal(messageListSrc.includes('useListDrumScroll'), false);
+assert.equal(tgChatListSrc.includes('useListDrumScroll'), false);
+assert.equal(messageListSrc.includes('data-drum-anchor'), false);
+assert.equal(messageListSrc.includes('data-drum-target'), false);
+assert.equal(tgChatListSrc.includes('data-drum-anchor'), false);
+assert.equal(tgChatListSrc.includes('data-drum-target'), false);
+assert.equal(tgChatRowsSrc.includes('data-drum-anchor'), false);
+assert.equal(tgChatRowsSrc.includes('data-drum-target'), false);
+// 保留窄轨程序坞所需槽位属性
+assert.equal(tgChatRowsSrc.includes('data-dock-slot="1"'), true);
+assert.equal(tgChatRowsSrc.includes('data-dock-item="1"'), true);
+
+// 7.2 MessageList 信件行不再使用 transition-all，已收敛为精确属性过渡
+assert.equal(messageListSrc.includes('transition-all duration-100'), false);
+assert.equal(messageListSrc.includes('transition-all duration-300'), false);
+assert.equal(
+  messageListSrc.includes('transition-[transform,background-color,border-color,box-shadow] duration-150'),
+  true
+);
+assert.equal(
+  messageListSrc.includes('transition-[background-color,border-color,box-shadow] duration-120'),
+  true
+);
+assert.equal(
+  messageListSrc.includes('transition-[background-color,border-color,box-shadow] duration-150'),
+  true
+);
+
+// 7.3 useVerticalDockDrum：窄轨取消边缘滚筒压暗缩放（采用 FLAT_DRUM_RESULT），useListDrumScroll 为空操作
+assert.equal(dockHookSrc.includes('computeAdaptiveDrumTransform'), false);
+assert.equal(dockHookSrc.includes('const drum = FLAT_DRUM_RESULT;'), true);
+assert.equal(dockHookSrc.includes('export function useListDrumScroll('), true);
+assert.equal(dockHookSrc.includes('data-drum-anchor'), false);
+
+// 7.4 index.css：已移除 .classic-mail-row 和 .tg-sender-row-outer 的 content-visibility: auto，且补齐滚动期悬停冻结与入场动画中断
+assert.equal(indexCssSrc.includes('content-visibility: auto'), false);
+assert.equal(indexCssSrc.includes('contain-intrinsic-size'), false);
+assert.equal(
+  indexCssSrc.includes(
+    '.pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:not([data-classic-selected="1"]):not([data-classic-highlighted="1"]):hover'
+  ),
+  true
+);
+assert.equal(
+  indexCssSrc.includes(
+    '[data-classic-layout="tri-islands"] .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:not([data-classic-selected="1"]):not([data-classic-highlighted="1"]):hover'
+  ),
+  true
+);
+assert.equal(
+  indexCssSrc.includes(
+    '.classic-editorial-workbench[data-mh-palette="warm-paper"] .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:not([data-classic-selected="1"]):not([data-classic-highlighted="1"]):hover'
+  ),
+  true
+);
+assert.equal(
+  indexCssSrc.includes('.classic-list-swapping[data-scrolling="1"] .classic-swap-row'),
+  true
+);
+assert.equal(
+  indexCssSrc.includes('.classic-list-swapping[data-scrolling="1"] [data-swap-chip]'),
+  true
+);
 
 console.log('verticalDockDrumPhysics tests passed');

@@ -155,7 +155,6 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
 
   return (
     <div
-      data-drum-anchor="1"
       data-dock-slot="1"
       data-dock-title={displaySenderName}
       data-dock-badge={dockBadgeLabel || undefined}
@@ -210,7 +209,6 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
       )}
 
       <div
-        data-drum-target="1"
         data-dock-item="1"
         data-tg-selected={selected ? '1' : undefined}
         data-tg-pinned={item.is_pinned ? '1' : undefined}
@@ -647,14 +645,12 @@ export const TelegramChannelRow: React.FC<TelegramChannelRowProps> = React.memo(
 
   return (
     <div
-      data-drum-anchor="1"
       data-dock-slot="1"
       data-dock-title={title}
       data-dock-badge={dockChannelBadge || undefined}
       data-dock-sub={dockChannelSub || undefined}
     >
       <div
-        data-drum-target="1"
         data-dock-item="1"
         data-tg-selected={selected ? '1' : undefined}
         onPointerDown={(e) => {
@@ -1252,7 +1248,6 @@ export const TelegramOTPBotRow: React.FC<TelegramOTPBotRowProps> = React.memo(({
 
   return (
     <div
-      data-drum-anchor="1"
       data-dock-slot={!desktopCollapsed ? '1' : undefined}
       data-dock-title={botName}
       data-dock-badge={dockBadgeLabel || undefined}
@@ -1264,7 +1259,6 @@ export const TelegramOTPBotRow: React.FC<TelegramOTPBotRowProps> = React.memo(({
       <div className="tg-otp-list-row-inner">
         <div className="tg-sender-row-outer relative rounded-[10px]">
           <div
-            data-drum-target="1"
             data-dock-item={!desktopCollapsed ? '1' : undefined}
             data-tg-selected={selected ? '1' : undefined}
             data-tg-pinned={isPinned ? '1' : undefined}

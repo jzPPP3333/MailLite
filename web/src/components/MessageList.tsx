@@ -62,7 +62,6 @@ import {
   usePopoverPresence,
   useRetainedValue,
 } from '../hooks/useAnimeMotion';
-import { useListDrumScroll } from '../hooks/useVerticalDockDrum';
 import { LangSwitchButton, useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import {
@@ -613,9 +612,6 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [isContactListMode, selectionMode, orderedMailIds, moreMenuOpen]);
-
-  const drumDepsKey = `${listViewMode}:${activeFolder?.id || 0}:${selectedFilter}:${selectedAccountId}:${messages.length}:${contacts.length}`;
-  useListDrumScroll(scrollRef, drumDepsKey, true);
 
   const groupedMessages = React.useMemo(
     () => groupItemsByTimeBucket(messages, (m) => m.received_at),
@@ -2271,7 +2267,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
         </div>
       </div>
 
-      {/* 邮件/联系人滚动列表流（接入 /tg 同款曲面滚筒景深 + 静默滚动条 + 渐变融入式悬停快捷操作 + 右键菜单） */}
+      {/* 邮件/联系人滚动列表流（平直稳定滚动 + 静默滚动条 + 渐变融入式悬停快捷操作 + 右键菜单） */}
       <div
         ref={scrollRef}
         onScroll={handleListScroll}
@@ -2327,12 +2323,10 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                 return (
                   <div
                     key={thread.sender_key}
-                    data-drum-anchor="1"
                     className="classic-swap-row"
                     style={{ '--swap-i': Math.min(rowIdx, 10) } as React.CSSProperties}
                   >
                     <div
-                      data-drum-target="1"
                       data-classic-selected={isSelectedContact ? '1' : '0'}
                       onContextMenu={(e) =>
                         handleOpenContactContextMenu(e, thread)
@@ -2345,7 +2339,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                             thread.sender_address || thread.sender_key,
                         })
                       }
-                      className={`classic-mail-row group px-2.5 py-2 rounded-[11px] border transition-colors cursor-pointer relative flex items-center gap-2.5 ${
+                      className={`classic-mail-row group px-2.5 py-2 rounded-[11px] border transition-[background-color,border-color,box-shadow] duration-150 cursor-pointer relative flex items-center gap-2.5 ${
                         isSelectedContact
                           ? 'bg-white border-black/[0.10] shadow-[0_1px_3px_rgba(24,24,27,0.06)] dark:bg-[#242428] dark:border-white/[0.12]'
                           : 'border-transparent hover:bg-black/[0.03] dark:hover:bg-white/[0.045]'
@@ -2800,7 +2794,6 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                   return (
                     <div
                       key={msg.id}
-                      data-drum-anchor="1"
                       className={`classic-swap-row relative rounded-[12px] ${
                         isSwiped ? 'overflow-hidden' : ''
                       }`}
@@ -2871,11 +2864,16 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
 
                       <div
                         id={`classic-msg-${msg.id}`}
-                        data-drum-target="1"
                         data-msg-card-id={msg.id}
                         data-classic-selected={selected ? '1' : '0'}
                         data-classic-highlighted={highlighted ? '1' : '0'}
-                        onMouseEnter={() => onPrefetchMessage?.(msg)}
+                        data-classic-checked={isMailChecked ? '1' : undefined}
+                        onMouseEnter={() => {
+                          if (scrollRef.current?.getAttribute('data-scrolling') === '1') {
+                            return;
+                          }
+                          onPrefetchMessage?.(msg);
+                        }}
                         onPointerDown={() => onPrefetchMessage?.(msg)}
                         onMouseDown={(e) => {
                           // 多选 / Shift 区间连选时阻止浏览器默认文本选区
@@ -2943,9 +2941,11 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                           onSelectMessage(msg);
                         }}
                         className={`classic-mail-row group px-2.5 py-2.5 rounded-[12px] border ${
-                          highlighted
-                            ? 'transition-all duration-300'
-                            : 'transition-all duration-100'
+                          isSwiped
+                            ? 'transition-[transform,background-color,border-color,box-shadow] duration-150'
+                            : highlighted
+                            ? 'transition-[background-color,border-color,box-shadow] duration-300'
+                            : 'transition-[background-color,border-color,box-shadow] duration-120'
                         } cursor-pointer relative flex items-start gap-2.5 ${
                           isSwiped ? '-translate-x-36 md:translate-x-0' : ''
                         } ${
