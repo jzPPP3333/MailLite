@@ -1141,7 +1141,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
           </div>
         )}
 
-        {/* 右侧圆形动作按钮组（经典三栏与系统功能统一收纳于 App 与功能菜单；邮箱添加/详情归口至「全部邮箱」下拉菜单） */}
+        {/* 右侧圆形动作按钮组（系统功能统一收纳于 App 与功能菜单；邮箱添加/详情归口至「全部邮箱」下拉菜单） */}
         <div className="flex items-center gap-1 shrink-0 relative">
           {/* 1. App 与功能菜单 */}
           <button
@@ -1345,18 +1345,6 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                   <span>{tr('添加或批量导入邮箱', 'Add / Import Mailboxes')}</span>
                 </button>
               )}
-
-              <a
-                href="/"
-                onClick={(e) => {
-                  setAppMenuOpen(false);
-                  onSwitchClassic(e);
-                }}
-                className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
-              >
-                <Columns3 className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
-                <span>{tr('切换到经典三栏视图', 'Classic 3-Pane View')}</span>
-              </a>
 
               <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
 

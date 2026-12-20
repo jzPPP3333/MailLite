@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   collectThreadAccountIds,
   formatAccountCompactLabel,
@@ -376,6 +379,32 @@ function assert(cond: unknown, msg: string): void {
       remarkParts.head === '工作号 (outlook.com)' &&
       remarkParts.domainSuffix === '',
     'splitCompactLabelParts 应准确分离完整邮箱的 @后缀 以防窄标签尾部截断丢失后缀'
+  );
+}
+
+// 6. /tg 顶栏四方栏（App 与功能菜单）不再重复陈列「切换到经典三栏视图」，仅保留二级栏右侧独立切换胶囊
+{
+  const testsDir = path.dirname(fileURLToPath(import.meta.url));
+  const topBarSrc = fs.readFileSync(
+    path.resolve(testsDir, '../src/tg/chatlist/TelegramChatTopBar.tsx'),
+    'utf8'
+  );
+  const appMenuStart = topBarSrc.indexOf('ref={appMenuRef}');
+  const appMenuEnd = topBarSrc.indexOf('data-tg-menu-check-updates="1"');
+  assert(
+    appMenuStart > 0 && appMenuEnd > appMenuStart,
+    'TelegramChatTopBar 应包含四方栏下拉菜单 appMenuRef 与检查更新尾项'
+  );
+  const appMenuBody = topBarSrc.slice(appMenuStart, appMenuEnd);
+  assert(
+    !appMenuBody.includes('onSwitchClassic') &&
+      !appMenuBody.includes('切换到经典三栏视图') &&
+      !appMenuBody.includes('Classic 3-Pane View'),
+    '/tg 四方栏（App 与功能菜单）内不应再包含切换三栏选项'
+  );
+  assert(
+    topBarSrc.includes('data-tg-classic-entry="1"'),
+    '/tg 二级控制条右侧独立切换三栏胶囊入口应继续保留'
   );
 }
 
