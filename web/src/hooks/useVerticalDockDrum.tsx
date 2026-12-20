@@ -7,12 +7,9 @@ import {
   isPaneTransitioning,
 } from '../utils/paneMotionCoordinator';
 import {
-  EXPANDED_LIST_DRUM_PRESET,
   MINI_RAIL_DOCK_DRUM_PRESET,
   type AdaptiveDrumResult,
-  blendAdaptiveDrumByGain,
   composeMiniRailItemTransform,
-  computeAdaptiveDrumTransform,
   computeDockBellWeight,
   computeDockNeighborPushY,
 } from '../utils/verticalDockDrumPhysics';
@@ -46,17 +43,6 @@ const FLAT_DRUM_RESULT: AdaptiveDrumResult = {
   pullYPx: 0,
   opacity: 1,
 };
-
-const drumTargetCache = new WeakMap<HTMLElement, HTMLElement>();
-function resolveDrumTarget(anchor: HTMLElement): HTMLElement {
-  let cached = drumTargetCache.get(anchor);
-  if (!cached || !anchor.contains(cached)) {
-    cached =
-      anchor.querySelector<HTMLElement>('[data-drum-target="1"]') || anchor;
-    drumTargetCache.set(anchor, cached);
-  }
-  return cached;
-}
 
 const dockItemCache = new WeakMap<HTMLElement, HTMLElement>();
 function resolveDockItem(slot: HTMLElement): HTMLElement {
@@ -101,213 +87,15 @@ function resetDrumInlineStyle(el: HTMLElement, smooth: boolean): void {
 }
 
 /**
- * 左栏展开态会话列表：仅顶底微距曲面滚筒景深（纯 2D scale3d 等效投影 · 零 Z 轴穿透闪屏）
- * 采用活跃节点集合 O(k) 定点复位 + 视口下方提前短路，彻底消除切换与滚动帧的全列表 DOM 扫描。
+ * 左栏展开态会话列表滚筒 Hook（安全空操作）：
+ * 已移除视口边缘动态缩放与透明度压暗，保持签名兼容并确保零 DOM 改写、零合成层重建闪烁。
  */
 export function useListDrumScroll(
-  scrollRef: React.RefObject<HTMLElement | null>,
-  depsKey: unknown,
-  enabled = true
+  _scrollRef: React.RefObject<HTMLElement | null>,
+  _depsKey: unknown,
+  _enabled = true
 ): void {
-  const rafRef = useRef<number>(0);
-  const drumGainRef = useRef<number>(1);
-  const activeDrumTargetsRef = useRef<Set<HTMLElement>>(new Set());
-
-  const clearActiveDrumTargets = useCallback((smooth = false) => {
-    const activeSet = activeDrumTargetsRef.current;
-    if (activeSet.size === 0) return;
-    activeSet.forEach((target) => {
-      resetDrumInlineStyle(target, smooth);
-      delete target.dataset.drumActive;
-    });
-    activeSet.clear();
-  }, []);
-
-  const syncDrumFrame = useCallback(() => {
-    rafRef.current = 0;
-    const scrollEl = scrollRef.current;
-    if (!scrollEl) {
-      clearActiveDrumTargets(false);
-      return;
-    }
-
-    if (
-      !enabled ||
-      prefersReducedMotion() ||
-      isLeftPaneTransitioning() ||
-      scrollEl.clientHeight <= 0
-    ) {
-      drumGainRef.current = 0;
-      clearActiveDrumTargets(isLeftPaneTransitioning() && !prefersReducedMotion());
-      return;
-    }
-
-    const anchors = scrollEl.querySelectorAll<HTMLElement>('[data-drum-anchor="1"]');
-    if (anchors.length === 0) {
-      clearActiveDrumTargets(false);
-      return;
-    }
-
-    const prevGain = drumGainRef.current;
-    let nextGain = prevGain;
-    let needsMoreFrames = false;
-    if (prevGain < 0.996) {
-      nextGain = prevGain + (1 - prevGain) * 0.22;
-      if (1 - nextGain > 0.006) {
-        needsMoreFrames = true;
-      } else {
-        nextGain = 1;
-      }
-      drumGainRef.current = nextGain;
-    }
-
-    const scrollTop = scrollEl.scrollTop;
-    const scrollHeight = scrollEl.scrollHeight;
-    const clientHeight = scrollEl.clientHeight;
-    const boxRect = scrollEl.getBoundingClientRect();
-    const vpTop = boxRect.top;
-    const vpBottom = boxRect.bottom;
-    const margin = 24;
-
-    const nextActiveTargets = new Set<HTMLElement>();
-    const writes: Array<{
-      target: HTMLElement;
-      transform: string;
-      opacity: string;
-    }> = [];
-
-    for (let i = 0; i < anchors.length; i++) {
-      const anchor = anchors[i];
-      // 展开态下流内置顶对话框由连续交接引擎整体控制淡出收束，跳过逐行滚筒避免双层叠加变形
-      if (anchor.dataset.pinnedOuter === '1') {
-        continue;
-      }
-      // 跳过处于 inert / aria-hidden 或折叠收起分组 (.classic-fold-grid[data-open="false"]) 内的隐藏行
-      if (
-        anchor.closest(
-          '[inert], [aria-hidden="true"], .classic-fold-grid[data-open="false"]'
-        )
-      ) {
-        continue;
-      }
-      const r = anchor.getBoundingClientRect();
-
-      if (r.bottom < vpTop - margin) {
-        continue;
-      }
-      // 列表按纵向文档流顺序排布：一旦越过视口下边界缓冲带即可直接终止后续行测量
-      if (r.top > vpBottom + margin) {
-        break;
-      }
-
-      const centerY = r.top + r.height * 0.5;
-      const rawDrum = computeAdaptiveDrumTransform({
-        itemCenterY: centerY,
-        viewportTop: vpTop,
-        viewportBottom: vpBottom,
-        scrollTop,
-        scrollHeight,
-        clientHeight,
-        preset: EXPANDED_LIST_DRUM_PRESET,
-      });
-      const drum = blendAdaptiveDrumByGain(rawDrum, nextGain);
-
-      if (!drum.isFlat) {
-        const target = resolveDrumTarget(anchor);
-        nextActiveTargets.add(target);
-        writes.push({
-          target,
-          transform: `translate3d(0, ${drum.pullYPx.toFixed(
-            2
-          )}px, 0) scale3d(${drum.scaleX.toFixed(4)}, ${drum.scaleY.toFixed(
-            4
-          )}, 1)`,
-          opacity: drum.opacity.toFixed(3),
-        });
-      }
-    }
-
-    const prevActive = activeDrumTargetsRef.current;
-    prevActive.forEach((target) => {
-      if (!nextActiveTargets.has(target)) {
-        resetDrumInlineStyle(target, false);
-        delete target.dataset.drumActive;
-      }
-    });
-
-    for (const w of writes) {
-      cancelDrumRelax(w.target);
-      w.target.style.transform = w.transform;
-      w.target.style.opacity = w.opacity;
-      w.target.dataset.drumActive = '1';
-    }
-    activeDrumTargetsRef.current = nextActiveTargets;
-
-    if (needsMoreFrames && writes.length > 0) {
-      rafRef.current = requestAnimationFrame(syncDrumFrame);
-    } else if (writes.length === 0) {
-      drumGainRef.current = 1;
-    }
-  }, [clearActiveDrumTargets, enabled, scrollRef]);
-
-  const scheduleDrumSync = useCallback(() => {
-    if (isLeftPaneTransitioning()) return;
-    if (rafRef.current !== 0) return;
-    rafRef.current = requestAnimationFrame(syncDrumFrame);
-  }, [syncDrumFrame]);
-
-  useLayoutEffect(() => {
-    if (!enabled || isLeftPaneTransitioning()) {
-      drumGainRef.current = 0;
-      clearActiveDrumTargets(isLeftPaneTransitioning() && !prefersReducedMotion());
-      return;
-    }
-    syncDrumFrame();
-  }, [clearActiveDrumTargets, depsKey, enabled, syncDrumFrame]);
-
-  useEffect(() => {
-    const scrollEl = scrollRef.current;
-    if (!scrollEl || !enabled) return;
-
-    const onScroll = () => {
-      drumGainRef.current = 1;
-      scheduleDrumSync();
-    };
-    // 在 runDirectSidebarCollapseFlip 的 t=0ms 起手瞬间立即柔和展平活跃滚筒节点，不等 310ms React 状态提交
-    const onTransitionStart = () => {
-      if (!isLeftPaneTransitioning()) return;
-      if (rafRef.current !== 0) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = 0;
-      }
-      drumGainRef.current = 0;
-      clearActiveDrumTargets(!prefersReducedMotion());
-    };
-    const onSettled = () => scheduleDrumSync();
-    scrollEl.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener(PANE_TRANSITION_START_EVENT, onTransitionStart);
-    window.addEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled);
-
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(() => {
-        if (isLeftPaneTransitioning()) return;
-        scheduleDrumSync();
-      });
-      ro.observe(scrollEl);
-    }
-
-    return () => {
-      scrollEl.removeEventListener('scroll', onScroll);
-      window.removeEventListener(PANE_TRANSITION_START_EVENT, onTransitionStart);
-      window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onSettled);
-      ro?.disconnect();
-      if (rafRef.current !== 0) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = 0;
-      }
-    };
-  }, [clearActiveDrumTargets, enabled, scheduleDrumSync, scrollRef]);
+  // 零 DOM 改写安全空操作
 }
 
 export interface UseMiniRailDockDrumOptions {
@@ -320,7 +108,7 @@ export interface UseMiniRailDockDrumOptions {
 /**
  * 左栏收起态窄轨（无闪屏稳态版）：
  * - 零文档流高度修改（不改 height / padding，相邻推开全走纯 GPU translate3d，消除 scrollHeight 抖动闪屏）
- * - 纯 2D scale3d 正交滚筒投影（无 perspective / rotateX / 动态 zIndex，彻底消除合成层重建闪白/闪黑）
+ * - 取消滚动边缘滚筒压暗缩放（drum 恒采用 FLAT_DRUM_RESULT，滚动期间保持 1:1 平直无缩放无变暗，仅保留停滚静置态指针悬停微距程序坞放大）
  * - 活跃节点 Set O(k) 定点复位：开合过渡期零 DOM 扫描、零 ResizeObserver 回流风暴
  */
 export function useMiniRailDockDrum({
@@ -340,8 +128,8 @@ export function useMiniRailDockDrum({
 
   const pointerClientYRef = useRef<number | null>(null);
   const dockGainRef = useRef<number>(1);
-  const drumGainRef = useRef<number>(1);
   const isScrollingLatchRef = useRef<boolean>(false);
+  const hasActiveWeightsRef = useRef<boolean>(false);
   const scrollIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const weightsMapRef = useRef<WeakMap<HTMLElement, number>>(new WeakMap());
   const activeDockItemsRef = useRef<Set<HTMLElement>>(new Set());
@@ -360,6 +148,8 @@ export function useMiniRailDockDrum({
   }, []);
 
   const clearAllDockStyles = useCallback((smooth = false) => {
+    hasActiveWeightsRef.current = false;
+    weightsMapRef.current = new WeakMap();
     const activeSet = activeDockItemsRef.current;
     if (activeSet.size > 0) {
       activeSet.forEach((item) => {
@@ -389,8 +179,22 @@ export function useMiniRailDockDrum({
     const reduced = prefersReducedMotion();
     const transitioning = isLeftPaneTransitioning();
     if (!collapsed || reduced || transitioning || shellEl.clientHeight <= 0) {
-      drumGainRef.current = 0;
       clearAllDockStyles(transitioning && !reduced);
+      hideTooltip();
+      return;
+    }
+
+    const pointerY = supportsFineHover() ? pointerClientYRef.current : null;
+    const targetGain = isScrollingLatchRef.current ? 0 : 1;
+
+    // 当无悬停指针（或滚动锁已将增益归零）且无残余活跃权重/DOM 样式时，直接同步增益并保持 1:1 平直，跳过全列表测量
+    if (
+      (pointerY === null || (isScrollingLatchRef.current && dockGainRef.current <= 0.004)) &&
+      !hasActiveWeightsRef.current &&
+      activeDockItemsRef.current.size === 0 &&
+      activeDockSlotsRef.current.size === 0
+    ) {
+      dockGainRef.current = targetGain;
       hideTooltip();
       return;
     }
@@ -402,8 +206,7 @@ export function useMiniRailDockDrum({
       return;
     }
 
-    // 滚动期间平滑将程序坞总增益压至 0（零闪烁纯滚筒），停滚 140ms 后柔和回升至 1
-    const targetGain = isScrollingLatchRef.current ? 0 : 1;
+    // 滚动期间平滑将程序坞总增益压至 0（保持 1:1 平直无缩放无变暗），停滚 140ms 后柔和回升至 1
     const prevGain = dockGainRef.current;
     const lerpRate = isScrollingLatchRef.current ? 0.36 : 0.2;
     let nextGain = prevGain + (targetGain - prevGain) * lerpRate;
@@ -415,33 +218,17 @@ export function useMiniRailDockDrum({
     }
     dockGainRef.current = nextGain;
 
-    // 侧栏开合落定后柔和缓入滚筒景深增益（0 -> 1），避免动画结束瞬间底部图标硬跳缩暗
-    let nextDrumGain = drumGainRef.current;
-    if (nextDrumGain < 0.996) {
-      nextDrumGain = nextDrumGain + (1 - nextDrumGain) * 0.22;
-      if (1 - nextDrumGain > 0.006) {
-        anyAnimating = true;
-      } else {
-        nextDrumGain = 1;
-      }
-      drumGainRef.current = nextDrumGain;
-    }
-
     const shellRect = shellEl.getBoundingClientRect();
     const scrollEl = effectiveScrollRef.current;
     const hasActiveScrollBox = Boolean(scrollEl && scrollEl.clientHeight > 0);
-    const scrollTop = hasActiveScrollBox ? scrollEl!.scrollTop : 0;
-    const scrollHeight = hasActiveScrollBox ? scrollEl!.scrollHeight : 0;
-    const clientHeight = hasActiveScrollBox ? scrollEl!.clientHeight : 0;
     const scrollBoxRect = hasActiveScrollBox
       ? scrollEl!.getBoundingClientRect()
       : null;
 
-    const pointerY = supportsFineHover() ? pointerClientYRef.current : null;
-
     let peakSlot: HTMLElement | null = null;
     let peakWeight = 0;
     let peakCenterY = 0;
+    let anyNonZeroWeight = false;
 
     const nextActiveItems = new Set<HTMLElement>();
     const nextActiveSlots = new Set<HTMLElement>();
@@ -506,7 +293,11 @@ export function useMiniRailDockDrum({
       } else {
         nextW = targetW;
       }
-      if (nextW < 0.002) nextW = 0;
+      if (nextW < 0.002) {
+        nextW = 0;
+      } else {
+        anyNonZeroWeight = true;
+      }
       weightsMapRef.current.set(slot, nextW);
 
       if (targetW > peakWeight) {
@@ -532,7 +323,7 @@ export function useMiniRailDockDrum({
       }
 
       const neighborPushY =
-        pointerY !== null
+        pointerY !== null && effectiveGain > 0.002
           ? computeDockNeighborPushY(
               signedDeltaY,
               MINI_RAIL_DOCK_DRUM_PRESET.dockRadiusPx,
@@ -541,20 +332,7 @@ export function useMiniRailDockDrum({
             )
           : 0;
 
-      const rawDrum =
-        inMainScroll && scrollBoxRect
-          ? computeAdaptiveDrumTransform({
-              itemCenterY: centerY,
-              viewportTop: scrollBoxRect.top,
-              viewportBottom: scrollBoxRect.bottom,
-              scrollTop,
-              scrollHeight,
-              clientHeight,
-              preset: MINI_RAIL_DOCK_DRUM_PRESET,
-              dockFocusWeight: nextW,
-            })
-          : FLAT_DRUM_RESULT;
-      const drum = blendAdaptiveDrumByGain(rawDrum, nextDrumGain);
+      const drum = FLAT_DRUM_RESULT;
 
       const composed = composeMiniRailItemTransform({
         drum,
@@ -582,6 +360,8 @@ export function useMiniRailDockDrum({
       }
     }
 
+    hasActiveWeightsRef.current = anyNonZeroWeight;
+
     const prevActive = activeDockItemsRef.current;
     prevActive.forEach((item) => {
       if (!nextActiveItems.has(item)) {
@@ -596,7 +376,7 @@ export function useMiniRailDockDrum({
       }
     });
 
-    // 纯写阶段：仅写合成层 transform + opacity 并标记形变活跃槽位以解除 content-visibility:auto 裁切（绝不改 DOM height/padding/zIndex）
+    // 纯写阶段：仅对微距程序坞悬停活跃槽位写合成层 transform + opacity（绝不改 DOM height/padding/zIndex）
     for (const w of writes) {
       cancelDrumRelax(w.item);
       w.slot.dataset.dockSlotActive = '1';
@@ -670,7 +450,6 @@ export function useMiniRailDockDrum({
       pointerClientYRef.current = null;
       isScrollingLatchRef.current = false;
       dockGainRef.current = 1;
-      drumGainRef.current = 0;
       if (scrollIdleTimerRef.current) {
         clearTimeout(scrollIdleTimerRef.current);
         scrollIdleTimerRef.current = null;
@@ -684,7 +463,6 @@ export function useMiniRailDockDrum({
       return;
     }
     if (isLeftPaneTransitioning()) {
-      drumGainRef.current = 0;
       clearAllDockStyles(smoothClear);
       hideTooltip();
       return;
@@ -712,7 +490,6 @@ export function useMiniRailDockDrum({
 
     const handleScroll = () => {
       if (isLeftPaneTransitioning()) return;
-      drumGainRef.current = 1;
       isScrollingLatchRef.current = true;
       hideTooltip();
       if (scrollIdleTimerRef.current) {
@@ -743,14 +520,13 @@ export function useMiniRailDockDrum({
       ro.observe(scrollEl);
     }
 
-    // 在 runDirectSidebarCollapseFlip 的 t=0ms 起手瞬间立即柔和展平活跃窄轨滚筒/程序坞节点
+    // 在 runDirectSidebarCollapseFlip 的 t=0ms 起手瞬间立即柔和展平活跃窄轨程序坞节点
     const onTransitionStart = () => {
       if (!isLeftPaneTransitioning()) return;
       if (rafRef.current !== 0) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = 0;
       }
-      drumGainRef.current = 0;
       clearAllDockStyles(!prefersReducedMotion());
       hideTooltip();
     };

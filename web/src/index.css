@@ -713,7 +713,47 @@ html[data-mh-wallpaper] .tg-chat-row[data-tg-pinned="1"]::before {
     pointer-events: auto;
   }
 
-  /* 滚动期间与 /tg 保持一致：抑制悬停快捷条误触闪烁，滚停即恢复 */
+  /* 滚动期间与 /tg 保持一致：冻结途经未选中/未高亮行的 :hover 底色亮灭与悬停快捷条重绘（覆盖默认浅/深色、tri-islands、壁纸与 warm-paper 暖纸主题），滚停即恢复 */
+  .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:not([data-classic-selected="1"]):not([data-classic-highlighted="1"]):hover {
+    background-color: transparent;
+    border-color: transparent;
+    --classic-row-bg: #f7f6f3;
+  }
+
+  .dark .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:not([data-classic-selected="1"]):not([data-classic-highlighted="1"]):hover {
+    background-color: transparent;
+    border-color: transparent;
+    --classic-row-bg: #19191c;
+  }
+
+  [data-classic-layout="tri-islands"] .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:not([data-classic-selected="1"]):not([data-classic-highlighted="1"]):hover {
+    background-color: transparent;
+    border-color: transparent;
+    --classic-row-bg: #ffffff;
+  }
+
+  .dark [data-classic-layout="tri-islands"] .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:not([data-classic-selected="1"]):not([data-classic-highlighted="1"]):hover {
+    background-color: transparent;
+    border-color: transparent;
+    --classic-row-bg: var(--color-tg-canvas);
+  }
+
+  html[data-mh-wallpaper="both"] .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:not([data-classic-selected="1"]):not([data-classic-highlighted="1"]):hover,
+  html.dark[data-mh-wallpaper="both"] .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:not([data-classic-selected="1"]):not([data-classic-highlighted="1"]):hover {
+    background-color: transparent;
+    border-color: transparent;
+  }
+
+  .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row[data-classic-checked="1"]:not([data-classic-selected="1"]):not([data-classic-highlighted="1"]):hover {
+    background-color: color-mix(in oklab, var(--color-tg-accent) 7%, transparent);
+    border-color: color-mix(in oklab, var(--color-tg-accent) 45%, transparent);
+  }
+
+  .dark .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row[data-classic-checked="1"]:not([data-classic-selected="1"]):not([data-classic-highlighted="1"]):hover {
+    background-color: color-mix(in oklab, var(--color-tg-accent) 14%, transparent);
+    border-color: color-mix(in oklab, var(--color-tg-accent) 55%, transparent);
+  }
+
   .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:hover .classic-mail-row-actions {
     opacity: 0;
     visibility: hidden;
@@ -1810,20 +1850,7 @@ html[data-mh-pane-animating="1"] .tg-mailbox-lens-menu[data-menu-open="0"] {
   contain: layout style;
 }
 
-.tg-pane-list-scroll .tg-sender-row-outer:not([data-pinned-outer="1"]) {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 58px;
-}
-
-/* 窄轨 Dock 悬停放大的少量活跃槽位临时解除 content-visibility:auto 附带的 paint 裁切，避免 1.22x 放大头像的未读角标与选中底座被削顶 */
-.tg-pane-list-scroll .tg-sender-row-outer[data-dock-slot-active="1"] {
-  content-visibility: visible;
-  contain: layout style;
-}
-
 .classic-mail-row {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 78px;
   contain: layout style;
 }
 
@@ -5918,6 +5945,20 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-ma
   html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-mail-row:not([data-classic-selected="1"]):hover {
     --classic-row-bg: var(--wp-hover-row);
   }
+  html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"] .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:not([data-classic-selected="1"]):not([data-classic-highlighted="1"]):hover,
+  html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:not([data-classic-selected="1"]):not([data-classic-highlighted="1"]):hover {
+    background-color: transparent;
+    border-color: transparent;
+    --classic-row-bg: var(--wp-paper-2);
+  }
+  html:not(.dark) .classic-editorial-workbench[data-mh-palette="warm-paper"] .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row[data-classic-checked="1"]:not([data-classic-selected="1"]):not([data-classic-highlighted="1"]):hover {
+    background-color: color-mix(in oklab, var(--color-tg-accent) 7%, transparent);
+    border-color: color-mix(in oklab, var(--color-tg-accent) 45%, transparent);
+  }
+  html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row[data-classic-checked="1"]:not([data-classic-selected="1"]):not([data-classic-highlighted="1"]):hover {
+    background-color: color-mix(in oklab, var(--color-tg-accent) 14%, transparent);
+    border-color: color-mix(in oklab, var(--color-tg-accent) 55%, transparent);
+  }
 }
 
 /* 精准非子串工具类映射（位于 @layer utilities 末尾且通过 :where 保持同级特异性，不覆盖 hover/focus 伪类） */
@@ -6305,6 +6346,11 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-ma
   animation: classicSwapChipIn 0.5s cubic-bezier(0.22, 1.25, 0.36, 1) both;
   animation-delay: calc(140ms + var(--swap-i, 0) * 18ms + var(--chip-i, 0) * 42ms);
   will-change: transform, opacity;
+}
+.classic-list-swapping[data-scrolling="1"] .classic-swap-row,
+.classic-list-swapping[data-scrolling="1"] [data-swap-chip] {
+  animation: none !important;
+  will-change: auto;
 }
 @media (prefers-reduced-motion: reduce) {
   .classic-list-swapping .classic-swap-row,

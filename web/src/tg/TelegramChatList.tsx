@@ -45,7 +45,6 @@ import {
   useRetainedValue,
 } from '../hooks/useAnimeMotion';
 import {
-  useListDrumScroll,
   useMiniRailDockDrum,
 } from '../hooks/useVerticalDockDrum';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
@@ -399,10 +398,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     .join(',');
   const drumDockDepsKey = `${viewMode}:${folder}:${activeFolderId}:${groupSortMode}:${viewingArchived}:${accountScopeId}:${senders.length}:${pinnedSenders.length}:${channels.length}:${otpBotPinned ? 1 : 0}:${pinnedStripCollapsed ? 1 : 0}:${collapsedSceneKey}`;
 
-  // 展开态主列表：仅启用方案 1 顶底微距曲面滚筒景深（平直阅读无行放大）
-  useListDrumScroll(listScrollRef, drumDockDepsKey, !desktopCollapsed);
-
-  // 收起态窄轨：启用微距垂直 macOS 程序坞（1.22x）+ 顶底滚筒 + 高速滚动防抖阻尼 + 毛玻璃跟随胶囊（复用同一单轨滚动容器零双列表重影）
+  // 收起态窄轨：启用微距垂直 macOS 程序坞（1.22x）+ 滚动稳态锁平直保护 + 毛玻璃跟随胶囊（复用同一单轨滚动容器零双列表重影）
   const {
     railShellRef: tgRailShellRef,
     handleDockMouseMove: handleTgDockMouseMove,
@@ -2915,7 +2911,6 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
           {/* 顶部折叠「归档会话夹 (Archived Chats)」入口 */}
         {showArchiveBanner && (
           <div
-            data-drum-anchor="1"
             data-dock-slot="1"
             data-dock-title={tr('归档聊天', 'Archived Chats')}
             data-dock-badge={
@@ -2931,7 +2926,6 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
             )}
           >
             <div
-              data-drum-target="1"
               data-dock-item="1"
               onClick={() => onToggleArchivedView(true)}
               className="tg-chat-row flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer"
