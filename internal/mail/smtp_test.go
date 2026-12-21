@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	netmail "net/mail"
 	"net/textproto"
 	"os"
 	"path/filepath"
@@ -21,6 +22,44 @@ import (
 	"mailbox-hub/internal/notify"
 	"mailbox-hub/internal/store"
 )
+
+func buildOutgoingMIMEForTest(
+	fromName, fromEmail, toHeader, ccHeader, subject, textBody, msgID, inReplyTo, references string,
+	sentAt time.Time,
+	atts []smtpAttachment,
+) ([]byte, error) {
+	parseLoose := func(headers string) []*netmail.Address {
+		if strings.TrimSpace(headers) == "" {
+			return nil
+		}
+		var out []*netmail.Address
+		for _, part := range strings.Split(headers, ",") {
+			p := strings.TrimSpace(part)
+			if p == "" {
+				continue
+			}
+			if addr, err := netmail.ParseAddress(p); err == nil {
+				out = append(out, addr)
+				continue
+			}
+			out = append(out, &netmail.Address{Address: p})
+		}
+		return out
+	}
+	return renderOutgoingMIME(outgoingMIMEOptions{
+		fromName:    fromName,
+		fromEmail:   fromEmail,
+		to:          parseLoose(toHeader),
+		cc:          parseLoose(ccHeader),
+		subject:     subject,
+		textBody:    textBody,
+		messageID:   msgID,
+		inReplyTo:   inReplyTo,
+		references:  references,
+		date:        sentAt,
+		attachments: atts,
+	})
+}
 
 func TestSanitizeAttachmentContentTypeAndMIMEHeaderInjectionGuard(t *testing.T) {
 	cases := []struct {
@@ -42,7 +81,7 @@ func TestSanitizeAttachmentContentTypeAndMIMEHeaderInjectionGuard(t *testing.T) 
 		}
 	}
 
-	rawMIME, err := buildOutgoingMIME(
+	rawMIME, err := buildOutgoingMIMEForTest(
 		"Sender\r\nX-Fake: 1",
 		"sender@example.com",
 		"receiver@example.com",
@@ -62,7 +101,7 @@ func TestSanitizeAttachmentContentTypeAndMIMEHeaderInjectionGuard(t *testing.T) 
 		},
 	)
 	if err != nil {
-		t.Fatalf("buildOutgoingMIME 失败: %v", err)
+		t.Fatalf("buildOutgoingMIMEForTest 失败: %v", err)
 	}
 
 	mimeStr := string(rawMIME)
@@ -492,7 +531,7 @@ func TestFlushSentAppendOpsIdempotentWithServerAutoSaveAndUIDPlus(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw1, err := buildOutgoingMIME("Alex", acc.Email, "support@example.org", "", "Need client APPEND", "Hello via TeleMail", "<msg-append-1@foxmail.com>", "", "", time.Now(), nil)
+	raw1, err := buildOutgoingMIMEForTest("Alex", acc.Email, "support@example.org", "", "Need client APPEND", "Hello via TeleMail", "<msg-append-1@foxmail.com>", "", "", time.Now(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +549,7 @@ func TestFlushSentAppendOpsIdempotentWithServerAutoSaveAndUIDPlus(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw2, err := buildOutgoingMIME("Alex", acc.Email, "support@example.org", "", "Already saved by QQ SMTP", "Server saved copy", "<msg-autosaved-2@foxmail.com>", "", "", time.Now(), nil)
+	raw2, err := buildOutgoingMIMEForTest("Alex", acc.Email, "support@example.org", "", "Already saved by QQ SMTP", "Server saved copy", "<msg-autosaved-2@foxmail.com>", "", "", time.Now(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -987,11 +1026,11 @@ func TestFlushSentAppendOpsSkipsAppendWhenServerRewritesMessageID(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	rawLocal1, err := buildOutgoingMIME(acc.DisplayName, acc.Email, "reporter@example.com", "", "已收到反馈", "马上修复", "<"+origID1+">", "", "", sentAt, nil)
+	rawLocal1, err := buildOutgoingMIMEForTest(acc.DisplayName, acc.Email, "reporter@example.com", "", "已收到反馈", "马上修复", "<"+origID1+">", "", "", sentAt, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rawServer1, err := buildOutgoingMIME(acc.DisplayName, acc.Email, "reporter@example.com", "", "已收到反馈", "马上修复", "<"+prefixedID1+">", "", "", sentAt, nil)
+	rawServer1, err := buildOutgoingMIMEForTest(acc.DisplayName, acc.Email, "reporter@example.com", "", "已收到反馈", "马上修复", "<"+prefixedID1+">", "", "", sentAt, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

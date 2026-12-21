@@ -1,4 +1,5 @@
 import type {
+  Account,
   Attachment,
   MessageDetail,
   MessageSummary,
@@ -19,6 +20,208 @@ export interface ComposePresetState {
   replyToMsgId?: number;
   forwardFromMsgId?: number;
   forwardedAttachmentsHint?: Attachment[];
+  defaultIdentityId?: number;
+  defaultFromEmail?: string;
+  defaultFromName?: string;
+  defaultReplyTo?: string;
+}
+
+export interface ReplyComposeContextOptions {
+  accounts?: ReadonlyArray<Account>;
+}
+
+export interface ReplyIdentitySelection {
+  accountId: number;
+  identityId?: number;
+  fromEmail: string;
+  fromName: string;
+  replyTo: string;
+  signature: string;
+  isCatchallDynamic: boolean;
+}
+
+function buildOwnedAddressMatcher(
+  accounts: ReadonlyArray<Account>,
+  fallbackSelf?: string | null
+): (address: string) => boolean {
+  const emails = new Set<string>();
+  const domains = new Set<string>();
+  const addEmail = (raw?: string | null) => {
+    const s = (raw || '').trim().toLowerCase();
+    if (s) emails.add(s);
+  };
+  const addDomain = (raw?: string | null) => {
+    const d = (raw || '').trim().toLowerCase().replace(/^@+/, '');
+    if (d) domains.add(d);
+  };
+  for (const acc of accounts) {
+    addEmail(acc.email);
+    addDomain(acc.catchall_domain);
+    for (const ident of acc.identities || []) {
+      addEmail(ident.email);
+    }
+  }
+  addEmail(fallbackSelf);
+  return (address: string): boolean => {
+    const low = (address || '').trim().toLowerCase();
+    if (!low) return false;
+    if (emails.has(low)) return true;
+    const at = low.lastIndexOf('@');
+    return at >= 0 && domains.has(low.slice(at + 1));
+  };
+}
+
+// 根据入站原邮件的实际收件别名自动锁定原路发件身份（含 Catch-All 域名动态还原子地址）
+export function resolveReplyIdentitySelection(
+  detail: Pick<
+    MessageSummary,
+    | 'account_id'
+    | 'delivered_to'
+    | 'to_address'
+    | 'cc_address'
+  >,
+  accounts?: ReadonlyArray<Account>
+): ReplyIdentitySelection | null {
+  if (!accounts || accounts.length === 0) return null;
+  const candidates: string[] = [];
+  const seenCandidates = new Set<string>();
+  for (const raw of [detail.delivered_to, detail.to_address, detail.cc_address]) {
+    for (const addr of extractEmailAddresses(raw || '')) {
+      const low = addr.trim().toLowerCase();
+      if (!low || !low.includes('@') || seenCandidates.has(low)) continue;
+      seenCandidates.add(low);
+      candidates.push(low);
+    }
+  }
+  if (candidates.length === 0) return null;
+
+  const orderedAccounts = [...accounts].sort((a, b) => {
+    const aOwn = a.id === detail.account_id ? 0 : 1;
+    const bOwn = b.id === detail.account_id ? 0 : 1;
+    return aOwn - bOwn;
+  });
+
+  for (const candidate of candidates) {
+    for (const acc of orderedAccounts) {
+      for (const ident of acc.identities || []) {
+        if ((ident.email || '').trim().toLowerCase() === candidate) {
+          return {
+            accountId: acc.id,
+            identityId: ident.id,
+            fromEmail: candidate,
+            fromName: (ident.display_name || acc.display_name || acc.email || '').trim(),
+            replyTo: (ident.reply_to || '').trim(),
+            signature: ident.signature || '',
+            isCatchallDynamic: false,
+          };
+        }
+      }
+      if ((acc.email || '').trim().toLowerCase() === candidate) {
+        return {
+          accountId: acc.id,
+          fromEmail: candidate,
+          fromName: (acc.display_name || acc.email || '').trim(),
+          replyTo: '',
+          signature: acc.default_signature || '',
+          isCatchallDynamic: false,
+        };
+      }
+    }
+  }
+
+  for (const candidate of candidates) {
+    const at = candidate.lastIndexOf('@');
+    if (at < 0 || at + 1 >= candidate.length) continue;
+    const domain = candidate.slice(at + 1);
+    for (const acc of orderedAccounts) {
+      const catchall = (acc.catchall_domain || '')
+        .trim()
+        .toLowerCase()
+        .replace(/^@+/, '');
+      if (catchall && catchall === domain) {
+        return {
+          accountId: acc.id,
+          fromEmail: candidate,
+          fromName: (acc.display_name || candidate).trim(),
+          replyTo: '',
+          signature: acc.default_signature || '',
+          isCatchallDynamic: true,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function normalizeSignatureText(raw?: string | null): string {
+  return (raw || '').replace(/\r\n/g, '\n').trim();
+}
+
+function findQuoteBoundaryIndex(body: string): number {
+  const patterns = [
+    /\n{2,}On [^\n]*wrote:\s*\n/i,
+    /\n{2,}在 [^\n]*写道：\s*\n/,
+    /\n{2,}-{10,}/,
+  ];
+  let best = -1;
+  for (const re of patterns) {
+    const m = re.exec(body);
+    if (m && (best === -1 || m.index < best)) {
+      best = m.index;
+    }
+  }
+  return best;
+}
+
+function findSignatureSeparatorIndex(userPart: string): number {
+  if (userPart.startsWith('-- \n') || userPart === '-- ') return 0;
+  const idx = userPart.lastIndexOf('\n-- \n');
+  return idx >= 0 ? idx + 1 : -1;
+}
+
+function joinSignatureParts(prefix: string, signatureBlock: string, tail: string): string {
+  const cleanPrefix = prefix.replace(/\n+$/, '');
+  const cleanTail = tail.replace(/^\n+/, '');
+  let out = cleanPrefix;
+  if (signatureBlock) {
+    out = out ? `${out}\n\n${signatureBlock}` : signatureBlock;
+  }
+  if (cleanTail) {
+    out = out ? `${out}\n\n${cleanTail}` : cleanTail;
+  }
+  return out;
+}
+
+// 切换发件身份时原地替换/插入/移除 `-- \n` 自动签名块，绝不破坏用户手写正文与引用原文
+export function applyIdentitySignatureToBody(
+  currentBody: string,
+  nextSignature?: string | null,
+  prevSignature?: string | null
+): string {
+  const body = currentBody || '';
+  const next = normalizeSignatureText(nextSignature);
+  const prev = normalizeSignatureText(prevSignature);
+  const boundary = findQuoteBoundaryIndex(body);
+  const userEnd = boundary >= 0 ? boundary : body.length;
+  const userPart = body.slice(0, userEnd);
+  const tail = body.slice(userEnd);
+  const separatorIdx = findSignatureSeparatorIndex(userPart);
+  const nextBlock = next ? `-- \n${next}` : '';
+
+  if (separatorIdx >= 0) {
+    const before = userPart.slice(0, separatorIdx);
+    const existingSig = userPart.slice(separatorIdx + 4).replace(/\n+$/, '');
+    const matchesPrev = prev ? existingSig === prev : true;
+    if (matchesPrev) {
+      return joinSignatureParts(before, nextBlock, tail);
+    }
+    if (!next) {
+      return body;
+    }
+    return joinSignatureParts(userPart, nextBlock, tail);
+  }
+  if (!next) return body;
+  return joinSignatureParts(userPart, nextBlock, tail);
 }
 
 export type ReplyDockChatTarget =
@@ -52,25 +255,56 @@ export function canMessageReplyAll(
     | 'to_address'
     | 'cc_address'
     | 'direction'
-  >
+  >,
+  options?: ReplyComposeContextOptions
 ): boolean {
-  if (Boolean(detail.cc_address && detail.cc_address.trim())) {
-    return true;
+  const accounts = options?.accounts;
+  if (!accounts || accounts.length === 0) {
+    if (Boolean(detail.cc_address && detail.cc_address.trim())) {
+      return true;
+    }
+    const self = (detail.account_email || '').trim().toLowerCase();
+    const toList = extractEmailAddresses(detail.to_address).filter(
+      (addr) => addr.toLowerCase() !== self
+    );
+    if (detail.direction === 'outbound') {
+      return toList.length > 1;
+    }
+    const replyToList = extractEmailAddresses(detail.reply_to);
+    const primaryAddrs =
+      replyToList.length > 0
+        ? replyToList
+        : extractEmailAddresses(detail.from_address);
+    const primarySet = new Set(primaryAddrs.map((addr) => addr.toLowerCase()));
+    if (primarySet.size === 0 && detail.from_address?.trim()) {
+      primarySet.add(detail.from_address.trim().toLowerCase());
+    }
+    const extraRecipients = toList.filter(
+      (addr) => !primarySet.has(addr.toLowerCase())
+    );
+    return extraRecipients.length > 0;
   }
-  const self = (detail.account_email || '').trim().toLowerCase();
+
+  const isOwned = buildOwnedAddressMatcher(accounts, detail.account_email);
+  const ccList = extractEmailAddresses(detail.cc_address).filter(
+    (addr) => !isOwned(addr)
+  );
+  if (ccList.length > 0) return true;
   const toList = extractEmailAddresses(detail.to_address).filter(
-    (addr) => addr.toLowerCase() !== self
+    (addr) => !isOwned(addr)
   );
   if (detail.direction === 'outbound') {
     return toList.length > 1;
   }
-  const replyToList = extractEmailAddresses(detail.reply_to);
-  const primaryAddrs =
-    replyToList.length > 0
-      ? replyToList
-      : extractEmailAddresses(detail.from_address);
+  const replyToList = extractEmailAddresses(detail.reply_to).filter(
+    (addr) => !isOwned(addr)
+  );
+  const fromList = extractEmailAddresses(detail.from_address).filter(
+    (addr) => !isOwned(addr)
+  );
+  const primaryAddrs = replyToList.length > 0 ? replyToList : fromList;
   const primarySet = new Set(primaryAddrs.map((addr) => addr.toLowerCase()));
-  if (primarySet.size === 0 && detail.from_address?.trim()) {
+  if (primarySet.size === 0 && detail.from_address?.trim() && !isOwned(detail.from_address)) {
     primarySet.add(detail.from_address.trim().toLowerCase());
   }
   const extraRecipients = toList.filter(
@@ -83,9 +317,15 @@ export function canMessageReplyAll(
 export function buildComposePresetFromDetail(
   detail: MessageDetail,
   mode: 'reply' | 'reply_all' | 'forward',
-  isEn: boolean
+  isEn: boolean,
+  options?: ReplyComposeContextOptions
 ): ComposePresetState {
+  const accounts = options?.accounts;
+  const hasAccounts = Boolean(accounts && accounts.length > 0);
   const self = (detail.account_email || '').trim().toLowerCase();
+  const isOwnedOrSelf = hasAccounts
+    ? buildOwnedAddressMatcher(accounts || [], detail.account_email)
+    : (addr: string) => (addr || '').trim().toLowerCase() === self;
   const rawSubject = (detail.subject || '').trim();
   const dateStr = new Date(detail.received_at).toLocaleString(
     isEn ? 'en-US' : 'zh-CN',
@@ -138,11 +378,17 @@ export function buildComposePresetFromDetail(
   let defaultTo = '';
   let initialCc = '';
   if (detail.direction === 'outbound') {
-    const outToList = extractEmailAddresses(detail.to_address);
+    let outToList = extractEmailAddresses(detail.to_address);
+    if (mode === 'reply_all' && hasAccounts) {
+      const filtered = outToList.filter((a) => !isOwnedOrSelf(a));
+      if (filtered.length > 0) {
+        outToList = filtered;
+      }
+    }
     defaultTo = outToList.join(', ') || detail.to_address || '';
     if (mode === 'reply_all' && detail.cc_address?.trim()) {
       initialCc = extractEmailAddresses(detail.cc_address)
-        .filter((a) => a.toLowerCase() !== self)
+        .filter((a) => !isOwnedOrSelf(a))
         .join(', ');
     }
   } else {
@@ -169,10 +415,9 @@ export function buildComposePresetFromDetail(
       const ccList: string[] = [];
       for (const addr of combined) {
         const low = addr.toLowerCase();
-        if (!seen.has(low)) {
-          seen.add(low);
-          ccList.push(addr);
-        }
+        if (isOwnedOrSelf(low) || seen.has(low)) continue;
+        seen.add(low);
+        ccList.push(addr);
       }
       initialCc = ccList.join(', ');
     }
@@ -189,7 +434,7 @@ export function buildComposePresetFromDetail(
         .join('\n')
     : '';
 
-  return {
+  const preset: ComposePresetState = {
     mode,
     defaultAccountId: detail.account_id,
     defaultTo,
@@ -198,6 +443,22 @@ export function buildComposePresetFromDetail(
     initialBody: quotedBody ? `\n\n${quoteHeader}\n${quotedBody}` : '',
     replyToMsgId: detail.id,
   };
+
+  if (hasAccounts && (mode === 'reply' || mode === 'reply_all')) {
+    const selection = resolveReplyIdentitySelection(detail, accounts);
+    if (selection) {
+      preset.defaultAccountId = selection.accountId;
+      if (selection.identityId && selection.identityId > 0) {
+        preset.defaultIdentityId = selection.identityId;
+      }
+      preset.defaultFromEmail = selection.fromEmail;
+      preset.defaultFromName = selection.fromName;
+      if (selection.replyTo) {
+        preset.defaultReplyTo = selection.replyTo;
+      }
+    }
+  }
+  return preset;
 }
 
 // 计算 TeleMail 底部快捷回信船坞的自动回信目标邮箱（优先匹配 quotedMsg 或最近入站消息的 Reply-To）

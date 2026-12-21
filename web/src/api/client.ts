@@ -46,6 +46,8 @@ export interface Account {
   imap_port: number;
   smtp_host?: string;
   smtp_port?: number;
+  smtp_username?: string;
+  identities?: AccountIdentity[];
   auth_type?: 'password' | 'oauth2' | string;
   proxy_mode: 'auto_proxy' | 'direct' | 'custom' | string;
   custom_proxy: string;
@@ -82,6 +84,27 @@ export interface Account {
   sync_total?: number;
 }
 
+export interface AccountIdentity {
+  id: number;
+  account_id: number;
+  email: string;
+  display_name: string;
+  reply_to: string;
+  signature: string;
+  is_default: boolean;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface AccountIdentityInput {
+  email: string;
+  display_name?: string;
+  reply_to?: string;
+  signature?: string;
+  is_default?: boolean;
+  sort_order?: number;
+}
+
 export interface AccountInput {
   email: string;
   display_name?: string;
@@ -90,6 +113,7 @@ export interface AccountInput {
   imap_port?: number;
   smtp_host?: string;
   smtp_port?: number;
+  smtp_username?: string;
   auth_type?: 'password' | 'oauth2' | string;
   password?: string;
   oauth_ticket?: string;
@@ -495,6 +519,11 @@ export interface OutgoingAttachmentInput {
 
 export interface SendMailPayload {
   account_id: number;
+  identity_id?: number;
+  from_email?: string;
+  from_name?: string;
+  reply_to?: string;
+  exclude_self?: boolean;
   to: string;
   cc?: string;
   bcc?: string;
@@ -1043,6 +1072,45 @@ export const api = {
     request<{ ok: boolean }>(`/api/accounts/${id}`, {
       method: 'DELETE',
     }).then((res) => {
+      clearWarmWorkbenchCache();
+      return res;
+    }),
+
+  listAccountIdentities: (accountId: number) =>
+    request<AccountIdentity[]>(`/api/accounts/${accountId}/identities`),
+
+  createAccountIdentity: (accountId: number, input: AccountIdentityInput) =>
+    request<AccountIdentity>(`/api/accounts/${accountId}/identities`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }).then((res) => {
+      clearWarmWorkbenchCache();
+      return res;
+    }),
+
+  updateAccountIdentity: (
+    accountId: number,
+    identityId: number,
+    input: AccountIdentityInput
+  ) =>
+    request<AccountIdentity>(
+      `/api/accounts/${accountId}/identities/${identityId}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      }
+    ).then((res) => {
+      clearWarmWorkbenchCache();
+      return res;
+    }),
+
+  deleteAccountIdentity: (accountId: number, identityId: number) =>
+    request<{ ok: boolean }>(
+      `/api/accounts/${accountId}/identities/${identityId}`,
+      {
+        method: 'DELETE',
+      }
+    ).then((res) => {
       clearWarmWorkbenchCache();
       return res;
     }),

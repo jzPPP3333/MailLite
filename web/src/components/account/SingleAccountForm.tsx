@@ -18,6 +18,7 @@ import {
 import {
   api,
   type Account,
+  type AccountIdentity,
   type AccountInput,
   type ProviderPreset,
   type TestConnectionResult,
@@ -91,6 +92,16 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   const [imapPort, setImapPort] = useState(993);
   const [smtpHost, setSmtpHost] = useState('');
   const [smtpPortInput, setSmtpPortInput] = useState('');
+  const [smtpUsername, setSmtpUsername] = useState('');
+  const [identities, setIdentities] = useState<AccountIdentity[]>([]);
+  const [identitiesLoading, setIdentitiesLoading] = useState(false);
+  const [identityBusy, setIdentityBusy] = useState(false);
+  const [identityError, setIdentityError] = useState('');
+  const [newIdentityEmail, setNewIdentityEmail] = useState('');
+  const [newIdentityName, setNewIdentityName] = useState('');
+  const [newIdentityReplyTo, setNewIdentityReplyTo] = useState('');
+  const [newIdentitySignature, setNewIdentitySignature] = useState('');
+  const [newIdentityDefault, setNewIdentityDefault] = useState(false);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [authType, setAuthType] = useState<'password' | 'oauth2'>('password');
@@ -216,11 +227,18 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       setImapHost(editingAccount.imap_host);
       setImapPort(editingAccount.imap_port);
       setSmtpHost(editingAccount.smtp_host || '');
+      setSmtpUsername(editingAccount.smtp_username || '');
       setSmtpPortInput(
         editingAccount.smtp_port && editingAccount.smtp_port > 0
           ? String(editingAccount.smtp_port)
           : ''
       );
+      setNewIdentityEmail('');
+      setNewIdentityName('');
+      setNewIdentityReplyTo('');
+      setNewIdentitySignature('');
+      setNewIdentityDefault(false);
+      setIdentityError('');
       setPassword('');
       setProxyMode(editingAccount.proxy_mode);
       setCustomProxy(editingAccount.custom_proxy);
@@ -285,7 +303,8 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       const hasCustomSmtp =
         !IS_LITE_EDITION &&
         (Boolean(editingAccount.smtp_host?.trim()) ||
-          Boolean(editingAccount.smtp_port && editingAccount.smtp_port > 0));
+          Boolean(editingAccount.smtp_port && editingAccount.smtp_port > 0) ||
+          Boolean(editingAccount.smtp_username?.trim()));
       const hasGovernance =
         (editingAccount.preferred_transport &&
           editingAccount.preferred_transport !== 'auto') ||
@@ -310,6 +329,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       setImapHost(selectedPreset.imap_host);
       setImapPort(selectedPreset.imap_port || 993);
       setSmtpHost('');
+      setSmtpUsername('');
       setSmtpPortInput('');
       setPassword('');
       const nextAuthType: 'password' | 'oauth2' =
@@ -539,8 +559,110 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       const parsedSmtpPort = Number(smtpPortInput);
       base.smtp_host = smtpHost.trim();
       base.smtp_port = parsedSmtpPort > 0 ? parsedSmtpPort : 0;
+      base.smtp_username = smtpUsername.trim();
     }
     return base;
+  };
+
+  useEffect(() => {
+    if (!editingAccount || editingAccount.id <= 0) {
+      setIdentities([]);
+      setIdentitiesLoading(false);
+      setIdentityError('');
+      return;
+    }
+    let cancelled = false;
+    setIdentities(Array.isArray(editingAccount.identities) ? editingAccount.identities : []);
+    setIdentitiesLoading(true);
+    setIdentityError('');
+    api
+      .listAccountIdentities(editingAccount.id)
+      .then((list) => {
+        if (!cancelled) {
+          setIdentities(Array.isArray(list) ? list : []);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setIdentityError(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIdentitiesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [editingAccount?.id]);
+
+  const refreshIdentities = async (accountId: number) => {
+    const list = await api.listAccountIdentities(accountId);
+    setIdentities(Array.isArray(list) ? list : []);
+  };
+
+  const handleAddIdentity = async () => {
+    if (!editingAccount || identityBusy) return;
+    const emailValue = newIdentityEmail.trim();
+    if (!emailValue || !emailValue.includes('@')) {
+      setIdentityError(tr('请输入有效的发件邮箱地址', 'Please enter a valid sender email'));
+      return;
+    }
+    setIdentityBusy(true);
+    setIdentityError('');
+    try {
+      await api.createAccountIdentity(editingAccount.id, {
+        email: emailValue,
+        display_name: newIdentityName.trim(),
+        reply_to: newIdentityReplyTo.trim(),
+        signature: newIdentitySignature,
+        is_default: newIdentityDefault,
+      });
+      await refreshIdentities(editingAccount.id);
+      setNewIdentityEmail('');
+      setNewIdentityName('');
+      setNewIdentityReplyTo('');
+      setNewIdentitySignature('');
+      setNewIdentityDefault(false);
+    } catch (err) {
+      setIdentityError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIdentityBusy(false);
+    }
+  };
+
+  const handleDeleteIdentity = async (identityId: number) => {
+    if (!editingAccount || identityBusy) return;
+    setIdentityBusy(true);
+    setIdentityError('');
+    try {
+      await api.deleteAccountIdentity(editingAccount.id, identityId);
+      await refreshIdentities(editingAccount.id);
+    } catch (err) {
+      setIdentityError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIdentityBusy(false);
+    }
+  };
+
+  const handleSetDefaultIdentity = async (identity: AccountIdentity) => {
+    if (!editingAccount || identityBusy) return;
+    setIdentityBusy(true);
+    setIdentityError('');
+    try {
+      await api.updateAccountIdentity(editingAccount.id, identity.id, {
+        email: identity.email,
+        display_name: identity.display_name,
+        reply_to: identity.reply_to,
+        signature: identity.signature,
+        is_default: true,
+        sort_order: identity.sort_order,
+      });
+      await refreshIdentities(editingAccount.id);
+    } catch (err) {
+      setIdentityError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIdentityBusy(false);
+    }
   };
 
   const submittingRef = useRef(false);
@@ -1653,41 +1775,67 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
 
             {/* Full 版专属：自定义发信服务器与端口（留空自动推导） */}
             {!IS_LITE_EDITION && (
-              <div className="grid grid-cols-3 gap-3">
-                <div className="col-span-2">
+              <>
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="col-span-2">
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {tr('自定义 SMTP 主机（选填）', 'Custom SMTP Host (Optional)')}
+                    </label>
+                    <input
+                      type="text"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      value={smtpHost}
+                      onChange={(e) => setSmtpHost(e.target.value)}
+                      placeholder={tr(
+                        '留空按邮箱服务商自动推导',
+                        'Leave blank to infer automatically'
+                      )}
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {tr('SMTP 端口', 'SMTP Port')}
+                    </label>
+                    <input
+                      type="number"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      value={smtpPortInput}
+                      onChange={(e) => setSmtpPortInput(e.target.value)}
+                      placeholder="465 / 587"
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
+                <div>
                   <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {tr('自定义 SMTP 主机（选填）', 'Custom SMTP Host (Optional)')}
+                    {tr('SMTP 登录用户名（选填）', 'SMTP Username (Optional)')}
                   </label>
                   <input
                     type="text"
                     autoCorrect="off"
                     autoCapitalize="off"
                     spellCheck={false}
-                    value={smtpHost}
-                    onChange={(e) => setSmtpHost(e.target.value)}
+                    value={smtpUsername}
+                    onChange={(e) => setSmtpUsername(e.target.value)}
                     placeholder={tr(
-                      '留空按邮箱服务商自动推导',
-                      'Leave blank to infer automatically'
+                      '留空则使用邮箱地址登录；部分企业邮箱需填写完整登录名',
+                      'Leave blank to use the email address; some providers require a full login name'
                     )}
                     className={inputCls}
                   />
+                  <p className="mt-1 text-[10.5px] text-slate-400 dark:text-tg-subtle">
+                    {tr(
+                      '修改 SMTP 服务器或登录用户名后，保存时需重新输入邮箱密码或授权码',
+                      'Changing SMTP host or username requires re-entering the password or app password when saving'
+                    )}
+                  </p>
                 </div>
-                <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {tr('SMTP 端口', 'SMTP Port')}
-                  </label>
-                  <input
-                    type="number"
-                    autoCorrect="off"
-                    autoCapitalize="off"
-                    spellCheck={false}
-                    value={smtpPortInput}
-                    onChange={(e) => setSmtpPortInput(e.target.value)}
-                    placeholder="465 / 587"
-                    className={inputCls}
-                  />
-                </div>
-              </div>
+              </>
             )}
 
             {/* 代理路由策略 */}
@@ -1916,6 +2064,158 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                 />
               </div>
             </div>
+
+            {editingAccount && (
+              <div className="rounded-lg border border-slate-200/80 dark:border-white/[0.07] bg-white/60 dark:bg-white/[0.02] p-3 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-semibold text-slate-600 dark:text-tg-muted">
+                    {tr('发件身份（多身份 / 别名）', 'Sender Identities (Aliases)')}
+                  </div>
+                  {identitiesLoading && (
+                    <span className="text-[10.5px] text-slate-400 dark:text-tg-subtle">
+                      {tr('加载中…', 'Loading…')}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[10.5px] text-slate-400 dark:text-tg-subtle leading-snug">
+                  {tr(
+                    '添加该账号可使用的别名发件地址；配置 Catch-All 域名后，回复任一子地址时会自动以该子地址发信。',
+                    'Add alias sender addresses for this account. With a Catch-All domain configured, replying to any sub-address sends from that address automatically.'
+                  )}
+                </p>
+                {identityError && (
+                  <div className="text-[11px] text-red-600 dark:text-red-400 break-words">
+                    {identityError}
+                  </div>
+                )}
+                {identities.length > 0 ? (
+                  <div className="space-y-2">
+                    {identities.map((identity) => (
+                      <div
+                        key={identity.id}
+                        className="rounded-md border border-slate-200/80 dark:border-white/[0.08] px-3 py-2 flex items-start justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-medium text-slate-800 dark:text-slate-100 truncate">
+                            {identity.email}
+                            {identity.is_default && (
+                              <span className="ml-2 px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300 text-[10px]">
+                                {tr('默认', 'Default')}
+                              </span>
+                            )}
+                          </div>
+                          {(identity.display_name || identity.reply_to) && (
+                            <div className="text-[10.5px] text-slate-500 dark:text-tg-muted truncate">
+                              {identity.display_name}
+                              {identity.display_name && identity.reply_to ? ' · ' : ''}
+                              {identity.reply_to
+                                ? `${tr('回复至', 'Reply-To')}: ${identity.reply_to}`
+                                : ''}
+                            </div>
+                          )}
+                          {identity.signature?.trim() && (
+                            <div className="text-[10.5px] text-slate-400 dark:text-tg-subtle whitespace-pre-wrap line-clamp-2">
+                              {identity.signature}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {!identity.is_default && (
+                            <button
+                              type="button"
+                              disabled={identityBusy}
+                              onClick={() => void handleSetDefaultIdentity(identity)}
+                              className="px-2 py-1 rounded-md text-[10.5px] border border-slate-200 dark:border-white/[0.12] text-slate-600 dark:text-tg-muted hover:text-slate-900 dark:hover:text-white disabled:opacity-50 cursor-pointer"
+                            >
+                              {tr('设为默认', 'Set default')}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={identityBusy}
+                            onClick={() => void handleDeleteIdentity(identity.id)}
+                            className="p-1 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-50 cursor-pointer"
+                            title={tr('删除身份', 'Delete identity')}
+                            aria-label={tr('删除身份', 'Delete identity')}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  !identitiesLoading && (
+                    <div className="text-[11px] text-slate-400 dark:text-tg-subtle">
+                      {tr('暂无额外发件身份', 'No additional sender identities')}
+                    </div>
+                  )
+                )}
+                <div className="rounded-md border border-slate-200/80 dark:border-white/[0.08] p-3 space-y-2">
+                  <div className="text-[11px] font-medium text-slate-600 dark:text-tg-muted">
+                    {tr('添加发件身份', 'Add Sender Identity')}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="email"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      value={newIdentityEmail}
+                      onChange={(e) => setNewIdentityEmail(e.target.value)}
+                      placeholder={tr('发件邮箱，如 alias@example.com', 'Sender email, e.g. alias@example.com')}
+                      className={inputCls}
+                    />
+                    <input
+                      type="text"
+                      value={newIdentityName}
+                      onChange={(e) => setNewIdentityName(e.target.value)}
+                      placeholder={tr('显示名称（选填）', 'Display name (optional)')}
+                      className={inputCls}
+                    />
+                    <input
+                      type="email"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      value={newIdentityReplyTo}
+                      onChange={(e) => setNewIdentityReplyTo(e.target.value)}
+                      placeholder={tr('回复地址 Reply-To（选填）', 'Reply-To address (optional)')}
+                      className={inputCls}
+                    />
+                    <label className="flex items-center gap-2 text-[11.5px] text-slate-600 dark:text-tg-muted cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={newIdentityDefault}
+                        onChange={(e) => setNewIdentityDefault(e.target.checked)}
+                        className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
+                      />
+                      {tr('设为默认发件身份', 'Set as default identity')}
+                    </label>
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={newIdentitySignature}
+                    onChange={(e) => setNewIdentitySignature(e.target.value)}
+                    placeholder={tr('该身份的专属签名（选填）', 'Signature for this identity (optional)')}
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    className={`${inputCls} resize-y`}
+                  />
+                  <div>
+                    <button
+                      type="button"
+                      disabled={identityBusy}
+                      onClick={() => void handleAddIdentity()}
+                      className="px-3 py-1.5 rounded-md text-[11.5px] font-medium bg-slate-800 text-white dark:bg-white dark:text-slate-900 hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                    >
+                      {identityBusy ? tr('处理中…', 'Working…') : tr('添加身份', 'Add Identity')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {editingAccount && (
               <FullSyncSection

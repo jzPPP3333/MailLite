@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  type Account,
   type MessageSummary,
   type SenderThread,
   type TGCustomFolder,
@@ -108,6 +109,7 @@ interface ClassicMessageContextMenuProps {
   menu: ClassicMessageContextMenuState;
   senderThread?: SenderThread | null;
   customFolders: TGCustomFolder[];
+  accounts?: Account[];
   onClose: () => void;
   onOpenMessage: (msg: MessageSummary) => void;
   onReply?: (msg: MessageSummary) => void;
@@ -145,6 +147,7 @@ export const ClassicMessageContextMenu: React.FC<
   menu,
   senderThread,
   customFolders,
+  accounts,
   onClose,
   onOpenMessage,
   onReply,
@@ -194,7 +197,11 @@ export const ClassicMessageContextMenu: React.FC<
   const isBlocked = Boolean(msg.sender_blocked || senderThread?.is_blocked);
   const isPinned = Boolean(senderThread?.is_pinned);
   const isMuted = Boolean(senderThread?.is_muted);
-  const showReplyAll = Boolean(!IS_LITE_EDITION && onReplyAll && canMessageReplyAll(msg));
+  const showReplyAll = Boolean(
+    !IS_LITE_EDITION &&
+      onReplyAll &&
+      canMessageReplyAll(msg, { accounts })
+  );
 
   const [pos, setPos] = useState(() => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
