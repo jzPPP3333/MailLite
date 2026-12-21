@@ -53,14 +53,32 @@
 
 ---
 
-## Gate 2（产物闸门）待执行检查清单（M1 ～ M3 编码完成后必跑）
+## Gate 2（产物闸门）执行记录与核验清单
 
-- [ ] 核查 `go.mod` 与真实 import，确认 `golang.org/x/oauth2`、`minio/sio`、`saintfish/chardet`、`emersion/go-message/mail`、`golang.org/x/sync`、`golang.org/x/time/rate`、`hashicorp/go-retryablehttp` 与前端 `addressparser` 在业务路径中被真实调用而非空引充数。
-- [ ] 核查 `parser.go` 是否已彻底删除 `looksPlausibleGBK` 及鉴权头上的 `reFallbackHeaderEmail` 回退；核查 `smtp.go` 是否已删除 `fmt.Fprintf` 裸拼信头与整块 Base64 切片。
-- [ ] 核查 `bin/mailbox-hub` 编译后精确字节数 `< 18,874,368 bytes`（`18 MiB`），且 `CGO_ENABLED=0`、`go test -race`、`npm test` 全绿。
-- [ ] 启动零上下文审查会话对 `git diff dev...feat/v1.4` 执行 Gate 2 产物盲审，拿到 `PASS` 后方可合入 `dev`。
+### 产物审查 #1（Gate 2 初审 + 零信任安全并审） — 2026-12-21
+- **审查者**：
+  - 反手搓 Gate 2 零上下文独立审查官 `e55bb9b6-f86c-4aa1-be4a-4f20801a05dd`
+  - 零信任安全与并发独立审计官 `4b760646-2444-48f2-b5ea-033a766b086f`
+- **结论**：`BLOCK`（反手搓检出 2 项 P1 `BLOCK`；零信任安全检出 1 项 P0、4 项 P1 及 4 项 P2 纵深加固）
+- **检出与根治明细（提交 `adf8cb4`、`e70de2f`）**：
+  1. **[反手搓 P1]** `internal/mail/oauth2.go` 未接入 `golang.org/x/oauth2/microsoft` 与 `ReuseTokenSourceWithExpiry` -> 已导入 `microsoft.AzureADEndpoint` 并封装 `isCachedOAuthTokenReusable` 统一调用 `oauth2.ReuseTokenSourceWithExpiry` 消除全部 6 处手写提前过期判断。
+  2. **[反手搓 P1]** `internal/mail/graph_sync.go` `@removed` 软删除手写 `ListMessages` 3 层分页线性扫描 -> 新增 `Store.SoftDeleteMessageByRemoteID` 命中 `idx_messages_remote_id` 部分唯一索引单点定位软删，删除手搓分页循环。
+  3. **[安全 P0]** Microsoft Graph `createUploadSession` 预签名 `uploadUrl` 域名白名单误拦 `outlook.office.com` 且 `doStreamPUT` 误附加 Graph `Authorization: Bearer` 头 -> 拆分 `validateGraphUploadURL` 覆盖官方 Exchange/世纪互联上传受控主机，并移除预签名 `PUT` 上的 `Authorization` 头。
+  4. **[安全 P1]** Graph `>3MB` 回复草稿向 `internetMessageHeaders` 写入非 `x-` 标准头触发线上 `400` -> 切换为 MAPI `singleValueExtendedProperties`（`String 0x1042` / `String 0x1039`）。
+  5. **[安全 P1]** `UpdateAccount` 修改 `imap_host` 未校验凭据重传可套取存量密码/OAuth 令牌 -> 新增非微软官方主机变更重认证阻断与旧 SMTP 密码清空守卫。
+  6. **[安全 P1]** Graph `InternetMessageHeaders` 经 Go `map` 随机迭代翻转大小写变体栈顶顺序 + `isPublicMailboxDomain` 遗漏多国微软个人域与部分公共邮局 -> 改为逆序 `hdr.Add` 确定性保序，并联合 `IsPersonalMicrosoftDomain`、`mailComDomains` 与主流公共邮局全集隔离跨用户伪造，同时在 `accountRecipientHints` 纳入账号已登记 `Identities`。
+  7. **[工程与纵深 P1/P2]** 修复 `worker_sync.go:1051` 空 `append` 使 `go vet ./...` 零告警；`removeOutboxFiles` 增补 `isPathWithinDir` 校验；`SanitizeSensitiveError` 增补 `ya29.` / `authtoken=` / `Bearer` 脱敏；构建期采用标准库 `node:zlib` + `compress/gzip` 预压缩内嵌静态资产使单二进制降至 `16.81 MiB`。
+
+### 产物审查 #2（Gate 2 修订复审） — 2026-12-21
+- **审查者**：全新零上下文独立复审官 `caa063d7-96f2-4a8e-bb31-0958baf6697f`
+- **结论**：**`PASS`**（`0` 项 `BLOCK`，Confidence `0.97`）
+- **核对清单闭环结果**：
+  - [x] 核查 `go.mod` 与真实 import，确认 `golang.org/x/oauth2`（含 `microsoft`/`google`/`ReuseTokenSourceWithExpiry`）、`minio/sio`、`saintfish/chardet`、`emersion/go-message/mail`、`emersion/go-sasl`、`golang.org/x/sync`、`golang.org/x/time/rate`、`hashicorp/go-retryablehttp` 与前端 `addressparser` 在业务路径中被真实调用。
+  - [x] 核查 `parser.go` 已彻底删除 `looksPlausibleGBK` 及鉴权头上的 `reFallbackHeaderEmail` 回退；`smtp.go` 已彻底删除 `fmt.Fprintf` 裸拼信头与 `writeWrappedBase64`；`mailRouteDisplay.ts` 已彻底删除 `raw.split(/[,;]+/)` 与 `EMAIL_ADDR_RE`。
+  - [x] 核查 `bin/mailbox-hub` 编译后精确字节数为 `17,626,066 bytes`（`16.81 MiB` < `18,874,368 bytes` / `18 MiB`），且 `CGO_ENABLED=0`、`go vet`、`go test -race`、`npm test` 全绿。
+  - [x] 全新零上下文审查会话对 `git diff 739dca6..feat/v1.4` 执行 Gate 2 产物盲审并取得 `PASS`。
 
 ## 当前状态
 - **Gate 1（Plan 闸门）**：否（第 1 轮 `BLOCK`） -> **是（第 2 轮 `PASS`）**
-- **Gate 2（产物闸门）**：待 M1～M3 编码交付后执行
+- **Gate 2（产物闸门）**：否（第 1 轮 `BLOCK`） -> **是（第 2 轮 `PASS`）**
 - **未决争议**：无

@@ -1217,9 +1217,14 @@ func accountRecipientHints(acc *store.Account) []string {
 	if acc == nil {
 		return nil
 	}
-	hints := make([]string, 0, 2)
+	hints := make([]string, 0, 2+len(acc.Identities))
 	if email := strings.TrimSpace(acc.Email); email != "" {
 		hints = append(hints, email)
+	}
+	for _, ident := range acc.Identities {
+		if identEmail := strings.TrimSpace(ident.Email); identEmail != "" {
+			hints = append(hints, identEmail)
+		}
 	}
 	if dom := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(acc.CatchallDomain), "@")); dom != "" {
 		hints = append(hints, "@"+dom)
