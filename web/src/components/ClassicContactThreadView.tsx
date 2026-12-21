@@ -159,6 +159,10 @@ export interface ClassicContactThreadViewProps {
     replyToMsgId?: number;
     forwardFromMsgId?: number;
     forwardedAttachmentsHint?: Attachment[];
+    defaultIdentityId?: number;
+    defaultFromEmail?: string;
+    defaultFromName?: string;
+    defaultReplyTo?: string;
   }) => void;
   onTranslationUpdated?: (
     messageId: number,
@@ -759,7 +763,9 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
         html_body: fullHTMLById[msg.id] ?? msg.html_body ?? '',
         attachments: msg.attachments || [],
       };
-      const preset = buildComposePresetFromDetail(effectiveDetail, 'forward', isEn);
+      const preset = buildComposePresetFromDetail(effectiveDetail, 'forward', isEn, {
+        accounts,
+      });
       onOpenComposeWithDraft({
         mode: 'forward',
         defaultAccountId: preset.defaultAccountId,
@@ -793,7 +799,9 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
         html_body: fullHTMLById[msg.id] ?? msg.html_body ?? '',
         attachments: msg.attachments || [],
       };
-      const preset = buildComposePresetFromDetail(effectiveDetail, 'reply', isEn);
+      const preset = buildComposePresetFromDetail(effectiveDetail, 'reply', isEn, {
+        accounts,
+      });
       onOpenComposeWithDraft({
         mode: 'reply',
         defaultAccountId: preset.defaultAccountId,
@@ -802,9 +810,13 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
         initialSubject: preset.initialSubject,
         initialBody: preset.initialBody,
         replyToMsgId: preset.replyToMsgId,
+        defaultIdentityId: preset.defaultIdentityId,
+        defaultFromEmail: preset.defaultFromEmail,
+        defaultFromName: preset.defaultFromName,
+        defaultReplyTo: preset.defaultReplyTo,
       });
     },
-    [onOpenComposeWithDraft, fullTextById, fullHTMLById, isEn, contact, senderKey]
+    [onOpenComposeWithDraft, fullTextById, fullHTMLById, isEn, contact, senderKey, accounts]
   );
 
   const handleHeaderReply = useCallback(() => {
@@ -1760,6 +1772,10 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                                 loadingFullContent={Boolean(loadingFullIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
                                 allowRemoteImages={allowRemoteImages}
+                                accountProxyMode={
+                                  msg.account_proxy_mode ||
+                                  accounts.find((a) => a.id === msg.account_id)?.proxy_mode
+                                }
                                 bubbleMaxHeight={bubbleMaxHeight}
                                 collapseLongBubbles={collapseLongBubbles}
                                 transErr={translateErrById[msg.id]}
@@ -2097,6 +2113,10 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                           loadingFullContent={Boolean(loadingFullIds[msg.id])}
                           resolvedTheme={resolvedTheme}
                           allowRemoteImages={allowRemoteImages}
+                          accountProxyMode={
+                            msg.account_proxy_mode ||
+                            accounts.find((a) => a.id === msg.account_id)?.proxy_mode
+                          }
                           bubbleMaxHeight={bubbleMaxHeight}
                           collapseLongBubbles={collapseLongBubbles}
                           transErr={translateErrById[msg.id]}
@@ -2164,6 +2184,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
       {/* 原信独立大窗 */}
       <TelegramHTMLModal
         message={htmlModalMsg}
+        accounts={accounts}
         resolvedTheme={resolvedTheme}
         onClose={() => setHtmlModalMsg(null)}
         onTranslationCached={(msgId, subject, body, hasHTML, translatedHTML) => {

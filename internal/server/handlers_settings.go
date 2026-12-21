@@ -33,6 +33,32 @@ func maskAPIToken(raw string) string {
 	return "****"
 }
 
+func maskPushSecret(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if len(s) > 8 {
+		return s[:3] + "****" + s[len(s)-4:]
+	}
+	return "****"
+}
+
+func validatePushEndpointURL(fieldLabel, raw string) error {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	if strings.ContainsAny(s, " \t\r\n") {
+		return fmt.Errorf("%s 包含非法空白字符", fieldLabel)
+	}
+	u, err := url.Parse(s)
+	if err != nil || u == nil || (!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")) || strings.TrimSpace(u.Hostname()) == "" {
+		return fmt.Errorf("%s 必须为合法的 http:// 或 https:// 地址且包含有效主机名", fieldLabel)
+	}
+	return nil
+}
+
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.store.GetSettings()
 	if err != nil {
@@ -44,11 +70,22 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	barkMasked := notify.MaskBarkTarget(cfg.BarkURL)
 	tgMasked := notify.MaskBotToken(cfg.TGBotToken)
 	apiMasked := maskAPIToken(cfg.APIToken)
+	ntfyMasked := maskPushSecret(cfg.NtfyToken)
+	webhookMasked := maskPushSecret(cfg.WebhookSecret)
 	// 脱敏敏感口令与推送/API/TOTP Key，留空不修改
+	googleSecretMasked := strings.TrimSpace(cfg.GoogleClientSecret) != ""
+	hasNtfyToken := strings.TrimSpace(cfg.NtfyToken) != ""
+	hasWebhookSecret := strings.TrimSpace(cfg.WebhookSecret) != ""
 	cfg.BarkURL = ""
 	cfg.TGBotToken = ""
 	cfg.APIToken = ""
 	cfg.TOTPSecret = ""
+	cfg.GoogleClientSecret = ""
+	cfg.NtfyToken = ""
+	cfg.WebhookSecret = ""
+	cfg.HasNtfyToken = hasNtfyToken
+	cfg.HasWebhookSecret = hasWebhookSecret
+	cfg.HasGoogleClientSecret = googleSecretMasked
 	if config.IsLite {
 		cfg.TOTPEnabled = false
 	}
@@ -64,18 +101,20 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		dataDir = ""
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"settings":            cfg,
-		"bark_url_masked":     barkMasked,
-		"tg_bot_token_masked": tgMasked,
-		"api_token_masked":    apiMasked,
-		"system_proxy":        mail.ReadSystemProxy(),
-		"data_dir":            dataDir,
-		"lan_urls":            discoverLANURLs(s.cfg.Port),
-		"is_loopback":         isLoopbackRequest(r) && !s.cfg.RequireAuth,
-		"require_auth":        s.cfg.RequireAuth || hasPIN || totpReq,
-		"locked_auth_ips":     s.LockedAuthIPCount(),
-		"platform":            runtime.GOOS,
-		"edition":             config.Edition,
+		"settings":              cfg,
+		"bark_url_masked":       barkMasked,
+		"tg_bot_token_masked":   tgMasked,
+		"api_token_masked":      apiMasked,
+		"ntfy_token_masked":     ntfyMasked,
+		"webhook_secret_masked": webhookMasked,
+		"system_proxy":          mail.ReadSystemProxy(),
+		"data_dir":              dataDir,
+		"lan_urls":              discoverLANURLs(s.cfg.Port),
+		"is_loopback":           isLoopbackRequest(r) && !s.cfg.RequireAuth,
+		"require_auth":          s.cfg.RequireAuth || hasPIN || totpReq,
+		"locked_auth_ips":       s.LockedAuthIPCount(),
+		"platform":              runtime.GOOS,
+		"edition":               config.Edition,
 	})
 }
 
@@ -99,6 +138,59 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	next.TGBotToken = strings.TrimSpace(next.TGBotToken)
 	next.TGChatID = strings.TrimSpace(next.TGChatID)
 	next.OutlookClientID = strings.TrimSpace(next.OutlookClientID)
+	next.GoogleClientID = strings.TrimSpace(next.GoogleClientID)
+	next.GoogleClientSecret = strings.TrimSpace(next.GoogleClientSecret)
+	next.NtfyURL = strings.TrimSpace(next.NtfyURL)
+	next.NtfyToken = strings.TrimSpace(next.NtfyToken)
+	next.WebhookURL = strings.TrimSpace(next.WebhookURL)
+	next.WebhookSecret = strings.TrimSpace(next.WebhookSecret)
+	next.DNDStart = strings.TrimSpace(next.DNDStart)
+	next.DNDEnd = strings.TrimSpace(next.DNDEnd)
+	if err := validatePushEndpointURL("NTFY Topic URL", next.NtfyURL); err != nil && next.NtfyURL != "CLEAR" {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validatePushEndpointURL("Webhook Endpoint URL", next.WebhookURL); err != nil && next.WebhookURL != "CLEAR" {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if next.NtfyURL == "CLEAR" {
+		next.NtfyURL = ""
+	}
+	if next.WebhookURL == "CLEAR" {
+		next.WebhookURL = ""
+	}
+	if next.NtfyToken == "" {
+		next.NtfyToken = oldCfg.NtfyToken
+	} else if next.NtfyToken == "CLEAR" {
+		next.NtfyToken = ""
+	}
+	if next.WebhookSecret == "" {
+		next.WebhookSecret = oldCfg.WebhookSecret
+	} else if next.WebhookSecret == "CLEAR" {
+		next.WebhookSecret = ""
+	}
+	if next.DNDStart != "" {
+		norm, dndErr := notify.NormalizeHHMM(next.DNDStart)
+		if dndErr != nil {
+			writeError(w, http.StatusBadRequest, "免打扰开始时间格式无效: "+dndErr.Error())
+			return
+		}
+		next.DNDStart = norm
+	}
+	if next.DNDEnd != "" {
+		norm, dndErr := notify.NormalizeHHMM(next.DNDEnd)
+		if dndErr != nil {
+			writeError(w, http.StatusBadRequest, "免打扰结束时间格式无效: "+dndErr.Error())
+			return
+		}
+		next.DNDEnd = norm
+	}
+	if next.GoogleClientSecret == "" {
+		next.GoogleClientSecret = oldCfg.GoogleClientSecret
+	} else if next.GoogleClientSecret == "CLEAR" {
+		next.GoogleClientSecret = ""
+	}
 	normTenant, tenantErr := store.ValidateOAuthTenant(next.OutlookTenant)
 	if tenantErr != nil {
 		writeError(w, http.StatusBadRequest, tenantErr.Error())
@@ -170,17 +262,42 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			s.issueAuthCookie(w, r, next)
 		}
 	} else if !isLoopbackRequest(r) {
-		next.AllowLAN = oldCfg.AllowLAN
-		next.AccessPIN = oldCfg.AccessPIN
-		if strings.TrimSpace(oldCfg.AccessPIN) == "" {
-			next.GlobalProxy = oldCfg.GlobalProxy
-			next.BarkURL = oldCfg.BarkURL
-			next.BarkEnabled = oldCfg.BarkEnabled
-			next.TGBotToken = oldCfg.TGBotToken
-			next.TGChatID = oldCfg.TGChatID
-			next.TGBotEnabled = oldCfg.TGBotEnabled
-			next.OutlookClientID = oldCfg.OutlookClientID
-			next.OutlookTenant = oldCfg.OutlookTenant
+		if !s.isForwardAuthAuthenticated(r) {
+			next.AllowLAN = oldCfg.AllowLAN
+			next.AccessPIN = oldCfg.AccessPIN
+			if strings.TrimSpace(oldCfg.AccessPIN) == "" {
+				next.GlobalProxy = oldCfg.GlobalProxy
+				next.BarkURL = oldCfg.BarkURL
+				next.BarkEnabled = oldCfg.BarkEnabled
+				next.TGBotToken = oldCfg.TGBotToken
+				next.TGChatID = oldCfg.TGChatID
+				next.TGBotEnabled = oldCfg.TGBotEnabled
+				next.NtfyEnabled = oldCfg.NtfyEnabled
+				next.NtfyURL = oldCfg.NtfyURL
+				next.NtfyToken = oldCfg.NtfyToken
+				next.WebhookEnabled = oldCfg.WebhookEnabled
+				next.WebhookURL = oldCfg.WebhookURL
+				next.WebhookSecret = oldCfg.WebhookSecret
+				next.DNDEnabled = oldCfg.DNDEnabled
+				next.DNDStart = oldCfg.DNDStart
+				next.DNDEnd = oldCfg.DNDEnd
+				next.OutlookClientID = oldCfg.OutlookClientID
+				next.OutlookTenant = oldCfg.OutlookTenant
+				next.GoogleClientID = oldCfg.GoogleClientID
+				next.GoogleClientSecret = oldCfg.GoogleClientSecret
+			}
+		} else {
+			// ForwardAuth 等非回环会话在 GET /api/settings 中脱敏隐藏了 AccessPIN，留空时保留原口令防误清空（显式传 CLEAR 才清空）
+			if next.AccessPIN == "" {
+				next.AccessPIN = oldCfg.AccessPIN
+			} else if next.AccessPIN == "CLEAR" {
+				next.AccessPIN = ""
+				if oldCfg.AccessPIN != "" {
+					next.SessionEpoch++
+				}
+			} else if next.AccessPIN != oldCfg.AccessPIN {
+				next.SessionEpoch++
+			}
 		}
 	} else if next.AccessPIN != oldCfg.AccessPIN {
 		next.SessionEpoch++
@@ -206,13 +323,24 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	barkMasked := notify.MaskBarkTarget(next.BarkURL)
 	tgMasked := notify.MaskBotToken(next.TGBotToken)
 	apiMasked := maskAPIToken(next.APIToken)
+	ntfyMasked := maskPushSecret(next.NtfyToken)
+	webhookMasked := maskPushSecret(next.WebhookSecret)
 	totpReq := isTOTPRequired(next)
 	hasPIN := strings.TrimSpace(next.AccessPIN) != ""
 	respCfg := next
+	hasGoogleSecret := strings.TrimSpace(next.GoogleClientSecret) != ""
+	hasNtfyToken := strings.TrimSpace(next.NtfyToken) != ""
+	hasWebhookSecret := strings.TrimSpace(next.WebhookSecret) != ""
 	respCfg.BarkURL = ""
 	respCfg.TGBotToken = ""
 	respCfg.APIToken = ""
 	respCfg.TOTPSecret = ""
+	respCfg.GoogleClientSecret = ""
+	respCfg.NtfyToken = ""
+	respCfg.WebhookSecret = ""
+	respCfg.HasNtfyToken = hasNtfyToken
+	respCfg.HasWebhookSecret = hasWebhookSecret
+	respCfg.HasGoogleClientSecret = hasGoogleSecret
 	if config.IsLite {
 		respCfg.TOTPEnabled = false
 	}
@@ -220,13 +348,15 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		respCfg.AccessPIN = ""
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"settings":            respCfg,
-		"bark_url_masked":     barkMasked,
-		"tg_bot_token_masked": tgMasked,
-		"api_token_masked":    apiMasked,
-		"require_auth":        s.cfg.RequireAuth || hasPIN || totpReq,
-		"locked_auth_ips":     s.LockedAuthIPCount(),
-		"lan_urls":            discoverLANURLs(s.cfg.Port),
+		"settings":              respCfg,
+		"bark_url_masked":       barkMasked,
+		"tg_bot_token_masked":   tgMasked,
+		"api_token_masked":      apiMasked,
+		"ntfy_token_masked":     ntfyMasked,
+		"webhook_secret_masked": webhookMasked,
+		"require_auth":          s.cfg.RequireAuth || hasPIN || totpReq,
+		"locked_auth_ips":       s.LockedAuthIPCount(),
+		"lan_urls":              discoverLANURLs(s.cfg.Port),
 	})
 }
 

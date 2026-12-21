@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -76,19 +77,37 @@ function mailliteEditionHtmlPlugin(isLite: boolean, outDir: string): Plugin {
         );
     },
     closeBundle() {
-      if (!isLite) return;
-      // Lite 版物理裁剪 SMTP 发信能力，同步修正输出目录的 PWA Manifest 描述
-      const tgManifestPath = path.join(outDir, 'tg-manifest.webmanifest');
-      if (fs.existsSync(tgManifestPath)) {
-        const raw = fs.readFileSync(tgManifestPath, 'utf8');
-        const updated = raw.replace(
-          '零 AI 读信 · Telegram 对话流多邮箱实时看信、接码与双向回信终端',
-          '零 AI 读信 · 多邮箱聚合对话流实时看信与接码终端（纯收件版）'
-        );
-        if (updated !== raw) {
-          fs.writeFileSync(tgManifestPath, updated, 'utf8');
+      if (isLite) {
+        // Lite 版物理裁剪 SMTP 发信能力，同步修正输出目录的 PWA Manifest 描述
+        const tgManifestPath = path.join(outDir, 'tg-manifest.webmanifest');
+        if (fs.existsSync(tgManifestPath)) {
+          const raw = fs.readFileSync(tgManifestPath, 'utf8');
+          const updated = raw.replace(
+            '零 AI 读信 · Telegram 对话流多邮箱实时看信、接码与双向回信终端',
+            '零 AI 读信 · 多邮箱聚合对话流实时看信与接码终端（纯收件版）'
+          );
+          if (updated !== raw) {
+            fs.writeFileSync(tgManifestPath, updated, 'utf8');
+          }
         }
       }
+      // 使用 Node.js 标准库 node:zlib 预压缩内嵌静态 JS/CSS 资产，降低单二进制嵌入体积与首屏传输开销
+      const assetsDir = path.join(outDir, 'assets');
+      if (fs.existsSync(assetsDir)) {
+        for (const name of fs.readdirSync(assetsDir)) {
+          if (!name.endsWith('.js') && !name.endsWith('.css')) continue;
+          const fullPath = path.join(assetsDir, name);
+          const stat = fs.statSync(fullPath);
+          if (!stat.isFile() || stat.size < 1024) continue;
+          const raw = fs.readFileSync(fullPath);
+          const compressed = zlib.gzipSync(raw, {
+            level: zlib.constants.Z_BEST_COMPRESSION,
+          });
+          fs.writeFileSync(`${fullPath}.gz`, compressed);
+          fs.unlinkSync(fullPath);
+        }
+      }
+      fs.writeFileSync(path.join(outDir, '.gitkeep'), '');
     },
   };
 }

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -8,20 +9,18 @@ import (
 	"unicode/utf8"
 )
 
-func appendSearchCondition(where *[]string, args *[]any, rawSearch string) {
+func appendSearchCondition(where *[]string, args *[]any, rawSearch string) error {
 	kw := strings.TrimSpace(rawSearch)
 	if kw == "" {
-		return
+		return nil
 	}
-	if utf8.RuneCountInString(kw) >= 3 {
-		escaped := `"` + strings.ReplaceAll(kw, `"`, `""`) + `"`
-		*where = append(*where, "(m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) OR a.email LIKE ?)")
-		*args = append(*args, escaped, "%"+kw+"%")
-	} else {
-		like := "%" + kw + "%"
-		*where = append(*where, "(m.subject LIKE ? OR m.from_name LIKE ? OR m.from_address LIKE ? OR m.to_address LIKE ? OR m.text_body LIKE ? OR m.otp_code LIKE ? OR a.email LIKE ?)")
-		*args = append(*args, like, like, like, like, like, like, like)
+	conds, condArgs, _, err := buildSearchConditions(kw)
+	if err != nil {
+		return err
 	}
+	*where = append(*where, conds...)
+	*args = append(*args, condArgs...)
+	return nil
 }
 
 // ListChatMessages 查询单个会话/频道内的聊天气泡消息流及联系人透视数据（含收发双向、历史 OTP 与往来非内联附件）
@@ -43,6 +42,8 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 	if q.AccountID > 0 {
 		where = append(where, "m.account_id = ?")
 		args = append(args, q.AccountID)
+	} else {
+		where = append(where, "a.exclude_from_unified = 0")
 	}
 	filterNorm := strings.ToLower(strings.TrimSpace(q.Filter))
 	switch filterNorm {
@@ -65,13 +66,22 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 	case "spam":
 		where = append(where, sqlSpamCondition("m"))
 	}
-	appendSearchCondition(&where, &args, q.Search)
+	if err := appendSearchCondition(&where, &args, q.Search); err != nil {
+		return nil, 0, err
+	}
 
 	baseWhereSQL := strings.Join(where, " AND ")
 	whereSQL := baseWhereSQL
 	hasSearch := strings.TrimSpace(q.Search) != ""
 	if !hasSearch && filterNorm != "spam" {
 		whereSQL = baseWhereSQL + " AND " + sqlTGDefaultVisibleCondition("m")
+	}
+
+	queryCtx := context.Background()
+	var cancel context.CancelFunc
+	if hasSearch {
+		queryCtx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
 	}
 
 	var total int
@@ -82,7 +92,7 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 			JOIN accounts a ON a.id = m.account_id
 			WHERE %s
 		`, condSQL)
-		return s.readDB.QueryRow(countSQL, args...).Scan(&total)
+		return s.readDB.QueryRowContext(queryCtx, countSQL, args...).Scan(&total)
 	}
 	if err := queryCount(whereSQL); err != nil {
 		return nil, 0, err
@@ -114,7 +124,7 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 	`, messageSummaryColumns("m", "a"), whereSQL)
 
 	listArgs := append(append([]any{}, args...), q.Limit, q.Offset)
-	rows, err := s.readDB.Query(listSQL, listArgs...)
+	rows, err := s.readDB.QueryContext(queryCtx, listSQL, listArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -177,7 +187,7 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 
 	if len(msgIDs) > 0 {
 		attSQL := fmt.Sprintf(`
-			SELECT id, message_id, part_id, encoding, filename, content_type, content_id, is_inline, size, local_path
+			SELECT id, message_id, remote_att_id, part_id, encoding, filename, content_type, content_id, is_inline, size, local_path
 			FROM attachments
 			WHERE message_id IN (%s)
 			ORDER BY id ASC
@@ -189,7 +199,7 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 				var a Attachment
 				var inline int
 				if scanErr := attRows.Scan(
-					&a.ID, &a.MessageID, &a.PartID, &a.Encoding, &a.Filename,
+					&a.ID, &a.MessageID, &a.RemoteAttID, &a.PartID, &a.Encoding, &a.Filename,
 					&a.ContentType, &a.ContentID, &inline, &a.Size, &a.LocalPath,
 				); scanErr == nil {
 					a.IsInline = inline != 0
@@ -197,6 +207,8 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 					if idx, ok := idxByID[a.MessageID]; ok {
 						a.AccountID = items[idx].AccountID
 						a.MessageUID = items[idx].UID
+						a.Transport = items[idx].Transport
+						a.MessageRemoteID = items[idx].RemoteID
 						allAttsByMsg[a.MessageID] = append(allAttsByMsg[a.MessageID], a)
 						if !a.IsInline {
 							items[idx].Attachments = append(items[idx].Attachments, a)
@@ -239,6 +251,8 @@ type replyCandidate struct {
 	ReceivedAt     time.Time
 	HasAttachments bool
 	Attachments    []Attachment
+	Transport      string
+	RemoteID       string
 }
 
 func parseHeaderMessageIDTokens(raw string) []string {
@@ -440,7 +454,7 @@ func (s *Store) populateChatReplyPreviews(items []ChatBubbleMessage) {
 				&c.ID, &c.AccountID, &c.AccountEmail, &c.AccountName,
 				&uid, &remoteUID, &c.MessageID, &c.Subject,
 				&c.FromName, &c.FromAddress, &toAddr, &c.Direction,
-				&c.Snippet, &c.ReceivedAt, &hasAtt,
+				&c.Snippet, &c.ReceivedAt, &hasAtt, &c.Transport, &c.RemoteID,
 			); err != nil {
 				continue
 			}
@@ -472,7 +486,7 @@ func (s *Store) populateChatReplyPreviews(items []ChatBubbleMessage) {
 				m.id, m.account_id, a.email, a.display_name,
 				m.uid, m.remote_uid, m.message_id, m.subject,
 				m.from_name, m.from_address, m.to_address, m.direction,
-				m.snippet, m.received_at, m.has_attachments
+				m.snippet, m.received_at, m.has_attachments, COALESCE(m.transport, 'imap'), COALESCE(m.remote_id, '')
 			FROM messages m
 			JOIN accounts a ON a.id = m.account_id
 			WHERE m.is_deleted = 0
@@ -505,7 +519,7 @@ func (s *Store) populateChatReplyPreviews(items []ChatBubbleMessage) {
 					m.id, m.account_id, a.email, a.display_name,
 					m.uid, m.remote_uid, m.message_id, m.subject,
 					m.from_name, m.from_address, m.to_address, m.direction,
-					m.snippet, m.received_at, m.has_attachments
+					m.snippet, m.received_at, m.has_attachments, COALESCE(m.transport, 'imap'), COALESCE(m.remote_id, '')
 				FROM messages m
 				JOIN accounts a ON a.id = m.account_id
 				WHERE m.is_deleted = 0
@@ -543,7 +557,7 @@ func (s *Store) populateChatReplyPreviews(items []ChatBubbleMessage) {
 
 	if len(remoteAttMsgIDs) > 0 {
 		attSQL := fmt.Sprintf(`
-			SELECT id, message_id, part_id, encoding, filename, content_type, content_id, is_inline, size, local_path
+			SELECT id, message_id, remote_att_id, part_id, encoding, filename, content_type, content_id, is_inline, size, local_path
 			FROM attachments
 			WHERE message_id IN (%s) AND is_inline = 0
 			ORDER BY id ASC
@@ -553,7 +567,7 @@ func (s *Store) populateChatReplyPreviews(items []ChatBubbleMessage) {
 				var a Attachment
 				var inline int
 				if scanErr := attRows.Scan(
-					&a.ID, &a.MessageID, &a.PartID, &a.Encoding, &a.Filename,
+					&a.ID, &a.MessageID, &a.RemoteAttID, &a.PartID, &a.Encoding, &a.Filename,
 					&a.ContentType, &a.ContentID, &inline, &a.Size, &a.LocalPath,
 				); scanErr == nil {
 					a.IsInline = inline != 0
@@ -561,6 +575,8 @@ func (s *Store) populateChatReplyPreviews(items []ChatBubbleMessage) {
 					if rc, ok := remoteByID[a.MessageID]; ok {
 						a.AccountID = rc.AccountID
 						a.MessageUID = rc.UID
+						a.Transport = rc.Transport
+						a.MessageRemoteID = rc.RemoteID
 						rc.Attachments = append(rc.Attachments, a)
 					}
 				}
@@ -599,12 +615,15 @@ func (s *Store) MarkSenderRead(senderKey string, accountID int64) ([]MessageFlag
 	query := fmt.Sprintf(`
 		SELECT m.id
 		FROM messages m
+		JOIN accounts a ON a.id = m.account_id
 		WHERE m.is_deleted = 0 AND m.is_read = 0 AND (%s) = ?
 	`, SenderKeyExpr)
 	args := []any{key}
 	if accountID > 0 {
 		query += " AND m.account_id = ?"
 		args = append(args, accountID)
+	} else {
+		query += " AND a.exclude_from_unified = 0"
 	}
 
 	rows, err := s.readDB.Query(query, args...)
@@ -668,11 +687,14 @@ func (s *Store) MarkSendersRead(senderKeys []string, accountID int64) ([]Message
 		query := fmt.Sprintf(`
 			SELECT m.id
 			FROM messages m
+			JOIN accounts a ON a.id = m.account_id
 			WHERE m.is_deleted = 0 AND m.is_read = 0 AND m.direction != 'outbound' AND (%s) IN (%s)
 		`, SenderKeyExpr, strings.Join(placeholders, ","))
 		if accountID > 0 {
 			query += " AND m.account_id = ?"
 			args = append(args, accountID)
+		} else {
+			query += " AND a.exclude_from_unified = 0"
 		}
 		rows, err := s.readDB.Query(query, args...)
 		if err != nil {
@@ -708,7 +730,7 @@ func (s *Store) MarkOTPRead(accountID int64) ([]MessageFlagTarget, error) {
 	if accountID > 0 {
 		rows, err = s.readDB.Query(`SELECT id FROM messages WHERE account_id = ? AND is_deleted = 0 AND is_read = 0 AND otp_code != ''`, accountID)
 	} else {
-		rows, err = s.readDB.Query(`SELECT id FROM messages WHERE is_deleted = 0 AND is_read = 0 AND otp_code != ''`)
+		rows, err = s.readDB.Query(`SELECT m.id FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.is_deleted = 0 AND m.is_read = 0 AND m.otp_code != '' AND a.exclude_from_unified = 0`)
 	}
 	if err != nil {
 		return nil, err

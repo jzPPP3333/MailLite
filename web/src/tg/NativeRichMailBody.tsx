@@ -1,7 +1,9 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Loader2 } from 'lucide-react';
+import DOMPurify from 'dompurify';
 import type { Attachment } from '../api/client';
 import { installHostLinkInterceptor } from '../platform/bridge';
+import { stripTrackingParamsPreservingOrder } from '../utils/trackingStrip';
 import type { ResolvedTheme } from '../theme';
 import {
   PANE_TRANSITION_SETTLED_EVENT,
@@ -20,14 +22,17 @@ import {
 import { resolveStableRichCollapseState } from '../utils/tgScrollState';
 import {
   adaptCssDeclarationsForDark,
-  isOwnInlineAttachmentUrl,
+  buildMailDOMPurifyConfig,
   parseSimpleCssColor,
   remapColorForDark,
+  resolveRemoteImageSource,
   sanitizeCssValueUrls,
   sanitizeMailStyleSheet,
+  sanitizeMailStyleSheetNativeCSSOM,
   sanitizeSrcset,
   splitCssDeclarations,
   stripCssAtImports,
+  type RemoteImageRenderStats,
 } from './mailCssSanitizer';
 import {
   ORIG_PAPER_BASE_FONT_PX,
@@ -190,13 +195,11 @@ function resolveSafeImgSrc(
   raw: string,
   messageId: number,
   cidMap: Map<string, number>,
-  allowRemoteImages: boolean
-): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-
-  if (/^cid:/i.test(trimmed)) {
-    const cidKey = trimmed
+  mode: 'strict' | 'smart' | 'always' | 'proxy',
+  attrs: { width?: string | null; height?: string | null; style?: string | null }
+): RemoteImageRenderStats {
+  return resolveRemoteImageSource(raw, messageId, mode, attrs, (cidRaw) => {
+    const cidKey = cidRaw
       .slice(4)
       .trim()
       .replace(/^[<\s]+|[>\s]+$/g, '')
@@ -205,27 +208,8 @@ function resolveSafeImgSrc(
     if (attId && messageId > 0) {
       return `/api/messages/${messageId}/attachments/${attId}?inline=1`;
     }
-    return BLANK_PIXEL_URI;
-  }
-
-  if (isOwnInlineAttachmentUrl(trimmed, messageId)) {
-    return trimmed;
-  }
-
-  if (
-    /^data:image\/(?:png|jpe?g|gif|webp|bmp|x-icon|vnd\.microsoft\.icon);/i.test(
-      trimmed
-    )
-  ) {
-    return trimmed;
-  }
-
-  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('//')) {
-    const normalized = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
-    return allowRemoteImages ? normalized : BLANK_PIXEL_URI;
-  }
-
-  return '';
+    return '';
+  });
 }
 
 function isOpaqueComputedBg(bgColor: string): boolean {
@@ -903,7 +887,14 @@ export interface NativeRichMailBodyProps {
   variant?: 'rich' | 'original';
   attachments?: Attachment[];
   resolvedTheme: ResolvedTheme;
-  allowRemoteImages: boolean;
+  allowRemoteImages?: boolean;
+  remoteImageMode?: 'strict' | 'smart' | 'always' | 'proxy';
+  onRemoteMediaStats?: (stats: {
+    externalTotal: number;
+    externalLoaded: number;
+    trackersBlocked: number;
+    viaProxy: boolean;
+  }) => void;
   collapsible?: boolean;
   expanded?: boolean;
   forceCollapsible?: boolean;
@@ -925,6 +916,8 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
   attachments,
   resolvedTheme,
   allowRemoteImages,
+  remoteImageMode,
+  onRemoteMediaStats,
   collapsible = true,
   expanded = true,
   forceCollapsible = false,
@@ -940,6 +933,13 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
 }) => {
   const prioritizeImagesRef = useRef(prioritizeImages);
   prioritizeImagesRef.current = prioritizeImages;
+  const onRemoteMediaStatsRef = useRef(onRemoteMediaStats);
+  onRemoteMediaStatsRef.current = onRemoteMediaStats;
+  const effectiveRemoteImageMode: 'strict' | 'smart' | 'always' | 'proxy' =
+    remoteImageMode ?? (allowRemoteImages === false ? 'strict' : 'smart');
+  const allowRemoteCss =
+    effectiveRemoteImageMode === 'smart' || effectiveRemoteImageMode === 'always';
+  const allowRemoteImagesFlag = effectiveRemoteImageMode !== 'strict';
   const hostRef = useRef<HTMLDivElement | null>(null);
   const measureTargetRef = useRef<HTMLDivElement | null>(null);
   const onContentResizeRef = useRef(onContentResize);
@@ -965,11 +965,11 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         messageId,
         variant,
         resolvedTheme,
-        allowRemoteImages,
+        allowRemoteImages: allowRemoteImagesFlag,
         htmlLength: (html || '').length,
         collapseMaxHeight,
       }),
-    [messageId, variant, resolvedTheme, allowRemoteImages, html, collapseMaxHeight]
+    [messageId, variant, resolvedTheme, allowRemoteImagesFlag, html, collapseMaxHeight]
   );
   const collapseCacheKeyRef = useRef(collapseCacheKey);
   collapseCacheKeyRef.current = collapseCacheKey;
@@ -1015,21 +1015,30 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
 
     const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
     const parser = new DOMParser();
-    const parsedDoc = parser.parseFromString(html || '', 'text/html');
+    const purifiedHtml = DOMPurify.sanitize(html || '', buildMailDOMPurifyConfig());
+    const parsedDoc = parser.parseFromString(purifiedHtml, 'text/html');
 
     const collectedStyles: string[] = [];
     parsedDoc.querySelectorAll('style').forEach((styleNode) => {
-      const safeCss = sanitizeMailStyleSheet(
-        styleNode.textContent || '',
-        messageId,
-        allowRemoteImages,
-        adaptDarkColors
+      const safeCss = sanitizeMailStyleSheetNativeCSSOM(
+        sanitizeMailStyleSheet(
+          styleNode.textContent || '',
+          messageId,
+          allowRemoteCss,
+          adaptDarkColors
+        )
       );
       if (safeCss.trim()) {
         collectedStyles.push(safeCss);
       }
     });
 
+    const remoteMediaStats = {
+      externalTotal: 0,
+      externalLoaded: 0,
+      trackersBlocked: 0,
+      viaProxy: false,
+    };
     const initialCanvasLum = adaptDarkColors ? 0.13 : 0.96;
     let seenImgCount = 0;
 
@@ -1065,6 +1074,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       let hasExplicitColor = false;
       let hasRemappedLightBgAttr = false;
       let pendingColorAttr: string | null = null;
+      let srcsetCleared = false;
 
       // 先处理 bgcolor 属性，确立元素基础背景亮度，供后续 style 与子节点继承使用
       const rawBgAttr = el.getAttribute('bgcolor');
@@ -1105,7 +1115,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
           let safeStyle = sanitizeCssValueUrls(
             val,
             messageId,
-            allowRemoteImages
+            allowRemoteCss
           );
           if (adaptDarkColors && safeStyle.trim()) {
             const inspected = inspectInlineBgAndAdaptStyle(
@@ -1126,25 +1136,49 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
 
         if (targetTag === 'a' && name === 'href') {
           if (isSafeLinkHref(val)) {
-            const trimmedHref = val.trim();
+            const trimmedHref = stripTrackingParamsPreservingOrder(val.trim());
             cleanEl.setAttribute('href', trimmedHref);
             if (!trimmedHref.startsWith('#')) {
               cleanEl.setAttribute('target', '_blank');
               cleanEl.setAttribute('rel', 'noopener noreferrer');
+              cleanEl.setAttribute('referrerpolicy', 'no-referrer');
             }
           }
           continue;
         }
 
-        if (targetTag === 'img' && name === 'src') {
-          const safeSrc = resolveSafeImgSrc(
+        if ((targetTag === 'img' || targetTag === 'source') && name === 'src') {
+          const decision = resolveSafeImgSrc(
             val,
             messageId,
             cidMap,
-            allowRemoteImages
+            effectiveRemoteImageMode,
+            {
+              width: el.getAttribute('width'),
+              height: el.getAttribute('height'),
+              style: el.getAttribute('style'),
+            }
           );
-          if (safeSrc) {
-            cleanEl.setAttribute('src', safeSrc);
+          if (decision.external) {
+            remoteMediaStats.externalTotal++;
+            if (decision.trackingBlocked) remoteMediaStats.trackersBlocked++;
+            if (decision.proxied) remoteMediaStats.viaProxy = true;
+            if (
+              (effectiveRemoteImageMode === 'smart' ||
+                effectiveRemoteImageMode === 'always' ||
+                effectiveRemoteImageMode === 'proxy') &&
+              !decision.trackingBlocked &&
+              decision.src &&
+              !decision.dropped
+            ) {
+              remoteMediaStats.externalLoaded++;
+            }
+          }
+          if (decision.clearedSrcset) {
+            srcsetCleared = true;
+          }
+          if (decision.src) {
+            cleanEl.setAttribute('src', decision.src);
           }
           continue;
         }
@@ -1153,7 +1187,11 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
           (targetTag === 'img' || targetTag === 'source') &&
           name === 'srcset'
         ) {
-          const safeSet = sanitizeSrcset(val, allowRemoteImages);
+          if (srcsetCleared) continue;
+          const allowSrcset =
+            effectiveRemoteImageMode === 'smart' ||
+            effectiveRemoteImageMode === 'always';
+          const safeSet = sanitizeSrcset(val, allowSrcset);
           if (safeSet) {
             cleanEl.setAttribute('srcset', safeSet);
           }
@@ -1384,14 +1422,14 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       parsedDoc.documentElement,
       scrollWrap,
       messageId,
-      allowRemoteImages,
+      allowRemoteCss,
       adaptDarkColors
     );
     const bodyZeroSpacing = applyRootElementAttrs(
       parsedDoc.body,
       bodyContainer,
       messageId,
-      allowRemoteImages,
+      allowRemoteCss,
       adaptDarkColors
     );
 
@@ -1456,6 +1494,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       }
     }
 
+    onRemoteMediaStatsRef.current?.({ ...remoteMediaStats });
     measureTargetRef.current = scrollWrap;
 
     let lastFittedAvailWidth = -1;
@@ -1833,7 +1872,9 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     html,
     messageId,
     cidMap,
-    allowRemoteImages,
+    allowRemoteImagesFlag,
+    effectiveRemoteImageMode,
+    allowRemoteCss,
     resolvedTheme,
     isOriginalPaper,
     adaptDarkColors,

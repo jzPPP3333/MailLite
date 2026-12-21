@@ -3289,6 +3289,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
             ) || null
           }
           customFolders={customFolders}
+          accounts={accounts}
           onClose={() => setMsgCtxMenu(null)}
           onOpenMessage={onSelectMessage}
           onReply={onReplyMessage}

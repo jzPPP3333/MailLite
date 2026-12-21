@@ -186,6 +186,7 @@ func TestLegacyAccountsMigrationBackfillsSortOrder(t *testing.T) {
 		t.Fatalf("打开测试连接失败: %v", err)
 	}
 	_, err = legacyConn.Exec(`
+		PRAGMA user_version = 0;
 		PRAGMA foreign_keys = OFF;
 		DROP TABLE accounts;
 		CREATE TABLE accounts (
@@ -646,7 +647,7 @@ func TestFullSyncStateSyncedUIDSetAndSenderKeyBackfill(t *testing.T) {
 	if err != nil {
 		t.Fatalf("打开测试连接失败: %v", err)
 	}
-	_, _ = rawConn.Exec(`UPDATE messages SET sender_key = ''`)
+	_, _ = rawConn.Exec(`PRAGMA user_version = 0; UPDATE messages SET sender_key = ''`)
 	_ = rawConn.Close()
 
 	reopened, err := Open(dbFile, vault)
@@ -859,6 +860,7 @@ func TestSenderCategoriesBatchPrefsAndTriagePlan(t *testing.T) {
 		t.Fatalf("打开旧表测试连接失败: %v", err)
 	}
 	_, err = legacyConn.Exec(`
+		PRAGMA user_version = 0;
 		DROP TABLE sender_prefs;
 		CREATE TABLE sender_prefs (
 			sender_key TEXT PRIMARY KEY,
@@ -1344,6 +1346,27 @@ func TestBackfillOTPBatchedPagination(t *testing.T) {
 		t.Fatalf("重新打开并分批回填失败: %v", err)
 	}
 	defer reopened.Close()
+	reopened.StartBackgroundBackfill()
+
+	// 大表（>200 行）由后台休眠协程渐进回填，等待其全部完成后再校验
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		ready := true
+		for _, idx := range []int{0, 199, 200, totalCount - 1} {
+			got, gErr := reopened.GetMessage(ids[idx])
+			if gErr != nil || got.OTPCode != fmt.Sprintf("%06d", 300000+idx+1) {
+				ready = false
+				break
+			}
+		}
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("后台分批回填超时未完成")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 
 	// 抽查首批、跨批边界（第 200、201 封）及尾批邮件均已修复
 	for _, idx := range []int{0, 199, 200, totalCount - 1} {
@@ -2605,6 +2628,7 @@ func TestOutboundDedupeForRewrittenMessageIDAndStartupMigration(t *testing.T) {
 	legacyPrefixedID := "99BBCCDD11223344+" + legacyOrigID
 	legacyTime := now.Add(10 * time.Minute)
 	_, err = rawDB.Exec(`
+		PRAGMA user_version = 0;
 		INSERT INTO messages (
 			account_id, mailbox, uid, remote_uid, message_id, subject, from_name, from_address,
 			to_address, in_reply_to, references_header, sender_key, received_at, snippet, text_body,
@@ -3091,5 +3115,497 @@ func TestMarkQueryReadLargeCustomFolderChunking(t *testing.T) {
 	outsideMsg, err := st.GetMessage(outsideID)
 	if err != nil || outsideMsg.IsRead {
 		t.Fatalf("分组外邮件不应被误标为已读: msg=%+v err=%v", outsideMsg, err)
+	}
+}
+
+func TestSchemaMigrationV2IdempotentFastPath(t *testing.T) {
+	dir := t.TempDir()
+	dbFile := filepath.Join(dir, "migration_v2.db")
+	vault := mustTestVault(t, dir)
+
+	st, err := Open(dbFile, vault)
+	if err != nil {
+		t.Fatalf("首次打开失败: %v", err)
+	}
+
+	var uv int
+	if err := st.writeDB.QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil || uv != currentSchemaVersion {
+		t.Fatalf("迁移后 user_version 应为 %d，实际 %d err=%v", currentSchemaVersion, uv, err)
+	}
+	checkCol := func(table, col string) {
+		t.Helper()
+		rows, qErr := st.readDB.Query(`PRAGMA table_info(` + table + `)`)
+		if qErr != nil {
+			t.Fatalf("读取表 %s 结构失败: %v", table, qErr)
+		}
+		defer rows.Close()
+		found := false
+		for rows.Next() {
+			var cid, notnull, pk int
+			var name, ctype string
+			var dflt any
+			if rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk) == nil && name == col {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("缺少列 %s.%s", table, col)
+		}
+	}
+	for _, c := range [][2]string{
+		{"messages", "transport"}, {"messages", "remote_id"}, {"messages", "delivered_to"},
+		{"attachments", "remote_att_id"},
+		{"account_folder_cursors", "delta_token"}, {"account_folder_cursors", "next_link"},
+		{"accounts", "preferred_transport"}, {"accounts", "sync_days_limit"},
+		{"accounts", "exclude_from_unified"}, {"accounts", "pause_background_poll"},
+		{"accounts", "group_name"}, {"accounts", "accent_color"},
+		{"accounts", "catchall_domain"}, {"accounts", "default_signature"},
+	} {
+		checkCol(c[0], c[1])
+	}
+	var idxCnt int
+	if err := st.readDB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_messages_remote_id','idx_messages_delivered_to')`).Scan(&idxCnt); err != nil || idxCnt != 2 {
+		t.Fatalf("双轨索引未完整创建: idxCnt=%d err=%v", idxCnt, err)
+	}
+	_ = st.Close()
+
+	// 已升级库再次冷启动直接命中 user_version 快速返回，不重复执行 v1 全量 ensureColumn
+	started := time.Now()
+	reopened, err := Open(dbFile, vault)
+	if err != nil {
+		t.Fatalf("已升级库二次打开失败: %v", err)
+	}
+	defer reopened.Close()
+	if elapsed := time.Since(started); elapsed > 150*time.Millisecond {
+		t.Fatalf("已升级库冷启动迁移探针过慢: %v", elapsed)
+	}
+	if err := reopened.writeDB.QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil || uv != currentSchemaVersion {
+		t.Fatalf("二次打开 user_version 漂移: %d err=%v", uv, err)
+	}
+}
+
+func TestGraphDualTrackIdsAndPolymorphicFlagTargets(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "graph_dual.db"), mustTestVault(t, dir))
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email: "dual@example.com", Provider: "custom", IMAPHost: "imap.example.com", IMAPPort: 993, Password: "password123456",
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+
+	imapID, inserted, err := st.SaveMessage(MessageInsert{
+		AccountID: acc.ID, Mailbox: "INBOX", UID: 42,
+		MessageID: "<legacy-graph@example.com>", Subject: "历史 IMAP 邮件",
+		FromAddress: "billing@example.com", ToAddress: "dual@example.com",
+		ReceivedAt: time.Now().Add(-time.Hour),
+		Attachments: []Attachment{
+			{PartID: "2", Encoding: "base64", Filename: "invoice.pdf", ContentType: "application/pdf", Size: 2048},
+		},
+	})
+	if err != nil || !inserted {
+		t.Fatalf("保存历史 IMAP 邮件失败: id=%d inserted=%v err=%v", imapID, inserted, err)
+	}
+
+	// 同账号 Graph 同步回拉相同 Internet-Message-ID：应原地绑定升级而非新增重复行，并补绑附件 remote_att_id
+	upgradedID, inserted, err := st.SaveMessage(MessageInsert{
+		AccountID: acc.ID, Mailbox: "Inbox", UID: 0, Transport: "graph",
+		RemoteID: "AAMk-remote-0001", MessageID: "<LEGACY-GRAPH@example.com>",
+		Subject: "历史 IMAP 邮件", FromAddress: "billing@example.com", ToAddress: "dual@example.com",
+		DeliveredTo: "alias@example.com", ReceivedAt: time.Now().Add(-time.Hour),
+		Attachments: []Attachment{
+			{PartID: "2", Encoding: "base64", Filename: "invoice.pdf", ContentType: "application/pdf", Size: 2048, RemoteAttID: "att-remote-0001"},
+		},
+	})
+	if err != nil || inserted || upgradedID != imapID {
+		t.Fatalf("Graph 原地升级异常: id=%d want=%d inserted=%v err=%v", upgradedID, imapID, inserted, err)
+	}
+	detail, err := st.GetMessage(imapID)
+	if err != nil {
+		t.Fatalf("GetMessage 失败: %v", err)
+	}
+	if detail.Transport != "graph" || detail.RemoteID != "AAMk-remote-0001" || detail.DeliveredTo != "alias@example.com" {
+		t.Fatalf("原地升级字段异常: %+v", detail.MessageSummary)
+	}
+	if len(detail.Attachments) != 1 || detail.Attachments[0].RemoteAttID != "att-remote-0001" ||
+		detail.Attachments[0].Transport != "graph" || detail.Attachments[0].MessageRemoteID != "AAMk-remote-0001" {
+		t.Fatalf("附件双轨字段未补齐: %+v", detail.Attachments)
+	}
+
+	// 全新 Graph 邮件 UID=0 自动分配账号专属负数 UID；同 remote_id 再次写入幂等跳过
+	g1ID, inserted, err := st.SaveMessage(MessageInsert{
+		AccountID: acc.ID, UID: 0, Transport: "graph", RemoteID: "AAMk-remote-0002",
+		MessageID: "<graph-new-2@example.com>", Subject: "Graph 新邮件", FromAddress: "sender@graph.example",
+		ToAddress: "dual@example.com", DeliveredTo: "dual-alias@example.com", ReceivedAt: time.Now(),
+		Attachments: []Attachment{{PartID: "1", Encoding: "base64", Filename: "doc.pdf", ContentType: "application/pdf", Size: 99, RemoteAttID: "att-remote-0002"}},
+	})
+	if err != nil || !inserted || g1ID <= 0 {
+		t.Fatalf("保存全新 Graph 邮件失败: id=%d inserted=%v err=%v", g1ID, inserted, err)
+	}
+	g1Detail, err := st.GetMessage(g1ID)
+	if err != nil || g1Detail.Transport != "graph" || g1Detail.RemoteID != "AAMk-remote-0002" || g1Detail.DeliveredTo != "dual-alias@example.com" {
+		t.Fatalf("全新 Graph 邮件字段异常: %+v err=%v", g1Detail, err)
+	}
+	var g1RawUID int64
+	_ = st.readDB.QueryRow(`SELECT uid FROM messages WHERE id = ?`, g1ID).Scan(&g1RawUID)
+	if g1RawUID >= 0 {
+		t.Fatalf("全新 Graph 邮件应分配负数 UID，实际 %d", g1RawUID)
+	}
+	if _, insertedAgain, err := st.SaveMessage(MessageInsert{
+		AccountID: acc.ID, UID: 0, Transport: "graph", RemoteID: "AAMk-remote-0002",
+		MessageID: "<graph-new-2@example.com>", Subject: "Graph 新邮件", ReceivedAt: time.Now(),
+	}); err != nil || insertedAgain {
+		t.Fatalf("相同 remote_id 重复写入应幂等跳过: inserted=%v err=%v", insertedAgain, err)
+	}
+	g2ID, inserted, err := st.SaveMessage(MessageInsert{
+		AccountID: acc.ID, UID: 0, Transport: "graph", RemoteID: "AAMk-remote-0003",
+		MessageID: "<graph-new-3@example.com>", Subject: "Graph 新邮件 3", FromAddress: "sender@graph.example",
+		ToAddress: "dual@example.com", ReceivedAt: time.Now(),
+	})
+	if err != nil || !inserted {
+		t.Fatalf("保存第二封 Graph 邮件失败: %v", err)
+	}
+	g2Detail, _ := st.GetMessage(g2ID)
+	var g2RawUID int64
+	_ = st.readDB.QueryRow(`SELECT uid FROM messages WHERE id = ?`, g2ID).Scan(&g2RawUID)
+	if g2RawUID >= 0 || g2RawUID >= g1RawUID || g2Detail.RemoteID != "AAMk-remote-0003" {
+		t.Fatalf("Graph 递减负数 UID 分配异常: g1=%d g2=%d", g1RawUID, g2RawUID)
+	}
+
+	// IMAP 邮件 + Graph 邮件混合批量标已读，返回多态 MessageFlagTarget
+	imapOnlyID, _, err := st.SaveMessage(MessageInsert{
+		AccountID: acc.ID, Mailbox: "INBOX", UID: 77, MessageID: "<imap-only@example.com>",
+		Subject: "IMAP 普通邮件", FromAddress: "imap@example.com", ToAddress: "dual@example.com", ReceivedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("保存 IMAP 普通邮件失败: %v", err)
+	}
+	targets, err := st.SetMessagesRead([]int64{g1ID, imapOnlyID}, true)
+	if err != nil || len(targets) != 2 {
+		t.Fatalf("SetMessagesRead 多态目标异常: targets=%+v err=%v", targets, err)
+	}
+	var sawGraph, sawIMAP bool
+	for _, tg := range targets {
+		if tg.Transport == "graph" && tg.RemoteID == "AAMk-remote-0002" && tg.AccountID == acc.ID && tg.Mailbox == "INBOX" {
+			sawGraph = true
+		}
+		if tg.Transport == "imap" && tg.UID == 77 && tg.RemoteID == "" && tg.AccountID == acc.ID {
+			sawIMAP = true
+		}
+	}
+	if !sawGraph || !sawIMAP {
+		t.Fatalf("多态目标未同时覆盖 Graph 与 IMAP: %+v", targets)
+	}
+}
+
+func TestSaveMessagesBatchAtomicSingleTransaction(t *testing.T) {
+	dir := t.TempDir()
+	dbFile := filepath.Join(dir, "batch.db")
+	st, err := Open(dbFile, mustTestVault(t, dir))
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+	acc, err := st.CreateAccount(AccountInput{Email: "batch@example.com", Provider: "gmail", IMAPHost: "imap.gmail.com", IMAPPort: 993, Password: "password123456"})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+
+	now := time.Now()
+	items := []MessageInsert{
+		{AccountID: acc.ID, UID: 0, Transport: "graph", RemoteID: "batch-r1", MessageID: "<batch-r1@example.com>", Subject: "一", FromAddress: "a@example.com", ToAddress: "batch@example.com", DeliveredTo: "alias@example.com", ReceivedAt: now,
+			Attachments: []Attachment{{PartID: "1", Filename: "a.txt", Size: 1, RemoteAttID: "att-r1"}}},
+		{AccountID: acc.ID, UID: 0, Transport: "graph", RemoteID: "batch-r1", MessageID: "<batch-r1@example.com>", Subject: "一（重复）", FromAddress: "a@example.com", ToAddress: "batch@example.com", ReceivedAt: now},
+		{AccountID: acc.ID, UID: 0, Transport: "graph", RemoteID: "batch-r2", MessageID: "<batch-r2@example.com>", Subject: "二", FromAddress: "b@example.com", ToAddress: "batch@example.com", ReceivedAt: now},
+		{AccountID: acc.ID, UID: 100, Mailbox: "INBOX", MessageID: "<batch-imap-100@example.com>", Subject: "三", FromAddress: "c@example.com", ToAddress: "batch@example.com", ReceivedAt: now},
+		{AccountID: acc.ID, UID: 100, Mailbox: "INBOX", MessageID: "<batch-imap-100@example.com>", Subject: "三（重复）", FromAddress: "c@example.com", ToAddress: "batch@example.com", ReceivedAt: now},
+	}
+	ids, summaries, err := st.SaveMessagesBatch(items)
+	if err != nil {
+		t.Fatalf("SaveMessagesBatch 失败: %v", err)
+	}
+	if len(ids) != 3 || len(summaries) != 3 {
+		t.Fatalf("批量保存应只返回 3 条真正新插入结果: ids=%v summaries=%d", ids, len(summaries))
+	}
+	for i := range ids {
+		if summaries[i].ID != ids[i] {
+			t.Fatalf("摘要顺序/ID 不匹配: idx=%d id=%d summary=%d", i, ids[i], summaries[i].ID)
+		}
+	}
+	if summaries[0].Transport != "graph" || summaries[0].RemoteID != "batch-r1" || summaries[0].DeliveredTo != "alias@example.com" {
+		t.Fatalf("Graph 批次摘要字段异常: %+v", summaries[0])
+	}
+	if summaries[2].Transport != "imap" || summaries[2].RemoteID != "" || summaries[2].UID != 100 {
+		t.Fatalf("IMAP 批次摘要字段异常: %+v", summaries[2])
+	}
+	d0, err := st.GetMessage(ids[0])
+	if err != nil || len(d0.Attachments) != 1 || d0.Attachments[0].RemoteAttID != "att-r1" {
+		t.Fatalf("批量保存附件单事务写入异常: %+v err=%v", d0, err)
+	}
+	var count int
+	_ = st.readDB.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&count)
+	if count != 3 {
+		t.Fatalf("批内重复项未去重: count=%d", count)
+	}
+
+	// 任一子项附件写入失败时整个事务必须回滚，不留半截邮件记录
+	triggerConn, err := sqlOpenForTest(dbFile)
+	if err != nil {
+		t.Fatalf("打开失败: %v", err)
+	}
+	if _, err := triggerConn.Exec(`CREATE TRIGGER fail_boom_att BEFORE INSERT ON attachments WHEN NEW.filename = 'boom.txt' BEGIN SELECT RAISE(ABORT, 'boom'); END;`); err != nil {
+		_ = triggerConn.Close()
+		t.Fatalf("创建失败触发器失败: %v", err)
+	}
+	_ = triggerConn.Close()
+	_, _, err = st.SaveMessagesBatch([]MessageInsert{
+		{AccountID: acc.ID, UID: 201, Subject: "应回滚-1", FromAddress: "x@example.com", ToAddress: "batch@example.com", ReceivedAt: now},
+		{AccountID: acc.ID, UID: 202, Subject: "应回滚-2", FromAddress: "x@example.com", ToAddress: "batch@example.com", ReceivedAt: now,
+			Attachments: []Attachment{{PartID: "1", Filename: "boom.txt", Size: 1}}},
+	})
+	if err == nil {
+		t.Fatalf("预期触发事务回滚错误")
+	}
+	_ = st.readDB.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&count)
+	if count != 3 {
+		t.Fatalf("批量事务未原子回滚: count=%d", count)
+	}
+}
+
+func TestExcludeFromUnifiedAcrossGlobalViews(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "exclude_global.db"), mustTestVault(t, dir))
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	accA, err := st.CreateAccount(AccountInput{Email: "a@example.com", Provider: "gmail", IMAPHost: "imap.gmail.com", IMAPPort: 993, Password: "password123456"})
+	if err != nil {
+		t.Fatalf("创建账号 A 失败: %v", err)
+	}
+	exclude := true
+	accB, err := st.CreateAccount(AccountInput{
+		Email: "b@example.com", Provider: "gmail", IMAPHost: "imap.gmail.com", IMAPPort: 993, Password: "password123456",
+		ExcludeFromUnified: &exclude,
+	})
+	if err != nil {
+		t.Fatalf("创建账号 B 失败: %v", err)
+	}
+
+	// 账号 A：alice 发来未读 OTP 邮件；账号 B：alice 发来普通未读、bob 发来未读 OTP（已归档）、carol 发来普通未读
+	a1, _, err := st.SaveMessage(MessageInsert{AccountID: accA.ID, UID: 1, Subject: "A 的 OTP", FromAddress: "alice@example.com", FromName: "Alice", ToAddress: "a@example.com", OTPCode: "111111", ReceivedAt: time.Now()})
+	if err != nil {
+		t.Fatalf("保存 A1 失败: %v", err)
+	}
+	b1, _, _ := st.SaveMessage(MessageInsert{AccountID: accB.ID, UID: 1, Subject: "B 的普通邮件", FromAddress: "alice@example.com", FromName: "Alice", ToAddress: "b@example.com", ReceivedAt: time.Now()})
+	b2, _, _ := st.SaveMessage(MessageInsert{AccountID: accB.ID, UID: 2, Subject: "B 的已归档 OTP", FromAddress: "bob@example.com", FromName: "Bob", ToAddress: "b@example.com", OTPCode: "222222", ReceivedAt: time.Now()})
+	b3, _, _ := st.SaveMessage(MessageInsert{AccountID: accB.ID, UID: 3, Subject: "B 的 carol", FromAddress: "carol@example.com", FromName: "Carol", ToAddress: "b@example.com", ReceivedAt: time.Now()})
+	if b1 == 0 || b2 == 0 || b3 == 0 {
+		t.Fatalf("保存 B 侧邮件失败")
+	}
+	if _, err := st.UpdateSenderPrefsBatch([]string{"bob@example.com"}, "archive"); err != nil {
+		t.Fatalf("归档 bob 失败: %v", err)
+	}
+
+	// 1. 全局邮件列表 / 概览角标排除 B，显式查看 B 仍可见
+	globalList, globalTotal, err := st.ListMessages(MessageQuery{Limit: 50})
+	if err != nil || globalTotal != 1 || len(globalList) != 1 || globalList[0].ID != a1 || globalList[0].AccountExcludeFromUnified {
+		t.Fatalf("全局 ListMessages 未排除 exclude 账号: total=%d list=%+v err=%v", globalTotal, globalList, err)
+	}
+	bList, bTotal, err := st.ListMessages(MessageQuery{AccountID: accB.ID, Limit: 50})
+	if err != nil || bTotal != 3 || len(bList) != 3 {
+		t.Fatalf("显式查看 B 账号应返回 3 封: total=%d err=%v", bTotal, err)
+	}
+	for _, it := range bList {
+		if !it.AccountExcludeFromUnified {
+			t.Fatalf("单账号列表应带 AccountExcludeFromUnified=true: %+v", it)
+		}
+	}
+	aList, _, _ := st.ListMessages(MessageQuery{AccountID: accA.ID, Limit: 50})
+	if len(aList) != 1 || aList[0].AccountExcludeFromUnified {
+		t.Fatalf("A 账号标记异常: %+v", aList)
+	}
+	ovGlobal, err := st.GetOverviewCountsByAccount(0)
+	if err != nil || ovGlobal.Total != 1 || ovGlobal.Unread != 1 || ovGlobal.OTP != 1 {
+		t.Fatalf("全局概览角标未排除 B: %+v err=%v", ovGlobal, err)
+	}
+	ovB, err := st.GetOverviewCountsByAccount(accB.ID)
+	if err != nil || ovB.Total != 3 || ovB.Unread != 3 || ovB.OTP != 1 {
+		t.Fatalf("B 账号概览应独立可见: %+v err=%v", ovB, err)
+	}
+
+	// 2. /tg 会话列表、归档摘要、OTP 摘要、快速分拣计划排除 B
+	globalThreads, globalThreadTotal, err := st.ListSenderThreads(ThreadQuery{Limit: 50})
+	if err != nil || globalThreadTotal != 1 || len(globalThreads) != 1 || globalThreads[0].SenderAddress != "alice@example.com" || globalThreads[0].AccountCount != 1 {
+		t.Fatalf("全局 /tg 会话未排除 B: total=%d threads=%+v err=%v", globalThreadTotal, globalThreads, err)
+	}
+	bThreads, bThreadTotal, _ := st.ListSenderThreads(ThreadQuery{AccountID: accB.ID, Archived: true, Limit: 50})
+	if bThreadTotal != 1 || len(bThreads) != 1 || bThreads[0].SenderAddress != "bob@example.com" {
+		t.Fatalf("归档查询未隔离 B 账号: %+v", bThreads)
+	}
+	bAllThreads, bAllTotal, _ := st.ListSenderThreads(ThreadQuery{AccountID: accB.ID, Limit: 50})
+	if bAllTotal != 2 || len(bAllThreads) != 2 {
+		t.Fatalf("B 主列表应有 alice/carol 两个会话: total=%d %+v", bAllTotal, bAllThreads)
+	}
+	archGlobal, _ := st.GetArchivedSummary(0)
+	if archGlobal.ThreadCount != 0 || archGlobal.UnreadCount != 0 {
+		t.Fatalf("全局归档摘要未排除 B: %+v", archGlobal)
+	}
+	archB, _ := st.GetArchivedSummary(accB.ID)
+	if archB.ThreadCount != 1 {
+		t.Fatalf("B 归档摘要异常: %+v", archB)
+	}
+	otpGlobal, _ := st.GetOTPBotSummary(0)
+	if otpGlobal.TotalCount != 1 || otpGlobal.UnreadCount != 1 {
+		t.Fatalf("全局 OTP 摘要未排除 B: %+v", otpGlobal)
+	}
+	otpB, _ := st.GetOTPBotSummary(accB.ID)
+	if otpB.TotalCount != 1 || otpB.UnreadCount != 1 {
+		t.Fatalf("B OTP 摘要异常: %+v", otpB)
+	}
+	triageGlobal, err := st.GetTGTriagePlan(0)
+	if err != nil || len(triageGlobal.UnreadOTPIDs) != 1 || triageGlobal.UnreadOTPIDs[0] != a1 {
+		t.Fatalf("全局快速分拣计划未排除 B: %+v err=%v", triageGlobal, err)
+	}
+	triageB, err := st.GetTGTriagePlan(accB.ID)
+	if err != nil || len(triageB.UnreadOTPIDs) != 1 || triageB.UnreadOTPIDs[0] != b2 {
+		t.Fatalf("B 快速分拣计划异常: %+v err=%v", triageB, err)
+	}
+	viewGlobal, err := st.QueryTGThreadsView("sender", ThreadQuery{Limit: 50})
+	if err != nil || len(viewGlobal.Senders) != 1 || viewGlobal.OTPBot.TotalCount != 1 || viewGlobal.Archived.ThreadCount != 0 {
+		t.Fatalf("QueryTGThreadsView 全局视图未排除 B: %+v err=%v", viewGlobal, err)
+	}
+
+	// 3. 全局聊天流 / 批量已读排除 B
+	globalChat, chatTotal, err := st.ListChatMessages(ChatMessageQuery{Limit: 50})
+	if err != nil || chatTotal != 1 || len(globalChat) != 1 || globalChat[0].ID != a1 {
+		t.Fatalf("全局聊天流未排除 B: total=%d items=%+v err=%v", chatTotal, globalChat, err)
+	}
+	bChat, bChatTotal, _ := st.ListChatMessages(ChatMessageQuery{AccountID: accB.ID, Limit: 50})
+	if bChatTotal != 3 || len(bChat) != 3 {
+		t.Fatalf("B 账号聊天流异常: total=%d", bChatTotal)
+	}
+	if _, err := st.MarkSenderRead("alice@example.com", 0); err != nil {
+		t.Fatalf("全局 MarkSenderRead 失败: %v", err)
+	}
+	if d, _ := st.GetMessage(b1); d.IsRead {
+		t.Fatalf("全局 MarkSenderRead 不应误标 exclude 账号 B 的邮件")
+	}
+	if _, err := st.MarkOTPRead(0); err != nil {
+		t.Fatalf("全局 MarkOTPRead 失败: %v", err)
+	}
+	if d, _ := st.GetMessage(b2); d.IsRead {
+		t.Fatalf("全局 MarkOTPRead 不应误标 exclude 账号 B 的 OTP")
+	}
+	if _, err := st.MarkAllRead(0); err != nil {
+		t.Fatalf("全局 MarkAllRead 失败: %v", err)
+	}
+	for _, id := range []int64{b1, b2, b3} {
+		if d, _ := st.GetMessage(id); d.IsRead {
+			t.Fatalf("全局 MarkAllRead 不应误标 exclude 账号 B 邮件 id=%d", id)
+		}
+	}
+	if d, _ := st.GetMessage(a1); !d.IsRead {
+		t.Fatalf("全局批量已读应正常标记 A 账号邮件")
+	}
+}
+
+func TestAccountSettingsNormalizationBackupAndFolderCursor(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "settings_backup.db"), mustTestVault(t, dir))
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	pref := " GRAPH "
+	syncDays := -7
+	exclude := true
+	pause := true
+	group := "  工作邮箱  "
+	accent := " #336699 "
+	catchall := " @Corp.Example.COM "
+	sig := "Best regards,\nTeam"
+	acc, err := st.CreateAccount(AccountInput{
+		Email: "settings@example.com", Provider: "custom", IMAPHost: "imap.example.com", IMAPPort: 993, Password: "password123456",
+		PreferredTransport: &pref, SyncDaysLimit: &syncDays, ExcludeFromUnified: &exclude, PauseBackgroundPoll: &pause,
+		GroupName: &group, AccentColor: &accent, CatchallDomain: &catchall, DefaultSignature: &sig,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+	if acc.PreferredTransport != "graph" || acc.SyncDaysLimit != 0 || !acc.ExcludeFromUnified || !acc.PauseBackgroundPoll ||
+		acc.GroupName != "工作邮箱" || acc.AccentColor != "#336699" || acc.CatchallDomain != "corp.example.com" || acc.DefaultSignature != sig {
+		t.Fatalf("账号设置规范化异常: %+v", acc)
+	}
+
+	// 局部更新保留未传字段；非法值归一化为 auto / 0 / 去 @ 小写
+	badPref := "pop3"
+	newCatchall := "@Mail.Example.ORG"
+	newSig := "New Sign"
+	updated, err := st.UpdateAccount(acc.ID, AccountInput{PreferredTransport: &badPref, CatchallDomain: &newCatchall, DefaultSignature: &newSig})
+	if err != nil {
+		t.Fatalf("UpdateAccount 失败: %v", err)
+	}
+	if updated.PreferredTransport != "auto" || updated.CatchallDomain != "mail.example.org" || updated.DefaultSignature != newSig ||
+		!updated.ExcludeFromUnified || !updated.PauseBackgroundPoll || updated.GroupName != "工作邮箱" || updated.AccentColor != "#336699" {
+		t.Fatalf("局部更新/非法归一化异常: %+v", updated)
+	}
+
+	// 备份导出与跨实例还原完整保留 8 个新字段
+	pass := "BackupPass#2026"
+	envelope, _, err := st.exportEncryptedBackupWithIter(pass, "v1.4.0-m1", nil, crypto.MinBackupKDFIter)
+	if err != nil {
+		t.Fatalf("导出备份失败: %v", err)
+	}
+	dst := newIsolatedTestStore(t)
+	if _, err := dst.ImportEncryptedBackup(envelope, pass, BackupImportOptions{ConflictMode: BackupConflictSkip}); err != nil {
+		t.Fatalf("导入备份失败: %v", err)
+	}
+	dstAccounts, err := dst.ListAccounts()
+	if err != nil || len(dstAccounts) != 1 {
+		t.Fatalf("导入后账号数异常: len=%d err=%v", len(dstAccounts), err)
+	}
+	got := dstAccounts[0]
+	if got.PreferredTransport != "auto" || got.SyncDaysLimit != 0 || !got.ExcludeFromUnified || !got.PauseBackgroundPoll ||
+		got.GroupName != "工作邮箱" || got.AccentColor != "#336699" || got.CatchallDomain != "mail.example.org" || got.DefaultSignature != newSig {
+		t.Fatalf("备份还原账号设置不一致: %+v", got)
+	}
+
+	// 读写游标：IMAP UID 游标与 Graph deltaToken/nextLink 共存互不覆盖，Reset 只清 Graph 字段
+	if _, ok := st.GetFolderCursorState(acc.ID, "INBOX"); ok {
+		t.Fatalf("初始不应存在文件夹游标")
+	}
+	if err := st.UpdateFolderCursor(acc.ID, "INBOX", 777, 88); err != nil {
+		t.Fatalf("UpdateFolderCursor 失败: %v", err)
+	}
+	if err := st.SaveGraphFolderCursor(acc.ID, "INBOX", "delta-token-1", "https://graph.next/1", true); err != nil {
+		t.Fatalf("SaveGraphFolderCursor 失败: %v", err)
+	}
+	cur, ok := st.GetFolderCursorState(acc.ID, "INBOX")
+	if !ok || cur.AccountID != acc.ID || cur.Mailbox != "INBOX" || cur.UIDValidity != 777 || cur.LastSyncedUID != 88 ||
+		cur.DeltaToken != "delta-token-1" || cur.NextLink != "https://graph.next/1" || !cur.FullSyncDone {
+		t.Fatalf("多态游标共存读取异常: %+v ok=%v", cur, ok)
+	}
+	// IMAP 更新 UID 游标不应覆盖 Graph 字段
+	if err := st.UpdateFolderCursor(acc.ID, "INBOX", 777, 99); err != nil {
+		t.Fatalf("二次 UpdateFolderCursor 失败: %v", err)
+	}
+	cur, _ = st.GetFolderCursorState(acc.ID, "INBOX")
+	if cur.LastSyncedUID != 99 || cur.DeltaToken != "delta-token-1" || cur.NextLink != "https://graph.next/1" || !cur.FullSyncDone {
+		t.Fatalf("IMAP 游标更新覆盖了 Graph 字段: %+v", cur)
+	}
+	if err := st.ResetGraphFolderCursor(acc.ID, "INBOX"); err != nil {
+		t.Fatalf("ResetGraphFolderCursor 失败: %v", err)
+	}
+	cur, ok = st.GetFolderCursorState(acc.ID, "INBOX")
+	if !ok || cur.DeltaToken != "" || cur.NextLink != "" || cur.FullSyncDone || cur.UIDValidity != 777 || cur.LastSyncedUID != 99 {
+		t.Fatalf("Reset Graph 游标异常: %+v ok=%v", cur, ok)
 	}
 }

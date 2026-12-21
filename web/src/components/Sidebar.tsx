@@ -32,12 +32,15 @@ import {
   List,
   MessageSquare,
   MessageCircleMore,
+  Search,
+  Link2,
 } from 'lucide-react';
 import {
   applyAccountOrder,
   type Account,
   type MailFilter,
   type OverviewCounts,
+  type SavedSearch,
   type TGCustomFolder,
 } from '../api/client';
 import { renderTGFolderIcon } from '../tg/TelegramFolderModal';
@@ -80,6 +83,27 @@ import {
 } from '../utils/tgRefreshOrbit';
 import { AccountStatusDot, ProviderBadge } from './ProviderBadge';
 
+const ACCENT_HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+
+function resolveAccountAccentColor(raw?: string): string {
+  const value = (raw || '').trim();
+  return ACCENT_HEX_RE.test(value) ? value : '';
+}
+
+function buildAccountGovernanceMarks(
+  acc: Account,
+  tr: (zh: string, en: string) => string
+): { group: string; exclude: boolean; pause: boolean; labels: string[] } {
+  const group = (acc.group_name || '').trim();
+  const exclude = Boolean(acc.exclude_from_unified);
+  const pause = Boolean(acc.pause_background_poll);
+  const labels: string[] = [];
+  if (group) labels.push(group);
+  if (exclude) labels.push(tr('独立视图', 'Separate View'));
+  if (pause) labels.push(tr('已暂停轮询', 'Polling Paused'));
+  return { group, exclude, pause, labels };
+}
+
 function buildAccountHoverTitle(
   acc: Account,
   tr: (zh: string, en: string) => string
@@ -93,10 +117,12 @@ function buildAccountHoverTitle(
           acc.custom_proxy
         )}`
       : '';
+  const markLabels = buildAccountGovernanceMarks(acc, tr).labels;
+  const markHint = markLabels.length ? ` · ${markLabels.join(' · ')}` : '';
   const errHint = acc.last_error
     ? ` · ${acc.last_error}`
     : ` · ${tr('右键查看邮箱详情', 'Right-click for mailbox details')}`;
-  return `${base}${proxyHint}${errHint}`;
+  return `${base}${proxyHint}${markHint}${errHint}`;
 }
 
 interface SidebarProps {
@@ -118,6 +144,9 @@ interface SidebarProps {
   onCollapseDesktop: () => void;
   onExpandDesktop?: () => void;
   onSelectFilter: (filter: MailFilter, accountId?: number) => void;
+  savedSearches?: SavedSearch[];
+  onSelectSavedSearch?: (search: SavedSearch) => void;
+  onDeleteSavedSearch?: (search: SavedSearch) => void;
   customFolders?: TGCustomFolder[];
   activeFolderId?: number;
   onSelectFolder?: (folderId: number) => void;
@@ -128,6 +157,7 @@ interface SidebarProps {
   onClickFeedback?: () => void;
   onOpenAddAccount: () => void;
   onEditAccount: (acc: Account) => void;
+  onOpenShareLinks?: (acc: Account) => void;
   onSyncAll?: () => Promise<void> | void;
   syncingAll?: boolean;
   syncingAccountId?: number | null;
@@ -170,6 +200,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCollapseDesktop,
   onExpandDesktop,
   onSelectFilter,
+  savedSearches = [],
+  onSelectSavedSearch,
+  onDeleteSavedSearch,
   customFolders = [],
   activeFolderId = 0,
   onSelectFolder,
@@ -180,6 +213,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onClickFeedback,
   onOpenAddAccount,
   onEditAccount,
+  onOpenShareLinks,
   onSyncAll,
   syncingAll = false,
   syncingAccountId = null,
@@ -207,6 +241,50 @@ export const Sidebar: React.FC<SidebarProps> = ({
   });
   const [draggingFolderId, setDraggingFolderId] = useState<number | null>(null);
   const [dragOverFolderId, setDragOverFolderId] = useState<number | null>(null);
+  const [accountMenu, setAccountMenu] = useState<{ acc: Account; x: number; y: number } | null>(null);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const openAccountMenu = (e: React.MouseEvent, acc: Account) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuW = 224;
+    const menuH = 96;
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8));
+    setAccountMenu({ acc, x, y });
+  };
+  useEffect(() => {
+    if (!accountMenu) return;
+    const close = () => setAccountMenu(null);
+    const onPointerDown = (ev: PointerEvent) => {
+      if (
+        accountMenuRef.current &&
+        ev.target instanceof Node &&
+        accountMenuRef.current.contains(ev.target)
+      ) {
+        return;
+      }
+      close();
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') close();
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [accountMenu]);
+  const [accountFilterQuery, setAccountFilterQuery] = useState('');
+  const normalizedAccountFilter = accountFilterQuery.trim().toLowerCase();
+  const isAccountFilterActive = normalizedAccountFilter.length > 0;
+  const showAccountFilter = accounts.length >= 8;
+  const accountFilterActiveRef = useRef(isAccountFilterActive);
+  accountFilterActiveRef.current = isAccountFilterActive;
 
   const toggleFoldersFold = () => {
     setFoldersFolded((prev) => {
@@ -379,12 +457,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
   }, []);
 
-  const renderedAccounts = useMemo(
+  const orderedAccounts = useMemo(
     () => (dragOrderIds ? applyAccountOrder(accounts, dragOrderIds) : accounts),
     [accounts, dragOrderIds]
   );
+  const renderedAccounts = useMemo(() => {
+    if (!normalizedAccountFilter) return orderedAccounts;
+    return orderedAccounts.filter((acc) => {
+      const haystack = [acc.email, acc.display_name, acc.group_name, acc.provider];
+      return haystack.some((field) =>
+        (field || '').toLowerCase().includes(normalizedAccountFilter)
+      );
+    });
+  }, [orderedAccounts, normalizedAccountFilter]);
 
-  const canReorder = Boolean(onReorderAccounts) && accounts.length > 1;
+  const canReorder =
+    Boolean(onReorderAccounts) && accounts.length > 1 && !isAccountFilterActive;
 
   const updateReorderByClientY = useCallback(
     (session: DragSession, clientY: number) => {
@@ -423,6 +511,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const handleRowPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>, accountId: number) => {
+      if (accountFilterActiveRef.current) return;
       if (!onReorderRef.current || accountsRef.current.length <= 1) return;
       const targetEl = e.target as HTMLElement | null;
       if (targetEl?.closest('button')) return;
@@ -1369,6 +1458,57 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
+      {/* 已保存搜索：置顶优先，点击立即回填关键词/账号/视图过滤，悬停可删除 */}
+      {!isRail && savedSearches.length > 0 && (
+        <div className="classic-saved-searches-section px-3 py-2 border-t border-black/[0.055] dark:border-white/[0.06] shrink-0 overflow-hidden">
+          <div className="flex items-center justify-between gap-1 px-1 mb-1">
+            <span className="text-[11px] font-medium tracking-wide text-[#7E7B74] dark:text-[#86847E]">
+              {tr(`已保存搜索 (${savedSearches.length})`, `Saved Searches (${savedSearches.length})`)}
+            </span>
+            <span className="text-[10px] text-[#9A968E] dark:text-[#6F6D67]">
+              {tr('⌘K 可保存', 'Save via ⌘K')}
+            </span>
+          </div>
+          <div className="space-y-0.5 max-h-40 overflow-y-auto pane-quiet-scrollbar">
+            {savedSearches.map((item) => (
+              <div key={item.id} className="group relative flex items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectSavedSearch?.(item);
+                    onCloseMobile();
+                  }}
+                  title={`${item.name}\n${item.query}`}
+                  className="w-full min-w-0 flex items-center gap-2 pl-2 pr-7 py-1.5 rounded-lg text-left text-[12.5px] text-[#484641] hover:text-[#18181B] hover:bg-black/[0.045] dark:text-[#BDBBB4] dark:hover:text-[#F5F4F0] dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+                >
+                  <Search className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                  <span className="min-w-0 flex-1 truncate font-medium">{item.name}</span>
+                  {item.pinned && (
+                    <span className="shrink-0 text-[9.5px] px-1 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                      {tr('置顶', 'Pinned')}
+                    </span>
+                  )}
+                </button>
+                {onDeleteSavedSearch && (
+                  <button
+                    type="button"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      onDeleteSavedSearch(item);
+                    }}
+                    title={tr(`删除已保存搜索「${item.name}」`, `Delete saved search "${item.name}"`)}
+                    aria-label={tr(`删除已保存搜索「${item.name}」`, `Delete saved search "${item.name}"`)}
+                    className="absolute right-1.5 p-1 rounded-md text-[#9A968E] hover:text-rose-600 hover:bg-rose-50 dark:text-[#777570] dark:hover:text-rose-300 dark:hover:bg-rose-950/40 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 联系人分类文件夹（与 TeleMail /tg 自定义文件夹双向同步，支持新建、右键编辑与拖拽排序） */}
       {onSelectFolder && (
         <div className="classic-folders-section px-3 py-2 border-t border-black/[0.055] dark:border-white/[0.06] shrink-0 overflow-hidden">
@@ -1628,17 +1768,46 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="classic-accounts-expanded-stage relative flex-1 min-h-0 flex flex-col"
         >
       <div
-        className="classic-accounts-list-fold"
+        className="classic-accounts-list-fold flex flex-col"
         data-open={!accountsFolded}
         aria-hidden={accountsFolded || undefined}
         inert={accountsFolded || undefined}
       >
+        {showAccountFilter && (
+          <div className="px-3 pt-1 pb-1.5 shrink-0">
+            <div className="relative flex items-center">
+              <Search className="w-3 h-3 absolute left-2 text-slate-400 dark:text-tg-subtle pointer-events-none" />
+              <input
+                type="text"
+                value={accountFilterQuery}
+                onChange={(e) => setAccountFilterQuery(e.target.value)}
+                placeholder={tr('搜索邮箱或分组…', 'Filter accounts or groups…')}
+                aria-label={tr('搜索邮箱或分组', 'Filter accounts or groups')}
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                className="w-full pl-6 pr-7 py-1 rounded-lg border border-black/[0.07] dark:border-white/[0.08] bg-white/80 dark:bg-white/[0.04] text-[11.5px] text-[#18181B] dark:text-tg-text placeholder:text-slate-400 dark:placeholder:text-tg-subtle outline-none focus:border-tg-accent"
+              />
+              {accountFilterQuery && (
+                <button
+                  type="button"
+                  onClick={() => setAccountFilterQuery('')}
+                  title={tr('清空筛选', 'Clear filter')}
+                  aria-label={tr('清空筛选', 'Clear filter')}
+                  className="absolute right-1.5 p-0.5 rounded hover:bg-black/[0.07] dark:hover:bg-white/[0.1] text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         <div
           data-accounts-list
           onScroll={(e) => markQuietPaneScrolling(e.currentTarget)}
-          className="pane-quiet-scrollbar h-full overflow-y-auto px-3 pb-3 pt-0.5"
+          className="pane-quiet-scrollbar flex-1 min-h-0 overflow-y-auto px-3 pb-3 pt-0.5"
         >
-          {renderedAccounts.length === 0 ? (
+          {accounts.length === 0 ? (
             <div className="mt-3 p-4 rounded-xl bg-white dark:bg-tg-input border border-slate-200/90 dark:border-white/[0.08] text-center">
               <p className="text-xs text-slate-500 dark:text-tg-muted leading-relaxed mb-3">
                 {tr(
@@ -1655,6 +1824,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 }`}
               >
                 {tr('+ 立即添加邮箱', '+ Add Mailbox')}
+              </button>
+            </div>
+          ) : renderedAccounts.length === 0 ? (
+            <div className="mt-3 p-4 rounded-xl bg-white dark:bg-tg-input border border-slate-200/90 dark:border-white/[0.08] text-center">
+              <p className="text-xs text-slate-500 dark:text-tg-muted leading-relaxed mb-2">
+                {tr('没有匹配的邮箱账号', 'No mailboxes match your filter')}
+              </p>
+              <button
+                type="button"
+                onClick={() => setAccountFilterQuery('')}
+                className="text-[11px] font-medium text-tg-accent-ink dark:text-tg-accent-soft hover:underline cursor-pointer"
+              >
+                {tr('清空筛选', 'Clear filter')}
               </button>
             </div>
           ) : accountsViewMode === 'grid' ? (
@@ -1687,12 +1869,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 const badgeCls = unreadActive
                   ? 'bg-[#1C1B19] text-white dark:bg-[#ECEAE3] dark:text-[#141416]'
                   : 'bg-black/[0.06] text-[#4B4944] hover:bg-[#1C1B19] hover:text-white dark:bg-white/[0.09] dark:text-[#D4D2CC] dark:hover:bg-[#ECEAE3] dark:hover:text-[#141416]';
+                const accentColor = resolveAccountAccentColor(acc.accent_color);
+                const marks = buildAccountGovernanceMarks(acc, tr);
 
                 return (
                   <div
                     key={acc.id}
                     data-account-item="1"
                     data-pill-key={String(acc.id)}
+                    style={accentColor ? { borderColor: accentColor } : undefined}
                     onClick={() => {
                       const next = resolveAccountToggleClick(
                         acc.id,
@@ -1702,21 +1887,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       onSelectFilter(next.filter, next.accountId);
                       onCloseMobile();
                     }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onEditAccount(acc);
-                    }}
+                    onContextMenu={(e) => openAccountMenu(e, acc)}
                     title={buildAccountHoverTitle(acc, tr)}
                     data-acc-active={active ? '1' : '0'}
                     data-acc-err={hasError ? '1' : '0'}
                     className={`classic-account-grid-card group relative z-[1] rounded-[10px] border p-2 flex flex-col gap-1.5 transition-colors cursor-pointer overflow-hidden ${cardCls}`}
                   >
                     <div className="relative flex items-center justify-between gap-1">
-                      <span className="relative inline-flex shrink-0">
+                      <span
+                        className="relative inline-flex shrink-0 rounded-lg"
+                        style={
+                          accentColor
+                            ? { boxShadow: `0 0 0 1.5px ${accentColor}` }
+                            : undefined
+                        }
+                      >
                         <ProviderBadge provider={acc.provider} />
                         <span className="absolute -bottom-0.5 -right-0.5 p-[1px] rounded-full bg-[#F5F4F0] dark:bg-[#1A1A1E]">
-                          <AccountStatusDot status={acc.status} error={acc.last_error} />
+                          {accentColor ? (
+                            <span
+                              className="block w-[7px] h-[7px] rounded-full"
+                              style={{ backgroundColor: accentColor }}
+                            />
+                          ) : (
+                            <AccountStatusDot status={acc.status} error={acc.last_error} />
+                          )}
                         </span>
                       </span>
                       <div className="flex items-center gap-0.5 shrink-0">
@@ -1833,6 +2028,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <CompactAccountLabelText label={acc.email} />
                         </div>
                       )}
+                      {(marks.group || marks.exclude || marks.pause) && (
+                        <div className="flex flex-wrap items-center gap-1 mt-1">
+                          {marks.group && (
+                            <span
+                              className="max-w-full truncate text-[9px] leading-tight px-1 py-[1px] rounded bg-black/[0.06] dark:bg-white/[0.08] text-slate-600 dark:text-tg-muted"
+                              style={accentColor ? { color: accentColor } : undefined}
+                            >
+                              {marks.group}
+                            </span>
+                          )}
+                          {marks.exclude && (
+                            <span className="text-[9px] leading-tight px-1 py-[1px] rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                              {tr('独立视图', 'Separate View')}
+                            </span>
+                          )}
+                          {marks.pause && (
+                            <span className="text-[9px] leading-tight px-1 py-[1px] rounded bg-slate-500/15 text-slate-600 dark:text-slate-300">
+                              {tr('已暂停轮询', 'Polling Paused')}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     {acc.syncing_full && (
@@ -1891,6 +2108,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               const parsedErr = hasError
                 ? parseAccountConnectionError(acc.last_error)
                 : null;
+              const accentColor = resolveAccountAccentColor(acc.accent_color);
+              const marks = buildAccountGovernanceMarks(acc, tr);
 
               return (
                 <div
@@ -1899,6 +2118,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   data-pill-key={String(acc.id)}
                   data-account-id={acc.id}
                   data-acc-active={active ? '1' : '0'}
+                  style={
+                    accentColor
+                      ? { boxShadow: `inset 3px 0 0 ${accentColor}` }
+                      : undefined
+                  }
                   onPointerDown={(e) => handleRowPointerDown(e, acc.id)}
                   onClickCapture={(e) => {
                     if (suppressClickRef.current) {
@@ -1917,11 +2141,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     onSelectFilter(next.filter, next.accountId);
                     onCloseMobile();
                   }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onEditAccount(acc);
-                  }}
+                  onContextMenu={(e) => openAccountMenu(e, acc)}
                   title={buildAccountHoverTitle(acc, tr)}
                   className={`group relative z-[1] flex flex-col gap-1.5 px-2.5 py-2 rounded-[9px] text-sm transition-colors ${
                     anyDragging ? 'cursor-grabbing' : 'cursor-pointer'
@@ -1954,10 +2174,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   {/* 顶部主行：服务商徽标（右下嵌在线圆点） + 邮箱标题（100% 稳定宽度零挤压） + 未读数 / 悬停悬浮操作舱 */}
                   <div className="relative flex items-center justify-between gap-2 min-w-0">
                     <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                      <span className="relative inline-flex shrink-0">
+                      <span
+                        className="relative inline-flex shrink-0 rounded-lg"
+                        style={
+                          accentColor
+                            ? { boxShadow: `0 0 0 1.5px ${accentColor}` }
+                            : undefined
+                        }
+                      >
                         <ProviderBadge provider={acc.provider} />
                         <span className="absolute -bottom-0.5 -right-0.5 p-[1.5px] rounded-full bg-[#EFEEEA] dark:bg-[#141416]">
-                          <AccountStatusDot status={acc.status} error={acc.last_error} />
+                          {accentColor ? (
+                            <span
+                              className="block w-[7px] h-[7px] rounded-full"
+                              style={{ backgroundColor: accentColor }}
+                            />
+                          ) : (
+                            <AccountStatusDot status={acc.status} error={acc.last_error} />
+                          )}
                         </span>
                       </span>
                       <div className="min-w-0 flex-1">
@@ -1976,6 +2210,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             className="truncate text-[11px] leading-tight text-[#84817A] dark:text-[#7E7C76] mt-0.5"
                           >
                             {acc.email}
+                          </div>
+                        )}
+                        {(marks.group || marks.exclude || marks.pause) && (
+                          <div className="flex flex-wrap items-center gap-1 mt-1">
+                            {marks.group && (
+                              <span
+                                className="max-w-full truncate text-[9.5px] leading-tight px-1 py-[1px] rounded bg-black/[0.06] dark:bg-white/[0.08] text-slate-600 dark:text-tg-muted"
+                                style={accentColor ? { color: accentColor } : undefined}
+                              >
+                                {marks.group}
+                              </span>
+                            )}
+                            {marks.exclude && (
+                              <span className="text-[9.5px] leading-tight px-1 py-[1px] rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                {tr('独立视图', 'Separate View')}
+                              </span>
+                            )}
+                            {marks.pause && (
+                              <span className="text-[9.5px] leading-tight px-1 py-[1px] rounded bg-slate-500/15 text-slate-600 dark:text-slate-300">
+                                {tr('已暂停轮询', 'Polling Paused')}
+                              </span>
+                            )}
                           </div>
                         )}
                       </div>
@@ -2242,11 +2498,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       );
                       onSelectFilter(next.filter, next.accountId);
                     }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onEditAccount(acc);
-                    }}
+                    onContextMenu={(e) => openAccountMenu(e, acc)}
                     aria-label={label}
                     className={`relative w-10 h-10 rounded-xl border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                       active
@@ -2480,6 +2732,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         )}
       </div>
+
+      {accountMenu && (
+        <div
+          ref={accountMenuRef}
+          role="menu"
+          data-testid="account-context-menu"
+          style={{ left: accountMenu.x, top: accountMenu.y }}
+          className="fixed z-[100] w-56 rounded-xl border border-black/10 bg-white/95 p-1 text-sm text-slate-700 shadow-xl backdrop-blur-md dark:border-white/15 dark:bg-[#1e1e23]/95 dark:text-zinc-100"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = accountMenu.acc;
+              setAccountMenu(null);
+              onEditAccount(target);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs hover:bg-black/[0.06] dark:hover:bg-white/10"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+            {tr('查看邮箱详情与配置', 'View mailbox details & settings')}
+          </button>
+          {onOpenShareLinks && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = accountMenu.acc;
+                setAccountMenu(null);
+                onOpenShareLinks(target);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs hover:bg-black/[0.06] dark:hover:bg-white/10"
+            >
+              <Link2 className="w-3.5 h-3.5 shrink-0 text-blue-500" />
+              {tr('免密只读临时分享', 'Read-only temporary share')}
+            </button>
+          )}
+        </div>
+      )}
 
       {renderClassicDockTooltipPortal()}
     </>

@@ -170,6 +170,9 @@ export const PushChannelsSection: React.FC<PushChannelsSectionProps> = ({
             <input
               type={showBarkKey ? 'text' : 'password'}
               autoComplete="new-password"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               value={settings.bark_url}
               onChange={(e) => onPatchSettings({ bark_url: e.target.value })}
               placeholder={
@@ -295,6 +298,9 @@ export const PushChannelsSection: React.FC<PushChannelsSectionProps> = ({
               <input
                 type={showTgToken ? 'text' : 'password'}
                 autoComplete="new-password"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
                 value={settings.tg_bot_token || ''}
                 onChange={(e) =>
                   onPatchSettings({ tg_bot_token: e.target.value })
@@ -333,6 +339,9 @@ export const PushChannelsSection: React.FC<PushChannelsSectionProps> = ({
             </label>
             <input
               type="text"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               value={settings.tg_chat_id || ''}
               onChange={(e) => onPatchSettings({ tg_chat_id: e.target.value })}
               placeholder={tr('例如 612345678', 'e.g. 612345678')}

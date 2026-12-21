@@ -270,7 +270,6 @@ func (s *Server) handleImportAccountsBackup(w http.ResponseWriter, r *http.Reque
 		var reloadIDs []int64
 		for _, accID := range result.TouchedAccountIDs {
 			if acc, gErr := s.store.GetAccount(accID); gErr == nil && acc != nil {
-				s.rememberDefaultOutlookClientIfEmpty(acc)
 				if s.manager != nil {
 					s.manager.DecorateAccount(acc)
 					reloadIDs = append(reloadIDs, acc.ID)

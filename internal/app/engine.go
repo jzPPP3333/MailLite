@@ -105,6 +105,7 @@ func Start(opts Options) (*Engine, error) {
 				seedRes.AccountsCreated, seedRes.MessagesCreated, seedRes.FoldersCreated)
 		}
 	}
+	st.StartBackgroundBackfill()
 
 	hub := notify.NewHub()
 	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())

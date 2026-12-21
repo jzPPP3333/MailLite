@@ -54,6 +54,9 @@ func BuildDesktopNotifyPayloads(msgs []store.MessageSummary, sound bool, autoCop
 		}
 		title := fmt.Sprintf("收到 %d 封新邮件", len(msgs))
 		subtitle := latestMsg.AccountEmail
+		if tag := FormatAccountShortTag(latestMsg.AccountEmail, latestMsg.AccountName); tag != "" {
+			subtitle = tag + " " + subtitle
+		}
 		if latestOTP != "" {
 			title = fmt.Sprintf("最新验证码 %s（共 %d 封新邮件）", latestOTP, len(msgs))
 		} else if otpCount > 0 {
@@ -96,6 +99,9 @@ func BuildDesktopNotifyPayloads(msgs []store.MessageSummary, sound bool, autoCop
 			title = fmt.Sprintf("验证码 %s · %s", m.OTPCode, sender)
 		}
 		subtitle := fmt.Sprintf("收件号: %s", m.AccountEmail)
+		if tag := FormatAccountShortTag(m.AccountEmail, m.AccountName); tag != "" {
+			subtitle = tag + " " + subtitle
+		}
 		body := strings.TrimSpace(m.Subject)
 		if body == "" {
 			body = strings.TrimSpace(m.Snippet)

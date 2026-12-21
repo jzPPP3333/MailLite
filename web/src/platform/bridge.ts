@@ -4,6 +4,7 @@ import {
   ACTIVE_MODAL_SELECTOR,
   evaluateWindowDragTarget,
 } from '../utils/desktopWindowDrag';
+import { stripTrackingParamsPreservingOrder } from '../utils/trackingStrip';
 
 export type HostPlatform = 'macos' | 'windows' | 'linux' | 'ios' | 'android' | 'web';
 
@@ -391,7 +392,7 @@ function isExternalHref(rawHref: string): boolean {
 }
 
 export async function openExternalUrl(rawURL: string): Promise<boolean> {
-  const cleaned = (rawURL || '').trim();
+  const cleaned = stripTrackingParamsPreservingOrder((rawURL || '').trim());
   if (!cleaned || /[\u0000-\u001f\u007f-\u009f]/.test(cleaned)) {
     return false;
   }

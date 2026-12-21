@@ -1372,7 +1372,8 @@ func TestStaticSPARoutesAndCacheControl(t *testing.T) {
 				if ent.IsDir() {
 					continue
 				}
-				assetPath := "/assets/" + ent.Name()
+				rawName := strings.TrimSuffix(ent.Name(), ".gz")
+				assetPath := "/assets/" + rawName
 				req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18892"+assetPath, nil)
 				req.RemoteAddr = "127.0.0.1:51003"
 				rec := httptest.NewRecorder()
@@ -1382,6 +1383,20 @@ func TestStaticSPARoutesAndCacheControl(t *testing.T) {
 				}
 				if gotCC := rec.Header().Get("Cache-Control"); gotCC != "public, max-age=31536000, immutable" {
 					t.Fatalf("GET %s expected immutable Cache-Control, got %q", assetPath, gotCC)
+				}
+				if rec.Body.Len() == 0 {
+					t.Fatalf("GET %s expected non-empty decoded asset body", assetPath)
+				}
+				gzReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18892"+assetPath, nil)
+				gzReq.RemoteAddr = "127.0.0.1:51003"
+				gzReq.Header.Set("Accept-Encoding", "gzip, deflate, br")
+				gzRec := httptest.NewRecorder()
+				handler.ServeHTTP(gzRec, gzReq)
+				if gzRec.Code != http.StatusOK {
+					t.Fatalf("GET %s (gzip) expected 200, got %d", assetPath, gzRec.Code)
+				}
+				if strings.HasSuffix(ent.Name(), ".gz") && gzRec.Header().Get("Content-Encoding") != "gzip" {
+					t.Fatalf("GET %s (gzip) expected Content-Encoding=gzip, got %q", assetPath, gzRec.Header().Get("Content-Encoding"))
 				}
 				break
 			}
