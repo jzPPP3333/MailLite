@@ -355,4 +355,12 @@ func TestSavedSearchStoreCRUDAndLimits(t *testing.T) {
 	if _, err := st.CreateSavedSearch(SavedSearchInput{Name: "overflow", Query: "x"}); err == nil {
 		t.Fatal("超过 100 条上限应返回错误")
 	}
+
+	// 验证 %00 NUL 空字节剥离（防 FTS5 MATCH 截断语法错误）与单次查询最多 3 个 re: 算子护栏
+	if items, _, nErr := st.ListMessages(MessageQuery{Search: "invoice\x002026", Limit: 10}); nErr != nil {
+		t.Fatalf("NUL byte in search must be safely stripped without FTS5 syntax error, got %v (items=%d)", nErr, len(items))
+	}
+	if _, _, rErr := st.ListMessages(MessageQuery{Search: "re:a re:b re:c re:d", Limit: 10}); !errors.Is(rErr, ErrInvalidSearchQuery) {
+		t.Fatalf("more than 3 regex clauses must return ErrInvalidSearchQuery, got %v", rErr)
+	}
 }

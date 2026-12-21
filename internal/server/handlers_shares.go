@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 
-	template "html/template"
-
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/time/rate"
 
@@ -31,37 +29,18 @@ const (
 )
 
 //go:embed templates/share_view.html
-var shareViewHTMLTemplate string
-
-// shareViewScript 为内联单页的唯一脚本正文，初始化期据此计算精确 CSP sha256 摘要
-const shareViewScript = `(function(){
-var L={zh:{g:"临时只读分享",a:"自动刷新",r:"立即刷新",l:"加载中…",n:"剩余 ",c:" 封邮件",i:"令牌缺失或无效。",x:"链接已失效或已过期。",e:"暂无新邮件。",s:"（无主题）",f:"发件人",o:"验证码",p:"复制验证码",d:"已复制",v:"验证链接"},en:{g:"Read-only Share",a:"Auto refresh",r:"Refresh now",l:"Loading...",n:"Expires in ",c:" messages",i:"Missing or invalid token.",x:"Link expired or revoked.",e:"No new messages yet.",s:"(No subject)",f:"From",o:"Code",p:"Copy code",d:"Copied",v:"Verify link"}};
-function P(){try{var s=localStorage.getItem("mh_lang");if(s==="en"||s==="zh")return s;}catch(e){}return (navigator.language||"").toLowerCase().indexOf("zh")===0?"zh":"en";}
-var lang=P(),items=[],lastId=0,exp=null,tm=null,busy=false,stop=false,nk="";
-function T(k){return L[lang][k]||"";}
-function $(i){return document.getElementById(i);}
-function E(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e;}
-var token=String(location.hash||"").replace(/^#/,"").trim(),legal=/^mhs_[0-9a-f]{64}$/i.test(token);
-function note(k){nk=k;$("notice").textContent=T(k);$("notice").classList.remove("h");}
-function hide(){nk="";$("notice").classList.add("h");}
-function cp(t,b){if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(t).catch(function(){});b.textContent=T("d");setTimeout(function(){b.textContent=T("p");},1500);}
-function card(m){var c=E("article","k");c.appendChild(E("h2","j",m.subject||T("s")));c.appendChild(E("div","i",T("f")+": "+(m.from_name?(m.from_name+" <"+(m.from_address||"")+">"):(m.from_address||""))+(m.received_at?" · "+new Date(m.received_at).toLocaleString():"")));if(m.otp_code){var b=E("div","o"),y=E("button","y",T("p"));y.onclick=function(){cp(m.otp_code,y);};b.appendChild(E("span","",T("o")));b.appendChild(E("span","v",m.otp_code));b.appendChild(y);c.appendChild(b);}var u=m.verify_url||"";if(/^https?:\/\//.test(u)){var a=E("a","x",T("v"));a.href=u;a.target="_blank";a.rel="noopener noreferrer";a.referrerPolicy="no-referrer";c.appendChild(a);}if(m.text_body)c.appendChild(E("pre","e",m.text_body));else if(m.snippet)c.appendChild(E("p","q",m.snippet));return c;}
-function render(){var l=$("list");l.textContent="";for(var i=0;i<items.length;i++)l.appendChild(card(items[i]));$("empty").classList.toggle("h",items.length>0||stop);if(!items.length&&!stop)$("empty").textContent=T("e");}
-function left(){if(!exp)return;var s=Math.max(0,Math.floor((exp.getTime()-Date.now())/1000));if(!s){stop=true;clearTimeout(tm);$("statusText").textContent="";note("x");return;}var h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60,p=function(n){return(n<10?"0":"")+n;};$("statusText").textContent=T("n")+(h?h+":":"")+p(m)+":"+p(x)+" · "+items.length+T("c");}
-function ui(){var en=lang==="en";document.documentElement.lang=en?"en":"zh-CN";document.title="MailLite · "+T("g");$("tag").textContent=T("g");$("autoLabel").textContent=T("a");$("refresh").textContent=T("r");$("lang").textContent=en?"中文":"EN";if(nk)note(nk);if(legal&&!exp&&!stop)$("statusText").textContent=T("l");render();left();}
-function plan(ms){if(stop)return;clearTimeout(tm);tm=setTimeout(function(){load($("auto").checked?20:0);},ms);}
-function load(w){if(busy||stop)return;busy=true;fetch("/api/share/v1/feed?after_id="+lastId+"&wait_sec="+w,{headers:{"Authorization":"Bearer "+token,"Accept":"application/json"},cache:"no-store",referrerPolicy:"no-referrer"}).then(function(r){if(r.status===401){stop=true;note("x");return null;}if(r.status===429)return {y:1};if(!r.ok)throw 0;return r.json();}).then(function(d){if(!d||stop)return;if(d.y){if($("auto").checked)plan(3000);return;}if(d.expires_at){var e=new Date(d.expires_at);if(!isNaN(e.getTime()))exp=e;}var a=d.messages||[];if(a.length){for(var i=0;i<a.length;i++){if(a[i].id>lastId)lastId=a[i].id;items.push(a[i]);}render();}left();if($("auto").checked&&!stop)plan(d.suggested_poll_sec>0?d.suggested_poll_sec*1000:150);}).catch(function(){if(!stop&&$("auto").checked)plan(3000);}).then(function(){busy=false;});}
-$("lang").onclick=function(){lang=lang==="en"?"zh":"en";try{localStorage.setItem("mh_lang",lang);}catch(e){}ui();};
-$("auto").onchange=function(){if(this.checked){stop=false;hide();ui();load(20);}else clearTimeout(tm);};
-$("refresh").onclick=function(){if(!stop){hide();load(0);}};
-setInterval(left,1000);
-if(!legal){stop=true;note("i");$("empty").classList.add("h");ui();}else{hide();ui();load(20);}
-})();`
+var shareViewHTMLBytes []byte
 
 var (
-	shareViewTemplate   = template.Must(template.New("share_view.html").Parse(shareViewHTMLTemplate))
 	shareViewScriptHash = func() string {
-		sum := sha256.Sum256([]byte(shareViewScript))
+		raw := string(shareViewHTMLBytes)
+		start := strings.Index(raw, "<script>")
+		end := strings.LastIndex(raw, "</script>")
+		if start < 0 || end <= start+len("<script>") {
+			panic("share_view.html missing inline <script>...</script> block")
+		}
+		scriptBody := raw[start+len("<script>") : end]
+		sum := sha256.Sum256([]byte(scriptBody))
 		return base64.StdEncoding.EncodeToString(sum[:])
 	}()
 	shareTokenPattern = regexp.MustCompile(`^mhs_[0-9a-fA-F]{64}$`)
@@ -125,9 +104,7 @@ func (s *Server) handleSharePage(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	_ = shareViewTemplate.Execute(w, struct {
-		Script template.JS
-	}{Script: template.JS(shareViewScript)})
+	_, _ = w.Write(shareViewHTMLBytes)
 }
 
 func (s *Server) handleShareRedirect(w http.ResponseWriter, r *http.Request) {

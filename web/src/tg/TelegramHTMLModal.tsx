@@ -21,6 +21,7 @@ import {
 import {
   api,
   copyText,
+  type Account,
   type ChatBubbleMessage,
   type MessageSummary,
 } from '../api/client';
@@ -64,6 +65,7 @@ export type TelegramHTMLModalMessage = MessageSummary &
 
 export interface TelegramHTMLModalProps {
   message: TelegramHTMLModalMessage | null;
+  accounts?: Account[];
   resolvedTheme: ResolvedTheme;
   onClose: () => void;
   onTranslationCached?: (
@@ -164,6 +166,7 @@ const HTMLTranslateModeTabs: React.FC<{
 
 export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
   message,
+  accounts,
   resolvedTheme,
   onClose,
   onTranslationCached,
@@ -173,8 +176,12 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
   const retainedMsg = useRetainedValue(message);
   const { mounted, backdropRef, panelRef } = useModalPresence(Boolean(message));
   const { remoteImagePolicy } = useMailDisplayPrefs();
+  const targetAccId = retainedMsg?.account_id ?? message?.account_id;
   const accountProxyMode =
-    retainedMsg?.account_proxy_mode || message?.account_proxy_mode || '';
+    retainedMsg?.account_proxy_mode ||
+    message?.account_proxy_mode ||
+    accounts?.find((a) => a.id === targetAccId)?.proxy_mode ||
+    '';
   const isCustomProxyAccount =
     accountProxyMode.trim().toLowerCase() === 'custom';
   const [mode, setMode] = useState<'orig' | 'zh' | 'bilingual'>('orig');

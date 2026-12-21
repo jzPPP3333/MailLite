@@ -53,30 +53,10 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.attachAccountProxyModeToSummaries(items)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items,
 		"total": total,
 	})
-}
-
-func (s *Server) attachAccountProxyModeToSummaries(items []store.MessageSummary) {
-	if s.store == nil || len(items) == 0 {
-		return
-	}
-	accounts, err := s.store.ListAccounts()
-	if err != nil || len(accounts) == 0 {
-		return
-	}
-	modes := make(map[int64]string, len(accounts))
-	for _, a := range accounts {
-		modes[a.ID] = a.ProxyMode
-	}
-	for i := range items {
-		if m, ok := modes[items[i].AccountID]; ok {
-			items[i].AccountProxyMode = m
-		}
-	}
 }
 
 func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {

@@ -904,7 +904,7 @@ func (w *AccountWorker) buildGraphMessageInsert(acc *store.Account, spec graphFo
 			break
 		}
 	}
-	dkimStatus := ExtractTrustedDKIMStatus(hdr.Values("Authentication-Results"), nil)
+	dkimStatus := ExtractTrustedDKIMStatus(hdr.Values("Authentication-Results"), nil, fromAddress, listUnsub)
 
 	otpCode, verifyURL := "", ""
 	if direction == "inbound" {

@@ -310,11 +310,13 @@ func sanitizeElementAttrs(n *nethtml.Node, tag string, messageID int64, mode Rem
 		}
 	}
 
-	// 链接 href 协议白名单（防 javascript:/data:text/html 等）
+	// 链接 href 协议白名单（防 javascript:/data:text/html 等）并保序剥离外部追踪参数
 	if tag == "a" {
 		if idx := attrIndex(n, "href"); idx >= 0 {
 			if !isSafeHrefForSanitize(n.Attr[idx].Val) {
 				removeAttrByIndex(n, idx)
+			} else {
+				n.Attr[idx].Val = StripTrackingParamsPreservingOrder(strings.TrimSpace(n.Attr[idx].Val))
 			}
 		}
 	}

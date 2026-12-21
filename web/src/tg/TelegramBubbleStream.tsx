@@ -3637,6 +3637,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                         loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                         resolvedTheme={resolvedTheme}
                         allowRemoteImages={allowRemoteImages}
+                        accountProxyMode={
+                          msg.account_proxy_mode ||
+                          accounts.find((a) => a.id === msg.account_id)?.proxy_mode
+                        }
                         bubbleMaxHeight={bubbleMaxHeight}
                         collapseLongBubbles={collapseLongBubbles}
                         transErr={transErr}
@@ -3728,6 +3732,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
                                 allowRemoteImages={allowRemoteImages}
+                                accountProxyMode={
+                                  msg.account_proxy_mode ||
+                                  accounts.find((a) => a.id === msg.account_id)?.proxy_mode
+                                }
                                 bubbleMaxHeight={bubbleMaxHeight}
                                 collapseLongBubbles={collapseLongBubbles}
                                 transErr={transErr}
@@ -3991,6 +3999,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
                                 allowRemoteImages={allowRemoteImages}
+                                accountProxyMode={
+                                  msg.account_proxy_mode ||
+                                  accounts.find((a) => a.id === msg.account_id)?.proxy_mode
+                                }
                                 bubbleMaxHeight={bubbleMaxHeight}
                                 collapseLongBubbles={collapseLongBubbles}
                                 transErr={transErr}

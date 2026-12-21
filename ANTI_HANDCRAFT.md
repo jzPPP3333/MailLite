@@ -50,6 +50,8 @@
    - **严禁越界边界**：仅允许自写 `delta` / `$batch` / `sendMail` / `createUploadSession` 的精简 JSON DTO、`410 Gone` 游标清空与 `nextLink` 同源校验；底层 Bearer 刷新必须走 `golang.org/x/oauth2`、`429 Retry-After` 退避必须走 `hashicorp/go-retryablehttp`、`> 3MB` 大附件分片必须走 `*os.File` + `io.NewSectionReader`（`320 KiB` 整数倍）。
 3. **`outbox_queue` 单机 SQLite 原子 CAS 出队与撤回状态机（M3.2）**：
    - **不引入外部队列理由**：本地桌面/自托管单二进制离线形态不依赖外部 Redis/Broker；单条 `UPDATE ... WHERE status='pending'` + `RowsAffected() == 1` 借助 SQLite WAL 行级原子性即可消除撤回竞态，大附件流式加密则强制交由 `github.com/minio/sio` 承担。
+4. **`/s` 临时分享单页采用零插值纯静态 `//go:embed` 替代 `html/template.Execute`（M6 体积实测备案）**：
+   - **编译器底层实测依据**：`go build -ldflags=-dumpdep` 证实调用 `html/template.Template.Execute` 会链接 `text/template.(*state).evalField <ReflectMethod>`，触发 Go 链接器 `src/cmd/link/internal/ld/deadcode.go:143`（`d.reflectSeen = true`）全局放弃对所有 `<UsedInIface>` 可达类型未用导出方法的剪枝，使含 `modernc.org/sqlite` 的纯 Go 单文件从 `17.8 MB` 暴涨 `+2.97 MB` 至 `20.77 MB` 击穿 `< 18 MiB` 硬红线。由于 `/s` 页面无任何服务端动态数据插值（动态数据由浏览器端 `fetch('/api/share/v1/feed')` + `.textContent` 绑定），采用零占位符纯静态 `//go:embed templates/share_view.html` 原样字节输出 + 启动期 `<script>` 内容 SHA-256 CSP，零手写模板替换且恢复链接器死代码剪枝。
 
 ---
 

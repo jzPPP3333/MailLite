@@ -459,7 +459,8 @@ func TestImgQuoteAwareRegexAndDataAttrDarkModePreservation(t *testing.T) {
 	if !strings.Contains(darkDoc, ` bgcolor="#1e1e20"`) || !strings.Contains(darkDoc, ` style="background: #1e1e20; color: #f2f2f7;"`) {
 		t.Fatalf("真实 bgcolor 与 style 应正常完成夜间重映射且保留前导空白: %s", darkDoc)
 	}
-	if !strings.Contains(darkDoc, `<img alt="score 5 > 3" src="https://cdn.example.com/chart.png" decoding="async">`) {
+	if !strings.Contains(darkDoc, `<img alt="score 5 > 3" src="https://cdn.example.com/chart.png" decoding="async">`) &&
+		!strings.Contains(darkDoc, `<img alt="score 5 &gt; 3" src="https://cdn.example.com/chart.png" decoding="async">`) {
 		t.Fatalf("引号内含 > 的 <img> 不应被提前截断: %s", darkDoc)
 	}
 }

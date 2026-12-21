@@ -3196,7 +3196,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       />
 
       <TelegramHTMLModal
-        message={htmlModalMessage} resolvedTheme={resolvedTheme}
+        message={htmlModalMessage} accounts={accounts} resolvedTheme={resolvedTheme}
         onClose={handleCloseHTMLModal} onTranslationCached={handleUpdateCachedTranslation}
       />
 

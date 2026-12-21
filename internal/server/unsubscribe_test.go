@@ -3,6 +3,10 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net"
@@ -13,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/emersion/go-msgauth/dkim"
 
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/crypto"
@@ -42,6 +48,63 @@ func TestExtractTrustedDKIMStatusTopHeaderOnly(t *testing.T) {
 	}
 	if got := mail.ExtractTrustedDKIMStatus(nil, []byte("DKIM-Signature: v=1; dkim=pass")); got != "" {
 		t.Fatalf("no authentication-results should not trust raw strings: %q", got)
+	}
+
+	// 同头双签名攻击：原品牌 dkim=fail + 攻击者自签无关域名 dkim=pass + dmarc=fail 必须被拒绝
+	misalignedDual := "mx.example.net; dkim=fail header.i=@bank.com; dkim=pass header.i=@spam-tracker.xyz; dmarc=fail"
+	if got := mail.ExtractTrustedDKIMStatus([]string{misalignedDual}, nil, "security@bank.com", "<https://spam-tracker.xyz/u>"); got != "fail" {
+		t.Fatalf("dmarc=fail must reject even if attacker domain matches list-unsubscribe: %q", got)
+	}
+	misalignedOnly := "mx.example.net; dkim=pass header.i=@unrelated-signer.xyz"
+	if got := mail.ExtractTrustedDKIMStatus([]string{misalignedOnly}, nil, "news@brand.co.uk", "<https://mail.brand.co.uk/u>"); got != "fail" {
+		t.Fatalf("unaligned dkim=pass domain must return fail, got %q", got)
+	}
+	alignedPass := "mx.example.net; dkim=pass header.i=@sub.brand.co.uk; dmarc=pass"
+	if got := mail.ExtractTrustedDKIMStatus([]string{alignedPass}, nil, "news@brand.co.uk"); got != "pass" {
+		t.Fatalf("aligned dkim=pass subdomain must pass, got %q", got)
+	}
+
+	// 无 Authentication-Results 头时，真实调用 VerifyRawMessageDKIM 进行 RSA-SHA256 密码学验签与主域对齐检查
+	privKey, kErr := rsa.GenerateKey(rand.Reader, 2048)
+	if kErr != nil {
+		t.Fatalf("generate rsa key: %v", kErr)
+	}
+	pubDER, kErr := x509.MarshalPKIXPublicKey(&privKey.PublicKey)
+	if kErr != nil {
+		t.Fatalf("marshal public key: %v", kErr)
+	}
+	txtRecord := "v=DKIM1; k=rsa; p=" + base64.StdEncoding.EncodeToString(pubDER)
+	origTXT := mail.DKIMLookupTXT
+	mail.DKIMLookupTXT = func(domain string) ([]string, error) {
+		if strings.EqualFold(domain, "sel1._domainkey.brand.co.uk") {
+			return []string{txtRecord}, nil
+		}
+		return nil, net.UnknownNetworkError("not found")
+	}
+	defer func() { mail.DKIMLookupTXT = origTXT }()
+
+	unsignedRaw := "From: News <news@brand.co.uk>\r\n" +
+		"To: user@shop.test\r\n" +
+		"Subject: Weekly Update\r\n" +
+		"List-Unsubscribe: <https://news.brand.co.uk/unsub?id=1>\r\n" +
+		"List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n" +
+		"\r\n" +
+		"Hello subscriber!\r\n"
+	var signedBuf bytes.Buffer
+	if sErr := dkim.Sign(&signedBuf, strings.NewReader(unsignedRaw), &dkim.SignOptions{
+		Domain:   "brand.co.uk",
+		Selector: "sel1",
+		Signer:   privKey,
+	}); sErr != nil {
+		t.Fatalf("dkim.Sign failed: %v", sErr)
+	}
+	signedBytes := signedBuf.Bytes()
+	if got := mail.ExtractTrustedDKIMStatus(nil, signedBytes, "news@brand.co.uk"); got != "pass" {
+		t.Fatalf("valid cryptographic DKIM signature should verify as pass, got %q", got)
+	}
+	tampered := bytes.Replace(signedBytes, []byte("Hello subscriber!"), []byte("Tampered body!!"), 1)
+	if got := mail.ExtractTrustedDKIMStatus(nil, tampered, "news@brand.co.uk"); got != "fail" {
+		t.Fatalf("tampered DKIM body must fail verification, got %q", got)
 	}
 }
 

@@ -1067,7 +1067,7 @@ func (s *Store) BindOutboundRemoteUID(msgID int64, mailbox string, remoteUID uin
 
 func messageSummaryColumns(msgAlias, accAlias string) string {
 	return fmt.Sprintf(
-		"%[1]s.id, %[1]s.account_id, %[2]s.email, %[2]s.display_name, %[2]s.provider, "+
+		"%[1]s.id, %[1]s.account_id, %[2]s.email, %[2]s.display_name, %[2]s.provider, COALESCE(%[2]s.proxy_mode, 'auto_proxy'), "+
 			"%[1]s.mailbox, %[1]s.uid, %[1]s.remote_uid, %[1]s.message_id, %[1]s.subject, %[1]s.from_name, %[1]s.from_address, "+
 			"%[1]s.to_address, %[1]s.cc_address, %[1]s.reply_to, %[1]s.received_at, %[1]s.snippet, %[1]s.otp_code, %[1]s.verify_url, "+
 			"%[1]s.otp_ttl_sec, %[1]s.otp_platform, %[1]s.otp_consumed_at, %[1]s.otp_consumed_by, %[1]s.direction, "+
@@ -1082,9 +1082,9 @@ func scanMessageSummary(sc rowScanner, extraDest ...any) (MessageSummary, error)
 	var item MessageSummary
 	var uid, remoteUID int64
 	var isBlocked, isRead, isStarred, hasAtt, excludeFromUnified int
-	dest := make([]any, 0, 34+len(extraDest))
+	dest := make([]any, 0, 35+len(extraDest))
 	dest = append(dest,
-		&item.ID, &item.AccountID, &item.AccountEmail, &item.AccountName, &item.AccountProvider,
+		&item.ID, &item.AccountID, &item.AccountEmail, &item.AccountName, &item.AccountProvider, &item.AccountProxyMode,
 		&item.Mailbox, &uid, &remoteUID, &item.MessageID, &item.Subject, &item.FromName, &item.FromAddress,
 		&item.ToAddress, &item.CcAddress, &item.ReplyTo, &item.ReceivedAt, &item.Snippet, &item.OTPCode, &item.VerifyURL,
 		&item.OTPTTLSec, &item.OTPPlatform, &item.OTPConsumedAt, &item.OTPConsumedBy, &item.Direction,
@@ -1227,13 +1227,15 @@ func buildMessageQueryWhereWithFolderKeys(q MessageQuery, folderKeys []string) (
 // MarkQueryRead 将符合指定视图筛选条件（账号、文件夹、发件人、过滤条件、搜索关键词）的未读邮件一键标为已读
 func (s *Store) MarkQueryRead(q MessageQuery) ([]MessageFlagTarget, error) {
 	collectUnreadIDs := func(whereSQL string, args []any, idSeen map[int64]struct{}, ids *[]int64) error {
+		qCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
 		query := fmt.Sprintf(`
 			SELECT m.id
 			FROM messages m
 			JOIN accounts a ON a.id = m.account_id
 			WHERE %s AND m.is_read = 0 AND m.direction != 'outbound'
 		`, whereSQL)
-		rows, err := s.readDB.Query(query, args...)
+		rows, err := s.readDB.QueryContext(qCtx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -1319,7 +1321,7 @@ func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
 	queryCtx := context.Background()
 	var cancel context.CancelFunc
 	if strings.TrimSpace(q.Search) != "" || parsedSearch.HasRegex {
-		queryCtx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+		queryCtx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 	}
 

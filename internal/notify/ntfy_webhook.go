@@ -139,9 +139,9 @@ func isBlockedNotifyAddr(ip netip.Addr) bool {
 		}
 	}
 	if a.Is6() {
-		// NAT64 映射到内网/回环地址的潜在绕过路径
+		// NAT64 映射到内网/回环地址的潜在绕过路径，以及 AWS EC2 IPv6 IMDS fd00:ec2::254
 		nat64 := netip.MustParsePrefix("64:ff9b::/96")
-		if nat64.Contains(a) {
+		if nat64.Contains(a) || a == netip.MustParseAddr("fd00:ec2::254") {
 			return true
 		}
 	}
@@ -272,15 +272,9 @@ func buildSafeNotifyHTTPClient() *http.Client {
 	return &http.Client{
 		Transport: tr,
 		Timeout:   12 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) > 3 {
-				return errors.New("推送重定向次数超过上限 (3)")
-			}
-			if req == nil || req.URL == nil {
-				return errors.New("非法的推送重定向")
-			}
-			_, err := validateNotifyTargetURL(req.Context(), req.URL.String())
-			return err
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			// 推送 POST 禁用自动跟随重定向，防止外部公网端点通过 307/308 跳入局域网 NAS 私网地址
+			return http.ErrUseLastResponse
 		},
 	}
 }

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -343,16 +344,16 @@ func normalizeSenderPeerFields(t *SenderThread, peerName, peerAddr, latestFromNa
 	return peerAddr
 }
 
-func appendSenderThreadSearchCondition(where *[]string, args *[]any, rawSearch string) {
+func appendSenderThreadSearchCondition(where *[]string, args *[]any, rawSearch string) error {
 	kw := strings.TrimSpace(rawSearch)
 	if kw == "" {
-		return
+		return nil
 	}
 	aliasSub := fmt.Sprintf("(%s) IN (SELECT sender_key FROM sender_prefs WHERE custom_name != '' AND LOWER(custom_name) LIKE ?)", SenderKeyExpr)
 	termBuilder := func(term string) (string, []any) {
 		aliasLike := "%" + strings.ToLower(term) + "%"
 		if utf8.RuneCountInString(term) >= 3 {
-			escaped := `"` + strings.ReplaceAll(term, `"`, `""`) + `"`
+			escaped := ftsPhraseQuery(term)
 			return "(m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) OR a.email LIKE ? OR " + aliasSub + " OR EXISTS (SELECT 1 FROM attachments att JOIN attachments_fts fts ON fts.rowid = att.id WHERE att.message_id = m.id AND att.is_inline = 0 AND attachments_fts MATCH ?))",
 				[]any{escaped, "%" + term + "%", aliasLike, escaped}
 		}
@@ -362,11 +363,11 @@ func appendSenderThreadSearchCondition(where *[]string, args *[]any, rawSearch s
 	}
 	conds, condArgs, err := buildSearchConditionsWithTermBuilder(kw, termBuilder)
 	if err != nil {
-		*where = append(*where, "1 = 0")
-		return
+		return err
 	}
 	*where = append(*where, conds...)
 	*args = append(*args, condArgs...)
+	return nil
 }
 
 func sortUniqueAccountIDs(ids []int64) []int64 {
@@ -503,7 +504,9 @@ func (s *Store) scanSenderThreads(
 		where = append(where, sqlTGDefaultVisibleCondition("m"))
 	}
 	if !collectSidebar {
-		appendSenderThreadSearchCondition(&where, &args, q.Search)
+		if err := appendSenderThreadSearchCondition(&where, &args, q.Search); err != nil {
+			return nil, err
+		}
 		var filterConds []string
 		switch filterNorm {
 		case "unread":
@@ -593,7 +596,13 @@ func (s *Store) scanSenderThreads(
 	queryArgs = append(queryArgs, args...)
 	queryArgs = append(queryArgs, freshCutoff)
 
-	rows, err := s.readDB.Query(listSQL, queryArgs...)
+	queryCtx := context.Background()
+	var cancel context.CancelFunc
+	if strings.TrimSpace(q.Search) != "" {
+		queryCtx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+	}
+	rows, err := s.readDB.QueryContext(queryCtx, listSQL, queryArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -848,7 +857,9 @@ func (s *Store) ListChannelThreads(filter, search string) ([]ChannelThread, erro
 	} else if strings.TrimSpace(search) == "" {
 		where = append(where, sqlTGDefaultVisibleCondition("m"))
 	}
-	appendSearchCondition(&where, &args, search)
+	if err := appendSearchCondition(&where, &args, search); err != nil {
+		return nil, err
+	}
 	whereSQL := strings.Join(where, " AND ")
 
 	msgQuery := fmt.Sprintf(`
@@ -897,7 +908,13 @@ func (s *Store) ListChannelThreads(filter, search string) ([]ChannelThread, erro
 	chArgs = append(chArgs, args...)
 	chArgs = append(chArgs, chFreshCutoff)
 
-	rows, err := s.readDB.Query(msgQuery, chArgs...)
+	chCtx := context.Background()
+	var chCancel context.CancelFunc
+	if strings.TrimSpace(search) != "" {
+		chCtx, chCancel = context.WithTimeout(context.Background(), 5*time.Second)
+		defer chCancel()
+	}
+	rows, err := s.readDB.QueryContext(chCtx, msgQuery, chArgs...)
 	if err != nil {
 		return nil, err
 	}

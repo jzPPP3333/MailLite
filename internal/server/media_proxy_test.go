@@ -96,6 +96,15 @@ func TestMediaProxySSRFGuardAndCustomProxyAntiCorrelation(t *testing.T) {
 		t.Fatalf("proxy mode must still lock CSP to 'self' data:, got %q", csp)
 	}
 
+	// 2b. /api/tg/messages 与 /api/messages 列表摘要均须携带 account_proxy_mode="custom"，保障 /tg 气泡流与经典聚合流防关联
+	reqTGMessages := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18931/api/tg/messages?account_id="+jsonInt64(customAcc.ID), nil)
+	reqTGMessages.RemoteAddr = "127.0.0.1:52009"
+	recTGMessages := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recTGMessages, reqTGMessages)
+	if recTGMessages.Code != http.StatusOK || !strings.Contains(recTGMessages.Body.String(), `"account_proxy_mode":"custom"`) {
+		t.Fatalf("/api/tg/messages must include account_proxy_mode=custom, got status=%d body=%s", recTGMessages.Code, recTGMessages.Body.String())
+	}
+
 	// 3. SSRF 全网段拦截测试（回环、RFC1918、CGNAT/Tailscale、阿里云 IMDS 100.100.100.200、NAT64 64:ff9b::/96）
 	origLookup := mediaProxyLookupNetIP
 	defer func() { mediaProxyLookupNetIP = origLookup }()

@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp, Loader2 } from 'lucide-react';
 import DOMPurify from 'dompurify';
 import type { Attachment } from '../api/client';
 import { installHostLinkInterceptor } from '../platform/bridge';
+import { stripTrackingParamsPreservingOrder } from '../utils/trackingStrip';
 import type { ResolvedTheme } from '../theme';
 import {
   PANE_TRANSITION_SETTLED_EVENT,
@@ -935,7 +936,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
   const onRemoteMediaStatsRef = useRef(onRemoteMediaStats);
   onRemoteMediaStatsRef.current = onRemoteMediaStats;
   const effectiveRemoteImageMode: 'strict' | 'smart' | 'always' | 'proxy' =
-    remoteImageMode ?? (allowRemoteImages === false ? 'strict' : 'always');
+    remoteImageMode ?? (allowRemoteImages === false ? 'strict' : 'smart');
   const allowRemoteCss =
     effectiveRemoteImageMode === 'smart' || effectiveRemoteImageMode === 'always';
   const allowRemoteImagesFlag = effectiveRemoteImageMode !== 'strict';
@@ -1135,11 +1136,12 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
 
         if (targetTag === 'a' && name === 'href') {
           if (isSafeLinkHref(val)) {
-            const trimmedHref = val.trim();
+            const trimmedHref = stripTrackingParamsPreservingOrder(val.trim());
             cleanEl.setAttribute('href', trimmedHref);
             if (!trimmedHref.startsWith('#')) {
               cleanEl.setAttribute('target', '_blank');
               cleanEl.setAttribute('rel', 'noopener noreferrer');
+              cleanEl.setAttribute('referrerpolicy', 'no-referrer');
             }
           }
           continue;

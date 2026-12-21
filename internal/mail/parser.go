@@ -299,7 +299,7 @@ func populateMessageHeaderFields(out *ParsedMessage, hdr gomail.Header, extraRec
 			break
 		}
 	}
-	out.DKIMStatus = ExtractTrustedDKIMStatus(hdr.Values("Authentication-Results"), nil)
+	out.DKIMStatus = ExtractTrustedDKIMStatus(hdr.Values("Authentication-Results"), nil, out.FromAddress, out.ListUnsubscribe)
 }
 
 const maxReferencesTokens = 25
@@ -589,7 +589,7 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 		ReceivedAt: fallbackDate,
 	}
 	populateMessageHeaderFields(out, mr.Header, extraRecipientHints...)
-	out.DKIMStatus = ExtractTrustedDKIMStatus(mr.Header.Values("Authentication-Results"), raw)
+	out.DKIMStatus = ExtractTrustedDKIMStatus(mr.Header.Values("Authentication-Results"), raw, out.FromAddress, out.ListUnsubscribe)
 
 	var plainParts []string
 	var htmlParts []string
@@ -1965,7 +1965,7 @@ func populateLooseHeaderLines(out *ParsedMessage, rawHeader []byte, extraRecipie
 			authResultsHeaders = append(authResultsHeaders, v)
 		}
 	}
-	out.DKIMStatus = ExtractTrustedDKIMStatus(authResultsHeaders, rawHeader)
+	out.DKIMStatus = ExtractTrustedDKIMStatus(authResultsHeaders, nil, out.FromAddress, out.ListUnsubscribe)
 	if out.DeliveredTo == "" {
 		out.DeliveredTo = extractTrustedDeliveredToFromRawValues(extraRecipientHints, rawDeliveredTo, rawEnvelopeTo, rawXForwardedTo, rawXOriginalTo)
 	}
@@ -2030,6 +2030,9 @@ func parseFallbackRawMessage(raw []byte, fallbackDate time.Time, extraRecipientH
 		bodyPart = raw[idx+2:]
 	}
 	transferEnc, charsetHint := populateLooseHeaderLines(out, headerPart, extraRecipientHints...)
+	if out.DKIMStatus == "" && len(bodyPart) > 0 {
+		out.DKIMStatus = ExtractTrustedDKIMStatus(nil, raw, out.FromAddress, out.ListUnsubscribe)
+	}
 
 	decodedBody := bodyPart
 	if len(bodyPart) > 0 && transferEnc != "" {

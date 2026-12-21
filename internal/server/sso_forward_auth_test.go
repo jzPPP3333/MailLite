@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -20,7 +21,15 @@ func TestForwardAuthTrustedProxyAndSSO(t *testing.T) {
 	if err := stAuth.SaveSettings(settings); err != nil {
 		t.Fatalf("SaveSettings: %v", err)
 	}
-	srvOpen, _ := newBackupTestServer(t, false)
+	srvOpen, stOpen := newBackupTestServer(t, false)
+	openSettings, oErr := stOpen.GetSettings()
+	if oErr != nil {
+		t.Fatalf("stOpen.GetSettings: %v", oErr)
+	}
+	openSettings.AccessPIN = "654321"
+	if sErr := stOpen.SaveSettings(openSettings); sErr != nil {
+		t.Fatalf("stOpen.SaveSettings: %v", sErr)
+	}
 	authHandler := srvAuth.Handler()
 	openHandler := srvOpen.Handler()
 
@@ -122,4 +131,31 @@ func TestForwardAuthTrustedProxyAndSSO(t *testing.T) {
 		t.Fatalf("default Remote-User should not pass when custom header configured: status=%d", rec.Code)
 	}
 
+	// 10. 验证 ForwardAuth 非回环会话提交 PUT /api/settings（access_pin 脱敏留空）不会误清空原有的 AccessPIN
+	t.Setenv("MAILLITE_SSO_USER_HEADER", "")
+	t.Setenv("MAILLITE_TRUSTED_PROXY_CIDRS", "172.18.0.10/32")
+	t.Setenv("MAILLITE_PROXY_SECRET", "proxy-shared-secret")
+	putBody := strings.NewReader(`{"desktop_notify":true,"notify_sound":true,"allow_lan":true,"access_pin":"","dnd_enabled":true,"dnd_start":"23:00","dnd_end":"07:00"}`)
+	putReq := httptest.NewRequest(http.MethodPut, "/api/settings", putBody)
+	putReq.RemoteAddr = "172.18.0.10:44321"
+	putReq.Host = "mail.homelab.test"
+	putReq.Header.Set("Origin", "https://mail.homelab.test")
+	putReq.Header.Set("Content-Type", "application/json")
+	putReq.Header.Set("Remote-User", "admin")
+	putReq.Header.Set("X-MailLite-Proxy-Secret", "proxy-shared-secret")
+	putRec := serve(openHandler, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("ForwardAuth PUT /api/settings failed: %d %s", putRec.Code, putRec.Body.String())
+	}
+	afterCfg, gErr := stOpen.GetSettings()
+	if gErr != nil || afterCfg.AccessPIN != "654321" {
+		t.Fatalf("ForwardAuth PUT /api/settings wiped AccessPIN: got %q (err=%v), want 654321", afterCfg.AccessPIN, gErr)
+	}
+
+	// 11. --require-auth 下若受信 CIDR 为回环 127.0.0.1/32 且未配置 MAILLITE_PROXY_SECRET，必须拒绝
+	t.Setenv("MAILLITE_TRUSTED_PROXY_CIDRS", "127.0.0.1/32")
+	t.Setenv("MAILLITE_PROXY_SECRET", "")
+	if rec = serve(authHandler, makeReq("127.0.0.1:54321", "local-forger", "")); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("loopback CIDR without proxy secret under RequireAuth must be rejected: status=%d", rec.Code)
+	}
 }

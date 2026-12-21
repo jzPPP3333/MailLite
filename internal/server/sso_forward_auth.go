@@ -143,6 +143,10 @@ func (s *Server) isForwardAuthAuthenticated(r *http.Request) bool {
 	if !matched {
 		return false
 	}
+	// 当启用 --require-auth 且受信反代包含同机回环地址时，强制要求配置非空共享密钥，防止同机非特权进程伪造 Remote-User
+	if s != nil && s.cfg != nil && s.cfg.RequireAuth && peerAddr.IsLoopback() && cfg.proxySecret == "" {
+		return false
+	}
 	if cfg.proxySecret != "" {
 		got := r.Header.Get(forwardAuthProxySecretHeader)
 		if subtle.ConstantTimeCompare([]byte(got), []byte(cfg.proxySecret)) != 1 {

@@ -30,6 +30,7 @@ import (
 const (
 	mediaProxyMaxBytes    = 10 << 20
 	mediaProxyMaxRedirect = 3
+	mediaProxySigTTL      = 15 * time.Minute
 )
 
 // mediaProxyLookupNetIP 预留包级可注入 DNS 解析器，便于单元测试模拟恶意解析与重绑定
@@ -41,16 +42,18 @@ func (s *Server) registerMediaProxyRoutes() {
 	s.mux.HandleFunc("GET /api/messages/{id}/proxy-image", s.handleProxyImage)
 }
 
-func (rs *RedirectSigner) computeProxyImageMAC(messageID int64, encoded string) string {
+func (rs *RedirectSigner) computeProxyImageMAC(messageID int64, encoded, expStr string) string {
 	mac := hmac.New(sha256.New, rs.secret)
-	_, _ = mac.Write([]byte("maillite-proxy-image-v1:"))
+	_, _ = mac.Write([]byte("maillite-proxy-image-v2:"))
 	_, _ = mac.Write([]byte(strconv.FormatInt(messageID, 10)))
+	_, _ = mac.Write([]byte(":"))
+	_, _ = mac.Write([]byte(expStr))
 	_, _ = mac.Write([]byte(":"))
 	_, _ = mac.Write([]byte(encoded))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// SignProxyImageURL 为指定邮件的合法 http/https 外链图片生成绑定 messageID 的同源代理签名 URL
+// SignProxyImageURL 为指定邮件的合法 http/https 外链图片生成绑定 messageID 与短期过期时间的同源代理签名 URL
 func (rs *RedirectSigner) SignProxyImageURL(messageID int64, rawImageURL string) string {
 	if rs == nil || messageID <= 0 {
 		return ""
@@ -60,16 +63,21 @@ func (rs *RedirectSigner) SignProxyImageURL(messageID int64, rawImageURL string)
 		return ""
 	}
 	encoded := base64.RawURLEncoding.EncodeToString([]byte(cleaned))
-	sig := rs.computeProxyImageMAC(messageID, encoded)
-	return fmt.Sprintf("/api/messages/%d/proxy-image?u=%s&sig=%s", messageID, encoded, sig)
+	expStr := strconv.FormatInt(time.Now().Add(mediaProxySigTTL).Unix(), 10)
+	sig := rs.computeProxyImageMAC(messageID, encoded, expStr)
+	return fmt.Sprintf("/api/messages/%d/proxy-image?u=%s&exp=%s&sig=%s", messageID, encoded, expStr, sig)
 }
 
-// VerifyProxyImageQuery 校验绑定 messageID 的图片代理签名并返回还原后的目标 URL
-func (rs *RedirectSigner) VerifyProxyImageQuery(messageID int64, encoded, sig string) (string, bool) {
-	if rs == nil || messageID <= 0 || encoded == "" || sig == "" {
+// VerifyProxyImageQuery 校验绑定 messageID 与过期时间的图片代理签名并返回还原后的目标 URL
+func (rs *RedirectSigner) VerifyProxyImageQuery(messageID int64, encoded, expStr, sig string) (string, bool) {
+	if rs == nil || messageID <= 0 || encoded == "" || expStr == "" || sig == "" {
 		return "", false
 	}
-	expected := rs.computeProxyImageMAC(messageID, encoded)
+	expUnix, err := strconv.ParseInt(strings.TrimSpace(expStr), 10, 64)
+	if err != nil || time.Now().Unix() > expUnix {
+		return "", false
+	}
+	expected := rs.computeProxyImageMAC(messageID, encoded, strings.TrimSpace(expStr))
 	if subtle.ConstantTimeCompare([]byte(sig), []byte(expected)) != 1 {
 		return "", false
 	}
@@ -105,7 +113,7 @@ func sanitizeProxyImageTarget(raw string) (string, bool) {
 }
 
 func isSameOriginReadRequest(r *http.Request) bool {
-	if secSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); secSite == "cross-site" {
+	if secSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); secSite != "" && secSite != "same-origin" && secSite != "none" {
 		return false
 	}
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
@@ -130,12 +138,13 @@ func (s *Server) handleProxyImage(w http.ResponseWriter, r *http.Request) {
 	var target string
 	var detailMessageID int64
 	encodedU := strings.TrimSpace(q.Get("u"))
+	expStr := strings.TrimSpace(q.Get("exp"))
 	sig := strings.TrimSpace(q.Get("sig"))
 
-	if encodedU != "" || sig != "" {
-		verified, ok := s.redirectSigner.VerifyProxyImageQuery(messageID, encodedU, sig)
+	if encodedU != "" || sig != "" || expStr != "" {
+		verified, ok := s.redirectSigner.VerifyProxyImageQuery(messageID, encodedU, expStr, sig)
 		if !ok {
-			writeError(w, http.StatusForbidden, "图片代理签名无效")
+			writeError(w, http.StatusForbidden, "图片代理签名无效或已过期")
 			return
 		}
 		target = verified
@@ -221,39 +230,51 @@ func (s *Server) handleProxyImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	initHost := strings.ToLower(extractHostForPin(target))
 	var (
-		pinnedMu       sync.Mutex
-		pinnedByHost   = map[string]netip.AddrPort{strings.ToLower(extractHostForPin(target)): firstAddrPort}
+		pinnedMu     sync.Mutex
+		pinnedByHost = map[string]netip.AddrPort{initHost: firstAddrPort}
 	)
-
-	var transport *http.Transport
-	if strings.TrimSpace(effectiveProxy) == "" {
-		rawDialer := &net.Dialer{
-			Timeout:   10 * time.Second,
-			KeepAlive: 15 * time.Second,
-			Control:   guardian.Safe,
-		}
-		pinnedDial := func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-			host, _, splitErr := net.SplitHostPort(addr)
-			if splitErr == nil {
-				pinnedMu.Lock()
-				ap, ok := pinnedByHost[strings.ToLower(strings.Trim(host, "[]"))]
-				pinnedMu.Unlock()
-				if ok && ap.IsValid() {
-					return rawDialer.DialContext(dialCtx, network, ap.String())
-				}
+	resolvePinned := func(host string) (netip.AddrPort, error) {
+		h := strings.ToLower(strings.Trim(host, "[]"))
+		if ip, pErr := netip.ParseAddr(h); pErr == nil {
+			ap := netip.AddrPortFrom(ip.Unmap(), 80)
+			if safeErr := guardian.SafeAddrPort(ap); safeErr != nil {
+				return netip.AddrPort{}, safeErr
 			}
-			return rawDialer.DialContext(dialCtx, network, addr)
+			return ap, nil
 		}
-		transport, err = httputil.NewProxyTransport("", pinnedDial)
-	} else {
-		transport, err = httputil.NewProxyTransport(effectiveProxy, nil)
+		pinnedMu.Lock()
+		ap, ok := pinnedByHost[h]
+		pinnedMu.Unlock()
+		if !ok || !ap.IsValid() {
+			return netip.AddrPort{}, fmt.Errorf("主机 %s 未通过公网 IP 预检", host)
+		}
+		if safeErr := guardian.SafeAddrPort(ap); safeErr != nil {
+			return netip.AddrPort{}, safeErr
+		}
+		return ap, nil
 	}
+
+	transport, err := httputil.NewPinnedPublicTransport(effectiveProxy, resolvePinned, guardian.Safe)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "初始化图片代理传输失败")
 		return
 	}
 	transport.DisableCompression = false
+
+	rewritePlainHTTPForProxy := func(req *http.Request, ap netip.AddrPort) {
+		if strings.TrimSpace(effectiveProxy) == "" || req == nil || req.URL == nil {
+			return
+		}
+		if strings.EqualFold(req.URL.Scheme, "http") && ap.IsValid() {
+			origHost := req.URL.Hostname()
+			if origHost != "" && net.ParseIP(origHost) == nil {
+				req.Host = origHost
+				req.URL.Host = ap.String()
+			}
+		}
+	}
 
 	client := &http.Client{
 		Transport: transport,
@@ -272,6 +293,7 @@ func (s *Server) handleProxyImage(w http.ResponseWriter, r *http.Request) {
 			pinnedMu.Lock()
 			pinnedByHost[strings.ToLower(req.URL.Hostname())] = ap
 			pinnedMu.Unlock()
+			rewritePlainHTTPForProxy(req, ap)
 			return nil
 		},
 	}
@@ -281,6 +303,7 @@ func (s *Server) handleProxyImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "构造上游图片请求失败")
 		return
 	}
+	rewritePlainHTTPForProxy(req, firstAddrPort)
 	// 不转发客户端任何 Cookie / Authorization / Referer 等敏感身份头
 	req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/png,image/jpeg,image/gif,image/bmp,image/x-icon,*/*;q=0.1")
 	req.Header.Set("User-Agent", "MailLite-ImageProxy/1.0")

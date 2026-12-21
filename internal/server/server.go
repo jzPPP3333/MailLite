@@ -332,6 +332,15 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 
+		// 沙箱 iframe（opaque origin 无 Cookie）内的短期 HMAC 签名图片代理由 handleProxyImage 独立验签与校验过期
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/messages/") && strings.HasSuffix(r.URL.Path, "/proxy-image") {
+			q := r.URL.Query()
+			if q.Get("u") != "" && q.Get("exp") != "" && q.Get("sig") != "" {
+				s.mux.ServeHTTP(w, r)
+				return
+			}
+		}
+
 		// 外部自动化接码只读接口与零正文子 Bot 隔离舱接口走独立的 Bearer / Query Token 校验
 		if strings.HasPrefix(r.URL.Path, "/api/v1/") || strings.HasPrefix(r.URL.Path, "/api/bot/v1/") {
 			s.mux.ServeHTTP(w, r)

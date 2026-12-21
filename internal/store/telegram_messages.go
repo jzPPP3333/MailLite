@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -8,18 +9,18 @@ import (
 	"unicode/utf8"
 )
 
-func appendSearchCondition(where *[]string, args *[]any, rawSearch string) {
+func appendSearchCondition(where *[]string, args *[]any, rawSearch string) error {
 	kw := strings.TrimSpace(rawSearch)
 	if kw == "" {
-		return
+		return nil
 	}
 	conds, condArgs, _, err := buildSearchConditions(kw)
 	if err != nil {
-		*where = append(*where, "1 = 0")
-		return
+		return err
 	}
 	*where = append(*where, conds...)
 	*args = append(*args, condArgs...)
+	return nil
 }
 
 // ListChatMessages 查询单个会话/频道内的聊天气泡消息流及联系人透视数据（含收发双向、历史 OTP 与往来非内联附件）
@@ -65,13 +66,22 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 	case "spam":
 		where = append(where, sqlSpamCondition("m"))
 	}
-	appendSearchCondition(&where, &args, q.Search)
+	if err := appendSearchCondition(&where, &args, q.Search); err != nil {
+		return nil, 0, err
+	}
 
 	baseWhereSQL := strings.Join(where, " AND ")
 	whereSQL := baseWhereSQL
 	hasSearch := strings.TrimSpace(q.Search) != ""
 	if !hasSearch && filterNorm != "spam" {
 		whereSQL = baseWhereSQL + " AND " + sqlTGDefaultVisibleCondition("m")
+	}
+
+	queryCtx := context.Background()
+	var cancel context.CancelFunc
+	if hasSearch {
+		queryCtx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
 	}
 
 	var total int
@@ -82,7 +92,7 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 			JOIN accounts a ON a.id = m.account_id
 			WHERE %s
 		`, condSQL)
-		return s.readDB.QueryRow(countSQL, args...).Scan(&total)
+		return s.readDB.QueryRowContext(queryCtx, countSQL, args...).Scan(&total)
 	}
 	if err := queryCount(whereSQL); err != nil {
 		return nil, 0, err
@@ -114,7 +124,7 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 	`, messageSummaryColumns("m", "a"), whereSQL)
 
 	listArgs := append(append([]any{}, args...), q.Limit, q.Offset)
-	rows, err := s.readDB.Query(listSQL, listArgs...)
+	rows, err := s.readDB.QueryContext(queryCtx, listSQL, listArgs...)
 	if err != nil {
 		return nil, 0, err
 	}

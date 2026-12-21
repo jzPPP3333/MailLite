@@ -1344,12 +1344,13 @@ func (w *AccountWorker) buildMessageInsert(
 
 func buildSummaryFromInsert(msgID int64, acc *store.Account, ins store.MessageInsert, meta parsedInsertMeta) store.MessageSummary {
 	return store.MessageSummary{
-		ID:              msgID,
-		AccountID:       acc.ID,
-		AccountEmail:    acc.Email,
-		AccountName:     acc.DisplayName,
-		AccountProvider: acc.Provider,
-		Mailbox:         ins.Mailbox,
+		ID:               msgID,
+		AccountID:        acc.ID,
+		AccountEmail:     acc.Email,
+		AccountName:      acc.DisplayName,
+		AccountProvider:  acc.Provider,
+		AccountProxyMode: acc.ProxyMode,
+		Mailbox:          ins.Mailbox,
 		UID:             ins.UID,
 		MessageID:       ins.MessageID,
 		Subject:         ins.Subject,

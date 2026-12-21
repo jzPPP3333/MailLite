@@ -1772,6 +1772,10 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                                 loadingFullContent={Boolean(loadingFullIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
                                 allowRemoteImages={allowRemoteImages}
+                                accountProxyMode={
+                                  msg.account_proxy_mode ||
+                                  accounts.find((a) => a.id === msg.account_id)?.proxy_mode
+                                }
                                 bubbleMaxHeight={bubbleMaxHeight}
                                 collapseLongBubbles={collapseLongBubbles}
                                 transErr={translateErrById[msg.id]}
@@ -2109,6 +2113,10 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                           loadingFullContent={Boolean(loadingFullIds[msg.id])}
                           resolvedTheme={resolvedTheme}
                           allowRemoteImages={allowRemoteImages}
+                          accountProxyMode={
+                            msg.account_proxy_mode ||
+                            accounts.find((a) => a.id === msg.account_id)?.proxy_mode
+                          }
                           bubbleMaxHeight={bubbleMaxHeight}
                           collapseLongBubbles={collapseLongBubbles}
                           transErr={translateErrById[msg.id]}
@@ -2176,6 +2184,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
       {/* 原信独立大窗 */}
       <TelegramHTMLModal
         message={htmlModalMsg}
+        accounts={accounts}
         resolvedTheme={resolvedTheme}
         onClose={() => setHtmlModalMsg(null)}
         onTranslationCached={(msgId, subject, body, hasHTML, translatedHTML) => {

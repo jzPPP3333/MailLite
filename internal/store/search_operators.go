@@ -45,11 +45,20 @@ func ParseSearchQuery(raw string) (ParsedSearchQuery, error) {
 	return parsed, err
 }
 
+const (
+	maxSearchQueryRawBytes = 512
+	maxSearchRegexClauses  = 3
+)
+
 func parseSearchQuery(raw string, termBuilder searchTermBuilder) (ParsedSearchQuery, []searchClause, error) {
-	parsed := ParsedSearchQuery{Raw: raw}
-	trimmed := strings.TrimSpace(raw)
+	cleaned := strings.ReplaceAll(raw, "\x00", "")
+	parsed := ParsedSearchQuery{Raw: cleaned}
+	trimmed := strings.TrimSpace(cleaned)
 	if trimmed == "" {
 		return parsed, nil, nil
+	}
+	if len(trimmed) > maxSearchQueryRawBytes {
+		return parsed, nil, fmt.Errorf("%w: 搜索语句长度超出 %d 字节上限", ErrInvalidSearchQuery, maxSearchQueryRawBytes)
 	}
 
 	tokens, err := shlex.Split(trimmed)
@@ -245,13 +254,14 @@ func buildSearchOperatorClause(op, val string, negated bool, parsed *ParsedSearc
 		if len(val) > 256 {
 			return "", nil, false, fmt.Errorf("%w: 正则表达式长度超出 256 字符上限", ErrInvalidSearchQuery)
 		}
+		if len(parsed.Regexps) >= maxSearchRegexClauses {
+			return "", nil, false, fmt.Errorf("%w: 单次查询最多允许 %d 个正则算子", ErrInvalidSearchQuery, maxSearchRegexClauses)
+		}
 		if _, compileErr := regexp.Compile(val); compileErr != nil {
 			return "", nil, false, fmt.Errorf("%w: 无效的正则表达式: %v", ErrInvalidSearchQuery, compileErr)
 		}
 		parsed.HasRegex = true
-		if !negated {
-			parsed.Regexps = append(parsed.Regexps, val)
-		}
+		parsed.Regexps = append(parsed.Regexps, val)
 		return "(regexp(?, m.subject) = 1 OR regexp(?, SUBSTR(m.text_body, 1, 65536)) = 1 OR regexp(?, m.from_address) = 1 OR EXISTS (SELECT 1 FROM attachments att WHERE att.message_id = m.id AND att.is_inline = 0 AND regexp(?, att.filename) = 1))",
 			[]any{val, val, val, val}, true, nil
 	default:
@@ -260,7 +270,8 @@ func buildSearchOperatorClause(op, val string, negated bool, parsed *ParsedSearc
 }
 
 func ftsPhraseQuery(term string) string {
-	return `"` + strings.ReplaceAll(term, `"`, `""`) + `"`
+	clean := strings.ReplaceAll(term, "\x00", "")
+	return `"` + strings.ReplaceAll(clean, `"`, `""`) + `"`
 }
 
 func defaultSearchTermClause(term string) (string, []any) {

@@ -28,14 +28,20 @@ var UnsubscribeLookupNetIP = func(ctx context.Context, host string) ([]netip.Add
 	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 }
 
+// DKIMLookupTXT 允许单元测试注入自定义 DNS TXT 查询以执行离线 RSA-SHA256 DKIM 验签验证（nil 时使用系统 DNS）。
+var DKIMLookupTXT func(domain string) ([]string, error)
+
 // UnsubscribeTransportFactory 仅供测试注入自定义传输层（保持 CheckRedirect 与 SSRF 预检逻辑不变）。
 var UnsubscribeTransportFactory func(proxyURL string, directDial func(context.Context, string, string) (net.Conn, error)) (http.RoundTripper, error)
 
 var reAngleBracketURI = regexp.MustCompile(`(?s)<([^<>]+)>`)
 
 // ExtractTrustedDKIMStatus 使用 go-msgauth/authres 解析栈顶首条非空 Authentication-Results 头，
-// 仅信任栈顶结果，防止攻击者伪造第二条第 Authentication-Results 头绕过。
-func ExtractTrustedDKIMStatus(authResultsHeaders []string, rawMessage []byte) string {
+// 拦截 dmarc=fail 并校验 dkim=pass 签名标识符与发件人/退订主域（eTLD+1）对齐；
+// 当栈顶不存在 Authentication-Results 且持有完整原始 RFC822 报文时，调用 VerifyRawMessageDKIM 执行密码学验签。
+func ExtractTrustedDKIMStatus(authResultsHeaders []string, rawMessage []byte, alignmentCandidates ...string) string {
+	allowedETLD1 := collectAlignmentETLD1Set(alignmentCandidates...)
+
 	top := ""
 	for _, h := range authResultsHeaders {
 		if s := strings.TrimSpace(h); s != "" {
@@ -43,26 +49,78 @@ func ExtractTrustedDKIMStatus(authResultsHeaders []string, rawMessage []byte) st
 			break
 		}
 	}
-	if top == "" {
-		// 栈顶无 Authentication-Results 时不盲目信任正文/原始字节中的裸字符串，交由上层零信任策略处理
+	if top != "" {
+		_, results, err := authres.Parse(top)
+		if err != nil {
+			return ""
+		}
+		sawFail := false
+		sawAlignedPass := false
+		for _, r := range results {
+			switch typed := r.(type) {
+			case *authres.DMARCResult:
+				if typed.Value == authres.ResultFail || typed.Value == authres.ResultPermError {
+					return "fail"
+				}
+			case *authres.DKIMResult:
+				switch typed.Value {
+				case authres.ResultPass:
+					if dkimIdentifierAligned(typed.Identifier, allowedETLD1) {
+						sawAlignedPass = true
+					} else {
+						sawFail = true
+					}
+				case authres.ResultFail, authres.ResultPermError, authres.ResultTempError:
+					sawFail = true
+				}
+			}
+		}
+		if sawAlignedPass {
+			return "pass"
+		}
+		if sawFail {
+			return "fail"
+		}
 		return ""
 	}
-	_, results, err := authres.Parse(top)
-	if err != nil {
+
+	if hasFullRFC822BodyAndDKIMHeader(rawMessage) {
+		return VerifyRawMessageDKIM(rawMessage, alignmentCandidates...)
+	}
+	return ""
+}
+
+// VerifyRawMessageDKIM 使用 go-msgauth/dkim 对完整 RFC822 原始邮件执行密码学 DKIM 验签并校验主域对齐。
+func VerifyRawMessageDKIM(rawMessage []byte, alignmentCandidates ...string) string {
+	if len(bytes.TrimSpace(rawMessage)) == 0 {
 		return ""
 	}
+	allowedETLD1 := collectAlignmentETLD1Set(alignmentCandidates...)
+	verifs, err := dkim.VerifyWithOptions(bytes.NewReader(rawMessage), &dkim.VerifyOptions{
+		LookupTXT:        DKIMLookupTXT,
+		MaxVerifications: 5,
+	})
+	if err != nil || len(verifs) == 0 {
+		return ""
+	}
+	sawAlignedPass := false
 	sawFail := false
-	for _, r := range results {
-		dk, ok := r.(*authres.DKIMResult)
-		if !ok {
+	for _, v := range verifs {
+		if v == nil {
 			continue
 		}
-		switch dk.Value {
-		case authres.ResultPass:
-			return "pass"
-		case authres.ResultFail, authres.ResultPermError, authres.ResultTempError:
+		if v.Err != nil {
+			sawFail = true
+			continue
+		}
+		if dkimIdentifierAligned(v.Domain, allowedETLD1) {
+			sawAlignedPass = true
+		} else {
 			sawFail = true
 		}
+	}
+	if sawAlignedPass {
+		return "pass"
 	}
 	if sawFail {
 		return "fail"
@@ -70,32 +128,79 @@ func ExtractTrustedDKIMStatus(authResultsHeaders []string, rawMessage []byte) st
 	return ""
 }
 
-// VerifyRawMessageDKIM 使用 go-msgauth/dkim 对完整 RFC822 原始邮件执行二次 DKIM 验签。
-func VerifyRawMessageDKIM(rawMessage []byte) string {
-	if len(bytes.TrimSpace(rawMessage)) == 0 {
+func hasFullRFC822BodyAndDKIMHeader(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	sepIdx := bytes.Index(raw, []byte("\r\n\r\n"))
+	if sepIdx < 0 {
+		sepIdx = bytes.Index(raw, []byte("\n\n"))
+	}
+	if sepIdx <= 0 {
+		return false
+	}
+	hdrLower := bytes.ToLower(raw[:sepIdx])
+	return bytes.HasPrefix(hdrLower, []byte("dkim-signature:")) ||
+		bytes.Contains(hdrLower, []byte("\ndkim-signature:"))
+}
+
+func extractDomainETLD1(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
 		return ""
 	}
-	verifs, err := dkim.Verify(bytes.NewReader(rawMessage))
-	if err != nil || len(verifs) == 0 {
-		if err != nil {
-			return ""
+	// 支持从 List-Unsubscribe 头中提取 <https://...> 主机
+	if strings.Contains(s, "<") && strings.Contains(s, "https://") {
+		for _, m := range reAngleBracketURI.FindAllStringSubmatch(s, -1) {
+			uStr := strings.TrimSpace(m[1])
+			if strings.HasPrefix(strings.ToLower(uStr), "https://") {
+				if u, err := url.Parse(uStr); err == nil && u != nil && u.Hostname() != "" {
+					if etld, eErr := publicsuffix.EffectiveTLDPlusOne(strings.ToLower(u.Hostname())); eErr == nil {
+						return strings.ToLower(etld)
+					}
+				}
+			}
 		}
 		return ""
 	}
-	passed := false
-	for _, v := range verifs {
-		if v == nil {
-			continue
+	if strings.HasPrefix(strings.ToLower(s), "https://") || strings.HasPrefix(strings.ToLower(s), "http://") {
+		if u, err := url.Parse(s); err == nil && u != nil && u.Hostname() != "" {
+			s = u.Hostname()
 		}
-		if v.Err != nil {
-			return "fail"
+	} else if at := strings.LastIndexByte(s, '@'); at >= 0 {
+		s = strings.Trim(s[at+1:], "> \"'\t\r\n")
+	}
+	s = strings.ToLower(strings.Trim(s, ". \t\r\n"))
+	if s == "" || isLiteralIPHost(s) {
+		return ""
+	}
+	etld, err := publicsuffix.EffectiveTLDPlusOne(s)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(etld)
+}
+
+func collectAlignmentETLD1Set(candidates ...string) map[string]struct{} {
+	set := make(map[string]struct{})
+	for _, c := range candidates {
+		if d := extractDomainETLD1(c); d != "" {
+			set[d] = struct{}{}
 		}
-		passed = true
 	}
-	if passed {
-		return "pass"
+	return set
+}
+
+func dkimIdentifierAligned(identifier string, allowedETLD1 map[string]struct{}) bool {
+	if len(allowedETLD1) == 0 {
+		return true
 	}
-	return ""
+	idETLD1 := extractDomainETLD1(identifier)
+	if idETLD1 == "" {
+		return false
+	}
+	_, ok := allowedETLD1[idETLD1]
+	return ok
 }
 
 func hasOneClickUnsubscribePost(header string) bool {
@@ -254,36 +359,38 @@ func ExecuteOneClickUnsubscribe(ctx context.Context, targetURL string, proxyURL 
 
 	var pinnedMu sync.Mutex
 	pinnedByHost := map[string]netip.AddrPort{initHost: firstAP}
-	rawDialer := &net.Dialer{
-		Timeout:   8 * time.Second,
-		KeepAlive: 15 * time.Second,
-		Control:   guardian.Safe,
-	}
-	directDial := func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-		host, _, splitErr := net.SplitHostPort(addr)
-		if splitErr != nil {
-			host = addr
-		}
+	resolvePinned := func(host string) (netip.AddrPort, error) {
 		h := strings.ToLower(strings.Trim(host, "[]"))
 		pinnedMu.Lock()
 		ap, ok := pinnedByHost[h]
 		pinnedMu.Unlock()
 		if !ok || !ap.IsValid() {
-			return nil, fmt.Errorf("目标主机 %s 未通过退订预检", host)
+			return netip.AddrPort{}, fmt.Errorf("目标主机 %s 未通过退订预检", host)
 		}
 		if safeErr := guardian.SafeAddrPort(ap); safeErr != nil {
-			return nil, safeErr
+			return netip.AddrPort{}, safeErr
 		}
-		return rawDialer.DialContext(dialCtx, network, ap.String())
+		return ap, nil
 	}
 
 	var rt http.RoundTripper
 	if UnsubscribeTransportFactory != nil {
+		rawDialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 15 * time.Second, Control: guardian.Safe}
+		directDial := func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			h := addr
+			if host, _, splitErr := net.SplitHostPort(addr); splitErr == nil {
+				h = host
+			}
+			ap, rErr := resolvePinned(h)
+			if rErr != nil {
+				return nil, rErr
+			}
+			return rawDialer.DialContext(dialCtx, network, ap.String())
+		}
 		rt, err = UnsubscribeTransportFactory(proxyURL, directDial)
-	} else if proxyURL == "" {
-		rt, err = httputil.NewProxyTransport("", directDial)
 	} else {
-		rt, err = httputil.NewProxyTransport(proxyURL, nil)
+		// 直连与代理双模式均在连接层钉死预验证公网 IP:443 并本机完成 TLS SNI 校验，根除代理侧二次 DNS 解析 Rebinding
+		rt, err = httputil.NewPinnedPublicTransport(proxyURL, resolvePinned, guardian.Safe)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("初始化退订请求传输失败: %w", err)

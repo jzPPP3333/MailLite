@@ -1,13 +1,19 @@
 package httputil
 
 import (
+	"bufio"
 	"context"
+	"crypto/tls"
+	"encoding/base64"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/proxy"
@@ -240,4 +246,183 @@ func NewProxyClient(proxyRaw string, timeout time.Duration, directDialer DialCon
 		Transport: tr,
 		Timeout:   timeout,
 	}, nil
+}
+
+type bufferedConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) {
+	return c.r.Read(p)
+}
+
+func dialViaProxyPinnedAddr(ctx context.Context, proxyURL *url.URL, pinnedAddr string) (net.Conn, error) {
+	baseDialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 15 * time.Second,
+	}
+	switch proxyURL.Scheme {
+	case "socks5", "socks5h":
+		var auth *proxy.Auth
+		if proxyURL.User != nil {
+			pwd, _ := proxyURL.User.Password()
+			auth = &proxy.Auth{
+				User:     proxyURL.User.Username(),
+				Password: pwd,
+			}
+		}
+		sd, err := proxy.SOCKS5("tcp", proxyURL.Host, auth, baseDialer)
+		if err != nil {
+			return nil, fmt.Errorf("初始化 SOCKS5 代理失败: %w", err)
+		}
+		// pinnedAddr 为字面量 IP:Port，x/net/proxy 发送 ATYP=0x01/0x04 纯 IP 帧，代理端零 DNS 解析
+		if cd, ok := sd.(proxy.ContextDialer); ok {
+			return cd.DialContext(ctx, "tcp", pinnedAddr)
+		}
+		return sd.Dial("tcp", pinnedAddr)
+
+	case "http", "https":
+		rawConn, err := baseDialer.DialContext(ctx, "tcp", proxyURL.Host)
+		if err != nil {
+			return nil, fmt.Errorf("连接 HTTP 代理失败: %w", err)
+		}
+		conn := rawConn
+		if proxyURL.Scheme == "https" {
+			tlsProxy := tls.Client(rawConn, &tls.Config{
+				ServerName: proxyURL.Hostname(),
+				MinVersion: tls.VersionTLS12,
+			})
+			if err := tlsProxy.HandshakeContext(ctx); err != nil {
+				_ = rawConn.Close()
+				return nil, fmt.Errorf("HTTPS 代理 TLS 握手失败: %w", err)
+			}
+			conn = tlsProxy
+		}
+		if deadline, ok := ctx.Deadline(); ok {
+			_ = conn.SetDeadline(deadline)
+		} else {
+			_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		}
+		var reqBuf strings.Builder
+		reqBuf.WriteString("CONNECT ")
+		reqBuf.WriteString(pinnedAddr)
+		reqBuf.WriteString(" HTTP/1.1\r\nHost: ")
+		reqBuf.WriteString(pinnedAddr)
+		reqBuf.WriteString("\r\n")
+		if proxyURL.User != nil {
+			pwd, _ := proxyURL.User.Password()
+			cred := base64.StdEncoding.EncodeToString([]byte(proxyURL.User.Username() + ":" + pwd))
+			reqBuf.WriteString("Proxy-Authorization: Basic ")
+			reqBuf.WriteString(cred)
+			reqBuf.WriteString("\r\n")
+		}
+		reqBuf.WriteString("\r\n")
+		if _, err := io.WriteString(conn, reqBuf.String()); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("发送代理 CONNECT 失败: %w", err)
+		}
+		br := bufio.NewReader(conn)
+		resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+		if err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("读取代理 CONNECT 响应失败: %w", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			_ = conn.Close()
+			return nil, fmt.Errorf("代理拒绝 CONNECT 隧道: HTTP %d", resp.StatusCode)
+		}
+		_ = conn.SetDeadline(time.Time{})
+		if br.Buffered() > 0 {
+			return &bufferedConn{Conn: conn, r: io.MultiReader(io.LimitReader(br, int64(br.Buffered())), conn)}, nil
+		}
+		return conn, nil
+	default:
+		return nil, fmt.Errorf("不支持的代理协议: %s", proxyURL.Scheme)
+	}
+}
+
+// NewPinnedPublicTransport 构造在直连与代理双模式下均强制锁定预验证公网 IP:Port 的安全传输层：
+//   - 直连模式（proxyRaw == ""）：显式禁用环境变量代理（Proxy = nil），拨号至 resolvePinned 返回的公网 IP:Port 并附加内核级 Control 校验；
+//   - 代理模式（HTTP/HTTPS/SOCKS5）：HTTPS 通过 CONNECT/SOCKS5 直接隧道连接字面量公网 IP:Port 并在本机完成原始主机名 TLS SNI 校验，消除代理侧二次 DNS 解析引发的 DNS Rebinding。
+func NewPinnedPublicTransport(
+	proxyRaw string,
+	resolvePinned func(host string) (netip.AddrPort, error),
+	directControl func(network, address string, c syscall.RawConn) error,
+) (*http.Transport, error) {
+	u, err := NormalizeProxyURL(proxyRaw)
+	if err != nil {
+		return nil, err
+	}
+
+	extractHost := func(addr string) string {
+		if h, _, splitErr := net.SplitHostPort(addr); splitErr == nil {
+			return strings.Trim(h, "[]")
+		}
+		return strings.Trim(addr, "[]")
+	}
+
+	if u == nil {
+		rawDialer := &net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 15 * time.Second,
+			Control:   directControl,
+		}
+		return &http.Transport{
+			Proxy:                 nil, // 显式禁用环境变量代理，防止 direct 绕过本地 Control 守护
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 15 * time.Second,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				ap, rErr := resolvePinned(extractHost(addr))
+				if rErr != nil || !ap.IsValid() {
+					return nil, fmt.Errorf("目标主机未通过公网 IP 预检: %w", rErr)
+				}
+				return rawDialer.DialContext(ctx, network, ap.String())
+			},
+		}, nil
+	}
+
+	tr := &http.Transport{
+		Proxy:                 nil,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			ap, rErr := resolvePinned(extractHost(addr))
+			if rErr != nil || !ap.IsValid() {
+				return nil, fmt.Errorf("目标主机未通过公网 IP 预检: %w", rErr)
+			}
+			return dialViaProxyPinnedAddr(ctx, u, ap.String())
+		},
+		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			origHost := extractHost(addr)
+			ap, rErr := resolvePinned(origHost)
+			if rErr != nil || !ap.IsValid() {
+				return nil, fmt.Errorf("目标主机未通过公网 IP 预检: %w", rErr)
+			}
+			tunnelConn, dErr := dialViaProxyPinnedAddr(ctx, u, ap.String())
+			if dErr != nil {
+				return nil, dErr
+			}
+			tlsConn := tls.Client(tunnelConn, &tls.Config{
+				ServerName: origHost,
+				MinVersion: tls.VersionTLS12,
+			})
+			if hErr := tlsConn.HandshakeContext(ctx); hErr != nil {
+				_ = tunnelConn.Close()
+				return nil, hErr
+			}
+			return tlsConn, nil
+		},
+	}
+	if u.Scheme == "http" || u.Scheme == "https" {
+		// 对明文 http://80 请求（调用方已将 URL.Host 锁定为字面量公网 IP 并保留 req.Host），允许走 HTTP 代理转发
+		tr.Proxy = func(req *http.Request) (*url.URL, error) {
+			if req != nil && req.URL != nil && strings.EqualFold(req.URL.Scheme, "http") {
+				return u, nil
+			}
+			return nil, nil
+		}
+	}
+	return tr, nil
 }

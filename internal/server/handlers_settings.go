@@ -261,29 +261,43 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			next.SessionEpoch++
 			s.issueAuthCookie(w, r, next)
 		}
-	} else if !isLoopbackRequest(r) && !s.isForwardAuthAuthenticated(r) {
-		next.AllowLAN = oldCfg.AllowLAN
-		next.AccessPIN = oldCfg.AccessPIN
-		if strings.TrimSpace(oldCfg.AccessPIN) == "" {
-			next.GlobalProxy = oldCfg.GlobalProxy
-			next.BarkURL = oldCfg.BarkURL
-			next.BarkEnabled = oldCfg.BarkEnabled
-			next.TGBotToken = oldCfg.TGBotToken
-			next.TGChatID = oldCfg.TGChatID
-			next.TGBotEnabled = oldCfg.TGBotEnabled
-			next.NtfyEnabled = oldCfg.NtfyEnabled
-			next.NtfyURL = oldCfg.NtfyURL
-			next.NtfyToken = oldCfg.NtfyToken
-			next.WebhookEnabled = oldCfg.WebhookEnabled
-			next.WebhookURL = oldCfg.WebhookURL
-			next.WebhookSecret = oldCfg.WebhookSecret
-			next.DNDEnabled = oldCfg.DNDEnabled
-			next.DNDStart = oldCfg.DNDStart
-			next.DNDEnd = oldCfg.DNDEnd
-			next.OutlookClientID = oldCfg.OutlookClientID
-			next.OutlookTenant = oldCfg.OutlookTenant
-			next.GoogleClientID = oldCfg.GoogleClientID
-			next.GoogleClientSecret = oldCfg.GoogleClientSecret
+	} else if !isLoopbackRequest(r) {
+		if !s.isForwardAuthAuthenticated(r) {
+			next.AllowLAN = oldCfg.AllowLAN
+			next.AccessPIN = oldCfg.AccessPIN
+			if strings.TrimSpace(oldCfg.AccessPIN) == "" {
+				next.GlobalProxy = oldCfg.GlobalProxy
+				next.BarkURL = oldCfg.BarkURL
+				next.BarkEnabled = oldCfg.BarkEnabled
+				next.TGBotToken = oldCfg.TGBotToken
+				next.TGChatID = oldCfg.TGChatID
+				next.TGBotEnabled = oldCfg.TGBotEnabled
+				next.NtfyEnabled = oldCfg.NtfyEnabled
+				next.NtfyURL = oldCfg.NtfyURL
+				next.NtfyToken = oldCfg.NtfyToken
+				next.WebhookEnabled = oldCfg.WebhookEnabled
+				next.WebhookURL = oldCfg.WebhookURL
+				next.WebhookSecret = oldCfg.WebhookSecret
+				next.DNDEnabled = oldCfg.DNDEnabled
+				next.DNDStart = oldCfg.DNDStart
+				next.DNDEnd = oldCfg.DNDEnd
+				next.OutlookClientID = oldCfg.OutlookClientID
+				next.OutlookTenant = oldCfg.OutlookTenant
+				next.GoogleClientID = oldCfg.GoogleClientID
+				next.GoogleClientSecret = oldCfg.GoogleClientSecret
+			}
+		} else {
+			// ForwardAuth 等非回环会话在 GET /api/settings 中脱敏隐藏了 AccessPIN，留空时保留原口令防误清空（显式传 CLEAR 才清空）
+			if next.AccessPIN == "" {
+				next.AccessPIN = oldCfg.AccessPIN
+			} else if next.AccessPIN == "CLEAR" {
+				next.AccessPIN = ""
+				if oldCfg.AccessPIN != "" {
+					next.SessionEpoch++
+				}
+			} else if next.AccessPIN != oldCfg.AccessPIN {
+				next.SessionEpoch++
+			}
 		}
 	} else if next.AccessPIN != oldCfg.AccessPIN {
 		next.SessionEpoch++

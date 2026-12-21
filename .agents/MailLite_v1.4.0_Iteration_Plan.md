@@ -34,7 +34,7 @@
 | **Graph HTTP 退避与流式分片** | `github.com/hashicorp/go-retryablehttp v0.7.8` + 标准库 `io.NewSectionReader` | 严禁手写 `429 Retry-After` 退避循环；严禁将 `> 3MB` 附件全量读入内存切片上传 |
 | **SQLite Schema 版本演进** | SQLite 原生 `PRAGMA user_version` + `database/sql.Tx` 单事务迁移表 | 严禁继续堆叠无版本号门控的逐列启动探针 `ensureColumn` |
 | **HTML/CSS 清洗与反追踪** | `github.com/microcosm-cc/bluemonday v1.0.27` + `golang.org/x/net/html` + 前端 `dompurify` + 原生 `CSSStyleSheet` + MIT 兼容去追踪规则集（`tidy-url` / Brave `query_filter`） | 严禁正则清洗 HTML/XSS、严禁手写 CSS 字符级扫描器、严禁静态内嵌 `LGPL-3.0` 数据集 |
-| **结构化搜索算子与安全边界** | `github.com/google/shlex` + 标准库 RE2 `regexp` + `html/template` + `golang.org/x/net/publicsuffix` + `code.dny.dev/ssrf v0.3.0` + `github.com/emersion/go-msgauth v0.7.1` + `net/netip` | 严禁手截域名末两段算 `eTLD+1`、严禁手写残缺私网 IP 表、严禁字符串匹配 `dkim=pass` |
+| **结构化搜索算子与安全边界** | `github.com/google/shlex` + 标准库 RE2 `regexp` + 零插值静态 `//go:embed` + `golang.org/x/net/publicsuffix` + `code.dny.dev/ssrf v0.3.0` + `github.com/emersion/go-msgauth v0.7.1` + `net/netip` | 严禁手截域名末两段算 `eTLD+1`、严禁手写残缺私网 IP 表、严禁字符串匹配 `dkim=pass` |
 
 ---
 
@@ -63,8 +63,8 @@
 - **独立 `attachments_fts` 索引**：复用 `modernc.org/sqlite` 内置 `FTS5 trigram` 建立独立轻量 `attachments_fts(filename, content='attachments', content_rowid='id', tokenize='trigram')`（`< 80ms` 构建，不动存量 `messages_fts`，`< 3` 字符词走参数化 `EXISTS (... LIKE)`）。
 - **结构化算子与线性时间正则**：使用纯 Go 单文件库 **`github.com/google/shlex`**（Apache-2.0，避免标准库 `text/scanner` 拆散邮箱 `@` 符号）实现引号感知词法分词解析 `from:/to:/has:attachment/has:otp/is:unread/is:starred/after:/before:/filename:` 并绑定参数化 SQL；复用 Go 标准库线性时间 **`regexp`（RE2 引擎）** 注册 SQLite 确定性标量函数（限制表达式 `<= 256` 字符、`SUBSTR(text_body,1,65536)` + `context.WithTimeout` `3s`）；补充侧栏 `saved_searches`、`Alt+F` 沉浸阅读、`Alt+C` 直拷验证码与 `?` 快捷键面板。
 
-### 里程碑 M6：基于 `html/template` 与标准限流原语的免密只读临时分享 `/s#mhs_<64hex>`（待实施）
-- **零外部脚本单页与 Fragment 密钥**：使用标准库 **`html/template` + `//go:embed`** 渲染输出 6KB 零外部脚本依赖的内联单页（附编译期脚本 SHA-256 CSP、`Referrer-Policy: no-referrer`、`img-src data:`），密钥走 URL Fragment `#mhs_...`（兼容路径访问 `303` 洗白地址栏），不受主站 PIN 门锁静态资源拦截影响。
+### 里程碑 M6：基于零插值 `//go:embed` 与标准限流原语的免密只读临时分享 `/s#mhs_<64hex>`（已完成）
+- **零外部脚本单页与 Fragment 密钥**：使用纯静态零插值 **`//go:embed`** 原样输出 6KB 零外部脚本依赖的内联单页（经 `go build -ldflags=-dumpdep` 实测：`html/template.Execute` 会链接 `text/template.(*state).evalField <ReflectMethod>` 触发 `cmd/link/internal/ld/deadcode.go:143` `d.reflectSeen = true` 全局放弃未用导出方法剪枝，导致 `modernc.org/sqlite` 等方法表暴涨 `+2.97 MB` 突破 `18 MiB` 红线；因 `/s` 页面零服务端动态变量，采用纯静态 `//go:embed` + 启动期提取 `<script>` 精确计算 SHA-256 CSP + `Referrer-Policy: no-referrer` + `img-src data:`，既零手写模板替换又保住 `< 18 MiB` 体积红线），密钥走 URL Fragment `#mhs_...`（兼容路径访问 `303` 洗白地址栏），不受主站 PIN 门锁静态资源拦截影响。
 - **三重水位与收件人严格子集校验**：强制叠加 `id > min_id AND created_at >= share.created_at AND received_at >= share.created_at - 5m` 三重水位防后台回填穿透；使用标准库 **`net/mail.ParseAddressList`** 对 `Delivered-To + To + Cc` 执行全量收件人严格子集校验；独立 `shareLimiter` 复用 **`golang.org/x/time/rate`**，最多 3 并发长轮询门控复用 **`golang.org/x/sync/semaphore`**。
 
 ### 里程碑 M7：零信任 RFC 8058 退订、多通道推送增强与 `net/netip` ForwardAuth SSO（待实施）
