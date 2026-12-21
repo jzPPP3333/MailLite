@@ -96,6 +96,7 @@ interface CommandPaletteProps {
   onClickFeedback?: () => void;
   onOpenAddAccount: () => void;
   onOpenBackupAccount?: () => void;
+  onOpenShareLinks?: () => void;
   onEditAccount?: (acc: Account) => void;
   onOpenSettings: () => void;
   onOpenUpdates?: () => void;
@@ -147,6 +148,7 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
   onClickFeedback,
   onOpenAddAccount,
   onOpenBackupAccount,
+  onOpenShareLinks,
   onEditAccount,
   onOpenSettings,
   onOpenUpdates,
@@ -1085,6 +1087,25 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
           }
         },
       },
+      ...(onOpenShareLinks
+        ? [
+            {
+              id: 'cmd-share-links',
+              keywords:
+                'share link temporary readonly otp read-only 临时 只读 分享 免密 链接 验证码 收件人',
+              title: tr('免密只读临时分享', 'Read-only Temporary Share Links'),
+              subtitle: tr(
+                '为白名单收件人生成免登录只读临时链接，仅展示新增邮件的验证码与正文',
+                'Create read-only guest links for allowed recipients with OTP & plain text only'
+              ),
+              icon: <ShieldCheck className="w-4 h-4 text-blue-500" />,
+              run: () => {
+                onClose();
+                onOpenShareLinks();
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-settings',
         keywords: 'settings config proxy qr theme 设置 配置 代理 扫码 通知 更新',
@@ -1361,6 +1382,7 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
     onOpenCompose,
     onClickFeedback,
     onOpenAddAccount,
+    onOpenShareLinks,
     onEditAccount,
     onOpenSettings,
     onOpenUpdates,

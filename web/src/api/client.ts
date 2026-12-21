@@ -105,6 +105,36 @@ export interface AccountIdentityInput {
   sort_order?: number;
 }
 
+export interface AccountShare {
+  id: number;
+  token_prefix: string;
+  label: string;
+  account_id: number;
+  allowed_recipients: string[];
+  otp_only: boolean;
+  min_message_id: number;
+  created_at: string;
+  expires_at: string;
+  revoked_at?: string | null;
+  access_count: number;
+  last_accessed_at?: string | null;
+  status?: 'active' | 'expired' | 'revoked' | string;
+}
+
+export interface CreateAccountShareInput {
+  account_id: number;
+  label?: string;
+  allowed_recipients: string[];
+  otp_only?: boolean;
+  ttl_seconds?: number;
+}
+
+export interface CreateAccountShareResponse {
+  share: AccountShare;
+  token: string;
+  share_path: string;
+}
+
 export interface AccountInput {
   email: string;
   display_name?: string;
@@ -1152,6 +1182,30 @@ export const api = {
     ).then((res) => {
       clearWarmWorkbenchCache();
       return res;
+    }),
+
+  listShares: (accountId?: number) => {
+    const query =
+      accountId && accountId > 0
+        ? `?account_id=${encodeURIComponent(String(accountId))}`
+        : '';
+    return request<AccountShare[]>(`/api/shares${query}`);
+  },
+
+  createShare: (input: CreateAccountShareInput) =>
+    request<CreateAccountShareResponse>('/api/shares', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  revokeShare: (id: number) =>
+    request<{ ok: boolean }>(`/api/shares/${id}/revoke`, {
+      method: 'POST',
+    }),
+
+  deleteShare: (id: number) =>
+    request<{ ok: boolean }>(`/api/shares/${id}`, {
+      method: 'DELETE',
     }),
 
   reorderAccounts: (orderedIds: number[]) =>
