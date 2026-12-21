@@ -1365,3 +1365,169 @@ export function sanitizeMailStyleSheet(
   // 再按需在统一浅色坐标系上执行对比度守恒的暗色重映射，彻底杜绝系统暗色越界穿透与邮件对抗性 dark media 白底白字冲突
   return transformCssStatements(cleaned, 'light', adaptDarkColors);
 }
+
+// 基于浏览器原生 CSSStyleSheet.replaceSync 的二次校验：在支持原生 CSSOM 的 WebView 中解析过滤危险 @import / 外部 @font-face；
+// JSDOM 或 Node 环境不支持原生 replaceSync 时平滑回退返回已清洗 CSS。
+export function sanitizeMailStyleSheetNativeCSSOM(cleanedCss: string): string {
+  if (
+    typeof CSSStyleSheet === 'undefined' ||
+    typeof CSSStyleSheet.prototype?.replaceSync !== 'function'
+  ) {
+    return cleanedCss;
+  }
+  try {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(cleanedCss);
+    const rules = Array.from(sheet.cssRules || []);
+    const kept: string[] = [];
+    for (const rule of rules) {
+      const text = (rule as CSSRule).cssText || '';
+      if (!text.trim()) continue;
+      if (/^@import\b/i.test(text)) continue;
+      if (/^@font-face\b/i.test(text) && /(?:https?:)?\/\//i.test(text)) continue;
+      if (/expression\s*\(|(?:javascript|vbscript)\s*:/i.test(text)) continue;
+      kept.push(text);
+    }
+    return kept.join('\n');
+  } catch {
+    return cleanedCss;
+  }
+}
+
+export interface RemoteImageRenderStats {
+  src: string;
+  dropped: boolean;
+  external: boolean;
+  trackingBlocked: boolean;
+  clearedSrcset: boolean;
+  proxied: boolean;
+}
+
+export interface MailDOMPurifyConfigLike {
+  WHOLE_DOCUMENT: boolean;
+  ADD_TAGS: string[];
+  ADD_ATTR: string[];
+  ALLOW_DATA_ATTR: boolean;
+  ALLOW_ARIA_ATTR: boolean;
+  ALLOW_UNKNOWN_PROTOCOLS: boolean;
+  ALLOWED_URI_REGEXP: RegExp;
+  FORBID_TAGS: string[];
+  ADD_DATA_URI_TAGS: string[];
+}
+
+export function buildMailDOMPurifyConfig(): MailDOMPurifyConfigLike {
+  return {
+    WHOLE_DOCUMENT: false,
+    ADD_TAGS: ['style', 'font', 'center', 'picture', 'source', 'details', 'summary', 'mark', 'abbr', 'time'],
+    ADD_ATTR: [
+      'style', 'class', 'id', 'align', 'valign', 'width', 'height', 'bgcolor', 'color', 'face', 'size',
+      'border', 'cellpadding', 'cellspacing', 'colspan', 'rowspan', 'dir', 'lang', 'title', 'alt', 'role', 'open',
+      'srcset', 'decoding', 'referrerpolicy', 'loading', 'dm',
+    ],
+    ALLOW_DATA_ATTR: true,
+    ALLOW_ARIA_ATTR: true,
+    ALLOW_UNKNOWN_PROTOCOLS: false,
+    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|cid|data):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
+    FORBID_TAGS: ['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'base', 'form', 'meta', 'link', 'svg', 'math'],
+    ADD_DATA_URI_TAGS: ['img', 'source'],
+  };
+}
+
+export function isLikelyTrackingPixelAttrs(attrs: {
+  width?: string | null;
+  height?: string | null;
+  style?: string | null;
+}): boolean {
+  const tiny = (raw?: string | null): boolean => {
+    if (!raw) return false;
+    let s = raw.trim().toLowerCase();
+    if (!s) return false;
+    if (s.endsWith('px')) s = s.slice(0, -2).trim();
+    if (!/^\d+(?:\.\d+)?$/.test(s)) return false;
+    const v = parseFloat(s);
+    return Number.isFinite(v) && v >= 0 && v <= 2;
+  };
+  if (tiny(attrs.width) || tiny(attrs.height)) return true;
+  const style = (attrs.style || '').trim();
+  if (!style) return false;
+  if (/display\s*:\s*none\b/i.test(style)) return true;
+  if (/visibility\s*:\s*hidden\b/i.test(style)) return true;
+  if (/opacity\s*:\s*0(?:\.0+)?(?:\s*(?:;|!|$))/i.test(style)) return true;
+  const dimRe = /(?:^|[;\s])(?:width|height)\s*:\s*(\d+(?:\.\d+)?)\s*(px)?(?:\s*(?:;|!|$))/gi;
+  let m: RegExpExecArray | null;
+  while ((m = dimRe.exec(style)) !== null) {
+    const v = parseFloat(m[1]);
+    if (Number.isFinite(v) && v >= 0 && v <= 2) return true;
+  }
+  return false;
+}
+
+export function resolveRemoteImageSource(
+  raw: string,
+  messageId: number,
+  mode: 'strict' | 'smart' | 'always' | 'proxy',
+  attrs: { width?: string | null; height?: string | null; style?: string | null } = {},
+  cidResolver?: (raw: string) => string
+): RemoteImageRenderStats {
+  const result: RemoteImageRenderStats = {
+    src: '',
+    dropped: false,
+    external: false,
+    trackingBlocked: false,
+    clearedSrcset: false,
+    proxied: false,
+  };
+  const trimmed = (raw || '').trim();
+  if (!trimmed) {
+    result.dropped = true;
+    return result;
+  }
+  if (/^cid:/i.test(trimmed)) {
+    const resolved = cidResolver ? cidResolver(trimmed) : '';
+    if (resolved && isOwnInlineAttachmentUrl(resolved, messageId)) {
+      result.src = resolved;
+      return result;
+    }
+    result.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    return result;
+  }
+  if (isOwnInlineAttachmentUrl(trimmed, messageId)) {
+    result.src = trimmed;
+    return result;
+  }
+  if (/^data:image\/(?:png|jpe?g|gif|webp|bmp|x-icon|vnd\.microsoft\.icon);base64,/i.test(trimmed)) {
+    result.src = trimmed;
+    return result;
+  }
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('//')) {
+    const normalized = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
+    result.external = true;
+    if (mode === 'strict') {
+      result.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+      result.trackingBlocked = isLikelyTrackingPixelAttrs(attrs);
+      result.clearedSrcset = true;
+      return result;
+    }
+    const tracking = isLikelyTrackingPixelAttrs(attrs);
+    if ((mode === 'smart' || mode === 'proxy') && tracking) {
+      result.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+      result.trackingBlocked = true;
+      result.clearedSrcset = true;
+      return result;
+    }
+    if (mode === 'proxy') {
+      result.clearedSrcset = true;
+      if (messageId > 0) {
+        result.src = `/api/messages/${messageId}/proxy-image?url=${encodeURIComponent(normalized)}`;
+        result.proxied = true;
+      } else {
+        result.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+      }
+      return result;
+    }
+    result.src = normalized;
+    return result;
+  }
+  result.dropped = true;
+  return result;
+}

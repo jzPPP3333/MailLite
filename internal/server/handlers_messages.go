@@ -49,10 +49,30 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.attachAccountProxyModeToSummaries(items)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items,
 		"total": total,
 	})
+}
+
+func (s *Server) attachAccountProxyModeToSummaries(items []store.MessageSummary) {
+	if s.store == nil || len(items) == 0 {
+		return
+	}
+	accounts, err := s.store.ListAccounts()
+	if err != nil || len(accounts) == 0 {
+		return
+	}
+	modes := make(map[int64]string, len(accounts))
+	for _, a := range accounts {
+		modes[a.ID] = a.ProxyMode
+	}
+	for i := range items {
+		if m, ok := modes[items[i].AccountID]; ok {
+			items[i].AccountProxyMode = m
+		}
+	}
 }
 
 func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
@@ -67,6 +87,9 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if acc, aErr := s.store.GetAccount(detail.AccountID); aErr == nil && acc != nil {
+		detail.AccountProxyMode = acc.ProxyMode
+	}
 	if r.URL.Query().Get("mark_read") == "1" && !detail.IsRead {
 		if targets, mErr := s.store.SetMessagesRead([]int64{id}, true); mErr == nil {
 			detail.IsRead = true
@@ -117,19 +140,59 @@ func (s *Server) handleGetMessageHTML(w http.ResponseWriter, r *http.Request) {
 	}
 
 	darkMode := r.URL.Query().Get("theme") == "dark"
-	// 默认放行外链图片与字体渲染；仅在显式请求 ?remote_img=0 或 ?block_remote_img=1 时拦截
-	allowRemoteImg := r.URL.Query().Get("remote_img") != "0" && r.URL.Query().Get("block_remote_img") != "1"
-	safeDoc := mail.BuildSafeHTMLWithOptions(renderTarget, darkMode, allowRemoteImg)
+	q := r.URL.Query()
+	remoteMode := mail.RemoteImageSmart
+	switch strings.ToLower(strings.TrimSpace(q.Get("remote_img"))) {
+	case "0", "strict":
+		remoteMode = mail.RemoteImageStrict
+	case "smart":
+		remoteMode = mail.RemoteImageSmart
+	case "1", "always":
+		remoteMode = mail.RemoteImageAlways
+	case "proxy":
+		remoteMode = mail.RemoteImageProxy
+	default:
+		if q.Get("block_remote_img") == "1" {
+			remoteMode = mail.RemoteImageStrict
+		}
+	}
+
+	acc, _ := s.store.GetAccount(detail.AccountID)
+	if acc != nil && strings.EqualFold(strings.TrimSpace(acc.ProxyMode), "custom") {
+		if remoteMode != mail.RemoteImageProxy {
+			// 防关联零信任铁律：独立代理邮箱绝不允许浏览器直连外链图片，仅允许 strict 或经账号代理拉取 proxy
+			remoteMode = mail.RemoteImageStrict
+		}
+	}
+
+	opts := mail.SafeHTMLOptions{DarkMode: darkMode, Mode: remoteMode}
+	if remoteMode == mail.RemoteImageProxy {
+		opts.ProxyImageURL = func(rawImageURL string) string {
+			if s.redirectSigner == nil {
+				return ""
+			}
+			return s.redirectSigner.SignProxyImageURL(renderTarget.ID, rawImageURL)
+		}
+	}
+	safeDoc, stats := mail.BuildSafeHTMLWithPolicy(renderTarget, opts)
 	if r.URL.Query().Get("desktop_host") == "1" && s.HostBridge() != nil && isLoopbackRequest(r) {
 		safeDoc = RewriteExternalLinksForHostRedirect(safeDoc, s.redirectSigner.SignURL)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if allowRemoteImg {
+	w.Header().Set("X-MailLite-External-Total", strconv.Itoa(stats.ExternalTotal))
+	w.Header().Set("X-MailLite-External-Loaded", strconv.Itoa(stats.ExternalLoaded))
+	w.Header().Set("X-MailLite-Trackers-Blocked", strconv.Itoa(stats.TrackersBlocked))
+	if stats.ViaAccountProxy {
+		w.Header().Set("X-MailLite-Via-Proxy", "1")
+	} else {
+		w.Header().Set("X-MailLite-Via-Proxy", "0")
+	}
+	if remoteMode == mail.RemoteImageStrict || remoteMode == mail.RemoteImageProxy {
+		// strict/proxy 模式下图片全部为同源/内联或经同源代理，CSP 物理阻断任何浏览器漏网直连外网行为
+		w.Header().Set("Content-Security-Policy", "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src 'self' data:;")
+	} else {
 		// 始终锁定 font-src 为本机与 data:，禁止外链字体下载引发 WKWebView 3 秒 FOIT 黑屏
 		w.Header().Set("Content-Security-Policy", "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; img-src 'self' data: https: http:; style-src 'unsafe-inline'; font-src 'self' data:;")
-	} else {
-		// 按需阻断外链追踪像素与远程字体加载
-		w.Header().Set("Content-Security-Policy", "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src 'self' data:;")
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(safeDoc))

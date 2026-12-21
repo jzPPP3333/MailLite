@@ -41,8 +41,10 @@ import {
   useIsHostApp,
 } from '../platform/bridge';
 import {
+  resolveInitialMailRemoteMode,
   useMailDisplayPrefs,
   type DefaultMailBodyMode,
+  type RemoteImagePolicy,
 } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
 import {
@@ -147,10 +149,10 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   const hostApp = useIsHostApp();
   const {
     defaultBodyMode,
-    allowRemoteImages: defaultAllowRemoteImages,
+    remoteImagePolicy,
     attachmentThumbHeight,
     setDefaultBodyMode,
-    setAllowRemoteImages: setGlobalAllowRemoteImages,
+    setRemoteImagePolicy,
     setAttachmentThumbHeight,
   } = useMailDisplayPrefs();
   const activeThumbPreset = resolveAttachmentThumbPresetKey(attachmentThumbHeight);
@@ -161,9 +163,6 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   const [forceLightMail, setForceLightMail] = useState(false);
   const [trackedResolvedTheme, setTrackedResolvedTheme] =
     useState<ResolvedTheme>(resolvedTheme);
-  const [allowRemoteImages, setAllowRemoteImages] = useState<boolean>(
-    defaultAllowRemoteImages
-  );
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [previewTarget, setPreviewTarget] =
     useState<PreviewAttachmentTarget | null>(null);
@@ -192,6 +191,37 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const activeMail: MessageDetailType | MessageSummary | null =
     detail || pendingSummary;
+  const accountProxyMode =
+    detail?.account_proxy_mode ||
+    pendingSummary?.account_proxy_mode ||
+    accounts?.find((a) => a.id === (detail?.account_id ?? pendingSummary?.account_id))
+      ?.proxy_mode ||
+    '';
+  const isCustomProxyAccount =
+    accountProxyMode.trim().toLowerCase() === 'custom';
+  const [remoteImageMode, setRemoteImageMode] = useState<
+    'strict' | 'smart' | 'always' | 'proxy'
+  >(() => resolveInitialMailRemoteMode(remoteImagePolicy, accountProxyMode));
+  const allowRemoteImages = remoteImageMode !== 'strict';
+  const [mediaStats, setMediaStats] = useState({
+    externalTotal: 0,
+    externalLoaded: 0,
+    trackersBlocked: 0,
+    viaProxy: false,
+  });
+  const [mediaStatsReported, setMediaStatsReported] = useState(false);
+  const handleRemoteMediaStats = React.useCallback(
+    (stats: {
+      externalTotal: number;
+      externalLoaded: number;
+      trackersBlocked: number;
+      viaProxy: boolean;
+    }) => {
+      setMediaStats(stats);
+      setMediaStatsReported(true);
+    },
+    []
+  );
   const detailModePill = useAnimeSlidingPill<HTMLDivElement>(
     onChangeDetailViewMode ? detailViewMode : null,
     `${isEn ? 'en' : 'zh'}:${contactMessageCount ?? 0}:${Boolean(activeMail)}`
@@ -215,7 +245,16 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
       setTranslateErr('');
       setBodyMode(defaultBodyMode);
       setForceLightMail(false);
-      setAllowRemoteImages(defaultAllowRemoteImages);
+      setRemoteImageMode(
+        resolveInitialMailRemoteMode(remoteImagePolicy, accountProxyMode)
+      );
+      setMediaStats({
+        externalTotal: 0,
+        externalLoaded: 0,
+        trackersBlocked: 0,
+        viaProxy: false,
+      });
+      setMediaStatsReported(false);
       setTransRev(0);
       setCopiedOTP(false);
       setCopiedVerify(false);
@@ -261,8 +300,21 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   }, [defaultBodyMode]);
 
   useEffect(() => {
-    setAllowRemoteImages(defaultAllowRemoteImages);
-  }, [defaultAllowRemoteImages]);
+    if (isCustomProxyAccount) {
+      setRemoteImageMode((prev) => (prev === 'proxy' ? 'proxy' : 'strict'));
+    } else {
+      setRemoteImageMode(
+        resolveInitialMailRemoteMode(remoteImagePolicy, accountProxyMode)
+      );
+    }
+    setMediaStats({
+      externalTotal: 0,
+      externalLoaded: 0,
+      trackersBlocked: 0,
+      viaProxy: false,
+    });
+    setMediaStatsReported(false);
+  }, [remoteImagePolicy, isCustomProxyAccount, accountProxyMode]);
 
   useEffect(() => {
     translateReqSeqRef.current++;
@@ -436,14 +488,20 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   };
 
   const iframeSrc = detail
-    ? buildMailSandboxUrl({
-        messageId: detail.id,
-        translatedMode: showTranslated ? transMode : 'off',
-        transRev,
-        dark: effectiveMailDark,
-        allowRemoteImages,
-        hostApp,
-      })
+    ? (() => {
+        const base = buildMailSandboxUrl({
+          messageId: detail.id,
+          translatedMode: showTranslated ? transMode : 'off',
+          transRev,
+          dark: effectiveMailDark,
+          allowRemoteImages,
+          hostApp,
+        });
+        if (remoteImageMode === 'strict') return base;
+        // remote_img 支持 strict/smart/always/proxy；独立代理邮箱通过 proxy 走同源后端代拉取
+        const sep = base.includes('?') ? '&' : '?';
+        return `${base}${sep}remote_img=${remoteImageMode}`;
+      })()
     : '';
 
   const iconBtnCls =
@@ -848,54 +906,92 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                   )}
                 </div>
 
-                {/* 隐私图片开关 */}
+                {/* 隐私图片开关与全局默认策略 */}
                 <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
-                <div className="space-y-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setAllowRemoteImages((v) => !v)}
-                    className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 transition-colors cursor-pointer"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      {allowRemoteImages ? (
-                        <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
-                      ) : (
-                        <ImageIcon className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
-                      )}
-                      <span>
-                        {allowRemoteImages
-                          ? tr('屏蔽本封外链图片', 'Block images in this mail')
-                          : tr('显示本封外链图片', 'Show images in this mail')}
-                      </span>
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !defaultAllowRemoteImages;
-                      setGlobalAllowRemoteImages(next);
-                      setAllowRemoteImages(next);
-                    }}
-                    className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-tg-text/90 transition-colors cursor-pointer"
-                  >
-                    <span>
-                      {tr('默认自动加载外链图片', 'Auto-load remote images')}
-                    </span>
-                    <span
-                      className={`w-4 h-4 rounded flex items-center justify-center border ${
-                        defaultAllowRemoteImages
-                          ? IS_LITE_EDITION
-                            ? 'bg-emerald-600 border-emerald-600 text-white'
-                            : 'bg-tg-accent border-tg-accent text-white'
-                          : 'border-slate-300 dark:border-white/25'
-                      }`}
+                <div className="space-y-1">
+                  {isCustomProxyAccount ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRemoteImageMode((m) => (m === 'proxy' ? 'strict' : 'proxy'))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 transition-colors cursor-pointer"
                     >
-                      {defaultAllowRemoteImages && (
-                        <Check className="w-3 h-3" />
-                      )}
-                    </span>
-                  </button>
+                      <span className="inline-flex items-center gap-2">
+                        {remoteImageMode === 'proxy' ? (
+                          <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+                        ) : (
+                          <ImageIcon className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
+                        )}
+                        <span>
+                          {remoteImageMode === 'proxy'
+                            ? tr('重新屏蔽外链图片', 'Block external images again')
+                            : tr('经账号代理加载图片', 'Load images via account proxy')}
+                        </span>
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRemoteImageMode((m) => (m === 'strict' ? 'always' : 'strict'))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        {allowRemoteImages ? (
+                          <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+                        ) : (
+                          <ImageIcon className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
+                        )}
+                        <span>
+                          {allowRemoteImages
+                            ? tr('屏蔽本封外链图片', 'Block images in this mail')
+                            : tr('显示本封外链图片', 'Show images in this mail')}
+                        </span>
+                      </span>
+                    </button>
+                  )}
+                  <div className="px-1.5 pt-1 space-y-1">
+                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-tg-subtle px-1">
+                      {tr('默认外链图片策略', 'Default image policy')}
+                    </div>
+                    <div
+                      role="group"
+                      aria-label={tr('默认外链图片策略', 'Default image policy')}
+                      className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-white/[0.08]"
+                    >
+                      {(
+                        [
+                          ['strict', tr('严格全拦', 'Strict')],
+                          ['smart', tr('智能拦追踪', 'Smart')],
+                          ['always', tr('始终显示', 'Always')],
+                        ] as Array<[RemoteImagePolicy, string]>
+                      ).map(([policyKey, label]) => {
+                        const active = remoteImagePolicy === policyKey;
+                        return (
+                          <button
+                            key={policyKey}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => {
+                              setRemoteImagePolicy(policyKey);
+                              if (!isCustomProxyAccount) {
+                                setRemoteImageMode(policyKey);
+                              }
+                            }}
+                            className={`py-1 px-1 rounded-lg text-[10.5px] font-medium transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-white dark:bg-tg-elevated-alt text-slate-900 dark:text-white shadow-2xs'
+                                : 'text-slate-500 dark:text-tg-muted hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
 
                 {/* 附件图片高度快捷调节（小 / 中 / 大，双向同步系统设置滑块） */}
@@ -1025,11 +1121,13 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
             : isOutboundDetail
             ? activeMail.to_address
             : activeMail.from_name;
-        const showBlockedImgHint = Boolean(
-          detail && viewMode === 'html' && detail.has_remote_images && !allowRemoteImages
+        const hasRemoteImagesForHint =
+          Boolean(detail?.has_remote_images) || mediaStats.externalTotal > 0;
+        const showRemoteImgHint = Boolean(
+          detail && viewMode === 'html' && hasRemoteImagesForHint
         );
         const showSmartStrip =
-          Boolean(activeMail.otp_code) || Boolean(smartActionLink) || showBlockedImgHint;
+          Boolean(activeMail.otp_code) || Boolean(smartActionLink) || showRemoteImgHint;
 
         return (
           <div
@@ -1366,19 +1464,90 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                   </div>
                 )}
 
-                {showBlockedImgHint && (
+                {showRemoteImgHint && (
                   <div className="ml-auto inline-flex items-center gap-1.5 text-[11.3px] text-slate-500 dark:text-tg-muted">
                     <ShieldCheck className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                    <span className="hidden sm:inline">
-                      {tr('已屏蔽外链图片 ·', 'Images blocked ·')}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setAllowRemoteImages(true)}
-                      className="text-slate-700 hover:text-tg-accent-ink dark:text-tg-text dark:hover:text-tg-accent-soft font-semibold underline underline-offset-2 cursor-pointer"
-                    >
-                      {tr('显示图片', 'Show Images')}
-                    </button>
+                    {isCustomProxyAccount ? (
+                      remoteImageMode === 'proxy' ? (
+                        <>
+                          <span>
+                            {tr(
+                              `已通过该账号独立代理加载 ${mediaStats.externalLoaded} 张外部图片（零本机直连）`,
+                              `Loaded ${mediaStats.externalLoaded} external images via account proxy (no direct connection)`
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setRemoteImageMode('strict')}
+                            className="text-slate-700 hover:text-tg-accent-ink dark:text-tg-text dark:hover:text-tg-accent-soft font-semibold underline underline-offset-2 cursor-pointer"
+                          >
+                            {tr('重新屏蔽', 'Block again')}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <span>
+                            {tr(
+                              '零外联 · 独立代理邮箱已默认拦截外部图片防暴露本机 IP',
+                              'Zero outbound · Independent proxy mailbox blocks external images by default to protect local IP'
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setRemoteImageMode('proxy')}
+                            className="text-slate-700 hover:text-tg-accent-ink dark:text-tg-text dark:hover:text-tg-accent-soft font-semibold underline underline-offset-2 cursor-pointer"
+                          >
+                            {tr('经账号代理加载图片', 'Load via account proxy')}
+                          </button>
+                        </>
+                      )
+                    ) : mediaStats.externalLoaded > 0 ? (
+                      <>
+                        <span>
+                          {tr(
+                            `已加载 ${mediaStats.externalLoaded} 张外部图片`,
+                            `Loaded ${mediaStats.externalLoaded} external images`
+                          )}
+                          {mediaStats.trackersBlocked > 0
+                            ? tr(
+                                ` · 已拦截 ${mediaStats.trackersBlocked} 个追踪像素`,
+                                ` · blocked ${mediaStats.trackersBlocked} trackers`
+                              )
+                            : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setRemoteImageMode('strict')}
+                          className="text-slate-700 hover:text-tg-accent-ink dark:text-tg-text dark:hover:text-tg-accent-soft font-semibold underline underline-offset-2 cursor-pointer"
+                        >
+                          {tr('屏蔽本封图片', 'Block images')}
+                        </button>
+                      </>
+                    ) : remoteImageMode === 'strict' || mediaStatsReported ? (
+                      <>
+                        <span>
+                          {tr('零外联 · 已屏蔽外部图片', 'Zero outbound · External images blocked')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setRemoteImageMode('always')}
+                          className="text-slate-700 hover:text-tg-accent-ink dark:text-tg-text dark:hover:text-tg-accent-soft font-semibold underline underline-offset-2 cursor-pointer"
+                        >
+                          {tr('显示本封图片', 'Show images in this mail')}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span>{tr('已允许加载外部图片', 'External images allowed')}</span>
+                        <button
+                          type="button"
+                          onClick={() => setRemoteImageMode('strict')}
+                          className="text-slate-700 hover:text-tg-accent-ink dark:text-tg-text dark:hover:text-tg-accent-soft font-semibold underline underline-offset-2 cursor-pointer"
+                        >
+                          {tr('屏蔽本封图片', 'Block images')}
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -1445,7 +1614,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                 <MailSandboxFrame
                   frameKey={`${detail.id}-${showTranslated ? transMode : 'orig'}-${transRev}-${
                     effectiveMailDark ? 'dark' : 'light'
-                  }-${allowRemoteImages ? 'img1' : 'img0'}-${hostApp ? 'host1' : 'host0'}`}
+                  }-${remoteImageMode}-${hostApp ? 'host1' : 'host0'}`}
                   contentIdentity={String(detail.id)}
                   title={`message-${detail.id}`}
                   src={iframeSrc}
@@ -1483,6 +1652,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                       attachments={detail.attachments}
                       resolvedTheme="light"
                       allowRemoteImages={allowRemoteImages}
+                      remoteImageMode={remoteImageMode}
+                      onRemoteMediaStats={handleRemoteMediaStats}
                       collapsible={false}
                     />
                   </div>
@@ -1494,6 +1665,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                     attachments={detail.attachments}
                     resolvedTheme={resolvedTheme}
                     allowRemoteImages={allowRemoteImages}
+                    remoteImageMode={remoteImageMode}
+                    onRemoteMediaStats={handleRemoteMediaStats}
                     collapsible={false}
                   />
                 )

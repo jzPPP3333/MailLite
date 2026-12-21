@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
-	"html"
 	"io"
 	"mime"
 	"mime/quotedprintable"
@@ -121,18 +120,6 @@ type ParsedMessage struct {
 }
 
 var (
-	reStripScript     = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
-	reStripUnsafeTags = regexp.MustCompile(`(?is)(?:<base\b[^>]*>|</?form\b[^>]*>|<iframe\b[^>]*>.*?</iframe>|<iframe\b[^>]*>|<object\b[^>]*>.*?</object>|<object\b[^>]*>|<embed\b[^>]*>)`)
-	reMetaRefresh     = regexp.MustCompile(`(?is)<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>`)
-	reEventAttrs      = regexp.MustCompile(`(?i)[\s/]on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
-	reUnsafeHref      = regexp.MustCompile(`(?i)(\b(?:href|src|action|formaction)\s*=\s*["']?)\s*(?:javascript|vbscript|data:text/html)[^"'>\s]*`)
-	reRemoteLinkCSS   = regexp.MustCompile(`(?is)<link\b[^>]*\bhref\s*=\s*["']?\s*(?:https?:)?//[^>]*>`)
-	reCSSImport       = regexp.MustCompile(`(?is)@import\s+(?:url\s*\([^)]*\)|["'][^"']*["'])[^;]*;`)
-	reRemoteFontFace  = regexp.MustCompile(`(?is)@font-face\s*\{[^}]*(?:https?:)?//[^}]*\}`)
-	reNestedDocShell  = regexp.MustCompile(`(?is)<!doctype\b[^>]*>|</?(?:html|head|body)\b[^>]*>|<title\b[^>]*>.*?</title>|<meta\b[^>]*>`)
-	reImgTag          = regexp.MustCompile(`(?is)<img\b(?:[^>"']|"[^"]*"|'[^']*')*>`)
-	reRemoteImgSrc    = regexp.MustCompile(`(?i)(\b(?:src|srcset|poster)\s*=\s*["'])\s*(?:https?:)?//[^"']+(["'])`)
-	reRemoteImgBare   = regexp.MustCompile(`(?i)(\b(?:src|poster)\s*=\s*)(?:https?:)?//[^\s>]+`)
 	reRemoteCSSURL    = regexp.MustCompile(`(?is)(?:url|(?:-webkit-)?image-set)\s*\(\s*["']?\s*(?:https?:)?//[^)]*\)`)
 	reAttrBgColor     = regexp.MustCompile(`(?i)(\s+bgcolor\s*=\s*["']?)(#[0-9a-f]{3,8}|rgb\([^)]*\)|rgba\([^)]*\)|[a-z]+)(["']?)`)
 	reFontTagAttr     = regexp.MustCompile(`(?is)<font\b[^>]*>`)
@@ -1224,202 +1211,6 @@ func ParsePartPath(partID string) ([]int, error) {
 	return out, nil
 }
 
-// BuildSafeHTML 为沙箱 iframe 清洗邮件 HTML、重写 cid 内联图片地址并注入基础可读排版样式（默认浅色并加载外链图片）
-func BuildSafeHTML(detail *store.MessageDetail) string {
-	return BuildSafeHTMLWithOptions(detail, false, true)
-}
-
-// BuildSafeHTMLWithTheme 根据日间/夜间主题生成安全隔离的邮件 HTML 文档（默认允许外链图片，可通过 BuildSafeHTMLWithOptions 按需屏蔽）
-func BuildSafeHTMLWithTheme(detail *store.MessageDetail, darkMode bool) string {
-	return BuildSafeHTMLWithOptions(detail, darkMode, true)
-}
-
-// BuildSafeHTMLWithOptions 根据日夜主题与远程图片放行标志生成隔离渲染文档
-func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowRemoteImages bool) string {
-	rawHTML := detail.HTMLBody
-	isPlainOnly := strings.TrimSpace(rawHTML) == ""
-	if isPlainOnly {
-		escaped := html.EscapeString(detail.TextBody)
-		rawHTML = `<pre style="white-space:pre-wrap;word-break:break-word;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Segoe UI',sans-serif;font-size:14px;line-height:1.65;margin:0;">` + escaped + `</pre>`
-	} else {
-		rawHTML = reStripScript.ReplaceAllString(rawHTML, "")
-		rawHTML = reStripUnsafeTags.ReplaceAllString(rawHTML, "")
-		rawHTML = reMetaRefresh.ReplaceAllString(rawHTML, "")
-		rawHTML = reEventAttrs.ReplaceAllString(rawHTML, " ")
-		rawHTML = reUnsafeHref.ReplaceAllString(rawHTML, "${1}#")
-		// 无论是否放行外链图片，始终移除阻塞渲染的外链样式表、@import 与远程字体 @font-face（彻底根治 macOS WKWebView 3 秒 FOIT 黑屏）
-		rawHTML = reRemoteLinkCSS.ReplaceAllString(rawHTML, "")
-		rawHTML = reCSSImport.ReplaceAllString(rawHTML, "")
-		rawHTML = reRemoteFontFace.ReplaceAllString(rawHTML, "")
-		// 剥离内层多余文档壳标签，避免 html.Parse 合并内层 <body> 样式破坏外层布局
-		rawHTML = reNestedDocShell.ReplaceAllString(rawHTML, "")
-		rawHTML = store.RewriteCIDReferences(detail.ID, rawHTML, detail.Attachments)
-		rawHTML = normalizeHTMLStyleBlocksForLightBase(rawHTML)
-
-		if !allowRemoteImages {
-			rawHTML = reRemoteCSSURL.ReplaceAllString(rawHTML, "none")
-			rawHTML = reRemoteImgSrc.ReplaceAllString(rawHTML, "${1}"+blankPixelDataURI+"${2}")
-			rawHTML = reRemoteImgBare.ReplaceAllString(rawHTML, `${1}"`+blankPixelDataURI+`"`)
-		} else {
-			// 为图片补充异步解码与靠后图片懒加载，避免几十张外链图同步抢占 WKWebView 首帧合成线程
-			rawHTML = enhanceImgAsyncLoading(rawHTML)
-		}
-	}
-
-	if darkMode && isPlainOnly {
-		return `<!DOCTYPE html>
-<html style="color-scheme: dark; background: #1e1e20;">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
-<meta name="referrer" content="no-referrer">
-<base target="_blank">
-<style>
-  html {
-    margin: 0;
-    padding: 0;
-    height: auto !important;
-    background: #1e1e20;
-    overflow-x: auto;
-    overflow-y: auto;
-  }
-  body {
-    margin: 0;
-    padding: 16px 20px;
-    height: auto !important;
-    min-height: 100%;
-    box-sizing: border-box;
-    background: #1e1e20;
-    color: #f2f2f7;
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
-    font-size: 14px;
-    line-height: 1.65;
-    word-wrap: break-word;
-    overflow: visible !important;
-  }
-  a { color: #4da3ff; }
-  pre, code { white-space: pre-wrap; word-break: break-word; }
-  ::-webkit-scrollbar { width: 6px; height: 6px; }
-  ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); border-radius: 9999px; }
-</style>
-</head>
-<body>` + rawHTML + `</body>
-</html>`
-	}
-
-	if darkMode {
-		// 使用零 GPU filter 的语义颜色亮度自适应，彻底根治 macOS WKWebView 大面积 filter:invert 超出离屏纹理上限导致的数秒黑屏/闪黑，同时保持图片与品牌色真实不反相
-		darkAdapted := adaptHTMLColorsForDarkMode(rawHTML)
-		return `<!DOCTYPE html>
-<html style="color-scheme: dark; background: #1e1e20;">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
-<meta name="referrer" content="no-referrer">
-<base target="_blank">
-<style>
-  html {
-    margin: 0;
-    padding: 0;
-    height: auto !important;
-    background: #1e1e20 !important;
-    color: #f2f2f7 !important;
-    overflow-x: auto;
-    overflow-y: auto;
-  }
-  body {
-    margin: 0;
-    padding: 0;
-    height: auto !important;
-    min-height: 100%;
-    background: #1e1e20 !important;
-    color: #f2f2f7 !important;
-    overflow: visible !important;
-  }
-  .mh-mail-canvas {
-    min-height: 100vh;
-    box-sizing: border-box;
-    padding: 16px 20px;
-    background: #1e1e20;
-    color: #f2f2f7;
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
-    font-size: 14px;
-    line-height: 1.6;
-    word-wrap: break-word;
-  }
-  .mh-mail-canvas img,
-  .mh-mail-canvas video,
-  .mh-mail-canvas picture,
-  .mh-mail-canvas canvas {
-    max-width: 100%;
-    height: auto;
-  }
-  .mh-mail-canvas tr > td:not(:only-child) img,
-  .mh-mail-canvas tr > th:not(:only-child) img {
-    max-width: none;
-  }
-  .mh-mail-canvas img.mh-dark-logo { filter: url(#mh-dark-logo-lift); }
-  .mh-mail-canvas a { color: #4da3ff; }
-  .mh-mail-canvas hr { border-color: rgba(148, 163, 184, 0.25); }
-  .mh-mail-canvas blockquote { border-left: 3px solid rgba(148, 163, 184, 0.35); color: #d1d1d6; }
-  .mh-mail-canvas pre, .mh-mail-canvas code { white-space: pre-wrap; word-break: break-word; }
-  ::-webkit-scrollbar { width: 6px; height: 6px; }
-  ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); border-radius: 9999px; }
-</style>
-</head>
-<body><svg aria-hidden="true" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none"><defs><filter id="mh-dark-logo-lift" color-interpolation-filters="sRGB"><feColorMatrix in="SourceGraphic" type="matrix" values="1 -1 0 0 0 0 1 -1 0 0 -1 0 1 0 0 0 0 0 0 1" result="chromaParts"/><feColorMatrix in="chromaParts" type="matrix" values="5.5 5.5 5.5 0 -0.66 5.5 5.5 5.5 0 -0.66 5.5 5.5 5.5 0 -0.66 0 0 0 0 1" result="chromaGate"/><feColorMatrix in="SourceGraphic" type="matrix" values="-0.42 -0.42 -0.42 0 0.95 -0.42 -0.42 -0.42 0 0.96 -0.42 -0.42 -0.42 0 0.98 0 0 0 0 1" result="baseLift"/><feComposite in="baseLift" in2="chromaGate" operator="arithmetic" k1="0" k2="1" k3="-1" k4="0" result="darkLift"/><feComponentTransfer in="SourceGraphic" result="opaqueSrc"><feFuncA type="discrete" tableValues="1"/></feComponentTransfer><feComposite in="opaqueSrc" in2="darkLift" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="liftedRgb"/><feComposite in="liftedRgb" in2="SourceGraphic" operator="in"/></filter></defs></svg><div class="mh-mail-canvas">` + darkAdapted + `</div></body>
-</html>`
-	}
-
-	wrapper := `<!DOCTYPE html>
-<html style="color-scheme: light; background: #ffffff;">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light">
-<meta name="referrer" content="no-referrer">
-<base target="_blank">
-<style>
-  html {
-    margin: 0;
-    padding: 0;
-    height: auto !important;
-    background: #ffffff;
-    overflow-x: auto;
-    overflow-y: auto;
-  }
-  body {
-    margin: 0;
-    padding: 16px 20px;
-    height: auto !important;
-    min-height: 100%;
-    box-sizing: border-box;
-    background: #ffffff;
-    color: #1e293b;
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
-    font-size: 14px;
-    line-height: 1.6;
-    word-wrap: break-word;
-    overflow: visible !important;
-  }
-  img { max-width: 100%; height: auto; }
-  tr > td:not(:only-child) img, tr > th:not(:only-child) img { max-width: none; }
-  a { color: #2563eb; }
-  pre, code { white-space: pre-wrap; word-break: break-word; }
-  ::-webkit-scrollbar { width: 6px; height: 6px; }
-  ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.45); border-radius: 9999px; }
-</style>
-</head>
-<body>` + rawHTML + `</body>
-</html>`
-	return wrapper
-}
-
 func formatPartPath(path []int) string {
 	if len(path) == 0 {
 		return "1"
@@ -1712,35 +1503,35 @@ var publicMailboxDomains = map[string]struct{}{
 	"mail.ru":        {},
 	"sina.com":       {},
 	"sina.cn":        {},
-	"sohu.com":        {},
-	"189.cn":          {},
-	"139.com":         {},
-	"vip.qq.com":      {},
-	"vip.163.com":     {},
-	"vip.126.com":     {},
-	"188.com":         {},
-	"proton.me":       {},
-	"protonmail.com":  {},
-	"protonmail.ch":   {},
-	"pm.me":           {},
-	"fastmail.com":    {},
-	"fastmail.fm":     {},
-	"zohomail.com":    {},
-	"zohomail.cn":     {},
-	"zohomail.eu":     {},
-	"zoho.com":        {},
-	"zoho.com.cn":     {},
-	"zoho.eu":         {},
-	"aol.com":         {},
-	"aim.com":         {},
-	"ymail.com":       {},
-	"rocketmail.com":  {},
-	"ymail.ne.jp":     {},
-	"aliyun.com":      {},
-	"web.de":          {},
-	"gmx.com":         {},
-	"gmx.de":          {},
-	"gmx.net":         {},
+	"sohu.com":       {},
+	"189.cn":         {},
+	"139.com":        {},
+	"vip.qq.com":     {},
+	"vip.163.com":    {},
+	"vip.126.com":    {},
+	"188.com":        {},
+	"proton.me":      {},
+	"protonmail.com": {},
+	"protonmail.ch":  {},
+	"pm.me":          {},
+	"fastmail.com":   {},
+	"fastmail.fm":    {},
+	"zohomail.com":   {},
+	"zohomail.cn":    {},
+	"zohomail.eu":    {},
+	"zoho.com":       {},
+	"zoho.com.cn":    {},
+	"zoho.eu":        {},
+	"aol.com":        {},
+	"aim.com":        {},
+	"ymail.com":      {},
+	"rocketmail.com": {},
+	"ymail.ne.jp":    {},
+	"aliyun.com":     {},
+	"web.de":         {},
+	"gmx.com":        {},
+	"gmx.de":         {},
+	"gmx.net":        {},
 }
 
 func isPublicMailboxDomain(domain string) bool {
@@ -2236,29 +2027,6 @@ func parseFallbackRawMessage(raw []byte, fallbackDate time.Time, extraRecipientH
 	out.OTPCode = otp.ExtractWithHints(out.Subject, out.TextBody, out.HTMLBody, otpHints...)
 	out.VerifyURL = otp.ExtractVerifyURL(out.Subject, out.TextBody, out.HTMLBody)
 	return out
-}
-
-// enhanceImgAsyncLoading 为邮件正文图片补齐 decoding="async" 与靠后图片 loading="lazy"，防止数十张海外外链图阻塞 WKWebView 首帧绘制
-func enhanceImgAsyncLoading(rawHTML string) string {
-	idx := 0
-	return reImgTag.ReplaceAllStringFunc(rawHTML, func(tag string) string {
-		idx++
-		lower := strings.ToLower(tag)
-		var extra strings.Builder
-		if !strings.Contains(lower, "decoding=") {
-			extra.WriteString(` decoding="async"`)
-		}
-		if idx > 4 && !strings.Contains(lower, "loading=") {
-			extra.WriteString(` loading="lazy"`)
-		}
-		if extra.Len() == 0 {
-			return tag
-		}
-		if strings.HasSuffix(tag, "/>") {
-			return tag[:len(tag)-2] + extra.String() + "/>"
-		}
-		return tag[:len(tag)-1] + extra.String() + ">"
-	})
 }
 
 // adaptHTMLColorsForDarkMode 在不引入 GPU filter:invert 的前提下，仅对 <style>、内联 style 与 bgcolor 做语义亮度重映射，

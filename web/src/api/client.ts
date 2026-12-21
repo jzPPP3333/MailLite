@@ -299,6 +299,7 @@ export interface MessageSummary {
   remote_id?: string;
   delivered_to?: string;
   exclude_from_unified?: boolean;
+  account_proxy_mode?: string;
 }
 
 export interface MessageDetail extends MessageSummary {

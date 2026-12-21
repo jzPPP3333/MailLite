@@ -199,6 +199,7 @@ type MessageSummary struct {
 	RemoteID                  string    `json:"remote_id,omitempty"`
 	DeliveredTo               string    `json:"delivered_to,omitempty"`
 	AccountExcludeFromUnified bool      `json:"exclude_from_unified,omitempty"`
+	AccountProxyMode          string    `json:"account_proxy_mode,omitempty"`
 }
 
 // MessageDetail 完整邮件详情（含正文与附件清单）
