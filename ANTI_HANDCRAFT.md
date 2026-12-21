@@ -24,18 +24,18 @@
 | **M2.3a** 批量验活并发与 `250ms` 错峰门控（`handlers_accounts.go`） | `BLOCK` | 未引入标准并发与令牌桶原语，准备裸写 channel 信号量与时间戳 `time.Sleep` 表 | `golang.org/x/sync v0.25.0`（`errgroup` / `semaphore`）+ `golang.org/x/time/rate v0.16.0` | P1 | 已写入 v2.1 强制复用 |
 | **M3.1b** `Reply All` 前后端地址列表切分（`mailRouteDisplay.ts`） | `BLOCK` | 前端 `raw.split(/[,;]+/)` 遇到引号内含逗号显示名（`"Doe, John" <a@b.com>`）会劈裂地址 | 后端标准库 `net/mail.ParseAddressList` + 前端 `addressparser v1.0.1`（MIT，gzip `< 3 KB`） | P1 | 已写入 v2.1 强制复用 |
 | **M1.1** SQLite Schema 演进（`sqlite.go`） | `BLOCK` | 每次启动串行跑 27 次无版本号 `ensureColumn`，继续堆叠 14 列与 2 张新表缺乏跨表原子性且拖慢冷启动 | SQLite 原生 `PRAGMA user_version` + `database/sql.Tx` 单事务有序迁移切片 | P1 | 已写入 v2.1 强制收口 |
-| **v1.5.0** 反追踪 HTML 清洗与零信任退订（`parser.go` / 退订器） | `BLOCK` | 15+ 条正则洗 HTML；未锁死 PSL 库算 `eTLD+1`、手写残缺私网 IP 判断、字符串匹配 `dkim=pass` | `microcosm-cc/bluemonday v1.0.27` + `x/net/html` + 前端 `dompurify`；`x/net/publicsuffix`、`code.dny.dev/ssrf v0.3.0`、`emersion/go-msgauth` | P0 | 已写入 v2.1 强制复用 |
+| **M4 & M7** 反追踪 HTML 清洗与零信任退订（`parser.go` / 退订器） | `BLOCK` | 15+ 条正则洗 HTML；未锁死 PSL 库算 `eTLD+1`、手写残缺私网 IP 判断、字符串匹配 `dkim=pass` | `microcosm-cc/bluemonday v1.0.27` + `x/net/html` + 前端 `dompurify`；`x/net/publicsuffix`、`code.dny.dev/ssrf v0.3.0`、`emersion/go-msgauth` | P0 | 已写入 v1.4.0 全量计划强制复用 |
 
 ---
 
 ## Plan 审查 #2（Gate 1 修订复审） — 2026-12-21
 
 - **审查者**：全新零上下文独立审查会话 `c26a3fd1-c6f7-4011-9b29-09cbbf6b97dc`
-- **审查对象**：`v2.1` 架构、零信任安全与反手搓强化定稿版（含 `v1.4.0` M1～M3 与 `v1.5.0` 储备规格）
+- **审查对象**：`v1.4.0` 全量架构、零信任安全与反手搓强化定稿版（M1 ～ M7 单版全量规格）
 - **结论**：`PASS`（`0` 条 `BLOCK`）
 - **复审顺路校准并已落盘的 4 项工程细节**：
   1. **开源许可证兼容**：`ClearURLs` 为 `LGPL-3.0-only`，静态编译进 MIT 单二进制存在传染冲突，已替换为 MIT/MPL 兼容规则源（`tidy-url` / Brave `query_filter`）。
-  2. **搜索算子分词器**：标准库 `text/scanner` 按 Go 源码词法会拆散邮箱 `@` 符号，`v1.5.0` 结构化算子分词已切换为单文件库 `github.com/google/shlex`（Apache-2.0）。
+  2. **搜索算子分词器**：标准库 `text/scanner` 按 Go 源码词法会拆散邮箱 `@` 符号，`v1.4.0-M5` 结构化算子分词已切换为单文件库 `github.com/google/shlex`（Apache-2.0）。
   3. **依赖声明规范**：`golang.org/x/sync` 与 `github.com/emersion/go-sasl` 执行编码时由 `go.sum` 间接依赖提升至 `go.mod` 直接依赖；`minio/sio` 与 `emersion/go-msgauth` 统一通过 `@latest` 拉取；`AUTH LOGIN` 桥接保留大小写挑战兼容与 `server.TLS` 明文阻断检查。
   4. **体积净平衡措施**：在 M1 对内嵌图标 `internal/server/dist/icon-512.png`（`249 KB`）执行无损瘦身并裁撤手搓冗余协议代码，对冲新增纯 Go 依赖（约 `350 ~ 420 KiB`），严守 `< 18 MiB` 二进制红线。
 
@@ -79,6 +79,7 @@
   - [x] 全新零上下文审查会话对 `git diff 739dca6..feat/v1.4` 执行 Gate 2 产物盲审并取得 `PASS`。
 
 ## 当前状态
-- **Gate 1（Plan 闸门）**：否（第 1 轮 `BLOCK`） -> **是（第 2 轮 `PASS`）**
-- **Gate 2（产物闸门）**：否（第 1 轮 `BLOCK`） -> **是（第 2 轮 `PASS`）**
+- **Gate 1（Plan 闸门 · M1～M7 全量单版）**：否（第 1 轮 `BLOCK`） -> **是（第 2 轮 `PASS`）**
+- **Gate 2（产物闸门 · M1～M3 阶段）**：否（第 1 轮 `BLOCK`） -> **是（第 2 轮 `PASS`）**
+- **Gate 2（产物闸门 · M4～M7 阶段）**：待 M4～M7 编码完成后执行全仓 Gate 2 终审
 - **未决争议**：无
