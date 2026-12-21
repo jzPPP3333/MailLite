@@ -55,6 +55,19 @@ type SystemSettings struct {
 	UpdateSourceID         string               `json:"update_source_id,omitempty"`
 	CustomUpdateSources    []CustomUpdateSource `json:"custom_update_sources,omitempty"`
 	AutoUpdate             bool                 `json:"auto_update"`
+	NtfyEnabled            bool                 `json:"ntfy_enabled"`
+	NtfyURL                string               `json:"ntfy_url,omitempty"`
+	NtfyToken              string               `json:"ntfy_token,omitempty"`
+	HasNtfyToken           bool                 `json:"has_ntfy_token,omitempty"`
+	NtfyOnlyOTP            bool                 `json:"ntfy_only_otp"`
+	WebhookEnabled         bool                 `json:"webhook_enabled"`
+	WebhookURL             string               `json:"webhook_url,omitempty"`
+	WebhookSecret          string               `json:"webhook_secret,omitempty"`
+	HasWebhookSecret       bool                 `json:"has_webhook_secret,omitempty"`
+	WebhookOnlyOTP         bool                 `json:"webhook_only_otp"`
+	DNDEnabled             bool                 `json:"dnd_enabled"`
+	DNDStart               string               `json:"dnd_start,omitempty"`
+	DNDEnd                 string               `json:"dnd_end,omitempty"`
 }
 
 // DefaultSettings 返回开箱即用的默认系统配置（默认零正文外传：关闭后台静默预翻译与自动更新）
@@ -200,7 +213,7 @@ func (s *Store) Close() error {
 	return firstErr
 }
 
-const currentSchemaVersion = 5
+const currentSchemaVersion = 6
 
 type schemaMigration struct {
 	version int
@@ -215,6 +228,7 @@ var schemaMigrations = []schemaMigration{
 	{version: 3, name: "v1.4.0-M3 account identities and smtp_username", up: (*Store).migrateV3},
 	{version: 4, name: "v1.4.0-M3 outbox_queue for undo send and send later", up: (*Store).migrateV4},
 	{version: 5, name: "v1.4.0-M6 account_shares for read-only temporary links", up: (*Store).migrateV5},
+	{version: 6, name: "v1.4.0-M5-M7 attachments_fts saved_searches and unsubscribe columns", up: (*Store).migrateV6},
 }
 
 func (s *Store) migrate() error {
@@ -414,6 +428,74 @@ func (s *Store) migrateV5() error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交 v5 迁移事务失败: %w", err)
+	}
+	return nil
+}
+
+// migrateV6 在单个事务内幂等补齐 v1.4.0-M5 附件全文索引与已存搜索表，以及 v1.4.0-M7 RFC 8058 退订与 DKIM 校验列
+func (s *Store) migrateV6() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启 v6 迁移事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, c := range []struct {
+		col string
+		def string
+	}{
+		{"list_unsubscribe", "TEXT NOT NULL DEFAULT ''"},
+		{"list_unsubscribe_post", "TEXT NOT NULL DEFAULT ''"},
+		{"dkim_status", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := ensureColumnTx(tx, "messages", c.col, c.def); err != nil {
+			return fmt.Errorf("补充列 messages.%s 失败: %w", c.col, err)
+		}
+	}
+
+	if _, err := tx.Exec(`
+		CREATE VIRTUAL TABLE IF NOT EXISTS attachments_fts USING fts5(
+			filename,
+			content='attachments',
+			content_rowid='id',
+			tokenize='trigram'
+		);
+		CREATE TRIGGER IF NOT EXISTS attachments_ai AFTER INSERT ON attachments BEGIN
+			INSERT INTO attachments_fts(rowid, filename) VALUES (new.id, new.filename);
+		END;
+		CREATE TRIGGER IF NOT EXISTS attachments_ad AFTER DELETE ON attachments BEGIN
+			INSERT INTO attachments_fts(attachments_fts, rowid, filename) VALUES ('delete', old.id, old.filename);
+		END;
+		CREATE TRIGGER IF NOT EXISTS attachments_au AFTER UPDATE OF filename ON attachments BEGIN
+			INSERT INTO attachments_fts(attachments_fts, rowid, filename) VALUES ('delete', old.id, old.filename);
+			INSERT INTO attachments_fts(rowid, filename) VALUES (new.id, new.filename);
+		END;
+		INSERT INTO attachments_fts(attachments_fts) VALUES('rebuild');
+
+		CREATE TABLE IF NOT EXISTS saved_searches (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL,
+			query TEXT NOT NULL,
+			account_id INTEGER NOT NULL DEFAULT 0,
+			filter TEXT NOT NULL DEFAULT 'all',
+			pinned INTEGER NOT NULL DEFAULT 0,
+			sort_order INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE INDEX IF NOT EXISTS idx_saved_searches_order ON saved_searches(pinned DESC, sort_order ASC, id ASC);
+	`); err != nil {
+		return fmt.Errorf("创建 v6 附件全文索引与 saved_searches 表失败: %w", err)
+	}
+
+	if _, err := tx.Exec(`PRAGMA user_version = 6`); err != nil {
+		return fmt.Errorf("写入 v6 迁移版本号失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交 v6 迁移事务失败: %w", err)
 	}
 	return nil
 }
@@ -1437,8 +1519,16 @@ func (s *Store) GetSettings() (SystemSettings, error) {
 	if cfg.GoogleClientSecret, err = decryptField("google_client_secret", cfg.GoogleClientSecret); err != nil {
 		return DefaultSettings(), err
 	}
+	if cfg.NtfyToken, err = decryptField("ntfy_token", cfg.NtfyToken); err != nil {
+		return DefaultSettings(), err
+	}
+	if cfg.WebhookSecret, err = decryptField("webhook_secret", cfg.WebhookSecret); err != nil {
+		return DefaultSettings(), err
+	}
 	cfg.GoogleClientID = strings.TrimSpace(cfg.GoogleClientID)
 	cfg.HasGoogleClientSecret = strings.TrimSpace(cfg.GoogleClientSecret) != ""
+	cfg.HasNtfyToken = strings.TrimSpace(cfg.NtfyToken) != ""
+	cfg.HasWebhookSecret = strings.TrimSpace(cfg.WebhookSecret) != ""
 	if cfg.IdleKeepaliveSec < 45 {
 		cfg.IdleKeepaliveSec = 55
 	}
@@ -1487,8 +1577,16 @@ func (s *Store) SaveSettings(cfg SystemSettings) error {
 	if toStore.GoogleClientSecret, err = s.vault.EncryptOptional(cfg.GoogleClientSecret); err != nil {
 		return err
 	}
+	if toStore.NtfyToken, err = s.vault.EncryptOptional(cfg.NtfyToken); err != nil {
+		return err
+	}
+	if toStore.WebhookSecret, err = s.vault.EncryptOptional(cfg.WebhookSecret); err != nil {
+		return err
+	}
 	toStore.GoogleClientID = strings.TrimSpace(cfg.GoogleClientID)
 	toStore.HasGoogleClientSecret = strings.TrimSpace(cfg.GoogleClientSecret) != ""
+	toStore.HasNtfyToken = strings.TrimSpace(cfg.NtfyToken) != ""
+	toStore.HasWebhookSecret = strings.TrimSpace(cfg.WebhookSecret) != ""
 
 	raw, err := json.Marshal(toStore)
 	if err != nil {

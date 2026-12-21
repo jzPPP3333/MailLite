@@ -205,49 +205,55 @@ type MessageSummary struct {
 // MessageDetail 完整邮件详情（含正文与附件清单）
 type MessageDetail struct {
 	MessageSummary
-	InReplyTo         string       `json:"in_reply_to,omitempty"`
-	References        string       `json:"references,omitempty"`
-	TextBody          string       `json:"text_body"`
-	HTMLBody          string       `json:"html_body"`
-	HasRemoteImages   bool         `json:"has_remote_images"`
-	TranslatedSubject string       `json:"translated_subject"`
-	TranslatedBody    string       `json:"translated_body"`
-	TranslatedHTML    string       `json:"translated_html,omitempty"`
-	HasTranslatedHTML bool         `json:"has_translated_html"`
-	Attachments       []Attachment `json:"attachments"`
+	InReplyTo           string       `json:"in_reply_to,omitempty"`
+	References          string       `json:"references,omitempty"`
+	TextBody            string       `json:"text_body"`
+	HTMLBody            string       `json:"html_body"`
+	HasRemoteImages     bool         `json:"has_remote_images"`
+	TranslatedSubject   string       `json:"translated_subject"`
+	TranslatedBody      string       `json:"translated_body"`
+	TranslatedHTML      string       `json:"translated_html,omitempty"`
+	HasTranslatedHTML   bool         `json:"has_translated_html"`
+	ListUnsubscribe     string       `json:"list_unsubscribe,omitempty"`
+	ListUnsubscribePost string       `json:"list_unsubscribe_post,omitempty"`
+	DKIMStatus          string       `json:"dkim_status,omitempty"`
+	Attachments         []Attachment `json:"attachments"`
 }
 
 // MessageInsert 新邮件入库参数
 type MessageInsert struct {
-	AccountID      int64
-	Mailbox        string
-	UID            uint32
-	MessageID      string
-	Subject        string
-	FromName       string
-	FromAddress    string
-	ToAddress      string
-	CcAddress      string
-	ReplyTo        string
-	InReplyTo      string
-	References     string
-	ReceivedAt     time.Time
-	Snippet        string
-	TextBody       string
-	HTMLBody       string
-	OTPCode        string
-	VerifyURL      string
-	OTPTTLSec      int
-	OTPPlatform    string
-	Direction      string
-	IsRead         bool
-	IsStarred      bool
-	HasAttachments bool
-	RawSize        int64
-	Attachments    []Attachment
-	Transport      string
-	RemoteID       string
-	DeliveredTo    string
+	AccountID           int64
+	Mailbox             string
+	UID                 uint32
+	MessageID           string
+	Subject             string
+	FromName            string
+	FromAddress         string
+	ToAddress           string
+	CcAddress           string
+	ReplyTo             string
+	InReplyTo           string
+	References          string
+	ReceivedAt          time.Time
+	Snippet             string
+	TextBody            string
+	HTMLBody            string
+	OTPCode             string
+	VerifyURL           string
+	OTPTTLSec           int
+	OTPPlatform         string
+	Direction           string
+	IsRead              bool
+	IsStarred           bool
+	HasAttachments      bool
+	RawSize             int64
+	Attachments         []Attachment
+	Transport           string
+	RemoteID            string
+	DeliveredTo         string
+	ListUnsubscribe     string
+	ListUnsubscribePost string
+	DKIMStatus          string
 }
 
 // MessageQuery 邮件筛选与全文搜索条件
@@ -768,8 +774,9 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 			account_id, mailbox, uid, remote_uid, message_id, subject, from_name, from_address,
 			to_address, cc_address, reply_to, in_reply_to, references_header, sender_key, received_at,
 			snippet, text_body, html_body, otp_code, verify_url, otp_ttl_sec, otp_platform, direction, is_read, is_starred,
-			is_deleted, has_attachments, raw_size, created_at, transport, remote_id, delivered_to
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+			is_deleted, has_attachments, raw_size, created_at, transport, remote_id, delivered_to,
+			list_unsubscribe, list_unsubscribe_post, dkim_status
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		in.AccountID,
 		mbox,
@@ -802,6 +809,9 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 		transport,
 		remoteID,
 		deliveredTo,
+		strings.TrimSpace(in.ListUnsubscribe),
+		strings.TrimSpace(in.ListUnsubscribePost),
+		strings.TrimSpace(in.DKIMStatus),
 	)
 	if err != nil {
 		return 0, false, fmt.Errorf("插入邮件失败: %w", err)
@@ -1352,7 +1362,8 @@ func (s *Store) GetMessage(id int64) (*MessageDetail, error) {
 		SELECT
 			%s,
 			m.in_reply_to, m.references_header,
-			m.text_body, m.html_body, m.translated_subject, m.translated_body, m.translated_html
+			m.text_body, m.html_body, m.translated_subject, m.translated_body, m.translated_html,
+			COALESCE(m.list_unsubscribe, ''), COALESCE(m.list_unsubscribe_post, ''), COALESCE(m.dkim_status, '')
 		FROM messages m
 		JOIN accounts a ON a.id = m.account_id
 		WHERE m.id = ? AND m.is_deleted = 0
@@ -1362,6 +1373,7 @@ func (s *Store) GetMessage(id int64) (*MessageDetail, error) {
 		s.readDB.QueryRow(query, id),
 		&d.InReplyTo, &d.References,
 		&d.TextBody, &d.HTMLBody, &d.TranslatedSubject, &d.TranslatedBody, &d.TranslatedHTML,
+		&d.ListUnsubscribe, &d.ListUnsubscribePost, &d.DKIMStatus,
 	)
 	if err == sql.ErrNoRows {
 		return nil, errors.New("邮件不存在或已删除")
