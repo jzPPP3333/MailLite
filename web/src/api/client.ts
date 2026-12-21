@@ -731,6 +731,27 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export interface SavedSearch {
+  id: number;
+  name: string;
+  query: string;
+  account_id: number;
+  filter: MailFilter;
+  pinned: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SavedSearchInput {
+  name: string;
+  query: string;
+  account_id?: number;
+  filter?: MailFilter;
+  pinned?: boolean;
+  sort_order?: number;
+}
+
 export const api = {
   getOverview: (accountId?: number) => {
     const query =
@@ -1206,6 +1227,25 @@ export const api = {
 
   deleteShare: (id: number) =>
     request<{ ok: boolean }>(`/api/shares/${id}`, {
+      method: 'DELETE',
+    }),
+
+  listSavedSearches: () => request<SavedSearch[]>('/api/saved-searches'),
+
+  createSavedSearch: (input: SavedSearchInput) =>
+    request<SavedSearch>('/api/saved-searches', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateSavedSearch: (id: number, input: SavedSearchInput) =>
+    request<SavedSearch>(`/api/saved-searches/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+
+  deleteSavedSearch: (id: number) =>
+    request<{ ok: boolean }>(`/api/saved-searches/${id}`, {
       method: 'DELETE',
     }),
 

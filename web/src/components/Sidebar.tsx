@@ -40,6 +40,7 @@ import {
   type Account,
   type MailFilter,
   type OverviewCounts,
+  type SavedSearch,
   type TGCustomFolder,
 } from '../api/client';
 import { renderTGFolderIcon } from '../tg/TelegramFolderModal';
@@ -143,6 +144,9 @@ interface SidebarProps {
   onCollapseDesktop: () => void;
   onExpandDesktop?: () => void;
   onSelectFilter: (filter: MailFilter, accountId?: number) => void;
+  savedSearches?: SavedSearch[];
+  onSelectSavedSearch?: (search: SavedSearch) => void;
+  onDeleteSavedSearch?: (search: SavedSearch) => void;
   customFolders?: TGCustomFolder[];
   activeFolderId?: number;
   onSelectFolder?: (folderId: number) => void;
@@ -196,6 +200,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCollapseDesktop,
   onExpandDesktop,
   onSelectFilter,
+  savedSearches = [],
+  onSelectSavedSearch,
+  onDeleteSavedSearch,
   customFolders = [],
   activeFolderId = 0,
   onSelectFolder,
@@ -1450,6 +1457,57 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
         </div>
       </div>
+
+      {/* 已保存搜索：置顶优先，点击立即回填关键词/账号/视图过滤，悬停可删除 */}
+      {!isRail && savedSearches.length > 0 && (
+        <div className="classic-saved-searches-section px-3 py-2 border-t border-black/[0.055] dark:border-white/[0.06] shrink-0 overflow-hidden">
+          <div className="flex items-center justify-between gap-1 px-1 mb-1">
+            <span className="text-[11px] font-medium tracking-wide text-[#7E7B74] dark:text-[#86847E]">
+              {tr(`已保存搜索 (${savedSearches.length})`, `Saved Searches (${savedSearches.length})`)}
+            </span>
+            <span className="text-[10px] text-[#9A968E] dark:text-[#6F6D67]">
+              {tr('⌘K 可保存', 'Save via ⌘K')}
+            </span>
+          </div>
+          <div className="space-y-0.5 max-h-40 overflow-y-auto pane-quiet-scrollbar">
+            {savedSearches.map((item) => (
+              <div key={item.id} className="group relative flex items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectSavedSearch?.(item);
+                    onCloseMobile();
+                  }}
+                  title={`${item.name}\n${item.query}`}
+                  className="w-full min-w-0 flex items-center gap-2 pl-2 pr-7 py-1.5 rounded-lg text-left text-[12.5px] text-[#484641] hover:text-[#18181B] hover:bg-black/[0.045] dark:text-[#BDBBB4] dark:hover:text-[#F5F4F0] dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
+                >
+                  <Search className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                  <span className="min-w-0 flex-1 truncate font-medium">{item.name}</span>
+                  {item.pinned && (
+                    <span className="shrink-0 text-[9.5px] px-1 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                      {tr('置顶', 'Pinned')}
+                    </span>
+                  )}
+                </button>
+                {onDeleteSavedSearch && (
+                  <button
+                    type="button"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      onDeleteSavedSearch(item);
+                    }}
+                    title={tr(`删除已保存搜索「${item.name}」`, `Delete saved search "${item.name}"`)}
+                    aria-label={tr(`删除已保存搜索「${item.name}」`, `Delete saved search "${item.name}"`)}
+                    className="absolute right-1.5 p-1 rounded-md text-[#9A968E] hover:text-rose-600 hover:bg-rose-50 dark:text-[#777570] dark:hover:text-rose-300 dark:hover:bg-rose-950/40 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 联系人分类文件夹（与 TeleMail /tg 自定义文件夹双向同步，支持新建、右键编辑与拖拽排序） */}
       {onSelectFolder && (

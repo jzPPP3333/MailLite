@@ -11,6 +11,7 @@ import {
   Image as ImageIcon,
   Inbox,
   KeyRound,
+  Keyboard,
   Languages,
   Loader2,
   Mail,
@@ -43,6 +44,7 @@ import {
   type MessageSummary,
   type OutboxItemSummary,
   type OverviewCounts,
+  type SavedSearch,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { useModalPresence } from '../hooks/useAnimeMotion';
@@ -102,6 +104,11 @@ interface CommandPaletteProps {
   onOpenUpdates?: () => void;
   onToggleTheme: () => void;
   onSwitchTelegram?: () => void;
+  currentSearch?: string;
+  savedSearches?: SavedSearch[];
+  onApplySavedSearch?: (search: SavedSearch) => void;
+  onSaveCurrentSearch?: () => void | Promise<void>;
+  onOpenShortcuts?: () => void;
 }
 
 interface PaletteEntry {
@@ -154,6 +161,11 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
   onOpenUpdates,
   onToggleTheme,
   onSwitchTelegram,
+  currentSearch = '',
+  savedSearches = [],
+  onApplySavedSearch,
+  onSaveCurrentSearch,
+  onOpenShortcuts,
 }) => {
   const { isEn, toggleLang, tr } = useI18n();
   const updateState = useUpdateAvailability();
@@ -695,6 +707,34 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
       });
     }
 
+    // 3.1 已保存搜索快捷入口（与侧栏保存列表同源）
+    for (const saved of savedSearches) {
+      if (
+        kw &&
+        !saved.name.toLowerCase().includes(kw) &&
+        !saved.query.toLowerCase().includes(kw) &&
+        !'saved search 已保存 搜索 条件'.includes(kw)
+      ) {
+        continue;
+      }
+      list.push({
+        id: `saved-search:${saved.id}`,
+        section: 'views',
+        title: saved.name,
+        subtitle: `${tr('已保存搜索', 'Saved search')} · ${saved.query}`,
+        badge: saved.pinned ? tr('置顶', 'Pinned') : undefined,
+        icon: (
+          <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-tg-elevated flex items-center justify-center shrink-0">
+            <Search className={`w-4 h-4 ${accentIconText}`} />
+          </div>
+        ),
+        run: () => {
+          onApplySavedSearch?.(saved);
+          onClose();
+        },
+      });
+    }
+
     // 4. 快捷操作命令
     const commands: Array<{
       id: string;
@@ -736,6 +776,45 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
           onClose();
         },
       },
+      ...(currentSearch.trim() && onSaveCurrentSearch
+        ? [
+            {
+              id: 'cmd-save-current-search',
+              keywords: 'save search current 保存 当前 搜索 条件',
+              title: tr('保存当前搜索条件', 'Save Current Search'),
+              subtitle: tr(
+                `将「${currentSearch.trim().slice(0, 80)}」保存到侧栏与命令面板`,
+                `Save "${currentSearch.trim().slice(0, 80)}" to sidebar & palette`
+              ),
+              icon: <Search className="w-4 h-4 text-blue-500" />,
+              run: () => {
+                void onSaveCurrentSearch();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenShortcuts
+        ? [
+            {
+              id: 'cmd-open-shortcuts',
+              keywords:
+                'shortcut shortcuts keyboard help operators syntax 快捷键 键盘 帮助 算子 语法 速查 ?',
+              title: tr(
+                '查看键盘快捷键与搜索算子',
+                'Keyboard Shortcuts & Search Operators'
+              ),
+              subtitle: tr(
+                'Alt+F 沉浸阅读 · Alt+C 复制验证码 · from:/has:/filename:/re: 算子速查',
+                'Alt+F immersive · Alt+C copy OTP · from:/has:/filename:/re: operators'
+              ),
+              icon: <Keyboard className="w-4 h-4 text-violet-500" />,
+              run: () => {
+                onClose();
+                onOpenShortcuts();
+              },
+            },
+          ]
+        : []),
       ...(accounts.length > 0
         ? [
             {
@@ -1388,6 +1467,11 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
     onOpenUpdates,
     onToggleTheme,
     onSwitchTelegram,
+    currentSearch,
+    savedSearches,
+    onApplySavedSearch,
+    onSaveCurrentSearch,
+    onOpenShortcuts,
     updateState.hasUpdate,
     updateHint,
     updateShortLabel,

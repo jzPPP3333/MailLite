@@ -13,15 +13,13 @@ func appendSearchCondition(where *[]string, args *[]any, rawSearch string) {
 	if kw == "" {
 		return
 	}
-	if utf8.RuneCountInString(kw) >= 3 {
-		escaped := `"` + strings.ReplaceAll(kw, `"`, `""`) + `"`
-		*where = append(*where, "(m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) OR a.email LIKE ?)")
-		*args = append(*args, escaped, "%"+kw+"%")
-	} else {
-		like := "%" + kw + "%"
-		*where = append(*where, "(m.subject LIKE ? OR m.from_name LIKE ? OR m.from_address LIKE ? OR m.to_address LIKE ? OR m.text_body LIKE ? OR m.otp_code LIKE ? OR a.email LIKE ?)")
-		*args = append(*args, like, like, like, like, like, like, like)
+	conds, condArgs, _, err := buildSearchConditions(kw)
+	if err != nil {
+		*where = append(*where, "1 = 0")
+		return
 	}
+	*where = append(*where, conds...)
+	*args = append(*args, condArgs...)
 }
 
 // ListChatMessages 查询单个会话/频道内的聊天气泡消息流及联系人透视数据（含收发双向、历史 OTP 与往来非内联附件）

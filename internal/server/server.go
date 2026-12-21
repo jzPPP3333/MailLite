@@ -1099,6 +1099,7 @@ func (s *Server) registerRoutes() {
 	s.registerMediaProxyRoutes()
 
 	// 原生宿主极薄桥接路由（动态读取 s.hostBridge，普通 Web/Docker 模式下安全降级且严格限本机回环）
+	s.registerSavedSearchRoutes()
 	ServeHostBridgeRoutes(s.mux, &dynamicHostBridgeProxy{srv: s}, s.redirectSigner, s.fetchAttachmentBytes)
 
 	if embeddedUI := NewEmbeddedFrontendHandler(); embeddedUI != nil {

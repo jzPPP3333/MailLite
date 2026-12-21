@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -9,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"mailbox-hub/internal/otp"
 )
@@ -1118,23 +1118,23 @@ func scanMessageSummary(sc rowScanner, extraDest ...any) (MessageSummary, error)
 }
 
 // buildMessageQueryWhere 根据视图筛选条件构建共享 WHERE 子句与参数，供列表查询与精准一键已读共用
-func (s *Store) buildMessageQueryWhere(q MessageQuery) (whereSQL string, args []any, empty bool, err error) {
+func (s *Store) buildMessageQueryWhere(q MessageQuery) (whereSQL string, args []any, parsed ParsedSearchQuery, empty bool, err error) {
 	var folderKeys []string
 	if q.FolderID > 0 {
 		matchedKeys, foundFolder, fErr := s.resolveFolderMatchedSenderKeys(q.FolderID, q.AccountID)
 		if fErr != nil {
-			return "", nil, false, fErr
+			return "", nil, parsed, false, fErr
 		}
 		if !foundFolder || len(matchedKeys) == 0 {
-			return "", nil, true, nil
+			return "", nil, parsed, true, nil
 		}
 		folderKeys = matchedKeys
 	}
-	whereSQL, args = buildMessageQueryWhereWithFolderKeys(q, folderKeys)
-	return whereSQL, args, false, nil
+	whereSQL, args, parsed, err = buildMessageQueryWhereWithFolderKeys(q, folderKeys)
+	return whereSQL, args, parsed, false, err
 }
 
-func buildMessageQueryWhereWithFolderKeys(q MessageQuery, folderKeys []string) (whereSQL string, args []any) {
+func buildMessageQueryWhereWithFolderKeys(q MessageQuery, folderKeys []string) (whereSQL string, args []any, parsed ParsedSearchQuery, err error) {
 	var where []string
 
 	where = append(where, "m.is_deleted = 0")
@@ -1211,21 +1211,17 @@ func buildMessageQueryWhereWithFolderKeys(q MessageQuery, folderKeys []string) (
 	}
 
 	if kw != "" {
-		// SQLite trigram FTS5 在字符数 >= 3 时走倒排索引，短于 3 字符走 LIKE 精确子串匹配
-		if utf8.RuneCountInString(kw) >= 3 {
-			escaped := `"` + strings.ReplaceAll(kw, `"`, `""`) + `"`
-			like := "%" + kw + "%"
-			where = append(where, "(m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) OR a.email LIKE ? OR m.cc_address LIKE ?)")
-			args = append(args, escaped, like, like)
-		} else {
-			like := "%" + kw + "%"
-			where = append(where, "(m.subject LIKE ? OR m.from_name LIKE ? OR m.from_address LIKE ? OR m.to_address LIKE ? OR m.cc_address LIKE ? OR m.text_body LIKE ? OR m.otp_code LIKE ? OR a.email LIKE ?)")
-			args = append(args, like, like, like, like, like, like, like, like)
+		searchConds, searchArgs, parsedQuery, searchErr := buildSearchConditions(kw)
+		if searchErr != nil {
+			return "", nil, parsedQuery, searchErr
 		}
+		parsed = parsedQuery
+		where = append(where, searchConds...)
+		args = append(args, searchArgs...)
 	}
 
 	whereSQL = strings.Join(where, " AND ")
-	return whereSQL, args
+	return whereSQL, args, parsed, nil
 }
 
 // MarkQueryRead 将符合指定视图筛选条件（账号、文件夹、发件人、过滤条件、搜索关键词）的未读邮件一键标为已读
@@ -1276,13 +1272,16 @@ func (s *Store) MarkQueryRead(q MessageQuery) ([]MessageFlagTarget, error) {
 			if end > len(matchedKeys) {
 				end = len(matchedKeys)
 			}
-			whereSQL, args := buildMessageQueryWhereWithFolderKeys(q, matchedKeys[start:end])
+			whereSQL, args, _, buildErr := buildMessageQueryWhereWithFolderKeys(q, matchedKeys[start:end])
+			if buildErr != nil {
+				return nil, buildErr
+			}
 			if err := collectUnreadIDs(whereSQL, args, idSeen, &ids); err != nil {
 				return nil, err
 			}
 		}
 	} else {
-		whereSQL, args, empty, err := s.buildMessageQueryWhere(q)
+		whereSQL, args, _, empty, err := s.buildMessageQueryWhere(q)
 		if err != nil {
 			return nil, err
 		}
@@ -1309,12 +1308,19 @@ func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
 		q.Offset = 0
 	}
 
-	whereSQL, args, empty, wErr := s.buildMessageQueryWhere(q)
+	whereSQL, args, parsedSearch, empty, wErr := s.buildMessageQueryWhere(q)
 	if wErr != nil {
 		return nil, 0, wErr
 	}
 	if empty {
 		return []MessageSummary{}, 0, nil
+	}
+
+	queryCtx := context.Background()
+	var cancel context.CancelFunc
+	if strings.TrimSpace(q.Search) != "" || parsedSearch.HasRegex {
+		queryCtx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
 	}
 
 	var total int
@@ -1324,7 +1330,7 @@ func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
 		JOIN accounts a ON a.id = m.account_id
 		WHERE %s
 	`, whereSQL)
-	if err := s.readDB.QueryRow(countSQL, args...).Scan(&total); err != nil {
+	if err := s.readDB.QueryRowContext(queryCtx, countSQL, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
@@ -1338,7 +1344,7 @@ func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
 	`, messageSummaryColumns("m", "a"), whereSQL)
 
 	listArgs := append(append([]any{}, args...), q.Limit, q.Offset)
-	rows, err := s.readDB.Query(listSQL, listArgs...)
+	rows, err := s.readDB.QueryContext(queryCtx, listSQL, listArgs...)
 	if err != nil {
 		return nil, 0, err
 	}

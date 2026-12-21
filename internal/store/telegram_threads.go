@@ -349,16 +349,24 @@ func appendSenderThreadSearchCondition(where *[]string, args *[]any, rawSearch s
 		return
 	}
 	aliasSub := fmt.Sprintf("(%s) IN (SELECT sender_key FROM sender_prefs WHERE custom_name != '' AND LOWER(custom_name) LIKE ?)", SenderKeyExpr)
-	aliasLike := "%" + strings.ToLower(kw) + "%"
-	if utf8.RuneCountInString(kw) >= 3 {
-		escaped := `"` + strings.ReplaceAll(kw, `"`, `""`) + `"`
-		*where = append(*where, "(m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) OR a.email LIKE ? OR "+aliasSub+")")
-		*args = append(*args, escaped, "%"+kw+"%", aliasLike)
-	} else {
-		like := "%" + kw + "%"
-		*where = append(*where, "(m.subject LIKE ? OR m.from_name LIKE ? OR m.from_address LIKE ? OR m.to_address LIKE ? OR m.text_body LIKE ? OR m.otp_code LIKE ? OR a.email LIKE ? OR "+aliasSub+")")
-		*args = append(*args, like, like, like, like, like, like, like, aliasLike)
+	termBuilder := func(term string) (string, []any) {
+		aliasLike := "%" + strings.ToLower(term) + "%"
+		if utf8.RuneCountInString(term) >= 3 {
+			escaped := `"` + strings.ReplaceAll(term, `"`, `""`) + `"`
+			return "(m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) OR a.email LIKE ? OR " + aliasSub + " OR EXISTS (SELECT 1 FROM attachments att JOIN attachments_fts fts ON fts.rowid = att.id WHERE att.message_id = m.id AND att.is_inline = 0 AND attachments_fts MATCH ?))",
+				[]any{escaped, "%" + term + "%", aliasLike, escaped}
+		}
+		like := "%" + term + "%"
+		return "(m.subject LIKE ? OR m.from_name LIKE ? OR m.from_address LIKE ? OR m.to_address LIKE ? OR m.cc_address LIKE ? OR m.text_body LIKE ? OR m.otp_code LIKE ? OR a.email LIKE ? OR " + aliasSub + " OR EXISTS (SELECT 1 FROM attachments att WHERE att.message_id = m.id AND att.is_inline = 0 AND att.filename LIKE ?))",
+			[]any{like, like, like, like, like, like, like, like, aliasLike, like}
 	}
+	conds, condArgs, err := buildSearchConditionsWithTermBuilder(kw, termBuilder)
+	if err != nil {
+		*where = append(*where, "1 = 0")
+		return
+	}
+	*where = append(*where, conds...)
+	*args = append(*args, condArgs...)
 }
 
 func sortUniqueAccountIDs(ids []int64) []int64 {
