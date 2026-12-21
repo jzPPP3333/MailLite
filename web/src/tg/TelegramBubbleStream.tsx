@@ -156,6 +156,10 @@ export interface ComposeDraftOptions {
   forwardFromMsgId?: number;
   forwardedAttachmentsHint?: Attachment[];
   feedbackVersion?: FeedbackVersionSelection;
+  defaultIdentityId?: number;
+  defaultFromEmail?: string;
+  defaultFromName?: string;
+  defaultReplyTo?: string;
 }
 
 interface TelegramBubbleStreamProps {
@@ -2118,7 +2122,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     const preset = buildComposePresetFromDetail(
       detailSource,
       'forward',
-      lang === 'en'
+      lang === 'en',
+      { accounts }
     );
     onOpenComposeWithDraft(
       preset.defaultTo,

@@ -28,6 +28,7 @@ import {
   api,
   copyText,
   formatBytes,
+  type Account,
   type MessageDetail as MessageDetailType,
   type MessageSummary,
 } from '../api/client';
@@ -97,6 +98,7 @@ interface MessageDetailProps {
   layoutStyle?: ClassicLayoutStyle;
   unreadCount?: number;
   accountCount?: number;
+  accounts?: Account[];
   onBackMobile: () => void;
   onOpenPalette?: () => void;
   onToggleRead: (msg: MessageSummary | MessageDetailType) => void;
@@ -125,6 +127,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   layoutStyle = 'floating-paper',
   unreadCount,
   accountCount,
+  accounts,
   onBackMobile,
   onOpenPalette,
   onToggleRead,
@@ -355,7 +358,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
     : [];
   const effectiveMailDark = resolvedTheme === 'dark' && !forceLightMail;
   const showReplyAllItem = Boolean(
-    !IS_LITE_EDITION && detail && canMessageReplyAll(detail)
+    !IS_LITE_EDITION && detail && canMessageReplyAll(detail, { accounts })
   );
 
   const handleCopyCode = async (e: React.MouseEvent<HTMLElement>) => {

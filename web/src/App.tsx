@@ -134,6 +134,10 @@ interface ActiveComposeConfig {
   replyToMsgId?: number;
   forwardFromMsgId?: number;
   forwardedAttachmentsHint?: Attachment[];
+  defaultIdentityId?: number;
+  defaultFromEmail?: string;
+  defaultFromName?: string;
+  defaultReplyTo?: string;
 }
 
 interface DeleteUndoSnapshot {
@@ -2200,13 +2204,15 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     async (targetDetail: MessageDetailType, mode: 'reply' | 'reply_all' | 'forward') => {
       if (IS_LITE_EDITION) return;
       const mod = await import('./tg/TelegramComposeModal');
-      const preset = mod.buildComposePresetFromDetail(targetDetail, mode, isEn);
+      const preset = mod.buildComposePresetFromDetail(targetDetail, mode, isEn, {
+        accounts,
+      });
       setComposeConfig({
         open: true,
         ...preset,
       });
     },
-    [isEn]
+    [isEn, accounts]
   );
 
   const handleSummaryCompose = useCallback(
@@ -2923,6 +2929,10 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       replyToMsgId?: number;
       forwardFromMsgId?: number;
       forwardedAttachmentsHint?: Attachment[];
+      defaultIdentityId?: number;
+      defaultFromEmail?: string;
+      defaultFromName?: string;
+      defaultReplyTo?: string;
     }) => {
       setComposeConfig({
         open: true,
@@ -3315,6 +3325,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             layoutStyle={classicLayoutStyle}
             unreadCount={counts.unread}
             accountCount={accounts.length}
+            accounts={accounts}
             detailViewMode={detailViewMode}
             onChangeDetailViewMode={handleChangeDetailViewMode}
             contactMessageCount={detailContactSenderThread?.total_count}
@@ -3455,6 +3466,10 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             replyToMsgId={composeConfig.replyToMsgId}
             forwardFromMsgId={composeConfig.forwardFromMsgId}
             forwardedAttachmentsHint={composeConfig.forwardedAttachmentsHint}
+            defaultIdentityId={composeConfig.defaultIdentityId}
+            defaultFromEmail={composeConfig.defaultFromEmail}
+            defaultFromName={composeConfig.defaultFromName}
+            defaultReplyTo={composeConfig.defaultReplyTo}
             onClose={() =>
               setComposeConfig((prev) => ({ ...prev, open: false }))
             }

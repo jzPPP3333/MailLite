@@ -1,4 +1,5 @@
 import {
+  applyIdentitySignatureToBody,
   buildComposePresetFromDetail,
   canMessageReplyAll,
   canSubmitReplyDock,
@@ -14,8 +15,9 @@ import {
   resolveReplyDockReplyToMsgId,
   resolveReplyDockRouteBadge,
   resolveReplyDockTargetEmail,
+  resolveReplyIdentitySelection,
 } from '../src/utils/mailReply.ts';
-import type { MessageDetail } from '../src/api/client.ts';
+import type { Account, MessageDetail } from '../src/api/client.ts';
 
 function assert(cond: unknown, msg: string): void {
   if (!cond) {
@@ -554,6 +556,340 @@ function makeDetail(overrides: Partial<MessageDetail> = {}): MessageDetail {
     sameLocalSenderBadge.visible &&
       sameLocalSenderBadge.compactLabel === 'hadeweix@outlook.com',
     `同用户名多邮箱发信胶囊应展示完整消歧邮箱，实际: ${JSON.stringify(sameLocalSenderBadge)}`
+  );
+}
+
+// 8. 多账号 / 别名 / Catch-All 全域所有权判定、回复身份自动锁定与签名块原地替换
+{
+  const makeAccount = (
+    id: number,
+    email: string,
+    overrides: Partial<Account> = {}
+  ): Account =>
+    ({
+      id,
+      email,
+      display_name: '',
+      provider: 'custom',
+      imap_host: 'imap.example.com',
+      imap_port: 993,
+      proxy_mode: 'direct',
+      custom_proxy: '',
+      initial_fetch_limit: 50,
+      sort_order: id,
+      enabled: true,
+      uid_validity: 1,
+      last_synced_uid: 0,
+      status: 'idle',
+      last_error: '',
+      created_at: '2026-01-01T00:00:00Z',
+      unread_count: 0,
+      total_count: 0,
+      has_password: true,
+      ...overrides,
+    } as Account);
+
+  const accounts: Account[] = [
+    makeAccount(7, 'me@company.com', {
+      display_name: 'Me',
+      catchall_domain: 'company.com',
+      default_signature: 'Main Sig\nFounder',
+      identities: [
+        {
+          id: 11,
+          account_id: 7,
+          email: 'sales@company.com',
+          display_name: 'Sales Team',
+          reply_to: 'support@company.com',
+          signature: 'Sales Sig',
+          is_default: false,
+          sort_order: 1,
+          created_at: '2026-01-01T00:00:00Z',
+        },
+        {
+          id: 12,
+          account_id: 7,
+          email: 'alias@company.com',
+          display_name: '',
+          reply_to: '',
+          signature: 'Alias Sig',
+          is_default: false,
+          sort_order: 2,
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+    }),
+    makeAccount(8, 'other@second.io', {
+      display_name: 'Second',
+      catchall_domain: 'second.io',
+      identities: [
+        {
+          id: 21,
+          account_id: 8,
+          email: 'team@second.io',
+          display_name: 'Second Team',
+          reply_to: 'reply@second.io',
+          signature: 'Second Sig',
+          is_default: true,
+          sort_order: 1,
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+    }),
+  ];
+
+  // 8.1 多账号主邮箱、别名与 Catch-All 域名地址均视为自有地址，不触发多余的“全部回复”
+  const ownedOnlyDetail = makeDetail({
+    account_id: 7,
+    account_email: 'me@company.com',
+    from_address: 'bob@client.io',
+    reply_to: 'bob@client.io',
+    to_address:
+      'bob@client.io, me@company.com, sales@company.com, other@second.io',
+    cc_address: 'alias@company.com, alias2@company.com, x@second.io',
+  });
+  assert(
+    canMessageReplyAll(ownedOnlyDetail, { accounts }) === false,
+    '传入 accounts 时 Cc/To 中的别名、Catch-All 子地址与多账号主邮箱都应被剔除'
+  );
+  assert(
+    canMessageReplyAll(ownedOnlyDetail) === true,
+    '未传 accounts 时仅按 account_email 过滤，Cc 中的自有别名会被误判为额外收件人'
+  );
+  const externalDetail = makeDetail({
+    ...ownedOnlyDetail,
+    cc_address: 'alias@company.com, carol@partner.org',
+  });
+  assert(
+    canMessageReplyAll(externalDetail, { accounts }) === true,
+    '存在外部抄送人时仍应展示全部回复'
+  );
+
+  // 8.2 outbound reply_all：主收件人与 Cc 全域剔除自有地址
+  const outboundDetail = makeDetail({
+    id: 202,
+    direction: 'outbound',
+    account_id: 7,
+    account_email: 'me@company.com',
+    from_address: 'sales@company.com',
+    to_address:
+      'client@x.io, me@company.com, other@second.io, alias@company.com, team@second.io',
+    cc_address:
+      'client2@y.io, alias2@company.com, sales@company.com, other@second.io, me@company.com',
+  });
+  const outboundPreset = buildComposePresetFromDetail(
+    outboundDetail,
+    'reply_all',
+    false,
+    { accounts }
+  );
+  assert(
+    outboundPreset.defaultTo === 'client@x.io',
+    `outbound reply_all 应剔除所有自有地址，实际: ${outboundPreset.defaultTo}`
+  );
+  assert(
+    outboundPreset.initialCc === 'client2@y.io',
+    `outbound reply_all Cc 应剔除所有自有地址，实际: ${outboundPreset.initialCc}`
+  );
+
+  // 8.3 入站投递到已登记别名时锁定对应身份（含跨账号别名）
+  const aliasSelection = resolveReplyIdentitySelection(
+    {
+      account_id: 7,
+      delivered_to: 'sales@company.com',
+      to_address: 'me@company.com',
+      cc_address: '',
+    },
+    accounts
+  );
+  assert(
+    aliasSelection?.accountId === 7 &&
+      aliasSelection?.identityId === 11 &&
+      aliasSelection?.fromEmail === 'sales@company.com' &&
+      aliasSelection?.fromName === 'Sales Team' &&
+      aliasSelection?.replyTo === 'support@company.com' &&
+      aliasSelection?.signature === 'Sales Sig' &&
+      aliasSelection?.isCatchallDynamic === false,
+    `别名身份解析结果不符: ${JSON.stringify(aliasSelection)}`
+  );
+  const crossAccountSelection = resolveReplyIdentitySelection(
+    {
+      account_id: 7,
+      delivered_to: 'team@second.io',
+      to_address: '',
+      cc_address: '',
+    },
+    accounts
+  );
+  assert(
+    crossAccountSelection?.accountId === 8 &&
+      crossAccountSelection?.identityId === 21,
+    '投递地址属于另一账号的别名时应路由到该账号'
+  );
+
+  // 8.4 投递到主邮箱时按主身份 + 账号默认签名
+  const mainSelection = resolveReplyIdentitySelection(
+    {
+      account_id: 7,
+      delivered_to: 'me@company.com',
+      to_address: '',
+      cc_address: '',
+    },
+    accounts
+  );
+  assert(
+    mainSelection?.accountId === 7 &&
+      mainSelection?.identityId === undefined &&
+      mainSelection?.fromEmail === 'me@company.com' &&
+      mainSelection?.fromName === 'Me' &&
+      mainSelection?.signature === 'Main Sig\nFounder' &&
+      mainSelection?.isCatchallDynamic === false,
+    `主邮箱身份解析结果不符: ${JSON.stringify(mainSelection)}`
+  );
+
+  // 8.5 投递到 Catch-All 域名动态子地址时还原子地址并标记动态身份
+  const catchallDetail = makeDetail({
+    id: 303,
+    account_id: 7,
+    account_email: 'me@company.com',
+    delivered_to: 'billing@company.com',
+    from_address: 'vendor@stripe.com',
+    to_address: 'billing@company.com',
+    cc_address: '',
+  });
+  const catchallSelection = resolveReplyIdentitySelection(
+    catchallDetail,
+    accounts
+  );
+  assert(
+    catchallSelection?.accountId === 7 &&
+      catchallSelection?.identityId === undefined &&
+      catchallSelection?.fromEmail === 'billing@company.com' &&
+      catchallSelection?.fromName === 'Me' &&
+      catchallSelection?.signature === 'Main Sig\nFounder' &&
+      catchallSelection?.isCatchallDynamic === true,
+    `Catch-All 动态身份解析结果不符: ${JSON.stringify(catchallSelection)}`
+  );
+  const catchallPreset = buildComposePresetFromDetail(
+    catchallDetail,
+    'reply',
+    false,
+    { accounts }
+  );
+  assert(
+    catchallPreset.defaultAccountId === 7 &&
+      catchallPreset.defaultIdentityId === undefined &&
+      catchallPreset.defaultFromEmail === 'billing@company.com' &&
+      catchallPreset.defaultFromName === 'Me' &&
+      catchallPreset.defaultReplyTo === undefined,
+    `Catch-All 回复预设不符: ${JSON.stringify(catchallPreset)}`
+  );
+
+  // 8.6 别名回复预设透传 identity 与 ReplyTo，并剔除 Cc 中自有别名
+  const aliasReplyDetail = makeDetail({
+    id: 304,
+    account_id: 7,
+    account_email: 'me@company.com',
+    delivered_to: 'sales@company.com',
+    from_address: 'bob@client.io',
+    to_address: 'me@company.com',
+    cc_address: 'alias@company.com, carol@client.io',
+  });
+  const aliasReplyPreset = buildComposePresetFromDetail(
+    aliasReplyDetail,
+    'reply_all',
+    false,
+    { accounts }
+  );
+  assert(
+    aliasReplyPreset.defaultAccountId === 7 &&
+      aliasReplyPreset.defaultIdentityId === 11 &&
+      aliasReplyPreset.defaultFromEmail === 'sales@company.com' &&
+      aliasReplyPreset.defaultFromName === 'Sales Team' &&
+      aliasReplyPreset.defaultReplyTo === 'support@company.com',
+    `别名回复预设不符: ${JSON.stringify(aliasReplyPreset)}`
+  );
+  assert(
+    aliasReplyPreset.initialCc === 'carol@client.io',
+    `reply_all 应剔除 Cc 中的自有别名，实际: ${aliasReplyPreset.initialCc}`
+  );
+
+  // 8.7 无匹配返回 null；accounts 为空时同样返回 null
+  assert(
+    resolveReplyIdentitySelection(
+      {
+        account_id: 7,
+        delivered_to: 'nobody@unknown.org',
+        to_address: '',
+        cc_address: '',
+      },
+      accounts
+    ) === null,
+    '无匹配投递地址时应返回 null'
+  );
+  assert(
+    resolveReplyIdentitySelection(
+      {
+        account_id: 7,
+        delivered_to: 'me@company.com',
+        to_address: '',
+        cc_address: '',
+      },
+      undefined
+    ) === null,
+    '未传 accounts 时应返回 null'
+  );
+
+  // 8.8 签名块：插入、原地替换、移除，且不破坏手写正文与引用原文
+  const quoteBody =
+    '\n\n在 2026-12-08 11:00:00，Alice <alice@x.com> 写道：\n> 原始内容';
+  const withSig = applyIdentitySignatureToBody(quoteBody, 'Best,\nAlice', '');
+  assert(
+    withSig ===
+      '-- \nBest,\nAlice\n\n在 2026-12-08 11:00:00，Alice <alice@x.com> 写道：\n> 原始内容',
+    `初始签名应插入引用块之前，实际: ${JSON.stringify(withSig)}`
+  );
+  const replacedSig = applyIdentitySignatureToBody(
+    withSig,
+    'Cheers,\nBob',
+    'Best,\nAlice'
+  );
+  assert(
+    replacedSig ===
+      '-- \nCheers,\nBob\n\n在 2026-12-08 11:00:00，Alice <alice@x.com> 写道：\n> 原始内容',
+    `匹配旧签名时应原地替换，实际: ${JSON.stringify(replacedSig)}`
+  );
+  const removedSig = applyIdentitySignatureToBody(
+    replacedSig,
+    '',
+    'Cheers,\nBob'
+  );
+  assert(
+    removedSig === '在 2026-12-08 11:00:00，Alice <alice@x.com> 写道：\n> 原始内容' &&
+      !removedSig.includes('-- '),
+    `清空签名时应移除自动签名块并保留引用，实际: ${JSON.stringify(removedSig)}`
+  );
+
+  const manualBody = '你好，\n\n-- \n手写签名\n\nOn Mon, Bob wrote:\n> quote';
+  const manualResult = applyIdentitySignatureToBody(
+    manualBody,
+    '自动签名',
+    'Best,\nAlice'
+  );
+  assert(
+    manualResult.includes('手写签名') &&
+      manualResult.includes('-- \n自动签名') &&
+      manualResult.includes('On Mon, Bob wrote:\n> quote'),
+    `手写签名与旧签名不匹配时应保留手写内容并追加新签名，实际: ${JSON.stringify(manualResult)}`
+  );
+  const idempotent = applyIdentitySignatureToBody(
+    withSig,
+    'Best,\nAlice',
+    'Best,\nAlice'
+  );
+  assert(
+    idempotent === withSig,
+    `重复应用相同签名应保持幂等，实际: ${JSON.stringify(idempotent)}`
   );
 }
 

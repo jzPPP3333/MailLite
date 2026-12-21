@@ -200,7 +200,7 @@ func (s *Store) Close() error {
 	return firstErr
 }
 
-const currentSchemaVersion = 2
+const currentSchemaVersion = 3
 
 type schemaMigration struct {
 	version int
@@ -212,6 +212,7 @@ type schemaMigration struct {
 var schemaMigrations = []schemaMigration{
 	{version: 1, name: "v1 baseline schema and legacy compatibility", up: (*Store).migrateV1},
 	{version: 2, name: "v1.4.0-M1 dual-track remote id and account settings", up: (*Store).migrateV2},
+	{version: 3, name: "v1.4.0-M3 account identities and smtp_username", up: (*Store).migrateV3},
 }
 
 func (s *Store) migrate() error {
@@ -309,6 +310,47 @@ func (s *Store) migrateV2() error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交 v2 迁移事务失败: %w", err)
+	}
+	return nil
+}
+
+// migrateV3 在单个事务内幂等补齐 v1.4.0-M3 新增 Schema 并提交 PRAGMA user_version = 3
+func (s *Store) migrateV3() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启 v3 迁移事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := ensureColumnTx(tx, "accounts", "smtp_username", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("补充列 accounts.smtp_username 失败: %w", err)
+	}
+	if _, err := tx.Exec(`
+		CREATE TABLE IF NOT EXISTS account_identities (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			account_id INTEGER NOT NULL,
+			email TEXT NOT NULL,
+			display_name TEXT NOT NULL DEFAULT '',
+			reply_to TEXT NOT NULL DEFAULT '',
+			signature TEXT NOT NULL DEFAULT '',
+			is_default INTEGER NOT NULL DEFAULT 0,
+			sort_order INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+			UNIQUE(account_id, email)
+		);
+		CREATE INDEX IF NOT EXISTS idx_identities_account ON account_identities(account_id, sort_order, id);
+	`); err != nil {
+		return fmt.Errorf("创建 account_identities 表失败: %w", err)
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 3`); err != nil {
+		return fmt.Errorf("写入 v3 迁移版本号失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交 v3 迁移事务失败: %w", err)
 	}
 	return nil
 }

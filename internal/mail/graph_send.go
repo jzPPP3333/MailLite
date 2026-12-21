@@ -23,10 +23,29 @@ type graphOutgoingAttachment struct {
 	filename    string
 	contentType string
 	raw         []byte
+	localPath   string
+	size        int64
+}
+
+func (a graphOutgoingAttachment) byteSize() int64 {
+	if a.size > 0 {
+		return a.size
+	}
+	if a.raw != nil {
+		return int64(len(a.raw))
+	}
+	if a.localPath != "" {
+		if info, err := os.Stat(a.localPath); err == nil {
+			return info.Size()
+		}
+	}
+	return 0
 }
 
 // graphSendParams 为 Graph 443 发信双通道路由提供结构化参数与原始 MIME 字节流
 type graphSendParams struct {
+	fromEmail   string
+	fromName    string
 	subject     string
 	textBody    string
 	to          []string
@@ -49,6 +68,7 @@ type graphRecipientPayload struct {
 }
 
 type graphDraftMessage struct {
+	From                   *graphRecipientPayload  `json:"from,omitempty"`
 	Subject                string                  `json:"subject"`
 	Body                   graphItemBody           `json:"body"`
 	ToRecipients           []graphRecipientPayload `json:"toRecipients"`
@@ -134,7 +154,13 @@ func (m *Manager) sendMailViaMicrosoftGraph(ctx context.Context, acc *store.Acco
 	if v := strings.TrimSpace(p.references); v != "" {
 		headers = append(headers, graphInternetHeader{Name: "References", Value: v})
 	}
+	var fromPayload *graphRecipientPayload
+	if fromAddr := strings.TrimSpace(p.fromEmail); fromAddr != "" && !strings.EqualFold(fromAddr, strings.TrimSpace(acc.Email)) {
+		emailAddress := graphEmailAddress{Address: fromAddr}
+		fromPayload = &graphRecipientPayload{EmailAddress: emailAddress}
+	}
 	draftPayload := graphDraftMessage{
+		From:                   fromPayload,
 		Subject:                strings.TrimSpace(p.subject),
 		Body:                   graphItemBody{ContentType: "Text", Content: p.textBody},
 		ToRecipients:           graphRecipientPayloads(p.to),
@@ -175,7 +201,7 @@ func (m *Manager) sendMailViaMicrosoftGraph(ctx context.Context, acc *store.Acco
 		if name == "" {
 			name = "attachment"
 		}
-		size := int64(len(att.raw))
+		size := att.byteSize()
 		sessionPayload := map[string]any{
 			"AttachmentItem": map[string]any{
 				"attachmentType": "file",
@@ -206,7 +232,19 @@ func (m *Manager) sendMailViaMicrosoftGraph(ctx context.Context, acc *store.Acco
 			return err
 		}
 		tmpName := tmp.Name()
-		if _, err := tmp.Write(att.raw); err != nil {
+		var src io.ReadCloser
+		if att.localPath != "" {
+			src, err = os.Open(att.localPath)
+		} else {
+			src = io.NopCloser(bytes.NewReader(att.raw))
+		}
+		if err == nil {
+			_, err = io.Copy(tmp, src)
+		}
+		if src != nil {
+			_ = src.Close()
+		}
+		if err != nil {
 			_ = tmp.Close()
 			_ = os.Remove(tmpName)
 			return err

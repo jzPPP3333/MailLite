@@ -119,51 +119,53 @@ func validateAndNormalizeAccountProxy(rawMode, defaultMode, rawCustomProxy strin
 
 // Account 表示单个邮箱账号元数据及运行期统计（密码与 OAuth2 令牌全程脱敏）
 type Account struct {
-	ID                  int64      `json:"id"`
-	Email               string     `json:"email"`
-	DisplayName         string     `json:"display_name"`
-	Provider            string     `json:"provider"`
-	IMAPHost            string     `json:"imap_host"`
-	IMAPPort            int        `json:"imap_port"`
-	SMTPHost            string     `json:"smtp_host"`
-	SMTPPort            int        `json:"smtp_port"`
-	AuthType            string     `json:"auth_type"`
-	EncryptedPassword   string     `json:"-"`
-	EncryptedOAuth      string     `json:"-"`
-	OAuthMetaRaw        string     `json:"-"`
-	ProxyMode           string     `json:"proxy_mode"`
-	CustomProxy         string     `json:"custom_proxy"`
-	InitialFetchLimit   int        `json:"initial_fetch_limit"`
-	PreferredTransport  string     `json:"preferred_transport"`
-	SyncDaysLimit       int        `json:"sync_days_limit"`
-	ExcludeFromUnified  bool       `json:"exclude_from_unified"`
-	PauseBackgroundPoll bool       `json:"pause_background_poll"`
-	GroupName           string     `json:"group_name"`
-	AccentColor         string     `json:"accent_color"`
-	CatchallDomain      string     `json:"catchall_domain"`
-	DefaultSignature    string     `json:"default_signature"`
-	FullSyncDone        bool       `json:"full_sync_done"`
-	SortOrder           int        `json:"sort_order"`
-	Enabled             bool       `json:"enabled"`
-	UIDValidity         uint32     `json:"uid_validity"`
-	LastSyncedUID       uint32     `json:"last_synced_uid"`
-	Status              string     `json:"status"`
-	LastError           string     `json:"last_error"`
-	LastSyncAt          *time.Time `json:"last_sync_at"`
-	CreatedAt           time.Time  `json:"created_at"`
-	UnreadCount         int        `json:"unread_count"`
-	TotalCount          int        `json:"total_count"`
-	HasPassword         bool       `json:"has_password"`
-	HasOAuthToken       bool       `json:"has_oauth_token"`
-	OAuthProvider       string     `json:"oauth_provider,omitempty"`
-	OAuthClientID       string     `json:"oauth_client_id,omitempty"`
-	OAuthTenant         string     `json:"oauth_tenant,omitempty"`
-	OAuthScope          string     `json:"oauth_scope,omitempty"`
-	OAuthExpiresAt      *time.Time `json:"oauth_expires_at,omitempty"`
-	SyncingFull         bool       `json:"syncing_full,omitempty"`
-	SyncQueued          bool       `json:"sync_queued,omitempty"`
-	SyncSynced          int        `json:"sync_synced,omitempty"`
-	SyncTotal           int        `json:"sync_total,omitempty"`
+	ID                  int64             `json:"id"`
+	Email               string            `json:"email"`
+	DisplayName         string            `json:"display_name"`
+	Provider            string            `json:"provider"`
+	IMAPHost            string            `json:"imap_host"`
+	IMAPPort            int               `json:"imap_port"`
+	SMTPHost            string            `json:"smtp_host"`
+	SMTPPort            int               `json:"smtp_port"`
+	SMTPUsername        string            `json:"smtp_username"`
+	Identities          []AccountIdentity `json:"identities,omitempty"`
+	AuthType            string            `json:"auth_type"`
+	EncryptedPassword   string            `json:"-"`
+	EncryptedOAuth      string            `json:"-"`
+	OAuthMetaRaw        string            `json:"-"`
+	ProxyMode           string            `json:"proxy_mode"`
+	CustomProxy         string            `json:"custom_proxy"`
+	InitialFetchLimit   int               `json:"initial_fetch_limit"`
+	PreferredTransport  string            `json:"preferred_transport"`
+	SyncDaysLimit       int               `json:"sync_days_limit"`
+	ExcludeFromUnified  bool              `json:"exclude_from_unified"`
+	PauseBackgroundPoll bool              `json:"pause_background_poll"`
+	GroupName           string            `json:"group_name"`
+	AccentColor         string            `json:"accent_color"`
+	CatchallDomain      string            `json:"catchall_domain"`
+	DefaultSignature    string            `json:"default_signature"`
+	FullSyncDone        bool              `json:"full_sync_done"`
+	SortOrder           int               `json:"sort_order"`
+	Enabled             bool              `json:"enabled"`
+	UIDValidity         uint32            `json:"uid_validity"`
+	LastSyncedUID       uint32            `json:"last_synced_uid"`
+	Status              string            `json:"status"`
+	LastError           string            `json:"last_error"`
+	LastSyncAt          *time.Time        `json:"last_sync_at"`
+	CreatedAt           time.Time         `json:"created_at"`
+	UnreadCount         int               `json:"unread_count"`
+	TotalCount          int               `json:"total_count"`
+	HasPassword         bool              `json:"has_password"`
+	HasOAuthToken       bool              `json:"has_oauth_token"`
+	OAuthProvider       string            `json:"oauth_provider,omitempty"`
+	OAuthClientID       string            `json:"oauth_client_id,omitempty"`
+	OAuthTenant         string            `json:"oauth_tenant,omitempty"`
+	OAuthScope          string            `json:"oauth_scope,omitempty"`
+	OAuthExpiresAt      *time.Time        `json:"oauth_expires_at,omitempty"`
+	SyncingFull         bool              `json:"syncing_full,omitempty"`
+	SyncQueued          bool              `json:"sync_queued,omitempty"`
+	SyncSynced          int               `json:"sync_synced,omitempty"`
+	SyncTotal           int               `json:"sync_total,omitempty"`
 }
 
 // AccountInput 创建或更新账号参数
@@ -175,6 +177,7 @@ type AccountInput struct {
 	IMAPPort            int     `json:"imap_port"`
 	SMTPHost            string  `json:"smtp_host"`
 	SMTPPort            int     `json:"smtp_port"`
+	SMTPUsername        string  `json:"smtp_username,omitempty"`
 	AuthType            string  `json:"auth_type"`
 	Password            string  `json:"password"`
 	OAuthTicket         string  `json:"oauth_ticket,omitempty"`
@@ -358,6 +361,7 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 		in.IMAPPort = 993
 	}
 	smtpHost := strings.TrimSpace(in.SMTPHost)
+	smtpUsername := strings.TrimSpace(in.SMTPUsername)
 	smtpPort := in.SMTPPort
 	if smtpPort < 0 {
 		smtpPort = 0
@@ -416,13 +420,13 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 	}
 	res, err := s.writeDB.Exec(`
 		INSERT INTO accounts (
-			email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port,
+			email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port, smtp_username,
 			auth_type, encrypted_password, encrypted_oauth, oauth_meta,
 			proxy_mode, custom_proxy, initial_fetch_limit,
 			sort_order, enabled, status, created_at,
 			preferred_transport, sync_days_limit, exclude_from_unified, pause_background_poll,
 			group_name, accent_color, catchall_domain, default_signature
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		email,
 		strings.TrimSpace(in.DisplayName),
@@ -431,6 +435,7 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 		in.IMAPPort,
 		smtpHost,
 		smtpPort,
+		smtpUsername,
 		authType,
 		encryptedPwd,
 		encryptedOAuth,
@@ -583,9 +588,18 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 		port = existing.IMAPPort
 	}
 	smtpHost := strings.TrimSpace(in.SMTPHost)
+	smtpUsername := strings.TrimSpace(in.SMTPUsername)
 	smtpPort := in.SMTPPort
 	if smtpPort < 0 {
 		smtpPort = 0
+	}
+	forceClearSMTPPassword := false
+	if !passwordChanged && (smtpHost != strings.TrimSpace(existing.SMTPHost) || smtpUsername != strings.TrimSpace(existing.SMTPUsername)) &&
+		(smtpHost != "" || smtpUsername != "") {
+		if authType == AuthTypePassword {
+			return nil, errors.New("已修改 SMTP 服务器或登录用户名，请重新输入邮箱密码或授权码后再保存")
+		}
+		forceClearSMTPPassword = true
 	}
 	provider := strings.ToLower(strings.TrimSpace(in.Provider))
 	if provider == "" {
@@ -712,7 +726,7 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 
 		setClauses := []string{
 			"email = ?", "display_name = ?", "provider = ?", "imap_host = ?", "imap_port = ?",
-			"smtp_host = ?", "smtp_port = ?", "auth_type = ?",
+			"smtp_host = ?", "smtp_port = ?", "smtp_username = ?", "auth_type = ?",
 			"proxy_mode = ?", "custom_proxy = ?",
 			"initial_fetch_limit = ?", "full_sync_done = ?", "enabled = ?", "status = ?", "last_error = ?",
 			"preferred_transport = ?", "sync_days_limit = ?", "exclude_from_unified = ?", "pause_background_poll = ?",
@@ -726,6 +740,7 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 			port,
 			smtpHost,
 			smtpPort,
+			smtpUsername,
 			authType,
 			proxyMode,
 			customProxy,
@@ -746,6 +761,8 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 		if passwordChanged {
 			setClauses = append(setClauses, "encrypted_password = ?")
 			args = append(args, encryptedPwd)
+		} else if forceClearSMTPPassword {
+			setClauses = append(setClauses, "encrypted_password = ''")
 		}
 		if oauthChanged {
 			setClauses = append(setClauses, "encrypted_oauth = ?", "oauth_meta = ?")
@@ -800,7 +817,7 @@ func (s *Store) GetAccount(id int64) (*Account, error) {
 	inboxCond := sqlInboxCondition("m")
 	query := fmt.Sprintf(`
 		SELECT
-			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port, a.smtp_host, a.smtp_port,
+			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port, a.smtp_host, a.smtp_port, a.smtp_username,
 			a.auth_type, a.encrypted_password, a.encrypted_oauth, a.oauth_meta,
 			a.proxy_mode, a.custom_proxy, a.initial_fetch_limit, a.full_sync_done,
 			a.sort_order, a.enabled, a.uid_validity, a.last_synced_uid, a.status, a.last_error,
@@ -815,7 +832,16 @@ func (s *Store) GetAccount(id int64) (*Account, error) {
 		GROUP BY a.id
 	`, inboxCond)
 	row := s.readDB.QueryRow(query, id)
-	return scanAccount(row)
+	acc, err := scanAccount(row)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := s.ListAccountIdentities(acc.ID)
+	if err != nil {
+		return nil, err
+	}
+	acc.Identities = ids
+	return acc, nil
 }
 
 // ListAccounts 查询所有邮箱账号及各自的主收件箱未读/总数统计（按用户自定义 sort_order 升序返回）
@@ -823,7 +849,7 @@ func (s *Store) ListAccounts() ([]Account, error) {
 	inboxCond := sqlInboxCondition("m")
 	query := fmt.Sprintf(`
 		SELECT
-			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port, a.smtp_host, a.smtp_port,
+			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port, a.smtp_host, a.smtp_port, a.smtp_username,
 			a.auth_type, a.encrypted_password, a.encrypted_oauth, a.oauth_meta,
 			a.proxy_mode, a.custom_proxy, a.initial_fetch_limit, a.full_sync_done,
 			a.sort_order, a.enabled, a.uid_validity, a.last_synced_uid, a.status, a.last_error,
@@ -841,17 +867,28 @@ func (s *Store) ListAccounts() ([]Account, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
 	var list []Account
 	for rows.Next() {
 		acc, err := scanAccount(rows)
 		if err != nil {
+			_ = rows.Close()
 			return nil, err
 		}
 		list = append(list, *acc)
 	}
-	return list, rows.Err()
+	rowErr := rows.Err()
+	_ = rows.Close()
+	if rowErr != nil {
+		return nil, rowErr
+	}
+	idsByAccount, err := s.listAllAccountIdentities()
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		list[i].Identities = idsByAccount[list[i].ID]
+	}
+	return list, nil
 }
 
 // ReorderAccounts 按传入的账号 ID 顺序原子重排邮箱列表，未包含的存量账号按原相对顺序追加至末尾
@@ -1045,7 +1082,7 @@ func scanAccount(r rowScanner) (*Account, error) {
 	var lastSync sql.NullTime
 
 	err := r.Scan(
-		&a.ID, &a.Email, &a.DisplayName, &a.Provider, &a.IMAPHost, &a.IMAPPort, &a.SMTPHost, &a.SMTPPort,
+		&a.ID, &a.Email, &a.DisplayName, &a.Provider, &a.IMAPHost, &a.IMAPPort, &a.SMTPHost, &a.SMTPPort, &a.SMTPUsername,
 		&a.AuthType, &a.EncryptedPassword, &a.EncryptedOAuth, &a.OAuthMetaRaw,
 		&a.ProxyMode, &a.CustomProxy, &a.InitialFetchLimit, &fullSyncDone,
 		&a.SortOrder, &enabled, &uidValidity, &lastUID, &a.Status, &a.LastError,

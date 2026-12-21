@@ -3179,7 +3179,7 @@ func TestSchemaMigrationV2IdempotentFastPath(t *testing.T) {
 	if elapsed := time.Since(started); elapsed > 150*time.Millisecond {
 		t.Fatalf("已升级库冷启动迁移探针过慢: %v", elapsed)
 	}
-	if err := reopened.writeDB.QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil || uv != 2 {
+	if err := reopened.writeDB.QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil || uv != currentSchemaVersion {
 		t.Fatalf("二次打开 user_version 漂移: %d err=%v", uv, err)
 	}
 }

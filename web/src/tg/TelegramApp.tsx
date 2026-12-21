@@ -438,6 +438,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     useState<import('../utils/officialFeedback').FeedbackVersionSelection | null>(
       null
     );
+  const [composeDefaultIdentityId, setComposeDefaultIdentityId] = useState<number | undefined>(undefined);
+  const [composeDefaultFromEmail, setComposeDefaultFromEmail] = useState<string | undefined>(undefined);
+  const [composeDefaultFromName, setComposeDefaultFromName] = useState<string | undefined>(undefined);
+  const [composeDefaultReplyTo, setComposeDefaultReplyTo] = useState<string | undefined>(undefined);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [triageOpen, setTriageOpen] = useState(false);
@@ -1205,6 +1209,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       setComposeForwardFromMsgId(options?.forwardFromMsgId);
       setComposeForwardedAttachmentsHint(options?.forwardedAttachmentsHint);
       setComposeInitialFeedbackVersion(options?.feedbackVersion ?? null);
+      setComposeDefaultIdentityId(options?.defaultIdentityId);
+      setComposeDefaultFromEmail(options?.defaultFromEmail);
+      setComposeDefaultFromName(options?.defaultFromName);
+      setComposeDefaultReplyTo(options?.defaultReplyTo);
       setComposeOpen(true);
     },
     [activeChat, accountScopeId, roomAccountScopeId]
@@ -2212,6 +2220,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         setComposeInitialBody('');
         setComposeInitialSubject('');
         setComposeInitialFiles([]);
+        setComposeDefaultIdentityId(undefined);
+        setComposeDefaultFromEmail(undefined);
+        setComposeDefaultFromName(undefined);
+        setComposeDefaultReplyTo(undefined);
         setComposeOpen(true);
       }
       const isOTPBotTarget =
@@ -3013,6 +3025,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             forwardFromMsgId={composeForwardFromMsgId}
             forwardedAttachmentsHint={composeForwardedAttachmentsHint}
             initialFeedbackVersion={composeInitialFeedbackVersion}
+            defaultIdentityId={composeDefaultIdentityId}
+            defaultFromEmail={composeDefaultFromEmail}
+            defaultFromName={composeDefaultFromName}
+            defaultReplyTo={composeDefaultReplyTo}
             onClose={() => {
               setComposeOpen(false);
               setComposeMode('compose');
@@ -3025,6 +3041,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
               setComposeForwardFromMsgId(undefined);
               setComposeForwardedAttachmentsHint(undefined);
               setComposeInitialFeedbackVersion(null);
+              setComposeDefaultIdentityId(undefined);
+              setComposeDefaultFromEmail(undefined);
+              setComposeDefaultFromName(undefined);
+              setComposeDefaultReplyTo(undefined);
             }}
             onSent={handleSentMessage}
           />
