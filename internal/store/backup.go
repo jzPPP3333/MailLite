@@ -27,21 +27,29 @@ type BackupOAuthPayload struct {
 
 // BackupAccountEntry 保存加密备份包内的单个邮箱完整配置与凭证
 type BackupAccountEntry struct {
-	Email             string              `json:"email"`
-	DisplayName       string              `json:"display_name,omitempty"`
-	Provider          string              `json:"provider"`
-	IMAPHost          string              `json:"imap_host"`
-	IMAPPort          int                 `json:"imap_port"`
-	SMTPHost          string              `json:"smtp_host,omitempty"`
-	SMTPPort          int                 `json:"smtp_port,omitempty"`
-	AuthType          string              `json:"auth_type"`
-	Password          string              `json:"password,omitempty"`
-	OAuth             *BackupOAuthPayload `json:"oauth,omitempty"`
-	ProxyMode         string              `json:"proxy_mode"`
-	CustomProxy       string              `json:"custom_proxy,omitempty"`
-	InitialFetchLimit int                 `json:"initial_fetch_limit"`
-	SortOrder         int                 `json:"sort_order"`
-	Enabled           bool                `json:"enabled"`
+	Email               string              `json:"email"`
+	DisplayName         string              `json:"display_name,omitempty"`
+	Provider            string              `json:"provider"`
+	IMAPHost            string              `json:"imap_host"`
+	IMAPPort            int                 `json:"imap_port"`
+	SMTPHost            string              `json:"smtp_host,omitempty"`
+	SMTPPort            int                 `json:"smtp_port,omitempty"`
+	AuthType            string              `json:"auth_type"`
+	Password            string              `json:"password,omitempty"`
+	OAuth               *BackupOAuthPayload `json:"oauth,omitempty"`
+	ProxyMode           string              `json:"proxy_mode"`
+	CustomProxy         string              `json:"custom_proxy,omitempty"`
+	InitialFetchLimit   int                 `json:"initial_fetch_limit"`
+	SortOrder           int                 `json:"sort_order"`
+	Enabled             bool                `json:"enabled"`
+	PreferredTransport  string              `json:"preferred_transport,omitempty"`
+	SyncDaysLimit       int                 `json:"sync_days_limit,omitempty"`
+	ExcludeFromUnified  bool                `json:"exclude_from_unified,omitempty"`
+	PauseBackgroundPoll bool                `json:"pause_background_poll,omitempty"`
+	GroupName           string              `json:"group_name,omitempty"`
+	AccentColor         string              `json:"accent_color,omitempty"`
+	CatchallDomain      string              `json:"catchall_domain,omitempty"`
+	DefaultSignature    string              `json:"default_signature,omitempty"`
 }
 
 // BackupTGFolderEntry 保存加密备份包内的 /tg 自定义会话分组（以邮箱地址跨实例映射）
@@ -215,21 +223,29 @@ func (s *Store) exportEncryptedBackupWithIter(passphrase, appVersion string, fil
 		}
 
 		entries = append(entries, BackupAccountEntry{
-			Email:             emailNorm,
-			DisplayName:       strings.TrimSpace(acc.DisplayName),
-			Provider:          strings.ToLower(strings.TrimSpace(acc.Provider)),
-			IMAPHost:          strings.TrimSpace(acc.IMAPHost),
-			IMAPPort:          acc.IMAPPort,
-			SMTPHost:          strings.TrimSpace(acc.SMTPHost),
-			SMTPPort:          acc.SMTPPort,
-			AuthType:          authType,
-			Password:          plainPwd,
-			OAuth:             oauthPayload,
-			ProxyMode:         strings.ToLower(strings.TrimSpace(acc.ProxyMode)),
-			CustomProxy:       strings.TrimSpace(acc.CustomProxy),
-			InitialFetchLimit: acc.InitialFetchLimit,
-			SortOrder:         i + 1,
-			Enabled:           acc.Enabled,
+			Email:               emailNorm,
+			DisplayName:         strings.TrimSpace(acc.DisplayName),
+			Provider:            strings.ToLower(strings.TrimSpace(acc.Provider)),
+			IMAPHost:            strings.TrimSpace(acc.IMAPHost),
+			IMAPPort:            acc.IMAPPort,
+			SMTPHost:            strings.TrimSpace(acc.SMTPHost),
+			SMTPPort:            acc.SMTPPort,
+			AuthType:            authType,
+			Password:            plainPwd,
+			OAuth:               oauthPayload,
+			ProxyMode:           strings.ToLower(strings.TrimSpace(acc.ProxyMode)),
+			CustomProxy:         strings.TrimSpace(acc.CustomProxy),
+			InitialFetchLimit:   acc.InitialFetchLimit,
+			SortOrder:           i + 1,
+			Enabled:             acc.Enabled,
+			PreferredTransport:  acc.PreferredTransport,
+			SyncDaysLimit:       acc.SyncDaysLimit,
+			ExcludeFromUnified:  acc.ExcludeFromUnified,
+			PauseBackgroundPoll: acc.PauseBackgroundPoll,
+			GroupName:           acc.GroupName,
+			AccentColor:         acc.AccentColor,
+			CatchallDomain:      acc.CatchallDomain,
+			DefaultSignature:    acc.DefaultSignature,
 		})
 	}
 
@@ -415,20 +431,36 @@ func (s *Store) ImportEncryptedBackup(envelopeBytes []byte, passphrase string, o
 		}
 
 		enabledVal := entry.Enabled
+		preferredTransport := entry.PreferredTransport
+		syncDaysLimit := entry.SyncDaysLimit
+		excludeFromUnified := entry.ExcludeFromUnified
+		pauseBackgroundPoll := entry.PauseBackgroundPoll
+		groupName := entry.GroupName
+		accentColor := entry.AccentColor
+		catchallDomain := entry.CatchallDomain
+		defaultSignature := entry.DefaultSignature
 		in := AccountInput{
-			Email:             emailNorm,
-			DisplayName:       entry.DisplayName,
-			Provider:          entry.Provider,
-			IMAPHost:          entry.IMAPHost,
-			IMAPPort:          entry.IMAPPort,
-			SMTPHost:          entry.SMTPHost,
-			SMTPPort:          entry.SMTPPort,
-			AuthType:          authType,
-			Password:          entry.Password,
-			ProxyMode:         entry.ProxyMode,
-			CustomProxy:       entry.CustomProxy,
-			InitialFetchLimit: entry.InitialFetchLimit,
-			Enabled:           &enabledVal,
+			Email:               emailNorm,
+			DisplayName:         entry.DisplayName,
+			Provider:            entry.Provider,
+			IMAPHost:            entry.IMAPHost,
+			IMAPPort:            entry.IMAPPort,
+			SMTPHost:            entry.SMTPHost,
+			SMTPPort:            entry.SMTPPort,
+			AuthType:            authType,
+			Password:            entry.Password,
+			ProxyMode:           entry.ProxyMode,
+			CustomProxy:         entry.CustomProxy,
+			InitialFetchLimit:   entry.InitialFetchLimit,
+			Enabled:             &enabledVal,
+			PreferredTransport:  &preferredTransport,
+			SyncDaysLimit:       &syncDaysLimit,
+			ExcludeFromUnified:  &excludeFromUnified,
+			PauseBackgroundPoll: &pauseBackgroundPoll,
+			GroupName:           &groupName,
+			AccentColor:         &accentColor,
+			CatchallDomain:      &catchallDomain,
+			DefaultSignature:    &defaultSignature,
 		}
 		if entry.OAuth != nil {
 			in.OAuthProvider = entry.OAuth.Provider

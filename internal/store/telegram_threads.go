@@ -63,12 +63,15 @@ func (s *Store) fillLatestOTPBotFields(accountID int64, out *OTPBotSummary) {
 	if accountID > 0 {
 		accFilter = " AND m.account_id = ?"
 		args = append(args, accountID)
+	} else {
+		accFilter = " AND a.exclude_from_unified = 0"
 	}
 
 	_ = s.readDB.QueryRow(`SELECT COUNT(*) FROM agent_bots WHERE enabled = 1`).Scan(&out.ActiveBotCount)
 	_ = s.readDB.QueryRow(fmt.Sprintf(`
 		SELECT COUNT(*)
 		FROM messages m
+		JOIN accounts a ON a.id = m.account_id
 		WHERE m.is_deleted = 0 AND m.otp_code = '' AND m.verify_url != ''%s
 	`, accFilter), args...).Scan(&out.VerifyOnlyCount)
 
@@ -82,6 +85,7 @@ func (s *Store) fillLatestOTPBotFields(accountID int64, out *OTPBotSummary) {
 	freshRows, fErr := s.readDB.Query(fmt.Sprintf(`
 		SELECT m.received_at, m.otp_ttl_sec
 		FROM messages m
+		JOIN accounts a ON a.id = m.account_id
 		WHERE m.is_deleted = 0 AND (m.otp_code != '' OR m.verify_url != '') AND m.received_at >= ?%s
 	`, accFilter), freshArgs...)
 	if fErr == nil {
@@ -127,8 +131,84 @@ func (s *Store) fillLatestOTPBotFields(accountID int64, out *OTPBotSummary) {
 
 // GetArchivedSummary 统计当前归档夹内的会话总数与未读邮件数
 func (s *Store) GetArchivedSummary(accountID int64) (ArchivedSummary, error) {
-	_, arch, _, err := s.computeTGSidebarMeta(accountID, nil)
+	_, arch, _, err := s.computeTGSidebarMetaScoped(accountID, nil)
 	return arch, err
+}
+
+// computeTGSidebarMetaScoped 与 computeTGSidebarMeta 同口径，但在全局账号查询（accountID <= 0）时强制执行 a.exclude_from_unified = 0 隔离
+func (s *Store) computeTGSidebarMetaScoped(accountID int64, baseSnaps []folderRuleSnapshot) (OTPBotSummary, ArchivedSummary, []TGCustomFolder, error) {
+	snaps := make([]folderRuleSnapshot, len(baseSnaps))
+	for i := range baseSnaps {
+		snaps[i] = baseSnaps[i]
+		snaps[i].folder.ThreadCount = 0
+		snaps[i].folder.UnreadCount = 0
+	}
+
+	var otpBot OTPBotSummary
+	var arch ArchivedSummary
+
+	scopeCond := "a.exclude_from_unified = 0"
+	var scopeArgs []any
+	if accountID > 0 {
+		scopeCond = "m.account_id = ?"
+		scopeArgs = append(scopeArgs, accountID)
+	}
+
+	rows, err := s.readDB.Query(`
+		SELECT
+			m.sender_key,
+			COALESCE(GROUP_CONCAT(DISTINCT m.account_id), '') AS acc_ids_csv,
+			MAX(CASE WHEN m.direction != 'outbound' AND TRIM(m.from_address) != '' THEN LOWER(TRIM(m.from_address)) ELSE '' END) AS peer_addr,
+			COALESCE(sp.is_archived, 0) AS is_archived,
+			COALESCE(sp.is_blocked, 0) AS is_blocked,
+			COALESCE(SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_cnt,
+			COALESCE(SUM(CASE WHEN m.otp_code != '' THEN 1 ELSE 0 END), 0) AS otp_cnt,
+			COALESCE(SUM(CASE WHEN m.otp_code != '' AND m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_otp_cnt
+		FROM messages m
+		JOIN accounts a ON a.id = m.account_id
+		LEFT JOIN sender_prefs sp ON sp.sender_key = m.sender_key
+		WHERE m.is_deleted = 0 AND `+scopeCond+` AND `+sqlTGDefaultVisibleCondition("m")+`
+		GROUP BY m.sender_key
+	`, scopeArgs...)
+	if err != nil {
+		return otpBot, arch, exportCustomFoldersFromSnapshots(snaps), err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var sk, accCSV, peerAddr string
+		var isArchived, isBlocked, unreadCnt, otpCnt, unreadOTPCnt int
+		if rows.Scan(&sk, &accCSV, &peerAddr, &isArchived, &isBlocked, &unreadCnt, &otpCnt, &unreadOTPCnt) != nil {
+			continue
+		}
+		otpBot.TotalCount += otpCnt
+		otpBot.UnreadCount += unreadOTPCnt
+
+		if isBlocked != 0 {
+			continue
+		}
+		if isArchived != 0 {
+			arch.ThreadCount++
+			arch.UnreadCount += unreadCnt
+			continue
+		}
+		if len(snaps) > 0 {
+			skNorm := strings.ToLower(strings.TrimSpace(sk))
+			accIDs := parseAccountIDsCSV(accCSV)
+			for i := range snaps {
+				if snaps[i].matches(skNorm, peerAddr, accIDs) {
+					snaps[i].folder.ThreadCount++
+					snaps[i].folder.UnreadCount += unreadCnt
+				}
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return otpBot, arch, exportCustomFoldersFromSnapshots(snaps), err
+	}
+
+	s.fillLatestOTPBotFields(accountID, &otpBot)
+	return otpBot, arch, exportCustomFoldersFromSnapshots(snaps), nil
 }
 
 // GetOTPBotSummary 返回置顶「验证码速递 Bot」的实时统计与最新验证码摘要
@@ -139,11 +219,14 @@ func (s *Store) GetOTPBotSummary(accountID int64) (OTPBotSummary, error) {
 	if accountID > 0 {
 		accFilter = " AND m.account_id = ?"
 		args = append(args, accountID)
+	} else {
+		accFilter = " AND a.exclude_from_unified = 0"
 	}
 
 	err := s.readDB.QueryRow(fmt.Sprintf(`
 		SELECT COUNT(*), COALESCE(SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END), 0)
 		FROM messages m
+		JOIN accounts a ON a.id = m.account_id
 		WHERE m.is_deleted = 0 AND m.otp_code != ''%s
 	`, accFilter), args...).Scan(&out.TotalCount, &out.UnreadCount)
 	if err != nil {
@@ -163,7 +246,7 @@ func (s *Store) QueryTGThreadsView(mode string, q ThreadQuery) (*TGThreadsBundle
 
 	folderSnaps, folderExists, fErr := s.loadOrderedFolderRuleSnapshots()
 	if normMode == "channel" {
-		otpBot, arch, folders, _ := s.computeTGSidebarMeta(q.AccountID, folderSnaps)
+		otpBot, arch, folders, _ := s.computeTGSidebarMetaScoped(q.AccountID, folderSnaps)
 		channels, err := s.ListChannelThreads(q.Filter, q.Search)
 		if err != nil {
 			return nil, err
@@ -191,7 +274,7 @@ func (s *Store) QueryTGThreadsView(mode string, q ThreadQuery) (*TGThreadsBundle
 	}
 
 	// 携带全文搜索词时：复用同一份文件夹快照，分别统计不受搜索词影响的侧栏角标与受搜索词过滤的会话列表
-	otpBot, arch, folders, _ := s.computeTGSidebarMeta(q.AccountID, folderSnaps)
+	otpBot, arch, folders, _ := s.computeTGSidebarMetaScoped(q.AccountID, folderSnaps)
 	bundle, err := s.scanSenderThreads(q, folderSnaps, folderExists, false)
 	if err != nil {
 		return nil, err
@@ -300,9 +383,17 @@ func sortUniqueAccountIDs(ids []int64) []int64 {
 	return out
 }
 
-func (s *Store) hydrateCrossAccountIDs(threads []SenderThread, visibleCond string) {
+func (s *Store) hydrateCrossAccountIDs(threads []SenderThread, visibleCond string, accountID ...int64) {
 	if len(threads) == 0 {
 		return
+	}
+	scopeAccountID := int64(0)
+	if len(accountID) > 0 {
+		scopeAccountID = accountID[0]
+	}
+	globalScopeCond := ""
+	if scopeAccountID <= 0 {
+		globalScopeCond = " AND a.exclude_from_unified = 0"
 	}
 	if strings.TrimSpace(visibleCond) == "" {
 		visibleCond = sqlTGDefaultVisibleCondition("m")
@@ -328,9 +419,10 @@ func (s *Store) hydrateCrossAccountIDs(threads []SenderThread, visibleCond strin
 	query := fmt.Sprintf(`
 		SELECT %s AS sender_key, GROUP_CONCAT(DISTINCT m.account_id) AS account_ids_csv
 		FROM messages m
-		WHERE m.is_deleted = 0 AND %s AND (%s) IN (%s)
+		JOIN accounts a ON a.id = m.account_id
+		WHERE m.is_deleted = 0 AND %s%s AND (%s) IN (%s)
 		GROUP BY sender_key
-	`, SenderKeyExpr, visibleCond, SenderKeyExpr, strings.Join(placeholders, ","))
+	`, SenderKeyExpr, visibleCond, globalScopeCond, SenderKeyExpr, strings.Join(placeholders, ","))
 	rows, err := s.readDB.Query(query, args...)
 	if err != nil {
 		return
@@ -388,6 +480,8 @@ func (s *Store) scanSenderThreads(
 	if q.AccountID > 0 {
 		where = append(where, "m.account_id = ?")
 		args = append(args, q.AccountID)
+	} else {
+		where = append(where, "a.exclude_from_unified = 0")
 	}
 
 	filterNorm := strings.ToLower(strings.TrimSpace(q.Filter))
@@ -636,7 +730,7 @@ func (s *Store) scanSenderThreads(
 		if isSpamFilter {
 			cond = sqlSpamCondition("m")
 		}
-		s.hydrateCrossAccountIDs(paged, cond)
+		s.hydrateCrossAccountIDs(paged, cond, q.AccountID)
 	}
 
 	return &TGThreadsBundle{
@@ -660,12 +754,15 @@ func (s *Store) GetTGTriagePlan(accountID int64) (TGTriagePlan, error) {
 	otpSQL := `
 		SELECT m.id, m.received_at
 		FROM messages m
+		JOIN accounts a ON a.id = m.account_id
 		WHERE m.is_deleted = 0 AND m.is_read = 0 AND m.otp_code != ''
 	`
 	var args []any
 	if accountID > 0 {
 		otpSQL += " AND m.account_id = ?"
 		args = append(args, accountID)
+	} else {
+		otpSQL += " AND a.exclude_from_unified = 0"
 	}
 	otpSQL += " ORDER BY m.received_at DESC, m.id DESC"
 
