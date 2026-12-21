@@ -237,43 +237,29 @@ func (s *Server) handleProxyImage(w http.ResponseWriter, r *http.Request) {
 	)
 	resolvePinned := func(host string) (netip.AddrPort, error) {
 		h := strings.ToLower(strings.Trim(host, "[]"))
-		if ip, pErr := netip.ParseAddr(h); pErr == nil {
-			ap := netip.AddrPortFrom(ip.Unmap(), 80)
+		pinnedMu.Lock()
+		ap, ok := pinnedByHost[h]
+		pinnedMu.Unlock()
+		if ok && ap.IsValid() {
 			if safeErr := guardian.SafeAddrPort(ap); safeErr != nil {
 				return netip.AddrPort{}, safeErr
 			}
 			return ap, nil
 		}
-		pinnedMu.Lock()
-		ap, ok := pinnedByHost[h]
-		pinnedMu.Unlock()
-		if !ok || !ap.IsValid() {
-			return netip.AddrPort{}, fmt.Errorf("主机 %s 未通过公网 IP 预检", host)
+		if ip, pErr := netip.ParseAddr(h); pErr == nil {
+			fallbackAP := netip.AddrPortFrom(ip.Unmap(), 80)
+			if safeErr := guardian.SafeAddrPort(fallbackAP); safeErr != nil {
+				return netip.AddrPort{}, safeErr
+			}
+			return fallbackAP, nil
 		}
-		if safeErr := guardian.SafeAddrPort(ap); safeErr != nil {
-			return netip.AddrPort{}, safeErr
-		}
-		return ap, nil
+		return netip.AddrPort{}, fmt.Errorf("主机 %s 未通过公网 IP 预检", host)
 	}
 
 	transport, err := httputil.NewPinnedPublicTransport(effectiveProxy, resolvePinned, guardian.Safe)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "初始化图片代理传输失败")
 		return
-	}
-	transport.DisableCompression = false
-
-	rewritePlainHTTPForProxy := func(req *http.Request, ap netip.AddrPort) {
-		if strings.TrimSpace(effectiveProxy) == "" || req == nil || req.URL == nil {
-			return
-		}
-		if strings.EqualFold(req.URL.Scheme, "http") && ap.IsValid() {
-			origHost := req.URL.Hostname()
-			if origHost != "" && net.ParseIP(origHost) == nil {
-				req.Host = origHost
-				req.URL.Host = ap.String()
-			}
-		}
 	}
 
 	client := &http.Client{
@@ -293,7 +279,6 @@ func (s *Server) handleProxyImage(w http.ResponseWriter, r *http.Request) {
 			pinnedMu.Lock()
 			pinnedByHost[strings.ToLower(req.URL.Hostname())] = ap
 			pinnedMu.Unlock()
-			rewritePlainHTTPForProxy(req, ap)
 			return nil
 		},
 	}
@@ -303,7 +288,6 @@ func (s *Server) handleProxyImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "构造上游图片请求失败")
 		return
 	}
-	rewritePlainHTTPForProxy(req, firstAddrPort)
 	// 不转发客户端任何 Cookie / Authorization / Referer 等敏感身份头
 	req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/png,image/jpeg,image/gif,image/bmp,image/x-icon,*/*;q=0.1")
 	req.Header.Set("User-Agent", "MailLite-ImageProxy/1.0")

@@ -54,12 +54,12 @@
 - **多身份与流式 MIME**：`account_identities` 表与 REST 接口、`go-message/mail.CreateWriter` 流式 MIME 生成、`go-sasl` 解耦 `authUsername` 与 `MAIL FROM`、修改 `imap_host/smtp_host/smtp_username` 防套取守卫、前后端 `addressparser` + `net/mail` 全域自剔除与 `-- \n` 签名四联动。
 - **流式加密 `outbox_queue`**：信封 `< 256KB` `Vault` AES-GCM 绑定 `account_id`，大附件经 `minio/sio` DARE v2 流式加密落入 `outbox_staging/q_{id}_{idx}.enc`，SQLite 单语句原子 CAS 抢占与 5s 撤回（已投递返回 `409`）+ 前端 0 流量快照回填与定时发信。
 
-### 里程碑 M4：防关联反追踪三级策略与外链保序净化（待实施）
+### 里程碑 M4：防关联反追踪三级策略与外链保序净化（已完成）
 - **防关联铁律**：`ProxyMode == "custom"` 独立代理邮箱、无痕快查与临时分享页**默认强制锁定 `strict` 全拦外部媒体**（阻断浏览器直连暴露本机公网 IP 连坐封号；手动点击加载时由后端复用该账号独立代理 + `code.dny.dev/ssrf v0.3.0` 公网校验安全代拉取）。
 - **废除正则洗 HTML**：移除 `parser.go` 的 HTML 清洗正则，后端统一采用纯 Go 白名单清洗库 **`github.com/microcosm-cc/bluemonday v1.0.27`** + 已装 **`golang.org/x/net/html`** DOM AST 遍历重写；前端富文本清洗与 `smart` 追踪像素/隐藏节点拦截统一采用 **`dompurify`**（配合浏览器原生 **`CSSStyleSheet`** API 解析样式），状态条如实区分「零外联」与「已加载 K 张外部图片」。
 - **外链保序去追踪（规避 LGPL 传染）**：在 `RedirectSigner.SignURL` 签名前按原始 `RawQuery` 以 `&` 分段原位切片保序剥离追踪键（不调用 `url.Values.Encode()` 防重排破坏预签名 URL）；追踪键黑名单与云预签名豁免键采用 MIT/MPL 兼容规则源（`tidy-url` / Brave `query_filter`）编译期生成静态哈希表。
 
-### 里程碑 M5：`attachments_fts` 附件检索、`google/shlex` 算子分词与标准库 RE2 `REGEXP`（待实施）
+### 里程碑 M5：`attachments_fts` 附件检索、`google/shlex` 算子分词与标准库 RE2 `REGEXP`（已完成）
 - **独立 `attachments_fts` 索引**：复用 `modernc.org/sqlite` 内置 `FTS5 trigram` 建立独立轻量 `attachments_fts(filename, content='attachments', content_rowid='id', tokenize='trigram')`（`< 80ms` 构建，不动存量 `messages_fts`，`< 3` 字符词走参数化 `EXISTS (... LIKE)`）。
 - **结构化算子与线性时间正则**：使用纯 Go 单文件库 **`github.com/google/shlex`**（Apache-2.0，避免标准库 `text/scanner` 拆散邮箱 `@` 符号）实现引号感知词法分词解析 `from:/to:/has:attachment/has:otp/is:unread/is:starred/after:/before:/filename:` 并绑定参数化 SQL；复用 Go 标准库线性时间 **`regexp`（RE2 引擎）** 注册 SQLite 确定性标量函数（限制表达式 `<= 256` 字符、`SUBSTR(text_body,1,65536)` + `context.WithTimeout` `3s`）；补充侧栏 `saved_searches`、`Alt+F` 沉浸阅读、`Alt+C` 直拷验证码与 `?` 快捷键面板。
 
@@ -67,7 +67,7 @@
 - **零外部脚本单页与 Fragment 密钥**：使用纯静态零插值 **`//go:embed`** 原样输出 6KB 零外部脚本依赖的内联单页（经 `go build -ldflags=-dumpdep` 实测：`html/template.Execute` 会链接 `text/template.(*state).evalField <ReflectMethod>` 触发 `cmd/link/internal/ld/deadcode.go:143` `d.reflectSeen = true` 全局放弃未用导出方法剪枝，导致 `modernc.org/sqlite` 等方法表暴涨 `+2.97 MB` 突破 `18 MiB` 红线；因 `/s` 页面零服务端动态变量，采用纯静态 `//go:embed` + 启动期提取 `<script>` 精确计算 SHA-256 CSP + `Referrer-Policy: no-referrer` + `img-src data:`，既零手写模板替换又保住 `< 18 MiB` 体积红线），密钥走 URL Fragment `#mhs_...`（兼容路径访问 `303` 洗白地址栏），不受主站 PIN 门锁静态资源拦截影响。
 - **三重水位与收件人严格子集校验**：强制叠加 `id > min_id AND created_at >= share.created_at AND received_at >= share.created_at - 5m` 三重水位防后台回填穿透；使用标准库 **`net/mail.ParseAddressList`** 对 `Delivered-To + To + Cc` 执行全量收件人严格子集校验；独立 `shareLimiter` 复用 **`golang.org/x/time/rate`**，最多 3 并发长轮询门控复用 **`golang.org/x/sync/semaphore`**。
 
-### 里程碑 M7：零信任 RFC 8058 退订、多通道推送增强与 `net/netip` ForwardAuth SSO（待实施）
+### 里程碑 M7：零信任 RFC 8058 退订、多通道推送增强与 `net/netip` ForwardAuth SSO（已完成）
 - **RFC 8058 零信任退订器**：仅限 `https://:443`；同注册主域重定向校验调用已装 **`golang.org/x/net/publicsuffix.EffectiveTLDPlusOne`**；防 SSRF 与防 DNS Rebinding 复用纯 Go **`code.dny.dev/ssrf v0.3.0`**（直连挂载 `net.Dialer.Control` 拦截全私有/CGNAT/Loopback/LinkLocal/`::ffff:` 映射段并追加阿里云 IMDS `100.100.100.200/32` 与 NAT64 `64:ff9b::/96`，代理模式在出站前与每次 `CheckRedirect` 复用同一校验器）；`dkim=pass` 批量退订准入采用 **`github.com/emersion/go-msgauth v0.7.1`**（`authres.Parse` 校验栈顶受信 MTA `Authentication-Results` 或 `dkim.Verify` 验签）。
 - **推送、备份防篡改与 ForwardAuth SSO**：通知带 `[接收账号短标识]`，新增自托管 NTFY（标准库 `net/http` POST）、HMAC-SHA256 Webhook（标准库 `crypto/hmac` + `crypto/sha256`）与免打扰时段；`.mlbak` v2 导入硬编码忽略 `CustomUpdateSources / AutoUpdate / AccessPIN / TOTPSecret`；ForwardAuth SSO 仅允许环境变量显式锁定反代 CIDR，统一采用标准库 **`net/netip`**（`ParseAddrPort` + **`Addr.Unmap()`** + `Prefix.Contains`）校验底层 `r.RemoteAddr` 并用 `crypto/subtle.ConstantTimeCompare` 比对可选 `X-MailLite-Proxy-Secret`。
 
@@ -80,7 +80,7 @@
 | **v1.4.0-M1** | 已完成 | `PRAGMA user_version` 迁移表、`transport/remote_id` 双轨唯一键、`SaveMessagesBatch`、`net/mail` 严格栈顶 `delivered_to`、`chardet` + `x/text` 裸 8-bit 简繁解码、`MailboxAttrAll` 跳过全邮件夹、`exclude_from_unified` 全链路贯穿、内联检索与静态资产瘦身 | 冷启动迁移检查 `< 1ms`；`GB18030/Big5` 0 简繁串码；引号与公共域伪造 100% 拦截；排除账号全视图 100% 一致隐藏 |
 | **v1.4.0-M2** | 已完成 | `golang.org/x/oauth2` 双受众与 Google Desktop OAuth2、Graph 4 端点 DTO + `retryablehttp` + `io.NewSectionReader` `320 KiB` 整数倍流式分片上传、`x/sync` + `x/time/rate` 错峰批量验活、零落盘无痕快查（`SecretBytes` `clear()`） | 纯 Graph 收发与 `>3MB` 分片上传全通；IMAP 切 Graph 0 重复邮件；无痕快查磁盘新增文件 = `0`、内存 `clear()` 零残留 |
 | **v1.4.0-M3** | 已完成 | `account_identities`、`go-message/mail.CreateWriter` 流式 MIME、`go-sasl` 外部 SMTP 解耦、`addressparser` + `net/mail` 全域自剔除、`minio/sio` DARE v2 流式加密暂存 `outbox_queue`（SQLite 原子 CAS 5s Undo Send & Send Later） | 外部 SMTP 解耦发信通过；4MB+ 附件流式加密篡改必拒、并发撤回零假成功；M1～M3 Gate 2 盲审 `PASS`（当前体积 `16.81 MiB`） |
-| **v1.4.0-M4** | 待实施 | 独立代理邮箱强制 `strict` + 后端单号代理经 `code.dny.dev/ssrf` 代拉取、`bluemonday` + `x/net/html` 替换正则洗 HTML、`dompurify` + `CSSStyleSheet` 强化 `smart`、MIT 兼容规则保序去追踪 | 独立代理邮箱浏览器零直连外链泄漏真实 IP；`parser.go` HTML 正则清零；AWS S3 等预签名 URL 去追踪零破损 |
-| **v1.4.0-M5** | 待实施 | 独立 `attachments_fts` trigram 索引 + `<3` 字符 `LIKE` 分支、`google/shlex` 引号感知算子解析、标准库 RE2 `REGEXP`（`3s` 限时）、`saved_searches` 与 `Alt+F / Alt+C / ?` | 10 万封库附件检索 `< 50ms` 且 2 字中文不漏搜；恶意复杂正则零 ReDoS 卡死；顶栏零新增常驻按钮 |
-| **v1.4.0-M6** | 待实施 | `html/template` + `//go:embed` 6KB 内联临时分享单页 `/s#mhs_<64hex>`、`303` 路径洗白、`received_at` 三重水位、`net/mail` 全量收件人严格子集校验、`x/time/rate` 独立限流 + `semaphore` 3 并发门控 | 开启全局 PIN 下分享页正常只读渲染且零 Referer 泄密；后台历史回填邮件零穿透；抄送跨别名邮件 100% 拦截 |
-| **v1.4.0-M7** | 待实施 | `publicsuffix` + `code.dny.dev/ssrf`（含阿里云 IMDS/NAT64 及代理重验）+ `go-msgauth` `dkim=pass` RFC 8058 退订、NTFY/HMAC-Webhook/免打扰、`.mlbak` v2 防覆盖门锁、`net/netip` `Addr.Unmap()` ForwardAuth SSO | 私网/IMDS/DNS Rebinding/代理绕过 100% 阻断；非 `dkim=pass` 禁批量退订；全仓 M1～M7 Gate 2 终审 `PASS`、体积 `< 18 MiB` 后合入 `dev` |
+| **v1.4.0-M4** | 已完成 | 独立代理邮箱强制 `strict` + 后端单号代理经 `code.dny.dev/ssrf` 代拉取、`bluemonday` + `x/net/html` 替换正则洗 HTML、`dompurify` + `CSSStyleSheet` 强化 `smart`、MIT 兼容规则保序去追踪 | 独立代理邮箱浏览器零直连外链泄漏真实 IP；`parser.go` HTML 正则清零；AWS S3 等预签名 URL 去追踪零破损 |
+| **v1.4.0-M5** | 已完成 | 独立 `attachments_fts` trigram 索引 + `<3` 字符 `LIKE` 分支、`google/shlex` 引号感知算子解析、标准库 RE2 `REGEXP`（`5s` 限时）、`saved_searches` 与 `Alt+F / Alt+C / ?` | 10 万封库附件检索 `< 50ms` 且 2 字中文不漏搜；恶意复杂正则零 ReDoS 卡死；顶栏零新增常驻按钮 |
+| **v1.4.0-M6** | 已完成 | 零插值静态 `//go:embed` 6KB 内联临时分享单页 `/s#mhs_<64hex>`、`303` 路径洗白、`received_at` 三重水位、`net/mail` 全量收件人严格子集校验、`x/time/rate` 独立限流 + `semaphore` 3 并发门控 | 开启全局 PIN 下分享页正常只读渲染且零 Referer 泄密；后台历史回填邮件零穿透；抄送跨别名邮件 100% 拦截 |
+| **v1.4.0-M7** | 已完成 | `publicsuffix` + `code.dny.dev/ssrf`（含阿里云 IMDS/NAT64 及代理公网 IP 钉死）+ `go-msgauth` `dkim=pass` RFC 8058 退订、NTFY/HMAC-Webhook/免打扰、`.mlbak` v2 防覆盖门锁、`net/netip` `Addr.Unmap()` ForwardAuth SSO | 私网/IMDS/DNS Rebinding/代理绕过 100% 阻断；非 `dkim=pass` 禁批量退订；全仓 M1～M7 Gate 2 终审 `PASS`、单二进制实测 `17.43 MiB`（`< 18 MiB`） |

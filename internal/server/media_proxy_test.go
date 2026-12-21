@@ -1,12 +1,17 @@
 package server
 
 import (
+	"bufio"
 	"context"
+	"encoding/base64"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -131,6 +136,148 @@ func TestMediaProxySSRFGuardAndCustomProxyAntiCorrelation(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("expected SSRF block (400) for resolved IP %s, got %d (%s)", badIP, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestMediaProxyPlainHTTPViaHTTPProxyAndLiteralHTTPSPort443(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{Host: "127.0.0.1", Port: 18932, DataDir: dir, DisableKey: true}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "m4_proxy.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// 1x1 合法 PNG 字节
+	pngBytes, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+
+	var (
+		proxyMu         sync.Mutex
+		httpProxyHits   int32
+		lastProxyReqURI string
+		lastRawWire     string
+		lastConnectAddr string
+	)
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyLn.Close()
+
+	go func() {
+		for {
+			conn, aErr := proxyLn.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				var rawHdr strings.Builder
+				br := bufio.NewReader(c)
+				for {
+					line, lErr := br.ReadString('\n')
+					if len(line) > 0 {
+						rawHdr.WriteString(line)
+					}
+					if lErr != nil || line == "\r\n" || line == "\n" {
+						break
+					}
+				}
+				wireText := rawHdr.String()
+				req, rErr := http.ReadRequest(bufio.NewReader(strings.NewReader(wireText)))
+				if rErr != nil {
+					return
+				}
+				if req.Method == http.MethodConnect {
+					proxyMu.Lock()
+					lastConnectAddr = req.Host
+					proxyMu.Unlock()
+					_, _ = c.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"))
+					return
+				}
+				atomic.AddInt32(&httpProxyHits, 1)
+				proxyMu.Lock()
+				lastProxyReqURI = req.RequestURI
+				lastRawWire = wireText
+				proxyMu.Unlock()
+				_, _ = c.Write([]byte("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n"))
+				_, _ = c.Write(pngBytes)
+			}(conn)
+		}
+	}()
+
+	enabled := true
+	proxyAcc, err := st.CreateAccount(store.AccountInput{
+		Email:       "shop2@isolated.test",
+		Provider:    "custom",
+		IMAPHost:    "imap.isolated.test",
+		IMAPPort:    993,
+		Password:    "secret",
+		ProxyMode:   "custom",
+		CustomProxy: "http://" + proxyLn.Addr().String(),
+		Enabled:     &enabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgID, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:   proxyAcc.ID,
+		UID:         2,
+		Subject:     "HTTP Proxy Image",
+		FromAddress: "news@brand.test",
+		ToAddress:   "shop2@isolated.test",
+		ReceivedAt:  time.Now(),
+		HTMLBody:    `<img src="http://img.brand.test/banner.png"><img src="https://1.1.1.1/logo.png">`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origLookup := mediaProxyLookupNetIP
+	mediaProxyLookupNetIP = func(_ context.Context, _ string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	defer func() { mediaProxyLookupNetIP = origLookup }()
+
+	srv := New(cfg, st, nil, notify.NewHub())
+
+	// A. 明文 http:// 图片经本机 HTTP 代理应成功代拉取 200 OK，且发往代理的请求目标 IP 已钉死为 93.184.216.34:80、Host 保留 img.brand.test
+	signedHTTP := srv.RedirectSigner().SignProxyImageURL(msgID, "http://img.brand.test/banner.png")
+	req1 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18932"+signedHTTP, nil)
+	req1.RemoteAddr = "127.0.0.1:52010"
+	rec1 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for http:// image via HTTP proxy, got %d body=%s", rec1.Code, rec1.Body.String())
+	}
+	if atomic.LoadInt32(&httpProxyHits) != 1 {
+		t.Fatalf("expected HTTP proxy to be hit once, got %d", atomic.LoadInt32(&httpProxyHits))
+	}
+	proxyMu.Lock()
+	gotURI, gotWire := lastProxyReqURI, lastRawWire
+	proxyMu.Unlock()
+	if gotURI != "http://93.184.216.34:80/banner.png" || !strings.Contains(gotWire, "Host: img.brand.test\r\n") {
+		t.Fatalf("expected pinned public IP in proxy request URI and original Host header on wire, got uri=%q wire=%q", gotURI, gotWire)
+	}
+
+	// B. 字面量公网 IP 的 https://1.1.1.1/logo.png 经代理发起 CONNECT 时端口必须为 1.1.1.1:443 而非 :80
+	signedLiteralHTTPS := srv.RedirectSigner().SignProxyImageURL(msgID, "https://1.1.1.1/logo.png")
+	req2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18932"+signedLiteralHTTPS, nil)
+	req2.RemoteAddr = "127.0.0.1:52011"
+	rec2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec2, req2)
+	proxyMu.Lock()
+	gotConnect := lastConnectAddr
+	proxyMu.Unlock()
+	if gotConnect != "1.1.1.1:443" {
+		t.Fatalf("literal public IP https target must CONNECT to 1.1.1.1:443, got %q", gotConnect)
 	}
 }
 
