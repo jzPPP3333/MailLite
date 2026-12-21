@@ -386,6 +386,7 @@ export const ShareLinksModal: React.FC<ShareLinksModalProps> = ({
                     value={customRecipient}
                     onChange={(e) => setCustomRecipient(e.target.value)}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === 'Enter') {
                         e.preventDefault();
                         handleAddCustomRecipient();
