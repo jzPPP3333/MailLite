@@ -56,6 +56,13 @@ import {
 import { renderTGFolderIcon } from '../TelegramFolderModal';
 import { getFolderColorStyles } from '../tgUtils';
 
+const MAILBOX_ACCENT_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+
+function resolveMailboxAccentColor(raw?: string): string {
+  const value = (raw || '').trim();
+  return MAILBOX_ACCENT_RE.test(value) ? value : '';
+}
+
 interface TelegramChatTopBarProps {
   viewMode: TGViewMode;
   categoryCounts: TGCategoryCounts;
@@ -142,6 +149,20 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
   const updateShortLabel = formatUpdateShortLabel(updateState, tr);
   const [chatMenuOpen, setChatMenuOpen] = useState(false);
   const [mailboxMenuOpen, setMailboxMenuOpen] = useState(false);
+  const [mailboxQuery, setMailboxQuery] = useState('');
+  const normalizedMailboxQuery = mailboxQuery.trim().toLowerCase();
+  const showMailboxFilter = accounts.length >= 8;
+  const filteredMailboxAccounts = normalizedMailboxQuery
+    ? accounts.filter((acc) => {
+        const haystack = [acc.email, acc.display_name, acc.group_name, acc.provider];
+        return haystack.some((field) =>
+          (field || '').toLowerCase().includes(normalizedMailboxQuery)
+        );
+      })
+    : accounts;
+  useEffect(() => {
+    if (!mailboxMenuOpen) setMailboxQuery('');
+  }, [mailboxMenuOpen]);
   const [appMenuOpen, setAppMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
@@ -1588,6 +1609,34 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                   onClick={(e) => e.stopPropagation()}
                   className="absolute left-0 top-8 z-50 w-[264px] max-w-[84vw] p-1.5 rounded-2xl tg-mac-menu tg-mailbox-lens-menu text-xs text-[#1d1d1f] dark:text-tg-text desktop-no-drag"
                 >
+                  {showMailboxFilter && (
+                    <div className="relative flex items-center mb-1 px-0.5">
+                      <Search className="w-3 h-3 absolute left-2 text-[#8e8e93] dark:text-tg-subtle pointer-events-none" />
+                      <input
+                        type="text"
+                        value={mailboxQuery}
+                        onChange={(e) => setMailboxQuery(e.target.value)}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        placeholder={tr('搜索邮箱或分组…', 'Filter accounts or groups…')}
+                        aria-label={tr('搜索邮箱或分组', 'Filter accounts or groups')}
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        className="w-full pl-6 pr-7 py-1.5 rounded-[9px] border border-black/[0.07] dark:border-white/[0.09] bg-black/[0.035] dark:bg-white/[0.06] text-[11.5px] text-[#1d1d1f] dark:text-tg-text placeholder:text-[#8e8e93] dark:placeholder:text-tg-subtle outline-none focus:border-tg-accent"
+                      />
+                      {mailboxQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setMailboxQuery('')}
+                          title={tr('清空筛选', 'Clear filter')}
+                          aria-label={tr('清空筛选', 'Clear filter')}
+                          className="absolute right-1.5 p-0.5 rounded text-[#8e8e93] hover:text-[#1d1d1f] dark:hover:text-white hover:bg-black/[0.06] dark:hover:bg-white/[0.1] cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <div className="px-2.5 py-1 flex items-center justify-between gap-2 text-[10.5px] font-semibold text-[#8e8e93]">
                     <span>
                       {tr(
@@ -1625,7 +1674,12 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                       className="tg-mailbox-hover-magnet"
                     />
 
-                    {accounts.map((acc) => {
+                    {filteredMailboxAccounts.length === 0 && (
+                      <div className="px-2.5 py-3 text-center text-[11px] text-[#8e8e93] dark:text-tg-muted">
+                        {tr('没有匹配的邮箱账号', 'No mailboxes match your filter')}
+                      </div>
+                    )}
+                    {filteredMailboxAccounts.map((acc) => {
                       const isScoped = viewMode === 'sender' && accountScopeId === acc.id;
                       const isScopedUnread = isScoped && folder === 'unread';
                       const isErr = acc.status === 'error' && Boolean(acc.last_error);
@@ -1633,6 +1687,8 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                       const primaryLabel = formatAccountCompactLabel(acc, accounts) || acc.email;
                       const showSubEmail =
                         primaryLabel.toLowerCase() !== acc.email.toLowerCase();
+                      const accentColor = resolveMailboxAccentColor(acc.accent_color);
+                      const groupName = (acc.group_name || '').trim();
                       const dotCls = isErr ? 'bg-rose-500' : getProviderDotColor(acc.provider);
 
                       return (
@@ -1660,14 +1716,25 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                             setMailboxMenuOpen(false);
                             onEditAccount(acc);
                           }}
-                          title={
-                            parsedErr
-                              ? `${acc.email} · ${parsedErr.summary}`
+                          title={(() => {
+                            const markLabels: string[] = [];
+                            if (groupName) markLabels.push(groupName);
+                            if (acc.exclude_from_unified) {
+                              markLabels.push(tr('独立视图', 'Separate View'));
+                            }
+                            if (acc.pause_background_poll) {
+                              markLabels.push(tr('已暂停轮询', 'Polling Paused'));
+                            }
+                            const markSuffix = markLabels.length
+                              ? ` · ${markLabels.join(' · ')}`
+                              : '';
+                            return parsedErr
+                              ? `${acc.email}${markSuffix} · ${parsedErr.summary}`
                               : tr(
-                                  `${acc.email} · 点击筛选此邮箱（再点切回全部，右键查看详情）`,
-                                  `${acc.email} · Click to filter (click again for all, right-click for details)`
-                                )
-                          }
+                                  `${acc.email}${markSuffix} · 点击筛选此邮箱（再点切回全部，右键查看详情）`,
+                                  `${acc.email}${markSuffix} · Click to filter (click again for all, right-click for details)`
+                                );
+                          })()}
                           className={`relative z-[1] w-full px-2.5 py-1.5 rounded-[11px] flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
                             isScoped
                               ? 'text-tg-accent-ink dark:text-[#8cc8ff] font-semibold'
@@ -1677,7 +1744,17 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                           }`}
                         >
                           <span className="flex items-center gap-2 min-w-0 flex-1">
-                            <span className={`w-2 h-2 rounded-full shrink-0 ${dotCls}`} />
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${accentColor ? '' : dotCls}`}
+                              style={
+                                accentColor
+                                  ? {
+                                      backgroundColor: accentColor,
+                                      boxShadow: `0 0 0 1.5px ${accentColor}33`,
+                                    }
+                                  : undefined
+                              }
+                            />
                             <span className="min-w-0 flex-1">
                               <span
                                 data-privacy="identity"
@@ -1698,6 +1775,28 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                                     {acc.email}
                                   </span>
                                 )
+                              )}
+                              {(groupName || acc.exclude_from_unified || acc.pause_background_poll) && (
+                                <span className="flex flex-wrap items-center gap-1 mt-1">
+                                  {groupName && (
+                                    <span
+                                      className="max-w-full truncate text-[9.5px] leading-tight px-1 py-[1px] rounded bg-black/[0.06] dark:bg-white/[0.08] font-normal text-[#6e6e73] dark:text-tg-muted"
+                                      style={accentColor ? { color: accentColor } : undefined}
+                                    >
+                                      {groupName}
+                                    </span>
+                                  )}
+                                  {acc.exclude_from_unified && (
+                                    <span className="text-[9.5px] leading-tight px-1 py-[1px] rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-normal">
+                                      {tr('独立视图', 'Separate View')}
+                                    </span>
+                                  )}
+                                  {acc.pause_background_poll && (
+                                    <span className="text-[9.5px] leading-tight px-1 py-[1px] rounded bg-slate-500/15 text-slate-600 dark:text-slate-300 font-normal">
+                                      {tr('已暂停轮询', 'Polling Paused')}
+                                    </span>
+                                  )}
+                                </span>
                               )}
                             </span>
                           </span>

@@ -133,6 +133,9 @@ sub04@icloud.com----app-specific-password----1.2.3.5:8080:proxyuser:proxypass
 
       <textarea
         rows={7}
+        autoCorrect="off"
+        autoCapitalize="off"
+        spellCheck={false}
         value={batchLines}
         onChange={(e) => setBatchLines(e.target.value)}
         placeholder={tr(
