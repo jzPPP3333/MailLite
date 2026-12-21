@@ -550,12 +550,68 @@ export interface ServiceStatus {
 
 export interface TestConnectionResult {
   success: boolean;
+  transport_used?: string;
   message_count: number;
   latency_ms: number;
   effective_route: string;
   supports_idle: boolean;
   auth_type?: string;
   error?: string;
+}
+
+export interface BatchTestItemResult {
+  index: number;
+  account_id?: number;
+  email: string;
+  line?: string;
+  success: boolean;
+  transport_used?: string;
+  message_count: number;
+  latency_ms: number;
+  effective_route?: string;
+  error?: string;
+}
+
+export interface BatchTestResponse {
+  total: number;
+  success_count: number;
+  failed_count: number;
+  results: BatchTestItemResult[];
+}
+
+export interface EphemeralMessageItem {
+  remote_id: string;
+  subject: string;
+  from_name: string;
+  from_address: string;
+  to_address: string;
+  received_at: string;
+  is_read: boolean;
+  snippet: string;
+  text_body: string;
+  otp_code?: string;
+  verify_url?: string;
+  has_attachments: boolean;
+  attachment_names?: string[];
+}
+
+export interface EphemeralAccountResult {
+  index: number;
+  email: string;
+  success: boolean;
+  transport_used?: string;
+  effective_route?: string;
+  latency_ms: number;
+  inbox_total: number;
+  messages: EphemeralMessageItem[];
+  error?: string;
+}
+
+export interface EphemeralPreviewResponse {
+  total: number;
+  success_count: number;
+  failed_count: number;
+  results: EphemeralAccountResult[];
 }
 
 export class ApiRequestError extends Error {
@@ -1004,6 +1060,18 @@ export const api = {
     request<TestConnectionResult>('/api/accounts/test', {
       method: 'POST',
       body: JSON.stringify(input),
+    }),
+
+  batchTestAccounts: (payload: { account_ids?: number[]; lines?: string }) =>
+    request<BatchTestResponse>('/api/accounts/batch-test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  ephemeralPreview: (payload: { lines: string; per_account_limit?: number }) =>
+    request<EphemeralPreviewResponse>('/api/ephemeral/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   syncAccount: (id: number) =>

@@ -831,10 +831,49 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 			isMicrosoftOfficialIMAPHost(host)
 	}
 	graphProbe := func() (TestConnectionResult, bool) {
-		if authType != store.AuthTypeOAuth2 || !isMSContext || existingAcc == nil {
+		if authType != store.AuthTypeOAuth2 || !isMSContext {
 			return TestConnectionResult{}, false
 		}
-		return m.probeMicrosoftGraphInbox(ctx, existingAcc, routeDesc, authType, time.Now())
+		if existingAcc != nil {
+			return m.probeMicrosoftGraphInbox(ctx, existingAcc, routeDesc, authType, time.Now())
+		}
+		if !hasInlineOAuth {
+			return TestConnectionResult{}, false
+		}
+		// 未入库行内 OAuth2：使用内存态临时凭据完成 Graph 受众换票与收件箱探活，绝不写数据库
+		tmpIn := store.AccountInput{
+			Email:             email,
+			Provider:          provider,
+			IMAPHost:          host,
+			IMAPPort:          port,
+			ProxyMode:         proxyMode,
+			CustomProxy:       customProxy,
+			AuthType:          store.AuthTypeOAuth2,
+			OAuthTicket:       in.OAuthTicket,
+			OAuthProvider:     in.OAuthProvider,
+			OAuthClientID:     in.OAuthClientID,
+			OAuthClientSecret: in.OAuthClientSecret,
+			OAuthTenant:       in.OAuthTenant,
+			OAuthRefreshToken: in.OAuthRefreshToken,
+			OAuthAccessToken:  in.OAuthAccessToken,
+			OAuthScope:        in.OAuthScope,
+			OAuthExpiresAt:    in.OAuthExpiresAt,
+		}
+		cred, cErr := m.ResolveInlineMicrosoftGraphCredentials(ctx, &tmpIn)
+		if cErr != nil || cred == nil || strings.TrimSpace(cred.GraphAccessToken) == "" {
+			return TestConnectionResult{}, false
+		}
+		virtualAcc := &store.Account{
+			Email:         email,
+			Provider:      provider,
+			IMAPHost:      host,
+			IMAPPort:      port,
+			AuthType:      store.AuthTypeOAuth2,
+			OAuthProvider: "microsoft",
+			ProxyMode:     proxyMode,
+			CustomProxy:   customProxy,
+		}
+		return m.probeMicrosoftGraphInboxWithToken(ctx, virtualAcc, cred.GraphAccessToken, routeDesc, authType, time.Now())
 	}
 
 	if authType == store.AuthTypeOAuth2 {

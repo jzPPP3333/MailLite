@@ -47,6 +47,15 @@ const (
 // graphAPIBaseURL 默认锁定微软全球 Graph 端点；单元测试可通过覆盖该变量指向本地 httptest 服务。
 var graphAPIBaseURL = defaultGraphGlobalAPIBaseURL
 
+// SetGraphAPIBaseURLForTest 仅用于自动化测试覆盖 Microsoft Graph API 端点地址，返回恢复函数
+func SetGraphAPIBaseURLForTest(base string) func() {
+	prev := graphAPIBaseURL
+	graphAPIBaseURL = strings.TrimRight(strings.TrimSpace(base), "/")
+	return func() {
+		graphAPIBaseURL = prev
+	}
+}
+
 const graphDeltaSelectFields = "id,internetMessageId,subject,from,toRecipients,ccRecipients,replyTo,receivedDateTime,isRead,flag,hasAttachments,bodyPreview,body,internetMessageHeaders"
 
 // graphFolderSpec 描述一个需要 Graph delta 同步的邮件文件夹及其本地 mailbox 映射
@@ -264,6 +273,14 @@ func (m *Manager) newGraphClient(ctx context.Context, acc *store.Account) (*grap
 	if err != nil {
 		return nil, err
 	}
+	return m.newGraphClientWithToken(acc, token)
+}
+
+// newGraphClientWithToken 使用调用方提供的内存态 Graph Access Token 构造客户端（不读写数据库）
+func (m *Manager) newGraphClientWithToken(acc *store.Account, token string) (*graphClient, error) {
+	if acc == nil {
+		return nil, errors.New("邮箱账号不能为空")
+	}
 	rc, err := m.newGraphRetryClient(acc)
 	if err != nil {
 		return nil, err
@@ -302,7 +319,7 @@ func (gc *graphClient) do(ctx context.Context, rawURL string, build graphRequest
 		if err != nil {
 			return nil, err
 		}
-		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 && gc.acc != nil && gc.acc.ID > 0 {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32<<10))
 			_ = resp.Body.Close()
 			tok, _, tErr := gc.m.GetValidMicrosoftGraphAccessToken(ctx, gc.acc, true)
@@ -1226,6 +1243,25 @@ func (m *Manager) probeMicrosoftGraphInbox(ctx context.Context, acc *store.Accou
 	}
 	gc, err := m.newGraphClient(ctx, acc)
 	if err != nil {
+		return TestConnectionResult{}, false
+	}
+	return m.probeMicrosoftGraphInboxWithClient(ctx, gc, routeDesc, authType, start)
+}
+
+// probeMicrosoftGraphInboxWithToken 使用内存态 Graph Access Token 探活收件箱（供未入库行内 OAuth2 测试连接）
+func (m *Manager) probeMicrosoftGraphInboxWithToken(ctx context.Context, acc *store.Account, token, routeDesc, authType string, start time.Time) (TestConnectionResult, bool) {
+	if acc == nil {
+		return TestConnectionResult{}, false
+	}
+	gc, err := m.newGraphClientWithToken(acc, token)
+	if err != nil {
+		return TestConnectionResult{}, false
+	}
+	return m.probeMicrosoftGraphInboxWithClient(ctx, gc, routeDesc, authType, start)
+}
+
+func (m *Manager) probeMicrosoftGraphInboxWithClient(ctx context.Context, gc *graphClient, routeDesc, authType string, start time.Time) (TestConnectionResult, bool) {
+	if gc == nil {
 		return TestConnectionResult{}, false
 	}
 	resp, body, err := gc.doJSON(ctx, http.MethodGet, gc.apiURL("/me/mailFolders/inbox"), nil, nil)

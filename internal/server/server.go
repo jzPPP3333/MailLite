@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/mail"
 	"mailbox-hub/internal/notify"
@@ -61,6 +63,8 @@ type Server struct {
 	botPollMu        sync.Mutex
 	botActivePolls   map[int64]int
 	lastBotSyncAllNs atomic.Int64
+
+	ephemeralSem *semaphore.Weighted
 }
 
 // New 创建并注册全部 HTTP 路由
@@ -75,6 +79,7 @@ func New(cfg *config.Config, st *store.Store, mgr *mail.Manager, hub *notify.Hub
 		pairTickets:    make(map[string]pairTicket),
 		redirectSigner: NewRedirectSigner(),
 		botActivePolls: make(map[int64]int),
+		ephemeralSem:   semaphore.NewWeighted(1),
 	}
 	if cfg != nil {
 		var iconBytes []byte
@@ -938,6 +943,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/accounts/backup/export", s.handleExportAccountsBackup)
 	s.mux.HandleFunc("POST /api/accounts/backup/import", s.handleImportAccountsBackup)
 	s.mux.HandleFunc("POST /api/accounts/test", s.handleTestAccount)
+	s.mux.HandleFunc("POST /api/accounts/batch-test", s.handleBatchTestAccounts)
+	s.mux.HandleFunc("POST /api/ephemeral/preview", s.handleEphemeralPreview)
 	s.mux.HandleFunc("PUT /api/accounts/reorder", s.handleReorderAccounts)
 	s.mux.HandleFunc("PUT /api/accounts/{id}", s.handleUpdateAccount)
 	s.mux.HandleFunc("DELETE /api/accounts/{id}", s.handleDeleteAccount)

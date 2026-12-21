@@ -2,13 +2,18 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
+
+	"golang.org/x/sync/errgroup"
+	"golang.org/x/time/rate"
 
 	"mailbox-hub/internal/mail"
 	"mailbox-hub/internal/service"
@@ -347,6 +352,355 @@ func (s *Server) handleTestAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	res := s.manager.TestConnection(r.Context(), in)
 	writeJSON(w, http.StatusOK, res)
+}
+
+type batchTestRequest struct {
+	AccountIDs []int64 `json:"account_ids"`
+	Lines      string  `json:"lines"`
+}
+
+// BatchTestItemResult 批量验活单项结果
+type BatchTestItemResult struct {
+	Index          int    `json:"index"`
+	AccountID      int64  `json:"account_id,omitempty"`
+	Email          string `json:"email"`
+	Line           string `json:"line,omitempty"`
+	Success        bool   `json:"success"`
+	TransportUsed  string `json:"transport_used,omitempty"`
+	MessageCount   uint32 `json:"message_count"`
+	LatencyMs      int64  `json:"latency_ms"`
+	EffectiveRoute string `json:"effective_route,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+// BatchTestResponse 批量验活汇总响应
+type BatchTestResponse struct {
+	Total        int                   `json:"total"`
+	SuccessCount int                   `json:"success_count"`
+	FailedCount  int                   `json:"failed_count"`
+	Results      []BatchTestItemResult `json:"results"`
+}
+
+type batchLineDefaults struct {
+	DefaultClientID           string
+	DefaultTenant             string
+	DefaultGoogleClientID     string
+	DefaultGoogleClientSecret string
+}
+
+func loadBatchLineDefaults(settings store.SystemSettings) batchLineDefaults {
+	d := batchLineDefaults{
+		DefaultClientID:           strings.TrimSpace(settings.OutlookClientID),
+		DefaultTenant:             strings.TrimSpace(settings.OutlookTenant),
+		DefaultGoogleClientID:     strings.TrimSpace(settings.GoogleClientID),
+		DefaultGoogleClientSecret: strings.TrimSpace(settings.GoogleClientSecret),
+	}
+	if d.DefaultClientID == "" {
+		d.DefaultClientID = mail.DefaultOutlookClientID()
+	}
+	if d.DefaultTenant == "" {
+		d.DefaultTenant = "common"
+	}
+	return d
+}
+
+// buildInlineBatchAccountInput 将批量行解析结果组装为 AccountInput（不落库，供验活与无痕快查复用）
+func buildInlineBatchAccountInput(parsed parsedBatchAccount, d batchLineDefaults) (store.AccountInput, error) {
+	email := strings.TrimSpace(parsed.email)
+	if email == "" || (parsed.secret == "" && parsed.refreshToken == "") {
+		return store.AccountInput{}, errors.New("无法识别「邮箱 + 密码/授权码」或「邮箱 + RefreshToken + ClientID」格式")
+	}
+	in := store.AccountInput{
+		Email:    email,
+		Password: parsed.secret,
+	}
+	if parsed.isOAuth2 {
+		in.AuthType = store.AuthTypeOAuth2
+		in.OAuthRefreshToken = parsed.refreshToken
+		in.OAuthClientID = parsed.clientID
+		isGoogleRow := strings.EqualFold(strings.TrimSpace(parsed.oauthProvider), "google") ||
+			mail.IsGoogleClientID(parsed.clientID) ||
+			mail.IsGoogleClientSecret(parsed.clientSecret) ||
+			mail.IsGoogleRefreshToken(parsed.refreshToken)
+		if isGoogleRow {
+			in.OAuthProvider = "google"
+			in.OAuthClientSecret = parsed.clientSecret
+			if in.OAuthClientID == "" {
+				in.OAuthClientID = d.DefaultGoogleClientID
+			}
+			if in.OAuthClientSecret == "" {
+				in.OAuthClientSecret = d.DefaultGoogleClientSecret
+			}
+			if in.OAuthClientID == "" {
+				return store.AccountInput{}, errors.New("Google OAuth2 需要 Client ID（*.apps.googleusercontent.com），请在行内提供或在系统设置中配置 Google Client ID")
+			}
+			if in.OAuthClientSecret == "" {
+				return store.AccountInput{}, errors.New("Google OAuth2 需要 Client Secret（GOCSPX-...），请在行内提供或在系统设置中配置 Google Client Secret")
+			}
+		} else {
+			in.OAuthProvider = "microsoft"
+			if in.OAuthClientID == "" {
+				in.OAuthClientID = d.DefaultClientID
+			}
+			if in.OAuthClientID == "" {
+				in.OAuthClientID = mail.PublicCompatOutlookClientID
+			}
+			in.OAuthTenant = d.DefaultTenant
+		}
+	}
+	return in, nil
+}
+
+func applyParsedProxySpec(in *store.AccountInput, proxySpec string) error {
+	if in == nil {
+		return errors.New("请求参数为空")
+	}
+	spec := strings.TrimSpace(proxySpec)
+	if spec == "" {
+		return nil
+	}
+	switch strings.ToLower(spec) {
+	case "direct":
+		in.ProxyMode = "direct"
+		in.CustomProxy = ""
+	case "auto", "auto_proxy":
+		in.ProxyMode = "auto_proxy"
+		in.CustomProxy = ""
+	default:
+		normalizedProxy, pErr := mail.ValidateProxyURL(spec)
+		if pErr != nil {
+			return pErr
+		}
+		if normalizedProxy == "" {
+			return errors.New("无效的自定义代理地址")
+		}
+		in.ProxyMode = "custom"
+		in.CustomProxy = normalizedProxy
+	}
+	return nil
+}
+
+func accountInputToTestConnectionInput(accountID int64, in store.AccountInput) mail.TestConnectionInput {
+	return mail.TestConnectionInput{
+		AccountID:         accountID,
+		Email:             in.Email,
+		Provider:          in.Provider,
+		IMAPHost:          in.IMAPHost,
+		IMAPPort:          in.IMAPPort,
+		AuthType:          in.AuthType,
+		Password:          in.Password,
+		OAuthTicket:       in.OAuthTicket,
+		OAuthProvider:     in.OAuthProvider,
+		OAuthClientID:     in.OAuthClientID,
+		OAuthClientSecret: in.OAuthClientSecret,
+		OAuthTenant:       in.OAuthTenant,
+		OAuthRefreshToken: in.OAuthRefreshToken,
+		OAuthAccessToken:  in.OAuthAccessToken,
+		OAuthScope:        in.OAuthScope,
+		OAuthExpiresAt:    in.OAuthExpiresAt,
+		ProxyMode:         in.ProxyMode,
+		CustomProxy:       in.CustomProxy,
+	}
+}
+
+// handleBatchTestAccounts 错峰并发批量验活已入库账号或行内未入库账号
+func (s *Server) handleBatchTestAccounts(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRemoteAdminAuth(w, r, "批量测试邮箱连接") {
+		return
+	}
+	var req batchTestRequest
+	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &req, false, "请求参数格式错误") {
+		return
+	}
+	if s.manager == nil {
+		writeError(w, http.StatusServiceUnavailable, "邮件管理器尚未就绪")
+		return
+	}
+
+	rawLines := strings.Split(req.Lines, "\n")
+	validLines := make([]string, 0, len(rawLines))
+	for _, rawLine := range rawLines {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		validLines = append(validLines, line)
+	}
+	total := len(req.AccountIDs) + len(validLines)
+	if total == 0 {
+		writeError(w, http.StatusBadRequest, "请先提供要验活的账号 ID 或粘贴账号行")
+		return
+	}
+	if total > 100 {
+		writeError(w, http.StatusBadRequest, "单次批量验活最多支持 100 个账号，请分批测试")
+		return
+	}
+
+	settings, _ := s.store.GetSettings()
+	defaults := loadBatchLineDefaults(settings)
+
+	type batchTestJob struct {
+		index      int
+		accountID  int64
+		email      string
+		lineMasked string
+		parsed     parsedBatchAccount
+		isLine     bool
+		acc        *store.Account
+		setupError string
+	}
+	jobs := make([]batchTestJob, 0, total)
+	for _, id := range req.AccountIDs {
+		job := batchTestJob{index: len(jobs), accountID: id}
+		if id <= 0 {
+			job.setupError = "无效的账号 ID"
+			jobs = append(jobs, job)
+			continue
+		}
+		acc, err := s.store.GetAccount(id)
+		if err != nil || acc == nil {
+			job.setupError = "未找到该邮箱账号"
+			jobs = append(jobs, job)
+			continue
+		}
+		job.acc = acc
+		job.email = acc.Email
+		jobs = append(jobs, job)
+	}
+	for _, line := range validLines {
+		parsed := parseBatchAccountLine(line)
+		job := batchTestJob{
+			index:      len(jobs),
+			email:      parsed.email,
+			lineMasked: maskBatchLine(line),
+			parsed:     parsed,
+			isLine:     true,
+		}
+		if parsed.email == "" || (parsed.secret == "" && parsed.refreshToken == "") {
+			job.setupError = "无法识别「邮箱 + 密码/授权码」或「邮箱 + RefreshToken + ClientID」格式"
+		}
+		jobs = append(jobs, job)
+	}
+
+	results := make([]BatchTestItemResult, len(jobs))
+	var limiterMu sync.Mutex
+	limiters := make(map[string]*rate.Limiter)
+	getLimiter := func(key string) *rate.Limiter {
+		limiterMu.Lock()
+		defer limiterMu.Unlock()
+		if existing, ok := limiters[key]; ok {
+			return existing
+		}
+		l := rate.NewLimiter(rate.Every(250*time.Millisecond), 1)
+		limiters[key] = l
+		return l
+	}
+
+	var g errgroup.Group
+	g.SetLimit(6)
+	for i := range jobs {
+		job := jobs[i]
+		g.Go(func() error {
+			res := BatchTestItemResult{
+				Index:     job.index,
+				AccountID: job.accountID,
+				Email:     job.email,
+				Line:      job.lineMasked,
+			}
+			if job.setupError != "" {
+				res.Error = mail.SanitizeSensitiveError(errors.New(job.setupError))
+				results[job.index] = res
+				return nil
+			}
+			itemCtx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+			defer cancel()
+
+			var testIn mail.TestConnectionInput
+			effectiveHost := ""
+			effectiveProxy := ""
+			if job.isLine {
+				pwdSecret := mail.SecretBytes(job.parsed.secret)
+				refreshSecret := mail.SecretBytes(job.parsed.refreshToken)
+				clientSecret := mail.SecretBytes(job.parsed.clientSecret)
+				defer func() {
+					pwdSecret.Wipe()
+					refreshSecret.Wipe()
+					clientSecret.Wipe()
+				}()
+				parsed := job.parsed
+				parsed.secret = pwdSecret.UnsafeString()
+				parsed.refreshToken = refreshSecret.UnsafeString()
+				parsed.clientSecret = clientSecret.UnsafeString()
+				accIn, bErr := buildInlineBatchAccountInput(parsed, defaults)
+				if bErr != nil {
+					res.Email = parsed.email
+					res.Error = mail.SanitizeSensitiveError(bErr)
+					results[job.index] = res
+					return nil
+				}
+				applyPresetDefaults(itemCtx, &accIn)
+				if pErr := applyParsedProxySpec(&accIn, parsed.proxySpec); pErr != nil {
+					res.Email = parsed.email
+					res.Error = mail.SanitizeSensitiveError(pErr)
+					results[job.index] = res
+					return nil
+				}
+				testIn = accountInputToTestConnectionInput(0, accIn)
+				effectiveHost = strings.TrimSpace(accIn.IMAPHost)
+				if effectiveHost == "" {
+					effectiveHost = mail.InferPreset(accIn.Email).IMAPHost
+				}
+				effectiveProxy = mail.ResolveEffectiveProxy(accIn.ProxyMode, accIn.CustomProxy, settings.GlobalProxy)
+				res.Email = parsed.email
+			} else {
+				acc := job.acc
+				testIn = mail.TestConnectionInput{AccountID: job.accountID, Email: job.email}
+				preset := mail.InferPreset(job.email)
+				effectiveHost = strings.TrimSpace(acc.IMAPHost)
+				if effectiveHost == "" {
+					effectiveHost = preset.IMAPHost
+				}
+				proxyMode := strings.TrimSpace(acc.ProxyMode)
+				if proxyMode == "" {
+					proxyMode = preset.DefaultProxyMode
+				}
+				effectiveProxy = mail.ResolveEffectiveProxy(proxyMode, acc.CustomProxy, settings.GlobalProxy)
+				res.Email = acc.Email
+			}
+
+			limiterKey := strings.ToLower(strings.TrimSpace(effectiveHost)) + "|" + effectiveProxy
+			if wErr := getLimiter(limiterKey).Wait(r.Context()); wErr != nil {
+				res.Error = mail.SanitizeSensitiveError(wErr)
+				results[job.index] = res
+				return nil
+			}
+			tr := s.manager.TestConnection(itemCtx, testIn)
+			res.Success = tr.Success
+			res.TransportUsed = tr.TransportUsed
+			res.MessageCount = tr.MessageCount
+			res.LatencyMs = tr.LatencyMs
+			res.EffectiveRoute = tr.EffectiveRoute
+			if !tr.Success {
+				res.Error = mail.SanitizeSensitiveError(errors.New(tr.Error))
+			}
+			results[job.index] = res
+			return nil
+		})
+	}
+	_ = g.Wait()
+
+	successCount := 0
+	for _, item := range results {
+		if item.Success {
+			successCount++
+		}
+	}
+	writeJSON(w, http.StatusOK, BatchTestResponse{
+		Total:        len(results),
+		SuccessCount: successCount,
+		FailedCount:  len(results) - successCount,
+		Results:      results,
+	})
 }
 
 func (s *Server) handleReorderAccounts(w http.ResponseWriter, r *http.Request) {

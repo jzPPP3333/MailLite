@@ -1090,6 +1090,109 @@ func (m *Manager) ResolveOAuthCredentialsFromInput(ctx context.Context, in *stor
 	return updated, nil
 }
 
+// ResolveInlineMicrosoftGraphCredentials 使用内存态未入库 OAuth2 参数换取 Microsoft Graph 受众访问令牌，
+// 全过程绝不写 SQLite/票据文件（交互票据仅在内存中更新轮换后的凭据）。
+func (m *Manager) ResolveInlineMicrosoftGraphCredentials(ctx context.Context, in *store.AccountInput) (*store.OAuthCredentials, error) {
+	if in == nil {
+		return nil, errors.New("请求参数为空")
+	}
+	settings, _ := m.store.GetSettings()
+	ticketID := strings.TrimSpace(in.OAuthTicket)
+	var cred *store.OAuthCredentials
+	if ticketID != "" {
+		ticketCred, resolvedEmail, err := m.PeekOAuthTicket(ticketID)
+		if err != nil {
+			return nil, err
+		}
+		cp := *ticketCred
+		cred = &cp
+		if strings.TrimSpace(in.Email) == "" && resolvedEmail != "" {
+			in.Email = resolvedEmail
+		}
+		if strings.TrimSpace(in.OAuthClientID) == "" && cred.ClientID != "" {
+			in.OAuthClientID = cred.ClientID
+		}
+		if strings.TrimSpace(in.OAuthTenant) == "" && cred.Tenant != "" {
+			in.OAuthTenant = cred.Tenant
+		}
+	} else {
+		rt := strings.TrimSpace(in.OAuthRefreshToken)
+		if rt == "" && strings.TrimSpace(in.OAuthAccessToken) == "" {
+			return nil, errors.New("缺少 OAuth2 Refresh Token 或授权票据")
+		}
+		cred = &store.OAuthCredentials{
+			Provider:     strings.TrimSpace(in.OAuthProvider),
+			ClientID:     strings.TrimSpace(in.OAuthClientID),
+			ClientSecret: strings.TrimSpace(in.OAuthClientSecret),
+			Tenant:       strings.TrimSpace(in.OAuthTenant),
+			RefreshToken: rt,
+			AccessToken:  strings.TrimSpace(in.OAuthAccessToken),
+			Scope:        strings.TrimSpace(in.OAuthScope),
+		}
+	}
+	if resolveOAuthCredentialProvider(in.OAuthProvider, nil, cred) == "google" {
+		return nil, errors.New("Google 账号不支持 Microsoft Graph 访问令牌")
+	}
+	now := time.Now().UTC()
+	if exp := strings.TrimSpace(in.OAuthExpiresAt); exp != "" {
+		if t, pErr := time.Parse(time.RFC3339, exp); pErr == nil {
+			cred.ExpiresAt = t.UTC()
+		}
+	}
+	// 1) 票据/内存态已有未过期 Graph 令牌时直接复用
+	if strings.TrimSpace(cred.GraphAccessToken) != "" && !cred.GraphExpiresAt.IsZero() &&
+		now.Add(oauthTokenRefreshLeadTime).Before(cred.GraphExpiresAt) {
+		return cred, nil
+	}
+	// 2) 有 RefreshToken 时通过 Graph 受众换票（不写数据库，仅更新内存/交互票据）
+	if strings.TrimSpace(cred.RefreshToken) != "" {
+		httpCli, _, err := newOAuthHTTPClient(in.ProxyMode, in.CustomProxy, settings.GlobalProxy, 20*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		clientID, tenant := resolveEffectiveOutlookClientAndTenant(in.OAuthClientID, in.OAuthTenant, cred, settings)
+		updated, err := refreshMicrosoftGraphCredentialsWithClient(ctx, httpCli, cred, clientID, tenant)
+		if err != nil {
+			return nil, err
+		}
+		if ticketID != "" {
+			m.updateOAuthTicketCredentials(ticketID, updated)
+		}
+		in.OAuthProvider = updated.Provider
+		in.OAuthClientID = updated.ClientID
+		in.OAuthTenant = updated.Tenant
+		in.OAuthRefreshToken = updated.RefreshToken
+		in.OAuthScope = updated.Scope
+		if !updated.ExpiresAt.IsZero() {
+			in.OAuthExpiresAt = updated.ExpiresAt.UTC().Format(time.RFC3339)
+		}
+		return updated, nil
+	}
+	// 3) 无 RefreshToken 但提供了未过期 AccessToken 时，按内联 Graph 令牌直接尝试
+	if tok := strings.TrimSpace(cred.AccessToken); tok != "" &&
+		!cred.ExpiresAt.IsZero() && now.Add(oauthTokenRefreshLeadTime).Before(cred.ExpiresAt) &&
+		isAccessTokenSuitableForProvider("graph", tok, cred.Scope) {
+		cred.GraphAccessToken = tok
+		cred.GraphScope = cred.Scope
+		cred.GraphExpiresAt = cred.ExpiresAt
+		return cred, nil
+	}
+	return nil, &OAuthError{
+		Code:           "missing_refresh_token",
+		Description:    "缺少有效的 OAuth2 Refresh Token，请重新登录授权",
+		ReauthRequired: true,
+	}
+}
+
+// SetOutlookOAuthBaseURLForTest 仅用于自动化测试覆盖 Microsoft OAuth2 端点地址，返回恢复函数
+func SetOutlookOAuthBaseURLForTest(base string) func() {
+	prev := outlookOAuthBaseURL
+	outlookOAuthBaseURL = strings.TrimRight(strings.TrimSpace(base), "/")
+	return func() {
+		outlookOAuthBaseURL = prev
+	}
+}
+
 // ---------- 交互式 Outlook OAuth2 授权协调（PKCE + 本地临时回调 & Device Code Flow） ----------
 
 // StartOutlookAuthInput 启动交互式微软 OAuth2 授权请求

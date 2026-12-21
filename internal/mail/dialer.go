@@ -39,6 +39,15 @@ var testHTTPSProxyRootCAs *x509.CertPool
 // testIMAPTLSRootCAs 仅供同包单测注入本地自签 IMAP TLS 测试证书池，生产运行态恒为 nil
 var testIMAPTLSRootCAs *x509.CertPool
 
+// SetIMAPTLSRootCAsForTest 仅供跨包自动化测试注入本地自签 IMAP TLS 测试根证书池，返回恢复函数
+func SetIMAPTLSRootCAsForTest(pool *x509.CertPool) func() {
+	prev := testIMAPTLSRootCAs
+	testIMAPTLSRootCAs = pool
+	return func() {
+		testIMAPTLSRootCAs = prev
+	}
+}
+
 // bufferedConn 保证 HTTP CONNECT 握手期间 bufio.Reader 预读的字节不丢失
 type bufferedConn struct {
 	net.Conn
