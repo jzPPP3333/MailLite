@@ -344,6 +344,7 @@ func findMatchingOutboundRecordTx(
 	accountID int64,
 	cleanMsgID string,
 	remoteUID uint32,
+	remoteID string,
 	senderKey string,
 	subject string,
 	textBody string,
@@ -402,7 +403,7 @@ func findMatchingOutboundRecordTx(
 
 	// 2. 兜底匹配：针对会彻底重写 Message-ID 的 SMTP 邮局，仅在“尚未绑定远端 UID/RemoteID 的本地临时出站记录”
 	//    中按收件人 + 主题 + 正文 + 附件标记 + 3 分钟时间窗执行 1-to-1 原地消费升级（绝不误吞已绑定记录或连发多封相同邮件）
-	if remoteUID == 0 || strings.TrimSpace(senderKey) == "" {
+	if (remoteUID == 0 && strings.TrimSpace(remoteID) == "") || strings.TrimSpace(senderKey) == "" {
 		return 0, 0, 0, "", 0, false
 	}
 	rows, err := tx.Query(`
@@ -544,6 +545,10 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 	remoteID := strings.TrimSpace(in.RemoteID)
 	deliveredTo := strings.TrimSpace(in.DeliveredTo)
 	cleanMsgID := NormalizeMessageID(in.MessageID)
+	direction := strings.ToLower(strings.TrimSpace(in.Direction))
+	if direction == "" {
+		direction = "inbound"
+	}
 
 	var storageUID int64
 	if transport == "graph" && remoteID != "" {
@@ -556,14 +561,16 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 		if err != sql.ErrNoRows {
 			return 0, false, err
 		}
-		// b) 同账号历史 IMAP 记录按 Internet-Message-ID 原地绑定升级为 Graph，阻断重复入库
+		// b) 同账号同方向历史 IMAP 记录按 Internet-Message-ID 原地绑定升级为 Graph，阻断重复入库且不误吞自发自收对端副本
 		if cleanMsgID != "" {
 			var legacyID int64
 			qErr := tx.QueryRow(`
 				SELECT id FROM messages
-				WHERE account_id = ? AND remote_id = '' AND LOWER(TRIM(message_id, '<> ')) = LOWER(?)
+				WHERE account_id = ? AND remote_id = ''
+				  AND COALESCE(LOWER(TRIM(direction)), 'inbound') = ?
+				  AND LOWER(TRIM(message_id, '<> ')) = LOWER(?)
 				ORDER BY id ASC LIMIT 1
-			`, in.AccountID, cleanMsgID).Scan(&legacyID)
+			`, in.AccountID, direction, cleanMsgID).Scan(&legacyID)
 			if qErr == nil {
 				if _, uErr := tx.Exec(`
 					UPDATE messages
@@ -639,10 +646,6 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 	if receivedAt.IsZero() {
 		receivedAt = time.Now().UTC()
 	}
-	direction := strings.TrimSpace(in.Direction)
-	if direction == "" {
-		direction = "inbound"
-	}
 	senderKey := ComputeConversationKey(direction, in.FromAddress, in.FromName, in.ToAddress)
 
 	// 出站邮件（Sent 同步回拉）按同账号 + direction='outbound' 去重合并：
@@ -655,6 +658,7 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 			in.AccountID,
 			cleanMsgID,
 			in.UID,
+			remoteID,
 			senderKey,
 			in.Subject,
 			in.TextBody,
