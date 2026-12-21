@@ -57,6 +57,7 @@ type Manager struct {
 	paused         bool
 	desktopManaged bool
 	notifyFn       func(notify.DesktopNotifyPayload)
+	graphFlagQueue GraphFlagQueue
 	bgWG           sync.WaitGroup
 
 	oauthMu           sync.Mutex
@@ -386,13 +387,41 @@ func (m *Manager) SyncAllNow(ctx context.Context, timeout time.Duration) {
 }
 
 // QueueFlagUpdate 将本地已读/未读、星标或删除变更异步回写至远端 IMAP 服务器
+// GraphFlagQueue 预留 Graph 远端 Flag 回写队列钩子：M2 接入 Microsoft Graph 后实现托管账号的远端已读/星标同步
+type GraphFlagQueue interface {
+	EnqueueFlagUpdate(targets []store.MessageFlagTarget, flag imap.Flag, add bool)
+}
+
+// SetGraphFlagQueue 注册 Microsoft Graph 远端 Flag 回写队列钩子（M2 接入）
+func (m *Manager) SetGraphFlagQueue(q GraphFlagQueue) {
+	m.mu.Lock()
+	m.graphFlagQueue = q
+	m.mu.Unlock()
+}
+
+// QueueFlagUpdate 将本地 Flag 变更分发到对应账号的 IMAP 回写队列；
+// Transport 为 graph 的远端邮件绝不交给 IMAP Worker（不产生无效 UID 操作），统一转交预留的 Graph 队列钩子
 func (m *Manager) QueueFlagUpdate(targets []store.MessageFlagTarget, flag imap.Flag, add bool) {
+	var graphTargets []store.MessageFlagTarget
 	m.mu.RLock()
-	defer m.mu.RUnlock()
 	for _, t := range targets {
+		if strings.EqualFold(strings.TrimSpace(t.Transport), "graph") {
+			graphTargets = append(graphTargets, t)
+			continue
+		}
+		if t.UID == 0 {
+			// 无远端 IMAP UID 的条目（无效占位/未同步）不得误发给 IMAP Worker
+			continue
+		}
 		if wk, ok := m.workers[t.AccountID]; ok {
 			wk.EnqueueFlagOp(t.Mailbox, t.UID, flag, add)
 		}
+	}
+	graphHook := m.graphFlagQueue
+	m.mu.RUnlock()
+
+	if len(graphTargets) > 0 && graphHook != nil {
+		graphHook.EnqueueFlagUpdate(graphTargets, flag, add)
 	}
 }
 

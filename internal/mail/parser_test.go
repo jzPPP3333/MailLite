@@ -8,7 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emersion/go-message"
+	gomail "github.com/emersion/go-message/mail"
 	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
 
 	"mailbox-hub/internal/store"
 )
@@ -119,8 +122,12 @@ func TestParseCatchAllFallbackRecipientHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseRawMessage failed: %v", err)
 	}
-	if parsed.ToAddress != "dev-sub09@catchall.example" {
-		t.Fatalf("expected X-Original-To fallback sub-address dev-sub09@catchall.example, got %q", parsed.ToAddress)
+	// RFC 5322 栈顶优先级修正后：Delivered-To(第 1 条栈顶记录) 高于 X-Original-To
+	if parsed.ToAddress != "master@gmail.com" {
+		t.Fatalf("expected Delivered-To top-priority recipient master@gmail.com, got %q", parsed.ToAddress)
+	}
+	if parsed.DeliveredTo != "master@gmail.com" {
+		t.Fatalf("expected trusted DeliveredTo master@gmail.com, got %q", parsed.DeliveredTo)
 	}
 	if parsed.OTPCode != "582910" {
 		t.Fatalf("expected OTP 582910, got %q", parsed.OTPCode)
@@ -680,5 +687,213 @@ func TestParseUnpaddedBase64AndLongQuotedPrintableOTP(t *testing.T) {
 	}
 	if parsedMixed.OTPCode != "736451" {
 		t.Fatalf("含裸 '=' 与附件的邮件尾部验证码丢失: got=%q, want=736451", parsedMixed.OTPCode)
+	}
+}
+
+func parseMailHeaderForTest(t *testing.T, raw string) gomail.Header {
+	t.Helper()
+	ent, err := message.Read(strings.NewReader(raw))
+	if err != nil {
+		t.Fatalf("message.Read 失败: %v", err)
+	}
+	mr := gomail.NewReader(ent)
+	return mr.Header
+}
+
+func TestExtractTrustedDeliveredTo_AntiSpoofing(t *testing.T) {
+	// 1. 栈顶真 MTA Delivered-To 优先，忽略底部伪造 Delivered-To 与更高优先级 X-Original-To
+	hdr := parseMailHeaderForTest(t, strings.Join([]string{
+		"From: Shop <notice@mybrand.io>",
+		"X-Original-To: admin@mybrand.io",
+		"Delivered-To: shop+us@mybrand.io",
+		"Delivered-To: ceo@mybrand.io",
+		"Subject: order",
+		"",
+		"body",
+	}, "\r\n"))
+	if got := ExtractTrustedDeliveredTo(hdr, "shop@mybrand.io", "mybrand.io"); got != "shop+us@mybrand.io" {
+		t.Fatalf("栈顶 Delivered-To 提取错误: got=%q want=shop+us@mybrand.io", got)
+	}
+	if got := ExtractTrustedDeliveredTo(hdr); got != "shop+us@mybrand.io" {
+		t.Fatalf("无 hints 时也应取首个栈顶结构化地址: got=%q", got)
+	}
+
+	// 2. 攻击者伪造引号显示名：绝不回退正则提取 vip@mybrand.io
+	spoofHdr := parseMailHeaderForTest(t, "Delivered-To: \"vip@mybrand.io\" <attacker@evil.com> (bad\x80)\r\nSubject: hi\r\n\r\nbody")
+	got := ExtractTrustedDeliveredTo(spoofHdr, "shop@mybrand.io", "mybrand.io")
+	if got == "vip@mybrand.io" || strings.Contains(got, "vip@mybrand.io") {
+		t.Fatalf("伪造显示名不应被回退提取: got=%q", got)
+	}
+	if got != "" {
+		t.Fatalf("恶意域外地址应被归属校验拒绝: got=%q", got)
+	}
+
+	// 2b. 显示名中伪造 catch-all 子地址并携带畸形字节时，同样仅结构化解析 .Address
+	aliasSpoof := parseMailHeaderForTest(t, "Delivered-To: \"alias@catchall.dev\" <evil@attacker.com> (bad\x80)\r\nSubject: hi\r\n\r\nbody")
+	if got := ExtractTrustedDeliveredTo(aliasSpoof, "alias@catchall.dev", "@catchall.dev"); got == "alias@catchall.dev" || strings.Contains(got, "alias@catchall.dev") {
+		t.Fatalf("不得从伪造显示名提取 alias@catchall.dev: got=%q", got)
+	}
+
+	// 3. Gmail 等公共邮局：仅允许 user+tag 匹配同一 local-part 前缀，拒绝他人同邮局账号
+	pmHdr := parseMailHeaderForTest(t, "Delivered-To: alice+alias@gmail.com\r\nSubject: hi\r\n\r\nbody")
+	if got := ExtractTrustedDeliveredTo(pmHdr, "alice@gmail.com"); got != "alice+alias@gmail.com" {
+		t.Fatalf("Gmail 加号子地址应归属 alice@gmail.com: got=%q", got)
+	}
+	bobHdr := parseMailHeaderForTest(t, "Delivered-To: bob@gmail.com\r\nSubject: hi\r\n\r\nbody")
+	if got := ExtractTrustedDeliveredTo(bobHdr, "alice@gmail.com"); got != "" {
+		t.Fatalf("公共邮局不得跨账号匹配 bob@gmail.com: got=%q", got)
+	}
+
+	// 4. 显式 catchall_domain 及其子域归属
+	catchSubHdr := parseMailHeaderForTest(t, "Delivered-To: devsub@mx.catchall.dev\r\nSubject: hi\r\n\r\nbody")
+	if got := ExtractTrustedDeliveredTo(catchSubHdr, "alias@catchall.dev", "catchall.dev"); got != "devsub@mx.catchall.dev" {
+		t.Fatalf("显式 catchall_domain 子域应被采信: got=%q", got)
+	}
+
+	// 5. 国际化域名经 idna.Lookup.ToASCII 归一化
+	idnHdr := parseMailHeaderForTest(t, "Delivered-To: user@münchen.example\r\nSubject: hi\r\n\r\nbody")
+	if got := ExtractTrustedDeliveredTo(idnHdr, "user@xn--mnchen-3ya.example"); got != "user@xn--mnchen-3ya.example" {
+		t.Fatalf("IDN 域名应归一化为 punycode: got=%q", got)
+	}
+
+	// 6. 信封头优先级 Delivered-To > Envelope-To > X-Forwarded-To > X-Original-To
+	orderHdr := parseMailHeaderForTest(t, strings.Join([]string{
+		"X-Original-To: xorig@mybrand.io",
+		"X-Forwarded-To: xfwd@mybrand.io",
+		"Envelope-To: env@mybrand.io",
+		"Subject: hi",
+		"",
+		"body",
+	}, "\r\n"))
+	if got := ExtractTrustedDeliveredTo(orderHdr, "shop@mybrand.io"); got != "env@mybrand.io" {
+		t.Fatalf("Envelope-To 应优先于 X-Forwarded-To/X-Original-To: got=%q", got)
+	}
+}
+
+func TestExtractFallbackRecipientStrictEnvelopeParsing(t *testing.T) {
+	hdr := parseMailHeaderForTest(t, "Delivered-To: \"alias@catchall.dev\" <evil@attacker.com> (bad\x80)\r\nEnvelope-To: real@envelope.example\r\nSubject: hi\r\n\r\nbody")
+	got := extractFallbackRecipient(hdr)
+	if strings.Contains(got, "alias@catchall.dev") {
+		t.Fatalf("信封头不得回退正则提取显示名: got=%q", got)
+	}
+	if got != "evil@attacker.com" {
+		t.Fatalf("应使用 net/mail 结构化 .Address 提取: got=%q", got)
+	}
+	// Delivered-To 缺失时按顺序回退 Envelope-To
+	hdr2 := parseMailHeaderForTest(t, "X-Original-To: xorig@example.com\r\nEnvelope-To: real@envelope.example\r\nSubject: hi\r\n\r\nbody")
+	if got := extractFallbackRecipient(hdr2); got != "real@envelope.example" {
+		t.Fatalf("Envelope-To 应优先于 X-Original-To: got=%q", got)
+	}
+}
+
+func TestBare8BitChineseHeaders_ChardetGB18030AndBig5(t *testing.T) {
+	gbSubject := "欢迎登录您的账户查看最新账单通知"
+	b5Subject := "繁體中文電子帳單與驗證碼通知"
+	b5ShortSubject := "繁體中文測試郵件通知"
+
+	gbBytes, err := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte(gbSubject))
+	if err != nil {
+		t.Fatalf("GB18030 编码失败: %v", err)
+	}
+	b5Bytes, err := traditionalchinese.Big5.NewEncoder().Bytes([]byte(b5Subject))
+	if err != nil {
+		t.Fatalf("Big5 编码失败: %v", err)
+	}
+	b5ShortBytes, err := traditionalchinese.Big5.NewEncoder().Bytes([]byte(b5ShortSubject))
+	if err != nil {
+		t.Fatalf("Big5 短句编码失败: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		raw  []byte
+		want string
+	}{
+		{"GB18030裸主题", gbBytes, gbSubject},
+		{"Big5裸主题", b5Bytes, b5Subject},
+		{"Big5极短裸主题", b5ShortBytes, b5ShortSubject},
+	}
+	for _, tc := range cases {
+		if got := decodeBytesWithCharsetHint(tc.raw, ""); got != tc.want {
+			t.Fatalf("[%s] decodeBytesWithCharsetHint 解码错误: got=%q want=%q", tc.name, got, tc.want)
+		}
+		if got := ensureUTF8(tc.raw); got != tc.want {
+			t.Fatalf("[%s] ensureUTF8 解码错误: got=%q want=%q", tc.name, got, tc.want)
+		}
+		if got := decodeFallbackHeader(string(tc.raw)); got != tc.want {
+			t.Fatalf("[%s] decodeFallbackHeader 解码错误: got=%q want=%q", tc.name, got, tc.want)
+		}
+		rawMsg := "From: Service <notice@example.com>\r\nSubject: " + string(tc.raw) + "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n您的验证码是 482913。\r\n"
+		parsed, pErr := ParseRawMessage([]byte(rawMsg), t.TempDir(), 1, 9, time.Now())
+		if pErr != nil {
+			t.Fatalf("[%s] ParseRawMessage 失败: %v", tc.name, pErr)
+		}
+		if parsed.Subject != tc.want {
+			t.Fatalf("[%s] 裸 8-bit 主题解析错误: got=%q want=%q", tc.name, parsed.Subject, tc.want)
+		}
+	}
+}
+
+func TestDecodeHTMLMetaCharsetAndWesternWindows1252Fallback(t *testing.T) {
+	gbHTML := `<html><head><meta charset="gbk"></head><body>您的账单已出，请及时处理。</body></html>`
+	gbBytes, _ := simplifiedchinese.GBK.NewEncoder().Bytes([]byte(gbHTML))
+	got := decodeBytesWithCharsetHint(gbBytes, "")
+	if !strings.Contains(got, "您的账单已出，请及时处理。") {
+		t.Fatalf("无 charset 声明的 HTML 应按 <meta charset=gbk> 解码: got=%q", got)
+	}
+	b5HTML := `<html><head><meta http-equiv="Content-Type" content="text/html; charset=big5"></head><body>繁體中文電子帳單與驗證碼通知</body></html>`
+	b5Bytes, _ := traditionalchinese.Big5.NewEncoder().Bytes([]byte(b5HTML))
+	gotB5 := decodeBytesWithCharsetHint(b5Bytes, "")
+	if !strings.Contains(gotB5, "繁體中文電子帳單與驗證碼通知") {
+		t.Fatalf("无 Content-Type 声明的 Big5 HTML 应按 meta 解码: got=%q", gotB5)
+	}
+
+	latin := []byte("Caf\xe9 r\xe9sum\xe9 \xa9 2024 \x80100")
+	wantLatin := "Café résumé © 2024 €100"
+	if got := ensureUTF8(latin); got != wantLatin {
+		t.Fatalf("西欧单字节应回退 Windows-1252 保留 ©/€/é: got=%q want=%q", got, wantLatin)
+	}
+	if got := decodeBytesWithCharsetHint(latin, ""); got != wantLatin {
+		t.Fatalf("decodeBytesWithCharsetHint 西欧回退错误: got=%q want=%q", got, wantLatin)
+	}
+}
+
+func TestParseRawMessagePopulatesTrustedDeliveredTo(t *testing.T) {
+	raw := strings.Join([]string{
+		"From: Shop <notice@mybrand.io>",
+		"To: undisclosed-recipients:;",
+		"Delivered-To: \"vip@mybrand.io\" <attacker@evil.com>",
+		"Delivered-To: shop+us@mybrand.io",
+		"X-Original-To: shop+us@mybrand.io",
+		"Subject: 您的账单",
+		"MIME-Version: 1.0",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"账单正文",
+	}, "\r\n")
+	parsed, err := ParseRawMessage([]byte(raw), t.TempDir(), 1, 12, time.Now(), "shop@mybrand.io", "mybrand.io")
+	if err != nil {
+		t.Fatalf("ParseRawMessage 失败: %v", err)
+	}
+	if parsed.DeliveredTo != "shop+us@mybrand.io" {
+		t.Fatalf("DeliveredTo 应取栈顶可信记录: got=%q", parsed.DeliveredTo)
+	}
+	// 恶意栈顶 + 可信 X-Original-To 时回落到 X-Original-To
+	raw2 := strings.Join([]string{
+		"From: Evil <attacker@evil.com>",
+		"Delivered-To: \"vip@mybrand.io\" <attacker@evil.com>",
+		"X-Original-To: shop+us@mybrand.io",
+		"Subject: hi",
+		"MIME-Version: 1.0",
+		"Content-Type: text/plain; charset=utf-8",
+		"",
+		"body",
+	}, "\r\n")
+	parsed2, err := ParseRawMessage([]byte(raw2), t.TempDir(), 1, 13, time.Now(), "shop@mybrand.io", "mybrand.io")
+	if err != nil {
+		t.Fatalf("ParseRawMessage #2 失败: %v", err)
+	}
+	if parsed2.DeliveredTo != "shop+us@mybrand.io" {
+		t.Fatalf("恶意栈顶应被拒绝并回落可信 X-Original-To: got=%q", parsed2.DeliveredTo)
 	}
 }
