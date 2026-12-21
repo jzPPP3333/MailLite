@@ -1,8 +1,8 @@
 import React, { startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import {
-  api, type Account, type ArchivedSummary, type Attachment, type ChannelThread,
-  type ChatBubbleMessage, type MessageSummary, type OTPBotSummary,
+  api, ApiRequestError, type Account, type ArchivedSummary, type Attachment, type ChannelThread,
+  type ChatBubbleMessage, type MessageSummary, type OutboxItemSummary, type OTPBotSummary,
   type OverviewCounts, type ProviderPreset, type SenderThread,
   type TGCategoryCounts, type TGCustomFolder, type TGCustomFolderInput,
   type TGListGroupSortMode, type TGPrefAction, type TGSceneKey,
@@ -62,6 +62,7 @@ import {
   type UnreadBannerSnapshot,
 } from './TelegramBubbleStream';
 import type { ComposeMode } from '../utils/mailReply';
+import type { ComposeUndoSnapshot } from './TelegramComposeModal';
 import type { OTPBotSubFilter } from './stream/TelegramBotComposer';
 import {
   TelegramChatList, type ActiveChatTarget, type TGFolderFilter, type TGViewMode,
@@ -442,6 +443,48 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [composeDefaultFromEmail, setComposeDefaultFromEmail] = useState<string | undefined>(undefined);
   const [composeDefaultFromName, setComposeDefaultFromName] = useState<string | undefined>(undefined);
   const [composeDefaultReplyTo, setComposeDefaultReplyTo] = useState<string | undefined>(undefined);
+  const [composeRestoredUndoSnapshot, setComposeRestoredUndoSnapshot] =
+    useState<ComposeUndoSnapshot | null>(null);
+
+  const [outboxToast, setOutboxToast] = useState<{
+    id: number;
+    message: string;
+    snapshot: ComposeUndoSnapshot | null;
+  } | null>(null);
+  const retainedOutboxToast = useRetainedValue(outboxToast);
+  const outboxToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearOutboxToastTimer = useCallback(() => {
+    if (outboxToastTimerRef.current) {
+      clearTimeout(outboxToastTimerRef.current);
+      outboxToastTimerRef.current = null;
+    }
+  }, []);
+
+  const showOutboxToast = useCallback(
+    (
+      id: number,
+      message: string,
+      snapshot: ComposeUndoSnapshot | null,
+      durationMs = 6000
+    ) => {
+      clearOutboxToastTimer();
+      setOutboxToast({ id, message, snapshot });
+      outboxToastTimerRef.current = setTimeout(() => {
+        outboxToastTimerRef.current = null;
+        setOutboxToast((prev) => (prev && prev.id === id ? null : prev));
+      }, durationMs);
+    },
+    [clearOutboxToastTimer]
+  );
+
+  const dismissOutboxToastById = useCallback(
+    (id: number) => {
+      clearOutboxToastTimer();
+      setOutboxToast((prev) => (prev && prev.id === id ? null : prev));
+    },
+    [clearOutboxToastTimer]
+  );
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [triageOpen, setTriageOpen] = useState(false);
@@ -484,6 +527,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   useEffect(() => {
     return () => {
       if (quickToastTimerRef.current) clearTimeout(quickToastTimerRef.current);
+      if (outboxToastTimerRef.current) clearTimeout(outboxToastTimerRef.current);
     };
   }, []);
 
@@ -1218,6 +1262,85 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     [activeChat, accountScopeId, roomAccountScopeId]
   );
 
+  const openComposeFromUndoSnapshot = useCallback((snap: ComposeUndoSnapshot) => {
+    setComposeMode(snap.mode);
+    setComposeDefaultTo(snap.to);
+    setComposeDefaultAccountId(snap.accountId);
+    setComposeInitialCc(snap.cc);
+    setComposeInitialSubject(snap.subject);
+    setComposeFallbackSubject('');
+    setComposeInitialBody(snap.body);
+    setComposeInitialFiles([]);
+    setComposeReplyToMsgId(snap.replyToMsgId);
+    setComposeForwardFromMsgId(snap.forwardFromMsgId);
+    setComposeForwardedAttachmentsHint(snap.forwardedAttachmentsHint);
+    setComposeInitialFeedbackVersion(null);
+    setComposeDefaultIdentityId(snap.identityId > 0 ? snap.identityId : undefined);
+    setComposeDefaultFromEmail(snap.fromEmail || undefined);
+    setComposeDefaultFromName(snap.fromName || undefined);
+    setComposeDefaultReplyTo(snap.replyTo || undefined);
+    setComposeRestoredUndoSnapshot(snap);
+    setComposeOpen(true);
+  }, []);
+
+  const handleOutboxQueued = useCallback(
+    (queued: OutboxItemSummary, snapshot: ComposeUndoSnapshot) => {
+      const deliverMs = new Date(queued.deliver_at).getTime();
+      const isScheduled = Number.isFinite(deliverMs) && deliverMs - Date.now() > 15000;
+      if (isScheduled) {
+        const d = new Date(deliverMs);
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mm = String(d.getMinutes()).padStart(2, '0');
+        showOutboxToast(
+          queued.id,
+          tr(`已设于 ${hh}:${mm} 定时发出`, `Scheduled for ${hh}:${mm}`),
+          snapshot,
+          8000
+        );
+      } else {
+        showOutboxToast(
+          queued.id,
+          tr('邮件正在发送（5 秒内可撤回）', 'Sending email (undo within 5s)'),
+          snapshot,
+          5500
+        );
+      }
+    },
+    [showOutboxToast, tr]
+  );
+
+  const handleOutboxUndo = useStableCallback(async () => {
+    if (!outboxToast) return;
+    const cur = outboxToast;
+    dismissOutboxToastById(cur.id);
+    try {
+      await api.cancelOutbox(cur.id);
+      if (cur.snapshot) {
+        openComposeFromUndoSnapshot(cur.snapshot);
+      } else {
+        showQuickToast(tr('已撤回发送', 'Send canceled'));
+      }
+    } catch (err: unknown) {
+      if (err instanceof ApiRequestError && err.status === 409) {
+        showQuickToast(tr('邮件已投递，无法撤回', 'Email already sent; cannot undo'), 4200);
+      } else {
+        showQuickToast(
+          err instanceof Error
+            ? err.message
+            : tr('撤回发送失败', 'Failed to cancel send'),
+          4200
+        );
+      }
+      streamCacheRef.current.clear();
+      loadOverview();
+      const curRuntime = runtimeRef.current;
+      curRuntime.loadThreads(true);
+      if (curRuntime.activeChat && !curRuntime.debouncedChatSearch) {
+        curRuntime.loadChatMessages(curRuntime.activeChat, true, 0, true).catch(() => null);
+      }
+    }
+  });
+
   const senderNavTargets = useMemo<ActiveChatTarget[]>(() => {
     const toSenderTarget = (s: SenderThread): ActiveChatTarget => ({
       kind: 'sender',
@@ -1471,6 +1594,33 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           historyRefreshTimerRef.current = null;
           runtimeRef.current.loadThreads(true);
         }, 2500);
+      }
+    },
+    onOutboxUpdated: (payload) => {
+      if (payload.status === 'sent') {
+        dismissOutboxToastById(payload.id);
+        streamCacheRef.current.clear();
+        loadOverview();
+        const cur = runtimeRef.current;
+        cur.loadThreads(true);
+        if (cur.activeChat && !cur.debouncedChatSearch) {
+          cur.loadChatMessages(cur.activeChat, true, 0, true).catch(() => null);
+        }
+        showQuickToast(tr('邮件已发送', 'Email sent'), 3200);
+      } else if (payload.status === 'failed') {
+        dismissOutboxToastById(payload.id);
+        const reason = payload.error || payload.last_error || '';
+        showQuickToast(
+          reason
+            ? tr(`邮件发送失败：${reason}`, `Failed to send email: ${reason}`)
+            : tr('邮件发送失败', 'Failed to send email'),
+          5000
+        );
+        streamCacheRef.current.clear();
+        loadOverview();
+        runtimeRef.current.loadThreads(true);
+      } else if (payload.status === 'canceled') {
+        dismissOutboxToastById(payload.id);
       }
     },
     onNewMessage: (incoming) => {
@@ -2923,6 +3073,44 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
       <div className="fixed inset-x-0 bottom-5 z-50 flex justify-center pointer-events-none px-4">
         <AnimatedFloatingPresence
+          show={Boolean(outboxToast)}
+          kind="toast-bottom"
+          className="pointer-events-auto desktop-no-drag"
+        >
+          <div className="px-4 py-2.5 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-2xl flex items-center gap-3 max-w-[92vw]">
+            <span className="truncate">
+              {outboxToast?.message ?? retainedOutboxToast?.message}
+            </span>
+            {(outboxToast ?? retainedOutboxToast) ? (
+              <button
+                type="button"
+                onClick={() => void handleOutboxUndo()}
+                className="mh-pressable shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-tg-accent hover:bg-tg-accent-hover text-white font-semibold cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>{tr('撤销', 'Undo')}</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => {
+                clearOutboxToastTimer();
+                setOutboxToast(null);
+              }}
+              className="mh-pressable p-0.5 rounded-full text-white/60 hover:text-white cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </AnimatedFloatingPresence>
+      </div>
+
+      <div
+        className={`fixed inset-x-0 z-50 flex justify-center pointer-events-none px-4 ${
+          outboxToast ? 'bottom-18' : 'bottom-5'
+        }`}
+      >
+        <AnimatedFloatingPresence
           show={Boolean(undoToast)}
           kind="toast-bottom"
           className="pointer-events-auto desktop-no-drag"
@@ -2950,7 +3138,11 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
       <div
         className={`fixed inset-x-0 z-50 flex justify-center pointer-events-none px-4 transition-[bottom] duration-250 ease-out ${
-          undoToast ? 'bottom-18' : 'bottom-5'
+          outboxToast && undoToast
+            ? 'bottom-30'
+            : outboxToast || undoToast
+            ? 'bottom-18'
+            : 'bottom-5'
         }`}
       >
         <AnimatedFloatingPresence
@@ -3029,8 +3221,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             defaultFromEmail={composeDefaultFromEmail}
             defaultFromName={composeDefaultFromName}
             defaultReplyTo={composeDefaultReplyTo}
+            restoredUndoSnapshot={composeRestoredUndoSnapshot}
             onClose={() => {
               setComposeOpen(false);
+              setComposeRestoredUndoSnapshot(null);
               setComposeMode('compose');
               setComposeInitialCc('');
               setComposeInitialSubject('');
@@ -3047,6 +3241,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
               setComposeDefaultReplyTo(undefined);
             }}
             onSent={handleSentMessage}
+            onQueued={handleOutboxQueued}
           />
         </Suspense>
       )}

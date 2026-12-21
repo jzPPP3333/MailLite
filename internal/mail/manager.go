@@ -58,6 +58,7 @@ type Manager struct {
 	desktopManaged bool
 	notifyFn       func(notify.DesktopNotifyPayload)
 	graphFlagQueue GraphFlagQueue
+	outboxWorker   *outboxWorker
 	bgWG           sync.WaitGroup
 
 	oauthMu           sync.Mutex
@@ -155,6 +156,7 @@ func NewManager(st *store.Store, hub *notify.Hub, attachmentsDir string) *Manage
 		}
 	})
 	m.graphFlagQueue = newGraphFlagQueue(m)
+	m.outboxWorker = newOutboxWorker(m)
 	return m
 }
 
@@ -166,10 +168,13 @@ func (m *Manager) AttachmentsDir() string {
 	return m.attachmentsDir
 }
 
-// Start 启动所有已启用邮箱账号的后台监听协程
+// Start 启动所有已启用邮箱账号的后台监听协程，并恢复 outbox 待发投递引擎
 func (m *Manager) Start() error {
 	accounts, err := m.store.ListAccounts()
 	if err != nil {
+		return err
+	}
+	if err := m.resetAndStartOutboxWorker(); err != nil {
 		return err
 	}
 	for _, acc := range accounts {
@@ -191,6 +196,10 @@ func (m *Manager) Stop() {
 	}
 	m.workers = make(map[int64]*AccountWorker)
 	m.mu.Unlock()
+
+	if m.outboxWorker != nil {
+		m.outboxWorker.Stop()
+	}
 
 	var wg sync.WaitGroup
 	for _, w := range list {

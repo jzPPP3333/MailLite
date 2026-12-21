@@ -200,7 +200,7 @@ func (s *Store) Close() error {
 	return firstErr
 }
 
-const currentSchemaVersion = 3
+const currentSchemaVersion = 4
 
 type schemaMigration struct {
 	version int
@@ -213,6 +213,7 @@ var schemaMigrations = []schemaMigration{
 	{version: 1, name: "v1 baseline schema and legacy compatibility", up: (*Store).migrateV1},
 	{version: 2, name: "v1.4.0-M1 dual-track remote id and account settings", up: (*Store).migrateV2},
 	{version: 3, name: "v1.4.0-M3 account identities and smtp_username", up: (*Store).migrateV3},
+	{version: 4, name: "v1.4.0-M3 outbox_queue for undo send and send later", up: (*Store).migrateV4},
 }
 
 func (s *Store) migrate() error {
@@ -351,6 +352,44 @@ func (s *Store) migrateV3() error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交 v3 迁移事务失败: %w", err)
+	}
+	return nil
+}
+
+// migrateV4 在单个事务内幂等创建 outbox_queue 与待发索引并提交 PRAGMA user_version = 4
+func (s *Store) migrateV4() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启 v4 迁移事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`
+		CREATE TABLE IF NOT EXISTS outbox_queue (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			account_id INTEGER NOT NULL,
+			status TEXT NOT NULL DEFAULT 'pending',
+			deliver_at DATETIME NOT NULL,
+			encrypted_envelope TEXT NOT NULL,
+			attachment_meta TEXT NOT NULL DEFAULT '[]',
+			sent_message_id INTEGER NOT NULL DEFAULT 0,
+			last_error TEXT NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
+		);
+		CREATE INDEX IF NOT EXISTS idx_outbox_pending ON outbox_queue(deliver_at, id) WHERE status = 'pending';
+	`); err != nil {
+		return fmt.Errorf("创建 outbox_queue 表失败: %w", err)
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 4`); err != nil {
+		return fmt.Errorf("写入 v4 迁移版本号失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交 v4 迁移事务失败: %w", err)
 	}
 	return nil
 }

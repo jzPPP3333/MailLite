@@ -15,7 +15,9 @@ import {
   type Account,
   type Attachment,
   type MessageSummary,
+  type OutboxItemSummary,
   type OutgoingAttachmentInput,
+  type SendMailPayload,
 } from '../api/client';
 import { ComposeAttachmentStrip } from '../components/ComposeAttachmentStrip';
 import {
@@ -67,6 +69,24 @@ export {
   type ComposePresetState,
 };
 
+export interface ComposeUndoSnapshot {
+  mode: ComposeMode;
+  accountId: number;
+  identityId: number;
+  fromEmail: string;
+  fromName: string;
+  replyTo: string;
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  body: string;
+  files: File[];
+  replyToMsgId?: number;
+  forwardFromMsgId?: number;
+  forwardedAttachmentsHint?: Attachment[];
+}
+
 export interface TelegramComposeModalProps {
   open: boolean;
   accounts: Account[];
@@ -88,6 +108,8 @@ export interface TelegramComposeModalProps {
   defaultReplyTo?: string;
   onClose: () => void;
   onSent: (sent: MessageSummary) => void;
+  onQueued?: (queued: OutboxItemSummary, snapshot: ComposeUndoSnapshot) => void;
+  restoredUndoSnapshot?: ComposeUndoSnapshot | null;
 }
 
 export interface ComposeSenderOption {
@@ -391,6 +413,8 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   defaultReplyTo,
   onClose,
   onSent,
+  onQueued,
+  restoredUndoSnapshot = null,
 }) => {
   const { tr } = useI18n();
   const [sentJustFlew, setSentJustFlew] = useState(false);
@@ -422,6 +446,10 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [sending, setSending] = useState(false);
   const [errMsg, setErrMsg] = useState('');
+  const [scheduleChoice, setScheduleChoice] = useState<
+    'now' | '30m' | '1h' | 'tomorrow9' | 'custom'
+  >('now');
+  const [customSchedule, setCustomSchedule] = useState('');
   const retainedErrMsg = useRetainedValue(errMsg || null);
   const feedbackVersionState = useFeedbackVersionState(initialFeedbackVersion);
   const isFeedbackRecipient = extractEmailAddresses(to).some((addr) =>
@@ -693,6 +721,59 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         backdropRef.current.style.pointerEvents = '';
       }
       const myGen = ++loadGenRef.current;
+      if (restoredUndoSnapshot) {
+        const snap = restoredUndoSnapshot;
+        const resolvedSender = resolveComposeSenderOption(accounts, {
+          accountId: snap.accountId,
+          identityId: snap.identityId > 0 ? snap.identityId : undefined,
+          fromEmail: snap.fromEmail || undefined,
+          fromName: snap.fromName || undefined,
+          replyTo: snap.replyTo || undefined,
+        });
+        const restoredOpt = applyResolvedSender(resolvedSender, snap.accountId);
+        const restoredSig = normalizeSignatureForState(restoredOpt?.signature);
+        appliedSignatureRef.current = restoredSig;
+        setAppliedSignature(restoredSig);
+        setFromAccountId(snap.accountId);
+        setSelectedIdentityId(snap.identityId > 0 ? snap.identityId : 0);
+        setFromEmail(snap.fromEmail);
+        setFromName(snap.fromName);
+        setReplyTo(snap.replyTo);
+        setTo(snap.to);
+        setCc(snap.cc);
+        setBcc(snap.bcc);
+        setShowCc(Boolean(snap.cc.trim()));
+        setShowBcc(Boolean(snap.bcc.trim()));
+        setSubject(snap.subject);
+        setBody(snap.body);
+        const snapFiles = [...snap.files];
+        prevSavedFilesRef.current = snapFiles;
+        setFiles(snapFiles);
+        latestDraftStateRef.current = {
+          ...latestDraftStateRef.current,
+          mode: snap.mode,
+          fromAccountId: snap.accountId,
+          selectedIdentityId: snap.identityId,
+          fromEmail: snap.fromEmail,
+          fromName: snap.fromName,
+          replyTo: snap.replyTo,
+          to: snap.to,
+          cc: snap.cc,
+          bcc: snap.bcc,
+          subject: snap.subject,
+          body: snap.body,
+          files: snapFiles,
+        };
+        isDirtyRef.current = true;
+        pendingSaveRef.current = true;
+        hydratingFilesRef.current = false;
+        expectedHydratingCountRef.current = 0;
+        setRestoredDraft(true);
+        setErrMsg('');
+        setScheduleChoice('now');
+        setCustomSchedule('');
+        return;
+      }
       const incomingFiles =
         initialFiles && initialFiles.length > 0 ? [...initialFiles] : [];
       const cachedDraftFiles =
@@ -952,6 +1033,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     draftStorageKey,
     accounts,
     fromAccountId,
+    restoredUndoSnapshot,
     feedbackVersionState.applyExternalSelection,
   ]);
 
@@ -1099,7 +1181,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     });
   };
 
-  const nonInlineForwarded = (forwardedAttachmentsHint || []).filter(
+  const effectiveForwardedAttachmentsHint =
+    restoredUndoSnapshot?.forwardedAttachmentsHint ?? forwardedAttachmentsHint;
+  const nonInlineForwarded = (effectiveForwardedAttachmentsHint || []).filter(
     (a) => !a.is_inline
   );
 
@@ -1148,6 +1232,26 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     }
   };
 
+  const resolveScheduledDeliverAt = (): string | null | undefined => {
+    if (isFeedbackRecipient || scheduleChoice === 'now') return undefined;
+    const target = new Date();
+    if (scheduleChoice === '30m') {
+      target.setTime(target.getTime() + 30 * 60 * 1000);
+    } else if (scheduleChoice === '1h') {
+      target.setTime(target.getTime() + 60 * 60 * 1000);
+    } else if (scheduleChoice === 'tomorrow9') {
+      target.setDate(target.getDate() + 1);
+      target.setHours(9, 0, 0, 0);
+    } else {
+      if (!customSchedule) return null;
+      const parsed = new Date(customSchedule);
+      if (Number.isNaN(parsed.getTime())) return null;
+      target.setTime(parsed.getTime());
+    }
+    if (target.getTime() <= Date.now()) return null;
+    return target.toISOString();
+  };
+
   const submitMail = async () => {
     if (sending || sendingRef.current) return;
     if (!fromAccountId) {
@@ -1174,6 +1278,17 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     if (!effectiveSubject) {
       setErrMsg(tr('请填写邮件主题', 'Please enter an email subject'));
       subjectInputRef.current?.focus();
+      return;
+    }
+
+    const scheduledDeliverAt = onQueued ? resolveScheduledDeliverAt() : undefined;
+    if (scheduledDeliverAt === null) {
+      setErrMsg(
+        tr(
+          '请选择晚于当前时间的定时发送时间',
+          'Please choose a future send time'
+        )
+      );
       return;
     }
 
@@ -1206,7 +1321,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             }
           )
         : { subject: effectiveSubject, body };
-      const sent = await api.sendMail({
+      const payload: SendMailPayload = {
         account_id: fromAccountId,
         identity_id: selectedIdentityId > 0 ? selectedIdentityId : undefined,
         from_email: fromEmail.trim() || undefined,
@@ -1221,7 +1336,36 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         reply_to_msg_id: effectiveReplyToMsgId,
         forward_from_msg_id: forwardFromMsgId || undefined,
         attachments: atts.length > 0 ? atts : undefined,
-      });
+      };
+      const snapshot: ComposeUndoSnapshot = {
+        mode,
+        accountId: fromAccountId,
+        identityId: selectedIdentityId > 0 ? selectedIdentityId : 0,
+        fromEmail: fromEmail.trim(),
+        fromName: fromName.trim(),
+        replyTo: replyTo.trim(),
+        to: to.trim(),
+        cc: showCc ? cc : '',
+        bcc: showBcc ? bcc : '',
+        subject: outgoing.subject,
+        body: outgoing.body,
+        files: [...files],
+        replyToMsgId: effectiveReplyToMsgId,
+        forwardFromMsgId: forwardFromMsgId || undefined,
+        forwardedAttachmentsHint: effectiveForwardedAttachmentsHint,
+      };
+      let sent: MessageSummary | null = null;
+      let queued: OutboxItemSummary | null = null;
+      if (onQueued) {
+        queued = await api.enqueueOutbox({
+          ...payload,
+          ...(scheduledDeliverAt
+            ? { deliver_at: scheduledDeliverAt }
+            : { undo_window_sec: isFeedbackRecipient ? 0 : 5 }),
+        });
+      } else {
+        sent = await api.sendMail(payload);
+      }
 
       if (draftTimerRef.current) {
         clearTimeout(draftTimerRef.current);
@@ -1241,6 +1385,16 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       prevSavedFilesRef.current = [];
       setRestoredDraft(false);
 
+      if (onQueued && queued) {
+        sendingRef.current = false;
+        setSending(false);
+        if (!isFeedbackRecipient) {
+          onQueued(queued, snapshot);
+        }
+        onClose();
+        return;
+      }
+
       sentFlyingRef.current = true;
       setSentJustFlew(true);
       if (backdropRef.current) {
@@ -1257,7 +1411,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           sentFlyingRef.current = false;
           sendingRef.current = false;
           setSending(false);
-          onSent(sent);
+          if (sent) onSent(sent);
           onClose();
         }
       );
@@ -1792,23 +1946,67 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             </span>
           </div>
 
-          <button
-            ref={sendBtnRef}
-            type="submit"
-            disabled={sending}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 dark:bg-tg-accent dark:hover:bg-tg-accent-hover text-white text-xs font-semibold shadow-xs cursor-pointer disabled:opacity-60 mh-pressable"
-          >
-            {sending ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Send className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {sending
-                ? tr('发送中...', 'Sending...')
-                : tr('发送 (⌘↵)', 'Send (⌘↵)')}
-            </span>
-          </button>
+          <div className="flex items-center gap-2 min-w-0">
+            {onQueued && !isFeedbackRecipient ? (
+              <>
+                <select
+                  aria-label={tr('定时发送', 'Send later')}
+                  value={scheduleChoice}
+                  disabled={sending}
+                  onChange={(e) =>
+                    setScheduleChoice(
+                      e.target.value as
+                        | 'now'
+                        | '30m'
+                        | '1h'
+                        | 'tomorrow9'
+                        | 'custom'
+                    )
+                  }
+                  className="h-8 max-w-[170px] rounded-xl border border-slate-200 dark:border-tg-border bg-white dark:bg-tg-elevated px-2 text-[11px] text-slate-600 dark:text-tg-muted outline-none focus:border-blue-400 cursor-pointer disabled:opacity-60"
+                >
+                  <option value="now">
+                    {tr('立即发送（5 秒可撤回）', 'Send now (5s undo)')}
+                  </option>
+                  <option value="30m">{tr('30 分钟后', 'In 30 minutes')}</option>
+                  <option value="1h">{tr('1 小时后', 'In 1 hour')}</option>
+                  <option value="tomorrow9">
+                    {tr('明天 09:00', 'Tomorrow 09:00')}
+                  </option>
+                  <option value="custom">{tr('自定义时间…', 'Custom time…')}</option>
+                </select>
+                {scheduleChoice === 'custom' && (
+                  <input
+                    type="datetime-local"
+                    aria-label={tr('自定义定时时间', 'Custom send time')}
+                    value={customSchedule}
+                    disabled={sending}
+                    onChange={(e) => setCustomSchedule(e.target.value)}
+                    className="h-8 max-w-[180px] rounded-xl border border-slate-200 dark:border-tg-border bg-white dark:bg-tg-elevated px-2 text-[11px] text-slate-600 dark:text-tg-muted outline-none focus:border-blue-400 disabled:opacity-60"
+                  />
+                )}
+              </>
+            ) : null}
+            <button
+              ref={sendBtnRef}
+              type="submit"
+              disabled={sending}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 dark:bg-tg-accent dark:hover:bg-tg-accent-hover text-white text-xs font-semibold shadow-xs cursor-pointer disabled:opacity-60 mh-pressable shrink-0"
+            >
+              {sending ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {sending
+                  ? tr('发送中...', 'Sending...')
+                  : onQueued && scheduleChoice !== 'now' && !isFeedbackRecipient
+                  ? tr('定时发送', 'Schedule Send')
+                  : tr('发送 (⌘↵)', 'Send (⌘↵)')}
+              </span>
+            </button>
+          </div>
         </div>
       </form>
     </div>
