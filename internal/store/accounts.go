@@ -57,6 +57,12 @@ type OAuthCredentials struct {
 	Scope        string    `json:"scope,omitempty"`
 	ExpiresAt    time.Time `json:"expires_at,omitempty"`
 	UpdatedAt    time.Time `json:"updated_at,omitempty"`
+
+	// Microsoft Entra v2.0 下 outlook.office.com（IMAP/SMTP）与 graph.microsoft.com 受众互斥，
+	// 独立缓存 Graph 受众访问令牌，避免与 IMAP 的 AccessToken 互相覆盖。
+	GraphAccessToken string    `json:"graph_access_token,omitempty"`
+	GraphScope       string    `json:"graph_scope,omitempty"`
+	GraphExpiresAt   time.Time `json:"graph_expires_at,omitempty"`
 }
 
 // OAuthAccountMeta 保存仅含非敏感信息的 OAuth2 展示元数据（持久化于 accounts.oauth_meta）
@@ -253,6 +259,11 @@ func (s *Store) encryptOAuthCredentials(cred *OAuthCredentials) (encrypted strin
 		norm.TokenType = "Bearer"
 	}
 	norm.Scope = strings.TrimSpace(norm.Scope)
+	norm.GraphAccessToken = strings.TrimSpace(norm.GraphAccessToken)
+	norm.GraphScope = strings.TrimSpace(norm.GraphScope)
+	if !norm.GraphExpiresAt.IsZero() {
+		norm.GraphExpiresAt = norm.GraphExpiresAt.UTC()
+	}
 	if norm.RefreshToken == "" {
 		return "", "", errors.New("OAuth2 Refresh Token 不能为空")
 	}
@@ -503,8 +514,12 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 			clientID := strings.TrimSpace(in.OAuthClientID)
 			tenant := strings.TrimSpace(in.OAuthTenant)
 			secret := strings.TrimSpace(in.OAuthClientSecret)
+			provider := strings.TrimSpace(in.OAuthProvider)
 			if existing.EncryptedOAuth != "" {
 				if prev, dErr := s.DecryptAccountOAuth(existing); dErr == nil && prev != nil {
+					if provider == "" {
+						provider = prev.Provider
+					}
 					if clientID == "" {
 						clientID = prev.ClientID
 					}
@@ -517,7 +532,7 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 				}
 			}
 			cred := &OAuthCredentials{
-				Provider:     in.OAuthProvider,
+				Provider:     provider,
 				ClientID:     clientID,
 				ClientSecret: secret,
 				Tenant:       tenant,

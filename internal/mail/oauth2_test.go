@@ -6,11 +6,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -20,6 +22,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1740,5 +1743,483 @@ func TestOutlookLegacyWLIMAPScopeAndTransientCallbackRetry(t *testing.T) {
 	doneSnap, err := mgr.CompleteOutlookAuthCodeCallback(ctx, snap.FlowID, "retryable-auth-code")
 	if err != nil || doneSnap.Status != "authorized" || doneSnap.ResolvedEmail != "retry.ok@outlook.jp" {
 		t.Fatalf("网络恢复后重试同一 PKCE 会话应当成功，实际: %+v, err=%v", doneSnap, err)
+	}
+}
+
+func TestGoogleDesktopOAuthFlowRefreshAndTupleImportWithMockServer(t *testing.T) {
+	st, mgr, _ := setupMailOAuthTestEnv(t)
+	defer mgr.Stop()
+
+	clientID := "1234567890-abcdefghijklmnop.apps.googleusercontent.com"
+	clientSecret := "GOCSPX-test-google-secret"
+	initialRefreshToken := "1//0g-test-refresh-token-abcdefghij"
+
+	pkceChallenge := func(verifier string) string {
+		sum := sha256.Sum256([]byte(verifier))
+		return base64.RawURLEncoding.EncodeToString(sum[:])
+	}
+
+	var expectedChallenge atomic.Value
+	var tokenCalls atomic.Int32
+	var refreshCalls atomic.Int32
+	var lastRefreshForm atomic.Value
+
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/token" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.FormValue("client_id") != clientID || r.FormValue("client_secret") != clientSecret {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error":             "invalid_client",
+				"error_description": "bad client credentials",
+			})
+			return
+		}
+		callNo := tokenCalls.Add(1)
+		switch r.FormValue("grant_type") {
+		case "authorization_code":
+			verifier := r.FormValue("code_verifier")
+			if strings.TrimSpace(r.FormValue("code")) == "" || verifier == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_request", "error_description": "missing code or verifier"})
+				return
+			}
+			wantChallenge, _ := expectedChallenge.Load().(string)
+			if wantChallenge == "" || pkceChallenge(verifier) != wantChallenge {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant", "error_description": "pkce challenge mismatch"})
+				return
+			}
+			ru, _ := url.Parse(r.FormValue("redirect_uri"))
+			if ru == nil || ru.Path != "/oauth/callback" || ru.Hostname() != "127.0.0.1" {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "redirect_uri_mismatch", "error_description": "bad redirect"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token_type":    "Bearer",
+				"scope":         strings.Join(DefaultGoogleScopes(), " "),
+				"expires_in":    3600,
+				"access_token":  fmt.Sprintf("ya29.google-access-%d", callNo),
+				"refresh_token": "1//0g-rotated-auth-code-" + strconv.Itoa(int(callNo)),
+				"id_token":      buildFakeJWTWithEmail("gina@gmail.com"),
+			})
+		case "refresh_token":
+			refreshCalls.Add(1)
+			lastRefreshForm.Store(r.PostForm.Encode())
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token_type":    "Bearer",
+				"scope":         r.FormValue("scope"),
+				"expires_in":    3600,
+				"access_token":  fmt.Sprintf("ya29.google-refreshed-%d", callNo),
+				"refresh_token": fmt.Sprintf("1//0g-rotated-refresh-%d", callNo),
+			})
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "unsupported_grant_type"})
+		}
+	}))
+	defer mockSrv.Close()
+
+	restoreGoogleBase := SetGoogleOAuthBaseURLForTest(mockSrv.URL)
+	defer restoreGoogleBase()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. 缺少 Client Secret 时必须返回清晰中文错误
+	if _, err := mgr.StartGoogleOAuthFlow(ctx, StartGoogleAuthInput{
+		ClientID:  clientID,
+		ProxyMode: "direct",
+	}); err == nil || !strings.Contains(err.Error(), "Client Secret") {
+		t.Fatalf("缺少 Client Secret 应返回明确错误，got %v", err)
+	}
+
+	// 2. 启动 PKCE 浏览器授权流程并通过本地 127.0.0.1:port/oauth/callback 回跳
+	snap, err := mgr.StartGoogleOAuthFlow(ctx, StartGoogleAuthInput{
+		Email:        "gina@gmail.com",
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		ProxyMode:    "direct",
+	})
+	if err != nil {
+		t.Fatalf("StartGoogleOAuthFlow 失败: %v", err)
+	}
+	if snap == nil || snap.Status != "pending" || snap.AuthURL == "" || snap.RedirectURI == "" {
+		t.Fatalf("unexpected google snapshot: %+v", snap)
+	}
+	authURL, err := url.Parse(snap.AuthURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(snap.AuthURL, mockSrv.URL+"/o/oauth2/auth?") {
+		t.Fatalf("AuthURL 应基于 google.Endpoint 路径并使用测试覆盖地址: %s", snap.AuthURL)
+	}
+	q := authURL.Query()
+	if q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" || q.Get("state") == "" {
+		t.Fatalf("AuthURL 缺少 PKCE 参数: %s", snap.AuthURL)
+	}
+	if !strings.Contains(q.Get("scope"), ScopeGmailFull) || q.Get("access_type") != "offline" || q.Get("prompt") != "consent" {
+		t.Fatalf("AuthURL 缺少 Gmail/offline/consent 参数: %s", snap.AuthURL)
+	}
+	if !strings.HasPrefix(snap.RedirectURI, "http://127.0.0.1:") || !strings.HasSuffix(snap.RedirectURI, "/oauth/callback") {
+		t.Fatalf("Google redirect_uri 应为 127.0.0.1 随机端口 /oauth/callback: %s", snap.RedirectURI)
+	}
+	expectedChallenge.Store(q.Get("code_challenge"))
+
+	cbResp, err := http.Get(snap.RedirectURI + "?code=gcode-123&state=" + url.QueryEscape(q.Get("state")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cbBody, _ := io.ReadAll(cbResp.Body)
+	_ = cbResp.Body.Close()
+	if cbResp.StatusCode != http.StatusOK || !strings.Contains(string(cbBody), "授权成功") {
+		t.Fatalf("Google 本地回调异常 status=%d body=%s", cbResp.StatusCode, string(cbBody))
+	}
+	got, err := mgr.GetGoogleOAuthFlow(snap.FlowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "authorized" || got.OAuthTicket == "" || got.ResolvedEmail != "gina@gmail.com" {
+		t.Fatalf("Google 回调后快照不符合预期: %+v", got)
+	}
+	ticketCred, email, err := mgr.PeekOAuthTicket(got.OAuthTicket)
+	if err != nil || email != "gina@gmail.com" {
+		t.Fatalf("PeekOAuthTicket 失败: cred=%+v email=%q err=%v", ticketCred, email, err)
+	}
+	if ticketCred.Provider != "google" || ticketCred.ClientID != clientID || ticketCred.ClientSecret != clientSecret ||
+		!strings.HasPrefix(ticketCred.RefreshToken, "1//0g-rotated-auth-code-") || !strings.HasPrefix(ticketCred.AccessToken, "ya29.google-access-") {
+		t.Fatalf("Google 票据凭证字段异常: %+v", ticketCred)
+	}
+
+	// 3. 手动粘贴回调 URL 完成 PKCE 换票
+	snap2, err := mgr.StartGoogleOAuthFlow(ctx, StartGoogleAuthInput{
+		Email:        "gina@gmail.com",
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		ProxyMode:    "direct",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u2, _ := url.Parse(snap2.AuthURL)
+	expectedChallenge.Store(u2.Query().Get("code_challenge"))
+	manualSnap, err := mgr.CompleteGoogleAuthCodeCallback(ctx, snap2.FlowID,
+		snap2.RedirectURI+"?code=gcode-manual&state="+url.QueryEscape(u2.Query().Get("state")))
+	if err != nil || manualSnap.Status != "authorized" || manualSnap.OAuthTicket == "" {
+		t.Fatalf("CompleteGoogleAuthCodeCallback 失败: snap=%+v err=%v", manualSnap, err)
+	}
+
+	// 4. 过期缓存 token 自动用 Google TokenSource 刷新并轮换 RefreshToken
+	disabled := false
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:             "gina@gmail.com",
+		Provider:          "gmail",
+		IMAPHost:          "imap.gmail.com",
+		IMAPPort:          993,
+		AuthType:          store.AuthTypeOAuth2,
+		OAuthProvider:     "google",
+		OAuthClientID:     clientID,
+		OAuthClientSecret: clientSecret,
+		OAuthRefreshToken: initialRefreshToken,
+		OAuthAccessToken:  "ya29.stale",
+		OAuthScope:        strings.Join(DefaultGoogleScopes(), " "),
+		OAuthExpiresAt:    time.Now().Add(30 * time.Second).UTC().Format(time.RFC3339),
+		ProxyMode:         "direct",
+		Enabled:           &disabled,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount(google) 失败: %v", err)
+	}
+	tok, cred, err := mgr.GetValidOAuthAccessToken(ctx, acc, false)
+	if err != nil {
+		t.Fatalf("Google GetValidOAuthAccessToken 失败: %v", err)
+	}
+	if !strings.HasPrefix(tok, "ya29.google-refreshed-") {
+		t.Fatalf("Google 刷新 token 异常: %q", tok)
+	}
+	if cred.Provider != "google" || cred.ClientID != clientID || cred.ClientSecret != clientSecret ||
+		!strings.HasPrefix(cred.RefreshToken, "1//0g-rotated-refresh-") {
+		t.Fatalf("Google 刷新后凭证字段异常: %+v", cred)
+	}
+	if refreshCalls.Load() < 1 {
+		t.Fatalf("应触发 Google refresh_token 请求")
+	}
+	if form, _ := lastRefreshForm.Load().(string); !strings.Contains(form, "client_secret=") || !strings.Contains(form, "scope=") {
+		t.Fatalf("Google 刷新请求应携带 client_secret 与 scope: %s", form)
+	}
+
+	// 5. 缺 Client Secret 的 Google 刷新应返回清晰错误
+	noSecretAcc, err := st.CreateAccount(store.AccountInput{
+		Email:             "nosecret@gmail.com",
+		Provider:          "gmail",
+		IMAPHost:          "imap.gmail.com",
+		IMAPPort:          993,
+		AuthType:          store.AuthTypeOAuth2,
+		OAuthProvider:     "google",
+		OAuthClientID:     clientID,
+		OAuthRefreshToken: initialRefreshToken,
+		OAuthAccessToken:  "ya29.stale",
+		OAuthScope:        ScopeGmailFull,
+		OAuthExpiresAt:    time.Now().Add(10 * time.Second).UTC().Format(time.RFC3339),
+		ProxyMode:         "direct",
+		Enabled:           &disabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mgr.GetValidOAuthAccessToken(ctx, noSecretAcc, false); err == nil || !strings.Contains(err.Error(), "Client Secret") {
+		t.Fatalf("缺 Client Secret 刷新应报中文错误，got %v", err)
+	}
+
+	// 6. 4/5 元组直接导入：识别 1// RefreshToken 与 GOCSPX- ClientSecret，并回退读取系统设置中的 Google 凭据
+	direct := store.AccountInput{
+		Email:             "tuple@gmail.com",
+		ProxyMode:         "direct",
+		OAuthClientID:     clientID,
+		OAuthClientSecret: clientSecret,
+		OAuthRefreshToken: "1//0g-tuple-refresh-token-abcdefghijkl",
+	}
+	resolved, err := mgr.ResolveOAuthCredentialsFromInput(ctx, &direct, false)
+	if err != nil {
+		t.Fatalf("4/5 元组直接导入解析失败: %v", err)
+	}
+	if resolved.Provider != "google" || direct.OAuthProvider != "google" || direct.OAuthClientSecret != clientSecret ||
+		!strings.HasPrefix(direct.OAuthAccessToken, "ya29.google-refreshed-") {
+		t.Fatalf("4/5 元组导入结果异常: resolved=%+v in=%+v", resolved, direct)
+	}
+
+	if err := st.SaveSettings(store.SystemSettings{
+		GoogleClientID:     clientID,
+		GoogleClientSecret: clientSecret,
+	}); err != nil {
+		t.Fatalf("SaveSettings Google 默认配置失败: %v", err)
+	}
+	fallbackInput := store.AccountInput{
+		Email:             "fallback@gmail.com",
+		ProxyMode:         "direct",
+		OAuthRefreshToken: "1//0g-fallback-refresh-token-abcdefghijkl",
+	}
+	resolvedFallback, err := mgr.ResolveOAuthCredentialsFromInput(ctx, &fallbackInput, false)
+	if err != nil {
+		t.Fatalf("Google 系统设置回退解析失败: %v", err)
+	}
+	if resolvedFallback.ClientID != clientID || resolvedFallback.ClientSecret != clientSecret || resolvedFallback.Provider != "google" {
+		t.Fatalf("Google 系统设置回退未生效: %+v", resolvedFallback)
+	}
+}
+
+func TestMicrosoftGraphAudienceIndependentCacheAndIMAPCoexistence(t *testing.T) {
+	st, mgr, _ := setupMailOAuthTestEnv(t)
+	defer mgr.Stop()
+
+	var mu sync.Mutex
+	var tokenCalls int
+	var lastRefreshToken string
+	var lastScope string
+	var graphRefreshCalls int
+	imapScope := ScopeOutlookIMAP + " offline_access"
+
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		mu.Lock()
+		tokenCalls++
+		callNo := tokenCalls
+		reqScope := r.FormValue("scope")
+		lastRefreshToken = r.FormValue("refresh_token")
+		lastScope = reqScope
+		isGraph := strings.Contains(reqScope, "graph.microsoft.com")
+		if isGraph {
+			graphRefreshCalls++
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.FormValue("grant_type") != "refresh_token" {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "unsupported_grant_type"})
+			return
+		}
+		if isGraph {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token_type":    "Bearer",
+				"scope":         reqScope,
+				"expires_in":    3600,
+				"access_token":  fmt.Sprintf("graph-access-%d", callNo),
+				"refresh_token": fmt.Sprintf("M.C5xx_graph_rt-%d", callNo),
+			})
+			return
+		}
+		if !strings.Contains(reqScope, "IMAP.AccessAsUser") {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_scope", "error_description": "AADSTS70011: invalid scope"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token_type":    "Bearer",
+			"scope":         reqScope,
+			"expires_in":    3600,
+			"access_token":  fmt.Sprintf("imap-access-%d", callNo),
+			"refresh_token": fmt.Sprintf("M.C5xx_imap_rt-%d", callNo),
+		})
+	}))
+	defer mockSrv.Close()
+
+	origBase := outlookOAuthBaseURL
+	outlookOAuthBaseURL = mockSrv.URL
+	defer func() { outlookOAuthBaseURL = origBase }()
+
+	disabled := false
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:             "dual.audience@outlook.com",
+		Provider:          "outlook",
+		IMAPHost:          "outlook.office365.com",
+		IMAPPort:          993,
+		AuthType:          store.AuthTypeOAuth2,
+		OAuthProvider:     "microsoft",
+		OAuthClientID:     "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+		OAuthTenant:       "common",
+		OAuthAccessToken:  "imap-stale",
+		OAuthRefreshToken: "M.C5xx_init_rt",
+		OAuthScope:        imapScope,
+		OAuthExpiresAt:    time.Now().Add(30 * time.Second).UTC().Format(time.RFC3339),
+		ProxyMode:         "direct",
+		Enabled:           &disabled,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	fetchCred := func() *store.OAuthCredentials {
+		t.Helper()
+		fresh, err := st.GetAccount(acc.ID)
+		if err != nil {
+			t.Fatalf("GetAccount 失败: %v", err)
+		}
+		c, err := st.DecryptAccountOAuth(fresh)
+		if err != nil {
+			t.Fatalf("DecryptAccountOAuth 失败: %v", err)
+		}
+		return c
+	}
+
+	// 1. 首次 IMAP 刷新
+	imapTok, _, err := mgr.GetValidOAuthAccessToken(ctx, acc, false)
+	if err != nil {
+		t.Fatalf("IMAP 刷新失败: %v", err)
+	}
+	cred1 := fetchCred()
+	if imapTok != "imap-access-1" || cred1.AccessToken != "imap-access-1" ||
+		cred1.RefreshToken != "M.C5xx_imap_rt-1" || cred1.GraphAccessToken != "" {
+		t.Fatalf("IMAP 刷新结果异常: tok=%q cred=%+v", imapTok, cred1)
+	}
+	imapExpiry := cred1.ExpiresAt
+
+	// 2. 首次 Graph 调用应使用已轮换 RefreshToken 与 Graph Scopes，并保留 IMAP 缓存不受影响
+	graphTok, refreshed, err := mgr.GetValidMicrosoftGraphAccessToken(ctx, acc, false)
+	if err != nil {
+		t.Fatalf("Graph 刷新失败: %v", err)
+	}
+	if !refreshed || graphTok != "graph-access-2" {
+		t.Fatalf("Graph 刷新结果异常: refreshed=%v tok=%q", refreshed, graphTok)
+	}
+	cred2 := fetchCred()
+	if cred2.GraphAccessToken != "graph-access-2" || cred2.RefreshToken != "M.C5xx_graph_rt-2" {
+		t.Fatalf("Graph 刷新持久化异常: %+v", cred2)
+	}
+	if cred2.AccessToken != "imap-access-1" || !cred2.ExpiresAt.Equal(imapExpiry) || cred2.Scope != imapScope {
+		t.Fatalf("Graph 刷新覆盖了 IMAP 受众缓存: %+v", cred2)
+	}
+	if !strings.Contains(cred2.GraphScope, ScopeMicrosoftGraphMailReadWrite) || !strings.Contains(cred2.GraphScope, "offline_access") {
+		t.Fatalf("GraphScope 缺少必要作用域: %q", cred2.GraphScope)
+	}
+	if !config.IsLite && !strings.Contains(cred2.GraphScope, ScopeMicrosoftGraphMailSend) {
+		t.Fatalf("Full 版 GraphScope 应包含 Mail.Send: %q", cred2.GraphScope)
+	}
+	if cred2.GraphExpiresAt.IsZero() || !cred2.GraphExpiresAt.After(time.Now().UTC()) {
+		t.Fatalf("GraphExpiresAt 无效: %v", cred2.GraphExpiresAt)
+	}
+	mu.Lock()
+	gotRT, gotScope := lastRefreshToken, lastScope
+	mu.Unlock()
+	if gotRT != "M.C5xx_imap_rt-1" {
+		t.Fatalf("Graph 刷新应复用已轮换 RefreshToken，got %q", gotRT)
+	}
+	if strings.Contains(gotScope, "outlook.office.com") || !strings.Contains(gotScope, "graph.microsoft.com") {
+		t.Fatalf("Graph 刷新作用域不应混入 IMAP 受众: %q", gotScope)
+	}
+
+	// 3. 双受众缓存命中均不再触发上游请求
+	mu.Lock()
+	callsAfterFirst := tokenCalls
+	mu.Unlock()
+	gCached, gRefreshed, err := mgr.GetValidMicrosoftGraphAccessToken(ctx, acc, false)
+	if err != nil || gRefreshed || gCached != "graph-access-2" {
+		t.Fatalf("Graph 缓存未命中: tok=%q refreshed=%v err=%v", gCached, gRefreshed, err)
+	}
+	iCached, _, err := mgr.GetValidOAuthAccessToken(ctx, acc, false)
+	if err != nil || iCached != "imap-access-1" {
+		t.Fatalf("IMAP 缓存未命中: tok=%q err=%v", iCached, err)
+	}
+	mu.Lock()
+	if tokenCalls != callsAfterFirst {
+		t.Fatalf("缓存命中不应触发上游刷新: before=%d after=%d", callsAfterFirst, tokenCalls)
+	}
+	mu.Unlock()
+
+	// 4. 强制刷新 IMAP 不抹除 Graph 缓存，且使用 Graph 轮换后的 RefreshToken
+	i3, _, err := mgr.GetValidOAuthAccessToken(ctx, acc, true)
+	if err != nil || i3 != "imap-access-3" {
+		t.Fatalf("强制 IMAP 刷新失败: tok=%q err=%v", i3, err)
+	}
+	cred3 := fetchCred()
+	if cred3.GraphAccessToken != "graph-access-2" || cred3.GraphScope != cred2.GraphScope ||
+		!cred3.GraphExpiresAt.Equal(cred2.GraphExpiresAt) || cred3.AccessToken != "imap-access-3" ||
+		cred3.RefreshToken != "M.C5xx_imap_rt-3" {
+		t.Fatalf("强制 IMAP 刷新后缓存状态异常: %+v", cred3)
+	}
+
+	// 5. 强制刷新 Graph 不抹除 IMAP 缓存
+	g4, gRefreshed4, err := mgr.GetValidMicrosoftGraphAccessToken(ctx, acc, true)
+	if err != nil || !gRefreshed4 || g4 != "graph-access-4" {
+		t.Fatalf("强制 Graph 刷新失败: tok=%q refreshed=%v err=%v", g4, gRefreshed4, err)
+	}
+	cred4 := fetchCred()
+	if cred4.AccessToken != "imap-access-3" || cred4.RefreshToken != "M.C5xx_graph_rt-4" ||
+		cred4.GraphAccessToken != "graph-access-4" {
+		t.Fatalf("强制 Graph 刷新后缓存状态异常: %+v", cred4)
+	}
+	mu.Lock()
+	if graphRefreshCalls != 2 {
+		t.Fatalf("Graph 刷新次数应为 2，got %d", graphRefreshCalls)
+	}
+	mu.Unlock()
+
+	// 6. 受众/IMAP 禁用错误识别
+	trueErrs := []error{
+		&OAuthError{Code: "invalid_scope", Description: "AADSTS70011: The provided value for the input parameter 'scope' is not valid."},
+		errors.New("AADSTS70011: invalid_scope"),
+		errors.New("IMAP access is disabled for this mailbox"),
+		errors.New("User is authenticated but not connected."),
+		&OAuthError{Code: "invalid_grant", Description: "IMAP protocol is disabled for tenant"},
+	}
+	for _, e := range trueErrs {
+		if !IsOAuthAudienceOrIMAPBlockedError(e) {
+			t.Fatalf("应识别为受众/IMAP 禁用错误: %v", e)
+		}
+	}
+	falseErrs := []error{
+		nil,
+		errors.New("invalid_grant AADSTS70008: refresh token revoked"),
+		&OAuthError{Code: "invalid_grant", Description: "refresh token expired"},
+	}
+	for _, e := range falseErrs {
+		if IsOAuthAudienceOrIMAPBlockedError(e) {
+			t.Fatalf("不应识别为受众/IMAP 禁用错误: %v", e)
+		}
 	}
 }

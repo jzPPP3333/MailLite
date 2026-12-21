@@ -45,10 +45,13 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	tgMasked := notify.MaskBotToken(cfg.TGBotToken)
 	apiMasked := maskAPIToken(cfg.APIToken)
 	// 脱敏敏感口令与推送/API/TOTP Key，留空不修改
+	googleSecretMasked := strings.TrimSpace(cfg.GoogleClientSecret) != ""
 	cfg.BarkURL = ""
 	cfg.TGBotToken = ""
 	cfg.APIToken = ""
 	cfg.TOTPSecret = ""
+	cfg.GoogleClientSecret = ""
+	cfg.HasGoogleClientSecret = googleSecretMasked
 	if config.IsLite {
 		cfg.TOTPEnabled = false
 	}
@@ -99,6 +102,13 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	next.TGBotToken = strings.TrimSpace(next.TGBotToken)
 	next.TGChatID = strings.TrimSpace(next.TGChatID)
 	next.OutlookClientID = strings.TrimSpace(next.OutlookClientID)
+	next.GoogleClientID = strings.TrimSpace(next.GoogleClientID)
+	next.GoogleClientSecret = strings.TrimSpace(next.GoogleClientSecret)
+	if next.GoogleClientSecret == "" {
+		next.GoogleClientSecret = oldCfg.GoogleClientSecret
+	} else if next.GoogleClientSecret == "CLEAR" {
+		next.GoogleClientSecret = ""
+	}
 	normTenant, tenantErr := store.ValidateOAuthTenant(next.OutlookTenant)
 	if tenantErr != nil {
 		writeError(w, http.StatusBadRequest, tenantErr.Error())
@@ -181,6 +191,8 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			next.TGBotEnabled = oldCfg.TGBotEnabled
 			next.OutlookClientID = oldCfg.OutlookClientID
 			next.OutlookTenant = oldCfg.OutlookTenant
+			next.GoogleClientID = oldCfg.GoogleClientID
+			next.GoogleClientSecret = oldCfg.GoogleClientSecret
 		}
 	} else if next.AccessPIN != oldCfg.AccessPIN {
 		next.SessionEpoch++
@@ -209,10 +221,13 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	totpReq := isTOTPRequired(next)
 	hasPIN := strings.TrimSpace(next.AccessPIN) != ""
 	respCfg := next
+	hasGoogleSecret := strings.TrimSpace(next.GoogleClientSecret) != ""
 	respCfg.BarkURL = ""
 	respCfg.TGBotToken = ""
 	respCfg.APIToken = ""
 	respCfg.TOTPSecret = ""
+	respCfg.GoogleClientSecret = ""
+	respCfg.HasGoogleClientSecret = hasGoogleSecret
 	if config.IsLite {
 		respCfg.TOTPEnabled = false
 	}

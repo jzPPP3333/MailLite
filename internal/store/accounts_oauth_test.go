@@ -196,3 +196,103 @@ func TestUpdateAccountPreservesConcurrentlyRotatedOAuthCredentials(t *testing.T)
 		t.Fatalf("patch tenant 未保留最新 RefreshToken: %+v", patchedCred)
 	}
 }
+
+func TestOAuthGraphAudienceCacheAndGoogleSettingsPersistence(t *testing.T) {
+	st := openOAuthStoreForTest(t)
+	disabled := false
+	acc, err := st.CreateAccount(AccountInput{
+		Email:             "graph.cache@outlook.com",
+		Provider:          "outlook",
+		IMAPHost:          "outlook.office365.com",
+		IMAPPort:          993,
+		AuthType:          AuthTypeOAuth2,
+		OAuthProvider:     "microsoft",
+		OAuthClientID:     "11111111-2222-3333-4444-555555555555",
+		OAuthTenant:       "common",
+		OAuthAccessToken:  "imap-access",
+		OAuthRefreshToken: "refresh-v1",
+		OAuthScope:        "https://outlook.office.com/IMAP.AccessAsUser.All offline_access",
+		OAuthExpiresAt:    time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		ProxyMode:         "direct",
+		Enabled:           &disabled,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+	graphExp := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
+	cred := &OAuthCredentials{
+		Provider:         "microsoft",
+		ClientID:         "11111111-2222-3333-4444-555555555555",
+		Tenant:           "common",
+		RefreshToken:     "refresh-v2",
+		AccessToken:      "imap-access-v2",
+		Scope:            "https://outlook.office.com/IMAP.AccessAsUser.All offline_access",
+		ExpiresAt:        time.Now().Add(time.Hour).UTC().Truncate(time.Second),
+		GraphAccessToken: "graph-access-v1",
+		GraphScope:       "https://graph.microsoft.com/Mail.ReadWrite offline_access",
+		GraphExpiresAt:   graphExp,
+		UpdatedAt:        time.Now().UTC(),
+	}
+	if err := st.SaveAccountOAuth(acc.ID, cred); err != nil {
+		t.Fatalf("SaveAccountOAuth 失败: %v", err)
+	}
+	fresh1, err := st.GetAccount(acc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec1, err := st.DecryptAccountOAuth(fresh1)
+	if err != nil {
+		t.Fatalf("DecryptAccountOAuth 失败: %v", err)
+	}
+	if dec1.GraphAccessToken != "graph-access-v1" || dec1.GraphScope != cred.GraphScope || !dec1.GraphExpiresAt.Equal(graphExp) {
+		t.Fatalf("Graph 受众缓存未持久化: %+v", dec1)
+	}
+
+	// 仅修改备注/租户不得覆盖双受众缓存
+	patched, err := st.UpdateAccount(acc.ID, AccountInput{
+		Email:       acc.Email,
+		DisplayName: "Patched",
+		Provider:    acc.Provider,
+		IMAPHost:    acc.IMAPHost,
+		IMAPPort:    acc.IMAPPort,
+		AuthType:    AuthTypeOAuth2,
+		OAuthTenant: "organizations",
+		ProxyMode:   "direct",
+		Enabled:     &disabled,
+	})
+	if err != nil {
+		t.Fatalf("UpdateAccount 失败: %v", err)
+	}
+	dec2, err := st.DecryptAccountOAuth(patched)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec2.Tenant != "organizations" || dec2.AccessToken != "imap-access-v2" ||
+		dec2.GraphAccessToken != "graph-access-v1" || dec2.GraphScope != cred.GraphScope ||
+		!dec2.GraphExpiresAt.Equal(graphExp) {
+		t.Fatalf("UpdateAccount 丢失 Graph 受众缓存或 IMAP 缓存: %+v", dec2)
+	}
+
+	// Google Client Secret 必须加密落库且 GetSettings 返回 has_google_client_secret
+	cfg := DefaultSettings()
+	cfg.GoogleClientID = " 123456.apps.googleusercontent.com "
+	cfg.GoogleClientSecret = "GOCSPX-super-secret-value"
+	if err := st.SaveSettings(cfg); err != nil {
+		t.Fatalf("SaveSettings 失败: %v", err)
+	}
+	var raw string
+	if err := st.readDB.QueryRow(`SELECT value FROM settings WHERE key = 'system'`).Scan(&raw); err != nil {
+		t.Fatalf("读取原始 settings 失败: %v", err)
+	}
+	if strings.Contains(raw, "GOCSPX-super-secret-value") {
+		t.Fatalf("Google Client Secret 不应明文落库")
+	}
+	got, err := st.GetSettings()
+	if err != nil {
+		t.Fatalf("GetSettings 失败: %v", err)
+	}
+	if got.GoogleClientID != "123456.apps.googleusercontent.com" ||
+		got.GoogleClientSecret != "GOCSPX-super-secret-value" || !got.HasGoogleClientSecret {
+		t.Fatalf("GetSettings 未正确解密 Google 配置: %+v", got)
+	}
+}

@@ -59,6 +59,35 @@ func (s *Server) prepareAccountOAuthInput(r *http.Request, in *store.AccountInpu
 			in.AuthType = store.AuthTypeOAuth2
 		}
 		settings, _ := s.store.GetSettings()
+		provider := strings.ToLower(strings.TrimSpace(in.OAuthProvider))
+		isGoogle := provider == "google" || provider == "gmail" ||
+			mail.IsGoogleClientID(in.OAuthClientID) ||
+			mail.IsGoogleClientSecret(in.OAuthClientSecret) ||
+			mail.IsGoogleRefreshToken(in.OAuthRefreshToken) ||
+			((strings.EqualFold(strings.TrimSpace(in.Provider), "gmail") || strings.EqualFold(strings.TrimSpace(in.Provider), "google")) &&
+				strings.EqualFold(strings.TrimSpace(in.AuthType), store.AuthTypeOAuth2)) ||
+			(existing != nil && strings.TrimSpace(in.OAuthProvider) == "" &&
+				(strings.EqualFold(strings.TrimSpace(existing.OAuthProvider), "google") || mail.IsGoogleClientID(existing.OAuthClientID)))
+		if isGoogle {
+			in.OAuthProvider = "google"
+			if strings.TrimSpace(in.OAuthClientID) == "" {
+				if existing != nil && strings.TrimSpace(existing.OAuthClientID) != "" {
+					in.OAuthClientID = strings.TrimSpace(existing.OAuthClientID)
+				} else {
+					in.OAuthClientID = strings.TrimSpace(settings.GoogleClientID)
+				}
+			}
+			if strings.TrimSpace(in.OAuthClientSecret) == "" {
+				in.OAuthClientSecret = strings.TrimSpace(settings.GoogleClientSecret)
+			}
+			if strings.TrimSpace(in.OAuthClientID) == "" {
+				return "", fmt.Errorf("Google OAuth2 模式需要填写 Google OAuth Client ID（形如 xxxx.apps.googleusercontent.com，可在表单或系统设置中保存）")
+			}
+			if strings.TrimSpace(in.OAuthClientSecret) == "" {
+				return "", fmt.Errorf("缺少 Google OAuth Client Secret：Google Desktop OAuth2 必须提供自建 GCP 应用的 Client Secret（通常以 GOCSPX- 开头），请在 Google OAuth 面板或系统设置中填写，或改用 16 位应用专用密码")
+			}
+			return "", nil
+		}
 		if strings.TrimSpace(in.OAuthClientID) == "" {
 			if existing != nil && strings.TrimSpace(existing.OAuthClientID) != "" {
 				in.OAuthClientID = existing.OAuthClientID
@@ -86,6 +115,9 @@ func (s *Server) prepareAccountOAuthInput(r *http.Request, in *store.AccountInpu
 
 func (s *Server) rememberDefaultOutlookClientIfEmpty(acc *store.Account) {
 	if acc == nil || acc.AuthType != store.AuthTypeOAuth2 || strings.TrimSpace(acc.OAuthClientID) == "" {
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(acc.OAuthProvider), "google") || mail.IsGoogleClientID(acc.OAuthClientID) {
 		return
 	}
 	// 内置免注册公共兼容 Client ID（Thunderbird）仅用于交互式个人登录兜底，绝不写入系统全局默认设置，
@@ -182,6 +214,8 @@ func (s *Server) handleBatchImportAccounts(w http.ResponseWriter, r *http.Reques
 	if defaultTenant == "" {
 		defaultTenant = "common"
 	}
+	defaultGoogleClientID := strings.TrimSpace(settings.GoogleClientID)
+	defaultGoogleClientSecret := strings.TrimSpace(settings.GoogleClientSecret)
 
 	type itemFailure struct {
 		Line  string `json:"line"`
@@ -207,17 +241,46 @@ func (s *Server) handleBatchImportAccounts(w http.ResponseWriter, r *http.Reques
 		}
 		if parsed.isOAuth2 {
 			in.AuthType = store.AuthTypeOAuth2
-			in.OAuthProvider = "microsoft"
 			in.OAuthRefreshToken = parsed.refreshToken
 			in.OAuthClientID = parsed.clientID
-			if in.OAuthClientID == "" {
-				in.OAuthClientID = defaultClientID
+			isGoogleRow := strings.EqualFold(strings.TrimSpace(parsed.oauthProvider), "google") ||
+				mail.IsGoogleClientID(parsed.clientID) ||
+				mail.IsGoogleClientSecret(parsed.clientSecret) ||
+				mail.IsGoogleRefreshToken(parsed.refreshToken)
+			if isGoogleRow {
+				in.OAuthProvider = "google"
+				in.OAuthClientSecret = parsed.clientSecret
+				if in.OAuthClientID == "" {
+					in.OAuthClientID = defaultGoogleClientID
+				}
+				if in.OAuthClientSecret == "" {
+					in.OAuthClientSecret = defaultGoogleClientSecret
+				}
+				if in.OAuthClientID == "" {
+					failed = append(failed, itemFailure{
+						Line:  parsed.email,
+						Error: "Google OAuth2 需要 Client ID（*.apps.googleusercontent.com），请在行内提供或在系统设置中配置 Google Client ID",
+					})
+					continue
+				}
+				if in.OAuthClientSecret == "" {
+					failed = append(failed, itemFailure{
+						Line:  parsed.email,
+						Error: "Google OAuth2 需要 Client Secret（GOCSPX-...），请在行内提供或在系统设置中配置 Google Client Secret",
+					})
+					continue
+				}
+			} else {
+				in.OAuthProvider = "microsoft"
+				if in.OAuthClientID == "" {
+					in.OAuthClientID = defaultClientID
+				}
+				if in.OAuthClientID == "" {
+					// 2 列无显式 Client ID 的批量导入自动回落至公共兼容 Client ID，避免因全局未设默认而整行失败
+					in.OAuthClientID = mail.PublicCompatOutlookClientID
+				}
+				in.OAuthTenant = defaultTenant
 			}
-			if in.OAuthClientID == "" {
-				// 2 列无显式 Client ID 的批量导入自动回落至公共兼容 Client ID，避免因全局未设默认而整行失败
-				in.OAuthClientID = mail.PublicCompatOutlookClientID
-			}
-			in.OAuthTenant = defaultTenant
 		}
 		applyPresetDefaults(r.Context(), &in)
 
@@ -451,7 +514,9 @@ func applyPresetDefaults(ctx context.Context, in *store.AccountInput) {
 		}
 	}
 
-	if strings.EqualFold(strings.TrimSpace(in.AuthType), store.AuthTypeOAuth2) && preset.Provider == "custom" {
+	isGoogleOAuth := strings.EqualFold(strings.TrimSpace(in.OAuthProvider), "google") ||
+		mail.IsGoogleClientID(in.OAuthClientID) || mail.IsGoogleRefreshToken(in.OAuthRefreshToken)
+	if !isGoogleOAuth && strings.EqualFold(strings.TrimSpace(in.AuthType), store.AuthTypeOAuth2) && preset.Provider == "custom" {
 		// 企业自定义域名走 Microsoft OAuth2 时，优先检查是否为世纪互联中国区 MX，否则默认使用 Microsoft 365 全球统一 IMAP 网关
 		mxPreset := mail.ResolvePresetWithMX(ctx, in.Email)
 		if mxPreset.DetectedViaMX && mxPreset.Provider == "outlook" {
@@ -497,12 +562,14 @@ func applyPresetDefaults(ctx context.Context, in *store.AccountInput) {
 }
 
 type parsedBatchAccount struct {
-	email        string
-	secret       string
-	proxySpec    string
-	isOAuth2     bool
-	refreshToken string
-	clientID     string
+	email         string
+	secret        string
+	proxySpec     string
+	isOAuth2      bool
+	refreshToken  string
+	clientID      string
+	clientSecret  string
+	oauthProvider string
 }
 
 func looksLikeRefreshToken(s string) bool {
@@ -513,7 +580,7 @@ func looksLikeRefreshToken(s string) bool {
 	if mail.IsValidUUID(t) {
 		return false
 	}
-	if strings.HasPrefix(t, "M.") || strings.HasPrefix(t, "0.A") || strings.HasPrefix(t, "1.A") {
+	if strings.HasPrefix(t, "M.") || strings.HasPrefix(t, "0.A") || strings.HasPrefix(t, "1.A") || mail.IsGoogleRefreshToken(t) {
 		return true
 	}
 	return len(t) >= 48
@@ -526,30 +593,47 @@ func isUnambiguousStandaloneRefreshToken(email, s string) bool {
 	if len(t) < 24 || strings.ContainsAny(t, " \t\r\n") || strings.Contains(t, "://") || mail.IsValidUUID(t) {
 		return false
 	}
-	if strings.HasPrefix(t, "M.C") || strings.HasPrefix(t, "M.R") || strings.HasPrefix(t, "0.A") || strings.HasPrefix(t, "1.A") {
+	if strings.HasPrefix(t, "M.C") || strings.HasPrefix(t, "M.R") || strings.HasPrefix(t, "0.A") || strings.HasPrefix(t, "1.A") || mail.IsGoogleRefreshToken(t) {
 		return true
 	}
 	preset := mail.InferPreset(email)
 	return preset.Provider == "outlook" && len(t) >= 72
 }
 
-func extractOAuthFromWorkColumns(email string, work []string) (secret, refreshToken, clientID string, ok bool) {
+func extractOAuthFromWorkColumns(email string, work []string) (secret, refreshToken, clientID, clientSecret, provider string, ok bool) {
 	if len(work) == 0 {
-		return "", "", "", false
+		return "", "", "", "", "", false
 	}
 	if len(work) == 1 {
 		if isUnambiguousStandaloneRefreshToken(email, work[0]) {
-			return "", strings.TrimSpace(work[0]), "", true
+			prov := ""
+			if mail.IsGoogleRefreshToken(work[0]) {
+				prov = "google"
+			}
+			return "", strings.TrimSpace(work[0]), "", "", prov, true
 		}
-		return "", "", "", false
+		return "", "", "", "", "", false
 	}
 
+	googleClientIdx := -1
+	googleSecretIdx := -1
 	uuidIdx := -1
 	rtIdx := -1
 	for i, col := range work {
 		c := strings.TrimSpace(col)
+		if googleClientIdx < 0 && mail.IsGoogleClientID(c) {
+			googleClientIdx = i
+			continue
+		}
+		if googleSecretIdx < 0 && mail.IsGoogleClientSecret(c) {
+			googleSecretIdx = i
+			continue
+		}
 		if uuidIdx < 0 && mail.IsValidUUID(c) {
 			uuidIdx = i
+			continue
+		}
+		if googleClientIdx >= 0 && mail.IsGoogleClientID(c) {
 			continue
 		}
 		if rtIdx < 0 && looksLikeRefreshToken(c) {
@@ -557,10 +641,46 @@ func extractOAuthFromWorkColumns(email string, work []string) (secret, refreshTo
 			rtIdx = i
 		} else if rtIdx >= 0 && looksLikeRefreshToken(c) {
 			prev := strings.TrimSpace(work[rtIdx])
-			if (strings.HasPrefix(c, "M.") && !strings.HasPrefix(prev, "M.")) || len(c) > len(prev) {
+			if mail.IsGoogleRefreshToken(c) && !mail.IsGoogleRefreshToken(prev) {
+				rtIdx = i
+			} else if (strings.HasPrefix(c, "M.") && !strings.HasPrefix(prev, "M.")) || len(c) > len(prev) {
 				rtIdx = i
 			}
 		}
+	}
+	// 二次扫描：优先选择 Google Refresh Token（1// 前缀）
+	if googleClientIdx >= 0 || googleSecretIdx >= 0 {
+		for i, col := range work {
+			if mail.IsGoogleRefreshToken(col) {
+				rtIdx = i
+				break
+			}
+		}
+	}
+
+	if googleClientIdx >= 0 || googleSecretIdx >= 0 || (rtIdx >= 0 && mail.IsGoogleRefreshToken(work[rtIdx])) {
+		if rtIdx < 0 {
+			return "", "", "", "", "", false
+		}
+		cid := ""
+		if googleClientIdx >= 0 {
+			cid = strings.TrimSpace(work[googleClientIdx])
+		}
+		csec := ""
+		if googleSecretIdx >= 0 {
+			csec = strings.TrimSpace(work[googleSecretIdx])
+		}
+		for i, col := range work {
+			if i == rtIdx || i == googleClientIdx || i == googleSecretIdx {
+				continue
+			}
+			cand := strings.TrimSpace(col)
+			if cand != "" && !strings.Contains(cand, "@") && !mail.IsGoogleClientID(cand) && !mail.IsGoogleClientSecret(cand) && !looksLikeRefreshToken(cand) {
+				secret = cand
+				break
+			}
+		}
+		return secret, strings.TrimSpace(work[rtIdx]), cid, csec, "google", true
 	}
 
 	if rtIdx >= 0 && uuidIdx >= 0 && rtIdx != uuidIdx {
@@ -575,10 +695,10 @@ func extractOAuthFromWorkColumns(email string, work []string) (secret, refreshTo
 				break
 			}
 		}
-		return secret, strings.TrimSpace(work[rtIdx]), strings.TrimSpace(work[uuidIdx]), true
+		return secret, strings.TrimSpace(work[rtIdx]), strings.TrimSpace(work[uuidIdx]), "", "", true
 	}
 
-	// 未提供 UUID 列，但包含明确的独立微软 Refresh Token（如 email----pass----M.C5xx...）
+	// 未提供 UUID/Google ClientID 列，但包含明确的独立 Refresh Token（如 email----pass----M.C5xx...）
 	for i, col := range work {
 		if isUnambiguousStandaloneRefreshToken(email, col) {
 			for j, other := range work {
@@ -587,10 +707,10 @@ func extractOAuthFromWorkColumns(email string, work []string) (secret, refreshTo
 					break
 				}
 			}
-			return secret, strings.TrimSpace(col), "", true
+			return secret, strings.TrimSpace(col), "", "", "", true
 		}
 	}
-	return "", "", "", false
+	return "", "", "", "", "", false
 }
 
 func splitBatchColumns(trimmed string) []string {
@@ -624,6 +744,7 @@ func splitBatchColumns(trimmed string) []string {
 //   - email:pass:client_id:refresh_token[:proxy]
 //   - email:refresh_token:client_id[:proxy]
 //   - email:M.C5xx_refresh_token[:proxy]
+//
 // 仅在确凿命中 OAuth2 令牌时接管，绝不误拆含冒号的普通邮箱密码。
 func tryParseColonOAuthBatchLine(trimmed string) (parsedBatchAccount, bool) {
 	idxSpace := strings.IndexFunc(trimmed, unicode.IsSpace)
@@ -672,14 +793,16 @@ func tryParseColonOAuthBatchLine(trimmed string) (parsedBatchAccount, bool) {
 			work = append(work, s)
 		}
 	}
-	if sec, rt, cid, ok := extractOAuthFromWorkColumns(email, work); ok {
+	if sec, rt, cid, csec, prov, ok := extractOAuthFromWorkColumns(email, work); ok {
 		return parsedBatchAccount{
-			email:        email,
-			secret:       sec,
-			proxySpec:    proxySpec,
-			isOAuth2:     true,
-			refreshToken: rt,
-			clientID:     cid,
+			email:         email,
+			secret:        sec,
+			proxySpec:     proxySpec,
+			isOAuth2:      true,
+			refreshToken:  rt,
+			clientID:      cid,
+			clientSecret:  csec,
+			oauthProvider: prov,
 		}, true
 	}
 	return parsedBatchAccount{}, false
@@ -711,14 +834,16 @@ func parseBatchAccountLine(line string) parsedBatchAccount {
 			proxySpec = work[len(work)-1]
 			work = work[:len(work)-1]
 		}
-		if sec, rt, cid, ok := extractOAuthFromWorkColumns(email, work); ok {
+		if sec, rt, cid, csec, prov, ok := extractOAuthFromWorkColumns(email, work); ok {
 			return parsedBatchAccount{
-				email:        email,
-				secret:       sec,
-				proxySpec:    proxySpec,
-				isOAuth2:     true,
-				refreshToken: rt,
-				clientID:     cid,
+				email:         email,
+				secret:        sec,
+				proxySpec:     proxySpec,
+				isOAuth2:      true,
+				refreshToken:  rt,
+				clientID:      cid,
+				clientSecret:  csec,
+				oauthProvider: prov,
 			}
 		}
 	}

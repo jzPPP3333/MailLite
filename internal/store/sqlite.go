@@ -49,6 +49,9 @@ type SystemSettings struct {
 	SessionEpoch           int                  `json:"session_epoch"`
 	OutlookClientID        string               `json:"outlook_client_id"`
 	OutlookTenant          string               `json:"outlook_tenant"`
+	GoogleClientID         string               `json:"google_client_id,omitempty"`
+	GoogleClientSecret     string               `json:"google_client_secret,omitempty"`
+	HasGoogleClientSecret  bool                 `json:"has_google_client_secret,omitempty"`
 	UpdateSourceID         string               `json:"update_source_id,omitempty"`
 	CustomUpdateSources    []CustomUpdateSource `json:"custom_update_sources,omitempty"`
 	AutoUpdate             bool                 `json:"auto_update"`
@@ -1326,6 +1329,11 @@ func (s *Store) GetSettings() (SystemSettings, error) {
 	if cfg.TOTPSecret, err = decryptField("totp_secret", cfg.TOTPSecret); err != nil {
 		return DefaultSettings(), err
 	}
+	if cfg.GoogleClientSecret, err = decryptField("google_client_secret", cfg.GoogleClientSecret); err != nil {
+		return DefaultSettings(), err
+	}
+	cfg.GoogleClientID = strings.TrimSpace(cfg.GoogleClientID)
+	cfg.HasGoogleClientSecret = strings.TrimSpace(cfg.GoogleClientSecret) != ""
 	if cfg.IdleKeepaliveSec < 45 {
 		cfg.IdleKeepaliveSec = 55
 	}
@@ -1371,6 +1379,11 @@ func (s *Store) SaveSettings(cfg SystemSettings) error {
 	if toStore.TOTPSecret, err = s.vault.EncryptOptional(cfg.TOTPSecret); err != nil {
 		return err
 	}
+	if toStore.GoogleClientSecret, err = s.vault.EncryptOptional(cfg.GoogleClientSecret); err != nil {
+		return err
+	}
+	toStore.GoogleClientID = strings.TrimSpace(cfg.GoogleClientID)
+	toStore.HasGoogleClientSecret = strings.TrimSpace(cfg.GoogleClientSecret) != ""
 
 	raw, err := json.Marshal(toStore)
 	if err != nil {
