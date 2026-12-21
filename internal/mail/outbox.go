@@ -77,9 +77,13 @@ func (c *sioDecryptCloser) Close() error {
 	return err
 }
 
-func removeOutboxFiles(paths []string) {
+func (m *Manager) removeOutboxFiles(paths []string) {
+	stagingDir := m.outboxStagingDir()
+	if stagingDir == "" {
+		return
+	}
 	for _, p := range paths {
-		if strings.TrimSpace(p) == "" {
+		if strings.TrimSpace(p) == "" || !isPathWithinDir(p, stagingDir) {
 			continue
 		}
 		_ = os.Remove(p)
@@ -304,7 +308,7 @@ func (m *Manager) EnqueueOutbox(ctx context.Context, in EnqueueOutboxInput) (*st
 	var writtenPaths []string
 	var metas []store.OutboxAttachmentMeta
 	rollback := func() {
-		removeOutboxFiles(writtenPaths)
+		m.removeOutboxFiles(writtenPaths)
 		_ = m.store.DeleteOutboxItem(queueID)
 	}
 
@@ -487,7 +491,7 @@ func (m *Manager) deliverOutboxItem(ctx context.Context, item *store.OutboxItem)
 
 	fail := func(cause error) error {
 		msg := SanitizeSensitiveError(cause)
-		removeOutboxFiles(outboxMetaPaths(item.Attachments))
+		m.removeOutboxFiles(outboxMetaPaths(item.Attachments))
 		_ = m.store.MarkOutboxItemFailed(item.ID, msg)
 		sum := store.OutboxItemSummaryFromItem(item)
 		sum.Status = "failed"
@@ -505,7 +509,7 @@ func (m *Manager) deliverOutboxItem(ctx context.Context, item *store.OutboxItem)
 	if err != nil {
 		return fail(err)
 	}
-	removeOutboxFiles(outboxMetaPaths(item.Attachments))
+	m.removeOutboxFiles(outboxMetaPaths(item.Attachments))
 	if err := m.store.MarkOutboxItemSent(item.ID, summary.ID); err != nil {
 		return err
 	}
@@ -535,7 +539,7 @@ func (m *Manager) removeOutboxStagingFilesForID(queueID int64) {
 	}
 	matches, err := filepath.Glob(filepath.Join(stagingDir, fmt.Sprintf("q_%d_*.enc", queueID)))
 	if err == nil {
-		removeOutboxFiles(matches)
+		m.removeOutboxFiles(matches)
 	}
 }
 
@@ -546,7 +550,7 @@ func (m *Manager) CancelOutbox(id int64) (canceled bool, currentStatus string, e
 		return false, "", err
 	}
 	if canceled && item != nil {
-		removeOutboxFiles(outboxMetaPaths(item.Attachments))
+		m.removeOutboxFiles(outboxMetaPaths(item.Attachments))
 		m.removeOutboxStagingFilesForID(item.ID)
 		sum := store.OutboxItemSummaryFromItem(item)
 		sum.Status = "canceled"

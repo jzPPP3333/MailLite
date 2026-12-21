@@ -13,6 +13,7 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -168,6 +169,49 @@ func validateGraphURL(rawURL string, partnerChina bool) error {
 	return nil
 }
 
+// validateGraphUploadURL 校验 createUploadSession 返回的预签名分片上传地址：
+// 强制 https + 443 + 禁用户信息，白名单覆盖微软全球与世纪互联 Exchange / Graph 官方上传主机。
+func validateGraphUploadURL(rawURL string) error {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return errors.New("Graph 上传 URL 为空")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("Graph 上传 URL 无法解析: %w", err)
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return errors.New("Graph 上传 URL 缺少主机名")
+	}
+	if u.User != nil {
+		return errors.New("Graph 上传 URL 不允许携带用户信息")
+	}
+	if graphAPIBaseOverridden() {
+		if base, bErr := url.Parse(strings.TrimRight(strings.TrimSpace(graphAPIBaseURL), "/")); bErr == nil &&
+			base.Host != "" &&
+			strings.EqualFold(u.Scheme, base.Scheme) &&
+			strings.EqualFold(u.Host, base.Host) {
+			return nil
+		}
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("Graph 上传 URL 必须使用 https，实际为 %q", u.Scheme)
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return fmt.Errorf("Graph 上传 URL 端口不受信任: %s", port)
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "outlook.office.com",
+		"outlook.office365.com",
+		"graph.microsoft.com",
+		"partner.outlook.cn",
+		"microsoftgraph.chinacloudapi.cn":
+		return nil
+	default:
+		return fmt.Errorf("Graph 上传 URL 主机不受信任: %s", u.Hostname())
+	}
+}
+
 func effectiveURLPort(u *url.URL) string {
 	if u == nil {
 		return ""
@@ -187,6 +231,9 @@ func effectiveURLPort(u *url.URL) string {
 
 func sameRedirectTargetHost(a, b *url.URL) bool {
 	if a == nil || b == nil {
+		return false
+	}
+	if !strings.EqualFold(a.Scheme, b.Scheme) {
 		return false
 	}
 	if !strings.EqualFold(a.Hostname(), b.Hostname()) {
@@ -374,52 +421,30 @@ func (gc *graphClient) doJSON(ctx context.Context, method, rawURL string, payloa
 	return resp, data, nil
 }
 
-// doStreamPUT 通过可重放的 ReaderFunc 分片上传大附件（每次重试重建 SectionReader，不将整块切片常驻内存）
+// doStreamPUT 通过可重放的 ReaderFunc 向 createUploadSession 预签名 uploadUrl 分片上传大附件：
+// 遵循微软 Graph 规范不附加 Graph Bearer Authorization 头（uploadUrl 自身已内嵌短期预认证凭据），消除 401 双凭据冲突与跨服务令牌暴露。
 func (gc *graphClient) doStreamPUT(ctx context.Context, rawURL string, bodyFn func() (io.Reader, error), contentLength int64, headers map[string]string) (*http.Response, error) {
-	if err := validateGraphURL(rawURL, gc.partnerChina); err != nil {
+	if err := validateGraphUploadURL(rawURL); err != nil {
 		return nil, err
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, graphUploadChunkTimeout)
-	for attempt := 0; attempt < 2; attempt++ {
-		build := func() (*retryablehttp.Request, error) {
-			req, err := retryablehttp.NewRequestWithContext(reqCtx, http.MethodPut, rawURL, nil)
-			if err != nil {
-				return nil, err
-			}
-			req.SetBody(retryablehttp.ReaderFunc(bodyFn))
-			req.ContentLength = contentLength
-			for k, v := range headers {
-				req.Header.Set(k, v)
-			}
-			return req, nil
-		}
-		req, err := build()
-		if err != nil {
-			cancel()
-			return nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+gc.token)
-		resp, err := gc.httpClient.Do(req)
-		if err != nil {
-			cancel()
-			return nil, err
-		}
-		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32<<10))
-			_ = resp.Body.Close()
-			tok, _, tErr := gc.m.GetValidMicrosoftGraphAccessToken(ctx, gc.acc, true)
-			if tErr != nil {
-				cancel()
-				return nil, tErr
-			}
-			gc.token = tok
-			continue
-		}
-		resp.Body = &graphCancelOnClose{ReadCloser: resp.Body, cancel: cancel}
-		return resp, nil
+	req, err := retryablehttp.NewRequestWithContext(reqCtx, http.MethodPut, rawURL, nil)
+	if err != nil {
+		cancel()
+		return nil, err
 	}
-	cancel()
-	return nil, errors.New("Graph 上传认证失败")
+	req.SetBody(retryablehttp.ReaderFunc(bodyFn))
+	req.ContentLength = contentLength
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := gc.httpClient.Do(req)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp.Body = &graphCancelOnClose{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
 }
 
 func (gc *graphClient) getStream(ctx context.Context, rawURL string, timeout time.Duration) (*http.Response, error) {
@@ -817,15 +842,16 @@ func (w *AccountWorker) applyGraphDeltaPage(
 }
 
 func (w *AccountWorker) buildGraphMessageInsert(acc *store.Account, spec graphFolderSpec, msg graphDeltaMessage) store.MessageInsert {
-	headerMap := make(map[string][]string, len(msg.InternetMessageHeaders))
-	for _, h := range msg.InternetMessageHeaders {
+	// go-message Header.Add 将新字段插入栈顶（prepend），按报文从底到顶逆序 Add 可 100% 确定性保持原栈顶首条顺序，避免 Go map 随机迭代篡位
+	var hdr gomail.Header
+	for i := len(msg.InternetMessageHeaders) - 1; i >= 0; i-- {
+		h := msg.InternetMessageHeaders[i]
 		name := strings.TrimSpace(h.Name)
 		if name == "" {
 			continue
 		}
-		headerMap[name] = append(headerMap[name], h.Value)
+		hdr.Add(textproto.CanonicalMIMEHeaderKey(name), h.Value)
 	}
-	hdr := gomail.HeaderFromMap(headerMap)
 
 	fromName, fromAddress := "", ""
 	if msg.From != nil {
@@ -1063,47 +1089,11 @@ func (w *AccountWorker) downloadGraphInlineAttachment(ctx context.Context, gc *g
 	return localPath, err
 }
 
-// findLocalMessageIDByRemoteID 通过已导出列表接口扫描本地记录，按 RemoteID 精确匹配（不修改 store schema）
-func (w *AccountWorker) findLocalMessageIDByRemoteID(accountID int64, remoteID string) (int64, error) {
-	remoteID = strings.TrimSpace(remoteID)
-	if accountID <= 0 || remoteID == "" {
-		return 0, nil
-	}
-	for _, filter := range []string{"", "sent", "spam"} {
-		offset := 0
-		for {
-			list, total, err := w.store.ListMessages(store.MessageQuery{
-				AccountID: accountID,
-				Filter:    filter,
-				Limit:     200,
-				Offset:    offset,
-			})
-			if err != nil {
-				return 0, err
-			}
-			for _, item := range list {
-				if strings.TrimSpace(item.RemoteID) == remoteID {
-					return item.ID, nil
-				}
-			}
-			offset += len(list)
-			if len(list) == 0 || offset >= total {
-				break
-			}
-		}
-	}
-	return 0, nil
-}
-
 func (w *AccountWorker) softDeleteLocalMessageByRemoteID(accountID int64, remoteID string) error {
-	id, err := w.findLocalMessageIDByRemoteID(accountID, remoteID)
-	if err != nil {
-		return err
-	}
-	if id <= 0 {
+	if accountID <= 0 || strings.TrimSpace(remoteID) == "" {
 		return nil
 	}
-	_, err = w.store.SoftDeleteMessages([]int64{id})
+	_, err := w.store.SoftDeleteMessageByRemoteID(accountID, remoteID)
 	return err
 }
 

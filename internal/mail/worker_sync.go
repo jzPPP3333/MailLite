@@ -1048,7 +1048,7 @@ func (w *AccountWorker) fetchAndSaveLargeMessage(
 		parsed.TextBody = htmlToPlainSnippet(parsed.HTMLBody, 0)
 	}
 	parsed.Snippet = buildSnippet(parsed.TextBody, parsed.HTMLBody)
-	parsed.OTPCode = otp.ExtractWithHints(parsed.Subject, parsed.TextBody, parsed.HTMLBody, append(append(accountRecipientHints(acc), parsed.ToAddress, parsed.DeliveredTo))...)
+	parsed.OTPCode = otp.ExtractWithHints(parsed.Subject, parsed.TextBody, parsed.HTMLBody, append(accountRecipientHints(acc), parsed.ToAddress, parsed.DeliveredTo)...)
 	parsed.VerifyURL = otp.ExtractVerifyURL(parsed.Subject, parsed.TextBody, parsed.HTMLBody)
 	for _, a := range atts {
 		if !a.IsInline {

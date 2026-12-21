@@ -68,15 +68,21 @@ type graphRecipientPayload struct {
 	EmailAddress graphEmailAddress `json:"emailAddress"`
 }
 
+type graphSingleValueExtendedProperty struct {
+	ID    string `json:"id"`
+	Value string `json:"value"`
+}
+
 type graphDraftMessage struct {
-	From                   *graphRecipientPayload  `json:"from,omitempty"`
-	Subject                string                  `json:"subject"`
-	Body                   graphItemBody           `json:"body"`
-	ToRecipients           []graphRecipientPayload `json:"toRecipients"`
-	CcRecipients           []graphRecipientPayload `json:"ccRecipients"`
-	BccRecipients          []graphRecipientPayload `json:"bccRecipients"`
-	ReplyTo                []graphRecipientPayload `json:"replyTo"`
-	InternetMessageHeaders []graphInternetHeader   `json:"internetMessageHeaders,omitempty"`
+	From                          *graphRecipientPayload             `json:"from,omitempty"`
+	Subject                       string                             `json:"subject"`
+	Body                          graphItemBody                      `json:"body"`
+	ToRecipients                  []graphRecipientPayload            `json:"toRecipients"`
+	CcRecipients                  []graphRecipientPayload            `json:"ccRecipients"`
+	BccRecipients                 []graphRecipientPayload            `json:"bccRecipients"`
+	ReplyTo                       []graphRecipientPayload            `json:"replyTo"`
+	InternetMessageHeaders        []graphInternetHeader              `json:"internetMessageHeaders,omitempty"`
+	SingleValueExtendedProperties []graphSingleValueExtendedProperty `json:"singleValueExtendedProperties,omitempty"`
 }
 
 func graphRecipientPayloads(list []string) []graphRecipientPayload {
@@ -147,13 +153,20 @@ func (m *Manager) sendMailViaMicrosoftGraph(ctx context.Context, acc *store.Acco
 	}
 
 	// 通道 B：大附件走草稿 + createUploadSession 分片上传
-	headers := make([]graphInternetHeader, 0, len(p.headers)+2)
-	headers = append(headers, p.headers...)
+	// Microsoft Graph v1.0 规定 internetMessageHeaders 仅允许 x-/X- 前缀自定义头，
+	// 标准回复线程头 In-Reply-To / References 必须经 MAPI singleValueExtendedProperties（0x1042 / 0x1039）写入。
+	var customHeaders []graphInternetHeader
+	for _, h := range p.headers {
+		if len(h.Name) >= 2 && (strings.HasPrefix(h.Name, "x-") || strings.HasPrefix(h.Name, "X-")) {
+			customHeaders = append(customHeaders, h)
+		}
+	}
+	var extProps []graphSingleValueExtendedProperty
 	if v := strings.TrimSpace(p.inReplyTo); v != "" {
-		headers = append(headers, graphInternetHeader{Name: "In-Reply-To", Value: v})
+		extProps = append(extProps, graphSingleValueExtendedProperty{ID: "String 0x1042", Value: v})
 	}
 	if v := strings.TrimSpace(p.references); v != "" {
-		headers = append(headers, graphInternetHeader{Name: "References", Value: v})
+		extProps = append(extProps, graphSingleValueExtendedProperty{ID: "String 0x1039", Value: v})
 	}
 	var fromPayload *graphRecipientPayload
 	if fromAddr := strings.TrimSpace(p.fromEmail); fromAddr != "" && !strings.EqualFold(fromAddr, strings.TrimSpace(acc.Email)) {
@@ -161,14 +174,15 @@ func (m *Manager) sendMailViaMicrosoftGraph(ctx context.Context, acc *store.Acco
 		fromPayload = &graphRecipientPayload{EmailAddress: emailAddress}
 	}
 	draftPayload := graphDraftMessage{
-		From:                   fromPayload,
-		Subject:                strings.TrimSpace(p.subject),
-		Body:                   graphItemBody{ContentType: "Text", Content: p.textBody},
-		ToRecipients:           graphRecipientPayloads(p.to),
-		CcRecipients:           graphRecipientPayloads(p.cc),
-		BccRecipients:          graphRecipientPayloads(p.bcc),
-		ReplyTo:                graphRecipientPayloads(p.replyTo),
-		InternetMessageHeaders: headers,
+		From:                          fromPayload,
+		Subject:                       strings.TrimSpace(p.subject),
+		Body:                          graphItemBody{ContentType: "Text", Content: p.textBody},
+		ToRecipients:                  graphRecipientPayloads(p.to),
+		CcRecipients:                  graphRecipientPayloads(p.cc),
+		BccRecipients:                 graphRecipientPayloads(p.bcc),
+		ReplyTo:                       graphRecipientPayloads(p.replyTo),
+		InternetMessageHeaders:        customHeaders,
+		SingleValueExtendedProperties: extProps,
 	}
 	jsonHeaders := map[string]string{"Content-Type": "application/json"}
 	resp, body, err := gc.doJSON(ctx, http.MethodPost, gc.apiURL("/me/messages"), draftPayload, jsonHeaders)
@@ -224,7 +238,7 @@ func (m *Manager) sendMailViaMicrosoftGraph(ctx context.Context, acc *store.Acco
 			return fmt.Errorf("解析 Graph uploadUrl 失败: %s", graphResponseError(resp.StatusCode, body))
 		}
 		uploadURL := strings.TrimSpace(session.UploadURL)
-		if err := validateGraphURL(uploadURL, gc.partnerChina); err != nil {
+		if err := validateGraphUploadURL(uploadURL); err != nil {
 			return err
 		}
 
@@ -243,24 +257,26 @@ func (m *Manager) sendMailViaMicrosoftGraph(ctx context.Context, acc *store.Acco
 			if size <= 0 {
 				size = plainSize
 			}
+		} else if att.localPath != "" {
+			// 已有本地附件文件：直接打开 *os.File 作为 io.ReaderAt 流式分片读取，避免二次磁盘拷贝
+			f, openErr := os.Open(att.localPath)
+			if openErr != nil {
+				return openErr
+			}
+			if size <= 0 {
+				if st, sErr := f.Stat(); sErr == nil {
+					size = st.Size()
+				}
+			}
+			readerAt = f
+			directCloser = f
 		} else {
 			tmp, err = os.CreateTemp("", "maillite-graph-upload-*")
 			if err != nil {
 				return err
 			}
 			tmpName = tmp.Name()
-			var src io.ReadCloser
-			if att.localPath != "" {
-				src, err = os.Open(att.localPath)
-			} else {
-				src = io.NopCloser(bytes.NewReader(att.raw))
-			}
-			if err == nil {
-				_, err = io.Copy(tmp, src)
-			}
-			if src != nil {
-				_ = src.Close()
-			}
+			_, err = io.Copy(tmp, bytes.NewReader(att.raw))
 			if err != nil {
 				_ = tmp.Close()
 				_ = os.Remove(tmpName)

@@ -1712,14 +1712,49 @@ var publicMailboxDomains = map[string]struct{}{
 	"mail.ru":        {},
 	"sina.com":       {},
 	"sina.cn":        {},
-	"sohu.com":       {},
-	"189.cn":         {},
-	"139.com":        {},
+	"sohu.com":        {},
+	"189.cn":          {},
+	"139.com":         {},
+	"vip.qq.com":      {},
+	"vip.163.com":     {},
+	"vip.126.com":     {},
+	"188.com":         {},
+	"proton.me":       {},
+	"protonmail.com":  {},
+	"protonmail.ch":   {},
+	"pm.me":           {},
+	"fastmail.com":    {},
+	"fastmail.fm":     {},
+	"zohomail.com":    {},
+	"zohomail.cn":     {},
+	"zohomail.eu":     {},
+	"zoho.com":        {},
+	"zoho.com.cn":     {},
+	"zoho.eu":         {},
+	"aol.com":         {},
+	"aim.com":         {},
+	"ymail.com":       {},
+	"rocketmail.com":  {},
+	"ymail.ne.jp":     {},
+	"aliyun.com":      {},
+	"web.de":          {},
+	"gmx.com":         {},
+	"gmx.de":          {},
+	"gmx.net":         {},
 }
 
 func isPublicMailboxDomain(domain string) bool {
-	_, ok := publicMailboxDomains[strings.ToLower(strings.TrimSpace(domain))]
-	return ok
+	d := strings.ToLower(strings.TrimSpace(domain))
+	if d == "" {
+		return false
+	}
+	if _, ok := publicMailboxDomains[d]; ok {
+		return true
+	}
+	if IsPersonalMicrosoftDomain(d) || mailComDomains[d] {
+		return true
+	}
+	return false
 }
 
 type structuredEmailAddr struct {

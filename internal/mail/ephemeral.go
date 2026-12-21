@@ -62,8 +62,10 @@ var (
 	reSensitiveJWT           = regexp.MustCompile(`eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*`)
 	reSensitiveMSRefresh     = regexp.MustCompile(`(?:M\.[A-Za-z0-9._\-*]{16,}|[01]\.A[A-Za-z0-9._\-]{20,})`)
 	reSensitiveGoogleRefresh = regexp.MustCompile(`1//[A-Za-z0-9_\-]{16,}`)
+	reSensitiveGoogleAccess  = regexp.MustCompile(`ya29\.[A-Za-z0-9._\-]+`)
 	reSensitiveGoogleSecret  = regexp.MustCompile(`GOCSPX-[A-Za-z0-9_\-]+`)
-	reSensitiveTokenParam    = regexp.MustCompile(`(?i)(?:refresh_token|access_token|client_secret)=[^&\s]+`)
+	reSensitiveBearer        = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-~+/]{16,}=*`)
+	reSensitiveTokenParam    = regexp.MustCompile(`(?i)(?:refresh_token|access_token|client_secret|authtoken)=[^&\s]+`)
 )
 
 // SanitizeSensitiveError 将错误文本中可能回显的 URL 敏感参数、JWT、RefreshToken、ClientSecret 统一脱敏
@@ -89,7 +91,9 @@ func SanitizeSensitiveError(err error) string {
 	msg = reSensitiveJWT.ReplaceAllString(msg, redactedPlaceholder)
 	msg = reSensitiveMSRefresh.ReplaceAllString(msg, redactedPlaceholder)
 	msg = reSensitiveGoogleRefresh.ReplaceAllString(msg, redactedPlaceholder)
+	msg = reSensitiveGoogleAccess.ReplaceAllString(msg, redactedPlaceholder)
 	msg = reSensitiveGoogleSecret.ReplaceAllString(msg, redactedPlaceholder)
+	msg = reSensitiveBearer.ReplaceAllString(msg, "Bearer "+redactedPlaceholder)
 	msg = reSensitiveTokenParam.ReplaceAllString(msg, redactedPlaceholder)
 	return msg
 }

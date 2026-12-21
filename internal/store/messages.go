@@ -1571,6 +1571,27 @@ func (s *Store) SoftDeleteMessages(ids []int64) ([]MessageFlagTarget, error) {
 	return s.updateMessageBoolColumn(ids, "is_deleted", true)
 }
 
+// SoftDeleteMessageByRemoteID 利用部分唯一索引 idx_messages_remote_id 按 (account_id, remote_id) 单点定位并软删除邮件
+func (s *Store) SoftDeleteMessageByRemoteID(accountID int64, remoteID string) (bool, error) {
+	rid := strings.TrimSpace(remoteID)
+	if accountID <= 0 || rid == "" {
+		return false, nil
+	}
+	var msgID int64
+	err := s.readDB.QueryRow(
+		`SELECT id FROM messages WHERE account_id = ? AND remote_id = ? AND is_deleted = 0 LIMIT 1`,
+		accountID, rid,
+	).Scan(&msgID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	targets, err := s.SoftDeleteMessages([]int64{msgID})
+	return len(targets) > 0, err
+}
+
 // RestoreMessages 将已软删除的邮件无损恢复（供 5 秒 Undo 撤销删除使用）并返回对应的远端同步目标
 func (s *Store) RestoreMessages(ids []int64) ([]MessageFlagTarget, error) {
 	return s.updateMessageBoolColumn(ids, "is_deleted", false)

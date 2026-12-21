@@ -467,6 +467,15 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 	return s.GetAccount(id)
 }
 
+func isMicrosoftOfficialIMAPHostName(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "outlook.office365.com", "imap-mail.outlook.com", "outlook.office.com", "partner.outlook.cn":
+		return true
+	default:
+		return false
+	}
+}
+
 // UpdateAccount 更新账号信息（若 Password 或 OAuthRefreshToken 为空则保留原加密凭证）
 func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 	existing, err := s.GetAccount(id)
@@ -593,9 +602,22 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 	if smtpPort < 0 {
 		smtpPort = 0
 	}
+	existingIMAPHost := strings.TrimSpace(existing.IMAPHost)
+	imapHostChanged := existingIMAPHost != "" &&
+		!strings.EqualFold(host, existingIMAPHost) &&
+		!(isMicrosoftOfficialIMAPHostName(host) && isMicrosoftOfficialIMAPHostName(existingIMAPHost))
+	if imapHostChanged {
+		if authType == AuthTypePassword && !passwordChanged {
+			return nil, errors.New("已修改 IMAP 服务器地址，为防止凭据外泄请重新输入密码或授权码后再保存")
+		}
+		if authType == AuthTypeOAuth2 && !oauthChanged {
+			return nil, errors.New("已修改 IMAP 服务器地址，为防止凭据外泄请重新完成 OAuth2 授权或填写 Refresh Token 后再保存")
+		}
+	}
 	forceClearSMTPPassword := false
-	if !passwordChanged && (smtpHost != strings.TrimSpace(existing.SMTPHost) || smtpUsername != strings.TrimSpace(existing.SMTPUsername)) &&
-		(smtpHost != "" || smtpUsername != "") {
+	if !passwordChanged && (imapHostChanged ||
+		((smtpHost != strings.TrimSpace(existing.SMTPHost) || smtpUsername != strings.TrimSpace(existing.SMTPUsername)) &&
+			(smtpHost != "" || smtpUsername != ""))) {
 		if authType == AuthTypePassword {
 			return nil, errors.New("已修改 SMTP 服务器或登录用户名，请重新输入邮箱密码或授权码后再保存")
 		}

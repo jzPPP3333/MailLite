@@ -24,7 +24,7 @@ func (s *Server) handleEnqueueOutbox(w http.ResponseWriter, r *http.Request) {
 	}
 	summary, err := s.manager.EnqueueOutbox(r.Context(), in)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(w, http.StatusBadRequest, mail.SanitizeSensitiveError(err))
 		return
 	}
 	writeJSON(w, http.StatusAccepted, summary)
@@ -49,7 +49,7 @@ func (s *Server) handleCancelOutbox(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "待发邮件不存在")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeError(w, http.StatusInternalServerError, mail.SanitizeSensitiveError(err))
 		return
 	}
 	if canceled {
@@ -80,7 +80,7 @@ func (s *Server) handleListOutbox(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := s.store.ListOutboxItems(statusFilter, limit)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeError(w, http.StatusInternalServerError, mail.SanitizeSensitiveError(err))
 		return
 	}
 	if list == nil {

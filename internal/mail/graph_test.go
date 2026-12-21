@@ -769,7 +769,13 @@ func TestGraphSendMailPathAAndB(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		if strings.TrimSpace(r.Header.Get("Authorization")) != "Bearer graph-test-token" {
+		if r.URL.Path == "/upload/xyz" {
+			// createUploadSession 预签名 uploadUrl PUT 分片严禁附带 Graph Authorization 头
+			if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+				http.Error(w, "unexpected authorization header on uploadUrl PUT", http.StatusUnauthorized)
+				return
+			}
+		} else if strings.TrimSpace(r.Header.Get("Authorization")) != "Bearer graph-test-token" {
 			http.Error(w, "missing bearer", http.StatusUnauthorized)
 			return
 		}
@@ -911,16 +917,25 @@ func TestGraphSendMailPathAAndB(t *testing.T) {
 	if _, ok := draftPayload["replyTo"]; !ok {
 		t.Fatalf("草稿缺少 replyTo: %+v", draftPayload)
 	}
-	headers, _ := draftPayload["internetMessageHeaders"].([]any)
-	headerFound := false
-	for _, item := range headers {
-		hm, _ := item.(map[string]any)
-		if hm["name"] == "In-Reply-To" && strings.Contains(fmt.Sprint(hm["value"]), "orig-thread@example.com") {
-			headerFound = true
+	if headers, hasHeaders := draftPayload["internetMessageHeaders"].([]any); hasHeaders {
+		for _, item := range headers {
+			hm, _ := item.(map[string]any)
+			name := fmt.Sprint(hm["name"])
+			if !strings.HasPrefix(strings.ToLower(name), "x-") {
+				t.Fatalf("草稿 internetMessageHeaders 不得包含非 x- 标准头: %+v", headers)
+			}
 		}
 	}
-	if !headerFound {
-		t.Fatalf("草稿 internetMessageHeaders 缺少 In-Reply-To: %+v", headers)
+	extProps, _ := draftPayload["singleValueExtendedProperties"].([]any)
+	inReplyToFound := false
+	for _, item := range extProps {
+		pm, _ := item.(map[string]any)
+		if pm["id"] == "String 0x1042" && strings.Contains(fmt.Sprint(pm["value"]), "orig-thread@example.com") {
+			inReplyToFound = true
+		}
+	}
+	if !inReplyToFound {
+		t.Fatalf("草稿 singleValueExtendedProperties 缺少 MAPI In-Reply-To (String 0x1042): %+v", extProps)
 	}
 	attItem, _ := sessionPayload["AttachmentItem"].(map[string]any)
 	if attItem["name"] != "big.bin" || attItem["size"] != float64(len(bigAttachmentRaw)) || attItem["attachmentType"] != "file" {
@@ -1107,5 +1122,70 @@ func TestGraphWorkerFallbackOnAudienceBlocked(t *testing.T) {
 	found := findGraphSummaryByRemoteID(t, st, acc.ID, "", "rm-fb")
 	if found.ID == 0 || found.Transport != "graph" {
 		t.Fatalf("回退 Graph 同步后未写入邮件: %+v", found)
+	}
+}
+
+func TestGraphSecurityAndHeaderOrderHardening(t *testing.T) {
+	// 1. validateGraphUploadURL 白名单放行 Exchange Online 上传端点并拦截越界主机/非 443 端口
+	if err := validateGraphUploadURL("https://outlook.office.com/api/v2.0/me/messages/1/attachments/upload?authtoken=abc"); err != nil {
+		t.Fatalf("outlook.office.com 预签名上传 URL 应被放行: %v", err)
+	}
+	if err := validateGraphUploadURL("https://partner.outlook.cn/api/v2.0/me/messages/1/attachments/upload?authtoken=abc"); err != nil {
+		t.Fatalf("世纪互联上传 URL 应被放行: %v", err)
+	}
+	if err := validateGraphUploadURL("https://evil.example.com/upload?authtoken=abc"); err == nil {
+		t.Fatalf("第三方恶意上传主机必须被拦截")
+	}
+	if err := validateGraphUploadURL("http://outlook.office.com/upload"); err == nil {
+		t.Fatalf("非 https 上传地址必须被拦截")
+	}
+
+	// 2. Graph 头大小写变体确定性保持栈顶首条顺序（绝不因 map 随机遍历翻转栈顶）
+	st, mgr, _ := setupMailOAuthTestEnv(t)
+	catchall := "brand.io"
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:          "admin@brand.io",
+		Provider:       "outlook",
+		IMAPHost:       "outlook.office365.com",
+		IMAPPort:       993,
+		AuthType:       store.AuthTypeOAuth2,
+		OAuthProvider:  "microsoft",
+		OAuthClientID:  "cid-1",
+		OAuthTenant:    "common",
+		OAuthRefreshToken: "M.C501_BAY.0.U.-testRefresh1234567890",
+		CatchallDomain: &catchall,
+	})
+	if err != nil {
+		t.Fatalf("创建测试账号失败: %v", err)
+	}
+	wk := newAccountWorker(acc.ID, st, notify.NewHub(), mgr.attachmentsDir, nil)
+	spec := graphFolderSpec{FolderAPI: "inbox", Mailbox: "INBOX", Direction: "inbound"}
+	msg := graphDeltaMessage{
+		ID:      "msg-case-order",
+		Subject: "Case order test",
+		InternetMessageHeaders: []graphInternetHeader{
+			{Name: "Delivered-To", Value: "support@brand.io"},
+			{Name: "delivered-to", Value: "ceo@brand.io"},
+		},
+	}
+	for i := 0; i < 40; i++ {
+		ins := wk.buildGraphMessageInsert(acc, spec, msg)
+		if ins.DeliveredTo != "support@brand.io" {
+			t.Fatalf("第 %d 次构建出现了大小写头乱序篡位: got %q, want support@brand.io", i, ins.DeliveredTo)
+		}
+	}
+
+	// 3. 多国微软个人域名与主流公共邮局域名必须严格隔离跨用户伪造
+	for _, pub := range []string{"outlook.jp", "hotmail.co.uk", "vip.qq.com", "proton.me", "fastmail.com", "gmx.de"} {
+		if !isPublicMailboxDomain(pub) {
+			t.Fatalf("公共邮局域名 %q 未纳入跨用户防伪造隔离表", pub)
+		}
+	}
+
+	// 4. UpdateAccount 修改 imap_host 未重传凭据必须被拦截防凭据套取
+	if _, uErr := st.UpdateAccount(acc.ID, store.AccountInput{
+		IMAPHost: "imap.attacker.tld",
+	}); uErr == nil {
+		t.Fatalf("修改 OAuth2 账号 imap_host 未重授权应报错阻断")
 	}
 }

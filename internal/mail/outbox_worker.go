@@ -190,7 +190,7 @@ func (m *Manager) cleanupOrphanOutboxStagingFiles(terminal []store.OutboxItem) {
 		return
 	}
 	for i := range terminal {
-		removeOutboxFiles(outboxMetaPaths(terminal[i].Attachments))
+		m.removeOutboxFiles(outboxMetaPaths(terminal[i].Attachments))
 	}
 	entries, err := os.ReadDir(stagingDir)
 	if err != nil {

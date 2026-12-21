@@ -37,8 +37,6 @@ export interface MailRouteDisplay {
 
 type TranslateFn = (zh: string, en: string) => string;
 
-const EMAIL_ADDR_RE = /[^<>@\s,;]+@[^<>@\s,;]+/g;
-
 interface ParsedMailboxEntry {
   address?: string;
   name?: string;
@@ -89,19 +87,7 @@ function normalizeEmail(raw?: string | null): string {
 }
 
 function extractAddressList(raw?: string | null): string[] {
-  const s = (raw || '').trim();
-  if (!s) return [];
-  const matches = s.match(EMAIL_ADDR_RE) || [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const m of matches) {
-    const cleaned = m.trim().replace(/^["'<]+|["'>]+$/g, '');
-    const key = cleaned.toLowerCase();
-    if (!cleaned || seen.has(key)) continue;
-    seen.add(key);
-    out.push(cleaned);
-  }
-  return out;
+  return extractEmailAddresses(raw || '');
 }
 
 /**
