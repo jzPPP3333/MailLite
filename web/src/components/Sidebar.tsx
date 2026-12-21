@@ -33,6 +33,7 @@ import {
   MessageSquare,
   MessageCircleMore,
   Search,
+  Link2,
 } from 'lucide-react';
 import {
   applyAccountOrder,
@@ -152,6 +153,7 @@ interface SidebarProps {
   onClickFeedback?: () => void;
   onOpenAddAccount: () => void;
   onEditAccount: (acc: Account) => void;
+  onOpenShareLinks?: (acc: Account) => void;
   onSyncAll?: () => Promise<void> | void;
   syncingAll?: boolean;
   syncingAccountId?: number | null;
@@ -204,6 +206,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onClickFeedback,
   onOpenAddAccount,
   onEditAccount,
+  onOpenShareLinks,
   onSyncAll,
   syncingAll = false,
   syncingAccountId = null,
@@ -231,6 +234,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
   });
   const [draggingFolderId, setDraggingFolderId] = useState<number | null>(null);
   const [dragOverFolderId, setDragOverFolderId] = useState<number | null>(null);
+  const [accountMenu, setAccountMenu] = useState<{ acc: Account; x: number; y: number } | null>(null);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const openAccountMenu = (e: React.MouseEvent, acc: Account) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuW = 224;
+    const menuH = 96;
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8));
+    setAccountMenu({ acc, x, y });
+  };
+  useEffect(() => {
+    if (!accountMenu) return;
+    const close = () => setAccountMenu(null);
+    const onPointerDown = (ev: PointerEvent) => {
+      if (
+        accountMenuRef.current &&
+        ev.target instanceof Node &&
+        accountMenuRef.current.contains(ev.target)
+      ) {
+        return;
+      }
+      close();
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') close();
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [accountMenu]);
   const [accountFilterQuery, setAccountFilterQuery] = useState('');
   const normalizedAccountFilter = accountFilterQuery.trim().toLowerCase();
   const isAccountFilterActive = normalizedAccountFilter.length > 0;
@@ -1788,11 +1829,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       onSelectFilter(next.filter, next.accountId);
                       onCloseMobile();
                     }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onEditAccount(acc);
-                    }}
+                    onContextMenu={(e) => openAccountMenu(e, acc)}
                     title={buildAccountHoverTitle(acc, tr)}
                     data-acc-active={active ? '1' : '0'}
                     data-acc-err={hasError ? '1' : '0'}
@@ -2046,11 +2083,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     onSelectFilter(next.filter, next.accountId);
                     onCloseMobile();
                   }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onEditAccount(acc);
-                  }}
+                  onContextMenu={(e) => openAccountMenu(e, acc)}
                   title={buildAccountHoverTitle(acc, tr)}
                   className={`group relative z-[1] flex flex-col gap-1.5 px-2.5 py-2 rounded-[9px] text-sm transition-colors ${
                     anyDragging ? 'cursor-grabbing' : 'cursor-pointer'
@@ -2407,11 +2440,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       );
                       onSelectFilter(next.filter, next.accountId);
                     }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onEditAccount(acc);
-                    }}
+                    onContextMenu={(e) => openAccountMenu(e, acc)}
                     aria-label={label}
                     className={`relative w-10 h-10 rounded-xl border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                       active
@@ -2645,6 +2674,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         )}
       </div>
+
+      {accountMenu && (
+        <div
+          ref={accountMenuRef}
+          role="menu"
+          data-testid="account-context-menu"
+          style={{ left: accountMenu.x, top: accountMenu.y }}
+          className="fixed z-[100] w-56 rounded-xl border border-black/10 bg-white/95 p-1 text-sm text-slate-700 shadow-xl backdrop-blur-md dark:border-white/15 dark:bg-[#1e1e23]/95 dark:text-zinc-100"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = accountMenu.acc;
+              setAccountMenu(null);
+              onEditAccount(target);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs hover:bg-black/[0.06] dark:hover:bg-white/10"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+            {tr('查看邮箱详情与配置', 'View mailbox details & settings')}
+          </button>
+          {onOpenShareLinks && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = accountMenu.acc;
+                setAccountMenu(null);
+                onOpenShareLinks(target);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs hover:bg-black/[0.06] dark:hover:bg-white/10"
+            >
+              <Link2 className="w-3.5 h-3.5 shrink-0 text-blue-500" />
+              {tr('免密只读临时分享', 'Read-only temporary share')}
+            </button>
+          )}
+        </div>
+      )}
 
       {renderClassicDockTooltipPortal()}
     </>

@@ -41,6 +41,7 @@ import { AccountModal, type AccountModalTab } from './components/AccountModal';
 import { CommandPalette } from './components/CommandPalette';
 import { PaneResizeHandle } from './components/PaneResizeHandle';
 import { SettingsModal } from './components/SettingsModal';
+import { ShareLinksModal } from './components/ShareLinksModal';
 import { UpdateModal } from './components/UpdateModal';
 import { WallpaperStage } from './components/WallpaperStage';
 import { IS_LITE_EDITION } from './edition';
@@ -329,6 +330,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [accountModalTab, setAccountModalTab] =
     useState<AccountModalTab>('single');
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
+  const [shareLinksOpen, setShareLinksOpen] = useState(false);
+  const [shareLinksAccountId, setShareLinksAccountId] = useState<number | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -3198,6 +3201,14 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     setEditingAccount(acc);
     setAccountModalOpen(true);
   }, []);
+  const handleOpenShareLinks = useCallback((acc?: Account | null) => {
+    setShareLinksAccountId(acc?.id ?? null);
+    setShareLinksOpen(true);
+  }, []);
+  const handleOpenSidebarShareLinks = useCallback((acc: Account) => {
+    setMobileMenuOpen(false);
+    handleOpenShareLinks(acc);
+  }, [handleOpenShareLinks]);
   const handleDetailReply = useCallback(
     (d: MessageDetailType) => void handleOpenDetailCompose(d, 'reply'),
     [handleOpenDetailCompose]
@@ -3303,6 +3314,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         onClickFeedback={handleSidebarFeedbackClick}
         onOpenAddAccount={handleOpenSidebarAddAccount}
         onEditAccount={handleEditSidebarAccount}
+        onOpenShareLinks={handleOpenSidebarShareLinks}
         onSyncAll={handleSyncAll}
         syncingAll={syncingAll}
         syncingAccountId={syncingAccountId}
@@ -3618,6 +3630,13 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           setAccountModalTab('backup');
           setAccountModalOpen(true);
         }}
+        onOpenShareLinks={() =>
+          handleOpenShareLinks(
+            selectedAccountId > 0
+              ? accounts.find((acc) => acc.id === selectedAccountId) || null
+              : null
+          )
+        }
         onEditAccount={(acc) => {
           setEditingAccount(acc);
           setAccountModalOpen(true);
@@ -3656,6 +3675,13 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           />
         </Suspense>
       )}
+
+      <ShareLinksModal
+        open={shareLinksOpen}
+        accounts={accounts}
+        initialAccountId={shareLinksAccountId}
+        onClose={() => setShareLinksOpen(false)}
+      />
 
       <AccountModal
         open={accountModalOpen}

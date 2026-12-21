@@ -69,6 +69,10 @@ type Server struct {
 	lastBotSyncAllNs atomic.Int64
 
 	ephemeralSem *semaphore.Weighted
+
+	shareLimitMu  sync.Mutex
+	shareLimiters map[string]*shareIPBucket
+	sharePollSem  *semaphore.Weighted
 }
 
 // New 创建并注册全部 HTTP 路由
@@ -98,6 +102,8 @@ func New(cfg *config.Config, st *store.Store, mgr *mail.Manager, hub *notify.Hub
 		}
 	}
 	s.registerRoutes()
+	s.initShareGate()
+	s.registerShareRoutes()
 	return s
 }
 
@@ -315,6 +321,13 @@ func (s *Server) Handler() http.Handler {
 
 		// 放行纯静态公开 PWA 清单与图标（含 HEAD 预检），避免 iOS/Android 添加到主屏幕无 Cookie 抓取图标失败
 		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && isPublicPWAAsset(r.URL.Path) {
+			s.mux.ServeHTTP(w, r)
+			return
+		}
+
+		// 免密只读临时分享单页与公开只读 Feed 走独立 Bearer 令牌校验，豁免主站 RequireAuth / AllowLAN / AccessPIN
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			(r.URL.Path == "/s" || strings.HasPrefix(r.URL.Path, "/s/") || r.URL.Path == "/api/share/v1/feed") {
 			s.mux.ServeHTTP(w, r)
 			return
 		}

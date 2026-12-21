@@ -200,7 +200,7 @@ func (s *Store) Close() error {
 	return firstErr
 }
 
-const currentSchemaVersion = 4
+const currentSchemaVersion = 5
 
 type schemaMigration struct {
 	version int
@@ -214,6 +214,7 @@ var schemaMigrations = []schemaMigration{
 	{version: 2, name: "v1.4.0-M1 dual-track remote id and account settings", up: (*Store).migrateV2},
 	{version: 3, name: "v1.4.0-M3 account identities and smtp_username", up: (*Store).migrateV3},
 	{version: 4, name: "v1.4.0-M3 outbox_queue for undo send and send later", up: (*Store).migrateV4},
+	{version: 5, name: "v1.4.0-M6 account_shares for read-only temporary links", up: (*Store).migrateV5},
 }
 
 func (s *Store) migrate() error {
@@ -390,6 +391,29 @@ func (s *Store) migrateV4() error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交 v4 迁移事务失败: %w", err)
+	}
+	return nil
+}
+
+// migrateV5 在单个事务内幂等创建 account_shares 临时只读分享表并提交 PRAGMA user_version = 5
+func (s *Store) migrateV5() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启 v5 迁移事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := EnsureAccountSharesSchemaTx(tx); err != nil {
+		return fmt.Errorf("创建 account_shares 表失败: %w", err)
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 5`); err != nil {
+		return fmt.Errorf("写入 v5 迁移版本号失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交 v5 迁移事务失败: %w", err)
 	}
 	return nil
 }
