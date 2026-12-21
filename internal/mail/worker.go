@@ -193,6 +193,47 @@ func (w *AccountWorker) consumeReconnectReq() bool {
 	return req
 }
 
+// waitWhileBackgroundPollPaused 后台免打扰静默待机：不主动发起远端连接也不报错，
+// 阻塞等待显式手动立即同步信号（TriggerSync / SyncNow / ReconnectNow / Resume）后返回 true 执行一次同步
+func (w *AccountWorker) waitWhileBackgroundPollPaused(ctx context.Context, acc *store.Account) bool {
+	if acc == nil || !acc.PauseBackgroundPoll {
+		return true
+	}
+	recheck := time.NewTicker(15 * time.Second)
+	defer recheck.Stop()
+	for {
+		if ctx.Err() != nil {
+			return false
+		}
+		latest, err := w.store.GetAccount(w.accountID)
+		if err != nil {
+			return false
+		}
+		if !latest.Enabled {
+			return true
+		}
+		if !latest.PauseBackgroundPoll {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-w.wakeupCh:
+			if manual, _ := w.consumeManualPending(); manual {
+				return true
+			}
+		case <-w.resumeCh:
+			// Resume() 会同时置位 manualPending 并发送 resumeCh
+			if w.paused {
+				continue
+			}
+			_, _ = w.consumeManualPending()
+			return true
+		case <-recheck.C:
+		}
+	}
+}
+
 func (w *AccountWorker) waitWhilePaused(ctx context.Context) bool {
 	for w.isPaused() {
 		select {
@@ -682,6 +723,22 @@ func (w *AccountWorker) loop(ctx context.Context) {
 			return
 		}
 
+		if acc.PauseBackgroundPoll {
+			// 后台免打扰：静默待机不主动拨号/定时轮询，仅等待显式手动立即同步信号后执行单次会话
+			if !w.waitWhileBackgroundPollPaused(ctx, acc) {
+				return
+			}
+			_, _ = w.consumeManualPending()
+			if latest, gErr := w.store.GetAccount(w.accountID); gErr == nil {
+				if !latest.Enabled {
+					_ = w.store.UpdateAccountStatus(w.accountID, "disabled", "", false)
+					w.broadcastAccountUpdate()
+					return
+				}
+				acc = latest
+			}
+		}
+
 		sessionCtx, sessionCancel := context.WithCancel(ctx)
 		w.mu.Lock()
 		w.sessionCancel = sessionCancel
@@ -702,6 +759,19 @@ func (w *AccountWorker) loop(ctx context.Context) {
 		w.notifySyncCompleted()
 		if ctx.Err() != nil {
 			return
+		}
+		if err == nil {
+			bgPaused := acc.PauseBackgroundPoll
+			if !bgPaused {
+				if latest, gErr := w.store.GetAccount(w.accountID); gErr == nil && latest.PauseBackgroundPoll {
+					bgPaused = true
+				}
+			}
+			if bgPaused {
+				// 后台免打扰账号完成一次手动同步后立即回到静默待机，不进入常驻监听/周期轮询
+				backoff = time.Second
+				continue
+			}
 		}
 		// 若因系统休眠 Pause() 主动断开，保持静默等待 Resume()，不标红报错也不累加退避
 		if w.isPaused() {
@@ -1017,6 +1087,14 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 	}
 	w.notifySyncCompleted()
 
+	// 后台免打扰账号：手动单次同步（主收件箱 + 垃圾箱 + 已发送 + 按需窗口历史）完成后立即断开并回到静默待机，
+	// 不进入 IDLE 常驻监听与定时轮询，避免后台自动拉信
+	if acc.PauseBackgroundPoll {
+		_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
+		w.broadcastAccountUpdate()
+		return nil
+	}
+
 	supportsIdle := client.Caps().Has(imap.CapIdle)
 	lastFullSyncAttempt := time.Time{}
 	fullSyncCooldown := fullSyncRetryBaseCooldown
@@ -1139,6 +1217,12 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		}
 		if !freshAcc.Enabled {
 			return errAccountDisabled
+		}
+		if freshAcc.PauseBackgroundPoll {
+			// 账号在常驻监听期间被切换为后台免打扰：主动退出常驻循环回到静默待机
+			_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
+			w.broadcastAccountUpdate()
+			return nil
 		}
 		if freshAcc.AuthType == store.AuthTypeOAuth2 && w.manager != nil {
 			w.manager.RefreshAccountOAuthIfNeeded(ctx, freshAcc.ID)

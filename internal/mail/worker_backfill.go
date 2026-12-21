@@ -34,6 +34,94 @@ func (w *AccountWorker) reconcileInboxUIDValidity(acc *store.Account, mbox *imap
 }
 
 // syncFullHistory 以滑动序号窗口 + UID 差集倒序分批方式补齐收件箱全部历史邮件，支持新邮件实时插队、静默防轰炸与断网重启断点续传
+// knownAllMailFolderNames 为不支持 RFC 6154 SPECIAL-USE 扩展的邮局准备的 \All 聚合视图字面量兜底名单
+var knownAllMailFolderNames = map[string]bool{
+	"[gmail]/all mail": true,
+	"[gmail]/所有邮件":     true,
+	"all mail":         true,
+}
+
+func mailboxHasAttr(attrs []imap.MailboxAttr, target imap.MailboxAttr) bool {
+	for _, attr := range attrs {
+		if strings.EqualFold(string(attr), string(target)) {
+			return true
+		}
+	}
+	return false
+}
+
+func mailboxHasSpecialUseAttr(attrs []imap.MailboxAttr) bool {
+	specialAttrs := []imap.MailboxAttr{
+		imap.MailboxAttrAll, imap.MailboxAttrArchive, imap.MailboxAttrDrafts, imap.MailboxAttrFlagged,
+		imap.MailboxAttrJunk, imap.MailboxAttrSent, imap.MailboxAttrTrash, imap.MailboxAttrImportant,
+	}
+	for _, attr := range attrs {
+		for _, special := range specialAttrs {
+			if strings.EqualFold(strings.TrimSpace(string(attr)), string(special)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isAllMailFolderAttrs 判定目录是否为 \All（Gmail 所有邮件/All Mail）聚合视图：优先信任 Special-Use \All 属性，
+// 仅当服务端完全未返回任何 Special-Use 属性时才以目录字面量兜底
+func isAllMailFolderAttrs(mailbox string, attrs []imap.MailboxAttr) bool {
+	if mailboxHasAttr(attrs, imap.MailboxAttrAll) {
+		return true
+	}
+	if mailboxHasSpecialUseAttr(attrs) {
+		return false
+	}
+	return knownAllMailFolderNames[strings.ToLower(strings.TrimSpace(mailbox))]
+}
+
+func isAllMailFolder(b *imap.ListData) bool {
+	if b == nil {
+		return false
+	}
+	return isAllMailFolderAttrs(b.Mailbox, b.Attrs)
+}
+
+// isLiteralAllMailFolder 无属性信息时仅按字面量拦截标准 All Mail 目录名（防止 [Gmail]/All Mail 与 INBOX 双倍重复入库）
+func isLiteralAllMailFolder(mailbox string) bool {
+	return knownAllMailFolderNames[strings.ToLower(strings.TrimSpace(mailbox))]
+}
+
+// searchAllowedUIDsSince 通过 UID SEARCH SINCE 获取同步天数窗口内允许入库的 UID 集合
+func (w *AccountWorker) searchAllowedUIDsSince(ctx context.Context, client *imapclient.Client, rawConn net.Conn, since time.Time) (map[uint32]struct{}, error) {
+	var searchData *imap.SearchData
+	searchErr := runWithConnTimeout(ctx, rawConn, 20*time.Second, func() error {
+		var e error
+		searchData, e = client.UIDSearch(buildUIDSearchCriteria(nil, since), nil).Wait()
+		return e
+	})
+	if searchErr != nil {
+		return nil, searchErr
+	}
+	allowed := make(map[uint32]struct{})
+	for _, u := range searchData.AllUIDs() {
+		if u32 := uint32(u); u32 > 0 {
+			allowed[u32] = struct{}{}
+		}
+	}
+	return allowed, nil
+}
+
+func filterUIDsByAllowedSet(uids []imap.UID, allowed map[uint32]struct{}) []imap.UID {
+	if allowed == nil {
+		return uids
+	}
+	out := make([]imap.UID, 0, len(uids))
+	for _, u := range uids {
+		if _, ok := allowed[uint32(u)]; ok {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
 func (w *AccountWorker) syncFullHistory(
 	ctx context.Context,
 	client *imapclient.Client,
@@ -81,7 +169,33 @@ func (w *AccountWorker) syncFullHistory(
 		return mbox, fmt.Errorf("查询本地已存邮件 UID 失败: %w", err)
 	}
 
+	// 配置 sync_days_limit 时：以 UID SEARCH SINCE 获取窗口内允许入库的 UID 集合，窗口外陈年旧邮件不拉取
+	var allowedUIDs map[uint32]struct{}
+	if since := syncWindowSince(acc, time.Now()); !since.IsZero() {
+		allowed, sErr := w.searchAllowedUIDsSince(ctx, client, rawConn, since)
+		if sErr != nil {
+			return mbox, fmt.Errorf("按同步天数窗口检索历史邮件失败: %w", sErr)
+		}
+		allowedUIDs = allowed
+		if len(allowedUIDs) == 0 {
+			_ = w.store.SetAccountFullSyncDone(acc.ID, true)
+			w.setSyncProgress(false, 0, 0)
+			_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
+			w.broadcastAccountUpdate()
+			w.hub.Broadcast("history_sync_progress", map[string]any{
+				"account_id": acc.ID,
+				"synced":     0,
+				"total":      0,
+				"done":       true,
+			})
+			return mbox, nil
+		}
+	}
+
 	totalTarget := int(mbox.NumMessages)
+	if allowedUIDs != nil {
+		totalTarget = len(allowedUIDs)
+	}
 	remoteConfirmed := make(map[uint32]struct{}, totalTarget)
 	w.setSyncProgress(true, 0, totalTarget)
 	_ = w.store.UpdateAccountStatus(acc.ID, "syncing", "", false)
@@ -143,6 +257,9 @@ func (w *AccountWorker) syncFullHistory(
 				continue
 			}
 			return mbox, fErr
+		}
+		if allowedUIDs != nil {
+			windowUIDs = filterUIDsByAllowedSet(windowUIDs, allowedUIDs)
 		}
 
 		for _, u := range windowUIDs {
@@ -322,6 +439,13 @@ func (w *AccountWorker) syncExpandedLimitIfNeeded(
 	if fErr != nil {
 		return nil
 	}
+	if since := syncWindowSince(acc, time.Now()); !since.IsZero() {
+		allowed, sErr := w.searchAllowedUIDsSince(ctx, client, rawConn, since)
+		if sErr != nil {
+			return nil
+		}
+		windowUIDs = filterUIDsByAllowedSet(windowUIDs, allowed)
+	}
 	missingUIDs := filterAndSortMissingUIDs(windowUIDs, localSet)
 	if len(missingUIDs) == 0 {
 		return nil
@@ -489,6 +613,10 @@ func (w *AccountWorker) discoverSpamMailbox(ctx context.Context, client *imapcli
 
 	matchBoxes := func(boxes []*imap.ListData) string {
 		for _, b := range boxes {
+			if isAllMailFolder(b) {
+				// 命中 \All 属性（如 [Gmail]/All Mail / [Gmail]/所有邮件）的聚合视图直接跳过，防止与 INBOX 双倍重复入库
+				continue
+			}
 			for _, attr := range b.Attrs {
 				if attr == imap.MailboxAttrJunk {
 					return b.Mailbox
@@ -510,6 +638,9 @@ func (w *AccountWorker) discoverSpamMailbox(ctx context.Context, client *imapcli
 			"垃圾箱":          true,
 		}
 		for _, b := range boxes {
+			if isAllMailFolder(b) {
+				continue
+			}
 			lower := strings.ToLower(strings.TrimSpace(b.Mailbox))
 			if lower != "inbox" && knownNames[lower] {
 				return b.Mailbox
@@ -646,7 +777,8 @@ func (w *AccountWorker) syncSpamFolder(
 		return reselectInbox()
 	}
 
-	newUIDs, sErr := w.fetchNewUIDsAfter(ctx, client, rawConn, lastUID, spamData)
+	// 垃圾箱增量同样受 sync_days_limit 约束：注入 SINCE 条件仅检索同步天数窗口内新邮件
+	newUIDs, sErr := w.fetchNewUIDsAfterWithSince(ctx, client, rawConn, lastUID, spamData, syncWindowSince(acc, time.Now()))
 	if sErr != nil {
 		if errors.Is(sErr, errRetryWithoutBodyStructure) || isClientClosed(client) {
 			return nil, sErr
