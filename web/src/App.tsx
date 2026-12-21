@@ -17,6 +17,7 @@ import {
   type MailFilter,
   type MessageDetail as MessageDetailType,
   type MessageSummary,
+  type OutboxItemSummary,
   type OverviewCounts,
   type ProviderPreset,
   type SenderThread,
@@ -88,7 +89,7 @@ import {
 import { useI18n } from './i18n';
 import { onHostNavigate } from './platform/bridge';
 import { useTheme } from './theme';
-import type { ComposeMode } from './tg/TelegramComposeModal';
+import type { ComposeMode, ComposeUndoSnapshot } from './tg/TelegramComposeModal';
 import {
   OFFICIAL_FEEDBACK_EMAIL,
   findBoundOfficialFeedbackAccount,
@@ -351,19 +352,72 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   } | null>(null);
   const pendingDeletesRef = useRef<Map<number, Promise<unknown>>>(new Map());
   const [sentToast, setSentToast] = useState<string | null>(null);
+  const [restoredUndoSnapshot, setRestoredUndoSnapshot] =
+    useState<ComposeUndoSnapshot | null>(null);
+  const [outboxToast, setOutboxToast] = useState<{
+    id: number;
+    message: string;
+    snapshot: ComposeUndoSnapshot | null;
+  } | null>(null);
   const retainedDeleteUndo = useRetainedValue(deleteUndo);
   const retainedBatchPrefUndo = useRetainedValue(batchPrefUndo);
   const retainedSentToast = useRetainedValue(sentToast);
+  const retainedOutboxToast = useRetainedValue(outboxToast);
 
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const batchPrefUndoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sentToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const outboxToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearOutboxToastTimer = useCallback(() => {
+    if (outboxToastTimerRef.current) {
+      clearTimeout(outboxToastTimerRef.current);
+      outboxToastTimerRef.current = null;
+    }
+  }, []);
+
+  const showSentToast = useCallback((text: string, durationMs = 3200) => {
+    if (sentToastTimerRef.current) clearTimeout(sentToastTimerRef.current);
+    setSentToast(text);
+    sentToastTimerRef.current = setTimeout(() => {
+      sentToastTimerRef.current = null;
+      setSentToast(null);
+    }, durationMs);
+  }, []);
+
+  const showOutboxToast = useCallback(
+    (
+      id: number,
+      message: string,
+      snapshot: ComposeUndoSnapshot | null,
+      durationMs = 6000
+    ) => {
+      clearOutboxToastTimer();
+      setOutboxToast({ id, message, snapshot });
+      outboxToastTimerRef.current = setTimeout(() => {
+        outboxToastTimerRef.current = null;
+        setOutboxToast((prev) => (prev && prev.id === id ? null : prev));
+      }, durationMs);
+    },
+    [clearOutboxToastTimer]
+  );
+
+  const dismissOutboxToastById = useCallback(
+    (id: number) => {
+      clearOutboxToastTimer();
+      setOutboxToast((prev) => (prev && prev.id === id ? null : prev));
+    },
+    [clearOutboxToastTimer]
+  );
+
+  const handleComposeSentRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     return () => {
       if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
       if (batchPrefUndoTimerRef.current) clearTimeout(batchPrefUndoTimerRef.current);
       if (sentToastTimerRef.current) clearTimeout(sentToastTimerRef.current);
+      if (outboxToastTimerRef.current) clearTimeout(outboxToastTimerRef.current);
     };
   }, []);
 
@@ -919,6 +973,25 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             loadMessagesRef.current(true, 0, true).catch(() => null);
           }, 2000);
         }
+      }
+    },
+    onOutboxUpdated: (payload) => {
+      if (payload.status === 'sent') {
+        dismissOutboxToastById(payload.id);
+        handleComposeSentRef.current();
+      } else if (payload.status === 'failed') {
+        dismissOutboxToastById(payload.id);
+        const reason = payload.error || payload.last_error || '';
+        showSentToast(
+          reason
+            ? tr(`邮件发送失败：${reason}`, `Failed to send email: ${reason}`)
+            : tr('邮件发送失败', 'Failed to send email'),
+          5000
+        );
+        loadOverview();
+        loadMessagesRef.current(true, 0, true).catch(() => null);
+      } else if (payload.status === 'canceled') {
+        dismissOutboxToastById(payload.id);
       }
     },
     onNewMessage: (incoming) => {
@@ -2592,20 +2665,98 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   );
 
   const handleComposeSent = useCallback(
-    (_sent: MessageSummary) => {
+    (_sent?: MessageSummary) => {
       clearClassicThreadCache();
       loadOverview();
       loadMessages(true, 0, true).catch(() => null);
       setThreadRefreshToken((t) => t + 1);
-      if (sentToastTimerRef.current) clearTimeout(sentToastTimerRef.current);
-      setSentToast(tr('邮件已发送', 'Email sent'));
-      sentToastTimerRef.current = setTimeout(() => {
-        sentToastTimerRef.current = null;
-        setSentToast(null);
-      }, 3200);
+      showSentToast(tr('邮件已发送', 'Email sent'));
     },
-    [loadOverview, loadMessages, tr]
+    [loadOverview, loadMessages, tr, showSentToast]
   );
+  handleComposeSentRef.current = () => handleComposeSent();
+
+  const openComposeFromSnapshot = useCallback((snapshot: ComposeUndoSnapshot) => {
+    setRestoredUndoSnapshot(snapshot);
+    setComposeConfig({
+      open: true,
+      mode: snapshot.mode,
+      defaultAccountId: snapshot.accountId,
+      defaultTo: snapshot.to,
+      initialCc: snapshot.cc,
+      initialSubject: snapshot.subject,
+      initialBody: snapshot.body,
+      replyToMsgId: snapshot.replyToMsgId,
+      forwardFromMsgId: snapshot.forwardFromMsgId,
+      forwardedAttachmentsHint: snapshot.forwardedAttachmentsHint,
+      defaultIdentityId: snapshot.identityId > 0 ? snapshot.identityId : undefined,
+      defaultFromEmail: snapshot.fromEmail || undefined,
+      defaultFromName: snapshot.fromName || undefined,
+      defaultReplyTo: snapshot.replyTo || undefined,
+    });
+  }, []);
+
+  const handleOutboxQueued = useCallback(
+    (queued: OutboxItemSummary, snapshot: ComposeUndoSnapshot) => {
+      const deliverMs = new Date(queued.deliver_at).getTime();
+      const isScheduled = Number.isFinite(deliverMs) && deliverMs - Date.now() > 15000;
+      if (isScheduled) {
+        const d = new Date(deliverMs);
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mm = String(d.getMinutes()).padStart(2, '0');
+        showOutboxToast(
+          queued.id,
+          tr(`已设于 ${hh}:${mm} 定时发出`, `Scheduled for ${hh}:${mm}`),
+          snapshot,
+          8000
+        );
+      } else {
+        showOutboxToast(
+          queued.id,
+          tr('邮件正在发送（5 秒内可撤回）', 'Sending email (undo within 5s)'),
+          snapshot,
+          5500
+        );
+      }
+    },
+    [showOutboxToast, tr]
+  );
+
+  const handleOutboxUndo = useCallback(async () => {
+    if (!outboxToast) return;
+    const cur = outboxToast;
+    dismissOutboxToastById(cur.id);
+    try {
+      await api.cancelOutbox(cur.id);
+      if (cur.snapshot) {
+        openComposeFromSnapshot(cur.snapshot);
+      } else {
+        showSentToast(tr('已撤回发送', 'Send canceled'));
+      }
+    } catch (err: unknown) {
+      if (err instanceof ApiRequestError && err.status === 409) {
+        showSentToast(tr('邮件已投递，无法撤回', 'Email already sent; cannot undo'), 4200);
+      } else {
+        showSentToast(
+          err instanceof Error
+            ? err.message
+            : tr('撤回发送失败', 'Failed to cancel send'),
+          4200
+        );
+      }
+      clearClassicThreadCache();
+      loadOverview();
+      loadMessages(true, 0, true).catch(() => null);
+    }
+  }, [
+    outboxToast,
+    dismissOutboxToastById,
+    openComposeFromSnapshot,
+    showSentToast,
+    tr,
+    loadOverview,
+    loadMessages,
+  ]);
 
   const liveEditingAccount = useMemo(() => {
     if (!editingAccount) return null;
@@ -3398,10 +3549,35 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         </AnimatedFloatingPresence>
       </div>
 
+      {/* 待发/定时邮件胶囊 Toast（含撤销入口） */}
+      <div className="fixed inset-x-0 bottom-5 z-50 flex justify-center pointer-events-none px-4">
+        <AnimatedFloatingPresence
+          show={Boolean(!deleteUndo && !batchPrefUndo && !sentToast && outboxToast)}
+          kind="toast-bottom"
+          className="pointer-events-auto desktop-no-drag"
+        >
+          <div className="px-4 py-2 rounded-full bg-slate-900/92 dark:bg-tg-elevated/96 backdrop-blur-xl border border-white/12 text-white text-xs shadow-xl flex items-center gap-2.5 max-w-[92vw]">
+            <span className="truncate">
+              {outboxToast?.message ?? retainedOutboxToast?.message}
+            </span>
+            {(outboxToast ?? retainedOutboxToast) ? (
+              <button
+                type="button"
+                onClick={() => void handleOutboxUndo()}
+                className="mh-pressable shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-600 hover:bg-blue-500 dark:bg-tg-accent dark:hover:bg-tg-accent-hover text-white font-semibold cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>{tr('撤销', 'Undo')}</span>
+              </button>
+            ) : null}
+          </div>
+        </AnimatedFloatingPresence>
+      </div>
+
       {/* 发送成功轻量胶囊 Toast */}
       <div className="fixed inset-x-0 bottom-5 z-50 flex justify-center pointer-events-none px-4">
         <AnimatedFloatingPresence
-          show={Boolean(!deleteUndo && !batchPrefUndo && sentToast)}
+          show={Boolean(!deleteUndo && !batchPrefUndo && !outboxToast && sentToast)}
           kind="toast-bottom"
           className="pointer-events-none desktop-no-drag"
         >
@@ -3470,10 +3646,13 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             defaultFromEmail={composeConfig.defaultFromEmail}
             defaultFromName={composeConfig.defaultFromName}
             defaultReplyTo={composeConfig.defaultReplyTo}
-            onClose={() =>
-              setComposeConfig((prev) => ({ ...prev, open: false }))
-            }
+            restoredUndoSnapshot={restoredUndoSnapshot}
+            onClose={() => {
+              setComposeConfig((prev) => ({ ...prev, open: false }));
+              setRestoredUndoSnapshot(null);
+            }}
             onSent={handleComposeSent}
+            onQueued={handleOutboxQueued}
           />
         </Suspense>
       )}

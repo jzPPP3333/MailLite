@@ -534,6 +534,29 @@ export interface SendMailPayload {
   attachments?: OutgoingAttachmentInput[];
 }
 
+export interface OutboxItemSummary {
+  id: number;
+  account_id: number;
+  status: string;
+  deliver_at: string;
+  from_email: string;
+  to: string;
+  cc?: string;
+  bcc?: string;
+  subject: string;
+  attachment_count: number;
+  sent_message_id: number;
+  last_error?: string;
+  error?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface EnqueueOutboxPayload extends SendMailPayload {
+  undo_window_sec?: number;
+  deliver_at?: string;
+}
+
 export interface SystemSettings {
   global_proxy: string;
   desktop_notify: boolean;
@@ -986,6 +1009,22 @@ export const api = {
           invalidateWarmMessagesAndThreads();
           return res;
         }),
+
+  enqueueOutbox: (payload: EnqueueOutboxPayload) =>
+    request<OutboxItemSummary>('/api/outbox', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  cancelOutbox: (id: number) =>
+    request<{ ok: boolean; status: string }>(`/api/outbox/${id}/cancel`, {
+      method: 'POST',
+    }),
+
+  listOutbox: (status = 'pending') =>
+    request<OutboxItemSummary[]>(
+      `/api/outbox?status=${encodeURIComponent(status)}`
+    ),
 
   listTGMessages: (params: {
     sender_key?: string;

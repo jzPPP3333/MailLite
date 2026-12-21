@@ -20,11 +20,12 @@ import (
 )
 
 type graphOutgoingAttachment struct {
-	filename    string
-	contentType string
-	raw         []byte
-	localPath   string
-	size        int64
+	filename     string
+	contentType  string
+	raw          []byte
+	localPath    string
+	size         int64
+	openReaderAt func() (io.ReaderAt, io.Closer, int64, error)
 }
 
 func (a graphOutgoingAttachment) byteSize() int64 {
@@ -227,32 +228,50 @@ func (m *Manager) sendMailViaMicrosoftGraph(ctx context.Context, acc *store.Acco
 			return err
 		}
 
-		tmp, err := os.CreateTemp("", "maillite-graph-upload-*")
-		if err != nil {
-			return err
-		}
-		tmpName := tmp.Name()
-		var src io.ReadCloser
-		if att.localPath != "" {
-			src, err = os.Open(att.localPath)
+		var readerAt io.ReaderAt
+		var directCloser io.Closer
+		var tmp *os.File
+		var tmpName string
+		if att.openReaderAt != nil {
+			// outbox 暂存附件：直接对 .enc 密文文件做 sio.DecryptReaderAt 分段流式解密上传，全程零明文临时文件
+			ra, closer, plainSize, openErr := att.openReaderAt()
+			if openErr != nil {
+				return openErr
+			}
+			readerAt = ra
+			directCloser = closer
+			if size <= 0 {
+				size = plainSize
+			}
 		} else {
-			src = io.NopCloser(bytes.NewReader(att.raw))
-		}
-		if err == nil {
-			_, err = io.Copy(tmp, src)
-		}
-		if src != nil {
-			_ = src.Close()
-		}
-		if err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmpName)
-			return err
-		}
-		if err := tmp.Chmod(0o600); err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmpName)
-			return err
+			tmp, err = os.CreateTemp("", "maillite-graph-upload-*")
+			if err != nil {
+				return err
+			}
+			tmpName = tmp.Name()
+			var src io.ReadCloser
+			if att.localPath != "" {
+				src, err = os.Open(att.localPath)
+			} else {
+				src = io.NopCloser(bytes.NewReader(att.raw))
+			}
+			if err == nil {
+				_, err = io.Copy(tmp, src)
+			}
+			if src != nil {
+				_ = src.Close()
+			}
+			if err != nil {
+				_ = tmp.Close()
+				_ = os.Remove(tmpName)
+				return err
+			}
+			if err := tmp.Chmod(0o600); err != nil {
+				_ = tmp.Close()
+				_ = os.Remove(tmpName)
+				return err
+			}
+			readerAt = tmp
 		}
 
 		var uploadErr error
@@ -267,7 +286,7 @@ func (m *Manager) sendMailViaMicrosoftGraph(ctx context.Context, acc *store.Acco
 				"Content-Range": fmt.Sprintf("bytes %d-%d/%d", off, off+ln-1, size),
 			}
 			bodyFn := func() (io.Reader, error) {
-				return io.NewSectionReader(tmp, off, ln), nil
+				return io.NewSectionReader(readerAt, off, ln), nil
 			}
 			chunkResp, cErr := gc.doStreamPUT(ctx, uploadURL, bodyFn, ln, chunkHeaders)
 			if cErr != nil {
@@ -283,8 +302,14 @@ func (m *Manager) sendMailViaMicrosoftGraph(ctx context.Context, acc *store.Acco
 			_, _ = io.Copy(io.Discard, io.LimitReader(chunkResp.Body, 8<<10))
 			_ = chunkResp.Body.Close()
 		}
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
+		if tmp != nil {
+			_ = tmp.Close()
+		} else if directCloser != nil {
+			_ = directCloser.Close()
+		}
+		if tmpName != "" {
+			_ = os.Remove(tmpName)
+		}
 		if uploadErr != nil {
 			return uploadErr
 		}

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   CheckCheck,
+  Clock,
   Code2,
   Copy,
   EyeOff,
@@ -40,6 +41,7 @@ import {
   type Account,
   type MailFilter,
   type MessageSummary,
+  type OutboxItemSummary,
   type OverviewCounts,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
@@ -195,6 +197,7 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
     text?: string;
     error?: string;
   } | null>(null);
+  const [pendingOutbox, setPendingOutbox] = useState<OutboxItemSummary[]>([]);
 
   const activeAccount = useMemo(
     () => accounts.find((a) => a.id === selectedAccountId) || null,
@@ -242,6 +245,7 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
     setCopiedCode(null);
     setBatchTestStatus(null);
     setSearchAllAccounts(false);
+    setPendingOutbox([]);
 
     const localOTP = recentMessages.find((m) => Boolean(m.otp_code)) || null;
     setLatestOTPMessage(localOTP);
@@ -251,6 +255,16 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
     }, 20);
 
     let cancelled = false;
+    api
+      .listOutbox('pending')
+      .then((items) => {
+        if (!cancelled) {
+          setPendingOutbox(Array.isArray(items) ? items : []);
+        }
+      })
+      .catch(() => {
+        // 忽略待发队列查询失败
+      });
     (async () => {
       try {
         const scoped = await api.listMessages({
@@ -1231,6 +1245,53 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
       }
     );
 
+    for (const item of pendingOutbox) {
+      if (item.status && item.status !== 'pending') continue;
+      const deliverDate = new Date(item.deliver_at);
+      const deliverLabel = Number.isNaN(deliverDate.getTime())
+        ? item.deliver_at
+        : deliverDate.toLocaleString(isEn ? 'en-US' : 'zh-CN', {
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          });
+      const targetLabel = (item.subject || '').trim() || item.to || `#${item.id}`;
+      const outboxKeywords = `outbox scheduled pending send later cancel 定时 待发 取消 撤回 ${item.to || ''} ${item.subject || ''}`;
+      if (
+        !kw ||
+        targetLabel.toLowerCase().includes(kw) ||
+        deliverLabel.toLowerCase().includes(kw) ||
+        outboxKeywords.toLowerCase().includes(kw)
+      ) {
+        commands.push({
+          id: `cmd-cancel-outbox-${item.id}`,
+          keywords: outboxKeywords,
+          title: tr(
+            `取消定时邮件：${targetLabel}`,
+            `Cancel scheduled email: ${targetLabel}`
+          ),
+          subtitle: tr(
+            `将于 ${deliverLabel} 发出 · 收件人 ${item.to || '-'}`,
+            `Scheduled for ${deliverLabel} · To ${item.to || '-'}`
+          ),
+          icon: <Clock className="w-4 h-4 text-amber-500" />,
+          run: () => {
+            onClose();
+            void api
+              .cancelOutbox(item.id)
+              .then(() => {
+                setPendingOutbox((prev) => prev.filter((x) => x.id !== item.id));
+              })
+              .catch(() => {
+                // 已被 Worker 抢占投递时保持静默，由 SSE 刷新状态
+              });
+          },
+        });
+      }
+    }
+
     for (const cmd of commands) {
       if (
         !kw ||
@@ -1259,6 +1320,7 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
     latestOTPMessage,
     copiedCode,
     remoteMessages,
+    pendingOutbox,
     recentMessages,
     searchingFTS,
     selectedAccountId,
