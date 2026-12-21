@@ -413,7 +413,8 @@ func (w *AccountWorker) dispatchNewlyArrived(ctx context.Context, newlyArrived [
 		settings, _ := w.store.GetSettings()
 		proxyForPush := ResolveEffectiveProxy("auto_proxy", "", settings.GlobalProxy)
 
-		if len(unmuted) > 0 {
+		quietNow := notify.IsInQuietHours(time.Now(), settings.DNDEnabled, settings.DNDStart, settings.DNDEnd)
+		if len(unmuted) > 0 && !quietNow {
 			if settings.DesktopNotify {
 				w.mu.Lock()
 				desktopManaged := w.desktopManaged
@@ -470,6 +471,42 @@ func (w *AccountWorker) dispatchNewlyArrived(ctx context.Context, newlyArrived [
 					defer cancel()
 					if tErr := notify.SendTelegramBotNotifications(pushCtx, tgMsgs, tgCfg); tErr != nil && ctx.Err() == nil {
 						log.Printf("[tgbot] 推送失败: %v", tErr)
+					}
+				}()
+			}
+			if settings.NtfyEnabled && strings.TrimSpace(settings.NtfyURL) != "" {
+				ntfyMsgs := append([]store.MessageSummary(nil), unmuted...)
+				ntfyCfg := notify.NtfyConfig{
+					Enabled: settings.NtfyEnabled,
+					URL:     settings.NtfyURL,
+					Token:   settings.NtfyToken,
+					OnlyOTP: settings.NtfyOnlyOTP,
+				}
+				w.bgWG.Add(1)
+				go func() {
+					defer w.bgWG.Done()
+					pushCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+					defer cancel()
+					if nErr := notify.SendNtfyNotifications(pushCtx, ntfyMsgs, ntfyCfg); nErr != nil && ctx.Err() == nil {
+						log.Printf("[ntfy] 推送失败: %v", nErr)
+					}
+				}()
+			}
+			if settings.WebhookEnabled && strings.TrimSpace(settings.WebhookURL) != "" {
+				hookMsgs := append([]store.MessageSummary(nil), unmuted...)
+				hookCfg := notify.WebhookConfig{
+					Enabled: settings.WebhookEnabled,
+					URL:     settings.WebhookURL,
+					Secret:  settings.WebhookSecret,
+					OnlyOTP: settings.WebhookOnlyOTP,
+				}
+				w.bgWG.Add(1)
+				go func() {
+					defer w.bgWG.Done()
+					pushCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+					defer cancel()
+					if hErr := notify.SendWebhookNotifications(pushCtx, hookMsgs, hookCfg); hErr != nil && ctx.Err() == nil {
+						log.Printf("[webhook] 推送失败: %v", hErr)
 					}
 				}()
 			}
@@ -1273,31 +1310,34 @@ func (w *AccountWorker) buildMessageInsert(
 		meta.verifyURL = ""
 	}
 	ins := store.MessageInsert{
-		AccountID:      acc.ID,
-		Mailbox:        mailbox,
-		UID:            uint32(uid),
-		MessageID:      parsed.MessageID,
-		Subject:        parsed.Subject,
-		FromName:       parsed.FromName,
-		FromAddress:    parsed.FromAddress,
-		ToAddress:      parsed.ToAddress,
-		CcAddress:      parsed.CcAddress,
-		ReplyTo:        parsed.ReplyTo,
-		InReplyTo:      parsed.InReplyTo,
-		References:     parsed.References,
-		DeliveredTo:    parsed.DeliveredTo,
-		ReceivedAt:     parsed.ReceivedAt,
-		Snippet:        parsed.Snippet,
-		TextBody:       parsed.TextBody,
-		HTMLBody:       parsed.HTMLBody,
-		OTPCode:        meta.otpCode,
-		VerifyURL:      meta.verifyURL,
-		Direction:      meta.direction,
-		IsRead:         meta.isRead,
-		IsStarred:      meta.isStarred,
-		HasAttachments: parsed.HasAttachments,
-		RawSize:        rawSize,
-		Attachments:    parsed.Attachments,
+		AccountID:           acc.ID,
+		Mailbox:             mailbox,
+		UID:                 uint32(uid),
+		MessageID:           parsed.MessageID,
+		Subject:             parsed.Subject,
+		FromName:            parsed.FromName,
+		FromAddress:         parsed.FromAddress,
+		ToAddress:           parsed.ToAddress,
+		CcAddress:           parsed.CcAddress,
+		ReplyTo:             parsed.ReplyTo,
+		InReplyTo:           parsed.InReplyTo,
+		References:          parsed.References,
+		DeliveredTo:         parsed.DeliveredTo,
+		ReceivedAt:          parsed.ReceivedAt,
+		Snippet:             parsed.Snippet,
+		TextBody:            parsed.TextBody,
+		HTMLBody:            parsed.HTMLBody,
+		OTPCode:             meta.otpCode,
+		VerifyURL:           meta.verifyURL,
+		Direction:           meta.direction,
+		IsRead:              meta.isRead,
+		IsStarred:           meta.isStarred,
+		HasAttachments:      parsed.HasAttachments,
+		RawSize:             rawSize,
+		ListUnsubscribe:     parsed.ListUnsubscribe,
+		ListUnsubscribePost: parsed.ListUnsubscribePost,
+		DKIMStatus:          parsed.DKIMStatus,
+		Attachments:         parsed.Attachments,
 	}
 	return ins, meta
 }

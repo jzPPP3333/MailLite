@@ -99,24 +99,27 @@ func NewWordDecoder() *mime.WordDecoder {
 
 // ParsedMessage 封装解析完成的单封邮件字段
 type ParsedMessage struct {
-	MessageID      string
-	Subject        string
-	FromName       string
-	FromAddress    string
-	ToAddress      string
-	CcAddress      string
-	ReplyTo        string
-	InReplyTo      string
-	References     string
-	ReceivedAt     time.Time
-	Snippet        string
-	TextBody       string
-	HTMLBody       string
-	OTPCode        string
-	VerifyURL      string
-	DeliveredTo    string
-	HasAttachments bool
-	Attachments    []store.Attachment
+	MessageID           string
+	Subject             string
+	FromName            string
+	FromAddress         string
+	ToAddress           string
+	CcAddress           string
+	ReplyTo             string
+	InReplyTo           string
+	References          string
+	ReceivedAt          time.Time
+	Snippet             string
+	TextBody            string
+	HTMLBody            string
+	OTPCode             string
+	VerifyURL           string
+	DeliveredTo         string
+	ListUnsubscribe     string
+	ListUnsubscribePost string
+	DKIMStatus          string
+	HasAttachments      bool
+	Attachments         []store.Attachment
 }
 
 var (
@@ -284,6 +287,19 @@ func populateMessageHeaderFields(out *ParsedMessage, hdr gomail.Header, extraRec
 	out.InReplyTo = NormalizeMessageIDHeader(hdr.Values("In-Reply-To")...)
 	out.References = NormalizeMessageIDHeader(hdr.Values("References")...)
 	out.DeliveredTo = ExtractTrustedDeliveredTo(hdr, extraRecipientHints...)
+	for _, v := range hdr.Values("List-Unsubscribe") {
+		if s := strings.TrimSpace(v); s != "" {
+			out.ListUnsubscribe = s
+			break
+		}
+	}
+	for _, v := range hdr.Values("List-Unsubscribe-Post") {
+		if s := strings.TrimSpace(v); s != "" {
+			out.ListUnsubscribePost = s
+			break
+		}
+	}
+	out.DKIMStatus = ExtractTrustedDKIMStatus(hdr.Values("Authentication-Results"), nil)
 }
 
 const maxReferencesTokens = 25
@@ -573,6 +589,7 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 		ReceivedAt: fallbackDate,
 	}
 	populateMessageHeaderFields(out, mr.Header, extraRecipientHints...)
+	out.DKIMStatus = ExtractTrustedDKIMStatus(mr.Header.Values("Authentication-Results"), raw)
 
 	var plainParts []string
 	var htmlParts []string
@@ -1843,6 +1860,7 @@ func populateLooseHeaderLines(out *ParsedMessage, rawHeader []byte, extraRecipie
 	lines := strings.Split(strings.ReplaceAll(string(rawHeader), "\r\n", "\n"), "\n")
 	var unfolded []string
 	var rawTo, rawDeliveredTo, rawEnvelopeTo, rawXForwardedTo, rawXOriginalTo string
+	var authResultsHeaders []string
 	for _, line := range lines {
 		if strings.TrimSpace(line) == "" {
 			break
@@ -1935,8 +1953,19 @@ func populateLooseHeaderLines(out *ParsedMessage, rawHeader []byte, extraRecipie
 					charsetHint = m[1]
 				}
 			}
+		case "list-unsubscribe":
+			if out.ListUnsubscribe == "" {
+				out.ListUnsubscribe = v
+			}
+		case "list-unsubscribe-post":
+			if out.ListUnsubscribePost == "" {
+				out.ListUnsubscribePost = v
+			}
+		case "authentication-results":
+			authResultsHeaders = append(authResultsHeaders, v)
 		}
 	}
+	out.DKIMStatus = ExtractTrustedDKIMStatus(authResultsHeaders, rawHeader)
 	if out.DeliveredTo == "" {
 		out.DeliveredTo = extractTrustedDeliveredToFromRawValues(extraRecipientHints, rawDeliveredTo, rawEnvelopeTo, rawXForwardedTo, rawXOriginalTo)
 	}

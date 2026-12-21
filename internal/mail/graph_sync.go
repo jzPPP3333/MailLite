@@ -891,6 +891,21 @@ func (w *AccountWorker) buildGraphMessageInsert(acc *store.Account, spec graphFo
 	}
 	isStarred := msg.Flag != nil && strings.EqualFold(strings.TrimSpace(msg.Flag.FlagStatus), "flagged")
 
+	listUnsub, listUnsubPost := "", ""
+	for _, v := range hdr.Values("List-Unsubscribe") {
+		if s := strings.TrimSpace(v); s != "" {
+			listUnsub = s
+			break
+		}
+	}
+	for _, v := range hdr.Values("List-Unsubscribe-Post") {
+		if s := strings.TrimSpace(v); s != "" {
+			listUnsubPost = s
+			break
+		}
+	}
+	dkimStatus := ExtractTrustedDKIMStatus(hdr.Values("Authentication-Results"), nil)
+
 	otpCode, verifyURL := "", ""
 	if direction == "inbound" {
 		hints := append(accountRecipientHints(acc), toAddress, deliveredTo)
@@ -900,32 +915,35 @@ func (w *AccountWorker) buildGraphMessageInsert(acc *store.Account, spec graphFo
 	rawSize := int64(len(textBody) + len(htmlBody))
 
 	return store.MessageInsert{
-		AccountID:      acc.ID,
-		Mailbox:        spec.Mailbox,
-		UID:            0,
-		MessageID:      strings.TrimSpace(msg.InternetMessageID),
-		Subject:        subject,
-		FromName:       fromName,
-		FromAddress:    fromAddress,
-		ToAddress:      toAddress,
-		CcAddress:      ccAddress,
-		ReplyTo:        replyTo,
-		InReplyTo:      inReplyTo,
-		References:     references,
-		DeliveredTo:    deliveredTo,
-		ReceivedAt:     receivedAt,
-		IsRead:         isRead,
-		IsStarred:      isStarred,
-		HasAttachments: msg.HasAttachments,
-		Snippet:        snippet,
-		TextBody:       textBody,
-		HTMLBody:       htmlBody,
-		OTPCode:        otpCode,
-		VerifyURL:      verifyURL,
-		Direction:      direction,
-		RawSize:        rawSize,
-		Transport:      "graph",
-		RemoteID:       strings.TrimSpace(msg.ID),
+		AccountID:           acc.ID,
+		Mailbox:             spec.Mailbox,
+		UID:                 0,
+		MessageID:           strings.TrimSpace(msg.InternetMessageID),
+		Subject:             subject,
+		FromName:            fromName,
+		FromAddress:         fromAddress,
+		ToAddress:           toAddress,
+		CcAddress:           ccAddress,
+		ReplyTo:             replyTo,
+		InReplyTo:           inReplyTo,
+		References:          references,
+		DeliveredTo:         deliveredTo,
+		ReceivedAt:          receivedAt,
+		IsRead:              isRead,
+		IsStarred:           isStarred,
+		HasAttachments:      msg.HasAttachments,
+		Snippet:             snippet,
+		TextBody:            textBody,
+		HTMLBody:            htmlBody,
+		OTPCode:             otpCode,
+		VerifyURL:           verifyURL,
+		Direction:           direction,
+		RawSize:             rawSize,
+		ListUnsubscribe:     listUnsub,
+		ListUnsubscribePost: listUnsubPost,
+		DKIMStatus:          dkimStatus,
+		Transport:           "graph",
+		RemoteID:            strings.TrimSpace(msg.ID),
 	}
 }
 

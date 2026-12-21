@@ -342,6 +342,9 @@ export interface MessageDetail extends MessageSummary {
   translated_body: string;
   translated_html?: string;
   has_translated_html: boolean;
+  list_unsubscribe?: string;
+  list_unsubscribe_post?: string;
+  dkim_status?: string;
   attachments: Attachment[];
 }
 
@@ -614,6 +617,19 @@ export interface SystemSettings {
   google_client_id?: string;
   google_client_secret?: string;
   has_google_client_secret?: boolean;
+  ntfy_enabled?: boolean;
+  ntfy_url?: string;
+  ntfy_only_otp?: boolean;
+  ntfy_token?: string;
+  has_ntfy_token?: boolean;
+  webhook_enabled?: boolean;
+  webhook_url?: string;
+  webhook_only_otp?: boolean;
+  webhook_secret?: string;
+  has_webhook_secret?: boolean;
+  dnd_enabled?: boolean;
+  dnd_start?: string;
+  dnd_end?: string;
 }
 
 export interface ProxyCandidate {
@@ -823,6 +839,32 @@ export const api = {
     request<MessageDetail>(`/api/messages/${id}?mark_read=${markRead ? '1' : '0'}`),
 
   getRawMessageUrl: (id: number) => `/api/messages/${id}/raw`,
+
+  unsubscribeMessage: (id: number, confirmUnverified = false) =>
+    request<{ ok: boolean; message_id?: number; outbound_status?: number }>(
+      `/api/messages/${id}/unsubscribe`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ confirm_unverified: confirmUnverified }),
+      }
+    ),
+
+  unsubscribeMessagesBatch: (ids: number[]) =>
+    request<{
+      ok: boolean;
+      succeeded: number;
+      failed: number;
+      skipped_unverified: number;
+      results: Array<{
+        id: number;
+        status: 'unsubscribed' | 'failed' | 'skipped_unverified' | string;
+        outbound_status?: number;
+        error?: string;
+      }>;
+    }>('/api/messages/unsubscribe-batch', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
 
   getAttachmentUrl: (messageId: number, attId: number, inline = false) =>
     `/api/messages/${messageId}/attachments/${attId}${inline ? '?inline=1' : ''}`,
@@ -1348,6 +1390,8 @@ export const api = {
       bark_url_masked?: string;
       tg_bot_token_masked?: string;
       api_token_masked?: string;
+      ntfy_token_masked?: string;
+      webhook_secret_masked?: string;
       system_proxy: string;
       data_dir: string;
       lan_urls: string[];
@@ -1363,6 +1407,8 @@ export const api = {
       bark_url_masked?: string;
       tg_bot_token_masked?: string;
       api_token_masked?: string;
+      ntfy_token_masked?: string;
+      webhook_secret_masked?: string;
       require_auth?: boolean;
       locked_auth_ips?: number;
       lan_urls?: string[];

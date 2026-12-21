@@ -75,12 +75,24 @@ type BackupTGFolderEntry struct {
 	Patterns      []string `json:"patterns,omitempty"`
 }
 
-// BackupPayload 为加密前/解密后的完整备份载荷
+// BackupPayload 为加密前/解密后的完整备份载荷。
+//
+// Zero-Trust 防覆盖守卫：备份包仅允许承载邮箱账号与 /tg 分组。
+// 即使外部导入的 .mlbak 解密 JSON 恶意夹带 settings / custom_update_sources / auto_update /
+// access_pin / totp_secret 等敏感系统配置字段，这些字段也只会被显式解码到下方 Ignored* 隔离槽并丢弃，
+// 导入流程绝不调用 SaveSettings，任何后续改动都不得将备份文件用于篡改更新镜像源、门锁口令或 2FA 密钥。
 type BackupPayload struct {
 	AppVersion string                `json:"app_version,omitempty"`
 	ExportedAt string                `json:"exported_at"`
 	Accounts   []BackupAccountEntry  `json:"accounts"`
 	TGFolders  []BackupTGFolderEntry `json:"tg_folders,omitempty"`
+
+	// 以下为显式隔离槽：只用于承接并丢弃恶意/历史备份包中的敏感系统字段，严禁写入 settings 表。
+	IgnoredSettings            json.RawMessage `json:"settings,omitempty"`
+	IgnoredCustomUpdateSources json.RawMessage `json:"custom_update_sources,omitempty"`
+	IgnoredAutoUpdate          json.RawMessage `json:"auto_update,omitempty"`
+	IgnoredAccessPIN           json.RawMessage `json:"access_pin,omitempty"`
+	IgnoredTOTPSecret          json.RawMessage `json:"totp_secret,omitempty"`
 }
 
 // BackupExportSummary 描述一次加密备份导出的统计摘要
@@ -353,6 +365,12 @@ func (s *Store) ImportEncryptedBackup(envelopeBytes []byte, passphrase string, o
 	if err := json.Unmarshal(plainBytes, &payload); err != nil {
 		return nil, crypto.ErrInvalidBackupFormat
 	}
+	// 零信任契约：显式丢弃备份包中可能夹带的敏感系统配置，导入只处理 accounts 与 tg_folders。
+	payload.IgnoredSettings = nil
+	payload.IgnoredCustomUpdateSources = nil
+	payload.IgnoredAutoUpdate = nil
+	payload.IgnoredAccessPIN = nil
+	payload.IgnoredTOTPSecret = nil
 	if len(payload.Accounts) == 0 && len(payload.TGFolders) == 0 {
 		return nil, errors.New("备份包中未包含任何邮箱账号或分组数据")
 	}
