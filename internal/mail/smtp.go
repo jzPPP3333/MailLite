@@ -476,8 +476,54 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 	proxyUsed := ResolveEffectiveProxy(acc.ProxyMode, acc.CustomProxy, settings.GlobalProxy)
 	smtpHost, smtpPort, implicitTLS := ResolveAccountSMTPTarget(acc)
 	isDemoSandbox := store.IsDemoAccount(acc) && strings.EqualFold(strings.TrimSpace(acc.SMTPHost), store.DemoSandboxSMTPHost)
+	isMSGraph := isOAuth && isMicrosoftOAuthAccount(acc)
+	preferGraph := isMSGraph && strings.EqualFold(strings.TrimSpace(acc.PreferredTransport), "graph")
+	sentViaGraph := false
 
-	if !isDemoSandbox {
+	sendViaGraph := func() error {
+		toEmails := make([]string, 0, len(toList))
+		for _, item := range toList {
+			if item != nil && strings.TrimSpace(item.Address) != "" {
+				toEmails = append(toEmails, strings.TrimSpace(item.Address))
+			}
+		}
+		ccEmails := make([]string, 0, len(ccList))
+		for _, item := range ccList {
+			if item != nil && strings.TrimSpace(item.Address) != "" {
+				ccEmails = append(ccEmails, strings.TrimSpace(item.Address))
+			}
+		}
+		bccEmails := make([]string, 0, len(bccList))
+		for _, item := range bccList {
+			if item != nil && strings.TrimSpace(item.Address) != "" {
+				bccEmails = append(bccEmails, strings.TrimSpace(item.Address))
+			}
+		}
+		graphAtts := make([]graphOutgoingAttachment, 0, len(preparedAtts))
+		for _, pa := range preparedAtts {
+			graphAtts = append(graphAtts, graphOutgoingAttachment{filename: pa.filename, contentType: pa.contentType, raw: pa.raw})
+		}
+		return m.sendMailViaMicrosoftGraph(ctx, acc, graphSendParams{
+			subject:     subject,
+			textBody:    bodyText,
+			to:          toEmails,
+			cc:          ccEmails,
+			bcc:         bccEmails,
+			inReplyTo:   inReplyTo,
+			references:  references,
+			attachments: graphAtts,
+			rawMIME:     rawMIME,
+		})
+	}
+
+	var smtpErr error
+	if preferGraph {
+		// 用户显式选择 Graph 传输：直接走 443 HTTPS 发信，不再尝试可能被封禁的 465/587 SMTP AUTH
+		if err := sendViaGraph(); err != nil {
+			return nil, fmt.Errorf("Microsoft Graph 发送失败: %w", err)
+		}
+		sentViaGraph = true
+	} else if !isDemoSandbox {
 		sendOnce := func(secretOrToken string) error {
 			return dialAndSendSMTPWithAuth(ctx, smtpHost, smtpPort, implicitTLS, proxyUsed, acc.Email, acc.AuthType, secretOrToken, rcptEmails, rawMIME)
 		}
@@ -502,12 +548,23 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 						cred = oauthToken
 					}
 					if err2 := dialAndSendSMTPWithAuth(ctx, smtpHost, 587, false, proxyUsed, acc.Email, acc.AuthType, cred, rcptEmails, rawMIME); err2 != nil {
-						return nil, fmt.Errorf("SMTP 发送失败 (%s:465/587): %w", smtpHost, err)
+						smtpErr = fmt.Errorf("SMTP 发送失败 (%s:465/587): %w", smtpHost, err)
 					}
 				} else {
-					return nil, fmt.Errorf("SMTP 发送失败 (%s:%d): %w", smtpHost, smtpPort, err)
+					smtpErr = fmt.Errorf("SMTP 发送失败 (%s:%d): %w", smtpHost, smtpPort, err)
 				}
 			}
+		}
+	}
+	if smtpErr != nil {
+		if isMSGraph && ctx.Err() == nil {
+			// Microsoft OAuth2 账号 SMTP 端口被代理封锁或 SMTP AUTH 被禁用时，自动切换 443 Graph 发信
+			if gErr := sendViaGraph(); gErr != nil {
+				return nil, fmt.Errorf("%v；Microsoft Graph 443 发信回退也失败: %w", smtpErr, gErr)
+			}
+			sentViaGraph = true
+		} else {
+			return nil, smtpErr
 		}
 	}
 
@@ -572,7 +629,8 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 	}
 
 	// 异步将本次发出的 RFC822 MIME 原信幂等同步回远端邮箱的「已发送」文件夹（示例沙箱账号跳过远端回写）
-	if !isDemoSandbox {
+	// 经 Microsoft Graph 发出的邮件已由微软服务端自动存入 SentItems，严禁再走 IMAP Sent 二次回写
+	if !isDemoSandbox && !sentViaGraph {
 		m.enqueueOrRunSentAppend(acc, summary.ID, summary.MessageID, rawMIME, now, smtpHost)
 	}
 	return summary, nil

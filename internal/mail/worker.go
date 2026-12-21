@@ -501,9 +501,11 @@ func (w *AccountWorker) Start(parent context.Context) {
 }
 
 func (w *AccountWorker) Stop() {
-	if w.cancel != nil {
-		w.cancel()
+	if w.cancel == nil {
+		w.closeActiveConn()
+		return
 	}
+	w.cancel()
 	w.closeActiveConn()
 	<-w.doneCh
 }
@@ -969,6 +971,12 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		}
 	}()
 
+	if acc != nil && acc.AuthType == store.AuthTypeOAuth2 &&
+		strings.EqualFold(strings.TrimSpace(acc.PreferredTransport), "graph") &&
+		isMicrosoftOAuthAccount(acc) {
+		return w.runGraphSyncSession(ctx, acc)
+	}
+
 	_ = w.store.UpdateAccountStatus(acc.ID, "connecting", "", false)
 	w.broadcastAccountUpdate()
 
@@ -989,6 +997,9 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 
 	client, rawConn, cleanupSession, err := w.dialAndAuthenticateSession(ctx, acc, proxyUsed, unilateral)
 	if err != nil {
+		if isMicrosoftOAuthAccount(acc) && IsOAuthAudienceOrIMAPBlockedError(err) {
+			return w.runGraphSyncSession(ctx, acc)
+		}
 		return err
 	}
 	defer func() {
@@ -1048,6 +1059,13 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		}
 	}
 	if selectErr != nil {
+		if isMicrosoftOAuthAccount(acc) && IsOAuthAudienceOrIMAPBlockedError(selectErr) {
+			if cleanupSession != nil {
+				cleanupSession()
+				cleanupSession = nil
+			}
+			return w.runGraphSyncSession(ctx, acc)
+		}
 		return fmt.Errorf("打开收件箱 INBOX 失败: %w", selectErr)
 	}
 

@@ -1,0 +1,264 @@
+package mail
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/hashicorp/go-retryablehttp"
+
+	"mailbox-hub/internal/store"
+)
+
+type graphOutgoingAttachment struct {
+	filename    string
+	contentType string
+	raw         []byte
+}
+
+// graphSendParams 为 Graph 443 发信双通道路由提供结构化参数与原始 MIME 字节流
+type graphSendParams struct {
+	subject     string
+	textBody    string
+	to          []string
+	cc          []string
+	bcc         []string
+	replyTo     []string
+	inReplyTo   string
+	references  string
+	headers     []graphInternetHeader
+	attachments []graphOutgoingAttachment
+	rawMIME     []byte
+}
+
+type graphEmailAddress struct {
+	Address string `json:"address"`
+}
+
+type graphRecipientPayload struct {
+	EmailAddress graphEmailAddress `json:"emailAddress"`
+}
+
+type graphDraftMessage struct {
+	Subject                string                  `json:"subject"`
+	Body                   graphItemBody           `json:"body"`
+	ToRecipients           []graphRecipientPayload `json:"toRecipients"`
+	CcRecipients           []graphRecipientPayload `json:"ccRecipients"`
+	BccRecipients          []graphRecipientPayload `json:"bccRecipients"`
+	ReplyTo                []graphRecipientPayload `json:"replyTo"`
+	InternetMessageHeaders []graphInternetHeader   `json:"internetMessageHeaders,omitempty"`
+}
+
+func graphRecipientPayloads(list []string) []graphRecipientPayload {
+	out := make([]graphRecipientPayload, 0, len(list))
+	for _, item := range list {
+		addr := strings.TrimSpace(item)
+		if addr == "" {
+			continue
+		}
+		out = append(out, graphRecipientPayload{EmailAddress: graphEmailAddress{Address: addr}})
+	}
+	return out
+}
+
+func (gc *graphClient) doBytes(ctx context.Context, method, rawURL string, body []byte, headers map[string]string) (*http.Response, []byte, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, graphRequestTimeout)
+	defer cancel()
+	build := func() (*retryablehttp.Request, error) {
+		req, err := retryablehttp.NewRequestWithContext(reqCtx, method, rawURL, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		return req, nil
+	}
+	resp, err := gc.do(reqCtx, rawURL, build)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, graphMaxResponseBytes+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if int64(len(data)) > graphMaxResponseBytes {
+		return nil, nil, errors.New("Graph 响应体超过大小上限")
+	}
+	return resp, data, nil
+}
+
+// sendMailViaMicrosoftGraph 经 443 HTTPS 直发 Microsoft Graph：
+// 1) rawMIME <= 3MB：Base64 后以 text/plain 提交 /me/sendMail，100% 保留别名头、线程头与内联结构；
+// 2) rawMIME > 3MB：创建草稿 → 分片 createUploadSession 上传附件 → 提交草稿发送。
+func (m *Manager) sendMailViaMicrosoftGraph(ctx context.Context, acc *store.Account, p graphSendParams) error {
+	if acc == nil {
+		return errors.New("发件账号不能为空")
+	}
+	gc, err := m.newGraphClient(ctx, acc)
+	if err != nil {
+		return err
+	}
+
+	// 通道 A：小体积邮件直接 MIME Base64 发送
+	if len(p.rawMIME) > 0 && len(p.rawMIME) <= graphSendMIMEMaxBytes {
+		encoded := base64.StdEncoding.EncodeToString(p.rawMIME)
+		resp, body, err := gc.doBytes(ctx, http.MethodPost, gc.apiURL("/me/sendMail"), []byte(encoded), map[string]string{
+			"Content-Type": "text/plain; charset=utf-8",
+		})
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("Graph sendMail 失败: %s", graphResponseError(resp.StatusCode, body))
+		}
+		return nil
+	}
+
+	// 通道 B：大附件走草稿 + createUploadSession 分片上传
+	headers := make([]graphInternetHeader, 0, len(p.headers)+2)
+	headers = append(headers, p.headers...)
+	if v := strings.TrimSpace(p.inReplyTo); v != "" {
+		headers = append(headers, graphInternetHeader{Name: "In-Reply-To", Value: v})
+	}
+	if v := strings.TrimSpace(p.references); v != "" {
+		headers = append(headers, graphInternetHeader{Name: "References", Value: v})
+	}
+	draftPayload := graphDraftMessage{
+		Subject:                strings.TrimSpace(p.subject),
+		Body:                   graphItemBody{ContentType: "Text", Content: p.textBody},
+		ToRecipients:           graphRecipientPayloads(p.to),
+		CcRecipients:           graphRecipientPayloads(p.cc),
+		BccRecipients:          graphRecipientPayloads(p.bcc),
+		ReplyTo:                graphRecipientPayloads(p.replyTo),
+		InternetMessageHeaders: headers,
+	}
+	jsonHeaders := map[string]string{"Content-Type": "application/json"}
+	resp, body, err := gc.doJSON(ctx, http.MethodPost, gc.apiURL("/me/messages"), draftPayload, jsonHeaders)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("Graph 创建草稿失败: %s", graphResponseError(resp.StatusCode, body))
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil || strings.TrimSpace(created.ID) == "" {
+		return fmt.Errorf("解析 Graph 草稿 ID 失败: %s", graphResponseError(resp.StatusCode, body))
+	}
+	draftID := strings.TrimSpace(created.ID)
+	draftURL := gc.apiURL("/me/messages/" + url.PathEscape(draftID))
+
+	sent := false
+	defer func() {
+		if sent {
+			return
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _, _ = gc.doJSON(cleanupCtx, http.MethodDelete, draftURL, nil, nil)
+	}()
+
+	for _, att := range p.attachments {
+		name := strings.TrimSpace(att.filename)
+		if name == "" {
+			name = "attachment"
+		}
+		size := int64(len(att.raw))
+		sessionPayload := map[string]any{
+			"AttachmentItem": map[string]any{
+				"attachmentType": "file",
+				"name":           name,
+				"size":           size,
+			},
+		}
+		resp, body, err := gc.doJSON(ctx, http.MethodPost, draftURL+"/attachments/createUploadSession", sessionPayload, jsonHeaders)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("Graph 创建附件上传会话失败: %s", graphResponseError(resp.StatusCode, body))
+		}
+		var session struct {
+			UploadURL string `json:"uploadUrl"`
+		}
+		if err := json.Unmarshal(body, &session); err != nil || strings.TrimSpace(session.UploadURL) == "" {
+			return fmt.Errorf("解析 Graph uploadUrl 失败: %s", graphResponseError(resp.StatusCode, body))
+		}
+		uploadURL := strings.TrimSpace(session.UploadURL)
+		if err := validateGraphURL(uploadURL, gc.partnerChina); err != nil {
+			return err
+		}
+
+		tmp, err := os.CreateTemp("", "maillite-graph-upload-*")
+		if err != nil {
+			return err
+		}
+		tmpName := tmp.Name()
+		if _, err := tmp.Write(att.raw); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			return err
+		}
+		if err := tmp.Chmod(0o600); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			return err
+		}
+
+		var uploadErr error
+		for offset := int64(0); offset < size; offset += graphUploadChunkSize {
+			chunkLen := graphUploadChunkSize
+			if offset+chunkLen > size {
+				chunkLen = size - offset
+			}
+			off, ln := offset, chunkLen
+			chunkHeaders := map[string]string{
+				"Content-Type":  "application/octet-stream",
+				"Content-Range": fmt.Sprintf("bytes %d-%d/%d", off, off+ln-1, size),
+			}
+			bodyFn := func() (io.Reader, error) {
+				return io.NewSectionReader(tmp, off, ln), nil
+			}
+			chunkResp, cErr := gc.doStreamPUT(ctx, uploadURL, bodyFn, ln, chunkHeaders)
+			if cErr != nil {
+				uploadErr = cErr
+				break
+			}
+			if chunkResp.StatusCode < 200 || chunkResp.StatusCode >= 300 {
+				errBody, _ := io.ReadAll(io.LimitReader(chunkResp.Body, 8<<10))
+				_ = chunkResp.Body.Close()
+				uploadErr = fmt.Errorf("Graph 附件分片上传失败 (offset=%d): %s", off, graphResponseError(chunkResp.StatusCode, errBody))
+				break
+			}
+			_, _ = io.Copy(io.Discard, io.LimitReader(chunkResp.Body, 8<<10))
+			_ = chunkResp.Body.Close()
+		}
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		if uploadErr != nil {
+			return uploadErr
+		}
+	}
+
+	resp, body, err = gc.doJSON(ctx, http.MethodPost, draftURL+"/send", nil, nil)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("Graph 提交草稿发信失败: %s", graphResponseError(resp.StatusCode, body))
+	}
+	sent = true
+	return nil
+}

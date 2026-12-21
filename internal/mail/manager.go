@@ -154,6 +154,7 @@ func NewManager(st *store.Store, hub *notify.Hub, attachmentsDir string) *Manage
 			wk.Wakeup()
 		}
 	})
+	m.graphFlagQueue = newGraphFlagQueue(m)
 	return m
 }
 
@@ -420,8 +421,18 @@ func (m *Manager) QueueFlagUpdate(targets []store.MessageFlagTarget, flag imap.F
 	graphHook := m.graphFlagQueue
 	m.mu.RUnlock()
 
-	if len(graphTargets) > 0 && graphHook != nil {
-		graphHook.EnqueueFlagUpdate(graphTargets, flag, add)
+	if len(graphTargets) > 0 {
+		if graphHook == nil && m.store != nil {
+			m.mu.Lock()
+			if m.graphFlagQueue == nil {
+				m.graphFlagQueue = newGraphFlagQueue(m)
+			}
+			graphHook = m.graphFlagQueue
+			m.mu.Unlock()
+		}
+		if graphHook != nil {
+			graphHook.EnqueueFlagUpdate(graphTargets, flag, add)
+		}
 	}
 }
 
@@ -446,35 +457,37 @@ func (m *Manager) startWorker(accountID int64) {
 
 // TestConnectionInput 保存前连接测试请求参数
 type TestConnectionInput struct {
-	AccountID         int64  `json:"account_id"`
-	Email             string `json:"email"`
-	Provider          string `json:"provider"`
-	IMAPHost          string `json:"imap_host"`
-	IMAPPort          int    `json:"imap_port"`
-	AuthType          string `json:"auth_type"`
-	Password          string `json:"password"`
-	OAuthTicket       string `json:"oauth_ticket,omitempty"`
-	OAuthProvider     string `json:"oauth_provider,omitempty"`
-	OAuthClientID     string `json:"oauth_client_id,omitempty"`
-	OAuthClientSecret string `json:"oauth_client_secret,omitempty"`
-	OAuthTenant       string `json:"oauth_tenant,omitempty"`
-	OAuthRefreshToken string `json:"oauth_refresh_token,omitempty"`
-	OAuthAccessToken  string `json:"oauth_access_token,omitempty"`
-	OAuthScope        string `json:"oauth_scope,omitempty"`
-	OAuthExpiresAt    string `json:"oauth_expires_at,omitempty"`
-	ProxyMode         string `json:"proxy_mode"`
-	CustomProxy       string `json:"custom_proxy"`
+	AccountID          int64  `json:"account_id"`
+	Email              string `json:"email"`
+	Provider           string `json:"provider"`
+	IMAPHost           string `json:"imap_host"`
+	IMAPPort           int    `json:"imap_port"`
+	AuthType           string `json:"auth_type"`
+	Password           string `json:"password"`
+	OAuthTicket        string `json:"oauth_ticket,omitempty"`
+	OAuthProvider      string `json:"oauth_provider,omitempty"`
+	OAuthClientID      string `json:"oauth_client_id,omitempty"`
+	OAuthClientSecret  string `json:"oauth_client_secret,omitempty"`
+	OAuthTenant        string `json:"oauth_tenant,omitempty"`
+	OAuthRefreshToken  string `json:"oauth_refresh_token,omitempty"`
+	OAuthAccessToken   string `json:"oauth_access_token,omitempty"`
+	OAuthScope         string `json:"oauth_scope,omitempty"`
+	OAuthExpiresAt     string `json:"oauth_expires_at,omitempty"`
+	ProxyMode          string `json:"proxy_mode"`
+	CustomProxy        string `json:"custom_proxy"`
+	PreferredTransport string `json:"preferred_transport,omitempty"`
 }
 
 // TestConnectionResult 连接测试实测诊断结果
 type TestConnectionResult struct {
-	Success       bool   `json:"success"`
-	MessageCount  uint32 `json:"message_count"`
-	LatencyMs     int64  `json:"latency_ms"`
+	Success        bool   `json:"success"`
+	MessageCount   uint32 `json:"message_count"`
+	LatencyMs      int64  `json:"latency_ms"`
 	EffectiveRoute string `json:"effective_route"`
-	SupportsIdle  bool   `json:"supports_idle"`
-	AuthType      string `json:"auth_type,omitempty"`
-	Error         string `json:"error,omitempty"`
+	SupportsIdle   bool   `json:"supports_idle"`
+	AuthType       string `json:"auth_type,omitempty"`
+	TransportUsed  string `json:"transport_used,omitempty"`
+	Error          string `json:"error,omitempty"`
 }
 
 func isLoginCommandRejectedForSASLFallback(err error) bool {
@@ -798,6 +811,32 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		return "", errors.New("请先完成 Microsoft OAuth2 授权登录或填写 Refresh Token")
 	}
 
+	// 识别 Microsoft OAuth2 上下文与显式 Graph 传输偏好，用于 443 端口 Graph 探活回退
+	preferredTransport := strings.ToLower(strings.TrimSpace(in.PreferredTransport))
+	if preferredTransport == "" && existingAcc != nil {
+		preferredTransport = strings.ToLower(strings.TrimSpace(existingAcc.PreferredTransport))
+	}
+	isMSContext := false
+	if existingAcc != nil {
+		isMSContext = isMicrosoftOAuthAccount(existingAcc)
+	} else {
+		inProvider := strings.ToLower(strings.TrimSpace(provider))
+		inOAuthProvider := strings.ToLower(strings.TrimSpace(in.OAuthProvider))
+		domain := extractEmailDomain(email)
+		isMSContext = inProvider == "outlook" || inOAuthProvider == "microsoft" || inOAuthProvider == "outlook" ||
+			IsPersonalMicrosoftDomain(domain) ||
+			strings.HasSuffix(domain, ".onmicrosoft.com") ||
+			strings.HasSuffix(domain, ".partner.onmschina.cn") ||
+			domain == "partner.outlook.cn" ||
+			isMicrosoftOfficialIMAPHost(host)
+	}
+	graphProbe := func() (TestConnectionResult, bool) {
+		if authType != store.AuthTypeOAuth2 || !isMSContext || existingAcc == nil {
+			return TestConnectionResult{}, false
+		}
+		return m.probeMicrosoftGraphInbox(ctx, existingAcc, routeDesc, authType, time.Now())
+	}
+
 	if authType == store.AuthTypeOAuth2 {
 		var tErr error
 		oauthToken, tErr = resolveOAuthToken(false)
@@ -807,6 +846,11 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 			}
 		}
 		if tErr != nil {
+			if IsOAuthAudienceOrIMAPBlockedError(tErr) {
+				if res, ok := graphProbe(); ok {
+					return res
+				}
+			}
 			return TestConnectionResult{
 				Success:        false,
 				EffectiveRoute: routeDesc,
@@ -844,6 +888,12 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 	}
 
 	start := time.Now()
+	if authType == store.AuthTypeOAuth2 && isMSContext && preferredTransport == "graph" {
+		if res, ok := graphProbe(); ok {
+			res.LatencyMs = time.Since(start).Milliseconds()
+			return res
+		}
+	}
 	dialAndAuth := func(token string) (*imapclient.Client, net.Conn, error) {
 		c, raw, dErr := DialIMAPTLS(ctx, host, port, proxyUsed, nil)
 		if dErr != nil {
@@ -874,6 +924,13 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		}
 	}
 	if err != nil {
+		if authType == store.AuthTypeOAuth2 && isMSContext && ctx.Err() == nil &&
+			(IsOAuthAudienceOrIMAPBlockedError(err) || IsBasicAuthDisabled(err) || isLikelyOAuthIMAPRejection(err)) {
+			if res, ok := graphProbe(); ok {
+				res.LatencyMs = time.Since(start).Milliseconds()
+				return res
+			}
+		}
 		errText := HumanizeError(provider, host, proxyUsed, err)
 		if authType == store.AuthTypeOAuth2 &&
 			ticketResolvedEmail != "" &&
@@ -948,6 +1005,13 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		}
 	}
 	if selectErr != nil {
+		if authType == store.AuthTypeOAuth2 && isMSContext && ctx.Err() == nil &&
+			(IsOAuthAudienceOrIMAPBlockedError(selectErr) || IsOutlookMailboxNotConnected(selectErr) || IsBasicAuthDisabled(selectErr)) {
+			if res, ok := graphProbe(); ok {
+				res.LatencyMs = time.Since(start).Milliseconds()
+				return res
+			}
+		}
 		return TestConnectionResult{
 			Success:        false,
 			EffectiveRoute: routeDesc,
@@ -956,6 +1020,10 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		}
 	}
 
+	transportUsed := "imap_tls"
+	if authType == store.AuthTypeOAuth2 {
+		transportUsed = "imap_oauth2"
+	}
 	return TestConnectionResult{
 		Success:        true,
 		MessageCount:   mbox.NumMessages,
@@ -963,6 +1031,7 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		EffectiveRoute: routeDesc,
 		SupportsIdle:   client.Caps().Has(imap.CapIdle),
 		AuthType:       authType,
+		TransportUsed:  transportUsed,
 	}
 }
 
@@ -1087,26 +1156,39 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 	if att == nil {
 		return "", fmt.Errorf("附件参数不能为空")
 	}
+	isGraph := strings.EqualFold(strings.TrimSpace(att.Transport), "graph")
+	hasRemoteLocator := att.PartID != "" && att.MessageUID != 0
+	if isGraph {
+		hasRemoteLocator = strings.TrimSpace(att.MessageRemoteID) != "" && strings.TrimSpace(att.RemoteAttID) != ""
+	}
 	if att.LocalPath != "" {
 		if !isPathWithinDir(att.LocalPath, m.attachmentsDir) {
 			// 若越界路径在磁盘上真实存在（含符号链接）或缺少远端回源定位，直接拒绝读取；
 			// 仅当旧路径已不存在且具备完整远端定位信息时，视为迁移后的失效缓存重新安全拉取。
-			if _, lErr := os.Lstat(att.LocalPath); lErr == nil || att.PartID == "" || att.MessageUID == 0 {
+			if _, lErr := os.Lstat(att.LocalPath); lErr == nil || !hasRemoteLocator {
 				return "", fmt.Errorf("%w: %s", ErrAttachmentPathOutsideDir, filepath.Base(att.LocalPath))
 			}
 		} else if st, err := os.Stat(att.LocalPath); err == nil && st.Mode().IsRegular() {
 			return att.LocalPath, nil
 		}
 	}
-	if att.PartID == "" || att.MessageUID == 0 {
+	if !hasRemoteLocator {
+		if isGraph {
+			return "", fmt.Errorf("附件缺少 Graph 远端定位信息")
+		}
 		return "", fmt.Errorf("附件缺少远端分片定位信息")
 	}
 	if att.Size > maxOnDemandAttachmentBytes {
 		return "", fmt.Errorf("%w（%d 字节，上限 %d MB）", ErrAttachmentTooLarge, att.Size, maxOnDemandAttachmentBytes/(1024*1024))
 	}
 
+	fetchFn := m.fetchAttachmentFromIMAP
+	if isGraph {
+		fetchFn = m.fetchAttachmentFromGraph
+	}
+
 	// 按 att.ID 单飞去重：视频预览时浏览器/WKWebView 会并发或连续发起多个 Range 请求，
-	// 共享同一趟 IMAP 下载并原子落盘，避免重复建立 IMAP 连接与竞态写坏本地缓存文件。
+	// 共享同一趟远端下载并原子落盘，避免重复建立连接与竞态写坏本地缓存文件。
 	if att.ID > 0 {
 		m.attFetchMu.Lock()
 		if m.attInFlight == nil {
@@ -1151,7 +1233,7 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 					}
 				}
 			}
-			flight.path, flight.err = m.fetchAttachmentFromIMAP(fetchCtx, att)
+			flight.path, flight.err = fetchFn(fetchCtx, att)
 		}()
 
 		select {
@@ -1162,7 +1244,7 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 		}
 	}
 
-	return m.fetchAttachmentFromIMAP(ctx, att)
+	return fetchFn(ctx, att)
 }
 
 func (m *Manager) fetchAttachmentFromIMAP(ctx context.Context, att *store.Attachment) (string, error) {
