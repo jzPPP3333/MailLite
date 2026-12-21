@@ -12,6 +12,7 @@
   "dependencies": {
     "addressparser": "^1.0.1",
     "animejs": "^5.1.0",
+    "dompurify": "^3.5.2",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
