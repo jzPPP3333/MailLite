@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, KeyRound } from 'lucide-react';
-import { api, type ProviderPreset } from '../../api/client';
+import {
+  api,
+  type ProviderPreset,
+  type BatchTestResponse,
+  type EphemeralPreviewResponse,
+} from '../../api/client';
 import { useI18n } from '../../i18n';
 
 export interface BatchImportPanelProps {
@@ -24,6 +29,13 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
     failed_count: number;
     failed: Array<{ line: string; error: string }>;
   } | null>(null);
+  const [batchTesting, setBatchTesting] = useState(false);
+  const [batchTestReport, setBatchTestReport] = useState<BatchTestResponse | null>(null);
+  const [ephemeralLoading, setEphemeralLoading] = useState(false);
+  const [ephemeralReport, setEphemeralReport] =
+    useState<EphemeralPreviewResponse | null>(null);
+  const [expandedBodies, setExpandedBodies] = useState<Record<string, boolean>>({});
+  const [copiedText, setCopiedText] = useState('');
 
   const closeTimerRef = useRef<number | null>(null);
 
@@ -43,13 +55,87 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
     [localizedPresets]
   );
 
-  const validLineCount = useMemo(() => {
-    if (!batchLines.trim()) return 0;
+  const parsedInputLines = useMemo(() => {
+    if (!batchLines.trim()) return [];
     return batchLines
       .split('\n')
       .map((l) => l.trim())
-      .filter((l) => l !== '' && !l.startsWith('#')).length;
+      .filter((l) => l !== '' && !l.startsWith('#'));
   }, [batchLines]);
+  const validLineCount = parsedInputLines.length;
+  const busy = saving || batchTesting || ephemeralLoading;
+
+  const transportLabel = (transport?: string) => {
+    if (!transport) return tr('未知通道', 'Unknown');
+    if (transport === 'graph_api') return 'Graph API';
+    if (transport === 'imap_oauth2') return 'IMAP OAuth2';
+    if (transport === 'imap_tls') return 'IMAP TLS';
+    return transport;
+  };
+
+  const formatTime = (value: string) => {
+    if (!value) return '';
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
+  };
+
+  const copyText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedText(text);
+      window.setTimeout(() => {
+        setCopiedText((prev) => (prev === text ? '' : prev));
+      }, 1500);
+    } catch {
+      setErrorMsg(tr('复制失败，请手动选择文本复制', 'Copy failed, please copy manually'));
+    }
+  };
+
+  const handleBatchTest = async () => {
+    if (!batchLines.trim()) return;
+    setBatchTesting(true);
+    setErrorMsg('');
+    setBatchTestReport(null);
+    try {
+      const res = await api.batchTestAccounts({ lines: batchLines });
+      setBatchTestReport(res);
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error ? err.message : tr('批量验活失败', 'Batch test failed')
+      );
+    } finally {
+      setBatchTesting(false);
+    }
+  };
+
+  const handleEphemeralPreview = async () => {
+    const lines = parsedInputLines.slice(0, 10).join('\n');
+    if (!lines) return;
+    setEphemeralLoading(true);
+    setErrorMsg('');
+    setEphemeralReport(null);
+    setExpandedBodies({});
+    try {
+      const res = await api.ephemeralPreview({ lines, per_account_limit: 5 });
+      setEphemeralReport(res);
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : tr('无痕快查失败', 'Ephemeral preview failed')
+      );
+    } finally {
+      setEphemeralLoading(false);
+    }
+  };
+
+  const applyOnlyPassedLines = () => {
+    if (!batchTestReport) return;
+    const kept = parsedInputLines.filter(
+      (_line, idx) => batchTestReport.results[idx]?.success
+    );
+    setBatchLines(kept.join('\n'));
+  };
 
   const handleBatchImport = async () => {
     if (!batchLines.trim()) return;
@@ -204,7 +290,222 @@ sub04@icloud.com----app-specific-password----1.2.3.5:8080:proxyuser:proxypass
         </div>
       )}
 
-      <div className="pt-2 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
+      {batchTestReport && (
+        <div className="p-3 rounded-xl bg-slate-50 dark:bg-tg-canvas/70 border border-slate-200 dark:border-slate-700 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-slate-800 dark:text-slate-200">
+              {tr(
+                `批量验活完成：通过 ${batchTestReport.success_count} / 失败 ${batchTestReport.failed_count}`,
+                `Batch test done: ${batchTestReport.success_count} passed / ${batchTestReport.failed_count} failed`
+              )}
+            </div>
+            {batchTestReport.success_count > 0 && batchTestReport.failed_count > 0 && (
+              <button
+                type="button"
+                onClick={applyOnlyPassedLines}
+                className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 dark:text-emerald-300 dark:border-emerald-500/30 font-medium cursor-pointer"
+              >
+                {tr('仅保留验活通过的行', 'Keep passed lines only')}
+              </button>
+            )}
+          </div>
+          <div className="space-y-1 max-h-56 overflow-y-auto">
+            {batchTestReport.results.map((item) => (
+              <div
+                key={`${item.index}-${item.email}-${item.line || ''}`}
+                className="flex flex-wrap items-center gap-2 px-2 py-1.5 rounded-lg bg-white/80 dark:bg-tg-input/70"
+              >
+                <span className={item.success ? 'text-emerald-600' : 'text-rose-600'}>
+                  {item.success ? '✓' : '✕'}
+                </span>
+                <span className="font-medium text-slate-700 dark:text-tg-text break-all">
+                  {item.email || item.line || `#${item.index + 1}`}
+                </span>
+                {item.success ? (
+                  <>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-tg-canvas text-slate-600 dark:text-slate-300 text-[10px] font-mono">
+                      {transportLabel(item.transport_used)}
+                    </span>
+                    <span className="text-slate-500 dark:text-tg-subtle">
+                      {item.latency_ms} ms
+                    </span>
+                    <span className="text-slate-500 dark:text-tg-subtle">
+                      {tr(`${item.message_count} 封`, `${item.message_count} msg(s)`)}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-rose-600 dark:text-rose-400 break-all">
+                    {item.error || tr('验活失败', 'Test failed')}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {ephemeralReport && (
+        <div className="p-3 rounded-xl bg-slate-50 dark:bg-tg-canvas/70 border border-slate-200 dark:border-slate-700 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-slate-800 dark:text-slate-200">
+              {tr(
+                `无痕快查完成：成功 ${ephemeralReport.success_count} / 失败 ${ephemeralReport.failed_count}`,
+                `Ephemeral preview done: ${ephemeralReport.success_count} ok / ${ephemeralReport.failed_count} failed`
+              )}
+            </div>
+            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/30 text-[10.5px] font-medium">
+              {tr(
+                '内存直连只读 · 零落盘零入库 · 不改远端未读状态',
+                'In-memory read-only · zero disk/database · unread state untouched'
+              )}
+            </span>
+          </div>
+          <div className="space-y-2">
+            {ephemeralReport.results.map((acc) => (
+              <div
+                key={acc.index}
+                className="p-3 rounded-xl border border-slate-200 dark:border-tg-border-strong bg-white dark:bg-tg-input space-y-2"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={acc.success ? 'text-emerald-600' : 'text-rose-600'}>
+                    {acc.success ? '✓' : '✕'}
+                  </span>
+                  <span className="font-semibold text-slate-800 dark:text-tg-text break-all">
+                    {acc.email}
+                  </span>
+                  {acc.success && (
+                    <>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-tg-canvas text-slate-600 dark:text-slate-300 text-[10px] font-mono">
+                        {transportLabel(acc.transport_used)}
+                      </span>
+                      <span className="text-slate-500 dark:text-tg-subtle">
+                        {acc.latency_ms} ms
+                      </span>
+                      <span className="text-slate-500 dark:text-tg-subtle">
+                        {tr(`收件箱共 ${acc.inbox_total} 封`, `${acc.inbox_total} in inbox`)}
+                      </span>
+                    </>
+                  )}
+                </div>
+                {!acc.success ? (
+                  <div className="text-rose-600 dark:text-rose-400 text-[11px] break-all">
+                    {acc.error || tr('快查失败', 'Preview failed')}
+                  </div>
+                ) : acc.messages.length === 0 ? (
+                  <div className="text-slate-500 dark:text-tg-subtle text-[11px]">
+                    {tr('收件箱为空', 'Inbox is empty')}
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {acc.messages.map((msg) => {
+                      const bodyKey = `${acc.index}-${msg.remote_id}`;
+                      const expanded = Boolean(expandedBodies[bodyKey]);
+                      return (
+                        <div
+                          key={bodyKey}
+                          className="p-2 rounded-lg border border-slate-100 dark:border-tg-border space-y-1"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedBodies((prev) => ({
+                                  ...prev,
+                                  [bodyKey]: !prev[bodyKey],
+                                }))
+                              }
+                              className="flex-1 min-w-0 text-left cursor-pointer"
+                            >
+                              <div className="font-medium text-slate-800 dark:text-tg-text truncate">
+                                {msg.subject || tr('(无主题)', '(No subject)')}
+                              </div>
+                              <div className="text-[10.5px] text-slate-500 dark:text-tg-subtle truncate">
+                                {msg.from_name
+                                  ? `${msg.from_name} <${msg.from_address}>`
+                                  : msg.from_address}
+                                {msg.received_at ? ` · ${formatTime(msg.received_at)}` : ''}
+                              </div>
+                            </button>
+                            {msg.otp_code && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void copyText(msg.otp_code || '');
+                                }}
+                                className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 dark:text-emerald-300 dark:border-emerald-500/30 font-mono font-semibold cursor-pointer"
+                              >
+                                {copiedText === msg.otp_code
+                                  ? tr('已复制', 'Copied')
+                                  : msg.otp_code}
+                              </button>
+                            )}
+                          </div>
+                          {msg.verify_url && /^https?:\/\//i.test(msg.verify_url) && (
+                            <a
+                              href={msg.verify_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              referrerPolicy="no-referrer"
+                              className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline break-all"
+                            >
+                              {tr('验证链接', 'Verification link')}
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                            </a>
+                          )}
+                          {msg.has_attachments && (
+                            <div className="text-[10.5px] text-amber-600 dark:text-amber-400 break-all">
+                              {tr(
+                                `含附件${
+                                  msg.attachment_names?.length
+                                    ? `：${msg.attachment_names.join('、')}`
+                                    : ''
+                                }`,
+                                `Attachments${
+                                  msg.attachment_names?.length
+                                    ? `: ${msg.attachment_names.join(', ')}`
+                                    : ''
+                                }`
+                              )}
+                            </div>
+                          )}
+                          <div className="text-[11px] text-slate-600 dark:text-tg-subtle whitespace-pre-wrap break-words">
+                            {expanded
+                              ? msg.text_body || msg.snippet
+                              : msg.snippet ||
+                                (msg.text_body
+                                  ? `${msg.text_body.slice(0, 120)}${
+                                      msg.text_body.length > 120 ? '…' : ''
+                                    }`
+                                  : tr('(无正文)', '(No body)'))}
+                          </div>
+                          {msg.text_body && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedBodies((prev) => ({
+                                  ...prev,
+                                  [bodyKey]: !prev[bodyKey],
+                                }))
+                              }
+                              className="text-[10.5px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                            >
+                              {expanded
+                                ? tr('收起正文', 'Collapse body')
+                                : tr('展开纯文本正文', 'Expand plain text')}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="pt-2 flex flex-wrap justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
         <button
           type="button"
           onClick={onClose}
@@ -214,7 +515,27 @@ sub04@icloud.com----app-specific-password----1.2.3.5:8080:proxyuser:proxypass
         </button>
         <button
           type="button"
-          disabled={saving || !batchLines.trim()}
+          disabled={busy || !batchLines.trim()}
+          onClick={handleBatchTest}
+          className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium disabled:opacity-50 cursor-pointer"
+        >
+          {batchTesting
+            ? tr('正在验活...', 'Testing...')
+            : tr('先批量验活', 'Batch Test First')}
+        </button>
+        <button
+          type="button"
+          disabled={busy || !batchLines.trim()}
+          onClick={handleEphemeralPreview}
+          className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium disabled:opacity-50 cursor-pointer"
+        >
+          {ephemeralLoading
+            ? tr('正在快查...', 'Previewing...')
+            : tr('无痕快查（零落盘）', 'Ephemeral Preview (Zero Disk)')}
+        </button>
+        <button
+          type="button"
+          disabled={busy || !batchLines.trim()}
           onClick={handleBatchImport}
           className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium disabled:opacity-50 cursor-pointer"
         >
