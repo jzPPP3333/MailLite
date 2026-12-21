@@ -63,6 +63,9 @@ export const ProxyRoutingSection: React.FC<ProxyRoutingSectionProps> = ({
 
       <input
         type="text"
+        autoCorrect="off"
+        autoCapitalize="off"
+        spellCheck={false}
         value={globalProxy}
         onChange={(e) => onChangeGlobalProxy(e.target.value)}
         placeholder={tr(

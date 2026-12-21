@@ -67,6 +67,14 @@ export interface Account {
   oauth_tenant?: string;
   oauth_scope?: string;
   oauth_expires_at?: string;
+  preferred_transport?: 'auto' | 'imap' | 'graph';
+  sync_days_limit?: number;
+  exclude_from_unified?: boolean;
+  pause_background_poll?: boolean;
+  group_name?: string;
+  accent_color?: string;
+  catchall_domain?: string;
+  default_signature?: string;
   full_sync_done?: boolean;
   syncing_full?: boolean;
   sync_queued?: boolean;
@@ -94,6 +102,14 @@ export interface AccountInput {
   custom_proxy?: string;
   initial_fetch_limit?: number;
   enabled?: boolean;
+  preferred_transport?: 'auto' | 'imap' | 'graph';
+  sync_days_limit?: number;
+  exclude_from_unified?: boolean;
+  pause_background_poll?: boolean;
+  group_name?: string;
+  accent_color?: string;
+  catchall_domain?: string;
+  default_signature?: string;
 }
 
 export interface OutlookAuthFlowSnapshot {
@@ -243,6 +259,10 @@ export interface MessageSummary {
   is_starred: boolean;
   has_attachments: boolean;
   raw_size: number;
+  transport?: string;
+  remote_id?: string;
+  delivered_to?: string;
+  exclude_from_unified?: boolean;
 }
 
 export interface MessageDetail extends MessageSummary {

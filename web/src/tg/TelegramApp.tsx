@@ -1410,8 +1410,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     onOpenCompose: !IS_LITE_EDITION ? () => handleOpenComposeModal('', undefined) : undefined,
   });
 
-  const runtimeRef = useRef({ activeChat, roomAccountScopeId, debouncedChatSearch, loadThreads, loadChatMessages });
-  runtimeRef.current = { activeChat, roomAccountScopeId, debouncedChatSearch, loadThreads, loadChatMessages };
+  const runtimeRef = useRef({ activeChat, roomAccountScopeId, debouncedChatSearch, loadThreads, loadChatMessages, accounts, accountScopeId, activeFolderId });
+  runtimeRef.current = { activeChat, roomAccountScopeId, debouncedChatSearch, loadThreads, loadChatMessages, accounts, accountScopeId, activeFolderId };
 
   useMailboxSSE({
     onConnectionChange: setSseConnected,
@@ -1466,6 +1466,21 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       }
     },
     onNewMessage: (incoming) => {
+      const cur = runtimeRef.current;
+      const excludedFromUnified =
+        incoming.exclude_from_unified === true ||
+        cur.accounts.some(
+          (a) => a.id === incoming.account_id && a.exclude_from_unified === true
+        );
+      const explicitChannelAccount =
+        cur.activeChat?.kind === 'channel' &&
+        cur.activeChat.accountId === incoming.account_id;
+      const inGlobalUnified =
+        cur.accountScopeId <= 0 && cur.activeFolderId <= 0;
+      if (inGlobalUnified && excludedFromUnified && !explicitChannelAccount) {
+        // 全局统一视图排除保护：跳过瞬时插入与统一列表重刷
+        return;
+      }
       const incomingConvKey = computeConversationKey(
         incoming.direction,
         incoming.from_address,
@@ -1480,7 +1495,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           hasOtpCode: Boolean(incoming.otp_code),
         })
       );
-      const cur = runtimeRef.current;
       cur.loadThreads(true);
       const target = cur.activeChat;
       if (!target || cur.debouncedChatSearch) return;

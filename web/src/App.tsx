@@ -379,6 +379,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     listViewMode,
     debouncedSearch,
   };
+  const accountsRef = useRef<Account[]>(accounts);
+  accountsRef.current = accounts;
 
   const getLiveDesktopSidebarCollapsed = useCallback(() => {
     if (typeof document !== 'undefined') {
@@ -916,10 +918,21 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       }
     },
     onNewMessage: (incoming) => {
+      const cur = filterRef.current;
+      const excludedFromUnified =
+        incoming.exclude_from_unified === true ||
+        accountsRef.current.some(
+          (a) => a.id === incoming.account_id && a.exclude_from_unified === true
+        );
+      const inGlobalUnified =
+        cur.selectedAccountId <= 0 && cur.activeFolderId <= 0;
+      if (inGlobalUnified && excludedFromUnified) {
+        // 全局统一视图排除保护：避免独立视图账号的新邮件触发瞬时幽灵闪烁
+        return;
+      }
       invalidateWarmMessagesAndThreads();
       clearClassicThreadCache();
       setThreadRefreshToken((t) => t + 1);
-      const cur = filterRef.current;
       const matchAccount =
         cur.selectedAccountId === 0 ||
         cur.selectedAccountId === incoming.account_id;

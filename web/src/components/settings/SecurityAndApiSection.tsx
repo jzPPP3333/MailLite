@@ -256,6 +256,9 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
             <input
               type={showPin ? 'text' : 'password'}
               autoComplete="new-password"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               value={settings.access_pin}
               onChange={(e) => onPatchSettings({ access_pin: e.target.value })}
               placeholder={
@@ -441,6 +444,9 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
                   type="text"
                   inputMode="numeric"
                   maxLength={6}
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={totpVerifyCode}
                   onChange={(e) => setTotpVerifyCode(e.target.value)}
                   placeholder={tr(

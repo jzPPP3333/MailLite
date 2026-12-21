@@ -34,6 +34,7 @@ import {
   inferLocalProviderByEmail,
   isPersonalMicrosoftEmail,
 } from '../../utils/mailProviderInfer';
+import { parsePastedAccountTuple } from '../../utils/accountPasteParser';
 import {
   resolveOutlookPostAuthAction,
   resolveTenantForSubmit,
@@ -46,6 +47,17 @@ import {
   OutlookOAuthPanel,
   type OutlookOAuthAuthorizedPayload,
 } from './OutlookOAuthPanel';
+
+const ACCENT_COLOR_PRESETS = [
+  '#3b82f6',
+  '#10b981',
+  '#f59e0b',
+  '#ef4444',
+  '#8b5cf6',
+  '#ec4899',
+  '#06b6d4',
+  '#64748b',
+];
 
 export interface SingleAccountFormProps {
   editingAccount: Account | null;
@@ -81,6 +93,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [authType, setAuthType] = useState<'password' | 'oauth2'>('password');
+  const [oauthProvider, setOauthProvider] = useState<'outlook' | 'google'>('outlook');
   const [oauthInputSource, setOauthInputSource] = useState<'browser' | 'token'>('browser');
   const [oauthTicket, setOauthTicket] = useState('');
   const [oauthAuthorizedMeta, setOauthAuthorizedMeta] = useState<
@@ -96,6 +109,14 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   const [customProxy, setCustomProxy] = useState('');
   const [initialFetchLimit, setInitialFetchLimit] = useState(50);
   const [enabled, setEnabled] = useState(true);
+  const [preferredTransport, setPreferredTransport] = useState<'auto' | 'imap' | 'graph'>('auto');
+  const [syncDaysLimit, setSyncDaysLimit] = useState(0);
+  const [excludeFromUnified, setExcludeFromUnified] = useState(false);
+  const [pauseBackgroundPoll, setPauseBackgroundPoll] = useState(false);
+  const [groupName, setGroupName] = useState('');
+  const [accentColor, setAccentColor] = useState('');
+  const [catchallDomain, setCatchallDomain] = useState('');
+  const [defaultSignature, setDefaultSignature] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [testing, setTesting] = useState(false);
@@ -204,6 +225,19 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           : editingAccount.initial_fetch_limit || 50
       );
       setEnabled(editingAccount.enabled);
+      setPreferredTransport(
+        editingAccount.preferred_transport === 'imap' ||
+          editingAccount.preferred_transport === 'graph'
+          ? editingAccount.preferred_transport
+          : 'auto'
+      );
+      setSyncDaysLimit(Number(editingAccount.sync_days_limit) || 0);
+      setExcludeFromUnified(Boolean(editingAccount.exclude_from_unified));
+      setPauseBackgroundPoll(Boolean(editingAccount.pause_background_poll));
+      setGroupName(editingAccount.group_name || '');
+      setAccentColor(editingAccount.accent_color || '');
+      setCatchallDomain(editingAccount.catchall_domain || '');
+      setDefaultSignature(editingAccount.default_signature || '');
 
       const errInfo =
         editingAccount.status === 'error' && editingAccount.last_error
@@ -221,6 +255,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         ? 'oauth2'
         : 'password';
       setAuthType(nextAuthType);
+      setOauthProvider(editingAccount.oauth_provider === 'google' ? 'google' : 'outlook');
       setOauthClientId(editingAccount.oauth_client_id || '');
       setOauthTenant(editingAccount.oauth_tenant || '');
 
@@ -234,7 +269,17 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         !IS_LITE_EDITION &&
         (Boolean(editingAccount.smtp_host?.trim()) ||
           Boolean(editingAccount.smtp_port && editingAccount.smtp_port > 0));
-      setAdvancedOpen(hasCustomNetwork || hasCustomSmtp);
+      const hasGovernance =
+        (editingAccount.preferred_transport &&
+          editingAccount.preferred_transport !== 'auto') ||
+        Number(editingAccount.sync_days_limit) > 0 ||
+        Boolean(editingAccount.exclude_from_unified) ||
+        Boolean(editingAccount.pause_background_poll) ||
+        Boolean(editingAccount.group_name?.trim()) ||
+        Boolean(editingAccount.accent_color?.trim()) ||
+        Boolean(editingAccount.catchall_domain?.trim()) ||
+        Boolean(editingAccount.default_signature?.trim());
+      setAdvancedOpen(hasCustomNetwork || hasCustomSmtp || hasGovernance);
 
       if (errInfo?.kind === 'auth' && nextAuthType === 'password') {
         window.requestAnimationFrame(() => {
@@ -253,12 +298,21 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       const nextAuthType: 'password' | 'oauth2' =
         selectedPreset.provider === 'outlook' ? 'oauth2' : 'password';
       setAuthType(nextAuthType);
+      setOauthProvider('outlook');
       setOauthClientId('');
       setOauthTenant('');
       setProxyMode(selectedPreset.default_proxy_mode || 'direct');
       setCustomProxy('');
       setInitialFetchLimit(50);
       setEnabled(true);
+      setPreferredTransport('auto');
+      setSyncDaysLimit(0);
+      setExcludeFromUnified(false);
+      setPauseBackgroundPoll(false);
+      setGroupName('');
+      setAccentColor('');
+      setCatchallDomain('');
+      setDefaultSignature('');
       setAdvancedOpen(selectedPreset.provider === 'custom');
     }
   }, [editingAccount, selectedPreset]);
@@ -414,9 +468,17 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       custom_proxy: customProxy.trim(),
       initial_fetch_limit: limitNum < 0 ? -1 : limitNum || 50,
       enabled,
+      preferred_transport: preferredTransport,
+      sync_days_limit: syncDaysLimit,
+      exclude_from_unified: excludeFromUnified,
+      pause_background_poll: pauseBackgroundPoll,
+      group_name: groupName.trim(),
+      accent_color: accentColor,
+      catchall_domain: catchallDomain.trim(),
+      default_signature: defaultSignature,
     };
     if (authType === 'oauth2') {
-      base.oauth_provider = 'outlook';
+      base.oauth_provider = oauthProvider;
       if (effectiveClientId) base.oauth_client_id = effectiveClientId;
       if (oauthClientSecret.trim()) {
         base.oauth_client_secret = oauthClientSecret.trim();
@@ -635,7 +697,55 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       tn: p.oauth_tenant,
       pm: p.proxy_mode,
       cp: p.custom_proxy,
+      it: p.initial_fetch_limit,
+      en: p.enabled,
+      trn: p.preferred_transport,
+      sdl: p.sync_days_limit,
+      exu: p.exclude_from_unified,
+      pbp: p.pause_background_poll,
+      gn: p.group_name,
+      ac: p.accent_color,
+      cd: p.catchall_domain,
+      sg: p.default_signature,
+      op: p.oauth_provider,
     });
+
+  const handleEmailPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const raw =
+      e.clipboardData?.getData('text/plain') ||
+      e.clipboardData?.getData('text') ||
+      '';
+    if (!raw) return;
+    const parsed = parsePastedAccountTuple(raw);
+    if (!parsed || parsed.columns.length < 2) return;
+    e.preventDefault();
+    applyPresetByEmail(parsed.email);
+    setTestResult(null);
+    setErrorMsg('');
+    setAllowForceSave(false);
+    if (parsed.authType === 'oauth2') {
+      setAuthType('oauth2');
+      setOauthInputSource('token');
+      setOauthProvider(parsed.oauthProvider === 'google' ? 'google' : 'outlook');
+      setOauthClientId(parsed.oauthClientId || '');
+      setOauthRefreshToken(parsed.oauthRefreshToken || '');
+      setOauthClientSecret(parsed.oauthClientSecret || '');
+      setOauthTicket('');
+      setOauthAuthorizedMeta(null);
+      if (parsed.password) setPassword(parsed.password);
+    } else {
+      setAuthType('password');
+      setPassword(parsed.password || '');
+    }
+    if (parsed.proxyMode) {
+      setProxyMode(parsed.proxyMode);
+      if (parsed.proxyMode === 'custom') {
+        setCustomProxy(parsed.customProxy || '');
+      } else {
+        setCustomProxy('');
+      }
+    }
+  };
 
   const handleTest = async () => {
     if (proxyMode === 'custom' && !customProxy.trim()) {
@@ -1064,8 +1174,12 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           type="email"
           required
           autoFocus={!editingAccount}
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
           value={email}
           onChange={(e) => applyPresetByEmail(e.target.value)}
+          onPaste={handleEmailPaste}
           placeholder={
             provider === 'gmail'
               ? 'example@gmail.com'
@@ -1260,6 +1374,9 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
               ref={passwordInputRef}
               type={showPassword ? 'text' : 'password'}
               autoComplete="new-password"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               required={!editingAccount && authType === 'password'}
               value={password}
               onChange={(e) => {
@@ -1352,6 +1469,9 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                 </label>
                 <input
                   type="text"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder={tr('如：美区主号 / 工作 02', 'e.g. Primary US / Work 02')}
@@ -1391,6 +1511,9 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                 <input
                   type="text"
                   required
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={imapHost}
                   onChange={(e) => {
                     userEditedHostRef.current = true;
@@ -1408,6 +1531,9 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                 <input
                   type="number"
                   required
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={imapPort}
                   onChange={(e) => {
                     setImapPort(Number(e.target.value));
@@ -1428,6 +1554,9 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                   </label>
                   <input
                     type="text"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
                     value={smtpHost}
                     onChange={(e) => setSmtpHost(e.target.value)}
                     placeholder={tr(
@@ -1443,6 +1572,9 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                   </label>
                   <input
                     type="number"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
                     value={smtpPortInput}
                     onChange={(e) => setSmtpPortInput(e.target.value)}
                     placeholder="465 / 587"
@@ -1490,6 +1622,9 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                 </label>
                 <input
                   type="text"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   value={customProxy}
                   onChange={(e) => {
                     setCustomProxy(e.target.value);
@@ -1503,6 +1638,178 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                 />
               </div>
             )}
+
+            {/* M1 百号治理与收信偏好（仅高级选项内展示，首屏保持极简） */}
+            <div className="rounded-lg border border-slate-200/80 dark:border-white/[0.07] bg-white/60 dark:bg-white/[0.02] p-3 space-y-3">
+              <div className="text-[11px] font-semibold text-slate-600 dark:text-tg-muted">
+                {tr('百号治理与收信偏好', 'Multi-account Governance & Sync')}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {tr('协议通道偏好', 'Preferred Transport')}
+                  </label>
+                  <select
+                    value={preferredTransport}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setPreferredTransport(
+                        value === 'imap' || value === 'graph' ? value : 'auto'
+                      );
+                    }}
+                    className={inputCls}
+                  >
+                    <option value="auto">{tr('自动（按服务商选择）', 'Auto')}</option>
+                    <option value="imap">IMAP</option>
+                    <option value="graph">{tr('Microsoft Graph', 'Microsoft Graph')}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {tr('同步时间窗口', 'Sync Window')}
+                  </label>
+                  <select
+                    value={syncDaysLimit}
+                    onChange={(e) => setSyncDaysLimit(Number(e.target.value) || 0)}
+                    className={inputCls}
+                  >
+                    <option value={0}>{tr('不限（全部历史）', 'Unlimited (all history)')}</option>
+                    <option value={7}>{tr('最近 7 天', 'Last 7 days')}</option>
+                    <option value={30}>{tr('最近 30 天', 'Last 30 days')}</option>
+                    <option value={90}>{tr('最近 90 天', 'Last 90 days')}</option>
+                    <option value={365}>{tr('最近 365 天', 'Last 365 days')}</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label className="flex items-start gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={excludeFromUnified}
+                    onChange={(e) => setExcludeFromUnified(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 dark:border-slate-600 text-blue-600"
+                  />
+                  <span>
+                    <span className="block text-slate-700 dark:text-slate-300 font-medium">
+                      {tr('从全局统一收件箱排除', 'Exclude from Unified Inbox')}
+                    </span>
+                    <span className="block text-[10.5px] text-slate-400 dark:text-tg-subtle leading-snug">
+                      {tr(
+                        '不计入全局统一列表与全局未读角标（独立视图）',
+                        'Hide from unified list and global unread badge'
+                      )}
+                    </span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={pauseBackgroundPoll}
+                    onChange={(e) => setPauseBackgroundPoll(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 dark:border-slate-600 text-blue-600"
+                  />
+                  <span>
+                    <span className="block text-slate-700 dark:text-slate-300 font-medium">
+                      {tr('暂停后台自动监听与轮询', 'Pause Background Polling')}
+                    </span>
+                    <span className="block text-[10.5px] text-slate-400 dark:text-tg-subtle leading-snug">
+                      {tr('仅在手动刷新时收信', 'Fetch only on manual refresh')}
+                    </span>
+                  </span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {tr('分组名称（选填）', 'Group Name (Optional)')}
+                  </label>
+                  <input
+                    type="text"
+                    value={groupName}
+                    onChange={(e) => setGroupName(e.target.value)}
+                    placeholder={tr('如：美区 / 工作 / 备用', 'e.g. US / Work / Backup')}
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {tr('泛域名 Catch-all（选填）', 'Catch-all Domain (Optional)')}
+                  </label>
+                  <input
+                    type="text"
+                    value={catchallDomain}
+                    onChange={(e) => setCatchallDomain(e.target.value)}
+                    placeholder="example.com"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    className={`${inputCls} font-mono`}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  {tr('账号强调色', 'Accent Color')}
+                </label>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAccentColor('')}
+                    aria-pressed={!accentColor}
+                    title={tr('使用默认颜色', 'Use default color')}
+                    className={`px-2 py-1 rounded-md text-[10.5px] border transition-colors cursor-pointer ${
+                      !accentColor
+                        ? 'border-slate-400 dark:border-white/50 text-slate-800 dark:text-white font-semibold'
+                        : 'border-slate-200 dark:border-white/[0.12] text-slate-500 dark:text-tg-muted hover:text-slate-800 dark:hover:text-white'
+                    }`}
+                  >
+                    {tr('默认', 'Default')}
+                  </button>
+                  {ACCENT_COLOR_PRESETS.map((color) => {
+                    const selected = accentColor.toLowerCase() === color;
+                    return (
+                      <button
+                        key={color}
+                        type="button"
+                        onClick={() => setAccentColor(color)}
+                        aria-pressed={selected}
+                        aria-label={color}
+                        title={color}
+                        className={`w-5 h-5 rounded-full transition-transform cursor-pointer ${
+                          selected
+                            ? 'ring-2 ring-offset-1 ring-slate-700 dark:ring-white scale-110'
+                            : 'hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: color }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  {tr('默认发信签名', 'Default Signature')}
+                </label>
+                <textarea
+                  rows={3}
+                  value={defaultSignature}
+                  onChange={(e) => setDefaultSignature(e.target.value)}
+                  placeholder={tr('发送邮件时自动附加的签名文本（选填）', 'Signature appended to outgoing emails (optional)')}
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  className={`${inputCls} resize-y`}
+                />
+              </div>
+            </div>
 
             {editingAccount && (
               <FullSyncSection
