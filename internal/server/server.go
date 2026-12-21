@@ -348,6 +348,10 @@ func (s *Server) Handler() http.Handler {
 		if s.cfg.RequireAuth {
 			isLocalNotifyOpen := r.Method == http.MethodGet && r.URL.Path == "/api/notify/open" && isLoopbackRequest(r) && notify.VerifyLocalNotifyOpenToken(r.URL.Query().Get("token"))
 			if r.URL.Path != "/api/health" && r.URL.Path != "/api/lan-auth" && r.URL.Path != "/api/pairing/claim" && !isLocalNotifyOpen {
+				if s.isForwardAuthAuthenticated(r) {
+					s.mux.ServeHTTP(w, r)
+					return
+				}
 				cfg, err := s.store.GetSettings()
 				if err != nil {
 					writeError(w, http.StatusServiceUnavailable, "读取安全配置失败，拒绝访问")
@@ -378,6 +382,10 @@ func (s *Server) Handler() http.Handler {
 
 		if !isLoopbackRequest(r) {
 			if r.URL.Path == "/api/health" {
+				s.mux.ServeHTTP(w, r)
+				return
+			}
+			if s.isForwardAuthAuthenticated(r) {
 				s.mux.ServeHTTP(w, r)
 				return
 			}
@@ -415,8 +423,8 @@ func (s *Server) Handler() http.Handler {
 					return
 				}
 			}
-		} else if !isAllowedLoopbackHost(r.Host) {
-			// DNS Rebinding 防护：本机回环免密通道仅放行 localhost / 127.0.0.1 / [::1] 主机头
+		} else if !isAllowedLoopbackHost(r.Host) && !s.isForwardAuthAuthenticated(r) {
+			// DNS Rebinding 防护：本机回环免密通道仅放行 localhost / 127.0.0.1 / [::1] 主机头（显式配置的同机反代 ForwardAuth 除外）
 			writeError(w, http.StatusForbidden, "非法 Host 请求头，拒绝回环免密访问")
 			return
 		}
@@ -720,6 +728,9 @@ func isSameOriginMutation(r *http.Request) bool {
 
 // isAdminAuthorizedRequest 判断请求是否来自本机回环或已通过访问口令/2FA 鉴权的管理会话（拦截 AllowLAN 免密访客及未携带有效会话 Cookie 的非本机请求）
 func (s *Server) isAdminAuthorizedRequest(r *http.Request) bool {
+	if s.isForwardAuthAuthenticated(r) {
+		return true
+	}
 	if (s.cfg == nil || !s.cfg.RequireAuth) && isLoopbackRequest(r) {
 		return r.Host == "" || isAllowedLoopbackHost(r.Host)
 	}
@@ -1054,6 +1065,8 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("GET /api/messages", s.handleListMessages)
 	s.mux.HandleFunc("POST /api/messages/actions", s.handleMessageActions)
+	s.mux.HandleFunc("POST /api/messages/unsubscribe-batch", s.handleUnsubscribeBatch)
+	s.mux.HandleFunc("POST /api/messages/{id}/unsubscribe", s.handleUnsubscribeMessage)
 	s.mux.HandleFunc("GET /api/messages/{id}", s.handleGetMessage)
 	s.mux.HandleFunc("GET /api/messages/{id}/html", s.handleGetMessageHTML)
 	s.mux.HandleFunc("GET /api/messages/{id}/raw", s.handleExportMessageEML)

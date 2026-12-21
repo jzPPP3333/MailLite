@@ -85,6 +85,36 @@ import { formatOtpDisplayCode } from '../utils/classicScope';
 import type { ClassicDetailViewMode } from '../utils/classicContactView';
 import type { ClassicLayoutStyle } from '../utils/classicLayoutPrefs';
 
+function resolveOneClickUnsubscribeEndpoint(
+  listUnsubscribe?: string,
+  listUnsubscribePost?: string
+): string | null {
+  if (!listUnsubscribe || !listUnsubscribePost) return null;
+  const hasOneClick = listUnsubscribePost.split(';').some((seg) => {
+    const eq = seg.indexOf('=');
+    if (eq < 0) return false;
+    const key = seg.slice(0, eq).trim().toLowerCase();
+    const value = seg.slice(eq + 1).trim().toLowerCase();
+    return key === 'list-unsubscribe' && value === 'one-click';
+  });
+  if (!hasOneClick) return null;
+  const matches = listUnsubscribe.matchAll(/<([^<>]+)>/g);
+  for (const match of matches) {
+    const raw = (match[1] || '').trim();
+    if (!/^https:\/\//i.test(raw)) continue;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== 'https:' || !parsed.hostname) return null;
+      if (parsed.username || parsed.password) return null;
+      if (parsed.port && parsed.port !== '443') return null;
+      return raw;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export interface MailTranslationPatch {
   translated_subject: string;
   translated_body: string;
@@ -164,6 +194,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   const [trackedResolvedTheme, setTrackedResolvedTheme] =
     useState<ResolvedTheme>(resolvedTheme);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [unsubscribeBusy, setUnsubscribeBusy] = useState(false);
+  const [unsubscribeFeedback, setUnsubscribeFeedback] = useState<{
+    tone: 'ok' | 'err';
+    text: string;
+  } | null>(null);
   const [previewTarget, setPreviewTarget] =
     useState<PreviewAttachmentTarget | null>(null);
 
@@ -191,6 +226,16 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const activeMail: MessageDetailType | MessageSummary | null =
     detail || pendingSummary;
+  const oneClickUnsubscribeEndpoint = useMemo(
+    () =>
+      detail
+        ? resolveOneClickUnsubscribeEndpoint(
+            detail.list_unsubscribe,
+            detail.list_unsubscribe_post
+          )
+        : null,
+    [detail?.list_unsubscribe, detail?.list_unsubscribe_post]
+  );
   const accountProxyMode =
     detail?.account_proxy_mode ||
     pendingSummary?.account_proxy_mode ||
@@ -321,6 +366,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   }, [activeMail?.id]);
 
   // 点击外部或按 Esc 关闭 ⋯ 更多浮层菜单（拦截 Esc 防止误退阅读视图）
+  useEffect(() => {
+    setUnsubscribeBusy(false);
+    setUnsubscribeFeedback(null);
+  }, [detail?.id]);
+
   useEffect(() => {
     if (!moreMenuOpen) return;
     const onPointerDown = (ev: MouseEvent) => {
@@ -798,6 +848,73 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                     </div>
                     <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
                   </>
+                )}
+
+                {/* RFC 8058 一键退订：仅可信 DKIM pass 才可点击，非 pass 明确提示且不给绕过 */}
+                {detail && oneClickUnsubscribeEndpoint && (
+                  <div className="space-y-1">
+                    <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
+                    {detail.dkim_status === 'pass' ? (
+                      <button
+                        type="button"
+                        disabled={unsubscribeBusy}
+                        onClick={async () => {
+                          if (unsubscribeBusy) return;
+                          setUnsubscribeBusy(true);
+                          setUnsubscribeFeedback(null);
+                          try {
+                            await api.unsubscribeMessage(detail.id, false);
+                            setUnsubscribeFeedback({
+                              tone: 'ok',
+                              text: tr('已提交一键退订请求', 'One-click unsubscribe request sent'),
+                            });
+                          } catch (err) {
+                            setUnsubscribeFeedback({
+                              tone: 'err',
+                              text:
+                                err instanceof Error && err.message
+                                  ? err.message
+                                  : tr('退订失败，请稍后重试', 'Unsubscribe failed'),
+                            });
+                          } finally {
+                            setUnsubscribeBusy(false);
+                          }
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        <span className="inline-flex items-center gap-2 font-medium">
+                          {unsubscribeBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {unsubscribeBusy
+                              ? tr('正在退订…', 'Unsubscribing…')
+                              : tr('一键退订', 'One-click unsubscribe')}
+                          </span>
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="px-2.5 py-1.5 rounded-xl bg-amber-50/80 dark:bg-amber-500/10 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
+                        {tr(
+                          '该邮件 DKIM 未通过可信验证，已禁用一键退订',
+                          'DKIM verification not trusted — one-click unsubscribe disabled'
+                        )}
+                      </div>
+                    )}
+                    {unsubscribeFeedback && (
+                      <div
+                        className={`px-2.5 py-1 text-[11px] leading-relaxed ${
+                          unsubscribeFeedback.tone === 'ok'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {unsubscribeFeedback.text}
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {/* 阅读排版单选组 + 设为默认勾选 */}

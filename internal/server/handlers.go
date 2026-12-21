@@ -49,7 +49,7 @@ func decodeJSONRequest(w http.ResponseWriter, r *http.Request, maxBytes int64, d
 
 // requireRemoteAdminAuth 在 AllowLAN 未设置访问口令 PIN 的模式下，拒绝非回环来源的高危管理/探测写操作
 func (s *Server) requireRemoteAdminAuth(w http.ResponseWriter, r *http.Request, actionDesc string) bool {
-	if s.cfg.RequireAuth || isLoopbackRequest(r) {
+	if s.cfg.RequireAuth || isLoopbackRequest(r) || s.isForwardAuthAuthenticated(r) {
 		return true
 	}
 	cfg, err := s.store.GetSettings()

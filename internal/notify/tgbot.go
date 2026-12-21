@@ -187,7 +187,11 @@ func formatTGIncomingMessage(m store.MessageSummary, publicURL string) (string, 
 		sb.WriteString(fmt.Sprintf(" &lt;%s&gt;", html.EscapeString(m.FromAddress)))
 	}
 	sb.WriteString("\n")
-	sb.WriteString(fmt.Sprintf("<b>收件号:</b> %s\n", formatTGRecipientHTML(m)))
+	if tag := FormatAccountShortTag(m.AccountEmail, m.AccountName); tag != "" {
+		sb.WriteString(fmt.Sprintf("<b>收件号:</b> %s %s\n", html.EscapeString(tag), formatTGRecipientHTML(m)))
+	} else {
+		sb.WriteString(fmt.Sprintf("<b>收件号:</b> %s\n", formatTGRecipientHTML(m)))
+	}
 	sb.WriteString(fmt.Sprintf("<b>主　题:</b> %s", html.EscapeString(m.Subject)))
 
 	if m.Snippet != "" && m.OTPCode == "" {
