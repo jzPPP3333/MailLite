@@ -131,6 +131,18 @@ export interface OutlookAuthFlowSnapshot {
   error?: string;
 }
 
+export type GoogleAuthFlowSnapshot = OutlookAuthFlowSnapshot;
+
+export interface StartGoogleOAuthInput {
+  account_id?: number;
+  email?: string;
+  client_id?: string;
+  client_secret?: string;
+  redirect_uri?: string;
+  proxy_mode?: string;
+  custom_proxy?: string;
+}
+
 export interface StartOutlookOAuthInput {
   mode: 'pkce' | 'device_code';
   account_id?: number;
@@ -516,6 +528,9 @@ export interface SystemSettings {
   totp_enabled?: boolean;
   outlook_client_id?: string;
   outlook_tenant?: string;
+  google_client_id?: string;
+  google_client_secret?: string;
+  has_google_client_secret?: boolean;
 }
 
 export interface ProxyCandidate {
@@ -1022,6 +1037,35 @@ export const api = {
   cancelOutlookOAuthFlow: (flowId: string) =>
     request<{ ok: boolean }>(
       `/api/oauth/outlook/flow/${encodeURIComponent(flowId)}/cancel`,
+      {
+        method: 'POST',
+        body: '{}',
+      }
+    ),
+
+  startGoogleOAuth: (input: StartGoogleOAuthInput) =>
+    request<GoogleAuthFlowSnapshot>('/api/oauth/google/start', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  getGoogleOAuthFlow: (flowId: string) =>
+    request<GoogleAuthFlowSnapshot>(
+      `/api/oauth/google/flows/${encodeURIComponent(flowId)}`
+    ),
+
+  completeGoogleOAuthCallback: (flowId: string, callbackUrlOrCode: string) =>
+    request<GoogleAuthFlowSnapshot>(
+      `/api/oauth/google/flows/${encodeURIComponent(flowId)}/callback`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ callback_url_or_code: callbackUrlOrCode }),
+      }
+    ),
+
+  cancelGoogleOAuthFlow: (flowId: string) =>
+    request<{ ok: boolean }>(
+      `/api/oauth/google/flows/${encodeURIComponent(flowId)}/cancel`,
       {
         method: 'POST',
         body: '{}',

@@ -47,6 +47,7 @@ import {
   OutlookOAuthPanel,
   type OutlookOAuthAuthorizedPayload,
 } from './OutlookOAuthPanel';
+import { GoogleOAuthPanel } from './GoogleOAuthPanel';
 
 const ACCENT_COLOR_PRESETS = [
   '#3b82f6',
@@ -105,6 +106,8 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   const [oauthRefreshToken, setOauthRefreshToken] = useState('');
   const [globalOutlookClientId, setGlobalOutlookClientId] = useState('');
   const [globalOutlookTenant, setGlobalOutlookTenant] = useState('common');
+  const [globalGoogleClientId, setGlobalGoogleClientId] = useState('');
+  const [globalGoogleHasSecret, setGlobalGoogleHasSecret] = useState(false);
   const [proxyMode, setProxyMode] = useState('auto_proxy');
   const [customProxy, setCustomProxy] = useState('');
   const [initialFetchLimit, setInitialFetchLimit] = useState(50);
@@ -174,6 +177,8 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         if (cancelled) return;
         setGlobalOutlookClientId(res.settings.outlook_client_id || '');
         setGlobalOutlookTenant(res.settings.outlook_tenant || 'common');
+        setGlobalGoogleClientId(res.settings.google_client_id || '');
+        setGlobalGoogleHasSecret(Boolean(res.settings.has_google_client_secret));
       })
       .catch(() => null);
     return () => {
@@ -243,19 +248,31 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         editingAccount.status === 'error' && editingAccount.last_error
           ? parseAccountConnectionError(editingAccount.last_error)
           : null;
-      const nextAuthType: 'password' | 'oauth2' = shouldAutoSwitchToOutlookOAuth({
-        authType: editingAccount.auth_type,
-        provider: editingAccount.provider,
-        imapHost: editingAccount.imap_host,
-        email: editingAccount.email,
-        basicAuthDisabled: errInfo?.basicAuthDisabled,
-        oauthReauthNeeded: errInfo?.oauthReauthNeeded,
-        hasAuthError: errInfo?.kind === 'auth',
-      })
-        ? 'oauth2'
-        : 'password';
+      const isEditingGoogleOAuth =
+        editingAccount.auth_type === 'oauth2' &&
+        (editingAccount.oauth_provider === 'google' ||
+          editingAccount.provider === 'gmail' ||
+          editingAccount.provider === 'google' ||
+          /\.apps\.googleusercontent\.com$/i.test(editingAccount.oauth_client_id || ''));
+      const nextAuthType: 'password' | 'oauth2' =
+        editingAccount.auth_type === 'oauth2' || isEditingGoogleOAuth ||
+        shouldAutoSwitchToOutlookOAuth({
+          authType: editingAccount.auth_type,
+          provider: editingAccount.provider,
+          imapHost: editingAccount.imap_host,
+          email: editingAccount.email,
+          basicAuthDisabled: errInfo?.basicAuthDisabled,
+          oauthReauthNeeded: errInfo?.oauthReauthNeeded,
+          hasAuthError: errInfo?.kind === 'auth',
+        })
+          ? 'oauth2'
+          : 'password';
       setAuthType(nextAuthType);
-      setOauthProvider(editingAccount.oauth_provider === 'google' ? 'google' : 'outlook');
+      setOauthProvider(
+        editingAccount.oauth_provider === 'google' || isEditingGoogleOAuth
+          ? 'google'
+          : 'outlook'
+      );
       setOauthClientId(editingAccount.oauth_client_id || '');
       setOauthTenant(editingAccount.oauth_tenant || '');
 
@@ -319,6 +336,8 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
 
   const currentPreset = localizedPresets.find((x) => x.provider === provider);
   const isPersonalMsAccount = useMemo(() => isPersonalMicrosoftEmail(email), [email]);
+  const isGoogleAuthMode =
+    oauthProvider === 'google' || provider === 'gmail' || provider === 'google';
 
   const applyPresetByEmail = (nextEmail: string) => {
     setEmail(nextEmail);
@@ -334,7 +353,9 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     setProvider(inferred.provider);
     if (!userEditedHostRef.current || !imapHost.trim()) {
       setImapHost(
-        inferred.provider === 'custom' && authType === 'oauth2'
+        inferred.provider === 'custom' &&
+          authType === 'oauth2' &&
+          oauthProvider !== 'google'
           ? 'outlook.office365.com'
           : inferred.imapHost
       );
@@ -438,9 +459,23 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     setAllowForceSave(false);
     if (next === 'oauth2') {
       const hostLower = imapHost.trim().toLowerCase();
-      if (!hostLower || (provider === 'custom' && hostLower.startsWith('imap.'))) {
-        setImapHost('outlook.office365.com');
-        if (!imapPort) setImapPort(993);
+      const googleContext =
+        provider === 'gmail' ||
+        provider === 'google' ||
+        oauthProvider === 'google' ||
+        hostLower.includes('gmail.com');
+      if (googleContext) {
+        setOauthProvider('google');
+        if (!hostLower || hostLower.startsWith('outlook.') || provider === 'gmail' || provider === 'google') {
+          setImapHost('imap.gmail.com');
+          if (!imapPort) setImapPort(993);
+        }
+      } else {
+        setOauthProvider('outlook');
+        if (!hostLower || (provider === 'custom' && hostLower.startsWith('imap.'))) {
+          setImapHost('outlook.office365.com');
+          if (!imapPort) setImapPort(993);
+        }
       }
     }
   };
@@ -478,17 +513,20 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       default_signature: defaultSignature,
     };
     if (authType === 'oauth2') {
-      base.oauth_provider = oauthProvider;
+      const googleMode = isGoogleAuthMode;
+      base.oauth_provider = googleMode ? 'google' : 'outlook';
       if (effectiveClientId) base.oauth_client_id = effectiveClientId;
       if (oauthClientSecret.trim()) {
         base.oauth_client_secret = oauthClientSecret.trim();
       }
-      const submitTenant = resolveTenantForSubmit(
-        effectiveTenantInput,
-        globalOutlookTenant,
-        editingAccount?.oauth_tenant
-      );
-      if (submitTenant) base.oauth_tenant = submitTenant;
+      if (!googleMode) {
+        const submitTenant = resolveTenantForSubmit(
+          effectiveTenantInput,
+          globalOutlookTenant,
+          editingAccount?.oauth_tenant
+        );
+        if (submitTenant) base.oauth_tenant = submitTenant;
+      }
       if (overrides?.oauthTicket) {
         base.oauth_ticket = overrides.oauthTicket;
       } else if (oauthInputSource === 'browser' && effectiveTicket) {
@@ -540,10 +578,15 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
 
     if (decision.action === 'need_email') {
       setErrorMsg(
-        tr(
-          'Microsoft 授权已成功，但未自动返回邮箱地址。请在上方填写您的 Outlook 邮箱地址后点击右下角「保存」。',
-          'Microsoft sign-in succeeded, but no email address was returned. Please enter your Outlook email above and click Save.'
-        )
+        isGoogleAuthMode
+          ? tr(
+              'Google 授权已成功，但未自动返回邮箱地址。请在上方填写您的 Gmail / Google Workspace 邮箱地址后点击右下角「保存」。',
+              'Google sign-in succeeded, but no email address was returned. Please enter your Gmail / Workspace email above and click Save.'
+            )
+          : tr(
+              'Microsoft 授权已成功，但未自动返回邮箱地址。请在上方填写您的 Outlook 邮箱地址后点击右下角「保存」。',
+              'Microsoft sign-in succeeded, but no email address was returned. Please enter your Outlook email above and click Save.'
+            )
       );
       window.requestAnimationFrame(() => {
         emailInputRef.current?.focus();
@@ -823,7 +866,17 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       const hasRawToken = oauthInputSource === 'token' && Boolean(oauthRefreshToken.trim());
       if (!hasSavedOAuth && !hasBrowserTicket && !hasRawToken) {
         setErrorMsg(
-          oauthInputSource === 'browser'
+          isGoogleAuthMode
+            ? oauthInputSource === 'browser'
+              ? tr(
+                  '请先点击「使用 Google 浏览器登录」完成授权后再保存。',
+                  'Please complete Google browser authorization before saving.'
+                )
+              : tr(
+                  '请粘贴 Google OAuth2 Refresh Token 或 4/5 元组后再保存。',
+                  'Please paste a Google OAuth2 Refresh Token or 4/5-tuple before saving.'
+                )
+            : oauthInputSource === 'browser'
             ? tr(
                 '请先点击「使用 Microsoft 浏览器登录」或「设备码登录」完成授权后再保存。',
                 'Please complete Microsoft browser or device code authorization before saving.'
@@ -1218,7 +1271,11 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       </div>
 
       {/* 认证方式切换（Microsoft 域名或自定义域名企业 M365 可按需切换 OAuth2） */}
-      {(provider === 'outlook' || provider === 'custom' || authType === 'oauth2') && (
+      {(provider === 'outlook' ||
+        provider === 'custom' ||
+        provider === 'gmail' ||
+        provider === 'google' ||
+        authType === 'oauth2') && (
         <div className="flex items-center justify-between gap-2">
           <span className="font-medium text-slate-700 dark:text-slate-300">
             {tr('认证方式', 'Auth Method')}
@@ -1233,7 +1290,9 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              {tr('Microsoft OAuth2（推荐）', 'Microsoft OAuth2')}
+              {isGoogleAuthMode
+                ? tr('Google OAuth2（推荐）', 'Google OAuth2')
+                : tr('Microsoft OAuth2（推荐）', 'Microsoft OAuth2')}
             </button>
             <button
               type="button"
@@ -1246,6 +1305,8 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
             >
               {provider === 'outlook'
                 ? tr('企业密码 / Basic', 'Exchange Password')
+                : isGoogleAuthMode
+                ? tr('16 位应用专用密码', '16-char App Password')
                 : tr('密码 / 授权码', 'Password / App Code')}
             </button>
           </div>
@@ -1254,6 +1315,50 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
 
       {/* 核心第 2 项：OAuth2 授权面板 或 应用专用密码输入框 */}
       {authType === 'oauth2' ? (
+        isGoogleAuthMode ? (
+          <GoogleOAuthPanel
+            editingAccount={editingAccount}
+            email={email}
+            proxyMode={proxyMode}
+            customProxy={customProxy}
+            globalClientId={globalGoogleClientId}
+            globalHasClientSecret={globalGoogleHasSecret}
+            inputSource={oauthInputSource}
+            onInputSourceChange={(mode) => {
+              setOauthInputSource(mode);
+              setErrorMsg('');
+              setAllowForceSave(false);
+            }}
+            clientId={oauthClientId}
+            onClientIdChange={(v) => {
+              setOauthClientId(v);
+              setAllowForceSave(false);
+            }}
+            clientSecret={oauthClientSecret}
+            onClientSecretChange={(v) => {
+              setOauthClientSecret(v);
+              setAllowForceSave(false);
+            }}
+            refreshToken={oauthRefreshToken}
+            onRefreshTokenChange={(v) => {
+              setOauthRefreshToken(v);
+              setTestResult(null);
+              setErrorMsg('');
+              setAllowForceSave(false);
+            }}
+            onEmailDetected={(detected) => {
+              if (!editingAccount) applyPresetByEmail(detected);
+            }}
+            oauthTicket={oauthTicket}
+            authorizedMeta={oauthAuthorizedMeta}
+            onAuthorized={handleOAuthAuthorized}
+            onClearAuthorized={handleClearOAuthAuthorized}
+            autoSaving={autoSavingOAuth}
+            emailMismatch={oauthEmailMismatch}
+            inputCls={inputCls}
+            onSwitchToPassword={() => handleSwitchAuthType('password')}
+          />
+        ) : (
         <OutlookOAuthPanel
           editingAccount={editingAccount}
           email={email}
@@ -1301,6 +1406,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           )}
           inputCls={inputCls}
         />
+        )
       ) : (
         <div>
           <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">

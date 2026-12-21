@@ -2,9 +2,12 @@ package server
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -450,5 +453,366 @@ func TestServerOutlookOAuthRedirectURIAndCallbackValidation(t *testing.T) {
 	_ = respNoState.Body.Close()
 	if respNoState.StatusCode != http.StatusBadRequest {
 		t.Fatalf("缺少 state 的回调 URL 应返回 400，实际 %d", respNoState.StatusCode)
+	}
+}
+
+func TestServerGoogleOAuthRoutesSettingsMaskAndAccountImport(t *testing.T) {
+	_, ts, st := setupOAuthServerTest(t)
+
+	googleClientID := "1234567890-route.apps.googleusercontent.com"
+	googleClientSecret := "GOCSPX-route-secret"
+
+	// 1. 未配置 Google Client Secret 时创建 Google OAuth2 账号应返回清晰错误
+	missingSecretBody := map[string]any{
+		"email":               "missing@gmail.com",
+		"provider":            "gmail",
+		"auth_type":           "oauth2",
+		"oauth_provider":      "google",
+		"oauth_client_id":     googleClientID,
+		"oauth_refresh_token": "1//0g-route-missing-secret-refresh-token-abcdefgh",
+		"proxy_mode":          "direct",
+		"enabled":             false,
+	}
+	mb, _ := json.Marshal(missingSecretBody)
+	missingResp, err := http.Post(ts.URL+"/api/accounts", "application/json", bytes.NewReader(mb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingRaw, _ := io.ReadAll(missingResp.Body)
+	_ = missingResp.Body.Close()
+	if missingResp.StatusCode < 400 || !strings.Contains(string(missingRaw), "Client Secret") {
+		t.Fatalf("缺 Google Client Secret 创建账号应报明确错误，status=%d body=%s", missingResp.StatusCode, string(missingRaw))
+	}
+
+	// 2. 设置接口：Google Client Secret 加密保存、GET/PUT 脱敏、空值保留、CLEAR 清空
+	settingsGet, err := http.Get(ts.URL + "/api/settings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var getWrap struct {
+		Settings store.SystemSettings `json:"settings"`
+	}
+	if err := json.NewDecoder(settingsGet.Body).Decode(&getWrap); err != nil {
+		t.Fatal(err)
+	}
+	_ = settingsGet.Body.Close()
+	if getWrap.Settings.HasGoogleClientSecret || getWrap.Settings.GoogleClientSecret != "" {
+		t.Fatalf("初始设置不应含 Google Secret: %+v", getWrap.Settings)
+	}
+
+	putSettings := func(body string) store.SystemSettings {
+		req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/settings", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PUT /api/settings 失败: %d %s", resp.StatusCode, string(raw))
+		}
+		if strings.Contains(string(raw), googleClientSecret) {
+			t.Fatalf("设置接口响应不得回显 Google Client Secret 明文: %s", string(raw))
+		}
+		var wrap struct {
+			Settings store.SystemSettings `json:"settings"`
+		}
+		if err := json.Unmarshal(raw, &wrap); err != nil {
+			t.Fatal(err)
+		}
+		return wrap.Settings
+	}
+
+	putSettings(`{"google_client_id":"` + googleClientID + `","google_client_secret":"` + googleClientSecret + `"}`)
+	savedCfg, err := st.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if savedCfg.GoogleClientID != googleClientID || savedCfg.GoogleClientSecret != googleClientSecret || !savedCfg.HasGoogleClientSecret {
+		t.Fatalf("Google 配置未加密保存: %+v", savedCfg)
+	}
+
+	// 空 secret 保留原值
+	putSettings(`{"google_client_id":"` + googleClientID + `","outlook_client_id":"11111111-2222-3333-4444-555555555555","outlook_tenant":"common"}`)
+	savedCfg, _ = st.GetSettings()
+	if savedCfg.GoogleClientSecret != googleClientSecret {
+		t.Fatalf("PUT 空 google_client_secret 应保留原加密密钥，got=%q", savedCfg.GoogleClientSecret)
+	}
+	setResp, err := http.Get(ts.URL + "/api/settings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var maskedWrap struct {
+		Settings store.SystemSettings `json:"settings"`
+	}
+	if err := json.NewDecoder(setResp.Body).Decode(&maskedWrap); err != nil {
+		t.Fatal(err)
+	}
+	_ = setResp.Body.Close()
+	if maskedWrap.Settings.GoogleClientSecret != "" || !maskedWrap.Settings.HasGoogleClientSecret {
+		t.Fatalf("GET /api/settings 应脱敏 Google Client Secret 并返回 has_google_client_secret=true: %+v", maskedWrap.Settings)
+	}
+
+	// 3. /api/oauth/google 路由端到端：start -> flow -> 本地/手动回调 -> ticket -> 创建账号 -> cancel
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/token" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.FormValue("client_id") != googleClientID || r.FormValue("client_secret") != googleClientSecret {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_client"})
+			return
+		}
+		switch r.FormValue("grant_type") {
+		case "authorization_code":
+			if r.FormValue("code_verifier") == "" || r.FormValue("code") == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_request"})
+				return
+			}
+			idTok := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`)) + "." +
+				base64.RawURLEncoding.EncodeToString([]byte(`{"email":"route@gmail.com"}`)) + ".sig"
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token_type":    "Bearer",
+				"scope":         "https://mail.google.com/ openid email profile",
+				"expires_in":    3600,
+				"access_token":  "ya29.route-access-token",
+				"refresh_token": "1//0g-route-refresh-token-abcdefghijkl",
+				"id_token":      idTok,
+			})
+		case "refresh_token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token_type":    "Bearer",
+				"scope":         r.FormValue("scope"),
+				"expires_in":    3600,
+				"access_token":  "ya29.route-refreshed-token",
+				"refresh_token": "1//0g-route-rotated-refresh-token-abcdefgh",
+			})
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "unsupported_grant_type"})
+		}
+	}))
+	defer mockSrv.Close()
+	restoreGoogle := mail.SetGoogleOAuthBaseURLForTest(mockSrv.URL)
+	defer restoreGoogle()
+
+	startPayload, _ := json.Marshal(map[string]any{
+		"email":         "route@gmail.com",
+		"client_id":     googleClientID,
+		"client_secret": googleClientSecret,
+		"proxy_mode":    "direct",
+	})
+	startResp, err := http.Post(ts.URL+"/api/oauth/google/start", "application/json", bytes.NewReader(startPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap mail.OAuthFlowSnapshot
+	if err := json.NewDecoder(startResp.Body).Decode(&snap); err != nil {
+		t.Fatal(err)
+	}
+	_ = startResp.Body.Close()
+	if startResp.StatusCode != http.StatusOK || snap.FlowID == "" || snap.AuthURL == "" || snap.RedirectURI == "" {
+		t.Fatalf("POST /api/oauth/google/start 失败: status=%d snap=%+v", startResp.StatusCode, snap)
+	}
+	authU, err := url.Parse(snap.AuthURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := authU.Query().Get("state")
+
+	flowResp, err := http.Get(ts.URL + "/api/oauth/google/flows/" + snap.FlowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var flowSnap mail.OAuthFlowSnapshot
+	_ = json.NewDecoder(flowResp.Body).Decode(&flowSnap)
+	_ = flowResp.Body.Close()
+	if flowResp.StatusCode != http.StatusOK || flowSnap.Status != "pending" {
+		t.Fatalf("GET /api/oauth/google/flows/{id} 异常: status=%d snap=%+v", flowResp.StatusCode, flowSnap)
+	}
+
+	cbResp, err := http.Get(snap.RedirectURI + "?code=route-code&state=" + url.QueryEscape(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cbResp.Body.Close()
+	if cbResp.StatusCode != http.StatusOK {
+		t.Fatalf("Google 本地回调失败: %d", cbResp.StatusCode)
+	}
+
+	flowResp2, err := http.Get(ts.URL + "/api/oauth/google/flows/" + snap.FlowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var authSnap mail.OAuthFlowSnapshot
+	_ = json.NewDecoder(flowResp2.Body).Decode(&authSnap)
+	_ = flowResp2.Body.Close()
+	if authSnap.Status != "authorized" || authSnap.OAuthTicket == "" || authSnap.ResolvedEmail != "route@gmail.com" {
+		t.Fatalf("Google 授权流未完成: %+v", authSnap)
+	}
+	if strings.Contains(authSnap.OAuthTicket, "ya29.") {
+		t.Fatalf("OAuthTicket 不应包含原始 access token")
+	}
+
+	// 空回调请求返回 400
+	emptyCbResp, err := http.Post(ts.URL+"/api/oauth/google/flows/"+snap.FlowID+"/callback", "application/json", strings.NewReader(`{"callback_url_or_code":"  "}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = emptyCbResp.Body.Close()
+	if emptyCbResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("空 Google callback 应返回 400，实际 %d", emptyCbResp.StatusCode)
+	}
+
+	// 用谷歌票据创建账号
+	createPayload, _ := json.Marshal(map[string]any{
+		"email":        "route@gmail.com",
+		"provider":     "gmail",
+		"oauth_ticket": authSnap.OAuthTicket,
+		"proxy_mode":   "direct",
+		"enabled":      false,
+	})
+	createResp, err := http.Post(ts.URL+"/api/accounts", "application/json", bytes.NewReader(createPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	createRaw, _ := io.ReadAll(createResp.Body)
+	_ = createResp.Body.Close()
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("Google ticket 创建账号失败: %d %s", createResp.StatusCode, string(createRaw))
+	}
+	if strings.Contains(string(createRaw), "1//0g-route-refresh-token") || strings.Contains(string(createRaw), googleClientSecret) {
+		t.Fatalf("账号创建响应不应回显敏感凭证: %s", string(createRaw))
+	}
+	accs, err := st.ListAccounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var googleAcc *store.Account
+	for i := range accs {
+		if accs[i].Email == "route@gmail.com" {
+			googleAcc = &accs[i]
+			break
+		}
+	}
+	if googleAcc == nil || googleAcc.AuthType != store.AuthTypeOAuth2 || googleAcc.OAuthProvider != "google" ||
+		googleAcc.IMAPHost != "imap.gmail.com" || !googleAcc.HasOAuthToken {
+		t.Fatalf("Google 授权创建账号字段异常: %+v", googleAcc)
+	}
+	accCred, err := st.DecryptAccountOAuth(googleAcc)
+	if err != nil {
+		t.Fatalf("解密 Google 账号凭证失败: %v", err)
+	}
+	if accCred.Provider != "google" || accCred.ClientID != googleClientID || accCred.ClientSecret != googleClientSecret ||
+		accCred.RefreshToken != "1//0g-route-refresh-token-abcdefghijkl" {
+		t.Fatalf("Google 账号凭证字段异常: %+v", accCred)
+	}
+
+	// 取消授权流
+	cancelPayload, _ := json.Marshal(map[string]any{
+		"email":         "route@gmail.com",
+		"client_id":     googleClientID,
+		"client_secret": googleClientSecret,
+		"proxy_mode":    "direct",
+	})
+	cancelStart, err := http.Post(ts.URL+"/api/oauth/google/start", "application/json", bytes.NewReader(cancelPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cancelSnap mail.OAuthFlowSnapshot
+	_ = json.NewDecoder(cancelStart.Body).Decode(&cancelSnap)
+	_ = cancelStart.Body.Close()
+	cancelResp, err := http.Post(ts.URL+"/api/oauth/google/flows/"+cancelSnap.FlowID+"/cancel", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cancelResp.Body.Close()
+	if cancelResp.StatusCode != http.StatusOK {
+		t.Fatalf("取消 Google 授权流失败: %d", cancelResp.StatusCode)
+	}
+	cancelGet, err := http.Get(ts.URL + "/api/oauth/google/flows/" + cancelSnap.FlowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cancelledSnap mail.OAuthFlowSnapshot
+	_ = json.NewDecoder(cancelGet.Body).Decode(&cancelledSnap)
+	_ = cancelGet.Body.Close()
+	if cancelledSnap.Status != "cancelled" {
+		t.Fatalf("Google 授权流取消后状态应为 cancelled: %+v", cancelledSnap)
+	}
+	unknownResp, err := http.Get(ts.URL + "/api/oauth/google/flows/not-exist-id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unknownResp.Body.Close()
+	if unknownResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("未知 Google 授权流应返回 404，实际 %d", unknownResp.StatusCode)
+	}
+
+	// 4. 批量导入：4 列 Google 元组 + 2 列系统设置回退
+	batchPayload := map[string]any{
+		"lines": "gbatch@gmail.com----" + googleClientID + "----GOCSPX-batch-row-secret----1//0g-batch-refresh-token-abcdefghijkl\n" +
+			"gfallback@gmail.com----1//0g-fallback-refresh-token-abcdefghijklmn",
+		"verify":  false,
+		"enabled": false,
+	}
+	batchBytes, _ := json.Marshal(batchPayload)
+	batchResp, err := http.Post(ts.URL+"/api/accounts/batch", "application/json", bytes.NewReader(batchBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batchRes struct {
+		CreatedCount int `json:"created_count"`
+		FailedCount  int `json:"failed_count"`
+		Failed       []struct {
+			Line  string `json:"line"`
+			Error string `json:"error"`
+		} `json:"failed"`
+	}
+	if err := json.NewDecoder(batchResp.Body).Decode(&batchRes); err != nil {
+		t.Fatal(err)
+	}
+	_ = batchResp.Body.Close()
+	if batchRes.CreatedCount != 2 || len(batchRes.Failed) != 0 {
+		t.Fatalf("Google 批量导入失败: %+v", batchRes)
+	}
+	allAccs, _ := st.ListAccounts()
+	for _, email := range []string{"gbatch@gmail.com", "gfallback@gmail.com"} {
+		var found *store.Account
+		for i := range allAccs {
+			if allAccs[i].Email == email {
+				found = &allAccs[i]
+				break
+			}
+		}
+		if found == nil || found.AuthType != store.AuthTypeOAuth2 || found.OAuthProvider != "google" ||
+			found.IMAPHost != "imap.gmail.com" || !found.HasOAuthToken {
+			t.Fatalf("Google 批量导入账号 %s 字段异常: %+v", email, found)
+		}
+		cred, err := st.DecryptAccountOAuth(found)
+		if err != nil {
+			t.Fatalf("解密 %s 失败: %v", email, err)
+		}
+		if cred.Provider != "google" || cred.ClientID != googleClientID || cred.ClientSecret == "" {
+			t.Fatalf("Google 批量导入账号 %s 凭证异常: %+v", email, cred)
+		}
+		if email == "gbatch@gmail.com" && cred.ClientSecret != "GOCSPX-batch-row-secret" {
+			t.Fatalf("行内 Google Client Secret 优先失败: %+v", cred)
+		}
+		if email == "gfallback@gmail.com" && cred.ClientSecret != googleClientSecret {
+			t.Fatalf("系统设置 Google Client Secret 回退失败: %+v", cred)
+		}
+	}
+
+	// 5. CLEAR 清空 Google Client Secret
+	putSettings(`{"google_client_id":"` + googleClientID + `","google_client_secret":"CLEAR"}`)
+	clearedCfg, _ := st.GetSettings()
+	if clearedCfg.GoogleClientSecret != "" || clearedCfg.HasGoogleClientSecret {
+		t.Fatalf("CLEAR 未清空 Google Client Secret: %+v", clearedCfg)
 	}
 }
