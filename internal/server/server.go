@@ -1,17 +1,21 @@
 package server
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -174,6 +178,11 @@ func newStaticFrontendHandler(distFS fs.FS, hasIndex bool) http.Handler {
 					}
 					return
 				}
+				if strings.HasPrefix(targetPath, "assets/") && !strings.HasSuffix(targetPath, ".gz") {
+					if servePrecompressedAsset(w, r, distFS, targetPath) {
+						return
+					}
+				}
 			}
 			if isPublicPWAAsset(r.URL.Path) || strings.HasPrefix(cleanPath, "assets/") {
 				http.NotFound(w, r)
@@ -194,6 +203,72 @@ func newStaticFrontendHandler(distFS fs.FS, hasIndex bool) http.Handler {
 		r2.URL.RawPath = ""
 		fileServer.ServeHTTP(w, r2)
 	})
+}
+
+func servePrecompressedAsset(w http.ResponseWriter, r *http.Request, distFS fs.FS, targetPath string) bool {
+	gzPath := targetPath + ".gz"
+	gzInfo, err := fs.Stat(distFS, gzPath)
+	if err != nil || gzInfo.IsDir() {
+		return false
+	}
+	f, err := distFS.Open(gzPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	ext := strings.ToLower(filepath.Ext(targetPath))
+	contentType := mime.TypeByExtension(ext)
+	switch ext {
+	case ".js", ".mjs":
+		contentType = "text/javascript; charset=utf-8"
+	case ".css":
+		contentType = "text/css; charset=utf-8"
+	}
+	if contentType != "" {
+		w.Header().Set("Content-Type", contentType)
+	}
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Vary", "Accept-Encoding")
+
+	if requestAcceptsGzip(r) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Length", strconv.FormatInt(gzInfo.Size(), 10))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = io.Copy(w, f)
+		}
+		return true
+	}
+
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		return false
+	}
+	defer zr.Close()
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = io.Copy(w, zr)
+	}
+	return true
+}
+
+func requestAcceptsGzip(r *http.Request) bool {
+	for _, hdr := range r.Header.Values("Accept-Encoding") {
+		for _, part := range strings.Split(hdr, ",") {
+			token := strings.ToLower(strings.TrimSpace(part))
+			if token == "gzip" {
+				return true
+			}
+			if strings.HasPrefix(token, "gzip;") && !strings.Contains(strings.ReplaceAll(token, " ", ""), "q=0") &&
+				!strings.HasSuffix(strings.ReplaceAll(token, " ", ""), "q=0.0") &&
+				!strings.HasSuffix(strings.ReplaceAll(token, " ", ""), "q=0.00") &&
+				!strings.HasSuffix(strings.ReplaceAll(token, " ", ""), "q=0.000") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isPublicPWAAsset(path string) bool {
